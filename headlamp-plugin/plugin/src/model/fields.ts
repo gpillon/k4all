@@ -212,6 +212,34 @@ export const FIELDS = {
       'rook-ceph/cephfs and the StorageClass ceph-cephfs, created once, then managed in Cairn.',
     fallback: 'with a new Ceph cluster',
   },
+  nfsEnabled: {
+    path: ['features', 'nfs', 'enabled'],
+    label: 'NFS storage',
+    group: 'storage',
+    mode: 'live',
+    help:
+      'StorageClasses on your NFS servers, with csi-driver-nfs: shared (ReadWriteMany) ' +
+      'filesystem volumes, on which VMs live-migrate. One class per server and export below.',
+  },
+  nfsClasses: {
+    path: ['features', 'nfs', 'classes'],
+    label: 'NFS servers',
+    group: 'storage',
+    mode: 'live',
+    help: 'One StorageClass of nfs.csi.k8s.io per entry, named after it, on one export of one server.',
+    fallback: 'none',
+  },
+  storageDefaultClass: {
+    path: ['storage', 'defaultClass'],
+    label: 'Default storage class',
+    group: 'storage',
+    mode: 'live',
+    help:
+      'The class of the PersistentVolumeClaims that name none: TopoLVM, an NFS server of the ' +
+      'list, or ceph-rbd with Rook. k4all annotates the new default before the old one gives it ' +
+      'up, so the cluster is never without one.',
+    fallback: "TopoLVM (k4all's default)",
+  },
   nodesMaxPods: {
     path: ['nodes', 'kubelet', 'maxPods'],
     label: 'Max pods per node',

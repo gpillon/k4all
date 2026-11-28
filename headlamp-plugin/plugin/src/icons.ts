@@ -55,6 +55,7 @@ import mdiMapMarkerPath from '@iconify/icons-mdi/map-marker-path';
 import mdiMemory from '@iconify/icons-mdi/memory';
 import mdiMonitorDashboard from '@iconify/icons-mdi/monitor-dashboard';
 import mdiMonitorMultiple from '@iconify/icons-mdi/monitor-multiple';
+import mdiNas from '@iconify/icons-mdi/nas';
 import mdiOpenInNew from '@iconify/icons-mdi/open-in-new';
 import mdiPackageVariant from '@iconify/icons-mdi/package-variant';
 import mdiPackageVariantClosed from '@iconify/icons-mdi/package-variant-closed';
@@ -62,6 +63,7 @@ import mdiPackageVariantClosedRemove from '@iconify/icons-mdi/package-variant-cl
 import mdiPause from '@iconify/icons-mdi/pause';
 import mdiPencilOutline from '@iconify/icons-mdi/pencil-outline';
 import mdiPlay from '@iconify/icons-mdi/play';
+import mdiPlus from '@iconify/icons-mdi/plus';
 import mdiProgressUpload from '@iconify/icons-mdi/progress-upload';
 import mdiProgressWrench from '@iconify/icons-mdi/progress-wrench';
 import mdiPuzzleOutline from '@iconify/icons-mdi/puzzle-outline';
@@ -76,6 +78,7 @@ import mdiServerOutline from '@iconify/icons-mdi/server-outline';
 import mdiShieldLockOutline from '@iconify/icons-mdi/shield-lock-outline';
 import mdiSourceBranchSync from '@iconify/icons-mdi/source-branch-sync';
 import mdiSourceRepository from '@iconify/icons-mdi/source-repository';
+import mdiStarOutline from '@iconify/icons-mdi/star-outline';
 import mdiStop from '@iconify/icons-mdi/stop';
 import mdiSwapHorizontal from '@iconify/icons-mdi/swap-horizontal';
 import mdiSync from '@iconify/icons-mdi/sync';
@@ -147,7 +150,10 @@ export const ICONS: Record<string, IconifyIcon> = {
   'package-variant-closed': mdiPackageVariantClosed,
   'package-variant-closed-remove': mdiPackageVariantClosedRemove,
   pause: mdiPause,
+  nas: mdiNas,
   'pencil-outline': mdiPencilOutline,
+  plus: mdiPlus,
+  'star-outline': mdiStarOutline,
   play: mdiPlay,
   'progress-upload': mdiProgressUpload,
   'progress-wrench': mdiProgressWrench,

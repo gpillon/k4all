@@ -134,6 +134,15 @@ new is shown or written (DESIGN.md 3.11).
   (`features.rook.filesystem.enabled`) with the SELinux limit.
 - Virtualization: the Hangar guest bridge switch
   (`features.virt.hangar.guestBridge`).
+- Storage (k4all#128): NFS storage (`features.nfs.enabled`, with the
+  uninstall guard's reason; on a cluster without virt or Rook it brings the
+  snapshot controller), the NFS servers (`features.nfs.classes`: add, edit,
+  remove, checked as the CRD checks them; server and share fixed per
+  entry), the probe results in words with Probe now (the ClusterConfig
+  annotation `k4all.magesgate.com/nfs-probe`), and the default StorageClass
+  (`spec.storage.defaultClass`; absent, TopoLVM stays the default). Before
+  k4all-operator v0.7.0 the section says it needs k4all v2.7.2 and writes
+  nothing. No new RBAC: it reads StorageClasses, and no Secret.
 - `k4all-upgrader` reads the ClusterConfig (the Upgrades page said "No
   ClusterConfig" without it). The crash collector switch needs `patch` on
   the CephCluster (Cairn's `cairn-editor`); without it the page shows the

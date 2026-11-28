@@ -335,8 +335,8 @@ describe('reappliedComponents', () => {
   });
 
   // Every component with a hook in the operator's registry (v0.6.0) hashes the
-  // whole settings: CDI and the Rook charts too.
-  it('includes CDI and the Rook charts', () => {
+  // whole settings: CDI, the Rook charts and the snapshot controller too.
+  it('includes CDI, the Rook charts and the snapshot controller', () => {
     const on = setIn(setIn(base(), ['features', 'virt', 'enabled'], true), ['features', 'rook'], {
       enabled: true,
     });
@@ -349,6 +349,7 @@ describe('reappliedComponents', () => {
       'kubevirt',
       'metallb',
       'rook-ceph',
+      'snapshot-controller',
       'traefik',
     ]);
   });

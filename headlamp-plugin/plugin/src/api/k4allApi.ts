@@ -6,6 +6,7 @@
 
 import { ApiProxy } from '@kinvolk/headlamp-plugin/lib';
 import { classifyError } from '../model/errors';
+import { withProbe } from '../model/nfs';
 import { withRolloutPaused } from '../model/nodeSettings';
 import { escapePointerToken, Path } from '../model/objects';
 import {
@@ -24,6 +25,7 @@ import {
   ClusterUpgradeObject,
   ComponentManagement,
   FORCE_RESYNC_ANNOTATION,
+  NFS_PROBE_ANNOTATION,
   NodeRolloutApproval,
   ReleaseManifestObject,
   RemediationApproval,
@@ -79,6 +81,40 @@ export async function setNodeRolloutPaused(
       return await patchClusterConfig(name, ops, false);
     } catch (err) {
       if (attempt > 0 || classifyError(err).kind !== 'conflict') {
+        throw err;
+      }
+    }
+  }
+}
+
+/**
+ * Asks k4all-operator for a new probe of an NFS class (operator v0.7.0):
+ * adds the entry to the ClusterConfig's nfs-probe annotation (names,
+ * comma-separated), which the operator removes once those probes started.
+ * A merge patch on that key only, guarded by the resourceVersion read so a
+ * name another user asked for meanwhile is not lost; read and sent again
+ * on a conflict.
+ */
+export async function requestNfsProbe(name: string, entry: string): Promise<ClusterConfigObject> {
+  for (let attempt = 0; ; attempt++) {
+    const cc = await getClusterConfig(name);
+    const value = withProbe(cc.metadata.annotations?.[NFS_PROBE_ANNOTATION], entry);
+    try {
+      return (await ApiProxy.request(
+        `${apiPath('clusterconfigs', name)}?${writeQuery({ dryRun: false })}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            metadata: {
+              resourceVersion: cc.metadata.resourceVersion,
+              annotations: { [NFS_PROBE_ANNOTATION]: value },
+            },
+          }),
+          headers: { 'Content-Type': 'application/merge-patch+json', Accept: 'application/json' },
+        }
+      )) as ClusterConfigObject;
+    } catch (err) {
+      if (attempt >= 2 || classifyError(err).kind !== 'conflict') {
         throw err;
       }
     }

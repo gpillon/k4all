@@ -1,11 +1,12 @@
 # k4all Headlamp plugin: design
 
-Status: built and unit-tested (615 tests), not yet run against a live
+Status: built and unit-tested (681 tests), not yet run against a live
 cluster. Ships from k4all v2.4.0 (k4all-operator v0.5.0, Traefik, Headlamp
 chart 0.46.0, Kubernetes 1.35 and later); plugin 0.2.0 adds the k4all v2.7.0
 pages (k4all-operator v0.6.0, section 3.8-3.10); plugin 0.3.0 adds upgrade
 readiness (k4all v2.7.2, k4all-operator v0.7.0, section 3.11), the Rook
-settings of v0.7.0 and the guest bridge switch (3.10, 3.8). User guide:
+settings of v0.7.0, the NFS servers and the default StorageClass (3.10),
+and the guest bridge switch (3.8). User guide:
 `docs/headlamp-plugin.md`. Packaging and release: `DISTRIBUTION.md`.
 
 ## 1. Summary
@@ -542,6 +543,64 @@ page adds (k4all#135):
 
 These panels show once Rook is on in the draft or a CephCluster exists.
 
+From 0.3.0, with k4all-operator v0.7.0 (capability `nfs`; before, the
+section says "NFS servers need k4all v2.7.2" and writes nothing, since an
+older CRD prunes the fields), the page also has NFS StorageClasses
+(k4all#128, operator gpillon/k4all-operator#63):
+
+- **NFS storage**: the feature card of `features.nfs.enabled`, with its
+  components (csi-driver-nfs, and the snapshot controller, which NFS alone
+  now installs: the note says so on a cluster with neither virt nor Rook)
+  and the uninstall guard's refusal as written ("uninstall refused:
+  csi-driver-nfs: N PersistentVolumes of nfs.csi.k8s.io exist (ns/pvc, …)"),
+  as for virt and Rook.
+- **NFS servers** (`#nfs`, `features.nfs.classes`): a table with name,
+  server:share, NFS version, reclaim policy, on delete, default for VMs,
+  volumes (`persistentVolumes`, "N with older mount options" from
+  `persistentVolumesOtherOptions`) and the probe in words (numeric owners,
+  user names with a link to `docs/nfs.md`, root squashed, a broken check
+  with the probe's message, an unreachable server, SELinux labels; a running
+  probe says what it waits for), with the operator's own message under it
+  and `probe.at` as an age. A removed entry whose volumes still exist
+  (`inSpec: false`) reads "Removed; N volumes still use it", without
+  actions. An entry the hook skips (a StorageClass or Secret of its name
+  that k4all did not make, from the "installed but hook failed" message)
+  shows the operator's sentence. StorageClasses of `nfs.csi.k8s.io` that k4all
+  did not make are listed: k4all leaves them alone, their volumes keep the
+  driver.
+- **Add / Edit** dialog: every field, the defaults shown (4.1, the suggested
+  `subDir` `${pvc.metadata.namespace}/${pvc.metadata.name}-${pv.metadata.name}`,
+  Delete, delete, "0"; empty `subDir` is the driver's folder named after the
+  PV), checked as the CRD checks them before the dry run (a DNS-1123 name,
+  not `topolvm-provisioner`, `ceph-rbd`, `ceph-cephfs` or another entry's;
+  a mount option per line, no comma, no `nfsvers=`, `vers=`, `sec=krb5*` or
+  `context=`; the `subDir` variables; the octal mode; one default for VMs).
+  A new entry writes every field shown; an edit writes only the fields
+  changed, so an absent field stays absent. 4.2 and 4.0 carry the SELinux
+  note. On edit, name, server and share are read-only ("to use another
+  server or export, add a new entry"); `subDir`, reclaim policy, on delete
+  and mount permissions say the class is recreated, the version and the
+  mount options that they apply to new volumes only.
+- **Remove**: with volumes, a confirmation (they keep working, new volumes
+  can no longer use the class); the default class cannot be removed ("pick
+  another default first"). A removed entry stays in the table, marked, with
+  Keep, until saved.
+- **Probe now**: a merge patch that adds the entry to the ClusterConfig
+  annotation `k4all.magesgate.com/nfs-probe` (names, comma-separated),
+  guarded by the resourceVersion read and sent again on a conflict; the row
+  says "Probing" while the annotation names it, or until `probe.at` changes
+  after a click. Offered for saved entries whose class exists.
+- **Default storage class** (`#default-class`, `spec.storage.defaultClass`):
+  TopoLVM (k4all's default, written as absent), each entry, `ceph-rbd` with
+  Rook; the live default (`storageclass.kubernetes.io/is-default-class:
+  "true"`), topolvm's "waiting: the default StorageClass stays as it is
+  until StorageClass X exists", and a warning for a default k4all did not
+  make (two defaults: Kubernetes uses the newest).
+
+k4all's NFS classes and their Secrets carry `k4all.magesgate.com/component:
+csi-driver-nfs` and `k4all.magesgate.com/nfs-class: <entry>`; the page says
+k4all owns every field. It reads no Secret.
+
 ### 3.11 Upgrade readiness (k4all v2.7.2)
 
 From k4all-operator v0.7.0 (capability `upgradeReadiness`) the operator
@@ -655,6 +714,11 @@ on the field with k4all-operator v0.4.0.
 | CephFS | `features.rook.filesystem.enabled` | edit (≥ v0.7.0) | RookHook seeds `rook-ceph/cephfs`, StorageClass `ceph-cephfs` once |
 | Crash collector | CephCluster `spec.crashCollector.disable` | write at once (Turn on / off), JSON Patch on the CephCluster | Rook; k4all seeded it once and never owns it |
 | Hangar guest bridge | `features.virt.hangar.guestBridge` | edit (≥ v0.7.0) | `hangar-guest-bridge` component installed unless `false` |
+| NFS storage | `features.nfs.enabled` | edit (≥ v0.7.0) | nfs gate: csi-driver-nfs; the snapshots gate also with nfs; uninstall refused while PVs or VolumeSnapshotContents of `nfs.csi.k8s.io` exist |
+| NFS servers | `features.nfs.classes[].{name,server,share,nfsVersion,mountOptions,subDir,reclaimPolicy,onDelete,mountPermissions,defaultForVMs,cloneStrategy}` | edit (≥ v0.7.0); server and share fixed per entry | NFSHook: one StorageClass and Secret `csi-nfs/<name>-mount-options` per entry, the probe |
+| Probe now | ClusterConfig annotation `k4all.magesgate.com/nfs-probe: <name>[,<name>…]` | write at once, merge patch guarded by resourceVersion | NFSHook starts the probes and removes the annotation |
+| Default storage class | `storage.defaultClass` (absent = TopoLVM) | edit (≥ v0.7.0) | the new default annotated before TopoLVM's goes; topolvm waits while the class does not exist |
+| (status) | ClusterConfig `status.features.nfs.classes[].{storageClass,inSpec,persistentVolumes,persistentVolumesOtherOptions,probe}` | read | the NFS servers table |
 | Node settings | `nodes.kubelet.{maxPods,cpuManagerPolicy,reservedSystemCPUs,topologyManagerPolicy,topologyManagerScope}`, `nodes.hugepages.{1Gi,2Mi}`, `nodes.iommu` | edit (≥ v0.6.0) | node-settings controller: `kube-system/kubelet-config`, kernel arguments, one node at a time |
 | Rollout pause | `nodes.rollout.paused` | write at once (Pause / Resume) | stops before the next node |
 | (status) | ClusterConfig `status.{observedGeneration,lastReconcileTime,features}` | read | applied/stale indicators, feature readiness |
@@ -681,6 +745,7 @@ release's spec version) in one table, `src/model/capabilities.ts`:
 | `rookStorage` | v0.6.0 (k4all v2.7.0) | the Storage page; Rook in the Overview |
 | `rookOptions` | v0.7.0 (k4all v2.7.2) | named devices, the Ceph CSI image, monitoring and CephFS on the Storage page (3.10) |
 | `guestBridge` | v0.7.0 (k4all v2.7.2) | the guest bridge switch on the Virtualization page (3.8) |
+| `nfs` | v0.7.0 (k4all v2.7.2) | NFS storage, the NFS servers and Probe now, the default StorageClass on the Storage page (3.10); NFS in the Overview |
 | `upgradeReadiness` | v0.7.0 (k4all v2.7.2) | the readiness report, live blockers, records, Check again, approvals, Put back now, `confirmDisruptions`, Settings → Upgrades, the rollout's blockers and approvals (3.11) |
 | `virtUninstallGuard` | v0.5.7 (k4all v2.6.6) | turning Virtualization off is reviewed as "uninstalls once nothing runs on them" (the operator keeps KubeVirt and kubevirt-manager while VMs exist, CDI while DataVolumes or PVCs made by CDI exist); older operators are reviewed as deleting KubeVirt and CDI from under running VMs |
 
@@ -1148,6 +1213,9 @@ plugin/
                                     checks, the rollout view, pause
     storage.ts                      Rook view, defaults per node count, disks
                                     Ceph would take, checks
+    nfs.ts                          NFS entries and their form, the CRD rules,
+                                    probe results in words, the nfs-probe
+                                    annotation, the default class, review texts
     virtSettings.ts                 VM state StorageClass and access mode,
                                     metadata service checks
     health.ts                       health headline, banners, node rows
@@ -1177,7 +1245,17 @@ npm ci
 npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
 ```
 
-Tests: 531 (vitest, jsdom). Plugin 0.3.0 adds model tests for the
+Tests: 681 (vitest, jsdom). NFS (0.3.0) adds model tests for the CRD's
+entry rules (names, server and share, mount options, `subDir` variables,
+one default for VMs), the form (defaults written for a new entry, only the
+changed fields on an edit), every probe result and its text, the nfs-probe
+annotation, the skipped-entry and topolvm messages, the default class
+picker, the rows and the removal guard, the review items, the gate and the
+patch; the Probe now write as sent (merge patch, resourceVersion, retry);
+and rendering tests of the switch, the table with the four probe results,
+the dialogs and their checks, Probe now, the picker, a viewer and an older
+operator. Before: 615 (531 before the Rook settings). The upgrade
+readiness of 0.3.0 adds model tests for the
 catalog (auto allowed per entry), a label and advice for every finding kind
 of the seed set and an unknown one, the answers (choices per mode, existing
 approvals by release or settings hash and node), the approval append and

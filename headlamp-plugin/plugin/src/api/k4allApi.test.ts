@@ -5,11 +5,13 @@
 
 import { ApiProxy } from '@kinvolk/headlamp-plugin/lib';
 import { vi } from 'vitest';
+import { clusterConfigNfs } from '../model/fixtures';
 import {
   addClusterUpgradeApproval,
   addNodeRolloutApproval,
   checkClusterUpgradeReadiness,
   patchClusterUpgrade,
+  requestNfsProbe,
   restoreRemediation,
   retryClusterUpgrade,
   setNodeRolloutPaused,
@@ -199,5 +201,54 @@ describe('upgrade readiness writes (operator v0.7.0)', () => {
       { op: 'test', path: '/metadata/generation', value: 9 },
       { op: 'add', path: '/spec/nodes/rollout/approvals', value: [a] },
     ]);
+  });
+});
+
+describe('Probe now (the nfs-probe annotation, operator v0.7.0)', () => {
+  beforeEach(() => request.mockReset());
+
+  it('adds the entry to the annotation with a merge patch, as k4all-headlamp', async () => {
+    const cc = clusterConfigNfs();
+    cc.metadata.annotations = { 'k4all.magesgate.com/nfs-probe': 'nas-names' };
+    request.mockImplementation(async () => cc);
+    await requestNfsProbe('k4all-cluster-config', 'nas');
+    expect(request.mock.calls[0][0]).toBe(
+      '/apis/k4all.magesgate.com/v1alpha1/clusterconfigs/k4all-cluster-config'
+    );
+    const [url, init] = request.mock.calls[1] as [string, RequestInit];
+    expect(url).toBe(
+      '/apis/k4all.magesgate.com/v1alpha1/clusterconfigs/k4all-cluster-config?fieldManager=k4all-headlamp&fieldValidation=Strict'
+    );
+    expect(init.method).toBe('PATCH');
+    expect((init.headers as Record<string, string>)['Content-Type']).toBe(
+      'application/merge-patch+json'
+    );
+    // the resourceVersion read guards the names another user asked for meanwhile
+    expect(JSON.parse(init.body as string)).toEqual({
+      metadata: {
+        resourceVersion: '4711',
+        annotations: { 'k4all.magesgate.com/nfs-probe': 'nas-names,nas' },
+      },
+    });
+  });
+
+  it('reads again and sends again on a conflict, at most three times', async () => {
+    const cc = clusterConfigNfs();
+    let patches = 0;
+    request.mockImplementation(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'PATCH') {
+        patches++;
+        if (patches < 3) {
+          throw Object.assign(new Error('Conflict - the object has been modified'), {
+            status: 409,
+          });
+        }
+      }
+      return cc;
+    });
+    await requestNfsProbe('k4all-cluster-config', 'nas');
+    expect(patches).toBe(3);
+    patches = -10;
+    await expect(requestNfsProbe('k4all-cluster-config', 'nas')).rejects.toThrow(/Conflict/);
   });
 });
