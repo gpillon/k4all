@@ -53,9 +53,21 @@ export interface CatalogEntry {
   autoRefusal?: string;
   /** false: built in, it has no mode (ceph-wait-health). */
   hasMode: boolean;
+  /**
+   * What its action does (the catalog's action type): change an object
+   * (MergePatch, Scale, PDBRelax, VMStop, VMMigrate), be the answer itself
+   * (Acknowledge), or wait for a condition (WaitFor). Only a change is a fix
+   * a person applies or approves; the operator applies nothing for the
+   * others and leaves no record (k4all-operator readiness.Changes).
+   */
+  action: RemediationAction;
+  /** For a gate: what an Accept of it does, for one node. */
+  acceptText?: string;
   /** The finding kinds it is offered for. */
   forKinds: string[];
 }
+
+export type RemediationAction = 'change' | 'answer' | 'gate';
 
 /** The remediations of k4all-operator v0.7.0 (gpillon/k4all-operator#60), in offer order. */
 export const REMEDIATION_CATALOG: CatalogEntry[] = [
@@ -70,6 +82,7 @@ export const REMEDIATION_CATALOG: CatalogEntry[] = [
       'The database is down until its pod runs again: seconds on network storage, the whole reboot on a volume bound to the node.',
     autoAllowed: true,
     hasMode: true,
+    action: 'change',
     forKinds: ['CNPGSingleInstance'],
   },
   {
@@ -82,6 +95,7 @@ export const REMEDIATION_CATALOG: CatalogEntry[] = [
     riskText: 'The database is down until the node is back, on network storage too.',
     autoAllowed: true,
     hasMode: true,
+    action: 'change',
     forKinds: ['CNPGSingleInstance'],
   },
   {
@@ -96,6 +110,7 @@ export const REMEDIATION_CATALOG: CatalogEntry[] = [
     autoAllowed: false,
     autoRefusal: 'it creates a volume and reshapes the database cluster',
     hasMode: true,
+    action: 'change',
     forKinds: ['CNPGSingleInstance'],
   },
   {
@@ -106,6 +121,7 @@ export const REMEDIATION_CATALOG: CatalogEntry[] = [
     riskText: 'None: the guest keeps running.',
     autoAllowed: true,
     hasMode: true,
+    action: 'change',
     forKinds: ['VMShutdown'],
   },
   {
@@ -118,6 +134,7 @@ export const REMEDIATION_CATALOG: CatalogEntry[] = [
     riskText: 'The VM is off from before the drain until its node is done.',
     autoAllowed: true,
     hasMode: true,
+    action: 'change',
     forKinds: ['VMShutdown', 'VMNotMigratable', 'SingleNodeShortStop'],
   },
   {
@@ -131,6 +148,7 @@ export const REMEDIATION_CATALOG: CatalogEntry[] = [
     autoAllowed: false,
     autoRefusal: "it changes a workload's size",
     hasMode: true,
+    action: 'change',
     forKinds: ['PDBNeverAllows'],
   },
   {
@@ -144,6 +162,7 @@ export const REMEDIATION_CATALOG: CatalogEntry[] = [
     autoAllowed: false,
     autoRefusal: 'it turns a guarantee off',
     hasMode: true,
+    action: 'change',
     forKinds: ['PDBNeverAllows', 'PDBExhausted'],
   },
   {
@@ -157,6 +176,7 @@ export const REMEDIATION_CATALOG: CatalogEntry[] = [
     autoAllowed: false,
     autoRefusal: 'it is an answer, given per object',
     hasMode: true,
+    action: 'answer',
     forKinds: ['BarePod', 'NodeBoundVolume', 'PinnedToNode', 'NoRoomElsewhere'],
   },
   {
@@ -168,6 +188,8 @@ export const REMEDIATION_CATALOG: CatalogEntry[] = [
     autoAllowed: false,
     autoRefusal: 'it is built in',
     hasMode: false,
+    action: 'gate',
+    acceptText: 'drain this node without waiting for Ceph: only on a warning, never on HEALTH_ERR',
     forKinds: ['CephNotHealthy'],
   },
 ];
@@ -176,6 +198,19 @@ export const ACKNOWLEDGE = 'acknowledge';
 
 export function catalogEntry(id: string): CatalogEntry | undefined {
   return REMEDIATION_CATALOG.find(e => e.id === id);
+}
+
+/**
+ * What a remediation's action does. An id the catalog does not know (a
+ * newer operator's) is read as a change, as the operator offers it as one.
+ */
+export function remediationAction(id: string): RemediationAction {
+  return catalogEntry(id)?.action ?? 'change';
+}
+
+/** A gate: k4all waits for a condition and never forces it (ceph-wait-health). */
+export function isGate(id: string): boolean {
+  return remediationAction(id) === 'gate';
 }
 
 /** The catalog's short name of a remediation, or its id. */
@@ -578,6 +613,12 @@ export function applyAnswer(option: RemediationOption): Answer {
 }
 
 export interface FindingChoices {
+  /**
+   * Gates: what k4all waits for before the drain (ceph-wait-health). Never
+   * a fix to apply or approve, whatever mode the operator writes on the
+   * option; an Accept of it lets one node go on.
+   */
+  gates: RemediationOption[];
   /** Options in mode auto: k4all applies them by itself. */
   auto: RemediationOption[];
   /** Options a person may approve (mode ask). */
@@ -591,12 +632,15 @@ export interface FindingChoices {
 /** How a finding's options can be answered. */
 export function findingChoices(f: Finding): FindingChoices {
   const options = f.remediations ?? [];
-  const choices: FindingChoices = { auto: [], fixes: [], off: [] };
+  const choices: FindingChoices = { gates: [], auto: [], fixes: [], off: [] };
   for (const o of options) {
-    if (o.remediation === ACKNOWLEDGE) {
+    const action = remediationAction(o.remediation);
+    if (action === 'answer') {
       continue;
     }
-    if (o.mode === 'auto') {
+    if (action === 'gate') {
+      choices.gates.push(o);
+    } else if (o.mode === 'auto') {
       choices.auto.push(o);
     } else if (o.mode === 'off') {
       choices.off.push(o);
@@ -605,7 +649,10 @@ export function findingChoices(f: Finding): FindingChoices {
     }
   }
   if (f.severity !== 'Info') {
-    choices.accept = options.find(o => o.remediation === ACKNOWLEDGE) ?? options[0];
+    choices.accept =
+      options.find(o => remediationAction(o.remediation) === 'answer') ??
+      choices.gates[0] ??
+      options[0];
   }
   return choices;
 }
@@ -615,20 +662,25 @@ export function acceptAnswer(f: Finding, node: string): Answer | null {
   return o ? { remediation: o.remediation, target: o.target, decision: 'Accept', node } : null;
 }
 
-/** The existing approval that answers this option on node: same remediation and target, for node or every node. */
+/**
+ * The existing approval that answers this option on node: same remediation
+ * and target, for node or every node (only for node with nodeOnly: the
+ * operator counts an answer to Ceph's health for one node only).
+ */
 export function existingApproval<T extends AnyApproval>(
   approvals: T[] | undefined,
   option: Pick<RemediationOption, 'remediation' | 'target'>,
   binding: Binding,
   node: string,
-  decision?: ApprovalDecision
+  decision?: ApprovalDecision,
+  nodeOnly = false
 ): T | undefined {
   return (approvals ?? []).find(
     a =>
       bound(a, binding) &&
       a.remediation === option.remediation &&
       sameRef(a.target, option.target) &&
-      (!a.node || a.node === node) &&
+      (nodeOnly ? a.node === node : !a.node || a.node === node) &&
       (decision === undefined || effectiveDecision(a) === decision)
   );
 }
@@ -648,14 +700,28 @@ export function findingAnswers(
   node: string
 ): FindingAnswers {
   const options = f.remediations ?? [];
+  const nodeOnly = f.kind === 'CephNotHealthy';
   return {
+    // An Apply of an answer or a gate applies nothing.
     applied: options
       .filter(
         o =>
-          o.remediation !== ACKNOWLEDGE && !!existingApproval(approvals, o, binding, node, 'Apply')
+          remediationAction(o.remediation) === 'change' &&
+          !!existingApproval(approvals, o, binding, node, 'Apply', nodeOnly)
       )
       .map(o => o.remediation),
-    accepted: options.some(o => !!existingApproval(approvals, o, binding, node, 'Accept')),
+    // Any answer of acknowledge goes on, as an Accept of any option does.
+    accepted: options.some(
+      o =>
+        !!existingApproval(
+          approvals,
+          o,
+          binding,
+          node,
+          remediationAction(o.remediation) === 'answer' ? undefined : 'Accept',
+          nodeOnly
+        )
+    ),
   };
 }
 

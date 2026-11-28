@@ -627,6 +627,36 @@ export function barePodFinding(): Finding {
 }
 
 /**
+ * Ceph not healthy: it blocks every node; its one option is the gate
+ * ceph-wait-health, which the operator writes in mode ask because the API
+ * needs a mode.
+ */
+export function cephNotHealthyFinding(): Finding {
+  const ceph: ObjectRef = {
+    group: 'ceph.rook.io',
+    kind: 'CephCluster',
+    namespace: 'rook-ceph',
+    name: 'rook-ceph',
+  };
+  return {
+    severity: 'Blocks',
+    kind: 'CephNotHealthy',
+    object: ceph,
+    message: 'HEALTH_WARN: OSD_NEARFULL (1 nearfull osd(s))',
+    remediations: [
+      {
+        remediation: 'ceph-wait-health',
+        target: ceph,
+        mode: 'ask',
+        risk: 'None',
+        summary:
+          'no node is drained until Ceph is HEALTH_OK (warnings a reboot cannot make worse aside)',
+      },
+    ],
+  };
+}
+
+/**
  * A ClusterUpgrade idle on v2.4.0 with the readiness report for its newest
  * release, v2.7.0, four hops away (operator v0.7.0).
  */

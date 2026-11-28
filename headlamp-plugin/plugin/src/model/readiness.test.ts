@@ -1,5 +1,6 @@
 import {
   barePodFinding,
+  cephNotHealthyFinding,
   clusterUpgrade,
   clusterUpgradeWithReadiness,
   cnpgFinding,
@@ -18,10 +19,12 @@ import {
   findingChoices,
   findingKey,
   initialSelection,
+  isGate,
   mergePreApproval,
   modeRows,
   readinessView,
   REMEDIATION_CATALOG,
+  remediationAction,
   safeSelection,
   selectionAnswers,
   shownOptions,
@@ -365,5 +368,78 @@ describe('remediation modes (ClusterConfig spec.upgrades.remediations)', () => {
       autoRefused: true,
     });
     expect(rows.find(r => r.id === 'zalando-add-replica')?.entry).toBeUndefined();
+  });
+});
+
+describe('remediations that change nothing (operator v0.7.0: Acknowledge, WaitFor)', () => {
+  it("classifies the catalog's actions as the operator's rules do", () => {
+    expect(REMEDIATION_CATALOG.map(e => [e.id, e.action])).toEqual([
+      ['cnpg-disable-pdb', 'change'],
+      ['cnpg-maintenance-window', 'change'],
+      ['cnpg-add-replica', 'change'],
+      ['vm-migrate-first', 'change'],
+      ['vm-stop-start', 'change'],
+      ['pdb-scale-up', 'change'],
+      ['pdb-relax-for-node', 'change'],
+      ['acknowledge', 'answer'],
+      ['ceph-wait-health', 'gate'],
+    ]);
+    expect(isGate('ceph-wait-health')).toBe(true);
+    // an id of a newer operator is offered as a change
+    expect(remediationAction('zalando-add-replica')).toBe('change');
+  });
+
+  it('never makes the Ceph health gate a fix, whatever mode the operator writes on it', () => {
+    const f = cephNotHealthyFinding();
+    const c = findingChoices(f);
+    expect(c.fixes).toEqual([]);
+    expect(c.auto).toEqual([]);
+    expect(c.gates.map(o => o.remediation)).toEqual(['ceph-wait-health']);
+    // an Accept of it, for one node, lets that node go on
+    expect(acceptAnswer(f, 'cp-2')).toMatchObject({
+      remediation: 'ceph-wait-health',
+      decision: 'Accept',
+      node: 'cp-2',
+    });
+    f.remediations![0].mode = 'auto';
+    expect(findingChoices(f).auto).toEqual([]);
+  });
+
+  it('leaves the gate out of Approve all safe fixes', () => {
+    const report = clusterUpgradeWithReadiness().status!.readiness!;
+    report.nodes![1].findings!.unshift(cephNotHealthyFinding());
+    const sel = safeSelection(report, {});
+    expect(sel[findingKey('cp-2', cephNotHealthyFinding())]).toBeUndefined();
+    expect(selectionAnswers(report, sel).map(a => a.remediation)).toEqual([
+      'cnpg-add-replica',
+      'vm-migrate-first',
+    ]);
+  });
+
+  it("counts the answers as the operator does: no Apply of a gate, Ceph's Accept for its node only", () => {
+    const f = cephNotHealthyFinding();
+    const target = f.object;
+    const b = { release: 'v2.6.0' };
+    expect(
+      findingAnswers([{ remediation: 'ceph-wait-health', target, release: 'v2.6.0' }], f, b, 'cp-2')
+    ).toEqual({ applied: [], accepted: false });
+    const everyNode = {
+      remediation: 'ceph-wait-health',
+      target,
+      decision: 'Accept',
+      release: 'v2.6.0',
+    };
+    expect(findingAnswers([everyNode], f, b, 'cp-2').accepted).toBe(false);
+    expect(findingAnswers([{ ...everyNode, node: 'cp-2' }], f, b, 'cp-2').accepted).toBe(true);
+    // any answer of acknowledge goes on, an Apply too
+    const bare = barePodFinding();
+    expect(
+      findingAnswers(
+        [{ remediation: 'acknowledge', target: bare.object, release: 'v2.6.0' }],
+        bare,
+        b,
+        'cp-2'
+      )
+    ).toEqual({ applied: [], accepted: true });
   });
 });

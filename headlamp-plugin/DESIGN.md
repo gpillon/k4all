@@ -1,6 +1,6 @@
 # k4all Headlamp plugin: design
 
-Status: built and unit-tested (682 tests), not yet run against a live
+Status: built and unit-tested (689 tests), not yet run against a live
 cluster. Ships from k4all v2.4.0 (k4all-operator v0.5.0, Traefik, Headlamp
 chart 0.46.0, Kubernetes 1.35 and later); plugin 0.2.0 adds the k4all v2.7.0
 pages (k4all-operator v0.6.0, section 3.8-3.10); plugin 0.3.0 adds upgrade
@@ -620,7 +620,13 @@ capability none of this is shown and nothing new is written: the page is
   upgrade order: Blocks first, Disrupts, Info folded, the `truncated`
   count. Each option shows its catalog name, its risk (None / Downtime),
   its mode (auto: k4all does it by itself; off: reported only) and its
-  summary. In the start review, Blocks take a radio (one fix, "fix it
+  summary. Only options whose action changes an object are fixes; the
+  catalog's other actions change nothing (k4all-operator's `Changes()`):
+  `acknowledge` (Acknowledge) is the finding's Accept, and
+  `ceph-wait-health` (WaitFor) is a gate, shown as "k4all waits: wait for
+  Ceph to be healthy", never applied, approved or chosen as a safe fix,
+  whatever mode the operator writes on it (the API needs one); its Accept
+  lets one node go on a warning. In the start review, Blocks take a radio (one fix, "fix it
   myself", or "go on") and Disrupts checkboxes (fixes, "accept");
   **Approve all safe fixes** ticks every fix with `risk: None`, the first
   one for a finding that blocks, never "go on". The choices become
@@ -1245,7 +1251,7 @@ npm ci
 npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
 ```
 
-Tests: 682 (vitest, jsdom). NFS (0.3.0) adds model tests for the CRD's
+Tests: 689 (vitest, jsdom). NFS (0.3.0) adds model tests for the CRD's
 entry rules (names, server and share, mount options, `subDir` variables,
 one default for VMs), the form (defaults written for a new entry, only the
 changed fields on an edit), every probe result and its text, the nfs-probe

@@ -21,6 +21,7 @@ import {
 } from '../../api/hooks';
 import {
   barePodFinding,
+  cephNotHealthyFinding,
   clusterConfigV270,
   clusterUpgradeBlocked,
   clusterUpgradeInProgress,
@@ -593,3 +594,79 @@ describe('UpgradesPage', { timeout: 20000 }, () => {
     expect(writeButtons()).toEqual([]);
   });
 });
+
+describe(
+  'the Ceph health gate is no fix (ceph-wait-health, action WaitFor)',
+  { timeout: 20000 },
+  () => {
+    it('a live blocker shows what k4all waits for, with no Apply fix, and an Accept for the node', () => {
+      const cu = clusterUpgradeBlocked();
+      cu.status!.nodes![1].reason = 'DrainBlocked';
+      cu.status!.nodes![1].blockers = [cephNotHealthyFinding()];
+      const flow = flowStub();
+      render(
+        <UpgradeProgressPanel
+          cu={cu}
+          view={upgradeView(cu)}
+          nodes={nodes()}
+          flow={flow}
+          canPatch
+          now={NOW}
+          readiness
+        />
+      );
+      const held = screen.getByRole('region', { name: 'What holds cp-2' });
+      const note = within(held).getByRole('note', { name: 'k4all waits: ceph-wait-health' });
+      expect(note.textContent).toMatch(/wait for ceph to be healthy/);
+      expect(note.textContent).toMatch(/never forced/);
+      // no fix line: no mode, no risk, no Apply fix
+      expect(within(held).queryByRole('button', { name: /^Apply fix/ })).toBeNull();
+      expect(within(held).queryByText('ask')).toBeNull();
+      expect(within(held).queryByText('no downtime')).toBeNull();
+      fireEvent.click(
+        within(held).getByRole('button', { name: 'Accept CephCluster rook-ceph/rook-ceph on cp-2' })
+      );
+      const dialog = screen.getByRole('dialog', { name: 'Go on without a fix?' });
+      expect(within(dialog).getByText(/never on HEALTH_ERR/)).toBeTruthy();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Accept and drain' }));
+      expect(flow.approve).toHaveBeenCalledWith({
+        remediation: 'ceph-wait-health',
+        target: cephNotHealthyFinding().object,
+        decision: 'Accept',
+        node: 'cp-2',
+      });
+    });
+
+    it('a viewer sees the gate and no button', () => {
+      render(
+        <FindingView finding={cephNotHealthyFinding()} node="cp-2" controls={{ kind: 'view' }} />
+      );
+      expect(screen.getByRole('note', { name: 'k4all waits: ceph-wait-health' })).toBeTruthy();
+      expect(writeButtons()).toEqual([]);
+    });
+
+    it('the start review neither offers it as a fix nor approves it as a safe one', () => {
+      const cu = clusterUpgradeWithReadiness();
+      cu.status!.readiness!.nodes![1].findings!.unshift(cephNotHealthyFinding());
+      const flow = startReview(cu, { kind: 'start', target: 'v2.7.0' });
+      render(
+        <UpgradeReviewDialog flow={flow} nodes={nodes()} nodeConfigs={[]} readiness now={NOW} />
+      );
+      const answer = screen.getByRole('radiogroup', {
+        name: 'Answer for CephCluster rook-ceph/rook-ceph on cp-2',
+      });
+      expect(
+        within(answer)
+          .getAllByRole('radio')
+          .map(r => r.closest('label')?.textContent)
+      ).toEqual([
+        'Fix it myself',
+        'Go on: drain this node without waiting for Ceph: only on a warning, never on HEALTH_ERR',
+      ]);
+      fireEvent.click(screen.getByRole('button', { name: 'Approve all safe fixes' }));
+      expect(
+        (within(answer).getByRole('radio', { name: 'Fix it myself' }) as HTMLInputElement).checked
+      ).toBe(true);
+    });
+  }
+);
