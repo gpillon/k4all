@@ -52,23 +52,45 @@ Add the following to your kickstart file:
 | `--firewalld` | flag | off | Enable firewalld (the CNI's ports open once the CNI runs on the node: `k4all-cni-firewalld`) |
 
 The JSON body allows fine-grained configuration that will be merged with defaults.
-It takes every field of the ClusterConfig (from k4all v2.7.0:
-`features.virt.kubevirt`, `features.virt.hangar`, `features.virt.metadata`,
-`features.rook`, `nodes`), checked at install as the ClusterConfig CRD checks
-it: an unknown field, a wrong type, a value out of its range or enum, or a
-broken rule (a gate both on and off, the static CPU manager without
-`reservedSystemCPUs`, a hugepage size other than `1Gi`/`2Mi`) stops the
-install with the field in the message, instead of leaving the node with a
-ClusterConfig its first boot cannot apply. Rook's disks and small-cluster
-policy belong in the same body that turns Rook on: k4all creates the Ceph
-cluster once, right after Rook is installed.
+It takes every field of the ClusterConfig of the k4all-operator the release
+ships (from k4all v2.7.0: `features.virt.kubevirt`, `features.virt.hangar`,
+`features.virt.metadata`, `features.rook`, `nodes`; from v2.7.2:
+`features.rook.storage.nodes`, `features.rook.csi`, `features.rook.monitoring`,
+`features.rook.filesystem`, `features.nfs`, `storage.defaultClass`,
+`features.virt.hangar.guestBridge`, `upgrades.remediations`, and the Cilium
+options `networking.cni.cilium`), checked at install as the ClusterConfig CRD
+checks it: an unknown field, a wrong type, a value out of its range, enum or
+pattern, or a broken rule (a gate both on and off, the static CPU manager
+without `reservedSystemCPUs`, a hugepage size other than `1Gi`/`2Mi`, both
+`deviceFilter` and `nodes`, a refused NFS mount option) stops the install
+with the field in the message, instead of leaving the node with a
+ClusterConfig its first boot cannot apply. Two fields of the CRD are refused
+at install: `ingress.nginx` (deprecated: set `ingress.traefik`) and
+`nodes.rollout.approvals` (answers to a running rollout: a kickstart sets the
+modes, `upgrades.remediations`). Rook's disks and small-cluster policy belong
+in the same body that turns Rook on: k4all creates the Ceph cluster once,
+right after Rook is installed. In a YAML body, quote a remediation mode
+`"off"`, an NFS version and mount permissions: unquoted, they read as a
+boolean or a number.
+
+`tests/test_clusterconfig_crd.py` checks the installer's fields and rules
+against the ClusterConfig CRD in `tests/fixtures/`, and fails when the release
+manifest pins a newer k4all-operator than that CRD's: copy the new CRD there
+with the pin.
 
 ```kickstart
 %addon com_k4all_installer --role=bootstrap --cni=cilium --virt
 {
   "features": {
     "virt": { "enabled": true, "hangar": { "nodeAgent": true } },
-    "rook": { "enabled": true, "storage": { "deviceFilter": "^sdb$" } }
+    "rook": {
+      "enabled": true,
+      "storage": {
+        "nodes": [
+          { "name": "node-a", "devices": [ { "name": "/dev/vg_data/ceph0" } ] }
+        ]
+      }
+    }
   },
   "nodes": {
     "kubelet": { "cpuManagerPolicy": "static", "reservedSystemCPUs": "0-1" },
