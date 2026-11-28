@@ -16,12 +16,16 @@ disk (the first fixed disk of at least 10 GiB). Back up your data first.**
 - Kubernetes (kubeadm) with CRI-O
 - Calico or Cilium as CNI, plus Multus and the OVS CNI (optional)
 - TopoLVM for persistent volumes on the `vg_data` volume group
+- Rook/Ceph (optional, see [docs/rook.md](docs/rook.md)) and StorageClasses on
+  your NFS servers (optional, see [docs/nfs.md](docs/nfs.md))
 - Traefik as ingress controller (it replaced ingress-nginx in v2.4.0), MetalLB,
   cert-manager
 - Headlamp dashboard and metrics-server
 - HA control plane with kube-vip or keepalived (optional)
 - KubeVirt with [Hangar](https://github.com/kalik1/hangar), a virtual machine
-  console in the dashboard (optional; it replaced kubevirt-manager in v2.7.0)
+  console in the dashboard (optional; it replaced kubevirt-manager in v2.7.0),
+  with its guest bridge for the VMs' guest agent and files
+  ([docs/guest-bridge.md](docs/guest-bridge.md))
 - ArgoCD (optional)
 - Image-based upgrades with `k4all-upgrade`
 

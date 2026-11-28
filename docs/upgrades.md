@@ -67,7 +67,8 @@ The 2.x upgrade path:
 | v2.6.7 | patch with a ReleaseManifest sync: before the reboot each pod gets its own grace period (at most `podStopMaxSeconds`, 300 s), so VMs shut down cleanly on single-node clusters (#98); pods that declare no controller are named before anything changes: a CLI hop stops in PREFLIGHT, and k4all-operator v0.5.8's ClusterUpgrade waits instead of deleting them (#99); both protect the hops that start from v2.6.7 |
 | v2.7.0 | ReleaseManifest sync: k4all-operator v0.6.0 and the ClusterConfig settings for node settings (#60), KubeVirt gates and the VM state StorageClass, the metadata service and optional Rook/Ceph; Hangar replaces kubevirt-manager (what is still in use stays), Cairn for Ceph, the k4all addon 0.2.0 settings pages; new Cilium clusters take their pool from `podNetwork`, and `PodNetworkOverlap` reports an overlap (#72); every new field is optional, so the hop changes no setting (Kubernetes unchanged) |
 | v2.7.1 | patch with a ReleaseManifest sync: k4all-operator v0.6.1: virt-operator no longer rolls out twice at each KubeVirt apply (k4all-operator#44), the empty image catalog CRD kubevirt-manager's removal left is deleted (k4all-operator#45), Rook and snapshot-controller uninstalls are no longer refused with "cannot tell" when a CRD is gone (k4all-operator#47), Cilium keeps its API server address without kube-proxy, and the first upgrade of a Helm release k4all did not write last is held instead of dropping that release's values (`ValuesDropRefused`, #114); the k4all addon 0.2.1 says on the Node settings page when dedicated CPUs for VMs lack KubeVirt's `CPUManager` gate (#111); `k4all-upgrade status` no longer calls a newer release a rollback (#112) |
-| v2.7.x | patches: the cluster components made ready for Kubernetes 1.37, one at a time; v2.7.2 is upgrade readiness and remediations (k4all-operator v0.7.0) |
+| v2.7.2 | patch with a ReleaseManifest sync, additive CRD changes only: Kubernetes 1.36.7, the first patch whose hops run kubeadm (#132); k4all-operator v0.7.0: upgrade readiness (a report before every drain, the blockers of each node, fixes k4all applies with your approval and puts back afterwards, see [Before you upgrade](#before-you-upgrade-from-v272)), NFS StorageClasses ([nfs.md](nfs.md)) and the default StorageClass, Rook OSDs on named devices and logical volumes, the cephcsi build for CPUs below x86-64-v3, the crash collector, opt-in monitoring, CephFS and the `.mgr` pool of small clusters ([rook.md](rook.md)), the OVS bridge of a node that already has one (#116); Hangar 0.2.0 with its guest bridge ([guest-bridge.md](guest-bridge.md)), Cairn 0.1.2, the k4all addon 0.3.0; the preflight checks the thin pool (`maxThinPoolPercent`) and reads the operator's `drain-readiness` |
+| v2.7.x | patches: the cluster components made ready for Kubernetes 1.37, one at a time |
 | v2.8.0 | Kubernetes 1.37 and CRI-O 1.37 |
 
 Declarative `kubeadm init` and `join` (unattended join) come when they are
@@ -180,6 +181,8 @@ filesystems down. The preflight reads the pool's data and metadata use
 the pool and both numbers. Free space in the pool (`fstrim --all`, which
 `fstrim.timer` runs weekly from v2.7.2) or extend it (`lvextend`), then
 `k4all-upgrade clear-hold && k4all-upgrade resume`. `100` turns the check off.
+To see the pools, run `sudo lvs -a -o vg_name,lv_name,lv_attr,pool_lv,data_percent,metadata_percent`:
+a thin pool's attributes start with `t`, a thin LV's with `V`.
 A value that is not a number above 0 and at most 100 stops every command until
 it is fixed. Hops that start from v2.7.2 run the check; the hop into v2.7.2
 runs the preflight of the release it starts from.
@@ -506,20 +509,11 @@ the cluster a replica on another node (`instances: 2`) before the hop. Then
 `sudo k4all-upgrade clear-hold && sudo k4all-upgrade resume` on the node, or
 wait for the ClusterUpgrade to go on by itself.
 
-**The fixes the k4all-operator may apply (from v2.7.2).** For a finding
-that stops a drain the operator offers fixes (remediations), which it puts
-back once the node is done; their modes are in the ClusterConfig, set from
-the k4all addon (Settings → Upgrades) or by hand. In YAML, quote `"off"`:
-unquoted, YAML reads `off` as the boolean false, and the API server refuses
-it.
-
-```yaml
-spec:
-  upgrades:
-    remediations:
-      vm-migrate-first: auto
-      pdb-relax-for-node: "off"
-```
+**The fixes the k4all-operator may apply (from v2.7.2).** In a
+ClusterUpgrade the operator can make the change above for you, with your
+approval, and put it back once the node is done: `cnpg-disable-pdb` and
+`cnpg-maintenance-window` are the two patches above, and `cnpg-add-replica`
+the second instance. See [Before you upgrade](#before-you-upgrade-from-v272).
 
 ### Pods that declare no controller
 
@@ -767,7 +761,7 @@ v2.7.2 `x86-64-level` on x86_64 nodes). The agent reads the node's own Node obje
 | `upgrade-reason` | node | next to `HOLD`: `TargetRejected` (the target is not a legal hop) or `RollbackRebooted` (the node rolled back); absent for any other HOLD |
 | `upgrade-done` | node | the target, once its hop is committed; removed when the operator removes `upgrade-target` |
 | `upgrade-in-progress` | node | the pause gate, as before |
-| `drain-readiness` (from v2.7.2) | operator | the operator's readiness verdict for this node (JSON: counts and the first findings), at each of its checks; `k4all-upgrade` reads it (see [Drains that never end](#drains-that-never-end)) |
+| `drain-readiness` (from v2.7.2) | operator | the operator's readiness verdict for this node: JSON, at most 2 KiB, `{"v":1,"at":…,"release":…,"blocks":N,"disrupts":N,"first":[…]}`, with up to 3 findings, those that block first. A check writes it when the verdict changes or the value is more than 10 minutes old, and checks run at most 30 minutes apart while a release is available or an upgrade runs. `k4all-upgrade` reads it (see [Drains that never end](#drains-that-never-end)) and never writes it |
 | `x86-64-level` (from v2.7.2) | node | x86_64 nodes only: the CPU's x86-64 level, `v1` to `v4`: the highest one glibc's loader reports supported (`/lib64/ld-linux-x86-64.so.2 --help`), else what the flags of `/proc/cpuinfo` add up to; found once per boot (`/run/k4all/x86-64-level`). The operator picks the cephcsi build for CPUs below x86-64-v3 from it (#121). Absent on aarch64, on nodes that run an older release, and when the node cannot tell |
 
 When `upgrade-target` names a newer release, the agent runs that hop in any
@@ -815,10 +809,326 @@ The operator evicts itself once per drain. It does so only when another node
 is Ready and schedulable, and never a pod put back on the node after the
 drain started. A single node is not drained, so nothing changes there.
 
-The node-settings rollout (next section) and a ClusterUpgrade never change two
+The node-settings rollout (see [Node settings](#node-settings-from-v270)) and a ClusterUpgrade never change two
 nodes at once. A ClusterUpgrade cordons no node while a node is in its
 node-settings step, and a node-settings step does not start during a
 ClusterUpgrade.
+
+## Before you upgrade (from v2.7.2)
+
+From k4all v2.7.2 (k4all-operator v0.7.0) the operator checks what each
+node's drain and reboot would do, before it drains the node. For what would
+stop the drain or take a workload down, it offers fixes: it applies them
+with your approval, keeps a record on the object it changed, and puts them
+back once the node is done. The k4all addon shows the check and takes the
+answers (*Before you upgrade* on its Upgrades page, see
+[headlamp-plugin.md](headlamp-plugin.md#before-you-upgrade-from-v272)).
+This section is the same thing in the API, for kubectl.
+
+It works for a ClusterUpgrade, and with approvals of its own for the
+node-settings rollout (below). A hop that `k4all-upgrade` drives itself
+reads the operator's verdict but applies no fix (see
+[Drains that never end](#drains-that-never-end)).
+
+### The readiness report
+
+The operator checks:
+
+- every 30 minutes while a release is available or an upgrade runs;
+- before each node's cordon, with dry-run evictions of that node's pods;
+- when asked, with dry-run evictions of every node's pods. **Check again**
+  in the addon does the same as:
+
+  ```bash
+  kubectl annotate clusterupgrade k4all k4all.magesgate.com/check-readiness=now --overwrite
+  ```
+
+  The operator removes the annotation once the check ran.
+
+A dry-run eviction asks the API server whether the eviction would pass (the
+PodDisruptionBudgets, KubeVirt's webhook) and evicts nothing: every pod keeps
+running, with the same UID. A single node is never sent one, and never held:
+it is not drained.
+
+The report is `status.readiness` of the ClusterUpgrade `k4all`, replaced at
+each check:
+
+```bash
+kubectl get clusterupgrade k4all -o jsonpath='{.status.readiness}' | jq
+```
+
+- `checkedAt`, `release` (the target, else the release available), `hops`,
+  and `dryRun` (whether evictions were tried);
+- `message`: the headline, for example `1 thing will stop the upgrade, 10
+  VMs will shut down, 7 until their node is back`;
+- `summary`: `blocks`, `disrupts`, `info`, `vmShutdowns` and
+  `vmsDownUntilNodeBack`;
+- `cluster`: the findings about the whole cluster, such as Ceph's health;
+- `nodes`: each node in upgrade order, with its `summary`, its `findings`
+  and `truncated`, the number of findings left out.
+
+Each finding has a `severity`, a `kind`, the `object` it is about, a
+`message`, and the fixes it offers (`remediations`: id, target, mode, risk).
+
+| Severity | Meaning | Kinds |
+|---|---|---|
+| **Blocks** | the drain cannot end without a change: the node is not cordoned | `PDBNeverAllows`, `PDBExhausted`, `CNPGSingleInstance`, `VMNotMigratable`, `BarePod`, `CephNotHealthy` (it holds every node), `NodeNotReady`; while a node drains, `EvictionRefused`; `RemediationFailed` |
+| **Disrupts** | a workload goes down for the reboot, shuts down, or waits for its node | `VMShutdown`, `NodeBoundVolume`, `PinnedToNode`, `NoRoomElsewhere`, `Capacity`, `SingleNodeShortStop`, `CephBelowMinSize`, `CephNoRedundancy` |
+| **Info** | it moves with at most a restart, or is worth knowing | `PDBSequential`, `CNPGSwitchover`, `VMLiveMigrates`, `AllReplicasHere`, `EmptyDir`, `StopsAtReboot`, `OperatorHere`, `CephHealthy`, `CephDaemonsHere`, `RookOSDBudget`, `PDBShort` |
+
+`Capacity` is Info when what moves fits, but takes more than 80 % of what
+the other nodes have free. `SingleNodeShortStop` is Disrupts for a pod whose
+stop the reboot cuts short (it asks more than `podStopMaxSeconds`), and Info
+otherwise. A node lists at most 50 findings: Info is folded by kind first,
+then left out, then Disrupts. Blocks are never left out. A message is cut at
+256 characters.
+
+**Ceph.** Every node is held while Ceph is not HEALTH_OK. A HEALTH_WARN
+passes when it has only these checks: `RECENT_CRASH` and
+`RECENT_MGR_MODULE_CRASH` (a reboot cannot make them worse), and, on a
+CephCluster k4all created with `features.rook.smallCluster: Allow`,
+`POOL_NO_REDUNDANCY` and `TOO_FEW_OSDS`. HEALTH_ERR always holds. Rook's own
+OSD budgets never block: Rook manages them during a drain.
+
+Each node's part of the report is also on its Node, in the annotation
+`k4all.magesgate.com/drain-readiness`, for `k4all-upgrade`.
+
+### What holds a node
+
+Before each node's cordon the operator looks at that node's findings and
+the cluster's:
+
+| Findings | The node | Then |
+|---|---|---|
+| a Blocks finding with no fix to apply and no Accept | Pending, `DrainBlocked` | checked again at every reconcile, not cordoned |
+| a fix in mode `ask` with no answer | Pending, `WaitingForApproval` | waits for an approval |
+| a Disrupts finding, with `spec.drain.confirmDisruptions: true` and no answer | Pending, `WaitingForApproval` | waits for an approval |
+| a fix in mode `auto`, or approved | Pending, `Remediating` | the fix is applied; once it is ready, the node is checked again and cordoned |
+| nothing that holds | cordoned and drained, as before | |
+
+Info never holds. The blockers of a node are in `status.nodes[].blockers`.
+The ClusterUpgrade's condition `Blocked` is True while a node is held
+(reason `DrainBlocked`, `WaitingForApproval`, `CephNotHealthy` when only
+Ceph holds it, or `RestoreFailed`). `RulesInvalid` is True when one of the
+operator's rules did not compile or failed (`CompileError`,
+`EvaluationError`); such a rule gives no finding. Each new blocker gets a
+Warning Event `DrainBlocked`, on the ClusterUpgrade and on its object.
+
+While a node drains, an eviction the API server refuses becomes a Blocks
+finding `EvictionRefused`, with the fixes of that pod's findings. The drain
+goes on until its timeout, as before. KubeVirt's own refusal of a VM that
+it migrates instead is not a blocker.
+
+### Fixes and their modes
+
+The fixes (remediations) of k4all-operator v0.7.0, in the order they are
+offered: <!-- TODO(OP-06): check the catalog against the merged OP-06 (ids, auto allowed, vm-stop-start and runStrategy Manual) -->
+
+| Id | Offered for | What it does | Put back | Risk | `auto` allowed |
+|---|---|---|---|---|---|
+| `cnpg-disable-pdb` | `CNPGSingleInstance` | sets `spec.enablePDB: false` on the CloudNativePG Cluster: CNPG deletes its budgets, and the drain evicts the primary | `enablePDB` as it was; CNPG makes the budgets again | downtime: until the pod runs again (seconds on network storage, the whole reboot on a volume bound to the node) | yes |
+| `cnpg-maintenance-window` | `CNPGSingleInstance` | sets `spec.nodeMaintenanceWindow: {inProgress: true, reusePVC: true}`: CNPG drops the primary's budget and its self-healing, and the pod waits for its node and volume | `inProgress` as it was | downtime: until the node is back, on network storage too | yes |
+| `cnpg-add-replica` | `CNPGSingleInstance` | sets `spec.instances: 2`; once a replica is Ready on another node, CNPG switches over at the cordon | `instances: 1` after the node is back (CNPG removes the newest instance) | none, but it needs room for a second volume and the replica's catch-up | no |
+| `vm-migrate-first` | `VMShutdown`, when the VM could move live | migrates the VM live to another node before the drain | nothing: the VM stays where it went | none | yes |
+| `vm-stop-start` | `VMShutdown`, `VMNotMigratable`, `SingleNodeShortStop` | stops the VM cleanly before the drain (`runStrategy: Halted`, with its own grace period); not offered for a VM with `runStrategy: Manual` | the old run strategy: the VM starts again on its own node, with its disks and devices | downtime | yes |
+| `pdb-scale-up` | `PDBNeverAllows`, a budget with no owner | one replica more, when one fits on another node and nothing (an HPA, GitOps, an operator) owns the count | the saved count | none | no |
+| `pdb-relax-for-node` | `PDBNeverAllows`, `PDBExhausted`, a budget with no owner | sets the budget's `maxUnavailable` to its pods on the node, for that node's hop | the saved spec | downtime: the budget's guarantee is off for the hop | no |
+| `acknowledge` | `BarePod`, `NodeBoundVolume`, `PinnedToNode`, `NoRoomElsewhere`, and every finding that blocks or disrupts without a fix of its own | nothing: the answer lets the drain go on, and the disruption happens as reported. Pods that declare no controller are deleted by the drain | nothing | the disruption as reported | no |
+| `ceph-wait-health` | `CephNotHealthy` | nothing: no node drains until Ceph passes the check above | nothing | none | built in, no mode |
+
+k4all never deletes a budget, forces an eviction, deletes a pod on a volume
+bound to its node, sets a Ceph flag such as `noout`, or changes a VM's
+eviction strategy. It does not change an object whose owner would undo the
+change: `pdb-scale-up` refuses a workload with an HPA or a controller above
+it, `pdb-relax-for-node` a budget with an owner.
+
+The modes are in the ClusterConfig, `spec.upgrades.remediations`. The addon
+sets them in **Settings → Upgrades**.
+
+```yaml
+spec:
+  upgrades:
+    remediations:
+      cnpg-maintenance-window: auto
+      vm-migrate-first: auto
+      pdb-relax-for-node: "off"
+```
+
+- An id left out is `ask`. Nothing defaults to `auto`.
+- `auto`: applied without asking, for the entries that allow it. On an
+  object that Argo CD or Flux manage, `auto` reads as `ask`, and the fix
+  says so: their sync could undo the change.
+- `ask`: applied once an approval says Apply for that object.
+- `off`: reported only, and never applied, even when approved. A Blocks
+  finding still holds the node until an Accept. A Disrupts finding does not
+  wait, even with `confirmDisruptions`.
+- An unknown id, or `auto` on an entry that does not allow it, reads as
+  `ask`. The ClusterConfig's condition `UnknownRemediation` is then True,
+  with the reason `UnknownId` or `AutoNotAllowed`.
+
+**In YAML, quote `"off"`.** Unquoted, YAML reads `off` as the boolean false,
+and the API server refuses it ("must be of type string"). The addon writes
+JSON and is not affected; the installer's kickstart says to quote it.
+
+The same modes apply to the node-settings rollout (see
+[Node settings](#node-settings-from-v270)).
+
+### Approvals
+
+An approval answers one fix for one object, in the ClusterUpgrade's
+`spec.approvals` (at most 256). The addon writes them (**Apply fix**,
+**Accept**, *Approve all safe fixes* in the start review).
+
+```yaml
+spec:
+  targetRelease: v2.8.0
+  approvals:
+    - remediation: cnpg-maintenance-window
+      target: {group: postgresql.cnpg.io, kind: Cluster, namespace: db, name: app-pg}
+      decision: Apply             # Apply (also when left out) or Accept
+      release: v2.8.0             # must be spec.targetRelease
+    - remediation: acknowledge
+      target: {kind: Pod, namespace: tools, name: debug}
+      decision: Accept
+      node: worker-2              # only this node's drain
+      release: v2.8.0
+```
+
+- An approval counts only while its `release` is `spec.targetRelease`. It
+  never carries over to the next upgrade. It holds for every hop of the path
+  to that release, and the fix is applied and put back per node and per
+  hop. With `node`, it counts only for that node's drain.
+- **Apply** runs the fix. An Apply approval wins over `auto`. Among several
+  fixes in `auto`, the first in the order above runs. One fix per finding,
+  node and hop.
+- **Accept** goes on without a fix. For a Blocks finding the node is
+  cordoned and drained anyway, up to `spec.drain.timeoutMinutes`
+  (`DrainTimeout` if nothing moves). An Accept of `acknowledge` on pods that
+  declare no controller lets the drain delete them.
+- **Ceph:** an Accept of `ceph-wait-health` on the CephCluster, with `node`
+  set, lets that one node go on while Ceph is HEALTH_WARN outside the
+  allowlist. HEALTH_ERR is never accepted.
+- An approval written while the node drains applies at once.
+
+`spec.approvals` is one list: a merge patch replaces it whole, so carry the
+approvals you keep. `kubectl edit clusterupgrade k4all` is the simple way.
+
+`spec.drain.confirmDisruptions: true` makes a node wait for an answer to its
+Disrupts findings too ("Ask also for disruptions" in the addon). Off, the
+default, an unattended upgrade goes through them as reported.
+
+### What k4all changed
+
+k4all keeps the record of a fix on the object it changed, so the record
+survives an operator restart, a new leader and a deleted ClusterUpgrade:
+
+- the label `k4all.magesgate.com/remediated: "true"`;
+- the annotation `k4all.magesgate.com/remediations`: JSON, format `"v":1`,
+  one entry per fix with its `id`, the fix, the node, the hop, when, what it
+  `set` and what it `saved`;
+- the field manager `k4all-remediation`.
+
+The objects a fix can change are CloudNativePG Clusters, VirtualMachines,
+PodDisruptionBudgets, Deployments, StatefulSets and ReplicaSets:
+
+```bash
+kubectl get poddisruptionbudgets,deployments,statefulsets,replicasets -A -l k4all.magesgate.com/remediated=true
+kubectl get clusters.postgresql.cnpg.io -A -l k4all.magesgate.com/remediated=true   # with CloudNativePG
+kubectl get virtualmachines -A -l k4all.magesgate.com/remediated=true               # with KubeVirt
+```
+
+`status.remediations` of the ClusterUpgrade (the addon's *What k4all
+changed*) is rebuilt from those objects at every reconcile. Each record has
+a phase: `Applying`, `Applied`, `Restoring`, `Restored`, `Superseded` or
+`Failed`. Records that are done leave the status when the upgrade ends.
+
+- **Apply.** One patch writes the change, the label and the record
+  together. Then the operator waits up to 10 minutes for the fix to be ready:
+  CNPG removed the primary's budget, the VM stopped, the migration succeeded.
+  A fix that is not ready in time, or that the API server refuses (a 403
+  too), is put back, and a Blocks finding `RemediationFailed` holds the node
+  with the reason. An Accept lets the node go without it;
+  `kubectl annotate clusterupgrade k4all k4all.magesgate.com/retry=now --overwrite`
+  applies it again.
+- **Put back.** Once the node is done with the hop (Ready, uncordoned, on the
+  release), each value k4all set that still has k4all's value gets the saved
+  one back. A value someone changed since is left alone, and the record ends
+  `Superseded`. The record goes, and the label with the last one. The node
+  is Done with reason `Restoring` until the workload is back (the database
+  instance Ready, the VM running), and the next node waits for it.
+  <!-- TODO(OP-06): the wait for the workload to be back starts over after an operator restart (in memory); check the final behaviour -->
+- **Nothing new is applied while something else holds the node**, so that a
+  stopped VM does not stay off while the node waits.
+
+| Event | Records of a node not yet cordoned | Records of the node in its hop |
+|---|---|---|
+| `spec.paused: true` | put back at once | kept; put back once the node is done |
+| `targetRelease` emptied or lowered (stop) | put back at once | kept until the node finishes its hop, then put back |
+| the node fails with `DrainTimeout` | none | kept: the retry drains again; put back at a stop |
+| HOLD on the node after STAGE | none | kept: the hop goes on after `clear-hold && resume` |
+| `clear-hold --abandon` on the node | none | put back when the operator finishes the node |
+| the node does not come back | none | kept: put them back by hand, below |
+| the operator restarts or moves | read back from the objects | read back from the objects |
+
+**For a node that will not come back**, put its records back now, whatever
+the node does (**Put back now** in the addon):
+
+```bash
+kubectl annotate clusterupgrade k4all k4all.magesgate.com/restore=<record id> --overwrite   # or =all
+```
+
+**A failed put-back** (the API server refuses it, or the workload is not back
+in time) marks the record `Failed`, the node `Failed` with reason
+`RestoreFailed`, and the upgrade `Failed`: no other node is cordoned and
+nothing new is applied. Fix the cause, then `k4all.magesgate.com/retry` tries
+it again and `k4all.magesgate.com/restore` forces it.
+
+The ClusterUpgrade and the object get the Events `RemediationApplied`,
+`RemediationRestored`, `RemediationSuperseded` and `RemediationFailed`
+(Warning). The operator's metrics endpoint has `k4all_upgrade_findings`,
+`k4all_upgrade_node_blocked` and `k4all_remediations_active`.
+<!-- TODO(OP-06): check the Event reasons and metric names against the merged OP-06 -->
+
+### A single node
+
+A single node is not drained, so nothing holds it, and the report lists
+what stops at its reboot. An approved `vm-stop-start` stops those VMs
+cleanly before the operator asks the node for its hop, and starts them
+again once the node is done. From v2.6.7 the reboot also gives each pod its
+own grace period, up to `podStopMaxSeconds` (see
+[VMs on a single node](#vms-on-a-single-node)); a clean stop first stays the
+safe way for a VM that needs longer. A single-instance CloudNativePG on a
+single node needs nothing. <!-- TODO(OP-06): single-node vm-stop-start around upgrade-target -->
+
+### The node-settings rollout
+
+The node-settings rollout gets the same check before each node that drains
+(CPU manager, reserved CPUs, topology manager, hugepages, IOMMU; a `maxPods`
+change drains nothing and is not checked), and the same fixes with the same
+modes. Its blockers are in `status.nodes.perNode[].blockers` of the
+ClusterConfig, its records in `status.nodes.remediations`. Its approvals are
+its own, `spec.nodes.rollout.approvals`, bound to the settings they were
+given for instead of a release:
+
+```yaml
+spec:
+  nodes:
+    rollout:
+      approvals:
+        - remediation: pdb-scale-up
+          target: {group: apps, kind: Deployment, namespace: shop, name: api}
+          settingsHash: 3f9c0a1b2c3d4e5f    # status.nodes.settingsHash
+```
+
+An approval for another `settingsHash` is ignored, so it never carries over
+to the next change of `spec.nodes`. Writing approvals does not change the
+hash. The rollout has no `confirmDisruptions`: a Disrupts finding does not
+wait. A node's fixes are put back once it reports the new settings, is Ready
+and is uncordoned. The condition `NodeSettingsRollout` gets the reasons
+`WaitingForApproval`, `Remediating`, `Restoring` and `RestoreFailed`, next
+to `DrainBlocked`. The installer refuses `nodes.rollout.approvals` in a
+kickstart: a new cluster has no rollout to answer.
+<!-- TODO(OP-06): OP-07 (k4all-operator#61) is not merged; check this subsection against it -->
 
 ## Node settings (from v2.7.0)
 
@@ -986,6 +1296,10 @@ Otherwise it is False, and its reason says why:
 | `NodeRefused` | a node's agent refuses the settings |
 | `DrainBlocked` | a budget that allows no disruption, or a pod that declares no controller, keeps a node's drain from ending (the message names them; see [Drains that never end](#drains-that-never-end) and [Pods that declare no controller](#pods-that-declare-no-controller)) |
 | `DrainTimeout` | a drain took longer than the timeout; the node stays cordoned and the drain goes on |
+| `WaitingForApproval` (v2.7.2) | a fix in mode `ask` waits for an approval in `spec.nodes.rollout.approvals` (see [Before you upgrade](#the-node-settings-rollout)) |
+| `Remediating` (v2.7.2) | a fix is applied before the node's drain |
+| `Restoring` (v2.7.2) | the node is done, and what k4all changed for its drain is put back |
+| `RestoreFailed` (v2.7.2) | a put-back failed: the rollout waits for you |
 | `NodesSkipped` | the nodes left are older than v2.7.0 |
 | `KubeletConfigMissing` | there is no `kube-system/kubelet-config` |
 
@@ -1096,6 +1410,18 @@ reached by rollback. The next hop's image keeps the kernel arguments.
     next reboot.
   - The same hold applies to every Helm component whose release was last
     written outside k4all-operator.
+  - From v2.7.2 (k4all-operator v0.7.0) the message names the ClusterConfig
+    field of each value that has one, for example `l2announcements.enabled
+    (the ClusterConfig's networking.cni.cilium.l2announcements)`.
+- From v2.7.2 (k4all-operator v0.7.0) a Cilium value that changes through
+  k4all says when the agents still run the configuration from before. k4all
+  rewrites `cilium-config` and restarts no agent; each agent reads it when
+  it starts. Until every agent has restarted, the component stays Installed,
+  with the message `waiting: N of M Cilium agents run the configuration from
+  before <time>; they take the new one at their next restart (kubectl -n
+  kube-system rollout restart ds/cilium)`, and `cilium-config` gets the
+  Event `CiliumConfigChanged`. The message goes within 5 minutes of the
+  restart. It does not hold a hop.
 - A cluster restored from 1.x keeps its 1.x Headlamp, `Unmanaged` like the
   other components found at the restore, so Headlamp has no k4all section.
   Headlamp keeps no state of its own, so handing it to k4all is safe:
@@ -1287,6 +1613,40 @@ reached by rollback. The next hop's image keeps the kernel arguments.
   kubectl -n rook-ceph patch cephcluster rook-ceph --type merge \
     -p '{"spec":{"cephConfig":{"global":{"osd_pool_default_size":"2"}}}}'
   ```
+
+## Names and ports the components take
+
+A manifest sync creates objects with fixed names, and a few fixed ports.
+An object of yours in the way stops that component. Helm refuses to install
+over an object of the same name that it did not create (`… exists and
+cannot be imported into the current release`), and the API server refuses a
+port that is already allocated. The sync then waits for the component until
+`componentsTimeoutMinutes`; from v2.7.2 `k4all-upgrade status` shows it at
+once, as `Failed:` with the operator's message. Delete or rename your
+object, and the operator tries again.
+
+| Port | Taken by | From |
+|---|---|---|
+| NodePort 32323 | Headlamp's Service `headlamp/headlamp`. A Service of yours on that NodePort, left from 1.x for example, stops Headlamp's Helm step: `provided port is already allocated` | v2.4.0 |
+| host ports 80 and 443 of the control planes | Traefik, when it is the default IngressClass and has no dedicated IP | v2.4.0 |
+| the ingress's dedicated IP (`spec.ingress.traefik.dedicatedIP`) | Traefik's Service, from MetalLB's pool `metallb-system/k4all-ingress-pool`. From v2.7.2 the pool does not auto-assign: only a Service that asks for the address by name gets it | v2.4.0 |
+
+| Kind | Names |
+|---|---|
+| Namespace | the namespace of each component, as the ReleaseManifest lists it: `traefik`, `headlamp`, `hangar-system`, `rook-ceph`, `csi-nfs` (v2.7.2) and the others |
+| StorageClass | `topolvm-provisioner`; with Rook `ceph-rbd`, and `ceph-cephfs` (v2.7.2); one per NFS entry, named after it (v2.7.2) |
+| VolumeSnapshotClass | `ceph-rbd-snapshot`, `ceph-cephfs-snapshot` (v2.7.2), `nfs` (v2.7.2) |
+| IngressClass | `traefik`, and `nginx` for your Ingresses still on that class |
+| Ingress | `headlamp/headlamp`, the dashboard route |
+| ClusterRoleBinding | `k4all-headlamp-admin` (v2.7.2), for the login token's ServiceAccount `headlamp/headlamp-admin` |
+| APIService | `v1alpha1.subresources.hangar.magesgate.com` (v2.7.2, Hangar's guest bridge) |
+| Ceph objects, created once | CephCluster `rook-ceph/rook-ceph`, CephBlockPools `vm-pool` and `builtin-mgr` (v2.7.2), CephFilesystem `cephfs` (v2.7.2), PrometheusRule `k4all-ceph-alerts` (v2.7.2), and the ConfigMaps `k4all-rook-seeds` and `k4all-cephcsi-*` (v2.7.2), all in `rook-ceph` |
+
+Some components look before they take a name, and leave yours alone. A
+CephCluster that existed before k4all turned Rook on keeps its settings and
+its own Ceph image. An NFS entry whose StorageClass name
+belongs to a class k4all did not make is skipped, and the component's
+message says so.
 
 ## Ingress: Traefik (v2.4.0)
 

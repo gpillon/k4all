@@ -162,7 +162,8 @@ upgrade from kubectl meanwhile: `kubectl get clusterupgrade k4all -w`,
 
 "Ask also for disruptions" in the upgrade settings makes a node wait for an
 answer to what would only disrupt too; off (the default), an unattended
-upgrade goes through them as reported.
+upgrade goes through them as reported. The same in the API, for kubectl:
+[Before you upgrade](upgrades.md#before-you-upgrade-from-v272).
 
 ### When a node gets stuck
 
@@ -223,7 +224,7 @@ to it):
 - **Hangar guest bridge** (from v2.7.2): the API behind Hangar's Guest and
   Files tabs, one pod per node; on by default with Virtualization. When its
   APIService has been unavailable for more than 10 minutes the row says
-  so, as k4all-operator reports it.
+  so, as k4all-operator reports it. See [guest-bridge.md](guest-bridge.md).
 - **Metadata service** (`#metadata`): VMs reach `169.254.169.254` (OpenStack
   and EC2 formats) for their instance metadata, the SSH keys of their
   `accessCredentials` and ServiceAccount tokens; the user-data served is the
@@ -317,6 +318,7 @@ Turning Rook off is refused while a Ceph cluster exists; the page shows the
 reason and the steps (move or delete what lives on Ceph in Cairn, then
 delete the CephCluster). k4all never wipes disks: before turning Rook on
 again, wipe `/var/lib/rook` on every node and the disks the OSDs used.
+More in [rook.md](rook.md).
 
 ### NFS servers (v2.7.2)
 
@@ -344,7 +346,7 @@ controller.
   needs), the server sends user names (set its NFSv4 ownership to numeric
   IDs), root is squashed (turn root squash off for the cluster's nodes), the
   server exports SELinux labels (use NFS 4.1), or the server does not answer
-  on port 2049. See `docs/nfs.md` for the server side. A probe runs when an
+  on port 2049. See [nfs.md](nfs.md) for the server side. A probe runs when an
   entry is added or changed; **Probe now** runs it again, for example after
   you fixed the server (an unreachable server is not tried again by
   itself).
