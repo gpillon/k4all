@@ -175,7 +175,7 @@ export function UpgradesSection(props: SectionProps) {
                       </Tooltip>
                     ) : !row.entry.hasMode ? (
                       <Typography variant="body2" color="text.secondary">
-                        built in, no mode
+                        built in, no mode: k4all waits, never forces it
                       </Typography>
                     ) : (
                       <Stack spacing={0.5}>
@@ -188,6 +188,12 @@ export function UpgradesSection(props: SectionProps) {
                           <Typography variant="caption" color="text.secondary">
                             <Icon icon="mdi:lock-outline" width={12} height={12} /> auto not
                             allowed: {row.entry.autoRefusal}
+                          </Typography>
+                        )}
+                        {row.entry.action === 'answer' && (
+                          <Typography variant="caption" color="text.secondary">
+                            An answer, not a change: in ask, a disruption it answers waits for you
+                            when the upgrade asks also for disruptions; off, it does not wait.
                           </Typography>
                         )}
                         {row.autoRefused && (

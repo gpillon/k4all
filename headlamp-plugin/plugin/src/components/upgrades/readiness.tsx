@@ -57,11 +57,13 @@ import {
   findingChoices,
   findingKey,
   FOLLOW_COMMANDS,
+  isGate,
   MODE_TEXT,
   NodeCard,
   ReadinessView,
   RECORD_PHASE,
   refText,
+  remediationAction,
   remediationTitle,
   sameRef,
   Selection,
@@ -241,15 +243,20 @@ function AcceptConfirm(props: {
   onClose: () => void;
   onAccept: () => void;
 }) {
-  const bare =
-    findingChoices(props.finding).accept?.remediation === ACKNOWLEDGE &&
-    props.finding.kind === 'BarePod';
+  const acceptOn = findingChoices(props.finding).accept?.remediation;
+  const bare = acceptOn === ACKNOWLEDGE && props.finding.kind === 'BarePod';
+  const gate = acceptOn && isGate(acceptOn) ? catalogEntry(acceptOn) : undefined;
   return (
     <Dialog open={props.open} onClose={props.onClose} maxWidth="sm" fullWidth>
       <DialogTitle>Go on without a fix?</DialogTitle>
       <DialogContent dividers>
         <Stack spacing={1.5}>
-          {bare ? (
+          {gate ? (
+            <Typography>
+              <Mono>{props.node}</Mono> is cordoned and drained without waiting: {gate.title} is
+              skipped for this node. {gate.acceptText ? `${upperFirst(gate.acceptText)}.` : ''}
+            </Typography>
+          ) : bare ? (
             <Typography>
               <Mono>{props.node}</Mono> is cordoned and drained: the drain deletes{' '}
               {refText(props.finding.object)}, and nothing recreates it.
@@ -274,6 +281,54 @@ function AcceptConfirm(props: {
       </DialogActions>
     </Dialog>
   );
+}
+
+function upperFirst(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** A gate of a finding (ceph-wait-health): what k4all waits for, never a fix to approve. */
+function GateLine(props: { option: RemediationOption }) {
+  const o = props.option;
+  const entry = catalogEntry(o.remediation);
+  return (
+    <Stack
+      direction="row"
+      spacing={1}
+      alignItems="flex-start"
+      sx={{ py: 0.5, color: 'text.secondary' }}
+      role="note"
+      aria-label={`k4all waits: ${o.remediation}`}
+    >
+      <Icon icon="mdi:timer-sand" width={18} height={18} />
+      <Typography variant="body2">
+        <b>k4all waits:</b> {entry?.title.toLowerCase() ?? o.remediation}
+        {o.summary ? ` (${o.summary})` : ''}. Nothing to apply: it is never forced.
+      </Typography>
+    </Stack>
+  );
+}
+
+/** The label of a finding's Accept, by what it is written for. */
+function acceptLabel(f: Finding, select: boolean): string {
+  const on = findingChoices(f).accept?.remediation;
+  const gate = on && isGate(on) ? catalogEntry(on) : undefined;
+  if (gate) {
+    return select
+      ? `Go on: ${gate.acceptText ?? 'drain this node without waiting'}`
+      : gate.acceptText ?? 'drain this node without waiting';
+  }
+  if (f.severity === 'Blocks') {
+    if (f.kind === 'BarePod') {
+      return select ? 'Go on: the drain deletes it' : 'go on: the drain deletes it';
+    }
+    return select
+      ? 'Go on: drain anyway, up to the drain timeout'
+      : 'go on without a fix: the node is drained anyway';
+  }
+  return select
+    ? 'Accept: the disruption happens as reported'
+    : 'go on: the disruption happens as reported';
 }
 
 function SelectControls(props: {
@@ -322,11 +377,7 @@ function SelectControls(props: {
           <FormControlLabel
             value="accept"
             control={<Radio size="small" />}
-            label={
-              f.kind === 'BarePod'
-                ? 'Go on: the drain deletes it'
-                : 'Go on: drain anyway, up to the drain timeout'
-            }
+            label={acceptLabel(f, true)}
           />
         )}
       </RadioGroup>
@@ -363,7 +414,7 @@ function SelectControls(props: {
               onChange={e => props.onChoice({ apply: [], accept: e.target.checked })}
             />
           }
-          label="Accept: the disruption happens as reported"
+          label={acceptLabel(f, true)}
         />
       )}
     </Stack>
@@ -379,7 +430,9 @@ export function FindingView(props: FindingViewProps) {
     props.binding && node ? findingAnswers(props.approvals, f, props.binding, node) : null;
   const [confirm, setConfirm] = React.useState(false);
   const accept = node ? acceptAnswer(f, node) : null;
-  const options = (f.remediations ?? []).filter(o => o.remediation !== ACKNOWLEDGE);
+  // The fixes: what changes an object. An answer (acknowledge) is the
+  // Accept; a gate (ceph-wait-health) is shown as what k4all waits for.
+  const options = (f.remediations ?? []).filter(o => remediationAction(o.remediation) === 'change');
 
   const actButton = (o: RemediationOption) => {
     if (controls.kind !== 'act') {
@@ -445,6 +498,10 @@ export function FindingView(props: FindingViewProps) {
         </Typography>
       )}
 
+      {choices.gates.map(o => (
+        <GateLine key={o.remediation} option={o} />
+      ))}
+
       {controls.kind === 'select' && answerable(f) ? (
         <Box sx={{ mt: 0.75 }}>
           {[...choices.auto, ...choices.off].map(o => (
@@ -485,11 +542,7 @@ export function FindingView(props: FindingViewProps) {
             Accept
           </Button>
           <Typography variant="caption" color="text.secondary" sx={{ ml: 1 }}>
-            {f.severity === 'Blocks'
-              ? f.kind === 'BarePod'
-                ? 'go on: the drain deletes it'
-                : 'go on without a fix: the node is drained anyway'
-              : 'go on: the disruption happens as reported'}
+            {acceptLabel(f, false)}
           </Typography>
         </Box>
       )}

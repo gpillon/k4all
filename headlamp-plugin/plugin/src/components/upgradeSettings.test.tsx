@@ -67,7 +67,7 @@ describe('Settings → Upgrades', () => {
       'ask (default)'
     );
     // built in, no mode
-    expect(within(table).getByText('built in, no mode')).toBeTruthy();
+    expect(within(table).getByText(/^built in, no mode/)).toBeTruthy();
     expect(screen.queryByRole('combobox', { name: 'Mode of ceph-wait-health' })).toBeNull();
   });
 
