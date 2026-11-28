@@ -20,7 +20,7 @@ from pyanaconda.core.kickstart.addon import AddonData
 
 from com_k4all_installer.constants import (
     VALID_ROLES, VALID_CNI_TYPES, VALID_HA_TYPES,
-    VALID_EMULATION_VALUES, ANY_KEY,
+    VALID_EMULATION_VALUES, ANY_KEY, REFUSED_AT_INSTALL,
     DEFAULT_CLUSTER_CONFIG, DEFAULT_INSTALL_CONFIG,
     JOINING_ROLES, node_cluster_config, cluster_config_schema,
 )
@@ -214,7 +214,19 @@ class K4AllData(AddonData):
             return
         if set(schema) == {ANY_KEY}:
             # Free keys (nodes.hugepages): each value of the one type.
+            for key in config:
+                if not isinstance(key, str):
+                    raise ValueError(
+                        f"ClusterConfig field {'.'.join(path)}: the key {key!r} "
+                        "must be a string: quote it")
             schema = {key: schema[ANY_KEY] for key in config}
+
+        for key in config:
+            dotted = ".".join((*path, str(key)))
+            if dotted in REFUSED_AT_INSTALL:
+                raise ValueError(
+                    f"ClusterConfig field {dotted} cannot be set at install: "
+                    + REFUSED_AT_INSTALL[dotted])
 
         unknown = sorted(set(config) - set(schema))
         if unknown:
@@ -250,13 +262,26 @@ class K4AllData(AddonData):
                     raise ValueError(
                         f"ClusterConfig field {dotted} must be a list"
                     )
-                if not all(isinstance(item, str) for item in value):
+                if isinstance(expected[0], dict):
+                    # A list of mappings of one shape (features.nfs.classes).
+                    for index, item in enumerate(value):
+                        self._normalize_and_validate_cluster_config(
+                            item, expected[0], (*path, f"{key}[{index}]")
+                        )
+                elif not all(isinstance(item, str) for item in value):
                     raise ValueError(
                         f"ClusterConfig field {dotted} must be a list of strings"
                     )
             elif isinstance(expected, str) and not isinstance(value, str):
+                hint = ""
+                if isinstance(value, bool):
+                    # YAML 1.1 (PyYAML): an unquoted off is false, as in
+                    # upgrades.remediations.
+                    hint = " (YAML reads an unquoted on, off, yes or no as a boolean: quote it)"
+                elif isinstance(value, (int, float)):
+                    hint = " (unquoted, it is a number: quote it)"
                 raise ValueError(
-                    f"ClusterConfig field {dotted} must be a string"
+                    f"ClusterConfig field {dotted} must be a string{hint}"
                 )
 
     def _deep_merge(self, base, override):
