@@ -98,6 +98,9 @@ export interface FeatureCardProps extends SectionProps {
 
 type Notice = ComponentNotice & { name: string };
 
+/** Features whose switch says what turning them off does (the operator guards their uninstall). */
+const GUARDED: Feature[] = ['virt', 'rook', 'nfs'];
+
 export function FeatureCard(props: FeatureCardProps) {
   const theme = useTheme();
   const { def, draft, base, update, disabled } = props;
@@ -195,9 +198,9 @@ export function FeatureCard(props: FeatureCardProps) {
         <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
           {def.help}
         </Typography>
-        {(def.key === 'virt' || def.key === 'rook') && wasEnabled && !enabled && (
+        {GUARDED.includes(def.key) && wasEnabled && !enabled && (
           <Alert
-            severity={def.key === 'rook' || props.caps.virtUninstallGuard ? 'warning' : 'error'}
+            severity={def.key !== 'virt' || props.caps.virtUninstallGuard ? 'warning' : 'error'}
             sx={{ mt: 1.5 }}
           >
             {featureOffConsequence(

@@ -13,6 +13,7 @@ import {
   releaseManifest,
   releaseManifestNginx,
   releaseManifestV270,
+  releaseManifestV272,
 } from './fixtures';
 import { setIn } from './objects';
 import { setIngress, setOverride, setTraefik } from './settings';
@@ -334,9 +335,10 @@ describe('reappliedComponents', () => {
     expect(reappliedComponents(base(), base(), components())).toEqual([]);
   });
 
-  // Every component with a hook in the operator's registry (v0.6.0) hashes the
-  // whole settings: CDI and the Rook charts too.
-  it('includes CDI and the Rook charts', () => {
+  // Every component with a hook in the operator's registry (v0.7.0) hashes the
+  // whole settings: CDI, the Rook charts, the snapshot controller and Hangar's
+  // node agent too.
+  it("includes CDI, the Rook charts, the snapshot controller and Hangar's node agent", () => {
     const on = setIn(setIn(base(), ['features', 'virt', 'enabled'], true), ['features', 'rook'], {
       enabled: true,
     });
@@ -345,11 +347,21 @@ describe('reappliedComponents', () => {
       'calico',
       'cdi',
       'ceph-csi-drivers',
+      'hangar-node-agent',
       'headlamp',
       'kubevirt',
       'metallb',
       'rook-ceph',
+      'snapshot-controller',
       'traefik',
     ]);
+  });
+
+  it("includes Hangar's guest bridge (k4all v2.7.2)", () => {
+    const on = setIn(base(), ['features', 'virt', 'enabled'], true);
+    const draft = setIn(on, ['features', 'argocd', 'enabled'], true);
+    expect(reappliedComponents(on, draft, releaseManifestV272().spec!.components!)).toContain(
+      'hangar-guest-bridge'
+    );
   });
 });

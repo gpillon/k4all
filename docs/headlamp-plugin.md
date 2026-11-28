@@ -23,7 +23,7 @@ On a cluster restored from 1.x the Secret is `admin-user`. From v2.7.2,
 | **Settings** | Features (Virtualization, Argo CD, OVS secondary networks), ingress (dedicated IP, default IngressClass, Ingresses still on the nginx class), Cilium options. Install-time settings are shown read-only, with the reason. From v2.7.0 it links the three pages below and warns when Cilium's pod addresses overlap another network (`PodNetworkOverlap`). |
 | **Virtualization** (v2.7.0) | The Virtualization switch and emulation, the KubeVirt feature gates k4all turns on or off, where the VMs' persistent EFI/TPM state lives, Hangar's node agent (and from v2.7.2 its guest bridge), the metadata service. |
 | **Node settings** (v2.7.0) | Max pods, CPU manager, reserved CPUs, topology manager, hugepages, IOMMU, for every node; the plan before saving and the rollout after. |
-| **Storage** (v2.7.0) | Rook/Ceph: turn it on, which disks it takes, what to do below 3 nodes; once created, Cairn manages it. From v2.7.2 also named devices, the Ceph CSI image, the crash collector, monitoring and CephFS. |
+| **Storage** (v2.7.0) | Rook/Ceph: turn it on, which disks it takes, what to do below 3 nodes; once created, Cairn manages it. From v2.7.2 also named devices, the Ceph CSI image, the crash collector, monitoring and CephFS, the NFS servers and the default StorageClass. |
 | **Components** | Every component of the release: state, versions, Helm value overrides that survive upgrades, management (Managed, Unmanaged, Removed), re-apply. Components the release removed (such as ingress-nginx from v2.4.0, kubevirt-manager from v2.7.0) are hidden unless you turn on "Show removed"; kubevirt-manager's page lists what its removal kept because it is still in use. |
 
 The Node page of Headlamp also gets a k4all section: role, release, upgrade
@@ -318,6 +318,54 @@ reason and the steps (move or delete what lives on Ceph in Cairn, then
 delete the CephCluster). k4all never wipes disks: before turning Rook on
 again, wipe `/var/lib/rook` on every node and the disks the OSDs used.
 
+### NFS servers (v2.7.2)
+
+**NFS storage** installs csi-driver-nfs. Each entry of **NFS servers**
+(`#nfs`) becomes a StorageClass named after it, on one export of one
+server: shared (ReadWriteMany) filesystem volumes, on which VMs
+live-migrate; Hangar offers them as shared datastores. Without
+Virtualization or Rook, turning NFS on also installs the snapshot
+controller.
+
+- **Add an NFS server**: a name (the StorageClass's), the server (an
+  address or a name the nodes resolve) and the share (the export path).
+  These three cannot change later: to use another server or export, add a
+  new entry. The other fields show their defaults: NFS 4.1 (4.2 and 4.0
+  break volumes shared by several pods on a server that exports SELinux
+  labels), the folder of each volume (`subDir`), the reclaim policy, what
+  the driver does with a deleted volume's folder, the folder's mode, and
+  whether the class is the default for VM disks (one class at most). Mount
+  options go one per line; `nfsvers=`, `vers=`, Kerberos and `context=` are
+  refused. Changing `subDir`, the reclaim policy, on delete or the mode
+  recreates the StorageClass; changing the version or the options applies
+  to new volumes only.
+- **The probe**: k4all checks each server through its class, from two
+  nodes, and the table says what it found: owners are numeric (what k4all
+  needs), the server sends user names (set its NFSv4 ownership to numeric
+  IDs), root is squashed (turn root squash off for the cluster's nodes), the
+  server exports SELinux labels (use NFS 4.1), or the server does not answer
+  on port 2049. See `docs/nfs.md` for the server side. A probe runs when an
+  entry is added or changed; **Probe now** runs it again, for example after
+  you fixed the server (an unreachable server is not tried again by
+  itself).
+- **Remove**: the volumes of a removed entry keep working, and the table
+  keeps a row for it while they exist; new volumes can no longer use the
+  class. The default class cannot be removed: pick another default first.
+- **Turning NFS off** is refused while volumes of `nfs.csi.k8s.io` exist,
+  from k4all's classes or others; the switch lists them.
+
+k4all owns every field of these StorageClasses and of their Secrets
+`csi-nfs/<name>-mount-options`: change them here, not in another console.
+StorageClasses of `nfs.csi.k8s.io` that k4all did not make are left alone.
+
+**Default storage class** (`#default-class`): the class of the claims that
+name none. Not set, TopoLVM stays the default; pick an NFS server, or
+`ceph-rbd` with Rook. k4all annotates the new default before the old one
+gives it up. The page shows the class that is the default now, says when
+k4all waits for the chosen class to exist, and warns when another
+StorageClass is also marked as the default (Kubernetes then uses the
+newest).
+
 ## Fixes for drains: Settings → Upgrades (v2.7.2)
 
 **Settings → Upgrades** sets the mode of each fix the operator can apply
@@ -332,7 +380,8 @@ settings page lists what holds the rollout's drain with the same fixes.
 
 The Virtualization, Node settings and Storage pages need k4all-operator
 v0.6.0 (k4all v2.7.0); with an older operator they say so and are
-read-only. Switching the CNI (Calico, Cilium) and turning the OVS bridge on
+read-only. The NFS servers and the default StorageClass need k4all-operator
+v0.7.0 (k4all v2.7.2). Switching the CNI (Calico, Cilium) and turning the OVS bridge on
 or off are read-only, marked "coming with k4all-operator v0.8.0". Once the
 cluster runs that operator, the same rows become editable.
 

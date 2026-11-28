@@ -7,6 +7,7 @@ import { Capabilities, CAPABILITY_RELEASE, CAPABILITY_SINCE } from './capabiliti
 import { belongsTo, componentActivation, Feature, FEATURE_LABEL } from './components';
 import { fieldForPath, FIELDS } from './fields';
 import { wantedGates } from './gates';
+import { formatDefaultClass, nfsClassChanges } from './nfs';
 import {
   actionFor,
   changedNodeFields,
@@ -18,7 +19,7 @@ import { dottedPath, getIn, isPlainObject, jsonEqual, Path } from './objects';
 import { catalogEntry, DEFAULT_MODE } from './readiness';
 import { formatLabels, formatStorageNodes } from './rookSettings';
 import { activeIngress, effectiveIngress, INGRESS_LABEL } from './settings';
-import { ClusterConfigSpec, ComponentSpec } from './types';
+import { ClusterConfigSpec, ComponentSpec, NFSClassStatus } from './types';
 
 export type ChangeSeverity = 'info' | 'warning' | 'danger';
 
@@ -77,6 +78,12 @@ const FEATURE_OFF: Record<string, string> = {
     'k4all-operator keeps them installed while a CephCluster exists, and the Storage page says so: ' +
     'delete what lives on Ceph and the CephCluster first (Cairn). k4all never wipes disks: before ' +
     'turning Rook on again, wipe /var/lib/rook and the OSD disks by hand.',
+  nfs:
+    'k4all-operator keeps csi-driver-nfs installed while PersistentVolumes or ' +
+    "VolumeSnapshotContents of nfs.csi.k8s.io exist, k4all's classes or not, and the switch shows " +
+    'them: delete those volumes first. Then it deletes the StorageClasses of the NFS servers, ' +
+    'their Secrets and the VolumeSnapshotClass nfs; the entries stay in the ClusterConfig, and ' +
+    'StorageClasses k4all did not make stay. Nothing on the servers is deleted.',
 };
 
 /**
@@ -171,6 +178,8 @@ const LIVE_DANGER: Record<string, string> = {
 export interface ChangeContext {
   /** What each kubelet field had before k4all wrote it (kube-system/kubelet-config's record). */
   kubeletPrior?: KubeletPrior | null;
+  /** status.features.nfs.classes: the volumes of an NFS class that is removed. */
+  nfsStatuses?: NFSClassStatus[];
 }
 
 export function describeChanges(
@@ -195,6 +204,7 @@ export function describeChanges(
     ['argocd', FIELDS.argocdEnabled.label],
     ['ovsCni', FIELDS.ovsCniEnabled.label],
     ['rook', FEATURE_LABEL.rook],
+    ['nfs', FEATURE_LABEL.nfs],
   ];
   for (const [feature, label] of features) {
     const before = base.features?.[feature]?.enabled === true;
@@ -281,10 +291,14 @@ export function describeChanges(
     if (
       leaf.startsWith('ingress.traefik') ||
       leaf.startsWith('ingress.nginx') ||
-      /^features\.(virt|argocd|ovsCni|rook)\.enabled$/.test(leaf) ||
+      /^features\.(virt|argocd|ovsCni|rook|nfs)\.enabled$/.test(leaf) ||
       /^features\.virt\.kubevirt\.(featureGates|disabledFeatureGates)$/.test(leaf)
     ) {
       continue; // described above
+    }
+    if (leaf === 'features.nfs.classes') {
+      nfsClassChanges(base, draft, ctx.nfsStatuses).forEach(add);
+      continue;
     }
     if (path[0] === 'upgrades' && path[1] === 'remediations' && path.length === 3) {
       add(remediationModeChange(String(path[2]), getIn(base, path), getIn(draft, path)));
@@ -438,6 +452,7 @@ const FIELD_FORMAT: Record<string, (value: unknown) => string> = {
   'features.rook.csi.imageVariant': v => (v === undefined ? 'Auto' : String(v)),
   'features.rook.filesystem.enabled': v =>
     v === true ? 'on' : v === false ? 'off' : 'not set (with a new Ceph cluster)',
+  'storage.defaultClass': formatDefaultClass,
 };
 
 /** Effects of the k4all v2.7.0 fields, by their path; `after` is the new value. */
@@ -591,6 +606,15 @@ const FIELD_EFFECT: Record<string, (after: unknown) => Effect> = {
           consequence: `${CREATION_INPUT} Below 3 nodes the cluster has no redundancy.`,
         }
       : { severity: 'info', consequence: CREATION_INPUT },
+  'storage.defaultClass': after => ({
+    severity: 'warning',
+    consequence:
+      `New PersistentVolumeClaims that name no StorageClass get ${formatDefaultClass(after)}. ` +
+      'k4all-operator annotates it as the default first, then removes the old default, so the ' +
+      'cluster is never without one; existing volumes stay where they are. A class that does not ' +
+      'exist yet (ceph-rbd before Rook makes it, an NFS class before NFS is on) leaves the default ' +
+      'where it is until it does.',
+  }),
   'nodes.rollout.paused': after =>
     after === true
       ? {
@@ -636,6 +660,9 @@ export const HOOKED_COMPONENTS = [
   'cdi',
   'ceph-csi-drivers',
   'cilium',
+  'csi-driver-nfs',
+  'hangar-guest-bridge',
+  'hangar-node-agent',
   'headlamp',
   'ingress-nginx',
   'k4all-metadata',
@@ -644,6 +671,7 @@ export const HOOKED_COMPONENTS = [
   'metallb',
   'nmstate',
   'rook-ceph',
+  'snapshot-controller',
   'topolvm',
   'traefik',
 ];

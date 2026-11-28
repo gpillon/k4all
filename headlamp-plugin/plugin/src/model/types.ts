@@ -7,7 +7,8 @@
  * approvals, blockers and records; ClusterUpgrade spec.approvals,
  * status.readiness, status.nodes[].blockers, status.remediations), and
  * features.rook's storage.nodes, csi, monitoring and filesystem,
- * features.virt.hangar.guestBridge.
+ * features.virt.hangar.guestBridge, and NFS StorageClasses
+ * (features.nfs, storage.defaultClass, status.features.nfs; nfs_types.go).
  *
  * Every field is optional: the operator's Go types use omitempty, so a field
  * the user never set is simply missing from the object the API server returns.
@@ -153,6 +154,72 @@ export interface RookConfig {
   filesystem?: { enabled?: boolean };
 }
 
+/** The NFS version of an entry's mounts (operator v0.7.0); absent means 4.1. */
+export type NFSVersion = '4.1' | '4.2' | '4.0';
+
+/**
+ * One entry of features.nfs.classes (operator v0.7.0): a StorageClass of
+ * nfs.csi.k8s.io on one export, named after the entry. server and share
+ * cannot change. Every optional field has no CRD default: absent means the
+ * operator's default (4.1, Delete, delete, "0"; subDir: one folder per
+ * volume named after its PersistentVolume).
+ */
+export interface NFSClass {
+  name: string;
+  server: string;
+  share: string;
+  nfsVersion?: NFSVersion | string;
+  /** One option per item, after nfsvers= and hard. */
+  mountOptions?: string[];
+  subDir?: string;
+  reclaimPolicy?: 'Delete' | 'Retain' | string;
+  onDelete?: 'delete' | 'retain' | 'archive' | string;
+  /** Octal, "0" leaves the folder as the server creates it. */
+  mountPermissions?: string;
+  defaultForVMs?: boolean;
+  /** "" (CDI's choice), copy or csi-clone. */
+  cloneStrategy?: '' | 'copy' | 'csi-clone' | string;
+}
+
+/** features.nfs (operator v0.7.0): csi-driver-nfs and one StorageClass per entry. */
+export interface NFSConfig {
+  enabled?: boolean;
+  classes?: NFSClass[];
+}
+
+/** spec.storage (operator v0.7.0). */
+export interface StorageConfig {
+  /** topolvm-provisioner, ceph-rbd or an NFS entry's name; absent or "": TopoLVM. */
+  defaultClass?: string;
+}
+
+/** status.features.nfs.classes[].probe.owners. */
+export type NFSOwners = 'numeric' | 'names' | 'squashed' | 'broken';
+
+/**
+ * The last probe of an NFS class (operator v0.7.0). While it runs, owners
+ * is empty, at is when it started and message starts with "probe running: ".
+ */
+export interface NFSProbeStatus {
+  reachable?: boolean;
+  owners?: NFSOwners | string;
+  labeledNFS?: boolean;
+  at?: string;
+  message?: string;
+}
+
+export interface NFSClassStatus {
+  name: string;
+  /** "" while there is none (not made yet, or skipped: a class of that name k4all did not make). */
+  storageClass?: string;
+  /** false: removed from spec, and its PersistentVolumes still exist. */
+  inSpec?: boolean;
+  persistentVolumes?: number;
+  /** Of those, the ones made with other mount options than the class has now. */
+  persistentVolumesOtherOptions?: number;
+  probe?: NFSProbeStatus;
+}
+
 export type CPUManagerPolicy = 'none' | 'static';
 export type TopologyManagerPolicy = 'none' | 'best-effort' | 'restricted' | 'single-numa-node';
 export type TopologyManagerScope = 'container' | 'pod';
@@ -208,6 +275,8 @@ export interface ClusterConfigSpec {
     argocd?: { enabled?: boolean };
     ovsCni?: { enabled?: boolean };
     ovsBridge?: { enabled?: boolean };
+    /** A pointer in Go: absent on clusters without NFS (operator v0.7.0). */
+    nfs?: NFSConfig;
   };
   cluster?: {
     apiEndPointUseHostName?: boolean;
@@ -232,6 +301,8 @@ export interface ClusterConfigSpec {
   nodes?: NodesConfig;
   /** Remediation modes of the drains (operator v0.7.0). */
   upgrades?: UpgradesConfig;
+  /** The default StorageClass (operator v0.7.0); absent: TopoLVM stays the default. */
+  storage?: StorageConfig;
 }
 
 /** status.nodes.rollout.phase values. */
@@ -293,6 +364,22 @@ export const NODE_SETTINGS_MESSAGE_ANNOTATION = 'k4all.magesgate.com/node-settin
  */
 export const NODE_SETTINGS_RECORD_ANNOTATION = 'k4all.magesgate.com/node-settings';
 
+/**
+ * On the ClusterConfig: NFS entry names, comma-separated, to probe again
+ * (operator v0.7.0). The operator removes it once those probes started.
+ */
+export const NFS_PROBE_ANNOTATION = 'k4all.magesgate.com/nfs-probe';
+/**
+ * On the StorageClass and the Secret csi-nfs/<entry>-mount-options k4all
+ * makes for an entry: the entry's name. With COMPONENT_LABEL set to
+ * csi-driver-nfs it marks them as k4all's (consoles show them read-only).
+ */
+export const NFS_CLASS_ANNOTATION = 'k4all.magesgate.com/nfs-class';
+export const COMPONENT_LABEL = 'k4all.magesgate.com/component';
+/** Kubernetes' default StorageClass annotation, and KubeVirt's for VM disks. */
+export const DEFAULT_CLASS_ANNOTATION = 'storageclass.kubernetes.io/is-default-class';
+export const DEFAULT_VIRT_CLASS_ANNOTATION = 'storageclass.kubevirt.io/is-default-virt-class';
+
 /** The VM template labels of the metadata service opt-in. */
 export const METADATA_OPT_IN_LABEL = 'k4all.magesgate.com/metadata';
 export const METADATA_SERVICE_ACCOUNT_LABEL = 'k4all.magesgate.com/service-account';
@@ -306,6 +393,8 @@ export interface ClusterConfigStatus {
     argocdReady?: boolean;
     ovsCniReady?: boolean;
     ovsBridgeReady?: boolean;
+    /** The NFS classes (operator v0.7.0); absent without NFS. */
+    nfs?: { classes?: NFSClassStatus[] };
   };
   lastReconcileTime?: string;
   /** Rollout of spec.nodes; absent until spec.nodes sets something. */
@@ -745,6 +834,9 @@ export interface StorageClassLike {
   metadata: ObjectMeta;
   provisioner?: string;
   volumeBindingMode?: string;
+  parameters?: Record<string, string>;
+  reclaimPolicy?: string;
+  mountOptions?: string[];
 }
 
 /** The part of a CDI StorageProfile (cdi.kubevirt.io/v1beta1): the access modes a StorageClass offers. */

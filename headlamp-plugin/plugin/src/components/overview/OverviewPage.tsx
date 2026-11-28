@@ -92,6 +92,14 @@ function FeatureLine(props: {
   );
 }
 
+/** "2 NFS servers, default class nas". */
+function nfsNote(classes: { name: string }[], defaultClass: string | undefined): string {
+  const count = `${classes.length} NFS server${classes.length === 1 ? '' : 's'}`;
+  return defaultClass && classes.some(c => c.name === defaultClass)
+    ? `${count}, default class ${defaultClass}`
+    : count;
+}
+
 function FeaturesPanel(props: { cc: ClusterConfigObject; caps: Capabilities }) {
   const history = useHistory();
   const spec = props.cc.spec ?? {};
@@ -135,6 +143,14 @@ function FeaturesPanel(props: { cc: ClusterConfigObject; caps: Capabilities }) {
               : undefined
           }
           console={{ label: 'Cairn, the Ceph console', href: clusterURL(CAIRN_URL) }}
+        />
+      )}
+      {(props.caps.nfs || spec.features?.nfs) && (
+        <FeatureLine
+          icon="mdi:nas"
+          label="NFS storage"
+          enabled={!!spec.features?.nfs?.enabled}
+          note={nfsNote(spec.features?.nfs?.classes ?? [], spec.storage?.defaultClass)}
         />
       )}
       <FeatureLine

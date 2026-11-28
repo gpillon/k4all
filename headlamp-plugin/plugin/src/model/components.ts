@@ -14,9 +14,9 @@ import {
 } from './types';
 
 /** The ClusterConfig features that install components (the operator's feature gates). */
-export type Feature = 'virt' | 'argocd' | 'ovsCni' | 'rook';
+export type Feature = 'virt' | 'argocd' | 'ovsCni' | 'rook' | 'nfs';
 
-export const FEATURES: Feature[] = ['virt', 'argocd', 'ovsCni', 'rook'];
+export const FEATURES: Feature[] = ['virt', 'argocd', 'ovsCni', 'rook', 'nfs'];
 
 export interface Activation {
   active: boolean;
@@ -24,7 +24,7 @@ export interface Activation {
   reason?: string;
   /** The ClusterConfig feature that turns it on, when there is one. */
   feature?: Feature;
-  /** Any of these features turns it on (the snapshot controller: virt or Rook). */
+  /** Any of these features turns it on (the snapshot controller: virt, Rook or NFS). */
   anyOf?: Feature[];
 }
 
@@ -33,6 +33,7 @@ export const FEATURE_LABEL: Record<Feature, string> = {
   argocd: 'Argo CD',
   ovsCni: 'OVS secondary networks',
   rook: 'Rook/Ceph storage',
+  nfs: 'NFS storage',
 };
 
 /** Where the plugin turns each feature on and off. */
@@ -41,6 +42,7 @@ const FEATURE_PLACE: Record<Feature, string> = {
   argocd: 'Settings',
   ovsCni: 'Settings',
   rook: 'Settings > Storage',
+  nfs: 'Settings > Storage',
 };
 
 export function featureEnabled(feature: string, config: ClusterConfigSpec): boolean {
@@ -54,19 +56,30 @@ export function featureEnabled(feature: string, config: ClusterConfigSpec): bool
     case 'rook':
       // features.rook exists from operator v0.6.0 (k4all v2.7.0); older CRDs prune it.
       return config.features?.rook?.enabled === true;
+    case 'nfs':
+      // features.nfs exists from operator v0.7.0 (k4all v2.7.2); older CRDs prune it.
+      return config.features?.nfs?.enabled === true;
   }
   return false;
 }
 
 /**
- * Gates of operator v0.6.0 that are not a ClusterConfig feature of their own
+ * Gates that are not a ClusterConfig feature of their own
  * (engine.FeatureEnabled): snapshots (the CSI snapshot controller) is on
- * with virt or Rook; virtMetadata (k4all-metadata) is virt plus
+ * with virt or Rook (operator v0.6.0), or NFS (v0.7.0: csi-driver-nfs's
+ * snapshotter needs the API); virtMetadata (k4all-metadata) is virt plus
  * features.virt.metadata.enabled.
  */
 const ANY_OF_GATE: Record<string, Feature[]> = {
-  snapshots: ['virt', 'rook'],
+  snapshots: ['virt', 'rook', 'nfs'],
 };
+
+/** "a", "a or b", "a, b or c". */
+function orList(items: string[]): string {
+  return items.length <= 1
+    ? items.join('')
+    : `${items.slice(0, -1).join(', ')} or ${items[items.length - 1]}`;
+}
 const VIRT_METADATA_GATE = 'virtMetadata';
 
 /** Hangar's node agent: the operator leaves it out by name when nodeAgent is false (D6). */
@@ -280,7 +293,7 @@ export function componentActivation(
       : {
           active: false,
           anyOf,
-          reason: `Needs ${anyOf.map(f => FEATURE_LABEL[f]).join(' or ')}.`,
+          reason: `Needs ${orList(anyOf.map(f => FEATURE_LABEL[f]))}.`,
         };
   }
   const feature = gate === VIRT_METADATA_GATE ? 'virt' : componentFeature(name, spec);
@@ -338,6 +351,7 @@ export const CATEGORIES: Record<string, string> = {
   'rook-ceph': 'Storage',
   'ceph-csi-drivers': 'Storage',
   'snapshot-controller': 'Storage',
+  'csi-driver-nfs': 'Storage',
   'cert-manager': 'Security',
   headlamp: 'Dashboard',
   'metrics-server': 'Monitoring',

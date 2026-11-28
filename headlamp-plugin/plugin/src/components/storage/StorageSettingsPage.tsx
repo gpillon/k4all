@@ -6,19 +6,23 @@
  * k4all never wipes disks). From k4all v2.7.2 (operator v0.7.0): named OSD
  * devices, the Ceph CSI image (#csi-image), the crash collector of the
  * CephCluster itself (#crash-collector), monitoring (#monitoring) and
- * CephFS (#cephfs). Cairn links here for what k4all owns.
+ * CephFS (#cephfs); the NFS storage switch, the NFS servers (#nfs, with the
+ * probe results and Probe now) and the default StorageClass
+ * (#default-class). Cairn links here for what k4all owns.
  */
 
 import { Box, Grid, Typography } from '@mui/material';
 import React from 'react';
 import { useAgentInventories, useCephClusters, useStorageClasses } from '../../api/clusterObjects';
 import { K4allData, useK4allData } from '../../api/hooks';
+import { requestNfsProbe } from '../../api/k4allApi';
 import {
   setCrashCollector,
   useCanPatchCephClusters,
   usePrometheusOperatorApis,
 } from '../../api/rookObjects';
 import { findCondition } from '../../model/health';
+import { NFS_COMPONENT, nfsIssues, nfsStatuses } from '../../model/nfs';
 import { csiIssues, monitoringIssues } from '../../model/rookSettings';
 import { rookIssues, rookView, schedulableNodes } from '../../model/storage';
 import { CephClusterLike, CONDITION_ROOK_READY } from '../../model/types';
@@ -30,6 +34,7 @@ import { ReviewDialog } from '../review/ReviewDialog';
 import { StaleDraftNotice, UnsavedBar, useSettingsEditor } from '../settings/editorShell';
 import { FeatureCard, ROOK_FEATURE } from '../settings/FeaturesSection';
 import { CapabilityNotice } from '../settings/settingsLinks';
+import { DefaultClassPanel, NFS_FEATURE, NfsFeatureNote, NfsServersPanel } from './nfsSections';
 import {
   CephFsPanel,
   CrashCollectorPanel,
@@ -73,7 +78,7 @@ export function StorageSettingsPage() {
 }
 
 function StorageEditor({ data }: { data: K4allData }) {
-  const editor = useSettingsEditor(data);
+  const editor = useSettingsEditor(data, { nfsStatuses: nfsStatuses(data.cc?.status) });
   const { ceph, clusters, set: setCrash } = useCephClustersWithWrites();
   const created = clusters.length > 0;
   const inventories = useAgentInventories(
@@ -95,6 +100,7 @@ function StorageEditor({ data }: { data: K4allData }) {
     ...rookIssues(draft, { nodes: data.nodes, created }),
     ...csiIssues(draft, data.nodes),
     ...monitoringIssues(draft, apis.value),
+    ...nfsIssues(draft, base),
   ];
   const blocking = hasErrors(issues);
   const sectionProps = {
@@ -106,6 +112,8 @@ function StorageEditor({ data }: { data: K4allData }) {
     status: editor.status,
     caps,
   };
+  // NFS needs operator v0.7.0, whatever Rook's capability says.
+  const nfsProps = { ...sectionProps, disabled: editor.disabled || !caps.nfs };
   const view = rookView({ spec: draft, cephClusters: clusters, rm: data.rm, nodes: data.nodes });
   const ready = findCondition(editor.status?.conditions, CONDITION_ROOK_READY);
 
@@ -116,7 +124,7 @@ function StorageEditor({ data }: { data: K4allData }) {
         title="Storage"
         subtitle={
           <>
-            Rook/Ceph with the Cairn console · ClusterConfig{' '}
+            Rook/Ceph with the Cairn console, NFS servers, the default StorageClass · ClusterConfig{' '}
             <Mono>{editor.state.base.metadata.name}</Mono>
           </>
         }
@@ -182,6 +190,31 @@ function StorageEditor({ data }: { data: K4allData }) {
             </Typography>
           </Grid>
         )}
+        <Grid item xs={12} md={6}>
+          <FeatureCard
+            {...nfsProps}
+            def={NFS_FEATURE}
+            components={editor.components}
+            statuses={data.rm?.status?.components}
+            ready={data.rm?.status?.components?.[NFS_COMPONENT]?.state === 'Installed'}
+          >
+            {caps.nfs && <NfsFeatureNote draft={draft} base={base} />}
+          </FeatureCard>
+        </Grid>
+        <Grid item xs={12} md={6}>
+          <DefaultClassPanel {...nfsProps} storageClasses={storageClasses.value} rm={data.rm} />
+        </Grid>
+        <Grid item xs={12}>
+          <NfsServersPanel
+            {...nfsProps}
+            storageClasses={storageClasses.value}
+            rm={data.rm}
+            cc={data.cc}
+            onProbe={async entry => {
+              await requestNfsProbe(editor.state.base!.metadata.name, entry);
+            }}
+          />
+        </Grid>
       </Grid>
       <UnsavedBar editor={editor} blocking={blocking} />
       <ReviewDialog

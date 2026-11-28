@@ -57,7 +57,7 @@ export const SETTINGS_PAGES: {
     path: '/k4all/settings/storage',
     label: 'Storage',
     icon: 'mdi:database-outline',
-    help: 'Rook/Ceph with the Cairn console: disks, small clusters, CSI image, crash collector, monitoring, CephFS.',
+    help: 'Rook/Ceph with the Cairn console: disks, small clusters, CSI image, crash collector, monitoring, CephFS; NFS servers and the default StorageClass.',
     capability: 'rookStorage',
   },
 ];

@@ -62,6 +62,13 @@ export const CAPABILITY_SINCE = {
   rookOptions: 'v0.7.0',
   /** features.virt.hangar.guestBridge: Hangar's guest bridge (k4all v2.7.2). */
   guestBridge: 'v0.7.0',
+  /**
+   * NFS StorageClasses (k4all v2.7.2): features.nfs (csi-driver-nfs, one
+   * class per entry, the probe and its nfs-probe annotation),
+   * spec.storage.defaultClass and status.features.nfs. Older CRDs prune the
+   * fields, and a strict write with them would be refused.
+   */
+  nfs: 'v0.7.0',
 } as const;
 
 export type CapabilityId = keyof typeof CAPABILITY_SINCE;
@@ -76,6 +83,7 @@ export const CAPABILITY_RELEASE: Partial<Record<CapabilityId, string>> = {
   upgradeReadiness: 'v2.7.2',
   rookOptions: 'v2.7.2',
   guestBridge: 'v2.7.2',
+  nfs: 'v2.7.2',
 };
 
 export type Capabilities = Record<CapabilityId, boolean> & {

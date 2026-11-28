@@ -12,10 +12,12 @@ import {
   ClusterUpgradeObject,
   Finding,
   KubeVirtLike,
+  NFSClass,
   NodeLike,
   ObjectRef,
   ReleaseInfo,
   ReleaseManifestObject,
+  StorageClassLike,
 } from './types';
 
 export function defaultClusterConfig(): ClusterConfigObject {
@@ -846,4 +848,166 @@ export function cephClusterK4all(
     },
     status: { phase: 'Ready', ceph: { health: 'HEALTH_OK' } },
   };
+}
+
+// ------------------------------------------- NFS StorageClasses of k4all v2.7.2
+
+/** k4all v2.7.2's ReleaseManifest with csi-driver-nfs (gate nfs, namespace csi-nfs). */
+export function releaseManifestV272Nfs(): ReleaseManifestObject {
+  const rm = releaseManifestV272();
+  rm.spec!.components!['csi-driver-nfs'] = {
+    type: 'helm',
+    version: '4.13.6',
+    namespace: 'csi-nfs',
+    featureGate: 'nfs',
+    dependsOn: ['calico', 'cilium'],
+  };
+  return rm;
+}
+
+/** An entry on the test server nas.example.lan, as the add dialog writes one. */
+export function nfsEntry(name: string, share: string, extra: Partial<NFSClass> = {}): NFSClass {
+  return {
+    name,
+    server: 'nas.example.lan',
+    share,
+    nfsVersion: '4.1',
+    subDir: '${pvc.metadata.namespace}/${pvc.metadata.name}-${pv.metadata.name}',
+    reclaimPolicy: 'Delete',
+    onDelete: 'delete',
+    mountPermissions: '0',
+    ...extra,
+  };
+}
+
+/**
+ * A k4all v2.7.2 ClusterConfig with NFS on and a test server with four
+ * exports, one per probe result: numeric owners, user names, root squashed,
+ * and SELinux labels over NFS 4.2; nas is the default for VMs. The status
+ * also has a removed entry whose volumes still exist.
+ */
+export function clusterConfigNfs(): ClusterConfigObject {
+  const cc = clusterConfigV270();
+  cc.metadata.generation = 7;
+  cc.spec!.features!.nfs = {
+    enabled: true,
+    classes: [
+      nfsEntry('nas', '/srv/nfs/numeric', { defaultForVMs: true }),
+      nfsEntry('nas-names', '/srv/nfs/names'),
+      nfsEntry('nas-squash', '/srv/nfs/squash', { reclaimPolicy: 'Retain', onDelete: 'archive' }),
+      nfsEntry('nas-labeled', '/srv/nfs/labeled', { nfsVersion: '4.2' }),
+    ],
+  };
+  const at = '2026-11-24T02:20:00Z';
+  cc.status = {
+    ...cc.status,
+    features: {
+      virtReady: true,
+      nfs: {
+        classes: [
+          {
+            name: 'nas',
+            storageClass: 'nas',
+            inSpec: true,
+            persistentVolumes: 12,
+            persistentVolumesOtherOptions: 0,
+            probe: { reachable: true, owners: 'numeric', labeledNFS: false, at },
+          },
+          {
+            name: 'nas-names',
+            storageClass: 'nas-names',
+            inSpec: true,
+            persistentVolumes: 0,
+            persistentVolumesOtherOptions: 0,
+            probe: {
+              reachable: true,
+              owners: 'names',
+              labeledNFS: false,
+              at,
+              message:
+                'chown to 4242:4243: Invalid argument: the server maps NFSv4 owners to names, and refuses numeric ones',
+            },
+          },
+          {
+            name: 'nas-squash',
+            storageClass: 'nas-squash',
+            inSpec: true,
+            persistentVolumes: 3,
+            persistentVolumesOtherOptions: 1,
+            probe: {
+              reachable: true,
+              owners: 'squashed',
+              labeledNFS: false,
+              at,
+              message:
+                'root is squashed: chown to 4242:4243 is not permitted, and the file belongs to 65534:65534: apps running as root cannot chown',
+            },
+          },
+          {
+            name: 'nas-labeled',
+            storageClass: 'nas-labeled',
+            inSpec: true,
+            persistentVolumes: 0,
+            persistentVolumesOtherOptions: 0,
+            probe: {
+              reachable: true,
+              owners: 'numeric',
+              labeledNFS: true,
+              at,
+              message:
+                '; the server exports SELinux labels (system_u:object_r:container_file_t:s0:c4,c7 on worker-2): volumes shared by several pods break there; use NFS 4.1',
+            },
+          },
+          {
+            name: 'old-nas',
+            storageClass: '',
+            inSpec: false,
+            persistentVolumes: 2,
+            persistentVolumesOtherOptions: 0,
+          },
+        ],
+      },
+    },
+  };
+  return cc;
+}
+
+/** A StorageClass of the fixtures: k4all's marks for an NFS entry, a default, a creation time. */
+export function storageClass(
+  name: string,
+  opts: { provisioner?: string; nfsEntry?: boolean; isDefault?: boolean; created?: string } = {}
+): StorageClassLike {
+  const labels: Record<string, string> = {};
+  const annotations: Record<string, string> = {};
+  if (opts.nfsEntry) {
+    labels['k4all.magesgate.com/component'] = 'csi-driver-nfs';
+    annotations['k4all.magesgate.com/nfs-class'] = name;
+  }
+  if (opts.isDefault !== undefined) {
+    annotations['storageclass.kubernetes.io/is-default-class'] = String(opts.isDefault);
+  }
+  return {
+    metadata: {
+      name,
+      creationTimestamp: opts.created ?? '2026-11-20T10:00:00Z',
+      ...(Object.keys(labels).length ? { labels } : {}),
+      ...(Object.keys(annotations).length ? { annotations } : {}),
+    },
+    provisioner: opts.provisioner ?? 'nfs.csi.k8s.io',
+  };
+}
+
+/** The StorageClasses of clusterConfigNfs: TopoLVM the default, the four NFS classes, a console's. */
+export function nfsStorageClasses(): StorageClassLike[] {
+  return [
+    storageClass('topolvm-provisioner', {
+      provisioner: 'topolvm.io',
+      isDefault: true,
+      created: '2026-11-01T08:00:00Z',
+    }),
+    ...['nas', 'nas-names', 'nas-squash', 'nas-labeled'].map(n =>
+      storageClass(n, { nfsEntry: true, isDefault: false })
+    ),
+    storageClass('console-nfs'),
+  ];
 }
