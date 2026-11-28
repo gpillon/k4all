@@ -907,12 +907,14 @@ the cluster's:
 | nothing that holds | cordoned and drained, as before | |
 
 Info never holds. The blockers of a node are in `status.nodes[].blockers`.
-The ClusterUpgrade's condition `Blocked` is True while a node is held
-(reason `DrainBlocked`, `WaitingForApproval`, `CephNotHealthy` when only
-Ceph holds it, or `RestoreFailed`). `RulesInvalid` is True when one of the
-operator's rules did not compile or failed (`CompileError`,
-`EvaluationError`); such a rule gives no finding. Each new blocker gets a
-Warning Event `DrainBlocked`, on the ClusterUpgrade and on its object.
+The ClusterUpgrade's condition `Blocked` is True while a node is held or
+waits for its fixes (reason `DrainBlocked`, `WaitingForApproval`,
+`CephNotHealthy` when only Ceph holds it, `Remediating`, `Restoring` or
+`RestoreFailed`). `RulesInvalid` is True when one of the operator's rules
+did not compile or failed (`CompileError`, `EvaluationError`); such a rule
+gives no finding. Each new blocker gets an Event, on the ClusterUpgrade and
+on its object: `DrainBlocked` (Warning), or `WaitingForApproval` for a
+Disrupts finding that waits for an answer.
 
 While a node drains, an eviction the API server refuses becomes a Blocks
 finding `EvictionRefused`, with the fixes of that pod's findings. The drain
@@ -921,26 +923,43 @@ it migrates instead is not a blocker.
 
 ### Fixes and their modes
 
-The fixes (remediations) of k4all-operator v0.7.0, in the order they are
-offered: <!-- TODO(OP-06): check the catalog against the merged OP-06 (ids, auto allowed, vm-stop-start and runStrategy Manual) -->
+The remediations of k4all-operator v0.7.0, in the order they are offered.
+Each has an action, which the addon shows:
 
-| Id | Offered for | What it does | Put back | Risk | `auto` allowed |
-|---|---|---|---|---|---|
-| `cnpg-disable-pdb` | `CNPGSingleInstance` | sets `spec.enablePDB: false` on the CloudNativePG Cluster: CNPG deletes its budgets, and the drain evicts the primary | `enablePDB` as it was; CNPG makes the budgets again | downtime: until the pod runs again (seconds on network storage, the whole reboot on a volume bound to the node) | yes |
-| `cnpg-maintenance-window` | `CNPGSingleInstance` | sets `spec.nodeMaintenanceWindow: {inProgress: true, reusePVC: true}`: CNPG drops the primary's budget and its self-healing, and the pod waits for its node and volume | `inProgress` as it was | downtime: until the node is back, on network storage too | yes |
-| `cnpg-add-replica` | `CNPGSingleInstance` | sets `spec.instances: 2`; once a replica is Ready on another node, CNPG switches over at the cordon | `instances: 1` after the node is back (CNPG removes the newest instance) | none, but it needs room for a second volume and the replica's catch-up | no |
-| `vm-migrate-first` | `VMShutdown`, when the VM could move live | migrates the VM live to another node before the drain | nothing: the VM stays where it went | none | yes |
-| `vm-stop-start` | `VMShutdown`, `VMNotMigratable`, `SingleNodeShortStop` | stops the VM cleanly before the drain (`runStrategy: Halted`, with its own grace period); not offered for a VM with `runStrategy: Manual` | the old run strategy: the VM starts again on its own node, with its disks and devices | downtime | yes |
-| `pdb-scale-up` | `PDBNeverAllows`, a budget with no owner | one replica more, when one fits on another node and nothing (an HPA, GitOps, an operator) owns the count | the saved count | none | no |
-| `pdb-relax-for-node` | `PDBNeverAllows`, `PDBExhausted`, a budget with no owner | sets the budget's `maxUnavailable` to its pods on the node, for that node's hop | the saved spec | downtime: the budget's guarantee is off for the hop | no |
-| `acknowledge` | `BarePod`, `NodeBoundVolume`, `PinnedToNode`, `NoRoomElsewhere`, and every finding that blocks or disrupts without a fix of its own | nothing: the answer lets the drain go on, and the disruption happens as reported. Pods that declare no controller are deleted by the drain | nothing | the disruption as reported | no |
-| `ceph-wait-health` | `CephNotHealthy` | nothing: no node drains until Ceph passes the check above | nothing | none | built in, no mode |
+- a **change**: k4all changes an object, keeps a record on it and puts it
+  back. Only a change is a fix: it has **Apply fix** in the addon, and only
+  a change can run in mode `auto`;
+- an **answer**: `acknowledge` changes nothing. The approval itself lets
+  the drain go on;
+- a **gate**: `ceph-wait-health` changes nothing. k4all waits, and never
+  forces it. The addon shows it as a line on its finding, with no button.
+
+An Apply of an answer or a gate applies nothing.
+
+| Id | Action | Offered for | What it does | Put back | Risk | `auto` allowed |
+|---|---|---|---|---|---|---|
+| `cnpg-disable-pdb` | change | `CNPGSingleInstance` | sets `spec.enablePDB: false` on the CloudNativePG Cluster: CNPG deletes its budgets, and the drain evicts the primary | `enablePDB` as it was; CNPG makes the budgets again. Back once every instance is ready | downtime: until the pod runs again (seconds on network storage, the whole reboot on a volume bound to the node) | yes |
+| `cnpg-maintenance-window` | change | `CNPGSingleInstance` | sets `spec.nodeMaintenanceWindow: {inProgress: true, reusePVC: true}`: CNPG drops the primary's budget and its self-healing, and the pod waits for its node and volume | `nodeMaintenanceWindow` as it was. Back once every instance is ready | downtime: until the node is back, on network storage too | yes |
+| `cnpg-add-replica` | change | `CNPGSingleInstance` | sets `spec.instances: 2`. Ready once a replica is Ready on another node (k4all waits up to 30 minutes for it: the replica copies the database first); CNPG switches over at the cordon | `instances: 1` after the node is back (CNPG removes the newest instance; the primary may stay where it went) | none, but it needs room for a second volume and the replica's catch-up | no |
+| `vm-migrate-first` | change | `VMShutdown`, when the VM could move live: KubeVirt says it is LiveMigratable, it has no clipboard hook, and a node with a compatible CPU has room for it | creates the VirtualMachineInstanceMigration `k4all-<record id>` before the drain. It sets no node selector: KubeVirt's scheduler picks the node. Ready once the migration Succeeded; a failed migration leaves the VM where it was | nothing: the VM stays where it went. k4all deletes its migration once the node is done | none | yes |
+| `vm-stop-start` | change | `VMShutdown`, `VMNotMigratable`, `SingleNodeShortStop`, for a VM that KubeVirt keeps running: `runStrategy: Always` or `RerunOnFailure`, or the older `running: true` | stops the VM cleanly before the drain: `runStrategy: Halted` (`running: false` on a VM that uses `running`), with its own grace period. Ready once the VM's instance is gone | the saved run strategy: the VM starts again on its own node, with its disks and devices. Back once the VM is Ready | downtime | yes |
+| `pdb-scale-up` | change | `PDBNeverAllows`, for a Deployment, StatefulSet or ReplicaSet with no HPA and no Argo CD or Flux, when a replica fits on another node | `spec.replicas` + 1. Ready once every budget of the pod allows a disruption | the saved count | none | no |
+| `pdb-relax-for-node` | change | `PDBNeverAllows`, `PDBExhausted`, for a budget with no owner | sets the budget's `maxUnavailable` to its pods on the node and removes `minAvailable`, for that node's hop | the saved spec | downtime: the budget's guarantee is off for the hop | no |
+| `acknowledge` | answer | `BarePod`, `NodeBoundVolume`, `PinnedToNode`, `NoRoomElsewhere`, and every finding that blocks or disrupts without a fix of its own | nothing: the answer lets the drain go on, and the disruption happens as reported. Pods that declare no controller are deleted by the drain | nothing | the disruption as reported | no |
+| `ceph-wait-health` | gate | `CephNotHealthy`, on a HEALTH_WARN outside the allowlist (HEALTH_ERR offers nothing) | nothing: no node drains until Ceph passes the check above. An Accept with `node` set lets that one node go on | nothing | none | built in, no mode |
 
 k4all never deletes a budget, forces an eviction, deletes a pod on a volume
 bound to its node, sets a Ceph flag such as `noout`, or changes a VM's
 eviction strategy. It does not change an object whose owner would undo the
-change: `pdb-scale-up` refuses a workload with an HPA or a controller above
-it, `pdb-relax-for-node` a budget with an owner.
+change: `pdb-scale-up` refuses a workload with an HPA, GitOps or a
+controller above it, `pdb-relax-for-node` a budget with an owner.
+
+**`vm-stop-start` is not offered for a VM with `runStrategy: Manual`** in
+this release, nor for `Once`. A Manual VM does not start again by itself,
+and its start needs KubeVirt's `start` subresource, which the operator does
+not call yet. Such a VM gets `vm-migrate-first` when it can move live, else
+only `acknowledge`: stop it yourself before the upgrade and start it after,
+or Accept its shutdown.
 
 The modes are in the ClusterConfig, `spec.upgrades.remediations`. The addon
 sets them in **Settings → Upgrades**.
@@ -1040,14 +1059,18 @@ kubectl get virtualmachines -A -l k4all.magesgate.com/remediated=true           
 `status.remediations` of the ClusterUpgrade (the addon's *What k4all
 changed*) is rebuilt from those objects at every reconcile. Each record has
 a phase: `Applying`, `Applied`, `Restoring`, `Restored`, `Superseded` or
-`Failed`. Records that are done leave the status when the upgrade ends.
+`Failed`. Records that are done leave the status when the upgrade ends, at
+the reconcile after the one that showed their last phase, so that the last
+one's Event is recorded too.
 
 - **Apply.** One patch writes the change, the label and the record
-  together. Then the operator waits up to 10 minutes for the fix to be ready:
-  CNPG removed the primary's budget, the VM stopped, the migration succeeded.
-  A fix that is not ready in time, or that the API server refuses (a 403
-  too), is put back, and a Blocks finding `RemediationFailed` holds the node
-  with the reason. An Accept lets the node go without it;
+  together. Then the operator waits up to 10 minutes for the fix to be ready
+  (30 for `cnpg-add-replica`): CNPG removed the primary's budget, the VM
+  stopped, the migration succeeded. A fix that is not ready in time, that
+  fails (a live migration that failed), or that the fix itself or the API
+  server refuses (a 403 too), is put back, and a Blocks finding
+  `RemediationFailed` holds the node with the reason. An Accept lets the
+  node go without it;
   `kubectl annotate clusterupgrade k4all k4all.magesgate.com/retry=now --overwrite`
   applies it again.
 - **Put back.** Once the node is done with the hop (Ready, uncordoned, on the
@@ -1055,8 +1078,11 @@ a phase: `Applying`, `Applied`, `Restoring`, `Restored`, `Superseded` or
   one back. A value someone changed since is left alone, and the record ends
   `Superseded`. The record goes, and the label with the last one. The node
   is Done with reason `Restoring` until the workload is back (the database
-  instance Ready, the VM running), and the next node waits for it.
-  <!-- TODO(OP-06): the wait for the workload to be back starts over after an operator restart (in memory); check the final behaviour -->
+  instance Ready, the VM running), and the next node waits for it. That wait
+  is as long as the wait for the fix to be ready, counted from the put-back.
+  The operator keeps the time of the put-back in memory, because the API has
+  no field for it: after an operator restart or a new leader, the wait
+  starts over at the first reconcile.
 - **Nothing new is applied while something else holds the node**, so that a
   stopped VM does not stay off while the node waits.
 
@@ -1083,32 +1109,63 @@ in time) marks the record `Failed`, the node `Failed` with reason
 nothing new is applied. Fix the cause, then `k4all.magesgate.com/retry` tries
 it again and `k4all.magesgate.com/restore` forces it.
 
-The ClusterUpgrade and the object get the Events `RemediationApplied`,
-`RemediationRestored`, `RemediationSuperseded` and `RemediationFailed`
-(Warning). The operator's metrics endpoint has `k4all_upgrade_findings`,
-`k4all_upgrade_node_blocked` and `k4all_remediations_active`.
-<!-- TODO(OP-06): check the Event reasons and metric names against the merged OP-06 -->
+The ClusterUpgrade and the changed object get an Event at each step of a
+record (`kubectl describe` shows them on the object):
+
+| Event | When |
+|---|---|
+| `RemediationApplied` | the change is written |
+| `RemediationRestored` | the change is put back |
+| `RemediationSuperseded` | a value someone changed since was left alone, or the record or its object is gone |
+| `RemediationFailed` (Warning) | an apply or a put-back failed |
+
+The operator's metrics endpoint has three gauges, set from the
+ClusterUpgrade's status at each reconcile:
+
+- `k4all_upgrade_findings{node,severity}`: the findings of the last check,
+  per node and severity; the cluster's findings have `node=""`;
+- `k4all_upgrade_node_blocked{node,reason}`: 1 while the upgrade waits on
+  the node for that reason (`DrainBlocked`, `WaitingForApproval`,
+  `Remediating`, `Restoring`, `RestoreFailed`), else 0;
+- `k4all_remediations_active`: the records neither `Restored` nor
+  `Superseded`, what k4all must still put back or failed to.
+
+The node-settings rollout's records are not counted in them.
 
 ### A single node
 
 A single node is not drained, so nothing holds it, and the report lists
-what stops at its reboot. An approved `vm-stop-start` stops those VMs
-cleanly before the operator asks the node for its hop, and starts them
-again once the node is done. From v2.6.7 the reboot also gives each pod its
-own grace period, up to `podStopMaxSeconds` (see
-[VMs on a single node](#vms-on-a-single-node)); a clean stop first stays the
-safe way for a VM that needs longer. A single-instance CloudNativePG on a
-single node needs nothing. <!-- TODO(OP-06): single-node vm-stop-start around upgrade-target -->
+what stops at its reboot: each VM (`VMShutdown`), and each pod or VM that
+asks more than `podStopMaxSeconds` to stop (`SingleNodeShortStop`).
+`vm-stop-start` is the fix that runs there:
+
+- approved, or in mode `auto`, it stops those VMs cleanly before the
+  operator writes the node's `upgrade-target`. The node is Pending with
+  reason `Remediating` until each VM is off;
+- once the node is done with its hop (Ready, uncordoned, on the release),
+  each VM gets its run strategy back and starts again. The node is Done with
+  reason `Restoring` until each one is Ready.
+
+In mode `auto` it stops, at every hop and without asking, every VM it is
+offered for. A VM with `runStrategy: Manual` is not offered it (see above).
+From v2.6.7 the reboot also gives each pod its own grace period, up to
+`podStopMaxSeconds` (see [VMs on a single node](#vms-on-a-single-node)); a
+clean stop first stays the safe way for a VM that needs longer. A
+single-instance CloudNativePG on a single node needs nothing.
 
 ### The node-settings rollout
 
 The node-settings rollout gets the same check before each node that drains
 (CPU manager, reserved CPUs, topology manager, hugepages, IOMMU; a `maxPods`
-change drains nothing and is not checked), and the same fixes with the same
-modes. Its blockers are in `status.nodes.perNode[].blockers` of the
-ClusterConfig, its records in `status.nodes.remediations`. Its approvals are
-its own, `spec.nodes.rollout.approvals`, bound to the settings they were
-given for instead of a release:
+change drains nothing and is not checked, and neither is a single node),
+and the same fixes with the same modes, `spec.upgrades.remediations`. Every
+Blocks finding holds the node before its cordon; v2.7.1 held it only on a
+budget that never allows a disruption and on pods that declare no
+controller. Its blockers are in `status.nodes.perNode[].blockers` of the
+ClusterConfig, its records in `status.nodes.remediations`, with the hop
+`nodes-<settingsHash>`. Its approvals are its own,
+`spec.nodes.rollout.approvals`, bound to the settings they were given for
+instead of a release:
 
 ```yaml
 spec:
@@ -1117,18 +1174,58 @@ spec:
       approvals:
         - remediation: pdb-scale-up
           target: {group: apps, kind: Deployment, namespace: shop, name: api}
+          decision: Apply                   # Apply (also when left out) or Accept
           settingsHash: 3f9c0a1b2c3d4e5f    # status.nodes.settingsHash
+          # node: worker-2                  # only this node's drain; left out: every node
 ```
 
-An approval for another `settingsHash` is ignored, so it never carries over
-to the next change of `spec.nodes`. Writing approvals does not change the
-hash. The rollout has no `confirmDisruptions`: a Disrupts finding does not
-wait. A node's fixes are put back once it reports the new settings, is Ready
-and is uncordoned. The condition `NodeSettingsRollout` gets the reasons
-`WaitingForApproval`, `Remediating`, `Restoring` and `RestoreFailed`, next
-to `DrainBlocked`. The installer refuses `nodes.rollout.approvals` in a
-kickstart: a new cluster has no rollout to answer.
-<!-- TODO(OP-06): OP-07 (k4all-operator#61) is not merged; check this subsection against it -->
+- **An approval counts only for its `settingsHash`.** An approval for
+  another hash is ignored, so it never carries over to the next change of
+  `spec.nodes`. Writing approvals does not change the hash.
+- **The rollout has no `confirmDisruptions`:** a Disrupts finding does not
+  wait.
+- **A budget that never allows a disruption** held the v2.7.1 rollout with
+  `DrainBlocked`. It offers `pdb-scale-up` or `pdb-relax-for-node`, both
+  `ask` by default, so the rollout now reports `WaitingForApproval`, with
+  the same message as v2.7.1. With both fixes `off`, or neither offered, it
+  is `DrainBlocked`.
+- **Put back.** A node's fixes are put back once it reports the new
+  settings, is Ready and is out of its step (k4all's cordon lifted: a node
+  you cordoned yourself gets them back too). The next node waits for that.
+  The records of a node not in its step come back at once when the rollout
+  is paused, waits for a ClusterUpgrade, has settings that do not fit, or
+  `spec.nodes` changes, and when the node is gone.
+- **No retry, restore or Put back now in this release.** The rollout has
+  no `retry` or `restore` annotation, and the addon no **Put back now** for
+  its records. A failed put-back holds the rollout with `RestoreFailed`: fix
+  the cause, and the operator tries it again at each reconcile. A fix that
+  could not be applied holds its node (`RemediationFailed`) until an
+  Accept.
+- While a node drains, a refused eviction becomes an `EvictionRefused`
+  blocker with the fixes of the node's findings, and an answer to it is
+  applied at once.
+- The condition `NodeSettingsRollout` gets the reasons
+  `WaitingForApproval`, `Remediating`, `Restoring` and `RestoreFailed`,
+  next to `DrainBlocked`. The Events go on the ClusterConfig and on the
+  changed object.
+- The installer refuses `nodes.rollout.approvals` in a kickstart: a new
+  cluster has no rollout to answer.
+
+**A ClusterUpgrade and the rollout never run together**, so an object
+carries the records of one of them at a time. Each waits while the other
+still has a change to put back, and its message names the record and says
+what to do:
+
+- **The rollout waits** (reason `UpgradeInProgress`) while a ClusterUpgrade
+  record is on its object: "it has changes to put back (`<fix>` on
+  `<object>` for `<node>`): it does once that node is done with its hop; if
+  its restore failed (ClusterUpgrade RestoreFailed), fix the cause, then
+  annotate the ClusterUpgrade with k4all.magesgate.com/retry".
+- **A ClusterUpgrade starts no node** while a rollout record is on its
+  object. The upgrade's message and the next node's read: "waiting for the
+  node-settings rollout to put back what it changed (…): it does once that
+  node has its settings; if its restore failed (NodeSettingsRollout
+  RestoreFailed), fix the cause and it tries again".
 
 ## Node settings (from v2.7.0)
 
@@ -1292,14 +1389,14 @@ Otherwise it is False, and its reason says why:
 | `Rolling` | the rollout is moving |
 | `Paused` | `spec.nodes.rollout.paused` |
 | `Invalid` | the settings do not fit a node |
-| `UpgradeInProgress` | a ClusterUpgrade or a hop runs |
+| `UpgradeInProgress` | a ClusterUpgrade or a hop runs, or (v2.7.2) a ClusterUpgrade still has a change to put back (see [the rollout and a ClusterUpgrade](#the-node-settings-rollout)) |
 | `NodeRefused` | a node's agent refuses the settings |
 | `DrainBlocked` | a budget that allows no disruption, or a pod that declares no controller, keeps a node's drain from ending (the message names them; see [Drains that never end](#drains-that-never-end) and [Pods that declare no controller](#pods-that-declare-no-controller)) |
 | `DrainTimeout` | a drain took longer than the timeout; the node stays cordoned and the drain goes on |
 | `WaitingForApproval` (v2.7.2) | a fix in mode `ask` waits for an approval in `spec.nodes.rollout.approvals` (see [Before you upgrade](#the-node-settings-rollout)) |
 | `Remediating` (v2.7.2) | a fix is applied before the node's drain |
 | `Restoring` (v2.7.2) | the node is done, and what k4all changed for its drain is put back |
-| `RestoreFailed` (v2.7.2) | a put-back failed: the rollout waits for you |
+| `RestoreFailed` (v2.7.2) | a put-back failed: fix the cause; the operator tries it again at each reconcile |
 | `NodesSkipped` | the nodes left are older than v2.7.0 |
 | `KubeletConfigMissing` | there is no `kube-system/kubelet-config` |
 
