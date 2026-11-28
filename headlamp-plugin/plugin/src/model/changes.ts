@@ -661,6 +661,8 @@ export const HOOKED_COMPONENTS = [
   'ceph-csi-drivers',
   'cilium',
   'csi-driver-nfs',
+  'hangar-guest-bridge',
+  'hangar-node-agent',
   'headlamp',
   'ingress-nginx',
   'k4all-metadata',

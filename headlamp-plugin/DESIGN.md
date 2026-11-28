@@ -1,6 +1,6 @@
 # k4all Headlamp plugin: design
 
-Status: built and unit-tested (681 tests), not yet run against a live
+Status: built and unit-tested (682 tests), not yet run against a live
 cluster. Ships from k4all v2.4.0 (k4all-operator v0.5.0, Traefik, Headlamp
 chart 0.46.0, Kubernetes 1.35 and later); plugin 0.2.0 adds the k4all v2.7.0
 pages (k4all-operator v0.6.0, section 3.8-3.10); plugin 0.3.0 adds upgrade
@@ -1245,7 +1245,7 @@ npm ci
 npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
 ```
 
-Tests: 681 (vitest, jsdom). NFS (0.3.0) adds model tests for the CRD's
+Tests: 682 (vitest, jsdom). NFS (0.3.0) adds model tests for the CRD's
 entry rules (names, server and share, mount options, `subDir` variables,
 one default for VMs), the form (defaults written for a new entry, only the
 changed fields on an edit), every probe result and its text, the nfs-probe
