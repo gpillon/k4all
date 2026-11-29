@@ -557,8 +557,9 @@ export const FILESYSTEM_MODE_TEXT: Record<FilesystemMode, string> = {
 
 export const CEPHFS_SELINUX =
   'Pods that share a CephFS volume need the same securityContext.seLinuxOptions.level: every pod ' +
-  'gets its own SELinux categories, and CephFS keeps per-pod labels (a mount option does not ' +
-  'change that). One pod per volume, or VMs that live-migrate, need nothing.';
+  'gets its own SELinux categories, and a pod with another level that mounts the volume ' +
+  'relabels all of it, so the pods already using it get Permission denied (a mount option does ' +
+  'not change that). One pod per volume, or VMs that live-migrate, need nothing.';
 
 // ------------------------------------------------------------ RookReady
 

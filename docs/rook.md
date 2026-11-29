@@ -302,10 +302,12 @@ or **CephFS: On** on the Storage page. k4all creates, once:
   volume exists, and is never removed while one exists.
 
 **Pods that share a CephFS volume need the same SELinux level.** k4all
-nodes run SELinux enforcing, and every pod gets its own categories. CephFS
-keeps each file's label: a pod with other categories gets `Permission
-denied` on the files of the first one. A `context=` mount option does not
-help. Give the pods that share a volume the same level:
+nodes run SELinux enforcing, and every pod gets its own categories. When a
+pod with another level mounts the volume, the kubelet relabels the whole
+volume to that pod's level: the new pod reads and writes, and every pod
+already using the volume, on any node, gets `Permission denied`. A
+`context=` mount option does not help. Keep every pod that shares a volume
+on the same level:
 
 ```yaml
 spec:
