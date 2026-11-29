@@ -879,7 +879,7 @@ Each finding has a `severity`, a `kind`, the `object` it is about, a
 |---|---|---|
 | **Blocks** | the drain cannot end without a change: the node is not cordoned | `PDBNeverAllows`, `PDBExhausted`, `CNPGSingleInstance`, `VMNotMigratable`, `BarePod`, `CephNotHealthy` (it holds every node), `NodeNotReady`; while a node drains, `EvictionRefused`; `RemediationFailed` |
 | **Disrupts** | a workload goes down for the reboot, shuts down, or waits for its node | `VMShutdown`, `NodeBoundVolume`, `PinnedToNode`, `NoRoomElsewhere`, `Capacity`, `SingleNodeShortStop`, `CephBelowMinSize`, `CephNoRedundancy` |
-| **Info** | it moves with at most a restart, or is worth knowing | `PDBSequential`, `CNPGSwitchover`, `VMLiveMigrates`, `AllReplicasHere`, `EmptyDir`, `StopsAtReboot`, `OperatorHere`, `CephHealthy`, `CephDaemonsHere`, `RookOSDBudget`, `PDBShort` |
+| **Info** | it moves with at most a restart, or is worth knowing | `PDBSequential`, `CNPGSwitchover`, `VMLiveMigrates`, `AllReplicasHere`, `EmptyDir`, `StopsAtReboot`, `OperatorHere`, `CephHealthy`, `CephDaemonsHere`, `RookOSDBudget`, `RookMonBudget`, `PDBShort` |
 
 `Capacity` is Info when what moves fits, but takes more than 80 % of what
 the other nodes have free. `SingleNodeShortStop` is Disrupts for a pod whose
