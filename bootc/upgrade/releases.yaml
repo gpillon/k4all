@@ -397,7 +397,7 @@ releases:
       mode runs it in the maintenance window. A node installed from an older
       image joins with a kubelet one patch behind the apiserver, which the
       version skew policy allows. The manifest sync starts k4all-operator
-      v0.7.0 first: upgrade readiness (a ClusterUpgrade checks each node's
+      v0.7.0-rc.1 first: upgrade readiness (a ClusterUpgrade checks each node's
       drain before its cordon and holds the node on what blocks it, with
       fixes you approve, or set to auto in spec.upgrades.remediations); NFS
       StorageClasses with csi-driver-nfs 4.13.6 (features.nfs) and the
