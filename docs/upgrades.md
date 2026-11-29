@@ -254,7 +254,11 @@ Don't unmask it.
    refuses (from k4all-operator v0.5.7: KubeVirt with Virtualization off
    while VMs exist, its status message starts with `uninstall refused:`)
    does not hold the hop: it waits on you. The tool logs a WARNING, and
-   `k4all-upgrade status` shows it with the hop.
+   `k4all-upgrade status` shows it with the hop. From v2.7.2, before the
+   sync, the bootstrap node of a cluster with more than one node gives a
+   Cilium with kube-proxy replacement the API server's endpoint
+   (`KUBERNETES_SERVICE_HOST`, `_PORT`) when its agents have none, so the
+   workers find the API server again after its reboot (#172).
 8. **Commit.** The annotation is removed and the next hop starts.
 
 The state of the upgrade is in `/var/lib/k4all/upgrade/state.json`.

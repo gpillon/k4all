@@ -101,6 +101,38 @@ class Proc:
         self.stderr = stderr
 
 
+def json_patch(doc, ops):
+    """A JSON patch (RFC 6902: test, add, replace) applied to a copy of doc,
+    all or nothing, as the apiserver applies `kubectl patch --type json`."""
+    doc = json.loads(json.dumps(doc))
+    for op in ops:
+        *parents, last = op["path"].lstrip("/").split("/")
+        where = doc
+        for key in parents:
+            where = where[int(key)] if isinstance(where, list) else where[key]
+        if isinstance(where, list):
+            index = len(where) if last == "-" else int(last)
+            if op["op"] == "add":
+                where.insert(index, op["value"])
+                continue
+            current = where[index]
+        else:
+            if op["op"] == "add":
+                where[last] = op["value"]
+                continue
+            current = where[last]
+        if op["op"] == "test":
+            assert current == op["value"], op
+        elif op["op"] == "replace":
+            if isinstance(where, list):
+                where[index] = op["value"]
+            else:
+                where[last] = op["value"]
+        else:
+            raise AssertionError("unexpected op %s" % op["op"])
+    return doc
+
+
 class FakeHost(ku.Host):
     """A bootc node with an in-memory cluster."""
 
@@ -193,6 +225,12 @@ class FakeHost(ku.Host):
         self.operator_scale_history = []
         self.operator_adopts = True
         self.operator_running = "v0.1.5"   # tag of the operator's Deployment
+        # kube-system's DaemonSets and Deployments other than kube-proxy,
+        # "daemonset/cilium" -> the object; none by default (no Cilium)
+        self.kube_system_objects = {}
+        self.object_patches = []    # ("daemonset/cilium", JSON patch), in order
+        self.patch_fails = set()    # "daemonset/cilium": its patch is refused
+        self.apiserver_pods = []    # the kube-apiserver static pods
         self.write("/etc/node-type", role + "\n")
         self.write(ku.VERSION_FILE, version + "\n")
         self.write("/etc/kubernetes/admin.conf" if role != "worker"
@@ -525,6 +563,34 @@ class FakeHost(ku.Host):
                 return Proc("")
             return Proc(json.dumps({"spec": {"template": {"spec": {"containers": [
                 {"name": "kube-proxy", "image": self.kube_proxy}]}}}}))
+        if args[:3] in (["-n", "kube-system", "get"], ["-n", "kube-system", "patch"]) \
+                and args[3] in ("daemonset", "deployment"):
+            key = "%s/%s" % (args[3], args[4])
+            obj = self.kube_system_objects.get(key)
+            if args[2] == "get":
+                if obj is None:
+                    assert "--ignore-not-found" in args
+                    return Proc("")
+                return Proc(json.dumps(obj))
+            assert args[args.index("--type") + 1] == "json"
+            ops = json.loads(args[args.index("-p") + 1])
+            self.object_patches.append((key, ops))
+            if obj is None:
+                return Proc(returncode=1, stderr='Error from server (NotFound): '
+                            '%ss.apps "%s" not found' % (args[3], args[4]))
+            if key in self.patch_fails:
+                return Proc(returncode=1, stderr="Error from server (Forbidden): "
+                            "admission webhook denied the request")
+            try:
+                self.kube_system_objects[key] = json_patch(obj, ops)
+            except (KeyError, IndexError, AssertionError) as exc:
+                return Proc(returncode=1, stderr="The request is invalid: %r" % exc)
+            return Proc()
+        if args[:5] == ["-n", "kube-system", "get", "pods", "-l"]:
+            pods = self.apiserver_pods
+            if args[5] != "component=kube-apiserver,tier=control-plane":
+                pods = []
+            return Proc(json.dumps({"items": pods}))
         if "configmap" in args and "kubeadm-config" in args and "get" in args:
             return Proc(json.dumps({
                 "apiVersion": "v1", "kind": "ConfigMap",
