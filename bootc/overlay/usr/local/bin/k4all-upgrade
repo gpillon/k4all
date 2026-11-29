@@ -31,6 +31,7 @@ import platform
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -902,6 +903,35 @@ class Host:
     def fetch(self, url, timeout=20):
         with urllib.request.urlopen(url, timeout=timeout) as resp:
             return resp.read()
+
+    def dns_query(self, server, name, qtype, timeout=None):
+        """(rcode, addresses) of one DNS query of ``name`` (type A or AAAA)
+        to the DNS server ``server``, on UDP port 53; None when the server
+        does not answer in time. See endpoint_addresses."""
+        txid = int.from_bytes(os.urandom(2), "big")
+        try:
+            packet = dns_query_packet(name, qtype, txid)
+            family, kind, proto, _, addr = socket.getaddrinfo(
+                server, 53, type=socket.SOCK_DGRAM,
+                flags=socket.AI_NUMERICHOST)[0]
+            with socket.socket(family, kind, proto) as sock:
+                sock.settimeout(timeout or DNS_TIMEOUT)
+                sock.connect(addr)
+                sock.send(packet)
+                while True:
+                    answer = dns_answer(sock.recv(4096), txid)
+                    if answer is not None:
+                        return answer
+        except (OSError, ValueError):
+            return None
+
+    def tcp_open(self, address, port, timeout=5):
+        """True when ``address`` accepts a TCP connection on ``port``."""
+        try:
+            with socket.create_connection((address, port), timeout=timeout):
+                return True
+        except (OSError, ValueError):
+            return False
 
     def log(self, message):
         print("[k4all-upgrade] %s" % message, flush=True)
@@ -5276,10 +5306,19 @@ def cmd_status(host, cfg, args, upgrader):
     readiness = status_readiness(upgrader, plan_releases(state), version)
     if readiness is not None:
         info["readiness"] = readiness
+    stopped = first_boot_error(host)
+    if stopped:
+        info["firstBootError"] = stopped
     if args.json:
         print(json.dumps(info, indent=2))
         return 0
     print("Release:   %s" % version)
+    if stopped:
+        # check-endpoint's error, in this boot (#175)
+        lines = stopped.splitlines()
+        print("Install:   STOPPED: %s" % lines[0])
+        for line in lines[1:]:
+            print("           %s" % line)
     print("Policy:    mode=%s autoAllow=%s window=%s %s +%smin"
           % (cfg["mode"], cfg["autoAllow"], ",".join(cfg["window"]["days"]),
              cfg["window"]["start"], cfg["window"]["durationMinutes"]))
@@ -5724,6 +5763,390 @@ def cmd_sync_manifest(host, cfg, args, upgrader):
     return 0
 
 
+# =========================================================================
+# First boot: the API endpoint's name (#175)
+# =========================================================================
+# With apiEndPointUseHostName the cluster's endpoint is the bootstrap node's
+# name, and a customApiEndPoint may be a name too. kubeadm writes it into
+# kube-proxy's kubeconfig and into the join command, and Cilium's agents get
+# it. They look it up as the cluster's pods do: in the node's /etc/hosts,
+# then at the DNS servers of kubelet's resolv.conf. The node's own resolver
+# says nothing about that: on the bootstrap node nss-myhostname and
+# systemd-resolved (its stub on 127.0.0.53 too) answer the node's own name
+# with its addresses, whatever the DNS has. A name missing from the DNS left
+# kube-proxy without the `kubernetes` Service: the k4all-operator could not
+# reach the API server, and a fresh install stalled without a word (#175).
+# The first boot checks the name before kubeadm init (setup-k8s-init.sh) and
+# before kubeadm join (join_cluster.sh), and stops with the error where the
+# user looks: the unit's journal, `status`, SSH logins (the motd) and the
+# console's login prompt (agetty shows /etc/issue.d).
+FIRST_BOOT_ERROR_FILE = "/run/k4all/first-boot-error"
+FIRST_BOOT_MOTD = "/run/motd.d/k4all-first-boot"
+FIRST_BOOT_ISSUE = "/etc/issue.d/50_k4all_first_boot.issue"
+HOSTS_FILE = "/etc/hosts"
+# kubelet's resolv.conf: the network's DNS servers as systemd-resolved lists
+# them where it runs (kubeadm then points kubelet at this file), else
+# /etc/resolv.conf.
+RESOLV_CONF_FILES = ("/run/systemd/resolve/resolv.conf", "/etc/resolv.conf")
+DNS_TIMEOUT = 3
+DNS_TYPE_A = 1
+DNS_TYPE_AAAA = 28
+DNS_NXDOMAIN = 3
+# check-endpoint --wait polls this often.
+ENDPOINT_POLL_SECONDS = 10
+# Interfaces whose addresses are never the node's own (CNI, tunnels, VMs,
+# containers), as node_ip_foreign_dev in k4all-utils lists them.
+FOREIGN_DEVICE = re.compile(
+    r"(lo|cilium_.*|lxc.*|cali.*|tunl.*|vxlan.*|flannel.*|cni.*|docker.*"
+    r"|podman.*|veth.*|kube-ipvs.*|genev.*|ovs-system|br-int|k6t-.*|tap.*"
+    r"|virbr.*)")
+ENDPOINT_DOCS = "k4all's docs/networking.md, The API server's endpoint"
+
+
+def dns_query_packet(name, qtype, txid):
+    """A DNS query of ``name`` for records of type ``qtype``, recursion
+    desired. ValueError for a name DNS cannot carry."""
+    qname = b""
+    for label in name.rstrip(".").split("."):
+        raw = label.encode("ascii")
+        if not 0 < len(raw) < 64:
+            raise ValueError("%r is no DNS name" % name)
+        qname += bytes([len(raw)]) + raw
+    return (struct.pack(">HHHHHH", txid, 0x0100, 1, 0, 0, 0) + qname + b"\0"
+            + struct.pack(">HH", qtype, 1))
+
+
+def _dns_skip_name(packet, offset):
+    while True:
+        length = packet[offset]
+        if length & 0xC0 == 0xC0:
+            return offset + 2
+        if length == 0:
+            return offset + 1
+        offset += length + 1
+
+
+def dns_answer(packet, txid):
+    """(rcode, addresses) of the DNS response ``packet`` to the query
+    ``txid``: the A and AAAA records of its answer section (the server
+    follows a CNAME, and sends its records along). None when the packet is
+    no response to that query, or is cut short."""
+    try:
+        rid, flags, qdcount, ancount = struct.unpack(">HHHH", packet[:8])
+        if rid != txid or not flags & 0x8000:
+            return None
+        offset = 12
+        for _ in range(qdcount):
+            offset = _dns_skip_name(packet, offset) + 4
+        addresses = []
+        for _ in range(ancount):
+            offset = _dns_skip_name(packet, offset)
+            rtype, rclass, _, length = struct.unpack(
+                ">HHIH", packet[offset:offset + 10])
+            data = packet[offset + 10:offset + 10 + length]
+            offset += 10 + length
+            if len(data) != length:
+                return None
+            if rclass == 1 and rtype == DNS_TYPE_A and length == 4:
+                addresses.append(socket.inet_ntop(socket.AF_INET, data))
+            elif rclass == 1 and rtype == DNS_TYPE_AAAA and length == 16:
+                addresses.append(socket.inet_ntop(socket.AF_INET6, data))
+        return flags & 0x000F, addresses
+    except (IndexError, struct.error):
+        return None
+
+
+def resolv_conf(text):
+    """(nameservers, search domains, ndots) of a resolv.conf, as Go's
+    resolver reads them: kube-proxy and Cilium are Go programs."""
+    servers, search, ndots = [], [], 1
+    for line in text.splitlines():
+        fields = re.split(r"[#;]", line, maxsplit=1)[0].split()
+        if not fields:
+            continue
+        if fields[0] == "nameserver" and len(fields) > 1:
+            servers.append(fields[1])
+        elif fields[0] in ("search", "domain"):
+            search = [d.rstrip(".") for d in fields[1:] if d.rstrip(".")]
+        elif fields[0] == "options":
+            for option in fields[1:]:
+                if option.startswith("ndots:") and option[6:].isdigit():
+                    ndots = min(int(option[6:]), 15)
+    return servers, search, ndots
+
+
+def hosts_addresses(text, name):
+    """The addresses an /etc/hosts gives ``name``, in its order."""
+    want = name.rstrip(".").lower()
+    found = []
+    for line in text.splitlines():
+        fields = line.split("#", 1)[0].split()
+        if len(fields) < 2 or not _is_ip(fields[0].split("%")[0]):
+            continue
+        if want in (f.rstrip(".").lower() for f in fields[1:]) \
+                and fields[0] not in found:
+            found.append(fields[0])
+    return found
+
+
+def _ip_key(text):
+    try:
+        return ipaddress.ip_address(text.split("%")[0])
+    except ValueError:
+        return None
+
+
+def endpoint_addresses(host, name):
+    """(addresses, where, why) of ``name`` as the cluster's pods resolve it:
+    the node's /etc/hosts first, then the DNS servers of kubelet's
+    resolv.conf with its search domains, as Go's resolver goes. ``where``
+    names the source of the addresses ("/etc/hosts", "the DNS server X");
+    without addresses, ``why`` says what was asked and what it said. The
+    node's own resolver is never asked (see FIRST_BOOT_ERROR_FILE)."""
+    if host.exists(HOSTS_FILE):
+        found = hosts_addresses(host.read(HOSTS_FILE), name)
+        if found:
+            return found, HOSTS_FILE, None
+    conf, servers, search, ndots = None, [], [], 1
+    for path in RESOLV_CONF_FILES:
+        if host.exists(path):
+            conf = path
+            servers, search, ndots = resolv_conf(host.read(path))
+            break
+    # systemd-resolved's stub answers the node's own name by itself
+    servers = [s for s in servers
+               if _ip_key(s) is not None and not _ip_key(s).is_loopback]
+    if not servers:
+        return [], None, ("not in %s, and %s names no DNS server of the "
+                          "network" % (HOSTS_FILE, conf or "no resolv.conf"))
+    bare = name.rstrip(".")
+    expanded = [] if name.endswith(".") else [bare + "." + d for d in search]
+    candidates = (expanded + [bare] if bare.count(".") < ndots
+                  else [bare] + expanded)
+    answered = set()
+    for candidate in candidates:
+        for server in servers:
+            got = host.dns_query(server, candidate, DNS_TYPE_A)
+            if got is None or got[0] not in (0, DNS_NXDOMAIN):
+                continue    # no answer, or SERVFAIL: Go asks the next one
+            answered.add(server)
+            addresses = list(got[1])
+            if got[0] == 0:
+                more = host.dns_query(server, candidate, DNS_TYPE_AAAA)
+                if more and more[0] == 0:
+                    addresses += [a for a in more[1] if a not in addresses]
+            if addresses:
+                return addresses, "the DNS server %s" % server, None
+            break
+    if not answered:
+        return [], None, ("not in %s, and no DNS server answered (%s)"
+                          % (HOSTS_FILE, ", ".join(servers)))
+    return [], None, ("not in %s, and the DNS server %s does not know it"
+                      % (HOSTS_FILE, ", ".join(sorted(answered))))
+
+
+def node_addresses(host):
+    """The global addresses of the node's own interfaces (`ip -j addr`),
+    not those of the CNI, tunnels, VMs or containers."""
+    out = host.run(["ip", "-j", "addr", "show"], check=False).stdout
+    try:
+        links = json.loads(out or "[]")
+    except ValueError:
+        return []
+    found = []
+    for link in links if isinstance(links, list) else []:
+        if FOREIGN_DEVICE.fullmatch(link.get("ifname") or ""):
+            continue
+        for info in link.get("addr_info") or []:
+            if info.get("scope") == "global" and info.get("local"):
+                found.append(info["local"])
+    return found
+
+
+def kubeadm_control_plane_endpoint(host):
+    """controlPlaneEndpoint of the ClusterConfiguration that kubeadm init
+    reads (/etc/k8s-config.yaml); "" when it has none."""
+    if not host.exists(KUBEADM_CONFIG_FILE):
+        return ""
+    try:
+        docs = load_yaml_docs(host, host.read(KUBEADM_CONFIG_FILE))
+    except Exception as exc:  # pylint: disable=broad-except
+        raise UpgradeError("cannot parse %s: %s" % (KUBEADM_CONFIG_FILE, exc))
+    for doc in docs:
+        if isinstance(doc, dict) and doc.get("kind") == "ClusterConfiguration":
+            return str(doc.get("controlPlaneEndpoint") or "").strip()
+    return ""
+
+
+def check_endpoint(host, endpoint, joining=False):
+    """(True, what to log) when the API endpoint ``endpoint`` (host[:port])
+    is good for the cluster, else (False, the error). An address always is.
+    A name must resolve as the pods resolve it (endpoint_addresses):
+    - before kubeadm init, the node's own name (apiEndPointUseHostName) to
+      an address of this node; another name (customApiEndPoint, a load
+      balancer) to any address;
+    - before kubeadm join (``joining``), to an address where something
+      answers on the port."""
+    parsed = parse_endpoint(endpoint)
+    if parsed is None:
+        return False, "the API endpoint %r is no host[:port]" % endpoint
+    name, port = parsed
+    if _is_ip(name):
+        return True, "the API endpoint %s is an address: nothing to resolve" % name
+    addresses, where, why = endpoint_addresses(host, name)
+    if joining:
+        return _check_join_endpoint(host, name, port, addresses, where, why)
+    own = name.rstrip(".").lower() in (host.hostname(),
+                                       host.hostname().split(".")[0])
+    mine = node_addresses(host)
+    first = mine[0] if mine else "<this node's address>"
+    plural = "es" if len(mine) > 1 else ""
+    off = ("turn apiEndPointUseHostName off: set it to false in "
+           "/etc/k4all-config.yaml, and delete controlPlaneEndpoint from %s"
+           % KUBEADM_CONFIG_FILE)
+    what = ("the API endpoint %s, this node's name (apiEndPointUseHostName),"
+            % name if own else "the API endpoint %s" % name)
+    if not addresses:
+        if own:
+            fixes = ["add %s to the network's DNS, with this node's address%s "
+                     "(%s)" % (name, plural, ", ".join(mine) or first),
+                     "or add the line \"%s %s\" to /etc/hosts on every node, "
+                     "before each one joins" % (first, name),
+                     "or " + off]
+        else:
+            fixes = ["add %s to the network's DNS, or to /etc/hosts on every "
+                     "node, with the address of this node or of the load "
+                     "balancer in front of it" % name]
+        return False, _endpoint_error(
+            "%s does not resolve where kube-proxy, Cilium and the other nodes "
+            "look it up: %s. kubeadm init waits for it." % (what, why), fixes)
+    if not own:
+        return True, "the API endpoint %s resolves to %s (%s)" % (
+            name, ", ".join(addresses), where)
+    keys = {_ip_key(a) for a in mine} - {None}
+    matching = [a for a in addresses if _ip_key(a) in keys]
+    if not matching:
+        return False, _endpoint_error(
+            "%s resolves to %s (%s), not to an address of this node (%s): "
+            "kube-proxy, Cilium and the other nodes would not reach this API "
+            "server. kubeadm init waits for it." % (
+                what, ", ".join(addresses), where, ", ".join(mine) or "none"),
+            ["correct %s for %s: this node's address%s %s %s"
+             % ("the line in /etc/hosts" if where == HOSTS_FILE
+                else "the record at " + where, name, plural,
+                "are" if plural else "is", ", ".join(mine) or first),
+             "or " + off])
+    others = [a for a in addresses if a not in matching]
+    return True, "the API endpoint %s resolves to %s (%s), this node%s" % (
+        name, ", ".join(matching), where,
+        "; also to %s, not this node's" % ", ".join(others) if others else "")
+
+
+def _check_join_endpoint(host, name, port, addresses, where, why):
+    if not addresses:
+        return False, _endpoint_error(
+            "the cluster's API endpoint %s, from the join command, does not "
+            "resolve where kubeadm join and the cluster's pods on this node "
+            "look it up: %s." % (name, why),
+            ["add %s to the network's DNS" % name,
+             "or add the line \"<the bootstrap node's address, or the API "
+             "VIP> %s\" to /etc/hosts on this node" % name])
+    answering = [a for a in addresses if host.tcp_open(a, port)]
+    if not answering:
+        return False, _endpoint_error(
+            "the cluster's API endpoint %s, from the join command, resolves to "
+            "%s (%s), and nothing answers there on port %d: the name must "
+            "point at the bootstrap node or the API VIP (or the API server is "
+            "down)." % (name, ", ".join(addresses), where, port),
+            ["correct %s for %s" % ("the line in /etc/hosts" if where == HOSTS_FILE
+                                    else "the record at " + where, name)])
+    return True, "the cluster's API endpoint %s resolves to %s (%s), which " \
+        "answers on port %d" % (name, ", ".join(answering), where, port)
+
+
+def _endpoint_error(problem, fixes):
+    lines = [problem + " Fix it:"]
+    lines += ["  - %s%s" % (fix, "." if i == len(fixes) - 1 else ";")
+              for i, fix in enumerate(fixes)]
+    lines.append("k4all checks again by itself, and the first boot goes on "
+                 "once it is fixed. See %s." % ENDPOINT_DOCS)
+    return "\n".join(lines)
+
+
+def report_first_boot_error(host, message):
+    """The first boot stops at this step: ``message`` goes to the unit's
+    journal (stdout), to `status` (FIRST_BOOT_ERROR_FILE), to SSH logins (the
+    motd) and to the console's login prompt (/etc/issue.d), each as far as
+    this user may write it."""
+    for line in message.splitlines():
+        host.log("ERROR: %s" % line)
+    banner = "k4all: the first boot of this node is stopped:\n%s\n" % message
+    # agetty expands backslash escapes in issue files
+    for path, text in ((FIRST_BOOT_ERROR_FILE, message + "\n"),
+                       (FIRST_BOOT_MOTD, "\n" + banner + "\n"),
+                       (FIRST_BOOT_ISSUE, banner.replace("\\", "\\\\") + "\n")):
+        try:
+            host.write(path, text)
+        except OSError as exc:
+            host.log("cannot write %s: %s" % (path, exc))
+    # /run/motd.d has a label of its own (motd_var_run_t), which a directory
+    # made here does not get by itself
+    host.run(["restorecon", "-R", os.path.dirname(FIRST_BOOT_MOTD)], check=False)
+    host.run(["agetty", "--reload"], check=False)
+
+
+def clear_first_boot_error(host):
+    """Remove what report_first_boot_error wrote."""
+    issue = host.exists(FIRST_BOOT_ISSUE)
+    for path in (FIRST_BOOT_ERROR_FILE, FIRST_BOOT_MOTD, FIRST_BOOT_ISSUE):
+        try:
+            os.remove(host.path(path))
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            host.log("cannot remove %s: %s" % (path, exc))
+    if issue:
+        host.run(["agetty", "--reload"], check=False)
+
+
+def first_boot_error(host):
+    """The error that stopped the first boot in this boot, or None."""
+    if not host.exists(FIRST_BOOT_ERROR_FILE):
+        return None
+    try:
+        return host.read(FIRST_BOOT_ERROR_FILE).strip() or None
+    except OSError:
+        return None
+
+
+def cmd_check_endpoint(host, cfg, args, upgrader):
+    """The API endpoint's name, before kubeadm init (kubeadm's
+    controlPlaneEndpoint in /etc/k8s-config.yaml) or kubeadm join (--join
+    with the join command's endpoint). 0 when it is good; else 1, once
+    --wait seconds have passed, with the error reported at once."""
+    endpoint = args.join or kubeadm_control_plane_endpoint(host)
+    if not endpoint:
+        clear_first_boot_error(host)
+        host.log("the API endpoint is this node's address: nothing to resolve")
+        return 0
+    waited, reported = 0, None
+    while True:
+        ok, message = check_endpoint(host, endpoint, joining=bool(args.join))
+        if ok:
+            if reported:
+                host.log("fixed after %d s" % waited)
+            clear_first_boot_error(host)
+            host.log(message)
+            return 0
+        if message != reported:
+            report_first_boot_error(host, message)
+            reported = message
+        if waited >= args.wait:
+            return 1
+        host.sleep(ENDPOINT_POLL_SECONDS)
+        waited += ENDPOINT_POLL_SECONDS
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="k4all-upgrade",
@@ -5770,6 +6193,16 @@ def build_parser():
     p.add_argument("--version", dest="kube_vip_version", metavar="VERSION",
                    help="the kube-vip release to write, when the release "
                    "manifest pins none (\"latest\" up to v2.3.0)")
+    p = sub.add_parser("check-endpoint",
+                       help="check that the API endpoint's name resolves as "
+                       "the cluster's pods resolve it (first boot, before "
+                       "kubeadm init or join)")
+    p.add_argument("--join", metavar="HOST[:PORT]",
+                   help="the endpoint of the join command (join_cluster.sh); "
+                   "without it, kubeadm's controlPlaneEndpoint in %s"
+                   % KUBEADM_CONFIG_FILE)
+    p.add_argument("--wait", type=int, default=0, metavar="SECONDS",
+                   help="wait up to SECONDS for it (default: 0)")
     return parser
 
 
@@ -5785,6 +6218,9 @@ def main(argv=None, host=None):
             # no lock: one file, written atomically; also used before the
             # node has joined a cluster
             return cmd_kube_vip_manifest(host, cfg, args, upgrader)
+        if args.command == "check-endpoint":
+            # no lock: before the node is in a cluster, nothing else runs
+            return cmd_check_endpoint(host, cfg, args, upgrader)
         handlers = {"plan": cmd_plan, "run": cmd_run, "auto": cmd_auto,
                     "resume": cmd_resume, "clear-hold": cmd_clear_hold,
                     "sync-manifest": cmd_sync_manifest, "agent": cmd_agent}

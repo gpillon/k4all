@@ -129,6 +129,10 @@ is complete, all `fck8s-*` services should be `loaded active exited`, and
 - `install-status.sh` shows the progress during installation.
 - `journalctl -xu <failed_unit>` shows why a unit failed.
 - `k4all-upgrade status` shows the upgrade state and any HOLD.
+- A first boot that stopped on a check says why in `k4all-upgrade status`
+  (`Install:   STOPPED: …`), at SSH logins and on the console: for example
+  an API endpoint name that the network's DNS does not have
+  ([docs/networking.md](docs/networking.md)).
 
 _Feel free to contribute by opening an issue_ :)
 

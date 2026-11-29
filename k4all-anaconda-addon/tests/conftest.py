@@ -260,6 +260,7 @@ simpleline.render.screen.InputState = MockInputState
 simpleline.render.containers.ListColumnContainer = MagicMock
 simpleline.render.widgets.CheckboxWidget = MagicMock
 simpleline.render.widgets.EntryWidget = MagicMock
+simpleline.render.widgets.TextWidget = MagicMock
 
 sys.modules["simpleline"] = simpleline
 sys.modules["simpleline.render"] = simpleline.render

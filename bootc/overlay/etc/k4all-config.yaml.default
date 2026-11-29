@@ -36,6 +36,9 @@ spec:
     kubelet:
       maxPods: 250
   cluster:
+    # true: the API endpoint is the bootstrap node's name, which every
+    # node must resolve through the network's DNS or /etc/hosts; the
+    # first boot checks it before kubeadm init (docs/networking.md).
     apiEndPointUseHostName: false
     customApiEndPoint: ""
     podNetwork: "10.100.0.1/18"
