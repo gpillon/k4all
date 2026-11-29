@@ -71,6 +71,14 @@ if [ -f "$K4ALL_CONFIG_FILE" ]; then
   yq e '(select(.kind == "ClusterConfiguration") | .kubernetesVersion) = "'"$K8S_VERSION"'"' -i "$K8S_CONFIG"
 fi
 
+# The API endpoint's name (apiEndPointUseHostName, a customApiEndPoint) must
+# resolve where kube-proxy, Cilium and the other nodes look it up: the
+# nodes' /etc/hosts and the network's DNS (#175). If it does not, the first
+# boot stops here, with the error in this unit's journal, in `k4all-upgrade
+# status`, at SSH logins and at the console. systemd starts the unit again
+# 30 seconds later, and the first boot goes on once the name resolves.
+/usr/local/bin/k4all-upgrade check-endpoint --wait 60
+
 # The cluster's CNI comes from the k4all-operator, whose pod needs a network
 # to start: this first node borrows CRI-O's bridge until then.
 lend_crio_bridge_cni

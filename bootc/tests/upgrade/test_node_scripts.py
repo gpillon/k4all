@@ -681,8 +681,11 @@ def worker_join(tmp_path):
         path.write_text("#!/bin/bash\n" + body)
         path.chmod(path.stat().st_mode | stat.S_IEXEC)
 
-    def run(kubelet_active=True, joined=True, cert_name=None):
-        fake("sudo", 'echo "sudo $*" >> %s\n' % log)
+    def run(kubelet_active=True, joined=True, cert_name=None, endpoint_ok=True):
+        # k4all-upgrade check-endpoint: the API endpoint's name (#175)
+        fake("sudo", 'echo "sudo $*" >> %s\n'
+             '[ "$1 $2" = "/usr/local/bin/k4all-upgrade check-endpoint" ]'
+             ' && exit %d\nexit 0\n' % (log, 0 if endpoint_ok else 1))
         fake("sleep", "exit 0\n")
         fake("hostname", "echo Kube-Worker-26BKN\n")
         fake("systemctl", "exit %d\n" % (0 if kubelet_active else 3))
@@ -718,8 +721,11 @@ def test_worker_join_is_verified_on_its_own_node(worker_join):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "successfully joined" in proc.stdout
     join = "sudo bash -c kubeadm join 198.51.100.200:6443 --token x"
-    assert calls[:2] == ["sudo /usr/local/bin/k4all-node-ip", join], \
-        "the kubelet's node IP is pinned before kubeadm starts it"
+    assert calls[:3] == [
+        "sudo /usr/local/bin/k4all-upgrade check-endpoint --join 198.51.100.200:6443",
+        "sudo /usr/local/bin/k4all-node-ip", join], \
+        "the endpoint is checked, then the kubelet's node IP is pinned, " \
+        "before kubeadm starts it"
     gets = [c for c in calls if c.startswith("kubectl")]
     assert gets and all(" get node kube-worker-26bkn " in c + " " for c in gets)
     assert not [c for c in calls if " get nodes" in c]
@@ -736,3 +742,13 @@ def test_worker_join_fails_when_the_node_did_not_join(worker_join, kwargs):
     proc, _ = worker_join(**kwargs)
     assert proc.returncode == 1
     assert "Verification failed" in proc.stdout
+
+
+# #175: a name the network's DNS did not have stalled a fresh install.
+def test_worker_join_stops_when_the_endpoint_does_not_resolve(worker_join):
+    proc, calls = worker_join(endpoint_ok=False)
+    assert proc.returncode == 1
+    assert ("Not joining: see the error above about the API endpoint "
+            "198.51.100.200:6443.") in proc.stdout
+    assert calls == ["sudo /usr/local/bin/k4all-upgrade check-endpoint "
+                     "--join 198.51.100.200:6443"], "no kubeadm join"

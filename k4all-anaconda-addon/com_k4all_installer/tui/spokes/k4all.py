@@ -9,11 +9,14 @@ import logging
 from simpleline.render.prompt import Prompt
 from simpleline.render.screen import InputState
 from simpleline.render.containers import ListColumnContainer
-from simpleline.render.widgets import CheckboxWidget, EntryWidget
+from simpleline.render.widgets import CheckboxWidget, EntryWidget, TextWidget
 
 from pyanaconda.ui.tui.spokes import NormalTUISpoke
 from pyanaconda.ui.common import FirstbootSpokeMixIn
 
+from com_k4all_installer.api_endpoint import (
+    API_ENDPOINT_HOSTNAME_STATUS, api_endpoint_warning, uses_node_name,
+)
 from com_k4all_installer.categories.k4all import K4AllCategory
 from com_k4all_installer.constants import K4ALL, VALID_ROLES, VALID_CNI_TYPES, VALID_HA_TYPES
 
@@ -199,6 +202,13 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
 
         self.window.add_with_separator(self._container)
 
+        # The installer cannot check the node's name, the first boot does
+        # (#175): a warning, not a refusal.
+        warning = api_endpoint_warning(self._role, self._api_hostname, self._ha,
+                                       self._custom_endpoint)
+        if warning:
+            self.window.add_with_separator(TextWidget(_("Warning: ") + _(warning)))
+
     def apply(self):
         if self._k4all_module is None:
             return
@@ -284,6 +294,9 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
                     status += f", HA: {ha} (VIP: {vip}/{subnet})"
                 else:
                     status += f", HA: {ha} — VIP required!"
+            if uses_node_name(role, self._k4all_module.ApiEndPointUseHostName, ha,
+                              self._k4all_module.CustomApiEndPoint):
+                status += ", " + API_ENDPOINT_HOSTNAME_STATUS
             return status
         except Exception:
             return f"Role: {role} (details unavailable)"
