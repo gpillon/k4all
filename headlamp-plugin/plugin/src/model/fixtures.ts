@@ -910,6 +910,7 @@ export const SEED_FINDING_KINDS = [
   'CephHealthy',
   'CephDaemonsHere',
   'RookOSDBudget',
+  'RookMonBudget',
   'CephBelowMinSize',
   'CephNoRedundancy',
   'NodeNotReady',

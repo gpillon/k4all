@@ -355,8 +355,8 @@ function podsOn(node?: string): Command[] {
 
 /**
  * The finding kinds of the seed set (gpillon/k4all-operator#58), by kind,
- * with the two Info kinds its embedded rules add (CNPGSwitchover,
- * RookOSDBudget).
+ * with the Info kinds its embedded rules add (CNPGSwitchover,
+ * RookOSDBudget, RookMonBudget).
  */
 export const FINDING_KINDS: Record<string, KindInfo> = {
   PDBNeverAllows: {
@@ -491,6 +491,11 @@ export const FINDING_KINDS: Record<string, KindInfo> = {
     label: "Rook's OSD budget",
     advice:
       "Rook manages its OSD budgets during a drain: it lets this node's OSDs go and holds the others. Never relaxed.",
+  },
+  RookMonBudget: {
+    label: "Rook's mon budget",
+    advice:
+      "Rook lets no mon go while a mon is out of quorum. The drain waits until Rook lets one go. Never relaxed.",
   },
   CephBelowMinSize: {
     label: 'Ceph pool below min_size',
