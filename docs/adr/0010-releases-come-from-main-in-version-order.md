@@ -72,6 +72,10 @@ release manifest pins must be at most the one in S's.
   does not run. A component that only S lists is new. Unmanaged components
   are compared: the host writes kube-vip at its pinned version
   ([ADR-0007](0007-kube-vip-belongs-to-the-host.md)).
+- A component's own `image` tag is compared the same way, when it is not
+  its version's (`{{ version }}`): rook-ceph's Ceph image and the cephcsi
+  build of ceph-csi-drivers pin a tag the component's version does not
+  cover.
 - The manifests come from the release tags. The newest release, the one
   being prepared, may have no tag yet: it takes the working tree's manifest.
 
