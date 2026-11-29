@@ -5,7 +5,9 @@
  * pre-approve step of the start review (its answers, Approve all safe
  * fixes), the live blockers (Apply fix, Accept with its confirmation), every
  * node reason, "What k4all changed" (Put back now after its confirmation),
- * and the whole page as a viewer and with an operator before v0.7.0.
+ * and the whole page as a viewer and with an operator before v0.7.0. A fix
+ * that failed (Retry, another fix instead, Accept), and answers given for
+ * another release (named, never shown as approved).
  */
 
 import { fireEvent, render, screen, within } from '@testing-library/react';
@@ -24,18 +26,22 @@ import {
   cephNotHealthyFinding,
   clusterConfigV270,
   clusterUpgradeBlocked,
+  clusterUpgradeFixFailed,
   clusterUpgradeInProgress,
   clusterUpgradeWithReadiness,
   cnpgFinding,
   node,
+  pdbFinding,
   releaseManifestV270,
   releaseManifestV272,
+  remediationFailedFinding,
   SEED_FINDING_KINDS as SEED_KINDS,
+  vmShutdownFinding,
 } from '../../model/fixtures';
 import { readinessView } from '../../model/readiness';
 import { ClusterUpgradeObject, Finding, NodeLike, NodeUpgradeReason } from '../../model/types';
 import { describeUpgradeChanges, desiredSpec, intentOps, upgradeView } from '../../model/upgrades';
-import { FindingView, ReadinessPanel, RemediationsTable } from './readiness';
+import { FindingView, NodeBlockers, ReadinessPanel, RemediationsTable } from './readiness';
 import { UpgradeProgressPanel } from './UpgradeProgress';
 import { UpgradeReviewDialog } from './UpgradeReviewDialog';
 import { UpgradesPage } from './UpgradesPage';
@@ -90,6 +96,7 @@ function flowStub(phase: UpgradeFlow['phase'] = { kind: 'idle' }): UpgradeFlow {
     checkReadiness: vi.fn(async () => true),
     checking: false,
     approve: vi.fn(async () => true),
+    approveInstead: vi.fn(async () => true),
     restore: vi.fn(async () => true),
     busy: null,
   };
@@ -496,6 +503,13 @@ describe('What k4all changed', () => {
     expect(onRestore).not.toHaveBeenCalled();
     const dialog = screen.getByRole('dialog', { name: 'Put back now?' });
     expect(within(dialog).getByText(/for a node that is not coming back/)).toBeTruthy();
+    // on a node not drained yet, the standing approval applies it again at once
+    expect(
+      within(dialog).getByText(
+        /On a node still waiting for its drain, k4all applies the fix again at once while its approval stands/
+      )
+    ).toBeTruthy();
+    expect(within(dialog).getByText('kubectl edit clusterupgrade k4all')).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Put back now' }));
     expect(onRestore).toHaveBeenCalledWith(records[0]);
   });
@@ -586,6 +600,31 @@ describe('UpgradesPage', { timeout: 20000 }, () => {
     expect(writeButtons().filter(b => b !== 'Retry')).toEqual([]);
   });
 
+  it("after an upgrade, the last release's approvals are named in Before you upgrade, not approved", () => {
+    const cu = clusterUpgradeWithReadiness();
+    cu.status!.phase = 'Succeeded';
+    cu.spec = {
+      targetRelease: 'v2.4.0',
+      approvals: [
+        {
+          remediation: 'vm-stop-start',
+          target: vmShutdownFinding('gpu-01').object,
+          release: 'v2.4.0',
+        },
+        { remediation: 'cnpg-add-replica', target: cnpgFinding().object, release: 'v2.7.0' },
+      ],
+    };
+    renderPage(cu, { canPatch: true, v272: true });
+    const cp1 = screen.getByRole('region', { name: 'Readiness of cp-1' });
+    // the report is for v2.7.0: only its approval counts
+    expect(within(cp1).getByText('approved for v2.4.0, not for this upgrade')).toBeTruthy();
+    expect(within(cp1).getAllByText('approved')).toHaveLength(1);
+    const cnpg = within(cp1).getByRole('group', { name: 'CNPGSingleInstance Cluster db/app-pg' });
+    expect(within(cnpg).getByText('approved')).toBeTruthy();
+    // and no note that the report is for another release than the one reached
+    expect(screen.queryByText(/This report is for/)).toBeNull();
+  });
+
   it('hides the new controls without the capability, even when the status has the fields', () => {
     renderPage(withReport(clusterUpgradeBlocked()), { canPatch: true, v272: false });
     expect(screen.queryByText('Before you upgrade')).toBeNull();
@@ -670,3 +709,254 @@ describe(
     });
   }
 );
+
+describe('a fix that failed (RemediationFailed)', { timeout: 20000 }, () => {
+  const DEPLOYMENT = remediationFailedFinding().object;
+  const PDB = pdbFinding().object;
+
+  function renderFailed(opts: { cu?: ClusterUpgradeObject; canPatch?: boolean } = {}) {
+    const cu = opts.cu ?? clusterUpgradeFixFailed();
+    const flow = flowStub();
+    render(
+      <UpgradeProgressPanel
+        cu={cu}
+        view={upgradeView(cu)}
+        nodes={nodes()}
+        flow={flow}
+        canPatch={opts.canPatch ?? true}
+        now={NOW}
+        readiness
+      />
+    );
+    const held = screen.getByRole('region', { name: 'What holds cp-2' });
+    const card = within(held).getByRole('group', { name: 'RemediationFailed Deployment shop/web' });
+    return { flow, card };
+  }
+
+  it('shows the fix marked failed, not approved, with why it failed', () => {
+    const { card } = renderFailed();
+    expect(within(card).getByText('One replica more')).toBeTruthy();
+    expect(within(card).getByText('failed')).toBeTruthy();
+    expect(within(card).queryByText('approved')).toBeNull();
+    expect(
+      within(card).getByText(
+        'Failed: not ready after 10 minutes (readyWhen: pdbs.all(b, b.allowed > 0))'
+      )
+    ).toBeTruthy();
+    // the operator's message says the same: not twice
+    expect(within(card).queryByText(/^pdb-scale-up failed:/)).toBeNull();
+  });
+
+  it('Retry sets the retry annotation', () => {
+    const { flow, card } = renderFailed();
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Retry fix pdb-scale-up for Deployment shop/web' })
+    );
+    expect(flow.retry).toHaveBeenCalledWith(
+      'Retry requested: k4all-operator applies the failed fix again.'
+    );
+  });
+
+  it('says a retry was asked while the annotation is there', () => {
+    const cu = clusterUpgradeFixFailed();
+    cu.metadata.annotations = { 'k4all.magesgate.com/retry': '2026-11-17T10:05:00.000Z' };
+    const { card } = renderFailed({ cu });
+    expect(within(card).getByText('retry asked')).toBeTruthy();
+    expect(within(card).queryByRole('button', { name: /^Retry fix/ })).toBeNull();
+  });
+
+  it('offers the other fixes of the finding it answered: one instead of the failed one', () => {
+    const { flow, card } = renderFailed();
+    const others = within(card).getByRole('group', {
+      name: 'Other fixes for PodDisruptionBudget shop/web',
+    });
+    expect(within(others).getByText("Relax the budget for the node's hop")).toBeTruthy();
+    expect(within(others).queryByText('One replica more')).toBeNull();
+    expect(
+      within(card).getByText(/Apply instead withdraws your approval of One replica more/)
+    ).toBeTruthy();
+    fireEvent.click(
+      within(others).getByRole('button', {
+        name: 'Apply fix pdb-relax-for-node for PodDisruptionBudget shop/web instead of pdb-scale-up',
+      })
+    );
+    expect(flow.approveInstead).toHaveBeenCalledWith(
+      { remediation: 'pdb-scale-up', target: DEPLOYMENT },
+      'cp-2',
+      { remediation: 'pdb-relax-for-node', target: PDB, decision: 'Apply' }
+    );
+    expect(flow.approve).not.toHaveBeenCalled();
+  });
+
+  it('Accept asks first, then lets the node go without the fix', () => {
+    const { flow, card } = renderFailed();
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Accept Deployment shop/web on cp-2' })
+    );
+    expect(flow.approve).not.toHaveBeenCalled();
+    const dialog = screen.getByRole('dialog', { name: 'Go on without a fix?' });
+    // what the drain meets is the budget the fix was for
+    expect(
+      within(dialog).getByText(/PodDisruptionBudget shop\/web stops the drain as it is/)
+    ).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Accept and drain' }));
+    expect(flow.approve).toHaveBeenCalledWith({
+      remediation: 'pdb-scale-up',
+      target: DEPLOYMENT,
+      decision: 'Accept',
+      node: 'cp-2',
+    });
+  });
+
+  it('once accepted, says so and offers nothing more', () => {
+    const cu = clusterUpgradeFixFailed();
+    cu.spec!.approvals!.push({
+      remediation: 'pdb-relax-for-node',
+      target: PDB,
+      decision: 'Accept',
+      node: 'cp-2',
+      release: 'v2.6.0',
+    });
+    const { card } = renderFailed({ cu });
+    expect(within(card).getByText('accepted')).toBeTruthy();
+    expect(within(card).queryByRole('button', { name: /^Accept/ })).toBeNull();
+    expect(within(card).queryByRole('button', { name: /instead of/ })).toBeNull();
+  });
+
+  it('an approval of the failed fix for another release is not what holds it', () => {
+    const cu = clusterUpgradeFixFailed();
+    // applied in mode auto; the approval is an earlier release's
+    cu.spec!.approvals = [{ ...cu.spec!.approvals![0], release: 'v2.5.0' }];
+    const { flow, card } = renderFailed({ cu });
+    expect(within(card).queryByText(/Apply instead withdraws/)).toBeNull();
+    fireEvent.click(within(card).getByRole('button', { name: /^Apply fix pdb-relax-for-node/ }));
+    expect(flow.approveInstead).toHaveBeenCalled();
+  });
+
+  it('a viewer sees why and the other fixes, and no button', () => {
+    const { card } = renderFailed({ canPatch: false });
+    expect(within(card).getByText('failed')).toBeTruthy();
+    expect(within(card).getByText(/^Failed: not ready/)).toBeTruthy();
+    expect(
+      within(card).getByRole('group', { name: 'Other fixes for PodDisruptionBudget shop/web' })
+    ).toBeTruthy();
+    expect(writeButtons()).toEqual([]);
+  });
+
+  it('the node-settings rollout has no retry: Accept, and the finding as it is', () => {
+    const hash = '0123456789abcdef';
+    const onAnswer = vi.fn();
+    const onInstead = vi.fn();
+    render(
+      <NodeBlockers
+        node="cp-2"
+        blockers={[remediationFailedFinding()]}
+        approvals={[{ remediation: 'pdb-scale-up', target: DEPLOYMENT, settingsHash: hash }]}
+        binding={{ settingsHash: hash }}
+        onAnswer={onAnswer}
+        onInstead={onInstead}
+        context={{ records: clusterUpgradeFixFailed().status!.remediations }}
+      />
+    );
+    expect(screen.queryByRole('button', { name: /^Retry/ })).toBeNull();
+    expect(
+      screen.getByText('The node-settings rollout has no retry: accept, or approve another fix.')
+    ).toBeTruthy();
+    expect(screen.getByText(/^Failed: not ready/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Accept Deployment shop/web on cp-2' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Accept and drain' }));
+    expect(onAnswer).toHaveBeenCalledWith({
+      remediation: 'pdb-scale-up',
+      target: DEPLOYMENT,
+      decision: 'Accept',
+      node: 'cp-2',
+    });
+  });
+});
+
+describe('answers given for another release', { timeout: 20000 }, () => {
+  it("a running upgrade names an earlier release's approval, with Apply fix to approve it again", () => {
+    const cu = clusterUpgradeBlocked();
+    cu.spec!.approvals = [
+      { remediation: 'cnpg-disable-pdb', target: cnpgFinding().object, release: 'v2.5.0' },
+    ];
+    const flow = flowStub();
+    render(
+      <UpgradeProgressPanel
+        cu={cu}
+        view={upgradeView(cu)}
+        nodes={nodes()}
+        flow={flow}
+        canPatch
+        now={NOW}
+        readiness
+      />
+    );
+    const held = screen.getByRole('region', { name: 'What holds cp-2' });
+    expect(within(held).getByText('approved for v2.5.0, not for this upgrade')).toBeTruthy();
+    expect(within(held).queryByText('approved')).toBeNull();
+    fireEvent.click(
+      within(held).getByRole('button', {
+        name: 'Apply fix cnpg-disable-pdb for Cluster db/app-pg',
+      })
+    );
+    expect(flow.approve).toHaveBeenCalledWith({
+      remediation: 'cnpg-disable-pdb',
+      target: cnpgFinding().object,
+      decision: 'Apply',
+    });
+  });
+
+  it('names an Accept of another release too', () => {
+    const cu = clusterUpgradeBlocked();
+    cu.spec!.approvals = [
+      {
+        remediation: 'acknowledge',
+        target: { kind: 'Pod', namespace: 'default', name: 'debug' },
+        decision: 'Accept',
+        node: 'cp-2',
+        release: 'v2.5.0',
+      },
+    ];
+    render(
+      <UpgradeProgressPanel
+        cu={cu}
+        view={upgradeView(cu)}
+        nodes={nodes()}
+        flow={flowStub()}
+        canPatch
+        now={NOW}
+        readiness
+      />
+    );
+    const bare = screen.getByRole('group', { name: 'BarePod Pod default/debug' });
+    expect(within(bare).getByText('accepted for v2.5.0, not for this upgrade')).toBeTruthy();
+    expect(within(bare).queryByText('accepted')).toBeNull();
+    expect(
+      within(bare).getByRole('button', { name: 'Accept Pod default/debug on cp-2' })
+    ).toBeTruthy();
+  });
+
+  it('the start review names them and does not choose them', () => {
+    const cu = clusterUpgradeWithReadiness();
+    cu.spec = {
+      ...cu.spec,
+      approvals: [
+        { remediation: 'cnpg-add-replica', target: cnpgFinding().object, release: 'v2.6.0' },
+      ],
+    };
+    const flow = startReview(cu, { kind: 'start', target: 'v2.7.0' });
+    render(
+      <UpgradeReviewDialog flow={flow} nodes={nodes()} nodeConfigs={[]} readiness now={NOW} />
+    );
+    const answer = screen.getByRole('radiogroup', { name: 'Answer for Cluster db/app-pg on cp-1' });
+    expect(
+      (within(answer).getByRole('radio', { name: 'Fix it myself' }) as HTMLInputElement).checked
+    ).toBe(true);
+    expect(
+      screen.getByText(
+        'CloudNativePG: a replica first: approved for v2.6.0, not for this upgrade. Choose it again to approve it.'
+      )
+    ).toBeTruthy();
+  });
+});

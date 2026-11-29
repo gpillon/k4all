@@ -17,7 +17,7 @@ import {
   Versioned,
   writeQuery,
 } from '../model/patch';
-import { addApprovalOps, AnyApproval } from '../model/readiness';
+import { addApprovalOps, Binding, FixRef, replaceApprovalOps } from '../model/readiness';
 import {
   CHECK_READINESS_ANNOTATION,
   CLUSTER_UPGRADE_NAME,
@@ -205,20 +205,22 @@ export function restoreRemediation(id: string): Promise<ClusterUpgradeObject> {
   return annotateClusterUpgrade(RESTORE_ANNOTATION, id);
 }
 
+const UPGRADE_APPROVALS: Path = ['spec', 'approvals'];
+const ROLLOUT_APPROVALS: Path = ['spec', 'nodes', 'rollout', 'approvals'];
+
 /**
- * Adds one approval to a list of approvals on the latest object (addApprovalOps):
- * an append, or the list created under a generation test; built once more
- * on the newer object when someone saved in between.
+ * Writes the approvals on the latest object: build makes the patch from it
+ * (addApprovalOps, replaceApprovalOps), once more on the newer object when
+ * someone saved in between.
  */
-async function appendApproval<T extends Versioned & { spec?: unknown }>(
+async function writeApprovals<T extends Versioned & { spec?: unknown }>(
   get: () => Promise<T>,
   patch: (ops: JsonPatchOp[]) => Promise<T>,
-  path: Path,
-  approval: AnyApproval
+  build: (obj: T) => JsonPatchOp[]
 ): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     const obj = await get();
-    const ops = addApprovalOps(obj, path, approval);
+    const ops = build(obj);
     if (ops.length === 0) {
       return obj;
     }
@@ -236,11 +238,27 @@ async function appendApproval<T extends Versioned & { spec?: unknown }>(
 export function addClusterUpgradeApproval(
   approval: RemediationApproval
 ): Promise<ClusterUpgradeObject> {
-  return appendApproval(
+  return writeApprovals(
     getClusterUpgrade,
     ops => patchClusterUpgrade(ops, false),
-    ['spec', 'approvals'],
-    approval
+    obj => addApprovalOps(obj, UPGRADE_APPROVALS, approval)
+  );
+}
+
+/**
+ * Another fix instead of one that failed, on the upgrade: the failed fix's
+ * approvals for node are withdrawn and approval added (replaceApprovalOps).
+ */
+export function replaceClusterUpgradeApproval(
+  failed: FixRef,
+  node: string,
+  approval: RemediationApproval
+): Promise<ClusterUpgradeObject> {
+  const binding: Binding = { release: approval.release };
+  return writeApprovals(
+    getClusterUpgrade,
+    ops => patchClusterUpgrade(ops, false),
+    obj => replaceApprovalOps(obj, UPGRADE_APPROVALS, failed, node, binding, approval)
   );
 }
 
@@ -249,11 +267,25 @@ export function addNodeRolloutApproval(
   name: string,
   approval: NodeRolloutApproval
 ): Promise<ClusterConfigObject> {
-  return appendApproval(
+  return writeApprovals(
     () => getClusterConfig(name),
     ops => patchClusterConfig(name, ops, false),
-    ['spec', 'nodes', 'rollout', 'approvals'],
-    approval
+    obj => addApprovalOps(obj, ROLLOUT_APPROVALS, approval)
+  );
+}
+
+/** Another fix instead of one that failed, on the node-settings rollout (replaceApprovalOps). */
+export function replaceNodeRolloutApproval(
+  name: string,
+  failed: FixRef,
+  node: string,
+  approval: NodeRolloutApproval
+): Promise<ClusterConfigObject> {
+  const binding: Binding = { settingsHash: approval.settingsHash };
+  return writeApprovals(
+    () => getClusterConfig(name),
+    ops => patchClusterConfig(name, ops, false),
+    obj => replaceApprovalOps(obj, ROLLOUT_APPROVALS, failed, node, binding, approval)
   );
 }
 

@@ -138,12 +138,27 @@ export function applyOps<T>(doc: T, ops: JsonPatchOp[]): T {
         }
         cur = setIn(cur, path, clone(op.value));
         break;
-      case 'remove':
+      case 'remove': {
+        const last = path[path.length - 1];
+        if (Array.isArray(parent) && /^(0|[1-9][0-9]*)$/.test(last)) {
+          // RFC 6902: an array element by its index; the later ones move up
+          const index = Number(last);
+          if (index >= parent.length) {
+            throw new Error(`remove ${op.path}: path does not exist`);
+          }
+          cur = setIn(
+            cur,
+            path.slice(0, -1),
+            parent.filter((_, i) => i !== index)
+          );
+          break;
+        }
         if (!exists) {
           throw new Error(`remove ${op.path}: path does not exist`);
         }
         cur = deleteIn(cur, path);
         break;
+      }
     }
   }
   return cur as T;

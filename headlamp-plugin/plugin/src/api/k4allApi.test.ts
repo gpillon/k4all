@@ -11,6 +11,8 @@ import {
   addNodeRolloutApproval,
   checkClusterUpgradeReadiness,
   patchClusterUpgrade,
+  replaceClusterUpgradeApproval,
+  replaceNodeRolloutApproval,
   requestNfsProbe,
   restoreRemediation,
   retryClusterUpgrade,
@@ -200,6 +202,67 @@ describe('upgrade readiness writes (operator v0.7.0)', () => {
     expect(body(1)).toEqual([
       { op: 'test', path: '/metadata/generation', value: 9 },
       { op: 'add', path: '/spec/nodes/rollout/approvals', value: [a] },
+    ]);
+  });
+
+  const failed = {
+    remediation: 'pdb-scale-up',
+    target: { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'web' },
+  };
+  const scaleUp = { ...failed, decision: 'Apply', release: 'v2.6.0' };
+  const relax = {
+    remediation: 'pdb-relax-for-node',
+    target: { group: 'policy', kind: 'PodDisruptionBudget', namespace: 'shop', name: 'web' },
+    decision: 'Apply',
+    release: 'v2.6.0',
+  };
+
+  it("another fix instead of a failed one: the failed fix's approval goes, on the latest object", async () => {
+    const conflict = Object.assign(new Error('testing value /metadata/generation failed'), {
+      status: 422,
+    });
+    request
+      .mockResolvedValueOnce({
+        metadata: { name: 'k4all', generation: 3 },
+        spec: { targetRelease: 'v2.6.0', approvals: [scaleUp] },
+      })
+      .mockRejectedValueOnce(conflict)
+      // someone added an approval meanwhile: the index moved
+      .mockResolvedValueOnce({
+        metadata: { name: 'k4all', generation: 4 },
+        spec: { targetRelease: 'v2.6.0', approvals: [{ ...scaleUp, node: 'w-1' }, scaleUp] },
+      })
+      .mockResolvedValueOnce({});
+    await replaceClusterUpgradeApproval(failed, 'cp-2', relax);
+    expect(contentType(1)).toBe('application/json-patch+json');
+    expect(body(1)).toEqual([
+      { op: 'test', path: '/metadata/generation', value: 3 },
+      { op: 'remove', path: '/spec/approvals/0' },
+      { op: 'add', path: '/spec/approvals/-', value: relax },
+    ]);
+    expect(body(3)).toEqual([
+      { op: 'test', path: '/metadata/generation', value: 4 },
+      { op: 'remove', path: '/spec/approvals/1' },
+      { op: 'add', path: '/spec/approvals/-', value: relax },
+    ]);
+  });
+
+  it('another fix instead of a failed one on the rollout: spec.nodes.rollout.approvals', async () => {
+    const hash = '0123456789abcdef';
+    const old = { ...failed, settingsHash: hash };
+    const next = { ...relax, release: undefined, settingsHash: hash };
+    request
+      .mockResolvedValueOnce({
+        metadata: { name: 'k4all-cluster-config', generation: 9 },
+        spec: { nodes: { rollout: { approvals: [old] } } },
+      })
+      .mockResolvedValueOnce({});
+    await replaceNodeRolloutApproval('k4all-cluster-config', failed, 'cp-2', next);
+    expect(request.mock.calls[1][0]).toMatch(/clusterconfigs\/k4all-cluster-config\?fieldManager=/);
+    expect(body(1)).toEqual([
+      { op: 'test', path: '/metadata/generation', value: 9 },
+      { op: 'remove', path: '/spec/nodes/rollout/approvals/0' },
+      { op: 'add', path: '/spec/nodes/rollout/approvals/-', value: next },
     ]);
   });
 });

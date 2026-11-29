@@ -44,7 +44,7 @@ import {
   RolloutView,
 } from '../../model/nodeSettings';
 import { getIn, setPruned } from '../../model/objects';
-import { Answer } from '../../model/readiness';
+import { Answer, FixRef } from '../../model/readiness';
 import { NodeLike, NodeRolloutApproval } from '../../model/types';
 import { ApplyBadge, Mono, Panel, SettingRow, TonePill } from '../common/ui';
 import { FieldMessages, isChanged, SectionProps } from '../settings/common';
@@ -533,6 +533,8 @@ export function RolloutPanel(props: {
   approvals?: NodeRolloutApproval[];
   /** Apply fix / Accept, for a user who may patch the ClusterConfig; absent: read-only. */
   onAnswer?: (answer: Answer) => void;
+  /** Another fix instead of one that failed; with onAnswer. */
+  onInstead?: (failed: FixRef, node: string, answer: Answer) => void;
   now?: number;
 }) {
   const { view } = props;
@@ -605,6 +607,8 @@ export function RolloutPanel(props: {
             approvals={props.approvals}
             binding={binding}
             onAnswer={binding ? props.onAnswer : undefined}
+            onInstead={binding ? props.onInstead : undefined}
+            context={{ records: view.records }}
             busy={props.busy}
           />
         ))}
