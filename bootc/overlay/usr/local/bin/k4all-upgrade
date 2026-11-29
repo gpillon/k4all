@@ -3378,7 +3378,7 @@ class Upgrader:
     def _kubeadm_twice(self, argv, kc):
         """kubeadm restarts etcd and the apiserver, and gives up when the
         kubelet takes longer than its own timeouts to bring them back (seen
-        on VM 953: etcd back after 150 s, "context deadline exceeded").
+        on a lab VM: etcd back after 150 s, "context deadline exceeded").
         kubeadm upgrade can run again: wait for the apiserver, then try one
         more time before the HOLD."""
         host = self.host
@@ -3487,7 +3487,7 @@ class Upgrader:
         on the host network (the CNI agent, the static pods), in parallel.
         CRI-O tears a pod's network down before it stops its containers;
         with the CNI agent stopping at the same time that teardown failed
-        for 27 of about 40 pods on VM 980, and their containers were left to
+        for 27 of about 40 pods on a lab VM, and their containers were left to
         the reboot. The reboot waits at most twice podStopMaxSeconds."""
         host = self.host
         most = pod_stop_max_seconds(self.cfg)
@@ -3564,7 +3564,7 @@ class Upgrader:
             # Some pods did not stop cleanly, mostly their network: the
             # CNI cannot reach the apiserver any more, or the netns is
             # still busy ("failed to remove netns path ... device or
-            # resource busy", VM 953). The reboot ends them anyway.
+            # resource busy", in the lab). The reboot ends them anyway.
             host.log("before the reboot: some pods did not stop cleanly; "
                      "the reboot ends them (last crictl message: %s)"
                      % (got.stderr or "").strip()[-160:])
@@ -4631,7 +4631,7 @@ def _same_image(deployment, ref):
 
     The ref bootc keeps is compared first. Its imageDigest comes second: it
     is the digest of the manifest bootc pulled for this architecture, not of
-    the multi-arch index that a release ref names (bootc 1.17, VM 953: every
+    the multi-arch index that a release ref names (bootc 1.17, in the lab: every
     hop by index digest stopped in HOLD at STAGE)."""
     image, digest = deployment_image(deployment)
     if image == ref:

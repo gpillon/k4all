@@ -114,7 +114,7 @@ def test_a_new_v22_bootstrap_gets_the_version_setup_k8s_ph3_found(make_host):
     assert run_cli(host, "kube-vip-manifest", "--write", "--before-init",
                    "--version", "v1.3.2") == 0
     pod = yaml.safe_load(host.read(ku.KUBE_VIP_MANIFEST))
-    assert pod == ku.kube_vip_pod("192.168.6.200", "ens18", "v1.3.2",
+    assert pod == ku.kube_vip_pod("198.51.100.200", "ens18", "v1.3.2",
                                   ku.SUPER_ADMIN_KUBECONFIG)
 
 

@@ -21,11 +21,11 @@ SET_HOSTNAME = os.path.join(BIN, "set-hostname.sh")
 PH3 = os.path.join(BIN, "overrides", "bootstrap-control", "setup-k8s-ph3.sh")
 SYSTEMD = os.path.join(BOOTC, "systemd")
 
-NIC = "2: ens18    inet 192.168.6.144/24 brd 192.168.6.255 scope global dynamic ens18"
+NIC = "2: ens18    inet 198.51.100.144/24 brd 198.51.100.255 scope global dynamic ens18"
 NIC6 = "2: ens18    inet6 2001:db8::5/64 scope global dynamic mngtmpaddr"
-CILIUM = "5: cilium_host    inet 10.0.1.229/32 scope global cilium_host"
+CILIUM = "5: cilium_host    inet 10.100.1.229/32 scope global cilium_host"
 CNI0 = "6: cni0    inet 10.85.0.1/16 brd 10.85.255.255 scope global cni0"
-ROUTE = "default via 192.168.6.1 dev ens18 proto dhcp src 192.168.6.144 metric 100"
+ROUTE = "default via 198.51.100.1 dev ens18 proto dhcp src 198.51.100.144 metric 100"
 
 
 def read(*parts):
@@ -67,7 +67,7 @@ FAKES = {
         [ "$at" != never ] && [ "$sleeps" -ge "$at" ] || exit 0
         echo "Link 2 (ens18)"
         echo "    Current Scopes: DNS"
-        echo "       DNS Servers: 192.168.6.1"
+        echo "       DNS Servers: 198.51.100.1"
         echo "        DNS Domain: $(cat "$NET/domain")"
         """,
     "openssl": """\

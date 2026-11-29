@@ -772,7 +772,7 @@ def test_resume_gives_up_on_a_lock_held_too_long(node):
 
 
 def test_timer_pass_skips_while_a_resume_holds_the_lock(node):
-    # Seen on VM 951: the timer fired during a resume, k4all-upgrade.service
+    # Seen on a lab VM: the timer fired during a resume, k4all-upgrade.service
     # ended "failed" and showed up in `systemctl --failed`.
     host = node(mode="auto")
     run_cli(host, "run", "--to", "v2.5.0", "--yes")

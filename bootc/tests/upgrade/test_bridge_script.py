@@ -225,7 +225,7 @@ def test_a_failed_stop_is_tried_again_while_the_pod_has_time(node, tmp_path):
     assert len([c for c in calls if c.endswith(" stopp pod-b")]) == 1
 
 
-# k4all#98, VM 980: with the CNI agent stopping at the same time, CRI-O's
+# k4all#98, on a lab VM: with the CNI agent stopping at the same time, CRI-O's
 # network teardown of the other pods failed and left their containers alone.
 def test_the_pod_network_stops_before_the_host_network(node, tmp_path):
     setup, run = node
@@ -290,7 +290,7 @@ def would_run(stdout):
     return out
 
 
-# Lab (VM 953): `--dry-run` showed `bootc switch` (staging for the next
+# Lab: `--dry-run` showed `bootc switch` (staging for the next
 # reboot), then the real run used --now, which switches and reboots.
 @pytest.mark.parametrize("options", [[], ["--now"]])
 def test_dry_run_shows_what_the_same_options_run(node, options):

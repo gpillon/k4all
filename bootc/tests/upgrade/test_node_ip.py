@@ -74,7 +74,7 @@ class Node:
                  for i, (dev, ip) in enumerate(pairs)]
         (self.net / "addrs").write_text("\n".join(lines) + "\n")
 
-    def default(self, dev, src, gw="192.168.6.1"):
+    def default(self, dev, src, gw="198.51.100.1"):
         (self.net / "default").write_text("default via %s dev %s proto dhcp\n" % (gw, dev))
         (self.net / "route-default").write_text(
             "192.0.2.1 via %s dev %s src %s uid 0 \\    cache\n" % (gw, dev, src))
@@ -117,57 +117,57 @@ def node(tmp_path):
 
 
 def test_a_new_node_is_pinned_to_its_default_route_address(node):
-    node.addrs(("ens18", "192.168.6.142"))
-    node.default("ens18", "192.168.6.142")
+    node.addrs(("ens18", "198.51.100.142"))
+    node.default("ens18", "198.51.100.142")
     node.sysconfig.write_text("KUBELET_EXTRA_ARGS=\n")
-    assert "pinned to 192.168.6.142" in node.run()
-    assert node.extra_args() == "--node-ip=192.168.6.142"
-    assert node.state.read_text().strip() == "192.168.6.142"
+    assert "pinned to 198.51.100.142" in node.run()
+    assert node.extra_args() == "--node-ip=198.51.100.142"
+    assert node.state.read_text().strip() == "198.51.100.142"
 
 
 def test_a_joined_worker_never_takes_the_cilium_address(node):
     # The IP moved to ovs-bridge; cilium_host carries a pod-network address.
-    node.addrs(("cilium_host", "10.0.1.216"), ("ovs-bridge", "192.168.6.142"))
-    node.default("ovs-bridge", "192.168.6.142")
-    node.route("192.168.6.202", "ovs-bridge", "192.168.6.142")
-    node.joined("192.168.6.202")
+    node.addrs(("cilium_host", "10.100.1.216"), ("ovs-bridge", "198.51.100.142"))
+    node.default("ovs-bridge", "198.51.100.142")
+    node.route("198.51.100.202", "ovs-bridge", "198.51.100.142")
+    node.joined("198.51.100.202")
     node.run()
-    assert node.extra_args() == "--node-ip=192.168.6.142"
+    assert node.extra_args() == "--node-ip=198.51.100.142"
 
 
 def test_the_api_server_route_wins_over_the_default_route(node):
     # Cluster traffic on a second NIC, internet on the first.
-    node.addrs(("ens18", "10.20.0.5"), ("ens19", "192.168.6.150"))
+    node.addrs(("ens18", "10.20.0.5"), ("ens19", "198.51.100.150"))
     node.default("ens18", "10.20.0.5", gw="10.20.0.1")
-    node.route("192.168.6.202", "ens19", "192.168.6.150")
-    node.joined("192.168.6.202")
+    node.route("198.51.100.202", "ens19", "198.51.100.150")
+    node.joined("198.51.100.202")
     node.run()
-    assert node.extra_args() == "--node-ip=192.168.6.150"
+    assert node.extra_args() == "--node-ip=198.51.100.150"
 
 
 def test_a_control_plane_holding_the_vip_keeps_its_own_address(node):
-    node.addrs(("ovs-bridge", "192.168.6.202"), ("ovs-bridge", "192.168.6.200"))
-    node.default("ovs-bridge", "192.168.6.202")
-    node.route("192.168.6.200", "lo", "192.168.6.200", local=True)
-    node.joined("192.168.6.200")
+    node.addrs(("ovs-bridge", "198.51.100.202"), ("ovs-bridge", "198.51.100.200"))
+    node.default("ovs-bridge", "198.51.100.202")
+    node.route("198.51.100.200", "lo", "198.51.100.200", local=True)
+    node.joined("198.51.100.200")
     node.run()
-    assert node.extra_args() == "--node-ip=192.168.6.202"
+    assert node.extra_args() == "--node-ip=198.51.100.202"
 
 
 def test_an_api_server_name_is_resolved(node):
-    node.addrs(("ens18", "192.168.6.142"))
-    node.default("ens18", "192.168.6.142")
-    node.route("192.168.6.202", "ens18", "192.168.6.142")
-    (node.net / "hosts").write_text("api.kubone.lab 192.168.6.202\n")
-    node.joined("api.kubone.lab")
+    node.addrs(("ens18", "198.51.100.142"))
+    node.default("ens18", "198.51.100.142")
+    node.route("198.51.100.202", "ens18", "198.51.100.142")
+    (node.net / "hosts").write_text("api.demo.example 198.51.100.202\n")
+    node.joined("api.demo.example")
     node.run()
-    assert node.extra_args() == "--node-ip=192.168.6.142"
+    assert node.extra_args() == "--node-ip=198.51.100.142"
 
 
 def test_a_node_ip_kubeadm_or_the_restore_set_stays(node):
-    node.addrs(("ens18", "192.168.6.150"))
-    node.default("ens18", "192.168.6.150")
-    node.flags.write_text('KUBELET_KUBEADM_ARGS="--node-ip=192.168.6.202 --pod-infra-container-image=x"\n')
+    node.addrs(("ens18", "198.51.100.150"))
+    node.default("ens18", "198.51.100.150")
+    node.flags.write_text('KUBELET_KUBEADM_ARGS="--node-ip=198.51.100.202 --pod-infra-container-image=x"\n')
     node.sysconfig.write_text("KUBELET_EXTRA_ARGS=\n")
     assert "set in" in node.run()
     assert node.extra_args() == ""
@@ -175,54 +175,54 @@ def test_a_node_ip_kubeadm_or_the_restore_set_stays(node):
 
 
 def test_the_admins_own_node_ip_stays(node):
-    node.addrs(("ens18", "192.168.6.150"))
-    node.default("ens18", "192.168.6.150")
-    node.sysconfig.write_text("KUBELET_EXTRA_ARGS=--node-ip=192.168.6.142\n")
+    node.addrs(("ens18", "198.51.100.150"))
+    node.default("ens18", "198.51.100.150")
+    node.sysconfig.write_text("KUBELET_EXTRA_ARGS=--node-ip=198.51.100.142\n")
     node.run()
-    assert node.extra_args() == "--node-ip=192.168.6.142"
+    assert node.extra_args() == "--node-ip=198.51.100.142"
     assert not node.state.exists()
 
 
 def test_the_pinned_address_follows_a_new_dhcp_lease(node):
-    node.addrs(("ens18", "192.168.6.150"))
-    node.default("ens18", "192.168.6.150")
-    node.sysconfig.write_text('KUBELET_EXTRA_ARGS="--fail-swap-on=false --node-ip=192.168.6.142"\n')
+    node.addrs(("ens18", "198.51.100.150"))
+    node.default("ens18", "198.51.100.150")
+    node.sysconfig.write_text('KUBELET_EXTRA_ARGS="--fail-swap-on=false --node-ip=198.51.100.142"\n')
     node.state.parent.mkdir()
-    node.state.write_text("192.168.6.142\n")
-    assert "192.168.6.142 left the node, pinned to 192.168.6.150" in node.run()
-    assert node.extra_args() == "--fail-swap-on=false --node-ip=192.168.6.150"
+    node.state.write_text("198.51.100.142\n")
+    assert "198.51.100.142 left the node, pinned to 198.51.100.150" in node.run()
+    assert node.extra_args() == "--fail-swap-on=false --node-ip=198.51.100.150"
 
 
 def test_a_pin_still_on_the_node_is_left_alone(node):
-    node.addrs(("ovs-bridge", "192.168.6.142"))
-    node.default("ovs-bridge", "192.168.6.142")
-    node.sysconfig.write_text('KUBELET_EXTRA_ARGS="--node-ip=192.168.6.142"\n')
+    node.addrs(("ovs-bridge", "198.51.100.142"))
+    node.default("ovs-bridge", "198.51.100.142")
+    node.sysconfig.write_text('KUBELET_EXTRA_ARGS="--node-ip=198.51.100.142"\n')
     node.state.parent.mkdir()
-    node.state.write_text("192.168.6.142\n")
+    node.state.write_text("198.51.100.142\n")
     before = node.sysconfig.read_text()
     node.run()
     assert node.sysconfig.read_text() == before
 
 
 def test_other_kubelet_flags_and_lines_are_kept(node):
-    node.addrs(("ens18", "192.168.6.142"))
-    node.default("ens18", "192.168.6.142")
+    node.addrs(("ens18", "198.51.100.142"))
+    node.default("ens18", "198.51.100.142")
     node.sysconfig.write_text("# local tuning\nKUBELET_EXTRA_ARGS=--fail-swap-on=false\nOTHER=1\n")
     node.run()
     text = node.sysconfig.read_text()
     assert text.startswith("# local tuning\n") and "OTHER=1\n" in text
-    assert node.extra_args() == "--fail-swap-on=false --node-ip=192.168.6.142"
+    assert node.extra_args() == "--fail-swap-on=false --node-ip=198.51.100.142"
 
 
 def test_a_missing_sysconfig_file_is_created(node):
-    node.addrs(("ens18", "192.168.6.142"))
-    node.default("ens18", "192.168.6.142")
+    node.addrs(("ens18", "198.51.100.142"))
+    node.default("ens18", "198.51.100.142")
     node.run()
-    assert node.extra_args() == "--node-ip=192.168.6.142"
+    assert node.extra_args() == "--node-ip=198.51.100.142"
 
 
 def test_without_routes_nothing_is_pinned(node):
-    node.addrs(("ens18", "192.168.6.142"))
+    node.addrs(("ens18", "198.51.100.142"))
     node.sysconfig.write_text("KUBELET_EXTRA_ARGS=\n")
     assert "not pinned" in node.run()
     assert node.extra_args() == ""
@@ -230,8 +230,8 @@ def test_without_routes_nothing_is_pinned(node):
 
 
 def test_a_default_route_through_a_cni_interface_is_not_used(node):
-    node.addrs(("cilium_host", "10.0.1.216"))
-    node.default("cilium_host", "10.0.1.216")
+    node.addrs(("cilium_host", "10.100.1.216"))
+    node.default("cilium_host", "10.100.1.216")
     node.sysconfig.write_text("KUBELET_EXTRA_ARGS=\n")
     assert "not pinned" in node.run()
 
