@@ -135,15 +135,157 @@ def test_the_bootstrap_runs_kubeadm_upgrade_apply_before_its_reboot(
         "the kubeadm output is kept"
 
 
-def test_a_bootstrap_whose_control_plane_already_runs_1_36_7_skips_the_apply(
-        make_host):
-    # a PRE_REBOOT run again after kubeadm went through
+# --- a hop resumed after kubeadm (k4all#167) -------------------------------------
+OLD_PROXY = "registry.k8s.io/kube-proxy:v1.36.6"
+
+
+def apply_fails_after_the_control_plane(host):
+    """kubeadm upgrade apply that times out in its addon/coredns phase:
+    the control plane and kubeadm-config are at the target already,
+    kube-proxy is not (the VM round, a slow disk)."""
+    original = host._kubeadm
+
+    def timing_out(cmd, args):
+        if args[:2] == ["upgrade", "apply"]:
+            proxy = host.kube_proxy
+            original(cmd, args)
+            host.kube_proxy = proxy
+            from conftest import Proc
+            return Proc(returncode=1, stderr="[upgrade/addon] error execution "
+                        "phase addon/coredns: context deadline exceeded")
+        return original(cmd, args)
+    host._kubeadm = timing_out
+
+    def heal():
+        host._kubeadm = original
+    return heal
+
+
+def api_down_once_after_the_apply(host):
+    """The apiserver does not answer the version check right after the
+    first kubeadm upgrade apply, which exited 0: a HOLD in PRE_REBOOT."""
+    kubeadm, kubectl, down = host._kubeadm, host._kubectl, []
+
+    def applying(cmd, args):
+        proc = kubeadm(cmd, args)
+        if args[:2] == ["upgrade", "apply"] and not down:
+            down.append(True)
+        return proc
+
+    def answering(args, input_text, kubeconfig=""):
+        if args[:1] == ["version"] and down == [True]:
+            down.append(False)
+            from conftest import Proc
+            return Proc(returncode=1, stderr="The connection to the server "
+                        "198.51.100.10:6443 was refused")
+        return kubectl(args, input_text, kubeconfig)
+    host._kubeadm, host._kubectl = applying, answering
+
+
+def test_a_resume_after_a_failed_apply_runs_it_again(make_host):
+    host = on_271(make_host)
+    heal = apply_fails_after_the_control_plane(host)
+    assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 1
+    st = state(host)
+    assert st["phase"] == "PRE_REBOOT" and st["hold"]
+    assert len(kubeadm_calls(host, "apply")) == 2, "the tool's own retry"
+    assert host.cluster_config["kubernetesVersion"] == "v1.36.7"
+    assert host.kube_proxy == OLD_PROXY
+    assert "kubeadmApplied" not in st["hop"], "kubeadm never exited 0"
+
+    heal()
+    run_cli(host, "clear-hold")
+    assert run_cli(host, "resume") == 0
+    assert len(kubeadm_calls(host, "apply")) == 3, \
+        "kubeadm-config at 1.36.7 alone does not skip the apply"
+    assert "control plane already at 1.36.7" not in host.logs
+    assert ("kubeadm-config names 1.36.7, but no kubeadm upgrade apply "
+            "finished in this hop: it runs again") in host.logs
+    assert host.kube_proxy == "registry.k8s.io/kube-proxy:v1.36.7"
+    st = state(host)
+    assert st["phase"] == "REBOOT" and st["hop"]["kubeadmApplied"] == "1.36.7"
+    assert finish(host)["current"] == "v2.7.2"
+
+
+def test_a_resume_after_a_finished_apply_skips_it(make_host):
+    host = on_271(make_host)
+    api_down_once_after_the_apply(host)
+    assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 1
+    st = state(host)
+    assert st["phase"] == "PRE_REBOOT" and st["hold"]
+    assert st["hop"]["kubeadmApplied"] == "1.36.7", \
+        "saved before the version check"
+
+    run_cli(host, "clear-hold")
+    assert run_cli(host, "resume") == 0
+    assert len(kubeadm_calls(host, "apply")) == 1
+    assert "control plane already at 1.36.7" in host.logs
+    assert state(host)["phase"] == "REBOOT"
+    assert finish(host)["current"] == "v2.7.2"
+
+
+def test_a_kube_proxy_behind_the_target_is_not_treated_as_done(make_host):
+    host = on_271(make_host)
+    api_down_once_after_the_apply(host)
+    assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 1
+    assert state(host)["hop"]["kubeadmApplied"] == "1.36.7"
+    host.kube_proxy = OLD_PROXY
+
+    run_cli(host, "clear-hold")
+    assert run_cli(host, "resume") == 0
+    assert len(kubeadm_calls(host, "apply")) == 2
+    assert ("kube-proxy runs 1.36.6, the control plane 1.36.7: kubeadm "
+            "upgrade apply runs again") in host.logs
+    assert host.kube_proxy == "registry.k8s.io/kube-proxy:v1.36.7"
+    assert state(host)["phase"] == "REBOOT"
+
+
+def test_without_kube_proxy_the_finished_apply_decides(make_host):
+    # Cilium's kube-proxy replacement: kubeadm installed no kube-proxy
+    host = on_271(make_host)
+    host.kube_proxy = None
+    api_down_once_after_the_apply(host)
+    assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 1
+    run_cli(host, "clear-hold")
+    assert run_cli(host, "resume") == 0
+    assert len(kubeadm_calls(host, "apply")) == 1
+    assert "control plane already at 1.36.7" in host.logs
+    assert host.kube_proxy is None
+
+
+def test_kubeadm_config_at_1_36_7_alone_does_not_skip_the_apply(make_host):
+    # a new plan on a cluster where an earlier apply stopped part-way
     host = on_271(make_host)
     host.cluster_config["kubernetesVersion"] = "v1.36.7"
     host.apiserver = host.cluster_version = "1.36.7"
     assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 0
+    apply, = kubeadm_calls(host, "apply")
+    assert apply[3] == "v1.36.7"
+    assert host.kube_proxy == "registry.k8s.io/kube-proxy:v1.36.7"
+    assert "control plane already at 1.36.7" not in host.logs
+
+
+def test_a_control_plane_ahead_of_the_hop_is_left_alone(make_host):
+    # kubeadm refuses an apply that goes down
+    host = on_271(make_host)
+    host.cluster_config["kubernetesVersion"] = "v1.36.8"
+    host.apiserver = host.cluster_version = "1.36.8"
+    assert run_cli(host, "run", "--to", "v2.7.2", "--yes") == 0
     assert not kubeadm_calls(host, "apply")
-    assert "control plane already at 1.36.7" in host.logs
+    assert "control plane already at 1.36.8" in host.logs
+
+
+@pytest.mark.parametrize("image, version", [
+    ("registry.k8s.io/kube-proxy:v1.36.7", "1.36.7"),
+    ("registry.k8s.io/kube-proxy:v1.36.6@sha256:" + "0" * 64, "1.36.6"),
+    ("registry.example:5000/k8s/kube-proxy:v1.36.7", "1.36.7"),
+    ("registry.example:5000/k8s/kube-proxy", None),
+    ("registry.k8s.io/kube-proxy@sha256:" + "0" * 64, None),
+    ("example/kube-proxy:latest", None),
+    ("", None),
+])
+def test_the_kube_proxy_version_comes_from_its_image_tag(image, version):
+    assert ku.image_tag_version(image) == version
 
 
 # --- the other nodes: kubeadm upgrade node --------------------------------------
