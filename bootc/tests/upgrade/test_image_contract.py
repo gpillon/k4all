@@ -432,6 +432,63 @@ def test_rook_runs_under_selinux_with_snapshots():
     assert rbd["snapshotPolicy"] == "volumeSnapshot"
 
 
+def test_ceph_csi_plugins_log_to_their_output():
+    # #122: with log rotation on (the chart's default, in its defaults and
+    # in each driver) the unprivileged controller plugins log to a file on
+    # a hostPath SELinux does not let them write, and exit at their first
+    # error line. Off in both places: a driver's own value wins over the
+    # defaults, and the chart sets one in every driver.
+    values = release_components()["ceph-csi-drivers"]["values"]
+    defaults = values["operatorConfig"]["driverSpecDefaults"]
+    assert defaults["log"]["rotation"]["enabled"] is False
+    for name, driver in values["drivers"].items():
+        assert driver["log"]["rotation"]["enabled"] is False, name
+    # not by making them privileged, which would widen them
+    for spec in [defaults] + list(values["drivers"].values()):
+        assert not (spec.get("controllerPlugin") or {}).get("privileged")
+
+
+def test_the_cephfs_driver_is_declared_as_the_operator_renders_it():
+    # The operator of k4all v2.7.2 turns the CephFS driver on (enabled,
+    # snapshotPolicy volumeSnapshot, as RBD's) while CephFS is wanted or a
+    # volume of it exists; the release leaves it off, so an older operator
+    # never runs it, under the provisioner name of the ceph-cephfs class.
+    cephfs = release_components()["ceph-csi-drivers"]["values"]["drivers"]["cephfs"]
+    assert cephfs["enabled"] is False
+    assert cephfs["name"] == "rook-ceph.cephfs.csi.ceph.com"
+    assert cephfs["snapshotPolicy"] == "volumeSnapshot"
+
+
+def test_the_cephcsi_image_is_a_standard_build_tag():
+    # #121: the operator's image rule starts from the component's image and
+    # adds "-rocky9" for CPUs below x86-64-v3, so it is the standard build,
+    # named by tag (a digest has no "-rocky9" twin). Helm does not read it.
+    comp = release_components()["ceph-csi-drivers"]
+    assert re.fullmatch(r"quay\.io/cephcsi/cephcsi:v\d+\.\d+\.\d+", comp["image"]), \
+        comp["image"]
+    assert "image" not in comp["values"] and "cephcsi" not in comp["values"]
+
+
+def test_nfs_is_optional_and_makes_no_class_of_its_own():
+    # features.nfs (gate nfs: an older operator skips it). The operator's
+    # hook makes the StorageClasses, their mount-option Secrets and the
+    # VolumeSnapshotClass nfs; the snapshot API comes from the
+    # snapshot-controller component, not from the chart.
+    comp = release_components()["csi-driver-nfs"]
+    assert comp["type"] == "helm" and comp["chart"] == "csi-driver-nfs"
+    assert comp["featureGate"] == "nfs"
+    assert comp["namespace"] == "csi-nfs"
+    # the chart index lists versions without a "v" (chart = driver version)
+    assert re.fullmatch(r"\d+\.\d+\.\d+", comp["version"]), comp["version"]
+    values = comp["values"]
+    assert values["storageClass"]["create"] is False
+    assert values["volumeSnapshotClass"]["create"] is False
+    assert values["externalSnapshotter"]["enabled"] is False
+    assert values["controller"]["replicas"] == 1
+    assert values["driver"]["mountPermissions"] == 0
+    assert set(comp["dependsOn"]) == {"calico", "cilium"}
+
+
 SNAPSHOTTER = "https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/{{ version }}/"
 SNAPSHOT_CRDS = [
     "snapshot.storage.k8s.io_volumesnapshotclasses.yaml",
@@ -741,14 +798,17 @@ def test_headlamp_carries_the_pinned_console_plugins():
 CONSOLE_BUNDLES = {
     "hangar": ("hangar", "hangar-cluster.yaml"),
     "hangar-node-agent": ("hangar", "hangar-node-agent.yaml"),
+    # k4all v2.7.2, Hangar v0.2.0 (k4all-operator#66)
+    "hangar-guest-bridge": ("hangar", "hangar-guest-bridge.yaml"),
     "cairn": ("cairn", "cairn-cluster.yaml"),
 }
 
 
 def test_console_cluster_objects_come_from_their_plugin_release():
-    # Each console's cluster objects (roles, Hangar's delete protection and
-    # node agent) are files of the GitHub Release whose image Headlamp runs,
-    # behind the console's feature: one release pins plugin and objects.
+    # Each console's cluster objects (roles, Hangar's delete protection,
+    # node agent and guest bridge) are files of the GitHub Release whose
+    # image Headlamp runs, behind the console's feature: one release pins
+    # plugin and objects.
     components = release_components()
     values = components["headlamp"]["values"]
     for component, (console, asset) in CONSOLE_BUNDLES.items():
@@ -765,6 +825,8 @@ def test_console_cluster_objects_come_from_their_plugin_release():
         assert "namespace" not in comp, component
     assert set(components["hangar"]["dependsOn"]) >= {"kubevirt", "cdi"}
     assert "kubevirt" in components["hangar-node-agent"]["dependsOn"]
+    # the guest bridge reaches the VMs' libvirt sockets of KubeVirt's pods
+    assert components["hangar-guest-bridge"]["dependsOn"] == ["kubevirt"]
 
 
 def test_hangar_replaces_kubevirt_manager():
