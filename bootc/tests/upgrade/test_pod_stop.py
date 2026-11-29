@@ -13,7 +13,7 @@ From v2.6.7 a pod gets its own terminationGracePeriodSeconds, at least 30 s
 pods on the pod network stop first, in parallel, while the CNI agent still
 runs: CRI-O tears a pod's network down before it stops the containers, and
 with the agent gone that teardown fails and leaves the containers untouched
-(VM 980). The host-network pods (the CNI agent, the static pods) stop after
+(seen in the lab). The host-network pods (the CNI agent, the static pods) stop after
 them, in parallel. The reboot waits at most twice podStopMaxSeconds.
 """
 
@@ -173,7 +173,7 @@ def test_the_log_says_how_the_long_pods_stopped(make_host):
         "a pod that stops in its first seconds is not worth a line"
 
 
-# VM 980, hop v2.6.7 -> v2.6.91: CRI-O tears a pod's network down before it
+# Lab VM, hop v2.6.7 -> v2.6.91: CRI-O tears a pod's network down before it
 # stops its containers, and the Cilium agent stops at the same time: 27 of
 # about 40 pods waited ~32 s on cilium-cni ("Agent is starting up, will
 # retry"), then their stop failed with the containers untouched. A long
@@ -217,7 +217,7 @@ def test_the_rollback_reboot_gives_the_pods_their_time_too(make_host):
 
 
 # --- pod network first, host network after ---------------------------------------
-# VM 980, hop v2.6.7 -> v2.6.91: 27 of about 40 pods lost their network
+# Lab VM, hop v2.6.7 -> v2.6.91: 27 of about 40 pods lost their network
 # teardown to the Cilium agent stopping at the same time.
 def test_the_pod_network_stops_before_the_host_network(make_host):
     host = single_node(make_host, LAUNCHER, CILIUM)

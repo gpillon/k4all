@@ -78,7 +78,7 @@ def test_patch_hop_stages_reboots_and_commits(make_host):
     assert ku.ANNOTATION_IN_PROGRESS not in host.annotations
 
 
-# VM 953: after `run --to v2.4.0` the v2.2.4 -> v2.3.0 entry was gone from
+# Lab VM: after `run --to v2.4.0` the v2.2.4 -> v2.3.0 entry was gone from
 # state.json; the agent already kept it.
 def test_a_new_run_keeps_the_history(make_host):
     host = make_host(version="v2.2.4", kubernetes="1.35.6")
@@ -171,7 +171,7 @@ def test_136_hop_drops_the_flexvolume_flag_before_kubeadm(make_host):
     assert replace_at < apply_at
     names = [a["name"] for a in host.cluster_config["controllerManager"]["extraArgs"]]
     assert "flex-volume-plugin-dir" not in names
-    # VM 953: kubeadm-config was clean after the 1.36 hop, /etc/k8s-config.yaml
+    # Lab VM: kubeadm-config was clean after the 1.36 hop, /etc/k8s-config.yaml
     # still had the flag.
     docs = list(yaml.safe_load_all(host.read(ku.KUBEADM_CONFIG_FILE)))
     assert [d["apiVersion"] for d in docs] == ["kubeadm.k8s.io/v1beta3"] * 2, \
@@ -667,7 +667,7 @@ def test_a_failing_pod_stop_does_not_stop_the_reboot(make_host):
     assert any("before the reboot: systemctl stop exited 1" in m for m in host.logs)
 
 
-# VM 953: "before the reboot: sh -c exited 123: ... failed to remove netns
+# Lab VM: "before the reboot: sh -c exited 123: ... failed to remove netns
 # path: unlinkat /var/run/netns/...: device or resource busy" on every hop. It
 # is xargs saying that some `crictl stopp` failed; the reboot ends those pods.
 NETNS_BUSY = ('time="2026-11-18T08:20:44Z" level=fatal msg="stopping the pod '
@@ -856,7 +856,7 @@ def test_node_still_on_the_old_image_holds_without_rollback(make_host):
 
 
 def test_a_kubeadm_apply_that_times_out_once_is_tried_again(make_host):
-    # VM 953, 18 nov: etcd came back after 150 s and kubeadm gave up
+    # Lab VM, 18 nov: etcd came back after 150 s and kubeadm gave up
     # ("context deadline exceeded"); the second run went through.
     host = make_host(version="v2.2.4", kubernetes="1.35.6")
     write_graph(host, STREAM_23)
@@ -883,7 +883,7 @@ def test_a_kubeadm_apply_that_times_out_once_is_tried_again(make_host):
 
 
 def test_the_kubeadm_log_is_named_by_its_start(make_host):
-    # VM 953: the name had the time kubeadm ended, minutes after the
+    # Lab VM: the name had the time kubeadm ended, minutes after the
     # "kubeadm upgrade apply" line of the journal.
     host = make_host(version="v2.2.4", kubernetes="1.35.6")
     write_graph(host, STREAM_23)
@@ -912,7 +912,7 @@ def _scale_up_fails(host):
                 and args[-1] != "--replicas=0":
             from conftest import Proc
             return Proc(returncode=1, stderr="The connection to the server "
-                        "192.168.6.132:6443 was refused")
+                        "198.51.100.132:6443 was refused")
         return original(args, input_text, kubeconfig)
     host._kubectl = broken
 
@@ -937,7 +937,7 @@ def _kubeadm_apply_fails(host):
 
 
 def test_a_hold_with_the_api_down_keeps_the_operator_replicas(make_host):
-    # VM 953, 18 nov: the HOLD after a failed kubeadm dropped the saved
+    # Lab VM, 18 nov: the HOLD after a failed kubeadm dropped the saved
     # replicas although the scale failed; the retry saw 0 replicas, saved
     # nothing, and the operator stayed at 0 for good.
     host = make_host(version="v2.2.4", kubernetes="1.35.6")
@@ -1016,7 +1016,7 @@ def test_foreign_staged_deployment_blocks_the_hop(make_host):
 
 
 # --- releases named by digest ---------------------------------------------------
-# VM 953, 18 nov: the published graph named every release by the digest of its
+# Lab VM, 18 nov: the published graph named every release by the digest of its
 # multi-arch index. bootc keeps that ref, but reports the digest of the amd64
 # manifest inside the index as imageDigest, and the tool compared only the
 # digests: every hop stopped in HOLD at STAGE ("bootc did not stage ...").
@@ -1071,30 +1071,30 @@ def test_another_release_staged_by_digest_still_blocks_the_hop(make_host):
     assert "already staged" in state(host)["hold"]["reason"]
 
 
-# The staged entry of `bootc status --json` on VM 953 in that HOLD (bootc
+# The staged entry of `bootc status --json` on the lab VM in that HOLD (bootc
 # 1.17.1): v2.3.0 staged by the digest of its index.
-VM953_V230_INDEX = ("sha256:34a7ccc8f8d750c7d01dca0cf6154885670fade9e451111810d0"
-                    "2830d789ca61")
-VM953_V230_AMD64 = ("sha256:e16f762286e2a8e5464d4f618967f6a072999be2f4b421b4678"
-                    "502f5611822f3")
-VM953_V240_INDEX = ("sha256:fc557418db89932fde0ba65977069cb92831936ed992042b6194"
-                    "b8b467f6ecac")
-VM953_STAGED = {
-    "image": {"image": {"image": BOOTC_REPO + "@" + VM953_V230_INDEX,
+LAB_VM_V230_INDEX = ("sha256:34a7ccc8f8d750c7d01dca0cf6154885670fade9e451111810d0"
+                     "2830d789ca61")
+LAB_VM_V230_AMD64 = ("sha256:e16f762286e2a8e5464d4f618967f6a072999be2f4b421b4678"
+                     "502f5611822f3")
+LAB_VM_V240_INDEX = ("sha256:fc557418db89932fde0ba65977069cb92831936ed992042b6194"
+                     "b8b467f6ecac")
+LAB_VM_STAGED = {
+    "image": {"image": {"image": BOOTC_REPO + "@" + LAB_VM_V230_INDEX,
                         "transport": "registry"},
-              "imageDigest": VM953_V230_AMD64, "version": "v2.3.0",
+              "imageDigest": LAB_VM_V230_AMD64, "version": "v2.3.0",
               "architecture": "amd64"},
 }
 
 
 @pytest.mark.parametrize("ref,same", [
-    (BOOTC_REPO + "@" + VM953_V230_INDEX, True),     # the ref bootc keeps
-    (BOOTC_REPO + "@" + VM953_V230_AMD64, True),     # its platform manifest
-    (BOOTC_REPO + "@" + VM953_V240_INDEX, False),    # another release
+    (BOOTC_REPO + "@" + LAB_VM_V230_INDEX, True),    # the ref bootc keeps
+    (BOOTC_REPO + "@" + LAB_VM_V230_AMD64, True),    # its platform manifest
+    (BOOTC_REPO + "@" + LAB_VM_V240_INDEX, False),   # another release
     (BOOTC_REPO + ":v2.3.0", False),                 # the tag: another ref
 ])
-def test_same_image_on_the_bootc_status_of_vm_953(ref, same):
-    assert ku._same_image(VM953_STAGED, ref) is same
+def test_same_image_on_the_bootc_status_of_a_lab_vm(ref, same):
+    assert ku._same_image(LAB_VM_STAGED, ref) is same
 
 
 def test_same_image_by_tag_compares_the_ref():
@@ -1873,7 +1873,7 @@ def test_status_after_a_finished_plan(make_host, capsys):
     assert "Committed:" not in out
 
 
-# Lab (VM 953): after `bootc rollback` from v2.5.0 to v2.4.0, status showed
+# Lab: after `bootc rollback` from v2.5.0 to v2.4.0, status showed
 # "Release: v2.4.0" above "Upgrade: target v2.5.0, phase DONE".
 def test_status_after_a_rollback_by_hand(make_host, capsys):
     host = make_host(version="v2.3.0", kubernetes="1.35.10")

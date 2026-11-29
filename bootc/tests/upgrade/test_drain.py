@@ -33,7 +33,7 @@ GRAPH = STREAM_23 + [
     release("v2.6.0", "minor", "v2.5.0", "1.36.6", "1.36", 45),
 ]
 
-CNPG_PRIMARY = {"cnpg.io/cluster": "kubone-pg", "cnpg.io/instanceRole": "primary"}
+CNPG_PRIMARY = {"cnpg.io/cluster": "app-pg", "cnpg.io/instanceRole": "primary"}
 
 
 def state(host):
@@ -69,7 +69,7 @@ def control_plane(make_host):
     return host
 
 
-def pdb(name="kubone-pg-primary", namespace="kubone-data", selector=None,
+def pdb(name="app-pg-primary", namespace="app-data", selector=None,
         allowed=0, healthy=1, desired=1, expected=1, generation=1, observed=1):
     """A PodDisruptionBudget as the disruption controller reports it; by
     default CNPG's primary budget of a single-instance cluster."""
@@ -83,7 +83,7 @@ def pdb(name="kubone-pg-primary", namespace="kubone-data", selector=None,
                        "desiredHealthy": desired, "expectedPods": expected}}
 
 
-def pod(name="kubone-pg-1", node="k4all-node-1", namespace="kubone-data",
+def pod(name="app-pg-1", node="k4all-node-1", namespace="app-data",
         labels=None, phase="Running", owner="Cluster", terminating=False,
         mirror=False, ready=True, controller=True):
     """A pod; by default the primary of a CNPG cluster, its controller."""
@@ -102,9 +102,9 @@ def pod(name="kubone-pg-1", node="k4all-node-1", namespace="kubone-data",
                 {"type": "Ready", "status": "True" if ready else "False"}]}}
 
 
-def replica(name="kubone-pg-2", node="k4all-node-2", **kwargs):
-    """A CNPG replica of kubone-pg."""
-    return pod(name, node=node, labels={"cnpg.io/cluster": "kubone-pg",
+def replica(name="app-pg-2", node="k4all-node-2", **kwargs):
+    """A CNPG replica of app-pg."""
+    return pod(name, node=node, labels={"cnpg.io/cluster": "app-pg",
                                         "cnpg.io/instanceRole": "replica"},
                **kwargs)
 
@@ -181,11 +181,11 @@ def test_a_budget_that_allows_no_disruption_holds_the_hop_before_stage(make_host
     assert st["phase"] == "PREFLIGHT"
     reason = st["hold"]["reason"]
     assert "the drain of k4all-node-1 would never end" in reason
-    assert "PDB kubone-data/kubone-pg-primary allows no disruption of " \
-           "pod kubone-data/kubone-pg-1" in reason
+    assert "PDB app-data/app-pg-primary allows no disruption of " \
+           "pod app-data/app-pg-1" in reason
     assert "CloudNativePG" in reason and "docs/upgrades.md" in reason
     assert host.annotations[ku.ANNOTATION_PHASE] == "HOLD"
-    assert "kubone-data/kubone-pg-primary" in host.annotations[ku.ANNOTATION_MESSAGE]
+    assert "app-data/app-pg-primary" in host.annotations[ku.ANNOTATION_MESSAGE]
     # Nothing changed: nothing backed up, staged, cordoned or labelled.
     assert not [c for c in host.calls if c[0].endswith("k4all-backup.sh")]
     assert not [c for c in host.calls if c[:2] == ["bootc", "switch"]]
@@ -209,8 +209,8 @@ def test_the_hold_names_every_budget_that_blocks(make_host):
 
     assert run_cli(host, "run", "--to", "v2.3.1", "--yes") == 1
     reason = state(host)["hold"]["reason"]
-    assert "PDB kubone-data/kubone-pg-primary allows no disruption of pod " \
-           "kubone-data/kubone-pg-1" in reason
+    assert "PDB app-data/app-pg-primary allows no disruption of pod " \
+           "app-data/app-pg-1" in reason
     assert "PDB shop/web allows no disruption of pod shop/web-0" in reason
 
 
@@ -219,7 +219,7 @@ def test_a_bootstrap_node_with_other_nodes_checks_its_budgets(make_host):
     write_graph(host, STREAM_23)
     host.pdbs, host.pods = [pdb()], [pod()]
     assert run_cli(host, "run", "--to", "v2.3.1", "--yes") == 1
-    assert "kubone-data/kubone-pg-primary" in state(host)["hold"]["reason"]
+    assert "app-data/app-pg-primary" in state(host)["hold"]["reason"]
 
 
 @pytest.mark.parametrize("budget,on_node", [
@@ -232,7 +232,7 @@ def test_a_bootstrap_node_with_other_nodes_checks_its_budgets(make_host):
     # the budget's pods are on other nodes, or it selects none here
     (pdb(), pod(node="k4all-node-2")),
     (pdb(), pod(namespace="other")),
-    (pdb(), pod(labels={"cnpg.io/cluster": "kubone-pg",
+    (pdb(), pod(labels={"cnpg.io/cluster": "app-pg",
                         "cnpg.io/instanceRole": "replica"})),
     (pdb(selector={"matchExpressions": [{"key": "app", "operator": "Exists"}]}),
      pod()),
@@ -272,7 +272,7 @@ def test_a_cnpg_primary_without_a_replica_to_take_over_blocks(make_host, other):
     host.pdbs = [pdb()]
     host.pods = [pod(), other]
     assert run_cli(host, "run", "--to", "v2.3.1", "--yes") == 1
-    assert "PDB kubone-data/kubone-pg-primary" in state(host)["hold"]["reason"]
+    assert "PDB app-data/app-pg-primary" in state(host)["hold"]["reason"]
 
 
 def test_a_lone_bootstrap_node_does_not_check_budgets(make_host):
@@ -418,7 +418,7 @@ def test_a_budget_that_blocks_comes_first(make_host):
     host.pdbs, host.pods = [pdb()], [pod(), bare()]
     assert run_cli(host, "run", "--to", "v2.3.1", "--yes") == 1
     reason = state(host)["hold"]["reason"]
-    assert "PDB kubone-data/kubone-pg-primary" in reason
+    assert "PDB app-data/app-pg-primary" in reason
     assert "also refuse the pods that declare no controller: default/debug-x" \
         in reason
 

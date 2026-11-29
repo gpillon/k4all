@@ -25,7 +25,7 @@ RELEASE_MANIFEST = {"spec": {"components": {
                  "version": "v1.3.1"}}}}
 
 
-def cluster_config(ha_type="kubevip", interface="auto", vip="192.168.6.200"):
+def cluster_config(ha_type="kubevip", interface="auto", vip="198.51.100.200"):
     return {"metadata": {"name": "k4all-cluster-config"},
             "spec": {"cluster": {"ha": {"type": ha_type, "interface": interface,
                                         "apiControlEndpoint": vip,
@@ -77,7 +77,7 @@ spec:
     - name: vip_retryperiod
       value: "2"
     - name: address
-      value: "192.168.6.200"
+      value: "198.51.100.200"
     - name: prometheus_server
       value: :2112
     - name: bgp_routerid
@@ -168,7 +168,7 @@ def test_the_hop_writes_kube_vip_on_a_control_plane_that_has_none(control_plane)
     got = env(pod)
     assert (got["cp_enable"], got["svc_enable"], got["lb_class_only"]) == \
         ("true", "true", "true")
-    assert got["address"] == "192.168.6.200"
+    assert got["address"] == "198.51.100.200"
     assert got["vip_interface"] == "ens18"
     assert kubeconfig_path(pod) == "/etc/kubernetes/admin.conf", \
         "kubeadm join writes no super-admin.conf"
@@ -207,7 +207,7 @@ def test_the_operators_pod_is_replaced(control_plane):
     host = control_plane(manifest=OPERATOR_POD)
     upgrader(host).reconcile_kube_vip()
     pod = written(host)
-    assert pod == ku.kube_vip_pod("192.168.6.200", "ens18", "v1.3.1",
+    assert pod == ku.kube_vip_pod("198.51.100.200", "ens18", "v1.3.1",
                                   "/etc/kubernetes/super-admin.conf")
     assert any("kube-vip: wrote" in m for m in host.logs)
 
@@ -274,10 +274,10 @@ def test_without_the_api_the_local_config_is_used(control_plane):
     # repaired. /etc/k4all-config.yaml needs no API.
     host = control_plane(manifest=OPERATOR_POD)
     host.write("/etc/k4all-config.yaml", yaml.safe_dump(cluster_config(
-        interface="auto", vip="192.168.6.210")))
+        interface="auto", vip="198.51.100.210")))
     host.apiserver_up = False
     upgrader(host).reconcile_kube_vip()
-    assert env(written(host))["address"] == "192.168.6.210"
+    assert env(written(host))["address"] == "198.51.100.210"
 
 
 def test_the_cluster_config_wins_when_it_answers(control_plane):
@@ -285,7 +285,7 @@ def test_the_cluster_config_wins_when_it_answers(control_plane):
     host = control_plane(role="control")
     host.write("/etc/k4all-config.yaml", yaml.safe_dump(cluster_config(ha_type="none")))
     upgrader(host).reconcile_kube_vip()
-    assert env(written(host))["address"] == "192.168.6.200"
+    assert env(written(host))["address"] == "198.51.100.200"
 
 
 def test_without_api_and_config_nothing_is_written(control_plane):
