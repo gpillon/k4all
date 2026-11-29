@@ -10,6 +10,11 @@
  *   select: radios (Blocks) and checkboxes (Disrupts) for the start review.
  * Without patch permission (act), or without the operator's capability, no
  * button is shown: the page is read-only.
+ *
+ * An answer counts only for the release (or settings hash) it was given for
+ * (countsFor): the others show as "approved for v2.7.2, not for this
+ * upgrade". A fix that failed (RemediationFailed) shows why, with Retry,
+ * the other fixes of the finding it answered, and Accept.
  */
 
 import { Icon } from '@iconify/react';
@@ -43,6 +48,7 @@ import {
 import React from 'react';
 import {
   acceptAnswer,
+  acceptFailedAnswer,
   ACKNOWLEDGE,
   Answer,
   answerable,
@@ -52,14 +58,20 @@ import {
   canRestore,
   catalogEntry,
   Choice,
+  FailedFix,
+  failedFix,
+  FailedFixContext,
   findingAdvice,
+  FindingAnswers,
   findingAnswers,
   findingChoices,
   findingKey,
+  FixRef,
   FOLLOW_COMMANDS,
   isGate,
   MODE_TEXT,
   NodeCard,
+  otherAnswerText,
   ReadinessView,
   RECORD_PHASE,
   refText,
@@ -68,6 +80,7 @@ import {
   sameRef,
   Selection,
   SEVERITY_TEXT,
+  standingApprovals,
 } from '../../model/readiness';
 import {
   Finding,
@@ -160,6 +173,42 @@ function AnswerChip(props: { label: string }) {
   );
 }
 
+/** An answer given for another release (or settings hash): k4all-operator ignores it here. */
+function OtherAnswerChip(props: {
+  verb: 'approved' | 'accepted';
+  fors: string[];
+  binding: Binding;
+}) {
+  const upgrade = 'release' in props.binding;
+  return (
+    <Tooltip
+      title={
+        upgrade
+          ? 'k4all-operator counts an answer only for the release it was given for: it ignores this one here. Answer again for this upgrade.'
+          : 'k4all-operator counts an answer only for the node settings it was given for: it ignores this one here. Answer again for these settings.'
+      }
+    >
+      <Chip
+        size="small"
+        variant="outlined"
+        color="warning"
+        icon={<Icon icon="mdi:history" width={14} height={14} />}
+        label={otherAnswerText(props.verb, props.fors, props.binding)}
+        sx={{ height: 22, fontSize: '0.72rem', '& .MuiChip-icon': { ml: 0.75 } }}
+      />
+    </Tooltip>
+  );
+}
+
+/** The chips and button of one option, side by side. */
+function Controls(props: { children: React.ReactNode }) {
+  return (
+    <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+      {props.children}
+    </Stack>
+  );
+}
+
 /** One option of a finding: what it does, its risk and mode, and a control. */
 function OptionLine(props: {
   option: RemediationOption;
@@ -218,6 +267,15 @@ export type FindingControls =
       kind: 'act';
       onAnswer: (answer: Answer) => void;
       busy?: boolean;
+      /**
+       * Another fix instead of one that failed (RemediationFailed): the
+       * failed fix's approvals for the node are withdrawn, then answer added.
+       */
+      onInstead?: (failed: FixRef, node: string, answer: Answer) => void;
+      /** Retry of a failed fix: the retry annotation; absent where there is none (the rollout). */
+      onRetry?: () => void;
+      /** The retry annotation is set and k4all-operator has not read it yet. */
+      retryPending?: boolean;
     }
   | {
       kind: 'select';
@@ -233,6 +291,8 @@ export interface FindingViewProps {
   /** The answers given already, and what they are bound to. */
   approvals?: AnyApproval[];
   binding?: Binding;
+  /** Where a failed fix (RemediationFailed) is looked up: the records and the report. */
+  context?: FailedFixContext;
 }
 
 /** Why Accept on a finding that blocks needs a confirmation. */
@@ -421,19 +481,200 @@ function SelectControls(props: {
   );
 }
 
+/** The options of the finding a failed fix answered, the failed fix among them. */
+function withFix(failed: FailedFix): RemediationOption[] {
+  const options = failed.answered?.remediations ?? [];
+  const has = options.some(
+    o => o.remediation === failed.fix.remediation && sameRef(o.target, failed.fix.target)
+  );
+  return has
+    ? options
+    : [...options, failed.option ?? { ...failed.fix, mode: 'ask', risk: 'None' }];
+}
+
+/**
+ * A fix that failed (RemediationFailed): the fix with why it failed, Retry,
+ * the other fixes of the finding it answered (approving one withdraws the
+ * failed fix's approvals, as k4all-operator applies the first approved one
+ * in offer order), and Accept.
+ */
+function FailedFixBody(props: {
+  failed: FailedFix;
+  finding: Finding;
+  node: string;
+  controls: FindingControls;
+  approvals?: AnyApproval[];
+  binding?: Binding;
+  /** The answers to the finding it answered, with the failed fix among its options. */
+  answers: FindingAnswers | null;
+  onAccept?: () => void;
+}) {
+  const { failed, node, controls, binding } = props;
+  const act = controls.kind === 'act' ? controls : null;
+  const title = remediationTitle(failed.fix.remediation);
+  const standing = standingApprovals(props.approvals, failed.fix, node, binding).length > 0;
+  const failedControls = (
+    <Controls>
+      <Chip
+        size="small"
+        color="error"
+        icon={<Icon icon="mdi:alert-circle-outline" width={14} height={14} />}
+        label="failed"
+        sx={{ height: 22, fontSize: '0.72rem', '& .MuiChip-icon': { ml: 0.75 } }}
+      />
+      {act?.onRetry &&
+        (act.retryPending ? (
+          <Tooltip title="The retry annotation is set: k4all-operator applies the fix again at its next reconcile, then removes it.">
+            <Chip size="small" variant="outlined" color="info" label="retry asked" />
+          </Tooltip>
+        ) : (
+          <Button
+            size="small"
+            variant="outlined"
+            disabled={act.busy}
+            startIcon={<Icon icon="mdi:replay" />}
+            onClick={act.onRetry}
+            aria-label={`Retry fix ${failed.fix.remediation} for ${refText(failed.fix.target)}`}
+          >
+            Retry
+          </Button>
+        ))}
+    </Controls>
+  );
+  const otherControl = (o: RemediationOption) => {
+    const approved = props.answers?.applied.includes(o.remediation);
+    const other = props.answers?.appliedOther[o.remediation];
+    const chip =
+      approved && !standing ? (
+        <AnswerChip label="approved" />
+      ) : other && binding ? (
+        <OtherAnswerChip verb="approved" fors={other} binding={binding} />
+      ) : undefined;
+    if (!act?.onInstead || props.answers?.accepted || (approved && !standing)) {
+      return chip;
+    }
+    const onInstead = act.onInstead;
+    return (
+      <Controls>
+        {chip}
+        <Button
+          size="small"
+          variant="outlined"
+          disabled={act.busy}
+          onClick={() => onInstead(failed.fix, node, applyAnswer(o))}
+          aria-label={`Apply fix ${o.remediation} for ${refText(o.target)} instead of ${
+            failed.fix.remediation
+          }`}
+        >
+          Apply instead
+        </Button>
+      </Controls>
+    );
+  };
+  return (
+    <Box sx={{ mt: 0.75 }}>
+      {failed.option ? (
+        <OptionLine
+          option={failed.option}
+          showTarget={!sameRef(failed.option.target, props.finding.object)}
+          control={failedControls}
+        />
+      ) : (
+        <Stack
+          direction={{ xs: 'column', sm: 'row' }}
+          spacing={1}
+          justifyContent="space-between"
+          sx={{ py: 0.5 }}
+        >
+          <Typography variant="body2" sx={{ fontWeight: 600 }}>
+            {title}
+          </Typography>
+          {failedControls}
+        </Stack>
+      )}
+      <Typography variant="body2" color="error" sx={{ mt: 0.25 }}>
+        {failed.why ? `Failed: ${failed.why}` : props.finding.message}
+      </Typography>
+      {act && (
+        <Typography variant="caption" color="text.secondary" component="p">
+          {act.onRetry
+            ? 'Retry applies it again (the retry annotation on the ClusterUpgrade; it also retries a node whose drain failed).'
+            : 'The node-settings rollout has no retry: accept, or approve another fix.'}
+        </Typography>
+      )}
+
+      {failed.others.length > 0 && failed.answered && (
+        <Box
+          sx={{ mt: 1 }}
+          role="group"
+          aria-label={`Other fixes for ${refText(failed.answered.object)}`}
+        >
+          <Typography variant="body2" color="text.secondary">
+            Other fixes for {findingAdvice(failed.answered).label.toLowerCase()}{' '}
+            <Mono>{refText(failed.answered.object)}</Mono>:
+          </Typography>
+          {failed.others.map(o => (
+            <OptionLine key={o.remediation} option={o} showTarget control={otherControl(o)} />
+          ))}
+          {act?.onInstead && standing && (
+            <Typography variant="caption" color="text.secondary" component="p">
+              Apply instead withdraws your approval of {title} and approves the other fix: k4all
+              applies the first approved fix in the order offered.
+            </Typography>
+          )}
+        </Box>
+      )}
+
+      {act && props.onAccept && !props.answers?.accepted && (
+        <Box sx={{ mt: 0.5 }}>
+          <Button
+            size="small"
+            color="warning"
+            disabled={act.busy}
+            startIcon={<Icon icon="mdi:arrow-right-bold-outline" />}
+            onClick={props.onAccept}
+            aria-label={`Accept ${refText(props.finding.object)} on ${node}`}
+          >
+            Accept
+          </Button>
+          <Typography variant="caption" color="text.secondary" sx={{ ml: 1 }}>
+            go on without {title}: the node is drained anyway
+          </Typography>
+        </Box>
+      )}
+    </Box>
+  );
+}
+
 /** One finding: its kind, object, message, what to do, and its fixes. */
 export function FindingView(props: FindingViewProps) {
-  const { finding: f, node, controls } = props;
+  const { finding: f, node, controls, binding } = props;
   const advice = findingAdvice(f, node || undefined);
   const choices = findingChoices(f);
+  const failed = node ? failedFix(f, node, props.context) : undefined;
+  // A failed fix is answered as the finding it answered is, the fix among its options.
+  const answered: Finding | undefined = failed
+    ? {
+        ...f,
+        kind: failed.answered?.kind ?? f.kind,
+        remediations: withFix(failed),
+      }
+    : undefined;
   const answers =
-    props.binding && node ? findingAnswers(props.approvals, f, props.binding, node) : null;
+    binding && node ? findingAnswers(props.approvals, answered ?? f, binding, node) : null;
+  const select = controls.kind === 'select';
   const [confirm, setConfirm] = React.useState(false);
-  const accept = node ? acceptAnswer(f, node) : null;
+  const accept = !node ? null : failed ? acceptFailedAnswer(failed, node) : acceptAnswer(f, node);
   // The fixes: what changes an object. An answer (acknowledge) is the
   // Accept; a gate (ceph-wait-health) is shown as what k4all waits for.
   const options = (f.remediations ?? []).filter(o => remediationAction(o.remediation) === 'change');
 
+  const otherChip = (o: RemediationOption) => {
+    const fors = answers?.appliedOther[o.remediation];
+    return fors && binding ? (
+      <OtherAnswerChip verb="approved" fors={fors} binding={binding} />
+    ) : undefined;
+  };
   const actButton = (o: RemediationOption) => {
     if (controls.kind !== 'act') {
       return undefined;
@@ -442,24 +683,53 @@ export function FindingView(props: FindingViewProps) {
       return <AnswerChip label="approved" />;
     }
     if (o.mode === 'auto' || o.mode === 'off' || answers?.accepted) {
-      return undefined;
+      return otherChip(o);
     }
     return (
-      <Button
-        size="small"
-        variant="outlined"
-        disabled={controls.busy}
-        onClick={() => controls.onAnswer(applyAnswer(o))}
-        aria-label={`Apply fix ${o.remediation} for ${refText(o.target)}`}
-      >
-        Apply fix
-      </Button>
+      <Controls>
+        {otherChip(o)}
+        <Button
+          size="small"
+          variant="outlined"
+          disabled={controls.busy}
+          onClick={() => controls.onAnswer(applyAnswer(o))}
+          aria-label={`Apply fix ${o.remediation} for ${refText(o.target)}`}
+        >
+          Apply fix
+        </Button>
+      </Controls>
     );
   };
   const viewChip = (o: RemediationOption) =>
-    controls.kind === 'view' && answers?.applied.includes(o.remediation) ? (
+    controls.kind !== 'view' ? undefined : answers?.applied.includes(o.remediation) ? (
       <AnswerChip label="approved" />
-    ) : undefined;
+    ) : (
+      otherChip(o)
+    );
+  // In the start review the selection shows the answers; those given for another release are named.
+  const otherInSelect =
+    select && answers && binding
+      ? [
+          ...Object.entries(answers.appliedOther).map(([id, fors]) => ({
+            key: id,
+            text: `${remediationTitle(id)}: ${otherAnswerText(
+              'approved',
+              fors,
+              binding
+            )}. Choose it again to approve it.`,
+          })),
+          ...(answers.acceptedOther.length
+            ? [
+                {
+                  key: 'accept',
+                  text: `${upperFirst(
+                    otherAnswerText('accepted', answers.acceptedOther, binding)
+                  )}. Choose it again to accept it.`,
+                },
+              ]
+            : []),
+        ]
+      : [];
 
   return (
     <Box
@@ -480,9 +750,12 @@ export function FindingView(props: FindingViewProps) {
           {refText(f.object)}
           {(f.count ?? 0) > 1 ? ` and ${(f.count ?? 0) - 1} more` : ''}
         </Typography>
-        {answers?.accepted && <AnswerChip label="accepted" />}
+        {!select && answers?.accepted && <AnswerChip label="accepted" />}
+        {!select && !!answers?.acceptedOther.length && binding && (
+          <OtherAnswerChip verb="accepted" fors={answers.acceptedOther} binding={binding} />
+        )}
       </Stack>
-      {f.message && (
+      {f.message && !failed && (
         <Typography variant="body2" sx={{ mt: 0.5 }}>
           {f.message}
         </Typography>
@@ -502,7 +775,22 @@ export function FindingView(props: FindingViewProps) {
         <GateLine key={o.remediation} option={o} />
       ))}
 
-      {controls.kind === 'select' && answerable(f) ? (
+      {failed ? (
+        <FailedFixBody
+          failed={failed}
+          finding={f}
+          node={node}
+          controls={controls}
+          approvals={props.approvals}
+          binding={binding}
+          answers={answers}
+          onAccept={
+            controls.kind === 'act' && accept
+              ? () => (f.severity === 'Blocks' ? setConfirm(true) : controls.onAnswer(accept))
+              : undefined
+          }
+        />
+      ) : select && answerable(f) ? (
         <Box sx={{ mt: 0.75 }}>
           {[...choices.auto, ...choices.off].map(o => (
             <OptionLine key={o.remediation} option={o} showTarget={!sameRef(o.target, f.object)} />
@@ -513,6 +801,11 @@ export function FindingView(props: FindingViewProps) {
             choice={controls.choice}
             onChoice={controls.onChoice}
           />
+          {otherInSelect.map(o => (
+            <Typography key={o.key} variant="caption" color="warning.main" component="p">
+              {o.text}
+            </Typography>
+          ))}
         </Box>
       ) : (
         options.length > 0 && (
@@ -529,23 +822,29 @@ export function FindingView(props: FindingViewProps) {
         )
       )}
 
-      {controls.kind === 'act' && accept && !answers?.accepted && !answers?.applied.length && (
-        <Box sx={{ mt: 0.5 }}>
-          <Button
-            size="small"
-            color="warning"
-            disabled={controls.busy}
-            startIcon={<Icon icon="mdi:arrow-right-bold-outline" />}
-            onClick={() => (f.severity === 'Blocks' ? setConfirm(true) : controls.onAnswer(accept))}
-            aria-label={`Accept ${refText(f.object)} on ${node}`}
-          >
-            Accept
-          </Button>
-          <Typography variant="caption" color="text.secondary" sx={{ ml: 1 }}>
-            {acceptLabel(f, false)}
-          </Typography>
-        </Box>
-      )}
+      {!failed &&
+        controls.kind === 'act' &&
+        accept &&
+        !answers?.accepted &&
+        !answers?.applied.length && (
+          <Box sx={{ mt: 0.5 }}>
+            <Button
+              size="small"
+              color="warning"
+              disabled={controls.busy}
+              startIcon={<Icon icon="mdi:arrow-right-bold-outline" />}
+              onClick={() =>
+                f.severity === 'Blocks' ? setConfirm(true) : controls.onAnswer(accept)
+              }
+              aria-label={`Accept ${refText(f.object)} on ${node}`}
+            >
+              Accept
+            </Button>
+            <Typography variant="caption" color="text.secondary" sx={{ ml: 1 }}>
+              {acceptLabel(f, false)}
+            </Typography>
+          </Box>
+        )}
 
       {advice.commands.length > 0 && (
         <Stack spacing={0.5} sx={{ mt: 1 }}>
@@ -568,7 +867,7 @@ export function FindingView(props: FindingViewProps) {
       {controls.kind === 'act' && accept && (
         <AcceptConfirm
           open={confirm}
-          finding={f}
+          finding={failed?.answered ?? f}
           node={node}
           onClose={() => setConfirm(false)}
           onAccept={() => {
@@ -616,6 +915,7 @@ export function FindingList(props: {
   controls: (f: Finding) => FindingControls;
   approvals?: AnyApproval[];
   binding?: Binding;
+  context?: FailedFixContext;
 }) {
   const main = props.findings.filter(f => f.severity !== 'Info');
   const info = props.findings.filter(f => f.severity === 'Info');
@@ -629,6 +929,7 @@ export function FindingList(props: {
           controls={props.controls(f)}
           approvals={props.approvals}
           binding={props.binding}
+          context={props.context}
         />
       ))}
       <InfoFold findings={info} node={props.node} />
@@ -871,6 +1172,8 @@ export function ReadinessPanel(props: {
   headlampUnknown?: boolean;
   /** What the panel says about choosing fixes (no upgrade runs: in the start review). */
   hint?: string;
+  /** The target of the running upgrade, for the note when the report is for another release. */
+  release?: string;
 }) {
   const { view } = props;
   return (
@@ -895,6 +1198,7 @@ export function ReadinessPanel(props: {
             approvals={props.approvals}
             binding={props.binding}
             headlampUnknown={props.headlampUnknown}
+            release={props.release}
             onCheck={props.onCheck}
           />
         </Stack>
@@ -928,16 +1232,24 @@ export function ReadinessPanel(props: {
 
 // ------------------------------------------------------------ Live blockers
 
-/** What holds a node now, with the fixes; read-only without onAnswer. */
+/**
+ * What holds a node now, with the fixes; read-only without onAnswer. A
+ * failed fix is looked up in context, and answered with onInstead and
+ * onRetry (none for the rollout).
+ */
 export function NodeBlockers(props: {
   node: string;
   blockers: Finding[];
   approvals?: AnyApproval[];
   binding?: Binding;
   onAnswer?: (answer: Answer) => void;
+  onInstead?: (failed: FixRef, node: string, answer: Answer) => void;
+  onRetry?: () => void;
+  retryPending?: boolean;
+  context?: FailedFixContext;
   busy?: boolean;
 }) {
-  const onAnswer = props.onAnswer;
+  const { onAnswer, onInstead, onRetry, retryPending } = props;
   return (
     <Box
       sx={{ border: 1, borderColor: 'divider', borderRadius: 2, p: 1.5 }}
@@ -952,7 +1264,12 @@ export function NodeBlockers(props: {
         node={props.node}
         approvals={props.approvals}
         binding={props.binding}
-        controls={() => (onAnswer ? { kind: 'act', onAnswer, busy: props.busy } : { kind: 'view' })}
+        context={props.context}
+        controls={() =>
+          onAnswer
+            ? { kind: 'act', onAnswer, onInstead, onRetry, retryPending, busy: props.busy }
+            : { kind: 'view' }
+        }
       />
     </Box>
   );
@@ -1069,6 +1386,14 @@ export function RemediationsTable(props: {
                 A field someone changed since k4all set it is left alone (the record ends
                 &quot;Changed by someone else&quot;). A stopped VM starts where it can.
               </Typography>
+              <Alert severity="info">
+                On a node still waiting for its drain, k4all applies the fix again at once while its
+                approval stands (or its mode is auto). To stop it, withdraw the approval first:
+                remove it from <Mono>spec.approvals</Mono> of the ClusterUpgrade.
+                <Box sx={{ mt: 1 }}>
+                  <CommandLine command="kubectl edit clusterupgrade k4all" where="with kubectl" />
+                </Box>
+              </Alert>
             </Stack>
           )}
         </DialogContent>

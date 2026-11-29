@@ -793,6 +793,99 @@ export function clusterUpgradeBlocked(): ClusterUpgradeObject {
   return cu;
 }
 
+const WEB_DEPLOYMENT: ObjectRef = {
+  group: 'apps',
+  kind: 'Deployment',
+  namespace: 'shop',
+  name: 'web',
+};
+const WEB_PDB: ObjectRef = {
+  group: 'policy',
+  kind: 'PodDisruptionBudget',
+  namespace: 'shop',
+  name: 'web',
+};
+
+/** A budget that never allows a disruption: one replica more (on the Deployment), or relax it. */
+export function pdbFinding(): Finding {
+  return {
+    severity: 'Blocks',
+    kind: 'PDBNeverAllows',
+    object: WEB_PDB,
+    message: 'allows no disruption of pod shop/web-1 (1 of 1 pods healthy, 1 needed)',
+    remediations: [
+      {
+        remediation: 'pdb-scale-up',
+        target: WEB_DEPLOYMENT,
+        mode: 'ask',
+        risk: 'None',
+        summary: 'spec.replicas + 1 before the drain, the saved count back after the hop',
+      },
+      {
+        remediation: 'pdb-relax-for-node',
+        target: WEB_PDB,
+        mode: 'ask',
+        risk: 'Downtime',
+        summary: "the budget's guarantee is off for the hop; its saved spec back after",
+      },
+    ],
+  };
+}
+
+/** The RemediationFailed finding k4all-operator writes for pdb-scale-up that never got ready. */
+export function remediationFailedFinding(): Finding {
+  return {
+    severity: 'Blocks',
+    kind: 'RemediationFailed',
+    object: WEB_DEPLOYMENT,
+    message:
+      'pdb-scale-up failed: not ready after 10 minutes (readyWhen: pdbs.all(b, b.allowed > 0))',
+    remediations: [pdbFinding().remediations![0]],
+  };
+}
+
+/**
+ * The blocked upgrade with cp-2 held by a fix that failed: pdb-scale-up,
+ * approved for v2.6.0, was not ready in time and was put back.
+ */
+export function clusterUpgradeFixFailed(): ClusterUpgradeObject {
+  const cu = clusterUpgradeBlocked();
+  cu.spec!.approvals = [
+    { remediation: 'pdb-scale-up', target: WEB_DEPLOYMENT, decision: 'Apply', release: 'v2.6.0' },
+  ];
+  const cp2 = cu.status!.nodes!.find(n => n.name === 'cp-2')!;
+  cp2.reason = 'DrainBlocked';
+  cp2.message = remediationFailedFinding().message;
+  cp2.blockers = [remediationFailedFinding()];
+  cu.status!.remediations = [
+    ...(cu.status!.remediations ?? []),
+    {
+      id: 'rm-5be03c',
+      remediation: 'pdb-scale-up',
+      target: WEB_DEPLOYMENT,
+      node: 'cp-2',
+      hop: 'v2.5.0',
+      by: 'approval',
+      phase: 'Failed',
+      appliedAt: '2026-11-17T09:50:00Z',
+      message: 'apply failed: not ready after 10 minutes (readyWhen: pdbs.all(b, b.allowed > 0))',
+    },
+  ];
+  cu.status!.readiness = {
+    checkedAt: '2026-11-17T10:00:00Z',
+    release: 'v2.6.0',
+    hops: 2,
+    dryRun: true,
+    summary: { blocks: 1 },
+    nodes: [
+      { name: 'cp-1', findings: [] },
+      { name: 'cp-2', summary: { blocks: 1 }, findings: [pdbFinding()] },
+      { name: 'w-1', findings: [] },
+    ],
+  };
+  return cu;
+}
+
 /** The finding kinds of the seed set (gpillon/k4all-operator#58) and of its embedded rules. */
 export const SEED_FINDING_KINDS = [
   'PDBNeverAllows',

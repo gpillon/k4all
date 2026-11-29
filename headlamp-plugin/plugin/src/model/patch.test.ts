@@ -114,6 +114,17 @@ describe('applyOps', () => {
     expect(applyOps({ a: [1] }, [{ op: 'add', path: '/a/-', value: 2 }])).toEqual({ a: [1, 2] });
     expect(() => applyOps({}, [{ op: 'add', path: '/a/-', value: 2 }])).toThrow();
   });
+
+  it('removes an array element by its index, as RFC 6902 says', () => {
+    expect(applyOps({ a: [1, 2, 3] }, [{ op: 'remove', path: '/a/1' }])).toEqual({ a: [1, 3] });
+    expect(
+      applyOps({ a: [1, 2, 3] }, [
+        { op: 'remove', path: '/a/2' },
+        { op: 'remove', path: '/a/0' },
+      ])
+    ).toEqual({ a: [2] });
+    expect(() => applyOps({ a: [1] }, [{ op: 'remove', path: '/a/1' }])).toThrow();
+  });
 });
 
 describe('annotationMergePatch', () => {

@@ -43,6 +43,7 @@ import mdiHandBackLeftOutline from '@iconify/icons-mdi/hand-back-left-outline';
 import mdiHelpCircleOutline from '@iconify/icons-mdi/help-circle-outline';
 import mdiHexagonMultipleOutline from '@iconify/icons-mdi/hexagon-multiple-outline';
 import mdiHexagonOutline from '@iconify/icons-mdi/hexagon-outline';
+import mdiHistory from '@iconify/icons-mdi/history';
 import mdiInformationOutline from '@iconify/icons-mdi/information-outline';
 import mdiIpNetworkOutline from '@iconify/icons-mdi/ip-network-outline';
 import mdiKubernetes from '@iconify/icons-mdi/kubernetes';
@@ -133,6 +134,7 @@ export const ICONS: Record<string, IconifyIcon> = {
   'help-circle-outline': mdiHelpCircleOutline,
   'hexagon-multiple-outline': mdiHexagonMultipleOutline,
   'hexagon-outline': mdiHexagonOutline,
+  history: mdiHistory,
   'information-outline': mdiInformationOutline,
   'ip-network-outline': mdiIpNetworkOutline,
   kubernetes: mdiKubernetes,

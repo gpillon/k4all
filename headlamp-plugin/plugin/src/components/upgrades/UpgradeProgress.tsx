@@ -3,7 +3,8 @@
  * with their phase on the operator and on the node, the drain timer, and
  * what to do about a node that is stuck. Pause, resume, stop and retry.
  * With operator v0.7.0, what holds a node now (nodes[].blockers) with its
- * fixes: Apply fix and Accept.
+ * fixes: Apply fix and Accept; for a fix that failed, Retry and another fix
+ * instead.
  */
 
 import { Icon } from '@iconify/react';
@@ -29,6 +30,7 @@ import {
 } from '@mui/material';
 import React from 'react';
 import { findCondition } from '../../model/health';
+import { retryPending, upgradeBinding } from '../../model/readiness';
 import { ClusterUpgradeObject, NodeLike, NodeUpgradeStatus } from '../../model/types';
 import {
   canRetry,
@@ -225,6 +227,7 @@ export function UpgradeProgressPanel(props: {
         g.guidance !== null || (!!props.readiness && !!g.node.blockers?.length)
     );
   const target = spec.targetRelease;
+  const binding = upgradeBinding(cu, view.active);
   const answer = canPatch && props.readiness && target ? flow.approve : undefined;
   const retryable = canRetry(cu);
   const paused = view.stage === 'paused' || view.stage === 'pausing';
@@ -369,8 +372,20 @@ export function UpgradeProgressPanel(props: {
                 node={node.name}
                 blockers={node.blockers}
                 approvals={spec.approvals}
-                binding={target ? { release: target } : undefined}
+                binding={binding}
                 onAnswer={answer}
+                onInstead={answer ? flow.approveInstead : undefined}
+                onRetry={
+                  answer
+                    ? () =>
+                        flow.retry('Retry requested: k4all-operator applies the failed fix again.')
+                    : undefined
+                }
+                retryPending={retryPending(cu)}
+                context={{
+                  records: cu.status?.remediations,
+                  findings: cu.status?.readiness?.nodes?.find(n => n.name === node.name)?.findings,
+                }}
                 busy={flow.busy !== null}
               />
             )}

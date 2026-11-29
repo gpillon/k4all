@@ -25,6 +25,7 @@ import { diffToOps, JsonPatchOp, precondition, Versioned } from './patch';
 import {
   ApprovalDecision,
   ClusterConfigSpec,
+  ClusterUpgradeObject,
   Finding,
   NodeReadiness,
   ObjectRef,
@@ -32,6 +33,8 @@ import {
   RemediationApproval,
   RemediationMode,
   RemediationOption,
+  RemediationRecordStatus,
+  RETRY_ANNOTATION,
 } from './types';
 import type { Command } from './upgrades';
 
@@ -570,8 +573,61 @@ export function effectiveDecision(a: AnyApproval): ApprovalDecision {
   return a.decision === 'Accept' ? 'Accept' : 'Apply';
 }
 
-function bound(a: AnyApproval, b: Binding): boolean {
-  return 'release' in b ? a.release === b.release : a.settingsHash === b.settingsHash;
+/**
+ * Whether k4all-operator counts approval a for the operation bound to b, as
+ * it decides (internal/remediation/record.go, UpgradeApprovals and
+ * RolloutApprovals): a ClusterUpgrade's approval only when its release is
+ * the target release, the rollout's only when its settingsHash is the
+ * current one. Never without a target or hash, and never for an approval
+ * that names none. Every "approved" and "accepted" of the pages, and every
+ * answer the start review starts from, goes through it.
+ */
+export function countsFor(a: AnyApproval, b: Binding | undefined): boolean {
+  if (!b) {
+    return false;
+  }
+  return 'release' in b
+    ? !!b.release && a.release === b.release
+    : !!b.settingsHash && a.settingsHash === b.settingsHash;
+}
+
+/** What an approval the binding does not count was given for, in words. */
+export function approvalFor(a: AnyApproval, b: Binding): string {
+  if ('release' in b) {
+    return a.release ? a.release : 'no release';
+  }
+  return a.settingsHash ? `node settings ${a.settingsHash}` : 'no settings hash';
+}
+
+/**
+ * "approved for v2.7.2, not for this upgrade": answers given for other
+ * releases (or settings hashes) that k4all-operator ignores for this one.
+ */
+export function otherAnswerText(verb: 'approved' | 'accepted', fors: string[], b: Binding): string {
+  const list =
+    fors.length > 1 ? `${fors.slice(0, -1).join(', ')} and ${fors[fors.length - 1]}` : fors[0];
+  return `${verb} for ${list}, not for ${'release' in b ? 'this upgrade' : 'this rollout'}`;
+}
+
+/**
+ * The release the Upgrades page binds approvals to. While an upgrade runs
+ * (progressing, paused or failed): spec.targetRelease, the release
+ * k4all-operator counts them for. Otherwise the release of the readiness
+ * report, the upgrade a start would run: an approval for the release just
+ * reached, or an earlier one, does not count for it. undefined when neither
+ * is known.
+ */
+export function upgradeBinding(
+  cu: Pick<ClusterUpgradeObject, 'spec' | 'status'>,
+  active: boolean
+): Binding | undefined {
+  const release = active ? cu.spec?.targetRelease : cu.status?.readiness?.release;
+  return release ? { release } : undefined;
+}
+
+/** The retry annotation is on the ClusterUpgrade: k4all-operator has not read it yet. */
+export function retryPending(cu: { metadata: { annotations?: Record<string, string> } }): boolean {
+  return cu.metadata.annotations?.[RETRY_ANNOTATION] !== undefined;
 }
 
 export function approvalKey(a: AnyApproval): string {
@@ -676,13 +732,39 @@ export function existingApproval<T extends AnyApproval>(
   nodeOnly = false
 ): T | undefined {
   return (approvals ?? []).find(
-    a =>
-      bound(a, binding) &&
-      a.remediation === option.remediation &&
-      sameRef(a.target, option.target) &&
-      (nodeOnly ? a.node === node : !a.node || a.node === node) &&
-      (decision === undefined || effectiveDecision(a) === decision)
+    a => countsFor(a, binding) && answersOption(a, option, node, decision, nodeOnly)
   );
+}
+
+/** Whether approval a answers option on node (any binding): k4all-operator's ledger.answers. */
+function answersOption(
+  a: AnyApproval,
+  option: Pick<RemediationOption, 'remediation' | 'target'>,
+  node: string,
+  decision: ApprovalDecision | undefined,
+  nodeOnly: boolean
+): boolean {
+  return (
+    a.remediation === option.remediation &&
+    sameRef(a.target, option.target) &&
+    (nodeOnly ? a.node === node : !a.node || a.node === node) &&
+    (decision === undefined || effectiveDecision(a) === decision)
+  );
+}
+
+/** What the approvals that answer option on node but that the binding does not count were given for. */
+function otherFors(
+  approvals: AnyApproval[] | undefined,
+  option: Pick<RemediationOption, 'remediation' | 'target'>,
+  binding: Binding,
+  node: string,
+  decision: ApprovalDecision | undefined,
+  nodeOnly: boolean
+): string[] {
+  const fors = (approvals ?? [])
+    .filter(a => !countsFor(a, binding) && answersOption(a, option, node, decision, nodeOnly))
+    .map(a => approvalFor(a, binding));
+  return [...new Set(fors)].sort();
 }
 
 export interface FindingAnswers {
@@ -690,9 +772,17 @@ export interface FindingAnswers {
   applied: string[];
   /** An Accept of any of its options. */
   accepted: boolean;
+  /**
+   * Apply answers given for another release (or settings hash), which the
+   * operator ignores for this one, by remediation: what each was given for.
+   * Only for the options not approved for this one.
+   */
+  appliedOther: Record<string, string[]>;
+  /** Accepts given for another release (or settings hash); empty when accepted. */
+  acceptedOther: string[];
 }
 
-/** What a finding of node has been answered with already. */
+/** What a finding of node has been answered with already, for the binding and for others. */
 export function findingAnswers(
   approvals: AnyApproval[] | undefined,
   f: Finding,
@@ -701,28 +791,34 @@ export function findingAnswers(
 ): FindingAnswers {
   const options = f.remediations ?? [];
   const nodeOnly = f.kind === 'CephNotHealthy';
-  return {
-    // An Apply of an answer or a gate applies nothing.
-    applied: options
-      .filter(
-        o =>
-          remediationAction(o.remediation) === 'change' &&
-          !!existingApproval(approvals, o, binding, node, 'Apply', nodeOnly)
-      )
-      .map(o => o.remediation),
-    // Any answer of acknowledge goes on, as an Accept of any option does.
-    accepted: options.some(
-      o =>
-        !!existingApproval(
-          approvals,
-          o,
-          binding,
-          node,
-          remediationAction(o.remediation) === 'answer' ? undefined : 'Accept',
-          nodeOnly
-        )
-    ),
-  };
+  // An Apply of an answer or a gate applies nothing.
+  const changes = options.filter(o => remediationAction(o.remediation) === 'change');
+  // Any answer of acknowledge goes on, as an Accept of any option does.
+  const acceptDecision = (o: RemediationOption): ApprovalDecision | undefined =>
+    remediationAction(o.remediation) === 'answer' ? undefined : 'Accept';
+  const applied = changes
+    .filter(o => !!existingApproval(approvals, o, binding, node, 'Apply', nodeOnly))
+    .map(o => o.remediation);
+  const accepted = options.some(
+    o => !!existingApproval(approvals, o, binding, node, acceptDecision(o), nodeOnly)
+  );
+  const appliedOther: Record<string, string[]> = {};
+  for (const o of changes) {
+    const fors = applied.includes(o.remediation)
+      ? []
+      : otherFors(approvals, o, binding, node, 'Apply', nodeOnly);
+    if (fors.length) {
+      appliedOther[o.remediation] = fors;
+    }
+  }
+  const acceptedOther = accepted
+    ? []
+    : [
+        ...new Set(
+          options.flatMap(o => otherFors(approvals, o, binding, node, acceptDecision(o), nodeOnly))
+        ),
+      ].sort();
+  return { applied, accepted, appliedOther, acceptedOther };
 }
 
 /**
@@ -751,6 +847,149 @@ export function addApprovalOps(
       ? [{ op: 'add' as const, path: '/spec', value: desired }]
       : diffToOps(obj.spec, desired, ['spec']);
   return [precondition(obj), ...ops];
+}
+
+/** A remediation of one object: the fix that failed. */
+export type FixRef = Pick<RemediationOption, 'remediation' | 'target'>;
+
+/**
+ * The approvals at index of the list that make k4all-operator apply fix on
+ * node: Apply, for every node or this one, counted for the binding.
+ */
+export function standingApprovals(
+  approvals: AnyApproval[] | undefined,
+  fix: FixRef,
+  node: string,
+  binding: Binding | undefined
+): number[] {
+  return (approvals ?? []).flatMap((a, i) =>
+    countsFor(a, binding) && answersOption(a, fix, node, 'Apply', false) ? [i] : []
+  );
+}
+
+/**
+ * The JSON Patch that answers a finding with another fix instead of one
+ * that failed. k4all-operator applies the first option, in offer order,
+ * that an Apply approval names, so the failed fix's approvals for node
+ * (standingApprovals) are removed and the new approval appended. Removing
+ * goes by index, so it is guarded by the generation; with nothing to remove
+ * it is addApprovalOps. Empty when there is nothing to change.
+ */
+export function replaceApprovalOps(
+  obj: Versioned & { spec?: unknown },
+  path: Path,
+  failed: FixRef,
+  node: string,
+  binding: Binding,
+  approval: AnyApproval
+): JsonPatchOp[] {
+  const list = getIn(obj, path);
+  const approvals = Array.isArray(list) ? (list as AnyApproval[]) : [];
+  const remove = standingApprovals(approvals, failed, node, binding);
+  if (remove.length === 0) {
+    return addApprovalOps(obj, path, approval);
+  }
+  const pointer = toPointer(path);
+  const ops: JsonPatchOp[] = [precondition(obj)];
+  for (const i of [...remove].reverse()) {
+    ops.push({ op: 'remove', path: `${pointer}/${i}` });
+  }
+  const left = approvals.filter((_, i) => !remove.includes(i));
+  if (!left.some(a => approvalKey(a) === approvalKey(approval))) {
+    ops.push({ op: 'add', path: `${pointer}/-`, value: clone(approval) });
+  }
+  return ops;
+}
+
+// ------------------------------------------------------------ A failed fix
+
+export const REMEDIATION_FAILED = 'RemediationFailed';
+/** The prefix of a record's message when its apply failed (k4all-operator remediation.ApplyFailedPrefix). */
+export const APPLY_FAILED_PREFIX = 'apply failed: ';
+/** The prefix when putting it back failed (remediation.RestoreFailedPrefix): no RemediationFailed then. */
+export const RESTORE_FAILED_PREFIX = 'restore failed: ';
+
+/** Where a RemediationFailed finding of a node is looked up. */
+export interface FailedFixContext {
+  /** The operation's records (status.remediations of the ClusterUpgrade, status.nodes.remediations of the ClusterConfig). */
+  records?: RemediationRecordStatus[];
+  /** The node's findings in the readiness report: the finding the fix answered, with its other fixes. */
+  findings?: Finding[];
+}
+
+export interface FailedFix {
+  /** The remediation that failed and its object. */
+  fix: FixRef;
+  /** The fix as an option (the finding's, else the report's): its mode, risk and summary. */
+  option?: RemediationOption;
+  /** Its record, Failed in its apply (the newest for that fix and node). */
+  record?: RemediationRecordStatus;
+  /** Why it failed: the record's message without its prefix. */
+  why?: string;
+  /** The finding of the report that the fix answered. */
+  answered?: Finding;
+  /** The other fixes of that finding a person may approve instead (mode ask). */
+  others: RemediationOption[];
+}
+
+function sameFix(a: FixRef, b: FixRef): boolean {
+  return a.remediation === b.remediation && sameRef(a.target, b.target);
+}
+
+/**
+ * What a RemediationFailed finding of node is about; undefined for another
+ * kind, or when neither the finding nor a record names the fix.
+ *
+ * k4all-operator's finding names the object the fix changed and, in its
+ * remediations, only the fix that failed (none when the write itself was
+ * refused). The record says why; the readiness report holds the finding
+ * the fix answered, with the fixes it offered besides.
+ */
+export function failedFix(
+  f: Finding,
+  node: string,
+  ctx: FailedFixContext = {}
+): FailedFix | undefined {
+  if (f.kind !== REMEDIATION_FAILED) {
+    return undefined;
+  }
+  const offered = (f.remediations ?? []).find(o => remediationAction(o.remediation) === 'change');
+  const failedApply = (r: RemediationRecordStatus) =>
+    r.phase === 'Failed' &&
+    !(r.message ?? '').startsWith(RESTORE_FAILED_PREFIX) &&
+    r.node === node &&
+    (offered ? sameFix(r, offered) : sameRef(r.target, f.object));
+  // status.remediations is in the order they were applied: the last is this hop's.
+  const record = [...(ctx.records ?? [])].reverse().find(failedApply);
+  const fix: FixRef | undefined = offered ?? record;
+  if (!fix) {
+    return undefined;
+  }
+  const answered = (ctx.findings ?? []).find(
+    x => x.kind !== REMEDIATION_FAILED && (x.remediations ?? []).some(o => sameFix(o, fix))
+  );
+  const option = offered ?? answered?.remediations?.find(o => sameFix(o, fix));
+  const message = record?.message ?? '';
+  return {
+    fix: { remediation: fix.remediation, target: fix.target },
+    option,
+    record,
+    why: message.startsWith(APPLY_FAILED_PREFIX)
+      ? message.slice(APPLY_FAILED_PREFIX.length)
+      : message || undefined,
+    answered,
+    others: answered ? findingChoices(answered).fixes.filter(o => !sameFix(o, fix)) : [],
+  };
+}
+
+/** Accept of a failed fix: the node goes on without it (the operator accepts any option of the finding it answered). */
+export function acceptFailedAnswer(failed: FailedFix, node: string): Answer {
+  return {
+    remediation: failed.fix.remediation,
+    target: failed.fix.target,
+    decision: 'Accept',
+    node,
+  };
 }
 
 // ------------------------------------------------------ Pre-approve choices
