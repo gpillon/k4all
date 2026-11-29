@@ -81,7 +81,7 @@ def index_digest(version):
 def manifest_digest(version, arch="amd64"):
     """Digest of one architecture's manifest inside that index. bootc 1.17
     reports this one as imageDigest, for a tag and for an index digest alike
-    (VM 953, bootc status of a deployment staged by index digest)."""
+    (a lab VM, bootc status of a deployment staged by index digest)."""
     return "sha256:" + hashlib.sha256(("%s %s" % (arch, version)).encode()).hexdigest()
 
 
@@ -302,7 +302,7 @@ class FakeHost(ku.Host):
                 self.kubelet_running = argv[1] == "start"
                 return Proc()
         if argv[:5] == ["ip", "-o", "route", "show", "default"]:
-            return Proc("default via 192.168.6.1 dev %s proto dhcp metric 100\n"
+            return Proc("default via 198.51.100.1 dev %s proto dhcp metric 100\n"
                         % self.default_route_dev)
         if cmd == "sh" and "crictl" in argv[-1]:
             self.pods_stopped += 1
