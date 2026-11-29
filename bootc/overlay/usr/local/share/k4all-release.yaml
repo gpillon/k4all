@@ -56,7 +56,11 @@ spec:
       type: helm-oci
       # 1.20 is tested on Kubernetes 1.33-1.36 (1.37 needs 1.21, not released
       # yet) and needs Gateway API >= v1.6.1. One minor at a time.
-      version: "1.20.4"
+      # 1.20.5 (k4all v2.7.2): a toServices + toPorts egress rule no longer
+      # allows any destination while its Service is missing, L2
+      # announcements no longer stop after a mass Service removal, Envoy
+      # v1.39.6; none of its chart changes is a value k4all sets.
+      version: "1.20.5"
       upgradePath:
         - version: "1.19.10"
       repo: "quay.io/cilium/charts/cilium"
@@ -138,15 +142,20 @@ spec:
     # ReleaseManifest sync keeps that entry on clusters that have it.
     traefik:
       type: helm
-      # Traefik v3.7.18. k4all's own routes (Headlamp, Argo CD) use the
-      # traefik class. Its Ingress-NGINX provider still serves users'
-      # Ingresses of class "nginx" with their nginx.ingress.kubernetes.io
-      # annotations (ssl-passthrough included), until they move to traefik.
+      # Traefik v3.7.20 (chart 42.4.3, k4all v2.7.2: GHSA-3rh5-223h-cpwr and
+      # two medium advisories; 42.4.2 drops helm.sh/chart from the pod
+      # labels, so the pods restart once; the same CRDs as 42.4.0). The
+      # Helm index k4all installs from is consistent; the git tag v42.4.3
+      # carries 42.4.2's Chart.yaml (traefik-helm-chart#2130). k4all's own
+      # routes (Headlamp, Argo CD) use the traefik class. Its Ingress-NGINX
+      # provider still serves users' Ingresses of class "nginx" with their
+      # nginx.ingress.kubernetes.io annotations (ssl-passthrough included),
+      # until they move to traefik.
       # The operator's Traefik hook adds the service, the host ports and the
       # default class from ClusterConfig spec.ingress.traefik (or
       # spec.ingress.nginx on clusters installed before v2.4.0, until the
       # operator moves it).
-      version: "42.4.0"
+      version: "42.4.3"
       repo: "https://traefik.github.io/charts"
       chart: traefik
       namespace: traefik
@@ -309,15 +318,18 @@ spec:
       custom: {}
 
     # The volume snapshot API and its controller (external-snapshotter;
-    # v8.7.0 supports Kubernetes 1.25 and later): the VolumeSnapshots of
+    # v8.7 supports Kubernetes 1.25 and later): the VolumeSnapshots of
     # KubeVirt's VM snapshots (Hangar's Snapshots tab), CDI's snapshot
     # clones, ceph-rbd's VolumeSnapshotClass. TopoLVM's controller already
     # runs the csi-snapshotter sidecar, which picks the API up when it
     # appears. Gate "snapshots": on with virt or rook (the operator of k4all
-    # v2.7.0; an older one does not know the gate and installs nothing).
+    # v2.7.0; an older one does not know the gate and installs nothing), and
+    # with nfs (the operator of k4all v2.7.2).
     # CRDs and RBAC are upstream's files at the tag. The Deployment is
-    # inline: a tag's setup file runs the previous release's image (v8.7.0's
-    # runs v8.6.0), so bump its image together with version. One replica (it
+    # inline: a tag's setup file runs an older image (v8.7.0's and v8.7.1's
+    # run v8.6.0), so bump its image together with version.
+    # v8.7.1 (k4all v2.7.2): a Go rebuild for two CVEs, nothing functional;
+    # the CRDs and RBAC files are v8.7.0's. One replica (it
     # only reconciles snapshot objects, nothing waits on it), --v=2 instead
     # of upstream's chatty 5; no host path, so no SELinux exception. With
     # virt and rook both off it is removed only once no VolumeSnapshot is
@@ -325,7 +337,7 @@ spec:
     # every VolumeSnapshotClass and VolumeSnapshotContent.
     snapshot-controller:
       type: manifest
-      version: "v8.7.0"
+      version: "v8.7.1"
       sources:
         - "https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/{{ version }}/client/config/crd/snapshot.storage.k8s.io_volumesnapshotclasses.yaml"
         - "https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/{{ version }}/client/config/crd/snapshot.storage.k8s.io_volumesnapshotcontents.yaml"
@@ -362,7 +374,7 @@ spec:
                 serviceAccountName: snapshot-controller
                 containers:
                   - name: snapshot-controller
-                    image: registry.k8s.io/sig-storage/snapshot-controller:v8.7.0
+                    image: registry.k8s.io/sig-storage/snapshot-controller:v8.7.1
                     args:
                       - "--v=2"
                       - "--leader-election=true"
@@ -387,9 +399,19 @@ spec:
     # upgrades Ceph; Helm does not use it. The ClusterConfig's RookReady
     # condition reports the Ceph cluster. Neither chart is uninstalled while
     # a CephCluster exists: delete it first (that destroys its data).
+    # The k4all-operator of k4all v2.7.2 also creates the CephFS filesystem
+    # cephfs and its StorageClass ceph-cephfs with a CephCluster it creates
+    # (features.rook.filesystem), and the pool builtin-mgr below 3 hosts; it
+    # turns the crash collector on once where its own seed value is
+    # untouched, hands Rook's metrics to a Prometheus Operator on request
+    # (features.rook.monitoring), and puts the OSDs on the devices
+    # features.rook.storage.nodes names (#120, #122).
+    # 1.21.3 (k4all v2.7.2): security hardening and the optional
+    # osdUpdateFailureDomain; the same 21 CRDs and storage versions; it
+    # still bundles the ceph-csi-operator chart 1.1.0.
     rook-ceph:
       type: helm
-      version: "1.21.2"
+      version: "1.21.3"
       repo: "https://charts.rook.io/release"
       chart: rook-ceph
       namespace: rook-ceph
@@ -419,17 +441,35 @@ spec:
     # StorageClasses use (Rook's recommended values, CephFS, NFS and NVMe-oF
     # off). snapshotPolicy volumeSnapshot adds the csi-snapshotter sidecar:
     # without it a VolumeSnapshot of ceph-rbd never becomes ready (CDI picks
-    # snapshots as the DataImportCron format of rbd).
+    # snapshots as the DataImportCron format of rbd). The CephFS driver is
+    # declared as the operator of k4all v2.7.2 renders it: that operator
+    # turns it on while CephFS is wanted or a volume of it exists (#122);
+    # an older one leaves it off.
+    # `image` is the standard cephcsi build, which Helm does not read: the
+    # operator of k4all v2.7.2 writes it, or its "-rocky9" build for CPUs
+    # below x86-64-v3, into its image set rook-ceph/k4all-cephcsi-<tag>
+    # and names that set in the drivers (features.rook.csi.imageVariant,
+    # #121). An older operator ignores it, and the drivers keep the image
+    # set of driverSpecDefaults, which Rook writes. Both builds of the tag
+    # must exist (release-checks.py cephcsi), and the tag never goes down.
+    # Log rotation off, in the defaults and in each driver (the chart turns
+    # it on in both): the unprivileged controller plugins wrote their log
+    # files on a hostPath SELinux does not let them write, and exited at
+    # their first error line (#122). They log to their container's output.
     ceph-csi-drivers:
       type: helm
       version: "1.1.0"
       repo: "https://ceph.github.io/ceph-csi-operator"
       chart: ceph-csi-drivers
       namespace: rook-ceph
+      image: "quay.io/cephcsi/cephcsi:v3.18.2"
       values:
         operatorConfig:
           namespace: rook-ceph
           driverSpecDefaults:
+            log:
+              rotation:
+                enabled: false
             imageSet:
               name: rook-csi-operator-image-set-configmap
             nodePlugin:
@@ -442,15 +482,28 @@ spec:
             enabled: true
             name: rook-ceph.rbd.csi.ceph.com
             snapshotPolicy: volumeSnapshot
+            log:
+              rotation:
+                enabled: false
           cephfs:
             enabled: false
             name: rook-ceph.cephfs.csi.ceph.com
+            snapshotPolicy: volumeSnapshot
+            log:
+              rotation:
+                enabled: false
           nfs:
             enabled: false
             name: rook-ceph.nfs.csi.ceph.com
+            log:
+              rotation:
+                enabled: false
           nvmeof:
             enabled: false
             name: rook-ceph.nvmeof.csi.ceph.com
+            log:
+              rotation:
+                enabled: false
       featureGate: rook
       # The Driver CRD, the ceph-csi operator and its image set come with
       # rook-ceph; the snapshotter sidecar needs the snapshot API.
@@ -464,13 +517,54 @@ spec:
     # (same tag as cairn-plugin above, with a "v"). Cairn is Rook's console:
     # this component and Cairn's plugin come with features.rook.enabled.
     # dependsOn: turning Rook off uninstalls the console first.
+    # v0.1.2 (k4all v2.7.2): shows what k4all v2.7.2 owns (the CephCluster's
+    # monitoring fields, the CSI image set k4all picks, CephFS behind the
+    # k4all addon's switch); its roles are unchanged.
     cairn:
       type: manifest
-      version: "v0.1.1"
+      version: "v0.1.2"
       source: "https://github.com/kalik1/cairn/releases/download/{{ version }}/cairn-cluster.yaml"
       featureGate: rook
       dependsOn:
         - rook-ceph
+      custom: {}
+
+    # NFS, optional (k4all v2.7.2): features.nfs in the ClusterConfig (gate
+    # nfs; an older operator does not know it and skips the component).
+    # csi-driver-nfs only: the operator's csi-driver-nfs hook (k4all-operator
+    # v0.7.0) makes one StorageClass per features.nfs.classes entry, with
+    # its mount options in the Secret csi-nfs/<entry>-mount-options, probes
+    # each server from two nodes, and refuses the uninstall while volumes of
+    # nfs.csi.k8s.io exist. The chart makes no StorageClass, no
+    # VolumeSnapshotClass (the hook makes "nfs" once) and no snapshot
+    # controller or CRDs (snapshot-controller above: gate snapshots, on with
+    # nfs too). One controller replica, as the other CSI controllers;
+    # mountPermissions 0 leaves each volume's folder mode as the server
+    # makes it. Its controller and node plugins are privileged (spc_t under
+    # SELinux: they mount on the host). Chart version = driver version.
+    csi-driver-nfs:
+      type: helm
+      version: "4.13.6"
+      repo: "https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts"
+      chart: csi-driver-nfs
+      namespace: csi-nfs
+      values:
+        controller:
+          replicas: 1
+        externalSnapshotter:
+          enabled: false
+        storageClass:
+          create: false
+        volumeSnapshotClass:
+          create: false
+        feature:
+          enableFSGroupPolicy: true
+        driver:
+          mountPermissions: 0
+      featureGate: nfs
+      dependsOn:
+        - calico
+        - cilium
       custom: {}
 
     # --- Certificates ---
@@ -541,12 +635,16 @@ spec:
         # (volumeMounts by mountPath) instead of Helm's list replace. An
         # override entry with one of these names replaces it, unless it
         # runs another tag of the same image (a copy made for an older
-        # release): k4all's pin stays. The hangar, hangar-node-agent and
-        # cairn components below are the same releases' cluster objects:
-        # bump their version with these tags.
+        # release): k4all's pin stays. The hangar, hangar-node-agent,
+        # hangar-guest-bridge and cairn components below are the same
+        # releases' cluster objects: bump their version with these tags.
+        # k4all v2.7.2: the k4all addon 0.3.0 (Before you upgrade, NFS, the
+        # Rook settings, the guest bridge switch), Hangar 0.2.0 (the Guest
+        # and Files tabs, published ports, the console resize) and Cairn
+        # 0.1.2.
         initContainers:
           - name: k4all-plugin
-            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.2.1
+            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.3.0
             imagePullPolicy: IfNotPresent
             command:
               - sh
@@ -573,7 +671,7 @@ spec:
               - name: k4all-plugin
                 mountPath: /k4all-plugin
           - name: hangar-plugin
-            image: ghcr.io/kalik1/hangar-headlamp-plugin:0.1.1
+            image: ghcr.io/kalik1/hangar-headlamp-plugin:0.2.0
             imagePullPolicy: IfNotPresent
             command:
               - sh
@@ -600,7 +698,7 @@ spec:
               - name: hangar-plugin
                 mountPath: /hangar-plugin
           - name: cairn-plugin
-            image: ghcr.io/kalik1/cairn-headlamp-plugin:0.1.1
+            image: ghcr.io/kalik1/cairn-headlamp-plugin:0.1.2
             imagePullPolicy: IfNotPresent
             command:
               - sh
@@ -767,9 +865,14 @@ spec:
     # (ValidatingAdmissionPolicy hangar-protect-from-deletion: a VM, disk
     # or DataVolume labelled hangar.magesgate.com/protected cannot be
     # deleted). Hangar itself runs in Headlamp: nothing else to run.
+    # v0.2.0 (k4all v2.7.2): hangar-viewer also reads published ports and
+    # guestinfo, hangar-vm-operator publishes ports, hangar-vm-admin may
+    # create (only create) the Secret of a VM's long cloud-init user data,
+    # and the new hangar-guest-admin gives the files inside VMs
+    # (guestfiles), bound on its own.
     hangar:
       type: manifest
-      version: "v0.1.1"
+      version: "v0.2.0"
       source: "https://github.com/kalik1/hangar/releases/download/{{ version }}/hangar-cluster.yaml"
       featureGate: virt
       dependsOn:
@@ -791,11 +894,48 @@ spec:
     # v2.7.0 checks that field by this component's name, on top of the virt
     # gate (an older operator installs it with virt). management Unmanaged
     # keeps the operator away from it. Its removal leaves the VMs and the
-    # devices already bound as they are.
+    # devices already bound as they are. v0.2.0 (k4all v2.7.2): it also
+    # reports whether firewalld runs on the node (published host ports).
     hangar-node-agent:
       type: manifest
-      version: "v0.1.1"   # same tag as hangar
+      version: "v0.2.0"   # same tag as hangar
       source: "https://github.com/kalik1/hangar/releases/download/{{ version }}/hangar-node-agent.yaml"
+      featureGate: virt
+      dependsOn:
+        - kubevirt
+      custom: {}
+
+    # Hangar's guest bridge (k4all v2.7.2, Hangar v0.2.0; namespace
+    # hangar-system, shared with the node agent): one pod per node that
+    # serves the aggregated API subresources.hangar.magesgate.com (the
+    # APIService v1alpha1.subresources.hangar.magesgate.com), which Hangar's
+    # Guest and Files tabs call: what a VM's guest agent reports
+    # (guestinfo) and the files inside it (guestfiles). The API server
+    # checks each call with RBAC (hangar-viewer, hangar-guest-admin); the
+    # bridge talks to each VM's libvirt socket on its node, never through
+    # pods/exec. Root with DAC_OVERRIDE only, spc_t under SELinux, not
+    # privileged. It makes its own CA and serving certificate (the Secret
+    # hangar-guest-bridge-tls, renewed by the holder of the Lease
+    # hangar-guest-bridge) and sets the APIService's caBundle: the file has
+    # none, so k4all's apply never owns it. Installed with virt unless the
+    # ClusterConfig sets features.virt.hangar.guestBridge: false (absent
+    # means installed), as hangar-node-agent; an older operator installs it
+    # with virt.
+    # The operator of k4all v2.7.2 (k4all-operator v0.7.0) removes it
+    # (guestBridge false, or virt off) APIService first, without the
+    # shared namespace, and with the Secret and the Lease the bridge made.
+    # An older operator has no Remover for it: turning virt off there
+    # would delete every object of the file, the namespace hangar-system
+    # included, with Hangar's ConfigMap hangar-passthrough (the PCI devices
+    # given to VMs) and the admin's RoleBindings in it, and the node agent.
+    # The hop is safe: k4all-upgrade's manifest sync starts the release's
+    # operator before it applies this component (ADR-0005). Do not apply
+    # this manifest by hand to a cluster whose operator is older than
+    # v0.7.0.
+    hangar-guest-bridge:
+      type: manifest
+      version: "v0.2.0"   # same tag as hangar
+      source: "https://github.com/kalik1/hangar/releases/download/{{ version }}/hangar-guest-bridge.yaml"
       featureGate: virt
       dependsOn:
         - kubevirt
@@ -816,7 +956,7 @@ spec:
     # k4all-operator's version.
     k4all-metadata:
       type: manifest
-      version: "v0.6.1"   # same tag as k4all-operator
+      version: "v0.7.0"   # same tag as k4all-operator
       image: "ghcr.io/gpillon/k4all-metadata:{{ version }}"
       featureGate: virtMetadata
       dependsOn:
@@ -842,8 +982,13 @@ spec:
     # --- GitOps ---
     argocd:
       type: helm
-      # Argo CD v3.6.1, tested on Kubernetes 1.34-1.37. Was "" (latest chart at install).
-      version: "10.18.0"
+      # Argo CD v3.6.3, tested on Kubernetes 1.34-1.37. Was "" (latest chart at install).
+      # 10.19.1 (k4all v2.7.2): Argo CD 3.6.3 fixes four high advisories,
+      # one of them an unauthenticated request that crashes the API server.
+      # From 10.19.0 the notifications ClusterRole is opt-in
+      # (notifications.clusterRoleRules.enabled, not set here): the
+      # notifications controller keeps its namespaced Role.
+      version: "10.19.1"
       repo: "https://argoproj.github.io/argo-helm"
       chart: argo-cd
       namespace: argocd
@@ -959,7 +1104,25 @@ spec:
       # server address, and the first upgrade of a Helm release k4all did
       # not write last is held while it would drop that release's values
       # (ValuesDropRefused, allow-values-drop) (#114).
-      version: "v0.6.1"
+      # v0.7.0 (k4all v2.7.2): upgrade readiness, where a ClusterUpgrade and
+      # the node-settings rollout check each node's drain before its cordon,
+      # hold the node on what blocks it, and apply and put back the
+      # remediations approved or in mode auto (spec.upgrades.remediations,
+      # spec.approvals, spec.nodes.rollout.approvals); NFS StorageClasses
+      # (features.nfs, csi-driver-nfs) and spec.storage.defaultClass; Rook's
+      # OSDs on named devices (#120), the cephcsi build of the nodes' CPUs
+      # (#121), the crash collector, monitoring, CephFS and builtin-mgr
+      # (#122); the hangar-guest-bridge component and its removal; an
+      # existing OVS bridge adopted (#116); the 1.x kubevirt-manager Ingress
+      # removed (k4all-operator#53); k4all-ingress-pool without auto-assign
+      # (k4all-operator#54); the CRD sweep logs its deletes
+      # (k4all-operator#51); Cilium says which agents still run an older
+      # config (k4all-operator#52); the Headlamp login's own
+      # ClusterRoleBinding (k4all-operator#64); the dashboard Ingress moves to
+      # Traefik only with its IngressClass (k4all-operator#65, #156); a
+      # remediation mode or rollout approval applies no component again
+      # (k4all-operator#60). CRD changes are additive only (ADR-0001).
+      version: "v0.7.0"
       versionUrl: "https://api.github.com/repos/gpillon/k4all-operator/releases"
       source: "https://github.com/gpillon/k4all-operator/releases/download/{{ version }}/install.yaml"
       namespace: k4all-operator-system

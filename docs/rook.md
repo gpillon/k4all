@@ -203,7 +203,11 @@ kubectl patch clusterconfig k4all-cluster-config --type merge \
 From v2.7.2 the Ceph CSI plugins also log to their container's output
 (`kubectl logs`), not to files under `/var/lib/cephcsi`: on SELinux nodes the
 unprivileged controller plugins could not create those files, and exited at
-their first error line (#122). <!-- TODO(K-13): log.rotation.enabled: false in the ceph-csi-drivers release values -->
+their first error line (#122). The release manifest turns the chart's log
+rotation off: `log.rotation.enabled: false` in
+`operatorConfig.driverSpecDefaults` and in each driver of `ceph-csi-drivers`.
+A component override that turns it back on brings the exits back on SELinux
+nodes, unless it also makes the controller plugins privileged.
 
 ## The crash collector
 

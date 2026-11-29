@@ -543,11 +543,32 @@ def reachable(releases):
     return reach
 
 
-def pin_decreases(releases, manifests):
+def component_version(spec):
+    """What the check compares by default: the component's version."""
+    return spec.get("version")
+
+
+def image_tag(spec):
+    """The tag a component's own image pins, or None when the image follows
+    its version ({{ version }}: kube-vip, k4all-metadata) or there is none.
+    rook-ceph's Ceph image and the cephcsi build of ceph-csi-drivers pin a
+    tag of their own, which the component's version does not cover."""
+    image = str(spec.get("image") or "")
+    if not image or "{{" in image:
+        return None
+    _, colon, tag = image.split("@", 1)[0].rpartition(":")
+    if not colon or "/" in tag:
+        return None         # no tag: a registry port, or none at all
+    return tag
+
+
+def pin_decreases(releases, manifests, pin=component_version):
     """(from, sync, component, pinned, synced) for every component version
     of release ``from``'s manifest that a later manifest sync, at release
     ``sync``, would move down. ``manifests`` maps each release to the
-    spec.components of its release manifest."""
+    spec.components of its release manifest. ``pin`` reads the value to
+    compare from a component (image_tag: its own image's tag); a component
+    with none on the ``from`` side is not compared."""
     reach = reachable(releases)
     by_version = {r.version: r for r in releases}
     found = []
@@ -560,7 +581,7 @@ def pin_decreases(releases, manifests):
                 if new is None or "Removed" in (spec.get("management"),
                                                 new.get("management")):
                     continue
-                old_v, new_v = spec.get("version"), new.get("version")
+                old_v, new_v = pin(spec), pin(new)
                 old_key, new_key = pin_key(old_v), pin_key(new_v)
                 if old_key is None:
                     continue        # a floating pin: nothing to go below
@@ -779,6 +800,52 @@ def test_pinned_versions_never_go_down_on_the_repo_graph():
     assert found == [], (
         "a manifest sync moves these pins down, as (from, sync, component, "
         "pinned, synced); see docs/adr/0010: %s" % found)
+
+
+def test_pinned_images_never_go_down_on_the_repo_graph():
+    # A component's own image tag (rook-ceph's Ceph image, the cephcsi build
+    # of ceph-csi-drivers, #121) is a pin the version does not cover: the
+    # cephcsi tag can go down while ceph-csi-drivers stays 1.1.0.
+    with open(RELEASES_YAML, encoding="utf-8") as fh:
+        releases = ku.load_graph(yaml.safe_load(fh))
+    found = pin_decreases(releases, release_manifests(releases), pin=image_tag)
+    assert found == [], (
+        "a manifest sync moves these image tags down, as (from, sync, "
+        "component, pinned, synced); see docs/adr/0010: %s" % found)
+
+
+def test_a_cephcsi_build_that_goes_down_is_caught():
+    releases, manifests = first_sync(
+        {"ceph-csi-drivers": {"version": "1.1.0",
+                              "image": "quay.io/cephcsi/cephcsi:v3.18.2"}},
+        {"ceph-csi-drivers": {"version": "1.1.0",
+                              "image": "quay.io/cephcsi/cephcsi:v3.18.1"}})
+    assert pin_decreases(releases, manifests) == []     # the versions alone
+    assert pin_decreases(releases, manifests, pin=image_tag) == [
+        ("v2.3.0", "v2.4.0", "ceph-csi-drivers", "v3.18.2", "v3.18.1")]
+
+
+def test_an_image_that_comes_or_follows_its_version_is_not_compared():
+    releases, manifests = first_sync(
+        {"ceph-csi-drivers": {"version": "1.1.0"},
+         "kube-vip": {"version": "v1.3.1",
+                      "image": "ghcr.io/kube-vip/kube-vip:{{ version }}"}},
+        {"ceph-csi-drivers": {"version": "1.1.0",
+                              "image": "quay.io/cephcsi/cephcsi:v3.18.2"},
+         "kube-vip": {"version": "v1.3.1",
+                      "image": "ghcr.io/kube-vip/kube-vip:{{ version }}"}})
+    assert pin_decreases(releases, manifests, pin=image_tag) == []
+
+
+@pytest.mark.parametrize("image,tag", [
+    ("quay.io/ceph/ceph:v20.2.4", "v20.2.4"),
+    ("quay.io/cephcsi/cephcsi:v3.18.2@sha256:" + "a" * 64, "v3.18.2"),
+    ("ghcr.io/gpillon/k4all-metadata:{{ version }}", None),
+    ("registry.local:5000/ceph/ceph", None),
+    ("", None),
+])
+def test_image_tag(image, tag):
+    assert image_tag({"image": image}) == tag
 
 
 def test_the_release_being_prepared_has_the_working_tree_manifest():
