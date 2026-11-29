@@ -24,6 +24,7 @@ import collections
 import datetime
 import fcntl
 import hashlib
+import ipaddress
 import json
 import os
 import platform
@@ -113,6 +114,22 @@ CILIUM_CONFIGMAP = "cilium-config"
 CILIUM_AGENT_SELECTOR = "k8s-app=cilium"
 MULTUS_SELECTOR = "name=multus"
 OVS_BRIDGE_SYSFS = "/sys/class/net/ovs-bridge"
+# The Cilium pods that talk to the API server, the agent's container, and
+# the env the chart's k8sServiceHost and k8sServicePort set in their pod
+# templates: see Upgrader._cilium_api_endpoint.
+CILIUM_DAEMONSET = "cilium"
+CILIUM_AGENT_CONTAINER = "cilium-agent"
+CILIUM_WORKLOADS = (("daemonset", CILIUM_DAEMONSET),
+                    ("daemonset", "cilium-envoy"),
+                    ("deployment", "cilium-operator"))
+SERVICE_HOST_ENV = "KUBERNETES_SERVICE_HOST"
+SERVICE_PORT_ENV = "KUBERNETES_SERVICE_PORT"
+# kubeadm's annotation on each kube-apiserver static pod (the address and
+# port it advertises), and its port for a controlPlaneEndpoint without one.
+APISERVER_ENDPOINT_ANNOTATION = (
+    "kubeadm.kubernetes.io/kube-apiserver.advertise-address.endpoint")
+APISERVER_SELECTOR = "component=kube-apiserver,tier=control-plane"
+KUBEADM_API_SERVER_PORT = 6443
 # Seconds between two preflight checks of /readyz and of the nodes.
 READY_POLL_SECONDS = 10
 # Lock waits (seconds): resume must not lose the hop to a short agent pass.
@@ -1755,6 +1772,103 @@ def kube_proxy_version(host, kubeconfig):
         if container.get("name") == "kube-proxy":
             return image_tag_version(container.get("image"))
     return None
+
+
+# --- the API server's endpoint for Cilium (#172) ---------------------------
+def _split_host_port(text):
+    """(host, port) as Go's net.SplitHostPort splits them; None where it
+    fails: no port, an IPv6 address without brackets, a stray bracket."""
+    i = text.rfind(":")
+    if i < 0:
+        return None
+    if text.startswith("["):
+        end = text.find("]")
+        if end < 0 or end + 1 != i:
+            return None
+        host, j, k = text[1:end], 1, end + 1
+    else:
+        host, j, k = text[:i], 0, 0
+        if ":" in host:
+            return None
+    if "[" in text[j:] or "]" in text[k:]:
+        return None
+    return host, text[i + 1:]
+
+
+def _is_ip(text):
+    """An IPv4 or IPv6 address, as Go's net.ParseIP takes them (no zone)."""
+    if "%" in text:
+        return False
+    try:
+        ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return True
+
+
+def parse_endpoint(text):
+    """(host, port) of ``host[:port]``, read as k4all-operator v0.7.0 reads
+    it (parseEndpoint): a name, an IPv4 address, an IPv6 address in brackets
+    with a port, bare or in brackets without one; kubeadm's port 6443 when
+    there is none. The host has no brackets, as the chart puts it in
+    KUBERNETES_SERVICE_HOST. None when it is no endpoint."""
+    text = str(text or "")
+    split = _split_host_port(text)
+    if split is None:
+        host = text[1:] if text.startswith("[") else text
+        host = host[:-1] if host.endswith("]") else host
+        if not host or (":" in host and not _is_ip(host)):
+            return None
+        return host, KUBEADM_API_SERVER_PORT
+    host, port = split
+    if not host or not re.fullmatch(r"[+-]?[0-9]+", port) \
+            or not 0 < int(port) <= 65535:
+        return None
+    return host, int(port)
+
+
+def has_env(container, name):
+    return any(e.get("name") == name for e in container.get("env") or [])
+
+
+def service_env_patch(obj, address, port):
+    """The JSON patch that gives every init container and container of a
+    workload's pod template KUBERNETES_SERVICE_HOST=address and
+    KUBERNETES_SERVICE_PORT=port: added when missing, replaced when set
+    otherwise (a valueFrom too). [] when every container has both already.
+    Each change tests the container's name and the env entry's first, so
+    the patch fails rather than land on another one if the object changed
+    since it was read."""
+    want = [{"name": SERVICE_HOST_ENV, "value": str(address)},
+            {"name": SERVICE_PORT_ENV, "value": str(port)}]
+    spec = (((obj or {}).get("spec") or {}).get("template") or {}).get(
+        "spec") or {}
+    ops = []
+    for field in ("initContainers", "containers"):
+        for i, container in enumerate(spec.get(field) or []):
+            path = "/spec/template/spec/%s/%d" % (field, i)
+            env = container.get("env") or []
+            change = []
+            if not env:
+                change.append({"op": "add", "path": path + "/env",
+                               "value": want})
+            for entry in want if env else ():
+                at = next((n for n, e in enumerate(env)
+                           if e.get("name") == entry["name"]), None)
+                if at is None:
+                    change.append({"op": "add", "path": path + "/env/-",
+                                   "value": entry})
+                elif env[at] != entry:
+                    at_path = "%s/env/%d" % (path, at)
+                    change += [{"op": "test", "path": at_path + "/name",
+                                "value": entry["name"]},
+                               {"op": "replace", "path": at_path,
+                                "value": entry}]
+            if change:
+                ops.append({"op": "test", "path": path + "/name",
+                            "value": container.get("name")})
+                ops += change
+    return ops
 
 
 # =========================================================================
@@ -4115,6 +4229,178 @@ class Upgrader:
             return False, "node is not Ready"
         return True, ""
 
+    def _cilium_api_endpoint(self):
+        """Give the Cilium pods the API server's endpoint, on the bootstrap
+        node after its reboot, before the sync (#172).
+
+        With kube-proxy replacement on, the Cilium agents reach the API
+        server through the kubernetes Service, which they serve themselves,
+        kube-proxy or not. While the only API server is down (its node
+        reboots in the hop) the agents on the other nodes drop its backend
+        and never learn it again: a k4all-operator pod on a worker loses its
+        lease, and the sync waits on it for good. k4all-operator v0.7.0 sets
+        the chart's k8sServiceHost whenever kube-proxy replacement is on
+        (gpillon/k4all-operator#91), but only from the sync of v2.7.2 on.
+
+        So when kube-system has the cilium DaemonSet, its agent container has
+        no KUBERNETES_SERVICE_HOST, cilium-config has kube-proxy-replacement
+        "true" and the cluster has more than one node, every container and
+        init container of cilium, cilium-envoy (when there is one) and
+        cilium-operator gets KUBERNETES_SERVICE_HOST and _PORT: one JSON patch
+        per object, and their pods roll. The endpoint is the one the operator
+        gives the chart, so its next apply of Cilium sets the same values.
+        Anything else, the env there already included, changes nothing. A
+        Cilium the ReleaseManifest has Unmanaged is the admin's: k4all never
+        touches it, so it is left as it is (a ReleaseManifest that cannot be
+        read, or without cilium, does not stop the patch).
+        Best effort: a problem is a WARNING, and the sync may wait as
+        before."""
+        host = self.host
+        kc = self._kubeconfig()
+        if self._role() != "bootstrap" or kc != ADMIN_KUBECONFIG:
+            return
+        agent, problem = self._kube_system_object(kc, "daemonset",
+                                                  CILIUM_DAEMONSET)
+        if problem:
+            self._cilium_endpoint_warning(problem)
+            return
+        if agent is None:
+            return
+        containers = (((agent.get("spec") or {}).get("template") or {}).get(
+            "spec") or {}).get("containers") or []
+        container = next((c for c in containers
+                          if c.get("name") == CILIUM_AGENT_CONTAINER), None)
+        if container is None or has_env(container, SERVICE_HOST_ENV):
+            return
+        data = self._cilium_config(kc)
+        if data is None:
+            self._cilium_endpoint_warning("%s cannot be read"
+                                          % CILIUM_CONFIGMAP)
+            return
+        if data.get("kube-proxy-replacement") != "true":
+            return
+        nodes = self._cluster_nodes()
+        if nodes is None:
+            self._cilium_endpoint_warning("the nodes cannot be listed")
+            return
+        if len(nodes) <= 1:
+            return
+        cilium = (((self._release_manifest(kc) or {}).get("spec") or {}).get(
+            "components") or {}).get("cilium")
+        if isinstance(cilium, dict) and cilium.get("management") == "Unmanaged":
+            host.log("cilium: Cilium is Unmanaged: its API endpoint is left to "
+                     "you (%s and %s in its pods)"
+                     % (SERVICE_HOST_ENV, SERVICE_PORT_ENV))
+            return
+        endpoint, problem = self._api_server_endpoint(kc)
+        if endpoint is None:
+            self._cilium_endpoint_warning(problem)
+            return
+        address, port = endpoint
+        patched = []
+        for kind, name in CILIUM_WORKLOADS:
+            if name == CILIUM_DAEMONSET:
+                obj = agent
+            else:
+                obj, problem = self._kube_system_object(kc, kind, name)
+                if problem:
+                    self._cilium_endpoint_warning(problem)
+                    continue
+            ops = service_env_patch(obj, address, port)
+            if not ops:
+                continue
+            got = kubectl(host, kc, ["-n", CILIUM_NAMESPACE, "patch", kind, name,
+                                     "--type", "json", "-p", json.dumps(ops),
+                                     KUBECTL_TIMEOUT], check=False)
+            if got.returncode != 0:
+                self._cilium_endpoint_warning("%s/%s not patched with %s=%s "
+                                              "%s=%s: %s" % (
+                                                  kind, name, SERVICE_HOST_ENV,
+                                                  address, SERVICE_PORT_ENV,
+                                                  port, short_message(
+                                                      got.stderr)[-300:]))
+                continue
+            patched.append("%s/%s" % (kind, name))
+        if patched:
+            host.log("cilium: kube-proxy replacement without the API server's "
+                     "endpoint: %s=%s %s=%s in every container of %s, whose "
+                     "pods roll (k4all-operator sets the same through the "
+                     "chart from v0.7.0 on)"
+                     % (SERVICE_HOST_ENV, address, SERVICE_PORT_ENV, port,
+                        ", ".join(patched)))
+
+    def _cilium_endpoint_warning(self, detail):
+        self.host.log("WARNING: cilium: the API server's endpoint not given to "
+                      "the Cilium pods (%s): the agents on the other nodes may "
+                      "stay without the API server after this node's reboot, "
+                      "and the sync may wait for the k4all-operator" % detail)
+
+    def _kube_system_object(self, kc, kind, name):
+        """(object, problem): a kube-system object, None when there is none;
+        problem says why it cannot be read, None when it can."""
+        got = kubectl(self.host, kc, ["-n", "kube-system", "get", kind, name,
+                                      "-o", "json", "--ignore-not-found",
+                                      KUBECTL_TIMEOUT], check=False)
+        if got.returncode != 0:
+            return None, "%s/%s cannot be read: %s" % (
+                kind, name, short_message(got.stderr)[-300:])
+        if not got.stdout.strip():
+            return None, None
+        try:
+            return json.loads(got.stdout), None
+        except ValueError as exc:
+            return None, "%s/%s cannot be read: %s" % (kind, name, exc)
+
+    def _api_server_endpoint(self, kc):
+        """((host, port), None): the endpoint k4all-operator v0.7.0 gives
+        Cilium (ciliumAPIServer): kubeadm's controlPlaneEndpoint in
+        kube-system/kubeadm-config, else the address and port the single
+        kube-apiserver advertises (kubeadm's annotation on its static pod).
+        (None, why) when there is neither: several kube-apiservers without a
+        controlPlaneEndpoint are not guessed among."""
+        cm, problem = self._kube_system_object(kc, "configmap", "kubeadm-config")
+        if problem:
+            return None, problem
+        if cm is not None:
+            try:
+                cfg = load_yaml_text(self.host, (cm.get("data") or {}).get(
+                    "ClusterConfiguration") or "") or {}
+            except Exception as exc:  # pylint: disable=broad-except
+                return None, "kubeadm-config cannot be read: %s" % (
+                    short_message(exc)[-300:])
+            cpe = cfg.get("controlPlaneEndpoint") if isinstance(cfg, dict) \
+                else None
+            if cpe:
+                endpoint = parse_endpoint(cpe)
+                if endpoint is None:
+                    return None, ("kubeadm's controlPlaneEndpoint %r is no "
+                                  "host[:port]" % cpe)
+                return endpoint, None
+        got = kubectl(self.host, kc, ["-n", "kube-system", "get", "pods", "-l",
+                                      APISERVER_SELECTOR, "-o", "json",
+                                      KUBECTL_TIMEOUT], check=False)
+        if got.returncode != 0:
+            return None, "the kube-apiserver pods cannot be listed: %s" % (
+                short_message(got.stderr)[-300:])
+        try:
+            pods = json.loads(got.stdout).get("items") or []
+        except ValueError as exc:
+            return None, "the kube-apiserver pods cannot be listed: %s" % exc
+        advertised = sorted({((p.get("metadata") or {}).get("annotations")
+                              or {}).get(APISERVER_ENDPOINT_ANNOTATION)
+                             for p in pods} - {None, ""})
+        if len(advertised) != 1:
+            return None, ("kubeadm-config has no controlPlaneEndpoint, and %s"
+                          % ("the kube-apiservers advertise several (%s)"
+                             % ", ".join(advertised) if advertised else
+                             "no kube-apiserver pod has the %s annotation"
+                             % APISERVER_ENDPOINT_ANNOTATION))
+        endpoint = parse_endpoint(advertised[0])
+        if endpoint is None:
+            return None, "the kube-apiserver advertises %r, no host:port" % (
+                advertised[0])
+        return endpoint, None
+
     # --- SYNC ------------------------------------------------------------
     def sync(self, state):
         host, hop = self.host, state["hop"]
@@ -4123,6 +4409,10 @@ class Upgrader:
             kubectl(host, kc, ["uncordon", self._node_name()])
             self._label_draining(kc, False)
             hop["drained"] = False
+        # Before the operator runs again and the sync waits for it: on a
+        # worker whose Cilium lost the API server at this node's reboot, the
+        # k4all-operator pod cannot renew its lease (#172).
+        self._cilium_api_endpoint()
         self.resume_operator_or_fail(hop)
         if hop.get("syncManifest") and self._role() == "bootstrap":
             before = self._cilium_config(kc)
