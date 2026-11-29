@@ -202,7 +202,10 @@ migrate_release_manifest
 
 # Step 4: CRI-O's example CNI networks, which the image no longer installs,
 # go once the cluster's CNI is there (a new bootstrap node borrowed the
-# bridge; ostree keeps an /etc file that was changed by hand).
+# bridge; ostree keeps an /etc file that was changed by hand). Before the
+# kubelet starts, so that no pod starts on the bridge again. A handover
+# that a reboot cut short keeps its marker: k4all-crio-bridge-handover
+# finishes it after the boot.
 drop_crio_cni
 
 echo "K4All configuration migration complete."
