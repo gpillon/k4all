@@ -801,6 +801,53 @@ kubectl get node <name> -o jsonpath='{.metadata.annotations}'
 sudo journalctl -u k4all-upgrade-agent -u k4all-upgrade-resume
 ```
 
+### Cilium with one control plane: before the hop into v2.7.2
+
+On a cluster with Cilium, one control plane and one or more workers, give
+Cilium the API server's endpoint before the hop into v2.7.2, whether a
+ClusterUpgrade or `k4all-upgrade run` drives it. With kube-proxy
+replacement on (k4all's default with Cilium) and no endpoint of their own,
+the workers' Cilium agents lose the `kubernetes` Service whenever the only
+API server restarts, and never find it again. Before the bootstrap node's
+reboot the hop runs v2.7.1's tool and k4all-operator v0.6.1 (ADR-0004), so
+nothing in v2.7.2 can heal it there. The hop can then hold in PRE_REBOOT:
+`kubeadm upgrade apply` fails its preflight (`Job upgrade-health-check-…
+did not complete in 1m0s`), because the Job's pod runs on a worker that
+cannot reach the API server.
+
+On the bootstrap node, as root, before the hop:
+
+<!-- TODO(K-16): confirm in VM round 3 -->
+```bash
+# The API server's endpoint: kubeadm's controlPlaneEndpoint, else the server in admin.conf
+EP=$(kubectl -n kube-system get configmap kubeadm-config -o jsonpath='{.data.ClusterConfiguration}' \
+     | sed -n 's/^controlPlaneEndpoint: *//p' | tr -d "\"'")
+[ -n "$EP" ] || EP=$(sed -n 's#^ *server: *https://##p' /etc/kubernetes/admin.conf | head -n 1)
+HOST=${EP%:*}; PORT=${EP##*:}; [ "$HOST" != "$EP" ] || PORT=6443
+HOST=${HOST#[}; HOST=${HOST%]}
+echo "API server: $HOST, port $PORT"
+for w in ds/cilium ds/cilium-envoy deploy/cilium-operator; do
+  kubectl -n kube-system get "$w" >/dev/null 2>&1 || continue   # cilium-envoy only where it runs
+  kubectl -n kube-system set env "$w" KUBERNETES_SERVICE_HOST="$HOST" KUBERNETES_SERVICE_PORT="$PORT"
+  kubectl -n kube-system rollout status "$w" --timeout=10m
+done
+```
+
+- `kubectl set env` changes every container of the pod template, the init
+  containers too, and the Cilium pods roll once. Where the values are set
+  already, it changes nothing.
+- The values stay right through the hop: k4all-operator v0.7.0 sets the
+  same through the chart (`k8sServiceHost` and `k8sServicePort`,
+  k4all-operator#91), and after the bootstrap node's reboot `k4all-upgrade`
+  sets them where they are missing (#172). Nothing to undo.
+- **If the hop already holds** there (the workers' agents log `Kubernetes
+  service is not ready`, their pods crash-loop): run the same commands, then
+  `sudo k4all-upgrade clear-hold && sudo k4all-upgrade resume` on the
+  bootstrap node. They work while the Service is down, because the kubelet
+  does not use it. Rebooting the workers also brings the Service back.
+- A single node, and a cluster with more than one control plane, do not
+  need it.
+
 ### The node that runs the operator (from v2.7.0)
 
 From k4all-operator v0.6.0 (k4all v2.7.0) the node that runs the operator's
@@ -1078,10 +1125,11 @@ one's Event is recorded too.
   stopped, the migration succeeded. A fix that is not ready in time, that
   fails (a live migration that failed), or that the fix itself or the API
   server refuses (a 403 too), is put back, and a Blocks finding
-  `RemediationFailed` holds the node with the reason. An Accept lets the
-  node go without it;
+  `RemediationFailed` holds the node with the reason, before its cordon. An
+  Accept lets the node go without it;
   `kubectl annotate clusterupgrade k4all k4all.magesgate.com/retry=now --overwrite`
-  applies it again.
+  applies it again, and an approval of another option of the same finding
+  applies that one instead (k4all-operator#96).
 - **Put back.** Once the node is done with the hop (Ready, uncordoned, on the
   release), each value k4all set that still has k4all's value gets the saved
   one back. A value someone changed since is left alone, and the record ends
@@ -1524,10 +1572,21 @@ reached by rollback. The next hop's image keeps the kernel arguments.
   rewrites `cilium-config` and restarts no agent; each agent reads it when
   it starts. Until every agent has restarted, the component stays Installed,
   with the message `waiting: N of M Cilium agents run the configuration from
-  before <time>; they take the new one at their next restart (kubectl -n
-  kube-system rollout restart ds/cilium)`, and `cilium-config` gets the
-  Event `CiliumConfigChanged`. The message goes within 5 minutes of the
-  restart. It does not hold a hop.
+  before <time>; …` and the command that restarts them, and `cilium-config`
+  gets the Event `CiliumConfigChanged`. The command restarts cilium-operator
+  first, waits for it, then the agents (k4all-operator#97):
+
+  ```bash
+  kubectl -n kube-system rollout restart deploy/cilium-operator && \
+    kubectl -n kube-system rollout status deploy/cilium-operator && \
+    kubectl -n kube-system rollout restart ds/cilium
+  ```
+
+  Restarting only the agents is not enough after a setting cilium-operator
+  reads too (`gatewayAPI`, for one): they wait for CRDs the old operator
+  never registered (`Unable to find all Cilium CRDs necessary`) and
+  crash-loop until it restarts. The message goes once the agents run the new
+  configuration. It does not hold a hop.
 - A cluster restored from 1.x keeps its 1.x Headlamp, `Unmanaged` like the
   other components found at the restore, so Headlamp has no k4all section.
   Headlamp keeps no state of its own, so handing it to k4all is safe:
@@ -1800,3 +1859,17 @@ pull.
 - From v2.6.0 the release manifest no longer lists `ingress-nginx`. Every
   cluster has passed v2.4.0, a mandatory stop, which uninstalled it; the
   cluster's ReleaseManifest keeps its `management: Removed` entry.
+- **With Cilium, no CiliumLoadBalancerIPPool while Traefik has a dedicated
+  IP** (#176, until v2.8.0). MetalLB, which k4all installs for
+  `ingress.traefik.dedicatedIP`, gives Traefik's Service its address. As
+  soon as any CiliumLoadBalancerIPPool exists, Cilium's LB IPAM takes
+  Traefik's Service too, which has no load balancer class, and the two
+  rewrite its status many times a second: the ingress address comes and
+  goes, MetalLB withdraws and announces it again, and requests to it fail.
+  A user LoadBalancer Service without a class flaps between the two as well.
+  - Do not create a CiliumLoadBalancerIPPool on such a cluster, not even one
+    whose `serviceSelector` takes only Services with Cilium's class
+    (`io.cilium/l2-announcer`, as Hangar's own Services have): the pool
+    alone starts it. Deleting the pool stops it.
+  - For other LoadBalancer Services there, use a MetalLB IPAddressPool of
+    your own, with an L2Advertisement for it.
