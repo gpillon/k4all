@@ -216,6 +216,27 @@ def test_any_condition_false_changes_nothing(make, change):
     assert warnings(host) == []
 
 
+@pytest.mark.parametrize("components,patched", [
+    ({"cilium": {"type": "helm", "management": "Unmanaged"}}, False),
+    ({"cilium": {"type": "helm", "management": "Managed"}}, True),
+    ({"cilium": {"type": "helm"}}, True),                 # Managed by default
+    ({"k4all-operator": {"type": "manifest"}}, True),     # no cilium entry
+    (None, True),                                         # no ReleaseManifest
+])
+def test_an_unmanaged_cilium_is_the_admins(make, components, patched):
+    """k4all never touches an Unmanaged component, the host neither."""
+    host = make()
+    if components is not None:
+        host.release_manifest = {"metadata": {"name": "k4all"},
+                                 "spec": {"components": components}}
+    upgrader(host)._cilium_api_endpoint()
+    assert bool(host.object_patches) is patched
+    skipped = [m for m in host.logs if "Cilium is Unmanaged: its API endpoint "
+               "is left to you" in m]
+    assert len(skipped) == (0 if patched else 1)
+    assert warnings(host) == []
+
+
 def test_the_second_pass_changes_nothing(make):
     """Later hops, a SYNC run again after a HOLD: the env is there."""
     host = make()

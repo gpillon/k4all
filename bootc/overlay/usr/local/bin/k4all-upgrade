@@ -4249,7 +4249,10 @@ class Upgrader:
         cilium-operator gets KUBERNETES_SERVICE_HOST and _PORT: one JSON patch
         per object, and their pods roll. The endpoint is the one the operator
         gives the chart, so its next apply of Cilium sets the same values.
-        Anything else, the env there already included, changes nothing.
+        Anything else, the env there already included, changes nothing. A
+        Cilium the ReleaseManifest has Unmanaged is the admin's: k4all never
+        touches it, so it is left as it is (a ReleaseManifest that cannot be
+        read, or without cilium, does not stop the patch).
         Best effort: a problem is a WARNING, and the sync may wait as
         before."""
         host = self.host
@@ -4281,6 +4284,13 @@ class Upgrader:
             self._cilium_endpoint_warning("the nodes cannot be listed")
             return
         if len(nodes) <= 1:
+            return
+        cilium = (((self._release_manifest(kc) or {}).get("spec") or {}).get(
+            "components") or {}).get("cilium")
+        if isinstance(cilium, dict) and cilium.get("management") == "Unmanaged":
+            host.log("cilium: Cilium is Unmanaged: its API endpoint is left to "
+                     "you (%s and %s in its pods)"
+                     % (SERVICE_HOST_ENV, SERVICE_PORT_ENV))
             return
         endpoint, problem = self._api_server_endpoint(kc)
         if endpoint is None:
