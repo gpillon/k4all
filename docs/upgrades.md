@@ -215,7 +215,12 @@ Don't unmask it.
    first: `kubeadm upgrade apply` on the bootstrap node, `kubeadm upgrade node`
    on the others. kubeadm is the binary of the staged image. The kubelet stays
    on the old version for now, which the Kubernetes version skew policy
-   allows.
+   allows. kubeadm writes the new version into `kubeadm-config` before its
+   addon phases, so from the tool of v2.7.2 on a hop resumed after a HOLD
+   here runs `kubeadm upgrade apply` again, unless it exited 0 in this hop
+   and kube-proxy, where kubeadm installed it, runs the new version. The tool
+   of v2.7.1 and earlier skips kubeadm once `kubeadm-config` names the
+   version.
 5. **Drain and reboot.** Control planes drain themselves; a bootstrap node
    alone in its cluster is not drained. A worker cannot drain itself: it
    waits until someone drains it (see [Multi-node clusters](#multi-node-clusters)).

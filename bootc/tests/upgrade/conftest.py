@@ -116,6 +116,9 @@ class FakeHost(ku.Host):
         self.rollback_target = None
         self.apiserver = kubernetes
         self.cluster_version = kubernetes
+        # kube-proxy's image, kubeadm's addon; None: no kube-proxy (Cilium's
+        # kube-proxy replacement in its place)
+        self.kube_proxy = "registry.k8s.io/kube-proxy:v" + kubernetes
         self.node_count = nodes
         self.node_is_ready = True
         self.healthy_after_boot = True
@@ -406,6 +409,8 @@ class FakeHost(ku.Host):
             self.apiserver = target
             self.cluster_version = target
             self.cluster_config["kubernetesVersion"] = "v" + target
+            if self.kube_proxy:
+                self.kube_proxy = "registry.k8s.io/kube-proxy:v" + target
             return Proc()
         if args[:2] == ["upgrade", "node"]:
             return Proc()
@@ -514,6 +519,12 @@ class FakeHost(ku.Host):
                 self.annotations[k] = v
             self.node_rv += 1
             return Proc()
+        if args[:5] == ["-n", "kube-system", "get", "daemonset", "kube-proxy"]:
+            if not self.kube_proxy:
+                assert "--ignore-not-found" in args
+                return Proc("")
+            return Proc(json.dumps({"spec": {"template": {"spec": {"containers": [
+                {"name": "kube-proxy", "image": self.kube_proxy}]}}}}))
         if "configmap" in args and "kubeadm-config" in args and "get" in args:
             return Proc(json.dumps({
                 "apiVersion": "v1", "kind": "ConfigMap",

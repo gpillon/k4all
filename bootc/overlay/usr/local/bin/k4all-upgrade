@@ -1728,6 +1728,35 @@ def cluster_kubernetes_version(host, kubeconfig):
     return str((cfg or {}).get("kubernetesVersion", "")).lstrip("v")
 
 
+def image_tag_version(image):
+    """The Kubernetes version a ``repo/name:v1.36.7[@sha256:...]`` image
+    is tagged with, None when its tag names none."""
+    name = str(image or "").split("@", 1)[0]
+    tag = name.rpartition(":")[2] if ":" in name.rpartition("/")[2] else ""
+    try:
+        k8s_key(tag)
+    except ValueError:
+        return None
+    return tag.lstrip("v")
+
+
+def kube_proxy_version(host, kubeconfig):
+    """The version of kube-proxy's DaemonSet, from its image tag. None
+    without kube-proxy (Cilium's kube-proxy replacement runs in its place)
+    or with an image whose tag names no version."""
+    out = kubectl(host, kubeconfig, ["-n", "kube-system", "get", "daemonset",
+                                     "kube-proxy", "--ignore-not-found", "-o",
+                                     "json"]).stdout
+    if not out.strip():
+        return None
+    containers = (((json.loads(out).get("spec") or {}).get("template") or {})
+                  .get("spec") or {}).get("containers") or []
+    for container in containers:
+        if container.get("name") == "kube-proxy":
+            return image_tag_version(container.get("image"))
+    return None
+
+
 # =========================================================================
 # State
 # =========================================================================
@@ -3357,13 +3386,23 @@ class Upgrader:
         if role == "bootstrap":
             cluster = cluster_kubernetes_version(host, ADMIN_KUBECONFIG)
             if cluster and k8s_minor(cluster) == k8s_minor(target) \
-                    and k8s_key(cluster) >= k8s_key(target):
+                    and k8s_key(cluster) > k8s_key(target):
+                # kubeadm refuses an apply that goes down
                 host.log("control plane already at %s" % cluster)
                 return
-            self._preload_images(target, kubeadm)
-            host.log("kubeadm upgrade apply v%s" % target)
-            self._kubeadm_twice([kubeadm, "upgrade", "apply", "v" + target,
-                                 "--yes"], ADMIN_KUBECONFIG)
+            if self._kubeadm_apply_done(hop, target, cluster):
+                host.log("control plane already at %s" % cluster)
+            else:
+                self._preload_images(target, kubeadm)
+                host.log("kubeadm upgrade apply v%s" % target)
+                hop.pop("kubeadmApplied", None)
+                self._kubeadm_twice([kubeadm, "upgrade", "apply", "v" + target,
+                                     "--yes"], ADMIN_KUBECONFIG)
+                # Only once kubeadm exited 0, and saved at once: a HOLD from
+                # here on, or a tool stopped before the phase moves on,
+                # resumes without a second apply.
+                hop["kubeadmApplied"] = target
+                save_state(host, state)
             api = server_version(host, ADMIN_KUBECONFIG)
             if k8s_key(api) != k8s_key(target):
                 raise UpgradeError("apiserver reports %s after kubeadm upgrade "
@@ -3374,6 +3413,27 @@ class Upgrader:
             host.log("kubeadm upgrade node (%s)" % role)
             self._kubeadm_twice([kubeadm, "upgrade", "node"],
                                 self._kubeconfig() if role == "control" else None)
+
+    def _kubeadm_apply_done(self, hop, target, cluster):
+        """Whether `kubeadm upgrade apply` to ``target`` already went through
+        in this hop. kubeadm-config is not enough: kubeadm writes it before
+        its addon phases, so a run that failed in addon/coredns (a timeout on
+        a slow disk) leaves it at the target with kube-proxy on the old
+        version. Only an apply that exited 0 in this hop counts, and
+        kube-proxy, where kubeadm installed it, must run the target too."""
+        host = self.host
+        if not cluster or k8s_key(cluster) != k8s_key(target):
+            return False
+        if hop.get("kubeadmApplied") != target:
+            host.log("kubeadm-config names %s, but no kubeadm upgrade apply "
+                     "finished in this hop: it runs again" % cluster)
+            return False
+        proxy = kube_proxy_version(host, ADMIN_KUBECONFIG)
+        if proxy and k8s_key(proxy) < k8s_key(target):
+            host.log("kube-proxy runs %s, the control plane %s: kubeadm "
+                     "upgrade apply runs again" % (proxy, cluster))
+            return False
+        return True
 
     def _kubeadm_twice(self, argv, kc):
         """kubeadm restarts etcd and the apiserver, and gives up when the
