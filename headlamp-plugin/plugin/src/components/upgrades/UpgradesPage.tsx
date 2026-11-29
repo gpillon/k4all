@@ -34,7 +34,7 @@ import {
 } from '../../api/hooks';
 import { capabilities, CAPABILITY_RELEASE, CAPABILITY_SINCE } from '../../model/capabilities';
 import { kubeletVersions } from '../../model/health';
-import { readinessView } from '../../model/readiness';
+import { readinessView, upgradeBinding } from '../../model/readiness';
 import {
   ClusterUpgradeObject,
   CONDITION_BLOCKED,
@@ -412,8 +412,11 @@ function UpgradesContent(props: {
   const headlamp = useHeadlampNode(readiness);
   const report = readiness ? cu.status?.readiness : undefined;
   const target = cu.spec?.targetRelease || undefined;
+  // While an upgrade runs the report is for its target; else for the next
+  // upgrade, and spec.targetRelease is the last one's.
+  const running = view.active ? target : undefined;
   const rView = report
-    ? readinessView(report, { release: target, headlampNode: headlamp.node })
+    ? readinessView(report, { release: running, headlampNode: headlamp.node })
     : null;
   const records = readiness ? cu.status?.remediations ?? [] : [];
   // Answers are written at once while an upgrade runs; before, in the start review.
@@ -483,7 +486,8 @@ function UpgradesContent(props: {
               checking={flow.checking}
               busy={flow.busy !== null}
               approvals={cu.spec?.approvals}
-              binding={target ? { release: target } : undefined}
+              binding={upgradeBinding(cu, view.active)}
+              release={running}
               headlampUnknown={headlamp.denied}
               controls={
                 answerNow

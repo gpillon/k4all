@@ -16,11 +16,15 @@ import { useSnackbar } from 'notistack';
 import React from 'react';
 import { useKubeletPrior, useKubeVirt, useOperatorNode } from '../../api/clusterObjects';
 import { K4allData, useK4allData, useNow } from '../../api/hooks';
-import { addNodeRolloutApproval, setNodeRolloutPaused } from '../../api/k4allApi';
+import {
+  addNodeRolloutApproval,
+  replaceNodeRolloutApproval,
+  setNodeRolloutPaused,
+} from '../../api/k4allApi';
 import { classifyError } from '../../model/errors';
 import { cpuManagerGateMissing } from '../../model/gates';
 import { nodeSettingsIssues, rolloutPlan, rolloutView } from '../../model/nodeSettings';
-import { Answer, refText, remediationTitle, toApproval } from '../../model/readiness';
+import { Answer, FixRef, refText, remediationTitle, toApproval } from '../../model/readiness';
 import { NodeRolloutApproval } from '../../model/types';
 import { hasErrors, Issue, validateSettings } from '../../model/validation';
 import { K4allGate, ReadOnlyNotice } from '../common/states';
@@ -98,7 +102,8 @@ function NodeSettingsEditor({ data }: { data: K4allData }) {
     }
   };
 
-  const answer = async (a: Answer) => {
+  /** An answer for the settings hash; instead: of a fix that failed on a node, whose approvals go. */
+  const answer = async (a: Answer, instead?: { failed: FixRef; node: string }) => {
     const hash = view.settingsHash;
     if (!hash) {
       return;
@@ -106,12 +111,23 @@ function NodeSettingsEditor({ data }: { data: K4allData }) {
     setPausing(true);
     try {
       const approval = toApproval(a, { settingsHash: hash }) as NodeRolloutApproval;
-      await addNodeRolloutApproval(latest.metadata.name, approval);
+      if (instead) {
+        await replaceNodeRolloutApproval(
+          latest.metadata.name,
+          instead.failed,
+          instead.node,
+          approval
+        );
+      } else {
+        await addNodeRolloutApproval(latest.metadata.name, approval);
+      }
       const what = `${remediationTitle(a.remediation)} for ${refText(a.target)}`;
       enqueueSnackbar(
         a.decision === 'Accept'
           ? `Accepted: the drain of ${a.node ?? 'the node'} goes on without a fix (${what}).`
-          : `Approved: ${what}. k4all-operator applies it before the drain.`,
+          : `Approved: ${what}${
+              instead ? `, instead of ${remediationTitle(instead.failed.remediation)}` : ''
+            }. k4all-operator applies it before the drain.`,
         { variant: 'success' }
       );
     } catch (err) {
@@ -147,7 +163,8 @@ function NodeSettingsEditor({ data }: { data: K4allData }) {
             onPause={pause}
             readiness={caps.upgradeReadiness}
             approvals={latest.spec?.nodes?.rollout?.approvals}
-            onAnswer={canAnswer ? answer : undefined}
+            onAnswer={canAnswer ? a => answer(a) : undefined}
+            onInstead={canAnswer ? (failed, node, a) => answer(a, { failed, node }) : undefined}
             now={now}
           />
         )}

@@ -11,6 +11,7 @@
  *   retry: the retry annotation (merge patch on that key)
  *   check again, put back now: the check-readiness and restore annotations (operator v0.7.0)
  *   apply fix / accept: one approval appended to spec.approvals, at once (operator v0.7.0)
+ *   another fix instead of a failed one: its approvals withdrawn, the new one appended
  *
  * The patch is rebuilt from the user's intent ("target v2.7.0") instead of
  * rebasing a draft: the intent is what the user confirmed, and the review
@@ -24,13 +25,14 @@ import {
   checkClusterUpgradeReadiness,
   getClusterUpgrade,
   patchClusterUpgrade,
+  replaceClusterUpgradeApproval,
   restoreRemediation,
   retryClusterUpgrade,
 } from '../../api/k4allApi';
 import { ChangeItem } from '../../model/changes';
 import { ClassifiedError, classifyError } from '../../model/errors';
 import { JsonPatchOp } from '../../model/patch';
-import { Answer, refText, remediationTitle, toApproval } from '../../model/readiness';
+import { Answer, FixRef, refText, remediationTitle, toApproval } from '../../model/readiness';
 import {
   CHECK_READINESS_ANNOTATION,
   ClusterUpgradeObject,
@@ -74,14 +76,19 @@ export interface UpgradeFlow {
   close: () => void;
   /** Pause, resume or stop. Resolves true when written. */
   act: (intent: ActionIntent) => Promise<boolean>;
-  /** Sets the retry annotation. Resolves true when written. */
-  retry: () => Promise<boolean>;
+  /** Sets the retry annotation; done is the message once written. Resolves true when written. */
+  retry: (done?: string) => Promise<boolean>;
   /** Asks for a new readiness check (check-readiness annotation). */
   checkReadiness: () => Promise<boolean>;
   /** A check was asked for and the report has not changed since (or the annotation is still there). */
   checking: boolean;
   /** Adds one answer for spec.targetRelease to spec.approvals. */
   approve: (answer: Answer) => Promise<boolean>;
+  /**
+   * Another fix instead of one that failed on node: withdraws the failed
+   * fix's approvals for spec.targetRelease and adds this one.
+   */
+  approveInstead: (failed: FixRef, node: string, answer: Answer) => Promise<boolean>;
   /** Puts a remediation record back now (restore annotation). */
   restore: (id: string) => Promise<boolean>;
   /** The action in flight, to disable its button. */
@@ -254,11 +261,11 @@ export function useUpgradeFlow(cu: ClusterUpgradeObject | null): UpgradeFlow {
     }
   };
 
-  const retry = async (): Promise<boolean> => {
+  const retry = async (done?: string): Promise<boolean> => {
     setBusy('retry');
     try {
       await retryClusterUpgrade();
-      enqueueSnackbar('Retry requested: k4all-operator tries the failed nodes again.', {
+      enqueueSnackbar(done ?? 'Retry requested: k4all-operator tries the failed nodes again.', {
         variant: 'success',
       });
       return true;
@@ -323,6 +330,25 @@ export function useUpgradeFlow(cu: ClusterUpgradeObject | null): UpgradeFlow {
     );
   };
 
+  const approveInstead = async (failed: FixRef, node: string, answer: Answer): Promise<boolean> => {
+    const release = latestCu.current?.spec?.targetRelease;
+    if (!release) {
+      enqueueSnackbar('No upgrade is running: choose the fixes when you start one.', {
+        variant: 'info',
+      });
+      return false;
+    }
+    const approval = toApproval(answer, { release }) as RemediationApproval;
+    return write(
+      'approve',
+      () => replaceClusterUpgradeApproval(failed, node, approval),
+      `Approved: ${remediationTitle(answer.remediation)} for ${refText(answer.target)}, ` +
+        `instead of ${remediationTitle(
+          failed.remediation
+        )}. k4all-operator applies it before the drain.`
+    );
+  };
+
   const restore = (id: string): Promise<boolean> =>
     write(
       'restore',
@@ -340,6 +366,7 @@ export function useUpgradeFlow(cu: ClusterUpgradeObject | null): UpgradeFlow {
     checkReadiness,
     checking,
     approve,
+    approveInstead,
     restore,
     busy,
   };

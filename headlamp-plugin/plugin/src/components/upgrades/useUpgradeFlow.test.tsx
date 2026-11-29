@@ -11,6 +11,7 @@ import {
   checkClusterUpgradeReadiness,
   getClusterUpgrade,
   patchClusterUpgrade,
+  replaceClusterUpgradeApproval,
   restoreRemediation,
   retryClusterUpgrade,
 } from '../../api/k4allApi';
@@ -34,6 +35,7 @@ vi.mock('../../api/k4allApi', () => ({
   checkClusterUpgradeReadiness: vi.fn(async () => ({})),
   restoreRemediation: vi.fn(async () => ({})),
   addClusterUpgradeApproval: vi.fn(async () => ({})),
+  replaceClusterUpgradeApproval: vi.fn(async () => ({})),
 }));
 
 const patchMock = vi.mocked(patchClusterUpgrade);
@@ -224,6 +226,59 @@ describe('useUpgradeFlow', () => {
     expect(snackbar).toHaveBeenLastCalledWith(expect.stringMatching(/^Approved: /), {
       variant: 'success',
     });
+  });
+
+  it('another fix instead of a failed one: for the target release, with the failed fix and node', async () => {
+    const replace = vi.mocked(replaceClusterUpgradeApproval);
+    replace.mockClear();
+    const hook = renderHook(() => useUpgradeFlow(clusterUpgradeBlocked()));
+    const failed = {
+      remediation: 'pdb-scale-up',
+      target: { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'web' },
+    };
+    const pdb = { group: 'policy', kind: 'PodDisruptionBudget', namespace: 'shop', name: 'web' };
+    await act(async () => {
+      await hook.result.current.approveInstead(failed, 'cp-2', {
+        remediation: 'pdb-relax-for-node',
+        target: pdb,
+        decision: 'Apply',
+      });
+    });
+    expect(replace).toHaveBeenCalledWith(failed, 'cp-2', {
+      remediation: 'pdb-relax-for-node',
+      target: pdb,
+      decision: 'Apply',
+      release: 'v2.6.0',
+    });
+    expect(snackbar).toHaveBeenLastCalledWith(
+      expect.stringMatching(/^Approved: .*, instead of One replica more\./),
+      { variant: 'success' }
+    );
+    // no running upgrade: nothing is written
+    replace.mockClear();
+    const idle = renderHook(() => useUpgradeFlow(clusterUpgradeWithReadiness()));
+    await act(async () => {
+      await idle.result.current.approveInstead(failed, 'cp-2', {
+        remediation: 'pdb-relax-for-node',
+        target: pdb,
+        decision: 'Apply',
+      });
+    });
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it('says what a retry of a failed fix does', async () => {
+    retryMock.mockResolvedValue(clusterUpgrade());
+    const hook = renderHook(() => useUpgradeFlow(clusterUpgrade()));
+    await act(async () => {
+      await hook.result.current.retry(
+        'Retry requested: k4all-operator applies the failed fix again.'
+      );
+    });
+    expect(snackbar).toHaveBeenLastCalledWith(
+      'Retry requested: k4all-operator applies the failed fix again.',
+      { variant: 'success' }
+    );
   });
 
   it('writes no approval without a running upgrade', async () => {

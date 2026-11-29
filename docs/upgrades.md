@@ -215,7 +215,12 @@ Don't unmask it.
    first: `kubeadm upgrade apply` on the bootstrap node, `kubeadm upgrade node`
    on the others. kubeadm is the binary of the staged image. The kubelet stays
    on the old version for now, which the Kubernetes version skew policy
-   allows.
+   allows. kubeadm writes the new version into `kubeadm-config` before its
+   addon phases, so from the tool of v2.7.2 on a hop resumed after a HOLD
+   here runs `kubeadm upgrade apply` again, unless it exited 0 in this hop
+   and kube-proxy, where kubeadm installed it, runs the new version. The tool
+   of v2.7.1 and earlier skips kubeadm once `kubeadm-config` names the
+   version.
 5. **Drain and reboot.** Control planes drain themselves; a bootstrap node
    alone in its cluster is not drained. A worker cannot drain itself: it
    waits until someone drains it (see [Multi-node clusters](#multi-node-clusters)).
@@ -249,7 +254,11 @@ Don't unmask it.
    refuses (from k4all-operator v0.5.7: KubeVirt with Virtualization off
    while VMs exist, its status message starts with `uninstall refused:`)
    does not hold the hop: it waits on you. The tool logs a WARNING, and
-   `k4all-upgrade status` shows it with the hop.
+   `k4all-upgrade status` shows it with the hop. From v2.7.2, before the
+   sync, the bootstrap node of a cluster with more than one node gives a
+   Cilium with kube-proxy replacement the API server's endpoint
+   (`KUBERNETES_SERVICE_HOST`, `_PORT`) when its agents have none, so the
+   workers find the API server again after its reboot (#172).
 8. **Commit.** The annotation is removed and the next hop starts.
 
 The state of the upgrade is in `/var/lib/k4all/upgrade/state.json`.
@@ -874,7 +883,7 @@ Each finding has a `severity`, a `kind`, the `object` it is about, a
 |---|---|---|
 | **Blocks** | the drain cannot end without a change: the node is not cordoned | `PDBNeverAllows`, `PDBExhausted`, `CNPGSingleInstance`, `VMNotMigratable`, `BarePod`, `CephNotHealthy` (it holds every node), `NodeNotReady`; while a node drains, `EvictionRefused`; `RemediationFailed` |
 | **Disrupts** | a workload goes down for the reboot, shuts down, or waits for its node | `VMShutdown`, `NodeBoundVolume`, `PinnedToNode`, `NoRoomElsewhere`, `Capacity`, `SingleNodeShortStop`, `CephBelowMinSize`, `CephNoRedundancy` |
-| **Info** | it moves with at most a restart, or is worth knowing | `PDBSequential`, `CNPGSwitchover`, `VMLiveMigrates`, `AllReplicasHere`, `EmptyDir`, `StopsAtReboot`, `OperatorHere`, `CephHealthy`, `CephDaemonsHere`, `RookOSDBudget`, `PDBShort` |
+| **Info** | it moves with at most a restart, or is worth knowing | `PDBSequential`, `CNPGSwitchover`, `VMLiveMigrates`, `AllReplicasHere`, `EmptyDir`, `StopsAtReboot`, `OperatorHere`, `CephHealthy`, `CephDaemonsHere`, `RookOSDBudget`, `RookMonBudget`, `PDBShort` |
 
 `Capacity` is Info when what moves fits, but takes more than 80 % of what
 the other nodes have free. `SingleNodeShortStop` is Disrupts for a pod whose

@@ -152,7 +152,23 @@ While the upgrade runs, a node that waits shows **what holds it now**, with
 the drain, the node is drained anyway, up to the drain timeout; a pod that
 declares no controller is deleted by the drain). **What k4all changed**
 lists every fix k4all applied and puts back once the node is done; **Put
-back now** restores one at once, for a node that is not coming back.
+back now** restores one at once, for a node that is not coming back. On a
+node still waiting for its drain, the fix's standing approval applies it
+again at once: withdraw the approval first (`spec.approvals`,
+`kubectl edit clusterupgrade k4all`).
+
+An approval counts only for the release it was given for, as k4all-operator
+counts it. One left from an earlier upgrade shows as "approved for v2.7.2,
+not for this upgrade": approve it again (**Apply fix**, or in the start
+review) to have it applied.
+
+A fix that failed (*A fix failed*, `RemediationFailed`: not ready in time,
+or refused) holds its node, and its card says why. **Retry** applies it
+again (the `k4all.magesgate.com/retry` annotation). The other fixes of the
+finding it was for are offered too: **Apply instead** withdraws your
+approval of the failed fix, since k4all applies the first approved fix in
+the order offered. **Accept** lets the node go without it. The node-settings
+rollout has no retry: Accept, or another fix.
 
 Headlamp runs one replica: when the node that runs it drains, this page is
 gone for a while (for the whole hop if Headlamp is pinned to that node), and

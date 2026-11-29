@@ -2,17 +2,24 @@ import {
   barePodFinding,
   cephNotHealthyFinding,
   clusterUpgrade,
+  clusterUpgradeFixFailed,
   clusterUpgradeWithReadiness,
   cnpgFinding,
+  pdbFinding,
+  remediationFailedFinding,
   SEED_FINDING_KINDS as SEED_KINDS,
   vmShutdownFinding,
 } from './fixtures';
 import { applyOps } from './patch';
 import {
   acceptAnswer,
+  acceptFailedAnswer,
   addApprovalOps,
+  AnyApproval,
   catalogEntry,
+  countsFor,
   existingApproval,
+  failedFix,
   FINDING_KINDS,
   findingAdvice,
   findingAnswers,
@@ -22,13 +29,18 @@ import {
   isGate,
   mergePreApproval,
   modeRows,
+  otherAnswerText,
   readinessView,
   REMEDIATION_CATALOG,
   remediationAction,
+  replaceApprovalOps,
+  retryPending,
   safeSelection,
   selectionAnswers,
   shownOptions,
   sortFindings,
+  standingApprovals,
+  upgradeBinding,
   withRemediationMode,
 } from './readiness';
 import { ClusterUpgradeObject, Finding, RemediationApproval } from './types';
@@ -136,10 +148,15 @@ describe('answers', () => {
     expect(findingAnswers(approvals, f, { release: 'v2.5.0' }, 'cp-1')).toEqual({
       applied: ['vm-stop-start'],
       accepted: false,
+      appliedOther: {},
+      acceptedOther: [],
     });
+    // the Apply given for v2.5.0 is named, not counted
     expect(findingAnswers(approvals, f, { release: 'v2.6.0' }, 'cp-2')).toEqual({
       applied: [],
       accepted: true,
+      appliedOther: { 'vm-stop-start': ['v2.5.0'] },
+      acceptedOther: [],
     });
     // An answer for another node, or another release, does not count
     expect(findingAnswers(approvals, f, { release: 'v2.6.0' }, 'cp-1').accepted).toBe(false);
@@ -422,7 +439,7 @@ describe('remediations that change nothing (operator v0.7.0: Acknowledge, WaitFo
     const b = { release: 'v2.6.0' };
     expect(
       findingAnswers([{ remediation: 'ceph-wait-health', target, release: 'v2.6.0' }], f, b, 'cp-2')
-    ).toEqual({ applied: [], accepted: false });
+    ).toEqual({ applied: [], accepted: false, appliedOther: {}, acceptedOther: [] });
     const everyNode = {
       remediation: 'ceph-wait-health',
       target,
@@ -440,6 +457,309 @@ describe('remediations that change nothing (operator v0.7.0: Acknowledge, WaitFo
         b,
         'cp-2'
       )
-    ).toEqual({ applied: [], accepted: true });
+    ).toEqual({ applied: [], accepted: true, appliedOther: {}, acceptedOther: [] });
+  });
+});
+
+describe('the binding of an approval (k4all-operator UpgradeApprovals, RolloutApprovals)', () => {
+  const target = cnpgFinding().object;
+  const a = (extra: Partial<AnyApproval>): AnyApproval => ({
+    remediation: 'cnpg-disable-pdb',
+    target,
+    ...extra,
+  });
+
+  it('counts an approval only for the release, or the settings hash, it was given for', () => {
+    expect(countsFor(a({ release: 'v2.7.2' }), { release: 'v2.7.2' })).toBe(true);
+    expect(countsFor(a({ release: 'v2.7.2' }), { release: 'v2.7.3' })).toBe(false);
+    expect(
+      countsFor(a({ settingsHash: '0123456789abcdef' }), { settingsHash: '0123456789abcdef' })
+    ).toBe(true);
+    expect(
+      countsFor(a({ settingsHash: '0123456789abcdef' }), { settingsHash: 'fedcba9876543210' })
+    ).toBe(false);
+    // a ClusterUpgrade's approval never counts for the rollout, nor the other way
+    expect(countsFor(a({ release: 'v2.7.2' }), { settingsHash: '0123456789abcdef' })).toBe(false);
+    expect(countsFor(a({ settingsHash: '0123456789abcdef' }), { release: 'v2.7.2' })).toBe(false);
+  });
+
+  it('never counts without a target, or for an approval that names none', () => {
+    expect(countsFor(a({ release: 'v2.7.2' }), undefined)).toBe(false);
+    expect(countsFor(a({}), { release: '' })).toBe(false);
+    expect(countsFor(a({ release: '' }), { release: '' })).toBe(false);
+    expect(countsFor(a({}), { settingsHash: '' })).toBe(false);
+    expect(countsFor(a({}), { release: 'v2.7.2' })).toBe(false);
+  });
+
+  it('names the answers given for other releases, an approval without one too', () => {
+    const f = cnpgFinding();
+    const approvals: AnyApproval[] = [
+      a({ release: 'v2.7.2' }),
+      a({ release: 'v2.7.1' }),
+      a({ release: 'v2.7.2', remediation: 'cnpg-add-replica' }),
+      a({}),
+      a({ release: 'v2.7.2', decision: 'Accept', node: 'cp-1' }),
+      // another node's Accept is not this node's
+      a({ release: 'v2.7.1', decision: 'Accept', node: 'cp-2' }),
+    ];
+    expect(findingAnswers(approvals, f, { release: 'v2.7.3' }, 'cp-1')).toEqual({
+      applied: [],
+      accepted: false,
+      appliedOther: {
+        'cnpg-disable-pdb': ['no release', 'v2.7.1', 'v2.7.2'],
+        'cnpg-add-replica': ['v2.7.2'],
+      },
+      acceptedOther: ['v2.7.2'],
+    });
+    // for v2.7.2 itself they count, and the others are not named for an approved option
+    expect(findingAnswers(approvals, f, { release: 'v2.7.2' }, 'cp-1')).toEqual({
+      applied: ['cnpg-disable-pdb', 'cnpg-add-replica'],
+      accepted: true,
+      appliedOther: {},
+      acceptedOther: [],
+    });
+  });
+
+  it('says so in words', () => {
+    expect(otherAnswerText('approved', ['v2.7.2'], { release: 'v2.7.3' })).toBe(
+      'approved for v2.7.2, not for this upgrade'
+    );
+    expect(otherAnswerText('accepted', ['v2.7.1', 'v2.7.2'], { release: 'v2.7.3' })).toBe(
+      'accepted for v2.7.1 and v2.7.2, not for this upgrade'
+    );
+    expect(
+      otherAnswerText('approved', ['node settings 0123456789abcdef'], {
+        settingsHash: 'fedcba9876543210',
+      })
+    ).toBe('approved for node settings 0123456789abcdef, not for this rollout');
+  });
+
+  it("binds the Upgrades page to the running upgrade's target, else to the report's release", () => {
+    // after an upgrade to v2.4.0 the report is for the next one: v2.4.0's approvals do not count
+    const cu = clusterUpgradeWithReadiness();
+    cu.spec = { targetRelease: 'v2.4.0' };
+    cu.status!.phase = 'Succeeded';
+    expect(upgradeBinding(cu, false)).toEqual({ release: 'v2.7.0' });
+    expect(upgradeBinding(cu, true)).toEqual({ release: 'v2.4.0' });
+    const f = vmShutdownFinding('gpu-01');
+    const stale = [{ remediation: 'vm-stop-start', target: f.object, release: 'v2.4.0' }];
+    const answers = findingAnswers(stale, f, upgradeBinding(cu, false)!, 'cp-1');
+    expect(answers.applied).toEqual([]);
+    expect(answers.appliedOther).toEqual({ 'vm-stop-start': ['v2.4.0'] });
+    // nothing to bind to: nothing counts
+    const bare = clusterUpgrade();
+    expect(upgradeBinding(bare, false)).toBeUndefined();
+    expect(upgradeBinding(bare, true)).toBeUndefined();
+  });
+
+  it('sees the retry annotation until the operator removes it', () => {
+    const cu = clusterUpgrade();
+    expect(retryPending(cu)).toBe(false);
+    cu.metadata.annotations = { 'k4all.magesgate.com/retry': '' };
+    expect(retryPending(cu)).toBe(true);
+  });
+});
+
+describe('a fix that failed (RemediationFailed)', () => {
+  const cu = clusterUpgradeFixFailed();
+  const ctx = {
+    records: cu.status!.remediations,
+    findings: cu.status!.readiness!.nodes![1].findings,
+  };
+  const [scaleUp, relax] = pdbFinding().remediations!;
+
+  it('finds the fix, why it failed, and the other fixes of the finding it answered', () => {
+    expect(failedFix(remediationFailedFinding(), 'cp-2', ctx)).toEqual({
+      fix: { remediation: 'pdb-scale-up', target: scaleUp.target },
+      option: scaleUp,
+      record: cu.status!.remediations![2],
+      why: 'not ready after 10 minutes (readyWhen: pdbs.all(b, b.allowed > 0))',
+      answered: pdbFinding(),
+      others: [relax],
+    });
+  });
+
+  it('is nothing for another kind', () => {
+    expect(failedFix(pdbFinding(), 'cp-2', ctx)).toBeUndefined();
+  });
+
+  it('takes the fix from its record when the finding names none (the write was refused)', () => {
+    const f = { ...remediationFailedFinding(), remediations: undefined };
+    const got = failedFix(f, 'cp-2', ctx)!;
+    expect(got.fix).toEqual({ remediation: 'pdb-scale-up', target: scaleUp.target });
+    // the report's option gives its mode, risk and summary
+    expect(got.option).toEqual(scaleUp);
+    expect(got.others).toEqual([relax]);
+    // without a record either, there is no fix to name
+    expect(failedFix(f, 'cp-2', { findings: ctx.findings })).toBeUndefined();
+  });
+
+  it('works without the records and the report: the finding, its message, no other fix', () => {
+    const got = failedFix(remediationFailedFinding(), 'cp-2')!;
+    expect(got.fix.remediation).toBe('pdb-scale-up');
+    expect(got.record).toBeUndefined();
+    expect(got.why).toBeUndefined();
+    expect(got.answered).toBeUndefined();
+    expect(got.others).toEqual([]);
+  });
+
+  it("picks the newest failed apply of that fix on that node, never a failed restore or another node's", () => {
+    const base = cu.status!.remediations![2];
+    const records = [
+      { ...base, id: 'rm-old', hop: 'v2.4.1', message: 'apply failed: forbidden' },
+      { ...base, id: 'rm-restore', message: 'restore failed: not back after 10 minutes' },
+      { ...base, id: 'rm-other-node', node: 'w-1', message: 'apply failed: other node' },
+      { ...base, id: 'rm-applied', phase: 'Applied', message: 'set spec.replicas=2' },
+    ];
+    expect(failedFix(remediationFailedFinding(), 'cp-2', { records })!.record!.id).toBe('rm-old');
+    expect(
+      failedFix(remediationFailedFinding(), 'cp-2', { records: [...records, base] })!.record!.id
+    ).toBe('rm-5be03c');
+    // a message without the prefix is shown as it is
+    expect(
+      failedFix(remediationFailedFinding(), 'cp-2', {
+        records: [{ ...base, message: 'forbidden' }],
+      })!.why
+    ).toBe('forbidden');
+  });
+
+  it('accepts on the failed fix, for the node: the operator accepts any option of the finding', () => {
+    expect(acceptFailedAnswer(failedFix(remediationFailedFinding(), 'cp-2', ctx)!, 'cp-2')).toEqual(
+      {
+        remediation: 'pdb-scale-up',
+        target: scaleUp.target,
+        decision: 'Accept',
+        node: 'cp-2',
+      }
+    );
+  });
+});
+
+describe('another fix instead of a failed one', () => {
+  const [scaleUp, relax] = pdbFinding().remediations!;
+  const binding = { release: 'v2.6.0' };
+  const approve = (extra: Partial<RemediationApproval> = {}): RemediationApproval => ({
+    remediation: 'pdb-scale-up',
+    target: scaleUp.target,
+    decision: 'Apply',
+    release: 'v2.6.0',
+    ...extra,
+  });
+  const relaxApproval = {
+    remediation: 'pdb-relax-for-node',
+    target: relax.target,
+    decision: 'Apply',
+    release: 'v2.6.0',
+  };
+
+  function upgradeWith(approvals: RemediationApproval[]): ClusterUpgradeObject {
+    const cu = clusterUpgradeFixFailed();
+    cu.spec!.approvals = approvals;
+    return cu;
+  }
+
+  it("withdraws the failed fix's approvals for the node, for this release only", () => {
+    const approvals = [
+      approve(), // every node: withdrawn
+      approve({ node: 'cp-2' }), // this node: withdrawn
+      approve({ decision: undefined }), // Apply when left out: withdrawn
+      approve({ node: 'w-1' }), // another node: kept
+      approve({ release: 'v2.5.0' }), // another release: kept, it does not count
+      approve({ decision: 'Accept', node: 'cp-2' }), // an Accept: kept
+    ];
+    expect(standingApprovals(approvals, scaleUp, 'cp-2', binding)).toEqual([0, 1, 2]);
+    const cu = upgradeWith(approvals);
+    const ops = replaceApprovalOps(
+      cu,
+      ['spec', 'approvals'],
+      scaleUp,
+      'cp-2',
+      binding,
+      relaxApproval
+    );
+    expect(ops).toEqual([
+      { op: 'test', path: '/metadata/generation', value: 2 },
+      { op: 'remove', path: '/spec/approvals/2' },
+      { op: 'remove', path: '/spec/approvals/1' },
+      { op: 'remove', path: '/spec/approvals/0' },
+      { op: 'add', path: '/spec/approvals/-', value: relaxApproval },
+    ]);
+    expect(applyOps(cu, ops).spec!.approvals).toEqual([...approvals.slice(3), relaxApproval]);
+  });
+
+  it('only adds when nothing of the failed fix stands (it was applied in mode auto)', () => {
+    const cu = upgradeWith([approve({ release: 'v2.5.0' })]);
+    expect(
+      replaceApprovalOps(cu, ['spec', 'approvals'], scaleUp, 'cp-2', binding, relaxApproval)
+    ).toEqual([{ op: 'add', path: '/spec/approvals/-', value: relaxApproval }]);
+  });
+
+  it('does not add the other fix twice when it is approved already', () => {
+    const cu = upgradeWith([approve(), relaxApproval]);
+    const ops = replaceApprovalOps(
+      cu,
+      ['spec', 'approvals'],
+      scaleUp,
+      'cp-2',
+      binding,
+      relaxApproval
+    );
+    expect(ops).toEqual([
+      { op: 'test', path: '/metadata/generation', value: 2 },
+      { op: 'remove', path: '/spec/approvals/0' },
+    ]);
+    expect(applyOps(cu, ops).spec!.approvals).toEqual([relaxApproval]);
+  });
+
+  it('creates the list when there is none', () => {
+    const cu = clusterUpgradeFixFailed();
+    delete cu.spec!.approvals;
+    expect(
+      replaceApprovalOps(cu, ['spec', 'approvals'], scaleUp, 'cp-2', binding, relaxApproval)
+    ).toEqual([
+      { op: 'test', path: '/metadata/generation', value: 2 },
+      { op: 'add', path: '/spec/approvals', value: [relaxApproval] },
+    ]);
+  });
+
+  it("withdraws the rollout's approvals of the settings hash", () => {
+    const hash = '0123456789abcdef';
+    const cc = {
+      metadata: { name: 'k4all-cluster-config', generation: 4 },
+      spec: {
+        nodes: {
+          rollout: {
+            approvals: [
+              { remediation: 'pdb-scale-up', target: scaleUp.target, settingsHash: hash },
+              {
+                remediation: 'pdb-scale-up',
+                target: scaleUp.target,
+                settingsHash: 'fedcba9876543210',
+              },
+            ],
+          },
+        },
+      },
+    };
+    const next = {
+      remediation: 'pdb-relax-for-node',
+      target: relax.target,
+      decision: 'Apply',
+      settingsHash: hash,
+    };
+    expect(
+      replaceApprovalOps(
+        cc,
+        ['spec', 'nodes', 'rollout', 'approvals'],
+        scaleUp,
+        'cp-2',
+        { settingsHash: hash },
+        next
+      )
+    ).toEqual([
+      { op: 'test', path: '/metadata/generation', value: 4 },
+      { op: 'remove', path: '/spec/nodes/rollout/approvals/0' },
+      { op: 'add', path: '/spec/nodes/rollout/approvals/-', value: next },
+    ]);
   });
 });

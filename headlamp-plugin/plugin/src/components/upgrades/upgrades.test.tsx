@@ -80,6 +80,7 @@ function flowStub(phase: UpgradeFlow['phase']): UpgradeFlow {
     checkReadiness: vi.fn(async () => true),
     checking: false,
     approve: vi.fn(async () => true),
+    approveInstead: vi.fn(async () => true),
     restore: vi.fn(async () => true),
     busy: null,
   };

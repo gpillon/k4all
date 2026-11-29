@@ -236,6 +236,8 @@ function StartPlan(props: {
 function PreApproveSection(props: {
   report: ReadinessReport;
   release: string;
+  /** The approvals there: those of another release are named, not chosen. */
+  approvals?: RemediationApproval[];
   selection: Selection;
   setSelection: (s: Selection) => void;
   headlampNode?: string;
@@ -280,6 +282,8 @@ function PreApproveSection(props: {
         <ReadinessBody
           view={view}
           controls={selectControls(props.selection, setChoice)}
+          approvals={props.approvals}
+          binding={props.release ? { release: props.release } : undefined}
           headlampUnknown={props.headlampUnknown}
           release={props.release}
           onCheck={props.onCheck}
@@ -467,6 +471,7 @@ export function UpgradeReviewDialog({
               <PreApproveSection
                 report={report}
                 release={release}
+                approvals={data.desired.approvals}
                 selection={selection}
                 setSelection={setSelection}
                 headlampNode={headlampNode}
