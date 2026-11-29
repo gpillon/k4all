@@ -13,6 +13,17 @@ KUBELET_CLIENT_CERT="${KUBELET_CLIENT_CERT:-/var/lib/kubelet/pki/kubelet-client-
 # Decode the join command provided as the argument
 JOIN_COMMAND=$(echo "$1" | base64 -d)
 
+# The cluster's API endpoint must resolve on this node as the cluster's pods
+# resolve it, to an address where the API server answers (#175). If it does
+# not, the join stops here, with the error in the journal, in `k4all-upgrade
+# status`, at SSH logins and at the console.
+JOIN_ENDPOINT=$(awk '{for (i = 1; i < NF; i++) if ($i == "join") {print $(i + 1); exit}}' <<<"$JOIN_COMMAND")
+if [ -n "$JOIN_ENDPOINT" ] \
+        && ! sudo /usr/local/bin/k4all-upgrade check-endpoint --join "$JOIN_ENDPOINT"; then
+    echo "Not joining: see the error above about the API endpoint $JOIN_ENDPOINT."
+    exit 1
+fi
+
 # The kubelet that kubeadm starts must use the node's address, not one it
 # picks (later from ovs-bridge or the CNI's interfaces).
 sudo /usr/local/bin/k4all-node-ip || true

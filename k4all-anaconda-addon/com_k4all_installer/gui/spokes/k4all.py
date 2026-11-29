@@ -9,6 +9,9 @@ import logging
 from pyanaconda.ui.gui.spokes import NormalSpoke
 from pyanaconda.ui.common import FirstbootSpokeMixIn
 
+from com_k4all_installer.api_endpoint import (
+    API_ENDPOINT_HOSTNAME_STATUS, api_endpoint_warning, uses_node_name,
+)
 from com_k4all_installer.categories.k4all import K4AllCategory
 from com_k4all_installer.constants import K4ALL
 
@@ -92,6 +95,10 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalSpoke):
             self._ingress_traefik_check.connect("toggled", self._on_ingress_state_changed)
         if self._ingress_cilium_check:
             self._ingress_cilium_check.connect("toggled", self._on_ingress_state_changed)
+        if self._api_hostname_combo:
+            self._api_hostname_combo.connect("changed", self._on_api_endpoint_changed)
+        if self._custom_endpoint_entry:
+            self._custom_endpoint_entry.connect("changed", self._on_api_endpoint_changed)
 
         self._update_role_dependent_widgets("")
 
@@ -118,6 +125,27 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalSpoke):
         ha = self._current_ha()
         if self._ha_frame:
             self._ha_frame.set_visible(role == "bootstrap" and ha != "none")
+        self._update_api_endpoint_warning()
+
+    def _on_api_endpoint_changed(self, widget):
+        self._update_api_endpoint_warning()
+
+    def _update_api_endpoint_warning(self):
+        """Warn, without blocking, when the API endpoint will be the node's
+        name: the installer cannot check it, the first boot does (#175)."""
+        api_hostname = self._IDX_API_HOST.get(
+            self._api_hostname_combo.get_active(), "false") \
+            if self._api_hostname_combo else "false"
+        custom = self._custom_endpoint_entry.get_text() \
+            if self._custom_endpoint_entry else ""
+        warning = api_endpoint_warning(self._current_role(), api_hostname,
+                                       self._current_ha(), custom)
+        set_warning = getattr(self, "set_warning", None)
+        clear_info = getattr(self, "clear_info", None)
+        if warning and set_warning:
+            set_warning(_(warning))
+        elif not warning and clear_info:
+            clear_info()
 
     def _on_cni_changed(self, combo):
         role = self._current_role()
@@ -192,6 +220,7 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalSpoke):
             self._ingress_frame.set_visible(is_bootstrap)
 
         self._enforce_firewalld_for_cni(self._current_cni())
+        self._update_api_endpoint_warning()
 
         if is_bootstrap:
             is_cilium = self._current_cni() == "cilium"
@@ -423,6 +452,10 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalSpoke):
                 features.append("argocd")
             if features:
                 parts.append(f"Features: {', '.join(features)}")
+
+            if uses_node_name(role, self._k4all_module.ApiEndPointUseHostName, ha,
+                              self._k4all_module.CustomApiEndPoint):
+                parts.append(API_ENDPOINT_HOSTNAME_STATUS)
 
             return " | ".join(parts)
         except Exception:

@@ -19,6 +19,7 @@ except ImportError:
 
 from pyanaconda.modules.common.task import Task
 
+from com_k4all_installer.api_endpoint import api_endpoint_warning
 from com_k4all_installer.constants import (
     K4ALL_CONFIG_PATH, K4ALL_NODE_TYPE_PATH,
     CR_API_VERSION, CR_KIND, CR_NAME,
@@ -136,6 +137,15 @@ class K4AllInstallationTask(Task):
             makedirs(joinpath(self._sysroot, d), exist_ok=True)
 
         log.info("K4All configuration written successfully (role=%s)", self._role)
+
+        # A kickstart install shows no spoke: the warning goes to the log.
+        cluster = self._cluster_config.get("cluster") or {}
+        warning = api_endpoint_warning(
+            self._role, cluster.get("apiEndPointUseHostName", False),
+            (cluster.get("ha") or {}).get("type", "none"),
+            cluster.get("customApiEndPoint", ""))
+        if warning:
+            log.warning("K4All: %s", warning)
 
         if self._restore_enabled and self._backup_archive_path:
             self._copy_backup_for_restore()
