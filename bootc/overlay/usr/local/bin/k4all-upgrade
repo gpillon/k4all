@@ -6069,10 +6069,9 @@ def _endpoint_error(problem, fixes, joining=False):
     lines += ["  - %s%s" % (fix, "." if i == len(fixes) - 1 else ";")
               for i, fix in enumerate(fixes)]
     if joining:
-        # nothing runs a join started by hand again
-        lines.append("The automatic join tries again at its next retry once it "
-                     "is fixed; a join you ran by hand, run it again. See %s."
-                     % ENDPOINT_DOCS)
+        # nothing runs join_cluster.sh again by itself
+        lines.append("Nothing runs the join again by itself: once it is fixed, "
+                     "run join_cluster.sh again. See %s." % ENDPOINT_DOCS)
     else:
         lines.append("k4all checks again by itself, and the first boot goes on "
                      "once it is fixed. See %s." % ENDPOINT_DOCS)

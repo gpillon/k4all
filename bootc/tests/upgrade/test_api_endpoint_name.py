@@ -319,8 +319,8 @@ def test_a_join_endpoint_that_does_not_resolve(node):
             'VIP> %s" to /etc/hosts on this node.' % NAME) in error
     assert node.shown() == [ku.FIRST_BOOT_ERROR_FILE, ku.FIRST_BOOT_MOTD,
                             ku.FIRST_BOOT_ISSUE]
-    # nothing runs a join started by hand again
-    assert "a join you ran by hand, run it again" in error
+    # nothing runs join_cluster.sh again by itself
+    assert "Nothing runs the join again by itself" in error
     assert "k4all checks again by itself" not in error
 
 
