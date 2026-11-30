@@ -235,7 +235,15 @@ class FakeHost(ku.Host):
         self.write(ku.VERSION_FILE, version + "\n")
         self.write("/etc/kubernetes/admin.conf" if role != "worker"
                    else "/etc/kubernetes/kubelet.conf", "fake\n")
-        self.write("/var/lib/kubelet/config.yaml", "kind: KubeletConfiguration\n")
+        # as kubeadm 1.36 leaves a node it made (NodeLocalCRISocket), with
+        # CRI-O's socket there (#185)
+        self.write("/var/lib/kubelet/config.yaml", "kind: KubeletConfiguration\n"
+                   "containerRuntimeEndpoint: unix:///var/run/crio/crio.sock\n")
+        self.write(ku.KUBELET_INSTANCE_CONFIG,
+                   'containerRuntimeEndpoint: "unix:///var/run/crio/crio.sock"\n')
+        self.write("/run/crio/crio.sock", "")
+        self.kubelet_restarts = 0
+        self.kubelet_restart_rc = 0  # rc of `systemctl restart kubelet`
         if role != "worker":
             self.write("/etc/kubernetes/manifests/etcd.yaml", "fake\n")
         self.write(ku.CONFIG_DEFAULT_FILE, "mode: auto\n")
@@ -341,6 +349,13 @@ class FakeHost(ku.Host):
                 return Proc()
             if argv[1:3] in (["stop", "kubelet"], ["start", "kubelet"]):
                 self.kubelet_running = argv[1] == "start"
+                return Proc()
+            if argv[1:3] == ["restart", "kubelet"]:
+                self.kubelet_restarts += 1
+                if self.kubelet_restart_rc:
+                    return Proc(returncode=self.kubelet_restart_rc,
+                                stderr="Job for kubelet.service failed")
+                self.kubelet_running = True
                 return Proc()
         if argv[:5] == ["ip", "-o", "route", "show", "default"]:
             return Proc("default via 198.51.100.1 dev %s proto dhcp metric 100\n"
