@@ -98,8 +98,8 @@ While waiting you could listen to a nice Kubernetes song:
 - **Change the default password right away** with `passwd`.
 - Headlamp listens on NodePort 32323 (`https://<your-ip>:32323/`). Get the
   token with
-  `kubectl get secret admin-user -n headlamp -o jsonpath='{.data.token}' | base64 -d`
-  (as root).
+  `kubectl get secret headlamp-admin-token -n headlamp -o jsonpath='{.data.token}' | base64 -d`
+  (as root; `admin-user` on a cluster restored from 1.x).
 - From v2.4.0, Headlamp's **k4all** section shows the cluster's state, runs
   upgrades and changes the common settings: see
   [docs/headlamp-plugin.md](docs/headlamp-plugin.md).
