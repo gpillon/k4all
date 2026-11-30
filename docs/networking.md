@@ -56,8 +56,8 @@ installer says so when you choose the node's name.
 
 When the check fails, the first boot stops at that step, with the error in
 these places:
-- the journal of the step: `journalctl -u fck8s-k8s-setup-init` on the
-  bootstrap node, `journalctl -u fck8s-auto-join` on the other nodes;
+- the output of the step: `journalctl -u fck8s-k8s-setup-init` on the
+  bootstrap node, and the output of `join_cluster.sh` on the other nodes;
 - `k4all-upgrade status`, as `Install:   STOPPED: …`;
 - SSH logins (the motd), and the console above the login prompt.
 
