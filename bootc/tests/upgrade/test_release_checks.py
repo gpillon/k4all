@@ -351,3 +351,114 @@ def test_no_run_script_expands_a_step_output_or_the_notes():
     assert problems == [], problems
     # and the check sees one
     assert output.search('echo "${{ steps.notes.outputs.notes }}"')
+
+
+# --- cephcsi ------------------------------------------------------------------
+CEPHCSI = "quay.io/cephcsi/cephcsi:v3.18.2"
+
+
+def csi_manifest(image=CEPHCSI):
+    comp = {"type": "helm", "version": "1.1.0", "chart": "ceph-csi-drivers"}
+    if image is not None:
+        comp["image"] = image
+    return {"spec": {"components": {"ceph-csi-drivers": comp}}}
+
+
+def has(*refs):
+    """A lookup for cephcsi_errors over the images ``refs``."""
+    def lookup(ref):
+        if ref not in refs:
+            raise LookupError("manifest unknown")
+    return lookup
+
+
+def test_both_cephcsi_builds_are_checked():
+    assert checks.cephcsi_images(csi_manifest()) == [CEPHCSI, CEPHCSI + "-rocky9"]
+    assert checks.cephcsi_errors(csi_manifest(), has(CEPHCSI, CEPHCSI + "-rocky9")) == []
+
+
+@pytest.mark.parametrize("present,missing", [
+    ((CEPHCSI,), [CEPHCSI + "-rocky9"]),
+    ((CEPHCSI + "-rocky9",), [CEPHCSI]),
+    ((), [CEPHCSI, CEPHCSI + "-rocky9"]),
+])
+def test_a_missing_cephcsi_build_fails(present, missing):
+    errors = checks.cephcsi_errors(csi_manifest(), has(*present))
+    assert errors == ["cannot read %s from the registry: manifest unknown" % ref
+                      for ref in missing]
+
+
+def test_a_manifest_without_a_cephcsi_image_passes():
+    # releases before v2.7.2, and a manifest without Rook
+    assert checks.cephcsi_errors(csi_manifest(None), has()) == []
+    assert checks.cephcsi_errors({"spec": {"components": {}}}, has()) == []
+
+
+@pytest.mark.parametrize("image", [
+    CEPHCSI + "@sha256:" + "a" * 64,
+    "quay.io/cephcsi/cephcsi",
+    "registry.local:5000/cephcsi",
+])
+def test_a_cephcsi_image_without_a_tag_fails(image):
+    errors = checks.cephcsi_errors(csi_manifest(image), has(image))
+    assert len(errors) == 1 and "is not REPOSITORY:TAG" in errors[0]
+
+
+def fake_skopeo(tmp_path, refs):
+    """A skopeo whose `inspect --raw docker://REF` succeeds for ``refs``."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True)
+    (tmp_path / "refs.json").write_text(json.dumps(list(refs)))
+    skopeo = bin_dir / "skopeo"
+    skopeo.write_text(
+        "#!%s\nimport json, sys\n"
+        "assert sys.argv[1:3] == ['inspect', '--raw'], sys.argv\n"
+        "ref = sys.argv[3]\n"
+        "assert ref.startswith('docker://'), ref\n"
+        "if ref[len('docker://'):] not in json.load(open(%r)):\n"
+        "    sys.exit('FATA[0000] Error parsing image name %%r: manifest unknown' %% ref)\n"
+        "print('{}')\n"
+        % (sys.executable, str(tmp_path / "refs.json")))
+    skopeo.chmod(skopeo.stat().st_mode | stat.S_IEXEC)
+    return dict(os.environ, PATH="%s%s%s" % (bin_dir, os.pathsep,
+                                             os.environ["PATH"]))
+
+
+def test_the_cephcsi_command_reads_the_registry_with_skopeo(tmp_path):
+    import yaml
+    manifest = tmp_path / "k4all-release.yaml"
+    manifest.write_text(yaml.safe_dump(csi_manifest()))
+    env = fake_skopeo(tmp_path, [CEPHCSI, CEPHCSI + "-rocky9"])
+    proc = run("cephcsi", str(manifest), env=env)
+    assert proc.returncode == 0, proc.stderr
+    assert CEPHCSI + "-rocky9 are in the registry" in proc.stdout
+
+    manifest.write_text(yaml.safe_dump(csi_manifest("quay.io/cephcsi/cephcsi:v9.9.9")))
+    proc = run("cephcsi", str(manifest), env=env)
+    assert proc.returncode == 1
+    assert "cannot read quay.io/cephcsi/cephcsi:v9.9.9 from" in proc.stderr
+    assert "cannot read quay.io/cephcsi/cephcsi:v9.9.9-rocky9 from" in proc.stderr
+
+
+def test_the_cephcsi_command_reads_the_shipped_manifest_by_default(tmp_path):
+    import yaml
+    with open(checks.RELEASE_MANIFEST, encoding="utf-8") as fh:
+        images = checks.cephcsi_images(yaml.safe_load(fh))
+    assert images, "k4all-release.yaml names no cephcsi image"
+    proc = run("cephcsi", env=fake_skopeo(tmp_path / "both", images))
+    assert proc.returncode == 0, proc.stderr
+    proc = run("cephcsi", env=fake_skopeo(tmp_path / "none", []))
+    assert proc.returncode == 1
+
+
+def test_the_cephcsi_command_fails_on_a_file_it_cannot_read(tmp_path):
+    proc = run("cephcsi", str(tmp_path / "missing.yaml"))
+    assert proc.returncode == 1 and "cannot read" in proc.stderr
+
+
+def test_every_build_checks_the_cephcsi_builds_first():
+    # before any image is built: the version job, which every build needs
+    steps = workflow()["jobs"]["version"]["steps"]
+    check, = [s for s in steps if "release-checks.py cephcsi" in (s.get("run") or "")]
+    assert "if" not in check
+    assert "version" in workflow()["jobs"]["build-image"]["needs"]

@@ -81,7 +81,7 @@ def index_digest(version):
 def manifest_digest(version, arch="amd64"):
     """Digest of one architecture's manifest inside that index. bootc 1.17
     reports this one as imageDigest, for a tag and for an index digest alike
-    (VM 953, bootc status of a deployment staged by index digest)."""
+    (a lab VM, bootc status of a deployment staged by index digest)."""
     return "sha256:" + hashlib.sha256(("%s %s" % (arch, version)).encode()).hexdigest()
 
 
@@ -101,6 +101,38 @@ class Proc:
         self.stderr = stderr
 
 
+def json_patch(doc, ops):
+    """A JSON patch (RFC 6902: test, add, replace) applied to a copy of doc,
+    all or nothing, as the apiserver applies `kubectl patch --type json`."""
+    doc = json.loads(json.dumps(doc))
+    for op in ops:
+        *parents, last = op["path"].lstrip("/").split("/")
+        where = doc
+        for key in parents:
+            where = where[int(key)] if isinstance(where, list) else where[key]
+        if isinstance(where, list):
+            index = len(where) if last == "-" else int(last)
+            if op["op"] == "add":
+                where.insert(index, op["value"])
+                continue
+            current = where[index]
+        else:
+            if op["op"] == "add":
+                where[last] = op["value"]
+                continue
+            current = where[last]
+        if op["op"] == "test":
+            assert current == op["value"], op
+        elif op["op"] == "replace":
+            if isinstance(where, list):
+                where[index] = op["value"]
+            else:
+                where[last] = op["value"]
+        else:
+            raise AssertionError("unexpected op %s" % op["op"])
+    return doc
+
+
 class FakeHost(ku.Host):
     """A bootc node with an in-memory cluster."""
 
@@ -116,6 +148,9 @@ class FakeHost(ku.Host):
         self.rollback_target = None
         self.apiserver = kubernetes
         self.cluster_version = kubernetes
+        # kube-proxy's image, kubeadm's addon; None: no kube-proxy (Cilium's
+        # kube-proxy replacement in its place)
+        self.kube_proxy = "registry.k8s.io/kube-proxy:v" + kubernetes
         self.node_count = nodes
         self.node_is_ready = True
         self.healthy_after_boot = True
@@ -152,6 +187,16 @@ class FakeHost(ku.Host):
         self.pod_stop_rc = {}       # pod id -> rc of its stop (default 0)
         self.pod_stop_tries = {}    # pod id -> crictl stopp tries (default 1)
         self.sleeps = []            # seconds of every Host.sleep, in order
+        # `bootc status` waits for bootc's lock while another bootc command
+        # downloads: with this set, every call runs out of its time (rc 124)
+        self.bootc_busy = False
+        self.bootc_status_timeouts = []     # the timeout of every `bootc status`
+        # `findmnt -n -o MAJ:MIN --target <mount>`: mount -> "253:3"; a
+        # mount not in it fails, as with no findmnt
+        self.mounts = {}
+        self.lvs = None             # what `lvs --reportformat json` prints; None: it fails
+        # what `ld-linux-x86-64.so.2 --help` prints; None: it cannot run
+        self.ld_so_help = None
         self.cluster_config = {
             "apiVersion": "kubeadm.k8s.io/v1beta4",
             "kind": "ClusterConfiguration",
@@ -168,6 +213,9 @@ class FakeHost(ku.Host):
         # first write: the CR was created by a client-side `kubectl apply`.
         self.rm_owners = None
         self.components_after_sync = "Installed"
+        # component -> {"state", "message"}: what the operator reports for
+        # it after a write, instead of components_after_sync
+        self.component_status = {}
         # component -> reason: k4all-operator (v0.5.7 on) refuses its
         # uninstall and keeps it Installed at an older version
         self.refused = {}
@@ -177,6 +225,12 @@ class FakeHost(ku.Host):
         self.operator_scale_history = []
         self.operator_adopts = True
         self.operator_running = "v0.1.5"   # tag of the operator's Deployment
+        # kube-system's DaemonSets and Deployments other than kube-proxy,
+        # "daemonset/cilium" -> the object; none by default (no Cilium)
+        self.kube_system_objects = {}
+        self.object_patches = []    # ("daemonset/cilium", JSON patch), in order
+        self.patch_fails = set()    # "daemonset/cilium": its patch is refused
+        self.apiserver_pods = []    # the kube-apiserver static pods
         self.write("/etc/node-type", role + "\n")
         self.write(ku.VERSION_FILE, version + "\n")
         self.write("/etc/kubernetes/admin.conf" if role != "worker"
@@ -189,6 +243,10 @@ class FakeHost(ku.Host):
     # --- environment ---------------------------------------------------
     def now(self):
         return self.clock
+
+    def utcnow(self):
+        # the fake node runs in UTC
+        return self.clock.replace(tzinfo=datetime.timezone.utc)
 
     def sleep(self, seconds):
         self.sleeps.append(seconds)
@@ -257,6 +315,13 @@ class FakeHost(ku.Host):
     def run(self, argv, check=True, input_text=None, timeout=None):
         argv = list(argv)
         self.calls.append(argv)
+        if argv[:2] == ["bootc", "status"]:
+            self.bootc_status_timeouts.append(timeout)
+            if self.bootc_busy:
+                proc = Proc(returncode=124, stderr="timed out after %s s" % timeout)
+                if check:
+                    raise ku.UpgradeError("bootc status failed: %s" % proc.stderr)
+                return proc
         proc = self._dispatch(argv, input_text)
         if check and proc.returncode != 0:
             raise ku.UpgradeError("%s failed: %s" % (" ".join(argv), proc.stderr))
@@ -278,7 +343,7 @@ class FakeHost(ku.Host):
                 self.kubelet_running = argv[1] == "start"
                 return Proc()
         if argv[:5] == ["ip", "-o", "route", "show", "default"]:
-            return Proc("default via 192.168.6.1 dev %s proto dhcp metric 100\n"
+            return Proc("default via 198.51.100.1 dev %s proto dhcp metric 100\n"
                         % self.default_route_dev)
         if cmd == "sh" and "crictl" in argv[-1]:
             self.pods_stopped += 1
@@ -298,6 +363,18 @@ class FakeHost(ku.Host):
             return self._kubeadm(cmd, argv[1:])
         if cmd == "podman":
             return Proc()
+        if cmd == "findmnt":
+            if argv[-1] not in self.mounts:
+                return Proc(returncode=1)
+            return Proc(" %s\n" % self.mounts[argv[-1]])
+        if cmd == "lvs":
+            if self.lvs is None:
+                return Proc(returncode=5, stderr="  Volume group not found")
+            return Proc(self.lvs)
+        if cmd == ku.LD_SO_X86_64 and argv[1:] == ["--help"]:
+            if self.ld_so_help is None:
+                return Proc(returncode=127, stderr="No such file or directory")
+            return Proc(self.ld_so_help)
         if cmd == "yq":
             raise AssertionError("tests have PyYAML; yq must not be needed")
         return Proc(returncode=127, stderr="unexpected command %s" % argv)
@@ -370,6 +447,8 @@ class FakeHost(ku.Host):
             self.apiserver = target
             self.cluster_version = target
             self.cluster_config["kubernetesVersion"] = "v" + target
+            if self.kube_proxy:
+                self.kube_proxy = "registry.k8s.io/kube-proxy:v" + target
             return Proc()
         if args[:2] == ["upgrade", "node"]:
             return Proc()
@@ -478,6 +557,40 @@ class FakeHost(ku.Host):
                 self.annotations[k] = v
             self.node_rv += 1
             return Proc()
+        if args[:5] == ["-n", "kube-system", "get", "daemonset", "kube-proxy"]:
+            if not self.kube_proxy:
+                assert "--ignore-not-found" in args
+                return Proc("")
+            return Proc(json.dumps({"spec": {"template": {"spec": {"containers": [
+                {"name": "kube-proxy", "image": self.kube_proxy}]}}}}))
+        if args[:3] in (["-n", "kube-system", "get"], ["-n", "kube-system", "patch"]) \
+                and args[3] in ("daemonset", "deployment"):
+            key = "%s/%s" % (args[3], args[4])
+            obj = self.kube_system_objects.get(key)
+            if args[2] == "get":
+                if obj is None:
+                    assert "--ignore-not-found" in args
+                    return Proc("")
+                return Proc(json.dumps(obj))
+            assert args[args.index("--type") + 1] == "json"
+            ops = json.loads(args[args.index("-p") + 1])
+            self.object_patches.append((key, ops))
+            if obj is None:
+                return Proc(returncode=1, stderr='Error from server (NotFound): '
+                            '%ss.apps "%s" not found' % (args[3], args[4]))
+            if key in self.patch_fails:
+                return Proc(returncode=1, stderr="Error from server (Forbidden): "
+                            "admission webhook denied the request")
+            try:
+                self.kube_system_objects[key] = json_patch(obj, ops)
+            except (KeyError, IndexError, AssertionError) as exc:
+                return Proc(returncode=1, stderr="The request is invalid: %r" % exc)
+            return Proc()
+        if args[:5] == ["-n", "kube-system", "get", "pods", "-l"]:
+            pods = self.apiserver_pods
+            if args[5] != "component=kube-apiserver,tier=control-plane":
+                pods = []
+            return Proc(json.dumps({"items": pods}))
         if "configmap" in args and "kubeadm-config" in args and "get" in args:
             return Proc(json.dumps({
                 "apiVersion": "v1", "kind": "ConfigMap",
@@ -636,6 +749,9 @@ def _refresh_status(self):
                                           self.components_after_sync),
                "installedVersion": spec.get("version", "")}
         for name, spec in comps.items()}}
+    for name, status in self.component_status.items():
+        if name in comps:
+            self.release_manifest["status"]["components"][name].update(status)
     for name, reason in self.refused.items():
         if name in comps:
             self.release_manifest["status"]["components"][name] = {

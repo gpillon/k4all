@@ -40,8 +40,8 @@ patch:
 ## Minors stay light
 
 A minor syncs its manifest only when that sync is what makes it a minor: the
-first sync, CRD upgrades, a chart's major or a replaced component, as in
-v2.4.0 and v2.7.0. It never carries a fix, a component patch or a
+first sync, a CRD change that is not additive, a chart's major or a replaced
+component, as in v2.4.0 and v2.7.0. It never carries a fix, a component patch or a
 new operator forward. Every node of the stream before it goes through it, and
 a published minor cannot be replaced, since blocking it leaves that stream
 without a path. This refines
@@ -72,6 +72,10 @@ release manifest pins must be at most the one in S's.
   does not run. A component that only S lists is new. Unmanaged components
   are compared: the host writes kube-vip at its pinned version
   ([ADR-0007](0007-kube-vip-belongs-to-the-host.md)).
+- A component's own `image` tag is compared the same way, when it is not
+  its version's (`{{ version }}`): rook-ceph's Ceph image and the cephcsi
+  build of ceph-csi-drivers pin a tag the component's version does not
+  cover.
 - The manifests come from the release tags. The newest release, the one
   being prepared, may have no tag yet: it takes the working tree's manifest.
 

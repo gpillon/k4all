@@ -11,13 +11,18 @@ import mdiAlertOctagonOutline from '@iconify/icons-mdi/alert-octagon-outline';
 import mdiAlertOutline from '@iconify/icons-mdi/alert-outline';
 import mdiApi from '@iconify/icons-mdi/api';
 import mdiArrowRight from '@iconify/icons-mdi/arrow-right';
+import mdiArrowRightBoldOutline from '@iconify/icons-mdi/arrow-right-bold-outline';
 import mdiArrowUpBoldCircleOutline from '@iconify/icons-mdi/arrow-up-bold-circle-outline';
+import mdiBackupRestore from '@iconify/icons-mdi/backup-restore';
 import mdiBridge from '@iconify/icons-mdi/bridge';
+import mdiChartLine from '@iconify/icons-mdi/chart-line';
 import mdiCheck from '@iconify/icons-mdi/check';
 import mdiCheckCircleOutline from '@iconify/icons-mdi/check-circle-outline';
 import mdiChevronDown from '@iconify/icons-mdi/chevron-down';
 import mdiChevronRight from '@iconify/icons-mdi/chevron-right';
 import mdiChip from '@iconify/icons-mdi/chip';
+import mdiClipboardCheckOutline from '@iconify/icons-mdi/clipboard-check-outline';
+import mdiClipboardListOutline from '@iconify/icons-mdi/clipboard-list-outline';
 import mdiCloudAlertOutline from '@iconify/icons-mdi/cloud-alert-outline';
 import mdiCloudDownloadOutline from '@iconify/icons-mdi/cloud-download-outline';
 import mdiCloudOutline from '@iconify/icons-mdi/cloud-outline';
@@ -32,11 +37,13 @@ import mdiEyeOutline from '@iconify/icons-mdi/eye-outline';
 import mdiFedora from '@iconify/icons-mdi/fedora';
 import mdiFileLockOutline from '@iconify/icons-mdi/file-lock-outline';
 import mdiFileQuestionOutline from '@iconify/icons-mdi/file-question-outline';
+import mdiFolderNetworkOutline from '@iconify/icons-mdi/folder-network-outline';
 import mdiFormatListNumbered from '@iconify/icons-mdi/format-list-numbered';
 import mdiHandBackLeftOutline from '@iconify/icons-mdi/hand-back-left-outline';
 import mdiHelpCircleOutline from '@iconify/icons-mdi/help-circle-outline';
 import mdiHexagonMultipleOutline from '@iconify/icons-mdi/hexagon-multiple-outline';
 import mdiHexagonOutline from '@iconify/icons-mdi/hexagon-outline';
+import mdiHistory from '@iconify/icons-mdi/history';
 import mdiInformationOutline from '@iconify/icons-mdi/information-outline';
 import mdiIpNetworkOutline from '@iconify/icons-mdi/ip-network-outline';
 import mdiKubernetes from '@iconify/icons-mdi/kubernetes';
@@ -49,6 +56,7 @@ import mdiMapMarkerPath from '@iconify/icons-mdi/map-marker-path';
 import mdiMemory from '@iconify/icons-mdi/memory';
 import mdiMonitorDashboard from '@iconify/icons-mdi/monitor-dashboard';
 import mdiMonitorMultiple from '@iconify/icons-mdi/monitor-multiple';
+import mdiNas from '@iconify/icons-mdi/nas';
 import mdiOpenInNew from '@iconify/icons-mdi/open-in-new';
 import mdiPackageVariant from '@iconify/icons-mdi/package-variant';
 import mdiPackageVariantClosed from '@iconify/icons-mdi/package-variant-closed';
@@ -56,6 +64,7 @@ import mdiPackageVariantClosedRemove from '@iconify/icons-mdi/package-variant-cl
 import mdiPause from '@iconify/icons-mdi/pause';
 import mdiPencilOutline from '@iconify/icons-mdi/pencil-outline';
 import mdiPlay from '@iconify/icons-mdi/play';
+import mdiPlus from '@iconify/icons-mdi/plus';
 import mdiProgressUpload from '@iconify/icons-mdi/progress-upload';
 import mdiProgressWrench from '@iconify/icons-mdi/progress-wrench';
 import mdiPuzzleOutline from '@iconify/icons-mdi/puzzle-outline';
@@ -70,6 +79,7 @@ import mdiServerOutline from '@iconify/icons-mdi/server-outline';
 import mdiShieldLockOutline from '@iconify/icons-mdi/shield-lock-outline';
 import mdiSourceBranchSync from '@iconify/icons-mdi/source-branch-sync';
 import mdiSourceRepository from '@iconify/icons-mdi/source-repository';
+import mdiStarOutline from '@iconify/icons-mdi/star-outline';
 import mdiStop from '@iconify/icons-mdi/stop';
 import mdiSwapHorizontal from '@iconify/icons-mdi/swap-horizontal';
 import mdiSync from '@iconify/icons-mdi/sync';
@@ -83,6 +93,7 @@ import mdiTrayArrowDown from '@iconify/icons-mdi/tray-arrow-down';
 import mdiTuneVariant from '@iconify/icons-mdi/tune-variant';
 import mdiTuneVertical from '@iconify/icons-mdi/tune-vertical';
 import mdiUpdate from '@iconify/icons-mdi/update';
+import mdiWrenchCheckOutline from '@iconify/icons-mdi/wrench-check-outline';
 import { addCollection, IconifyIcon } from '@iconify/react';
 
 export const ICONS: Record<string, IconifyIcon> = {
@@ -91,13 +102,18 @@ export const ICONS: Record<string, IconifyIcon> = {
   'alert-outline': mdiAlertOutline,
   api: mdiApi,
   'arrow-right': mdiArrowRight,
+  'arrow-right-bold-outline': mdiArrowRightBoldOutline,
   'arrow-up-bold-circle-outline': mdiArrowUpBoldCircleOutline,
+  'backup-restore': mdiBackupRestore,
   bridge: mdiBridge,
   check: mdiCheck,
   'check-circle-outline': mdiCheckCircleOutline,
   'chevron-down': mdiChevronDown,
   'chevron-right': mdiChevronRight,
+  'chart-line': mdiChartLine,
   chip: mdiChip,
+  'clipboard-check-outline': mdiClipboardCheckOutline,
+  'clipboard-list-outline': mdiClipboardListOutline,
   'cloud-alert-outline': mdiCloudAlertOutline,
   'cloud-download-outline': mdiCloudDownloadOutline,
   'cloud-outline': mdiCloudOutline,
@@ -112,11 +128,13 @@ export const ICONS: Record<string, IconifyIcon> = {
   fedora: mdiFedora,
   'file-lock-outline': mdiFileLockOutline,
   'file-question-outline': mdiFileQuestionOutline,
+  'folder-network-outline': mdiFolderNetworkOutline,
   'format-list-numbered': mdiFormatListNumbered,
   'hand-back-left-outline': mdiHandBackLeftOutline,
   'help-circle-outline': mdiHelpCircleOutline,
   'hexagon-multiple-outline': mdiHexagonMultipleOutline,
   'hexagon-outline': mdiHexagonOutline,
+  history: mdiHistory,
   'information-outline': mdiInformationOutline,
   'ip-network-outline': mdiIpNetworkOutline,
   kubernetes: mdiKubernetes,
@@ -134,7 +152,10 @@ export const ICONS: Record<string, IconifyIcon> = {
   'package-variant-closed': mdiPackageVariantClosed,
   'package-variant-closed-remove': mdiPackageVariantClosedRemove,
   pause: mdiPause,
+  nas: mdiNas,
   'pencil-outline': mdiPencilOutline,
+  plus: mdiPlus,
+  'star-outline': mdiStarOutline,
   play: mdiPlay,
   'progress-upload': mdiProgressUpload,
   'progress-wrench': mdiProgressWrench,
@@ -163,6 +184,7 @@ export const ICONS: Record<string, IconifyIcon> = {
   'tune-variant': mdiTuneVariant,
   'tune-vertical': mdiTuneVertical,
   update: mdiUpdate,
+  'wrench-check-outline': mdiWrenchCheckOutline,
 };
 
 export function registerIcons(): void {

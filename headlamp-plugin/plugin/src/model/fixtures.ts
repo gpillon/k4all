@@ -7,12 +7,17 @@
  */
 
 import {
+  CephClusterLike,
   ClusterConfigObject,
   ClusterUpgradeObject,
+  Finding,
   KubeVirtLike,
+  NFSClass,
   NodeLike,
+  ObjectRef,
   ReleaseInfo,
   ReleaseManifestObject,
+  StorageClassLike,
 } from './types';
 
 export function defaultClusterConfig(): ClusterConfigObject {
@@ -510,4 +515,623 @@ export function failWith(
       : c
   );
   return cu;
+}
+
+// ------------------------------------------ Upgrade readiness (operator v0.7.0)
+
+/** The ReleaseManifest of k4all v2.7.2: k4all-operator v0.7.0 (upgrade readiness). */
+export function releaseManifestV272(): ReleaseManifestObject {
+  const rm = releaseManifestV270();
+  rm.spec!.osImage!.imageTag = 'v2.7.2-amd64';
+  rm.spec!.components!['hangar-guest-bridge'] = {
+    type: 'manifest',
+    version: 'v0.2.0',
+    featureGate: 'virt',
+    dependsOn: ['kubevirt'],
+  };
+  rm.spec!.components!['k4all-operator'] = { type: 'manifest', version: 'v0.7.0' };
+  rm.status!.components!['k4all-operator'] = { state: 'Installed', installedVersion: 'v0.7.0' };
+  return rm;
+}
+
+const CNPG = (name: string): ObjectRef => ({
+  group: 'postgresql.cnpg.io',
+  kind: 'Cluster',
+  namespace: 'db',
+  name,
+});
+const VM = (name: string): ObjectRef => ({
+  group: 'kubevirt.io',
+  kind: 'VirtualMachine',
+  namespace: 'lab',
+  name,
+});
+
+/** A single-instance CloudNativePG cluster: it blocks, with its three fixes. */
+export function cnpgFinding(name = 'app-pg'): Finding {
+  return {
+    severity: 'Blocks',
+    kind: 'CNPGSingleInstance',
+    object: CNPG(name),
+    message: `single-instance CloudNativePG primary ${name}-1: PDB ${name}-primary allows no disruption; its volume is on TopoLVM on this node`,
+    remediations: [
+      {
+        remediation: 'cnpg-disable-pdb',
+        target: CNPG(name),
+        mode: 'ask',
+        risk: 'Downtime',
+        summary:
+          'enablePDB false for the hop; the database is down until the node is back (its volume is on this node)',
+      },
+      {
+        remediation: 'cnpg-maintenance-window',
+        target: CNPG(name),
+        mode: 'ask',
+        risk: 'Downtime',
+        summary: 'maintenance window for the hop, the pod waits for its node and volume',
+      },
+      {
+        remediation: 'cnpg-add-replica',
+        target: CNPG(name),
+        mode: 'ask',
+        risk: 'None',
+        summary:
+          'instances 1 -> 2 before the hop, back to 1 after: no downtime, needs room for a second volume',
+      },
+    ],
+  };
+}
+
+/** A VM with evictionStrategy None: it shuts down with the drain. */
+export function vmShutdownFinding(name = 'gpu-01', canMove = false): Finding {
+  return {
+    severity: 'Disrupts',
+    kind: 'VMShutdown',
+    object: VM(name),
+    message: canMove
+      ? 'evictionStrategy None: shuts down; it can move live to w-1'
+      : `evictionStrategy None: shuts down; starts again only when this node is back (disk ${name}-rootdisk on TopoLVM here)`,
+    remediations: [
+      ...(canMove
+        ? [
+            {
+              remediation: 'vm-migrate-first',
+              target: VM(name),
+              mode: 'ask',
+              risk: 'None',
+              summary: `move ${name} live to w-1 before the drain`,
+            },
+          ]
+        : []),
+      {
+        remediation: 'vm-stop-start',
+        target: VM(name),
+        mode: 'ask',
+        risk: 'Downtime',
+        summary: 'clean stop before the drain, start after the hop',
+      },
+    ],
+  };
+}
+
+/** A pod that declares no controller: it blocks, Accept (acknowledge) deletes it with the drain. */
+export function barePodFinding(): Finding {
+  const pod: ObjectRef = { kind: 'Pod', namespace: 'default', name: 'debug' };
+  return {
+    severity: 'Blocks',
+    kind: 'BarePod',
+    object: pod,
+    message: 'pod default/debug declares no controller: the drain would delete it for good',
+    remediations: [{ remediation: 'acknowledge', target: pod, mode: 'ask', risk: 'Downtime' }],
+  };
+}
+
+/**
+ * Ceph not healthy: it blocks every node; its one option is the gate
+ * ceph-wait-health, which the operator writes in mode ask because the API
+ * needs a mode.
+ */
+export function cephNotHealthyFinding(): Finding {
+  const ceph: ObjectRef = {
+    group: 'ceph.rook.io',
+    kind: 'CephCluster',
+    namespace: 'rook-ceph',
+    name: 'rook-ceph',
+  };
+  return {
+    severity: 'Blocks',
+    kind: 'CephNotHealthy',
+    object: ceph,
+    message: 'HEALTH_WARN: OSD_NEARFULL (1 nearfull osd(s))',
+    remediations: [
+      {
+        remediation: 'ceph-wait-health',
+        target: ceph,
+        mode: 'ask',
+        risk: 'None',
+        summary:
+          'no node is drained until Ceph is HEALTH_OK (warnings a reboot cannot make worse aside)',
+      },
+    ],
+  };
+}
+
+/**
+ * A ClusterUpgrade idle on v2.4.0 with the readiness report for its newest
+ * release, v2.7.0, four hops away (operator v0.7.0).
+ */
+export function clusterUpgradeWithReadiness(): ClusterUpgradeObject {
+  const cu = clusterUpgrade();
+  cu.status!.readiness = {
+    checkedAt: '2026-11-17T09:00:00Z',
+    release: 'v2.7.0',
+    hops: 4,
+    dryRun: true,
+    summary: { blocks: 1, disrupts: 3, info: 3, vmShutdowns: 2, vmsDownUntilNodeBack: 1 },
+    message:
+      '1 thing will stop the upgrade; 2 VMs will shut down per hop, 1 of them until their node is back',
+    cluster: [
+      {
+        severity: 'Info',
+        kind: 'CephHealthy',
+        object: {
+          group: 'ceph.rook.io',
+          kind: 'CephCluster',
+          namespace: 'rook-ceph',
+          name: 'rook-ceph',
+        },
+        message: 'HEALTH_OK',
+      },
+    ],
+    nodes: [
+      {
+        name: 'cp-1',
+        summary: { blocks: 1, disrupts: 2, info: 2, vmShutdowns: 1, vmsDownUntilNodeBack: 1 },
+        findings: [
+          vmShutdownFinding('gpu-01'),
+          cnpgFinding(),
+          {
+            severity: 'Disrupts',
+            kind: 'PinnedToNode',
+            object: { kind: 'Pod', namespace: 'shop', name: 'cache-0' },
+            message: 'nodeSelector admits only cp-1',
+            remediations: [
+              {
+                remediation: 'acknowledge',
+                target: { kind: 'Pod', namespace: 'shop', name: 'cache-0' },
+                mode: 'ask',
+                risk: 'Downtime',
+              },
+            ],
+          },
+          {
+            severity: 'Info',
+            kind: 'EmptyDir',
+            object: { kind: 'Pod', namespace: 'shop', name: 'web-1' },
+            message: '3 pods lose emptyDir volumes',
+            count: 3,
+          },
+          {
+            severity: 'Info',
+            kind: 'CephDaemonsHere',
+            object: { kind: 'Node', name: 'cp-1' },
+            message: 'mon-a, osd-0 stop until cp-1 is back',
+          },
+        ],
+        truncated: 0,
+      },
+      {
+        name: 'cp-2',
+        summary: { disrupts: 1, vmShutdowns: 1 },
+        findings: [vmShutdownFinding('web-01', true)],
+      },
+      {
+        name: 'w-1',
+        summary: { info: 1 },
+        findings: [
+          {
+            severity: 'Info',
+            kind: 'OperatorHere',
+            object: {
+              kind: 'Pod',
+              namespace: 'k4all-operator-system',
+              name: 'k4all-operator-controller-manager-0',
+            },
+            message: 'k4all-operator runs here: it moves itself off last',
+          },
+        ],
+        truncated: 2,
+      },
+    ],
+  };
+  return cu;
+}
+
+/** The in-progress upgrade with cp-2 held before its cordon, and a record of cp-1's hop (operator v0.7.0). */
+export function clusterUpgradeBlocked(): ClusterUpgradeObject {
+  const cu = clusterUpgradeInProgress();
+  const cp2 = cu.status!.nodes!.find(n => n.name === 'cp-2')!;
+  cp2.phase = 'Pending';
+  cp2.reason = 'WaitingForApproval';
+  cp2.message = 'waiting for an answer to cnpg-disable-pdb for db/app-pg';
+  delete cp2.drainStartedAt;
+  cp2.blockers = [cnpgFinding(), barePodFinding()];
+  cu.status!.message = 'v2.5.0: cp-2 waits for an answer';
+  cu.status!.conditions = [
+    ...(cu.status!.conditions ?? []),
+    {
+      type: 'Blocked',
+      status: 'True',
+      reason: 'WaitingForApproval',
+      message: 'cp-2 waits for an answer to cnpg-disable-pdb for db/app-pg',
+    },
+  ];
+  cu.status!.remediations = [
+    {
+      id: 'rm-4c1f9a',
+      remediation: 'vm-stop-start',
+      target: VM('gpu-01'),
+      node: 'cp-1',
+      hop: 'v2.5.0',
+      by: 'approval',
+      phase: 'Applied',
+      appliedAt: '2026-11-17T09:31:00Z',
+      message: 'set spec.runStrategy Halted (was Always)',
+    },
+    {
+      id: 'rm-77d0e2',
+      remediation: 'vm-migrate-first',
+      target: VM('web-01'),
+      node: 'cp-1',
+      hop: 'v2.5.0',
+      by: 'auto',
+      phase: 'Restored',
+      appliedAt: '2026-11-17T09:30:30Z',
+      message: 'migrated web-01 to w-1',
+    },
+  ];
+  return cu;
+}
+
+const WEB_DEPLOYMENT: ObjectRef = {
+  group: 'apps',
+  kind: 'Deployment',
+  namespace: 'shop',
+  name: 'web',
+};
+const WEB_PDB: ObjectRef = {
+  group: 'policy',
+  kind: 'PodDisruptionBudget',
+  namespace: 'shop',
+  name: 'web',
+};
+
+/** A budget that never allows a disruption: one replica more (on the Deployment), or relax it. */
+export function pdbFinding(): Finding {
+  return {
+    severity: 'Blocks',
+    kind: 'PDBNeverAllows',
+    object: WEB_PDB,
+    message: 'allows no disruption of pod shop/web-1 (1 of 1 pods healthy, 1 needed)',
+    remediations: [
+      {
+        remediation: 'pdb-scale-up',
+        target: WEB_DEPLOYMENT,
+        mode: 'ask',
+        risk: 'None',
+        summary: 'spec.replicas + 1 before the drain, the saved count back after the hop',
+      },
+      {
+        remediation: 'pdb-relax-for-node',
+        target: WEB_PDB,
+        mode: 'ask',
+        risk: 'Downtime',
+        summary: "the budget's guarantee is off for the hop; its saved spec back after",
+      },
+    ],
+  };
+}
+
+/** The RemediationFailed finding k4all-operator writes for pdb-scale-up that never got ready. */
+export function remediationFailedFinding(): Finding {
+  return {
+    severity: 'Blocks',
+    kind: 'RemediationFailed',
+    object: WEB_DEPLOYMENT,
+    message:
+      'pdb-scale-up failed: not ready after 10 minutes (readyWhen: pdbs.all(b, b.allowed > 0))',
+    remediations: [pdbFinding().remediations![0]],
+  };
+}
+
+/**
+ * The blocked upgrade with cp-2 held by a fix that failed: pdb-scale-up,
+ * approved for v2.6.0, was not ready in time and was put back.
+ */
+export function clusterUpgradeFixFailed(): ClusterUpgradeObject {
+  const cu = clusterUpgradeBlocked();
+  cu.spec!.approvals = [
+    { remediation: 'pdb-scale-up', target: WEB_DEPLOYMENT, decision: 'Apply', release: 'v2.6.0' },
+  ];
+  const cp2 = cu.status!.nodes!.find(n => n.name === 'cp-2')!;
+  cp2.reason = 'DrainBlocked';
+  cp2.message = remediationFailedFinding().message;
+  cp2.blockers = [remediationFailedFinding()];
+  cu.status!.remediations = [
+    ...(cu.status!.remediations ?? []),
+    {
+      id: 'rm-5be03c',
+      remediation: 'pdb-scale-up',
+      target: WEB_DEPLOYMENT,
+      node: 'cp-2',
+      hop: 'v2.5.0',
+      by: 'approval',
+      phase: 'Failed',
+      appliedAt: '2026-11-17T09:50:00Z',
+      message: 'apply failed: not ready after 10 minutes (readyWhen: pdbs.all(b, b.allowed > 0))',
+    },
+  ];
+  cu.status!.readiness = {
+    checkedAt: '2026-11-17T10:00:00Z',
+    release: 'v2.6.0',
+    hops: 2,
+    dryRun: true,
+    summary: { blocks: 1 },
+    nodes: [
+      { name: 'cp-1', findings: [] },
+      { name: 'cp-2', summary: { blocks: 1 }, findings: [pdbFinding()] },
+      { name: 'w-1', findings: [] },
+    ],
+  };
+  return cu;
+}
+
+/** The finding kinds of the seed set (gpillon/k4all-operator#58) and of its embedded rules. */
+export const SEED_FINDING_KINDS = [
+  'PDBNeverAllows',
+  'CNPGSingleInstance',
+  'CNPGSwitchover',
+  'PDBExhausted',
+  'PDBSequential',
+  'VMNotMigratable',
+  'VMShutdown',
+  'VMLiveMigrates',
+  'NodeBoundVolume',
+  'PinnedToNode',
+  'NoRoomElsewhere',
+  'BarePod',
+  'Capacity',
+  'AllReplicasHere',
+  'EmptyDir',
+  'StopsAtReboot',
+  'SingleNodeShortStop',
+  'OperatorHere',
+  'CephNotHealthy',
+  'CephHealthy',
+  'CephDaemonsHere',
+  'RookOSDBudget',
+  'RookMonBudget',
+  'CephBelowMinSize',
+  'CephNoRedundancy',
+  'NodeNotReady',
+  'PDBShort',
+  'EvictionRefused',
+  'RemediationFailed',
+];
+
+// ------------------------------------------- Rook settings of k4all v2.7.2
+
+/** A Node of arch, with the x86-64 level k4all-upgrade publishes (none: a release before v2.7.2). */
+export function nodeWithLevel(name: string, level?: string, arch = 'amd64'): NodeLike {
+  const n = node(name, {
+    annotations: level ? { 'k4all.magesgate.com/x86-64-level': level } : undefined,
+  });
+  n.status!.nodeInfo!.architecture = arch;
+  return n;
+}
+
+/**
+ * The CephCluster k4all created (rook-ceph/rook-ceph), with its crash
+ * collector as crash (null: not in the spec) and the field manager that
+ * last wrote spec.crashCollector.disable.
+ */
+export function cephClusterK4all(
+  crash: { disable?: boolean; daysToRetain?: number } | null = {
+    disable: false,
+    daysToRetain: 30,
+  },
+  manager = 'k4all-operator-seed'
+): CephClusterLike {
+  return {
+    apiVersion: 'ceph.rook.io/v1',
+    kind: 'CephCluster',
+    metadata: {
+      name: 'rook-ceph',
+      namespace: 'rook-ceph',
+      generation: 4,
+      resourceVersion: '81234',
+      managedFields: crash
+        ? [
+            {
+              manager,
+              operation: manager === 'k4all-operator-seed' ? 'Apply' : 'Update',
+              fieldsV1: { 'f:spec': { 'f:crashCollector': { 'f:disable': {} } } },
+            },
+            {
+              manager: 'rook',
+              operation: 'Update',
+              subresource: 'status',
+              fieldsV1: { 'f:status': {} },
+            },
+          ]
+        : [],
+    },
+    spec: {
+      ...(crash ? { crashCollector: crash } : {}),
+      storage: { useAllNodes: true, useAllDevices: true },
+    },
+    status: { phase: 'Ready', ceph: { health: 'HEALTH_OK' } },
+  };
+}
+
+// ------------------------------------------- NFS StorageClasses of k4all v2.7.2
+
+/** k4all v2.7.2's ReleaseManifest with csi-driver-nfs (gate nfs, namespace csi-nfs). */
+export function releaseManifestV272Nfs(): ReleaseManifestObject {
+  const rm = releaseManifestV272();
+  rm.spec!.components!['csi-driver-nfs'] = {
+    type: 'helm',
+    version: '4.13.6',
+    namespace: 'csi-nfs',
+    featureGate: 'nfs',
+    dependsOn: ['calico', 'cilium'],
+  };
+  return rm;
+}
+
+/** An entry on the test server nas.example.lan, as the add dialog writes one. */
+export function nfsEntry(name: string, share: string, extra: Partial<NFSClass> = {}): NFSClass {
+  return {
+    name,
+    server: 'nas.example.lan',
+    share,
+    nfsVersion: '4.1',
+    subDir: '${pvc.metadata.namespace}/${pvc.metadata.name}-${pv.metadata.name}',
+    reclaimPolicy: 'Delete',
+    onDelete: 'delete',
+    mountPermissions: '0',
+    ...extra,
+  };
+}
+
+/**
+ * A k4all v2.7.2 ClusterConfig with NFS on and a test server with four
+ * exports, one per probe result: numeric owners, user names, root squashed,
+ * and SELinux labels over NFS 4.2; nas is the default for VMs. The status
+ * also has a removed entry whose volumes still exist.
+ */
+export function clusterConfigNfs(): ClusterConfigObject {
+  const cc = clusterConfigV270();
+  cc.metadata.generation = 7;
+  cc.spec!.features!.nfs = {
+    enabled: true,
+    classes: [
+      nfsEntry('nas', '/srv/nfs/numeric', { defaultForVMs: true }),
+      nfsEntry('nas-names', '/srv/nfs/names'),
+      nfsEntry('nas-squash', '/srv/nfs/squash', { reclaimPolicy: 'Retain', onDelete: 'archive' }),
+      nfsEntry('nas-labeled', '/srv/nfs/labeled', { nfsVersion: '4.2' }),
+    ],
+  };
+  const at = '2026-11-24T02:20:00Z';
+  cc.status = {
+    ...cc.status,
+    features: {
+      virtReady: true,
+      nfs: {
+        classes: [
+          {
+            name: 'nas',
+            storageClass: 'nas',
+            inSpec: true,
+            persistentVolumes: 12,
+            persistentVolumesOtherOptions: 0,
+            probe: { reachable: true, owners: 'numeric', labeledNFS: false, at },
+          },
+          {
+            name: 'nas-names',
+            storageClass: 'nas-names',
+            inSpec: true,
+            persistentVolumes: 0,
+            persistentVolumesOtherOptions: 0,
+            probe: {
+              reachable: true,
+              owners: 'names',
+              labeledNFS: false,
+              at,
+              message:
+                'chown to 4242:4243: Invalid argument: the server maps NFSv4 owners to names, and refuses numeric ones',
+            },
+          },
+          {
+            name: 'nas-squash',
+            storageClass: 'nas-squash',
+            inSpec: true,
+            persistentVolumes: 3,
+            persistentVolumesOtherOptions: 1,
+            probe: {
+              reachable: true,
+              owners: 'squashed',
+              labeledNFS: false,
+              at,
+              message:
+                'root is squashed: chown to 4242:4243 is not permitted, and the file belongs to 65534:65534: apps running as root cannot chown',
+            },
+          },
+          {
+            name: 'nas-labeled',
+            storageClass: 'nas-labeled',
+            inSpec: true,
+            persistentVolumes: 0,
+            persistentVolumesOtherOptions: 0,
+            probe: {
+              reachable: true,
+              owners: 'numeric',
+              labeledNFS: true,
+              at,
+              message:
+                '; the server exports SELinux labels (system_u:object_r:container_file_t:s0:c4,c7 on worker-2): volumes shared by several pods break there; use NFS 4.1',
+            },
+          },
+          {
+            name: 'old-nas',
+            storageClass: '',
+            inSpec: false,
+            persistentVolumes: 2,
+            persistentVolumesOtherOptions: 0,
+          },
+        ],
+      },
+    },
+  };
+  return cc;
+}
+
+/** A StorageClass of the fixtures: k4all's marks for an NFS entry, a default, a creation time. */
+export function storageClass(
+  name: string,
+  opts: { provisioner?: string; nfsEntry?: boolean; isDefault?: boolean; created?: string } = {}
+): StorageClassLike {
+  const labels: Record<string, string> = {};
+  const annotations: Record<string, string> = {};
+  if (opts.nfsEntry) {
+    labels['k4all.magesgate.com/component'] = 'csi-driver-nfs';
+    annotations['k4all.magesgate.com/nfs-class'] = name;
+  }
+  if (opts.isDefault !== undefined) {
+    annotations['storageclass.kubernetes.io/is-default-class'] = String(opts.isDefault);
+  }
+  return {
+    metadata: {
+      name,
+      creationTimestamp: opts.created ?? '2026-11-20T10:00:00Z',
+      ...(Object.keys(labels).length ? { labels } : {}),
+      ...(Object.keys(annotations).length ? { annotations } : {}),
+    },
+    provisioner: opts.provisioner ?? 'nfs.csi.k8s.io',
+  };
+}
+
+/** The StorageClasses of clusterConfigNfs: TopoLVM the default, the four NFS classes, a console's. */
+export function nfsStorageClasses(): StorageClassLike[] {
+  return [
+    storageClass('topolvm-provisioner', {
+      provisioner: 'topolvm.io',
+      isDefault: true,
+      created: '2026-11-01T08:00:00Z',
+    }),
+    ...['nas', 'nas-names', 'nas-squash', 'nas-labeled'].map(n =>
+      storageClass(n, { nfsEntry: true, isDefault: false })
+    ),
+    storageClass('console-nfs'),
+  ];
 }

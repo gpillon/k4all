@@ -7,6 +7,7 @@ import { Capabilities, CAPABILITY_RELEASE, CAPABILITY_SINCE } from './capabiliti
 import { belongsTo, componentActivation, Feature, FEATURE_LABEL } from './components';
 import { fieldForPath, FIELDS } from './fields';
 import { wantedGates } from './gates';
+import { formatDefaultClass, nfsClassChanges } from './nfs';
 import {
   actionFor,
   changedNodeFields,
@@ -15,8 +16,10 @@ import {
   NodeAction,
 } from './nodeSettings';
 import { dottedPath, getIn, isPlainObject, jsonEqual, Path } from './objects';
+import { catalogEntry, DEFAULT_MODE } from './readiness';
+import { formatLabels, formatStorageNodes } from './rookSettings';
 import { activeIngress, effectiveIngress, INGRESS_LABEL } from './settings';
-import { ClusterConfigSpec, ComponentSpec } from './types';
+import { ClusterConfigSpec, ComponentSpec, NFSClassStatus } from './types';
 
 export type ChangeSeverity = 'info' | 'warning' | 'danger';
 
@@ -75,6 +78,12 @@ const FEATURE_OFF: Record<string, string> = {
     'k4all-operator keeps them installed while a CephCluster exists, and the Storage page says so: ' +
     'delete what lives on Ceph and the CephCluster first (Cairn). k4all never wipes disks: before ' +
     'turning Rook on again, wipe /var/lib/rook and the OSD disks by hand.',
+  nfs:
+    'k4all-operator keeps csi-driver-nfs installed while PersistentVolumes or ' +
+    "VolumeSnapshotContents of nfs.csi.k8s.io exist, k4all's classes or not, and the switch shows " +
+    'them: delete those volumes first. Then it deletes the StorageClasses of the NFS servers, ' +
+    'their Secrets and the VolumeSnapshotClass nfs; the entries stay in the ClusterConfig, and ' +
+    'StorageClasses k4all did not make stay. Nothing on the servers is deleted.',
 };
 
 /**
@@ -169,6 +178,8 @@ const LIVE_DANGER: Record<string, string> = {
 export interface ChangeContext {
   /** What each kubelet field had before k4all wrote it (kube-system/kubelet-config's record). */
   kubeletPrior?: KubeletPrior | null;
+  /** status.features.nfs.classes: the volumes of an NFS class that is removed. */
+  nfsStatuses?: NFSClassStatus[];
 }
 
 export function describeChanges(
@@ -193,6 +204,7 @@ export function describeChanges(
     ['argocd', FIELDS.argocdEnabled.label],
     ['ovsCni', FIELDS.ovsCniEnabled.label],
     ['rook', FEATURE_LABEL.rook],
+    ['nfs', FEATURE_LABEL.nfs],
   ];
   for (const [feature, label] of features) {
     const before = base.features?.[feature]?.enabled === true;
@@ -279,10 +291,18 @@ export function describeChanges(
     if (
       leaf.startsWith('ingress.traefik') ||
       leaf.startsWith('ingress.nginx') ||
-      /^features\.(virt|argocd|ovsCni|rook)\.enabled$/.test(leaf) ||
+      /^features\.(virt|argocd|ovsCni|rook|nfs)\.enabled$/.test(leaf) ||
       /^features\.virt\.kubevirt\.(featureGates|disabledFeatureGates)$/.test(leaf)
     ) {
       continue; // described above
+    }
+    if (leaf === 'features.nfs.classes') {
+      nfsClassChanges(base, draft, ctx.nfsStatuses).forEach(add);
+      continue;
+    }
+    if (path[0] === 'upgrades' && path[1] === 'remediations' && path.length === 3) {
+      add(remediationModeChange(String(path[2]), getIn(base, path), getIn(draft, path)));
+      continue;
     }
     if (path[0] === 'componentOverrides') {
       const component = String(path[1]);
@@ -304,6 +324,7 @@ export function describeChanges(
     }
     const isCilium = leaf.startsWith('networking.cni.cilium');
     const fieldKey = info ? dottedPath(info.path) : leaf;
+    const fmt = (v: unknown) => FIELD_FORMAT[fieldKey]?.(v) ?? formatValue(v, info?.fallback);
     let effect =
       path[0] === 'nodes' && path[1] !== 'rollout' && nodeAction
         ? NODE_ACTION_EFFECT[nodeAction]
@@ -320,8 +341,8 @@ export function describeChanges(
       add({
         key: fieldKey,
         label: info?.label ?? leaf,
-        from: formatValue(before, info?.fallback),
-        to: cleared ? cleared.label : formatValue(after, info?.fallback),
+        from: fmt(before),
+        to: cleared ? cleared.label : fmt(after),
         ...effect,
       });
       continue;
@@ -329,8 +350,8 @@ export function describeChanges(
     add({
       key: fieldKey,
       label: info?.label ?? leaf,
-      from: formatValue(before, info?.fallback),
-      to: formatValue(after, info?.fallback),
+      from: fmt(before),
+      to: fmt(after),
       severity:
         (info && info.mode !== 'live') || LIVE_DANGER[fieldKey]
           ? 'danger'
@@ -351,6 +372,30 @@ export function describeChanges(
     });
   }
   return items;
+}
+
+/** A change of one remediation's mode (spec.upgrades.remediations, operator v0.7.0). */
+function remediationModeChange(id: string, before: unknown, after: unknown): ChangeItem {
+  const entry = catalogEntry(id);
+  const mode = (v: unknown) => (v === undefined ? `${DEFAULT_MODE} (default)` : String(v));
+  const to = after === undefined ? DEFAULT_MODE : String(after);
+  const consequence: Record<string, string> = {
+    auto:
+      'k4all applies it by itself, without asking, on every drain that offers it (upgrades and the ' +
+      `node-settings rollout).${entry ? ` Risk: ${entry.riskText}` : ''}`,
+    ask: 'k4all applies it once you approve it for the object (Upgrades page).',
+    off:
+      'k4all only reports it. A finding that stops a drain still holds the node until you fix it ' +
+      'or accept; one that only disrupts does not wait.',
+  };
+  return {
+    key: `upgrades.remediations.${id}`,
+    label: `Mode of ${entry?.title ?? id}`,
+    from: mode(before),
+    to: mode(after),
+    severity: to === 'auto' && entry?.risk === 'Downtime' ? 'warning' : 'info',
+    consequence: consequence[to] ?? (entry ? undefined : 'An id this addon does not know.'),
+  };
 }
 
 /** How a gate, a field, k4all does not own reads in the review. */
@@ -399,6 +444,16 @@ const NEXT_START = 'Applies to the VM pods created from now on (VM starts and li
 const CREATION_INPUT =
   'Read once, when k4all creates the Ceph cluster; once the cluster exists it does nothing ' +
   '(manage the cluster in Cairn).';
+
+/** How a field's value reads in the review, where formatValue would not do (lists of objects, maps). */
+const FIELD_FORMAT: Record<string, (value: unknown) => string> = {
+  'features.rook.storage.nodes': formatStorageNodes,
+  'features.rook.monitoring.labels': formatLabels,
+  'features.rook.csi.imageVariant': v => (v === undefined ? 'Auto' : String(v)),
+  'features.rook.filesystem.enabled': v =>
+    v === true ? 'on' : v === false ? 'off' : 'not set (with a new Ceph cluster)',
+  'storage.defaultClass': formatDefaultClass,
+};
 
 /** Effects of the k4all v2.7.0 fields, by their path; `after` is the new value. */
 const FIELD_EFFECT: Record<string, (after: unknown) => Effect> = {
@@ -460,7 +515,90 @@ const FIELD_EFFECT: Record<string, (after: unknown) => Effect> = {
     severity: 'info',
     consequence: NEXT_START,
   }),
+  'features.virt.hangar.guestBridge': after =>
+    after === false
+      ? {
+          severity: 'warning',
+          consequence:
+            "Uninstalls hangar-guest-bridge, its APIService first: Hangar's Guest and Files tabs " +
+            'stop working. The VMs and their guest agents are untouched.',
+        }
+      : {
+          severity: 'info',
+          consequence:
+            'Installs hangar-guest-bridge: the API subresources.hangar.magesgate.com and one pod per ' +
+            "node in hangar-system, for Hangar's Guest and Files tabs.",
+        },
   'features.rook.storage.deviceFilter': () => ({ severity: 'info', consequence: CREATION_INPUT }),
+  'features.rook.storage.nodes': () => ({
+    severity: 'info',
+    consequence: `${CREATION_INPUT} Only the named devices become OSDs, one each.`,
+  }),
+  'features.rook.csi.imageVariant': after =>
+    after === 'Standard'
+      ? {
+          severity: 'warning',
+          consequence:
+            'Forces the standard cephcsi build: on a node below x86-64-v3 the Ceph CSI plugins cannot ' +
+            'start, and the Ceph volumes of that node stop working. A different build restarts the ' +
+            'plugins one node at a time; mounted volumes stay mounted.',
+        }
+      : after === 'OlderCPUs'
+      ? {
+          severity: 'info',
+          consequence:
+            'Forces the cephcsi build for older CPUs (the same ceph-csi version on Rocky Linux 9, which ' +
+            'upstream tests less). A different build restarts the plugins one node at a time; mounted ' +
+            'volumes stay mounted.',
+        }
+      : {
+          severity: 'info',
+          consequence:
+            "k4all picks the cephcsi build from the nodes' CPUs (the RookCSIImage condition says which " +
+            'and why). A different build restarts the plugins one node at a time; mounted volumes stay ' +
+            'mounted.',
+        },
+  'features.rook.monitoring.enabled': after =>
+    after === true
+      ? {
+          severity: 'info',
+          consequence:
+            "Turns on Rook's ServiceMonitors (mgr, ceph-exporter) and the PrometheusRule " +
+            'rook-ceph/k4all-ceph-alerts. k4all then owns spec.monitoring and spec.labels.monitoring ' +
+            'of the CephCluster (Cairn shows them read-only). Without a Prometheus Operator nothing is ' +
+            'created.',
+        }
+      : {
+          severity: 'info',
+          consequence:
+            'k4all deletes its PrometheusRule, turns the ServiceMonitors off and gives back the two ' +
+            'CephCluster fields it owned.',
+        },
+  'features.rook.monitoring.labels': () => ({
+    severity: 'info',
+    consequence: 'The ServiceMonitors and the PrometheusRule get these labels.',
+  }),
+  'features.rook.filesystem.enabled': after =>
+    after === true
+      ? {
+          severity: 'warning',
+          consequence:
+            'Creates CephFS now if it is missing: two pools, two MDS daemons (up to 1 GiB of memory ' +
+            'each), the StorageClass ceph-cephfs and its snapshot class. Once created they are ' +
+            "Cairn's.",
+        }
+      : after === false
+      ? {
+          severity: 'info',
+          consequence:
+            'k4all never creates CephFS; a filesystem that exists stays (k4all deletes none).',
+        }
+      : {
+          severity: 'info',
+          consequence:
+            'Back to the default: CephFS comes with a Ceph cluster k4all creates; one that exists ' +
+            'stays.',
+        },
   'features.rook.smallCluster': after =>
     after === 'Allow'
       ? {
@@ -468,6 +606,15 @@ const FIELD_EFFECT: Record<string, (after: unknown) => Effect> = {
           consequence: `${CREATION_INPUT} Below 3 nodes the cluster has no redundancy.`,
         }
       : { severity: 'info', consequence: CREATION_INPUT },
+  'storage.defaultClass': after => ({
+    severity: 'warning',
+    consequence:
+      `New PersistentVolumeClaims that name no StorageClass get ${formatDefaultClass(after)}. ` +
+      'k4all-operator annotates it as the default first, then removes the old default, so the ' +
+      'cluster is never without one; existing volumes stay where they are. A class that does not ' +
+      'exist yet (ceph-rbd before Rook makes it, an NFS class before NFS is on) leaves the default ' +
+      'where it is until it does.',
+  }),
   'nodes.rollout.paused': after =>
     after === true
       ? {
@@ -513,6 +660,9 @@ export const HOOKED_COMPONENTS = [
   'cdi',
   'ceph-csi-drivers',
   'cilium',
+  'csi-driver-nfs',
+  'hangar-guest-bridge',
+  'hangar-node-agent',
   'headlamp',
   'ingress-nginx',
   'k4all-metadata',
@@ -521,6 +671,7 @@ export const HOOKED_COMPONENTS = [
   'metallb',
   'nmstate',
   'rook-ceph',
+  'snapshot-controller',
   'topolvm',
   'traefik',
 ];

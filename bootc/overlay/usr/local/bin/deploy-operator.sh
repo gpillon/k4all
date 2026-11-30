@@ -254,11 +254,9 @@ touch "$DONE_FILE"
 # installs the cluster's CNI, hold addresses no other node can route
 # (coredns among them). Once the CNI is there, start them again on it and
 # drop the bridge. In the background: this unit must not wait for Calico.
+# k4all-crio-bridge-handover.service retries what failed, and runs again at
+# boot until no pod is left on the bridge.
 if [ -e "$K4ALL_CNI_MARKER" ]; then
-    # Restart: pods that cannot be listed or deleted now are tried again.
-    systemd-run --unit k4all-crio-bridge-handover --collect --quiet \
-        --property=Restart=on-failure --property=RestartSec=60 \
-        --setenv=KUBECONFIG=/etc/kubernetes/admin.conf \
-        bash -c 'source /usr/local/bin/k4all-utils; handover_crio_bridge 1800' \
-        || echo "WARNING: could not start the CNI handover; generate_join.sh does it"
+    systemctl start --no-block k4all-crio-bridge-handover.service \
+        || echo "WARNING: could not start the CNI handover; the next boot and generate_join.sh do it"
 fi

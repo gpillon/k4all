@@ -89,6 +89,16 @@ jobs:
           git ls-remote --tags --refs origin \
             | python3 bootc/upgrade/release-checks.py new-version "$VERSION"
 
+      - name: Check the cephcsi builds the release runs
+        # The operator runs the cephcsi image of ceph-csi-drivers, or its
+        # -rocky9 build where a node's CPU is below x86-64-v3 (#121): both
+        # must be in the registry before any image is built with them.
+        # skopeo inspect reads the manifests, it pulls nothing.
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          python3 bootc/upgrade/release-checks.py cephcsi
+
   # ------------------------------------------------------------------
   # 1. Build the bootc OCI image (per arch) — always runs
   # ------------------------------------------------------------------

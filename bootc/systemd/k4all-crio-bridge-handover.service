@@ -1,0 +1,25 @@
+[Unit]
+Description=K4All - Move the pods off CRI-O's bridge onto the cluster's CNI
+Documentation=https://github.com/gpillon/k4all
+# A new bootstrap node lends CRI-O's bridge until the k4all-operator has
+# installed the cluster's CNI (lend_crio_bridge_cni in k4all-utils), and
+# keeps the marker until no pod is left on the bridge. deploy-operator.sh
+# starts this unit once the operator is deployed; at boot it goes on with a
+# handover that a reboot cut short. Nothing to do without the marker.
+After=crio.service kubelet.service fck8s-migrate.service
+ConditionPathExists=/var/lib/k4all/crio-bridge-lent
+ConditionPathExists=/etc/kubernetes/admin.conf
+
+[Service]
+# exec, not oneshot: it waits for the cluster's CNI (up to 30 minutes) and
+# must not hold back multi-user.target or deploy-operator.sh.
+Type=exec
+Environment=KUBECONFIG=/etc/kubernetes/admin.conf
+ExecStart=/bin/bash -c 'source /usr/local/bin/k4all-utils; handover_crio_bridge 1800'
+# Pods that could not be listed or deleted, or that are still on the bridge
+# after its checks: the whole handover runs again.
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target

@@ -5,11 +5,14 @@ sidebar. It shows the state of the cluster, runs upgrades, and changes the
 common settings without editing YAML.
 
 Open Headlamp on NodePort 32323 (`https://<node-ip>:32323/`) and log in with
-the admin token:
+the admin token. A control plane shows it at root's login (`sudo -i`), or:
 
 ```bash
-kubectl get secret admin-user -n headlamp -o jsonpath='{.data.token}' | base64 -d
+kubectl get secret headlamp-admin-token -n headlamp -o jsonpath='{.data.token}' | base64 -d
 ```
+
+On a cluster restored from 1.x the Secret is `admin-user`. From v2.7.2,
+`sudo k4all-login-info` prints whichever one exists.
 
 ## Pages
 
@@ -18,9 +21,9 @@ kubectl get secret admin-user -n headlamp -o jsonpath='{.data.token}' | base64 -
 | **Overview** | The k4all release, whether an upgrade is available or running, health, components, features, ingress, and each node with its release and upgrade phase. |
 | **Upgrades** | Move every node to a newer k4all release and follow it. |
 | **Settings** | Features (Virtualization, Argo CD, OVS secondary networks), ingress (dedicated IP, default IngressClass, Ingresses still on the nginx class), Cilium options. Install-time settings are shown read-only, with the reason. From v2.7.0 it links the three pages below and warns when Cilium's pod addresses overlap another network (`PodNetworkOverlap`). |
-| **Virtualization** (v2.7.0) | The Virtualization switch and emulation, the KubeVirt feature gates k4all turns on or off, where the VMs' persistent EFI/TPM state lives, Hangar's node agent, the metadata service. |
+| **Virtualization** (v2.7.0) | The Virtualization switch and emulation, the KubeVirt feature gates k4all turns on or off, where the VMs' persistent EFI/TPM state lives, Hangar's node agent (and from v2.7.2 its guest bridge), the metadata service. |
 | **Node settings** (v2.7.0) | Max pods, CPU manager, reserved CPUs, topology manager, hugepages, IOMMU, for every node; the plan before saving and the rollout after. |
-| **Storage** (v2.7.0) | Rook/Ceph: turn it on, which disks it takes, what to do below 3 nodes; once created, Cairn manages it. |
+| **Storage** (v2.7.0) | Rook/Ceph: turn it on, which disks it takes, what to do below 3 nodes; once created, Cairn manages it. From v2.7.2 also named devices, the Ceph CSI image, the crash collector, monitoring and CephFS, the NFS servers and the default StorageClass. |
 | **Components** | Every component of the release: state, versions, Helm value overrides that survive upgrades, management (Managed, Unmanaged, Removed), re-apply. Components the release removed (such as ingress-nginx from v2.4.0, kubevirt-manager from v2.7.0) are hidden unless you turn on "Show removed"; kubevirt-manager's page lists what its removal kept because it is still in use. |
 
 The Node page of Headlamp also gets a k4all section: role, release, upgrade
@@ -118,6 +121,66 @@ do and the commands:
 The upgrade, or the node-settings rollout, goes on by itself once they are
 gone.
 
+### Before you upgrade (from v2.7.2)
+
+From k4all v2.7.2 (k4all-operator v0.7.0) the operator checks what each
+node's drain and reboot would do: every 30 minutes while a release is
+available or an upgrade runs, before each node's drain, and when you click
+**Check again** (with dry-run evictions). The **Before you upgrade** panel
+shows its verdict ("1 thing will stop the upgrade, 10 VMs will shut down, 7
+until their node is back", per hop when the path has several), then a card
+per node in upgrade order:
+
+- what **stops the drain** (a single-instance database, a VM that cannot
+  move live, a pod that declares no controller, Ceph not healthy), each with
+  its fixes;
+- what **disrupts** (a VM that shuts down, a pod that waits for its node);
+- what is good to know, folded.
+
+Each fix says what it does, its risk (no downtime, or downtime), and its
+mode: *auto* fixes k4all applies by itself, *ask* fixes wait for your
+approval, *off* fixes are only reported (Settings → Upgrades sets the modes).
+
+When you start an upgrade, the review begins with the same cards: choose a
+fix (or "fix it myself", or go on anyway) for what stops a drain, and tick
+the fixes you want for what disrupts. **Approve all safe fixes** picks every
+fix without downtime. The choices are written with the upgrade, for that
+release only: they never carry over to the next upgrade.
+
+While the upgrade runs, a node that waits shows **what holds it now**, with
+**Apply fix** and **Accept** (go on without a fix: for something that stops
+the drain, the node is drained anyway, up to the drain timeout; a pod that
+declares no controller is deleted by the drain). **What k4all changed**
+lists every fix k4all applied and puts back once the node is done; **Put
+back now** restores one at once, for a node that is not coming back. On a
+node still waiting for its drain, the fix's standing approval applies it
+again at once: withdraw the approval first (`spec.approvals`,
+`kubectl edit clusterupgrade k4all`).
+
+An approval counts only for the release it was given for, as k4all-operator
+counts it. One left from an earlier upgrade shows as "approved for v2.7.2,
+not for this upgrade": approve it again (**Apply fix**, or in the start
+review) to have it applied.
+
+A fix that failed (*A fix failed*, `RemediationFailed`: not ready in time,
+or refused) holds its node, and its card says why. **Retry** applies it
+again (the `k4all.magesgate.com/retry` annotation). The other fixes of the
+finding it was for are offered too: **Apply instead** withdraws your
+approval of the failed fix, since k4all applies the first approved fix in
+the order offered. **Accept** lets the node go without it. The node-settings
+rollout has no retry: Accept, or another fix.
+
+Headlamp runs one replica: when the node that runs it drains, this page is
+gone for a while (for the whole hop if Headlamp is pinned to that node), and
+its card says so. Answer for that node before it starts, and follow the
+upgrade from kubectl meanwhile: `kubectl get clusterupgrade k4all -w`,
+`kubectl get events --field-selector involvedObject.name=k4all`.
+
+"Ask also for disruptions" in the upgrade settings makes a node wait for an
+answer to what would only disrupt too; off (the default), an unattended
+upgrade goes through them as reported. The same in the API, for kubectl:
+[Before you upgrade](upgrades.md#before-you-upgrade-from-v272).
+
 ### When a node gets stuck
 
 The page explains what happened and what to run. Commands to run on a node
@@ -174,6 +237,10 @@ to it):
   the state at each live migration.
 - **Hangar node agent**: the privileged agent behind Hangar's Hardware tab
   and PCI passthrough; on by default with Virtualization.
+- **Hangar guest bridge** (from v2.7.2): the API behind Hangar's Guest and
+  Files tabs, one pod per node; on by default with Virtualization. When its
+  APIService has been unavailable for more than 10 minutes the row says
+  so, as k4all-operator reports it. See [guest-bridge.md](guest-bridge.md).
 - **Metadata service** (`#metadata`): VMs reach `169.254.169.254` (OpenStack
   and EC2 formats) for their instance metadata, the SSH keys of their
   `accessCredentials` and ServiceAccount tokens; the user-data served is the
@@ -236,17 +303,104 @@ Once the cluster exists the page says **Created: manage it in Cairn**:
 disks, pools and daemon counts are Cairn's from then on, and the creation
 inputs here do nothing.
 
+From v2.7.2:
+
+- **Named devices**: instead of **Disks for Ceph**, name the devices of each
+  node that become OSDs, one OSD each: `/dev/<vg>/<lv>` for a logical
+  volume, `/dev/disk/by-id/<id>` or `/dev/sdX` for a disk. It is the only
+  way to give Ceph a logical volume, which must be thick (outside TopoLVM's
+  thin pool) and carry no signature:
+  `lvcreate -L <size> -n <lv> --wipesignatures y --zero y <vg>`. The disks
+  table shows a disk with LVM as "LVM: a logical volume can be named". The
+  pool gets one replica per named node; below 3 named nodes the
+  **Below 3 nodes** rule applies to them.
+- **Ceph CSI image** (`#csi-image`): Auto picks the cephcsi build from the
+  nodes' CPUs (the standard build needs x86-64-v3 on amd64; the other is the
+  same version for older CPUs). The page says which build runs and why, and
+  the CPU level each node reports.
+- **Crash collector** (`#crash-collector`): on or off as the CephCluster has
+  it now. **Turn on** / **Turn off** changes the CephCluster itself, like
+  Cairn does; k4all set it once (on) and never changes it again.
+- **Monitoring** (`#monitoring`): Ceph's metrics and alert rules for a
+  Prometheus Operator your cluster runs (k4all ships none), with the labels
+  your Prometheus selects by. Without one the page says so before you turn
+  it on.
+- **CephFS** (`#cephfs`): a shared-files (ReadWriteMany) StorageClass
+  `ceph-cephfs`. Not set, it comes with a Ceph cluster created from v2.7.2;
+  **On** creates it on an older one. Pods that share a CephFS volume need the
+  same `securityContext.seLinuxOptions.level`.
+
 Turning Rook off is refused while a Ceph cluster exists; the page shows the
 reason and the steps (move or delete what lives on Ceph in Cairn, then
 delete the CephCluster). k4all never wipes disks: before turning Rook on
 again, wipe `/var/lib/rook` on every node and the disks the OSDs used.
+More in [rook.md](rook.md).
+
+### NFS servers (v2.7.2)
+
+**NFS storage** installs csi-driver-nfs. Each entry of **NFS servers**
+(`#nfs`) becomes a StorageClass named after it, on one export of one
+server: shared (ReadWriteMany) filesystem volumes, on which VMs
+live-migrate; Hangar offers them as shared datastores. Without
+Virtualization or Rook, turning NFS on also installs the snapshot
+controller.
+
+- **Add an NFS server**: a name (the StorageClass's), the server (an
+  address or a name the nodes resolve) and the share (the export path).
+  These three cannot change later: to use another server or export, add a
+  new entry. The other fields show their defaults: NFS 4.1 (4.2 and 4.0
+  break volumes shared by several pods on a server that exports SELinux
+  labels), the folder of each volume (`subDir`), the reclaim policy, what
+  the driver does with a deleted volume's folder, the folder's mode, and
+  whether the class is the default for VM disks (one class at most). Mount
+  options go one per line; `nfsvers=`, `vers=`, Kerberos and `context=` are
+  refused. Changing `subDir`, the reclaim policy, on delete or the mode
+  recreates the StorageClass; changing the version or the options applies
+  to new volumes only.
+- **The probe**: k4all checks each server through its class, from two
+  nodes, and the table says what it found: owners are numeric (what k4all
+  needs), the server sends user names (set its NFSv4 ownership to numeric
+  IDs), root is squashed (turn root squash off for the cluster's nodes), the
+  server exports SELinux labels (use NFS 4.1), or the server does not answer
+  on port 2049. See [nfs.md](nfs.md) for the server side. A probe runs when an
+  entry is added or changed; **Probe now** runs it again, for example after
+  you fixed the server (an unreachable server is not tried again by
+  itself).
+- **Remove**: the volumes of a removed entry keep working, and the table
+  keeps a row for it while they exist; new volumes can no longer use the
+  class. The default class cannot be removed: pick another default first.
+- **Turning NFS off** is refused while volumes of `nfs.csi.k8s.io` exist,
+  from k4all's classes or others; the switch lists them.
+
+k4all owns every field of these StorageClasses and of their Secrets
+`csi-nfs/<name>-mount-options`: change them here, not in another console.
+StorageClasses of `nfs.csi.k8s.io` that k4all did not make are left alone.
+
+**Default storage class** (`#default-class`): the class of the claims that
+name none. Not set, TopoLVM stays the default; pick an NFS server, or
+`ceph-rbd` with Rook. k4all annotates the new default before the old one
+gives it up. The page shows the class that is the default now, says when
+k4all waits for the chosen class to exist, and warns when another
+StorageClass is also marked as the default (Kubernetes then uses the
+newest).
+
+## Fixes for drains: Settings → Upgrades (v2.7.2)
+
+**Settings → Upgrades** sets the mode of each fix the operator can apply
+before a drain, for upgrades and the node-settings rollout alike: *auto*,
+*ask* (the default) or *off*. *auto* is offered only for the fixes the
+catalog allows it (a fix that creates a volume, changes a workload's size or
+turns a budget's guarantee off always asks). Waiting for Ceph to be healthy
+is built in. An entry the page does not know is shown read-only. The Node
+settings page lists what holds the rollout's drain with the same fixes.
 
 ## Settings that need a newer operator
 
 The Virtualization, Node settings and Storage pages need k4all-operator
 v0.6.0 (k4all v2.7.0); with an older operator they say so and are
-read-only. Switching the CNI (Calico, Cilium) and turning the OVS bridge on
-or off are read-only, marked "coming with k4all-operator v0.7.0". Once the
+read-only. The NFS servers and the default StorageClass need k4all-operator
+v0.7.0 (k4all v2.7.2). Switching the CNI (Calico, Cilium) and turning the OVS bridge on
+or off are read-only, marked "coming with k4all-operator v0.8.0". Once the
 cluster runs that operator, the same rows become editable.
 
 ## Users other than admin
@@ -258,9 +412,12 @@ ClusterRoles in `headlamp-plugin/distribution/rbac.yaml`:
 |---|---|
 | `k4all-viewer` | see every page (with read access to the KubeVirt CR, StorageClasses, StorageProfiles and CephClusters for the v2.7.0 pages) |
 | `k4all-editor` | also change settings, overrides, management, re-apply, and switch Ingresses to traefik |
-| `k4all-upgrader` | also start, pause, resume, stop and retry upgrades |
+| `k4all-upgrader` | also start, pause, resume, stop and retry upgrades; from v2.7.2 check again, approve fixes, accept, put back now (and read the ClusterConfig) |
 
-Controls a user may not use are disabled, with the reason.
+Controls a user may not use are disabled, with the reason; the v2.7.2 fix
+buttons are not shown at all. Settings → Upgrades and the rollout's fixes
+need `k4all-editor`. The crash collector's Turn on / Turn off needs `patch`
+on the CephCluster (Cairn's `cairn-editor`, or the admin token).
 
 ## Updates of the plugin itself
 

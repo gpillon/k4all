@@ -6,22 +6,30 @@
 
 import { ApiProxy } from '@kinvolk/headlamp-plugin/lib';
 import { classifyError } from '../model/errors';
+import { withProbe } from '../model/nfs';
 import { withRolloutPaused } from '../model/nodeSettings';
-import { escapePointerToken } from '../model/objects';
+import { escapePointerToken, Path } from '../model/objects';
 import {
   annotationMergePatch,
   buildSpecPatch,
   JsonPatchOp,
   precondition,
+  Versioned,
   writeQuery,
 } from '../model/patch';
+import { addApprovalOps, Binding, FixRef, replaceApprovalOps } from '../model/readiness';
 import {
+  CHECK_READINESS_ANNOTATION,
   CLUSTER_UPGRADE_NAME,
   ClusterConfigObject,
   ClusterUpgradeObject,
   ComponentManagement,
   FORCE_RESYNC_ANNOTATION,
+  NFS_PROBE_ANNOTATION,
+  NodeRolloutApproval,
   ReleaseManifestObject,
+  RemediationApproval,
+  RESTORE_ANNOTATION,
   RETRY_ANNOTATION,
 } from '../model/types';
 import { apiPath, K4allResource } from './resources';
@@ -80,6 +88,40 @@ export async function setNodeRolloutPaused(
 }
 
 /**
+ * Asks k4all-operator for a new probe of an NFS class (operator v0.7.0):
+ * adds the entry to the ClusterConfig's nfs-probe annotation (names,
+ * comma-separated), which the operator removes once those probes started.
+ * A merge patch on that key only, guarded by the resourceVersion read so a
+ * name another user asked for meanwhile is not lost; read and sent again
+ * on a conflict.
+ */
+export async function requestNfsProbe(name: string, entry: string): Promise<ClusterConfigObject> {
+  for (let attempt = 0; ; attempt++) {
+    const cc = await getClusterConfig(name);
+    const value = withProbe(cc.metadata.annotations?.[NFS_PROBE_ANNOTATION], entry);
+    try {
+      return (await ApiProxy.request(
+        `${apiPath('clusterconfigs', name)}?${writeQuery({ dryRun: false })}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            metadata: {
+              resourceVersion: cc.metadata.resourceVersion,
+              annotations: { [NFS_PROBE_ANNOTATION]: value },
+            },
+          }),
+          headers: { 'Content-Type': 'application/merge-patch+json', Accept: 'application/json' },
+        }
+      )) as ClusterConfigObject;
+    } catch (err) {
+      if (attempt >= 2 || classifyError(err).kind !== 'conflict') {
+        throw err;
+      }
+    }
+  }
+}
+
+/**
  * Asks the operator to re-apply one component (or "all") through the
  * force-resync annotation. A merge patch: other annotations are left alone.
  */
@@ -125,20 +167,126 @@ export function getClusterUpgrade(): Promise<ClusterUpgradeObject> {
   ) as Promise<ClusterUpgradeObject>;
 }
 
+/** Sets one annotation on the ClusterUpgrade "k4all" (a merge patch on that key only). */
+function annotateClusterUpgrade(key: string, value: string): Promise<ClusterUpgradeObject> {
+  return ApiProxy.request(
+    `${apiPath('clusterupgrades', CLUSTER_UPGRADE_NAME)}?${writeQuery({ dryRun: false })}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(annotationMergePatch(key, value)),
+      headers: { 'Content-Type': 'application/merge-patch+json', Accept: 'application/json' },
+    }
+  ) as Promise<ClusterUpgradeObject>;
+}
+
 /**
  * Asks the operator to retry the nodes whose hop failed: sets the retry
  * annotation (any value; a timestamp here), which the operator consumes. A
  * merge patch on that key only, like force-resync.
  */
 export function retryClusterUpgrade(at: Date = new Date()): Promise<ClusterUpgradeObject> {
-  return ApiProxy.request(
-    `${apiPath('clusterupgrades', CLUSTER_UPGRADE_NAME)}?${writeQuery({ dryRun: false })}`,
-    {
-      method: 'PATCH',
-      body: JSON.stringify(annotationMergePatch(RETRY_ANNOTATION, at.toISOString())),
-      headers: { 'Content-Type': 'application/merge-patch+json', Accept: 'application/json' },
+  return annotateClusterUpgrade(RETRY_ANNOTATION, at.toISOString());
+}
+
+/**
+ * Asks the operator for a new readiness check, with dry-run evictions
+ * (operator v0.7.0): the check-readiness annotation, any value (a
+ * timestamp here). The operator removes it after the check.
+ */
+export function checkClusterUpgradeReadiness(at: Date = new Date()): Promise<ClusterUpgradeObject> {
+  return annotateClusterUpgrade(CHECK_READINESS_ANNOTATION, at.toISOString());
+}
+
+/**
+ * Asks the operator to put back a remediation record now, whatever its
+ * node's state (operator v0.7.0): the restore annotation, the record id.
+ */
+export function restoreRemediation(id: string): Promise<ClusterUpgradeObject> {
+  return annotateClusterUpgrade(RESTORE_ANNOTATION, id);
+}
+
+const UPGRADE_APPROVALS: Path = ['spec', 'approvals'];
+const ROLLOUT_APPROVALS: Path = ['spec', 'nodes', 'rollout', 'approvals'];
+
+/**
+ * Writes the approvals on the latest object: build makes the patch from it
+ * (addApprovalOps, replaceApprovalOps), once more on the newer object when
+ * someone saved in between.
+ */
+async function writeApprovals<T extends Versioned & { spec?: unknown }>(
+  get: () => Promise<T>,
+  patch: (ops: JsonPatchOp[]) => Promise<T>,
+  build: (obj: T) => JsonPatchOp[]
+): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    const obj = await get();
+    const ops = build(obj);
+    if (ops.length === 0) {
+      return obj;
     }
-  ) as Promise<ClusterUpgradeObject>;
+    try {
+      return await patch(ops);
+    } catch (err) {
+      if (attempt > 0 || classifyError(err).kind !== 'conflict') {
+        throw err;
+      }
+    }
+  }
+}
+
+/** Apply fix / Accept on the upgrade: one approval more in spec.approvals (operator v0.7.0). */
+export function addClusterUpgradeApproval(
+  approval: RemediationApproval
+): Promise<ClusterUpgradeObject> {
+  return writeApprovals(
+    getClusterUpgrade,
+    ops => patchClusterUpgrade(ops, false),
+    obj => addApprovalOps(obj, UPGRADE_APPROVALS, approval)
+  );
+}
+
+/**
+ * Another fix instead of one that failed, on the upgrade: the failed fix's
+ * approvals for node are withdrawn and approval added (replaceApprovalOps).
+ */
+export function replaceClusterUpgradeApproval(
+  failed: FixRef,
+  node: string,
+  approval: RemediationApproval
+): Promise<ClusterUpgradeObject> {
+  const binding: Binding = { release: approval.release };
+  return writeApprovals(
+    getClusterUpgrade,
+    ops => patchClusterUpgrade(ops, false),
+    obj => replaceApprovalOps(obj, UPGRADE_APPROVALS, failed, node, binding, approval)
+  );
+}
+
+/** Apply fix / Accept on the node-settings rollout: spec.nodes.rollout.approvals (operator v0.7.0). */
+export function addNodeRolloutApproval(
+  name: string,
+  approval: NodeRolloutApproval
+): Promise<ClusterConfigObject> {
+  return writeApprovals(
+    () => getClusterConfig(name),
+    ops => patchClusterConfig(name, ops, false),
+    obj => addApprovalOps(obj, ROLLOUT_APPROVALS, approval)
+  );
+}
+
+/** Another fix instead of one that failed, on the node-settings rollout (replaceApprovalOps). */
+export function replaceNodeRolloutApproval(
+  name: string,
+  failed: FixRef,
+  node: string,
+  approval: NodeRolloutApproval
+): Promise<ClusterConfigObject> {
+  const binding: Binding = { settingsHash: approval.settingsHash };
+  return writeApprovals(
+    () => getClusterConfig(name),
+    ops => patchClusterConfig(name, ops, false),
+    obj => replaceApprovalOps(obj, ROLLOUT_APPROVALS, failed, node, binding, approval)
+  );
 }
 
 // ------------------------------------------- Ingresses still on the nginx class

@@ -34,9 +34,16 @@ VALID_HA_TYPES = ("none", "keepalived", "kubevip")
 VALID_EMULATION_VALUES = ("true", "false", "auto")
 VALID_INGRESS_CONTROLLERS = ("traefik", "cilium", "both")
 VALID_INGRESS_IP_MODES = ("auto", "dedicated")
-# The bounds and enums of the ClusterConfig CRD (k4all-operator v0.6.0,
-# api/v1alpha1/clusterconfig_types.go), which a kickstart is checked against.
+# The bounds and enums of the ClusterConfig CRD (k4all-operator v0.7.0,
+# api/v1alpha1/clusterconfig_types.go and nfs_types.go), which a kickstart
+# is checked against (cluster_config.FIELD_RULES).
 VALID_ROOK_SMALL_CLUSTER = ("Refuse", "Allow")
+VALID_ROOK_CSI_IMAGE_VARIANTS = ("Auto", "Standard", "OlderCPUs")
+VALID_NFS_VERSIONS = ("4.1", "4.2", "4.0")
+VALID_NFS_RECLAIM_POLICIES = ("Delete", "Retain")
+VALID_NFS_ON_DELETE = ("delete", "retain", "archive")
+VALID_NFS_CLONE_STRATEGIES = ("", "copy", "csi-clone")
+VALID_REMEDIATION_MODES = ("auto", "ask", "off")
 VALID_METADATA_SCOPES = ("Labelled", "All")
 VALID_CPU_MANAGER_POLICIES = ("none", "static")
 VALID_TOPOLOGY_MANAGER_POLICIES = ("none", "best-effort", "restricted", "single-numa-node")
@@ -45,7 +52,6 @@ HUGEPAGE_SIZES = ("1Gi", "2Mi")
 MAX_PODS_RANGE = (10, 1000)
 MAX_FEATURE_GATES = 64
 MIN_TOKEN_EXPIRATION_SECONDS = 600
-INT32_MAX = 2**31 - 1
 
 # Default cluster configuration -- mirrors ClusterConfigSpec in the CRD.
 # This dict is written as `spec:` inside the ClusterConfig CR YAML, and is
@@ -113,14 +119,27 @@ DEFAULT_CLUSTER_CONFIG = {
 ANY_KEY = "*"
 
 # ClusterConfig fields a kickstart body may set that new installs leave
-# out: every field of the CRD (k4all v2.7.0, spec §3), so a kickstart sets
-# at install what the ClusterConfig accepts. The values give their type
-# ([""]: a list of strings). Rook's creation inputs matter most: the
-# CephCluster is created once, right after Rook is installed, so a
-# kickstart that turns Rook on sets its disks (deviceFilter) and its
-# small-cluster policy in the same body. The CRD's bounds, enums and rules
-# are checked by cluster_config.check_crd_rules.
+# out: every field of the CRD (k4all-operator v0.7.0) but those of
+# REFUSED_AT_INSTALL, so a kickstart sets at install what the ClusterConfig
+# accepts. tests/test_clusterconfig_crd.py compares them with the CRD. The
+# values give their type ([""]: a list of strings; [{...}]: a list of
+# mappings of that shape). None of them has a default: absent stays absent.
+# Rook's creation inputs matter most: the CephCluster is created once,
+# right after Rook is installed, so a kickstart that turns Rook on sets its
+# disks (deviceFilter, or the devices of named nodes) and its small-cluster
+# policy in the same body. The CRD's bounds, enums and rules are checked by
+# cluster_config.check_crd_rules.
 OPTIONAL_CLUSTER_CONFIG = {
+    "networking": {
+        "cni": {
+            "cilium": {
+                "additionalDevices": [""],
+                "gatewayAPI": True,
+                "hubble": True,
+                "l2announcements": True,
+            },
+        },
+    },
     "features": {
         "virt": {
             "kubevirt": {
@@ -128,13 +147,38 @@ OPTIONAL_CLUSTER_CONFIG = {
                 "disabledFeatureGates": [""],
                 "vmStateStorageClass": "",
             },
-            "hangar": {"nodeAgent": True},
+            "hangar": {"nodeAgent": True, "guestBridge": True},
             "metadata": {
                 "tokens": {"audiences": [""], "expirationSeconds": 3600},
                 "vendorDataConfigMap": "",
             },
         },
-        "rook": {"smallCluster": "Refuse", "storage": {"deviceFilter": ""}},
+        "rook": {
+            "smallCluster": "Refuse",
+            "storage": {
+                "deviceFilter": "",
+                "nodes": [{"name": "", "devices": [{"name": ""}]}],
+            },
+            "csi": {"imageVariant": ""},
+            "monitoring": {"enabled": True, "labels": {ANY_KEY: ""}},
+            "filesystem": {"enabled": True},
+        },
+        "nfs": {
+            "enabled": True,
+            "classes": [{
+                "name": "",
+                "server": "",
+                "share": "",
+                "nfsVersion": "",
+                "mountOptions": [""],
+                "subDir": "",
+                "reclaimPolicy": "",
+                "onDelete": "",
+                "mountPermissions": "",
+                "defaultForVMs": True,
+                "cloneStrategy": "",
+            }],
+        },
     },
     "nodes": {
         "kubelet": {
@@ -147,6 +191,23 @@ OPTIONAL_CLUSTER_CONFIG = {
         "iommu": True,
         "rollout": {"paused": True},
     },
+    "upgrades": {"remediations": {ANY_KEY: ""}},
+    "storage": {"defaultClass": ""},
+}
+
+# ClusterConfig fields of the CRD a kickstart cannot set, and why.
+REFUSED_AT_INSTALL = {
+    # The operator moves it to ingress.traefik and drops it; the
+    # --ingress-nginx* options are the kickstart's aliases.
+    "ingress.nginx": "deprecated since k4all v2.6.0: set ingress.traefik",
+    # An approval answers a finding of a drain the rollout of the node
+    # settings waits for, on a running cluster, for the settingsHash the
+    # operator reports in its status. A new cluster has no rollout, no
+    # finding and no hash to answer; the modes are what an install sets.
+    "nodes.rollout.approvals": (
+        "approvals answer a running rollout's findings for the settingsHash "
+        "the operator reports: give them on the cluster (the k4all addon or "
+        "kubectl). A kickstart sets the modes, upgrades.remediations"),
 }
 
 

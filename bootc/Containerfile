@@ -10,7 +10,7 @@ FROM quay.io/fedora/fedora-bootc:${FEDORA_MAJOR}
 
 ARG FEDORA_MAJOR
 ARG K4ALL_VERSION=dev
-ARG KUBERNETES_VERSION=1.36.6
+ARG KUBERNETES_VERSION=1.36.7
 ARG CRIO_PACKAGE=cri-o1.36
 ARG CRIO_MINOR=1.36
 ARG YQ_VERSION=v4.53.3
@@ -145,6 +145,8 @@ COPY systemd/*.path /etc/systemd/system/
 COPY overlay/etc/systemd/system/kubelet.service.d/ /etc/systemd/system/kubelet.service.d/
 COPY overlay/usr/lib/systemd/system/ovs-delete-transient-ports.service.d/ \
      /usr/lib/systemd/system/ovs-delete-transient-ports.service.d/
+COPY overlay/usr/lib/systemd/system/fstrim.service.d/ \
+     /usr/lib/systemd/system/fstrim.service.d/
 
 # Enable services that should start at boot
 RUN systemctl enable crio.service && \
@@ -171,7 +173,12 @@ RUN systemctl enable fck8s-first-boot.service && \
     systemctl enable k4all-node-ip.service && \
     # Opens the firewalld ports of the CNI that runs on the node, when the
     # CNI writes its configuration (k4all-cni-firewalld).
-    systemctl enable k4all-cni-firewalld.path
+    systemctl enable k4all-cni-firewalld.path && \
+    # The login message's K4ALL HELPER block calls k4all-login-info.
+    systemctl enable k4all-login-info.service && \
+    # Moves a new bootstrap node's pods off CRI-O's bridge (k4all-utils);
+    # at boot only while that is not done.
+    systemctl enable k4all-crio-bridge-handover.service
 
 # Upgrades: k4all-upgrade walks release hops (kubeadm first, then reboot).
 # bootc's own timer runs `bootc upgrade --apply`, which would reboot into a

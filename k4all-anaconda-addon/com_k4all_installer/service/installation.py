@@ -4,6 +4,7 @@
 
 """Installation and configuration tasks for the K4All addon."""
 
+import json
 import logging
 import os
 import shutil
@@ -18,6 +19,7 @@ except ImportError:
 
 from pyanaconda.modules.common.task import Task
 
+from com_k4all_installer.api_endpoint import api_endpoint_warning
 from com_k4all_installer.constants import (
     K4ALL_CONFIG_PATH, K4ALL_NODE_TYPE_PATH,
     CR_API_VERSION, CR_KIND, CR_NAME,
@@ -38,14 +40,14 @@ def _dump_yaml(data, stream):
         prefix = "  " * indent
         if isinstance(obj, dict):
             for k, v in obj.items():
-                if isinstance(v, (dict, list)):
-                    stream.write(f"{prefix}{k}:\n")
+                if isinstance(v, (dict, list)) and v:
+                    stream.write(f"{prefix}{_scalar(k)}:\n")
                     _write(v, indent + 1)
                 else:
-                    stream.write(f"{prefix}{k}: {_scalar(v)}\n")
+                    stream.write(f"{prefix}{_scalar(k)}: {_scalar(v)}\n")
         elif isinstance(obj, list):
             for item in obj:
-                if isinstance(item, (dict, list)):
+                if isinstance(item, (dict, list)) and item:
                     stream.write(f"{prefix}-\n")
                     _write(item, indent + 1)
                 else:
@@ -54,15 +56,10 @@ def _dump_yaml(data, stream):
             stream.write(f"{prefix}{_scalar(obj)}\n")
 
     def _scalar(v):
-        if isinstance(v, bool):
-            return "true" if v else "false"
-        if v is None:
-            return "null"
-        if isinstance(v, str):
-            if v == "":
-                return '""'
-            return v
-        return str(v)
+        # JSON's scalars, {} and [] are YAML's too, and a quoted string
+        # stays a string: unquoted, YAML reads off as false and 4.1 or
+        # 0755 as numbers.
+        return json.dumps(v, ensure_ascii=False)
 
     _write(data)
 
@@ -140,6 +137,15 @@ class K4AllInstallationTask(Task):
             makedirs(joinpath(self._sysroot, d), exist_ok=True)
 
         log.info("K4All configuration written successfully (role=%s)", self._role)
+
+        # A kickstart install shows no spoke: the warning goes to the log.
+        cluster = self._cluster_config.get("cluster") or {}
+        warning = api_endpoint_warning(
+            self._role, cluster.get("apiEndPointUseHostName", False),
+            (cluster.get("ha") or {}).get("type", "none"),
+            cluster.get("customApiEndPoint", ""))
+        if warning:
+            log.warning("K4All: %s", warning)
 
         if self._restore_enabled and self._backup_archive_path:
             self._copy_backup_for_restore()

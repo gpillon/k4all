@@ -7,6 +7,7 @@
     release-checks.py graph upgrade-graph.json
     release-checks.py latest VERSION < tags
     release-checks.py body VERSION --repository OWNER/REPO [--notes-dir DIR]
+    release-checks.py cephcsi [RELEASE_MANIFEST]
 
 new-version  Fails when VERSION is already a tag. A build with that
              version pushes the images of a published release again, and
@@ -34,6 +35,14 @@ body         Prints the GitHub release body of VERSION: release-body.md
              them, added by hand later. The release step reads the body
              from a file, so the notes never pass through a ${{ }}
              expression (a run script would execute them).
+cephcsi      Fails when the cephcsi image of the release manifest (the
+             `image` of ceph-csi-drivers; by default in the manifest the
+             image ships) or its "-rocky9" build is not in the registry
+             (skopeo inspect --raw: it reads the manifest, pulls nothing).
+             The k4all-operator of k4all v2.7.2 runs one of the two on
+             every cluster with Rook, the "-rocky9" one when a node's CPU
+             is below x86-64-v3 (#121): a missing one leaves the CSI
+             plugins without an image. A manifest without it passes.
 
 Tags come one per line on stdin, as `git tag -l` or `git ls-remote --tags`
 prints them. Releases come as `gh release list --json tagName,isDraft`
@@ -184,6 +193,58 @@ def graph_errors(doc, lookup=registry_index):
     return errors
 
 
+RELEASE_MANIFEST = os.path.normpath(os.path.join(
+    HERE, "..", "overlay", "usr", "local", "share", "k4all-release.yaml"))
+CEPHCSI_COMPONENT = "ceph-csi-drivers"
+# The tag suffix of upstream's cephcsi build for CPUs below x86-64-v3 (the
+# operator's olderCPUsTagSuffix).
+CEPHCSI_OLDER_CPUS = "-rocky9"
+
+
+def cephcsi_images(manifest):
+    """The cephcsi builds a release manifest (a parsed k4all-release.yaml)
+    can run: the image of ceph-csi-drivers and its "-rocky9" build; [] when
+    it names none. ValueError when the image has no tag to add the suffix
+    to (a digest, or no tag), as the operator needs one."""
+    components = ((manifest or {}).get("spec") or {}).get("components") or {}
+    image = (components.get(CEPHCSI_COMPONENT) or {}).get("image")
+    if not image:
+        return []
+    _, colon, tag = image.rpartition(":")
+    if "@" in image or not colon or "/" in tag:
+        raise ValueError("%s's image %r is not REPOSITORY:TAG: the build for "
+                         "older CPUs is the tag with %s"
+                         % (CEPHCSI_COMPONENT, image, CEPHCSI_OLDER_CPUS))
+    return [image, image + CEPHCSI_OLDER_CPUS]
+
+
+def registry_has(ref):
+    """Reads ``ref``'s manifest from the registry (skopeo inspect --raw:
+    no layer is pulled); LookupError when it cannot be read."""
+    proc = subprocess.run(["skopeo", "inspect", "--raw", "docker://" + ref],
+                          capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise LookupError(proc.stderr.strip()
+                          or "skopeo exited with %d" % proc.returncode)
+
+
+def cephcsi_errors(manifest, lookup=registry_has):
+    """What keeps the cephcsi builds of ``manifest`` from being used: one
+    line per image the registry does not have. ``lookup(ref)`` raises
+    LookupError for a missing one, as registry_has does."""
+    try:
+        images = cephcsi_images(manifest)
+    except ValueError as exc:
+        return [str(exc)]
+    errors = []
+    for ref in images:
+        try:
+            lookup(ref)
+        except LookupError as exc:
+            errors.append("cannot read %s from the registry: %s" % (ref, exc))
+    return errors
+
+
 NOTES_DIR = os.path.join(HERE, "..", "..", "docs", "release-notes")
 BODY_TEMPLATE = os.path.join(HERE, "release-body.md")
 
@@ -262,6 +323,11 @@ def main(argv=None):
                       help="OWNER/REPO, as GITHUB_REPOSITORY")
     body.add_argument("--notes-dir", default=NOTES_DIR,
                       help="the notes directory (default: docs/release-notes)")
+    cephcsi = sub.add_parser("cephcsi",
+                             help="check that both cephcsi builds are in the registry")
+    cephcsi.add_argument("manifest", nargs="?", default=RELEASE_MANIFEST,
+                         help="the release manifest (default: the image's "
+                              "k4all-release.yaml)")
     args = parser.parse_args(argv)
 
     if args.command == "new-version":
@@ -308,6 +374,28 @@ def main(argv=None):
         if problem:
             warning(problem)
         sys.stdout.write(text)
+    elif args.command == "cephcsi":
+        try:
+            import yaml     # only here: the other commands need no PyYAML
+        except ImportError:
+            error("the cephcsi check needs PyYAML")
+            return 1
+        try:
+            with open(args.manifest, encoding="utf-8") as fh:
+                manifest = yaml.safe_load(fh)
+        except (OSError, yaml.YAMLError) as exc:
+            error("cannot read %s: %s" % (args.manifest, exc))
+            return 1
+        problems = cephcsi_errors(manifest)
+        for problem in problems:
+            error("%s: %s" % (args.manifest, problem))
+        if problems:
+            return 1
+        images = cephcsi_images(manifest)
+        if images:
+            print("%s: %s are in the registry" % (args.manifest, ", ".join(images)))
+        else:
+            print("%s: no cephcsi image to check" % args.manifest)
     return 0
 
 

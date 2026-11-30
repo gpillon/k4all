@@ -20,35 +20,158 @@ _k4all_release_file() {
 
 # traefik_is_active [manifest]: true when the release manifest (default: the
 # one in the image) runs Traefik as the ingress controller, as k4all does from
-# v2.4.0, unless the component is Removed.
+# v2.4.0, unless the component is Removed. It says what the release installs,
+# not what serves Ingresses now: for that, see traefik_ingress_class.
 traefik_is_active() {
     local manifest="${1:-$K4ALL_RELEASE_BASE}"
     [ -f "$manifest" ] || return 1
     [ "$(yq e '(.spec.components.traefik != null) and ((.spec.components.traefik.management // "Managed") != "Removed")' "$manifest" 2>/dev/null)" = "true" ]
 }
 
+# The controller of Traefik's IngressClass (the k4all Traefik chart creates
+# the IngressClass traefik with it).
+TRAEFIK_CONTROLLER="traefik.io/ingress-controller"
+
+# traefik_ingress_class: the IngressClass that Traefik serves, by the rule of
+# the operator's headlamp hook (k4all-operator#65): one whose spec.controller
+# is Traefik's and that is not being deleted; traefik when it is one of them,
+# else the first by name. Prints its name and returns 0; returns 1 when the
+# cluster has none, and 2 when the IngressClasses cannot be read (API down,
+# early boot), so that a caller never acts on a guess. The release manifest
+# is not enough (k4all#156): a cluster restored from 1.x lists Traefik while
+# its 1.x ingress-nginx still serves, and has no such IngressClass.
+traefik_ingress_class() {
+    local classes name
+    # kubectl's own error, if any, goes to stderr: the journal says why.
+    classes=$(kubectl --kubeconfig="$KUBECONFIG" get ingressclasses.networking.k8s.io \
+        -o json) || return 2
+    [ -n "$classes" ] || return 2
+    name=$(jq -r --arg controller "$TRAEFIK_CONTROLLER" '
+        [.items[] | select(.spec.controller == $controller
+                           and .metadata.deletionTimestamp == null)
+         | .metadata.name]
+        | if any(.[]; . == "traefik") then "traefik" else (sort | .[0] // empty) end
+        ' <<< "$classes" 2>/dev/null) || return 2
+    [ -n "$name" ] || return 1
+    printf '%s\n' "$name"
+}
+
 # --- CRI-O's example CNI networks -----------------------------------------
 # The image keeps them out of /etc/cni/net.d (see the Containerfile): pods
-# that start on CRI-O's bridge get 10.85.0.0/16 addresses that no other node
-# can route. A new bootstrap node borrows the bridge until the k4all-operator
-# has installed the cluster's CNI, because the operator's own pod needs a
-# network to start. The marker says it did: only then can pods hold a
-# bridge address, and only then is there anything to hand over.
+# that start on CRI-O's bridge get addresses of its subnet (10.85.0.0/16)
+# that no other node can route. A new bootstrap node borrows the bridge until
+# the k4all-operator has installed the cluster's CNI, because the operator's
+# own pod needs a network to start. The marker says it did: only then can
+# pods hold a bridge address, and only then is there anything to hand over.
+# It stays until a pass of the handover finds no pod left on the bridge;
+# until then k4all-crio-bridge-handover.service runs it at every boot.
 CNI_NET_DIR="${CNI_NET_DIR:-/etc/cni/net.d}"
 K4ALL_CNI_SHARE="${K4ALL_CNI_SHARE:-/usr/local/share/k4all-cni}"
 K4ALL_CNI_MARKER="${K4ALL_CNI_MARKER:-/var/lib/k4all/crio-bridge-lent}"
 CRIO_BRIDGE_CNI="100-crio-bridge.conflist"
-CRIO_BRIDGE_PREFIX="10.85."
+CRIO_SOCKET="${CRIO_SOCKET:-unix:///run/crio/crio.sock}"
+KUBELET_CLIENT_CERT="${KUBELET_CLIENT_CERT:-/var/lib/kubelet/pki/kubelet-client-current.pem}"
+K4ALL_MULTUS_WAIT="${K4ALL_MULTUS_WAIT:-120}"
+# Once the bridge config is gone the handover checks again, every
+# K4ALL_CNI_INTERVAL seconds for K4ALL_CNI_RECHECK seconds at most. A pass
+# that finds no pod on the bridge ends it only K4ALL_CNI_SETTLE seconds
+# after the bridge went: a sandbox CRI-O was still creating on it is listed
+# by then.
+K4ALL_CNI_SETTLE="${K4ALL_CNI_SETTLE:-30}"
+K4ALL_CNI_INTERVAL="${K4ALL_CNI_INTERVAL:-10}"
+K4ALL_CNI_RECHECK="${K4ALL_CNI_RECHECK:-300}"
 
-# cluster_cni_present: a CNI config other than CRI-O's own is installed
+# is_multus_cni_config FILE: FILE is multus's own config (00-multus.conf or
+# 00-multus.conflist, or a first plugin of type multus or multus-shim). It
+# is not a network: multus hands each pod to the network it delegates to.
+is_multus_cni_config() {
+    case "$(basename "$1")" in
+        00-multus.conf | 00-multus.conflist) return 0 ;;
+    esac
+    jq -e '((.plugins // [.])[0].type // "") as $type
+           | $type == "multus" or $type == "multus-shim"' "$1" >/dev/null 2>&1
+}
+
+# cluster_cni_present: a CNI config other than CRI-O's own and multus's is
+# installed. Multus (features.ovsCni) can start before Calico or Cilium on a
+# new bootstrap node, with CRI-O's bridge as its only delegate (#117).
 cluster_cni_present() {
     local f
     for f in "$CNI_NET_DIR"/*.conf "$CNI_NET_DIR"/*.conflist; do
         [ -e "$f" ] || continue
         [ -e "$K4ALL_CNI_SHARE/$(basename "$f")" ] && continue
+        is_multus_cni_config "$f" && continue
         return 0
     done
     return 1
+}
+
+# multus_on_crio_bridge: a multus config in CNI_NET_DIR still delegates to
+# CRI-O's bridge (a delegate with the bridge's network name)
+multus_on_crio_bridge() {
+    local bridge f
+    bridge=$(jq -r '.name // empty' "$K4ALL_CNI_SHARE/$CRIO_BRIDGE_CNI" 2>/dev/null)
+    [ -n "$bridge" ] || return 1
+    for f in "$CNI_NET_DIR"/*.conf "$CNI_NET_DIR"/*.conflist; do
+        [ -e "$f" ] || continue
+        is_multus_cni_config "$f" || continue
+        jq -e --arg bridge "$bridge" \
+            'any((.plugins // [.])[] | (.delegates // [])[]; .name == $bridge)' \
+            "$f" >/dev/null 2>&1 && return 0
+    done
+    return 1
+}
+
+# kubelet_node_name: this node's Node name, from the kubelet's client
+# certificate (CN=system:node:<name>), else the hostname as kubeadm
+# registers it
+kubelet_node_name() {
+    local name
+    name=$(openssl x509 -noout -subject -nameopt multiline \
+               -in "$KUBELET_CLIENT_CERT" 2>/dev/null \
+           | sed -n 's/^ *commonName *= *system:node://p')
+    [ -n "$name" ] || name=$(hostname | tr '[:upper:]' '[:lower:]')
+    echo "$name"
+}
+
+# move_multus_off_crio_bridge: multus copies the network it delegates to
+# into its own config when its pod starts, and k4all's multus does not look
+# again. One that started on CRI-O's bridge keeps handing every new pod a
+# bridge address after the cluster's CNI is there. Restart this node's
+# multus pod, which then takes the cluster's CNI (the first network by file
+# name), and wait up to K4ALL_MULTUS_WAIT seconds for its new config.
+# Nothing to do when multus does not delegate to the bridge. Fails (1) when
+# it still does: then the pods must not be recreated yet.
+move_multus_off_crio_bridge() {
+    local node pods waited=0
+    multus_on_crio_bridge || return 0
+    node=$(kubelet_node_name)
+    if ! pods=$(kubectl --kubeconfig "$KUBECONFIG" -n kube-system get pods \
+            -l name=multus --field-selector "spec.nodeName=$node" -o name); then
+        echo "Cannot list multus's pod: CRI-O's bridge stays for now" >&2
+        return 1
+    fi
+    if [ -z "$pods" ]; then
+        echo "multus delegates to CRI-O's bridge and has no pod on $node yet:" \
+             "CRI-O's bridge stays for now" >&2
+        return 1
+    fi
+    echo "Restarting multus on $node: it delegates to CRI-O's bridge"
+    # shellcheck disable=SC2086
+    if ! kubectl --kubeconfig "$KUBECONFIG" -n kube-system delete $pods \
+            --wait=false; then
+        echo "Cannot restart multus: CRI-O's bridge stays for now" >&2
+        return 1
+    fi
+    while multus_on_crio_bridge; do
+        if [ "$waited" -ge "$K4ALL_MULTUS_WAIT" ]; then
+            echo "multus still delegates to CRI-O's bridge: the bridge stays for now" >&2
+            return 1
+        fi
+        sleep 5
+        waited=$((waited + 5))
+    done
+    echo "multus delegates to the cluster's CNI"
 }
 
 # lend_crio_bridge_cni: a new cluster's first node, before kubeadm init
@@ -61,8 +184,9 @@ lend_crio_bridge_cni() {
     echo "Lent CRI-O's bridge CNI ($CRIO_BRIDGE_CNI) until the cluster's CNI is installed"
 }
 
-# drop_crio_cni: once the cluster's CNI is installed, CRI-O's networks go
-# (and the marker: no new pod gets a bridge address any more).
+# drop_crio_cni: once the cluster's CNI is installed, CRI-O's networks go:
+# no new pod gets a bridge address any more. The marker stays, because
+# pods may still hold one: handover_crio_bridge removes it.
 drop_crio_cni() {
     cluster_cni_present || return 0
     local f name
@@ -72,46 +196,213 @@ drop_crio_cni() {
         rm -f "$CNI_NET_DIR/$name"
         echo "Removed $CNI_NET_DIR/$name: the cluster's CNI is installed"
     done
-    rm -f "$K4ALL_CNI_MARKER"
 }
 
-# recreate_crio_bridge_pods: delete the pods that hold an address of CRI-O's
-# bridge, one call per namespace without waiting; their controllers create
-# them again on the cluster's CNI. Nothing to do (and no pod list) unless
-# this node lent the bridge. Fails (1) when the pods cannot be listed or a
-# delete fails: then the bridge must stay, and the caller tries again.
+# crio_bridge_subnets: the subnets of CRI-O's bridge, one per line, from
+# its config (the image's copy, which lend_crio_bridge_cni lends): its
+# host-local ranges, or its single subnet.
+crio_bridge_subnets() {
+    jq -r '[(.plugins // [.])[] | .ipam // empty
+            | (.subnet // empty), ((.ranges // [])[][] | .subnet // empty)]
+           | unique[]' "$K4ALL_CNI_SHARE/$CRIO_BRIDGE_CNI" 2>/dev/null
+}
+
+# crio_crictl ARGS...: crictl on this node's CRI-O
+crio_crictl() {
+    crictl --runtime-endpoint "$CRIO_SOCKET" --timeout=30s "$@"
+}
+
+# jq: ADDRESS | in_subnets($cidrs) is true when the IPv4 or IPv6 address is
+# in one of the CIDRs of the array $cidrs.
+# shellcheck disable=SC2016 # jq's variables, not the shell's
+K4ALL_JQ_CIDR='
+def bits($w): . as $n
+  | reduce range($w) as $i ({n: $n, s: ""};
+      {n: ((.n / 2) | floor), s: ((.n % 2 | tostring) + .s)})
+  | .s;
+def hex: ascii_downcase | explode
+  | reduce .[] as $c (0; . * 16 + (if $c >= 97 then $c - 87 else $c - 48 end));
+def ipbits:
+  if test(":") then
+    (if test("::") then
+       (split("::") | map(if . == "" then [] else split(":") end)) as $p
+       | $p[0] + [range(8 - ($p[0] | length) - ($p[1] | length)) | "0"] + $p[1]
+     else split(":") end)
+    | map(hex | bits(16)) | join("")
+  else split(".") | map(tonumber | bits(8)) | join("") end;
+def in_subnets($cidrs): . as $ip
+  | any($cidrs[];
+      try (split("/") as $c | ($c[0] | ipbits) as $net | ($ip | ipbits) as $bits
+           | (($c[1] // "") | if . == "" then ($net | length) else tonumber end) as $len
+           | ($bits | length) == ($net | length) and $bits[0:$len] == $net[0:$len])
+      catch false);
+'
+
+# crio_bridge_sandboxes: this node's ready pod sandboxes with an address of
+# CRI-O's bridge, as a JSON array of {uid, namespace, name, ip}, from CRI-O
+# itself. A pod has its address as soon as its sandbox does, while its
+# podIP may not be reported yet (#117: pods whose sandbox came up shortly
+# before the handover kept 10.85.x). Host-network sandboxes do not count.
+# Fails (1) when the subnet or the sandboxes cannot be read.
+crio_bridge_sandboxes() {
+    local subnets ids out
+    subnets=$(crio_bridge_subnets)
+    if [ -z "$subnets" ]; then
+        echo "Cannot read the subnet of CRI-O's bridge" \
+             "($K4ALL_CNI_SHARE/$CRIO_BRIDGE_CNI)" >&2
+        return 1
+    fi
+    if ! ids=$(crio_crictl pods --state ready -q); then
+        echo "Cannot list this node's pod sandboxes (crictl pods)" >&2
+        return 1
+    fi
+    if [ -z "$ids" ]; then
+        echo "[]"
+        return 0
+    fi
+    # shellcheck disable=SC2086 # one sandbox ID per word
+    if ! out=$(crio_crictl inspectp -o json $ids); then
+        echo "Cannot read this node's pod sandboxes (crictl inspectp)" >&2
+        return 1
+    fi
+    # One object per sandbox, or an array of them (newer crictl).
+    if ! printf '%s' "$out" | jq -cs --arg subnets "$subnets" "$K4ALL_JQ_CIDR"'
+            ($subnets | split("\n") | map(select(. != ""))) as $cidrs
+            | [.[] | if type == "array" then .[] else . end
+               | .status // empty
+               | select(.state == "SANDBOX_READY")
+               | select((.linux.namespaces.options.network // "POD") != "NODE")
+               | ([.network.ip // empty]
+                  + [(.network.additionalIps // [])[] | .ip // empty]
+                  | map(select(in_subnets($cidrs)))) as $ips
+               | select($ips | length > 0)
+               | {uid: .metadata.uid, namespace: .metadata.namespace,
+                  name: .metadata.name, ip: $ips[0]}]'; then
+        echo "Cannot read this node's pod sandboxes (crictl inspectp)" >&2
+        return 1
+    fi
+}
+
+# crio_bridge_warn POD-UID MESSAGE...: print the warning, once per run
+K4ALL_CNI_WARNED=""
+crio_bridge_warn() {
+    local uid="$1"
+    shift
+    case " $K4ALL_CNI_WARNED " in *" $uid "*) return 0 ;; esac
+    K4ALL_CNI_WARNED="$K4ALL_CNI_WARNED $uid"
+    echo "WARNING: $*" >&2
+}
+
+# recreate_crio_bridge_pods: delete the pods whose sandbox on this node has
+# an address of CRI-O's bridge (crio_bridge_sandboxes), one call per
+# namespace without waiting; their controllers create them again on the
+# cluster's CNI. Pods already being deleted are left to finish. Pods on the
+# host's network, static pods and pods that no controller owns (nothing
+# would create them again) are never deleted: the last two get a warning.
+# Nothing to do (and no pod list) unless this node lent the bridge.
+# Returns 0 when no pod is left to move, 2 when it deleted some (check
+# again), 1 when the sandboxes or the pods cannot be read or a delete
+# fails: then the caller tries again.
 recreate_crio_bridge_pods() {
     [ -e "$K4ALL_CNI_MARKER" ] || return 0
-    local pods groups ns names rc=0
+    local sandboxes pods plan verb ns names pod ip why deleted=0 failed=0
+    sandboxes=$(crio_bridge_sandboxes) || return 1
+    [ "$sandboxes" != "[]" ] || return 0
     if ! pods=$(kubectl --kubeconfig "$KUBECONFIG" get pods -A -o json); then
-        echo "Cannot list the pods: CRI-O's bridge stays for now" >&2
+        echo "Cannot list the pods" >&2
         return 1
     fi
-    if ! groups=$(printf '%s' "$pods" | jq -r --arg prefix "$CRIO_BRIDGE_PREFIX" '[.items[]
-            | select(.spec.hostNetwork != true)
-            | select((.status.podIP // "") | startswith($prefix))]
-            | group_by(.metadata.namespace)[]
-            | "\(.[0].metadata.namespace) \(map(.metadata.name) | join(" "))"'); then
-        echo "Cannot read the pod list: CRI-O's bridge stays for now" >&2
+    # A static pod's sandbox has the uid of its manifest, which the API
+    # has in the mirror pod's annotation.
+    if ! plan=$(printf '%s' "$pods" | jq -r --argjson sandboxes "$sandboxes" '
+            ($sandboxes | map({key: .uid, value: .}) | from_entries) as $by_uid
+            | [.items[]
+               | (.metadata.annotations // {}) as $notes
+               | ([.metadata.uid, $notes["kubernetes.io/config.mirror"]]
+                  | map(select(. != null) | $by_uid[.] // empty) | .[0]) as $sandbox
+               | select($sandbox != null)
+               | select(.spec.hostNetwork != true)
+               | select(.metadata.deletionTimestamp == null)
+               | (.metadata.ownerReferences // []) as $owners
+               | {namespace: .metadata.namespace, name: .metadata.name,
+                  uid: $sandbox.uid, ip: $sandbox.ip,
+                  why: (if $notes["kubernetes.io/config.mirror"] != null
+                           or any($owners[]; .kind == "Node") then "static"
+                        elif any($owners[]; .controller == true) then ""
+                        else "unowned" end)}] as $found
+            | ($found | map(select(.why == "")) | group_by(.namespace)[]
+               | "delete \(.[0].namespace) \(map(.name) | join(" "))"),
+              ($found[] | select(.why != "")
+               | "keep \(.uid) \(.namespace)/\(.name) \(.ip) \(.why)")'); then
+        echo "Cannot read the pod list" >&2
         return 1
     fi
-    while read -r ns names; do
-        [ -n "$ns" ] || continue
-        echo "Recreating pods in $ns on the cluster's CNI: $names"
-        # shellcheck disable=SC2086
-        kubectl --kubeconfig "$KUBECONFIG" delete pod -n "$ns" $names \
-            --wait=false || rc=1
-    done <<< "$groups"
-    return $rc
+    while read -r verb ns names; do
+        case "$verb" in
+            delete)
+                echo "Recreating pods in $ns on the cluster's CNI: $names"
+                deleted=1
+                # shellcheck disable=SC2086 # one pod name per word
+                kubectl --kubeconfig "$KUBECONFIG" delete pod -n "$ns" $names \
+                    --wait=false --ignore-not-found || failed=1
+                ;;
+            keep)
+                # here ns is the pod's uid
+                read -r pod ip why <<< "$names"
+                if [ "$why" = static ]; then
+                    crio_bridge_warn "$ns" "$pod ($ip) stays on CRI-O's bridge," \
+                        "where other nodes cannot reach it: it is a static pod," \
+                        "which k4all does not delete; it moves to the cluster's" \
+                        "CNI at the node's next reboot"
+                else
+                    crio_bridge_warn "$ns" "$pod ($ip) stays on CRI-O's bridge," \
+                        "where other nodes cannot reach it: no controller owns it," \
+                        "so nothing would create it again; delete it and create" \
+                        "it again to move it to the cluster's CNI"
+                fi
+                ;;
+        esac
+    done <<< "$plan"
+    [ "$failed" -eq 0 ] || return 1
+    [ "$deleted" -eq 0 ] || return 2
+    return 0
+}
+
+# recheck_crio_bridge_pods: once the bridge config is gone, pass again
+# every K4ALL_CNI_INTERVAL seconds until a pass finds no pod left to move,
+# at least K4ALL_CNI_SETTLE seconds after it went: a pod whose sandbox CRI-O
+# was creating on the bridge as it went (or while multus still delegated
+# to it) is listed by then. Fails (1) when no such pass comes within
+# K4ALL_CNI_RECHECK seconds.
+recheck_crio_bridge_pods() {
+    local waited=0 rc step=$((K4ALL_CNI_INTERVAL > 0 ? K4ALL_CNI_INTERVAL : 1))
+    while :; do
+        rc=0
+        recreate_crio_bridge_pods || rc=$?
+        if [ "$rc" -eq 0 ] && [ "$waited" -ge "$K4ALL_CNI_SETTLE" ]; then
+            return 0
+        fi
+        if [ "$waited" -ge "$K4ALL_CNI_RECHECK" ]; then
+            echo "Pods are still on CRI-O's bridge, or could not be checked," \
+                 "${waited}s after it went: the handover tries again" >&2
+            return 1
+        fi
+        sleep "$step"
+        waited=$((waited + step))
+    done
 }
 
 # handover_crio_bridge [seconds]: wait up to that long for the cluster's
-# CNI, then move the pods off the bridge and drop CRI-O's networks. Fails
-# (1) only when that should be tried again: pods that could not be listed
-# or deleted keep the bridge and the marker. Without the CNI after the wait
-# it gives up (0): generate_join.sh and the next boot do it.
+# CNI, then move multus and the pods off the bridge, drop CRI-O's networks
+# and check again (recheck_crio_bridge_pods). The marker goes only after a
+# pass that found no pod left to move. Fails (1) when that should be tried
+# again, with the marker kept: a multus that still delegates to the bridge
+# or a first pass that could not list or delete the pods (these keep the
+# bridge too), or pods still on the bridge after the checks. Without the
+# CNI after the wait it gives up (0): the next boot and generate_join.sh do
+# it. Safe to run again from any point, also after a reboot.
 handover_crio_bridge() {
-    local wait="${1:-0}" waited=0
+    local wait="${1:-0}" waited=0 rc=0
     [ -e "$K4ALL_CNI_MARKER" ] || return 0
     until cluster_cni_present; do
         if [ "$waited" -ge "$wait" ]; then
@@ -121,8 +412,18 @@ handover_crio_bridge() {
         sleep 10
         waited=$((waited + 10))
     done
-    recreate_crio_bridge_pods || return 1
+    move_multus_off_crio_bridge || return 1
+    recreate_crio_bridge_pods || rc=$?
+    if [ "$rc" -eq 1 ]; then
+        echo "CRI-O's bridge stays for now: the handover tries again" >&2
+        return 1
+    fi
     drop_crio_cni
+    echo "Checking that no pod is left on CRI-O's bridge" \
+         "(${K4ALL_CNI_SETTLE}s at least, ${K4ALL_CNI_RECHECK}s at most)"
+    recheck_crio_bridge_pods || return 1
+    rm -f "$K4ALL_CNI_MARKER"
+    echo "No pod is left on CRI-O's bridge: the handover is done"
 }
 
 # --- firewalld and the CNI --------------------------------------------------

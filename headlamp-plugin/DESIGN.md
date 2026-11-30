@@ -1,9 +1,12 @@
 # k4all Headlamp plugin: design
 
-Status: built and unit-tested (416 tests), not yet run against a live
+Status: built and unit-tested (689 tests), not yet run against a live
 cluster. Ships from k4all v2.4.0 (k4all-operator v0.5.0, Traefik, Headlamp
 chart 0.46.0, Kubernetes 1.35 and later); plugin 0.2.0 adds the k4all v2.7.0
-pages (k4all-operator v0.6.0, section 3.8-3.10). User guide:
+pages (k4all-operator v0.6.0, section 3.8-3.10); plugin 0.3.0 adds upgrade
+readiness (k4all v2.7.2, k4all-operator v0.7.0, section 3.11), the Rook
+settings of v0.7.0, the NFS servers and the default StorageClass (3.10),
+and the guest bridge switch (3.8). User guide:
 `docs/headlamp-plugin.md`. Packaging and release: `DISTRIBUTION.md`.
 
 ## 1. Summary
@@ -80,7 +83,7 @@ Non-goals (and why):
   upgrade. Customization goes to `componentOverrides` instead.
 - **Install-time settings** (pod/service networks, API endpoint, HA,
   firewalld, proxy): shown read-only, see 4. CNI and OVS bridge are
-  read-only until k4all-operator v0.7.0 (4.1).
+  read-only until k4all-operator v0.8.0 (4.1).
 - **What a console owns**: Ceph day-2 (OSDs, pools, mon/mgr counts) is
   Cairn's, gates k4all does not list and the other KubeVirt settings are
   Hangar's. The pages show them and link there.
@@ -250,7 +253,7 @@ Every row carries an apply badge: **Live** (the operator applies it),
   installed operator, and "Removal refused" with the operator's reason for
   each component whose status message starts with `uninstall refused: `,
   and "Waiting" for `waiting: `. The OVS bridge card is dashed and
-  locked with "Coming with k4all-operator v0.7.0"; with that operator it
+  locked with "Coming with k4all-operator v0.8.0"; with that operator it
   gets a switch (4.1).
 - **Ingress**: the release's ingress controller, from the ReleaseManifest
   (`traefik` active → Traefik; else `ingress-nginx` active → ingress-nginx):
@@ -276,7 +279,7 @@ Every row carries an apply badge: **Live** (the operator applies it),
   outside the settings draft. The Overview's Ingress card counts them, with
   a link here.
 - **Networking**: a CNI panel (read-only with "Coming with k4all-operator
-  v0.7.0", a select with that operator), then on Cilium clusters switches for
+  v0.8.0", a select with that operator), then on Cilium clusters switches for
   L2 announcements, Hubble, Gateway API and a chip input for devices, with
   suggestions from the interfaces the nodes report (NodeConfig status).
 - **Install-time**: four read-only panels (cluster network, API endpoint,
@@ -371,7 +374,13 @@ controls are read-only; the virt switch and emulation stay editable.
   on). Next to it, **Hangar**: the node agent switch
   (`features.virt.hangar.nodeAgent`: off is written `false`, on goes back to
   the release default unless it was `true`), its component state, a link to
-  Hangar.
+  Hangar. From 0.3.0 (operator v0.7.0, capability `guestBridge`), the
+  **guest bridge** switch below it (`features.virt.hangar.guestBridge`, the
+  same rule: absent is installed with virt, off is `false`), for Hangar's
+  Guest and Files tabs, with the `hangar-guest-bridge` component state; an
+  `installed but hook failed: APIService … unavailable …` message (the
+  bridge's APIService down for more than 10 minutes) shows as
+  "Unavailable" with the operator's text.
 - **KubeVirt feature gates** (`#feature-gates`): one row per gate of the
   running KubeVirt's minor (Hangar's `gateTables.ts`, copied verbatim as
   `src/model/gateTables.ts` with a header naming the Hangar commit), plus
@@ -484,6 +493,190 @@ uninstalls and waits), the `RookReady` condition, and:
   the uninstall follows); k4all never wipes disks: wipe `/var/lib/rook` and
   the OSD disks by hand before turning Rook on again (D24).
 
+From 0.3.0, with k4all-operator v0.7.0 (capability `rookOptions`; before,
+the controls are read-only with "coming with k4all-operator v0.7.0"), the
+page adds (k4all#135):
+
+- **Named devices** (`features.rook.storage.nodes`, a creation input like
+  `deviceFilter` and exclusive with it): per node, the device paths
+  (`/dev/<vg>/<lv>`, `/dev/disk/by-id/<id>`, `/dev/<name>`), checked as the
+  CRD and the operator check them (a node named twice, no device, a path
+  that is not one; a node not in the cluster or tainted against Rook's pods
+  is a warning: the operator waits). The plan counts the named nodes for
+  the pool size and the small-cluster rule, the mons every node. The disks
+  table shows a disk with LVM (an LVM signature, or device-mapper holders)
+  as "LVM: a logical volume can be named" instead of "in use: skipped"
+  (Hangar's inventory has no logical volumes, only their disks); with named
+  devices it shows "named: becomes an OSD", "named, but in use", "blank:
+  can be named". `RookReady` `StorageNodesUnusable` and
+  `NamedDevicesWithoutOSD` get what to do (the OSD prepare log, the
+  `lvcreate --wipesignatures y --zero y` recipe).
+- **Ceph CSI image** (`#csi-image`, `features.rook.csi.imageVariant`: Auto,
+  written as absent, Standard, OlderCPUs) and `RookCSIImage` in words, per
+  reason (StandardImage, OlderCPUNode, NodeLevelUnknown, NodeLevelPending,
+  Override, ComponentOverride, which says when the override can be dropped,
+  CheckFailed), with the operator's message as written and each node's
+  `k4all.magesgate.com/x86-64-level`. Forcing Standard while a node reports
+  v1 or v2 is a warning.
+- **Crash collector** (`#crash-collector`): the live
+  `spec.crashCollector` of each CephCluster (on, days kept, who last set
+  `disable`, from `managedFields`) and Turn on / Turn off, which patches the
+  CephCluster itself after a confirm: a JSON Patch testing the
+  `spec.crashCollector` read, then `add …/disable`, with
+  `fieldManager=k4all-headlamp`, like Cairn's edits. It is not a ClusterConfig
+  field (k4all seeds it once and never owns it), so the page never writes it
+  there and a change made in Cairn stays; a change made meanwhile fails the
+  test and is reported. The button needs `patch` on the CephCluster (a
+  SelfSubjectAccessReview); without it the value only.
+- **Monitoring** (`#monitoring`, `features.rook.monitoring.enabled` and up to
+  8 `labels`) and `RookMonitoring` in words (Enabled, Disabled,
+  PrometheusOperatorMissing, CheckFailed). The page reads the discovery of
+  `monitoring.coreos.com/v1` and says "install a Prometheus Operator (k4all
+  ships none)" before the switch is turned on when ServiceMonitor or
+  PrometheusRule is not served (a warning in the review once on); label keys
+  and values are checked as Kubernetes does.
+- **CephFS** (`#cephfs`, `features.rook.filesystem.enabled`): Not set (with a
+  Ceph cluster k4all creates from v2.7.2; an older one stays without it),
+  On (created now if missing), Off (never created, nothing deleted), whether
+  the StorageClass `ceph-cephfs` exists, and the SELinux limit: pods sharing
+  a CephFS volume need the same `seLinuxOptions.level`.
+
+These panels show once Rook is on in the draft or a CephCluster exists.
+
+From 0.3.0, with k4all-operator v0.7.0 (capability `nfs`; before, the
+section says "NFS servers need k4all v2.7.2" and writes nothing, since an
+older CRD prunes the fields), the page also has NFS StorageClasses
+(k4all#128, operator gpillon/k4all-operator#63):
+
+- **NFS storage**: the feature card of `features.nfs.enabled`, with its
+  components (csi-driver-nfs, and the snapshot controller, which NFS alone
+  now installs: the note says so on a cluster with neither virt nor Rook)
+  and the uninstall guard's refusal as written ("uninstall refused:
+  csi-driver-nfs: N PersistentVolumes of nfs.csi.k8s.io exist (ns/pvc, …)"),
+  as for virt and Rook.
+- **NFS servers** (`#nfs`, `features.nfs.classes`): a table with name,
+  server:share, NFS version, reclaim policy, on delete, default for VMs,
+  volumes (`persistentVolumes`, "N with older mount options" from
+  `persistentVolumesOtherOptions`) and the probe in words (numeric owners,
+  user names with a link to `docs/nfs.md`, root squashed, a broken check
+  with the probe's message, an unreachable server, SELinux labels; a running
+  probe says what it waits for), with the operator's own message under it
+  and `probe.at` as an age. A removed entry whose volumes still exist
+  (`inSpec: false`) reads "Removed; N volumes still use it", without
+  actions. An entry the hook skips (a StorageClass or Secret of its name
+  that k4all did not make, from the "installed but hook failed" message)
+  shows the operator's sentence. StorageClasses of `nfs.csi.k8s.io` that k4all
+  did not make are listed: k4all leaves them alone, their volumes keep the
+  driver.
+- **Add / Edit** dialog: every field, the defaults shown (4.1, the suggested
+  `subDir` `${pvc.metadata.namespace}/${pvc.metadata.name}-${pv.metadata.name}`,
+  Delete, delete, "0"; empty `subDir` is the driver's folder named after the
+  PV), checked as the CRD checks them before the dry run (a DNS-1123 name,
+  not `topolvm-provisioner`, `ceph-rbd`, `ceph-cephfs` or another entry's;
+  a mount option per line, no comma, no `nfsvers=`, `vers=`, `sec=krb5*` or
+  `context=`; the `subDir` variables; the octal mode; one default for VMs).
+  A new entry writes every field shown; an edit writes only the fields
+  changed, so an absent field stays absent. 4.2 and 4.0 carry the SELinux
+  note. On edit, name, server and share are read-only ("to use another
+  server or export, add a new entry"); `subDir`, reclaim policy, on delete
+  and mount permissions say the class is recreated, the version and the
+  mount options that they apply to new volumes only.
+- **Remove**: with volumes, a confirmation (they keep working, new volumes
+  can no longer use the class); the default class cannot be removed ("pick
+  another default first"). A removed entry stays in the table, marked, with
+  Keep, until saved.
+- **Probe now**: a merge patch that adds the entry to the ClusterConfig
+  annotation `k4all.magesgate.com/nfs-probe` (names, comma-separated),
+  guarded by the resourceVersion read and sent again on a conflict; the row
+  says "Probing" while the annotation names it, or until `probe.at` changes
+  after a click. Offered for saved entries whose class exists.
+- **Default storage class** (`#default-class`, `spec.storage.defaultClass`):
+  TopoLVM (k4all's default, written as absent), each entry, `ceph-rbd` with
+  Rook; the live default (`storageclass.kubernetes.io/is-default-class:
+  "true"`), topolvm's "waiting: the default StorageClass stays as it is
+  until StorageClass X exists", and a warning for a default k4all did not
+  make (two defaults: Kubernetes uses the newest).
+
+k4all's NFS classes and their Secrets carry `k4all.magesgate.com/component:
+csi-driver-nfs` and `k4all.magesgate.com/nfs-class: <entry>`; the page says
+k4all owns every field. It reads no Secret.
+
+### 3.11 Upgrade readiness (k4all v2.7.2)
+
+From k4all-operator v0.7.0 (capability `upgradeReadiness`) the operator
+checks what each node's drain and reboot would do, holds a node that
+cannot be drained before its cordon, offers fixes (remediations) and puts
+back what they changed. The plugin reads only its structured fields
+(`src/model/readiness.ts`); messages are quoted, never parsed. Without the
+capability none of this is shown and nothing new is written: the page is
+0.2.1's, with `drainBlock.ts`'s advice.
+
+- **Before you upgrade** (`/k4all/upgrades`, a panel above the release
+  list, and the first step of the start review): the headline
+  (`status.readiness.message`, "per hop" when `hops > 1`), the check time,
+  whether it sent dry-run evictions, **Check again** (the
+  `check-readiness` annotation, a merge patch; "checking" until
+  `checkedAt` changes), the cluster's findings, then a card per node in
+  upgrade order: Blocks first, Disrupts, Info folded, the `truncated`
+  count. Each option shows its catalog name, its risk (None / Downtime),
+  its mode (auto: k4all does it by itself; off: reported only) and its
+  summary. Only options whose action changes an object are fixes; the
+  catalog's other actions change nothing (k4all-operator's `Changes()`):
+  `acknowledge` (Acknowledge) is the finding's Accept, and
+  `ceph-wait-health` (WaitFor) is a gate, shown as "k4all waits: wait for
+  Ceph to be healthy", never applied, approved or chosen as a safe fix,
+  whatever mode the operator writes on it (the API needs one); its Accept
+  lets one node go on a warning. In the start review, Blocks take a radio (one fix, "fix it
+  myself", or "go on") and Disrupts checkboxes (fixes, "accept");
+  **Approve all safe fixes** ticks every fix with `risk: None`, the first
+  one for a finding that blocks, never "go on". The choices become
+  `spec.approvals` with `release` = the release being started, merged into
+  the start patch (generation test, dry run, diff): approvals of that
+  release that answer an option the review showed are replaced, all others
+  stay. While an upgrade runs, the same cards answer at once (below). A
+  report for another release (the operator checks `targetRelease`, else
+  the newest available) says so.
+- **Live blockers**: on the progress panel, `status.nodes[].blockers` with
+  the same cards. **Apply fix** adds one approval (`add /spec/approvals/-`,
+  or the list created under a generation test, rebuilt once on a
+  conflict), `release` = `spec.targetRelease`, no `node` (the fix holds for
+  every node of the upgrade). **Accept** adds one with `decision: Accept`
+  and the node; for a Blocks finding a confirmation says that the node is
+  cordoned and drained anyway, up to the drain timeout (bare pods: deleted
+  by the drain). An answer given shows as "approved" / "accepted". The
+  `Blocked` condition is a banner under the header (its reason as the
+  title, the message), `RulesInvalid` another.
+- **What k4all changed**: `status.remediations`: object, fix, node, hop,
+  by (approval, auto), what was set (`message`), when (`appliedAt`), phase.
+  **Put back now** (records Applying, Applied or Failed) sets the `restore`
+  annotation to the record id after a confirmation (for a node that is not
+  coming back; a field changed since is left alone).
+- **Headlamp moves**: Headlamp runs one replica. Its pod's node (a list of
+  pods in `headlamp`, `app.kubernetes.io/name=headlamp`, when the user may)
+  gets a note on its card: the page is gone while the pod moves, or for the
+  whole hop when the report has a `PinnedToNode` finding in `headlamp`,
+  with `kubectl get clusterupgrade k4all -w` and `kubectl get events
+  --field-selector involvedObject.name=k4all`. Without the right to list
+  those pods it says so once, above the cards.
+- **Settings → Upgrades** (`/k4all/settings?tab=upgrades`,
+  `spec.upgrades.remediations`): the catalog of operator v0.7.0 as a table
+  constant (the operator publishes none; the plugin is pinned with it): what
+  each fix does, its risk spelled out, a mode (auto, ask, off; left out:
+  ask, and choosing ask removes the entry). `auto` is disabled for the
+  entries the catalog does not allow it, with the reason;
+  `ceph-wait-health` is built in, with no mode. An id the table does not
+  know is shown read-only, "unknown to this addon"; the `UnknownRemediation`
+  condition is a banner. Saved through the settings flow.
+- **Node settings** (3.9): the rollout panel lists
+  `status.nodes.perNode[].blockers` with the same cards; Apply fix and
+  Accept write `spec.nodes.rollout.approvals` at once with `settingsHash` =
+  `status.nodes.settingsHash`, as Pause does; `status.nodes.remediations`
+  as a table (no Put back now: the restore annotation is the
+  ClusterUpgrade's). The parsed advice stays for a rollout without
+  structured blockers.
+- **Drain settings**: `spec.drain.confirmDisruptions` ("ask also for
+  disruptions") in the start review and the upgrade settings.
+
 ## 4. Field mapping
 
 Paths are under `ClusterConfig.spec` unless stated. "Consumer" is what acts
@@ -495,8 +688,8 @@ on the field with k4all-operator v0.4.0.
 | Software emulation | `features.virt.emulation` (`auto`/`true`/`false`) | edit | operator virt hook patches KubeVirt `useEmulation` |
 | Argo CD switch | `features.argocd.enabled` | edit | operator feature gate: argocd chart |
 | OVS secondary networks | `features.ovsCni.enabled` | edit | operator feature gate: multus-cni, ovs-cni |
-| OVS bridge | `features.ovsBridge.enabled` | read-only; edit with operator ≥ v0.7.0 | today: NodeConfig controller creates per-node NNCPs when on, never removes them; Cilium hook adds `ovs-bridge` to devices |
-| CNI | `networking.cni.type` | read-only; edit with operator ≥ v0.7.0 | today: switching would re-create every pod network; kubeadm/firewall set up at install |
+| OVS bridge | `features.ovsBridge.enabled` | read-only; edit with operator ≥ v0.8.0 | today: NodeConfig controller creates per-node NNCPs when on, never removes them; Cilium hook adds `ovs-bridge` to devices |
+| CNI | `networking.cni.type` | read-only; edit with operator ≥ v0.8.0 | today: switching would re-create every pod network; kubeadm/firewall set up at install |
 | Ingress dedicated IP (ingress-nginx) | `ingress.nginx.dedicatedIP` | edit (ingress-nginx releases) | ingress-nginx hook: LoadBalancer on that IP; MetalLB pool |
 | Default IngressClass (ingress-nginx) | `ingress.nginx.isDefault` (always written) | edit (ingress-nginx releases) | ingress-nginx hook: `ingressClassResource.default`, host ports vs LoadBalancer |
 | Traefik dedicated IP | `ingress.traefik.dedicatedIP` | edit (Traefik releases) | Traefik hook: LoadBalancer Service on that IP; MetalLB pool (`DedicatedIPs`, v0.4.0) |
@@ -521,6 +714,17 @@ on the field with k4all-operator v0.4.0.
 | Hangar node agent | `features.virt.hangar.nodeAgent` | edit (≥ v0.6.0) | `hangar-node-agent` component installed unless `false` |
 | Metadata service | `features.virt.metadata.{enabled,scope,tokens.audiences,tokens.expirationSeconds,vendorDataConfigMap}` | edit (≥ v0.6.0) | `k4all-metadata` component (MutatingAdmissionPolicy) |
 | Rook/Ceph | `features.rook.enabled`, `.storage.deviceFilter`, `.smallCluster` | edit (≥ v0.6.0); the inputs read-only once a CephCluster exists | rook gate: rook-ceph, ceph-csi-drivers, cairn; RookHook creates the cluster once |
+| Named devices | `features.rook.storage.nodes[].{name,devices[].name}` | edit (≥ v0.7.0); read-only once a CephCluster exists | RookHook: `storage.nodes` of the CephCluster it creates, `useAllDevices: false` |
+| Ceph CSI image | `features.rook.csi.imageVariant` (absent = Auto) | edit (≥ v0.7.0) | ceph-csi-drivers hook: the image set `rook-ceph/k4all-cephcsi-<tag>`, condition `RookCSIImage` |
+| Ceph metrics | `features.rook.monitoring.{enabled,labels}` | edit (≥ v0.7.0) | RookHook: Rook's monitoring values, the CephCluster's `spec.monitoring` and `spec.labels.monitoring` (owned), PrometheusRule `rook-ceph/k4all-ceph-alerts`; condition `RookMonitoring` |
+| CephFS | `features.rook.filesystem.enabled` | edit (≥ v0.7.0) | RookHook seeds `rook-ceph/cephfs`, StorageClass `ceph-cephfs` once |
+| Crash collector | CephCluster `spec.crashCollector.disable` | write at once (Turn on / off), JSON Patch on the CephCluster | Rook; k4all seeded it once and never owns it |
+| Hangar guest bridge | `features.virt.hangar.guestBridge` | edit (≥ v0.7.0) | `hangar-guest-bridge` component installed unless `false` |
+| NFS storage | `features.nfs.enabled` | edit (≥ v0.7.0) | nfs gate: csi-driver-nfs; the snapshots gate also with nfs; uninstall refused while PVs or VolumeSnapshotContents of `nfs.csi.k8s.io` exist |
+| NFS servers | `features.nfs.classes[].{name,server,share,nfsVersion,mountOptions,subDir,reclaimPolicy,onDelete,mountPermissions,defaultForVMs,cloneStrategy}` | edit (≥ v0.7.0); server and share fixed per entry | NFSHook: one StorageClass and Secret `csi-nfs/<name>-mount-options` per entry, the probe |
+| Probe now | ClusterConfig annotation `k4all.magesgate.com/nfs-probe: <name>[,<name>…]` | write at once, merge patch guarded by resourceVersion | NFSHook starts the probes and removes the annotation |
+| Default storage class | `storage.defaultClass` (absent = TopoLVM) | edit (≥ v0.7.0) | the new default annotated before TopoLVM's goes; topolvm waits while the class does not exist |
+| (status) | ClusterConfig `status.features.nfs.classes[].{storageClass,inSpec,persistentVolumes,persistentVolumesOtherOptions,probe}` | read | the NFS servers table |
 | Node settings | `nodes.kubelet.{maxPods,cpuManagerPolicy,reservedSystemCPUs,topologyManagerPolicy,topologyManagerScope}`, `nodes.hugepages.{1Gi,2Mi}`, `nodes.iommu` | edit (≥ v0.6.0) | node-settings controller: `kube-system/kubelet-config`, kernel arguments, one node at a time |
 | Rollout pause | `nodes.rollout.paused` | write at once (Pause / Resume) | stops before the next node |
 | (status) | ClusterConfig `status.{observedGeneration,lastReconcileTime,features}` | read | applied/stale indicators, feature readiness |
@@ -540,24 +744,29 @@ release's spec version) in one table, `src/model/capabilities.ts`:
 | Capability | Since | Effect in the plugin |
 |---|---|---|
 | `clusterUpgrade` | v0.4.0 (k4all v2.4.0) | explains a missing ClusterUpgrade API (the API itself is detected by discovery) |
-| `cniSwitch` | v0.7.0 | CNI select in Networking, change reviewed as dangerous |
-| `ovsBridgeToggle` | v0.7.0 | OVS bridge switch in Features, change reviewed as dangerous |
+| `cniSwitch` | v0.8.0 | CNI select in Networking, change reviewed as dangerous |
+| `ovsBridgeToggle` | v0.8.0 | OVS bridge switch in Features, change reviewed as dangerous |
 | `virtSettings` | v0.6.0 (k4all v2.7.0) | gates, VM state, node agent, metadata on the Virtualization page |
 | `nodeSettings` | v0.6.0 (k4all v2.7.0) | the Node settings page and its Pause / Resume |
 | `rookStorage` | v0.6.0 (k4all v2.7.0) | the Storage page; Rook in the Overview |
+| `rookOptions` | v0.7.0 (k4all v2.7.2) | named devices, the Ceph CSI image, monitoring and CephFS on the Storage page (3.10) |
+| `guestBridge` | v0.7.0 (k4all v2.7.2) | the guest bridge switch on the Virtualization page (3.8) |
+| `nfs` | v0.7.0 (k4all v2.7.2) | NFS storage, the NFS servers and Probe now, the default StorageClass on the Storage page (3.10); NFS in the Overview |
+| `upgradeReadiness` | v0.7.0 (k4all v2.7.2) | the readiness report, live blockers, records, Check again, approvals, Put back now, `confirmDisruptions`, Settings → Upgrades, the rollout's blockers and approvals (3.11) |
 | `virtUninstallGuard` | v0.5.7 (k4all v2.6.6) | turning Virtualization off is reviewed as "uninstalls once nothing runs on them" (the operator keeps KubeVirt and kubevirt-manager while VMs exist, CDI while DataVolumes or PVCs made by CDI exist); older operators are reviewed as deleting KubeVirt and CDI from under running VMs |
 
 An unknown or unparsable version has no optional capability. Fields that
 turn live carry `liveWith: <capability>` in `fields.ts`; the controls and
 the review texts for them already exist. Enabling them for real therefore
-needs no plugin change, only that operator v0.7.0 implements the switch on
+needs no plugin change, only that operator v0.8.0 implements the switch on
 these same fields (`networking.cni.type`, `features.ovsBridge.enabled`);
 if it chooses other fields or a different flow, the paths in `fields.ts`
 and the consequence texts in `changes.ts` (`LIVE_DANGER`) are the places to
-adjust, before the plugin version pinned with v0.7.0 is released. (Plugin
+adjust, before the plugin version pinned with v0.8.0 is released. (Plugin
 0.1.1 gated them on v0.5.0; v0.5.0, which k4all v2.4.0 pins, does not have
 them, so 0.1.2 gated them on v0.6.0; the k4all v2.7.0 spec moved the CNI
-switch and the OVS bridge removal to v0.7.0, so 0.2.0 gates them there.)
+switch and the OVS bridge removal to v0.7.0, so 0.2.0 gates them there; the
+k4all v2.7.2 decisions moved them to v0.8.0, so 0.3.0 gates them there.)
 The v2.7.0 settings are in CRD fields older operators do not have: with
 them the pages are read-only (and `fieldValidation=Strict` would refuse the
 fields anyway).
@@ -574,8 +783,12 @@ that the operator creates (v0.4.0+).
 | Stop | `spec.targetRelease` removed (and `paused`) | write (confirmed) | stops after the node in progress |
 | Drain timeout, continue on timeout | `spec.drain.{timeoutMinutes,continueOnTimeout}` | write (review) | operator's drain |
 | Upgrade graph | `spec.graphUrl` (empty = default) | write (review) | operator's planner; must match the nodes' graph |
-| Retry | annotation `k4all.magesgate.com/retry` (timestamp) | write (merge patch) | operator retries failed nodes and removes it |
-| (status) | `phase`, `message`, `currentRelease`, `currentReleaseInfo`, `currentHop`, `path[]` (with `startedAt`/`completedAt`), `availableReleases[]` (with `minFrom`, `crio`, `path`), `nodes[]` (with `reason`, `hostPhase`, `startedAt`/`completedAt`), `graphUrl`, `observedGeneration`, `conditions` (`GraphAvailable`, `Progressing`, `Succeeded`, `Failed`) | read | all of 3.2 |
+| Retry | annotation `k4all.magesgate.com/retry` (timestamp) | write (merge patch) | operator retries failed nodes (and, from v0.7.0, a failed restore) and removes it |
+| Ask also for disruptions (v0.7.0) | `spec.drain.confirmDisruptions` | write (review) | a Disrupts finding waits for an answer too |
+| Pre-approve, Apply fix, Accept (v0.7.0) | `spec.approvals[]` (`remediation`, `target`, `node`, `decision`, `release`) | write (start review; one append at once) | operator applies or goes on, for that release only |
+| Check again (v0.7.0) | annotation `k4all.magesgate.com/check-readiness` (timestamp) | write (merge patch) | operator checks every node with dry runs and removes it |
+| Put back now (v0.7.0) | annotation `k4all.magesgate.com/restore` (record id) | write (merge patch) | operator restores the record now and removes it |
+| (status) | `phase`, `message`, `currentRelease`, `currentReleaseInfo`, `currentHop`, `path[]` (with `startedAt`/`completedAt`), `availableReleases[]` (with `minFrom`, `crio`, `path`), `nodes[]` (with `reason`, `hostPhase`, `startedAt`/`completedAt`, from v0.7.0 `blockers`), `graphUrl`, `observedGeneration`, `conditions` (`GraphAvailable`, `Progressing`, `Succeeded`, `Failed`, from v0.7.0 `Blocked`, `RulesInvalid`), from v0.7.0 `readiness`, `remediations` | read | all of 3.2, 3.11 |
 
 ### 4.3 Upgrade logic in the plugin (`src/model/upgrades.ts`)
 
@@ -618,6 +831,12 @@ that the operator creates (v0.4.0+).
     that never end" and "Pods that declare no controller" (docs/upgrades.md);
   - NodeNotReady: not a failure, the upgrade waits for that node to be Ready
     (`kubectl describe node`);
+  - from operator v0.7.0: DrainBlocked (with `blockers`: "cannot be
+    drained", or "the drain is held" while Draining, the list with its
+    fixes; without: the parsed text below), WaitingForApproval (answer
+    each finding, or change the modes), Remediating and Restoring (info),
+    RestoreFailed (the next node does not start; Retry tries the restore
+    again, Put back now forces it);
   - host phase ROLLBACK_REBOOT while it happens; any other Failed node: its
     message, `k4all-upgrade status`, no Retry;
   - the one exception to "never from message texts", for want of a reason
@@ -631,7 +850,8 @@ that the operator creates (v0.4.0+).
     recreate them under a controller), a `kubectl delete pod` per named pod,
     and the docs sections. The Node settings rollout panel shows the same
     advice for DrainBlocked.
-  Retry is offered only for DrainTimeout and Abandoned. A failed plan (Failed
+  Retry is offered only for DrainTimeout and Abandoned (a Failed node) and
+  RestoreFailed (whatever phase the operator gives that node). A failed plan (Failed
   condition reason NoPath, Downgrade or NodeNotReported) shows the message
   with what to do: another target, or Stop.
 - **Writes** are built from the user's intent (start vX with drain options,
@@ -819,14 +1039,18 @@ therefore wrapped in `K4allLive` (`src/api/live.tsx`, logic in
 | All pages | `get,list,watch` on `clusterconfigs`, `releasemanifests`, `nodeconfigs`, `clusterupgrades` (`k4all.magesgate.com`) and core `nodes` |
 | Save settings / overrides | `patch` on `clusterconfigs` |
 | Management, re-apply | `patch` on `releasemanifests` |
-| Start, pause, resume, stop, retry upgrades; upgrade settings | `patch` on `clusterupgrades`, name `k4all` |
+| Start, pause, resume, stop, retry upgrades; upgrade settings; from v0.7.0 Check again, pre-approve, Apply fix, Accept, Put back now | `patch` on `clusterupgrades`, name `k4all` |
+| Settings → Upgrades (remediation modes); the rollout's Apply fix and Accept | `patch` on `clusterconfigs` |
 | Ingresses on the nginx class | `list,watch` on `ingresses` (`networking.k8s.io`); "Switch to traefik": `patch` on `ingresses`, and on `services` for backend-protocol HTTPS |
 | v2.7.0 pages | `list` on `kubevirts` (`kubevirt.io`), `storageclasses`, `storageprofiles` (`cdi.kubevirt.io`), `cephclusters` (`ceph.rook.io`); `get` on the kubevirt-manager leftovers; saving and Pause / Resume: `patch` on `clusterconfigs` |
-| Optional | `list` pods in `k4all-operator-system` (the operator's node, last in the plan), `list` pods and `get` pods/proxy in `hangar-system` (the disks Ceph would take), `get` the ConfigMap `kube-system/kubelet-config` (what a cleared kubelet field goes back to); without them the pages say "unknown" or give the rule |
+| Optional | `list` pods in `k4all-operator-system` (the operator's node, last in the plan), `list` pods and `get` pods/proxy in `hangar-system` (the disks Ceph would take), `get` the ConfigMap `kube-system/kubelet-config` (what a cleared kubelet field goes back to), `list` pods in `headlamp` (the node this page runs on, 3.11); without them the pages say "unknown" or give the rule |
 
 The plugin asks the API server (SelfSubjectAccessReview via
 `getAuthorization('patch')`, with the name `k4all` for the ClusterUpgrade)
 and disables the controls with an explanation instead of failing on click.
+The readiness controls of 0.3.0 (3.11) are not shown at all to a user
+without the right: a viewer sees the report, the blockers and the records,
+and no button of theirs. No read needs a Secret.
 `distribution/rbac.yaml` has `k4all-viewer`, `k4all-editor` and
 `k4all-upgrader` (patch on the ClusterUpgrade `k4all` only; an upgrade
 reboots every node, so it is a role of its own). k4all's default login
@@ -873,7 +1097,7 @@ tagged, if possible).
 | **O-4** | CRD (kubebuilder markers) | `format: ipv4/ipv6` (or CEL) on dedicated IPs; CEL `self == oldSelf` with a message on install-time fields (networks, API endpoint, `ha.*`), not on fields a migration rewrites | the plugin already treats them as read-only; server messages would show up in the dry run |
 | **O-5** | operator status | Set `status.features.ovsBridgeReady` (declared, never written); per-component `observedGeneration` or a ReleaseManifest `status.observedGeneration` | Overview could show a sync in progress |
 | **O-6** | operator `cilium_hook.go` | Enable Cilium's ingress controller when `ingress.cilium.dedicatedIP` is set; today the IP only reaches the MetalLB pool | the field is labelled "added to the MetalLB address pool" |
-| **O-7** | operator v0.7.0 | CNI switch and OVS bridge on/off on the existing fields `networking.cni.type` and `features.ovsBridge.enabled` (the plugin's controls turn on by version, 4.1), with progress in status | read-only with "coming with k4all-operator v0.7.0" |
+| **O-7** | operator v0.8.0 | CNI switch and OVS bridge on/off on the existing fields `networking.cni.type` and `features.ovsBridge.enabled` (the plugin's controls turn on by version, 4.1), with progress in status | read-only with "coming with k4all-operator v0.8.0" |
 | **O-8** | operator v0.6.0 (RookHook) | The seeded `ceph-rbd` StorageProfile lists RWX Block only. KubeVirt 1.9 creates VM state (EFI/TPM) volumes in Filesystem mode and, without a Filesystem entry, asks for RWX Filesystem, which RBD cannot provide: `vmStateStorageClass: ceph-rbd` would leave such VMs Pending. A Filesystem ReadWriteOnce entry in the seeded profile fixes it (KubeVirt then copies the state on migration) | the VM state row warns |
 | **O-10** | operator (ClusterUpgrade API) | A machine-readable reason for a node whose drain is blocked before the cordon (`nodes[].reason`, e.g. `DrainBlocked`, with the kind: budget or pods without a controller). Today the node stays Pending with only `drain.BlockedMessage` as its message; the enum change is an API change | the plugin reads the shared drain's phrases (4.3) |
 | ~~O-9~~ | operator v0.6.0 | Activation rules of v0.6.0 (`engine.FeatureEnabled`, `shouldInstall`), mirrored in `components.ts`: gate `rook` = `features.rook.enabled`; gate `snapshots` (snapshot-controller) = virt or Rook; gate `virtMetadata` (k4all-metadata) = virt and `features.virt.metadata.enabled`; `hangar-node-agent` left out by name when `features.virt.hangar.nodeAgent` is `false`. **Done** (operator feat/270-remainders, feat/270-metadata) | the Components page and the feature cards show these states |
@@ -896,7 +1120,7 @@ tagged, if possible).
 2. **Precondition on `metadata.generation`, not `resourceVersion`**: status
    writes bump resourceVersion every reconcile and would make every save a
    conflict.
-3. **CNI type and OVS bridge are read-only** until operator v0.7.0 (user
+3. **CNI type and OVS bridge are read-only** until operator v0.8.0 (user
    decision: editable from the plugin once the operator supports it), gated
    by the installed operator version (4.1).
 4. **Proxy is read-only**: the cluster resource does not reach the nodes.
@@ -982,6 +1206,12 @@ plugin/
     upgrades.ts                     path (operator's), view, conditions, durations,
                                     node order, drain timer, estimate, guidance by
                                     reason, ClusterUpgrade writes
+    readiness.ts                    operator v0.7.0: the remediation catalog, the
+                                    finding kinds' labels and advice, answers and
+                                    approvals (pre-approve merge, the append), the
+                                    report's view, records, remediation modes
+    drainBlock.ts                   the drain texts, read only without structured
+                                    blockers (an operator before v0.7.0)
     gates.ts, gateTables.ts         KubeVirt gates: tables (generated copy of
                                     Hangar's), the §7.2 merge, state, ownership
                                     from the annotations, setter, checks
@@ -989,6 +1219,9 @@ plugin/
                                     checks, the rollout view, pause
     storage.ts                      Rook view, defaults per node count, disks
                                     Ceph would take, checks
+    nfs.ts                          NFS entries and their form, the CRD rules,
+                                    probe results in words, the nfs-probe
+                                    annotation, the default class, review texts
     virtSettings.ts                 VM state StorageClass and access mode,
                                     metadata service checks
     health.ts                       health headline, banners, node rows
@@ -1000,13 +1233,16 @@ plugin/
                                     data for every route), hooks, writes
   src/api/clusterObjects.ts         KubeVirt CR, StorageClasses, StorageProfiles,
                                     CephClusters, operator pod, agent inventories,
-                                    kubevirt-manager leftovers (polled)
+                                    kubevirt-manager leftovers, Headlamp's pod (polled)
   src/components/                   pages and widgets (MUI + Headlamp)
     settings/editorShell.tsx        the edit session, stale notice, unsaved bar
                                     every settings page shares
     virtualization/, nodes/, storage/  the k4all v2.7.0 pages and their sections
     upgrades/                       Upgrades page, review and settings dialogs,
-                                    progress, release list, Overview card, write flow
+                                    progress, release list, Overview card, write flow;
+                                    readiness.tsx: findings, node cards, Before you
+                                    upgrade, live blockers, What k4all changed
+    settings/UpgradesSection.tsx    Settings → Upgrades (remediation modes)
 ```
 
 ```bash
@@ -1015,7 +1251,32 @@ npm ci
 npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
 ```
 
-Tests: 416 (vitest, jsdom). Plugin 0.2.0 adds model tests for the gates
+Tests: 689 (vitest, jsdom). NFS (0.3.0) adds model tests for the CRD's
+entry rules (names, server and share, mount options, `subDir` variables,
+one default for VMs), the form (defaults written for a new entry, only the
+changed fields on an edit), every probe result and its text, the nfs-probe
+annotation, the skipped-entry and topolvm messages, the default class
+picker, the rows and the removal guard, the review items, the gate and the
+patch; the Probe now write as sent (merge patch, resourceVersion, retry);
+and rendering tests of the switch, the table with the four probe results,
+the dialogs and their checks, Probe now, the picker, a viewer and an older
+operator. Before: 615 (531 before the Rook settings). The upgrade
+readiness of 0.3.0 adds model tests for the
+catalog (auto allowed per entry), a label and advice for every finding kind
+of the seed set and an unknown one, the answers (choices per mode, existing
+approvals by release or settings hash and node), the approval append and
+its creation under a generation test, the pre-approve selection, Approve all
+safe fixes and the merge into `spec.approvals`, the report's view (headline,
+per hop, another release, Headlamp's node), the remediation modes, the
+guidance of the five new node reasons and Retry for RestoreFailed; the
+writes as sent (check-readiness, restore, the approval appends, the
+rollout's approvals); and rendering tests of a finding of every kind,
+Before you upgrade (nothing, Blocks, several hops, Check again), the
+start review's first step, the live blockers (Apply fix, Accept with its
+confirmation), every node reason, What k4all changed (Put back now), the
+page as a viewer and with an older operator, Settings → Upgrades (auto
+disabled, unknown ids, the condition, read-only before v0.7.0) and the
+rollout's blockers. Before: 426. Plugin 0.2.0 added model tests for the gates
 (tables by version, the operator's merge, KubeVirt's on/off rules, owner
 from the annotations, pending, the hot-plug pair, GA refusal), the node
 settings (action classes from the changed fields, the plan and its order,
@@ -1086,7 +1347,7 @@ see DISTRIBUTION.md) with the real ClusterUpgrade controller.
 
 - An app-bar indicator while an upgrade runs (needs a cheap watch).
 - Overrides editor with Monaco and the chart's values schema for completion.
-- CNI switch and OVS bridge once operator v0.7.0 ships (4.1).
+- CNI switch and OVS bridge once operator v0.8.0 ships (4.1).
 - Per-node groups of node settings (the v2.7.0 field names are chosen for
   them), and per-node kernel arguments in the plan from Hangar's inventory.
 - Italian (and other) translations through Headlamp's i18n.
