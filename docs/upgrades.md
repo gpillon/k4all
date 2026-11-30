@@ -896,8 +896,21 @@ joined from a v2.6.0 or later ISO have the file.
   It writes the endpoint kubelet runs with, else CRI-O's socket, and logs
   `kubelet CRI endpoint: wrote /var/lib/kubelet/instance-config.yaml with …
   before kubeadm (…)`.
-- **By hand,** on a node that hit it with the first v2.7.2 build, or after a
-  kubeadm run of your own: as root on the node,
+- **On v2.7.0 and v2.7.1.** Their tool has neither step, and cannot
+  change. A node-settings rollout there runs `kubeadm upgrade node phase
+  kubelet-config` and restarts kubelet, so on a node without the file it
+  leaves kubelet without its runtime until someone repairs it. Before a hop
+  or a change of `spec.nodes`, write the file on each node, as root (it
+  changes nothing where the file names the socket, and needs no restart):
+
+  ```bash
+  f=/var/lib/kubelet/instance-config.yaml
+  grep -qs '^containerRuntimeEndpoint: *"\?unix://' "$f" \
+    || printf 'containerRuntimeEndpoint: "unix:///var/run/crio/crio.sock"\n' > "$f"
+  ```
+
+- **By hand,** on a node that hit it with the first v2.7.2 build, with a node-settings
+  rollout on v2.7.0 or v2.7.1, or after a kubeadm run of your own: as root on the node,
 
   ```bash
   cp -p /var/lib/kubelet/config.yaml /var/lib/kubelet/config.yaml.before-cri-fix
