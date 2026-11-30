@@ -817,7 +817,6 @@ cannot reach the API server.
 
 On the bootstrap node, as root, before the hop:
 
-<!-- TODO(K-16): confirm in VM round 3 -->
 ```bash
 # The API server's endpoint: kubeadm's controlPlaneEndpoint, else the server in admin.conf
 EP=$(kubectl -n kube-system get configmap kubeadm-config -o jsonpath='{.data.ClusterConfiguration}' \
@@ -839,7 +838,9 @@ done
 - The values stay right through the hop: k4all-operator v0.7.0 sets the
   same through the chart (`k8sServiceHost` and `k8sServicePort`,
   k4all-operator#91), and after the bootstrap node's reboot `k4all-upgrade`
-  sets them where they are missing (#172). Nothing to undo.
+  sets them where they are missing (#172). Nothing to undo. At the sync the
+  Cilium agents roll twice (the chart takes the values over, then Cilium
+  1.20.5), cilium-envoy and cilium-operator once.
 - **If the hop already holds** there (the workers' agents log `Kubernetes
   service is not ready`, their pods crash-loop): run the same commands, then
   `sudo k4all-upgrade clear-hold && sudo k4all-upgrade resume` on the
