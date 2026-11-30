@@ -886,6 +886,8 @@ joined from a v2.6.0 or later ISO have the file.
   `<file>.before-cri-fix-<time>`. The journal of `k4all-upgrade-resume`
   says `kubelet CRI endpoint repaired: …`, or a `WARNING: kubelet CRI
   endpoint …` line when it could not; the boot's resume goes on either way.
+  kubelet's own journal shows one failed start at that boot, just before the
+  repair: that is the failure it repairs.
   This runs after the reboot, so the hop into v2.7.2 already has it
   (ADR-0004).
 - **Before kubeadm.** From the tool of v2.7.2 (the hops that start from
