@@ -11,6 +11,7 @@ or reboots, and answers with node-settings-applied once kubelet is Ready.
 """
 
 import json
+import os
 
 import pytest
 import yaml
@@ -314,6 +315,20 @@ def test_max_pods_only_pulls_the_config_and_restarts_kubelet(host):
     assert MESSAGE not in host.annotations
     assert host.record()["applied"] == "h1"
     assert "inflight" not in host.record()
+
+
+def test_the_pull_writes_a_missing_instance_config_before_kubeadm(host):
+    # a node restored from 1.x: kubeadm 1.36's kubelet-config phase would
+    # write an empty CRI endpoint into config.yaml (#185)
+    os.remove(host.path(ku.KUBELET_INSTANCE_CONFIG))
+    seen = []
+    host.after_pull = lambda: seen.append(host.read(ku.KUBELET_INSTANCE_CONFIG)
+                                          if host.exists(ku.KUBELET_INSTANCE_CONFIG)
+                                          else None)
+    host.operator_sets("h1", kubelet={"maxPods": 300})
+    agent(host)
+    assert seen == ['containerRuntimeEndpoint: "unix:///var/run/crio/crio.sock"\n']
+    assert host.annotations[APPLIED] == "h1"
 
 
 def test_an_unchanged_kubelet_config_needs_no_restart(host):

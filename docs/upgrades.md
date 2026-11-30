@@ -220,7 +220,9 @@ Don't unmask it.
    here runs `kubeadm upgrade apply` again, unless it exited 0 in this hop
    and kube-proxy, where kubeadm installed it, runs the new version. The tool
    of v2.7.1 and earlier skips kubeadm once `kubeadm-config` names the
-   version.
+   version. From the tool of v2.7.2 on, kubeadm first gets a
+   `/var/lib/kubelet/instance-config.yaml` where it would write an empty CRI
+   endpoint (see [kubelet's CRI endpoint](#kubelets-cri-endpoint-the-hop-into-v272)).
 5. **Drain and reboot.** Control planes drain themselves; a bootstrap node
    alone in its cluster is not drained. A worker cannot drain itself: it
    waits until someone drains it (see [Multi-node clusters](#multi-node-clusters)).
@@ -246,7 +248,10 @@ Don't unmask it.
    (see [VMs on a single node](#vms-on-a-single-node)).
 6. **Post-boot.** kubelet runs the new version, the node is Ready and the
    apiserver answers. If not, the tool rolls back to the previous image once
-   (`bootc rollback`) and stops in HOLD.
+   (`bootc rollback`) and stops in HOLD. From v2.7.2, before these checks,
+   the tool gives kubelet CRI-O's socket back when a kubeadm left its
+   endpoint empty, and restarts it (see
+   [kubelet's CRI endpoint](#kubelets-cri-endpoint-the-hop-into-v272)).
 7. **Sync.** Only for releases that update cluster components. The
    ReleaseManifest of the new image is applied to the cluster in two steps:
    the operator first, then everything else. A failure here stops in HOLD;
@@ -848,6 +853,66 @@ done
   does not use it. Rebooting the workers also brings the Service back.
 - A single node, and a cluster with more than one control plane, do not
   need it.
+
+### kubelet's CRI endpoint: the hop into v2.7.2
+
+kubeadm 1.36 keeps the node's CRI socket in
+`/var/lib/kubelet/instance-config.yaml`, and patches it into
+`/var/lib/kubelet/config.yaml` each time it writes that file: `kubeadm
+upgrade apply`, `kubeadm upgrade node`, and the node-settings rollout's
+`kubeadm upgrade node phase kubelet-config`. On a node without the file, a
+node restored from 1.x for example, kubeadm makes it from
+`--container-runtime-endpoint` in `/var/lib/kubelet/kubeadm-flags.env`.
+Where that names none, it writes `containerRuntimeEndpoint: ""` into both
+files. At its next start kubelet then looks for containerd's socket
+(`validate CRI v1 runtime API for endpoint
+"unix:///run/containerd/containerd.sock"`) and fails in a loop, while CRI-O
+runs: no static pod starts, and on a single node the API server is down.
+The first v2.7.2 build had this bug on such nodes, and was withdrawn
+([#185](https://github.com/gpillon/k4all/issues/185)). Nodes installed or
+joined from a v2.6.0 or later ISO have the file.
+
+- **After the reboot.** From v2.7.2, `k4all-upgrade resume --boot` checks
+  the endpoint first, at every boot of every node that has taken a hop
+  (`k4all-upgrade-resume.service` runs wherever
+  `/var/lib/k4all/upgrade/state.json` exists), whatever state the hop is in.
+  When kubelet has none (neither in `config.yaml` nor as
+  `--container-runtime-endpoint` in `kubeadm-flags.env`,
+  `/etc/sysconfig/kubelet` or a drop-in of `kubelet.service`) and CRI-O's
+  socket `/run/crio/crio.sock` exists, it writes
+  `unix:///var/run/crio/crio.sock` into `config.yaml`, and into
+  `instance-config.yaml` when that has no endpoint, then restarts kubelet.
+  It copies each file it changes next to it first, as
+  `<file>.before-cri-fix-<time>`. The journal of `k4all-upgrade-resume`
+  says `kubelet CRI endpoint repaired: …`, or a `WARNING: kubelet CRI
+  endpoint …` line when it could not; the boot's resume goes on either way.
+  This runs after the reboot, so the hop into v2.7.2 already has it
+  (ADR-0004).
+- **Before kubeadm.** From the tool of v2.7.2 (the hops that start from
+  v2.7.2, and the node-settings rollout), `k4all-upgrade` writes
+  `instance-config.yaml` where kubeadm would write an empty one: the file is
+  missing and `kubeadm-flags.env` names no endpoint (where it names one,
+  kubeadm moves it into the file itself), or the file's endpoint is empty.
+  It writes the endpoint kubelet runs with, else CRI-O's socket, and logs
+  `kubelet CRI endpoint: wrote /var/lib/kubelet/instance-config.yaml with …
+  before kubeadm (…)`.
+- **By hand,** on a node that hit it with the first v2.7.2 build, or after a
+  kubeadm run of your own: as root on the node,
+
+  ```bash
+  cp -p /var/lib/kubelet/config.yaml /var/lib/kubelet/config.yaml.before-cri-fix
+  cp -p /var/lib/kubelet/instance-config.yaml /var/lib/kubelet/instance-config.yaml.before-cri-fix
+  sed -i 's#^containerRuntimeEndpoint: ""$#containerRuntimeEndpoint: unix:///var/run/crio/crio.sock#' /var/lib/kubelet/config.yaml
+  printf 'containerRuntimeEndpoint: "unix:///var/run/crio/crio.sock"\n' > /var/lib/kubelet/instance-config.yaml
+  systemctl restart kubelet
+  ```
+
+  The API server comes back within a minute, and a hop waiting after its
+  reboot goes on by itself. A node left like this for
+  `postBootTimeoutMinutes` was rolled back, with its old kubelet config, and
+  holds (`rolled back to … after a failed reboot`); its
+  `instance-config.yaml` keeps the empty endpoint, so write it with the
+  `printf` line before the node hops again.
 
 ### The node that runs the operator (from v2.7.0)
 

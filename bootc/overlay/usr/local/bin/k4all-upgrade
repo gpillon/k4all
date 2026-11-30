@@ -1161,6 +1161,206 @@ def kubelet_node_name(host):
     return host.hostname()
 
 
+# =========================================================================
+# The kubelet's container runtime endpoint (#185)
+# =========================================================================
+# kubeadm 1.36 keeps the node's CRI socket in instance-config.yaml
+# (NodeLocalCRISocket, GA) and patches it into config.yaml whenever it
+# writes that: `kubeadm upgrade apply`, `upgrade node` and `upgrade node
+# phase kubelet-config` alike. Where instance-config.yaml is missing, it
+# makes it from --container-runtime-endpoint in kubeadm-flags.env, and
+# where that names none (a node restored from 1.x), it writes
+# `containerRuntimeEndpoint: ""` into both files. After the reboot kubelet
+# takes its default, containerd's socket, and fails in a loop while CRI-O
+# runs: no static pod, no API server.
+KUBELET_INSTANCE_CONFIG = "/var/lib/kubelet/instance-config.yaml"
+KUBEADM_FLAGS_FILE = KUBELET_FLAG_FILES[0]
+KUBELET_DROPIN_DIRS = ("/etc/systemd/system/kubelet.service.d",
+                       "/run/systemd/system/kubelet.service.d",
+                       "/usr/lib/systemd/system/kubelet.service.d")
+CRIO_SOCKET_FILES = ("/run/crio/crio.sock", "/var/run/crio/crio.sock")
+# What kubeadm writes on k4all nodes (criSocket of /etc/k8s-config.yaml).
+CRIO_ENDPOINT = "unix:///var/run/crio/crio.sock"
+CRI_ENDPOINT_KEY = "containerRuntimeEndpoint"
+CRI_BACKUP_SUFFIX = ".before-cri-fix-"
+_CRI_FLAG_RE = re.compile(
+    r"--container-runtime-endpoint(?:=|\s+)[\"']?([^\s\"'-][^\s\"']*)")
+_CRI_ENDPOINT_LINE_RE = re.compile(r"^containerRuntimeEndpoint[ \t]*:.*$", re.M)
+
+
+def kubelet_flag_cri_endpoint(host, paths=None):
+    """(endpoint, file) of the --container-runtime-endpoint that kubelet's
+    command line gets, else (None, None): from kubeadm-flags.env,
+    /etc/sysconfig/kubelet and the drop-ins of kubelet.service, or from
+    ``paths`` only. A flag wins over config.yaml."""
+    if paths is None:
+        paths = list(KUBELET_FLAG_FILES)
+        for directory in KUBELET_DROPIN_DIRS:
+            try:
+                names = sorted(os.listdir(host.path(directory)))
+            except OSError:
+                continue
+            paths += [directory + "/" + name for name in names
+                      if name.endswith(".conf")]
+    for path in paths:
+        try:
+            text = host.read(path) if host.exists(path) else ""
+        except (OSError, UnicodeDecodeError):
+            continue
+        for line in text.splitlines():
+            if line.lstrip().startswith(("#", ";")):
+                continue
+            match = _CRI_FLAG_RE.search(line)
+            if match:
+                return match.group(1), path
+    return None, None
+
+
+def cri_endpoint_in(host, path):
+    """The containerRuntimeEndpoint of a kubelet config file: "" when the
+    key is missing or empty, None when the file is. ValueError when the file
+    is not a YAML mapping."""
+    if not host.exists(path):
+        return None
+    doc = load_yaml_text(host, host.read(path))
+    if doc is None:
+        return ""
+    if not isinstance(doc, dict):
+        raise ValueError("%s is not a YAML mapping" % path)
+    value = doc.get(CRI_ENDPOINT_KEY)
+    return "" if value is None else str(value).strip()
+
+
+def crio_socket(host):
+    """CRI-O's socket when it exists, else None."""
+    return next((p for p in CRIO_SOCKET_FILES if host.exists(p)), None)
+
+
+def with_cri_endpoint(host, text, endpoint):
+    """``text``, a kubelet config in YAML, with its top-level
+    containerRuntimeEndpoint set to ``endpoint`` (that line replaced, or one
+    added at the end) and every other line as it was. ValueError unless the
+    result reads back as the same document with only that field changed."""
+    line = "%s: %s" % (CRI_ENDPOINT_KEY, json.dumps(endpoint))
+    if _CRI_ENDPOINT_LINE_RE.search(text):
+        new = _CRI_ENDPOINT_LINE_RE.sub(lambda _match: line, text)
+    else:
+        new = text + ("\n" if text and not text.endswith("\n") else "") + line + "\n"
+    before = load_yaml_text(host, text)
+    before = {} if before is None else before
+    try:
+        after = load_yaml_text(host, new)
+    except Exception:  # pylint: disable=broad-except
+        after = None    # the edit broke the YAML: a value on the next line
+    if not isinstance(before, dict) or not isinstance(after, dict) \
+            or dict(before, **{CRI_ENDPOINT_KEY: endpoint}) != after:
+        raise ValueError("cannot set %s in place" % CRI_ENDPOINT_KEY)
+    return new
+
+
+def write_cri_endpoint(host, path, endpoint, stamp):
+    """Set ``endpoint`` in the kubelet config file ``path``: in place in
+    config.yaml, while instance-config.yaml gets the one line kubeadm writes
+    there. A file that exists is first copied to
+    <path>.before-cri-fix-<stamp>, and keeps its mode. The backup's path,
+    None when there was no file."""
+    if path == KUBELET_INSTANCE_CONFIG or not host.exists(path):
+        new = "%s: %s\n" % (CRI_ENDPOINT_KEY, json.dumps(endpoint))
+    else:
+        new = with_cri_endpoint(host, host.read(path), endpoint)
+    if not host.exists(path):
+        host.write(path, new)
+        return None
+    backup = path + CRI_BACKUP_SUFFIX + stamp
+    host.copy(path, backup)
+    host.write(path, new, mode=os.stat(host.path(path)).st_mode & 0o7777)
+    return backup
+
+
+def heal_kubelet_cri_endpoint(host):
+    """At boot, before the checks after a hop's reboot wait for kubelet: a
+    kubelet left with no container runtime endpoint by kubeadm (#185) gets
+    CRI-O's socket in config.yaml and instance-config.yaml, and a restart.
+    Nothing changes while kubelet has an endpoint, from config.yaml or a
+    flag, nor when config.yaml or CRI-O's socket is missing. Never fails
+    the resume: a problem is a WARNING. True when it wrote the endpoint."""
+    try:
+        return _heal_kubelet_cri_endpoint(host)
+    except Exception as exc:  # pylint: disable=broad-except
+        host.log("WARNING: kubelet CRI endpoint not repaired: %s" % exc)
+        return False
+
+
+def _heal_kubelet_cri_endpoint(host):
+    if not host.exists(KUBELET_CONFIG):
+        return False
+    if kubelet_flag_cri_endpoint(host)[0] or cri_endpoint_in(host, KUBELET_CONFIG):
+        return False
+    if not crio_socket(host):
+        host.log("WARNING: kubelet CRI endpoint not repaired: %s has no %s, "
+                 "and CRI-O's socket %s is missing"
+                 % (KUBELET_CONFIG, CRI_ENDPOINT_KEY, CRIO_SOCKET_FILES[0]))
+        return False
+    stamp = host.now().strftime("%Y%m%dT%H%M%S")
+    paths = [KUBELET_CONFIG]
+    backups = [write_cri_endpoint(host, KUBELET_CONFIG, CRIO_ENDPOINT, stamp)]
+    if not cri_endpoint_in(host, KUBELET_INSTANCE_CONFIG):
+        # else the next kubeadm patches the empty one into config.yaml again
+        paths.append(KUBELET_INSTANCE_CONFIG)
+        backups.append(write_cri_endpoint(host, KUBELET_INSTANCE_CONFIG,
+                                          CRIO_ENDPOINT, stamp))
+    done = "kubelet CRI endpoint repaired: %s was empty, now %s in %s " \
+        "(backup: %s)" % (CRI_ENDPOINT_KEY, CRIO_ENDPOINT, " and ".join(paths),
+                          ", ".join(b for b in backups if b))
+    got = host.run(["systemctl", "restart", "kubelet"], check=False, timeout=120)
+    if got.returncode != 0:
+        host.log("WARNING: %s, but `systemctl restart kubelet` failed (rc %d): "
+                 "%s" % (done, got.returncode,
+                         short_message(got.stderr or got.stdout)[-300:]))
+    else:
+        host.log("%s; kubelet restarted" % done)
+    return True
+
+
+def instance_config_before_kubeadm(host):
+    """Before `kubeadm upgrade` (a hop's PRE_REBOOT, the node-settings
+    pull), where kubeadm would write an empty endpoint (#185): write
+    instance-config.yaml with the endpoint kubelet runs with, else CRI-O's
+    socket, and kubeadm carries it into config.yaml. That is when the file
+    is missing and kubeadm-flags.env names no --container-runtime-endpoint
+    (kubeadm moves one it names there itself), or when the file's endpoint
+    is empty. Never fails the caller: a problem is a WARNING, and the heal
+    after a hop's reboot is there for it. True when it wrote the file."""
+    try:
+        if host.exists(KUBELET_INSTANCE_CONFIG):
+            if cri_endpoint_in(host, KUBELET_INSTANCE_CONFIG):
+                return False
+            why = "its %s was empty" % CRI_ENDPOINT_KEY
+        else:
+            if kubelet_flag_cri_endpoint(host, [KUBEADM_FLAGS_FILE])[0]:
+                return False
+            why = "it was missing"
+        endpoint = kubelet_flag_cri_endpoint(host)[0] or \
+            cri_endpoint_in(host, KUBELET_CONFIG) or \
+            (CRIO_ENDPOINT if crio_socket(host) else None)
+        if not endpoint:
+            host.log("WARNING: kubelet CRI endpoint: %s not written before "
+                     "kubeadm (%s): kubelet has no endpoint, and CRI-O's "
+                     "socket %s is missing"
+                     % (KUBELET_INSTANCE_CONFIG, why, CRIO_SOCKET_FILES[0]))
+            return False
+        backup = write_cri_endpoint(host, KUBELET_INSTANCE_CONFIG, endpoint,
+                                    host.now().strftime("%Y%m%dT%H%M%S"))
+        host.log("kubelet CRI endpoint: wrote %s with %s before kubeadm (%s%s)"
+                 % (KUBELET_INSTANCE_CONFIG, endpoint, why,
+                    "; backup: %s" % backup if backup else ""))
+        return True
+    except Exception as exc:  # pylint: disable=broad-except
+        host.log("WARNING: kubelet CRI endpoint: cannot write %s before "
+                 "kubeadm: %s" % (KUBELET_INSTANCE_CONFIG, exc))
+        return False
+
+
 def kubectl(host, kubeconfig, args, check=True, input_text=None):
     return host.run(["kubectl", "--kubeconfig", host.path(kubeconfig)] + args,
                     check=check, input_text=input_text)
@@ -2721,6 +2921,8 @@ def _pull_kubelet_config(host, kc, target):
     is put back)."""
     if host.exists(KUBELET_CONFIG):
         host.copy(KUBELET_CONFIG, NODE_SETTINGS_CONFIG_BACKUP)
+    # the same phase as a hop's kubeadm: an empty CRI endpoint otherwise (#185)
+    instance_config_before_kubeadm(host)
     argv = ["kubeadm", "upgrade", "node", "phase", "kubelet-config"]
     got = host.run(argv, check=False, timeout=600)
     if got.returncode != 0:
@@ -3527,6 +3729,8 @@ class Upgrader:
         role = self._role()
         self._run_hooks(current, target, role)
         kubeadm = self.kubeadm_from_staged(target)
+        # kubeadm would write an empty CRI endpoint where it finds none (#185)
+        instance_config_before_kubeadm(host)
         if role == "bootstrap":
             cluster = cluster_kubernetes_version(host, ADMIN_KUBECONFIG)
             if cluster and k8s_minor(cluster) == k8s_minor(target) \
@@ -5480,7 +5684,14 @@ def cmd_resume(host, cfg, args, upgrader):
     the window, or after the k4all-operator gave it up. Run by hand, resume
     gives such a hop one try now, under the rules of whoever owns the plan:
     the timer's (mode auto, the window) or the operator's (upgrade-target
-    still asks for it; else the plan is closed as stale)."""
+    still asks for it; else the plan is closed as stale).
+
+    At boot, first of all, plan or no plan: a kubelet that kubeadm left
+    without a container runtime endpoint gets CRI-O's socket back (#185).
+    The checks after a hop's reboot wait for kubelet, and before the reboot
+    the hop ran with the tool of the release it left (ADR-0004)."""
+    if args.boot:
+        heal_kubelet_cri_endpoint(host)
     state = load_state(host)
     if not _active(state):
         return 0
