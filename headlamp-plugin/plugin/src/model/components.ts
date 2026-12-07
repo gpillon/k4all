@@ -120,6 +120,25 @@ export function uninstallRefusal(status: ComponentStatus | undefined): string | 
     : undefined;
 }
 
+/** The text as a sentence: with a full stop at its end. */
+function sentence(text: string): string {
+  return /[.!?]$/.test(text) ? text : `${text}.`;
+}
+
+/**
+ * Why k4all-operator did not uninstall a component set to Removed, as a
+ * sentence; undefined when it did not refuse. From operator v0.7.1 it
+ * refuses the removal of a component it does not manage (its state stays
+ * Unmanaged, gpillon/k4all-operator#104); from v0.5.7 one whose uninstall
+ * would break what runs on it.
+ */
+export function removalRefusal(
+  row: Pick<ComponentRow, 'management' | 'status'>
+): string | undefined {
+  const refused = row.management === 'Removed' ? uninstallRefusal(row.status) : undefined;
+  return refused === undefined ? undefined : sentence(refused);
+}
+
 /**
  * The start of the message of an installed component whose hook failed
  * (its PostInstall or Sync), e.g. the guest bridge's APIService unavailable
@@ -143,13 +162,22 @@ export interface ComponentNotice {
   kind: 'refused' | 'waiting' | 'queued';
   /** The operator's message after the prefix, as written. */
   text: string;
+  /**
+   * A refusal of a component whose state is Unmanaged: the operator does
+   * not manage it and removes nothing (operator v0.7.1,
+   * gpillon/k4all-operator#104). It waits on a change of its management,
+   * not on what runs on it.
+   */
+  notManaged?: boolean;
 }
 
 /** A refused uninstall or a wait, from the component's status message. */
 export function componentNotice(status: ComponentStatus | undefined): ComponentNotice | undefined {
   const refused = uninstallRefusal(status);
   if (refused !== undefined) {
-    return { kind: 'refused', text: refused };
+    return status?.state === 'Unmanaged'
+      ? { kind: 'refused', text: refused, notManaged: true }
+      : { kind: 'refused', text: refused };
   }
   const message = status?.message;
   if (message?.startsWith(UNINSTALL_QUEUED)) {
@@ -498,7 +526,11 @@ export function buildRows(
   return Object.entries(components)
     .map(([name, spec]) => {
       const status = statuses[name];
-      const activation = activations[name];
+      const refusal = removalRefusal({ management: managementOf(spec), status });
+      // A removal k4all-operator refused: it did not uninstall the component.
+      const activation = refusal
+        ? { ...activations[name], reason: `Removed, but not uninstalled: ${refusal}` }
+        : activations[name];
       const upgrade = activation.active ? upgradeProgress(spec, status?.installedVersion) : null;
       return {
         name,
@@ -600,7 +632,38 @@ export function removalBlockers(row: ComponentRow, config: ClusterConfigSpec): s
   if (row.requiredBy.length > 0) {
     blockers.push(`Required by ${row.requiredBy.join(', ')}.`);
   }
+  const notManaged = notManagedBlocker(row);
+  if (notManaged) {
+    blockers.push(notManaged);
+  }
   return blockers;
+}
+
+/**
+ * Why a component whose state is Unmanaged cannot be set to Removed:
+ * k4all-operator removes nothing it does not manage. From v0.7.1 it refuses
+ * the removal (gpillon/k4all-operator#104); v0.7.0 and older marked the
+ * component Removed and left it running. So the dialog never offers it,
+ * whatever the operator's version.
+ */
+function notManagedBlocker(row: ComponentRow): string | undefined {
+  if (row.status?.state !== 'Unmanaged' || row.management === 'Removed') {
+    return undefined;
+  }
+  if (row.management === 'Unmanaged') {
+    return (
+      'k4all-operator does not manage it (its state is Unmanaged) and uninstalls nothing it ' +
+      'does not manage: switch it to Managed first, then to Removed.'
+    );
+  }
+  // Managed, and still Unmanaged in its state: a static pod whose manifest
+  // the operator did not write (it leaves that manifest alone), or a
+  // component the operator has not installed or adopted yet.
+  return row.spec.type === 'static-pod'
+    ? 'k4all-operator did not write its static pod manifest (its state is Unmanaged) and ' +
+        'removes only what it wrote: delete the manifest on the nodes, then set it to Unmanaged.'
+    : 'k4all-operator does not manage it yet (its state is still Unmanaged): wait until it ' +
+        'installs or adopts it, then set it to Removed.';
 }
 
 /** Helm components accept value overrides; the others ignore them. */

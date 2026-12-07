@@ -140,21 +140,23 @@ export function clusterHealth({ rm, cc, rows, nodes, now }: HealthInput): Health
   }
 
   // Operator v0.5.7+: a component kept installed though it should go
-  // ("uninstall refused: "), v0.6.0: one that waits ("waiting: ").
+  // ("uninstall refused: "), v0.6.0: one that waits ("waiting: "), v0.7.1:
+  // a removal refused because the operator does not manage the component
+  // (state Unmanaged, gpillon/k4all-operator#104), which waits on you.
   // A held group (#96) carries one message on every member: name it once.
   const notices = componentNotices(rm);
   const banner = (
-    kind: 'refused' | 'waiting' | 'queued',
+    id: string,
+    list: typeof notices,
     severity: Banner['severity'],
     title: (names: string) => string,
     tail = ''
   ) => {
-    const list = notices.filter(n => n.kind === kind);
     if (list.length === 0) {
       return;
     }
     banners.push({
-      id: kind,
+      id,
       severity,
       title: title(list.map(n => n.name).join(', ')),
       detail:
@@ -163,14 +165,23 @@ export function clusterHealth({ rm, cc, rows, nodes, now }: HealthInput): Health
           .join('; ') + tail.replace('$', list.length === 1 ? 'it' : 'them'),
     });
   };
+  const of = (kind: 'refused' | 'waiting' | 'queued') => notices.filter(n => n.kind === kind);
   banner(
     'refused',
+    of('refused').filter(n => !n.notManaged),
     'warning',
     names => `k4all-operator keeps ${names} installed`,
     '. It removes $ once that is gone.'
   );
-  banner('queued', 'info', names => `Uninstalling in order: ${names}`);
-  banner('waiting', 'info', names => `Waiting: ${names}`);
+  banner(
+    'removalRefused',
+    of('refused').filter(n => n.notManaged),
+    'warning',
+    names => `k4all-operator does not remove ${names}`,
+    '.'
+  );
+  banner('queued', of('queued'), 'info', names => `Uninstalling in order: ${names}`);
+  banner('waiting', of('waiting'), 'info', names => `Waiting: ${names}`);
 
   // Node settings (operator v0.6.0), from status.nodes.
   const rollout = cc.status?.nodes?.rollout;
