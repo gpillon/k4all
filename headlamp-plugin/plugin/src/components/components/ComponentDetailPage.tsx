@@ -24,13 +24,7 @@ import { useHistory, useParams } from 'react-router-dom';
 import { KUBEVIRT_MANAGER_KEPT, useKubevirtManagerKept } from '../../api/clusterObjects';
 import { K4allData, useK4allData, usePermissions } from '../../api/hooks';
 import { forceResync } from '../../api/k4allApi';
-import {
-  acceptsValues,
-  buildRows,
-  ComponentRow,
-  REMOVED_REASON,
-  UNMANAGED_REASON,
-} from '../../model/components';
+import { acceptsValues, buildRows, ComponentRow, REMOVED_REASON } from '../../model/components';
 import { editorReducer, initialEditorState } from '../../model/editor';
 import { classifyError } from '../../model/errors';
 import { toYaml } from '../../model/textDiff';
@@ -278,8 +272,8 @@ function ComponentDetail({ name, data }: { name: string; data: K4allData }) {
         )}
         {row.management === 'Unmanaged' &&
           !row.activation.notUsed &&
-          (UNMANAGED_REASON[row.name] ? (
-            <Alert severity="info">{UNMANAGED_REASON[row.name]}</Alert>
+          (row.activation.byDesign ? (
+            <Alert severity="info">{row.activation.reason}</Alert>
           ) : (
             <Alert severity="warning">
               k4all-operator does not install, upgrade or remove this component, and k4all releases

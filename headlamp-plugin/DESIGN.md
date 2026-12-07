@@ -304,11 +304,12 @@ keeps while in use; its page checks each kept object on the cluster
 (PriorityClasses vm-standard and vm-preemptible, CRD
 images.kubevirt-manager.io, namespace kubevirt-manager: kept, removed or
 unknown), since the operator only logs it (D25). Needs attention lists failed,
-busy and upgrading components, and Unmanaged ones the cluster uses. kube-vip,
-which the release sets to Unmanaged (k4all#190), is Off with "Not used:
-control plane HA is none" (or keepalived) and is not listed there. With HA
-kube-vip it stays Unmanaged, and its notes and page say why: each control plane
-writes its static pod, at install and at each hop (docs/upgrades.md). A
+busy and upgrading components, and Unmanaged ones the cluster uses, unless the
+release keeps them Unmanaged by design. kube-vip, which the release sets to
+Unmanaged (k4all#190), is Off with "Not used: control plane HA is none" (or
+keepalived). With HA kube-vip it is Unmanaged with an info pill, and its notes
+and page say why: each control plane writes its static pod, at install and at
+each hop (docs/upgrades.md). Neither is listed under Needs attention. A
 sortable, searchable table
 (Headlamp's `Table`): component (with icons for "has overrides" and "re-apply
 requested"), category, state pill (with the operator message as tooltip),

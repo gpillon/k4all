@@ -32,6 +32,11 @@ export interface Activation {
    * Unmanaged, k4all#190).
    */
   notUsed?: boolean;
+  /**
+   * The release sets it Unmanaged by design (UNMANAGED_REASON): an info
+   * pill, never "Needs attention" (kube-vip with HA kube-vip, k4all#190).
+   */
+  byDesign?: boolean;
 }
 
 export const FEATURE_LABEL: Record<Feature, string> = {
@@ -277,10 +282,9 @@ export function componentActivation(
     };
   }
   if (spec.management === 'Unmanaged') {
-    return {
-      active: false,
-      reason: UNMANAGED_REASON[name] ?? 'Unmanaged: the operator leaves it alone.',
-    };
+    return UNMANAGED_REASON[name]
+      ? { active: false, byDesign: true, reason: UNMANAGED_REASON[name] }
+      : { active: false, reason: 'Unmanaged: the operator leaves it alone.' };
   }
   if (spec.management === 'Removed') {
     return {
@@ -468,9 +472,10 @@ export function displayState(
     case 'Removed':
       return { label: 'Removed', tone: 'neutral', busy: false };
     case 'Unmanaged':
-      return activation.notUsed
-        ? { label: 'Off', tone: 'neutral', busy: false }
-        : { label: 'Unmanaged', tone: 'warning', busy: false };
+      if (activation.notUsed) {
+        return { label: 'Off', tone: 'neutral', busy: false };
+      }
+      return { label: 'Unmanaged', tone: activation.byDesign ? 'info' : 'warning', busy: false };
   }
   if (!activation.active) {
     return { label: 'Off', tone: 'neutral', busy: false };
@@ -497,14 +502,15 @@ export interface ComponentRow {
 
 /**
  * Whether the Components page lists the row under "Needs attention": failed,
- * busy, upgrading, or Unmanaged where the cluster uses it.
+ * busy, upgrading, or Unmanaged where the cluster uses it and the release
+ * does not keep it so by design.
  */
 export function needsAttention(row: ComponentRow): boolean {
   return (
     row.state.tone === 'error' ||
     row.state.busy ||
     !!row.upgrade ||
-    (row.management === 'Unmanaged' && !row.activation.notUsed)
+    (row.management === 'Unmanaged' && !row.activation.notUsed && !row.activation.byDesign)
   );
 }
 

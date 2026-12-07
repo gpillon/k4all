@@ -248,15 +248,20 @@ describe('kube-vip, Unmanaged by the release', () => {
     expect(needsAttention(row)).toBe(false);
   });
 
-  it('says why it is Unmanaged with HA kube-vip: the hop writes it', () => {
+  it('is Unmanaged by design with HA kube-vip: says why, needs no attention', () => {
     const row = kubeVip(setIn(calico(), ['cluster', 'ha', 'type'], 'kubevip'));
-    expect(row.state).toEqual({ label: 'Unmanaged', tone: 'warning', busy: false });
-    expect(row.activation).toEqual({ active: false, reason: UNMANAGED_REASON['kube-vip'] });
+    // an info pill, not a warning: the hop writes its static pod
+    expect(row.state).toEqual({ label: 'Unmanaged', tone: 'info', busy: false });
+    expect(row.activation).toEqual({
+      active: false,
+      byDesign: true,
+      reason: UNMANAGED_REASON['kube-vip'],
+    });
     expect(row.activation.reason).toMatch(/^Unmanaged by design: /);
     expect(row.activation.reason).toMatch(/at each hop/);
     expect(row.activation.reason).toMatch(/docs\/upgrades\.md, kube-vip on HA clusters/);
     expect(stateTitle(row)).toBe('lifecycle not managed by operator');
-    expect(needsAttention(row)).toBe(true);
+    expect(needsAttention(row)).toBe(false);
     expect(summarize([row])).toMatchObject({ unmanaged: 1, off: 0 });
   });
 
@@ -276,6 +281,7 @@ describe('kube-vip, Unmanaged by the release', () => {
     };
     const row = buildRows(rm, calico()).find(r => r.name === 'traefik')!;
     expect(row.activation.reason).toBe('Unmanaged: the operator leaves it alone.');
+    expect(row.state).toEqual({ label: 'Unmanaged', tone: 'warning', busy: false });
     expect(needsAttention(row)).toBe(true);
     expect(summarize([row]).unmanaged).toBe(1);
   });
