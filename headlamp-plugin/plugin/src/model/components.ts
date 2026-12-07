@@ -26,6 +26,12 @@ export interface Activation {
   feature?: Feature;
   /** Any of these features turns it on (the snapshot controller: virt, Rook or NFS). */
   anyOf?: Feature[];
+  /**
+   * The cluster's settings leave it out whatever its management: Off, never
+   * Unmanaged (kube-vip without HA kube-vip, which the release sets to
+   * Unmanaged, k4all#190).
+   */
+  notUsed?: boolean;
 }
 
 export const FEATURE_LABEL: Record<Feature, string> = {
@@ -96,6 +102,19 @@ export const REMOVED_REASON: Record<string, string> = {
     'PriorityClasses vm-standard and vm-preemptible while VMs or pods name them, the image ' +
     'catalog CRD images.kubevirt-manager.io while it holds images, and the namespace ' +
     'kubevirt-manager while your objects are in it. VMs are untouched.',
+};
+
+/**
+ * Why a component the release sets to Unmanaged is left to something else, in
+ * place of the operator's "lifecycle not managed by operator".
+ */
+export const UNMANAGED_REASON: Record<string, string> = {
+  // k4all-release.yaml, from v2.4.0: the operator's static-pod type writes the
+  // image alone, without kube-vip's settings, and the API VIP goes away.
+  'kube-vip':
+    "Unmanaged by design: each control plane writes kube-vip's static pod with its " +
+    'settings, at install and at each hop; k4all releases keep it Unmanaged ' +
+    '(docs/upgrades.md, kube-vip on HA clusters).',
 };
 
 /**
@@ -248,8 +267,20 @@ export function componentActivation(
   spec: ComponentSpec,
   config: ClusterConfigSpec
 ): Activation {
+  // Before the management: the release sets kube-vip to Unmanaged, also on
+  // the clusters that do not use it (k4all#190).
+  if (name === 'kube-vip' && config.cluster?.ha?.type !== 'kubevip') {
+    return {
+      active: false,
+      notUsed: true,
+      reason: `Not used: control plane HA is ${config.cluster?.ha?.type || 'none'}.`,
+    };
+  }
   if (spec.management === 'Unmanaged') {
-    return { active: false, reason: 'Unmanaged: the operator leaves it alone.' };
+    return {
+      active: false,
+      reason: UNMANAGED_REASON[name] ?? 'Unmanaged: the operator leaves it alone.',
+    };
   }
   if (spec.management === 'Removed') {
     return {
@@ -268,13 +299,6 @@ export function componentActivation(
       return cni === 'cilium'
         ? { active: true }
         : { active: false, reason: `Not used: the CNI is ${cni || 'unset'}.` };
-    case 'kube-vip':
-      return config.cluster?.ha?.type === 'kubevip'
-        ? { active: true }
-        : {
-            active: false,
-            reason: `Not used: control plane HA is ${config.cluster?.ha?.type || 'none'}.`,
-          };
     case 'metallb': {
       if (cni === 'cilium' && dedicatedIPs(config).length === 0) {
         return {
@@ -444,7 +468,9 @@ export function displayState(
     case 'Removed':
       return { label: 'Removed', tone: 'neutral', busy: false };
     case 'Unmanaged':
-      return { label: 'Unmanaged', tone: 'warning', busy: false };
+      return activation.notUsed
+        ? { label: 'Off', tone: 'neutral', busy: false }
+        : { label: 'Unmanaged', tone: 'warning', busy: false };
   }
   if (!activation.active) {
     return { label: 'Off', tone: 'neutral', busy: false };
@@ -467,6 +493,26 @@ export interface ComponentRow {
   hasOverride: boolean;
   /** A force-resync for this component (or "all") is pending. */
   resyncPending: boolean;
+}
+
+/**
+ * Whether the Components page lists the row under "Needs attention": failed,
+ * busy, upgrading, or Unmanaged where the cluster uses it.
+ */
+export function needsAttention(row: ComponentRow): boolean {
+  return (
+    row.state.tone === 'error' ||
+    row.state.busy ||
+    !!row.upgrade ||
+    (row.management === 'Unmanaged' && !row.activation.notUsed)
+  );
+}
+
+/** The tooltip of a row's state: the operator's message, unless the component is not used. */
+export function stateTitle(row: ComponentRow): string | undefined {
+  return row.activation.notUsed
+    ? row.activation.reason
+    : row.status?.message || row.activation.reason;
 }
 
 export function managementOf(spec: ComponentSpec): ComponentRow['management'] {
@@ -563,7 +609,7 @@ export function summarize(rows: ComponentRow[]): Summary {
     if (row.state.busy) {
       s.busy++;
     }
-    if (row.management === 'Unmanaged') {
+    if (row.management === 'Unmanaged' && !row.activation.notUsed) {
       s.unmanaged++;
     } else if (!row.activation.active) {
       s.off++;

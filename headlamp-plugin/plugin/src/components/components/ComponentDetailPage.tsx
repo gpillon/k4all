@@ -24,7 +24,13 @@ import { useHistory, useParams } from 'react-router-dom';
 import { KUBEVIRT_MANAGER_KEPT, useKubevirtManagerKept } from '../../api/clusterObjects';
 import { K4allData, useK4allData, usePermissions } from '../../api/hooks';
 import { forceResync } from '../../api/k4allApi';
-import { acceptsValues, buildRows, ComponentRow, REMOVED_REASON } from '../../model/components';
+import {
+  acceptsValues,
+  buildRows,
+  ComponentRow,
+  REMOVED_REASON,
+  UNMANAGED_REASON,
+} from '../../model/components';
 import { editorReducer, initialEditorState } from '../../model/editor';
 import { classifyError } from '../../model/errors';
 import { toYaml } from '../../model/textDiff';
@@ -250,7 +256,7 @@ function ComponentDetail({ name, data }: { name: string; data: K4allData }) {
             </Box>
           </Alert>
         )}
-        {!row.activation.active && row.management === 'Managed' && (
+        {!row.activation.active && (row.management === 'Managed' || row.activation.notUsed) && (
           <Alert
             severity="info"
             action={
@@ -270,13 +276,17 @@ function ComponentDetail({ name, data }: { name: string; data: K4allData }) {
             {row.activation.reason}
           </Alert>
         )}
-        {row.management === 'Unmanaged' && (
-          <Alert severity="warning">
-            k4all-operator does not install, upgrade or remove this component, and k4all releases
-            keep it Unmanaged on upgrade. Set it back to Managed to receive the release version
-            again.
-          </Alert>
-        )}
+        {row.management === 'Unmanaged' &&
+          !row.activation.notUsed &&
+          (UNMANAGED_REASON[row.name] ? (
+            <Alert severity="info">{UNMANAGED_REASON[row.name]}</Alert>
+          ) : (
+            <Alert severity="warning">
+              k4all-operator does not install, upgrade or remove this component, and k4all releases
+              keep it Unmanaged on upgrade. Set it back to Managed to receive the release version
+              again.
+            </Alert>
+          ))}
         {row.management === 'Removed' && (
           <Alert severity="warning">
             {REMOVED_REASON[row.name] ??
