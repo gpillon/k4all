@@ -641,7 +641,10 @@ spec:
         # k4all v2.7.2: the k4all addon 0.3.0 (Before you upgrade, NFS, the
         # Rook settings, the guest bridge switch), Hangar 0.2.0 (the Guest
         # and Files tabs, published ports, the console resize) and Cairn
-        # 0.1.2.
+        # 0.1.2. k4all v2.7.3: Hangar 0.3.0 (the remote desktop console,
+        # Windows' Remote Desktop turned on from Hangar, disk move fixes);
+        # its plugin folder holds the remote desktop client (IronRDP, about
+        # 5 MB), so its emptyDir takes 32Mi.
         initContainers:
           - name: k4all-plugin
             image: ghcr.io/gpillon/k4all-headlamp-plugin:0.3.0
@@ -671,7 +674,7 @@ spec:
               - name: k4all-plugin
                 mountPath: /k4all-plugin
           - name: hangar-plugin
-            image: ghcr.io/kalik1/hangar-headlamp-plugin:0.2.0
+            image: ghcr.io/kalik1/hangar-headlamp-plugin:0.3.0
             imagePullPolicy: IfNotPresent
             command:
               - sh
@@ -730,7 +733,7 @@ spec:
               sizeLimit: 16Mi
           - name: hangar-plugin
             emptyDir:
-              sizeLimit: 16Mi
+              sizeLimit: 32Mi
           - name: cairn-plugin
             emptyDir:
               sizeLimit: 16Mi
@@ -870,9 +873,13 @@ spec:
     # create (only create) the Secret of a VM's long cloud-init user data,
     # and the new hangar-guest-admin gives the files inside VMs
     # (guestfiles), bound on its own.
+    # v0.3.0 (k4all v2.7.3): hangar-viewer also asks whether a VM answers
+    # remote desktop (rdpprobe), hangar-vm-operator opens remote desktops
+    # (rdp), and hangar-guest-admin turns on Windows' Remote Desktop
+    # (guestsetup); the aggregated roles keep their empty rules.
     hangar:
       type: manifest
-      version: "v0.2.0"
+      version: "v0.3.0"
       source: "https://github.com/kalik1/hangar/releases/download/{{ version }}/hangar-cluster.yaml"
       featureGate: virt
       dependsOn:
@@ -896,9 +903,10 @@ spec:
     # keeps the operator away from it. Its removal leaves the VMs and the
     # devices already bound as they are. v0.2.0 (k4all v2.7.2): it also
     # reports whether firewalld runs on the node (published host ports).
+    # v0.3.0 (k4all v2.7.3): the same file as v0.2.0.
     hangar-node-agent:
       type: manifest
-      version: "v0.2.0"   # same tag as hangar
+      version: "v0.3.0"   # same tag as hangar
       source: "https://github.com/kalik1/hangar/releases/download/{{ version }}/hangar-node-agent.yaml"
       featureGate: virt
       dependsOn:
@@ -932,9 +940,16 @@ spec:
     # operator before it applies this component (ADR-0005). Do not apply
     # this manifest by hand to a cluster whose operator is older than
     # v0.7.0.
+    # v0.3.0 (k4all v2.7.3): the remote desktop console. Any bridge pod
+    # tunnels a session (the subresource rdp) to the VM's RDP port over the
+    # cluster network, and rdpprobe asks whether the VM answers; the
+    # bridge also reads VirtualMachines (their remote desktop settings).
+    # The FlowSchema and PriorityLevelConfiguration hangar-remote-desktop
+    # give the sessions, which each hold an API server seat for their
+    # whole life, a priority level of their own.
     hangar-guest-bridge:
       type: manifest
-      version: "v0.2.0"   # same tag as hangar
+      version: "v0.3.0"   # same tag as hangar
       source: "https://github.com/kalik1/hangar/releases/download/{{ version }}/hangar-guest-bridge.yaml"
       featureGate: virt
       dependsOn:
