@@ -103,6 +103,16 @@ describe('operator capabilities', () => {
     );
   });
 
+  it('retries one failed fix by its record from v0.7.1 (k4all v2.7.3)', () => {
+    // gpillon/k4all-operator#100: v0.7.0 has only the wide retry annotation
+    expect(capabilitiesOf('v0.7.0').retryRemediation).toBe(false);
+    expect(capabilitiesOf('v0.7.1-rc.1').retryRemediation).toBe(true);
+    expect(capabilitiesOf('v0.7.1').retryRemediation).toBe(true);
+    expect(capabilityNote('retryRemediation')).toBe(
+      'coming with k4all-operator v0.7.1 (k4all v2.7.3)'
+    );
+  });
+
   it('names the operator (and k4all release) that brings a capability', () => {
     expect(capabilityNote('cniSwitch')).toBe('coming with k4all-operator v0.8.0');
     expect(capabilityNote('clusterUpgrade')).toBe(

@@ -1210,7 +1210,14 @@ one's Event is recorded too.
   Accept lets the node go without it;
   `kubectl annotate clusterupgrade k4all k4all.magesgate.com/retry=now --overwrite`
   applies it again, and an approval of another option of the same finding
-  applies that one instead (k4all-operator#96).
+  applies that one instead (k4all-operator#96). From k4all v2.7.3
+  (k4all-operator v0.7.1),
+  `kubectl annotate clusterupgrade k4all k4all.magesgate.com/retry-remediation=<record id> --overwrite`
+  applies that fix only (ids comma-separated; the addon's **Retry** on the
+  fix's card sends it), and no retry applies again a fix answered otherwise:
+  an Accept, or another option of its finding approved (k4all-operator#100).
+  A fix retried while another failed fix holds its node waits until that one
+  is answered (k4all-operator#110).
 - **Put back.** Once the node is done with the hop (Ready, uncordoned, on the
   release), each value k4all set that still has k4all's value gets the saved
   one back. A value someone changed since is left alone, and the record ends

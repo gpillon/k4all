@@ -16,6 +16,7 @@ import {
   acceptFailedAnswer,
   addApprovalOps,
   AnyApproval,
+  cardRetry,
   catalogEntry,
   countsFor,
   existingApproval,
@@ -34,7 +35,10 @@ import {
   REMEDIATION_CATALOG,
   remediationAction,
   replaceApprovalOps,
+  retryCaption,
   retryPending,
+  retryRecord,
+  retryRecordIds,
   safeSelection,
   selectionAnswers,
   shownOptions,
@@ -42,6 +46,7 @@ import {
   standingApprovals,
   upgradeBinding,
   withRemediationMode,
+  withRetryRecordId,
 } from './readiness';
 import { ClusterUpgradeObject, Finding, RemediationApproval } from './types';
 
@@ -761,5 +766,115 @@ describe('another fix instead of a failed one', () => {
       { op: 'remove', path: '/spec/nodes/rollout/approvals/0' },
       { op: 'add', path: '/spec/nodes/rollout/approvals/-', value: next },
     ]);
+  });
+});
+
+// Operator v0.7.1: Retry on a failed-fix card retries that record only, with
+// the annotation k4all.magesgate.com/retry-remediation (gpillon/k4all-operator#100).
+describe('Retry on one failed fix', () => {
+  const DEPLOYMENT = remediationFailedFinding().object;
+  const fix = { remediation: 'pdb-scale-up', target: DEPLOYMENT };
+  const records = () => clusterUpgradeFixFailed().status!.remediations!;
+  const failed = () => records().find(r => r.id === 'rm-5be03c')!;
+
+  it("finds the card's record: its fix and target, its node, Failed, in the hop under way", () => {
+    expect(retryRecord(records(), fix, 'cp-2', 'v2.5.0')?.id).toBe('rm-5be03c');
+    // each part counts
+    const other = (changes: object) => ({ ...fix, ...changes });
+    expect(
+      retryRecord(records(), other({ remediation: 'pdb-relax-for-node' }), 'cp-2', 'v2.5.0')
+    ).toBeUndefined();
+    for (const target of [
+      { ...DEPLOYMENT, name: 'api' },
+      { ...DEPLOYMENT, namespace: 'other' },
+      { ...DEPLOYMENT, kind: 'StatefulSet' },
+      { ...DEPLOYMENT, group: undefined },
+    ]) {
+      expect(retryRecord(records(), other({ target }), 'cp-2', 'v2.5.0')).toBeUndefined();
+    }
+    expect(retryRecord(records(), fix, 'cp-3', 'v2.5.0')).toBeUndefined();
+    expect(retryRecord(records(), fix, 'cp-2', 'v2.6.0')).toBeUndefined(); // another hop's
+    expect(retryRecord(records(), fix, 'cp-2', undefined)).toBeUndefined(); // no hop under way
+    for (const phase of ['Applying', 'Applied', 'Restored', 'Superseded']) {
+      expect(retryRecord([{ ...failed(), phase }], fix, 'cp-2', 'v2.5.0')).toBeUndefined();
+    }
+    expect(retryRecord(undefined, fix, 'cp-2', 'v2.5.0')).toBeUndefined();
+  });
+
+  it('matches a target of the core group, with or without its empty group', () => {
+    const pod = { kind: 'Pod', namespace: 'db', name: 'app-pg-1' };
+    const record = { ...failed(), id: 'rm-pod', target: { group: '', ...pod } };
+    expect(retryRecord([record], { ...fix, target: pod }, 'cp-2', 'v2.5.0')?.id).toBe('rm-pod');
+    const bare = { ...failed(), id: 'rm-bare', target: pod };
+    expect(
+      retryRecord([bare], { ...fix, target: { group: '', ...pod } }, 'cp-2', 'v2.5.0')?.id
+    ).toBe('rm-bare');
+  });
+
+  it('reads the ids as the operator does: comma-separated, blanks ignored', () => {
+    expect(retryRecordIds(undefined)).toEqual([]);
+    expect(retryRecordIds('')).toEqual([]);
+    expect(retryRecordIds(' rm-1, ,rm-2 ,')).toEqual(['rm-1', 'rm-2']);
+  });
+
+  it('adds an id after the ones still there, once', () => {
+    expect(withRetryRecordId(undefined, 'rm-1')).toBe('rm-1');
+    expect(withRetryRecordId(' ', 'rm-1')).toBe('rm-1');
+    expect(withRetryRecordId('rm-1', 'rm-2')).toBe('rm-1,rm-2');
+    expect(withRetryRecordId(' rm-1, ,rm-2', 'rm-3')).toBe('rm-1,rm-2,rm-3');
+    expect(withRetryRecordId('rm-1,rm-2', 'rm-1')).toBe('rm-1,rm-2');
+  });
+
+  describe('cardRetry', () => {
+    it('with retryRemediation: the record, "retry asked" while the annotation names it', () => {
+      const cu = clusterUpgradeFixFailed();
+      expect(cardRetry(cu, fix, 'cp-2', true)).toEqual({
+        kind: 'record',
+        id: 'rm-5be03c',
+        pending: false,
+      });
+      cu.metadata.annotations = { 'k4all.magesgate.com/retry-remediation': 'rm-4c1f9a' };
+      expect(cardRetry(cu, fix, 'cp-2', true)).toMatchObject({ kind: 'record', pending: false });
+      cu.metadata.annotations = { 'k4all.magesgate.com/retry-remediation': 'rm-4c1f9a, rm-5be03c' };
+      expect(cardRetry(cu, fix, 'cp-2', true)).toMatchObject({ kind: 'record', pending: true });
+      // the wide retry is not this record's
+      cu.metadata.annotations = { 'k4all.magesgate.com/retry': '2026-11-17T10:05:00.000Z' };
+      expect(cardRetry(cu, fix, 'cp-2', true)).toMatchObject({ kind: 'record', pending: false });
+    });
+
+    it('with retryRemediation and no record: no Retry, never the wide one', () => {
+      const cu = clusterUpgradeFixFailed();
+      cu.status!.currentHop = 'v2.6.0';
+      expect(cardRetry(cu, fix, 'cp-2', true)).toEqual({ kind: 'none' });
+      cu.status!.currentHop = 'v2.5.0';
+      cu.status!.remediations = [];
+      expect(cardRetry(cu, fix, 'cp-2', true)).toEqual({ kind: 'none' });
+    });
+
+    it('says what each Retry does, as the operator that reads it behaves', () => {
+      const record = retryCaption({ kind: 'record', id: 'rm-5be03c', pending: false });
+      expect(record).toMatch(/^Retry applies this fix again, and only this one\./);
+      // gpillon/k4all-operator#110: a fix retried on a node held by another failed fix waits
+      expect(record).toMatch(/If another fix of this node failed too, this one waits/);
+      expect(record).toMatch(/A fix you accepted, .* is not applied again: withdraw that answer/);
+      expect(retryCaption({ kind: 'wide', pending: false })).toMatch(
+        /it also retries a node whose drain failed/
+      );
+      expect(retryCaption({ kind: 'none' })).toMatch(/^No Retry: /);
+      expect(retryCaption(undefined)).toMatch(/^The node-settings rollout has no retry/);
+    });
+
+    it('without it (operator v0.7.0): the wide retry, as before', () => {
+      const cu = clusterUpgradeFixFailed();
+      expect(cardRetry(cu, fix, 'cp-2', false)).toEqual({ kind: 'wide', pending: false });
+      // v0.7.0 ignores the record's annotation
+      cu.metadata.annotations = { 'k4all.magesgate.com/retry-remediation': 'rm-5be03c' };
+      expect(cardRetry(cu, fix, 'cp-2', false)).toEqual({ kind: 'wide', pending: false });
+      cu.metadata.annotations = { 'k4all.magesgate.com/retry': '2026-11-17T10:05:00.000Z' };
+      expect(cardRetry(cu, fix, 'cp-2', false)).toEqual({ kind: 'wide', pending: true });
+      // with no record too: v0.7.0's retry drops every failed record of the node
+      cu.status!.remediations = [];
+      expect(cardRetry(cu, fix, 'cp-2', false)).toMatchObject({ kind: 'wide' });
+    });
   });
 });

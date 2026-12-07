@@ -35,6 +35,7 @@ import {
   RemediationOption,
   RemediationRecordStatus,
   RETRY_ANNOTATION,
+  RETRY_REMEDIATION_ANNOTATION,
 } from './types';
 import type { Command } from './upgrades';
 
@@ -985,6 +986,114 @@ export function failedFix(
     answered,
     others: answered ? findingChoices(answered).fixes.filter(o => !sameFix(o, fix)) : [],
   };
+}
+
+// ------------------------------------------------- Retry of one failed fix
+
+/**
+ * The record a failed-fix card's Retry names (operator v0.7.1): the card's
+ * fix and target on its node, Failed, in the hop under way; undefined
+ * without one. Its id is a hash of fix, target, node and hop, so at most one
+ * record matches.
+ */
+export function retryRecord(
+  records: RemediationRecordStatus[] | undefined,
+  fix: FixRef,
+  node: string,
+  currentHop: string | undefined
+): RemediationRecordStatus | undefined {
+  if (!currentHop) {
+    return undefined;
+  }
+  return (records ?? []).find(
+    r => r.phase === 'Failed' && r.node === node && r.hop === currentHop && sameFix(r, fix)
+  );
+}
+
+/** The ids of the retry-remediation annotation, as the operator reads them: comma-separated, blanks ignored. */
+export function retryRecordIds(value: string | undefined): string[] {
+  return (value ?? '')
+    .split(',')
+    .map(id => id.trim())
+    .filter(id => id !== '');
+}
+
+/** The annotation's value with id added, after the ids still there (another card's retry not read yet). */
+export function withRetryRecordId(value: string | undefined, id: string): string {
+  const ids = retryRecordIds(value);
+  return (ids.includes(id) ? ids : [...ids, id]).join(',');
+}
+
+/**
+ * What Retry on a failed-fix card of the ClusterUpgrade does:
+ * - record (operator v0.7.1, perRecord): the retry-remediation annotation
+ *   with the record's id, that fix only; pending while the annotation names it;
+ * - wide (an older operator): the retry annotation, which applies every
+ *   failed fix of the node again; pending while it is there;
+ * - none: perRecord, but no record of this fix in the hop under way. No
+ *   Retry then, never the wide one, which would re-apply the node's other
+ *   fixes (gpillon/k4all-operator#100).
+ */
+export type CardRetry =
+  | { kind: 'record'; id: string; pending: boolean }
+  | { kind: 'wide'; pending: boolean }
+  | { kind: 'none' };
+
+export function cardRetry(
+  cu: Pick<ClusterUpgradeObject, 'metadata' | 'status'>,
+  fix: FixRef,
+  node: string,
+  perRecord: boolean
+): CardRetry {
+  if (!perRecord) {
+    return { kind: 'wide', pending: retryPending(cu) };
+  }
+  const record = retryRecord(cu.status?.remediations, fix, node, cu.status?.currentHop);
+  if (!record) {
+    return { kind: 'none' };
+  }
+  const asked = retryRecordIds(cu.metadata.annotations?.[RETRY_REMEDIATION_ANNOTATION]);
+  return { kind: 'record', id: record.id, pending: asked.includes(record.id) };
+}
+
+/**
+ * What a failed-fix card says of its Retry, as the operator that reads it
+ * behaves; retry undefined: the node-settings rollout, which has none.
+ * Operator v0.7.1 retries the record only; a fix retried while another
+ * failed fix holds its node waits for that one (gpillon/k4all-operator#110),
+ * and a fix answered otherwise (an Accept, another option approved) is not
+ * applied again (gpillon/k4all-operator#100).
+ */
+export function retryCaption(retry: CardRetry | undefined): string {
+  switch (retry?.kind) {
+    case undefined:
+      return 'The node-settings rollout has no retry: accept, or approve another fix.';
+    case 'record':
+      return (
+        'Retry applies this fix again, and only this one. If another fix of this node failed ' +
+        'too, this one waits until that one is answered. A fix you accepted, or whose finding ' +
+        'has another option approved, is not applied again: withdraw that answer first.'
+      );
+    case 'wide':
+      return (
+        'Retry applies it again (the retry annotation on the ClusterUpgrade; it also retries ' +
+        'a node whose drain failed).'
+      );
+    case 'none':
+      return (
+        'No Retry: k4all-operator lists no failed record of this fix in the hop under way. ' +
+        'Accept, or approve another fix.'
+      );
+  }
+}
+
+/** The tooltip of "retry asked" on a failed-fix card. */
+export function retryPendingTitle(retry: CardRetry): string {
+  return retry.kind === 'record'
+    ? 'The retry-remediation annotation names this fix: k4all-operator applies it again at ' +
+        'its next reconcile, then removes the annotation.'
+    : 'The retry annotation is set: k4all-operator applies the fix again at its next ' +
+        'reconcile, then removes it.';
 }
 
 /** Accept of a failed fix: the node goes on without it (the operator accepts any option of the finding it answered). */

@@ -16,6 +16,7 @@ import {
   requestNfsProbe,
   restoreRemediation,
   retryClusterUpgrade,
+  retryRemediation,
   setNodeRolloutPaused,
 } from './k4allApi';
 
@@ -313,5 +314,78 @@ describe('Probe now (the nfs-probe annotation, operator v0.7.0)', () => {
     expect(patches).toBe(3);
     patches = -10;
     await expect(requestNfsProbe('k4all-cluster-config', 'nas')).rejects.toThrow(/Conflict/);
+  });
+});
+
+// Operator v0.7.1: Retry on one failed fix (gpillon/k4all-operator#100).
+describe('the retry of one remediation record', () => {
+  beforeEach(() => request.mockReset());
+
+  const KEY = 'k4all.magesgate.com/retry-remediation';
+  const cu = (resourceVersion: string, value?: string) => ({
+    metadata: {
+      name: 'k4all',
+      resourceVersion,
+      annotations: value === undefined ? { other: 'kept' } : { other: 'kept', [KEY]: value },
+    },
+  });
+  const init = (i: number) => request.mock.calls[i][1] as RequestInit;
+
+  it('sets the record id with a merge patch on that annotation, on the object it read', async () => {
+    request.mockResolvedValueOnce(cu('41')).mockResolvedValueOnce({});
+    await retryRemediation('rm-5be03c');
+    expect(request.mock.calls[0][0]).toBe(
+      '/apis/k4all.magesgate.com/v1alpha1/clusterupgrades/k4all'
+    );
+    expect(request.mock.calls[0][1]).toBeUndefined(); // a GET
+    expect(request.mock.calls[1][0]).toMatch(
+      /clusterupgrades\/k4all\?fieldManager=k4all-headlamp&fieldValidation=Strict$/
+    );
+    expect(init(1).method).toBe('PATCH');
+    expect((init(1).headers as Record<string, string>)['Content-Type']).toBe(
+      'application/merge-patch+json'
+    );
+    // the resourceVersion: a reconcile that removed the annotation in between is not undone
+    expect(JSON.parse(init(1).body as string)).toEqual({
+      metadata: { resourceVersion: '41', annotations: { [KEY]: 'rm-5be03c' } },
+    });
+  });
+
+  it("keeps the ids of another card's retry the operator has not read yet", async () => {
+    request.mockResolvedValueOnce(cu('41', 'rm-4c1f9a')).mockResolvedValueOnce({});
+    await retryRemediation('rm-5be03c');
+    expect(JSON.parse(init(1).body as string).metadata.annotations).toEqual({
+      [KEY]: 'rm-4c1f9a,rm-5be03c',
+    });
+  });
+
+  it('sends nothing when the annotation names the record already', async () => {
+    request.mockResolvedValueOnce(cu('41', 'rm-4c1f9a, rm-5be03c'));
+    await retryRemediation('rm-5be03c');
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the object again after a conflict, at most three times', async () => {
+    const conflict = Object.assign(new Error('the object has been modified'), { status: 409 });
+    request
+      .mockResolvedValueOnce(cu('41', 'rm-4c1f9a'))
+      .mockRejectedValueOnce(conflict)
+      .mockResolvedValueOnce(cu('42'))
+      .mockResolvedValueOnce({});
+    await retryRemediation('rm-5be03c');
+    // the operator read and removed rm-4c1f9a meanwhile: it is not set again
+    expect(JSON.parse(init(3).body as string)).toEqual({
+      metadata: { resourceVersion: '42', annotations: { [KEY]: 'rm-5be03c' } },
+    });
+    request
+      .mockReset()
+      .mockResolvedValueOnce(cu('41'))
+      .mockRejectedValueOnce(conflict)
+      .mockResolvedValueOnce(cu('42'))
+      .mockRejectedValueOnce(conflict)
+      .mockResolvedValueOnce(cu('43'))
+      .mockRejectedValueOnce(conflict);
+    await expect(retryRemediation('rm-5be03c')).rejects.toBe(conflict);
+    expect(request).toHaveBeenCalledTimes(6);
   });
 });
