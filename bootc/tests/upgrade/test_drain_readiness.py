@@ -718,7 +718,8 @@ def test_status_during_a_plan_reads_a_verdict_for_no_release_as_before(
     host = make(make_host, readiness=readiness)
     save_plan(host, "v2.7.3")
     out = status_out(host, capsys)
-    assert "(stale)" in out and "up to date" not in out
+    assert "(stale), for no release)" in out and "up to date" not in out
+    assert "for )" not in out
     got = json.loads(status_out(host, capsys, "--json"))["readiness"]
     assert "upToDate" not in got
 

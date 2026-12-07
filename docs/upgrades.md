@@ -520,7 +520,8 @@ Readiness: up to date: the k4all-operator's last check (2026-11-24T01:12:25Z) wa
 `status --json` adds `"upToDate": true` to it as well. Such a verdict is
 about no hop, so it is never fresh: a hop's preflight leaves it out and
 runs the built-in checks, as for a stale one. Within a plan `status` and
-`plan` show it as stale, like any verdict for a release outside the plan.
+`plan` show it as stale, like any verdict for a release outside the plan,
+and its line ends `(stale), for no release)`.
 
 What runs before a reboot is the
 tool of the release the node leaves

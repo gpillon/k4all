@@ -1978,7 +1978,7 @@ def readiness_lines(verdict, booted=None):
     lines = ["Readiness: %d blocks, %d disrupts (k4all-operator, checked %s%s, "
              "for %s)" % (verdict["blocks"], verdict["disrupts"], verdict["at"],
                           " (stale)" if state == "stale" else "",
-                          verdict["release"])]
+                          verdict["release"] or "no release")]
     lines += [READINESS_INDENT + m
               for m in verdict["first"][:DRAIN_READINESS_MAX_MESSAGES]]
     return lines
