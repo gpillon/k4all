@@ -613,12 +613,17 @@ def test_status_marks_an_old_verdict_for_a_newer_release(make_host, capsys):
 def test_status_outside_a_plan_judges_by_the_booted_release(make_host, capsys):
     host = make(make_host, readiness=fixture("blocks"))
     assert "checked 2026-11-24T01:12:25Z, for v2.8.0)" in status_out(host, capsys)
-    # a verdict for a release older than the node's: the operator has not
-    # checked since the node moved on
+    # a verdict for a release older than the node's: nothing ahead either,
+    # the operator checked no more once it had none
     host = make(make_host, readiness=value(release="v2.7.3"), version="v2.8.0")
     host.booted["version"] = "v2.8.0"
+    host.clock = CHECKED + datetime.timedelta(days=3)
     out = status_out(host, capsys)
-    assert "(stale), for v2.7.3)" in out and "up to date" not in out
+    assert out.endswith(
+        "Readiness: up to date: the k4all-operator's last check "
+        "(2026-11-24T01:12:25Z) was for v2.7.3, older than the release this "
+        "node runs (v2.8.0)\n")
+    assert "(stale)" not in out
 
 
 def test_status_during_a_plan_is_never_up_to_date(make_host, capsys):

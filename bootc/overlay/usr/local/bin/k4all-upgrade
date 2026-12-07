@@ -1950,13 +1950,17 @@ def drain_readiness_skipped(node, verdict):
 READINESS_INDENT = " " * len("Readiness: ")
 
 
-def readiness_lines(verdict):
-    """The Readiness: lines of `status` and `plan`."""
+def readiness_lines(verdict, booted=None):
+    """The Readiness: lines of `status` (``booted``: the release the node
+    runs) and `plan`."""
     state = verdict["state"]
     if verdict.get("upToDate"):
+        if _same_release(verdict["release"], booted):
+            which = "the release this node runs"
+        else:
+            which = "older than the release this node runs (%s)" % booted
         return ["Readiness: up to date: the k4all-operator's last check (%s) "
-                "was for %s, the release this node runs"
-                % (verdict["at"], verdict["release"])]
+                "was for %s, %s" % (verdict["at"], verdict["release"], which)]
     if state == "missing":
         return ["Readiness: not reported by the k4all-operator"]
     if state == "malformed":
@@ -5498,19 +5502,21 @@ def status_readiness(upgrader, releases=None, after=None):
     node without a kubeconfig (or that cannot tell its type).
 
     Outside a plan (``releases`` None), a verdict for ``after``, the release
-    the node runs, gets "upToDate": True (k4all#191). The operator checks
-    the newest release it can reach, every 30 minutes while there is one
-    (k4all-operator, ClusterUpgrade): when its last check is for the
-    node's own release, it knew of no newer one, and stopped checking. That
-    verdict is stale for a hop (too old, not for a release ahead), and its
-    findings were about the hop into this release."""
+    the node runs, or for an older one gets "upToDate": True (k4all#191).
+    The operator checks the newest release it can reach, every 30 minutes
+    while there is one (k4all-operator, ClusterUpgrade): when its last
+    check is for a release that is not ahead of the node, it knew of none
+    that is, and stopped checking. That verdict is stale for a hop (too
+    old, not for a release ahead), and its findings were about a hop
+    already done."""
     try:
         verdict = upgrader.drain_readiness(releases, after)
     except UpgradeError:
         return None
     if verdict and releases is None and is_version(after) \
             and verdict.get("state") in ("fresh", "stale") \
-            and _same_release(verdict.get("release"), after):
+            and is_version(verdict.get("release")) \
+            and parse_version(verdict["release"]) <= parse_version(after):
         verdict["upToDate"] = True
     return verdict
 
@@ -5544,7 +5550,7 @@ def cmd_status(host, cfg, args, upgrader):
           % (cfg["mode"], cfg["autoAllow"], ",".join(cfg["window"]["days"]),
              cfg["window"]["start"], cfg["window"]["durationMinutes"]))
     _print_upgrade(state, version)
-    for line in readiness_lines(readiness) if readiness else []:
+    for line in readiness_lines(readiness, version) if readiness else []:
         print(line)
     return 0
 
