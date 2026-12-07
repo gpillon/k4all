@@ -488,7 +488,23 @@ Up to 3 findings follow, the ones that block first. A stale verdict has
 by the k4all-operator`; an unreadable one is `Readiness: unreadable
 annotation`, with why. `status --json` has it under `readiness`: the
 verdict's fields and `state` (`fresh`, `stale`, `missing`, `malformed`, or
-`unknown` when the Node cannot be read). What runs before a reboot is the
+`unknown` when the Node cannot be read).
+
+From v2.7.3, outside a plan, `status` reads a verdict for the release the
+node runs as up to date, not stale (k4all#191). The k4all-operator checks
+the newest release it can reach, every 30 minutes while there is one.
+After the last hop it has nothing newer to check, so its last verdict
+stays, for the node's own release, and ages:
+
+```text
+Readiness: up to date: the k4all-operator's last check (2026-11-24T01:12:25Z) was for v2.8.0, the release this node runs
+```
+
+Its findings are not shown: they were about the hop into that release.
+`status --json` keeps the verdict's `state` and adds `"upToDate": true`. A
+verdict for a release ahead of the node keeps `(stale)` when it is old, and
+`plan` on the latest reachable release says so and shows no verdict. What
+runs before a reboot is the
 tool of the release the node leaves
 ([ADR-0004](adr/0004-one-upgrade-tool-in-every-release.md)): hops that start
 from v2.7.2 read the verdict, and the hop into v2.7.2 runs the built-in

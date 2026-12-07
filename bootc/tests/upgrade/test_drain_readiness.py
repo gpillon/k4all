@@ -563,12 +563,78 @@ def test_status_json_has_the_readiness(make_host, capsys):
     assert got == {"state": "missing"}
 
 
-def test_status_outside_a_plan_judges_by_the_booted_release(make_host, capsys):
+UP_TO_DATE = ("Readiness: up to date: the k4all-operator's last check "
+              "(2026-11-24T01:12:25Z) was for v2.8.0, the release this node "
+              "runs\n")
+
+
+def on_v280(make_host):
+    """A node after its hop into v2.8.0: the operator's last verdict is for
+    v2.8.0. With no newer release it checks no more, and the verdict ages."""
     host = make(make_host, readiness=fixture("blocks"), version="v2.8.0")
     host.booted["version"] = "v2.8.0"
-    assert "(stale), for v2.8.0)" in status_out(host, capsys)
+    return host
+
+
+@pytest.mark.parametrize("later", [
+    datetime.timedelta(minutes=17),  # just after the hop
+    datetime.timedelta(days=3),      # days later: too old as well
+])
+def test_status_on_the_release_of_the_verdict_is_up_to_date(make_host, capsys,
+                                                            later):
+    # k4all#191: no "(stale)", and no findings about the hop already done
+    host = on_v280(make_host)
+    host.clock = CHECKED + later
+    out = status_out(host, capsys)
+    assert out.endswith(UP_TO_DATE)
+    assert "(stale)" not in out and CNPG not in out
+
+
+def test_status_json_says_up_to_date(make_host, capsys):
+    host = on_v280(make_host)
+    host.clock = CHECKED + datetime.timedelta(days=3)
+    got = json.loads(status_out(host, capsys, "--json"))["readiness"]
+    # the verdict as the preflight judges it, and why status says up to date
+    assert (got["state"], got["staleBecause"], got["upToDate"]) == \
+        ("stale", "age", True)
+
+
+def test_status_marks_an_old_verdict_for_a_newer_release(make_host, capsys):
+    # v2.8.0 is ahead of the node and reachable; the verdict about it is old
+    host = make(make_host, readiness=fixture("blocks"))
+    host.clock = CHECKED + datetime.timedelta(days=3)
+    out = status_out(host, capsys)
+    assert "checked 2026-11-24T01:12:25Z (stale), for v2.8.0)" in out
+    assert "up to date" not in out
+    got = json.loads(status_out(host, capsys, "--json"))["readiness"]
+    assert "upToDate" not in got
+
+
+def test_status_outside_a_plan_judges_by_the_booted_release(make_host, capsys):
     host = make(make_host, readiness=fixture("blocks"))
     assert "checked 2026-11-24T01:12:25Z, for v2.8.0)" in status_out(host, capsys)
+    # a verdict for a release older than the node's: the operator has not
+    # checked since the node moved on
+    host = make(make_host, readiness=value(release="v2.7.3"), version="v2.8.0")
+    host.booted["version"] = "v2.8.0"
+    out = status_out(host, capsys)
+    assert "(stale), for v2.7.3)" in out and "up to date" not in out
+
+
+def test_status_during_a_plan_is_never_up_to_date(make_host, capsys):
+    # within a plan the verdict is judged by its hops, as the preflight does
+    host = make(make_host, readiness=value(release="v2.7.2"))
+    save_plan(host, "v2.7.3")
+    out = status_out(host, capsys)
+    assert "(stale), for v2.7.2)" in out and "up to date" not in out
+
+
+def test_plan_on_the_latest_release_has_no_readiness(make_host, capsys):
+    host = on_v280(make_host)
+    capsys.readouterr()
+    assert run_cli(host, "plan") == 0
+    assert capsys.readouterr().out == \
+        "v2.8.0 is already the latest reachable release\n"
 
 
 def test_plan_prints_the_verdict_after_the_hops(make_host, capsys):
