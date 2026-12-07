@@ -74,6 +74,20 @@ def value(**changes):
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
 
+def without(key):
+    """drain-readiness-blocks.json without one field."""
+    data = json.loads(fixture("blocks"))
+    del data[key]
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
+# k4all-operator#112: a check asked by hand (check-readiness) while the
+# operator knew of no release ahead writes a verdict whose release is empty.
+# A later operator may leave the field out; Go reads both as "".
+NO_RELEASE = [value(release=""), without("release")]
+NO_RELEASE_IDS = ["release-empty", "release-missing"]
+
+
 def utc(when):
     return when.replace(tzinfo=datetime.timezone.utc)
 
@@ -219,12 +233,14 @@ def test_no_annotation_is_missing():
     (value(at="2026-13-24T01:12:25Z"), "month must be in 1..12"),
     (value(at=1764000000), "at is not a time"),
     (value(release=280), "release is not a string"),
+    (value(release=None), "release is not a string"),
     (value(first=None), "first is not a list of strings"),
     (value(first=[1]), "first is not a list of strings"),
     (value(first="x"), "first is not a list of strings"),
 ], ids=["not-json", "truncated", "not-an-object", "v2", "v-string", "v-bool",
         "v-float", "blocks-string", "blocks-negative", "disrupts-null",
         "at-not-rfc3339", "at-no-date", "at-number", "release-number",
+        "release-null",
         "first-null", "first-numbers", "first-string"])
 def test_what_is_malformed(text, error):
     got = judge(text)
@@ -234,10 +250,28 @@ def test_what_is_malformed(text, error):
 
 
 def test_a_missing_field_is_malformed():
-    data = json.loads(fixture("blocks"))
-    for key in ("v", "at", "release", "blocks", "disrupts", "first"):
-        broken = {k: v for k, v in data.items() if k != key}
-        assert judge(json.dumps(broken))["state"] == "malformed", key
+    # but release: see test_a_missing_release_reads_as_none
+    for key in ("v", "at", "blocks", "disrupts", "first"):
+        assert judge(without(key))["state"] == "malformed", key
+
+
+def test_a_missing_release_reads_as_none():
+    # as Go's decoder reads it, the operator's own (k4all-operator#112)
+    assert ku.decode_drain_readiness(without("release"))["release"] == ""
+
+
+@pytest.mark.parametrize("text", NO_RELEASE, ids=NO_RELEASE_IDS)
+@pytest.mark.parametrize("releases,after", [
+    (None, None),                        # outside a plan, nothing to compare
+    (None, "unknown (bootc busy)"),
+    (None, "v2.7.2"),
+    (["v2.7.3", "v2.8.0"], None),        # within a plan
+], ids=["no-plan", "booted-unknown", "booted-v2.7.2", "plan"])
+def test_a_verdict_for_no_release_is_never_fresh(text, releases, after):
+    # it is about no hop: fresh by its age, it holds none
+    got = judge(text, releases=releases, after=after)
+    assert (got["state"], got["staleBecause"], got["release"]) == \
+        ("stale", "release", "")
 
 
 @pytest.mark.parametrize("text,when", [
@@ -367,6 +401,24 @@ def test_without_a_fresh_verdict_the_built_in_checks_decide(
         make_host, readiness, clock, logged):
     host = make(make_host, readiness=readiness)
     host.clock = clock
+    host.pdbs, host.pods = [pdb()], [pod()]
+    assert run_cli(host, "run", "--to", "v2.8.0", "--yes") == 1
+    assert state(host)["hold"]["reason"].startswith(
+        "the drain of k4all-node-1 would never end")
+
+
+@pytest.mark.parametrize("readiness", NO_RELEASE, ids=NO_RELEASE_IDS)
+def test_a_verdict_for_no_release_does_not_hold(make_host, readiness):
+    # its Blocks are not about this hop (k4all-operator#112)
+    host = make(make_host, readiness=readiness)
+    assert run_cli(host, "run", "--to", "v2.8.0", "--yes") == 0
+    assert state(host)["phase"] == "REBOOT"
+
+
+@pytest.mark.parametrize("readiness", NO_RELEASE, ids=NO_RELEASE_IDS)
+def test_with_a_verdict_for_no_release_the_built_in_checks_decide(make_host,
+                                                                  readiness):
+    host = make(make_host, readiness=readiness)
     host.pdbs, host.pods = [pdb()], [pod()]
     assert run_cli(host, "run", "--to", "v2.8.0", "--yes") == 1
     assert state(host)["hold"]["reason"].startswith(
@@ -624,6 +676,51 @@ def test_status_outside_a_plan_judges_by_the_booted_release(make_host, capsys):
         "(2026-11-24T01:12:25Z) was for v2.7.3, older than the release this "
         "node runs (v2.8.0)\n")
     assert "(stale)" not in out
+
+
+NO_RELEASE_UP_TO_DATE = ("Readiness: up to date: the k4all-operator's last "
+                         "check (2026-11-24T01:12:25Z) was for no release, "
+                         "none was ahead\n")
+
+
+@pytest.mark.parametrize("readiness", NO_RELEASE, ids=NO_RELEASE_IDS)
+@pytest.mark.parametrize("later", [
+    datetime.timedelta(minutes=17),  # just after a check asked by hand
+    datetime.timedelta(days=3),      # days later: too old as well
+])
+def test_status_on_a_verdict_for_no_release_is_up_to_date(make_host, capsys,
+                                                         readiness, later):
+    # k4all-operator#112: not "(stale), for )", and no findings
+    host = make(make_host, readiness=readiness)
+    host.clock = CHECKED + later
+    out = status_out(host, capsys)
+    assert out.endswith(NO_RELEASE_UP_TO_DATE)
+    assert "(stale)" not in out and "for )" not in out and CNPG not in out
+    got = json.loads(status_out(host, capsys, "--json"))["readiness"]
+    assert (got["release"], got["state"], got["upToDate"]) == ("", "stale", True)
+
+
+def test_status_reads_a_verdict_for_no_release_without_the_booted_release():
+    # booted unknown (bootc busy): no release is still none ahead
+    class Upgrader:
+        def drain_readiness(self, releases=None, after=None):
+            return judge(value(release=""), releases=releases, after=after)
+    got = ku.status_readiness(Upgrader(), None, "unknown (bootc busy)")
+    assert got["upToDate"] is True
+    assert ku.readiness_lines(got, "unknown (bootc busy)") == \
+        [NO_RELEASE_UP_TO_DATE.rstrip("\n")]
+
+
+@pytest.mark.parametrize("readiness", NO_RELEASE, ids=NO_RELEASE_IDS)
+def test_status_during_a_plan_reads_a_verdict_for_no_release_as_before(
+        make_host, capsys, readiness):
+    # within a plan the verdict is judged by its hops, as the preflight does
+    host = make(make_host, readiness=readiness)
+    save_plan(host, "v2.7.3")
+    out = status_out(host, capsys)
+    assert "(stale)" in out and "up to date" not in out
+    got = json.loads(status_out(host, capsys, "--json"))["readiness"]
+    assert "upToDate" not in got
 
 
 def test_status_during_a_plan_is_never_up_to_date(make_host, capsys):

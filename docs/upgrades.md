@@ -506,8 +506,23 @@ older release the line ends `older than the release this node runs
 (v2.8.0)`. `status --json` keeps the verdict's `state` and adds
 `"upToDate": true`. Only a verdict for a release ahead of the node can be
 `(stale)`, when it is old, and `plan` on the latest reachable release says
-so and shows no verdict. What
-runs before a reboot is the
+so and shows no verdict.
+
+A verdict for no release reads as up to date too, outside a plan. Its
+`release` is empty, or missing: the k4all-operator checked when it knew
+of no release ahead, a check asked by hand (`check-readiness`, or the
+addon's Check again) after the last hop (k4all-operator#112):
+
+```text
+Readiness: up to date: the k4all-operator's last check (2026-11-24T01:12:25Z) was for no release, none was ahead
+```
+
+`status --json` adds `"upToDate": true` to it as well. Such a verdict is
+about no hop, so it is never fresh: a hop's preflight leaves it out and
+runs the built-in checks, as for a stale one. Within a plan `status` and
+`plan` show it as stale, like any verdict for a release outside the plan.
+
+What runs before a reboot is the
 tool of the release the node leaves
 ([ADR-0004](adr/0004-one-upgrade-tool-in-every-release.md)): hops that start
 from v2.7.2 read the verdict, and the hop into v2.7.2 runs the built-in
