@@ -24,7 +24,13 @@ import { useHistory, useParams } from 'react-router-dom';
 import { KUBEVIRT_MANAGER_KEPT, useKubevirtManagerKept } from '../../api/clusterObjects';
 import { K4allData, useK4allData, usePermissions } from '../../api/hooks';
 import { forceResync } from '../../api/k4allApi';
-import { acceptsValues, buildRows, ComponentRow, REMOVED_REASON } from '../../model/components';
+import {
+  acceptsValues,
+  buildRows,
+  ComponentRow,
+  removalRefusal,
+  REMOVED_REASON,
+} from '../../model/components';
 import { editorReducer, initialEditorState } from '../../model/editor';
 import { classifyError } from '../../model/errors';
 import { toYaml } from '../../model/textDiff';
@@ -283,9 +289,11 @@ function ComponentDetail({ name, data }: { name: string; data: K4allData }) {
           ))}
         {row.management === 'Removed' && (
           <Alert severity="warning">
-            {REMOVED_REASON[row.name] ??
-              'k4all-operator uninstalls this component. A future k4all release can set it back ' +
-                'to Managed: the release sync only keeps Unmanaged choices.'}
+            {removalRefusal(row)
+              ? `k4all-operator did not uninstall it: ${removalRefusal(row)}`
+              : REMOVED_REASON[row.name] ??
+                'k4all-operator uninstalls this component. A future k4all release can set it ' +
+                  'back to Managed: the release sync only keeps Unmanaged choices.'}
           </Alert>
         )}
         {row.name === 'kubevirt-manager' && row.management === 'Removed' && <KubevirtManagerKept />}

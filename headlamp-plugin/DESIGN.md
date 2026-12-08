@@ -145,7 +145,11 @@ neutral wait of v0.6.0), and the node-settings rollout while Rolling,
 Paused or Blocked (`status.nodes`, Node settings). The messages after the
 prefixes are shown as the operator writes them; every member of a held
 group carries the same message, which is listed once with the components
-it holds (here and on the feature switches).
+it holds (here and on the feature switches). A refusal of a component whose
+state is Unmanaged has a banner of its own, "k4all-operator does not remove
+…", without "It removes it once that is gone": from v0.7.1 the operator
+refuses management Removed on a component it does not manage, and the way
+on is the user's (gpillon/k4all-operator#104).
 
 Health headline: Healthy, Reconciling (components busy, settings not yet
 applied, Ready not True), Upgrading (node annotation or Ready reason
@@ -314,7 +318,10 @@ sortable, searchable table
 (Headlamp's `Table`): component (with icons for "has overrides" and "re-apply
 requested"), category, state pill (with the operator message as tooltip),
 version (`installed → release` with the upgrade path as tooltip), management
-chip, notes (why a component is off, or its failure message). "Re-apply all"
+chip, notes (why a component is off, or its failure message). A Removed
+component whose uninstall k4all-operator refused says "Removed, but not
+uninstalled:" with the operator's reason, in place of "the operator
+uninstalls it" (gpillon/k4all-operator#104). "Re-apply all"
 sets `force-resync: all` after a confirmation.
 
 ### 3.5 Component detail
@@ -341,8 +348,16 @@ rule; for kube-vip, why the release keeps it Unmanaged). Panels:
 Management dialog: three radio cards (Managed, Unmanaged, Removed) with what
 each does. Removed is disabled with the reasons when the component is
 protected (k4all-operator, headlamp itself), is the active CNI, is gated by a
-feature (use the feature switch), or is required by an active component; when
-allowed it needs the component name typed in.
+feature (use the feature switch), is required by an active component, or its
+state is Unmanaged: k4all-operator removes nothing it does not manage, so
+"switch it to Managed first, then to Removed" (with any operator version;
+v0.7.1 refuses it, older ones marked it Removed and left it running,
+gpillon/k4all-operator#104). Under management Managed a state still Unmanaged
+is a static pod whose manifest the operator did not write ("delete the
+manifest on the nodes") or one the operator has not adopted yet. When
+allowed it needs the component name typed in. A removal the operator refused
+shows its reason on the component page and in the dialog, and can be
+switched back.
 
 ### 3.6 Node page section
 
