@@ -440,10 +440,15 @@ releases:
       applied once after it; a pod that finished, such as the source of a
       live migration, no longer counts in the readiness check's placement
       (k4all-operator#105); a readiness check with no release ahead writes
-      no verdict on the nodes (k4all-operator#112). Headlamp restarts with
-      the k4all addon 0.3.1 (kube-vip with HA none is not used, and with
-      HA kube-vip Unmanaged by design, #190; Retry on one fix; refused
-      removals) and Hangar 0.3.0: the remote desktop (RDP) console in the
+      no verdict on the nodes (k4all-operator#112); a release published
+      behind the graph URL since the operator's last read is found at once,
+      not after up to 10 minutes of NoPath (k4all-operator#114). Headlamp
+      restarts with the k4all addon 0.3.1 (kube-vip with HA none is not
+      used, and with HA kube-vip Unmanaged by design, #190; Retry on one
+      fix, and a fix that waits for another is listed as waiting, #204;
+      refused removals; an Unmanaged component reads "not tracked", not
+      "not installed", #202; a stopping upgrade reads "Stopping", #203) and
+      Hangar 0.3.0: the remote desktop (RDP) console in the
       browser, through the guest bridge and the cluster API only, with
       H.264, sound and the clipboard; Windows' Remote Desktop turned on
       from Hangar (Configure, Remote desktop); a disk move that cannot

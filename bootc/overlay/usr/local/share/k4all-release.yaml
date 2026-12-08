@@ -1149,7 +1149,9 @@ spec:
       # address; a finished pod counts for no pod affinity, anti-affinity,
       # spread or host port in the readiness check (k4all-operator#105); a
       # readiness check with no release writes no verdict on the nodes
-      # (k4all-operator#112). No CRD change.
+      # (k4all-operator#112); a target the graph it keeps does not list makes
+      # it read the graph again, at most once a minute (k4all-operator#114).
+      # No CRD change.
       version: "v0.7.1"
       versionUrl: "https://api.github.com/repos/gpillon/k4all-operator/releases"
       source: "https://github.com/gpillon/k4all-operator/releases/download/{{ version }}/install.yaml"
