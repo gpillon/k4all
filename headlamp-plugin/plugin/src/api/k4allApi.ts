@@ -17,7 +17,14 @@ import {
   Versioned,
   writeQuery,
 } from '../model/patch';
-import { addApprovalOps, Binding, FixRef, replaceApprovalOps } from '../model/readiness';
+import {
+  addApprovalOps,
+  Binding,
+  FixRef,
+  replaceApprovalOps,
+  retryRecordIds,
+  withRetryRecordId,
+} from '../model/readiness';
 import {
   CHECK_READINESS_ANNOTATION,
   CLUSTER_UPGRADE_NAME,
@@ -31,6 +38,7 @@ import {
   RemediationApproval,
   RESTORE_ANNOTATION,
   RETRY_ANNOTATION,
+  RETRY_REMEDIATION_ANNOTATION,
 } from '../model/types';
 import { apiPath, K4allResource } from './resources';
 
@@ -186,6 +194,45 @@ function annotateClusterUpgrade(key: string, value: string): Promise<ClusterUpgr
  */
 export function retryClusterUpgrade(at: Date = new Date()): Promise<ClusterUpgradeObject> {
   return annotateClusterUpgrade(RETRY_ANNOTATION, at.toISOString());
+}
+
+/**
+ * Asks the operator to retry one remediation record (operator v0.7.1,
+ * gpillon/k4all-operator#100): its id in the retry-remediation annotation,
+ * after the ids of another card's retry the operator has not read yet. A
+ * merge patch on that key, built on the object just read and sent with its
+ * resourceVersion, as requestNfsProbe does: the operator removes the
+ * annotation after the reconcile that read it, and a patch on an older
+ * object would set those ids again. Read and sent again on a conflict, at
+ * most three times; nothing is sent when the id is there.
+ */
+export async function retryRemediation(id: string): Promise<ClusterUpgradeObject> {
+  for (let attempt = 0; ; attempt++) {
+    const cu = await getClusterUpgrade();
+    const current = cu.metadata.annotations?.[RETRY_REMEDIATION_ANNOTATION];
+    if (retryRecordIds(current).includes(id)) {
+      return cu;
+    }
+    try {
+      return (await ApiProxy.request(
+        `${apiPath('clusterupgrades', CLUSTER_UPGRADE_NAME)}?${writeQuery({ dryRun: false })}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            metadata: {
+              resourceVersion: cu.metadata.resourceVersion,
+              annotations: { [RETRY_REMEDIATION_ANNOTATION]: withRetryRecordId(current, id) },
+            },
+          }),
+          headers: { 'Content-Type': 'application/merge-patch+json', Accept: 'application/json' },
+        }
+      )) as ClusterUpgradeObject;
+    } catch (err) {
+      if (attempt >= 2 || classifyError(err).kind !== 'conflict') {
+        throw err;
+      }
+    }
+  }
 }
 
 /**

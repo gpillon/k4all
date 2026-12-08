@@ -30,7 +30,7 @@ import {
 } from '@mui/material';
 import React from 'react';
 import { findCondition } from '../../model/health';
-import { retryPending, upgradeBinding } from '../../model/readiness';
+import { cardRetry, upgradeBinding } from '../../model/readiness';
 import { ClusterUpgradeObject, NodeLike, NodeUpgradeStatus } from '../../model/types';
 import {
   canRetry,
@@ -215,6 +215,11 @@ export function UpgradeProgressPanel(props: {
   now: number;
   /** The operator has upgrade readiness (v0.7.0): blockers with their fixes. */
   readiness?: boolean;
+  /**
+   * The operator retries one failed fix by its record (v0.7.1,
+   * retryRemediation); without it a card's Retry is the wide retry.
+   */
+  retryRemediation?: boolean;
 }) {
   const { cu, view, flow, canPatch } = props;
   const [stopOpen, setStopOpen] = React.useState(false);
@@ -375,13 +380,22 @@ export function UpgradeProgressPanel(props: {
                 binding={binding}
                 onAnswer={answer}
                 onInstead={answer ? flow.approveInstead : undefined}
-                onRetry={
+                retry={
                   answer
-                    ? () =>
-                        flow.retry('Retry requested: k4all-operator applies the failed fix again.')
+                    ? {
+                        of: (fix, n) => cardRetry(cu, fix, n, !!props.retryRemediation),
+                        ask: r => {
+                          if (r.kind === 'record') {
+                            flow.retryRemediation(r.id);
+                          } else if (r.kind === 'wide') {
+                            flow.retry(
+                              'Retry requested: k4all-operator applies the failed fix again.'
+                            );
+                          }
+                        },
+                      }
                     : undefined
                 }
-                retryPending={retryPending(cu)}
                 context={{
                   records: cu.status?.remediations,
                   findings: cu.status?.readiness?.nodes?.find(n => n.name === node.name)?.findings,

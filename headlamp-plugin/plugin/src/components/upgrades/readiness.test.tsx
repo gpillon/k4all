@@ -10,7 +10,7 @@
  * another release (named, never shown as approved).
  */
 
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import React from 'react';
 import { vi } from 'vitest';
 import { useHeadlampNode } from '../../api/clusterObjects';
@@ -93,6 +93,7 @@ function flowStub(phase: UpgradeFlow['phase'] = { kind: 'idle' }): UpgradeFlow {
     close: vi.fn(),
     act: vi.fn(async () => true),
     retry: vi.fn(async () => true),
+    retryRemediation: vi.fn(async () => true),
     checkReadiness: vi.fn(async () => true),
     checking: false,
     approve: vi.fn(async () => true),
@@ -714,7 +715,9 @@ describe('a fix that failed (RemediationFailed)', { timeout: 20000 }, () => {
   const DEPLOYMENT = remediationFailedFinding().object;
   const PDB = pdbFinding().object;
 
-  function renderFailed(opts: { cu?: ClusterUpgradeObject; canPatch?: boolean } = {}) {
+  function renderFailed(
+    opts: { cu?: ClusterUpgradeObject; canPatch?: boolean; retryRemediation?: boolean } = {}
+  ) {
     const cu = opts.cu ?? clusterUpgradeFixFailed();
     const flow = flowStub();
     render(
@@ -726,6 +729,7 @@ describe('a fix that failed (RemediationFailed)', { timeout: 20000 }, () => {
         canPatch={opts.canPatch ?? true}
         now={NOW}
         readiness
+        retryRemediation={opts.retryRemediation}
       />
     );
     const held = screen.getByRole('region', { name: 'What holds cp-2' });
@@ -763,6 +767,61 @@ describe('a fix that failed (RemediationFailed)', { timeout: 20000 }, () => {
     const { card } = renderFailed({ cu });
     expect(within(card).getByText('retry asked')).toBeTruthy();
     expect(within(card).queryByRole('button', { name: /^Retry fix/ })).toBeNull();
+  });
+
+  it('says Retry applies every failed fix of the node again (operator v0.7.0)', () => {
+    const { card } = renderFailed();
+    expect(
+      within(card).getByText(
+        'Retry applies it again (the retry annotation on the ClusterUpgrade; it also retries a node whose drain failed).'
+      )
+    ).toBeTruthy();
+  });
+
+  // Operator v0.7.1 (gpillon/k4all-operator#100): Retry names the card's record only.
+  describe('with an operator that retries one record (v0.7.1)', () => {
+    it("Retry asks for the card's record, never the wide retry", () => {
+      const { flow, card } = renderFailed({ retryRemediation: true });
+      fireEvent.click(
+        within(card).getByRole('button', { name: 'Retry fix pdb-scale-up for Deployment shop/web' })
+      );
+      expect(flow.retryRemediation).toHaveBeenCalledWith('rm-5be03c');
+      expect(flow.retry).not.toHaveBeenCalled();
+      expect(
+        within(card).getByText(
+          'Retry applies this fix again, and only this one. If another fix of this node failed ' +
+            'too, this one waits until that one is answered. A fix you accepted, or whose ' +
+            'finding has another option approved, is not applied again: withdraw that answer first.'
+        )
+      ).toBeTruthy();
+    });
+
+    it('says a retry was asked while the annotation names the record, not the wide one', () => {
+      const cu = clusterUpgradeFixFailed();
+      cu.metadata.annotations = { 'k4all.magesgate.com/retry': '2026-11-17T10:05:00.000Z' };
+      const wide = renderFailed({ cu, retryRemediation: true });
+      expect(within(wide.card).queryByText('retry asked')).toBeNull();
+      cleanup();
+      cu.metadata.annotations = { 'k4all.magesgate.com/retry-remediation': 'rm-1,rm-5be03c' };
+      const { card } = renderFailed({ cu, retryRemediation: true });
+      expect(within(card).getByText('retry asked')).toBeTruthy();
+      expect(within(card).queryByRole('button', { name: /^Retry fix/ })).toBeNull();
+    });
+
+    it('offers no Retry when no record of the hop under way matches the card', () => {
+      const cu = clusterUpgradeFixFailed();
+      cu.status!.remediations = cu.status!.remediations!.map(r =>
+        r.id === 'rm-5be03c' ? { ...r, hop: 'v2.4.0' } : r
+      );
+      const { flow, card } = renderFailed({ cu, retryRemediation: true });
+      expect(within(card).queryByRole('button', { name: /^Retry fix/ })).toBeNull();
+      expect(
+        within(card).getByText(/^No Retry: k4all-operator lists no failed record/)
+      ).toBeTruthy();
+      expect(flow.retry).not.toHaveBeenCalled();
+      // the other answers stay
+      expect(within(card).getByRole('group', { name: /^Other fixes for/ })).toBeTruthy();
+    });
   });
 
   it('offers the other fixes of the finding it answered: one instead of the failed one', () => {

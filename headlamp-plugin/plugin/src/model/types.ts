@@ -522,6 +522,13 @@ export const CLUSTER_UPGRADE_NAME = 'k4all';
 /** On the ClusterUpgrade: retry the nodes whose hop failed. The operator removes it. */
 export const RETRY_ANNOTATION = 'k4all.magesgate.com/retry';
 /**
+ * On the ClusterUpgrade, the ids of remediation records (status.remediations
+ * [].id), comma-separated: retry those records only (operator v0.7.1,
+ * gpillon/k4all-operator#100). The operator removes it after the reconcile
+ * that read it; an older one ignores it and never removes it.
+ */
+export const RETRY_REMEDIATION_ANNOTATION = 'k4all.magesgate.com/retry-remediation';
+/**
  * On the ClusterUpgrade, any value: check the readiness again now, with
  * dry-run evictions (operator v0.7.0). The operator removes it after the check.
  */

@@ -665,7 +665,20 @@ capability none of this is shown and nothing new is written: the page is
   every node of the upgrade). **Accept** adds one with `decision: Accept`
   and the node; for a Blocks finding a confirmation says that the node is
   cordoned and drained anyway, up to the drain timeout (bare pods: deleted
-  by the drain). An answer given shows as "approved" / "accepted". The
+  by the drain). An answer given shows as "approved" / "accepted". A fix
+  that failed (`RemediationFailed`) shows as failed with why, the other
+  options of its finding, Accept and **Retry**. From operator v0.7.1
+  (`retryRemediation`) Retry names the card's record: the
+  `retry-remediation` annotation gets the id of the record with the card's
+  fix, target and node, phase `Failed` and `hop` = `status.currentHop`,
+  after the ids still there, in a merge patch with the resourceVersion read
+  (the operator removes the annotation once read: a patch on an older object
+  would set those ids again); "retry asked" while the annotation names it.
+  No such record: no Retry, never the wide one. Before v0.7.1 the card keeps
+  the wide `retry` annotation, which applies every failed fix of the node
+  again. The caption says which, and that a fix retried while another
+  failed fix holds the node waits for that one (gpillon/k4all-operator#100,
+  gpillon/k4all-operator#110). The node-level Retry stays the wide one. The
   `Blocked` condition is a banner under the header (its reason as the
   title, the message), `RulesInvalid` another.
 - **What k4all changed**: `status.remediations`: object, fix, node, hop,
@@ -806,6 +819,7 @@ that the operator creates (v0.4.0+).
 | Drain timeout, continue on timeout | `spec.drain.{timeoutMinutes,continueOnTimeout}` | write (review) | operator's drain |
 | Upgrade graph | `spec.graphUrl` (empty = default) | write (review) | operator's planner; must match the nodes' graph |
 | Retry | annotation `k4all.magesgate.com/retry` (timestamp) | write (merge patch) | operator retries failed nodes (and, from v0.7.0, a failed restore) and removes it |
+| Retry on a failed fix's card (v0.7.1) | annotation `k4all.magesgate.com/retry-remediation` (record ids, comma-separated) | write (merge patch with the resourceVersion read) | operator retries those records only and removes it |
 | Ask also for disruptions (v0.7.0) | `spec.drain.confirmDisruptions` | write (review) | a Disrupts finding waits for an answer too |
 | Pre-approve, Apply fix, Accept (v0.7.0) | `spec.approvals[]` (`remediation`, `target`, `node`, `decision`, `release`) | write (start review; one append at once) | operator applies or goes on, for that release only |
 | Check again (v0.7.0) | annotation `k4all.magesgate.com/check-readiness` (timestamp) | write (merge patch) | operator checks every node with dry runs and removes it |
@@ -898,7 +912,9 @@ that the operator creates (v0.4.0+).
   and `fieldValidation=Strict` (a field the installed CRD does not know is an
   error, not silently pruned).
 - Exceptions: re-apply sets the `force-resync` annotation and Retry the
-  `retry` annotation, each with a JSON merge patch on that single key. A JSON
+  `retry` annotation (from v0.7.1 a failed fix's Retry the
+  `retry-remediation` annotation, with the resourceVersion read), each with
+  a JSON merge patch on that single key. A JSON
   Patch `add /metadata/annotations` would replace the whole map when the
   object had none at load time, wiping annotations someone added meanwhile.
 

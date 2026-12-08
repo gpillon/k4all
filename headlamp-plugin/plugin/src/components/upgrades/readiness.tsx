@@ -56,6 +56,7 @@ import {
   applyAnswer,
   Binding,
   canRestore,
+  CardRetry,
   catalogEntry,
   Choice,
   FailedFix,
@@ -77,6 +78,8 @@ import {
   refText,
   remediationAction,
   remediationTitle,
+  retryCaption,
+  retryPendingTitle,
   sameRef,
   Selection,
   SEVERITY_TEXT,
@@ -272,16 +275,22 @@ export type FindingControls =
        * failed fix's approvals for the node are withdrawn, then answer added.
        */
       onInstead?: (failed: FixRef, node: string, answer: Answer) => void;
-      /** Retry of a failed fix: the retry annotation; absent where there is none (the rollout). */
-      onRetry?: () => void;
-      /** The retry annotation is set and k4all-operator has not read it yet. */
-      retryPending?: boolean;
+      /** Retry of a failed fix, per card; absent where there is none (the rollout). */
+      retry?: RetryControl;
     }
   | {
       kind: 'select';
       choice: Choice | undefined;
       onChoice: (choice: Choice) => void;
     };
+
+/** Retry on the failed-fix cards of the ClusterUpgrade. */
+export interface RetryControl {
+  /** What Retry does on the card of fix on node (cardRetry). */
+  of: (fix: FixRef, node: string) => CardRetry;
+  /** Asks for it: the record's retry, or the wide one. */
+  ask: (retry: CardRetry) => void;
+}
 
 export interface FindingViewProps {
   finding: Finding;
@@ -513,6 +522,7 @@ function FailedFixBody(props: {
   const act = controls.kind === 'act' ? controls : null;
   const title = remediationTitle(failed.fix.remediation);
   const standing = standingApprovals(props.approvals, failed.fix, node, binding).length > 0;
+  const retry = act?.retry?.of(failed.fix, node);
   const failedControls = (
     <Controls>
       <Chip
@@ -522,9 +532,11 @@ function FailedFixBody(props: {
         label="failed"
         sx={{ height: 22, fontSize: '0.72rem', '& .MuiChip-icon': { ml: 0.75 } }}
       />
-      {act?.onRetry &&
-        (act.retryPending ? (
-          <Tooltip title="The retry annotation is set: k4all-operator applies the fix again at its next reconcile, then removes it.">
+      {act?.retry &&
+        retry &&
+        retry.kind !== 'none' &&
+        (retry.pending ? (
+          <Tooltip title={retryPendingTitle(retry)}>
             <Chip size="small" variant="outlined" color="info" label="retry asked" />
           </Tooltip>
         ) : (
@@ -533,7 +545,7 @@ function FailedFixBody(props: {
             variant="outlined"
             disabled={act.busy}
             startIcon={<Icon icon="mdi:replay" />}
-            onClick={act.onRetry}
+            onClick={() => act.retry?.ask(retry)}
             aria-label={`Retry fix ${failed.fix.remediation} for ${refText(failed.fix.target)}`}
           >
             Retry
@@ -597,9 +609,7 @@ function FailedFixBody(props: {
       </Typography>
       {act && (
         <Typography variant="caption" color="text.secondary" component="p">
-          {act.onRetry
-            ? 'Retry applies it again (the retry annotation on the ClusterUpgrade; it also retries a node whose drain failed).'
-            : 'The node-settings rollout has no retry: accept, or approve another fix.'}
+          {retryCaption(retry)}
         </Typography>
       )}
 
@@ -1235,7 +1245,7 @@ export function ReadinessPanel(props: {
 /**
  * What holds a node now, with the fixes; read-only without onAnswer. A
  * failed fix is looked up in context, and answered with onInstead and
- * onRetry (none for the rollout).
+ * retry (none for the rollout).
  */
 export function NodeBlockers(props: {
   node: string;
@@ -1244,12 +1254,11 @@ export function NodeBlockers(props: {
   binding?: Binding;
   onAnswer?: (answer: Answer) => void;
   onInstead?: (failed: FixRef, node: string, answer: Answer) => void;
-  onRetry?: () => void;
-  retryPending?: boolean;
+  retry?: RetryControl;
   context?: FailedFixContext;
   busy?: boolean;
 }) {
-  const { onAnswer, onInstead, onRetry, retryPending } = props;
+  const { onAnswer, onInstead, retry } = props;
   return (
     <Box
       sx={{ border: 1, borderColor: 'divider', borderRadius: 2, p: 1.5 }}
@@ -1267,7 +1276,7 @@ export function NodeBlockers(props: {
         context={props.context}
         controls={() =>
           onAnswer
-            ? { kind: 'act', onAnswer, onInstead, onRetry, retryPending, busy: props.busy }
+            ? { kind: 'act', onAnswer, onInstead, retry, busy: props.busy }
             : { kind: 'view' }
         }
       />

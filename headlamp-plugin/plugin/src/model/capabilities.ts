@@ -69,6 +69,13 @@ export const CAPABILITY_SINCE = {
    * fields, and a strict write with them would be refused.
    */
   nfs: 'v0.7.0',
+  /**
+   * Retry of one failed fix: the ClusterUpgrade annotation
+   * k4all.magesgate.com/retry-remediation with the record's id (k4all v2.7.3,
+   * gpillon/k4all-operator#100). Without it a failed fix's Retry is the wide
+   * retry annotation, which applies every failed fix of the node again.
+   */
+  retryRemediation: 'v0.7.1',
 } as const;
 
 export type CapabilityId = keyof typeof CAPABILITY_SINCE;
@@ -84,6 +91,7 @@ export const CAPABILITY_RELEASE: Partial<Record<CapabilityId, string>> = {
   rookOptions: 'v2.7.2',
   guestBridge: 'v2.7.2',
   nfs: 'v2.7.2',
+  retryRemediation: 'v2.7.3',
 };
 
 export type Capabilities = Record<CapabilityId, boolean> & {
