@@ -30,7 +30,7 @@ import {
 } from '@mui/material';
 import React from 'react';
 import { findCondition } from '../../model/health';
-import { cardRetry, upgradeBinding } from '../../model/readiness';
+import { cardRetry, upgradeBinding, waitingFixes } from '../../model/readiness';
 import { ClusterUpgradeObject, NodeLike, NodeUpgradeStatus } from '../../model/types';
 import {
   canRetry,
@@ -409,6 +409,7 @@ export function UpgradeProgressPanel(props: {
                   findings: cu.status?.readiness?.nodes?.find(n => n.name === node.name)?.findings,
                 }}
                 busy={flow.busy !== null}
+                waiting={waitingFixes(cu, node.name)}
               />
             )}
           </Stack>

@@ -172,7 +172,9 @@ again (the `k4all.magesgate.com/retry` annotation). From k4all v2.7.3
 (`k4all.magesgate.com/retry-remediation`, with the fix's record), and never
 a fix you answered otherwise: with an Accept, or another fix of its finding
 approved. While another failed fix holds the node, the retried fix waits
-until that one is answered. The other fixes of the
+until that one is answered: What holds lists it as *An approved fix waits*,
+with what it waits for (any fix k4all would apply for the node while
+something else holds it is listed so). The other fixes of the
 finding it was for are offered too: **Apply instead** withdraws your
 approval of the failed fix, since k4all applies the first approved fix in
 the order offered. **Accept** lets the node go without it. The node-settings

@@ -144,6 +144,13 @@ change.
   shows Done only in the hop under way or when it runs the target: with no
   hop the operator writes Done for every node, so a node that never hopped
   no longer reads Done after a Stop (k4all#203).
+- Upgrades: a fix k4all-operator would apply for the next node, but not
+  while something else holds it, is listed under "What holds" as "An
+  approved fix waits" (or "An automatic fix waits"), with what it waits
+  for. After Retry on one of two failed fixes of a node the retried fix
+  (its record dropped) no longer vanishes from the page, and the page does
+  not rely on the "retry asked" chip, which lasts as long as the
+  annotation (k4all#204, k4all-operator#110).
 
 ### 0.3.0
 

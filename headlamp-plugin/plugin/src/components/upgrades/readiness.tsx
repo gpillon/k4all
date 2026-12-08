@@ -84,6 +84,8 @@ import {
   Selection,
   SEVERITY_TEXT,
   standingApprovals,
+  WaitingFix,
+  waitingText,
 } from '../../model/readiness';
 import {
   Finding,
@@ -1257,6 +1259,8 @@ export function NodeBlockers(props: {
   retry?: RetryControl;
   context?: FailedFixContext;
   busy?: boolean;
+  /** The fixes k4all applies for the node once nothing holds it (waitingFixes), after the blockers. */
+  waiting?: WaitingFix[];
 }) {
   const { onAnswer, onInstead, retry } = props;
   return (
@@ -1280,6 +1284,59 @@ export function NodeBlockers(props: {
             : { kind: 'view' }
         }
       />
+      {!!props.waiting?.length && (
+        <Stack spacing={1.25} sx={{ mt: 1.25 }}>
+          {props.waiting.map(w => (
+            <WaitingFixView
+              key={`${w.fix.remediation}|${refText(w.fix.target)}`}
+              waiting={w}
+              node={props.node}
+            />
+          ))}
+        </Stack>
+      )}
+    </Box>
+  );
+}
+
+/**
+ * A fix k4all applies for the node once nothing else holds it: approved (or
+ * retried) with no record, while a failed fix or a finding holds the node
+ * (gpillon/k4all#204). Nothing to answer on it: its way out is the other's.
+ */
+function WaitingFixView(props: { waiting: WaitingFix; node: string }) {
+  const w = props.waiting;
+  const advice = findingAdvice(w.finding, props.node);
+  return (
+    <Box
+      sx={{ borderLeft: 3, borderColor: 'info.main', pl: 1.5, py: 0.5 }}
+      role="group"
+      aria-label={`Waiting fix ${w.fix.remediation} for ${refText(w.fix.target)}`}
+    >
+      <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+        <Chip
+          size="small"
+          color="info"
+          icon={<Icon icon="mdi:timer-sand" width={14} height={14} />}
+          label="Waits"
+          sx={{ height: 22, fontSize: '0.72rem', '& .MuiChip-icon': { ml: 0.75 } }}
+        />
+        <Typography sx={{ fontWeight: 600 }}>
+          {w.by === 'auto' ? 'An automatic fix waits' : 'An approved fix waits'}
+        </Typography>
+        {!advice.unknown && <Mono>{w.finding.kind}</Mono>}
+        <Typography variant="body2" color="text.secondary">
+          {refText(w.finding.object)}
+        </Typography>
+      </Stack>
+      <OptionLine
+        option={w.option}
+        showTarget={!sameRef(w.option.target, w.finding.object)}
+        control={<Chip size="small" variant="outlined" color="info" label="waiting" />}
+      />
+      <Typography variant="body2" color="text.secondary">
+        {waitingText(w, props.node)}
+      </Typography>
     </Box>
   );
 }

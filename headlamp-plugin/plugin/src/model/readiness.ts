@@ -1096,6 +1096,137 @@ export function retryPendingTitle(retry: CardRetry): string {
         'reconcile, then removes it.';
 }
 
+// --------------------------------------------- A fix that waits for its node
+
+/** Record phases done with: a fix whose record is so is applied again (k4all-operator forApply). */
+const RECORD_DONE = ['Restored', 'Superseded'];
+
+/**
+ * A fix k4all-operator will apply for the node's drain, but not now: the
+ * node is held by something else (gpillon/k4all#204).
+ */
+export interface WaitingFix {
+  fix: FixRef;
+  /** The fix as the node's finding offers it. */
+  option: RemediationOption;
+  /** The finding of the node's readiness it answers. */
+  finding: Finding;
+  /** Chosen by an Apply approval, or by its mode auto. */
+  by: 'approval' | 'auto';
+  /** What holds the node meanwhile: its blockers, failed fixes first, each object once. */
+  waitsFor: Finding[];
+}
+
+function fixOfFailed(f: Finding): FixRef {
+  return f.remediations?.[0] ?? { remediation: '', target: f.object };
+}
+
+/**
+ * The fixes of a node that wait while something else holds it, as
+ * k4all-operator decides (internal/remediation/ledger, answer and Next):
+ * while a finding still holds the node before its cordon, nothing new is
+ * applied for it, also not a fix it would apply. After Retry on one of two
+ * failed fixes, the retried record is dropped and its fix waits for the other
+ * (gpillon/k4all-operator#110): it is in no blocker and has no record.
+ *
+ * For node, Pending (not cordoned) with blockers, in the hop under way: each
+ * finding of its readiness (Blocks or Disrupts, not among the blockers) whose
+ * answer chooses a fix (the first option in offer order, that changes
+ * something and is not off, with an Apply approval counted for the target,
+ * for every node or this one, else with mode auto where the catalog allows
+ * it; an option whose apply failed for the node in this hop is skipped), when
+ * that fix has no record for the node in the hop, or one put back. Each fix
+ * once.
+ */
+export function waitingFixes(
+  cu: Pick<ClusterUpgradeObject, 'spec' | 'status'>,
+  node: string
+): WaitingFix[] {
+  const st = cu.status?.nodes?.find(n => n.name === node);
+  const blockers = st?.blockers ?? [];
+  const hop = cu.status?.currentHop;
+  const binding = upgradeBinding(cu, true);
+  if (!st || st.phase !== 'Pending' || blockers.length === 0 || !hop || !binding) {
+    return [];
+  }
+  const records = (cu.status?.remediations ?? []).filter(r => r.node === node && r.hop === hop);
+  const failedApply = (o: FixRef) =>
+    records.some(
+      r =>
+        sameFix(r, o) &&
+        r.phase === 'Failed' &&
+        !(r.message ?? '').startsWith(RESTORE_FAILED_PREFIX)
+    );
+  const live = (o: FixRef) => records.some(r => sameFix(r, o) && !RECORD_DONE.includes(r.phase));
+  const findingRef = (f: Finding) => `${f.kind}|${refKey(f.object)}`;
+  const listed = new Set(blockers.map(findingRef));
+  const failed = blockers.filter(b => b.kind === REMEDIATION_FAILED);
+  const waitsFor: Finding[] = [];
+  for (const b of [...failed, ...blockers.filter(b => b.kind !== REMEDIATION_FAILED)]) {
+    if (!waitsFor.some(x => findingRef(x) === findingRef(b))) {
+      waitsFor.push(b);
+    }
+  }
+  const findings = cu.status?.readiness?.nodes?.find(n => n.name === node)?.findings ?? [];
+  const out: WaitingFix[] = [];
+  const fixes = new Set<string>();
+  for (const f of findings) {
+    if (f.severity === 'Info' || f.kind === REMEDIATION_FAILED || listed.has(findingRef(f))) {
+      continue;
+    }
+    const candidates = (f.remediations ?? []).filter(
+      o => remediationAction(o.remediation) === 'change' && o.mode !== 'off' && !failedApply(o)
+    );
+    const approved = candidates.find(
+      o => !!existingApproval(cu.spec?.approvals, o, binding, node, 'Apply')
+    );
+    const auto = approved
+      ? undefined
+      : candidates.find(o => o.mode === 'auto' && !!catalogEntry(o.remediation)?.autoAllowed);
+    const chosen = approved ?? auto;
+    if (!chosen || live(chosen) || failed.some(b => sameFix(fixOfFailed(b), chosen))) {
+      continue;
+    }
+    const key = `${chosen.remediation}|${refKey(chosen.target)}`;
+    if (fixes.has(key)) {
+      continue;
+    }
+    fixes.add(key);
+    out.push({
+      fix: { remediation: chosen.remediation, target: chosen.target },
+      option: chosen,
+      finding: f,
+      by: approved ? 'approval' : 'auto',
+      waitsFor,
+    });
+  }
+  return out;
+}
+
+/** "a, b and c" */
+function listText(items: string[]): string {
+  return items.length > 1
+    ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
+    : items[0] ?? '';
+}
+
+/** What a waiting fix waits for, in words. */
+export function waitingText(w: WaitingFix, node: string): string {
+  const names = w.waitsFor.map(f => {
+    if (f.kind === REMEDIATION_FAILED) {
+      const fix = fixOfFailed(f);
+      return `the failed fix ${remediationTitle(fix.remediation)} on ${refText(fix.target)}`;
+    }
+    return `${findingAdvice(f).label} on ${refText(f.object)}`;
+  });
+  const anyFailed = w.waitsFor.some(f => f.kind === REMEDIATION_FAILED);
+  return (
+    `Not applied yet: it waits until ${listText(names)} ${names.length > 1 ? 'are' : 'is'} ` +
+    `answered${anyFailed ? ' (Retry, Accept, or another fix)' : ''}: ` +
+    `k4all-operator applies nothing new for ${node} while something holds it.`
+  );
+}
+
 /** Accept of a failed fix: the node goes on without it (the operator accepts any option of the finding it answered). */
 export function acceptFailedAnswer(failed: FailedFix, node: string): Answer {
   return {

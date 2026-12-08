@@ -793,37 +793,33 @@ export function clusterUpgradeBlocked(): ClusterUpgradeObject {
   return cu;
 }
 
-const WEB_DEPLOYMENT: ObjectRef = {
-  group: 'apps',
-  kind: 'Deployment',
+const shopRef = (kind: 'Deployment' | 'PodDisruptionBudget', name: string): ObjectRef => ({
+  group: kind === 'Deployment' ? 'apps' : 'policy',
+  kind,
   namespace: 'shop',
-  name: 'web',
-};
-const WEB_PDB: ObjectRef = {
-  group: 'policy',
-  kind: 'PodDisruptionBudget',
-  namespace: 'shop',
-  name: 'web',
-};
+  name,
+});
+const WEB_DEPLOYMENT: ObjectRef = shopRef('Deployment', 'web');
 
 /** A budget that never allows a disruption: one replica more (on the Deployment), or relax it. */
-export function pdbFinding(): Finding {
+export function pdbFinding(name = 'web'): Finding {
+  const budget = shopRef('PodDisruptionBudget', name);
   return {
     severity: 'Blocks',
     kind: 'PDBNeverAllows',
-    object: WEB_PDB,
-    message: 'allows no disruption of pod shop/web-1 (1 of 1 pods healthy, 1 needed)',
+    object: budget,
+    message: `allows no disruption of pod shop/${name}-1 (1 of 1 pods healthy, 1 needed)`,
     remediations: [
       {
         remediation: 'pdb-scale-up',
-        target: WEB_DEPLOYMENT,
+        target: shopRef('Deployment', name),
         mode: 'ask',
         risk: 'None',
         summary: 'spec.replicas + 1 before the drain, the saved count back after the hop',
       },
       {
         remediation: 'pdb-relax-for-node',
-        target: WEB_PDB,
+        target: budget,
         mode: 'ask',
         risk: 'Downtime',
         summary: "the budget's guarantee is off for the hop; its saved spec back after",
@@ -833,14 +829,14 @@ export function pdbFinding(): Finding {
 }
 
 /** The RemediationFailed finding k4all-operator writes for pdb-scale-up that never got ready. */
-export function remediationFailedFinding(): Finding {
+export function remediationFailedFinding(name = 'web'): Finding {
   return {
     severity: 'Blocks',
     kind: 'RemediationFailed',
-    object: WEB_DEPLOYMENT,
+    object: shopRef('Deployment', name),
     message:
       'pdb-scale-up failed: not ready after 10 minutes (readyWhen: pdbs.all(b, b.allowed > 0))',
-    remediations: [pdbFinding().remediations![0]],
+    remediations: [pdbFinding(name).remediations![0]],
   };
 }
 
@@ -883,6 +879,50 @@ export function clusterUpgradeFixFailed(): ClusterUpgradeObject {
       { name: 'w-1', findings: [] },
     ],
   };
+  return cu;
+}
+
+/**
+ * Two fixes of cp-2 failed, shop/web's and shop/api's, both approved for
+ * v2.6.0. Retry on web's card: k4all-operator dropped its record, and web's
+ * fix waits while api's failed fix holds the node, unanswered
+ * (gpillon/k4all-operator#110, gpillon/k4all#204). The retry annotation is
+ * gone already: the operator reads it at once.
+ */
+export function clusterUpgradeRetryWaits(): ClusterUpgradeObject {
+  const cu = clusterUpgradeFixFailed();
+  cu.spec!.approvals = [
+    { remediation: 'pdb-scale-up', target: WEB_DEPLOYMENT, decision: 'Apply', release: 'v2.6.0' },
+    {
+      remediation: 'pdb-scale-up',
+      target: shopRef('Deployment', 'api'),
+      decision: 'Apply',
+      release: 'v2.6.0',
+    },
+  ];
+  const cp2 = cu.status!.nodes!.find(n => n.name === 'cp-2')!;
+  cp2.message = `held: RemediationFailed shop/api: ${remediationFailedFinding('api').message}`;
+  cp2.blockers = [remediationFailedFinding('api')];
+  cu.status!.remediations = [
+    ...(cu.status!.remediations ?? []).filter(r => r.id !== 'rm-5be03c'),
+    {
+      id: 'rm-a91e20',
+      remediation: 'pdb-scale-up',
+      target: shopRef('Deployment', 'api'),
+      node: 'cp-2',
+      hop: 'v2.5.0',
+      by: 'approval',
+      phase: 'Failed',
+      appliedAt: '2026-11-17T09:50:00Z',
+      message: 'apply failed: not ready after 10 minutes (readyWhen: pdbs.all(b, b.allowed > 0))',
+    },
+  ];
+  cu.status!.readiness!.summary = { blocks: 2 };
+  cu.status!.readiness!.nodes = [
+    { name: 'cp-1', findings: [] },
+    { name: 'cp-2', summary: { blocks: 2 }, findings: [pdbFinding('web'), pdbFinding('api')] },
+    { name: 'w-1', findings: [] },
+  ];
   return cu;
 }
 
