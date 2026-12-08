@@ -648,7 +648,7 @@ spec:
         # desktop client (IronRDP, about 5 MB), so its emptyDir takes 32Mi.
         initContainers:
           - name: k4all-plugin
-            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.3.1
+            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.3.1-rc.1
             imagePullPolicy: IfNotPresent
             command:
               - sh
@@ -972,7 +972,7 @@ spec:
     # k4all-operator's version.
     k4all-metadata:
       type: manifest
-      version: "v0.7.1"   # same tag as k4all-operator
+      version: "v0.7.1-rc.1"   # same tag as k4all-operator
       image: "ghcr.io/gpillon/k4all-metadata:{{ version }}"
       featureGate: virtMetadata
       dependsOn:
@@ -1150,7 +1150,7 @@ spec:
       # spread or host port in the readiness check (k4all-operator#105); a
       # readiness check with no release writes no verdict on the nodes
       # (k4all-operator#112). No CRD change.
-      version: "v0.7.1"
+      version: "v0.7.1-rc.1"
       versionUrl: "https://api.github.com/repos/gpillon/k4all-operator/releases"
       source: "https://github.com/gpillon/k4all-operator/releases/download/{{ version }}/install.yaml"
       namespace: k4all-operator-system
