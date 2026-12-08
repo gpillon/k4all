@@ -1306,6 +1306,11 @@ export interface ReadinessView {
   checkedAt?: string;
   dryRun: boolean;
   release?: string;
+  /**
+   * The check had no release: none was ahead (operator v0.7.1 sends
+   * release "" then, k4all-operator#112).
+   */
+  noRelease: boolean;
   /** The report is for another release than the one asked about. */
   otherRelease?: string;
   cluster: Finding[];
@@ -1368,7 +1373,8 @@ export function readinessView(
     hops,
     checkedAt: report.checkedAt,
     dryRun: report.dryRun === true,
-    release: report.release,
+    release: report.release || undefined,
+    noRelease: report.release === '',
     otherRelease:
       opts.release && report.release && report.release !== opts.release
         ? report.release

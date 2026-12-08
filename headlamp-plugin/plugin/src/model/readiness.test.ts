@@ -326,6 +326,15 @@ describe('readinessView', () => {
     expect(readinessView(report, { release: 'v2.5.0' }).otherRelease).toBe('v2.7.0');
   });
 
+  it('reads an empty release as a check with no release ahead (operator v0.7.1, k4all-operator#112)', () => {
+    const none = readinessView({ release: '', summary: {} }, { release: 'v2.7.3' });
+    expect(none.release).toBeUndefined();
+    expect(none.noRelease).toBe(true);
+    expect(none.otherRelease).toBeUndefined();
+    expect(readinessView({ summary: {} }).noRelease).toBe(false);
+    expect(readinessView(report).noRelease).toBe(false);
+  });
+
   it('builds a headline from the counts without a message', () => {
     expect(
       readinessView({ summary: { blocks: 2, vmShutdowns: 3, vmsDownUntilNodeBack: 1 } }).headline

@@ -129,6 +129,9 @@ change.
   uninstalled: …". The management dialog no longer offers Removed for a
   component whose state is Unmanaged, with every operator version
   (k4all-operator#104).
+- Upgrades: "Before you upgrade" says "No release ahead" for a check with
+  no release (k4all-operator v0.7.1 sends release "" when none is ahead),
+  where 0.3.0 printed "For " and a blank (k4all-operator#112).
 
 ### 0.3.0
 
