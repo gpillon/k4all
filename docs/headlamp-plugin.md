@@ -93,7 +93,10 @@ comes back when the node is up; reload it if it does not.
 **Pause** stops the upgrade before the next node; the node in progress
 finishes its hop. **Resume** goes on. **Stop** clears the target: the node in
 progress finishes, and the nodes already upgraded stay on their release until
-you start again. Prefer Pause for a break.
+you start again. Until k4all-operator has put back what it changed for the
+drains, the upgrade reads "Stopping" ("Stopping: putting fixes back"), and
+no node shows Done: the Release column says which nodes hopped. Prefer Pause
+for a break.
 
 ### Draining
 
@@ -164,7 +167,14 @@ review) to have it applied.
 
 A fix that failed (*A fix failed*, `RemediationFailed`: not ready in time,
 or refused) holds its node, and its card says why. **Retry** applies it
-again (the `k4all.magesgate.com/retry` annotation). The other fixes of the
+again (the `k4all.magesgate.com/retry` annotation). From k4all v2.7.3
+(k4all-operator v0.7.1) it applies that fix only
+(`k4all.magesgate.com/retry-remediation`, with the fix's record), and never
+a fix you answered otherwise: with an Accept, or another fix of its finding
+approved. While another failed fix holds the node, the retried fix waits
+until that one is answered: What holds lists it as *An approved fix waits*,
+with what it waits for (any fix k4all would apply for the node while
+something else holds it is listed so). The other fixes of the
 finding it was for are offered too: **Apply instead** withdraws your
 approval of the failed fix, since k4all applies the first approved fix in
 the order offered. **Accept** lets the node go without it. The node-settings

@@ -100,8 +100,57 @@ against the release file with the new chart version.
 | v2.7.0 | v0.6.0 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.2.0 |
 | v2.7.1 | v0.6.1 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.2.1 |
 | v2.7.2 | v0.7.0 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.3.0 |
+| v2.7.3 | v0.7.1 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.3.1 |
 
 ## Changelog
+
+### 0.3.1
+
+For k4all v2.7.3 (k4all-operator v0.7.1). With k4all-operator v0.7.0
+the Retry of a failed fix stays as in 0.3.0; the rest needs no operator
+change.
+
+- Components: kube-vip with control plane HA `none` (or `keepalived`) is
+  Off, "Not used: control plane HA is none.", and no longer under Needs
+  attention. With HA `kubevip` it stays Unmanaged with an info pill: the
+  release keeps it Unmanaged by design, since each control plane writes
+  its static pod (k4all#190). A component the user set Unmanaged keeps
+  its warning.
+- Upgrades: **Retry** on a failed fix's card retries that fix only, with
+  k4all-operator v0.7.1 (capability `retryRemediation`): it writes the
+  record's id into `k4all.magesgate.com/retry-remediation` (a merge patch
+  with the `resourceVersion` read, read again on a conflict), never the
+  wide `retry`. A card whose record is not found has no Retry. The
+  node-level Retry is unchanged (k4all-operator#100).
+- A removal k4all-operator refuses reads as refused: from k4all-operator
+  v0.7.1 a component whose state is Unmanaged is not removed ("switch it
+  to Managed first"). The Overview banner says "k4all-operator does not
+  remove X", the row and the component page "Removed, but not
+  uninstalled: …". The management dialog no longer offers Removed for a
+  component whose state is Unmanaged, with every operator version
+  (k4all-operator#104).
+- Upgrades: "Before you upgrade" says "No release ahead" for a check with
+  no release (k4all-operator v0.7.1 sends release "" when none is ahead),
+  where 0.3.0 printed "For " and a blank (k4all-operator#112).
+- Components: an Unmanaged component no longer reads "Installed: not
+  installed". k4all-operator keeps no installed version while it does not
+  manage a component, so its page says "not tracked while Unmanaged" and
+  the table "not tracked" (a removal refused included); an Unmanaged
+  component that is not used keeps the release version (k4all#202).
+- Upgrades: while an upgrade stops (Stop clears the target), the heading
+  says what k4all-operator still does ("Stopping: putting fixes back",
+  "Stopping: <node> finishes its hop") instead of "v2.7.3 → ?", the pill
+  reads Stopping, and Pause, Stop and the progress bar are gone. A node
+  shows Done only in the hop under way or when it runs the target: with no
+  hop the operator writes Done for every node, so a node that never hopped
+  no longer reads Done after a Stop (k4all#203).
+- Upgrades: a fix k4all-operator would apply for the next node, but not
+  while something else holds it, is listed under "What holds" as "An
+  approved fix waits" (or "An automatic fix waits"), with what it waits
+  for. After Retry on one of two failed fixes of a node the retried fix
+  (its record dropped) no longer vanishes from the page, and the page does
+  not rely on the "retry asked" chip, which lasts as long as the
+  annotation (k4all#204, k4all-operator#110).
 
 ### 0.3.0
 

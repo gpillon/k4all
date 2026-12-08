@@ -24,7 +24,13 @@ import { useHistory, useParams } from 'react-router-dom';
 import { KUBEVIRT_MANAGER_KEPT, useKubevirtManagerKept } from '../../api/clusterObjects';
 import { K4allData, useK4allData, usePermissions } from '../../api/hooks';
 import { forceResync } from '../../api/k4allApi';
-import { acceptsValues, buildRows, ComponentRow, REMOVED_REASON } from '../../model/components';
+import {
+  acceptsValues,
+  buildRows,
+  ComponentRow,
+  removalRefusal,
+  REMOVED_REASON,
+} from '../../model/components';
 import { editorReducer, initialEditorState } from '../../model/editor';
 import { classifyError } from '../../model/errors';
 import { toYaml } from '../../model/textDiff';
@@ -33,6 +39,7 @@ import { K4allGate } from '../common/states';
 import { Mono, PageHeader, Panel, TonePill } from '../common/ui';
 import { ReviewDialog } from '../review/ReviewDialog';
 import { useSaveFlow } from '../review/useSaveFlow';
+import { InstalledVersionText } from './InstalledVersion';
 import { ManagementChip } from './ManagementChip';
 import { ManagementDialog } from './ManagementDialog';
 import { OverridesEditor } from './OverridesEditor';
@@ -250,7 +257,7 @@ function ComponentDetail({ name, data }: { name: string; data: K4allData }) {
             </Box>
           </Alert>
         )}
-        {!row.activation.active && row.management === 'Managed' && (
+        {!row.activation.active && (row.management === 'Managed' || row.activation.notUsed) && (
           <Alert
             severity="info"
             action={
@@ -270,18 +277,24 @@ function ComponentDetail({ name, data }: { name: string; data: K4allData }) {
             {row.activation.reason}
           </Alert>
         )}
-        {row.management === 'Unmanaged' && (
-          <Alert severity="warning">
-            k4all-operator does not install, upgrade or remove this component, and k4all releases
-            keep it Unmanaged on upgrade. Set it back to Managed to receive the release version
-            again.
-          </Alert>
-        )}
+        {row.management === 'Unmanaged' &&
+          !row.activation.notUsed &&
+          (row.activation.byDesign ? (
+            <Alert severity="info">{row.activation.reason}</Alert>
+          ) : (
+            <Alert severity="warning">
+              k4all-operator does not install, upgrade or remove this component, and k4all releases
+              keep it Unmanaged on upgrade. Set it back to Managed to receive the release version
+              again.
+            </Alert>
+          ))}
         {row.management === 'Removed' && (
           <Alert severity="warning">
-            {REMOVED_REASON[row.name] ??
-              'k4all-operator uninstalls this component. A future k4all release can set it back ' +
-                'to Managed: the release sync only keeps Unmanaged choices.'}
+            {removalRefusal(row)
+              ? `k4all-operator did not uninstall it: ${removalRefusal(row)}`
+              : REMOVED_REASON[row.name] ??
+                'k4all-operator uninstalls this component. A future k4all release can set it ' +
+                  'back to Managed: the release sync only keeps Unmanaged choices.'}
           </Alert>
         )}
         {row.name === 'kubevirt-manager' && row.management === 'Removed' && <KubevirtManagerKept />}
@@ -294,7 +307,7 @@ function ComponentDetail({ name, data }: { name: string; data: K4allData }) {
               <Mono>{spec.version}</Mono>
             </Field>
             <Field label="Installed">
-              {row.installedVersion ? <Mono>{row.installedVersion}</Mono> : 'not installed'}
+              <InstalledVersionText row={row} />
             </Field>
             {status?.lastTransitionTime && (
               <Field label="Last change">{Utils.timeAgo(status.lastTransitionTime)} ago</Field>

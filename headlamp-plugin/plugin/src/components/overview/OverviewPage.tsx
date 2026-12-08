@@ -20,7 +20,15 @@ import React from 'react';
 import { useHistory } from 'react-router-dom';
 import { useK4allData, useNow } from '../../api/hooks';
 import { Capabilities, capabilities } from '../../model/capabilities';
-import { buildRows, ComponentRow, releaseVersion, summarize, Tone } from '../../model/components';
+import {
+  buildRows,
+  ComponentRow,
+  installedVersionText,
+  installedView,
+  releaseVersion,
+  summarize,
+  Tone,
+} from '../../model/components';
 import {
   clusterHealth,
   findCondition,
@@ -331,7 +339,9 @@ function ReleasePanel(props: {
             k4all-operator
           </Typography>
           <Typography sx={{ fontFamily: 'monospace' }}>
-            {operator?.installedVersion ?? operator?.spec.version ?? 'unknown'}
+            {operator && installedView(operator).kind === 'untracked'
+              ? installedVersionText(installedView(operator))
+              : operator?.installedVersion ?? operator?.spec.version ?? 'unknown'}
           </Typography>
         </Box>
         {props.rmReady && (

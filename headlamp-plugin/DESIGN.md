@@ -145,7 +145,11 @@ neutral wait of v0.6.0), and the node-settings rollout while Rolling,
 Paused or Blocked (`status.nodes`, Node settings). The messages after the
 prefixes are shown as the operator writes them; every member of a held
 group carries the same message, which is listed once with the components
-it holds (here and on the feature switches).
+it holds (here and on the feature switches). A refusal of a component whose
+state is Unmanaged has a banner of its own, "k4all-operator does not remove
+…", without "It removes it once that is gone": from v0.7.1 the operator
+refuses management Removed on a component it does not manage, and the way
+on is the user's (gpillon/k4all-operator#104).
 
 Health headline: Healthy, Reconciling (components busy, settings not yet
 applied, Ready not True), Upgrading (node annotation or Ready reason
@@ -303,11 +307,21 @@ kubevirt-manager row says it was replaced by Hangar and what its removal
 keeps while in use; its page checks each kept object on the cluster
 (PriorityClasses vm-standard and vm-preemptible, CRD
 images.kubevirt-manager.io, namespace kubevirt-manager: kept, removed or
-unknown), since the operator only logs it (D25). A sortable, searchable table
+unknown), since the operator only logs it (D25). Needs attention lists failed,
+busy and upgrading components, and Unmanaged ones the cluster uses, unless the
+release keeps them Unmanaged by design. kube-vip, which the release sets to
+Unmanaged (k4all#190), is Off with "Not used: control plane HA is none" (or
+keepalived). With HA kube-vip it is Unmanaged with an info pill, and its notes
+and page say why: each control plane writes its static pod, at install and at
+each hop (docs/upgrades.md). Neither is listed under Needs attention. A
+sortable, searchable table
 (Headlamp's `Table`): component (with icons for "has overrides" and "re-apply
 requested"), category, state pill (with the operator message as tooltip),
 version (`installed → release` with the upgrade path as tooltip), management
-chip, notes (why a component is off, or its failure message). "Re-apply all"
+chip, notes (why a component is off, or its failure message). A Removed
+component whose uninstall k4all-operator refused says "Removed, but not
+uninstalled:" with the operator's reason, in place of "the operator
+uninstalls it" (gpillon/k4all-operator#104). "Re-apply all"
 sets `force-resync: all` after a confirmation.
 
 ### 3.5 Component detail
@@ -316,7 +330,7 @@ Header with state, management chip, **Re-apply** (only Installed and Managed
 components, as the operator only resyncs those) and **Management**. Banners for
 a failure (full message), an inactive component (with "Open features" when a
 feature gates it), Unmanaged and Removed (what they mean, including the sync
-rule). Panels:
+rule; for kube-vip, why the release keeps it Unmanaged). Panels:
 
 - Version: release version, installed version, last change, and the upgrade
   path as a stepper (installed → next → … → target), computed like the
@@ -334,8 +348,16 @@ rule). Panels:
 Management dialog: three radio cards (Managed, Unmanaged, Removed) with what
 each does. Removed is disabled with the reasons when the component is
 protected (k4all-operator, headlamp itself), is the active CNI, is gated by a
-feature (use the feature switch), or is required by an active component; when
-allowed it needs the component name typed in.
+feature (use the feature switch), is required by an active component, or its
+state is Unmanaged: k4all-operator removes nothing it does not manage, so
+"switch it to Managed first, then to Removed" (with any operator version;
+v0.7.1 refuses it, older ones marked it Removed and left it running,
+gpillon/k4all-operator#104). Under management Managed a state still Unmanaged
+is a static pod whose manifest the operator did not write ("delete the
+manifest on the nodes") or one the operator has not adopted yet. When
+allowed it needs the component name typed in. A removal the operator refused
+shows its reason on the component page and in the dialog, and can be
+switched back.
 
 ### 3.6 Node page section
 
@@ -643,7 +665,20 @@ capability none of this is shown and nothing new is written: the page is
   every node of the upgrade). **Accept** adds one with `decision: Accept`
   and the node; for a Blocks finding a confirmation says that the node is
   cordoned and drained anyway, up to the drain timeout (bare pods: deleted
-  by the drain). An answer given shows as "approved" / "accepted". The
+  by the drain). An answer given shows as "approved" / "accepted". A fix
+  that failed (`RemediationFailed`) shows as failed with why, the other
+  options of its finding, Accept and **Retry**. From operator v0.7.1
+  (`retryRemediation`) Retry names the card's record: the
+  `retry-remediation` annotation gets the id of the record with the card's
+  fix, target and node, phase `Failed` and `hop` = `status.currentHop`,
+  after the ids still there, in a merge patch with the resourceVersion read
+  (the operator removes the annotation once read: a patch on an older object
+  would set those ids again); "retry asked" while the annotation names it.
+  No such record: no Retry, never the wide one. Before v0.7.1 the card keeps
+  the wide `retry` annotation, which applies every failed fix of the node
+  again. The caption says which, and that a fix retried while another
+  failed fix holds the node waits for that one (gpillon/k4all-operator#100,
+  gpillon/k4all-operator#110). The node-level Retry stays the wide one. The
   `Blocked` condition is a banner under the header (its reason as the
   title, the message), `RulesInvalid` another.
 - **What k4all changed**: `status.remediations`: object, fix, node, hop,
@@ -784,6 +819,7 @@ that the operator creates (v0.4.0+).
 | Drain timeout, continue on timeout | `spec.drain.{timeoutMinutes,continueOnTimeout}` | write (review) | operator's drain |
 | Upgrade graph | `spec.graphUrl` (empty = default) | write (review) | operator's planner; must match the nodes' graph |
 | Retry | annotation `k4all.magesgate.com/retry` (timestamp) | write (merge patch) | operator retries failed nodes (and, from v0.7.0, a failed restore) and removes it |
+| Retry on a failed fix's card (v0.7.1) | annotation `k4all.magesgate.com/retry-remediation` (record ids, comma-separated) | write (merge patch with the resourceVersion read) | operator retries those records only and removes it |
 | Ask also for disruptions (v0.7.0) | `spec.drain.confirmDisruptions` | write (review) | a Disrupts finding waits for an answer too |
 | Pre-approve, Apply fix, Accept (v0.7.0) | `spec.approvals[]` (`remediation`, `target`, `node`, `decision`, `release`) | write (start review; one append at once) | operator applies or goes on, for that release only |
 | Check again (v0.7.0) | annotation `k4all.magesgate.com/check-readiness` (timestamp) | write (merge patch) | operator checks every node with dry runs and removes it |
@@ -876,7 +912,9 @@ that the operator creates (v0.4.0+).
   and `fieldValidation=Strict` (a field the installed CRD does not know is an
   error, not silently pruned).
 - Exceptions: re-apply sets the `force-resync` annotation and Retry the
-  `retry` annotation, each with a JSON merge patch on that single key. A JSON
+  `retry` annotation (from v0.7.1 a failed fix's Retry the
+  `retry-remediation` annotation, with the resourceVersion read), each with
+  a JSON merge patch on that single key. A JSON
   Patch `add /metadata/annotations` would replace the whole map when the
   object had none at load time, wiping annotations someone added meanwhile.
 

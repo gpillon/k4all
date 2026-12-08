@@ -30,7 +30,7 @@ import {
 } from '@mui/material';
 import React from 'react';
 import { findCondition } from '../../model/health';
-import { retryPending, upgradeBinding } from '../../model/readiness';
+import { cardRetry, upgradeBinding, waitingFixes } from '../../model/readiness';
 import { ClusterUpgradeObject, NodeLike, NodeUpgradeStatus } from '../../model/types';
 import {
   canRetry,
@@ -41,8 +41,10 @@ import {
   hostPhaseLabel,
   NODE_PHASE,
   nodeGuidance,
+  shownNodePhase,
   span,
   upgradeOrder,
+  upgradeTitle,
   UpgradeView,
 } from '../../model/upgrades';
 import { Mono, Panel, TonePill } from '../common/ui';
@@ -98,7 +100,8 @@ export function UpgradeNodesTable(props: {
             const st: NodeUpgradeStatus | undefined = byName.get(o.name);
             const hostPhase = st?.hostPhase;
             const took = formatSpan(span(st?.startedAt, st?.completedAt, props.now));
-            const phase = st ? NODE_PHASE[st.phase] ?? { label: st.phase, tone: 'neutral' } : null;
+            const shown = st ? shownNodePhase(st, props.cu) : undefined;
+            const phase = shown ? NODE_PHASE[shown] ?? { label: shown, tone: 'neutral' } : null;
             const timer = st?.phase === 'Draining' && st ? drainTimer(st, drain, props.now) : null;
             const health = nodeHealth(k8s.get(o.name));
             return (
@@ -215,6 +218,11 @@ export function UpgradeProgressPanel(props: {
   now: number;
   /** The operator has upgrade readiness (v0.7.0): blockers with their fixes. */
   readiness?: boolean;
+  /**
+   * The operator retries one failed fix by its record (v0.7.1,
+   * retryRemediation); without it a card's Retry is the wide retry.
+   */
+  retryRemediation?: boolean;
 }) {
   const { cu, view, flow, canPatch } = props;
   const [stopOpen, setStopOpen] = React.useState(false);
@@ -231,17 +239,15 @@ export function UpgradeProgressPanel(props: {
   const answer = canPatch && props.readiness && target ? flow.approve : undefined;
   const retryable = canRetry(cu);
   const paused = view.stage === 'paused' || view.stage === 'pausing';
+  // Stop cleared the target: nothing is left to pause or stop.
+  const stopping = view.stage === 'stopping';
   const anyDone = view.path.some(h => h.phase === 'Done');
   const inProgress = statusNodes.find(n => n.phase === 'Draining' || n.phase === 'Upgrading');
   const disabledTitle = canPatch ? '' : 'Your user lacks patch permission on clusterupgrades.';
 
   return (
     <Panel
-      title={
-        <>
-          {view.current ?? '?'} → {view.target ?? '?'}
-        </>
-      }
+      title={upgradeTitle(cu, view)}
       icon="mdi:progress-upload"
       action={
         <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap justifyContent="flex-end">
@@ -261,44 +267,48 @@ export function UpgradeProgressPanel(props: {
               </span>
             </Tooltip>
           )}
-          <Tooltip title={disabledTitle}>
-            <span>
-              {paused ? (
+          {!stopping && (
+            <Tooltip title={disabledTitle}>
+              <span>
+                {paused ? (
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={<Icon icon="mdi:play" />}
+                    disabled={!canPatch || flow.busy !== null}
+                    onClick={() => flow.act({ kind: 'resume' })}
+                  >
+                    Resume
+                  </Button>
+                ) : (
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={<Icon icon="mdi:pause" />}
+                    disabled={!canPatch || flow.busy !== null}
+                    onClick={() => flow.act({ kind: 'pause' })}
+                  >
+                    Pause
+                  </Button>
+                )}
+              </span>
+            </Tooltip>
+          )}
+          {!stopping && (
+            <Tooltip title={disabledTitle}>
+              <span>
                 <Button
                   size="small"
-                  variant="outlined"
-                  startIcon={<Icon icon="mdi:play" />}
+                  color="error"
+                  startIcon={<Icon icon="mdi:stop" />}
                   disabled={!canPatch || flow.busy !== null}
-                  onClick={() => flow.act({ kind: 'resume' })}
+                  onClick={() => setStopOpen(true)}
                 >
-                  Resume
+                  Stop
                 </Button>
-              ) : (
-                <Button
-                  size="small"
-                  variant="outlined"
-                  startIcon={<Icon icon="mdi:pause" />}
-                  disabled={!canPatch || flow.busy !== null}
-                  onClick={() => flow.act({ kind: 'pause' })}
-                >
-                  Pause
-                </Button>
-              )}
-            </span>
-          </Tooltip>
-          <Tooltip title={disabledTitle}>
-            <span>
-              <Button
-                size="small"
-                color="error"
-                startIcon={<Icon icon="mdi:stop" />}
-                disabled={!canPatch || flow.busy !== null}
-                onClick={() => setStopOpen(true)}
-              >
-                Stop
-              </Button>
-            </span>
-          </Tooltip>
+              </span>
+            </Tooltip>
+          )}
         </Stack>
       }
     >
@@ -327,18 +337,21 @@ export function UpgradeProgressPanel(props: {
           <HopTrail from={anyDone ? undefined : view.current} path={view.path} now={props.now} />
         )}
 
-        <Box>
-          <LinearProgress
-            variant="determinate"
-            value={view.progress * 100}
-            color={view.stage === 'failed' ? 'error' : paused ? 'warning' : 'primary'}
-            aria-label="Upgrade progress"
-            sx={{ height: 8, borderRadius: 4 }}
-          />
-          <Typography variant="caption" color="text.secondary">
-            {Math.round(view.progress * 100)}% of the node hops
-          </Typography>
-        </Box>
+        {/* No target (stopped): no hop left to measure. */}
+        {view.target && (
+          <Box>
+            <LinearProgress
+              variant="determinate"
+              value={view.progress * 100}
+              color={view.stage === 'failed' ? 'error' : paused ? 'warning' : 'primary'}
+              aria-label="Upgrade progress"
+              sx={{ height: 8, borderRadius: 4 }}
+            />
+            <Typography variant="caption" color="text.secondary">
+              {Math.round(view.progress * 100)}% of the node hops
+            </Typography>
+          </Box>
+        )}
 
         {cu.status?.message && (
           <Stack
@@ -375,18 +388,28 @@ export function UpgradeProgressPanel(props: {
                 binding={binding}
                 onAnswer={answer}
                 onInstead={answer ? flow.approveInstead : undefined}
-                onRetry={
+                retry={
                   answer
-                    ? () =>
-                        flow.retry('Retry requested: k4all-operator applies the failed fix again.')
+                    ? {
+                        of: (fix, n) => cardRetry(cu, fix, n, !!props.retryRemediation),
+                        ask: r => {
+                          if (r.kind === 'record') {
+                            flow.retryRemediation(r.id);
+                          } else if (r.kind === 'wide') {
+                            flow.retry(
+                              'Retry requested: k4all-operator applies the failed fix again.'
+                            );
+                          }
+                        },
+                      }
                     : undefined
                 }
-                retryPending={retryPending(cu)}
                 context={{
                   records: cu.status?.remediations,
                   findings: cu.status?.readiness?.nodes?.find(n => n.name === node.name)?.findings,
                 }}
                 busy={flow.busy !== null}
+                waiting={waitingFixes(cu, node.name)}
               />
             )}
           </Stack>

@@ -353,6 +353,25 @@ def test_no_run_script_expands_a_step_output_or_the_notes():
     assert output.search('echo "${{ steps.notes.outputs.notes }}"')
 
 
+def test_the_iso_builder_is_pinned_by_digest():
+    # A new bootc-image-builder can break every ISO (2026-12-07: its rpm
+    # cannot read Fedora 45 packages). The ISO jobs and the local script run
+    # the same builder, pinned by digest; it moves only on purpose.
+    import re
+    job = workflow()["jobs"]["build-iso"]
+    pinned = job["env"]["BIB_IMAGE"]
+    assert re.fullmatch(
+        r"quay\.io/centos-bootc/bootc-image-builder@sha256:[0-9a-f]{64}", pinned), pinned
+    build, = [s for s in job["steps"] if s.get("name", "").startswith("Build ISO")]
+    assert '"${BIB_IMAGE}"' in build["run"]
+    with open(os.path.join(REPO, ".github", "workflows", "build.yaml"), encoding="utf-8") as fh:
+        assert "bootc-image-builder:" not in fh.read()
+    with open(os.path.join(REPO, "bootc", "scripts", "build-iso.sh"), encoding="utf-8") as fh:
+        script = fh.read()
+    assert 'BIB_IMAGE="${BIB_IMAGE:-%s}"' % pinned in script
+    assert '"${BIB_IMAGE}"' in script and "bootc-image-builder:" not in script
+
+
 # --- cephcsi ------------------------------------------------------------------
 CEPHCSI = "quay.io/cephcsi/cephcsi:v3.18.2"
 

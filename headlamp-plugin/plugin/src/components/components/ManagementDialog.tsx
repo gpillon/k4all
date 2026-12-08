@@ -19,7 +19,7 @@ import {
 import { useSnackbar } from 'notistack';
 import React from 'react';
 import { setManagement } from '../../api/k4allApi';
-import { ComponentRow, removalBlockers } from '../../model/components';
+import { ComponentRow, removalBlockers, removalRefusal } from '../../model/components';
 import { classifyError } from '../../model/errors';
 import { ClusterConfigSpec, ComponentManagement, ReleaseManifestObject } from '../../model/types';
 
@@ -63,6 +63,8 @@ export function ManagementDialog(props: {
   const [error, setError] = React.useState<string | null>(null);
   const { enqueueSnackbar } = useSnackbar();
   const blockers = removalBlockers(row, props.config);
+  // Removed already, and refused by k4all-operator (gpillon/k4all-operator#104).
+  const refusal = removalRefusal(row);
 
   React.useEffect(() => {
     if (props.open) {
@@ -151,6 +153,11 @@ export function ManagementDialog(props: {
             );
           })}
         </RadioGroup>
+        {refusal && (
+          <Alert severity="warning" sx={{ mt: 2 }}>
+            k4all-operator did not uninstall it: {refusal}
+          </Alert>
+        )}
         {removing && blockers.length === 0 && (
           <Box sx={{ mt: 2 }}>
             <Alert severity="error" sx={{ mb: 1.5 }}>

@@ -10,7 +10,7 @@
  * another release (named, never shown as approved).
  */
 
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import React from 'react';
 import { vi } from 'vitest';
 import { useHeadlampNode } from '../../api/clusterObjects';
@@ -28,6 +28,7 @@ import {
   clusterUpgradeBlocked,
   clusterUpgradeFixFailed,
   clusterUpgradeInProgress,
+  clusterUpgradeRetryWaits,
   clusterUpgradeWithReadiness,
   cnpgFinding,
   node,
@@ -93,6 +94,7 @@ function flowStub(phase: UpgradeFlow['phase'] = { kind: 'idle' }): UpgradeFlow {
     close: vi.fn(),
     act: vi.fn(async () => true),
     retry: vi.fn(async () => true),
+    retryRemediation: vi.fn(async () => true),
     checkReadiness: vi.fn(async () => true),
     checking: false,
     approve: vi.fn(async () => true),
@@ -176,6 +178,20 @@ describe('ReadinessPanel (Before you upgrade)', () => {
     expect(screen.getByText(/without dry-run evictions/)).toBeTruthy();
     expect(screen.getByText(/move everything with at most a restart/)).toBeTruthy();
     expect(screen.queryByText(/per hop/)).toBeNull();
+  });
+
+  it('says "No release ahead", not a blank release, for a check with no release', () => {
+    const view = readinessView({
+      checkedAt: '2026-11-17T10:00:00Z',
+      release: '',
+      hops: 1,
+      summary: {},
+      nodes: [{ name: 'cp-1', findings: [] }],
+    });
+    render(<ReadinessPanel view={view} now={NOW} checking={false} />);
+    expect(screen.getByText(/^No release ahead/)).toBeTruthy();
+    expect(screen.getByText(/checked 6 min ago/)).toBeTruthy();
+    expect(screen.queryByText(/^For /)).toBeNull();
   });
 
   it('puts what blocks first, folds what only informs, counts what was left out', () => {
@@ -714,7 +730,9 @@ describe('a fix that failed (RemediationFailed)', { timeout: 20000 }, () => {
   const DEPLOYMENT = remediationFailedFinding().object;
   const PDB = pdbFinding().object;
 
-  function renderFailed(opts: { cu?: ClusterUpgradeObject; canPatch?: boolean } = {}) {
+  function renderFailed(
+    opts: { cu?: ClusterUpgradeObject; canPatch?: boolean; retryRemediation?: boolean } = {}
+  ) {
     const cu = opts.cu ?? clusterUpgradeFixFailed();
     const flow = flowStub();
     render(
@@ -726,6 +744,7 @@ describe('a fix that failed (RemediationFailed)', { timeout: 20000 }, () => {
         canPatch={opts.canPatch ?? true}
         now={NOW}
         readiness
+        retryRemediation={opts.retryRemediation}
       />
     );
     const held = screen.getByRole('region', { name: 'What holds cp-2' });
@@ -763,6 +782,61 @@ describe('a fix that failed (RemediationFailed)', { timeout: 20000 }, () => {
     const { card } = renderFailed({ cu });
     expect(within(card).getByText('retry asked')).toBeTruthy();
     expect(within(card).queryByRole('button', { name: /^Retry fix/ })).toBeNull();
+  });
+
+  it('says Retry applies every failed fix of the node again (operator v0.7.0)', () => {
+    const { card } = renderFailed();
+    expect(
+      within(card).getByText(
+        'Retry applies it again (the retry annotation on the ClusterUpgrade; it also retries a node whose drain failed).'
+      )
+    ).toBeTruthy();
+  });
+
+  // Operator v0.7.1 (gpillon/k4all-operator#100): Retry names the card's record only.
+  describe('with an operator that retries one record (v0.7.1)', () => {
+    it("Retry asks for the card's record, never the wide retry", () => {
+      const { flow, card } = renderFailed({ retryRemediation: true });
+      fireEvent.click(
+        within(card).getByRole('button', { name: 'Retry fix pdb-scale-up for Deployment shop/web' })
+      );
+      expect(flow.retryRemediation).toHaveBeenCalledWith('rm-5be03c');
+      expect(flow.retry).not.toHaveBeenCalled();
+      expect(
+        within(card).getByText(
+          'Retry applies this fix again, and only this one. If another fix of this node failed ' +
+            'too, this one waits until that one is answered. A fix you accepted, or whose ' +
+            'finding has another option approved, is not applied again: withdraw that answer first.'
+        )
+      ).toBeTruthy();
+    });
+
+    it('says a retry was asked while the annotation names the record, not the wide one', () => {
+      const cu = clusterUpgradeFixFailed();
+      cu.metadata.annotations = { 'k4all.magesgate.com/retry': '2026-11-17T10:05:00.000Z' };
+      const wide = renderFailed({ cu, retryRemediation: true });
+      expect(within(wide.card).queryByText('retry asked')).toBeNull();
+      cleanup();
+      cu.metadata.annotations = { 'k4all.magesgate.com/retry-remediation': 'rm-1,rm-5be03c' };
+      const { card } = renderFailed({ cu, retryRemediation: true });
+      expect(within(card).getByText('retry asked')).toBeTruthy();
+      expect(within(card).queryByRole('button', { name: /^Retry fix/ })).toBeNull();
+    });
+
+    it('offers no Retry when no record of the hop under way matches the card', () => {
+      const cu = clusterUpgradeFixFailed();
+      cu.status!.remediations = cu.status!.remediations!.map(r =>
+        r.id === 'rm-5be03c' ? { ...r, hop: 'v2.4.0' } : r
+      );
+      const { flow, card } = renderFailed({ cu, retryRemediation: true });
+      expect(within(card).queryByRole('button', { name: /^Retry fix/ })).toBeNull();
+      expect(
+        within(card).getByText(/^No Retry: k4all-operator lists no failed record/)
+      ).toBeTruthy();
+      expect(flow.retry).not.toHaveBeenCalled();
+      // the other answers stay
+      expect(within(card).getByRole('group', { name: /^Other fixes for/ })).toBeTruthy();
+    });
   });
 
   it('offers the other fixes of the finding it answered: one instead of the failed one', () => {
@@ -871,6 +945,79 @@ describe('a fix that failed (RemediationFailed)', { timeout: 20000 }, () => {
       decision: 'Accept',
       node: 'cp-2',
     });
+  });
+});
+
+// gpillon/k4all#204: Retry on one of two failed fixes of a node. The
+// operator drops the retried record and the fix waits for the other one
+// (gpillon/k4all-operator#110): What holds lists it as waiting, without the
+// "retry asked" chip, which lasts as long as the annotation (a moment).
+describe('a fix that waits for another failed fix', { timeout: 20000 }, () => {
+  function renderWaiting(cu: ClusterUpgradeObject = clusterUpgradeRetryWaits(), canPatch = true) {
+    render(
+      <UpgradeProgressPanel
+        cu={cu}
+        view={upgradeView(cu)}
+        nodes={nodes()}
+        flow={flowStub()}
+        canPatch={canPatch}
+        now={NOW}
+        readiness
+        retryRemediation
+      />
+    );
+    return screen.getByRole('region', { name: 'What holds cp-2' });
+  }
+
+  it('lists the retried fix under What holds as waiting, with what it waits for', () => {
+    const held = renderWaiting();
+    const card = within(held).getByRole('group', {
+      name: 'Waiting fix pdb-scale-up for Deployment shop/web',
+    });
+    expect(within(card).getByText('An approved fix waits')).toBeTruthy();
+    expect(within(card).getByText('PodDisruptionBudget shop/web')).toBeTruthy();
+    expect(within(card).getByText('One replica more')).toBeTruthy();
+    expect(within(card).getByText('waiting')).toBeTruthy();
+    expect(
+      within(card).getByText(
+        'Not applied yet: it waits until the failed fix One replica more on Deployment shop/api ' +
+          'is answered (Retry, Accept, or another fix): k4all-operator applies nothing new for ' +
+          'cp-2 while something holds it.'
+      )
+    ).toBeTruthy();
+    // what it waits for keeps its card, with Retry
+    const failed = within(held).getByRole('group', {
+      name: 'RemediationFailed Deployment shop/api',
+    });
+    expect(
+      within(failed).getByRole('button', { name: 'Retry fix pdb-scale-up for Deployment shop/api' })
+    ).toBeTruthy();
+    // no write on the waiting card, and no chip that lasts a moment
+    expect(writeButtons(card)).toEqual([]);
+    expect(screen.queryByText('retry asked')).toBeNull();
+  });
+
+  it('a viewer sees it too', () => {
+    const held = renderWaiting(clusterUpgradeRetryWaits(), false);
+    expect(
+      within(held).getByRole('group', { name: 'Waiting fix pdb-scale-up for Deployment shop/web' })
+    ).toBeTruthy();
+  });
+
+  it('is gone once k4all-operator applies it', () => {
+    const cu = clusterUpgradeRetryWaits();
+    cu.status!.remediations!.push({
+      id: 'rm-5be03c',
+      remediation: 'pdb-scale-up',
+      target: remediationFailedFinding('web').object,
+      node: 'cp-2',
+      hop: 'v2.5.0',
+      by: 'approval',
+      phase: 'Applying',
+      message: 'set spec.replicas=2',
+    });
+    const held = renderWaiting(cu);
+    expect(within(held).queryByRole('group', { name: /^Waiting fix/ })).toBeNull();
   });
 });
 

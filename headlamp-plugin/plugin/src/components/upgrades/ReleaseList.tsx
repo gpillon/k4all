@@ -224,7 +224,7 @@ export function ReleaseList(props: {
                 target={view.active && rel.version === view.target}
                 via={plan.hops.map(h => h.release.version)}
                 error={plan.error}
-                actionLabel={view.active ? 'Change target to' : 'Upgrade to'}
+                actionLabel={view.active && view.target ? 'Change target to' : 'Upgrade to'}
                 canPatch={props.canPatch}
                 onChoose={() => props.onChoose(rel.version)}
                 facts={facts}

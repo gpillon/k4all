@@ -68,6 +68,7 @@ The 2.x upgrade path:
 | v2.7.0 | ReleaseManifest sync: k4all-operator v0.6.0 and the ClusterConfig settings for node settings (#60), KubeVirt gates and the VM state StorageClass, the metadata service and optional Rook/Ceph; Hangar replaces kubevirt-manager (what is still in use stays), Cairn for Ceph, the k4all addon 0.2.0 settings pages; new Cilium clusters take their pool from `podNetwork`, and `PodNetworkOverlap` reports an overlap (#72); every new field is optional, so the hop changes no setting (Kubernetes unchanged) |
 | v2.7.1 | patch with a ReleaseManifest sync: k4all-operator v0.6.1: virt-operator no longer rolls out twice at each KubeVirt apply (k4all-operator#44), the empty image catalog CRD kubevirt-manager's removal left is deleted (k4all-operator#45), Rook and snapshot-controller uninstalls are no longer refused with "cannot tell" when a CRD is gone (k4all-operator#47), Cilium keeps its API server address without kube-proxy, and the first upgrade of a Helm release k4all did not write last is held instead of dropping that release's values (`ValuesDropRefused`, #114); the k4all addon 0.2.1 says on the Node settings page when dedicated CPUs for VMs lack KubeVirt's `CPUManager` gate (#111); `k4all-upgrade status` no longer calls a newer release a rollback (#112) |
 | v2.7.2 | patch with a ReleaseManifest sync, additive CRD changes only: Kubernetes 1.36.7, the first patch whose hops run kubeadm (#132); k4all-operator v0.7.0: upgrade readiness (a report before every drain, the blockers of each node, fixes k4all applies with your approval and puts back afterwards, see [Before you upgrade](#before-you-upgrade-from-v272)), NFS StorageClasses ([nfs.md](nfs.md)) and the default StorageClass, Rook OSDs on named devices and logical volumes, the cephcsi build for CPUs below x86-64-v3, the crash collector, opt-in monitoring, CephFS and the `.mgr` pool of small clusters ([rook.md](rook.md)), the OVS bridge of a node that already has one (#116); Hangar 0.2.0 with its guest bridge ([guest-bridge.md](guest-bridge.md)), Cairn 0.1.2, the k4all addon 0.3.0; the preflight checks the thin pool (`maxThinPoolPercent`) and reads the operator's `drain-readiness` |
+| v2.7.3 | patch with a ReleaseManifest sync, from v2.7.2 (`minFrom`): k4all-operator v0.7.1: Retry on a failed fix retries that fix only, and no retry applies again a fix answered otherwise (k4all-operator#100), management Unmanaged to Removed is refused (k4all-operator#104), the ingress address and the dashboard host come from a control plane (k4all-operator#103), a finished pod no longer counts in the readiness check's placement (k4all-operator#105); Hangar 0.3.0 with the remote desktop console ([guest-bridge.md](guest-bridge.md)), the k4all addon 0.3.1; `k4all-upgrade status` reads a verdict for the release the node runs as up to date (#191) |
 | v2.7.x | patches: the cluster components made ready for Kubernetes 1.37, one at a time |
 | v2.8.0 | Kubernetes 1.37 and CRI-O 1.37 |
 
@@ -488,7 +489,42 @@ Up to 3 findings follow, the ones that block first. A stale verdict has
 by the k4all-operator`; an unreadable one is `Readiness: unreadable
 annotation`, with why. `status --json` has it under `readiness`: the
 verdict's fields and `state` (`fresh`, `stale`, `missing`, `malformed`, or
-`unknown` when the Node cannot be read). What runs before a reboot is the
+`unknown` when the Node cannot be read).
+
+From v2.7.3, outside a plan, `status` reads a verdict for the release the
+node runs, or for an older one, as up to date, not stale (k4all#191). The
+k4all-operator checks the newest release it can reach, every 30 minutes
+while there is one. After the last hop it has nothing newer to check, so
+its last verdict stays, for a release that is not ahead of the node, and
+ages:
+
+```text
+Readiness: up to date: the k4all-operator's last check (2026-11-24T01:12:25Z) was for v2.8.0, the release this node runs
+```
+
+Its findings are not shown: they were about a hop already done. For an
+older release the line ends `older than the release this node runs
+(v2.8.0)`. `status --json` keeps the verdict's `state` and adds
+`"upToDate": true`. Only a verdict for a release ahead of the node can be
+`(stale)`, when it is old, and `plan` on the latest reachable release says
+so and shows no verdict.
+
+A verdict for no release reads as up to date too, outside a plan. Its
+`release` is empty, or missing: the k4all-operator checked when it knew
+of no release ahead, a check asked by hand (`check-readiness`, or the
+addon's Check again) after the last hop (k4all-operator#112):
+
+```text
+Readiness: up to date: the k4all-operator's last check (2026-11-24T01:12:25Z) was for no release, none was ahead
+```
+
+`status --json` adds `"upToDate": true` to it as well. Such a verdict is
+about no hop, so it is never fresh: a hop's preflight leaves it out and
+runs the built-in checks, as for a stale one. Within a plan `status` and
+`plan` show it as stale, like any verdict for a release outside the plan,
+and its line ends `(stale), for no release)`.
+
+What runs before a reboot is the
 tool of the release the node leaves
 ([ADR-0004](adr/0004-one-upgrade-tool-in-every-release.md)): hops that start
 from v2.7.2 read the verdict, and the hop into v2.7.2 runs the built-in
@@ -1210,7 +1246,14 @@ one's Event is recorded too.
   Accept lets the node go without it;
   `kubectl annotate clusterupgrade k4all k4all.magesgate.com/retry=now --overwrite`
   applies it again, and an approval of another option of the same finding
-  applies that one instead (k4all-operator#96).
+  applies that one instead (k4all-operator#96). From k4all v2.7.3
+  (k4all-operator v0.7.1),
+  `kubectl annotate clusterupgrade k4all k4all.magesgate.com/retry-remediation=<record id> --overwrite`
+  applies that fix only (ids comma-separated; the addon's **Retry** on the
+  fix's card sends it), and no retry applies again a fix answered otherwise:
+  an Accept, or another option of its finding approved (k4all-operator#100).
+  A fix retried while another failed fix holds its node waits until that one
+  is answered (k4all-operator#110).
 - **Put back.** Once the node is done with the hop (Ready, uncordoned, on the
   release), each value k4all set that still has k4all's value gets the saved
   one back. A value someone changed since is left alone, and the record ends

@@ -409,6 +409,8 @@ function UpgradesContent(props: {
   const singleNode = order.length <= 1;
   // Operator v0.7.0: the readiness report, blockers, records and their writes.
   const readiness = capabilities(data.rm).upgradeReadiness;
+  // Operator v0.7.1: a failed fix's Retry retries its record only.
+  const retryRemediation = capabilities(data.rm).retryRemediation;
   const headlamp = useHeadlampNode(readiness);
   const report = readiness ? cu.status?.readiness : undefined;
   const target = cu.spec?.targetRelease || undefined;
@@ -463,6 +465,7 @@ function UpgradesContent(props: {
               canPatch={canPatch}
               now={props.now}
               readiness={readiness}
+              retryRemediation={retryRemediation}
             />
           </Grid>
         )}

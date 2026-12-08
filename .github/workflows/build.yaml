@@ -223,6 +223,16 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      # bootc-image-builder, pinned by its multi-arch index digest: the build
+      # of 2026-11-24 (osbuild 193, rpm 4.19.1.1-29.el10) that built the
+      # v2.7.2 ISOs. The build of 2026-12-07 ships rpm 4.19.1.1-30.el10,
+      # which cannot read Fedora 45 packages with IMA file signatures: the
+      # osbuild "build" pipeline stops at "error reading from file
+      # sha256:...". Move the pin only to a build whose rpm installs a
+      # Fedora 45 package (`rpm --root /tmp/t --nosignature --install --test
+      # --nodeps <pkg>.rpm` inside it) and after a build_iso dispatch passes;
+      # bootc/scripts/build-iso.sh uses the same digest.
+      BIB_IMAGE: quay.io/centos-bootc/bootc-image-builder@sha256:a829b782ecee4764edcac472d5672a76f20002143618fcfbd17dc1cc7319e642
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -283,7 +293,7 @@ jobs:
             -v "${STORE_DIR}":/store \
             -v "${RPMMD_DIR}":/rpmmd \
             -v /var/lib/containers/storage:/var/lib/containers/storage \
-            quay.io/centos-bootc/bootc-image-builder:latest \
+            "${BIB_IMAGE}" \
             --type anaconda-iso \
             --rootfs xfs \
             --local \

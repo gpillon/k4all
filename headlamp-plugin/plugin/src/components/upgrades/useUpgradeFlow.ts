@@ -28,6 +28,7 @@ import {
   replaceClusterUpgradeApproval,
   restoreRemediation,
   retryClusterUpgrade,
+  retryRemediation,
 } from '../../api/k4allApi';
 import { ChangeItem } from '../../model/changes';
 import { ClassifiedError, classifyError } from '../../model/errors';
@@ -78,6 +79,11 @@ export interface UpgradeFlow {
   act: (intent: ActionIntent) => Promise<boolean>;
   /** Sets the retry annotation; done is the message once written. Resolves true when written. */
   retry: (done?: string) => Promise<boolean>;
+  /**
+   * Retries one failed fix: its record id in the retry-remediation
+   * annotation (operator v0.7.1, gpillon/k4all-operator#100).
+   */
+  retryRemediation: (id: string) => Promise<boolean>;
   /** Asks for a new readiness check (check-readiness annotation). */
   checkReadiness: () => Promise<boolean>;
   /** A check was asked for and the report has not changed since (or the annotation is still there). */
@@ -349,6 +355,13 @@ export function useUpgradeFlow(cu: ClusterUpgradeObject | null): UpgradeFlow {
     );
   };
 
+  const retryOne = (id: string): Promise<boolean> =>
+    write(
+      'retry',
+      () => retryRemediation(id),
+      'Retry requested: k4all-operator applies this fix again, and only this one.'
+    );
+
   const restore = (id: string): Promise<boolean> =>
     write(
       'restore',
@@ -363,6 +376,7 @@ export function useUpgradeFlow(cu: ClusterUpgradeObject | null): UpgradeFlow {
     close,
     act,
     retry,
+    retryRemediation: retryOne,
     checkReadiness,
     checking,
     approve,

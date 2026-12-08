@@ -793,37 +793,33 @@ export function clusterUpgradeBlocked(): ClusterUpgradeObject {
   return cu;
 }
 
-const WEB_DEPLOYMENT: ObjectRef = {
-  group: 'apps',
-  kind: 'Deployment',
+const shopRef = (kind: 'Deployment' | 'PodDisruptionBudget', name: string): ObjectRef => ({
+  group: kind === 'Deployment' ? 'apps' : 'policy',
+  kind,
   namespace: 'shop',
-  name: 'web',
-};
-const WEB_PDB: ObjectRef = {
-  group: 'policy',
-  kind: 'PodDisruptionBudget',
-  namespace: 'shop',
-  name: 'web',
-};
+  name,
+});
+const WEB_DEPLOYMENT: ObjectRef = shopRef('Deployment', 'web');
 
 /** A budget that never allows a disruption: one replica more (on the Deployment), or relax it. */
-export function pdbFinding(): Finding {
+export function pdbFinding(name = 'web'): Finding {
+  const budget = shopRef('PodDisruptionBudget', name);
   return {
     severity: 'Blocks',
     kind: 'PDBNeverAllows',
-    object: WEB_PDB,
-    message: 'allows no disruption of pod shop/web-1 (1 of 1 pods healthy, 1 needed)',
+    object: budget,
+    message: `allows no disruption of pod shop/${name}-1 (1 of 1 pods healthy, 1 needed)`,
     remediations: [
       {
         remediation: 'pdb-scale-up',
-        target: WEB_DEPLOYMENT,
+        target: shopRef('Deployment', name),
         mode: 'ask',
         risk: 'None',
         summary: 'spec.replicas + 1 before the drain, the saved count back after the hop',
       },
       {
         remediation: 'pdb-relax-for-node',
-        target: WEB_PDB,
+        target: budget,
         mode: 'ask',
         risk: 'Downtime',
         summary: "the budget's guarantee is off for the hop; its saved spec back after",
@@ -833,14 +829,14 @@ export function pdbFinding(): Finding {
 }
 
 /** The RemediationFailed finding k4all-operator writes for pdb-scale-up that never got ready. */
-export function remediationFailedFinding(): Finding {
+export function remediationFailedFinding(name = 'web'): Finding {
   return {
     severity: 'Blocks',
     kind: 'RemediationFailed',
-    object: WEB_DEPLOYMENT,
+    object: shopRef('Deployment', name),
     message:
       'pdb-scale-up failed: not ready after 10 minutes (readyWhen: pdbs.all(b, b.allowed > 0))',
-    remediations: [pdbFinding().remediations![0]],
+    remediations: [pdbFinding(name).remediations![0]],
   };
 }
 
@@ -883,6 +879,128 @@ export function clusterUpgradeFixFailed(): ClusterUpgradeObject {
       { name: 'w-1', findings: [] },
     ],
   };
+  return cu;
+}
+
+/**
+ * Two fixes of cp-2 failed, shop/web's and shop/api's, both approved for
+ * v2.6.0. Retry on web's card: k4all-operator dropped its record, and web's
+ * fix waits while api's failed fix holds the node, unanswered
+ * (gpillon/k4all-operator#110, gpillon/k4all#204). The retry annotation is
+ * gone already: the operator reads it at once.
+ */
+export function clusterUpgradeRetryWaits(): ClusterUpgradeObject {
+  const cu = clusterUpgradeFixFailed();
+  cu.spec!.approvals = [
+    { remediation: 'pdb-scale-up', target: WEB_DEPLOYMENT, decision: 'Apply', release: 'v2.6.0' },
+    {
+      remediation: 'pdb-scale-up',
+      target: shopRef('Deployment', 'api'),
+      decision: 'Apply',
+      release: 'v2.6.0',
+    },
+  ];
+  const cp2 = cu.status!.nodes!.find(n => n.name === 'cp-2')!;
+  cp2.message = `held: RemediationFailed shop/api: ${remediationFailedFinding('api').message}`;
+  cp2.blockers = [remediationFailedFinding('api')];
+  cu.status!.remediations = [
+    ...(cu.status!.remediations ?? []).filter(r => r.id !== 'rm-5be03c'),
+    {
+      id: 'rm-a91e20',
+      remediation: 'pdb-scale-up',
+      target: shopRef('Deployment', 'api'),
+      node: 'cp-2',
+      hop: 'v2.5.0',
+      by: 'approval',
+      phase: 'Failed',
+      appliedAt: '2026-11-17T09:50:00Z',
+      message: 'apply failed: not ready after 10 minutes (readyWhen: pdbs.all(b, b.allowed > 0))',
+    },
+  ];
+  cu.status!.readiness!.summary = { blocks: 2 };
+  cu.status!.readiness!.nodes = [
+    { name: 'cp-1', findings: [] },
+    { name: 'cp-2', summary: { blocks: 2 }, findings: [pdbFinding('web'), pdbFinding('api')] },
+    { name: 'w-1', findings: [] },
+  ];
+  return cu;
+}
+
+/**
+ * The fixed upgrade just stopped (gpillon/k4all#203): spec.targetRelease
+ * cleared while cp-2 waited for its fix. k4all-operator rebuilds the status
+ * without a target: no path, no currentHop, every node Done (its default
+ * when no hop is to run); it puts the fix back for cp-2 (reason Restoring)
+ * and stays Progressing meanwhile. cp-1 hopped to v2.5.0; cp-2 and w-1 never
+ * did.
+ */
+export function clusterUpgradeStopping(): ClusterUpgradeObject {
+  const cu = clusterUpgradeFixFailed();
+  cu.metadata.generation = 3;
+  delete cu.spec!.targetRelease;
+  const putBack = 'putting back what k4all changed: pdb-scale-up on Deployment shop/web for cp-2';
+  cu.status = {
+    ...cu.status,
+    phase: 'Progressing',
+    message: putBack,
+    currentRelease: 'v2.4.1',
+    currentReleaseInfo: releaseInfo('v2.4.1'),
+    availableReleases: availableReleases('v2.4.1'),
+    observedGeneration: 3,
+    nodes: [
+      {
+        name: 'cp-1',
+        role: 'bootstrap',
+        release: 'v2.5.0',
+        phase: 'Done',
+        startedAt: '2026-11-17T09:30:00Z',
+        completedAt: '2026-11-17T09:41:00Z',
+      },
+      {
+        name: 'cp-2',
+        role: 'control',
+        release: 'v2.4.1',
+        phase: 'Done',
+        reason: 'Restoring',
+        message: 'k4all is putting back what it changed for its drain',
+      },
+      {
+        name: 'w-1',
+        role: 'worker',
+        release: 'v2.4.1',
+        phase: 'Done',
+        startedAt: '2026-11-17T09:15:00Z',
+        completedAt: '2026-11-17T09:27:00Z',
+      },
+    ],
+    remediations: [
+      {
+        id: 'rm-5be03c',
+        remediation: 'pdb-scale-up',
+        target: WEB_DEPLOYMENT,
+        node: 'cp-2',
+        hop: 'v2.5.0',
+        by: 'approval',
+        phase: 'Restoring',
+        appliedAt: '2026-11-17T10:02:00Z',
+        message: 'put back spec.replicas=1',
+      },
+    ],
+    conditions: [
+      {
+        type: 'GraphAvailable',
+        status: 'True',
+        reason: 'Read',
+        message: 'https://example/graph.json',
+      },
+      { type: 'Progressing', status: 'True', reason: 'Progressing', message: putBack },
+      { type: 'Succeeded', status: 'False', reason: 'Progressing' },
+      { type: 'Failed', status: 'False', reason: 'Progressing' },
+      { type: 'Blocked', status: 'True', reason: 'Restoring', message: putBack },
+    ],
+  };
+  delete cu.status.path;
+  delete cu.status.currentHop;
   return cu;
 }
 

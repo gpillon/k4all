@@ -14,6 +14,7 @@ import {
   replaceClusterUpgradeApproval,
   restoreRemediation,
   retryClusterUpgrade,
+  retryRemediation,
 } from '../../api/k4allApi';
 import {
   clusterUpgrade,
@@ -32,6 +33,7 @@ vi.mock('../../api/k4allApi', () => ({
   patchClusterUpgrade: vi.fn(),
   getClusterUpgrade: vi.fn(),
   retryClusterUpgrade: vi.fn(),
+  retryRemediation: vi.fn(async () => ({})),
   checkClusterUpgradeReadiness: vi.fn(async () => ({})),
   restoreRemediation: vi.fn(async () => ({})),
   addClusterUpgradeApproval: vi.fn(async () => ({})),
@@ -265,6 +267,19 @@ describe('useUpgradeFlow', () => {
       });
     });
     expect(replace).not.toHaveBeenCalled();
+  });
+
+  it('retries one failed fix by its record id (operator v0.7.1)', async () => {
+    const hook = renderHook(() => useUpgradeFlow(clusterUpgrade()));
+    await act(async () => {
+      expect(await hook.result.current.retryRemediation('rm-5be03c')).toBe(true);
+    });
+    expect(vi.mocked(retryRemediation)).toHaveBeenCalledWith('rm-5be03c');
+    expect(retryMock).not.toHaveBeenCalled();
+    expect(snackbar).toHaveBeenLastCalledWith(
+      'Retry requested: k4all-operator applies this fix again, and only this one.',
+      { variant: 'success' }
+    );
   });
 
   it('says what a retry of a failed fix does', async () => {

@@ -641,10 +641,14 @@ spec:
         # k4all v2.7.2: the k4all addon 0.3.0 (Before you upgrade, NFS, the
         # Rook settings, the guest bridge switch), Hangar 0.2.0 (the Guest
         # and Files tabs, published ports, the console resize) and Cairn
-        # 0.1.2.
+        # 0.1.2. k4all v2.7.3: the k4all addon 0.3.1 (kube-vip by design,
+        # Retry on one failed fix, refused removals) and Hangar 0.3.0 (the
+        # remote desktop console, Windows' Remote Desktop turned on from
+        # Hangar, disk move fixes); Hangar's plugin folder holds the remote
+        # desktop client (IronRDP, about 5 MB), so its emptyDir takes 32Mi.
         initContainers:
           - name: k4all-plugin
-            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.3.0
+            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.3.1
             imagePullPolicy: IfNotPresent
             command:
               - sh
@@ -671,7 +675,7 @@ spec:
               - name: k4all-plugin
                 mountPath: /k4all-plugin
           - name: hangar-plugin
-            image: ghcr.io/kalik1/hangar-headlamp-plugin:0.2.0
+            image: ghcr.io/kalik1/hangar-headlamp-plugin:0.3.0
             imagePullPolicy: IfNotPresent
             command:
               - sh
@@ -730,7 +734,7 @@ spec:
               sizeLimit: 16Mi
           - name: hangar-plugin
             emptyDir:
-              sizeLimit: 16Mi
+              sizeLimit: 32Mi
           - name: cairn-plugin
             emptyDir:
               sizeLimit: 16Mi
@@ -870,9 +874,13 @@ spec:
     # create (only create) the Secret of a VM's long cloud-init user data,
     # and the new hangar-guest-admin gives the files inside VMs
     # (guestfiles), bound on its own.
+    # v0.3.0 (k4all v2.7.3): hangar-viewer also asks whether a VM answers
+    # remote desktop (rdpprobe), hangar-vm-operator opens remote desktops
+    # (rdp), and hangar-guest-admin turns on Windows' Remote Desktop
+    # (guestsetup); the aggregated roles keep their empty rules.
     hangar:
       type: manifest
-      version: "v0.2.0"
+      version: "v0.3.0"
       source: "https://github.com/kalik1/hangar/releases/download/{{ version }}/hangar-cluster.yaml"
       featureGate: virt
       dependsOn:
@@ -896,9 +904,10 @@ spec:
     # keeps the operator away from it. Its removal leaves the VMs and the
     # devices already bound as they are. v0.2.0 (k4all v2.7.2): it also
     # reports whether firewalld runs on the node (published host ports).
+    # v0.3.0 (k4all v2.7.3): the same file as v0.2.0.
     hangar-node-agent:
       type: manifest
-      version: "v0.2.0"   # same tag as hangar
+      version: "v0.3.0"   # same tag as hangar
       source: "https://github.com/kalik1/hangar/releases/download/{{ version }}/hangar-node-agent.yaml"
       featureGate: virt
       dependsOn:
@@ -932,9 +941,16 @@ spec:
     # operator before it applies this component (ADR-0005). Do not apply
     # this manifest by hand to a cluster whose operator is older than
     # v0.7.0.
+    # v0.3.0 (k4all v2.7.3): the remote desktop console. Any bridge pod
+    # tunnels a session (the subresource rdp) to the VM's RDP port over the
+    # cluster network, and rdpprobe asks whether the VM answers; the
+    # bridge also reads VirtualMachines (their remote desktop settings).
+    # The FlowSchema and PriorityLevelConfiguration hangar-remote-desktop
+    # give the sessions, which each hold an API server seat for their
+    # whole life, a priority level of their own.
     hangar-guest-bridge:
       type: manifest
-      version: "v0.2.0"   # same tag as hangar
+      version: "v0.3.0"   # same tag as hangar
       source: "https://github.com/kalik1/hangar/releases/download/{{ version }}/hangar-guest-bridge.yaml"
       featureGate: virt
       dependsOn:
@@ -956,7 +972,7 @@ spec:
     # k4all-operator's version.
     k4all-metadata:
       type: manifest
-      version: "v0.7.0"   # same tag as k4all-operator
+      version: "v0.7.1"   # same tag as k4all-operator
       image: "ghcr.io/gpillon/k4all-metadata:{{ version }}"
       featureGate: virtMetadata
       dependsOn:
@@ -1122,7 +1138,21 @@ spec:
       # Traefik only with its IngressClass (k4all-operator#65, #156); a
       # remediation mode or rollout approval applies no component again
       # (k4all-operator#60). CRD changes are additive only (ADR-0001).
-      version: "v0.7.0"
+      # v0.7.1 (k4all v2.7.3): Retry on one failed fix retries that fix only
+      # (k4all.magesgate.com/retry-remediation), and no retry applies again
+      # a fix answered by an Accept or another approved option
+      # (k4all-operator#100); management Unmanaged -> Removed is refused,
+      # "switch it to Managed first" (k4all-operator#104); the ingress
+      # address and the dashboard host come from a control plane, the same
+      # one at every reconcile (k4all-operator#103), so Traefik and Headlamp
+      # are applied once after the upgrade where they publish on a node's
+      # address; a finished pod counts for no pod affinity, anti-affinity,
+      # spread or host port in the readiness check (k4all-operator#105); a
+      # readiness check with no release writes no verdict on the nodes
+      # (k4all-operator#112); a target the graph it keeps does not list makes
+      # it read the graph again, at most once a minute (k4all-operator#114).
+      # No CRD change.
+      version: "v0.7.1"
       versionUrl: "https://api.github.com/repos/gpillon/k4all-operator/releases"
       source: "https://github.com/gpillon/k4all-operator/releases/download/{{ version }}/install.yaml"
       namespace: k4all-operator-system
