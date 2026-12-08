@@ -6,6 +6,9 @@ inside the VM next to the files of your PC. Both go through Hangar's guest
 bridge, the component `hangar-guest-bridge`, which k4all installs with
 Virtualization.
 
+From k4all v2.7.3 Hangar 0.3.0 adds the **remote desktop (RDP) console**,
+which goes through the bridge too: see [The remote desktop](#the-remote-desktop).
+
 KubeVirt shows a little of what the guest agent knows (the OS, the users,
 the filesystems). The bridge gives the rest, and the files, to the users
 RBAC allows. Without it the Guest tab shows KubeVirt's part and says what
@@ -17,11 +20,15 @@ the bridge adds, and the Files tab says it needs the bridge.
   `ghcr.io/kalik1/hangar-guest-bridge`, amd64 and arm64). Each pod reaches
   the VMs of its node through their launcher pods' libvirt sockets, under
   the kubelet's `/var/lib/kubelet/pods`, mounted read-only. A call for a VM
-  on another node goes to the bridge pod of that node.
+  on another node goes to the bridge pod of that node. A remote desktop
+  session (`rdp`, `rdpprobe`) is served by any bridge pod, which dials the
+  VM's RDP port over the cluster network.
 - An aggregated API, `subresources.hangar.magesgate.com/v1alpha1` (the
-  APIService `v1alpha1.subresources.hangar.magesgate.com`), with two
+  APIService `v1alpha1.subresources.hangar.magesgate.com`), with these
   subresources of KubeVirt's `virtualmachineinstances`: `guestinfo` and
-  `guestfiles`.
+  `guestfiles`, and from Hangar 0.3.0 `guestsetup`, `rdp` and `rdpprobe`.
+  The bridge reads the VMIs and, from 0.3.0, the VMs (their remote desktop
+  settings).
 - The API server checks each call against the user's RBAC on the
   subresource, as for KubeVirt's own (`virtualmachineinstances/vnc`), and the
   bridge checks it again. The bridge builds every guest command itself and
@@ -33,6 +40,11 @@ the bridge adds, and the Files tab says it needs the bridge.
   `hangar-system/hangar-guest-bridge-tls`, renewed by the holder of the Lease
   `hangar-guest-bridge`) and sets the APIService's `caBundle`. It needs no
   cert-manager.
+- From Hangar 0.3.0 the bundle also has the FlowSchema and the
+  PriorityLevelConfiguration `hangar-remote-desktop`. Each remote desktop
+  session holds one of the API server's request seats for its whole life;
+  in a priority level of their own the sessions compete only with each
+  other, not with the cluster's other calls.
 
 ## On, off
 
@@ -50,8 +62,10 @@ spec:
 
 Turned off, k4all removes the APIService first (an APIService without its
 server leaves the cluster's API discovery incomplete), then the rest of the
-bundle, then the Secret and the Lease the bridge made, and the namespace
-`hangar-system` once the node agent is gone too.
+bundle (the FlowSchema and PriorityLevelConfiguration included), then the
+Secret and the Lease the bridge made, and the namespace `hangar-system`
+once the node agent is gone too. Without the bridge Hangar offers no remote
+desktop.
 
 When the APIService has not been available for 10 minutes, the component
 says so (`installed but hook failed: APIService … unavailable for …`, with
@@ -163,12 +177,15 @@ change, since their agent runs as root or SYSTEM.
 
 ## The roles
 
-Hangar 0.2.0's roles, which k4all installs with Hangar:
+Hangar 0.3.0's roles, which k4all installs with Hangar:
 
 | Role | Subresource | Verbs | Gives |
 |---|---|---|---|
 | `hangar-viewer` (and the roles that include it) | `virtualmachineinstances/guestinfo` | get | the Guest tab and the Summary's guest panel |
+| `hangar-viewer` (and the roles that include it) | `virtualmachineinstances/rdpprobe` | get | whether the VM answers remote desktop (0.3.0) |
+| `hangar-vm-operator` (and `hangar-vm-admin`) | `virtualmachineinstances/rdp` | get (a websocket) | the remote desktop console (0.3.0) |
 | `hangar-guest-admin` | `virtualmachineinstances/guestfiles` | get, create, update, delete | the Files tab: list, read, write, create, rename, change owners, delete |
+| `hangar-guest-admin` | `virtualmachineinstances/guestsetup` | get, update, delete | Remote Desktop in Windows: its state, turn on, undo (0.3.0) |
 
 `hangar-guest-admin` is not part of `hangar-vm-admin` or any other role:
 bind it on its own, next to `hangar-viewer`, which the Files tab also needs.
@@ -200,6 +217,44 @@ off and say why.
 
 Each file the bridge changes gets an Event on the VMI, with the user, the
 path and the size; an upload is one Event.
+
+## The remote desktop
+
+From Hangar 0.3.0 (k4all v2.7.3) a VM's console has a third type, **Remote
+desktop (RDP)**: an RDP client in the browser (IronRDP's web client, which
+Hangar loads the first time one opens). It reaches the VM through the
+cluster API only: the bridge's `rdp` subresource tunnels the session to the
+VM's RDP port (3389 unless the VM sets another) at its pod address with
+the default NAT adapter, or else at the first address its guest agent
+reports. Nothing of the VM is published
+outside the cluster.
+
+- You sign in with an account of the guest. The sign-in runs between your
+  browser and the guest; the bridge never sees it, and no role reads a
+  credential. The password is never stored.
+- Before you sign in, the console asks the bridge whether the VM answers
+  RDP (`rdpprobe`, no sign-in) and, when it does not, says why.
+- Each VM's **Configure → Remote desktop (RDP)** sets it, as annotations of
+  the VirtualMachine: `hangar.magesgate.com/rdp` (`auto`, the default: on
+  for Windows guests; `on`; `off`, and then the bridge never connects to
+  the VM), `hangar.magesgate.com/rdp-port`, and the console's defaults.
+- **In Windows** (Pro, Enterprise, Education or Server; Home has no RDP
+  server), the same section turns Remote Desktop on, with Network Level
+  Authentication and Windows' firewall rules for it, and lifts remote
+  sessions to 60 frames per second, through the guest agent
+  (`guestsetup`). Each action says what it changes before you confirm, and
+  can be undone.
+- Linux guests work on a best-effort basis, with RDP on in Configure and an
+  RDP server that speaks TLS (gnome-remote-desktop, or xrdp with
+  `security_layer=tls`).
+- Each session leaves the Events `RDPSessionStarted` and `RDPSessionEnded`
+  on the VMI (who, how long, the bytes each way), and each Windows change
+  `GuestSetupApplied`, `GuestSetupUndone` or `GuestSetupFailed`. What is
+  typed or shown is never logged.
+- Each bridge pod serves up to 64 sessions at once.
+
+Hangar's own documentation has the console's options and the details of the
+Windows setup: [Remote desktop (RDP)](https://github.com/kalik1/hangar#remote-desktop-rdp).
 
 ## The libvirt write limit
 

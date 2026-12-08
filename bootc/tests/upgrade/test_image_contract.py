@@ -794,6 +794,16 @@ def test_headlamp_carries_the_pinned_console_plugins():
                    for m in values.get("volumeMounts") or []), mount
 
 
+def test_the_hangar_plugin_volume_has_room_for_its_remote_desktop_client():
+    # Hangar 0.3.0's plugin folder holds IronRDP's web client (about 5 MB)
+    # and unpacks to about 7 MiB; the next IronRDP builds grow it. An
+    # emptyDir over its sizeLimit gets Headlamp's pod evicted (k4all#192).
+    values = release_components()["headlamp"]["values"]
+    volume, = [v for v in values["volumes"] if v["name"] == "hangar-plugin"]
+    limit = volume["emptyDir"]["sizeLimit"]
+    assert limit.endswith("Mi") and int(limit[:-2]) >= 32, limit
+
+
 # k4all component -> (console, file of the console's GitHub Release).
 CONSOLE_BUNDLES = {
     "hangar": ("hangar", "hangar-cluster.yaml"),
