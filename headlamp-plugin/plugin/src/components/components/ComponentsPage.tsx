@@ -29,9 +29,9 @@ import {
   visibleRows,
 } from '../../model/components';
 import { classifyError } from '../../model/errors';
-import { sameVersion } from '../../model/semver';
 import { K4allGate } from '../common/states';
 import { Mono, PageHeader, TonePill } from '../common/ui';
+import { VersionCell } from './InstalledVersion';
 import { ManagementChip } from './ManagementChip';
 
 type Filter = 'all' | 'attention' | 'active' | 'off';
@@ -42,40 +42,6 @@ const FILTERS: Record<Filter, (r: ComponentRow) => boolean> = {
   active: r => r.activation.active,
   off: r => !r.activation.active,
 };
-
-export function VersionCell({ row }: { row: ComponentRow }) {
-  const installed = row.installedVersion;
-  const desired = row.spec.version;
-  if (!installed || sameVersion(installed, desired)) {
-    return (
-      <Typography sx={{ fontFamily: 'monospace', fontSize: '0.875rem' }}>
-        {installed ?? desired}
-      </Typography>
-    );
-  }
-  return (
-    <Tooltip
-      title={
-        row.upgrade && row.upgrade.remaining.length > 1
-          ? `Upgrade path: ${row.upgrade.remaining.join(' → ')}`
-          : ''
-      }
-    >
-      <Stack
-        direction="row"
-        spacing={0.5}
-        alignItems="center"
-        sx={{ fontFamily: 'monospace', fontSize: '0.875rem' }}
-      >
-        <span>{installed}</span>
-        <Icon icon="mdi:arrow-right" width={14} height={14} />
-        <Box component="span" sx={{ fontWeight: 600 }}>
-          {desired}
-        </Box>
-      </Stack>
-    </Tooltip>
-  );
-}
 
 export function ComponentsPage() {
   const data = useK4allData();

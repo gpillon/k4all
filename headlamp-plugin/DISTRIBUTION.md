@@ -132,6 +132,11 @@ change.
 - Upgrades: "Before you upgrade" says "No release ahead" for a check with
   no release (k4all-operator v0.7.1 sends release "" when none is ahead),
   where 0.3.0 printed "For " and a blank (k4all-operator#112).
+- Components: an Unmanaged component no longer reads "Installed: not
+  installed". k4all-operator keeps no installed version while it does not
+  manage a component, so its page says "not tracked while Unmanaged" and
+  the table "not tracked" (a removal refused included); an Unmanaged
+  component that is not used keeps the release version (k4all#202).
 
 ### 0.3.0
 
