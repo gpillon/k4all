@@ -3,6 +3,7 @@ import {
   cephNotHealthyFinding,
   clusterUpgrade,
   clusterUpgradeFixFailed,
+  clusterUpgradeRetryWaits,
   clusterUpgradeWithReadiness,
   cnpgFinding,
   pdbFinding,
@@ -45,6 +46,8 @@ import {
   sortFindings,
   standingApprovals,
   upgradeBinding,
+  waitingFixes,
+  waitingText,
   withRemediationMode,
   withRetryRecordId,
 } from './readiness';
@@ -885,5 +888,185 @@ describe('Retry on one failed fix', () => {
       cu.status!.remediations = [];
       expect(cardRetry(cu, fix, 'cp-2', false)).toMatchObject({ kind: 'wide' });
     });
+  });
+});
+
+// gpillon/k4all#204: after Retry on one of two failed fixes of a node,
+// k4all-operator drops the retried record and applies nothing new for the
+// node while the other failed fix holds it (gpillon/k4all-operator#110).
+// The fix is then in no blocker and has no record: the page lists it as
+// waiting, from the approvals, the records, the report and the blockers.
+describe('a fix that waits while something else holds its node', () => {
+  const web = remediationFailedFinding('web').remediations![0];
+  const api = remediationFailedFinding('api').remediations![0];
+
+  it('lists an approved fix with no record, and what it waits for', () => {
+    const cu = clusterUpgradeRetryWaits();
+    const waiting = waitingFixes(cu, 'cp-2');
+    expect(waiting).toHaveLength(1);
+    expect(waiting[0]).toMatchObject({
+      fix: { remediation: 'pdb-scale-up', target: web.target },
+      option: web,
+      finding: pdbFinding('web'),
+      by: 'approval',
+      waitsFor: [remediationFailedFinding('api')],
+    });
+    expect(waitingText(waiting[0], 'cp-2')).toBe(
+      'Not applied yet: it waits until the failed fix One replica more on Deployment shop/api is ' +
+        'answered (Retry, Accept, or another fix): k4all-operator applies nothing new for cp-2 ' +
+        'while something holds it.'
+    );
+    // nothing waits on the other nodes
+    expect(waitingFixes(cu, 'w-1')).toEqual([]);
+    expect(waitingFixes(cu, 'nope')).toEqual([]);
+  });
+
+  it('lists it once, whatever the number of findings that offer it (a budget per pod)', () => {
+    const cu = clusterUpgradeRetryWaits();
+    cu.status!.readiness!.nodes![1].findings!.push(pdbFinding('web'));
+    expect(waitingFixes(cu, 'cp-2')).toHaveLength(1);
+  });
+
+  it('names what holds the node when it is not a failed fix', () => {
+    const cu = clusterUpgradeRetryWaits();
+    const cp2 = cu.status!.nodes!.find(n => n.name === 'cp-2')!;
+    cp2.reason = 'WaitingForApproval';
+    cp2.blockers = [pdbFinding('api'), pdbFinding('api')];
+    cu.status!.remediations = cu.status!.remediations!.filter(r => r.id !== 'rm-a91e20');
+    cu.spec!.approvals = cu.spec!.approvals!.slice(0, 1);
+    const waiting = waitingFixes(cu, 'cp-2');
+    expect(waiting.map(w => w.fix.target.name)).toEqual(['web']);
+    expect(waitingText(waiting[0], 'cp-2')).toBe(
+      'Not applied yet: it waits until Budget that never allows on PodDisruptionBudget shop/api ' +
+        'is answered: k4all-operator applies nothing new for cp-2 while something holds it.'
+    );
+  });
+
+  it('lists nothing once the fix has a record: applying, applied, failed, being put back', () => {
+    for (const phase of ['Applying', 'Applied', 'Failed', 'Restoring']) {
+      const cu = clusterUpgradeRetryWaits();
+      cu.status!.remediations!.push({
+        id: 'rm-5be03c',
+        remediation: 'pdb-scale-up',
+        target: web.target,
+        node: 'cp-2',
+        hop: 'v2.5.0',
+        by: 'approval',
+        phase,
+        message: phase === 'Failed' ? 'apply failed: not ready' : 'set spec.replicas=2',
+      });
+      expect(waitingFixes(cu, 'cp-2')).toEqual([]);
+    }
+    // a record of another hop, or put back (applied again then), is none
+    for (const r of [
+      { hop: 'v2.4.1', phase: 'Applied' },
+      { hop: 'v2.5.0', phase: 'Restored' },
+    ]) {
+      const cu = clusterUpgradeRetryWaits();
+      cu.status!.remediations!.push({
+        id: 'rm-x',
+        remediation: 'pdb-scale-up',
+        target: web.target,
+        node: 'cp-2',
+        by: 'approval',
+        ...r,
+      });
+      expect(waitingFixes(cu, 'cp-2')).toHaveLength(1);
+    }
+  });
+
+  it('lists nothing while the retry is not read yet: the failed record is still there', () => {
+    const cu = clusterUpgradeRetryWaits();
+    cu.status!.remediations!.push({ ...clusterUpgradeFixFailed().status!.remediations![2] });
+    cu.status!.nodes!.find(n => n.name === 'cp-2')!.blockers!.unshift(remediationFailedFinding());
+    expect(waitingFixes(cu, 'cp-2')).toEqual([]);
+  });
+
+  it('lists nothing for a failed fix accepted, and for the failed fix that holds the node', () => {
+    // web failed again, api accepted for the node: both have a Failed record
+    const cu = clusterUpgradeRetryWaits();
+    cu.spec!.approvals!.push({
+      remediation: 'pdb-scale-up',
+      target: api.target,
+      node: 'cp-2',
+      decision: 'Accept',
+      release: 'v2.6.0',
+    });
+    cu.status!.remediations!.push({ ...clusterUpgradeFixFailed().status!.remediations![2] });
+    cu.status!.nodes!.find(n => n.name === 'cp-2')!.blockers = [remediationFailedFinding('web')];
+    expect(waitingFixes(cu, 'cp-2')).toEqual([]);
+  });
+
+  it('lists nothing for an approval no finding of the node offers', () => {
+    const cu = clusterUpgradeRetryWaits();
+    cu.status!.readiness!.nodes![1].findings = [pdbFinding('api')];
+    expect(waitingFixes(cu, 'cp-2')).toEqual([]);
+    // nor without a report of the node
+    cu.status!.readiness = undefined;
+    expect(waitingFixes(cu, 'cp-2')).toEqual([]);
+  });
+
+  it('lists nothing for an approval that does not count, or a fix turned off', () => {
+    const other = clusterUpgradeRetryWaits();
+    other.spec!.approvals![0].release = 'v2.5.0';
+    expect(waitingFixes(other, 'cp-2')).toEqual([]);
+    const otherNode = clusterUpgradeRetryWaits();
+    otherNode.spec!.approvals![0].node = 'w-1';
+    expect(waitingFixes(otherNode, 'cp-2')).toEqual([]);
+    const off = clusterUpgradeRetryWaits();
+    off.status!.readiness!.nodes![1].findings![0].remediations![0].mode = 'off';
+    expect(waitingFixes(off, 'cp-2')).toEqual([]);
+    // an approval for this node counts
+    const bound = clusterUpgradeRetryWaits();
+    bound.spec!.approvals![0].node = 'cp-2';
+    expect(waitingFixes(bound, 'cp-2')).toHaveLength(1);
+  });
+
+  it('chooses as the operator does: the first option approved, a failed one skipped', () => {
+    const cu = clusterUpgradeRetryWaits();
+    const relax = pdbFinding('web').remediations![1];
+    cu.spec!.approvals!.push({
+      remediation: relax.remediation,
+      target: relax.target,
+      decision: 'Apply',
+      release: 'v2.6.0',
+    });
+    // both approved: the first in offer order
+    expect(waitingFixes(cu, 'cp-2').map(w => w.fix.remediation)).toEqual(['pdb-scale-up']);
+    // pdb-scale-up failed for the node in this hop: the next one approved
+    cu.status!.remediations!.push({ ...clusterUpgradeFixFailed().status!.remediations![2] });
+    expect(waitingFixes(cu, 'cp-2').map(w => w.fix.remediation)).toEqual(['pdb-relax-for-node']);
+  });
+
+  it('lists an automatic fix too, as the operator applies it once the node is free', () => {
+    const cu = clusterUpgradeRetryWaits();
+    cu.spec!.approvals = cu.spec!.approvals!.slice(1);
+    const db = cnpgFinding();
+    db.remediations![0].mode = 'auto';
+    cu.status!.readiness!.nodes![1].findings!.push(db);
+    const waiting = waitingFixes(cu, 'cp-2');
+    expect(waiting.map(w => [w.fix.remediation, w.by])).toEqual([['cnpg-disable-pdb', 'auto']]);
+    // only where the catalog allows auto (pdb-scale-up does not)
+    cu.status!.readiness!.nodes![1].findings![0].remediations![0].mode = 'auto';
+    expect(waitingFixes(cu, 'cp-2').map(w => w.fix.remediation)).toEqual(['cnpg-disable-pdb']);
+  });
+
+  it('lists nothing for a node in its drain (a fix is applied at once then), with no blocker, or with no upgrade', () => {
+    const draining = clusterUpgradeRetryWaits();
+    draining.status!.nodes!.find(n => n.name === 'cp-2')!.phase = 'Draining';
+    expect(waitingFixes(draining, 'cp-2')).toEqual([]);
+    const free = clusterUpgradeRetryWaits();
+    free.status!.nodes!.find(n => n.name === 'cp-2')!.blockers = [];
+    expect(waitingFixes(free, 'cp-2')).toEqual([]);
+    const stopped = clusterUpgradeRetryWaits();
+    delete stopped.spec!.targetRelease;
+    expect(waitingFixes(stopped, 'cp-2')).toEqual([]);
+  });
+
+  it('lists nothing for a finding that is itself among what holds the node', () => {
+    // just approved: the operator has not read it yet, and lists it still
+    const cu = clusterUpgradeRetryWaits();
+    cu.status!.nodes!.find(n => n.name === 'cp-2')!.blockers!.push(pdbFinding('web'));
+    expect(waitingFixes(cu, 'cp-2')).toEqual([]);
   });
 });

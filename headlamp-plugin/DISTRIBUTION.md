@@ -132,6 +132,25 @@ change.
 - Upgrades: "Before you upgrade" says "No release ahead" for a check with
   no release (k4all-operator v0.7.1 sends release "" when none is ahead),
   where 0.3.0 printed "For " and a blank (k4all-operator#112).
+- Components: an Unmanaged component no longer reads "Installed: not
+  installed". k4all-operator keeps no installed version while it does not
+  manage a component, so its page says "not tracked while Unmanaged" and
+  the table "not tracked" (a removal refused included); an Unmanaged
+  component that is not used keeps the release version (k4all#202).
+- Upgrades: while an upgrade stops (Stop clears the target), the heading
+  says what k4all-operator still does ("Stopping: putting fixes back",
+  "Stopping: <node> finishes its hop") instead of "v2.7.3 → ?", the pill
+  reads Stopping, and Pause, Stop and the progress bar are gone. A node
+  shows Done only in the hop under way or when it runs the target: with no
+  hop the operator writes Done for every node, so a node that never hopped
+  no longer reads Done after a Stop (k4all#203).
+- Upgrades: a fix k4all-operator would apply for the next node, but not
+  while something else holds it, is listed under "What holds" as "An
+  approved fix waits" (or "An automatic fix waits"), with what it waits
+  for. After Retry on one of two failed fixes of a node the retried fix
+  (its record dropped) no longer vanishes from the page, and the page does
+  not rely on the "retry asked" chip, which lasts as long as the
+  annotation (k4all#204, k4all-operator#110).
 
 ### 0.3.0
 

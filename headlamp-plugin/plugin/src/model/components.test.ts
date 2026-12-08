@@ -5,6 +5,8 @@ import {
   componentNotices,
   displayState,
   groupNotices,
+  installedVersionText,
+  installedView,
   needsAttention,
   releaseVersion,
   removalBlockers,
@@ -17,7 +19,7 @@ import {
 import { defaultClusterConfig, releaseManifest, releaseManifestV270 } from './fixtures';
 import { setIn } from './objects';
 import { compareSemver, parseSemver, sameVersion } from './semver';
-import { ClusterConfigSpec, ComponentSpec } from './types';
+import { ClusterConfigSpec, ComponentSpec, ComponentStatus } from './types';
 
 const calico = (): ClusterConfigSpec => defaultClusterConfig().spec!;
 const cilium = (): ClusterConfigSpec => setIn(calico(), ['networking', 'cni', 'type'], 'cilium');
@@ -369,6 +371,92 @@ describe('buildRows and summarize', () => {
     const r = buildRows(rm, calico());
     expect(r.find(x => x.name === 'traefik')!.resyncPending).toBe(true);
     expect(r.find(x => x.name === 'headlamp')!.resyncPending).toBe(false);
+  });
+});
+
+// gpillon/k4all#202: k4all-operator writes the Unmanaged status without
+// installedVersion (and reads that empty field when it is set back to
+// Managed): an Unmanaged component is never "not installed".
+describe('installedView', () => {
+  const NOT_MANAGED =
+    'uninstall refused: k4all-operator does not manage it (Unmanaged) and uninstalls nothing it ' +
+    'does not manage: switch it to Managed first, then to Removed';
+  const rowOf = (
+    name: string,
+    spec: Partial<ComponentSpec>,
+    status: ComponentStatus | undefined,
+    config = calico()
+  ) => {
+    const rm = releaseManifest();
+    rm.spec!.components[name] = { ...rm.spec!.components[name], ...spec } as ComponentSpec;
+    if (status) {
+      rm.status!.components![name] = status;
+    } else {
+      delete rm.status!.components![name];
+    }
+    return buildRows(rm, config).find(r => r.name === name)!;
+  };
+
+  it('shows the version k4all-operator recorded', () => {
+    const row = rowOf('traefik', {}, { state: 'Installed', installedVersion: '42.4.0' });
+    expect(installedView(row)).toEqual({ kind: 'version', version: '42.4.0' });
+    expect(installedVersionText(installedView(row))).toBe('42.4.0');
+  });
+
+  it('says an Unmanaged component is not tracked, never "not installed"', () => {
+    const row = rowOf(
+      'traefik',
+      { management: 'Unmanaged' },
+      { state: 'Unmanaged', message: 'lifecycle not managed by operator' }
+    );
+    expect(installedView(row)).toEqual({ kind: 'untracked' });
+    expect(installedVersionText(installedView(row))).toBe('not tracked while Unmanaged');
+  });
+
+  it('says so for a removal k4all-operator refused: the state stays Unmanaged', () => {
+    const row = rowOf(
+      'traefik',
+      { management: 'Removed' },
+      { state: 'Unmanaged', message: NOT_MANAGED }
+    );
+    expect(installedView(row).kind).toBe('untracked');
+  });
+
+  it('says so as soon as the component is set Unmanaged, before the operator writes its state', () => {
+    const row = rowOf('traefik', { management: 'Unmanaged' }, { state: 'Installed' });
+    expect(installedView(row).kind).toBe('untracked');
+    // a version still recorded is shown
+    const kept = rowOf(
+      'traefik',
+      { management: 'Unmanaged' },
+      { state: 'Installed', installedVersion: '42.4.0' }
+    );
+    expect(installedView(kept)).toEqual({ kind: 'version', version: '42.4.0' });
+  });
+
+  it('says so for kube-vip, Unmanaged by the release, used or not', () => {
+    for (const ha of ['none', 'kubevip']) {
+      const row = rowOf(
+        'kube-vip',
+        { management: 'Unmanaged' },
+        { state: 'Unmanaged', message: 'lifecycle not managed by operator' },
+        setIn(calico(), ['cluster', 'ha', 'type'], ha)
+      );
+      expect(installedVersionText(installedView(row))).toBe('not tracked while Unmanaged');
+    }
+  });
+
+  it('does not call an installed component with no version recorded "not installed"', () => {
+    const row = rowOf('traefik', {}, { state: 'Installed' });
+    expect(installedView(row)).toEqual({ kind: 'unrecorded' });
+    expect(installedVersionText(installedView(row))).toBe('installed, version not recorded');
+  });
+
+  it('says "not installed" only for a component that is not', () => {
+    expect(installedView(rowOf('kubevirt', {}, { state: 'Skipped' })).kind).toBe('none');
+    expect(installedView(rowOf('traefik', {}, undefined)).kind).toBe('none');
+    expect(installedView(rowOf('traefik', {}, { state: 'Pending' })).kind).toBe('none');
+    expect(installedVersionText({ kind: 'none' })).toBe('not installed');
   });
 });
 

@@ -605,6 +605,55 @@ export function buildRows(
 }
 
 /**
+ * What the addon can say of the version a component runs:
+ * - version: the one k4all-operator recorded (status.installedVersion);
+ * - untracked: Unmanaged (its state, or its management before the operator
+ *   writes the state). k4all-operator writes the Unmanaged status without
+ *   installedVersion, and reads that empty field to tell a switch back to
+ *   Managed, so it may run, at any version (gpillon/k4all#202);
+ * - unrecorded: installed by k4all-operator, with no version recorded;
+ * - none: not installed.
+ */
+export type InstalledView =
+  | { kind: 'version'; version: string }
+  | { kind: 'untracked' }
+  | { kind: 'unrecorded' }
+  | { kind: 'none' };
+
+export function installedView(
+  row: Pick<ComponentRow, 'installedVersion' | 'status' | 'management'>
+): InstalledView {
+  if (row.installedVersion) {
+    return { kind: 'version', version: row.installedVersion };
+  }
+  if (row.status?.state === 'Unmanaged' || row.management === 'Unmanaged') {
+    return { kind: 'untracked' };
+  }
+  if (row.status?.state === 'Installed' || row.status?.state === 'Upgrading') {
+    return { kind: 'unrecorded' };
+  }
+  return { kind: 'none' };
+}
+
+/** Why an Unmanaged component has no installed version, for a tooltip. */
+export const UNTRACKED_VERSION_TITLE =
+  'k4all-operator does not record the version of a component it does not manage (Unmanaged): ' +
+  'it may run, at any version. Set it back to Managed to have the release version applied and recorded.';
+
+export function installedVersionText(view: InstalledView): string {
+  switch (view.kind) {
+    case 'version':
+      return view.version;
+    case 'untracked':
+      return 'not tracked while Unmanaged';
+    case 'unrecorded':
+      return 'installed, version not recorded';
+    case 'none':
+      return 'not installed';
+  }
+}
+
+/**
  * The rows the Components page lists: components with management Removed
  * (e.g. ingress-nginx from v2.4.0) are hidden unless asked for.
  */

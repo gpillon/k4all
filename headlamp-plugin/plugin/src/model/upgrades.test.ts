@@ -3,6 +3,7 @@ import {
   barePodFinding,
   clusterUpgrade,
   clusterUpgradeInProgress,
+  clusterUpgradeStopping,
   clusterUpgradeWithReadiness,
   cnpgFinding,
   failWith,
@@ -28,8 +29,10 @@ import {
   nodeGuidance,
   PLAN_FAILURE,
   releasePlan,
+  shownNodePhase,
   span,
   upgradeOrder,
+  upgradeTitle,
   upgradeView,
 } from './upgrades';
 
@@ -183,6 +186,133 @@ describe('upgradeView', () => {
     const cu = clusterUpgradeInProgress();
     cu.metadata.generation = 3;
     expect(upgradeView(cu).stale).toBe(true);
+  });
+});
+
+// gpillon/k4all#203: Stop clears spec.targetRelease; k4all-operator then
+// writes no path and no currentHop, and every node Done, its default when no
+// hop is to run, while it puts the fixes back.
+describe('an upgrade that stops', () => {
+  it('is Stopping, still under way, with no target', () => {
+    const view = upgradeView(clusterUpgradeStopping());
+    expect(view).toMatchObject({
+      stage: 'stopping',
+      label: 'Stopping',
+      tone: 'warning',
+      busy: true,
+      active: true,
+      current: 'v2.4.1',
+    });
+    expect(view.target).toBeUndefined();
+    // Paused, then stopped: Stop lifts the pause too, and the operator puts back
+    const paused = clusterUpgradeStopping();
+    paused.spec!.paused = true;
+    expect(upgradeView(paused).stage).toBe('stopping');
+  });
+
+  it('says what it is doing instead of "→ ?"', () => {
+    const cu = clusterUpgradeStopping();
+    expect(upgradeTitle(cu, upgradeView(cu))).toBe('Stopping: putting fixes back');
+    // a node in the middle of its hop finishes it first
+    const midHop = clusterUpgradeStopping();
+    midHop.status!.message = 'stopping after cp-2 finishes its hop';
+    midHop.status!.remediations = [];
+    midHop.status!.conditions = midHop.status!.conditions!.filter(c => c.type !== 'Blocked');
+    midHop.status!.nodes![1] = {
+      name: 'cp-2',
+      role: 'control',
+      release: 'v2.4.1',
+      phase: 'Upgrading',
+      hostPhase: 'STAGE',
+    };
+    expect(upgradeTitle(midHop, upgradeView(midHop))).toBe('Stopping: cp-2 finishes its hop');
+    // an operator without remediations, nothing in flight
+    const plain = clusterUpgradeStopping();
+    plain.status!.remediations = undefined;
+    plain.status!.conditions = plain.status!.conditions!.filter(c => c.type !== 'Blocked');
+    plain.status!.nodes![1] = { name: 'cp-2', role: 'control', release: 'v2.4.1', phase: 'Done' };
+    expect(upgradeTitle(plain, upgradeView(plain))).toBe('Stopping');
+    // a fix that could not be put back
+    const failed = clusterUpgradeStopping();
+    failed.status!.phase = 'Failed';
+    failed.status!.nodes![1] = {
+      name: 'cp-2',
+      role: 'control',
+      release: 'v2.4.1',
+      phase: 'Failed',
+      reason: 'RestoreFailed',
+    };
+    expect(upgradeTitle(failed, upgradeView(failed))).toBe('Stopping: putting a fix back failed');
+  });
+
+  it('keeps "current → target" while a target is set', () => {
+    const cu = clusterUpgradeInProgress();
+    expect(upgradeTitle(cu, upgradeView(cu))).toBe('v2.4.1 → v2.6.0');
+  });
+
+  it('never shows a node Done for the stopped upgrade, hopped or not', () => {
+    const cu = clusterUpgradeStopping();
+    expect(cu.status!.nodes!.map(n => shownNodePhase(n, cu))).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    // once put back, Idle: the same
+    cu.status!.phase = 'Idle';
+    delete cu.status!.nodes![1].reason;
+    expect(cu.status!.nodes!.map(n => shownNodePhase(n, cu))).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    // a node in flight still shows its phase
+    cu.status!.nodes![1].phase = 'Upgrading';
+    expect(shownNodePhase(cu.status!.nodes![1], cu)).toBe('Upgrading');
+  });
+
+  it("follows the operator's phase while a hop runs", () => {
+    const cu = clusterUpgradeInProgress();
+    expect(cu.status!.nodes!.map(n => shownNodePhase(n, cu))).toEqual([
+      'Done',
+      'Draining',
+      'Pending',
+    ]);
+  });
+
+  it('shows Done without a hop only for a node that runs the target', () => {
+    // Succeeded: the target stays, every node runs it
+    const done = clusterUpgrade();
+    done.spec!.targetRelease = 'v2.4.0';
+    done.status!.phase = 'Succeeded';
+    expect(done.status!.nodes!.map(n => shownNodePhase(n, done))).toEqual(['Done', 'Done', 'Done']);
+    // a target no hop reaches (NoPath): nobody hopped
+    const noPath = failWith(clusterUpgrade(), 'NoPath', 'no upgrade path');
+    noPath.spec!.targetRelease = 'v2.6.0';
+    expect(noPath.status!.nodes!.map(n => shownNodePhase(n, noPath))).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    // an idle cluster with no target: no upgrade to be done with
+    const idle = clusterUpgrade();
+    expect(shownNodePhase(idle.status!.nodes![0], idle)).toBeUndefined();
+  });
+
+  it('does not call the node done, nor start the next one, while it puts fixes back', () => {
+    const cu = clusterUpgradeStopping();
+    const g = nodeGuidance(cu.status!.nodes![1], cu.spec!)!;
+    expect(g.title).toBe('Putting back what k4all changed for cp-2');
+    expect(g.text).toMatch(
+      /^The upgrade stopped: k4all puts back what it changed for the drain of cp-2/
+    );
+    expect(g.text).not.toMatch(/The node is done/);
+    expect(g.text).not.toMatch(/next node starts/);
+    // with a target, as before
+    const running = nodeGuidance(
+      { name: 'cp-1', phase: 'Done', reason: 'Restoring' },
+      { targetRelease: 'v2.6.0' }
+    )!;
+    expect(running.text).toMatch(/^The node is done: k4all restores what it changed for its drain/);
   });
 });
 

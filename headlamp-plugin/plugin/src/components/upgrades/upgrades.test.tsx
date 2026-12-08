@@ -14,6 +14,7 @@ import {
   clusterConfigNginx,
   clusterUpgrade,
   clusterUpgradeInProgress,
+  clusterUpgradeStopping,
   node,
   releaseManifest,
   releaseManifestNginx,
@@ -151,6 +152,14 @@ describe('ReleaseList', () => {
     expect(screen.getByText('Cannot read the upgrade graph')).toBeTruthy();
     expect(screen.getByText(/HTTP 404/)).toBeTruthy();
     expect(screen.queryByText(/Nothing newer/)).toBeNull();
+  });
+
+  it('offers to upgrade again, not to change a target, while an upgrade stops', () => {
+    const cu = clusterUpgradeStopping();
+    render(<ReleaseList cu={cu} view={upgradeView(cu)} canPatch onChoose={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Upgrade to v2.5.0' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Change target to/ })).toBeNull();
+    expect(screen.queryByText('current target')).toBeNull();
   });
 
   it('disables a release the graph has no way to', () => {
@@ -385,6 +394,77 @@ describe('UpgradeProgressPanel', () => {
   });
 });
 
+// gpillon/k4all#203: after Stop, k4all-operator puts back the fixes with no
+// target, no path and every node Done.
+describe('UpgradeProgressPanel while an upgrade stops', () => {
+  const now = Date.parse('2026-11-17T10:06:00Z');
+
+  function renderStopping(cu = clusterUpgradeStopping()) {
+    const flow = flowStub({ kind: 'idle' });
+    render(
+      <UpgradeProgressPanel
+        cu={cu}
+        view={upgradeView(cu)}
+        nodes={nodes()}
+        flow={flow}
+        canPatch
+        now={now}
+        readiness
+      />
+    );
+    return flow;
+  }
+
+  it('says it stops and puts the fixes back, not "→ ?"', () => {
+    renderStopping();
+    expect(screen.getByText('Stopping: putting fixes back')).toBeTruthy();
+    expect(screen.queryByText(/→ \?/)).toBeNull();
+    expect(screen.getByText('Stopping')).toBeTruthy(); // the pill
+    expect(screen.queryByText(/% of the node hops/)).toBeNull();
+  });
+
+  it('shows no node Done: none hopped for the stopped upgrade', () => {
+    renderStopping();
+    const rows = within(screen.getByRole('table', { name: 'Upgrade nodes' })).getAllByRole('row');
+    const upgrade = rows.slice(1).map(r => within(r).getAllByRole('cell')[4].textContent);
+    expect(upgrade).toEqual(['—', '—', '—']);
+    // the release each node runs says which one hopped
+    const release = rows.slice(1).map(r => within(r).getAllByRole('cell')[3].textContent);
+    expect(release).toEqual(['v2.5.0', 'v2.4.1', 'v2.4.1']);
+  });
+
+  it('does not say the node is done, or that the next node starts', () => {
+    renderStopping();
+    expect(screen.getByText('Putting back what k4all changed for cp-2')).toBeTruthy();
+    expect(screen.getByText(/^The upgrade stopped: k4all puts back what it changed/)).toBeTruthy();
+    expect(screen.queryByText(/The node is done/)).toBeNull();
+  });
+
+  it('offers neither Pause nor Stop: there is nothing left to stop', () => {
+    renderStopping();
+    expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+  });
+
+  it('names the node that finishes its hop first', () => {
+    const cu = clusterUpgradeStopping();
+    cu.status!.message = 'stopping after cp-2 finishes its hop';
+    cu.status!.remediations = [];
+    cu.status!.conditions = cu.status!.conditions!.filter(c => c.type !== 'Blocked');
+    cu.status!.nodes![1] = {
+      name: 'cp-2',
+      role: 'control',
+      release: 'v2.4.1',
+      phase: 'Upgrading',
+      hostPhase: 'STAGE',
+    };
+    renderStopping(cu);
+    expect(screen.getByText('Stopping: cp-2 finishes its hop')).toBeTruthy();
+    const rows = within(screen.getByRole('table', { name: 'Upgrade nodes' })).getAllByRole('row');
+    expect(within(rows[2]).getAllByRole('cell')[4].textContent).toBe('Upgrading');
+  });
+});
+
 describe('without ClusterUpgrade', () => {
   const data = (rm = releaseManifest()): K4allData => ({
     cc: clusterConfigNginx(),
@@ -425,6 +505,17 @@ describe('UpgradeSummary (Overview card)', () => {
       screen.getByText(/4 newer releases, latest v2.7.0 \(Kubernetes 1.36.4, Fedora 45\)/)
     ).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Plan upgrade' })).toBeTruthy();
+  });
+
+  it('says an upgrade stops, not "v2.4.1 → "', () => {
+    render(
+      <MemoryRouter>
+        <UpgradeSummary cu={clusterUpgradeStopping()} />
+      </MemoryRouter>
+    );
+    expect(screen.getByText('Stopping: putting fixes back')).toBeTruthy();
+    expect(screen.queryByText(/→/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Follow the upgrade' })).toBeTruthy();
   });
 
   it('follows an upgrade in progress', () => {

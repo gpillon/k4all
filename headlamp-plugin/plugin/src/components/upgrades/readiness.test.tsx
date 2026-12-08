@@ -28,6 +28,7 @@ import {
   clusterUpgradeBlocked,
   clusterUpgradeFixFailed,
   clusterUpgradeInProgress,
+  clusterUpgradeRetryWaits,
   clusterUpgradeWithReadiness,
   cnpgFinding,
   node,
@@ -944,6 +945,79 @@ describe('a fix that failed (RemediationFailed)', { timeout: 20000 }, () => {
       decision: 'Accept',
       node: 'cp-2',
     });
+  });
+});
+
+// gpillon/k4all#204: Retry on one of two failed fixes of a node. The
+// operator drops the retried record and the fix waits for the other one
+// (gpillon/k4all-operator#110): What holds lists it as waiting, without the
+// "retry asked" chip, which lasts as long as the annotation (a moment).
+describe('a fix that waits for another failed fix', { timeout: 20000 }, () => {
+  function renderWaiting(cu: ClusterUpgradeObject = clusterUpgradeRetryWaits(), canPatch = true) {
+    render(
+      <UpgradeProgressPanel
+        cu={cu}
+        view={upgradeView(cu)}
+        nodes={nodes()}
+        flow={flowStub()}
+        canPatch={canPatch}
+        now={NOW}
+        readiness
+        retryRemediation
+      />
+    );
+    return screen.getByRole('region', { name: 'What holds cp-2' });
+  }
+
+  it('lists the retried fix under What holds as waiting, with what it waits for', () => {
+    const held = renderWaiting();
+    const card = within(held).getByRole('group', {
+      name: 'Waiting fix pdb-scale-up for Deployment shop/web',
+    });
+    expect(within(card).getByText('An approved fix waits')).toBeTruthy();
+    expect(within(card).getByText('PodDisruptionBudget shop/web')).toBeTruthy();
+    expect(within(card).getByText('One replica more')).toBeTruthy();
+    expect(within(card).getByText('waiting')).toBeTruthy();
+    expect(
+      within(card).getByText(
+        'Not applied yet: it waits until the failed fix One replica more on Deployment shop/api ' +
+          'is answered (Retry, Accept, or another fix): k4all-operator applies nothing new for ' +
+          'cp-2 while something holds it.'
+      )
+    ).toBeTruthy();
+    // what it waits for keeps its card, with Retry
+    const failed = within(held).getByRole('group', {
+      name: 'RemediationFailed Deployment shop/api',
+    });
+    expect(
+      within(failed).getByRole('button', { name: 'Retry fix pdb-scale-up for Deployment shop/api' })
+    ).toBeTruthy();
+    // no write on the waiting card, and no chip that lasts a moment
+    expect(writeButtons(card)).toEqual([]);
+    expect(screen.queryByText('retry asked')).toBeNull();
+  });
+
+  it('a viewer sees it too', () => {
+    const held = renderWaiting(clusterUpgradeRetryWaits(), false);
+    expect(
+      within(held).getByRole('group', { name: 'Waiting fix pdb-scale-up for Deployment shop/web' })
+    ).toBeTruthy();
+  });
+
+  it('is gone once k4all-operator applies it', () => {
+    const cu = clusterUpgradeRetryWaits();
+    cu.status!.remediations!.push({
+      id: 'rm-5be03c',
+      remediation: 'pdb-scale-up',
+      target: remediationFailedFinding('web').object,
+      node: 'cp-2',
+      hop: 'v2.5.0',
+      by: 'approval',
+      phase: 'Applying',
+      message: 'set spec.replicas=2',
+    });
+    const held = renderWaiting(cu);
+    expect(within(held).queryByRole('group', { name: /^Waiting fix/ })).toBeNull();
   });
 });
 
