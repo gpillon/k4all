@@ -303,7 +303,14 @@ kubevirt-manager row says it was replaced by Hangar and what its removal
 keeps while in use; its page checks each kept object on the cluster
 (PriorityClasses vm-standard and vm-preemptible, CRD
 images.kubevirt-manager.io, namespace kubevirt-manager: kept, removed or
-unknown), since the operator only logs it (D25). A sortable, searchable table
+unknown), since the operator only logs it (D25). Needs attention lists failed,
+busy and upgrading components, and Unmanaged ones the cluster uses, unless the
+release keeps them Unmanaged by design. kube-vip, which the release sets to
+Unmanaged (k4all#190), is Off with "Not used: control plane HA is none" (or
+keepalived). With HA kube-vip it is Unmanaged with an info pill, and its notes
+and page say why: each control plane writes its static pod, at install and at
+each hop (docs/upgrades.md). Neither is listed under Needs attention. A
+sortable, searchable table
 (Headlamp's `Table`): component (with icons for "has overrides" and "re-apply
 requested"), category, state pill (with the operator message as tooltip),
 version (`installed → release` with the upgrade path as tooltip), management
@@ -316,7 +323,7 @@ Header with state, management chip, **Re-apply** (only Installed and Managed
 components, as the operator only resyncs those) and **Management**. Banners for
 a failure (full message), an inactive component (with "Open features" when a
 feature gates it), Unmanaged and Removed (what they mean, including the sync
-rule). Panels:
+rule; for kube-vip, why the release keeps it Unmanaged). Panels:
 
 - Version: release version, installed version, last change, and the upgrade
   path as a stepper (installed → next → … → target), computed like the

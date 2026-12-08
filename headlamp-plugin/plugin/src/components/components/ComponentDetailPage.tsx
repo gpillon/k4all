@@ -250,7 +250,7 @@ function ComponentDetail({ name, data }: { name: string; data: K4allData }) {
             </Box>
           </Alert>
         )}
-        {!row.activation.active && row.management === 'Managed' && (
+        {!row.activation.active && (row.management === 'Managed' || row.activation.notUsed) && (
           <Alert
             severity="info"
             action={
@@ -270,13 +270,17 @@ function ComponentDetail({ name, data }: { name: string; data: K4allData }) {
             {row.activation.reason}
           </Alert>
         )}
-        {row.management === 'Unmanaged' && (
-          <Alert severity="warning">
-            k4all-operator does not install, upgrade or remove this component, and k4all releases
-            keep it Unmanaged on upgrade. Set it back to Managed to receive the release version
-            again.
-          </Alert>
-        )}
+        {row.management === 'Unmanaged' &&
+          !row.activation.notUsed &&
+          (row.activation.byDesign ? (
+            <Alert severity="info">{row.activation.reason}</Alert>
+          ) : (
+            <Alert severity="warning">
+              k4all-operator does not install, upgrade or remove this component, and k4all releases
+              keep it Unmanaged on upgrade. Set it back to Managed to receive the release version
+              again.
+            </Alert>
+          ))}
         {row.management === 'Removed' && (
           <Alert severity="warning">
             {REMOVED_REASON[row.name] ??

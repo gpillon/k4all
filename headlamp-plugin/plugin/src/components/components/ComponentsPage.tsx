@@ -20,7 +20,14 @@ import { useSnackbar } from 'notistack';
 import React from 'react';
 import { K4allData, useK4allData, usePermissions } from '../../api/hooks';
 import { forceResync } from '../../api/k4allApi';
-import { buildRows, ComponentRow, summarize, visibleRows } from '../../model/components';
+import {
+  buildRows,
+  ComponentRow,
+  needsAttention,
+  stateTitle,
+  summarize,
+  visibleRows,
+} from '../../model/components';
 import { classifyError } from '../../model/errors';
 import { sameVersion } from '../../model/semver';
 import { K4allGate } from '../common/states';
@@ -31,8 +38,7 @@ type Filter = 'all' | 'attention' | 'active' | 'off';
 
 const FILTERS: Record<Filter, (r: ComponentRow) => boolean> = {
   all: () => true,
-  attention: r =>
-    r.state.tone === 'error' || r.state.busy || !!r.upgrade || r.management === 'Unmanaged',
+  attention: needsAttention,
   active: r => r.activation.active,
   off: r => !r.activation.active,
 };
@@ -227,7 +233,7 @@ function ComponentsContent({ data }: { data: K4allData }) {
                 tone={row.original.state.tone}
                 busy={row.original.state.busy}
                 label={row.original.state.label}
-                title={row.original.status?.message || row.original.activation.reason}
+                title={stateTitle(row.original)}
               />
             ),
           },
@@ -255,7 +261,7 @@ function ComponentsContent({ data }: { data: K4allData }) {
                 variant="body2"
                 color={row.original.state.tone === 'error' ? 'error' : 'text.secondary'}
                 noWrap
-                title={row.original.status?.message || row.original.activation.reason}
+                title={stateTitle(row.original)}
               >
                 {row.original.state.tone === 'error'
                   ? row.original.status?.message

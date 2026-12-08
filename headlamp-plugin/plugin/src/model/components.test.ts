@@ -5,9 +5,12 @@ import {
   componentNotices,
   displayState,
   groupNotices,
+  needsAttention,
   releaseVersion,
   removalBlockers,
+  stateTitle,
   summarize,
+  UNMANAGED_REASON,
   upgradeProgress,
   visibleRows,
 } from './components';
@@ -207,6 +210,94 @@ describe('componentActivation (port of the operator shouldInstall)', () => {
     expect(componentActivation('traefik', spec({ management: 'Removed' }), calico()).active).toBe(
       false
     );
+  });
+});
+
+// k4all#190: the release sets kube-vip to Unmanaged (k4all-release.yaml) and
+// the operator marks it so, also on clusters that do not use it.
+describe('kube-vip, Unmanaged by the release', () => {
+  const kubeVip = (config: ClusterConfigSpec) => {
+    const rm = releaseManifest();
+    rm.spec!.components['kube-vip'] = {
+      ...rm.spec!.components['kube-vip'],
+      management: 'Unmanaged',
+    };
+    rm.status!.components!['kube-vip'] = {
+      state: 'Unmanaged',
+      message: 'lifecycle not managed by operator',
+    };
+    return buildRows(rm, config).find(r => r.name === 'kube-vip')!;
+  };
+
+  it('is not used, and needs no attention, with control plane HA none', () => {
+    const row = kubeVip(calico());
+    expect(row.activation).toMatchObject({
+      active: false,
+      notUsed: true,
+      reason: 'Not used: control plane HA is none.',
+    });
+    expect(row.state).toEqual({ label: 'Off', tone: 'neutral', busy: false });
+    expect(stateTitle(row)).toBe('Not used: control plane HA is none.');
+    expect(needsAttention(row)).toBe(false);
+    expect(summarize([row])).toMatchObject({ unmanaged: 0, off: 1 });
+  });
+
+  it('is not used with keepalived either', () => {
+    const row = kubeVip(setIn(calico(), ['cluster', 'ha', 'type'], 'keepalived'));
+    expect(row.activation.reason).toBe('Not used: control plane HA is keepalived.');
+    expect(needsAttention(row)).toBe(false);
+  });
+
+  it('is Unmanaged by design with HA kube-vip: says why, needs no attention', () => {
+    const row = kubeVip(setIn(calico(), ['cluster', 'ha', 'type'], 'kubevip'));
+    // an info pill, not a warning: the hop writes its static pod
+    expect(row.state).toEqual({ label: 'Unmanaged', tone: 'info', busy: false });
+    expect(row.activation).toEqual({
+      active: false,
+      byDesign: true,
+      reason: UNMANAGED_REASON['kube-vip'],
+    });
+    expect(row.activation.reason).toMatch(/^Unmanaged by design: /);
+    expect(row.activation.reason).toMatch(/at each hop/);
+    expect(row.activation.reason).toMatch(/docs\/upgrades\.md, kube-vip on HA clusters/);
+    expect(stateTitle(row)).toBe('lifecycle not managed by operator');
+    expect(needsAttention(row)).toBe(false);
+    expect(summarize([row])).toMatchObject({ unmanaged: 1, off: 0 });
+  });
+
+  it('runs when HA is kube-vip and it is Managed', () => {
+    const on = setIn(calico(), ['cluster', 'ha', 'type'], 'kubevip');
+    expect(componentActivation('kube-vip', spec({ type: 'static-pod' }), on)).toEqual({
+      active: true,
+    });
+  });
+
+  it('still flags a component the user set Unmanaged', () => {
+    const rm = releaseManifest();
+    rm.spec!.components.traefik = { ...rm.spec!.components.traefik, management: 'Unmanaged' };
+    rm.status!.components!.traefik = {
+      state: 'Unmanaged',
+      message: 'lifecycle not managed by operator',
+    };
+    const row = buildRows(rm, calico()).find(r => r.name === 'traefik')!;
+    expect(row.activation.reason).toBe('Unmanaged: the operator leaves it alone.');
+    expect(row.state).toEqual({ label: 'Unmanaged', tone: 'warning', busy: false });
+    expect(needsAttention(row)).toBe(true);
+    expect(summarize([row]).unmanaged).toBe(1);
+  });
+});
+
+describe('needsAttention', () => {
+  const rows = buildRows(releaseManifest(), calico());
+  const row = (name: string) => rows.find(r => r.name === name)!;
+
+  it('flags failed, busy and upgrading components, not settled or off ones', () => {
+    const rm = releaseManifest();
+    rm.status!.components!.traefik = { state: 'Failed', message: 'helm upgrade failed' };
+    const failed = buildRows(rm, calico()).find(r => r.name === 'traefik')!;
+    expect(needsAttention(failed)).toBe(true);
+    expect(rows.filter(needsAttention).every(r => r.state.busy || !!r.upgrade)).toBe(true);
+    expect(needsAttention(row('cilium'))).toBe(false);
   });
 });
 
