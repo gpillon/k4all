@@ -430,7 +430,7 @@ releases:
     syncManifest: true
     notes: >-
       Hangar 0.3.0 and fixes. The manifest sync starts k4all-operator
-      v0.7.1-rc.1 first: Retry on a failed fix retries that fix only, and no
+      v0.7.1-rc.2 first: Retry on a failed fix retries that fix only, and no
       retry applies again a fix answered by an Accept or another approved
       option (k4all-operator#100); management Unmanaged to Removed is
       refused, "switch it to Managed first" (k4all-operator#104); the
