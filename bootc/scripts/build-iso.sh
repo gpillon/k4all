@@ -14,6 +14,9 @@ BOOTC_DIR="$(dirname "$SCRIPT_DIR")"
 OCI_IMAGE="${1:-ghcr.io/gpillon/k4all-bootc:latest}"
 OUTPUT_DIR="${OUTPUT_DIR:-${BOOTC_DIR}/output}"
 ISO_MODE="${ISO_MODE:-attended}"
+# The bootc-image-builder that build.yaml pins (see the comment on BIB_IMAGE
+# there): its later builds cannot read Fedora 45 packages.
+BIB_IMAGE="${BIB_IMAGE:-quay.io/centos-bootc/bootc-image-builder@sha256:a829b782ecee4764edcac472d5672a76f20002143618fcfbd17dc1cc7319e642}"
 
 # cache directories for osbuild-worker
 STORE_DIR="${BOOTC_DIR}/.cache/osbuild-store"
@@ -67,7 +70,7 @@ sudo podman run --rm -it --privileged --pull=newer \
     -v "${STORE_DIR}":/store \
     -v "${RPMMD_DIR}":/rpmmd \
     -v /var/lib/containers/storage:/var/lib/containers/storage \
-    quay.io/centos-bootc/bootc-image-builder:latest \
+    "${BIB_IMAGE}" \
     --type anaconda-iso \
     --rootfs xfs \
     --use-librepo=True \
