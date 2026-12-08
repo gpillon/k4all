@@ -39,6 +39,7 @@ import { K4allGate } from '../common/states';
 import { Mono, PageHeader, Panel, TonePill } from '../common/ui';
 import { ReviewDialog } from '../review/ReviewDialog';
 import { useSaveFlow } from '../review/useSaveFlow';
+import { InstalledVersionText } from './InstalledVersion';
 import { ManagementChip } from './ManagementChip';
 import { ManagementDialog } from './ManagementDialog';
 import { OverridesEditor } from './OverridesEditor';
@@ -306,7 +307,7 @@ function ComponentDetail({ name, data }: { name: string; data: K4allData }) {
               <Mono>{spec.version}</Mono>
             </Field>
             <Field label="Installed">
-              {row.installedVersion ? <Mono>{row.installedVersion}</Mono> : 'not installed'}
+              <InstalledVersionText row={row} />
             </Field>
             {status?.lastTransitionTime && (
               <Field label="Last change">{Utils.timeAgo(status.lastTransitionTime)} ago</Field>

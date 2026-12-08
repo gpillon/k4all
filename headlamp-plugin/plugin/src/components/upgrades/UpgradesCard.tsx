@@ -20,7 +20,7 @@ import { useHistory } from 'react-router-dom';
 import { useClusterUpgrade, useClusterUpgradeServed } from '../../api/hooks';
 import { CAPABILITY_RELEASE, CAPABILITY_SINCE } from '../../model/capabilities';
 import { ClusterUpgradeObject } from '../../model/types';
-import { upgradeView } from '../../model/upgrades';
+import { upgradeTitle, upgradeView } from '../../model/upgrades';
 import { TonePill } from '../common/ui';
 
 function Frame(props: {
@@ -101,7 +101,7 @@ export function UpgradeSummary({ cu }: { cu: ClusterUpgradeObject }) {
       {view.active ? (
         <Box sx={{ mt: 0.75 }}>
           <Typography variant="body2" color="text.secondary">
-            {view.current} → {view.target}
+            {upgradeTitle(cu, view)}
             {view.hopIndex > 0 &&
               ` · hop ${view.hopIndex} of ${view.path.length} · ${view.nodesDone} of ${view.nodesTotal} nodes done`}
           </Typography>
