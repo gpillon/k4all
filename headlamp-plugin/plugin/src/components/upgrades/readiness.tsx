@@ -1077,7 +1077,7 @@ export function ReadinessHeader(props: {
           {view.headline}
         </Typography>
         <Typography variant="body2" color="text.secondary">
-          For {view.release ?? 'the next release'}
+          {view.noRelease ? 'No release ahead' : `For ${view.release ?? 'the next release'}`}
           {view.perHop
             ? ` in ${view.hops} hops: every hop drains and reboots every node, so it happens ${view.hops} times`
             : ''}

@@ -179,6 +179,20 @@ describe('ReadinessPanel (Before you upgrade)', () => {
     expect(screen.queryByText(/per hop/)).toBeNull();
   });
 
+  it('says "No release ahead", not a blank release, for a check with no release', () => {
+    const view = readinessView({
+      checkedAt: '2026-11-17T10:00:00Z',
+      release: '',
+      hops: 1,
+      summary: {},
+      nodes: [{ name: 'cp-1', findings: [] }],
+    });
+    render(<ReadinessPanel view={view} now={NOW} checking={false} />);
+    expect(screen.getByText(/^No release ahead/)).toBeTruthy();
+    expect(screen.getByText(/checked 6 min ago/)).toBeTruthy();
+    expect(screen.queryByText(/^For /)).toBeNull();
+  });
+
   it('puts what blocks first, folds what only informs, counts what was left out', () => {
     const report = clusterUpgradeWithReadiness().status!.readiness!;
     report.hops = 1;
