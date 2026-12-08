@@ -415,3 +415,40 @@ releases:
       while the thin pool under / or /var is too full (#131) and read the
       operator's verdict (#126); status no longer repeats a finished hop's
       advice (#119). CRI-O and Fedora are unchanged.
+
+  - version: v2.7.3
+    kind: patch
+    # v2.7.0 and v2.7.1 nodes take v2.7.2 first: its hop runs kubeadm
+    # (Kubernetes 1.36.7) after the pre-steps of its notes (#185, the
+    # Cilium endpoint), so no hop into v2.7.3 runs kubeadm.
+    minFrom: v2.7.2
+    kubernetes: "1.36.7"
+    crio: "1.36"
+    fedora: 45
+    # The sync brings k4all-operator and k4all-metadata v0.7.1, the k4all
+    # addon 0.3.1 and Hangar 0.3.0.
+    syncManifest: true
+    notes: >-
+      Hangar 0.3.0 and fixes. The manifest sync starts k4all-operator
+      v0.7.1 first: Retry on a failed fix retries that fix only, and no
+      retry applies again a fix answered by an Accept or another approved
+      option (k4all-operator#100); management Unmanaged to Removed is
+      refused, "switch it to Managed first" (k4all-operator#104); the
+      ingress address and the dashboard host come from a control plane,
+      the same one at every reconcile, never a worker (k4all-operator#103),
+      so where they publish on a node's address Traefik and Headlamp are
+      applied once after it; a pod that finished, such as the source of a
+      live migration, no longer counts in the readiness check's placement
+      (k4all-operator#105); a readiness check with no release ahead writes
+      no verdict on the nodes (k4all-operator#112). Headlamp restarts with
+      the k4all addon 0.3.1 (kube-vip with HA none is not used, and with
+      HA kube-vip Unmanaged by design, #190; Retry on one fix; refused
+      removals) and Hangar 0.3.0: the remote desktop (RDP) console in the
+      browser, through the guest bridge and the cluster API only, with
+      H.264, sound and the clipboard; Windows' Remote Desktop turned on
+      from Hangar (Configure, Remote desktop); a disk move that cannot
+      finish ends on the old disk. With Virtualization on the guest bridge
+      rolls, one node at a time. k4all-upgrade status shows a verdict for
+      the release the node runs, an older one or none as up to date, not
+      stale (#191), once the node runs v2.7.3. Kubernetes, CRI-O, Fedora
+      and the other components are unchanged, and the hop runs no kubeadm.

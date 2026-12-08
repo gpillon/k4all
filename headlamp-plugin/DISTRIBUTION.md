@@ -100,8 +100,35 @@ against the release file with the new chart version.
 | v2.7.0 | v0.6.0 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.2.0 |
 | v2.7.1 | v0.6.1 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.2.1 |
 | v2.7.2 | v0.7.0 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.3.0 |
+| v2.7.3 | v0.7.1 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.3.1 |
 
 ## Changelog
+
+### 0.3.1
+
+For k4all v2.7.3 (k4all-operator v0.7.1). With k4all-operator v0.7.0
+the Retry of a failed fix stays as in 0.3.0; the rest needs no operator
+change.
+
+- Components: kube-vip with control plane HA `none` (or `keepalived`) is
+  Off, "Not used: control plane HA is none.", and no longer under Needs
+  attention. With HA `kubevip` it stays Unmanaged with an info pill: the
+  release keeps it Unmanaged by design, since each control plane writes
+  its static pod (k4all#190). A component the user set Unmanaged keeps
+  its warning.
+- Upgrades: **Retry** on a failed fix's card retries that fix only, with
+  k4all-operator v0.7.1 (capability `retryRemediation`): it writes the
+  record's id into `k4all.magesgate.com/retry-remediation` (a merge patch
+  with the `resourceVersion` read, read again on a conflict), never the
+  wide `retry`. A card whose record is not found has no Retry. The
+  node-level Retry is unchanged (k4all-operator#100).
+- A removal k4all-operator refuses reads as refused: from k4all-operator
+  v0.7.1 a component whose state is Unmanaged is not removed ("switch it
+  to Managed first"). The Overview banner says "k4all-operator does not
+  remove X", the row and the component page "Removed, but not
+  uninstalled: …". The management dialog no longer offers Removed for a
+  component whose state is Unmanaged, with every operator version
+  (k4all-operator#104).
 
 ### 0.3.0
 

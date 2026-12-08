@@ -164,7 +164,12 @@ review) to have it applied.
 
 A fix that failed (*A fix failed*, `RemediationFailed`: not ready in time,
 or refused) holds its node, and its card says why. **Retry** applies it
-again (the `k4all.magesgate.com/retry` annotation). The other fixes of the
+again (the `k4all.magesgate.com/retry` annotation). From k4all v2.7.3
+(k4all-operator v0.7.1) it applies that fix only
+(`k4all.magesgate.com/retry-remediation`, with the fix's record), and never
+a fix you answered otherwise: with an Accept, or another fix of its finding
+approved. While another failed fix holds the node, the retried fix waits
+until that one is answered. The other fixes of the
 finding it was for are offered too: **Apply instead** withdraws your
 approval of the failed fix, since k4all applies the first approved fix in
 the order offered. **Accept** lets the node go without it. The node-settings
