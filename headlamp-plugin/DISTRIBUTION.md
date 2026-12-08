@@ -137,6 +137,13 @@ change.
   manage a component, so its page says "not tracked while Unmanaged" and
   the table "not tracked" (a removal refused included); an Unmanaged
   component that is not used keeps the release version (k4all#202).
+- Upgrades: while an upgrade stops (Stop clears the target), the heading
+  says what k4all-operator still does ("Stopping: putting fixes back",
+  "Stopping: <node> finishes its hop") instead of "v2.7.3 → ?", the pill
+  reads Stopping, and Pause, Stop and the progress bar are gone. A node
+  shows Done only in the hop under way or when it runs the target: with no
+  hop the operator writes Done for every node, so a node that never hopped
+  no longer reads Done after a Stop (k4all#203).
 
 ### 0.3.0
 

@@ -93,7 +93,10 @@ comes back when the node is up; reload it if it does not.
 **Pause** stops the upgrade before the next node; the node in progress
 finishes its hop. **Resume** goes on. **Stop** clears the target: the node in
 progress finishes, and the nodes already upgraded stay on their release until
-you start again. Prefer Pause for a break.
+you start again. Until k4all-operator has put back what it changed for the
+drains, the upgrade reads "Stopping" ("Stopping: putting fixes back"), and
+no node shows Done: the Release column says which nodes hopped. Prefer Pause
+for a break.
 
 ### Draining
 

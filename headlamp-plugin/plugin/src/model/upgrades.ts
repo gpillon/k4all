@@ -37,6 +37,7 @@ import {
   ClusterUpgradeObject,
   ClusterUpgradeSpec,
   Condition,
+  CONDITION_BLOCKED,
   CONDITION_FAILED,
   CONDITION_GRAPH_AVAILABLE,
   CONDITION_SUCCEEDED,
@@ -425,6 +426,7 @@ export type UpgradeStage =
   | 'upToDate'
   | 'available'
   | 'progressing'
+  | 'stopping'
   | 'pausing'
   | 'paused'
   | 'failed'
@@ -460,7 +462,7 @@ export interface UpgradeView {
   progress: number;
   /** The operator has not processed the latest spec yet. */
   stale: boolean;
-  /** An upgrade is under way (progressing, pausing, paused or failed). */
+  /** An upgrade is under way (progressing, stopping, pausing, paused or failed). */
   active: boolean;
   graph: GraphState;
   /** Reason of the Failed condition: a node reason, NoPath, Downgrade or NodeNotReported. */
@@ -524,10 +526,15 @@ export function upgradeView(cu: ClusterUpgradeObject): UpgradeView {
     tone,
     label,
     busy,
-    active: ['progressing', 'pausing', 'paused', 'failed'].includes(stage),
+    active: ['progressing', 'stopping', 'pausing', 'paused', 'failed'].includes(stage),
   });
   switch (status.phase) {
     case 'Progressing':
+      // Stop clears the target (and the pause): k4all-operator lets a node
+      // in its hop finish and puts back what it changed, still Progressing.
+      if (!spec.targetRelease) {
+        return make('stopping', 'warning', 'Stopping', true);
+      }
       if (!spec.paused) {
         return make('progressing', 'info', 'Upgrading', true);
       }
@@ -556,6 +563,62 @@ export function upgradeView(cu: ClusterUpgradeObject): UpgradeView {
       return make(status.phase === 'Succeeded' ? 'succeeded' : 'upToDate', 'success', 'Up to date');
   }
   return make('waiting', 'neutral', 'Waiting for k4all-operator', true);
+}
+
+/**
+ * The heading of an upgrade under way: "current → target", or, once Stop
+ * cleared the target (gpillon/k4all#203), what k4all-operator still does: a
+ * node finishes its hop, the fixes go back, or one could not.
+ */
+export function upgradeTitle(cu: ClusterUpgradeObject, view: UpgradeView): string {
+  if (view.target) {
+    return `${view.current ?? '?'} → ${view.target}`;
+  }
+  const nodes = cu.status?.nodes ?? [];
+  if (nodes.some(n => n.reason === 'RestoreFailed')) {
+    return 'Stopping: putting a fix back failed';
+  }
+  const inFlight = nodes.find(n => n.phase === 'Draining' || n.phase === 'Upgrading');
+  if (inFlight) {
+    return `Stopping: ${inFlight.name} finishes its hop`;
+  }
+  const blocked = findUpgradeCondition(cu, CONDITION_BLOCKED);
+  if (
+    nodes.some(n => n.reason === 'Restoring') ||
+    (blocked?.status === 'True' && blocked.reason === 'Restoring') ||
+    (cu.status?.remediations ?? []).some(r =>
+      ['Applying', 'Applied', 'Restoring'].includes(r.phase)
+    )
+  ) {
+    return 'Stopping: putting fixes back';
+  }
+  return view.stage === 'failed' ? 'Upgrade stopped' : 'Stopping';
+}
+
+/** Whether release is target or newer (the same string when either is not semver). */
+function reached(release: string | undefined, target: string): boolean {
+  const a = versionKey(release);
+  const b = versionKey(target);
+  return a && b ? cmp(a, b) >= 0 : release === target;
+}
+
+/**
+ * The phase the page shows for a node: its phase in the hop under way, as
+ * k4all-operator writes it. Without a hop (currentHop empty: stopped, idle,
+ * or no path to the target) the operator writes Done for every node, its
+ * default when no hop is to run; the page shows Done then only for a node
+ * that runs the target, and nothing (undefined) for the others, so that a
+ * node that never hopped is not Done for a stopped upgrade (gpillon/k4all#203).
+ */
+export function shownNodePhase(
+  node: NodeUpgradeStatus,
+  cu: Pick<ClusterUpgradeObject, 'spec' | 'status'>
+): string | undefined {
+  if (node.phase !== 'Done' || cu.status?.currentHop) {
+    return node.phase;
+  }
+  const target = cu.spec?.targetRelease;
+  return target && reached(node.release, target) ? 'Done' : undefined;
 }
 
 /** What a Failed condition reason means when no node failed (the plan failed). */
@@ -773,7 +836,9 @@ export function nodeGuidance(node: NodeUpgradeStatus, spec: ClusterUpgradeSpec):
         severity: 'info',
         title: `Putting back what k4all changed for ${node.name}`,
         text:
-          'The node is done: k4all restores what it changed for its drain, then the next node starts.' +
+          (spec.targetRelease
+            ? 'The node is done: k4all restores what it changed for its drain, then the next node starts.'
+            : `The upgrade stopped: k4all puts back what it changed for the drain of ${node.name}; no other node starts.`) +
           (node.message ? ` (${node.message})` : ''),
         commands: [],
         retry: false,

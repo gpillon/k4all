@@ -886,6 +886,84 @@ export function clusterUpgradeFixFailed(): ClusterUpgradeObject {
   return cu;
 }
 
+/**
+ * The fixed upgrade just stopped (gpillon/k4all#203): spec.targetRelease
+ * cleared while cp-2 waited for its fix. k4all-operator rebuilds the status
+ * without a target: no path, no currentHop, every node Done (its default
+ * when no hop is to run); it puts the fix back for cp-2 (reason Restoring)
+ * and stays Progressing meanwhile. cp-1 hopped to v2.5.0; cp-2 and w-1 never
+ * did.
+ */
+export function clusterUpgradeStopping(): ClusterUpgradeObject {
+  const cu = clusterUpgradeFixFailed();
+  cu.metadata.generation = 3;
+  delete cu.spec!.targetRelease;
+  const putBack = 'putting back what k4all changed: pdb-scale-up on Deployment shop/web for cp-2';
+  cu.status = {
+    ...cu.status,
+    phase: 'Progressing',
+    message: putBack,
+    currentRelease: 'v2.4.1',
+    currentReleaseInfo: releaseInfo('v2.4.1'),
+    availableReleases: availableReleases('v2.4.1'),
+    observedGeneration: 3,
+    nodes: [
+      {
+        name: 'cp-1',
+        role: 'bootstrap',
+        release: 'v2.5.0',
+        phase: 'Done',
+        startedAt: '2026-11-17T09:30:00Z',
+        completedAt: '2026-11-17T09:41:00Z',
+      },
+      {
+        name: 'cp-2',
+        role: 'control',
+        release: 'v2.4.1',
+        phase: 'Done',
+        reason: 'Restoring',
+        message: 'k4all is putting back what it changed for its drain',
+      },
+      {
+        name: 'w-1',
+        role: 'worker',
+        release: 'v2.4.1',
+        phase: 'Done',
+        startedAt: '2026-11-17T09:15:00Z',
+        completedAt: '2026-11-17T09:27:00Z',
+      },
+    ],
+    remediations: [
+      {
+        id: 'rm-5be03c',
+        remediation: 'pdb-scale-up',
+        target: WEB_DEPLOYMENT,
+        node: 'cp-2',
+        hop: 'v2.5.0',
+        by: 'approval',
+        phase: 'Restoring',
+        appliedAt: '2026-11-17T10:02:00Z',
+        message: 'put back spec.replicas=1',
+      },
+    ],
+    conditions: [
+      {
+        type: 'GraphAvailable',
+        status: 'True',
+        reason: 'Read',
+        message: 'https://example/graph.json',
+      },
+      { type: 'Progressing', status: 'True', reason: 'Progressing', message: putBack },
+      { type: 'Succeeded', status: 'False', reason: 'Progressing' },
+      { type: 'Failed', status: 'False', reason: 'Progressing' },
+      { type: 'Blocked', status: 'True', reason: 'Restoring', message: putBack },
+    ],
+  };
+  delete cu.status.path;
+  delete cu.status.currentHop;
+  return cu;
+}
+
 /** The finding kinds of the seed set (gpillon/k4all-operator#58) and of its embedded rules. */
 export const SEED_FINDING_KINDS = [
   'PDBNeverAllows',
