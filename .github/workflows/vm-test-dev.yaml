@@ -46,5 +46,8 @@ jobs:
       actions: read
     with:
       candidate_version: v2.7.3
-      candidate_digest: sha256:39f45e3d21c695b8409f21239845b1d5e45e41a1aa4851d7764c7367797d9e59
+      # empty: the plan job reads the index digest of the tag
+      # (sha256:39f45e3d21c695b8409f21239845b1d5e45e41a1aa4851d7764c7367797d9e59)
+      candidate_digest: ""
       iso_source: artifact
+      lineage_from: '["v2.6.7"]'
