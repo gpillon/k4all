@@ -223,6 +223,7 @@ def evidence(tmp_path, version="v2.7.3", hop=False):
         (d / name).write_text(json.dumps(value))
     (d / "image-release.yaml").write_text(yaml.safe_dump(IMAGE_MANIFEST))
     (d / "plan.txt").write_text("%s is already the latest reachable release\n" % version)
+    (d / "upgrade-config.yaml").write_text("mode: manual\ngraphUrl: %s\n" % GRAPH_URL)
     (d / "selinux.txt").write_text("Enforcing\n")
     (d / "failed-units.txt").write_text("")
     (d / "avc.txt").write_text(
@@ -234,8 +235,12 @@ def evidence(tmp_path, version="v2.7.3", hop=False):
     return d, graph
 
 
+GRAPH_URL = "http://10.0.2.2:8099/upgrade-graph.json"
+
+
 def run_check(d, graph, *extra):
     return node_checks.main(["check", str(d), "--version", "v2.7.3", "--graph", str(graph),
+                             "--graph-url", GRAPH_URL,
                              "--allow", os.path.join(VM, "avc-allow.txt"),
                              "--gate-after-boot", "1" * 32, *extra])
 
@@ -304,6 +309,18 @@ def test_checks_fail(tmp_path, capsys, name, change, label):
     edit(d, name, change)
     assert run_check(d, graph) == 1
     assert label in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("config", [
+    "mode: manual\n",
+    "mode: auto\ngraphUrl: %s\n" % GRAPH_URL,
+    "mode: manual\ngraphUrl: https://github.com/gpillon/k4all/releases/latest/download/x\n",
+])
+def test_checks_need_the_test_graph_in_mode_manual(tmp_path, capsys, config):
+    d, graph = evidence(tmp_path)
+    (d / "upgrade-config.yaml").write_text(config)
+    assert run_check(d, graph) == 1
+    assert "FAIL upgrade-config" in capsys.readouterr().out
 
 
 def test_hop_check_needs_the_candidate_image_and_commit(tmp_path, capsys):

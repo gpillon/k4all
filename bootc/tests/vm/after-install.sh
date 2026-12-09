@@ -62,34 +62,47 @@ cp "$VM_GRAPH" "$EVIDENCE_DIR/test-graph.json"
 
 graph_gets() { grep -c 'GET /upgrade-graph.json' "$GRAPH_LOG" || true; }
 
+# Point the node at the test graph, in mode manual: the timer must not start
+# a plan of its own in its window (Saturday 02:30 by default). The file has
+# these two keys only: k4all-upgrade takes the defaults for the others.
 point_at_test_graph() {
-    # mode manual: the timer must not start a plan of its own in its window
-    # (Saturday 02:30 by default).
-    vm sudo bash -s "$GRAPH_URL" <<'SCRIPT'
-set -e
-f=/etc/k4all-upgrade.yaml
-[ -f "$f" ] || cp /usr/local/share/k4all-upgrade.yaml.default "$f"
-yq -i ".mode = \"manual\" | .graphUrl = \"$1\"" "$f"
-echo "$f:"; cat "$f"
-SCRIPT
-    local before
+    vm "sudo cp /etc/k4all-upgrade.yaml /etc/k4all-upgrade.yaml.before-vm-test 2>/dev/null || true"
+    printf 'mode: manual\ngraphUrl: %s\n' "$GRAPH_URL" \
+        | vm "sudo tee /etc/k4all-upgrade.yaml" || { failure "cannot write /etc/k4all-upgrade.yaml"; return 1; }
+}
+
+# `k4all-upgrade plan ARGS` on the node, into the evidence file FILE; it
+# must read the test graph (a GET in the graph server's log): the tool
+# falls back to the image's graph when it cannot.
+plan_with_test_graph() {
+    local file=$1 before; shift
     before=$(graph_gets)
-    if vm curl -fsS -o /dev/null "$GRAPH_URL"; then
-        say "the guest reads $GRAPH_URL"
+    vm sudo k4all-upgrade plan "$@" >"$EVIDENCE_DIR/$file" 2>&1 || true
+    sed 's/^/    /' "$EVIDENCE_DIR/$file"
+    if [ "$(graph_gets)" -gt "$before" ]; then
+        say "k4all-upgrade plan read the test graph ($GRAPH_URL)"
     else
-        failure "the guest cannot read $GRAPH_URL"
+        failure "k4all-upgrade plan did not read the test graph ($GRAPH_URL)"
+        return 1
     fi
-    [ "$(graph_gets)" -gt "$before" ] || failure "the graph server logged no GET from the guest"
 }
 
 # --- hop ------------------------------------------------------------------
-# The state of the plan, in one line; "COMMITTED" once the node committed
-# the candidate, "HOLD: ..." on a HOLD.
+# The state of the plan, in one line: COMMITTED once the node committed the
+# candidate, HOLD: ... on a HOLD, NOPLAN without a plan in progress (no
+# state file, or no hop left that is not the candidate's commit), SSHDOWN
+# when the node does not answer (its reboot).
 hop_state() {
-    vm sudo cat /var/lib/k4all/upgrade/state.json 2>/dev/null | python3 -c '
+    local out
+    out=$(vm "sudo cat /var/lib/k4all/upgrade/state.json 2>/dev/null || echo NOSTATE") || { echo SSHDOWN; return; }
+    [ "$out" = NOSTATE ] && { echo NOPLAN; return; }
+    python3 -c '
 import json, sys
 want = sys.argv[1]
-s = json.load(sys.stdin)
+try:
+    s = json.loads(sys.stdin.read())
+except ValueError:
+    print("UNREADABLE"); sys.exit(0)
 hop = s.get("hop") or {}
 last = (s.get("history") or [{}])[-1]
 if s.get("hold"):
@@ -97,24 +110,26 @@ if s.get("hold"):
 elif s.get("current") == want and not hop and not s.get("pending") \
         and last.get("to") == want and last.get("result") == "ok":
     print("COMMITTED")
+elif not hop and not s.get("pending"):
+    print("NOPLAN")
 else:
     print("phase=%s hop=%s->%s current=%s waiting=%s" % (s.get("phase"),
           hop.get("from"), hop.get("to"), s.get("current"), s.get("waiting")))
-' "$VM_CANDIDATE" 2>/dev/null || echo "unreachable"
+' "$VM_CANDIDATE" <<<"$out"
 }
 
 run_hop() {
-    local version plan boot0 rc deadline state last=""
+    local version boot0 rc deadline state last=""
     version=$(status_field version)
     if [ "$version" != "$VM_START" ]; then
         failure "the node runs '$version', not the start release $VM_START"
         return 1
     fi
-    point_at_test_graph
-    say "plan on the node (tool of $VM_START):"
-    plan=$(vm sudo k4all-upgrade plan --to "$VM_CANDIDATE" 2>&1 | tee "$EVIDENCE_DIR/plan-before-hop.txt") || true
-    echo "$plan"
-    if ! grep -q "^$VM_START -> " <<<"$plan" || ! grep -q -- "-> $VM_CANDIDATE " <<<"$plan"; then
+    point_at_test_graph || return 1
+    say "plan on the node (the tool of $VM_START):"
+    plan_with_test_graph plan-before-hop.txt --to "$VM_CANDIDATE" || return 1
+    if ! grep -q "^$VM_START -> " "$EVIDENCE_DIR/plan-before-hop.txt" \
+            || ! grep -q -- "-> $VM_CANDIDATE " "$EVIDENCE_DIR/plan-before-hop.txt"; then
         failure "the plan does not go from $VM_START to $VM_CANDIDATE"
         return 1
     fi
@@ -134,12 +149,22 @@ run_hop() {
         last=$state
         case "$state" in
             COMMITTED) break ;;
-            HOLD:*) failure "the hop is in HOLD"; vm sudo k4all-upgrade status || true; return 1 ;;
+            HOLD:*)
+                failure "the hop is in HOLD"
+                vm sudo k4all-upgrade status || true
+                return 1 ;;
+            NOPLAN)
+                # run exits 3 (another node first, a drain) and leaves no
+                # plan, or found no path: nothing is going to happen.
+                failure "no hop in progress and $VM_CANDIDATE not committed (run: ssh exit $rc)"
+                vm sudo k4all-upgrade status || true
+                return 1 ;;
         esac
         sleep 20
     done
     if [ "$last" != COMMITTED ]; then
         failure "no COMMIT within ${HOP_TIMEOUT}s"
+        vm sudo k4all-upgrade status || true
         return 1
     fi
     if [ "$(vm cat /proc/sys/kernel/random/boot_id)" = "$boot0" ]; then
@@ -170,27 +195,26 @@ wait_settled() {
 }
 
 # --- main -------------------------------------------------------------------
-GATE_AFTER=""
+# Whatever fails before, the evidence is collected and every check runs.
 if [ "$INSTALL_RESULT" != 0 ]; then
     failure "the install did not pass phases C-E: no ${VM_JOB}, evidence only"
 elif [ "$VM_JOB" = hop ]; then
     : "${VM_START:?VM_START is needed for a hop}"
-    if run_hop; then
-        GATE_AFTER=$(cat "$EVIDENCE_DIR/boot-before-hop.txt")
-    else
-        FAILED=1
-    fi
+    run_hop || FAILED=1
 else
-    point_at_test_graph
+    { point_at_test_graph && plan_with_test_graph plan-after-install.txt; } || FAILED=1
 fi
 
 [ "$FAILED" = 0 ] && wait_settled
 say "collecting the evidence in $EVIDENCE_DIR"
-"$HERE/collect.sh" "$EVIDENCE_DIR" >/dev/null
+"$HERE/collect.sh" "$EVIDENCE_DIR" >/dev/null || failure "collect.sh failed"
 
-CHECK_ARGS=(--version "$VM_CANDIDATE" --graph "$VM_GRAPH" --allow "$HERE/avc-allow.txt")
+CHECK_ARGS=(--version "$VM_CANDIDATE" --graph "$VM_GRAPH" --graph-url "$GRAPH_URL"
+            --allow "$HERE/avc-allow.txt")
 if [ "$VM_JOB" = hop ]; then
-    CHECK_ARGS+=(--start "$VM_START" --digest "$VM_CANDIDATE_DIGEST" --gate-after-boot "$GATE_AFTER")
+    # Only the boots after the hop's reboot run the candidate.
+    CHECK_ARGS+=(--start "$VM_START" --digest "$VM_CANDIDATE_DIGEST" --gate-after-boot
+                 "$(cat "$EVIDENCE_DIR/boot-before-hop.txt" 2>/dev/null || echo none)")
 fi
 echo ""
 echo "━━━ CHECKS (${VM_JOB}${VM_START:+ from $VM_START} to $VM_CANDIDATE) ━━━"

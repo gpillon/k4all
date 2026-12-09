@@ -4,7 +4,8 @@
 
     node-checks.py settled DIR
     node-checks.py check DIR --version V [--start S] [--graph G]
-                   [--digest D] [--allow FILE] [--gate-after-boot BOOT_ID]
+                   [--graph-url URL] [--digest D] [--allow FILE]
+                   [--gate-after-boot BOOT_ID]
 
 settled: exit 0 once the cluster in DIR (releasemanifest.json, pods.json)
 has settled: every component in a final state and every pod Running and
@@ -12,6 +13,8 @@ ready, or Succeeded. Else exit 1 and say what it waits for.
 
 check: every check, each printed with PASS, WARN or FAIL and what it saw;
 exit 1 when one fails. --start S: the node hopped from S (the hop job).
+--graph G: the test graph (the Kubernetes version of the release); its
+URL: the node's graphUrl must be it.
 --gate-after-boot: only the AVC denials of the boots after this one fail
 the check (the boots of the release under test); the others are printed.
 """
@@ -186,6 +189,24 @@ def check_status(rep, d, version, start):
         rep.ok("up-to-date", plan.strip().splitlines()[0])
     else:
         rep.fail("up-to-date", "k4all-upgrade plan: %s" % (plan.strip() or "no output"))
+
+
+def check_config(rep, d, graph_url):
+    """The node plans with the test graph, in mode manual."""
+    try:
+        config = yaml.safe_load(read(os.path.join(d, "upgrade-config.yaml"), "") or "") or {}
+    except yaml.YAMLError as exc:
+        rep.fail("upgrade-config", "/etc/k4all-upgrade.yaml: %s" % exc)
+        return
+    problems = []
+    if graph_url and config.get("graphUrl") != graph_url:
+        problems.append("graphUrl %s, not the test graph %s" % (config.get("graphUrl"), graph_url))
+    if config.get("mode") != "manual":
+        problems.append("mode %s, not manual" % config.get("mode"))
+    if problems:
+        rep.fail("upgrade-config", "; ".join(problems))
+    else:
+        rep.ok("upgrade-config", "mode manual, graphUrl %s" % config.get("graphUrl"))
 
 
 def graph_entry(graph_path, version):
@@ -451,6 +472,7 @@ def check_image(rep, d, version, digest):
 def cmd_check(args):
     d, rep = args.dir, Report()
     check_status(rep, d, args.version, args.start)
+    check_config(rep, d, args.graph_url)
     check_node(rep, d, args.version, args.graph)
     check_components(rep, d, args.version)
     check_manifest(rep, d, args.version)
@@ -472,6 +494,7 @@ def main(argv=None):
     p.add_argument("--version", required=True)
     p.add_argument("--start", default="")
     p.add_argument("--graph", default="")
+    p.add_argument("--graph-url", default="")
     p.add_argument("--digest", default="")
     p.add_argument("--allow", default="")
     p.add_argument("--gate-after-boot", default="")
