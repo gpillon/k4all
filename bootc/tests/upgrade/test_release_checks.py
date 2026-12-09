@@ -1,5 +1,6 @@
 """bootc/upgrade/release-checks.py: the guards of the release workflow."""
 
+import http.server
 import importlib.machinery
 import importlib.util
 import json
@@ -7,6 +8,7 @@ import os
 import stat
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -481,3 +483,549 @@ def test_every_build_checks_the_cephcsi_builds_first():
     check, = [s for s in steps if "release-checks.py cephcsi" in (s.get("run") or "")]
     assert "if" not in check
     assert "version" in workflow()["jobs"]["build-image"]["needs"]
+
+
+# --- pins ---------------------------------------------------------------------
+# Every artifact the release manifest pins exists (each image for amd64 and
+# arm64), and a final release pins no prerelease: a typo, a missing arm64
+# image or a leftover -rc pin fails in minutes, not after the ISOs and the
+# VM tests. Offline: the lookups are a fake with the methods of Network.
+DIGEST = "sha256:" + "a" * 64
+PLUGIN = "ghcr.io/gpillon/k4all-headlamp-plugin:0.3.1"
+TOPOLVM_SIDECAR = "ghcr.io/topolvm/topolvm-with-sidecar:0.42.1@" + DIGEST
+SNAPSHOTTER = "registry.k8s.io/sig-storage/snapshot-controller:v8.7.1"
+MULTUS = "ghcr.io/k8snetworkplumbingwg/multus-cni:v4.3.2"
+CHARTS = "https://charts.example.com"
+
+
+def platform_index(*arches):
+    return {"mediaType": OCI_INDEX, "manifests": [
+        {"mediaType": "application/vnd.oci.image.manifest.v1+json",
+         "platform": {"os": "linux", "architecture": arch}} for arch in arches]}
+
+
+class Lookup:
+    """What the registries and servers have: images {ref: manifest} (a
+    multi-arch index of amd64 and arm64 for each ref of ``images``), charts
+    {(repo, chart): [versions]}, urls. It records the images it is asked."""
+
+    def __init__(self, images=(), charts=None, urls=(), manifests=None):
+        self.images = {ref: platform_index("amd64", "arm64") for ref in images}
+        self.images.update(manifests or {})
+        self.charts = charts or {}
+        self.urls = set(urls)
+        self.asked = []
+
+    def image(self, ref):
+        self.asked.append(ref)
+        if ref not in self.images:
+            raise LookupError("manifest unknown")
+        return self.images[ref]
+
+    def chart_versions(self, repo, chart):
+        if (repo, chart) not in self.charts:
+            raise LookupError("its index.yaml has no chart %s" % chart)
+        return self.charts[(repo, chart)]
+
+    def url(self, url):
+        if url not in self.urls:
+            raise LookupError("HTTP 404")
+
+
+def lookup_for(pins, **drop):
+    """A Lookup that has each of ``pins``, as the registries name them."""
+    images, charts, urls = [], {}, []
+    for pin in pins:
+        if pin.kind in ("image", "helm-oci"):
+            name, _, digest = checks.split_image(pin.ref)
+            images.append("%s@%s" % (name, digest) if digest else pin.ref)
+        elif pin.kind == "helm":
+            charts.setdefault((pin.ref, pin.chart), []).append(pin.version)
+        else:
+            urls.append(pin.ref)
+    return Lookup(images=images, charts=charts, urls=urls)
+
+
+def pin_manifest():
+    """A release manifest with each way k4all-release.yaml pins an artifact."""
+    deployment = (
+        "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: snapshot-controller\n"
+        "spec:\n  template:\n    spec:\n      containers:\n"
+        "        - name: snapshot-controller\n          image: %s\n" % SNAPSHOTTER)
+    multus_patch = json.dumps({"spec": {"template": {"spec": {
+        "initContainers": [{"name": "install-multus-binary", "image": MULTUS}],
+        "containers": [{"name": "kube-multus", "image": MULTUS}]}}}})
+    return {"spec": {
+        # the image this build makes: not a pin
+        "osImage": {"repository": "ghcr.io/gpillon/k4all-bootc", "imageTag": "latest"},
+        "components": {
+            "calico": {"type": "manifest", "version": "v3.33.1",
+                       "sources": ["https://calico.example.com/{{ version }}/crds.yaml",
+                                   "https://calico.example.com/{{ version }}/operator.yaml"],
+                       "upgradePath": [{"version": "v3.32.4"}],
+                       "inlineManifests": ["kind: Installation\nspec: {}\n"]},
+            "cilium": {"type": "helm-oci", "version": "1.20.5",
+                       "repo": "quay.io/cilium/charts/cilium"},
+            "cilium-cli": {"type": "binary", "version": "v0.20.3",
+                           "source": "https://cli.example.com/{{ version }}/cli-linux-{{ arch }}.tar.gz",
+                           "installPath": "/var/opt/k4all/bin"},
+            "kube-vip": {"type": "static-pod", "version": "v1.3.1",
+                         "image": "ghcr.io/kube-vip/kube-vip:{{ version }}"},
+            "cert-manager": {"type": "helm", "version": "v1.21.3", "repo": CHARTS,
+                             "chart": "cert-manager", "helmArgs": ["--set crds.enabled=true"],
+                             "upgradePath": [{"version": "v1.20.5"}]},
+            "topolvm": {"type": "helm", "version": "17.3.1", "repo": CHARTS, "chart": "topolvm",
+                        "values": {"node": {"initContainers": [
+                            {"name": "wait-for-lvmd", "image": TOPOLVM_SIDECAR}]}}},
+            "headlamp": {"type": "helm", "version": "0.46.0", "repo": CHARTS + "/",
+                         "chart": "headlamp",
+                         "values": {"image": {"pullPolicy": "IfNotPresent"},
+                                    "initContainers": [{"name": "k4all-plugin",
+                                                        "image": PLUGIN}]}},
+            "ceph-csi-drivers": {"type": "helm", "version": "1.1.0", "repo": CHARTS,
+                                 "chart": "ceph-csi-drivers", "image": CEPHCSI},
+            "snapshot-controller": {"type": "manifest", "version": "v8.7.1",
+                                    "inlineManifests": [deployment]},
+            "multus-cni": {"type": "manifest", "version": "v4.3.2",
+                           "source": "https://multus.example.com/{{ version }}/ds.yml",
+                           "patches": [{"target": {"kind": "DaemonSet", "name": "kube-multus-ds"},
+                                        "type": "strategic", "patch": multus_patch}]},
+            # removed, no sources: nothing to pin
+            "kubevirt-manager": {"type": "manifest", "management": "Removed",
+                                 "version": "v1.5.4"},
+            "k4all-operator": {"type": "manifest", "version": "v0.7.1",
+                               "versionUrl": "https://api.example.com/releases",
+                               "source": "https://operator.example.com/{{ version }}/install.yaml"},
+        }}}
+
+
+PINNED = {
+    "image": ["ghcr.io/kube-vip/kube-vip:v1.3.1", TOPOLVM_SIDECAR, PLUGIN, CEPHCSI,
+              SNAPSHOTTER, MULTUS, CEPHCSI + "-rocky9", "ghcr.io/gpillon/k4all-operator:v0.7.1"],
+    "helm": [("cert-manager", "v1.21.3"), ("cert-manager", "v1.20.5"), ("topolvm", "17.3.1"),
+             ("headlamp", "0.46.0"), ("ceph-csi-drivers", "1.1.0")],
+    "helm-oci": ["quay.io/cilium/charts/cilium:1.20.5"],
+    "url": ["https://calico.example.com/v3.33.1/crds.yaml",
+            "https://calico.example.com/v3.33.1/operator.yaml",
+            "https://calico.example.com/v3.32.4/crds.yaml",
+            "https://calico.example.com/v3.32.4/operator.yaml",
+            "https://cli.example.com/v0.20.3/cli-linux-amd64.tar.gz",
+            "https://cli.example.com/v0.20.3/cli-linux-arm64.tar.gz",
+            "https://multus.example.com/v4.3.2/ds.yml",
+            "https://operator.example.com/v0.7.1/install.yaml"],
+}
+
+
+def pins_of(manifest):
+    pins, problems = checks.release_pins(manifest)
+    assert problems == [], problems
+    return pins
+
+
+def problems_of(manifest, lookup=None, final=False):
+    pins = pins_of(manifest)
+    results = checks.check_pins(pins, lookup or lookup_for(pins), final=final)
+    return [problem for _, found in results for problem in found]
+
+
+def test_every_pin_is_listed_once_with_its_templates_resolved():
+    pins = pins_of(pin_manifest())
+    by_kind = {kind: [] for kind in PINNED}
+    for pin in pins:
+        by_kind[pin.kind].append((pin.chart, pin.version) if pin.kind == "helm" else pin.ref)
+    assert by_kind == PINNED
+    where = {pin.ref: pin.where for pin in pins if pin.kind == "image"}
+    assert where[SNAPSHOTTER] == ("snapshot-controller.inlineManifests[0]"
+                                  ".spec.template.spec.containers[0].image")
+    assert where[MULTUS].startswith("multus-cni.patches[0].patch.spec")
+    assert where[PLUGIN] == "headlamp.values.initContainers[0].image"
+
+
+def test_a_manifest_whose_pins_are_all_there_passes():
+    pins = pins_of(pin_manifest())
+    lookup = lookup_for(pins)
+    assert all(found == [] for _, found in checks.check_pins(pins, lookup, final=True))
+    # skopeo refuses NAME:TAG@DIGEST: the digest is what the runtime pulls
+    assert "ghcr.io/topolvm/topolvm-with-sidecar@" + DIGEST in lookup.asked
+    assert TOPOLVM_SIDECAR not in lookup.asked
+
+
+def test_a_missing_image_fails():
+    pins = pins_of(pin_manifest())
+    lookup = lookup_for(pins)
+    del lookup.images[PLUGIN]
+    assert problems_of(pin_manifest(), lookup) == [
+        "cannot read %s: manifest unknown" % PLUGIN]
+
+
+@pytest.mark.parametrize("manifest,message", [
+    (platform_index("amd64"), "%s has no linux/arm64 image" % PLUGIN),
+    (platform_index("arm64", "ppc64le"), "%s has no linux/amd64 image" % PLUGIN),
+    ({"mediaType": "application/vnd.oci.image.manifest.v1+json", "config": {}},
+     "%s is a single image (application/vnd.oci.image.manifest.v1+json), not a "
+     "multi-arch index of linux/amd64 and linux/arm64" % PLUGIN),
+])
+def test_an_image_without_both_architectures_fails(manifest, message):
+    lookup = lookup_for(pins_of(pin_manifest()))
+    lookup.images[PLUGIN] = manifest
+    assert problems_of(pin_manifest(), lookup) == [message]
+
+
+def test_an_arm64_variant_and_attestations_do_not_matter():
+    # quay.io/ceph/ceph names linux/arm64/v8; buildx adds unknown/unknown
+    lookup = lookup_for(pins_of(pin_manifest()))
+    index = platform_index("amd64", "arm64")
+    index["manifests"][1]["platform"]["variant"] = "v8"
+    index["manifests"].append({"platform": {"os": "unknown", "architecture": "unknown"}})
+    lookup.images[PLUGIN] = index
+    assert problems_of(pin_manifest(), lookup) == []
+
+
+def test_a_missing_chart_version_fails():
+    lookup = lookup_for(pins_of(pin_manifest()))
+    lookup.charts[(CHARTS, "cert-manager")] = ["v1.21.3", "v1.19.6"]
+    del lookup.charts[(CHARTS, "topolvm")]
+    assert problems_of(pin_manifest(), lookup) == [
+        "cert-manager v1.20.5 is not in the index.yaml of %s" % CHARTS,
+        "cannot read topolvm 17.3.1 (%s): its index.yaml has no chart topolvm" % CHARTS]
+
+
+def test_a_chart_version_matches_with_or_without_v():
+    # Helm reads the version as a semver constraint: v1.21.3 is 1.21.3
+    lookup = lookup_for(pins_of(pin_manifest()))
+    lookup.charts[(CHARTS, "cert-manager")] = ["1.21.3", "1.20.5"]
+    assert problems_of(pin_manifest(), lookup) == []
+
+
+def test_a_missing_helm_oci_tag_fails():
+    lookup = lookup_for(pins_of(pin_manifest()))
+    del lookup.images["quay.io/cilium/charts/cilium:1.20.5"]
+    assert problems_of(pin_manifest(), lookup) == [
+        "cannot read quay.io/cilium/charts/cilium:1.20.5: manifest unknown"]
+
+
+def test_a_missing_url_fails():
+    lookup = lookup_for(pins_of(pin_manifest()))
+    lookup.urls.discard("https://cli.example.com/v0.20.3/cli-linux-arm64.tar.gz")
+    lookup.urls.discard("https://calico.example.com/v3.32.4/crds.yaml")
+    assert problems_of(pin_manifest(), lookup) == [
+        "cannot read https://calico.example.com/v3.32.4/crds.yaml: HTTP 404",
+        "cannot read https://cli.example.com/v0.20.3/cli-linux-arm64.tar.gz: HTTP 404"]
+
+
+def rc_manifest():
+    """test/v2.7.3's pins: the operator and the k4all addon at their rc."""
+    manifest = pin_manifest()
+    components = manifest["spec"]["components"]
+    components["headlamp"]["values"]["initContainers"][0]["image"] = PLUGIN + "-rc.2"
+    components["k4all-operator"]["version"] = "v0.7.1-rc.2"
+    return manifest
+
+
+def test_an_rc_pin_fails_only_a_final_release():
+    assert problems_of(rc_manifest()) == []
+    assert problems_of(rc_manifest(), final=True) == [
+        "0.3.1-rc.2 is a prerelease (-rc.2)",
+        "v0.7.1-rc.2 is a prerelease (-rc.2)",          # the install.yaml URL
+        "v0.7.1-rc.2 is a prerelease (-rc.2)"]          # the operator image
+
+
+@pytest.mark.parametrize("version", [
+    "0.3.1-rc.2", "v0.7.1-rc.2", "v2.0.0-beta1", "1.2.3-alpha.0", "v1.4.0-lab.1",
+    "v2.6.3-custom.1", "v0.7.1-3-gabc1234", "1.2.3rc1", "1.2.3.beta", "latest", "main"])
+def test_a_prerelease_or_moving_version_is_not_final(version):
+    assert checks.prerelease(version)
+
+
+@pytest.mark.parametrize("version", [
+    "v3.33.1", "1.20.5", "v20.2.4", "0.42.1", "42.4.3", "v1.21.3+build.1", "v8.7.1"])
+def test_a_release_version_is_final(version):
+    assert checks.prerelease(version) is None
+
+
+def test_the_rocky9_build_is_no_prerelease():
+    # upstream's tag for older CPUs, derived from the pinned one
+    pins = pins_of(pin_manifest())
+    rocky, = [pin for pin in pins if pin.ref == CEPHCSI + "-rocky9"]
+    assert rocky.version == "v3.18.2"
+    assert checks.final_problems(rocky) == []
+
+
+@pytest.mark.parametrize("image,message", [
+    ("ghcr.io/gpillon/k4all-headlamp-plugin", "has no tag"),
+    ("ghcr.io/gpillon/k4all-headlamp-plugin:latest", "latest is a moving tag"),
+    ("localhost/k4all-headlamp-plugin:0.3.1", "is a local image"),
+    ("localhost:5000/k4all-headlamp-plugin:0.3.1", "is a local image"),
+])
+def test_a_moving_or_local_image_is_not_final(image, message):
+    manifest = pin_manifest()
+    manifest["spec"]["components"]["headlamp"]["values"]["initContainers"][0]["image"] = image
+    assert problems_of(manifest) == []
+    found = problems_of(manifest, final=True)
+    assert len(found) == 1 and message in found[0], found
+
+
+def test_an_image_pinned_by_digest_is_final():
+    for image in ("ghcr.io/x/plugin@" + DIGEST, "ghcr.io/x/plugin:latest@" + DIGEST):
+        manifest = pin_manifest()
+        manifest["spec"]["components"]["headlamp"]["values"]["initContainers"][0]["image"] = image
+        assert problems_of(manifest, final=True) == []
+
+
+def test_a_url_on_a_moving_ref_is_not_final():
+    manifest = pin_manifest()
+    manifest["spec"]["components"]["multus-cni"]["source"] = (
+        "https://raw.githubusercontent.com/k8snetworkplumbingwg/multus-cni/master/ds.yml")
+    manifest["spec"]["components"]["calico"]["sources"] = [
+        "https://github.com/projectcalico/calico/releases/latest/download/crds.yaml"]
+    found = problems_of(manifest, final=True)
+    assert len(found) == 2, found
+    assert "follows the latest release" in found[0]
+    assert "follows the branch master" in found[1]
+
+
+@pytest.mark.parametrize("component,field,value,message", [
+    # the operator resolves "{{ version }}" and "{{ arch }}", spaces included
+    ("calico", "sources", ["https://calico.example.com/{{version}}/crds.yaml"],
+     "has a template the operator does not resolve"),
+    ("cilium-cli", "source", "https://cli.example.com/{{ version }}/cli-{{ os }}.tar.gz",
+     "has a template the operator does not resolve"),
+    ("kube-vip", "image", "ghcr.io/kube-vip/kube-vip:{{ Version }}",
+     "has a template the operator does not resolve"),
+    # resolved at install time from versionUrl
+    ("k4all-operator", "version", "latest", "version latest is resolved at install time"),
+    ("cert-manager", "version", "latest", "version latest is resolved at install time"),
+    # YAML read 1.20 as a number
+    ("cilium", "version", 1.2, "1.2 is not a version"),
+    ("cert-manager", "version", "", "'' is not a version"),
+    ("calico", "type", "kustomize", "type 'kustomize' is not one of"),
+    ("cilium-cli", "source", None, "None is not a URL"),
+    ("calico", "sources", ["ftp://calico.example.com/{{ version }}/crds.yaml"],
+     "is not an http(s) URL"),
+    ("multus-cni", "patches", [{"type": "strategic", "patch": '{"spec": ['}],
+     "unreadable patch"),
+    ("calico", "inlineManifests", ["kind: [unclosed"], "unreadable YAML"),
+    ("headlamp", "values", {"initContainers": [{"image": "ghcr.io/x/plugin:{{ version }}"}]},
+     "has a template the operator does not resolve here"),
+    ("headlamp", "values", {"initContainers": [{"image": "ghcr.io/x/Plugin:0.3.1"}]},
+     "is not an image reference"),
+    ("headlamp", "values", {"image": {"repository": "ghcr.io/x/plugin"}},
+     "the chart's default tag is not in the manifest"),
+    ("headlamp", "values", {"image": {"tag": "0.3.1"}},
+     "the chart's default repository is not in the manifest"),
+    ("cert-manager", "helmArgs", ["--set image.tag=v1.21.3"], "sets a part of an image"),
+])
+def test_a_pin_that_cannot_be_resolved_fails(component, field, value, message):
+    manifest = pin_manifest()
+    manifest["spec"]["components"][component][field] = value
+    _, problems = checks.release_pins(manifest)
+    assert len(problems) == 1 and message in problems[0], problems
+    assert problems[0].startswith(component)
+
+
+def test_an_image_set_in_values_or_helm_args_is_a_pin():
+    manifest = pin_manifest()
+    components = manifest["spec"]["components"]
+    components["headlamp"]["values"]["image"] = {
+        "registry": "ghcr.io", "repository": "headlamp-k8s/headlamp", "tag": "v0.46.0"}
+    components["cert-manager"]["helmArgs"].append(
+        "--set webhook.image=quay.io/jetstack/cert-manager-webhook:v1.21.3")
+    components["cert-manager"]["upgradePath"][0]["values"] = {
+        "image": {"repository": "quay.io/jetstack/cert-manager-controller", "tag": "v1.20.5"}}
+    refs = [pin.ref for pin in pins_of(manifest) if pin.kind == "image"]
+    assert "ghcr.io/headlamp-k8s/headlamp:v0.46.0" in refs
+    assert "quay.io/jetstack/cert-manager-webhook:v1.21.3" in refs
+    assert "quay.io/jetstack/cert-manager-controller:v1.20.5" in refs
+
+
+def test_a_manifest_without_components_fails():
+    for manifest in (None, {}, {"spec": {}}, {"spec": {"components": {}}}):
+        pins, problems = checks.release_pins(manifest)
+        assert pins == [] and problems == [
+            "spec.components: the manifest lists no component"]
+
+
+def pins_command(tmp_path, manifest, *flags, lookup=None):
+    import yaml
+    path = tmp_path / "k4all-release.yaml"
+    path.write_text(yaml.safe_dump(manifest))
+    if lookup is None:
+        lookup = lookup_for(pins_of(pin_manifest()))
+    return checks.main(["pins", str(path)] + list(flags), lookup=lookup)
+
+
+def test_the_pins_command_prints_each_pin_and_the_counts(tmp_path, capsys):
+    assert pins_command(tmp_path, pin_manifest()) == 0
+    out = capsys.readouterr().out
+    assert ("22 pins checked (images 8, helm charts 5, helm-oci charts 1, URLs 8): "
+            "each one is there\n") in out
+    assert "ok   image    %s  [headlamp.values.initContainers[0].image]\n" % PLUGIN in out
+    assert "ok   helm     cert-manager v1.20.5 (%s)  [cert-manager.upgradePath[0].version]" \
+        % CHARTS in out
+
+    assert pins_command(tmp_path, pin_manifest(), "--final") == 0
+    assert "each one is there, and none is a prerelease" in capsys.readouterr().out
+
+
+def test_the_pins_command_fails_on_a_missing_pin(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    lookup = lookup_for(pins_of(pin_manifest()))
+    del lookup.images[PLUGIN]
+    assert pins_command(tmp_path, pin_manifest(), lookup=lookup) == 1
+    out, err = capsys.readouterr()
+    assert "FAIL image    %s" % PLUGIN in out
+    assert ": 1 problem\n" in out
+    assert ("::error::%s: headlamp.values.initContainers[0].image: cannot read %s: "
+            "manifest unknown" % (tmp_path / "k4all-release.yaml", PLUGIN)) in err
+
+
+def test_the_pins_command_fails_on_an_rc_pin_only_with_final(tmp_path, capsys):
+    lookup = lookup_for(pins_of(rc_manifest()))
+    assert pins_command(tmp_path, rc_manifest(), lookup=lookup) == 0
+    assert pins_command(tmp_path, rc_manifest(), "--final", lookup=lookup) == 1
+    assert ": 3 problems\n" in capsys.readouterr().out
+
+
+def test_the_pins_report_warns_and_exits_0(tmp_path, capsys, monkeypatch):
+    # a pull request: the addon image of a release is published after its merge
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    lookup = lookup_for(pins_of(rc_manifest()))
+    del lookup.images[PLUGIN + "-rc.2"]
+    assert pins_command(tmp_path, rc_manifest(), "--report", "--final", lookup=lookup) == 0
+    out, err = capsys.readouterr()
+    assert ": 4 problems (report only)\n" in out
+    lines = err.splitlines()
+    assert len(lines) == 4 and all(line.startswith("::warning::") for line in lines)
+    assert "cannot read %s-rc.2: manifest unknown" % PLUGIN in err
+
+
+def test_the_pins_command_fails_on_a_pin_it_cannot_resolve(tmp_path, capsys):
+    manifest = pin_manifest()
+    manifest["spec"]["components"]["kube-vip"]["image"] = "ghcr.io/kube-vip/kube-vip:{{version}}"
+    assert pins_command(tmp_path, manifest) == 1
+    out = capsys.readouterr().out
+    assert "FAIL ?        kube-vip.image: " in out
+    assert "21 pins checked (images 7," in out and ": 1 problem\n" in out
+    # report only: a warning
+    assert pins_command(tmp_path, manifest, "--report") == 0
+
+
+def test_the_pins_command_fails_on_a_file_it_cannot_read(tmp_path):
+    proc = run("pins", str(tmp_path / "missing.yaml"))
+    assert proc.returncode == 1 and "cannot read" in proc.stderr
+
+
+def test_every_pin_of_the_shipped_manifest_resolves():
+    # what the release build checks with --final, offline: each pin parses
+    import yaml
+    with open(checks.RELEASE_MANIFEST, encoding="utf-8") as fh:
+        manifest = yaml.safe_load(fh)
+    pins, problems = checks.release_pins(manifest)
+    assert problems == [] and pins
+    results = checks.check_pins(pins, lookup_for(pins))
+    assert [found for _, found in results if found] == []
+
+
+def test_the_operator_image_is_the_one_the_image_build_pulls():
+    with open(os.path.join(REPO, "bootc", "Containerfile"), encoding="utf-8") as fh:
+        containerfile = fh.read()
+    assert '"%s:${OPERATOR_VERSION}"' % checks.OPERATOR_IMAGE in containerfile
+
+
+# The lookups the workflow uses, offline: a loopback HTTP server and a fake
+# skopeo.
+class _Server(http.server.BaseHTTPRequestHandler):
+    files = {"/charts/index.yaml": (b"apiVersion: v1\nentries:\n  traefik:\n"
+                                    b"    - version: 42.4.3\n    - version: v42.4.2\n"),
+             "/assets/install.yaml": b"kind: List\n",
+             "/assets/empty": b""}
+    asked = []
+
+    def do_HEAD(self):
+        if self.path.startswith("/nohead/"):
+            self.send_error(405)
+        else:
+            self._answer(body=False)
+
+    def do_GET(self):
+        self._answer(body=True)
+
+    def _answer(self, body):
+        self.asked.append(self.path)
+        if self.path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", "/assets/install.yaml")
+            self.end_headers()
+            return
+        data = self.files.get(self.path.replace("/nohead/", "/", 1))
+        if data is None:
+            self.send_error(404)
+            return
+        if self.headers.get("Range") and not data:
+            self.send_error(416)
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if body:
+            self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def server(monkeypatch):
+    monkeypatch.setenv("no_proxy", "*")
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Server)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    _Server.asked = []
+    yield "http://127.0.0.1:%d" % httpd.server_address[1]
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_the_network_lookup_reads_urls(server):
+    network = checks.Network()
+    for path in ("/assets/install.yaml", "/redirect", "/nohead/assets/install.yaml",
+                 "/nohead/assets/empty"):
+        network.url(server + path)
+    with pytest.raises(LookupError, match="HTTP 404"):
+        network.url(server + "/assets/missing.yaml")
+    # a problem of its pin, not a traceback that names none
+    with pytest.raises(LookupError, match="control characters"):
+        network.url(server + "/assets/a b.yaml")
+
+
+def test_the_network_lookup_reads_each_helm_index_once(server):
+    network = checks.Network()
+    assert network.chart_versions(server + "/charts", "traefik") == ["42.4.3", "v42.4.2"]
+    assert network.chart_versions(server + "/charts/", "traefik") == ["42.4.3", "v42.4.2"]
+    with pytest.raises(LookupError, match="has no chart topolvm"):
+        network.chart_versions(server + "/charts", "topolvm")
+    assert _Server.asked == ["/charts/index.yaml"]
+    with pytest.raises(LookupError, match="HTTP 404"):
+        network.chart_versions(server + "/nothing", "traefik")
+
+
+def test_the_network_lookup_reads_images_with_skopeo(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    skopeo = bin_dir / "skopeo"
+    skopeo.write_text(
+        "#!%s\nimport json, sys\n"
+        "assert sys.argv[1:5] == ['inspect', '--raw', '--no-creds', '--retry-times'], sys.argv\n"
+        "ref = sys.argv[-1]\n"
+        "if ref != 'docker://ghcr.io/x/plugin:0.3.1':\n"
+        "    sys.exit('time=\"x\" level=fatal msg=\"Error parsing image name \\\\\"%%s\\\\\": "
+        "reading manifest in ghcr.io/x/plugin: manifest unknown\"' %% ref)\n"
+        "print(json.dumps(%r))\n"
+        % (sys.executable, platform_index("amd64", "arm64")))
+    skopeo.chmod(skopeo.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", "%s%s%s" % (bin_dir, os.pathsep, os.environ["PATH"]))
+    network = checks.Network()
+    assert network.image("ghcr.io/x/plugin:0.3.1") == platform_index("amd64", "arm64")
+    with pytest.raises(LookupError) as exc:
+        network.image("ghcr.io/x/plugin:9.9.9")
+    assert str(exc.value) == "reading manifest in ghcr.io/x/plugin: manifest unknown"
