@@ -1,0 +1,41 @@
+name: Release pins
+
+# A report on the pins of the release manifest
+# (bootc/overlay/usr/local/share/k4all-release.yaml), on pull requests that
+# change it or its check: each image, Helm chart and URL it pins exists
+# (each image for amd64 and arm64), and none is a prerelease, a moving tag
+# or a local image. Problems are warnings and the job passes: during a
+# release a pinned image may be published only after the merge (the k4all
+# addon's has its own workflow), and test branches pin rc builds on
+# purpose. Never a required check.
+#
+# The build of a final release tag runs the same check with --final, and
+# there a problem stops the release before its ISOs (build.yaml,
+# release-pins).
+
+on:
+  pull_request:
+    paths:
+      - "bootc/overlay/usr/local/share/k4all-release.yaml"
+      - "bootc/upgrade/release-checks.py"
+      - ".github/workflows/release-pins.yaml"
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    name: release pins (report only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Report the pins of the release manifest
+        # skopeo inspect reads manifests, it pulls nothing.
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          command -v skopeo >/dev/null || { sudo apt-get update && sudo apt-get install -y skopeo; }
+          python3 bootc/upgrade/release-checks.py pins --report --final

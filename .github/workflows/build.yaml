@@ -100,6 +100,40 @@ jobs:
           python3 bootc/upgrade/release-checks.py cephcsi
 
   # ------------------------------------------------------------------
+  # 0. Every pin of the release manifest — before the ISOs of a release
+  # ------------------------------------------------------------------
+  # On the build of a final release tag: each image, chart and URL that
+  # k4all-release.yaml pins exists (each image for amd64 and arm64), and
+  # none is a prerelease, a moving tag or a local image (--final). A bad pin
+  # stops the release here, in minutes, not after the ISOs. Any other build
+  # only passes through: test/* branches and rc tags pin rc builds on
+  # purpose, and dispatches, schedules and main pushes publish no release.
+  # The step is skipped, not the job: build-iso and release need it, and a
+  # skipped job would skip them on every other build. Pull requests get the
+  # same check as a report (release-pins.yaml). If the tag was pushed before
+  # a pinned image was published (the k4all addon's has its own workflow),
+  # re-run the failed jobs once it is there.
+  release-pins:
+    needs: version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Check every pin of the release manifest
+        # Whenever the release job below publishes a final release: a tag
+        # push, or a dispatch on a tag ref.
+        if: needs.version.outputs.is_tag == 'true' && needs.version.outputs.prerelease == 'false'
+        # skopeo inspect reads manifests, it pulls nothing.
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          command -v skopeo >/dev/null || { sudo apt-get update && sudo apt-get install -y skopeo; }
+          python3 bootc/upgrade/release-checks.py pins --final
+
+  # ------------------------------------------------------------------
   # 1. Build the bootc OCI image (per arch) — always runs
   # ------------------------------------------------------------------
   build-image:
@@ -192,7 +226,7 @@ jobs:
   # 3. Build ISOs — only on tags or manual request
   # ------------------------------------------------------------------
   build-iso:
-    needs: [version, build-image, push-manifest]
+    needs: [version, build-image, push-manifest, release-pins]
     if: needs.version.outputs.is_tag == 'true' || github.event.inputs.build_iso == 'true'
     permissions:
       contents: write
@@ -338,7 +372,7 @@ jobs:
   # 4. Create GitHub Release — only on tags
   # ------------------------------------------------------------------
   release:
-    needs: [version, build-image, build-iso]
+    needs: [version, build-image, build-iso, release-pins]
     if: needs.version.outputs.is_tag == 'true'
     runs-on: ubuntu-latest
     permissions:

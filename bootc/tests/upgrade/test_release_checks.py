@@ -932,6 +932,47 @@ def test_the_operator_image_is_the_one_the_image_build_pulls():
     assert '"%s:${OPERATOR_VERSION}"' % checks.OPERATOR_IMAGE in containerfile
 
 
+def test_a_final_tag_build_checks_the_pins_before_the_isos():
+    jobs = workflow()["jobs"]
+    job = jobs["release-pins"]
+    assert job["needs"] in ("version", ["version"])
+    # no job-level if: a skipped job would skip the ISOs and the release of
+    # every other build
+    assert "if" not in job
+    check, = [s for s in job["steps"] if "release-checks.py pins" in (s.get("run") or "")]
+    assert "pins --final" in check["run"] and "--report" not in check["run"]
+    # every build of a final tag, pushed or dispatched on the tag ref (both
+    # reach the release job): test/* branches and rc tags pin rc builds on
+    # purpose, and schedules and main never release
+    condition = check["if"].replace(" ", "")
+    for part in ("needs.version.outputs.is_tag=='true'",
+                 "needs.version.outputs.prerelease=='false'"):
+        assert part in condition
+    assert "event_name" not in condition
+    assert "||" not in condition
+    for name in ("build-iso", "release"):
+        assert "release-pins" in jobs[name]["needs"], name
+
+
+def test_the_required_check_reads_no_registry():
+    # lint-and-test is main's required check: offline only
+    with open(os.path.join(REPO, ".github", "workflows", "checks.yaml"), encoding="utf-8") as fh:
+        assert "release-checks.py pins" not in fh.read()
+
+
+def test_pull_requests_get_a_report_of_the_pins_only():
+    import yaml
+    with open(os.path.join(REPO, ".github", "workflows", "release-pins.yaml"),
+              encoding="utf-8") as fh:
+        doc = yaml.safe_load(fh)
+    on = doc.get("on", doc.get(True))      # YAML 1.1 reads `on` as true
+    assert list(on) == ["pull_request"]
+    assert doc["permissions"] == {"contents": "read"}
+    runs = [step.get("run") or "" for job in doc["jobs"].values() for step in job["steps"]]
+    check, = [script for script in runs if "release-checks.py pins" in script]
+    assert "--report" in check
+
+
 # The lookups the workflow uses, offline: a loopback HTTP server and a fake
 # skopeo.
 class _Server(http.server.BaseHTTPRequestHandler):
