@@ -198,6 +198,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       packages: write
+    outputs:
+      # The multi-arch index digest of the version's tag (vm-test checks the
+      # booted image against it).
+      digest: ${{ steps.manifest.outputs.digest }}
     steps:
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -207,12 +211,15 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Create multi-arch manifest
+        id: manifest
         run: |
           VERSION="${{ needs.version.outputs.version }}"
           docker manifest create "${{ env.IMAGE_NAME }}:${VERSION}" \
             "${{ env.IMAGE_NAME }}:${VERSION}-amd64" \
             "${{ env.IMAGE_NAME }}:${VERSION}-arm64"
-          docker manifest push "${{ env.IMAGE_NAME }}:${VERSION}"
+          # docker manifest push prints the digest of the index it pushed.
+          DIGEST="$(docker manifest push "${{ env.IMAGE_NAME }}:${VERSION}" | grep -Eo 'sha256:[0-9a-f]{64}' | tail -1)"
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
 
           # :latest moves only to the pinned bridge release (see LATEST_PIN)
           if [ "${{ needs.version.outputs.is_tag }}" = "true" ] && [ "${VERSION}" = "${LATEST_PIN}" ]; then
@@ -367,6 +374,26 @@ jobs:
           name: isos-${{ matrix.suffix }}-${{ matrix.arch }}
           path: output/k4all-*
           retention-days: 3
+
+  # ------------------------------------------------------------------
+  # 3b. One node in a VM (L3 of ADR-0012) — report only
+  # ------------------------------------------------------------------
+  # When the ISOs were built (a tag, or a dispatch with build_iso) for a
+  # version that releases.yaml lists: the bootstrap ISO installed fresh on
+  # one amd64 node, and hops to it from the previous release and from
+  # minFrom (vm-test.yaml). Report only: the release job does not need it
+  # yet. It gates the release once it is stable.
+  vm-test:
+    needs: [version, push-manifest, build-iso]
+    if: needs.build-iso.result == 'success' && startsWith(needs.version.outputs.version, 'v')
+    uses: ./.github/workflows/vm-test.yaml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      candidate_version: ${{ needs.version.outputs.version }}
+      candidate_digest: ${{ needs.push-manifest.outputs.digest }}
+      iso_source: artifact
 
   # ------------------------------------------------------------------
   # 4. Create GitHub Release — only on tags
