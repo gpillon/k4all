@@ -65,8 +65,7 @@ def test_graph_adds_the_candidate_with_its_index_digest():
     data = releases_yaml()
     last = data["releases"][-1]["version"]
     published = published_graph(data)
-    major, minor, patch = ku.parse_version(last)[:3]
-    candidate = "v%d.%d.%d" % (major, minor, patch + 1)
+    candidate = next_patch(last)
     data = with_candidate(data, candidate, last)
     graph, plans = vm_graph.test_graph(ku, published, data, candidate, DIGEST,
                                        starts=[last])
@@ -128,14 +127,22 @@ def test_graph_refuses_a_start_that_does_not_reach_the_candidate():
         vm_graph.test_graph(ku, published, data, "v2.7.3", DIGEST, starts=["v2.8.0"])
 
 
+def next_patch(version):
+    major, minor, patch = ku.parse_version(version)[:3]
+    return "v%d.%d.%d" % (major, minor, patch + 1)
+
+
 def test_starts_are_the_previous_release_and_min_from():
     data = releases_yaml()
     published = published_graph(data, upto="v2.7.2")
     assert vm_graph.start_releases(ku, published, data, "v2.7.3") == ["v2.7.2"]
-    later = with_candidate(data, "v2.7.4", "v2.7.2")
+    # a candidate after the last release, whose minFrom is the release
+    # before that one: two start releases
+    last, before = data["releases"][-1]["version"], data["releases"][-2]["version"]
+    candidate = next_patch(last)
+    later = with_candidate(data, candidate, before)
     published = published_graph(data)
-    assert vm_graph.start_releases(ku, published, later, "v2.7.4") == \
-        ["v2.7.2", "v2.7.3"]
+    assert vm_graph.start_releases(ku, published, later, candidate) == [before, last]
 
 
 def test_graph_script_writes_the_graph(tmp_path):
