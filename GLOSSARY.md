@@ -16,12 +16,20 @@ All the releases that share `vX.Y`, from the minor release that opens it to its 
 _Avoid_: release line, series
 
 **Minor release**:
-The `vX.Y.0` release that opens a stream. It carries a change that no node may skip.
+The `vX.Y.0` release that opens a stream. It carries a change that no node may skip, such as a change to a contract that hops rely on.
 _Avoid_: major, feature release
 
 **Patch release**:
-A later release inside a stream. A patch may be skipped, and never crosses a minor.
+A later release inside a stream: a cluster patch or a node patch. A patch never crosses a minor, and can be skipped unless the release after it accepts no older release.
 _Avoid_: hotfix, point release
+
+**Cluster patch**:
+A patch release that keeps the OS image of the release before it and changes only the ReleaseManifest. The cluster reaches it with a manifest sync alone, with no hop.
+_Avoid_: operator-only release, no-reboot release
+
+**Node patch**:
+A patch release with a new OS image, which each node reaches with a hop.
+_Avoid_: OS patch, image patch
 
 **Frozen stream**:
 A stream whose next minor release has shipped. It gets no more releases, except an exit patch.
@@ -52,7 +60,7 @@ A release withdrawn from the upgrade graph: no path picks it.
 _Avoid_: withdrawn, yanked, deprecated release
 
 **Sync release**:
-A release whose hop ends with a manifest sync, which applies the release's own ReleaseManifest to the cluster.
+A release whose manifest sync applies its own ReleaseManifest to the cluster: at the end of its hop, or alone for a cluster patch.
 _Avoid_: syncing release, "sync" alone
 
 ## Moving a node
@@ -136,7 +144,7 @@ The intermediate versions a component must pass through, one per reconcile, on i
 _Avoid_: "path" alone (a path goes through releases), stepping
 
 **Manifest sync**:
-Applying a release's ReleaseManifest to the cluster, done by the bootstrap node before its hop to that release commits: the operator alone first, then the whole manifest.
+Applying a release's ReleaseManifest to the cluster: the operator alone first, then the whole manifest. For a node patch or a minor, the bootstrap node does it before its hop to that release commits.
 _Avoid_: "sync" alone, resync (the operator re-applying a component)
 
 **Operator migration**:
