@@ -243,7 +243,7 @@ def run_check(d, graph, *extra):
                              "--graph-url", GRAPH_URL,
                              "--allow", os.path.join(VM, "avc-allow.txt"),
                              "--known-units", os.path.join(VM, "known-failed-units.txt"),
-                             "--gate-after-boot", "1" * 32, *extra])
+                             "--gate-from-boot", "2" * 32, *extra])
 
 
 def test_the_gate_takes_the_boot_id_of_proc(tmp_path, capsys):
@@ -252,7 +252,7 @@ def test_the_gate_takes_the_boot_id_of_proc(tmp_path, capsys):
     assert node_checks.main(["check", str(d), "--version", "v2.7.3", "--graph", str(graph),
                              "--graph-url", GRAPH_URL,
                              "--allow", os.path.join(VM, "avc-allow.txt"),
-                             "--gate-after-boot", "11111111-1111-1111-1111-111111111111"]) == 0, \
+                             "--gate-from-boot", "22222222-2222-2222-2222-222222222222"]) == 0, \
         capsys.readouterr().out
 
 

@@ -6,7 +6,11 @@ name: VM test
 #   bootc/tests/test-iso-install.sh;
 # - hop from S, for each start release S: S's published bootstrap ISO, then
 #   `k4all-upgrade run` to the candidate through the test graph, which the
-#   runner serves to the guest (bootc/tests/vm/after-install.sh).
+#   runner serves to the guest (bootc/tests/vm/after-install.sh);
+# - lineage from S (lineage_from, old releases, weekly or on dispatch): the
+#   same, from a release whose plan climbs the whole ladder, one hop and
+#   one reboot per release, to the candidate: a node born before files the
+#   candidate expects (#185).
 # Then both check the node (bootc/tests/vm/node-checks.py): every
 # ReleaseManifest component Installed at the version of the image's manifest
 # (or Skipped, Unmanaged, Removed as it says), no pod on CRI-O's bridge, no
@@ -55,6 +59,10 @@ on:
         description: 'Start releases of the hops, a JSON list (["v2.7.2"]); empty: the previous release and minFrom; [] for none'
         type: string
         default: ""
+      lineage_from:
+        description: 'Old start releases that climb the whole ladder to the candidate, a JSON list (["v2.6.7"]); [] for none'
+        type: string
+        default: "[]"
   workflow_dispatch:
     inputs:
       candidate_version:
@@ -86,6 +94,10 @@ on:
         description: 'Start releases of the hops, a JSON list (["v2.7.2"]); empty: the previous release and minFrom; [] for none'
         type: string
         default: ""
+      lineage_from:
+        description: 'Old start releases that climb the whole ladder to the candidate, a JSON list (["v2.6.7"]); [] for none'
+        type: string
+        default: "[]"
 
 permissions:
   contents: read
@@ -107,6 +119,7 @@ jobs:
           CANDIDATE: ${{ inputs.candidate_version }}
           DIGEST: ${{ inputs.candidate_digest }}
           HOP_FROM: ${{ inputs.hop_from }}
+          LINEAGE_FROM: ${{ inputs.lineage_from || '[]' }}
           ISO_SOURCE: ${{ inputs.iso_source }}
           ISO_RUN_ID: ${{ inputs.iso_run_id }}
           EVENT: ${{ github.event_name }}
@@ -129,24 +142,34 @@ jobs:
           mkdir -p vm-test
           curl -fsSL --retry 5 -o vm-test/published-graph.json \
             "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/upgrade-graph.json"
+          # The index the candidate's tag names now. A digest given (build.yaml:
+          # the one it pushed) wins; a different tag means a later push of
+          # the same version.
+          TAGGED=$(docker buildx imagetools inspect "${IMAGE}:${CANDIDATE}" \
+            --format '{{json .Manifest}}' | jq -r .digest) || TAGGED=""
+          echo "index digest of ${IMAGE}:${CANDIDATE}: ${TAGGED:-none}"
           if [ -z "$DIGEST" ]; then
-            DIGEST=$(docker buildx imagetools inspect "${IMAGE}:${CANDIDATE}" \
-              --format '{{json .Manifest}}' | jq -r .digest)
-            echo "index digest of ${IMAGE}:${CANDIDATE}: ${DIGEST}"
+            DIGEST=$TAGGED
+          elif [ "$DIGEST" != "$TAGGED" ]; then
+            echo "::warning::${IMAGE}:${CANDIDATE} names ${TAGGED:-nothing}, not ${DIGEST}: the test uses ${DIGEST}"
           fi
           if [ -z "$HOP_FROM" ]; then
             HOP_FROM=$(python3 bootc/tests/vm/vm-graph.py starts \
               vm-test/published-graph.json bootc/upgrade/releases.yaml "$CANDIDATE")
           fi
           FROM_ARGS=()
-          for start in $(jq -r '.[]' <<<"$HOP_FROM"); do FROM_ARGS+=(--from "$start"); done
+          for start in $(jq -r '.[]' <<<"$HOP_FROM") $(jq -r '.[]' <<<"$LINEAGE_FROM"); do
+            FROM_ARGS+=(--from "$start")
+          done
           python3 bootc/tests/vm/vm-graph.py graph vm-test/published-graph.json \
             bootc/upgrade/releases.yaml "$CANDIDATE" "$DIGEST" "${FROM_ARGS[@]}" \
             -o vm-test/upgrade-graph.json
           jq -c '.releases[-3:][] | {version, kind, minFrom, kubernetes, syncManifest, indexDigest}' \
             vm-test/upgrade-graph.json
-          MATRIX=$(jq -cn --argjson starts "$HOP_FROM" \
-            '[{job: "fresh", start: ""}] + [$starts[] | {job: "hop", start: .}]')
+          MATRIX=$(jq -cn --argjson starts "$HOP_FROM" --argjson lineage "$LINEAGE_FROM" \
+            '[{job: "fresh", start: "", id: "fresh", name: "fresh", hopTimeout: 0}]
+             + [$starts[] | {job: "hop", start: ., id: "hop-\(.)", name: "hop from \(.)", hopTimeout: 5400}]
+             + [$lineage[] | {job: "hop", start: ., id: "lineage-\(.)", name: "lineage from \(.)", hopTimeout: 14400}]')
           echo "matrix=${MATRIX}" | tee -a "$GITHUB_OUTPUT"
           echo "digest=${DIGEST}" | tee -a "$GITHUB_OUTPUT"
 
@@ -159,7 +182,7 @@ jobs:
           overwrite: true
 
   vm:
-    name: ${{ matrix.job == 'fresh' && 'fresh' || format('hop from {0}', matrix.start) }}
+    name: ${{ matrix.name }}
     needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 360
@@ -246,6 +269,7 @@ jobs:
           CLUSTER_TIMEOUT: "1800"
           OPERATOR_TIMEOUT: "3600"
           AFTER_INSTALL: bootc/tests/vm/after-install.sh
+          HOP_TIMEOUT: ${{ matrix.hopTimeout }}
           VM_JOB: ${{ matrix.job }}
           VM_START: ${{ matrix.start }}
           VM_CANDIDATE: ${{ inputs.candidate_version }}
@@ -260,7 +284,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: vm-test-${{ matrix.job }}${{ matrix.start && format('-{0}', matrix.start) || '' }}
+          name: vm-test-${{ matrix.id }}
           path: |
             ${{ env.VM_DIR }}/work/evidence/
             ${{ env.VM_DIR }}/work/*.log

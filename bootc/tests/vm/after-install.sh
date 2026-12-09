@@ -167,7 +167,9 @@ run_hop() {
         vm sudo k4all-upgrade status || true
         return 1
     fi
-    if [ "$(vm cat /proc/sys/kernel/random/boot_id)" = "$boot0" ]; then
+    # The candidate's first boot: its AVC denials, and the later ones, count.
+    vm cat /proc/sys/kernel/random/boot_id >"$EVIDENCE_DIR/boot-candidate.txt"
+    if [ "$(cat "$EVIDENCE_DIR/boot-candidate.txt")" = "$boot0" ]; then
         failure "the node committed $VM_CANDIDATE without a reboot"
     fi
     say "committed $VM_CANDIDATE"
@@ -212,9 +214,9 @@ say "collecting the evidence in $EVIDENCE_DIR"
 CHECK_ARGS=(--version "$VM_CANDIDATE" --graph "$VM_GRAPH" --graph-url "$GRAPH_URL"
             --allow "$HERE/avc-allow.txt" --known-units "$HERE/known-failed-units.txt")
 if [ "$VM_JOB" = hop ]; then
-    # Only the boots after the hop's reboot run the candidate.
-    CHECK_ARGS+=(--start "$VM_START" --digest "$VM_CANDIDATE_DIGEST" --gate-after-boot
-                 "$(cat "$EVIDENCE_DIR/boot-before-hop.txt" 2>/dev/null || echo none)")
+    # Only the boots from the last hop's reboot on run the candidate.
+    CHECK_ARGS+=(--start "$VM_START" --digest "$VM_CANDIDATE_DIGEST" --gate-from-boot
+                 "$(cat "$EVIDENCE_DIR/boot-candidate.txt" 2>/dev/null || echo none)")
 fi
 echo ""
 echo "━━━ CHECKS (${VM_JOB}${VM_START:+ from $VM_START} to $VM_CANDIDATE) ━━━"

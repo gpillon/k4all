@@ -5,7 +5,7 @@
     node-checks.py settled DIR
     node-checks.py check DIR --version V [--start S] [--graph G]
                    [--graph-url URL] [--digest D] [--allow FILE]
-                   [--known-units FILE] [--gate-after-boot BOOT_ID]
+                   [--known-units FILE] [--gate-from-boot BOOT_ID]
 
 settled: exit 0 once the cluster in DIR (releasemanifest.json, pods.json)
 has settled: every component in a final state and every pod Running and
@@ -15,8 +15,9 @@ check: every check, each printed with PASS, WARN or FAIL and what it saw;
 exit 1 when one fails. --start S: the node hopped from S (the hop job).
 --graph G: the test graph (the Kubernetes version of the release); its
 URL: the node's graphUrl must be it.
---gate-after-boot: only the AVC denials of the boots after this one fail
-the check (the boots of the release under test); the others are printed.
+--gate-from-boot: only the AVC denials of this boot and the later ones fail
+the check (the boots of the release under test, after a hop); the others
+are printed.
 --allow: the AVC denials accepted; --known-units: the failed units only
 reported (WARN), each with its reason in the file.
 """
@@ -413,7 +414,7 @@ def parse_avc(text):
     return boots
 
 
-def check_avc(rep, d, allow_path, gate_after):
+def check_avc(rep, d, allow_path, gate_from):
     mode = (read(os.path.join(d, "selinux.txt"), "") or "").strip()
     if mode == "Enforcing":
         rep.ok("selinux", "Enforcing")
@@ -425,17 +426,17 @@ def check_avc(rep, d, allow_path, gate_after):
         return
     rules = load_allow(allow_path) if allow_path else []
     # boot_id of /proc is a UUID with dashes; journalctl lists it without.
-    gate_after = gate_after.replace("-", "").lower()
+    gate_from = gate_from.replace("-", "").lower()
     ids = [b[1] for b in boots]
-    first_gated = ids.index(gate_after) + 1 if gate_after in ids else 0
-    if gate_after and gate_after not in ids:
-        rep.warn("avc", "boot %s is not in the journal: every boot is gated" % gate_after)
+    first_gated = ids.index(gate_from) if gate_from in ids else 0
+    if gate_from and gate_from not in ids:
+        rep.warn("avc", "boot %s is not in the journal: every boot is gated" % gate_from)
     for pos, (index, boot_id, count, denials) in enumerate(boots):
         gated = pos >= first_gated
         allowed = [x for x in denials if any(r.search(x) for r in rules)]
         other = [x for x in denials if x not in allowed]
         text = "boot %s (%s)%s: %d audit/kernel lines, %d denials, %d allowed" % (
-            index, boot_id[:12], "" if gated else ", before the hop, not gated",
+            index, boot_id[:12], "" if gated else ", before the candidate, not gated",
             count, len(denials), len(allowed))
         if gated and count == 0:
             rep.fail("avc", text + ": no audit records at all, the check sees nothing")
@@ -489,7 +490,7 @@ def cmd_check(args):
     check_components(rep, d, args.version)
     check_manifest(rep, d, args.version)
     check_pods(rep, d)
-    check_avc(rep, d, args.allow, args.gate_after_boot)
+    check_avc(rep, d, args.allow, args.gate_from_boot)
     check_units(rep, d, args.known_units)
     check_image(rep, d, args.version, args.digest)
     print("%s: %d check(s) failed" % ("FAIL" if rep.failed else "PASS", rep.failed))
@@ -510,7 +511,7 @@ def main(argv=None):
     p.add_argument("--digest", default="")
     p.add_argument("--allow", default="")
     p.add_argument("--known-units", default="")
-    p.add_argument("--gate-after-boot", default="")
+    p.add_argument("--gate-from-boot", default="")
     args = parser.parse_args(argv)
     return cmd_settled(args) if args.command == "settled" else cmd_check(args)
 
