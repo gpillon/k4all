@@ -1,0 +1,9 @@
+# The AVC denials the VM test accepts (node-checks.py, check avc): one
+# Python regular expression per line, searched in each denial line of the
+# journal. Every denial is printed in full; only the others fail the test.
+# Each entry says why it is accepted.
+
+# KubeVirt's QEMU (and qemu-img of CDI) probe io_uring in virt-launcher /
+# importer pods (container_t). Fedora's policy denies it; QEMU falls back to
+# its thread pool, and the VM runs. Seen on every node with VMs.
+avc: +denied +\{ create \} for .*comm="qemu-(kvm|img)" anonclass=\[io_uring\] .*scontext=system_u:system_r:container_t:\S+ tcontext=system_u:object_r:io_uring_t:\S+ tclass=anon_inode
