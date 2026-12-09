@@ -1,0 +1,83 @@
+# A patch is a cluster patch or a node patch, and each change is tested where it runs
+
+Until v2.7.3 every release was a new OS image. So every patch drained and
+rebooted every node, and every release waited for a VM round of several
+hours. To pay that cost less often, fixes were bundled into a few releases.
+A patch that needed the work of the patch before it raised its `minFrom`
+(v2.7.2, v2.7.3), so in practice no patch of the 2.7 stream could be
+skipped. From now on a patch is one of two kinds, and the line between a
+patch and a minor is sharper:
+
+- A **cluster patch** keeps the OS image of the release before it and
+  changes only the ReleaseManifest: the operator, the k4all addon and the
+  components. The cluster reaches it with a manifest sync alone: no drain, no
+  reboot. A cluster patch can always be skipped. The operator runs its
+  migrations in order from its own list
+  ([ADR-0010](0010-releases-come-from-main-in-version-order.md)), and
+  component upgrade paths cover the versions in between.
+- A **node patch** ships a new OS image: Kubernetes and CRI-O patches,
+  Fedora package updates, and fixes to the host that change no contract
+  between releases. Each node hops to it. It can be skipped, unless it changes
+  the work that the upgrade tool does before the reboot
+  ([ADR-0004](0004-one-upgrade-tool-in-every-release.md)). Then the next
+  release's `minFrom` names it, as today.
+- A **minor** stays as [ADR-0001](0001-minor-releases-are-mandatory-stops.md)
+  and ADR-0010 say. It also takes every k4all change to the host that changes
+  a contract hops rely on: the hop's phases, the upgrade state file, the node
+  annotations, the disk layout, the kubelet and kubeadm flow, or node state
+  that no check on the new image can bring back to the right value.
+
+A release has one kind. A change that needs a node patch does not ride a
+cluster patch: it waits for the next node patch. Releases stay small, and
+there can be as many as needed.
+
+## What each change is tested on
+
+- Every change: static checks and unit tests, then kind and the addon's
+  tests against fixture objects, in CI on every pull request.
+- A change to the host or to the hop (a node patch or a minor) also gets one
+  amd64 node in a VM on a hosted runner: installed from the ISO, then hopped
+  from golden disks of earlier releases. The release that `minFrom` names is
+  one of them, so "can be skipped" is tested, not assumed.
+- A change to how a real cluster upgrades (drains, readiness, remediations,
+  hops of several nodes, Ceph, KubeVirt) also goes to the lab's test
+  cluster. It starts from a snapshot of the earlier release: upgrade, check,
+  then restore the snapshot.
+- A change to installing a whole cluster (the installer, the first boot, a
+  join) gets a fresh install of several nodes in the lab, and only then.
+- A change that touches no cluster, such as a page of the addon or of Hangar
+  that calls no new API, gets the CI tests and a look on the lab cluster, and
+  no cluster round. A page that adds an API call, a permission or a cluster
+  object touches the cluster.
+- arm64 images are built and unit-tested in CI. Hosted runners give arm64 no
+  KVM, and the lab has no arm64 hardware, so arm64 gets no VM test. Release
+  notes say so, and arm64 relies on its users' reports.
+
+## Considered options
+
+- Every change to the OS, or every change that needs a reboot, is a minor.
+  Rejected. Replayed on v2.6.1 to v2.7.3, that rule turns 9 of 10 patches
+  into mandatory stops, or 4 of 10 if fixes to the upgrade tool do not count.
+  Auto mode does not run minors by default, so Fedora and Kubernetes security
+  patches would wait for a person.
+- One kind of patch, as before. Rejected. Every fix would keep paying a
+  drain, a reboot and a VM round, and fixes would keep being bundled.
+
+## Consequences
+
+- Until the cluster patch ships, every patch is a node patch. Its spec must
+  settle:
+  - how the manifest reaches the cluster without a new image;
+  - what a node's committed release says afterwards;
+  - how the upgrade tools already on nodes read a graph entry without a new
+    image, without breaking, since they read the latest graph (ADR-0004);
+  - installs from an older ISO;
+  - rollback.
+- Replayed on v2.6.1 to v2.7.3, 2 or 3 of 10 patches could have been cluster
+  patches (v2.7.1, v2.7.3, and the operator fix of v2.6.6). Each would have
+  had to move one small fix of the upgrade tool to the next node patch.
+- Every image build picks up Fedora's updates, so node patches are also how
+  security updates reach the nodes. Auto mode runs them in the maintenance
+  window.
+- The lab's VM round stays for cluster patches until the rounds stop finding
+  what CI misses.
