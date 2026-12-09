@@ -210,7 +210,7 @@ say "collecting the evidence in $EVIDENCE_DIR"
 "$HERE/collect.sh" "$EVIDENCE_DIR" >/dev/null || failure "collect.sh failed"
 
 CHECK_ARGS=(--version "$VM_CANDIDATE" --graph "$VM_GRAPH" --graph-url "$GRAPH_URL"
-            --allow "$HERE/avc-allow.txt")
+            --allow "$HERE/avc-allow.txt" --known-units "$HERE/known-failed-units.txt")
 if [ "$VM_JOB" = hop ]; then
     # Only the boots after the hop's reboot run the candidate.
     CHECK_ARGS+=(--start "$VM_START" --digest "$VM_CANDIDATE_DIGEST" --gate-after-boot

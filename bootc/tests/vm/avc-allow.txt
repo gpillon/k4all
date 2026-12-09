@@ -7,3 +7,11 @@
 # importer pods (container_t). Fedora's policy denies it; QEMU falls back to
 # its thread pool, and the VM runs. Seen on every node with VMs.
 avc: +denied +\{ create \} for .*comm="qemu-(kvm|img)" anonclass=\[io_uring\] .*scontext=system_u:system_r:container_t:\S+ tcontext=system_u:object_r:io_uring_t:\S+ tclass=anon_inode
+
+# The first boot sets the static hostname (fck8s-set-hostname.service,
+# hostnamectl). systemd-hostnamed then removes /run/systemd/default-hostname,
+# which PID 1 wrote (init_var_run_t), and Fedora 45's policy denies it the
+# unlink: "Failed to remove "/run/systemd/default-hostname": Permission
+# denied". The hostname is set; only that cleanup fails. Fedora's policy,
+# seen by the VM test's first run (2026-12-09), on the first boot only.
+avc: +denied +\{ unlink \} for .*comm="systemd-hostnam" name="default-hostname" .*scontext=system_u:system_r:systemd_hostnamed_t:\S+ tcontext=system_u:object_r:init_var_run_t:\S+ tclass=file

@@ -242,7 +242,31 @@ def run_check(d, graph, *extra):
     return node_checks.main(["check", str(d), "--version", "v2.7.3", "--graph", str(graph),
                              "--graph-url", GRAPH_URL,
                              "--allow", os.path.join(VM, "avc-allow.txt"),
+                             "--known-units", os.path.join(VM, "known-failed-units.txt"),
                              "--gate-after-boot", "1" * 32, *extra])
+
+
+def test_the_gate_takes_the_boot_id_of_proc(tmp_path, capsys):
+    """/proc/sys/kernel/random/boot_id has dashes, journalctl none."""
+    d, graph = evidence(tmp_path)
+    assert node_checks.main(["check", str(d), "--version", "v2.7.3", "--graph", str(graph),
+                             "--graph-url", GRAPH_URL,
+                             "--allow", os.path.join(VM, "avc-allow.txt"),
+                             "--gate-after-boot", "11111111-1111-1111-1111-111111111111"]) == 0, \
+        capsys.readouterr().out
+
+
+@pytest.mark.parametrize("units,result,label", [
+    ("k4all-cni-firewalld.path    loaded failed failed K4All - Watch\n"
+     "k4all-cni-firewalld.service loaded failed failed K4All - Open\n", 0, "WARN systemd"),
+    ("k4all-cni-firewalld.service loaded failed failed K4All - Open\n"
+     "kubelet.service loaded failed failed kubelet\n", 1, "FAIL systemd"),
+])
+def test_known_failed_units_only_warn(tmp_path, capsys, units, result, label):
+    d, graph = evidence(tmp_path)
+    (d / "failed-units.txt").write_text(units)
+    assert run_check(d, graph) == result
+    assert label in capsys.readouterr().out
 
 
 def edit(d, name, change):
@@ -270,6 +294,25 @@ def test_avc_of_a_gated_boot_fails(tmp_path, capsys):
                              os.path.join(VM, "avc-allow.txt")]) == 1
     out = capsys.readouterr().out
     assert "FAIL avc" in out and 'comm="cat"' in out
+
+
+# The denials avc-allow.txt accepts, as the journal of a node has them.
+AVC_HOSTNAMED = ('2026-12-09T01:16:37+00:00 kube-bootstrap-x audit[2475]: AVC avc:  denied  '
+                 '{ unlink } for  pid=2475 comm="systemd-hostnam" name="default-hostname" '
+                 'dev="tmpfs" ino=777 scontext=system_u:system_r:systemd_hostnamed_t:s0 '
+                 'tcontext=system_u:object_r:init_var_run_t:s0 tclass=file permissive=0')
+
+
+@pytest.mark.parametrize("line,allowed", [
+    (AVC_ALLOWED, True),
+    (AVC_ALLOWED.replace("qemu-kvm", "qemu-img"), True),
+    (AVC_HOSTNAMED, True),
+    (AVC_HOSTNAMED.replace("{ unlink }", "{ write }"), False),
+    (AVC_OTHER, False),
+])
+def test_allow_list(line, allowed):
+    rules = node_checks.load_allow(os.path.join(VM, "avc-allow.txt"))
+    assert any(r.search(line) for r in rules) is allowed
 
 
 def test_avc_check_needs_audit_records(tmp_path, capsys):

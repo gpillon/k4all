@@ -58,8 +58,12 @@ for boot in $(awk '$2 ~ /^[0-9a-f]{32}$/ { print $2 }' "$OUT/boots.txt"); do
 done
 
 grab upgrade-journal.txt sudo journalctl --no-pager -o short-iso -u 'k4all-upgrade*'
-# The whole journal of every boot, compressed (first boot, the hop).
-if vm "sudo journalctl --no-pager -o short-iso | gzip -c" >"$OUT/journal.txt.gz" 2>"$OUT/journal.err"; then
+# The whole journal of every boot, compressed (first boot, the hop). The
+# evidence is public: kubeadm's join token and certificate key, and any
+# JWT, are masked even if the VM is gone with the job.
+if vm "sudo journalctl --no-pager -o short-iso" 2>"$OUT/journal.err" \
+        | sed -E 's/(--token|--certificate-key)([ =]+)[^ ]+/\1\2***/g; s/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_.-]+/***JWT***/g' \
+        | gzip -c >"$OUT/journal.txt.gz"; then
     rm -f "$OUT/journal.err"
 fi
 ls -l "$OUT"

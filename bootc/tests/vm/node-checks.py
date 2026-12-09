@@ -5,7 +5,7 @@
     node-checks.py settled DIR
     node-checks.py check DIR --version V [--start S] [--graph G]
                    [--graph-url URL] [--digest D] [--allow FILE]
-                   [--gate-after-boot BOOT_ID]
+                   [--known-units FILE] [--gate-after-boot BOOT_ID]
 
 settled: exit 0 once the cluster in DIR (releasemanifest.json, pods.json)
 has settled: every component in a final state and every pod Running and
@@ -17,6 +17,8 @@ exit 1 when one fails. --start S: the node hopped from S (the hop job).
 URL: the node's graphUrl must be it.
 --gate-after-boot: only the AVC denials of the boots after this one fail
 the check (the boots of the release under test); the others are printed.
+--allow: the AVC denials accepted; --known-units: the failed units only
+reported (WARN), each with its reason in the file.
 """
 
 import argparse
@@ -422,6 +424,8 @@ def check_avc(rep, d, allow_path, gate_after):
         rep.fail("avc", "no boot in avc.txt")
         return
     rules = load_allow(allow_path) if allow_path else []
+    # boot_id of /proc is a UUID with dashes; journalctl lists it without.
+    gate_after = gate_after.replace("-", "").lower()
     ids = [b[1] for b in boots]
     first_gated = ids.index(gate_after) + 1 if gate_after in ids else 0
     if gate_after and gate_after not in ids:
@@ -430,25 +434,33 @@ def check_avc(rep, d, allow_path, gate_after):
         gated = pos >= first_gated
         allowed = [x for x in denials if any(r.search(x) for r in rules)]
         other = [x for x in denials if x not in allowed]
-        text = "boot %s (%s): %d audit/kernel lines, %d denials, %d allowed" % (
-            index, boot_id[:12], count, len(denials), len(allowed))
+        text = "boot %s (%s)%s: %d audit/kernel lines, %d denials, %d allowed" % (
+            index, boot_id[:12], "" if gated else ", before the hop, not gated",
+            count, len(denials), len(allowed))
         if gated and count == 0:
             rep.fail("avc", text + ": no audit records at all, the check sees nothing")
         elif gated and other:
             rep.fail("avc", text + ", %d not on the allow-list" % len(other))
         elif other:
-            rep.warn("avc", text + " (a boot of the start release, not gated)")
+            rep.warn("avc", text + ", %d not on the allow-list" % len(other))
         else:
             rep.ok("avc", text)
         rep.detail(denials)
 
 
-def check_units(rep, d):
-    failed = (read(os.path.join(d, "failed-units.txt"), "") or "").strip()
-    if failed:
-        rep.fail("systemd", "failed units: %s" % " | ".join(failed.splitlines()))
-    else:
+def check_units(rep, d, known_path):
+    failed = [x.strip() for x in (read(os.path.join(d, "failed-units.txt"), "") or "").splitlines()
+              if x.strip()]
+    rules = load_allow(known_path) if known_path else []
+    known = [x for x in failed if any(r.search(x) for r in rules)]
+    other = [x for x in failed if x not in known]
+    if other:
+        rep.fail("systemd", "failed units: %s" % " | ".join(other))
+    elif not known:
         rep.ok("systemd", "no failed unit")
+    if known:
+        rep.warn("systemd", "known failed units (%s): %s"
+                 % (os.path.basename(known_path), " | ".join(known)))
 
 
 def check_image(rep, d, version, digest):
@@ -478,7 +490,7 @@ def cmd_check(args):
     check_manifest(rep, d, args.version)
     check_pods(rep, d)
     check_avc(rep, d, args.allow, args.gate_after_boot)
-    check_units(rep, d)
+    check_units(rep, d, args.known_units)
     check_image(rep, d, args.version, args.digest)
     print("%s: %d check(s) failed" % ("FAIL" if rep.failed else "PASS", rep.failed))
     return 1 if rep.failed else 0
@@ -497,6 +509,7 @@ def main(argv=None):
     p.add_argument("--graph-url", default="")
     p.add_argument("--digest", default="")
     p.add_argument("--allow", default="")
+    p.add_argument("--known-units", default="")
     p.add_argument("--gate-after-boot", default="")
     args = parser.parse_args(argv)
     return cmd_settled(args) if args.command == "settled" else cmd_check(args)

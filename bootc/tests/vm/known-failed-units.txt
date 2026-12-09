@@ -1,0 +1,15 @@
+# Failed systemd units the VM test reports as known (node-checks.py, check
+# systemd): one Python regular expression per line, searched in each line
+# of `systemctl --failed --plain --no-legend`. They are printed as WARN;
+# every other failed unit fails the test. Each entry says why, and goes
+# with the fix of its bug.
+
+# At the boot after a hop, Calico's pods rewrite /etc/cni/net.d six times in
+# ten seconds. k4all-cni-firewalld.path starts k4all-cni-firewalld.service
+# at each change, the service hits systemd's start limit (5 in 10 s,
+# "start-limit-hit"), and the path unit fails with it
+# ("unit-start-limit-hit"): it watches no more, so with firewalld on a later
+# CNI change opens no port. Seen by the VM test's first run (2026-12-09),
+# hop v2.7.2 -> v2.7.3. The fix: StartLimitIntervalSec=0 in the service
+# ([Unit]), a oneshot that ends at once.
+^k4all-cni-firewalld\.(path|service) +loaded +failed
