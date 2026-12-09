@@ -8,6 +8,7 @@
     release-checks.py latest VERSION < tags
     release-checks.py body VERSION --repository OWNER/REPO [--notes-dir DIR]
     release-checks.py cephcsi [RELEASE_MANIFEST]
+    release-checks.py pins [RELEASE_MANIFEST] [--final] [--report]
 
 new-version  Fails when VERSION is already a tag. A build with that
              version pushes the images of a published release again, and
@@ -43,6 +44,21 @@ cephcsi      Fails when the cephcsi image of the release manifest (the
              every cluster with Rook, the "-rocky9" one when a node's CPU
              is below x86-64-v3 (#121): a missing one leaves the CSI
              plugins without an image. A manifest without it passes.
+pins         Lists every artifact the release manifest (by default the one
+             the image ships) pins, its templates resolved as the operator
+             resolves them, and checks that each one exists: an image has
+             a multi-arch index with linux/amd64 and linux/arm64 (skopeo
+             inspect --raw, anonymous), a Helm chart version is in its
+             repository's index.yaml, a helm-oci chart tag is in its
+             registry, a manifest or binary URL answers. A pin it cannot
+             read or resolve is a problem too, never skipped. It prints
+             each pin and how many of each kind it checked, and fails on
+             any problem. --final also fails on a pin that is not a final
+             release (a prerelease such as -rc.1, -beta, -lab, a moving tag
+             such as latest, a localhost image): the build of a release
+             tag. --report turns every problem into a warning and exits 0:
+             the pull request report, where a missing pin is normal (the
+             addon image of a release is published after its merge).
 
 Tags come one per line on stdin, as `git tag -l` or `git ls-remote --tags`
 prints them. Releases come as `gh release list --json tagName,isDraft`
@@ -50,12 +66,21 @@ prints them. Versions compare as k4all-upgrade compares them.
 """
 
 import argparse
+import collections
+import concurrent.futures
+import http.client
 import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(HERE, "..", "overlay", "usr", "local", "bin", "k4all-upgrade")
@@ -245,7 +270,581 @@ def cephcsi_errors(manifest, lookup=registry_has):
     return errors
 
 
-NOTES_DIR = os.path.join(HERE, "..", "..", "docs", "release-notes")
+# --- pins ---------------------------------------------------------------------
+# The operator resolves these two literal strings in a component's source,
+# sources and image (its engine's templateSpec), and nothing else: Helm
+# values, inline manifests and patches are applied as written.
+VERSION_TEMPLATE = "{{ version }}"
+ARCH_TEMPLATE = "{{ arch }}"
+# The architectures of k4all: each image needs both, {{ arch }} takes both.
+ARCHES = ("amd64", "arm64")
+COMPONENT_TYPES = ("helm", "helm-oci", "manifest", "binary", "static-pod")
+# (kind, label), in the order of the counts.
+PIN_KINDS = (("image", "images"), ("helm", "helm charts"),
+             ("helm-oci", "helm-oci charts"), ("url", "URLs"))
+# The image build pre-pulls the operator image, tagged with the version of
+# the k4all-operator component (bootc/Containerfile).
+OPERATOR_COMPONENT = "k4all-operator"
+OPERATOR_IMAGE = "ghcr.io/gpillon/k4all-operator"
+# Tags that move to each new build: never the pin of a final release.
+MOVING_TAGS = frozenset(("latest", "main", "master", "head", "stable", "edge",
+                         "dev", "develop", "nightly", "snapshot"))
+# semver: what follows the first "-" after the numbers is a prerelease.
+SEMVER_PRERELEASE = re.compile(r"^v?\d+(?:\.\d+)*-(.+)$")
+# The usual words without a "-" (1.2.3rc1, 1.2.3.beta).
+PRERELEASE_WORD = re.compile(
+    r"(?i)(?:^|[^a-z])(alpha|beta|rc|pre|preview|dev|lab|test|snapshot|nightly"
+    r"|canary)(?:[^a-z]|$)")
+# NAME[:TAG][@DIGEST]; the first part of NAME may be HOST[:PORT].
+IMAGE_REF = re.compile(
+    r"^(?P<name>[A-Za-z0-9._-]+(?::[0-9]+(?=/))?"
+    r"(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*)"
+    r"(?::(?P<tag>[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}))?"
+    r"(?:@(?P<digest>sha256:[0-9a-f]{64}))?$")
+HELM_SET = re.compile(r"^--set(?:-string)?[ =](.*)$")
+
+# kind: image, helm, helm-oci or url. ref: the image reference, the Helm
+# repository URL, the helm-oci reference (REPOSITORY:TAG) or the URL. where:
+# the field that pins it. version: what --final reads (the image tag, the
+# chart version, the version put in the URL; None for a URL without one).
+# chart: the Helm chart name.
+Pin = collections.namedtuple("Pin", "kind ref where version chart")
+
+
+def split_image(ref):
+    """(name, tag, digest) of an image reference; tag and digest may be None.
+    ValueError when ``ref`` is not NAME[:TAG][@DIGEST]."""
+    match = IMAGE_REF.match(ref) if isinstance(ref, str) else None
+    if not match:
+        raise ValueError("%r is not an image reference (NAME[:TAG][@DIGEST])" % (ref,))
+    return match.group("name"), match.group("tag"), match.group("digest")
+
+
+def resolve_templates(text, version):
+    """``text`` with {{ version }} and {{ arch }} resolved as the operator
+    resolves them: one text per architecture when it names one. ValueError
+    when a template is left that the operator would leave as it is."""
+    resolved = text.replace(VERSION_TEMPLATE, version)
+    texts = ([resolved.replace(ARCH_TEMPLATE, arch) for arch in ARCHES]
+             if ARCH_TEMPLATE in resolved else [resolved])
+    for each in texts:
+        if "{{" in each or "}}" in each:
+            raise ValueError("%r has a template the operator does not resolve "
+                             "(only %s and %s)" % (text, VERSION_TEMPLATE, ARCH_TEMPLATE))
+    return texts
+
+
+def _image_from_parts(parts):
+    """(ref, problem) of a Helm values `image` mapping (registry,
+    repository, tag, digest); (None, None) when it names no image (a
+    pullPolicy alone)."""
+    if not any(key in parts for key in ("repository", "tag", "digest")):
+        return None, None
+    fields = {key: parts.get(key) for key in ("registry", "repository", "tag", "digest")}
+    if any(value is not None and not isinstance(value, str) for value in fields.values()):
+        return None, "%r: the image fields must be strings" % (parts,)
+    if not fields["repository"]:
+        return None, ("%r sets a tag without its repository: the chart's "
+                      "default repository is not in the manifest" % (parts,))
+    if not fields["tag"] and not fields["digest"]:
+        return None, ("%r has no tag: the chart's default tag is not in the "
+                      "manifest" % (parts,))
+    ref = fields["repository"]
+    if fields["registry"]:
+        ref = fields["registry"].rstrip("/") + "/" + ref
+    if fields["tag"]:
+        ref += ":" + fields["tag"]
+    if fields["digest"]:
+        ref += "@" + fields["digest"]
+    return ref, None
+
+
+def images_in(node, path):
+    """(where, ref, problem) of each image a Helm values tree, a Kubernetes
+    object or a patch names: the string of an `image` key, an `image`
+    mapping of repository and tag, the value of a JSON patch operation on an
+    .../image path."""
+    if isinstance(node, dict):
+        if ("op" in node and isinstance(node.get("path"), str)
+                and node["path"].endswith("/image") and isinstance(node.get("value"), str)):
+            yield "%s.value" % path, node["value"], None
+        for key, value in node.items():
+            where = "%s.%s" % (path, key)
+            if key == "image" and isinstance(value, str):
+                yield where, value, None
+                continue
+            if key == "image" and isinstance(value, dict):
+                ref, problem = _image_from_parts(value)
+                if ref or problem:
+                    yield where, ref, problem
+                    continue
+            yield from images_in(value, where)
+    elif isinstance(node, list):
+        for i, item in enumerate(node):
+            yield from images_in(item, "%s[%d]" % (path, i))
+
+
+def images_in_helm_args(args, path):
+    """(where, ref, problem) of each image a list of helmArgs sets
+    (--set KEY.image=REF); a problem for a part of one (--set image.tag=X),
+    which the script cannot complete."""
+    if not isinstance(args, list):
+        yield path, None, "helmArgs is not a list"
+        return
+    for i, arg in enumerate(args):
+        where = "%s[%d]" % (path, i)
+        match = HELM_SET.match(arg.strip()) if isinstance(arg, str) else None
+        if not match:
+            continue
+        for pair in match.group(1).split(","):
+            key, sep, value = pair.partition("=")
+            parts = key.strip().split(".")
+            if not sep:
+                continue
+            if parts[-1] == "image":
+                yield where, value.strip(), None
+            elif "image" in parts[:-1] and parts[-1] in ("repository", "tag", "registry", "digest"):
+                yield where, None, ("%r sets a part of an image: the rest is the "
+                                    "chart's, not in the manifest" % (arg,))
+
+
+class _Pins:
+    """The pins of a release manifest, each once, and what keeps one from
+    being read."""
+
+    def __init__(self):
+        self.pins = []
+        self.problems = []
+        self._seen = set()
+
+    def problem(self, where, message):
+        self.problems.append("%s: %s" % (where, message))
+
+    def add(self, kind, ref, where, version=None, chart=None):
+        key = (kind, ref, chart, version) if kind == "helm" else (kind, ref)
+        if key not in self._seen:
+            self._seen.add(key)
+            self.pins.append(Pin(kind, ref, where, version, chart))
+
+    def image(self, ref, where, version=None):
+        """An image pin; ``version`` is what --final reads (its tag by
+        default)."""
+        if isinstance(ref, str) and ("{{" in ref or "}}" in ref):
+            self.problem(where, "%r has a template the operator does not resolve here" % ref)
+            return
+        try:
+            _, tag, _ = split_image(ref)
+        except ValueError as exc:
+            self.problem(where, str(exc))
+            return
+        self.add("image", ref, where, tag if version is None else version)
+
+    def found(self, found):
+        for where, ref, problem in found:
+            if problem:
+                self.problem(where, problem)
+            else:
+                self.image(ref, where)
+
+
+def _component_pins(pins, name, comp):
+    """The pins of the component ``name``: what its version and each
+    version of its upgradePath resolve to (the operator applies each step
+    as the component with the step's version, values and helmArgs)."""
+    import yaml
+    if not isinstance(comp, dict):
+        pins.problem(name, "not a mapping")
+        return
+    kind = comp.get("type")
+    if kind not in COMPONENT_TYPES:
+        pins.problem(name, "type %r is not one of %s" % (kind, ", ".join(COMPONENT_TYPES)))
+        return
+    steps = comp.get("upgradePath") or []
+    if not isinstance(steps, list) or not all(isinstance(step, dict) for step in steps):
+        pins.problem(name, "upgradePath is not a list of steps")
+        steps = []
+
+    # What does not depend on the version, read once.
+    fields = []
+    if "source" in comp:
+        fields.append(("source", comp["source"]))
+    if "sources" in comp:
+        if isinstance(comp["sources"], list):
+            fields += [("sources[%d]" % i, text) for i, text in enumerate(comp["sources"])]
+        else:
+            pins.problem(name, "sources is not a list")
+    if kind == "binary" and not fields:
+        pins.problem(name, "a binary without source")
+    sources = []
+    for field, text in fields:
+        where = "%s.%s" % (name, field)
+        if not isinstance(text, str):
+            pins.problem(where, "%r is not a URL" % (text,))
+            continue
+        try:
+            resolve_templates(text, "")
+        except ValueError as exc:
+            pins.problem(where, str(exc))
+            continue
+        if urllib.parse.urlsplit(text).scheme not in ("http", "https"):
+            pins.problem(where, "%r is not an http(s) URL" % text)
+            continue
+        sources.append((field, text))
+    image = comp.get("image")
+    if kind == "static-pod" and not image:
+        pins.problem(name, "a static-pod without image")
+    if "image" in comp:
+        try:
+            if not isinstance(image, str):
+                raise ValueError("%r is not an image reference" % (image,))
+            resolve_templates(image, "")
+        except ValueError as exc:
+            pins.problem("%s.image" % name, str(exc))
+            image = None
+    repo, chart = comp.get("repo"), comp.get("chart")
+    if kind == "helm" and not (isinstance(repo, str) and repo and isinstance(chart, str) and chart):
+        pins.problem(name, "a helm component needs repo and chart")
+        kind = None
+    if kind == "helm-oci" and not (isinstance(repo, str) and repo):
+        pins.problem(name, "a helm-oci component needs repo")
+        kind = None
+    templated = [text for text in [image] + [text for _, text in sources]
+                 if text and VERSION_TEMPLATE in text]
+
+    versions = [("version", comp.get("version"), None)]
+    versions += [("upgradePath[%d].version" % i, step.get("version"), step)
+                 for i, step in enumerate(steps)]
+    for label, version, step in versions:
+        at = "" if step is None else " (%s)" % label
+        if not isinstance(version, str) or not version.strip():
+            pins.problem("%s.%s" % (name, label), "%r is not a version" % (version,))
+            continue
+        version = version.strip()
+        if version == "latest" and (kind in ("helm", "helm-oci") or templated):
+            pins.problem("%s.%s" % (name, label),
+                         "version latest is resolved at install time (versionUrl): "
+                         "not a pin")
+            continue
+        if kind == "helm":
+            pins.add("helm", repo, "%s.%s" % (name, label), version, chart)
+        elif kind == "helm-oci":
+            ref = "%s:%s" % (repo[len("oci://"):] if repo.startswith("oci://") else repo,
+                             version.replace("+", "_"))   # Helm's OCI tag
+            try:
+                split_image(ref)
+                pins.add("helm-oci", ref, "%s.%s" % (name, label), version)
+            except ValueError as exc:
+                pins.problem("%s.%s" % (name, label), str(exc))
+        for field, text in sources:
+            for url in resolve_templates(text, version):
+                pins.add("url", url, "%s.%s%s" % (name, field, at),
+                         version if VERSION_TEMPLATE in text else None)
+        if image:
+            for ref in resolve_templates(image, version):
+                pins.image(ref, "%s.image%s" % (name, at))
+        # A step's values and helmArgs replace the component's when it has
+        # them; otherwise the component's apply (read once, below).
+        step_path = "%s.%s" % (name, label[:-len(".version")])
+        if step is not None and "values" in step:
+            pins.found(images_in(step["values"], step_path + ".values"))
+        if step is not None and "helmArgs" in step:
+            pins.found(images_in_helm_args(step["helmArgs"], step_path + ".helmArgs"))
+
+    pins.found(images_in(comp.get("values"), "%s.values" % name))
+    if "helmArgs" in comp:
+        pins.found(images_in_helm_args(comp["helmArgs"], "%s.helmArgs" % name))
+    inline = comp.get("inlineManifests") or []
+    if not isinstance(inline, list):
+        pins.problem(name, "inlineManifests is not a list")
+        inline = []
+    for i, text in enumerate(inline):
+        where = "%s.inlineManifests[%d]" % (name, i)
+        try:
+            docs = list(yaml.safe_load_all(text)) if isinstance(text, str) else None
+        except yaml.YAMLError as exc:
+            pins.problem(where, "unreadable YAML: %s" % exc)
+            continue
+        if docs is None:
+            pins.problem(where, "not a string")
+            continue
+        for j, doc in enumerate(docs):
+            pins.found(images_in(doc, where if len(docs) == 1 else "%s{%d}" % (where, j)))
+    patches = comp.get("patches") or []
+    if not isinstance(patches, list):
+        pins.problem(name, "patches is not a list")
+        patches = []
+    for i, patch in enumerate(patches):
+        where = "%s.patches[%d].patch" % (name, i)
+        text = patch.get("patch") if isinstance(patch, dict) else None
+        if not isinstance(text, str):
+            pins.problem(where, "not a string")
+            continue
+        try:
+            body = yaml.safe_load(text)     # JSON is YAML
+        except yaml.YAMLError as exc:
+            pins.problem(where, "unreadable patch: %s" % exc)
+            continue
+        pins.found(images_in(body, where))
+
+
+def release_pins(manifest):
+    """(pins, problems): every artifact ``manifest`` (a parsed
+    k4all-release.yaml) pins, each once, in the order of the file, and what
+    the script cannot read or resolve. Two more come from conventions: the
+    "-rocky9" cephcsi build (see cephcsi) and the operator image the image
+    build pre-pulls. Not pins: spec.osImage, the image this build makes (CI
+    stamps its tag), and versionUrl, which resolves a version "latest" (a
+    problem itself)."""
+    pins = _Pins()
+    spec = manifest.get("spec") if isinstance(manifest, dict) else None
+    components = spec.get("components") if isinstance(spec, dict) else None
+    if not isinstance(components, dict) or not components:
+        pins.problem("spec.components", "the manifest lists no component")
+        return pins.pins, pins.problems
+    for name, comp in components.items():
+        _component_pins(pins, name, comp)
+
+    try:
+        cephcsi = cephcsi_images(manifest)
+    except ValueError as exc:
+        pins.problem("%s.image" % CEPHCSI_COMPONENT, str(exc))
+        cephcsi = []
+    if cephcsi:
+        _, tag, _ = split_image(cephcsi[0])
+        pins.image(cephcsi[1], "%s.image (its %s build, for CPUs below x86-64-v3)"
+                   % (CEPHCSI_COMPONENT, CEPHCSI_OLDER_CPUS), version=tag)
+    operator = (components.get(OPERATOR_COMPONENT) or {}).get("version")
+    if isinstance(operator, str) and operator.strip() not in ("", "latest"):
+        pins.image("%s:%s" % (OPERATOR_IMAGE, operator.strip()),
+                   "%s.version (the operator image the image build pre-pulls)"
+                   % OPERATOR_COMPONENT)
+    return pins.pins, pins.problems
+
+
+def pin_text(pin):
+    """How a pin reads in the report."""
+    if pin.kind == "helm":
+        return "%s %s (%s)" % (pin.chart, pin.version, pin.ref)
+    return pin.ref
+
+
+def _bare(version):
+    return version[1:] if version.startswith("v") else version
+
+
+def pin_problems(pin, lookup):
+    """What keeps ``pin`` from being installed: [] when its registry or
+    server has it. ``lookup`` has the methods of Network."""
+    try:
+        if pin.kind == "image":
+            name, _, digest = split_image(pin.ref)
+            # skopeo refuses NAME:TAG@DIGEST; the runtime pulls the digest
+            manifest = lookup.image("%s@%s" % (name, digest) if digest else pin.ref)
+            if not is_index(manifest):
+                return ["%s is a single image (%s), not a multi-arch index of %s"
+                        % (pin.ref, manifest.get("mediaType", "?"),
+                           " and ".join("linux/" + arch for arch in ARCHES))]
+            have = {((m.get("platform") or {}).get("os"),
+                     (m.get("platform") or {}).get("architecture"))
+                    for m in manifest.get("manifests") or [] if isinstance(m, dict)}
+            missing = ["linux/" + arch for arch in ARCHES if ("linux", arch) not in have]
+            if missing:
+                return ["%s has no %s image" % (pin.ref, " and no ".join(missing))]
+        elif pin.kind == "helm-oci":
+            lookup.image(pin.ref)
+        elif pin.kind == "helm":
+            # Helm takes the version as a semver constraint: v1.2.3 is 1.2.3
+            versions = lookup.chart_versions(pin.ref, pin.chart)
+            if _bare(pin.version) not in {_bare(str(v)) for v in versions}:
+                return ["%s %s is not in the index.yaml of %s"
+                        % (pin.chart, pin.version, pin.ref)]
+        else:
+            lookup.url(pin.ref)
+    except LookupError as exc:
+        return ["cannot read %s: %s" % (pin_text(pin), exc)]
+    return []
+
+
+def prerelease(version):
+    """Why ``version`` (a component or chart version, an image tag) cannot
+    be the pin of a final release, or None."""
+    bare = version.split("+", 1)[0]      # semver build metadata
+    if bare.lower() in MOVING_TAGS:
+        return "%s is a moving tag" % version
+    match = SEMVER_PRERELEASE.match(bare)
+    if match:
+        return "%s is a prerelease (-%s)" % (version, match.group(1))
+    if PRERELEASE_WORD.search(bare):
+        return "%s is a prerelease" % version
+    return None
+
+
+def final_problems(pin):
+    """Why ``pin`` cannot be the pin of a final release: [] when it can."""
+    problems = []
+    version = pin.version
+    if pin.kind == "image":
+        name, tag, digest = split_image(pin.ref)
+        host = name.split("/", 1)[0] if "/" in name else ""
+        if host.split(":")[0] in ("localhost", "127.0.0.1"):
+            problems.append("%s is a local image" % pin.ref)
+        if tag is None and digest is None:
+            problems.append("%s has no tag: whatever the registry calls latest" % pin.ref)
+        if digest and version and version.lower() in MOVING_TAGS:
+            version = None      # the digest pins it
+    if version:
+        why = prerelease(version)
+        if why:
+            problems.append(why)
+    if pin.kind == "url":
+        url = urllib.parse.urlsplit(pin.ref)
+        segments = url.path.split("/")
+        if "latest" in segments:
+            problems.append("%s follows the latest release" % pin.ref)
+        if url.hostname == "raw.githubusercontent.com" and len(segments) > 3 \
+                and segments[3].lower() in MOVING_TAGS:
+            problems.append("%s follows the branch %s" % (pin.ref, segments[3]))
+        for segment in segments:
+            if segment != pin.version and re.match(r"^v?\d+\.\d+", segment):
+                why = prerelease(segment)
+                if why:
+                    problems.append("%s: %s" % (pin.ref, why))
+    return problems
+
+
+def check_pins(pins, lookup, final=False, jobs=8):
+    """[(pin, problems)] in the order of ``pins``; with ``final`` the
+    problems include each prerelease or moving pin."""
+    def check(pin):
+        problems = pin_problems(pin, lookup)
+        if final:
+            problems += final_problems(pin)
+        return pin, problems
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        return list(pool.map(check, pins))
+
+
+def pin_counts(pins):
+    """How many pins of each kind: "images 2, helm charts 1, ..."."""
+    counts = collections.Counter(pin.kind for pin in pins)
+    return ", ".join("%s %d" % (label, counts[kind]) for kind, label in PIN_KINDS)
+
+
+class Network:
+    """The lookups of the pins command: skopeo for images and helm-oci
+    charts (it reads manifests, pulls nothing, and asks anonymously, as a
+    node does), HTTP for Helm indexes and URLs. Tests pass an object with
+    the same three methods."""
+
+    USER_AGENT = "release-checks"
+    TIMEOUT = 60
+    ATTEMPTS = 3
+
+    def __init__(self):
+        self._indexes = {}
+        self._lock = threading.Lock()
+
+    def image(self, ref):
+        """The manifest or index ``ref`` names in its registry; LookupError
+        when it cannot be read."""
+        try:
+            proc = subprocess.run(
+                ["skopeo", "inspect", "--raw", "--no-creds", "--retry-times", "2",
+                 "docker://" + ref],
+                capture_output=True, text=True, check=False, timeout=300)
+        except FileNotFoundError:
+            raise LookupError("skopeo is not installed") from None
+        except subprocess.TimeoutExpired:
+            raise LookupError("skopeo timed out") from None
+        if proc.returncode != 0:
+            lines = proc.stderr.strip().splitlines()
+            if not lines:
+                raise LookupError("skopeo exited with %d" % proc.returncode)
+            # time="..." level=fatal msg="Error parsing image name \"REF\": WHY"
+            match = re.search(r'msg="(.*)"$', lines[-1])
+            why = match.group(1).replace('\\"', '"') if match else lines[-1]
+            raise LookupError(why.split('": ', 1)[-1] if why.startswith("Error parsing") else why)
+        try:
+            manifest = json.loads(proc.stdout)
+        except ValueError as exc:
+            raise LookupError("unreadable manifest: %s" % exc) from None
+        if not isinstance(manifest, dict):
+            raise LookupError("unexpected manifest: %.200s" % proc.stdout.strip())
+        return manifest
+
+    def chart_versions(self, repo, chart):
+        """The versions of ``chart`` in the index.yaml of ``repo``."""
+        index = self._index(repo)
+        entries = index.get("entries") if isinstance(index, dict) else None
+        if not isinstance(entries, dict):
+            raise LookupError("its index.yaml has no entries")
+        if chart not in entries:
+            raise LookupError("its index.yaml has no chart %s" % chart)
+        return [str(entry.get("version")) for entry in entries[chart] or []
+                if isinstance(entry, dict)]
+
+    def url(self, url):
+        """Nothing when ``url`` answers, redirects followed (a GitHub
+        release asset redirects to its storage); LookupError otherwise."""
+        def answer():
+            try:
+                with self._open(url, "HEAD"):
+                    return
+            except urllib.error.HTTPError as exc:
+                if exc.code not in (403, 405, 501):
+                    raise
+            try:
+                with self._open(url, "GET", {"Range": "bytes=0-0"}):    # HEAD refused
+                    return
+            except urllib.error.HTTPError as exc:
+                if exc.code != 416:     # an empty file has no byte 0
+                    raise
+        self._retry(answer)
+
+    def _index(self, repo):
+        url = repo.rstrip("/") + "/index.yaml"
+        with self._lock:        # each index once, however many versions
+            if url not in self._indexes:
+                import yaml
+                try:
+                    data = self._retry(lambda: self._read(url))
+                    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+                    self._indexes[url] = yaml.load(data, Loader=loader)
+                except LookupError as exc:
+                    self._indexes[url] = "cannot read %s: %s" % (url, exc)
+                except yaml.YAMLError as exc:
+                    self._indexes[url] = "unreadable %s: %s" % (url, exc)
+            index = self._indexes[url]
+        if isinstance(index, str):
+            raise LookupError(index)
+        return index
+
+    def _open(self, url, method, headers=None):
+        request = urllib.request.Request(
+            url, method=method, headers=dict({"User-Agent": self.USER_AGENT}, **(headers or {})))
+        return urllib.request.urlopen(request, timeout=self.TIMEOUT)
+
+    def _read(self, url):
+        with self._open(url, "GET") as response:
+            return response.read()
+
+    def _retry(self, call):
+        """call(), again on a server error or a network one."""
+        for attempt in range(1, self.ATTEMPTS + 1):
+            try:
+                return call()
+            except urllib.error.HTTPError as exc:
+                if (exc.code < 500 and exc.code != 429) or attempt == self.ATTEMPTS:
+                    raise LookupError("HTTP %d" % exc.code) from None
+            except (http.client.InvalidURL, ValueError) as exc:     # not a URL to ask
+                raise LookupError(str(exc)) from None
+            except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+                if attempt == self.ATTEMPTS:
+                    raise LookupError(str(getattr(exc, "reason", exc))) from None
+            time.sleep(2 * attempt)
+
+
+NOTES_DIR =os.path.join(HERE, "..", "..", "docs", "release-notes")
 BODY_TEMPLATE = os.path.join(HERE, "release-body.md")
 
 
@@ -301,7 +900,9 @@ def error(message):
     print(prefix + message, file=sys.stderr)
 
 
-def main(argv=None):
+def main(argv=None, lookup=None):
+    """``lookup``: what the pins command reads the registries and servers
+    with (Network() by default; tests pass their own)."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     new_version = sub.add_parser("new-version",
@@ -328,6 +929,16 @@ def main(argv=None):
     cephcsi.add_argument("manifest", nargs="?", default=RELEASE_MANIFEST,
                          help="the release manifest (default: the image's "
                               "k4all-release.yaml)")
+    pins = sub.add_parser("pins",
+                          help="check that every artifact the release manifest pins exists")
+    pins.add_argument("manifest", nargs="?", default=RELEASE_MANIFEST,
+                      help="the release manifest (default: the image's "
+                           "k4all-release.yaml)")
+    pins.add_argument("--final", action="store_true",
+                      help="also fail on a pin that is not a final release "
+                           "(a prerelease, a moving tag, a localhost image)")
+    pins.add_argument("--report", action="store_true",
+                      help="report only: print each problem as a warning and exit 0")
     args = parser.parse_args(argv)
 
     if args.command == "new-version":
@@ -396,7 +1007,47 @@ def main(argv=None):
             print("%s: %s are in the registry" % (args.manifest, ", ".join(images)))
         else:
             print("%s: no cephcsi image to check" % args.manifest)
+    elif args.command == "pins":
+        return pins_command(args.manifest, args.final, args.report,
+                            lookup if lookup is not None else Network())
     return 0
+
+
+def pins_command(path, final, report_only, lookup):
+    """The pins command: each pin and its verdict on stdout, each problem
+    as an error (a warning with ``report_only``), then the counts."""
+    try:
+        import yaml     # only here and in cephcsi: the other commands need no PyYAML
+    except ImportError:
+        error("the pins check needs PyYAML")
+        return 1
+    try:
+        with open(path, encoding="utf-8") as fh:
+            manifest = yaml.safe_load(fh)
+    except (OSError, yaml.YAMLError) as exc:
+        error("cannot read %s: %s" % (path, exc))
+        return 1
+    report = warning if report_only else error
+    pins, unreadable = release_pins(manifest)
+    problems = 0
+    for problem in unreadable:
+        print("FAIL %-8s %s" % ("?", problem))
+        report("%s: %s" % (path, problem))
+        problems += 1
+    for pin, found in check_pins(pins, lookup, final=final):
+        print("%-4s %-8s %s  [%s]" % ("FAIL" if found else "ok", pin.kind, pin_text(pin), pin.where))
+        for problem in found:
+            report("%s: %s: %s" % (path, pin.where, problem))
+            problems += 1
+    summary = "%s: %d pins checked (%s)" % (path, len(pins), pin_counts(pins))
+    if problems:
+        summary += ": %d problem%s" % (problems, "" if problems == 1 else "s")
+    else:
+        summary += ": each one is there" + (", and none is a prerelease" if final else "")
+    if report_only:
+        summary += " (report only)"
+    print(summary)
+    return 1 if problems and not report_only else 0
 
 
 if __name__ == "__main__":
