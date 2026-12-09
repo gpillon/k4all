@@ -1,9 +1,8 @@
 name: VM test (development)
 
-# Temporary, for the development of vm-test.yaml on ci/vm-test: calls it as
-# build.yaml will, with the published v2.7.3 as the candidate. The job
-# before it uploads v2.7.3's bootstrap ISO as build-iso does, so the fresh
-# job takes the artifact path. Deleted before the branch is merged.
+# Temporary, for the development of vm-test.yaml on ci/vm-test: calls it
+# with the published v2.7.3 as the candidate. Deleted before the branch is
+# merged.
 
 on:
   push:
@@ -17,37 +16,16 @@ permissions:
   contents: read
 
 jobs:
-  candidate-iso:
-    name: candidate ISO artifact
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Download v2.7.3's bootstrap ISO
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download v2.7.3 --repo "$GITHUB_REPOSITORY" --dir output \
-            --pattern 'k4all-bootstrap-v2.7.3-x86_64.iso.zst*'
-          ls -l output
-
-      - name: Upload it as build-iso does
-        uses: actions/upload-artifact@v4
-        with:
-          name: isos-bootstrap-amd64
-          path: output/k4all-*
-          retention-days: 1
-          compression-level: 0
-          overwrite: true
-
+  # The ISO artifact of an earlier run (run 3 of this branch), as a dispatch
+  # with iso_run_id takes it from a build.yaml run: the fresh job only.
   vm-test:
-    needs: candidate-iso
     uses: ./.github/workflows/vm-test.yaml
     permissions:
       contents: read
       actions: read
     with:
       candidate_version: v2.7.3
-      # empty: the plan job reads the index digest of the tag
-      # (sha256:39f45e3d21c695b8409f21239845b1d5e45e41a1aa4851d7764c7367797d9e59)
-      candidate_digest: ""
+      candidate_digest: sha256:39f45e3d21c695b8409f21239845b1d5e45e41a1aa4851d7764c7367797d9e59
       iso_source: artifact
-      lineage_from: '["v2.6.7"]'
+      iso_run_id: "48206856104"
+      hop_from: "[]"
