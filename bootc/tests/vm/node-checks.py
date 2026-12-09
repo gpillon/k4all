@@ -1,0 +1,520 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The checks of the VM test on a node, read from what collect.sh saved.
+
+    node-checks.py settled DIR
+    node-checks.py check DIR --version V [--start S] [--graph G]
+                   [--graph-url URL] [--digest D] [--allow FILE]
+                   [--known-units FILE] [--gate-from-boot BOOT_ID]
+
+settled: exit 0 once the cluster in DIR (releasemanifest.json, pods.json)
+has settled: every component in a final state and every pod Running and
+ready, or Succeeded. Else exit 1 and say what it waits for.
+
+check: every check, each printed with PASS, WARN or FAIL and what it saw;
+exit 1 when one fails. --start S: the node hopped from S (the hop job).
+--graph G: the test graph (the Kubernetes version of the release); its
+URL: the node's graphUrl must be it.
+--gate-from-boot: only the AVC denials of this boot and the later ones fail
+the check (the boots of the release under test, after a hop); the others
+are printed.
+--allow: the AVC denials accepted; --known-units: the failed units only
+reported (WARN), each with its reason in the file.
+"""
+
+import argparse
+import ipaddress
+import json
+import os
+import re
+import sys
+
+import yaml
+
+# CRI-O's own bridge (/etc/cni/net.d/*crio*): a pod there was created before
+# the cluster's CNI took over and never got the cluster network (#117).
+CRIO_BRIDGE = ipaddress.ip_network("10.85.0.0/16")
+FINAL_STATES = ("Installed", "Skipped", "Unmanaged", "Removed")
+# The operator's message of a component its feature gate or the CNI leaves
+# out (k4all-operator, reconcileInactiveComponents).
+SKIPPED_MESSAGE = "disabled by ClusterConfig feature gate"
+# Conditions that say something is wrong while True.
+BAD_CONDITIONS = ("DowngradeRefused", "ValuesDropRefused", "MigrationsAhead",
+                  "PodNetworkOverlap")
+AVC_RE = re.compile(r"avc: +denied")
+
+
+class Report:
+    def __init__(self):
+        self.failed = 0
+
+    def line(self, level, name, text):
+        if level == "FAIL":
+            self.failed += 1
+        print("%-4s %-18s %s" % (level, name, text))
+
+    def ok(self, name, text):
+        self.line("PASS", name, text)
+
+    def warn(self, name, text):
+        self.line("WARN", name, text)
+
+    def fail(self, name, text):
+        self.line("FAIL", name, text)
+
+    def detail(self, lines):
+        for item in lines:
+            print("       %s" % item)
+
+
+def read(path, default=None):
+    if not os.path.exists(path):
+        return default
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return fh.read()
+
+
+def read_json(path):
+    text = read(path)
+    if not text or not text.strip():
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+def parse_version(text):
+    match = re.match(r"^v?(\d+)\.(\d+)\.(\d+)(?:-(.+))?$", str(text or ""))
+    if not match:
+        return None
+    major, minor, patch, pre = match.groups()
+    return (int(major), int(minor), int(patch), pre or "~")
+
+
+def same_version(a, b):
+    return parse_version(a) is not None and parse_version(a) == parse_version(b)
+
+
+# ---------------------------------------------------------------------------
+# settled
+# ---------------------------------------------------------------------------
+def component_waits(rm):
+    """The components not in a final state yet."""
+    status = ((rm or {}).get("status") or {}).get("components") or {}
+    waits = []
+    for name in sorted(((rm or {}).get("spec") or {}).get("components") or {}):
+        state = (status.get(name) or {}).get("state") or "no status"
+        if state not in FINAL_STATES:
+            waits.append("%s=%s" % (name, state))
+    return waits
+
+
+def pod_problems(pods):
+    """The pods that are not Running and ready, nor Succeeded."""
+    problems = []
+    for pod in (pods or {}).get("items") or []:
+        meta, status = pod.get("metadata") or {}, pod.get("status") or {}
+        phase = status.get("phase")
+        if phase == "Succeeded":
+            continue
+        statuses = status.get("containerStatuses") or []
+        ready = sum(1 for c in statuses if c.get("ready"))
+        if phase != "Running" or not statuses or ready != len(statuses):
+            problems.append("%s/%s %s %d/%d" % (meta.get("namespace"),
+                                                meta.get("name"), phase,
+                                                ready, len(statuses)))
+    return problems
+
+
+def cmd_settled(args):
+    rm = read_json(os.path.join(args.dir, "releasemanifest.json"))
+    pods = read_json(os.path.join(args.dir, "pods.json"))
+    if rm is None or pods is None:
+        print("no ReleaseManifest or pods yet")
+        return 1
+    waits = component_waits(rm) + pod_problems(pods)
+    if waits:
+        print("waiting for: %s" % ", ".join(waits))
+        return 1
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# check
+# ---------------------------------------------------------------------------
+def check_status(rep, d, version, start):
+    status = read_json(os.path.join(d, "status.json"))
+    if status is None:
+        rep.fail("upgrade-status", "no k4all-upgrade status --json")
+        return
+    booted = status.get("version")
+    if same_version(booted, version):
+        rep.ok("release", "the node runs %s" % booted)
+    else:
+        rep.fail("release", "the node runs %s, expected %s" % (booted, version))
+    state = status.get("state") or {}
+    problems = []
+    if status.get("firstBootError"):
+        problems.append("first boot stopped: %s" % status["firstBootError"])
+    if state.get("hold"):
+        problems.append("HOLD: %s" % (state["hold"].get("reason") or state["hold"]))
+    if state.get("syncPending"):
+        problems.append("sync pending: %s" % state["syncPending"])
+    if state.get("abandoned"):
+        problems.append("abandoned: %s" % state["abandoned"])
+    active = state.get("phase") not in (None, "DONE", "IDLE") or \
+        state.get("hop") or state.get("pending")
+    if active:
+        problems.append("a plan is in progress: phase %s, hop %s"
+                        % (state.get("phase"), state.get("hop")))
+    if start:
+        last = (state.get("history") or [{}])[-1]
+        if not same_version(state.get("current"), version):
+            problems.append("committed release %s, expected %s"
+                            % (state.get("current"), version))
+        if not (same_version(last.get("to"), version) and last.get("result") == "ok"):
+            problems.append("last hop in the history: %s" % last)
+    if problems:
+        rep.fail("upgrade-status", "; ".join(problems))
+    else:
+        what = "no upgrade state" if not state else \
+            "committed %s, last hop %s" % (state.get("current"),
+                                           (state.get("history") or [{}])[-1])
+        rep.ok("upgrade-status", "no HOLD, no first-boot error, no pending "
+               "sync, no plan in progress (%s)" % what)
+    readiness = status.get("readiness")
+    if readiness is not None:
+        rep.detail(["readiness: %s" % json.dumps(readiness, sort_keys=True)])
+
+    plan = read(os.path.join(d, "plan.txt"), "")
+    if "is already the latest reachable release" in plan:
+        rep.ok("up-to-date", plan.strip().splitlines()[0])
+    else:
+        rep.fail("up-to-date", "k4all-upgrade plan: %s" % (plan.strip() or "no output"))
+
+
+def check_config(rep, d, graph_url):
+    """The node plans with the test graph, in mode manual."""
+    try:
+        config = yaml.safe_load(read(os.path.join(d, "upgrade-config.yaml"), "") or "") or {}
+    except yaml.YAMLError as exc:
+        rep.fail("upgrade-config", "/etc/k4all-upgrade.yaml: %s" % exc)
+        return
+    problems = []
+    if graph_url and config.get("graphUrl") != graph_url:
+        problems.append("graphUrl %s, not the test graph %s" % (config.get("graphUrl"), graph_url))
+    if config.get("mode") != "manual":
+        problems.append("mode %s, not manual" % config.get("mode"))
+    if problems:
+        rep.fail("upgrade-config", "; ".join(problems))
+    else:
+        rep.ok("upgrade-config", "mode manual, graphUrl %s" % config.get("graphUrl"))
+
+
+def graph_entry(graph_path, version):
+    if not graph_path:
+        return None
+    graph = read_json(graph_path) or {}
+    for entry in graph.get("releases") or []:
+        if same_version(entry.get("version"), version):
+            return entry
+    return None
+
+
+def check_node(rep, d, version, graph_path):
+    nodes = (read_json(os.path.join(d, "nodes.json")) or {}).get("items") or []
+    if not nodes:
+        rep.fail("node", "no nodes")
+        return
+    entry = graph_entry(graph_path, version)
+    want_k8s = (entry or {}).get("kubernetes")
+    for node in nodes:
+        name = node["metadata"]["name"]
+        conds = {c["type"]: c for c in (node.get("status") or {}).get("conditions") or []}
+        ready = (conds.get("Ready") or {}).get("status") == "True"
+        kubelet = ((node.get("status") or {}).get("nodeInfo") or {}).get("kubeletVersion", "")
+        annotations = (node.get("metadata") or {}).get("annotations") or {}
+        release = annotations.get("k4all.magesgate.com/release")
+        problems = []
+        if not ready:
+            problems.append("not Ready")
+        if node.get("spec", {}).get("unschedulable"):
+            problems.append("cordoned")
+        if want_k8s and kubelet.lstrip("v") != str(want_k8s).lstrip("v"):
+            problems.append("kubelet %s, the graph says %s" % (kubelet, want_k8s))
+        if release is not None and not same_version(release, version):
+            problems.append("annotation release=%s" % release)
+        leftover = sorted(k for k in annotations if k.startswith(
+            "k4all.magesgate.com/upgrade-in-progress"))
+        if leftover:
+            problems.append("annotations %s still set" % ", ".join(leftover))
+        text = "%s Ready, kubelet %s, release annotation %s" % (name, kubelet, release)
+        if problems:
+            rep.fail("node", "%s: %s" % (text, "; ".join(problems)))
+        else:
+            rep.ok("node", text)
+        if release is None:
+            rep.warn("node", "%s has no k4all.magesgate.com/release annotation" % name)
+    server = ((read_json(os.path.join(d, "version.json")) or {})
+              .get("serverVersion") or {}).get("gitVersion", "")
+    if want_k8s and server.lstrip("v") != str(want_k8s).lstrip("v"):
+        rep.fail("apiserver", "%s, the graph says %s" % (server or "unknown", want_k8s))
+    else:
+        rep.ok("apiserver", server or "unknown (no graph entry to compare)")
+
+
+def check_components(rep, d, version):
+    rm = read_json(os.path.join(d, "releasemanifest.json"))
+    if rm is None:
+        rep.fail("components", "no ReleaseManifest k4all")
+        return
+    spec = (rm.get("spec") or {}).get("components") or {}
+    status = (rm.get("status") or {}).get("components") or {}
+    bad, rows = [], []
+    for name in sorted(spec):
+        comp = spec[name] or {}
+        mgmt = comp.get("management") or "Managed"
+        st = status.get(name) or {}
+        state, installed = st.get("state"), st.get("installedVersion", "")
+        want = str(comp.get("version") or "")
+        rows.append("%-24s %-9s %-10s spec %-12s installed %-12s %s"
+                    % (name, mgmt, state, want, installed, (st.get("message") or "")[:120]))
+        if mgmt in ("Unmanaged", "Removed"):
+            if state != mgmt:
+                bad.append("%s: management %s, state %s" % (name, mgmt, state))
+        elif state == "Installed":
+            if want and installed != want:
+                bad.append("%s: Installed %s, the manifest says %s" % (name, installed, want))
+        elif state == "Skipped":
+            if st.get("message") != SKIPPED_MESSAGE:
+                bad.append("%s: Skipped: %s" % (name, st.get("message")))
+        else:
+            bad.append("%s: %s: %s" % (name, state or "no status", st.get("message")))
+    extra = sorted(set(status) - set(spec))
+    if bad:
+        rep.fail("components", "; ".join(bad))
+    else:
+        rep.ok("components", "%d components, each Installed at its version, or "
+               "Skipped, Unmanaged or Removed as the manifest says" % len(spec))
+    if extra:
+        rep.warn("components", "status of components not in the spec: %s" % ", ".join(extra))
+    rep.detail(rows)
+
+    conds = []
+    cc = read_json(os.path.join(d, "clusterconfig.json")) or {}
+    for kind, obj in (("ReleaseManifest", rm), ("ClusterConfig", cc)):
+        for cond in (obj.get("status") or {}).get("conditions") or []:
+            if cond.get("type") in BAD_CONDITIONS and cond.get("status") == "True":
+                conds.append("%s %s: %s" % (kind, cond["type"], cond.get("message")))
+    if conds:
+        rep.fail("conditions", "; ".join(conds))
+    else:
+        rep.ok("conditions", "none of %s is True" % ", ".join(BAD_CONDITIONS))
+
+
+def check_manifest(rep, d, version):
+    """The cluster's ReleaseManifest is the image's (the booted release's)."""
+    rm = read_json(os.path.join(d, "releasemanifest.json")) or {}
+    text = read(os.path.join(d, "image-release.yaml"))
+    if not text:
+        rep.fail("manifest", "no /usr/local/share/k4all-release.yaml from the image")
+        return
+    image = yaml.safe_load(text) or {}
+    image_spec = image.get("spec") or {}
+    spec = rm.get("spec") or {}
+    bad = []
+    tag = (spec.get("osImage") or {}).get("imageTag")
+    if not same_version(tag, version):
+        bad.append("spec.osImage.imageTag %s" % tag)
+    if not same_version((image_spec.get("osImage") or {}).get("imageTag"), version):
+        bad.append("the image's own imageTag is %s"
+                   % (image_spec.get("osImage") or {}).get("imageTag"))
+    comps = spec.get("components") or {}
+    image_comps = image_spec.get("components") or {}
+    for name in sorted(image_comps):
+        want = str((image_comps[name] or {}).get("version") or "")
+        have = str((comps.get(name) or {}).get("version") or "")
+        if name not in comps:
+            bad.append("%s: not in the cluster's manifest" % name)
+        elif want != have:
+            bad.append("%s: %s, the image says %s" % (name, have, want))
+    for name in sorted(set(comps) - set(image_comps)):
+        mgmt = (comps[name] or {}).get("management")
+        if mgmt not in ("Removed", "Unmanaged"):
+            bad.append("%s: not in the image's manifest, management %s" % (name, mgmt))
+    operator = read_json(os.path.join(d, "operator-deploy.json")) or {}
+    images = [c.get("image", "") for c in ((((operator.get("spec") or {})
+              .get("template") or {}).get("spec") or {}).get("containers") or [])]
+    want_op = str((image_comps.get("k4all-operator") or {}).get("version") or "")
+    if want_op and not any(i.split("@")[0].endswith(":" + want_op) for i in images):
+        bad.append("k4all-operator runs %s, the manifest says %s" % (images, want_op))
+    if bad:
+        rep.fail("manifest", "; ".join(bad))
+    else:
+        rep.ok("manifest", "the cluster's ReleaseManifest has the versions of "
+               "the image's (%d components, osImage %s, operator %s)"
+               % (len(image_comps), tag, want_op))
+
+
+def check_pods(rep, d):
+    pods = read_json(os.path.join(d, "pods.json"))
+    if pods is None:
+        rep.fail("pods", "no pods")
+        return
+    problems = pod_problems(pods)
+    on_bridge, finished = [], []
+    for pod in pods.get("items") or []:
+        meta, status = pod.get("metadata") or {}, pod.get("status") or {}
+        if (pod.get("spec") or {}).get("hostNetwork"):
+            continue
+        ips = [p.get("ip") for p in status.get("podIPs") or []] or [status.get("podIP")]
+        for ip in ips:
+            try:
+                inside = ip and ipaddress.ip_address(ip) in CRIO_BRIDGE
+            except ValueError:
+                inside = False
+            if inside:
+                row = "%s/%s %s %s" % (meta.get("namespace"), meta.get("name"),
+                                       status.get("phase"), ip)
+                (finished if status.get("phase") == "Succeeded" else on_bridge).append(row)
+    if problems:
+        rep.fail("pods", "not Running and ready: %s" % ", ".join(problems))
+    else:
+        rep.ok("pods", "%d pods, each Running and ready, or Succeeded"
+               % len(pods.get("items") or []))
+    if on_bridge:
+        rep.fail("crio-bridge", "pods on CRI-O's bridge %s: %s"
+                 % (CRIO_BRIDGE, ", ".join(on_bridge)))
+    else:
+        rep.ok("crio-bridge", "no pod on CRI-O's bridge %s" % CRIO_BRIDGE)
+    if finished:
+        rep.warn("crio-bridge", "finished pods that ran on it: %s" % ", ".join(finished))
+
+
+def load_allow(path):
+    rules = []
+    for raw in (read(path, "") or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        rules.append(re.compile(line))
+    return rules
+
+
+def parse_avc(text):
+    """[(boot index, boot id, audit lines, [denials])] of avc.txt."""
+    boots = []
+    for line in (text or "").splitlines():
+        match = re.match(r"^## boot (\S+) (\S+) audit-lines=(\d+)", line)
+        if match:
+            boots.append((match.group(1), match.group(2), int(match.group(3)), []))
+        elif boots and AVC_RE.search(line):
+            boots[-1][3].append(line)
+    return boots
+
+
+def check_avc(rep, d, allow_path, gate_from):
+    mode = (read(os.path.join(d, "selinux.txt"), "") or "").strip()
+    if mode == "Enforcing":
+        rep.ok("selinux", "Enforcing")
+    else:
+        rep.fail("selinux", "getenforce: %s" % (mode or "no answer"))
+    boots = parse_avc(read(os.path.join(d, "avc.txt"), ""))
+    if not boots:
+        rep.fail("avc", "no boot in avc.txt")
+        return
+    rules = load_allow(allow_path) if allow_path else []
+    # boot_id of /proc is a UUID with dashes; journalctl lists it without.
+    gate_from = gate_from.replace("-", "").lower()
+    ids = [b[1] for b in boots]
+    first_gated = ids.index(gate_from) if gate_from in ids else 0
+    if gate_from and gate_from not in ids:
+        rep.warn("avc", "boot %s is not in the journal: every boot is gated" % gate_from)
+    for pos, (index, boot_id, count, denials) in enumerate(boots):
+        gated = pos >= first_gated
+        allowed = [x for x in denials if any(r.search(x) for r in rules)]
+        other = [x for x in denials if x not in allowed]
+        text = "boot %s (%s)%s: %d audit/kernel lines, %d denials, %d allowed" % (
+            index, boot_id[:12], "" if gated else ", before the candidate, not gated",
+            count, len(denials), len(allowed))
+        if gated and count == 0:
+            rep.fail("avc", text + ": no audit records at all, the check sees nothing")
+        elif gated and other:
+            rep.fail("avc", text + ", %d not on the allow-list" % len(other))
+        elif other:
+            rep.warn("avc", text + ", %d not on the allow-list" % len(other))
+        else:
+            rep.ok("avc", text)
+        rep.detail(denials)
+
+
+def check_units(rep, d, known_path):
+    failed = [x.strip() for x in (read(os.path.join(d, "failed-units.txt"), "") or "").splitlines()
+              if x.strip()]
+    rules = load_allow(known_path) if known_path else []
+    known = [x for x in failed if any(r.search(x) for r in rules)]
+    other = [x for x in failed if x not in known]
+    if other:
+        rep.fail("systemd", "failed units: %s" % " | ".join(other))
+    elif not known:
+        rep.ok("systemd", "no failed unit")
+    if known:
+        rep.warn("systemd", "known failed units (%s): %s"
+                 % (os.path.basename(known_path), " | ".join(known)))
+
+
+def check_image(rep, d, version, digest):
+    status = read_json(os.path.join(d, "bootc-status.json")) or {}
+    booted = (status.get("status") or {}).get("booted") or {}
+    ref = (((booted.get("image") or {}).get("image") or {}).get("image")) or ""
+    staged = (status.get("status") or {}).get("staged")
+    problems = []
+    if not ref:
+        problems.append("no booted image in bootc status")
+    elif digest and not ref.endswith("@" + digest):
+        problems.append("booted %s, not the candidate's index digest %s" % (ref, digest))
+    if staged:
+        problems.append("a deployment is staged")
+    if problems:
+        rep.fail("image", "; ".join(problems))
+    else:
+        rep.ok("image", "booted %s" % ref)
+
+
+def cmd_check(args):
+    d, rep = args.dir, Report()
+    check_status(rep, d, args.version, args.start)
+    check_config(rep, d, args.graph_url)
+    check_node(rep, d, args.version, args.graph)
+    check_components(rep, d, args.version)
+    check_manifest(rep, d, args.version)
+    check_pods(rep, d)
+    check_avc(rep, d, args.allow, args.gate_from_boot)
+    check_units(rep, d, args.known_units)
+    check_image(rep, d, args.version, args.digest)
+    print("%s: %d check(s) failed" % ("FAIL" if rep.failed else "PASS", rep.failed))
+    return 1 if rep.failed else 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("settled")
+    p.add_argument("dir")
+    p = sub.add_parser("check")
+    p.add_argument("dir")
+    p.add_argument("--version", required=True)
+    p.add_argument("--start", default="")
+    p.add_argument("--graph", default="")
+    p.add_argument("--graph-url", default="")
+    p.add_argument("--digest", default="")
+    p.add_argument("--allow", default="")
+    p.add_argument("--known-units", default="")
+    p.add_argument("--gate-from-boot", default="")
+    args = parser.parse_args(argv)
+    return cmd_settled(args) if args.command == "settled" else cmd_check(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

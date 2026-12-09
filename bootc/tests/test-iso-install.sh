@@ -71,6 +71,14 @@
 #   WORK_DIR        (default: subfolder of VM_VOLUMES_DIR, see below)
 #   VM_VOLUMES_DIR  (default: /mnt/f/fcos/k4all-qemu-test if present, else /tmp)
 #   KEEP_WORK_DIR   (default: false — set true to inspect logs/disk after run)
+#   REQUIRE_KVM     (default: false — set true to fail instead of falling back
+#                    to TCG when /dev/kvm is not usable: CI, where TCG would
+#                    only run into the job timeout)
+#   AFTER_INSTALL   (default: none — a command run on this host after phase E,
+#                    while the installed VM still runs, e.g. the VM test's
+#                    bootc/tests/vm/after-install.sh. It gets SSH_PORT, WORK_DIR
+#                    and INSTALL_RESULT (0 when phases C-E passed) in its
+#                    environment, and the test fails when it fails.)
 # =============================================================================
 
 set -euo pipefail
@@ -97,6 +105,8 @@ if [ -n "$VNC_DISPLAY" ]; then
 fi
 NO_AUTO_REBOOT="${NO_AUTO_REBOOT:-false}"
 KEEP_VM_RUNNING="${KEEP_VM_RUNNING:-false}"
+REQUIRE_KVM="${REQUIRE_KVM:-false}"
+AFTER_INSTALL="${AFTER_INSTALL:-}"
 
 # Test VM disks/logs are large — default to the /mnt/f/fcos volume when it's
 # available (WSL's own disk is space-constrained) rather than /tmp.
@@ -175,6 +185,11 @@ if [ -n "$KS_FILE" ]; then
 fi
 
 KVM_ARGS="-accel kvm -cpu host"
+if [ "$REQUIRE_KVM" = "true" ] && ! { [ -r /dev/kvm ] && [ -w /dev/kvm ]; }; then
+    fail "/dev/kvm is not usable and REQUIRE_KVM=true"
+    ls -l /dev/kvm 2>&1 | sed 's/^/    /' || true
+    exit 1
+fi
 if [ ! -r /dev/kvm ]; then
     echo -e "  ${YELLOW}⚠${NC} /dev/kvm not accessible — falling back to TCG (much slower)"
     KVM_ARGS="-accel tcg -cpu max"
@@ -548,6 +563,17 @@ if $NODE_READY && $STORAGE_OK && $OPERATOR_OK && $SYSTEMD_OK; then
 else
     echo -e "${RED}ISO install + cluster bring-up: FAIL${NC}"
     RESULT=1
+fi
+
+if [ -n "$AFTER_INSTALL" ]; then
+    phase "AFTER INSTALL: $AFTER_INSTALL"
+    if SSH_PORT="$SSH_PORT" WORK_DIR="$WORK_DIR" INSTALL_RESULT="$RESULT" \
+            bash -c "$AFTER_INSTALL"; then
+        ok "AFTER_INSTALL passed"
+    else
+        fail "AFTER_INSTALL failed"
+        RESULT=1
+    fi
 fi
 
 keep_vm_running_if_requested

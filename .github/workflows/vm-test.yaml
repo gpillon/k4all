@@ -1,0 +1,293 @@
+name: VM test
+
+# One amd64 k4all node in a QEMU/KVM VM on a hosted runner (ADR-0012: a
+# node patch or a minor is tested on it). Jobs, one runner each:
+# - fresh: the candidate's unattended bootstrap ISO, installed with
+#   bootc/tests/test-iso-install.sh;
+# - hop from S, for each start release S: S's published bootstrap ISO, then
+#   `k4all-upgrade run` to the candidate through the test graph, which the
+#   runner serves to the guest (bootc/tests/vm/after-install.sh);
+# - lineage from S (lineage_from, old releases, weekly or on dispatch): the
+#   same, from a release whose plan climbs the whole ladder, one hop and
+#   one reboot per release, to the candidate: a node born before files the
+#   candidate expects (#185).
+# Then both check the node (bootc/tests/vm/node-checks.py): every
+# ReleaseManifest component Installed at the version of the image's manifest
+# (or Skipped, Unmanaged, Removed as it says), no pod on CRI-O's bridge, no
+# AVC denial outside bootc/tests/vm/avc-allow.txt, `k4all-upgrade status`
+# without HOLD and `plan` up to date, the node Ready at the graph's
+# Kubernetes version. Each job uploads its evidence (serial logs, status,
+# pods, AVCs, the ReleaseManifest) for 14 days.
+#
+# The test graph is the published graph plus the candidate's entry of the
+# checked-out releases.yaml, with the candidate's index digest
+# (bootc/tests/vm/vm-graph.py). Without hop_from the hops start from the
+# newest published release before the candidate and from its minFrom.
+#
+# build.yaml calls it after build-iso (same run: iso_source artifact).
+# Runners: ubuntu-24.04 (/dev/kvm, nested, 4 vCPU, 16 GiB), not
+# ubuntu-latest: keep the family of build-iso.
+
+on:
+  workflow_call:
+    inputs:
+      candidate_version:
+        description: "The release under test (vX.Y.Z), listed in releases.yaml"
+        type: string
+        required: true
+      candidate_digest:
+        description: "Its image's multi-arch index digest (sha256:...); empty: read from the registry"
+        type: string
+        default: ""
+      iso_source:
+        description: "Where the candidate's ISO comes from: artifact or release"
+        type: string
+        default: artifact
+      iso_artifact:
+        description: "iso_source artifact: the artifact's name"
+        type: string
+        default: isos-bootstrap-amd64
+      iso_run_id:
+        description: "iso_source artifact: the run that uploaded it; empty: this run"
+        type: string
+        default: ""
+      iso_release:
+        description: "iso_source release: the release tag; empty: candidate_version"
+        type: string
+        default: ""
+      hop_from:
+        description: 'Start releases of the hops, a JSON list (["v2.7.2"]); empty: the previous release and minFrom; [] for none'
+        type: string
+        default: ""
+      lineage_from:
+        description: 'Old start releases that climb the whole ladder to the candidate, a JSON list (["v2.6.7"]); [] for none'
+        type: string
+        default: "[]"
+  workflow_dispatch:
+    inputs:
+      candidate_version:
+        description: "The release under test (vX.Y.Z), listed in releases.yaml"
+        type: string
+        required: true
+      candidate_digest:
+        description: "Its image's multi-arch index digest (sha256:...); empty: read from the registry"
+        type: string
+        default: ""
+      iso_source:
+        description: "Where the candidate's ISO comes from"
+        type: choice
+        options: [artifact, release]
+        default: release
+      iso_artifact:
+        description: "iso_source artifact: the artifact's name"
+        type: string
+        default: isos-bootstrap-amd64
+      iso_run_id:
+        description: "iso_source artifact: the build.yaml run that uploaded it"
+        type: string
+        default: ""
+      iso_release:
+        description: "iso_source release: the release tag; empty: candidate_version"
+        type: string
+        default: ""
+      hop_from:
+        description: 'Start releases of the hops, a JSON list (["v2.7.2"]); empty: the previous release and minFrom; [] for none'
+        type: string
+        default: ""
+      lineage_from:
+        description: 'Old start releases that climb the whole ladder to the candidate, a JSON list (["v2.6.7"]); [] for none'
+        type: string
+        default: "[]"
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: test graph
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      digest: ${{ steps.plan.outputs.digest }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: The test graph and the start releases
+        id: plan
+        env:
+          CANDIDATE: ${{ inputs.candidate_version }}
+          DIGEST: ${{ inputs.candidate_digest }}
+          HOP_FROM: ${{ inputs.hop_from }}
+          LINEAGE_FROM: ${{ inputs.lineage_from || '[]' }}
+          ISO_SOURCE: ${{ inputs.iso_source }}
+          ISO_RUN_ID: ${{ inputs.iso_run_id }}
+          EVENT: ${{ github.event_name }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/k4all-bootc
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          case "$CANDIDATE" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::candidate_version must be vX.Y.Z, got '${CANDIDATE}'"; exit 1 ;;
+          esac
+          case "$ISO_SOURCE" in
+            artifact|release) ;;
+            *) echo "::error::iso_source must be artifact or release, got '${ISO_SOURCE}'"; exit 1 ;;
+          esac
+          if [ "$EVENT" = workflow_dispatch ] && [ "$ISO_SOURCE" = artifact ] && [ -z "$ISO_RUN_ID" ]; then
+            echo "::error::a dispatch has no ISO artifact of its own: give iso_run_id (a build.yaml run), or iso_source release"
+            exit 1
+          fi
+          mkdir -p vm-test
+          curl -fsSL --retry 5 -o vm-test/published-graph.json \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/upgrade-graph.json"
+          # The index the candidate's tag names now. A digest given (build.yaml:
+          # the one it pushed) wins; a different tag means a later push of
+          # the same version.
+          TAGGED=$(docker buildx imagetools inspect "${IMAGE}:${CANDIDATE}" \
+            --format '{{json .Manifest}}' | jq -r .digest) || TAGGED=""
+          echo "index digest of ${IMAGE}:${CANDIDATE}: ${TAGGED:-none}"
+          if [ -z "$DIGEST" ]; then
+            DIGEST=$TAGGED
+          elif [ "$DIGEST" != "$TAGGED" ]; then
+            echo "::warning::${IMAGE}:${CANDIDATE} names ${TAGGED:-nothing}, not ${DIGEST}: the test uses ${DIGEST}"
+          fi
+          if [ -z "$HOP_FROM" ]; then
+            HOP_FROM=$(python3 bootc/tests/vm/vm-graph.py starts \
+              vm-test/published-graph.json bootc/upgrade/releases.yaml "$CANDIDATE")
+          fi
+          FROM_ARGS=()
+          for start in $(jq -r '.[]' <<<"$HOP_FROM") $(jq -r '.[]' <<<"$LINEAGE_FROM"); do
+            FROM_ARGS+=(--from "$start")
+          done
+          python3 bootc/tests/vm/vm-graph.py graph vm-test/published-graph.json \
+            bootc/upgrade/releases.yaml "$CANDIDATE" "$DIGEST" "${FROM_ARGS[@]}" \
+            -o vm-test/upgrade-graph.json
+          jq -c '.releases[-3:][] | {version, kind, minFrom, kubernetes, syncManifest, indexDigest}' \
+            vm-test/upgrade-graph.json
+          MATRIX=$(jq -cn --argjson starts "$HOP_FROM" --argjson lineage "$LINEAGE_FROM" \
+            '[{job: "fresh", start: "", id: "fresh", name: "fresh", hopTimeout: 0}]
+             + [$starts[] | {job: "hop", start: ., id: "hop-\(.)", name: "hop from \(.)", hopTimeout: 5400}]
+             + [$lineage[] | {job: "hop", start: ., id: "lineage-\(.)", name: "lineage from \(.)", hopTimeout: 14400}]')
+          echo "matrix=${MATRIX}" | tee -a "$GITHUB_OUTPUT"
+          echo "digest=${DIGEST}" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Upload the test graph
+        uses: actions/upload-artifact@v4
+        with:
+          name: vm-test-graph
+          path: vm-test/
+          retention-days: 14
+          overwrite: true
+
+  vm:
+    name: ${{ matrix.name }}
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      # the ISO artifact of another run (iso_run_id)
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: KVM for the runner user
+        run: |
+          set -euo pipefail
+          # The ISO, the VM's disk and the evidence, on the runner's disk.
+          echo "VM_DIR=${RUNNER_TEMP}/vm" >> "$GITHUB_ENV"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+          [ -r /dev/kvm ] && [ -w /dev/kvm ]
+          echo "nested: $(cat /sys/module/kvm_amd/parameters/nested 2>/dev/null || cat /sys/module/kvm_intel/parameters/nested)"
+          nproc; free -g; df -h / /mnt
+
+      - name: Install QEMU and the test's tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils xorriso sshpass zstd
+
+      - name: Download the test graph
+        uses: actions/download-artifact@v4
+        with:
+          name: vm-test-graph
+          path: ${{ env.VM_DIR }}/graph
+
+      - name: Download the candidate's ISO (this run)
+        if: matrix.job == 'fresh' && inputs.iso_source == 'artifact' && inputs.iso_run_id == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.iso_artifact }}
+          path: ${{ env.VM_DIR }}/iso-artifact
+
+      - name: Download the candidate's ISO (run ${{ inputs.iso_run_id }})
+        if: matrix.job == 'fresh' && inputs.iso_source == 'artifact' && inputs.iso_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.iso_artifact }}
+          path: ${{ env.VM_DIR }}/iso-artifact
+          run-id: ${{ inputs.iso_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: The ISO to install
+        id: iso
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ matrix.job }}
+          START: ${{ matrix.start }}
+          ISO_SOURCE: ${{ inputs.iso_source }}
+          RELEASE: ${{ inputs.iso_release || inputs.candidate_version }}
+        run: |
+          set -euo pipefail
+          if [ "$JOB" = hop ]; then
+            ISO=$(bootc/tests/vm/fetch-iso.sh release "$START" "$VM_DIR/iso" | tail -1)
+          elif [ "$ISO_SOURCE" = artifact ]; then
+            ISO=$(bootc/tests/vm/fetch-iso.sh dir "$VM_DIR/iso-artifact" "$VM_DIR/iso" | tail -1)
+          else
+            ISO=$(bootc/tests/vm/fetch-iso.sh release "$RELEASE" "$VM_DIR/iso" | tail -1)
+          fi
+          echo "iso=${ISO}" >> "$GITHUB_OUTPUT"
+          df -h /
+
+      - name: Install, ${{ matrix.job }}, check
+        env:
+          WORK_DIR: ${{ env.VM_DIR }}/work
+          KEEP_WORK_DIR: "true"
+          REQUIRE_KVM: "true"
+          INSTALL_TIMEOUT: "3600"
+          BOOT_TIMEOUT: "900"
+          CLUSTER_TIMEOUT: "1800"
+          OPERATOR_TIMEOUT: "3600"
+          AFTER_INSTALL: bootc/tests/vm/after-install.sh
+          HOP_TIMEOUT: ${{ matrix.hopTimeout }}
+          VM_JOB: ${{ matrix.job }}
+          VM_START: ${{ matrix.start }}
+          VM_CANDIDATE: ${{ inputs.candidate_version }}
+          VM_CANDIDATE_DIGEST: ${{ needs.plan.outputs.digest }}
+          VM_GRAPH: ${{ env.VM_DIR }}/graph/upgrade-graph.json
+          EVIDENCE_DIR: ${{ env.VM_DIR }}/work/evidence
+        run: |
+          mkdir -p "$WORK_DIR"
+          bootc/tests/test-iso-install.sh "${{ steps.iso.outputs.iso }}"
+
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vm-test-${{ matrix.id }}
+          path: |
+            ${{ env.VM_DIR }}/work/evidence/
+            ${{ env.VM_DIR }}/work/*.log
+          retention-days: 14
+          if-no-files-found: warn
+          overwrite: true

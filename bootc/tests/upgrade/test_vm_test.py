@@ -1,0 +1,389 @@
+"""The VM test's own logic, offline: its test graph (bootc/tests/vm/
+vm-graph.py) and its checks of a node (bootc/tests/vm/node-checks.py) on
+evidence written here, as collect.sh saves it from a VM."""
+
+import copy
+import importlib.machinery
+import importlib.util
+import json
+import os
+
+import pytest
+import yaml
+
+from conftest import REPO, ku
+
+VM = os.path.join(REPO, "bootc", "tests", "vm")
+RELEASES_YAML = os.path.join(REPO, "bootc", "upgrade", "releases.yaml")
+DIGEST = "sha256:" + "ab" * 32
+
+
+def _load(name, filename):
+    loader = importlib.machinery.SourceFileLoader(name, os.path.join(VM, filename))
+    spec = importlib.util.spec_from_loader(name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+vm_graph = _load("vm_graph", "vm-graph.py")
+node_checks = _load("node_checks", "node-checks.py")
+
+
+def releases_yaml():
+    with open(RELEASES_YAML, encoding="utf-8") as fh:
+        return yaml.safe_load(fh)
+
+
+def published_graph(data, upto=None):
+    """The graph build-graph.py would publish from ``data``, up to ``upto``."""
+    entries = []
+    for rel in ku.load_graph(data):
+        if upto and rel.key > ku.parse_version(upto):
+            continue
+        entry = rel.to_dict()
+        entry["indexDigest"] = "sha256:" + ("%064x" % len(entries))
+        entries.append(entry)
+    return {"schema": 1, "image": "ghcr.io/gpillon/k4all-bootc", "releases": entries}
+
+
+def with_candidate(data, version, min_from, **extra):
+    """releases.yaml with one more patch after its last release."""
+    data = copy.deepcopy(data)
+    last = data["releases"][-1]
+    entry = dict(last, version=version, kind="patch", minFrom=min_from,
+                 notes="candidate")
+    entry.update(extra)
+    data["releases"].append(entry)
+    return data
+
+
+# ---------------------------------------------------------------------------
+# vm-graph.py
+# ---------------------------------------------------------------------------
+def test_graph_adds_the_candidate_with_its_index_digest():
+    data = releases_yaml()
+    last = data["releases"][-1]["version"]
+    published = published_graph(data)
+    candidate = next_patch(last)
+    data = with_candidate(data, candidate, last)
+    graph, plans = vm_graph.test_graph(ku, published, data, candidate, DIGEST,
+                                       starts=[last])
+    entry = graph["releases"][-1]
+    assert entry["version"] == candidate and entry["indexDigest"] == DIGEST
+    assert graph["releases"][:-1] == published["releases"]
+    assert not [e for e in graph["releases"] if "digest" in e]
+    assert plans == {last: [candidate]}
+    assert ku.validate_graph(ku.load_graph(graph)) == []
+
+
+def test_graph_replaces_a_published_entry_of_the_candidate():
+    data = releases_yaml()
+    last = data["releases"][-1]["version"]
+    published = published_graph(data)
+    graph, _ = vm_graph.test_graph(ku, published, data, last, DIGEST)
+    assert [e["version"] for e in graph["releases"]] == \
+        [e["version"] for e in published["releases"]]
+    assert graph["releases"][-1]["indexDigest"] == DIGEST
+
+
+def test_graph_with_the_published_digest_is_the_published_graph():
+    data = releases_yaml()
+    last = data["releases"][-1]["version"]
+    published = published_graph(data)
+    digest = published["releases"][-1]["indexDigest"]
+    graph, _ = vm_graph.test_graph(ku, published, data, last, digest)
+    assert graph == published
+
+
+def test_graph_plans_every_hop_of_a_start_release():
+    data = releases_yaml()
+    published = published_graph(data, upto="v2.7.2")
+    graph, plans = vm_graph.test_graph(ku, published, data, "v2.7.3", DIGEST,
+                                       starts=["v2.7.2", "v2.7.0"])
+    assert plans == {"v2.7.2": ["v2.7.3"], "v2.7.0": ["v2.7.2", "v2.7.3"]}
+
+
+@pytest.mark.parametrize("change,error", [
+    (lambda pub, data: ("v9.9.9", DIGEST), "no entry in releases.yaml"),
+    (lambda pub, data: ("v2.7.3", "sha256:abc"), "not an index digest"),
+    (lambda pub, data: (pub["releases"][0].update(digest=DIGEST), ("v2.7.3", DIGEST))[1],
+     "ADR-0009"),
+    (lambda pub, data: (data["releases"][-1].update(blocked=True),
+                        (data["releases"][-1]["version"], DIGEST))[1], "blocked"),
+])
+def test_graph_refuses(change, error):
+    data = releases_yaml()
+    published = published_graph(data, upto="v2.7.2")
+    version, digest = change(published, data)
+    with pytest.raises(ValueError, match=error):
+        vm_graph.test_graph(ku, published, data, version, digest)
+
+
+def test_graph_refuses_a_start_that_does_not_reach_the_candidate():
+    data = releases_yaml()
+    published = published_graph(data, upto="v2.7.2")
+    with pytest.raises(ValueError, match="v2.8.0"):
+        vm_graph.test_graph(ku, published, data, "v2.7.3", DIGEST, starts=["v2.8.0"])
+
+
+def next_patch(version):
+    major, minor, patch = ku.parse_version(version)[:3]
+    return "v%d.%d.%d" % (major, minor, patch + 1)
+
+
+def test_starts_are_the_previous_release_and_min_from():
+    data = releases_yaml()
+    published = published_graph(data, upto="v2.7.2")
+    assert vm_graph.start_releases(ku, published, data, "v2.7.3") == ["v2.7.2"]
+    # a candidate after the last release, whose minFrom is the release
+    # before that one: two start releases
+    last, before = data["releases"][-1]["version"], data["releases"][-2]["version"]
+    candidate = next_patch(last)
+    later = with_candidate(data, candidate, before)
+    published = published_graph(data)
+    assert vm_graph.start_releases(ku, published, later, candidate) == [before, last]
+
+
+def test_graph_script_writes_the_graph(tmp_path):
+    data = releases_yaml()
+    pub = tmp_path / "published.json"
+    pub.write_text(json.dumps(published_graph(data, upto="v2.7.2")))
+    out = tmp_path / "graph.json"
+    assert vm_graph.main(["graph", str(pub), RELEASES_YAML, "v2.7.3", DIGEST,
+                          "--from", "v2.7.2", "-o", str(out)]) == 0
+    assert json.loads(out.read_text())["releases"][-1]["indexDigest"] == DIGEST
+    assert vm_graph.main(["graph", str(pub), RELEASES_YAML, "v2.7.3", "sha256:x"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# node-checks.py
+# ---------------------------------------------------------------------------
+IMAGE_MANIFEST = {
+    "spec": {
+        "osImage": {"imageTag": "v2.7.3"},
+        "components": {
+            "calico": {"version": "v3.33.1"},
+            "cilium": {"version": "1.20.5"},
+            "kube-vip": {"version": "v1.3.1", "management": "Unmanaged"},
+            "k4all-operator": {"version": "v0.7.1", "management": "Managed"},
+        },
+    },
+}
+
+AVC_ALLOWED = ('2026-12-09T10:00:00+00:00 node audit[812]: AVC avc:  denied  { create } '
+               'for  pid=812 comm="qemu-kvm" anonclass=[io_uring] '
+               'scontext=system_u:system_r:container_t:s0:c1,c2 '
+               'tcontext=system_u:object_r:io_uring_t:s0:c1,c2 tclass=anon_inode permissive=0')
+AVC_OTHER = ('2026-12-09T10:00:00+00:00 node audit[90]: AVC avc:  denied  { read } for  '
+             'pid=90 comm="cat" name="x" scontext=system_u:system_r:container_t:s0 '
+             'tcontext=system_u:object_r:etc_t:s0 tclass=file permissive=0')
+
+
+def pod(name, ip, phase="Running", ready=True, host_network=False):
+    return {"metadata": {"namespace": "ns", "name": name},
+            "spec": {"hostNetwork": host_network},
+            "status": {"phase": phase, "podIP": ip, "podIPs": [{"ip": ip}],
+                       "containerStatuses": [{"ready": ready}]}}
+
+
+def evidence(tmp_path, version="v2.7.3", hop=False):
+    """The files collect.sh saves, for a healthy node on ``version``."""
+    d = tmp_path / "evidence"
+    d.mkdir()
+    state = None
+    if hop:
+        state = {"phase": "IDLE", "current": version, "hop": None, "pending": [],
+                 "hold": None, "history": [{"from": "v2.7.2", "to": version,
+                                            "result": "ok"}]}
+    files = {
+        "status.json": {"version": version, "mode": "manual", "state": state},
+        "releasemanifest.json": {
+            "spec": {"osImage": {"imageTag": version},
+                     "components": copy.deepcopy(IMAGE_MANIFEST["spec"]["components"])},
+            "status": {"components": {
+                "calico": {"state": "Installed", "installedVersion": "v3.33.1"},
+                "cilium": {"state": "Skipped",
+                           "message": "disabled by ClusterConfig feature gate"},
+                "kube-vip": {"state": "Unmanaged"},
+                "k4all-operator": {"state": "Installed", "installedVersion": "v0.7.1"},
+            }},
+        },
+        "clusterconfig.json": {"status": {"conditions": [
+            {"type": "Reconciled", "status": "True"}]}},
+        "operator-deploy.json": {"spec": {"template": {"spec": {"containers": [
+            {"image": "ghcr.io/gpillon/k4all-operator:v0.7.1"}]}}}},
+        "nodes.json": {"items": [{
+            "metadata": {"name": "node", "annotations": {
+                "k4all.magesgate.com/release": version}},
+            "spec": {},
+            "status": {"conditions": [{"type": "Ready", "status": "True"}],
+                       "nodeInfo": {"kubeletVersion": "v1.36.7"}}}]},
+        "version.json": {"serverVersion": {"gitVersion": "v1.36.7"}},
+        "pods.json": {"items": [pod("a", "10.100.0.5"),
+                                pod("b", "10.0.2.15", host_network=True),
+                                pod("c", "10.100.0.6", phase="Succeeded", ready=False)]},
+        "bootc-status.json": {"status": {"staged": None, "booted": {"image": {"image": {
+            "image": "ghcr.io/gpillon/k4all-bootc@" + DIGEST}}}}},
+    }
+    for name, value in files.items():
+        (d / name).write_text(json.dumps(value))
+    (d / "image-release.yaml").write_text(yaml.safe_dump(IMAGE_MANIFEST))
+    (d / "plan.txt").write_text("%s is already the latest reachable release\n" % version)
+    (d / "upgrade-config.yaml").write_text("mode: manual\ngraphUrl: %s\n" % GRAPH_URL)
+    (d / "selinux.txt").write_text("Enforcing\n")
+    (d / "failed-units.txt").write_text("")
+    (d / "avc.txt").write_text(
+        "## boot -1 %s audit-lines=120\n%s\n## boot 0 %s audit-lines=80\n%s\n"
+        % ("1" * 32, AVC_OTHER, "2" * 32, AVC_ALLOWED))
+    graph = tmp_path / "graph.json"
+    graph.write_text(json.dumps({"releases": [
+        {"version": version, "kubernetes": "1.36.7"}]}))
+    return d, graph
+
+
+GRAPH_URL = "http://10.0.2.2:8099/upgrade-graph.json"
+
+
+def run_check(d, graph, *extra):
+    return node_checks.main(["check", str(d), "--version", "v2.7.3", "--graph", str(graph),
+                             "--graph-url", GRAPH_URL,
+                             "--allow", os.path.join(VM, "avc-allow.txt"),
+                             "--known-units", os.path.join(VM, "known-failed-units.txt"),
+                             "--gate-from-boot", "2" * 32, *extra])
+
+
+def test_the_gate_takes_the_boot_id_of_proc(tmp_path, capsys):
+    """/proc/sys/kernel/random/boot_id has dashes, journalctl none."""
+    d, graph = evidence(tmp_path)
+    assert node_checks.main(["check", str(d), "--version", "v2.7.3", "--graph", str(graph),
+                             "--graph-url", GRAPH_URL,
+                             "--allow", os.path.join(VM, "avc-allow.txt"),
+                             "--gate-from-boot", "22222222-2222-2222-2222-222222222222"]) == 0, \
+        capsys.readouterr().out
+
+
+@pytest.mark.parametrize("units,result,label", [
+    ("k4all-cni-firewalld.path    loaded failed failed K4All - Watch\n"
+     "k4all-cni-firewalld.service loaded failed failed K4All - Open\n", 0, "WARN systemd"),
+    ("k4all-cni-firewalld.service loaded failed failed K4All - Open\n"
+     "kubelet.service loaded failed failed kubelet\n", 1, "FAIL systemd"),
+])
+def test_known_failed_units_only_warn(tmp_path, capsys, units, result, label):
+    d, graph = evidence(tmp_path)
+    (d / "failed-units.txt").write_text(units)
+    assert run_check(d, graph) == result
+    assert label in capsys.readouterr().out
+
+
+def edit(d, name, change):
+    path = d / name
+    data = json.loads(path.read_text())
+    change(data)
+    path.write_text(json.dumps(data))
+
+
+def test_checks_pass_on_a_healthy_node(tmp_path, capsys):
+    d, graph = evidence(tmp_path)
+    assert run_check(d, graph) == 0, capsys.readouterr().out
+
+
+def test_checks_pass_after_a_hop(tmp_path, capsys):
+    d, graph = evidence(tmp_path, hop=True)
+    assert run_check(d, graph, "--start", "v2.7.2", "--digest", DIGEST) == 0, \
+        capsys.readouterr().out
+
+
+def test_avc_of_a_gated_boot_fails(tmp_path, capsys):
+    d, graph = evidence(tmp_path)
+    assert node_checks.main(["check", str(d), "--version", "v2.7.3", "--graph",
+                             str(graph), "--allow",
+                             os.path.join(VM, "avc-allow.txt")]) == 1
+    out = capsys.readouterr().out
+    assert "FAIL avc" in out and 'comm="cat"' in out
+
+
+# The denials avc-allow.txt accepts, as the journal of a node has them.
+AVC_HOSTNAMED = ('2026-12-09T01:16:37+00:00 kube-bootstrap-x audit[2475]: AVC avc:  denied  '
+                 '{ unlink } for  pid=2475 comm="systemd-hostnam" name="default-hostname" '
+                 'dev="tmpfs" ino=777 scontext=system_u:system_r:systemd_hostnamed_t:s0 '
+                 'tcontext=system_u:object_r:init_var_run_t:s0 tclass=file permissive=0')
+
+
+@pytest.mark.parametrize("line,allowed", [
+    (AVC_ALLOWED, True),
+    (AVC_ALLOWED.replace("qemu-kvm", "qemu-img"), True),
+    (AVC_HOSTNAMED, True),
+    (AVC_HOSTNAMED.replace("{ unlink }", "{ write }"), False),
+    (AVC_OTHER, False),
+])
+def test_allow_list(line, allowed):
+    rules = node_checks.load_allow(os.path.join(VM, "avc-allow.txt"))
+    assert any(r.search(line) for r in rules) is allowed
+
+
+def test_avc_check_needs_audit_records(tmp_path, capsys):
+    d, graph = evidence(tmp_path)
+    (d / "avc.txt").write_text("## boot 0 %s audit-lines=0\n" % ("2" * 32))
+    assert run_check(d, graph) == 1
+    assert "no audit records" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name,change,label", [
+    ("pods.json", lambda p: p["items"].append(pod("early", "10.85.0.4")), "FAIL crio-bridge"),
+    ("pods.json", lambda p: p["items"].append(pod("slow", "10.100.0.9", ready=False)),
+     "FAIL pods"),
+    ("releasemanifest.json",
+     lambda rm: rm["status"]["components"]["calico"].update(state="Failed"), "FAIL components"),
+    ("releasemanifest.json",
+     lambda rm: rm["status"]["components"]["calico"].update(installedVersion="v3.32.4"),
+     "FAIL components"),
+    ("releasemanifest.json",
+     lambda rm: rm["status"]["components"]["kube-vip"].update(state="Installed"),
+     "FAIL components"),
+    ("releasemanifest.json",
+     lambda rm: rm["spec"]["components"]["calico"].update(version="v3.32.4"), "FAIL manifest"),
+    ("releasemanifest.json",
+     lambda rm: rm["status"].update(conditions=[{"type": "DowngradeRefused",
+                                                  "status": "True"}]), "FAIL conditions"),
+    ("status.json", lambda s: s.update(version="v2.7.2"), "FAIL release"),
+    ("status.json", lambda s: s.update(state={"phase": "SYNC", "hold": {"reason": "x"}}),
+     "FAIL upgrade-status"),
+    ("nodes.json", lambda n: n["items"][0]["status"]["nodeInfo"].update(
+        kubeletVersion="v1.36.6"), "FAIL node"),
+    ("operator-deploy.json", lambda o: o["spec"]["template"]["spec"]["containers"][0].update(
+        image="ghcr.io/gpillon/k4all-operator:v0.7.0"), "FAIL manifest"),
+])
+def test_checks_fail(tmp_path, capsys, name, change, label):
+    d, graph = evidence(tmp_path)
+    edit(d, name, change)
+    assert run_check(d, graph) == 1
+    assert label in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("config", [
+    "mode: manual\n",
+    "mode: auto\ngraphUrl: %s\n" % GRAPH_URL,
+    "mode: manual\ngraphUrl: https://github.com/gpillon/k4all/releases/latest/download/x\n",
+])
+def test_checks_need_the_test_graph_in_mode_manual(tmp_path, capsys, config):
+    d, graph = evidence(tmp_path)
+    (d / "upgrade-config.yaml").write_text(config)
+    assert run_check(d, graph) == 1
+    assert "FAIL upgrade-config" in capsys.readouterr().out
+
+
+def test_hop_check_needs_the_candidate_image_and_commit(tmp_path, capsys):
+    d, graph = evidence(tmp_path)
+    assert run_check(d, graph, "--start", "v2.7.2", "--digest", "sha256:" + "cd" * 32) == 1
+    out = capsys.readouterr().out
+    assert "FAIL image" in out and "FAIL upgrade-status" in out
+
+
+def test_settled_waits_for_components_and_pods(tmp_path, capsys):
+    d, _ = evidence(tmp_path)
+    assert node_checks.main(["settled", str(d)]) == 0
+    edit(d, "releasemanifest.json",
+         lambda rm: rm["status"]["components"]["calico"].update(state="Upgrading"))
+    assert node_checks.main(["settled", str(d)]) == 1
+    assert "calico=Upgrading" in capsys.readouterr().out
