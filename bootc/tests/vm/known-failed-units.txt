@@ -10,6 +10,7 @@
 # "start-limit-hit"), and the path unit fails with it
 # ("unit-start-limit-hit"): it watches no more, so with firewalld on a later
 # CNI change opens no port. Seen by the VM test's first run (2026-12-09),
-# hop v2.7.2 -> v2.7.3. The fix: StartLimitIntervalSec=0 in the service
-# ([Unit]), a oneshot that ends at once.
+# hop v2.7.2 -> v2.7.3 (gpillon/k4all#212). The fix: StartLimitIntervalSec=0
+# in the service ([Unit]), a oneshot that ends at once. Remove this entry
+# with that fix.
 ^k4all-cni-firewalld\.(path|service) +loaded +failed
