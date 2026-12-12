@@ -663,6 +663,25 @@ export function formatSpan(s: Span | null): string | undefined {
   return s.running ? `running for ${formatDuration(s.ms)}` : `took ${formatDuration(s.ms)}`;
 }
 
+/** The node phases in which a node runs its hop. */
+const NODE_HOP_RUNNING = ['Draining', 'Upgrading'];
+
+/**
+ * The Nodes table's Latest hop: "took 11 min" once the node has a
+ * completedAt, whatever its phase; "running for 6 min" only while it drains
+ * or upgrades. k4all-operator does not always write completedAt (a node done
+ * while the next one runs, the nodes of a stopped upgrade), so in any other
+ * phase a start with no end reads nothing: the table shows "—"
+ * (gpillon/k4all#207).
+ */
+export function latestHop(
+  node: Pick<NodeUpgradeStatus, 'phase' | 'startedAt' | 'completedAt'>,
+  now: number
+): string | undefined {
+  const s = span(node.startedAt, node.completedAt, now);
+  return s?.running && !NODE_HOP_RUNNING.includes(node.phase) ? undefined : formatSpan(s);
+}
+
 // --------------------------------------------------------------- Guidance
 
 export interface Command {

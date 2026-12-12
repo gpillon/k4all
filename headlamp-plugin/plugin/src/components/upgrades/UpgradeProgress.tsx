@@ -35,14 +35,13 @@ import { ClusterUpgradeObject, NodeLike, NodeUpgradeStatus } from '../../model/t
 import {
   canRetry,
   drainTimer,
-  formatSpan,
   Guidance,
   HOST_PHASES,
   hostPhaseLabel,
+  latestHop,
   NODE_PHASE,
   nodeGuidance,
   shownNodePhase,
-  span,
   upgradeOrder,
   upgradeTitle,
   UpgradeView,
@@ -99,7 +98,7 @@ export function UpgradeNodesTable(props: {
           {order.map((o, i) => {
             const st: NodeUpgradeStatus | undefined = byName.get(o.name);
             const hostPhase = st?.hostPhase;
-            const took = formatSpan(span(st?.startedAt, st?.completedAt, props.now));
+            const took = st ? latestHop(st, props.now) : undefined;
             const shown = st ? shownNodePhase(st, props.cu) : undefined;
             const phase = shown ? NODE_PHASE[shown] ?? { label: shown, tone: 'neutral' } : null;
             const timer = st?.phase === 'Draining' && st ? drainTimer(st, drain, props.now) : null;

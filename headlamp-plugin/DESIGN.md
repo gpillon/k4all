@@ -846,7 +846,9 @@ that the operator creates (v0.4.0+).
   `stale` while `observedGeneration < generation`; the graph state, the
   Failed reason and the Succeeded time come from the conditions.
 - **Durations**: `startedAt`/`completedAt` of hops and nodes, "took N min"
-  or "running for N min".
+  or "running for N min". A node is running only while it drains or
+  upgrades: in any other phase a `startedAt` with no `completedAt` reads
+  "—", since k4all-operator does not always write `completedAt` (k4all#207).
 - **Guidance** per node, by `nodes[].reason` (never by message text; the
   message is only quoted):
   - HostHold: on the node `sudo k4all-upgrade status`,

@@ -26,6 +26,7 @@ import {
   hopChanges,
   hopKind,
   intentOps,
+  latestHop,
   nodeGuidance,
   PLAN_FAILURE,
   releasePlan,
@@ -594,6 +595,25 @@ describe('durations', () => {
     );
     expect(span(undefined, undefined, now)).toBeNull();
     expect(formatSpan(null)).toBeUndefined();
+  });
+
+  // gpillon/k4all#207: k4all-operator does not always write completedAt.
+  it('runs a node only while it drains or upgrades', () => {
+    const startedAt = '2026-11-17T10:00:00Z';
+    expect(latestHop({ phase: 'Draining', startedAt }, now)).toBe('running for 6 min');
+    expect(latestHop({ phase: 'Upgrading', startedAt }, now)).toBe('running for 6 min');
+    for (const phase of ['Done', 'Failed', 'Pending', 'Idle', '']) {
+      expect(latestHop({ phase, startedAt }, now)).toBeUndefined();
+    }
+  });
+
+  it('measures a node with both timestamps whatever its phase, and none without a start', () => {
+    const times = { startedAt: '2026-11-17T09:30:00Z', completedAt: '2026-11-17T09:41:00Z' };
+    for (const phase of ['Done', 'Failed', 'Pending', 'Upgrading']) {
+      expect(latestHop({ phase, ...times }, now)).toBe('took 11 min');
+    }
+    expect(latestHop({ phase: 'Draining' }, now)).toBeUndefined();
+    expect(latestHop({ phase: 'Done', completedAt: times.completedAt }, now)).toBeUndefined();
   });
 });
 
