@@ -104,6 +104,17 @@ against the release file with the new chart version.
 
 ## Changelog
 
+### 0.3.2
+
+Not released yet. Needs no operator change.
+
+- Upgrades: the Nodes table's "Latest hop" reads "running for" only for a
+  node that drains or upgrades. A node Done, Failed or waiting whose
+  status has a start but no `completedAt` (k4all-operator does not always
+  write it: a node done while the next one runs, the nodes of a stopped
+  upgrade) reads "—" where 0.3.1 counted "running for" up from its start
+  (k4all#207).
+
 ### 0.3.1
 
 For k4all v2.7.3 (k4all-operator v0.7.1). With k4all-operator v0.7.0
