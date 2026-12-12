@@ -122,7 +122,9 @@ jobs:
           LINEAGE_FROM: ${{ inputs.lineage_from || '[]' }}
           ISO_SOURCE: ${{ inputs.iso_source }}
           ISO_RUN_ID: ${{ inputs.iso_run_id }}
-          EVENT: ${{ github.event_name }}
+          # The top workflow of the run: vm-test.yaml itself on a dispatch of it,
+          # the caller (build.yaml) on a call, whatever the caller's event.
+          WORKFLOW_REF: ${{ github.workflow_ref }}
           IMAGE: ghcr.io/${{ github.repository_owner }}/k4all-bootc
         run: |
           set -euo pipefail
@@ -135,10 +137,13 @@ jobs:
             artifact|release) ;;
             *) echo "::error::iso_source must be artifact or release, got '${ISO_SOURCE}'"; exit 1 ;;
           esac
-          if [ "$EVENT" = workflow_dispatch ] && [ "$ISO_SOURCE" = artifact ] && [ -z "$ISO_RUN_ID" ]; then
-            echo "::error::a dispatch has no ISO artifact of its own: give iso_run_id (a build.yaml run), or iso_source release"
-            exit 1
-          fi
+          case "$WORKFLOW_REF" in
+            */.github/workflows/vm-test.yaml@*)
+              if [ "$ISO_SOURCE" = artifact ] && [ -z "$ISO_RUN_ID" ]; then
+                echo "::error::a dispatch of vm-test.yaml has no ISO artifact of its own: give iso_run_id (a build.yaml run), or iso_source release"
+                exit 1
+              fi ;;
+          esac
           mkdir -p vm-test
           curl -fsSL --retry 5 -o vm-test/published-graph.json \
             "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/upgrade-graph.json"
