@@ -1162,7 +1162,15 @@ spec:
       # Disrupts Capacity finding (k4all-operator#118); status.nodes[]
       # keeps completedAt for a node that finished its hop, and gets it for
       # a node a Stop lets go, so the PDB settle wait runs after both
-      # (k4all-operator#120). No CRD schema change.
+      # (k4all-operator#120); a PDB that selects no pod no longer holds the
+      # next node for the settle time, in an upgrade or a node-settings
+      # rollout (k4all-operator#123); a node mid-hop while the graph cannot
+      # be read reads "is upgrading", not "stopping" (k4all-operator#124);
+      # when every Ceph pool has one copy, a CephCluster k4all created gets
+      # continueUpgradeAfterChecksEvenIfNotHealthy: true, owned by
+      # k4all-operator, so Rook updates the OSDs of a single node one at a
+      # time (k4all-operator#125). No CRD schema change: the ClusterUpgrade
+      # CRD changes only completedAt's description.
       version: "v0.7.2-rc.1"
       versionUrl: "https://api.github.com/repos/gpillon/k4all-operator/releases"
       source: "https://github.com/gpillon/k4all-operator/releases/download/{{ version }}/install.yaml"

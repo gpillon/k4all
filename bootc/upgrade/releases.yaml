@@ -483,7 +483,15 @@ releases:
       with drain.confirmDisruptions on such a drain waits for an answer
       (k4all-operator#118); a node that finished its hop keeps its
       completedAt, and a node a Stop lets go gets one, so the PDB settle
-      wait runs after both (k4all-operator#120). Headlamp restarts with the
+      wait runs after both (k4all-operator#120); a PDB that selects no pod
+      no longer holds the next node for the whole settle time, in an
+      upgrade or a node-settings rollout (k4all-operator#123); a node in
+      the middle of its hop while the graph cannot be read, right after a
+      reboot, reads "is upgrading", not "stopping" (k4all-operator#124);
+      when every Ceph pool has one copy, the CephCluster k4all created gets
+      continueUpgradeAfterChecksEvenIfNotHealthy, so Rook updates the OSDs
+      of a single node with 3 or more OSDs one at a time instead of staying
+      Progressing (k4all-operator#125). Headlamp restarts with the
       k4all addon 0.3.2: the Upgrades page reads "running for" only for a
       node that drains or upgrades (#207). Nodes on v2.7.2 may hop straight
       here: the sync then also brings what v2.7.3 brings (Hangar 0.3.0, see
