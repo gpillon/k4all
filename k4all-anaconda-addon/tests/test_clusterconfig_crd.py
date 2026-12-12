@@ -92,6 +92,8 @@ def test_the_crd_is_the_one_of_the_operator_k4all_ships():
     # The fixture is the CRD of the pinned k4all-operator, or of a newer one
     # (a release being made moves the fixture before the pin).
     def version(tag):
+        # test/v2.7.4 only: the rc tag of the test build (never merged)
+        tag = re.sub(r"-rc\.\d+$", "", tag)
         return tuple(int(part) for part in tag.lstrip("v").split("."))
     fixture = re.search(r"^# k4all-operator: (v[0-9.]+)$", CRD_FILE.read_text(), re.M).group(1)
     pinned = yaml.safe_load(RELEASE_MANIFEST.read_text())[
