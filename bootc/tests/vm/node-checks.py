@@ -3,6 +3,7 @@
 """The checks of the VM test on a node, read from what collect.sh saved.
 
     node-checks.py settled DIR
+    node-checks.py units FILE --version V < failed-units
     node-checks.py check DIR --version V [--start S] [--graph G]
                    [--graph-url URL] [--digest D] [--allow FILE]
                    [--known-units FILE] [--gate-from-boot BOOT_ID]
@@ -10,6 +11,11 @@
 settled: exit 0 once the cluster in DIR (releasemanifest.json, pods.json)
 has settled: every component in a final state and every pod Running and
 ready, or Succeeded. Else exit 1 and say what it waits for.
+
+units: the failed units of `systemctl --failed --plain --no-legend` on
+stdin, as test-iso-install.sh sees them right after the install: print the
+ones FILE (known-failed-units.txt) does not know for release V on stdout,
+the known ones on stderr. Exit 0.
 
 check: every check, each printed with PASS, WARN or FAIL and what it saw;
 exit 1 when one fails. --start S: the node hopped from S (the hop job).
@@ -482,6 +488,17 @@ def check_units(rep, d, known_path, version=""):
                  % (os.path.basename(known_path), " | ".join(known)))
 
 
+def cmd_units(args):
+    rules = load_allow(args.file, args.version)
+    for line in sys.stdin.read().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        known = any(r.search(line) for r in rules)
+        print(("known: " if known else "") + line, file=sys.stderr if known else sys.stdout)
+    return 0
+
+
 def check_image(rep, d, version, digest):
     status = read_json(os.path.join(d, "bootc-status.json")) or {}
     booted = (status.get("status") or {}).get("booted") or {}
@@ -520,6 +537,9 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("settled")
     p.add_argument("dir")
+    p = sub.add_parser("units")
+    p.add_argument("file")
+    p.add_argument("--version", default="")
     p = sub.add_parser("check")
     p.add_argument("dir")
     p.add_argument("--version", required=True)
@@ -531,6 +551,8 @@ def main(argv=None):
     p.add_argument("--known-units", default="")
     p.add_argument("--gate-from-boot", default="")
     args = parser.parse_args(argv)
+    if args.command == "units":
+        return cmd_units(args)
     return cmd_settled(args) if args.command == "settled" else cmd_check(args)
 
 

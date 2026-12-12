@@ -74,6 +74,11 @@
 #   REQUIRE_KVM     (default: false — set true to fail instead of falling back
 #                    to TCG when /dev/kvm is not usable: CI, where TCG would
 #                    only run into the job timeout)
+#   KNOWN_UNITS     (default: none — a list of known failed units, such as
+#                    bootc/tests/vm/known-failed-units.txt: the failed units it
+#                    knows for INSTALLED_RELEASE are reported, not failed)
+#   INSTALLED_RELEASE (default: none — the release the ISO installs, vX.Y.Z,
+#                    for the "before vX.Y.Z" entries of KNOWN_UNITS)
 #   AFTER_INSTALL   (default: none — a command run on this host after phase E,
 #                    while the installed VM still runs, e.g. the VM test's
 #                    bootc/tests/vm/after-install.sh. It gets SSH_PORT, WORK_DIR
@@ -107,6 +112,8 @@ NO_AUTO_REBOOT="${NO_AUTO_REBOOT:-false}"
 KEEP_VM_RUNNING="${KEEP_VM_RUNNING:-false}"
 REQUIRE_KVM="${REQUIRE_KVM:-false}"
 AFTER_INSTALL="${AFTER_INSTALL:-}"
+KNOWN_UNITS="${KNOWN_UNITS:-}"
+INSTALLED_RELEASE="${INSTALLED_RELEASE:-}"
 
 # Test VM disks/logs are large — default to the /mnt/f/fcos volume when it's
 # available (WSL's own disk is space-constrained) rather than /tmp.
@@ -125,6 +132,7 @@ RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[0;33m'; CYAN='\033[0;36m'; BO
 info()  { echo -e "${CYAN}▸ $1${NC}"; }
 ok()    { echo -e "  ${GREEN}✓${NC} $1"; }
 fail()  { echo -e "  ${RED}✗${NC} $1"; }
+warn()  { echo -e "  ${YELLOW}!${NC} $1"; }
 phase() { echo -e "\n${BOLD}━━━ $1 ━━━${NC}"; }
 
 keep_vm_running_if_requested() {
@@ -547,9 +555,23 @@ SSH "sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl get pods -A --no-headers
 echo ""
 info "Failed systemd units (if any):"
 FAILED_UNITS=$(SSH "sudo systemctl --failed --no-legend --plain" || true)
+KNOWN_FAILED=""
+if [ -n "$KNOWN_UNITS" ] && [ -n "${FAILED_UNITS//[[:space:]]/}" ]; then
+    # Only the units the list does not know for this release fail the test.
+    KNOWN_FAILED=$(printf '%s\n' "$FAILED_UNITS" \
+        | python3 "$SCRIPT_DIR/vm/node-checks.py" units "$KNOWN_UNITS" \
+            --version "$INSTALLED_RELEASE" 2>&1 >/dev/null)
+    FAILED_UNITS=$(printf '%s\n' "$FAILED_UNITS" \
+        | python3 "$SCRIPT_DIR/vm/node-checks.py" units "$KNOWN_UNITS" \
+            --version "$INSTALLED_RELEASE" 2>/dev/null)
+fi
+if [ -n "${KNOWN_FAILED//[[:space:]]/}" ]; then
+    warn "Known failed systemd units of ${INSTALLED_RELEASE:-this release} ($(basename "$KNOWN_UNITS")):"
+    echo "$KNOWN_FAILED" | sed 's/^/    /'
+fi
 if [ -z "${FAILED_UNITS//[[:space:]]/}" ]; then
     SYSTEMD_OK=true
-    ok "No failed systemd units"
+    ok "No failed systemd units${KNOWN_FAILED:+ other than the known ones}"
 else
     SYSTEMD_OK=false
     fail "Failed systemd units found"
