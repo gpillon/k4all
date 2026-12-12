@@ -19,7 +19,8 @@ URL: the node's graphUrl must be it.
 the check (the boots of the release under test, after a hop); the others
 are printed.
 --allow: the AVC denials accepted; --known-units: the failed units only
-reported (WARN), each with its reason in the file.
+reported (WARN), each with its reason in the file. A line "before vX.Y.Z:
+REGEX" of either file applies only when --version is older than vX.Y.Z.
 """
 
 import argparse
@@ -392,12 +393,29 @@ def check_pods(rep, d):
         rep.warn("crio-bridge", "finished pods that ran on it: %s" % ", ".join(finished))
 
 
-def load_allow(path):
+def version_key(version):
+    """(X, Y, Z) of vX.Y.Z, None for anything else."""
+    match = re.match(r"^v(\d+)\.(\d+)\.(\d+)", version or "")
+    return tuple(int(x) for x in match.groups()) if match else None
+
+
+def load_allow(path, version=""):
+    """The rules of an allow-list or known list for the release under test.
+
+    A line "before vX.Y.Z: REGEX" is a bug fixed in vX.Y.Z: its rule applies
+    only to an older release under test (or one that is not vX.Y.Z at all).
+    """
     rules = []
+    tested = version_key(version)
     for raw in (read(path, "") or "").splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
+        match = re.match(r"^before (v\d+\.\d+\.\d+): *(.*)$", line)
+        if match:
+            line = match.group(2)
+            if tested is not None and tested >= version_key(match.group(1)):
+                continue
         rules.append(re.compile(line))
     return rules
 
@@ -414,7 +432,7 @@ def parse_avc(text):
     return boots
 
 
-def check_avc(rep, d, allow_path, gate_from):
+def check_avc(rep, d, allow_path, gate_from, version=""):
     mode = (read(os.path.join(d, "selinux.txt"), "") or "").strip()
     if mode == "Enforcing":
         rep.ok("selinux", "Enforcing")
@@ -424,7 +442,7 @@ def check_avc(rep, d, allow_path, gate_from):
     if not boots:
         rep.fail("avc", "no boot in avc.txt")
         return
-    rules = load_allow(allow_path) if allow_path else []
+    rules = load_allow(allow_path, version) if allow_path else []
     # boot_id of /proc is a UUID with dashes; journalctl lists it without.
     gate_from = gate_from.replace("-", "").lower()
     ids = [b[1] for b in boots]
@@ -449,10 +467,10 @@ def check_avc(rep, d, allow_path, gate_from):
         rep.detail(denials)
 
 
-def check_units(rep, d, known_path):
+def check_units(rep, d, known_path, version=""):
     failed = [x.strip() for x in (read(os.path.join(d, "failed-units.txt"), "") or "").splitlines()
               if x.strip()]
-    rules = load_allow(known_path) if known_path else []
+    rules = load_allow(known_path, version) if known_path else []
     known = [x for x in failed if any(r.search(x) for r in rules)]
     other = [x for x in failed if x not in known]
     if other:
@@ -490,8 +508,8 @@ def cmd_check(args):
     check_components(rep, d, args.version)
     check_manifest(rep, d, args.version)
     check_pods(rep, d)
-    check_avc(rep, d, args.allow, args.gate_from_boot)
-    check_units(rep, d, args.known_units)
+    check_avc(rep, d, args.allow, args.gate_from_boot, args.version)
+    check_units(rep, d, args.known_units, args.version)
     check_image(rep, d, args.version, args.digest)
     print("%s: %d check(s) failed" % ("FAIL" if rep.failed else "PASS", rep.failed))
     return 1 if rep.failed else 0
