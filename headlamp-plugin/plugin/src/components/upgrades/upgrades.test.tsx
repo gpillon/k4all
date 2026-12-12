@@ -22,7 +22,7 @@ import {
 import { ClusterUpgradeObject, NodeLike } from '../../model/types';
 import { describeUpgradeChanges, desiredSpec, intentOps, upgradeView } from '../../model/upgrades';
 import { ReleaseList } from './ReleaseList';
-import { UpgradeProgressPanel } from './UpgradeProgress';
+import { UpgradeNodesTable, UpgradeProgressPanel } from './UpgradeProgress';
 import { UpgradeReviewDialog } from './UpgradeReviewDialog';
 import { UpgradeSummary } from './UpgradesCard';
 import { ClusterUpgradeUnavailable } from './UpgradesPage';
@@ -462,6 +462,77 @@ describe('UpgradeProgressPanel while an upgrade stops', () => {
     expect(screen.getByText('Stopping: cp-2 finishes its hop')).toBeTruthy();
     const rows = within(screen.getByRole('table', { name: 'Upgrade nodes' })).getAllByRole('row');
     expect(within(rows[2]).getAllByRole('cell')[4].textContent).toBe('Upgrading');
+  });
+});
+
+// gpillon/k4all#207: k4all-operator does not always write nodes[].completedAt
+// (a node done while the next one runs, the nodes of a stopped upgrade).
+// Without it a node reads "running for" only while it drains or upgrades.
+describe('UpgradeNodesTable, the Latest hop column', () => {
+  const now = Date.parse('2026-11-17T10:06:00Z');
+
+  /** The Latest hop cell of each row, by node name. */
+  function latestHop(cu: ClusterUpgradeObject): Record<string, string | null> {
+    render(<UpgradeNodesTable cu={cu} nodes={nodes()} now={now} />);
+    const rows = within(screen.getByRole('table', { name: 'Upgrade nodes' })).getAllByRole('row');
+    return Object.fromEntries(
+      rows.slice(1).map(r => {
+        const cells = within(r).getAllByRole('cell');
+        return [cells[1].textContent ?? '', cells[7].textContent];
+      })
+    );
+  }
+
+  it('reads no running time for a node done while the next one drains', () => {
+    const cu = clusterUpgradeInProgress();
+    delete cu.status!.nodes![0].completedAt; // cp-1, Done
+    expect(latestHop(cu)).toEqual({
+      'cp-1': '—',
+      'cp-2': 'running for 6 min', // Draining since 10:00
+      'w-1': 'took 12 min', // its previous hop
+    });
+  });
+
+  it('reads no running time for the nodes of a stopped, idle upgrade', () => {
+    const cu = clusterUpgradeStopping();
+    cu.status!.phase = 'Idle';
+    cu.status!.message = '';
+    cu.status!.remediations = [];
+    cu.status!.nodes = cu.status!.nodes!.map(n => ({
+      name: n.name,
+      role: n.role,
+      release: n.release,
+      phase: 'Done',
+      startedAt: '2026-11-17T09:19:00Z',
+    }));
+    expect(latestHop(cu)).toEqual({ 'cp-1': '—', 'cp-2': '—', 'w-1': '—' });
+  });
+
+  it('reads no running time for a node Failed, Pending, or in a phase it does not know', () => {
+    const cu = clusterUpgradeInProgress();
+    cu.status!.nodes = [
+      { name: 'cp-1', role: 'bootstrap', phase: 'Failed', startedAt: '2026-11-17T09:30:00Z' },
+      { name: 'cp-2', role: 'control', phase: 'Pending', startedAt: '2026-11-17T09:40:00Z' },
+      { name: 'w-1', role: 'worker', phase: 'Rebooting', startedAt: '2026-11-17T09:50:00Z' },
+    ];
+    expect(latestHop(cu)).toEqual({ 'cp-1': '—', 'cp-2': '—', 'w-1': '—' });
+  });
+
+  it('runs while a node drains or upgrades, and took its time once completedAt is there', () => {
+    const cu = clusterUpgradeInProgress();
+    cu.status!.nodes![1] = {
+      name: 'cp-2',
+      role: 'control',
+      release: 'v2.4.1',
+      phase: 'Upgrading',
+      hostPhase: 'STAGE',
+      startedAt: '2026-11-17T09:50:00Z',
+    };
+    expect(latestHop(cu)).toEqual({
+      'cp-1': 'took 11 min',
+      'cp-2': 'running for 16 min',
+      'w-1': 'took 12 min',
+    });
   });
 });
 
