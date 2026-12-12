@@ -974,7 +974,7 @@ spec:
     # k4all-operator's version.
     k4all-metadata:
       type: manifest
-      version: "v0.7.2-rc.1"   # same tag as k4all-operator
+      version: "v0.7.2-rc.2"   # same tag as k4all-operator
       image: "ghcr.io/gpillon/k4all-metadata:{{ version }}"
       featureGate: virtMetadata
       dependsOn:
@@ -1171,7 +1171,7 @@ spec:
       # k4all-operator, so Rook updates the OSDs of a single node one at a
       # time (k4all-operator#125). No CRD schema change: the ClusterUpgrade
       # CRD changes only completedAt's description.
-      version: "v0.7.2-rc.1"
+      version: "v0.7.2-rc.2"
       versionUrl: "https://api.github.com/repos/gpillon/k4all-operator/releases"
       source: "https://github.com/gpillon/k4all-operator/releases/download/{{ version }}/install.yaml"
       namespace: k4all-operator-system
