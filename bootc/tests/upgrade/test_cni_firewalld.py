@@ -212,6 +212,15 @@ def test_the_path_unit_runs_it_when_the_cni_configuration_changes():
     assert "systemctl enable k4all-cni-firewalld.path" in containerfile
 
 
+def test_a_burst_of_cni_changes_does_not_stop_the_path_unit():
+    """#212: Calico rewrites /etc/cni/net.d six times in ten seconds at the
+    boot after a hop. With systemd's start limit (5 in 10 s) the service
+    failed, and the path unit with it: it watched no more."""
+    service = read(SYSTEMD, "k4all-cni-firewalld.service")
+    unit = service.split("[Service]")[0]
+    assert re.search(r"^StartLimitIntervalSec=0$", unit, re.M), unit
+
+
 def test_phase_2_takes_the_cni_from_the_configuration_only_on_the_bootstrap_node():
     script = read(PH2)
     block = script[script.index("# The CNI's ports."):script.index("firewall-cmd --reload")]

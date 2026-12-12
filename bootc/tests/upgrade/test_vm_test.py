@@ -276,6 +276,31 @@ def test_known_failed_units_only_warn(tmp_path, capsys, units, result, label):
     assert label in capsys.readouterr().out
 
 
+def test_a_known_failure_fixed_in_a_release_fails_from_that_release(tmp_path, capsys):
+    """#212 is fixed in v2.7.4: its failed units are known only before it."""
+    d, graph = evidence(tmp_path, version="v2.7.4")
+    (d / "failed-units.txt").write_text(
+        "k4all-cni-firewalld.path    loaded failed failed K4All - Watch\n")
+    assert node_checks.main(["check", str(d), "--version", "v2.7.4", "--graph", str(graph),
+                             "--graph-url", GRAPH_URL,
+                             "--allow", os.path.join(VM, "avc-allow.txt"),
+                             "--known-units", os.path.join(VM, "known-failed-units.txt"),
+                             "--gate-from-boot", "2" * 32]) == 1
+    assert "FAIL systemd" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("version,applies", [
+    ("v2.7.3", True), ("v2.6.7", True), ("v2.7.4", False), ("v2.8.0", False),
+    ("v2.7.4-rc.1", False), ("main", True), ("", True),
+])
+def test_before_rules_apply_to_older_releases(tmp_path, version, applies):
+    path = tmp_path / "known.txt"
+    path.write_text("# a comment\nbefore v2.7.4: ^fixed\\.service\n^always\\.service\n")
+    rules = node_checks.load_allow(str(path), version)
+    assert any(r.search("fixed.service") for r in rules) is applies
+    assert any(r.search("always.service") for r in rules)
+
+
 def edit(d, name, change):
     path = d / name
     data = json.loads(path.read_text())
