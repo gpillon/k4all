@@ -5,6 +5,7 @@ evidence written here, as collect.sh saves it from a VM."""
 import copy
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 
@@ -299,6 +300,25 @@ def test_before_rules_apply_to_older_releases(tmp_path, version, applies):
     rules = node_checks.load_allow(str(path), version)
     assert any(r.search("fixed.service") for r in rules) is applies
     assert any(r.search("always.service") for r in rules)
+
+
+UNITS_V273 = ("k4all-cni-firewalld.path    loaded failed failed K4All - Watch\n"
+              "kubelet.service loaded failed failed kubelet\n")
+
+
+@pytest.mark.parametrize("version,out,err", [
+    # The start release of a hop installs with its own known bug (#212).
+    ("v2.7.3", ["kubelet.service"], ["k4all-cni-firewalld.path"]),
+    # From the release of the fix it is no longer known.
+    ("v2.7.4", ["k4all-cni-firewalld.path", "kubelet.service"], []),
+])
+def test_units_splits_known_failed_units_by_release(capsys, monkeypatch, version, out, err):
+    monkeypatch.setattr("sys.stdin", io.StringIO(UNITS_V273))
+    assert node_checks.main(["units", os.path.join(VM, "known-failed-units.txt"),
+                             "--version", version]) == 0
+    got = capsys.readouterr()
+    assert [x.split()[0] for x in got.out.splitlines()] == out
+    assert [x.split()[1] for x in got.err.splitlines()] == err
 
 
 def edit(d, name, change):
