@@ -5,7 +5,7 @@
 # release manifest pins a newer k4all-operator: then copy the new one here
 #   git -C <k4all-operator clone> show <tag>:config/crd/bases/k4all.magesgate.com_clusterconfigs.yaml
 # and set the version.
-# k4all-operator: v0.7.1
+# k4all-operator: v0.7.2
 ---
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition

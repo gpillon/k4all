@@ -457,3 +457,35 @@ releases:
       the release the node runs, an older one or none as up to date, not
       stale (#191), once the node runs v2.7.3. Kubernetes, CRI-O, Fedora
       and the other components are unchanged, and the hop runs no kubeadm.
+
+  - version: v2.7.4
+    kind: patch
+    # A node patch (ADR-0012): a new image whose hop does no new work before
+    # the reboot, so minFrom stays v2.7.2's and v2.7.2 nodes may skip
+    # v2.7.3. Kubernetes is 1.36.7 since v2.7.2, so no hop into v2.7.4 runs
+    # kubeadm.
+    minFrom: v2.7.2
+    kubernetes: "1.36.7"
+    crio: "1.36"
+    fedora: 45
+    # The sync brings k4all-operator and k4all-metadata v0.7.2 and the k4all
+    # addon 0.3.2; from v2.7.2 it brings Hangar 0.3.0 too.
+    syncManifest: true
+    notes: >-
+      Fixes and Fedora's package updates. With firewalld on,
+      k4all-cni-firewalld.path no longer stops watching when a CNI rewrites
+      its configuration several times at boot, as Calico does after a hop
+      (#212). The manifest sync starts k4all-operator v0.7.2 first: a Retry
+      soon after a fix is put back applies the fix again before the node is
+      cordoned, not during its drain (k4all-operator#116); the readiness
+      check names a VM, or other pods, that a pod the drain moves may
+      preempt on its only possible node, a Disrupts finding (Capacity), so
+      with drain.confirmDisruptions on such a drain waits for an answer
+      (k4all-operator#118); a node that finished its hop keeps its
+      completedAt, and a node a Stop lets go gets one, so the PDB settle
+      wait runs after both (k4all-operator#120). Headlamp restarts with the
+      k4all addon 0.3.2: the Upgrades page reads "running for" only for a
+      node that drains or upgrades (#207). Nodes on v2.7.2 may hop straight
+      here: the sync then also brings what v2.7.3 brings (Hangar 0.3.0, see
+      its notes). Kubernetes 1.36.7, CRI-O 1.36, Fedora 45 and the other
+      components are unchanged, and the hop runs no kubeadm.
