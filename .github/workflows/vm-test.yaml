@@ -274,6 +274,10 @@ jobs:
           CLUSTER_TIMEOUT: "1800"
           OPERATOR_TIMEOUT: "3600"
           AFTER_INSTALL: bootc/tests/vm/after-install.sh
+          # The failed units the release the ISO installs is known for (the
+          # start release of a hop may have a bug the candidate fixes).
+          KNOWN_UNITS: bootc/tests/vm/known-failed-units.txt
+          INSTALLED_RELEASE: ${{ matrix.job == 'fresh' && inputs.candidate_version || matrix.start }}
           HOP_TIMEOUT: ${{ matrix.hopTimeout }}
           VM_JOB: ${{ matrix.job }}
           VM_START: ${{ matrix.start }}
