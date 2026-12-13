@@ -472,7 +472,9 @@ releases:
     # addon 0.3.2; from v2.7.2 it brings Hangar 0.3.0 too.
     syncManifest: true
     notes: >-
-      Fixes and Fedora's package updates. With firewalld on,
+      Fixes and Fedora's package updates. With firewalld on, pods on
+      different nodes can talk again: k4all-cni-firewalld puts the CNI's
+      interfaces in firewalld's default zone (#224). With firewalld on,
       k4all-cni-firewalld.path no longer stops watching when a CNI rewrites
       its configuration several times at boot, as Calico does after a hop
       (#212). The manifest sync starts k4all-operator v0.7.2 first: a Retry
