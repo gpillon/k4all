@@ -179,6 +179,14 @@ _Avoid_: role (Kubernetes' control-plane role covers both bootstrap and control)
 The control plane that created the cluster. It goes first in every hop, and it is the only node that runs the manifest sync.
 _Avoid_: master, first node, primary
 
+**Ingress IP**:
+The address the ingress controller answers on: its dedicated IP, or else the own address of one control-plane node, the bootstrap node first.
+_Avoid_: ingress address, cluster IP
+
+**Ingress domain**:
+The DNS domain under which k4all and its consoles name their routes, as `<name>.<ingress domain>`. By default it is `<ingress IP>.nip.io`.
+_Avoid_: base domain, apps domain, nip.io host
+
 ## Node settings
 
 **Node settings**:
