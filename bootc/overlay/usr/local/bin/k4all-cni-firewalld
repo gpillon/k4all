@@ -1,13 +1,25 @@
 #!/bin/bash
-# k4all-cni-firewalld: open in firewalld the ports of the CNI that runs on
-# this node, as its configuration in /etc/cni/net.d shows.
+# k4all-cni-firewalld: set up firewalld for the CNI that runs on this node,
+# as its configuration in /etc/cni/net.d shows: open the CNI's ports, and
+# let firewalld forward the pods' traffic through the CNI's interfaces.
 #
 # A worker or a control plane does not know the cluster's CNI when it is
 # installed (issue #63); the CNI's pod writes its configuration there once it
 # runs on the node. k4all-cni-firewalld.path runs this at every change of
 # /etc/cni/net.d, on every node: a CNI that comes later (a join, a CNI
-# switch) gets its ports too. Without firewalld running it does nothing. It
-# only opens ports, without a reload.
+# switch) gets its ports and interfaces too. Without firewalld running it
+# does nothing.
+#
+# Without the interfaces, firewalld's forward hook rejects a new connection
+# to a pod that was not DNATed on this node (#224): pod to pod, DNS from the
+# pods of a node without coredns, a node to a pod on another node. The CNI's
+# interfaces go into the default zone, where firewalld already puts an
+# interface of no zone: what pods may reach on the host does not change, and
+# the zone's forwarding accepts the pods' traffic.
+#
+# It only adds ports and interfaces, in the running firewall and in the
+# permanent configuration, without a reload, and never removes one. A second
+# run changes nothing.
 set -euo pipefail
 
 # K4ALL_ROOT: the tests run the script against a fake root.
@@ -17,7 +29,7 @@ CNI_NET_DIR="$ROOT/etc/cni/net.d"
 K4ALL_CNI_SHARE="$ROOT/usr/local/share/k4all-cni"
 
 if ! systemctl is-active --quiet firewalld; then
-    echo "firewalld is not running: no CNI ports to open."
+    echo "firewalld is not running: nothing to set up for the CNI."
     exit 0
 fi
 
@@ -27,8 +39,11 @@ if [ -z "$CNIS" ]; then
     exit 0
 fi
 
+IFACES=()
 for cni in $CNIS; do
     echo "CNI on this node: $cni"
     # shellcheck disable=SC2046 # one port per word
     open_firewalld_ports $(cni_firewalld_ports "$cni")
+    mapfile -t -O "${#IFACES[@]}" IFACES < <(cni_firewalld_interfaces "$cni")
 done
+forward_firewalld_interfaces "${IFACES[@]}"
