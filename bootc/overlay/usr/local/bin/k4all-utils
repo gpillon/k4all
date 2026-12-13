@@ -459,6 +459,29 @@ flannel 8472/udp   VXLAN
 EOF
 }
 
+# cni_firewalld_interfaces CNI: the host's interfaces of CNI's pod network,
+# one per line (firewalld syntax: a final + matches any suffix). Nothing for
+# a CNI k4all does not know. Names from upstream: Calico's FelixConfiguration
+# (interfacePrefix, wireguardInterfaceName[V6]) and its VXLAN and IP-in-IP
+# devices; Cilium's pkg/defaults (cilium_host, cilium_net, cilium_vxlan,
+# cilium_geneve, cilium_ipip4/6), its WireGuard device and its "lxc"
+# endpoints; flannel's bridge and its devices (flannel.<VNI>,
+# flannel-v6.<VNI>, flannel-wg[-v6], flannel.ipip).
+cni_firewalld_interfaces() {
+    awk -v cni="$1" '$1 == cni {print $2}' <<'EOF'
+calico  cali+            the pods' veths
+calico  vxlan.calico     VXLAN
+calico  vxlan-v6.calico  VXLAN (IPv6)
+calico  tunl0            IP in IP
+calico  wireguard.cali   WireGuard
+calico  wg-v6.cali       WireGuard (IPv6)
+cilium  lxc+             the pods' veths
+cilium  cilium_+         cilium_host, cilium_net, tunnels, WireGuard
+flannel cni0             the pods' bridge
+flannel flannel+         VXLAN, WireGuard, IP in IP
+EOF
+}
+
 # running_cnis: the CNIs whose configuration is in /etc/cni/net.d (written
 # by the CNI's own pod once it runs on the node), one per line. CRI-O's
 # networks, which a new bootstrap node borrows, do not count.
@@ -494,6 +517,45 @@ open_firewalld_ports() {
             firewall-cmd --add-port="$port" >/dev/null
             echo "firewalld: $port opened"
         fi
+    done
+}
+
+# forward_firewalld_interfaces IFACE...: let firewalld forward the pods'
+# traffic through these interfaces (the CNI's, cni_firewalld_interfaces).
+# firewalld's forward hook runs after the CNI's and kube-proxy's, and
+# rejects a new connection that leaves on an interface of no zone (#224):
+# pod to pod, and a node to a pod on another node. Each interface goes into
+# the default zone: an interface of no zone is already there, so what pods
+# may reach on the host stays the same, and k4all opens its ports there.
+# That zone's forwarding (forward: yes, firewalld's default) then accepts
+# what goes between the pods, the CNI's tunnels and the node's NIC. In the
+# running firewall and the permanent configuration, without a reload.
+# Interfaces already in the zone stay as they are; one that an admin put in
+# another zone stays there. Forwarding off in the zone is reported, not
+# turned on: it would let through more than pod traffic.
+forward_firewalld_interfaces() {
+    local zone iface store bound
+    local -a opt
+    [ "$#" -gt 0 ] || return 0
+    zone=$(firewall-cmd --get-default-zone)
+    for store in "permanent configuration" "running firewall"; do
+        opt=()
+        [ "$store" = "permanent configuration" ] && opt=(--permanent)
+        if ! firewall-cmd "${opt[@]}" --zone="$zone" --query-forward >/dev/null 2>&1; then
+            echo "firewalld: zone $zone does not forward in the $store:" \
+                 "pods cannot reach pods on other nodes" \
+                 "(firewall-cmd ${opt[*]:+${opt[*]} }--zone=$zone --add-forward)" >&2
+        fi
+        for iface in "$@"; do
+            firewall-cmd "${opt[@]}" --zone="$zone" --query-interface="$iface" >/dev/null 2>&1 && continue
+            bound=$(firewall-cmd "${opt[@]}" --get-zone-of-interface="$iface" 2>/dev/null || true)
+            if [ -n "$bound" ] && [ "$bound" != "no zone" ]; then
+                echo "firewalld: $iface is in zone $bound in the $store: left there" >&2
+                continue
+            fi
+            firewall-cmd "${opt[@]}" --zone="$zone" --add-interface="$iface" >/dev/null
+            echo "firewalld: $iface in zone $zone${opt[*]:+ (permanent)}"
+        done
     done
 }
 

@@ -381,13 +381,14 @@ jobs:
           retention-days: 3
 
   # ------------------------------------------------------------------
-  # 3b. One node in a VM (L3 of ADR-0012) — report only
+  # 3b. One node in a VM (L3 of ADR-0012) — gates the release of a tag
   # ------------------------------------------------------------------
   # When the ISOs were built (a tag, or a dispatch with build_iso) for a
   # version that releases.yaml lists: the bootstrap ISO installed fresh on
   # one amd64 node, and hops to it from the previous release and from
-  # minFrom (vm-test.yaml). Report only: the release job does not need it
-  # yet. It gates the release once it is stable.
+  # minFrom (vm-test.yaml). On a tag the release job needs it: a red VM test
+  # stops the release (rerun its failed jobs for a flake). On a dispatch it
+  # reports.
   vm-test:
     needs: [version, push-manifest, build-iso]
     if: needs.build-iso.result == 'success' && startsWith(needs.version.outputs.version, 'v')
@@ -404,7 +405,8 @@ jobs:
   # 4. Create GitHub Release — only on tags
   # ------------------------------------------------------------------
   release:
-    needs: [version, build-image, build-iso, release-pins]
+    # A tag is released only once its node passed the VM test (ADR-0012).
+    needs: [version, build-image, build-iso, release-pins, vm-test]
     if: needs.version.outputs.is_tag == 'true'
     runs-on: ubuntu-latest
     permissions:
