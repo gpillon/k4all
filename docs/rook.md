@@ -32,7 +32,10 @@ entry from the ConfigMap lets k4all create it again.
 What k4all keeps of a CephCluster it created:
 
 - its Ceph image (`spec.cephVersion.image`), so Ceph follows the release;
-- with monitoring on, `spec.monitoring.enabled` and `spec.labels.monitoring`.
+- with monitoring on, `spec.monitoring.enabled` and `spec.labels.monitoring`;
+- from v2.7.4 (k4all-operator v0.7.2), when every pool has one copy,
+  `spec.continueUpgradeAfterChecksEvenIfNotHealthy: true`: see
+  [Pools of one copy](#pools-of-one-copy).
 
 Cairn shows these as k4all's. A CephCluster that existed before keeps its
 own image and settings.
@@ -146,6 +149,47 @@ disk loses data.
 - **`POOL_NO_REDUNDANCY`** stays on a pool of size 1. Both warnings let
   upgrades through on a cluster k4all created with `smallCluster: Allow`
   (see [Before you upgrade](upgrades.md#before-you-upgrade-from-v272)).
+
+### Pools of one copy
+
+Before Rook updates an OSD (a Rook or a Ceph upgrade changes its
+Deployment), it asks Ceph whether the OSD is ok-to-stop, from 3 OSDs up, at
+every reconcile of the CephCluster. On pools of one copy, a single node with
+`smallCluster: Allow`, no OSD ever is: each holds the only copy of its PGs.
+The CephCluster then stays Progressing ("Configuring Ceph OSDs"),
+`RookReady` stays False, and later changes to the CephCluster are not
+applied (k4all-operator#125).
+
+From v2.7.4 (k4all-operator v0.7.2), when every pool in `rook-ceph` has one
+copy, k4all sets `spec.continueUpgradeAfterChecksEvenIfNotHealthy: true` on
+a CephCluster it created:
+
+- It is applied as `k4all-operator`, as the Ceph image is, at every
+  reconcile: a CephCluster created before v2.7.4 gets it at its next sync.
+- Every pool counts: the CephBlockPools, the CephFilesystems' metadata and
+  data pools, and the pools of CephObjectStores and CephObjectZones, as they
+  are now. Pools made with the `ceph` CLI are not seen.
+- Once a pool has more than one copy, or is erasure-coded, or no pool is
+  left, k4all leaves the field out, and it goes back to `false`. A `true` you
+  set by hand before k4all set it stays.
+- A CephCluster k4all found (`found` in `k4all-rook-seeds`) is never
+  touched.
+
+With it, Rook updates an OSD that is not ok-to-stop anyway, one at a time,
+and only when its Deployment changes: while it restarts, the volumes with
+data on it wait, as at a reboot of the node. Rook also no longer stops at a
+failed ok-to-stop of a mgr, an MDS or an RGW, or at an unhealthy
+filesystem.
+
+**Set it by hand** when pools of one copy sit beside pools of more copies
+(or erasure-coded ones): k4all then sets nothing, and the OSDs stall as
+above. Rook's operator log says "OSD N is not ok-to-stop. will try updating
+it again later".
+
+```sh
+kubectl -n rook-ceph patch cephcluster rook-ceph --type merge \
+  -p '{"spec":{"continueUpgradeAfterChecksEvenIfNotHealthy":true}}'
+```
 
 ## The Ceph CSI image for older CPUs
 
