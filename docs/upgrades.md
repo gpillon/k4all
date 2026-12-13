@@ -1787,6 +1787,31 @@ reached by rollback. The next hop's image keeps the kernel arguments.
   get their CNI's missing ports when the CNI rewrites its configuration, at
   the hop's reboot (for example 8472/udp on a Cilium node installed before
   v2.6.4).
+- From v2.7.4 `k4all-cni-firewalld` also puts the CNI's interfaces in
+  firewalld's default zone, runtime and permanent: Calico's `cali+`,
+  `vxlan.calico`, `vxlan-v6.calico`, `tunl0`, `wireguard.cali` and
+  `wg-v6.cali`, Cilium's `lxc+` and `cilium_+`, Flannel's `cni0` and
+  `flannel+`. Up to v2.7.3, with firewalld on, firewalld rejected every new
+  connection to a pod that was not DNATed on the pod's node (#224). On a
+  cluster of several nodes, pods on different nodes could not talk, by pod
+  IP or through a Service; the pods of a node without coredns had no DNS;
+  Rook stayed at "Configuring Ceph Mons". A single node was not hit. The
+  default zone is where firewalld already put these interfaces, so what pods
+  may reach on the host does not change. The zone's forwarding
+  (`forward: yes`, firewalld's default) now accepts the traffic between the
+  pods, the CNI's tunnels and the node's NIC, so the node's NIC must be in
+  that zone, as it is after an install. An interface you put in another zone
+  stays there. A default zone without forwarding is reported in the unit's
+  log, not changed. Existing nodes get the interfaces at the hop's reboot. To
+  fix a Calico node of an earlier release by hand:
+
+  ```bash
+  zone=$(sudo firewall-cmd --get-default-zone)
+  for i in cali+ vxlan.calico; do
+    sudo firewall-cmd --permanent --zone="$zone" --add-interface="$i"
+    sudo firewall-cmd --zone="$zone" --add-interface="$i"
+  done
+  ```
 - Clusters installed from v2.6.5 accept 250 pods per node (`maxPods` in
   `kube-system/kubelet-config`; the kubelet's default is 110). Existing
   clusters keep their `kubelet-config`. To raise the limit on one, add

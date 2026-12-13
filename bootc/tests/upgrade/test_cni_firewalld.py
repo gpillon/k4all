@@ -1,5 +1,6 @@
 """firewalld and the CNI (issue #63): the ports of the CNI that runs on the
-node, not the CNI an installer guessed.
+node, not the CNI an installer guessed; and the CNI's interfaces in the
+default zone, so that firewalld forwards the pods' traffic (issue #224).
 
 The functions of k4all-utils and k4all-cni-firewalld run for real in bash,
 on a fake root, with fake `systemctl` and `firewall-cmd` that keep the
@@ -47,15 +48,34 @@ FAKE_SYSTEMCTL = """\
     [ -f "$FW/running" ]
     """
 
-# Ports in $FW/permanent and $FW/runtime, one per line; calls in $FW/calls.
+# Ports in $FW/permanent and $FW/runtime, one per line; the interfaces of
+# the zones in $FW/permanent.zones and $FW/runtime.zones ("zone interface"
+# per line); "store zone" per line in $FW/no-forward for a zone that does
+# not forward; the default zone in $FW/default-zone; calls in $FW/calls.
+# Exit codes and messages as firewalld 2.5's.
 FAKE_FIREWALL_CMD = """\
     echo "firewall-cmd $*" >> "$FW/calls"
     store="$FW/runtime"
     [ "$1" = --permanent ] && { store="$FW/permanent"; shift; }
-    touch "$store"
+    zone=$(cat "$FW/default-zone")
+    case "$1" in --zone=*) zone="${1#--zone=}"; shift ;; esac
+    touch "$store" "$store.zones" "$FW/no-forward"
     case "$1" in
+      --get-default-zone)
+        [ "$store" = "$FW/runtime" ] || { echo "Can't use stand-alone options" >&2; exit 2; }
+        echo "$zone" ;;
       --query-port=*) grep -qx "${1#--query-port=}" "$store" ;;
       --add-port=*) echo "${1#--add-port=}" >> "$store" ;;
+      --query-forward) ! grep -qx "${store##*/} $zone" "$FW/no-forward" ;;
+      --query-interface=*) grep -qx "$zone ${1#*=}" "$store.zones" ;;
+      --get-zone-of-interface=*)
+        bound=$(awk -v i="${1#*=}" '$2 == i {print $1}' "$store.zones")
+        [ -n "$bound" ] || { echo "no zone"; exit 2; }
+        echo "$bound" ;;
+      --add-interface=*)
+        bound=$(awk -v i="${1#*=}" '$2 == i {print $1}' "$store.zones")
+        [ -z "$bound" ] || { echo "Error: ZONE_CONFLICT: '${1#*=}' already bound to '$bound'" >&2; exit 18; }
+        echo "$zone ${1#*=}" >> "$store.zones" ;;
       *) echo "unexpected: $*" >&2; exit 2 ;;
     esac
     """
@@ -82,11 +102,22 @@ class Node:
     def cni(self, name, conf):
         (self.net_d / name).write_text(json.dumps(conf, indent=2))
 
-    def firewalld(self, running=True, permanent=(), runtime=()):
+    def firewalld(self, running=True, permanent=(), runtime=(), default_zone="public",
+                  zones=(("public", "ens18"),), runtime_zones=None, no_forward=()):
+        """A firewall with these ports; `zones` binds interfaces in both
+        stores, `runtime_zones` (when given) in the running firewall only;
+        `no_forward` lists the (store, zone) pairs that do not forward."""
         if running:
             (self.fw / "running").write_text("")
         (self.fw / "permanent").write_text("".join(p + "\n" for p in permanent))
         (self.fw / "runtime").write_text("".join(p + "\n" for p in runtime))
+        (self.fw / "default-zone").write_text(default_zone + "\n")
+        bindings = {"permanent": zones,
+                    "runtime": zones if runtime_zones is None else runtime_zones}
+        for store, pairs in bindings.items():
+            (self.fw / (store + ".zones")).write_text(
+                "".join("%s %s\n" % pair for pair in pairs))
+        (self.fw / "no-forward").write_text("".join("%s %s\n" % pair for pair in no_forward))
 
     def env(self):
         return dict(os.environ, K4ALL_ROOT=str(self.root), FW=str(self.fw),
@@ -105,6 +136,12 @@ class Node:
         path = self.fw / store
         return path.read_text().split() if path.exists() else []
 
+    def zones(self, store):
+        """The (zone, interface) bindings of a store, in their order."""
+        path = self.fw / (store + ".zones")
+        lines = path.read_text().splitlines() if path.exists() else []
+        return [tuple(line.split()) for line in lines]
+
     def calls(self):
         path = self.fw / "calls"
         return path.read_text().splitlines() if path.exists() else []
@@ -117,6 +154,10 @@ def node(tmp_path):
 
 def ports(node, cni):
     return node.utils("cni_firewalld_ports %s" % cni).stdout.split()
+
+
+def interfaces(node, cni):
+    return node.utils("cni_firewalld_interfaces %s" % cni).stdout.split()
 
 
 # --- the ports and the CNI on the node --------------------------------------
@@ -134,6 +175,26 @@ def test_every_port_is_valid_firewalld_syntax(node):
     for cni in ("calico", "cilium", "flannel"):
         for port in ports(node, cni):
             assert re.fullmatch(r"\d+(-\d+)?/(tcp|udp)", port), port
+
+
+def test_each_cni_has_its_interfaces(node):
+    """#224: the pods' veths and the CNI's tunnels of each CNI k4all knows."""
+    calico = interfaces(node, "calico")
+    for iface in ("cali+", "vxlan.calico", "vxlan-v6.calico", "tunl0",
+                  "wireguard.cali", "wg-v6.cali"):
+        assert iface in calico
+    assert interfaces(node, "cilium") == ["lxc+", "cilium_+"]
+    assert interfaces(node, "flannel") == ["cni0", "flannel+"]
+    assert interfaces(node, "weave") == []
+
+
+def test_every_interface_is_a_valid_name_without_a_broad_pattern(node):
+    for cni in ("calico", "cilium", "flannel"):
+        for iface in interfaces(node, cni):
+            # Linux names are at most 15 bytes; firewalld's + only at the end.
+            assert re.fullmatch(r"[A-Za-z0-9_.-]{1,15}\+?", iface), iface
+            # A pattern names the CNI: never every veth, bridge or tunnel.
+            assert iface.rstrip("+") not in ("veth", "vxlan", "br", "eth", "en", ""), iface
 
 
 @pytest.mark.parametrize("files,expected", [
@@ -166,6 +227,10 @@ def test_a_cilium_worker_gets_the_cilium_ports(node):
     assert set(want) <= set(node.ports("runtime"))
     assert node.ports("permanent").count("4240/tcp") == 1, "an open port is left as it is"
     assert "179/tcp" not in node.ports("permanent"), "no Calico port on a Cilium node"
+    for store in ("permanent", "runtime"):
+        assert ("public", "lxc+") in node.zones(store)
+        assert ("public", "cilium_+") in node.zones(store)
+        assert ("public", "cali+") not in node.zones(store), "no Calico interface on a Cilium node"
     assert not [c for c in node.calls() if "--reload" in c], "no reload on a running node"
 
 
@@ -173,11 +238,13 @@ def test_a_second_run_changes_nothing(node):
     node.cni("10-calico.conflist", CALICO)
     node.firewalld()
     assert node.script().returncode == 0
-    before = (node.ports("permanent"), node.ports("runtime"))
+    before = [(node.ports(s), node.zones(s)) for s in ("permanent", "runtime")]
     (node.fw / "calls").unlink()
-    assert node.script().returncode == 0
-    assert (node.ports("permanent"), node.ports("runtime")) == before
-    assert not [c for c in node.calls() if "--add-port" in c]
+    proc = node.script()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert [(node.ports(s), node.zones(s)) for s in ("permanent", "runtime")] == before
+    assert not [c for c in node.calls() if "--add-" in c]
+    assert "firewalld:" not in proc.stdout + proc.stderr
 
 
 def test_without_firewalld_nothing_is_touched(node):
@@ -195,6 +262,93 @@ def test_before_the_cni_nothing_is_opened(node):
     proc = node.script()
     assert proc.returncode == 0, proc.stderr
     assert node.calls() == []
+
+
+# --- forwarding the pods' traffic (#224) ------------------------------------
+
+CALICO_INTERFACES = ["cali+", "vxlan.calico", "vxlan-v6.calico", "tunl0",
+                     "wireguard.cali", "wg-v6.cali"]
+
+
+def test_a_calico_node_lets_firewalld_forward_pod_traffic(node):
+    """#224: firewalld's forward hook rejected a new connection that leaves
+    on cali* or vxlan.calico (interfaces of no zone): no pod traffic between
+    nodes. The CNI's interfaces go into the default zone, the zone of the
+    node's NIC, whose forwarding then accepts them."""
+    node.cni("10-calico.conflist", CALICO)
+    node.firewalld()
+    proc = node.script()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    for store in ("permanent", "runtime"):
+        zones = node.zones(store)
+        for iface in CALICO_INTERFACES:
+            assert ("public", iface) in zones, (store, iface)
+        assert ("public", "ens18") in zones, "the NIC stays in its zone"
+        assert len(zones) == 1 + len(CALICO_INTERFACES), zones
+    assert "firewalld: cali+ in zone public (permanent)" in proc.stdout
+    assert "firewalld: cali+ in zone public\n" in proc.stdout
+    calls = node.calls()
+    assert not [c for c in calls if "--reload" in c], "no reload on a running node"
+    assert not [c for c in calls if re.search(r"--(remove|change)-|--add-forward|--set-", c)], calls
+
+
+def test_the_interfaces_go_into_the_default_zone(node):
+    """The zone where an interface of no zone already is: what pods may
+    reach on the host stays as it was, and the zone of k4all's ports."""
+    node.cni("10-flannel.conflist", FLANNEL)
+    node.firewalld(default_zone="internal", zones=[("internal", "ens18")])
+    proc = node.script()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    for store in ("permanent", "runtime"):
+        assert node.zones(store) == [("internal", "ens18"), ("internal", "cni0"),
+                                     ("internal", "flannel+")]
+
+
+def test_an_interface_an_admin_put_in_another_zone_stays_there(node):
+    node.cni("10-calico.conflist", CALICO)
+    node.firewalld(zones=[("public", "ens18"), ("trusted", "cali+")],
+                   runtime_zones=[("public", "ens18")])
+    proc = node.script()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    permanent = node.zones("permanent")
+    assert ("trusted", "cali+") in permanent and ("public", "cali+") not in permanent
+    assert ("public", "vxlan.calico") in permanent, "the others still go in"
+    assert ("public", "cali+") in node.zones("runtime")
+    assert "cali+ is in zone trusted in the permanent configuration: left there" in proc.stderr
+
+
+def test_a_zone_that_does_not_forward_is_reported_not_changed(node):
+    """Turning forwarding on would let more than the pods' traffic through
+    (between every interface of the zone): k4all says so and leaves it."""
+    node.cni("10-calico.conflist", CALICO)
+    node.firewalld(no_forward=[("permanent", "public"), ("runtime", "public")])
+    proc = node.script()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "zone public does not forward in the permanent configuration" in proc.stderr
+    assert "zone public does not forward in the running firewall" in proc.stderr
+    assert "(firewall-cmd --permanent --zone=public --add-forward)" in proc.stderr
+    assert "(firewall-cmd --zone=public --add-forward)" in proc.stderr
+    assert not [c for c in node.calls() if "--add-forward" in c]
+    assert ("public", "cali+") in node.zones("runtime")
+
+
+def test_during_a_cni_switch_both_cnis_get_their_interfaces(node):
+    node.cni("05-cilium.conflist", CILIUM)
+    node.cni("10-calico.conflist", CALICO)
+    node.firewalld()
+    proc = node.script()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    zones = node.zones("runtime")
+    for iface in CALICO_INTERFACES + ["lxc+", "cilium_+"]:
+        assert ("public", iface) in zones, iface
+
+
+def test_without_firewalld_no_interface_is_touched(node):
+    node.cni("10-calico.conflist", CALICO)
+    node.firewalld(running=False)
+    assert node.script().returncode == 0
+    assert node.calls() == []
+    assert node.zones("runtime") == [("public", "ens18")]
 
 
 # --- where it runs -----------------------------------------------------------

@@ -1,5 +1,5 @@
 [Unit]
-Description=K4All - Watch the CNI configuration for its firewalld ports
+Description=K4All - Watch the CNI configuration for its firewalld ports and interfaces
 Documentation=https://github.com/gpillon/k4all
 
 # A CNI's pod (re)writes its configuration here when it starts on the node:

@@ -49,7 +49,7 @@ Add the following to your kickstart file:
 | `--ha` | none, keepalived, kubevip | none | High availability type |
 | `--virt` | flag | off | Enable KubeVirt virtualization |
 | `--argocd` | flag | off | Enable ArgoCD GitOps |
-| `--firewalld` | flag | off | Enable firewalld (the CNI's ports open once the CNI runs on the node: `k4all-cni-firewalld`) |
+| `--firewalld` | flag | off | Enable firewalld (the CNI's ports open, and its interfaces go in the default zone, once the CNI runs on the node: `k4all-cni-firewalld`) |
 
 The JSON body allows fine-grained configuration that will be merged with defaults.
 It takes every field of the ClusterConfig of the k4all-operator the release
