@@ -1795,8 +1795,9 @@ reached by rollback. The next hop's image keeps the kernel arguments.
   connection to a pod that was not DNATed on the pod's node (#224). On a
   cluster of several nodes, pods on different nodes could not talk, by pod
   IP or through a Service; the pods of a node without coredns had no DNS;
-  Rook stayed at "Configuring Ceph Mons". A single node was not hit. The
-  default zone is where firewalld already put these interfaces, so what pods
+  Rook stayed at "Configuring Ceph Mons". A single node was not hit. This
+  was seen with Calico, k4all's default CNI, and not confirmed with Cilium.
+  The default zone is where firewalld already put these interfaces, so what pods
   may reach on the host does not change. The zone's forwarding
   (`forward: yes`, firewalld's default) now accepts the traffic between the
   pods, the CNI's tunnels and the node's NIC, so the node's NIC must be in
