@@ -3,6 +3,7 @@
 import http.server
 import importlib.machinery
 import importlib.util
+import types
 import json
 import os
 import stat
@@ -669,6 +670,20 @@ def test_an_image_without_both_architectures_fails(manifest, message):
     lookup = lookup_for(pins_of(pin_manifest()))
     lookup.images[PLUGIN] = manifest
     assert problems_of(pin_manifest(), lookup) == [message]
+
+
+def test_an_amd64_only_image_needs_amd64_alone():
+    # KubeVirt's Velero plugin: one amd64 image upstream, listed with why
+    image = "quay.io/kubevirt/kubevirt-velero-plugin:v0.9.1"
+    assert "quay.io/kubevirt/kubevirt-velero-plugin" in checks.AMD64_ONLY
+    pin = checks.Pin("image", image, "velero.values.initContainers[1].image", None, None)
+    single = {"mediaType": "application/vnd.oci.image.manifest.v1+json", "config": {}}
+    lookup = types.SimpleNamespace(image=lambda ref: single)
+    assert checks.pin_problems(pin, lookup) == []
+    lookup = types.SimpleNamespace(image=lambda ref: platform_index("amd64"))
+    assert checks.pin_problems(pin, lookup) == []
+    lookup = types.SimpleNamespace(image=lambda ref: platform_index("arm64"))
+    assert checks.pin_problems(pin, lookup) == ["%s has no linux/amd64 image" % image]
 
 
 def test_an_arm64_variant_and_attestations_do_not_matter():
