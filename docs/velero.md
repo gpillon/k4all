@@ -142,7 +142,10 @@ k4all nodes run SELinux enforcing. What Velero needs for it, k4all sets:
   `privileged`).
 
 A snapshot copy runs in a pod of its own that mounts a volume made from the
-snapshot; it runs as root, and is not privileged.
+snapshot; it runs as root, and is not privileged. For `ceph-cephfs` that
+volume is read-only (`backupPVC` in the node agent's ConfigMap): ceph-csi
+then serves the snapshot as it is instead of cloning the whole volume, and
+the pod, which cannot relabel a read-only volume, runs as `spc_t`.
 
 ## Cellar
 
@@ -181,6 +184,8 @@ The ClusterConfig's condition `VeleroReady` says whether Velero can back up:
 | `InstallFailed` | False | Velero's install or upgrade failed; the message says why. k4all-operator tries again, waiting longer each time |
 | `NotManaged` | False | the release's `velero` component is `Unmanaged` or `Removed`: k4all neither installs nor checks it |
 | `NotInRelease` | False | the cluster's release does not list Velero: upgrade the cluster |
+| `UninstallRefused` | False | Velero is turned off but stays installed while a backup or a restore runs; the message says what runs |
+| `VeleroUninstalling` | False | Velero is turned off and its uninstall waits for another component, or failed and is tried again |
 | `CheckFailed` | Unknown | k4all could not read Velero's objects |
 
 ```bash
@@ -195,3 +200,30 @@ on the Backups page says so, and Velero goes once it has ended. Cellar goes
 with it. Velero's CRDs stay, with what Cellar made in the namespace `velero`
 (storage locations, schedules, backups), and every backup in the storage
 locations stays. Turned on again, Velero finds them.
+
+The refusal shows on the Backups page and in `VeleroReady` about a minute
+after the switch: the operator first applies the other components again.
+
+## Good to know
+
+- **A snapshot is crash-consistent**: it holds what the disk held at that
+  moment, as after a power cut. Data an app had not written to disk yet is
+  missing. For databases, use their own dumps or Velero hooks that flush
+  first (Cellar sets them); for VMs, the guest agent freezes the file
+  systems.
+- **A restore writes as fast as the disk allows.** On a small host where
+  etcd shares the disk with the volumes, a big restore can slow etcd down
+  enough for the controllers to restart. Restore outside busy hours, or
+  limit the data mover pods in Cellar (Data movement, Node agent settings,
+  `podResources`).
+- **A TopoLVM snapshot restores only on its node.** Snapshot only keeps the
+  data in the node's volume group, so the restored volume is made there,
+  and a pod that cannot run on that node stays Pending. Snapshot and copy
+  restores anywhere.
+- **With CloudNativePG installed, `kubectl get backup` lists CNPG's
+  backups.** Write `kubectl get backups.velero.io -n velero`.
+- **`kubectl exec deploy/velero` may land in a node agent pod** (the chart's
+  selector matches both). Pick the server by its label:
+  `kubectl -n velero exec $(kubectl -n velero get pod -l name=velero -o name) -c velero -- /velero backup get`.
+- **The data mover's cache** lives under the node's `/var` and is given
+  back to thin or copy-on-write disks only by the weekly fstrim.
