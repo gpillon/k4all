@@ -175,6 +175,8 @@ describe('VeleroReady in words', () => {
       ['False', 'NotManaged', 'info'],
       ['False', 'NotInRelease', 'warning'],
       ['Unknown', 'CheckFailed', 'warning'],
+      ['False', 'UninstallRefused', 'warning'],
+      ['False', 'VeleroUninstalling', 'info'],
     ];
     for (const [status, reason, severity] of cases) {
       const view = veleroReadyView(cond(status, reason))!;

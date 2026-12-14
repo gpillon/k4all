@@ -319,6 +319,17 @@ export function veleroReadyView(cond: Condition | undefined): ConditionView | nu
         severity: 'warning',
         message,
       };
+    case 'UninstallRefused':
+      return {
+        title: 'Velero stays installed while a backup or a restore runs',
+        severity: 'warning',
+        message,
+        hint:
+          'It goes once they have ended. To turn Velero off sooner, delete them in Cellar, and pause ' +
+          'the schedules there so that no new backup starts.',
+      };
+    case 'VeleroUninstalling':
+      return { title: 'Velero is being uninstalled', severity: 'info', message };
   }
   return {
     title: `Velero: ${cond.reason || cond.status}`,
