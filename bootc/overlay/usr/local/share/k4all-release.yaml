@@ -323,8 +323,9 @@ spec:
     # clones, ceph-rbd's VolumeSnapshotClass. TopoLVM's controller already
     # runs the csi-snapshotter sidecar, which picks the API up when it
     # appears. Gate "snapshots": on with virt or rook (the operator of k4all
-    # v2.7.0; an older one does not know the gate and installs nothing), and
-    # with nfs (the operator of k4all v2.7.2).
+    # v2.7.0; an older one does not know the gate and installs nothing), with
+    # nfs (the operator of k4all v2.7.2), and with velero (the operator that
+    # brings features.velero): Velero's backups start from CSI snapshots.
     # CRDs and RBAC are upstream's files at the tag. The Deployment is
     # inline: a tag's setup file runs an older image (v8.7.0's and v8.7.1's
     # run v8.6.0), so bump its image together with version.
@@ -567,6 +568,202 @@ spec:
         - cilium
       custom: {}
 
+    # --- Backups ---
+    # Velero, optional: features.velero in the ClusterConfig (gate velero:
+    # the k4all-operator that brings features.velero; v0.7.2 and older do not
+    # know the gate and skip the component). Velero 1.19 is the only minor
+    # tested on Kubernetes 1.36 and 1.37; it upgrades one minor at a time.
+    # The chart installs Velero itself, its CRDs and RBAC, and the plugins as
+    # initContainers: the AWS object store plugin (any S3 store: Ceph RGW,
+    # MinIO, AWS; 1.15 is its line for Velero 1.19) and KubeVirt's (a VM with
+    # its disks, DataVolumes and launcher pod; the guest freeze is KubeVirt's
+    # own backup hook on the launcher pod). It creates no
+    # BackupStorageLocation, no VolumeSnapshotLocation, no Schedule and no
+    # credentials Secret: Cellar, Velero's console (below), owns every Velero
+    # object and the ConfigMaps Velero reads, and Helm would put back what
+    # Cellar changes (ADR-0014). Velero starts without a location and waits
+    # for one.
+    # The operator's velero hook adds what depends on the ClusterConfig:
+    # - the node agent (deployNodeAgent from features.velero.nodeAgent,
+    #   absent = on), privileged: under SELinux a file copy reads
+    #   /var/lib/kubelet/pods, which an unprivileged pod may not; and the
+    #   namespace's PodSecurity label privileged for it;
+    # - without virt, it drops the kubevirt-velero-plugin initContainer, by
+    #   name;
+    # - the server flags of features.velero.defaults: the volume method
+    #   (--default-snapshot-move-data or --default-volumes-to-fs-backup) and
+    #   --default-backup-ttl;
+    # - --node-agent-configmap=velero-node-agent and
+    #   --repo-maintenance-job-configmap=velero-repo-maintenance, and the two
+    #   ConfigMaps, seeded once (create-only) and then Cellar's;
+    # - the VeleroReady condition, and an uninstall refused while a backup or
+    #   restore runs.
+    # The operator's topolvm hook makes the VolumeSnapshotClass
+    # topolvm-provisioner-snapshot once the snapshot API is served (k4all#134),
+    # with Velero's label: without it TopoLVM volumes cannot be snapshotted.
+    # Turned off, Helm removes Velero; the CRDs stay (cleanUpCRDs false), and
+    # so do the objects in the namespace and the backups in the storage
+    # locations.
+    velero:
+      type: helm
+      version: "12.2.5"
+      repo: "https://vmware-tanzu.github.io/helm-charts"
+      chart: velero
+      namespace: velero
+      values:
+        # Chart 12.2.5 deploys Velero 1.18.2, tested on Kubernetes 1.33-1.35
+        # only. Chart 13.0.0, for Velero 1.19, is not released yet (open
+        # pull request vmware-tanzu/helm-charts#761: only Chart.yaml, the
+        # CRDs and values change), so this runs 1.19.0 on chart 12.2.5. The
+        # chart's crds/ are 1.18's, but its upgradeCRDs Job applies the CRDs
+        # of the image it runs (velero install --crds-only --apply). Re-pin to
+        # chart 13.0.0 before the release. The repository is here too, so
+        # the release checks read the whole image, not only a tag.
+        image:
+          repository: docker.io/velero/velero
+          tag: v1.19.0
+        # A small cluster runs few backups at once; upstream's velero
+        # install asks 500m and 128Mi, with a 512Mi limit.
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            memory: 512Mi
+        # Each plugin image copies its binary to the volume plugins at
+        # /target (its own entrypoint), where Velero loads it. Never add the
+        # old CSI plugin: it is in Velero since 1.14 and would register
+        # twice. Not root, no capabilities, read-only image: the AWS image
+        # runs as 65532, KubeVirt's as nobody (65534 in its Alpine base, a
+        # name the kubelet cannot check, hence the number). The binaries are
+        # about 100 MB, and the copy's page cache counts against the limit.
+        # quay.io/kubevirt/kubevirt-velero-plugin is published for amd64
+        # only (v0.9.1, built against Velero 1.18 and KubeVirt 1.7): to test
+        # on Velero 1.19 and KubeVirt 1.9.
+        initContainers:
+          - name: velero-plugin-for-aws
+            image: docker.io/velero/velero-plugin-for-aws:v1.15.0
+            imagePullPolicy: IfNotPresent
+            resources:
+              requests:
+                cpu: 10m
+                memory: 16Mi
+              limits:
+                memory: 128Mi
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 65532
+              runAsGroup: 65532
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                  - ALL
+              seccompProfile:
+                type: RuntimeDefault
+            volumeMounts:
+              - name: plugins
+                mountPath: /target
+          - name: kubevirt-velero-plugin
+            image: quay.io/kubevirt/kubevirt-velero-plugin:v0.9.1
+            imagePullPolicy: IfNotPresent
+            resources:
+              requests:
+                cpu: 10m
+                memory: 16Mi
+              limits:
+                memory: 128Mi
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 65534
+              runAsGroup: 65534
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                  - ALL
+              seccompProfile:
+                type: RuntimeDefault
+            volumeMounts:
+              - name: plugins
+                mountPath: /target
+        # The Job runs the Velero image (no kubectl image) before each
+        # install and upgrade. cleanUpCRDs off: the CRDs, and with them every
+        # backup, schedule and location, stay when Velero is removed.
+        upgradeCRDs: true
+        upgradeJobResources:
+          requests:
+            cpu: 10m
+            memory: 64Mi
+          limits:
+            memory: 256Mi
+        cleanUpCRDs: false
+        configuration:
+          # No location: Cellar creates them. Both lists empty, and both
+          # switches below off, so no location with an empty provider renders
+          # (the chart's defaults are one of each).
+          backupStorageLocation: []
+          volumeSnapshotLocation: []
+          uploaderType: kopia
+          # CSI snapshots are built in, but skipped without this flag.
+          features: EnableCSI
+          # The chart would make the ConfigMap velero-repo-maintenance and
+          # own it, so Helm would put back what Cellar changes there: the
+          # hook seeds it instead and passes the flag. null deletes the
+          # chart's default; the hook sets it again, in case a write of the
+          # ReleaseManifest dropped the null.
+          repositoryMaintenanceJob:
+            repositoryConfigData:
+              global: null
+        # Credentials are per storage location (spec.credential), in Secrets
+        # Cellar writes: no cloud-credentials Secret, no AWS file env.
+        credentials:
+          useSecret: false
+        backupsEnabled: false
+        snapshotsEnabled: false
+        # Metrics on Velero's port 8085; k4all ships no Prometheus, so no
+        # ServiceMonitor, PodMonitor or PrometheusRule.
+        metrics:
+          enabled: true
+          serviceMonitor:
+            enabled: false
+          nodeAgentPodMonitor:
+            enabled: false
+          prometheusRule:
+            enabled: false
+        # Since Velero 1.17 each data movement and file copy runs in a pod of
+        # its own (its resources: the node agent's ConfigMap): the agent
+        # itself only runs controllers.
+        nodeAgent:
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+        schedules: {}
+      featureGate: velero
+      dependsOn:
+        - calico
+        - cilium
+        - snapshot-controller
+      custom: {}
+
+    # Cellar's cluster objects (roles cellar-viewer, cellar-operator,
+    # cellar-admin), from the GitHub Release of the plugin Headlamp runs
+    # (same tag as cellar-plugin in headlamp below, with a "v"). Cellar is
+    # Velero's console: this component and Cellar's plugin come with
+    # features.velero.enabled. dependsOn: turning Velero off uninstalls the
+    # console first. v0.1.0: Cellar's first release, not published yet.
+    cellar:
+      type: manifest
+      version: "v0.1.0"
+      source: "https://github.com/kalik1/cellar/releases/download/{{ version }}/cellar-cluster.yaml"
+      featureGate: velero
+      dependsOn:
+        - velero
+      custom: {}
+
     # --- Certificates ---
     cert-manager:
       type: helm
@@ -622,22 +819,28 @@ spec:
             traefik.ingress.kubernetes.io/router.middlewares: traefik-redirect-https@kubernetescrd
         # The Headlamp plugins, pinned like every component: the k4all
         # addon (headlamp-plugin/ in this repo), Hangar, the console of
-        # KubeVirt (github.com/kalik1/hangar), and Cairn, the console of
-        # Rook/Ceph (github.com/kalik1/cairn). For each, an initContainer
+        # KubeVirt (github.com/kalik1/hangar), Cairn, the console of
+        # Rook/Ceph (github.com/kalik1/cairn), and Cellar, the console of
+        # Velero (github.com/kalik1/cellar). For each, an initContainer
         # copies the plugin from its image into an emptyDir mounted
         # read-only at <pluginsDir>/<name>-headlamp-plugin, so pluginsDir
         # stays usable for other plugins. A new plugin tag changes the pod
         # template: the operator re-applies headlamp and the new pod starts
         # with the new plugin. The operator's headlamp hook finds the
         # entries by name: it leaves out hangar-plugin without
-        # features.virt and cairn-plugin without Rook, and merges the
+        # features.virt, cairn-plugin without Rook and cellar-plugin without
+        # Velero, and merges the
         # entries of componentOverrides.headlamp with these by name
         # (volumeMounts by mountPath) instead of Helm's list replace. An
         # override entry with one of these names replaces it, unless it
         # runs another tag of the same image (a copy made for an older
         # release): k4all's pin stays. The hangar, hangar-node-agent,
-        # hangar-guest-bridge and cairn components below are the same
+        # hangar-guest-bridge, cairn and cellar components are the same
         # releases' cluster objects: bump their version with these tags.
+        # cellar-plugin is gated only by the k4all-operator that brings
+        # features.velero: v0.7.2 and older do not know its name and give it
+        # to Headlamp on every cluster. Release it only with that operator
+        # (the manifest sync applies the operator first, ADR-0005).
         # k4all v2.7.2: the k4all addon 0.3.0 (Before you upgrade, NFS, the
         # Rook settings, the guest bridge switch), Hangar 0.2.0 (the Guest
         # and Files tabs, published ports, the console resize) and Cairn
@@ -648,6 +851,7 @@ spec:
         # desktop client (IronRDP, about 5 MB), so its emptyDir takes 32Mi.
         # k4all v2.7.4: the k4all addon 0.3.2 (the Upgrades page's "Latest
         # hop" reads "running for" only for a node that drains or upgrades).
+        # Velero: Cellar 0.1.0, not published yet.
         initContainers:
           - name: k4all-plugin
             image: ghcr.io/gpillon/k4all-headlamp-plugin:0.3.2
@@ -730,6 +934,33 @@ spec:
             volumeMounts:
               - name: cairn-plugin
                 mountPath: /cairn-plugin
+          - name: cellar-plugin
+            image: ghcr.io/kalik1/cellar-headlamp-plugin:0.1.0
+            imagePullPolicy: IfNotPresent
+            command:
+              - sh
+              - -c
+              - cp -R /plugins/cellar-headlamp-plugin/. /cellar-plugin/
+            resources:
+              requests:
+                cpu: 10m
+                memory: 16Mi
+              limits:
+                memory: 32Mi
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 100
+              runAsGroup: 101
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                  - ALL
+              seccompProfile:
+                type: RuntimeDefault
+            volumeMounts:
+              - name: cellar-plugin
+                mountPath: /cellar-plugin
         volumes:
           - name: k4all-plugin
             emptyDir:
@@ -738,6 +969,9 @@ spec:
             emptyDir:
               sizeLimit: 32Mi
           - name: cairn-plugin
+            emptyDir:
+              sizeLimit: 16Mi
+          - name: cellar-plugin
             emptyDir:
               sizeLimit: 16Mi
         volumeMounts:
@@ -749,6 +983,9 @@ spec:
             readOnly: true
           - name: cairn-plugin
             mountPath: /headlamp/plugins/cairn-headlamp-plugin
+            readOnly: true
+          - name: cellar-plugin
+            mountPath: /headlamp/plugins/cellar-headlamp-plugin
             readOnly: true
       # traefik: its Middleware traefik/redirect-https exists by the time
       # the headlamp hook writes the dashboard route.
