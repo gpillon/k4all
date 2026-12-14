@@ -155,6 +155,14 @@ release as its roles:
 | `cellar-operator` | also back up now, restore, delete a backup |
 | `cellar-admin` | also add and change storage locations and their credentials, schedules, policies, the node agent's settings, and mark snapshot classes for Velero |
 
+Bind `cellar-viewer` and `cellar-operator` with a ClusterRoleBinding, and
+also bind `cellar-viewer-velero-ns` with a RoleBinding in the namespace
+`velero`: it reads the ConfigMaps Velero uses there (volume policies,
+resource modifiers, node agent settings). Bind `cellar-admin` with a
+RoleBinding in `velero` only, never cluster-wide (it reads the location
+Secrets there), together with a ClusterRoleBinding of `cellar-operator` and
+`cellar-admin-cluster`. `cellar-cluster.yaml` ends with examples.
+
 The admin token can do everything. Cellar works without k4all too.
 
 ## How it is doing
