@@ -171,6 +171,8 @@ describe('VeleroReady in words', () => {
       ['False', 'NodeAgentsNotReady', 'warning'],
       ['False', 'ServerUnavailable', 'error'],
       ['False', 'VeleroInstalling', 'info'],
+      ['False', 'InstallFailed', 'error'],
+      ['False', 'NotManaged', 'info'],
       ['False', 'NotInRelease', 'warning'],
       ['Unknown', 'CheckFailed', 'warning'],
     ];

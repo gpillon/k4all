@@ -292,6 +292,20 @@ export function veleroReadyView(cond: Condition | undefined): ConditionView | nu
       return { title: 'The Velero server is not available', severity: 'error', message };
     case 'VeleroInstalling':
       return { title: 'Velero is being installed', severity: 'info', message };
+    case 'InstallFailed':
+      return {
+        title: 'Velero could not be installed or upgraded',
+        severity: 'error',
+        message,
+        hint: 'k4all-operator tries again, waiting longer each time; the message says what failed.',
+      };
+    case 'NotManaged':
+      return {
+        title: 'k4all-operator does not manage Velero on this cluster',
+        severity: 'info',
+        message,
+        hint: "The release's velero component is Unmanaged or Removed: k4all neither installs nor checks it.",
+      };
     case 'NotInRelease':
       return {
         title: "This cluster's release does not ship Velero",
