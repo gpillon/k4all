@@ -58,7 +58,10 @@ pins         Lists every artifact the release manifest (by default the one
              such as latest, a localhost image): the build of a release
              tag. --report turns every problem into a warning and exits 0:
              the pull request report, where a missing pin is normal (the
-             addon image of a release is published after its merge).
+             addon image of a release is published after its merge). A pin
+             that is not published yet says so: a registry that refuses an
+             anonymous read (ghcr.io answers 403 for an image that does not
+             exist), or a GitHub release asset that answers 404.
 
 Tags come one per line on stdin, as `git tag -l` or `git ls-remote --tags`
 prints them. Releases come as `gh release list --json tagName,isDraft`
@@ -661,8 +664,25 @@ def pin_problems(pin, lookup):
         else:
             lookup.url(pin.ref)
     except LookupError as exc:
-        return ["cannot read %s: %s" % (pin_text(pin), exc)]
+        return ["cannot read %s: %s%s" % (pin_text(pin), exc, _unpublished(pin, str(exc)))]
     return []
+
+
+# skopeo's words when the registry refuses the anonymous token: ghcr.io
+# answers so for an image that does not exist as for a private one.
+REGISTRY_REFUSED = re.compile(r"invalid status code from registry 403\b")
+
+
+def _unpublished(pin, why):
+    """What a lookup failure means when the pin is not published yet: ""
+    when it says nothing more than the failure itself."""
+    if pin.kind == "image" and REGISTRY_REFUSED.search(why):
+        return " (no such image for an anonymous reader: not published yet, or private)"
+    if (pin.kind == "url" and why == "HTTP 404"
+            and urllib.parse.urlsplit(pin.ref).hostname == "github.com"
+            and "/releases/download/" in pin.ref):
+        return " (no such release asset: the release is not published yet, or lacks the file)"
+    return ""
 
 
 def prerelease(version):

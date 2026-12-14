@@ -713,6 +713,55 @@ def test_a_missing_url_fails():
         "cannot read https://cli.example.com/v0.20.3/cli-linux-arm64.tar.gz: HTTP 404"]
 
 
+# skopeo's message when ghcr.io refuses the anonymous token, as for an image
+# that does not exist yet (Cellar's plugin before its first release).
+GHCR_REFUSED = "Requesting bearer token: invalid status code from registry 403 (Forbidden)"
+
+
+class Unpublished(Lookup):
+    """A Lookup where the registry refuses the anonymous read of ``refused``."""
+
+    def __init__(self, refused, **kwargs):
+        super().__init__(**kwargs)
+        self.refused = refused
+
+    def image(self, ref):
+        if ref == self.refused:
+            self.asked.append(ref)
+            raise LookupError(GHCR_REFUSED)
+        return super().image(ref)
+
+
+def test_a_pin_not_published_yet_says_so():
+    # a console whose image and GitHub release come after the manifest pins
+    # them: the check fails it, and says why in words
+    manifest = pin_manifest()
+    manifest["spec"]["components"]["k4all-operator"]["source"] = (
+        "https://github.com/gpillon/k4all-operator/releases/download/{{ version }}/install.yaml")
+    pins = pins_of(manifest)
+    found = lookup_for(pins)
+    lookup = Unpublished(PLUGIN, charts=found.charts,
+                         urls=found.urls - {"https://github.com/gpillon/k4all-operator"
+                                            "/releases/download/v0.7.1/install.yaml"})
+    lookup.images = found.images
+    assert problems_of(manifest, lookup) == [
+        "cannot read %s: %s (no such image for an anonymous reader: not published yet, "
+        "or private)" % (PLUGIN, GHCR_REFUSED),
+        "cannot read https://github.com/gpillon/k4all-operator/releases/download/v0.7.1/"
+        "install.yaml: HTTP 404 (no such release asset: the release is not published yet, "
+        "or lacks the file)"]
+
+
+def test_a_missing_pin_elsewhere_says_only_what_failed():
+    # a 404 that is not a GitHub release asset, an image the registry does not
+    # have: the failure as it came
+    pin = checks.Pin("url", "https://github.com/x/y/raw/v1/a.yaml", "x.source", "v1", None)
+    assert checks.pin_problems(pin, Lookup()) == [
+        "cannot read https://github.com/x/y/raw/v1/a.yaml: HTTP 404"]
+    pin = checks.Pin("image", PLUGIN, "x.image", "0.3.1", None)
+    assert checks.pin_problems(pin, Lookup()) == ["cannot read %s: manifest unknown" % PLUGIN]
+
+
 def rc_manifest():
     """test/v2.7.3's pins: the operator and the k4all addon at their rc."""
     manifest = pin_manifest()
