@@ -171,6 +171,7 @@ describe('VeleroReady in words', () => {
       ['False', 'NodeAgentsNotReady', 'warning'],
       ['False', 'ServerUnavailable', 'error'],
       ['False', 'VeleroInstalling', 'info'],
+      ['False', 'NotInRelease', 'warning'],
       ['Unknown', 'CheckFailed', 'warning'],
     ];
     for (const [status, reason, severity] of cases) {

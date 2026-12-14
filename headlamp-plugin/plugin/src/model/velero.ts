@@ -292,6 +292,13 @@ export function veleroReadyView(cond: Condition | undefined): ConditionView | nu
       return { title: 'The Velero server is not available', severity: 'error', message };
     case 'VeleroInstalling':
       return { title: 'Velero is being installed', severity: 'info', message };
+    case 'NotInRelease':
+      return {
+        title: "This cluster's release does not ship Velero",
+        severity: 'warning',
+        message,
+        hint: 'Velero comes with a k4all release that lists it: upgrade the cluster from the Upgrades page.',
+      };
     case 'CheckFailed':
       return {
         title: "k4all-operator could not read Velero's objects",

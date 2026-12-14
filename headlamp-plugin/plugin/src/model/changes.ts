@@ -467,6 +467,14 @@ const FIELD_FORMAT: Record<string, (value: unknown) => string> = {
   'features.velero.defaults.backupTTL': formatBackupTTL,
 };
 
+/**
+ * Without a volume method set, the node agent decides the default (Snapshot
+ * and copy with it, Snapshot only without), which is a server flag.
+ */
+const VELERO_AGENT_DEFAULT =
+  'With no volume method set, the default method changes with it, and the Velero server ' +
+  'restarts: a backup or restore running at that moment fails.';
+
 /** A change of the Velero server's flags restarts it (Velero fails what was running). */
 const VELERO_RESTART =
   'The Velero server restarts with it: a backup or restore running at that moment fails, and ' +
@@ -639,13 +647,13 @@ const FIELD_EFFECT: Record<string, (after: unknown) => Effect> = {
           consequence:
             'Removes the node agent from every node: backups can no longer copy a snapshot out of ' +
             'the cluster or copy files, and restores of such backups wait for it. Snapshot-only ' +
-            'backups go on.',
+            `backups go on. ${VELERO_AGENT_DEFAULT}`,
         }
       : {
           severity: 'info',
           consequence:
             'Installs the node agent: one privileged pod per node in the Velero namespace, which ' +
-            'copies the data of volumes to the storage location.',
+            `copies the data of volumes to the storage location. ${VELERO_AGENT_DEFAULT}`,
         },
   'features.velero.defaults.volumeMethod': after => ({
     severity: 'warning',

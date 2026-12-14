@@ -170,6 +170,7 @@ The ClusterConfig's condition `VeleroReady` says whether Velero can back up:
 | `NodeAgentsNotReady` | False | the node agent runs on fewer nodes than it should |
 | `ServerUnavailable` | False | the Velero server is not available |
 | `VeleroInstalling` | False | Velero is not installed yet |
+| `NotInRelease` | False | the cluster's release does not list Velero: upgrade the cluster |
 | `CheckFailed` | Unknown | k4all could not read Velero's objects |
 
 ```bash
