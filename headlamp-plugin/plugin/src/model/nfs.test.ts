@@ -79,7 +79,7 @@ describe('the nfs capability and gate', () => {
     expect(componentActivation('snapshot-controller', snap, virtOff).active).toBe(false);
     expect(componentActivation('snapshot-controller', snap, on)).toEqual({
       active: true,
-      anyOf: ['virt', 'rook', 'nfs'],
+      anyOf: ['virt', 'rook', 'nfs', 'velero'],
     });
   });
 });

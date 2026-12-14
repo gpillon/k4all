@@ -18,6 +18,7 @@ import {
   ReleaseInfo,
   ReleaseManifestObject,
   StorageClassLike,
+  VeleroConfig,
 } from './types';
 
 export function defaultClusterConfig(): ClusterConfigObject {
@@ -1252,4 +1253,46 @@ export function nfsStorageClasses(): StorageClassLike[] {
     ),
     storageClass('console-nfs'),
   ];
+}
+
+// ------------------------------------------------------------ Velero backups
+
+/**
+ * The ReleaseManifest with Velero (k4all-release.yaml's velero and cellar
+ * components, gate velero) and the first operator that knows features.velero.
+ */
+export function releaseManifestVelero(): ReleaseManifestObject {
+  const rm = releaseManifestV272();
+  rm.spec!.components!.velero = {
+    type: 'helm',
+    version: '12.2.5',
+    featureGate: 'velero',
+    dependsOn: ['calico', 'cilium', 'snapshot-controller'],
+  };
+  rm.spec!.components!.cellar = {
+    type: 'manifest',
+    version: 'v0.1.0',
+    featureGate: 'velero',
+    dependsOn: ['velero'],
+  };
+  rm.spec!.components!['k4all-operator'] = { type: 'manifest', version: 'v0.7.3' };
+  rm.status!.components!['k4all-operator'] = { state: 'Installed', installedVersion: 'v0.7.3' };
+  return rm;
+}
+
+/** A ClusterConfig with Velero on (velero as given), and VeleroReady when reason is set. */
+export function clusterConfigVelero(
+  velero: VeleroConfig = { enabled: true },
+  ready?: { status: string; reason: string; message?: string }
+): ClusterConfigObject {
+  const cc = clusterConfigV270();
+  cc.spec!.features!.virt = { enabled: false };
+  cc.spec!.features!.velero = velero;
+  if (ready) {
+    cc.status = {
+      ...cc.status,
+      conditions: [{ type: 'VeleroReady', message: '', ...ready }],
+    };
+  }
+  return cc;
 }

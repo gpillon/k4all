@@ -8,7 +8,9 @@
  * status.readiness, status.nodes[].blockers, status.remediations), and
  * features.rook's storage.nodes, csi, monitoring and filesystem,
  * features.virt.hangar.guestBridge, and NFS StorageClasses
- * (features.nfs, storage.defaultClass, status.features.nfs; nfs_types.go).
+ * (features.nfs, storage.defaultClass, status.features.nfs; nfs_types.go);
+ * and Velero backups (features.velero and the VeleroReady condition;
+ * velero_types.go of the operator that brings them).
  *
  * Every field is optional: the operator's Go types use omitempty, so a field
  * the user never set is simply missing from the object the API server returns.
@@ -187,6 +189,32 @@ export interface NFSConfig {
   classes?: NFSClass[];
 }
 
+/** features.velero.defaults.volumeMethod: how a backup keeps the data of its volumes. */
+export type VeleroVolumeMethod = 'SnapshotAndCopy' | 'Snapshot' | 'FileCopy';
+
+/**
+ * features.velero.defaults: the Velero server's defaults, for the backups
+ * that do not set these themselves (Cellar's backups and schedules can).
+ */
+export interface VeleroDefaults {
+  /** Absent: SnapshotAndCopy with the node agent, Snapshot without it. */
+  volumeMethod?: VeleroVolumeMethod | string;
+  /** A Go duration of 1m or more ("720h"); absent: Velero's 30 days. */
+  backupTTL?: string;
+}
+
+/**
+ * features.velero: Velero and its Cellar console (feature gate velero). k4all
+ * owns the install; every Velero object and the ConfigMaps Velero reads are
+ * Cellar's.
+ */
+export interface VeleroConfig {
+  enabled?: boolean;
+  /** Velero's node agent on every node; absent: true. */
+  nodeAgent?: boolean;
+  defaults?: VeleroDefaults;
+}
+
 /** spec.storage (operator v0.7.0). */
 export interface StorageConfig {
   /** topolvm-provisioner, ceph-rbd or an NFS entry's name; absent or "": TopoLVM. */
@@ -277,6 +305,8 @@ export interface ClusterConfigSpec {
     ovsBridge?: { enabled?: boolean };
     /** A pointer in Go: absent on clusters without NFS (operator v0.7.0). */
     nfs?: NFSConfig;
+    /** A pointer in Go: absent on clusters without Velero. */
+    velero?: VeleroConfig;
   };
   cluster?: {
     apiEndPointUseHostName?: boolean;
@@ -334,6 +364,11 @@ export const CONDITION_METADATA_SERVICE = 'MetadataService';
 export const CONDITION_ROOK_CSI_IMAGE = 'RookCSIImage';
 /** features.rook.monitoring and the Prometheus Operator check (operator v0.7.0, k4all#122). */
 export const CONDITION_ROOK_MONITORING = 'RookMonitoring';
+/**
+ * The Velero of features.velero: its server, its node agents and the backup
+ * storage locations Cellar made. Absent while Velero is off.
+ */
+export const CONDITION_VELERO_READY = 'VeleroReady';
 
 /**
  * On a Node: the x86-64 level its CPU supports ("v1" to "v4"), which

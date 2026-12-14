@@ -76,6 +76,14 @@ export const CAPABILITY_SINCE = {
    * retry annotation, which applies every failed fix of the node again.
    */
   retryRemediation: 'v0.7.1',
+  /**
+   * features.velero (enabled, nodeAgent, defaults.volumeMethod and
+   * .backupTTL) and the VeleroReady condition: Velero and its Cellar
+   * console. The operator that brings them is not tagged yet; this is the
+   * first version after v0.7.2, so any later one has it. Set it to that
+   * release, and add its k4all release to CAPABILITY_RELEASE.
+   */
+  velero: 'v0.7.3',
 } as const;
 
 export type CapabilityId = keyof typeof CAPABILITY_SINCE;

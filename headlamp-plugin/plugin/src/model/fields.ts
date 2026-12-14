@@ -22,7 +22,8 @@ export type FieldGroup =
   | 'proxy'
   | 'virt'
   | 'nodes'
-  | 'storage';
+  | 'storage'
+  | 'backup';
 
 export interface FieldInfo {
   path: Path;
@@ -228,6 +229,47 @@ export const FIELDS = {
     mode: 'live',
     help: 'One StorageClass of nfs.csi.k8s.io per entry, named after it, on one export of one server.',
     fallback: 'none',
+  },
+  veleroEnabled: {
+    path: ['features', 'velero', 'enabled'],
+    label: 'Velero backups',
+    group: 'backup',
+    mode: 'live',
+    help:
+      'Velero, with its plugins for S3 storage (Ceph, MinIO, AWS) and for VMs, and Cellar, the ' +
+      'backup console in this dashboard, where backups, schedules, restores and storage locations ' +
+      'are managed.',
+  },
+  veleroNodeAgent: {
+    path: ['features', 'velero', 'nodeAgent'],
+    label: 'Node agent',
+    group: 'backup',
+    mode: 'live',
+    help:
+      'One pod per node that copies the data of volumes to the storage location: snapshots copied ' +
+      'out of the cluster, and file copy. Privileged: under SELinux it reads the volumes of the ' +
+      "node's pods.",
+    fallback: 'on',
+  },
+  veleroVolumeMethod: {
+    path: ['features', 'velero', 'defaults', 'volumeMethod'],
+    label: 'Volume method',
+    group: 'backup',
+    mode: 'live',
+    help:
+      'What a backup does with the data of the volumes it finds, unless the backup or its ' +
+      'schedule says otherwise (Cellar can, per backup and per volume).',
+    fallback: 'default',
+  },
+  veleroBackupTTL: {
+    path: ['features', 'velero', 'defaults', 'backupTTL'],
+    label: 'Keep backups for',
+    group: 'backup',
+    mode: 'live',
+    help:
+      'How long a backup that sets no lifetime is kept; then Velero deletes it, with its data in ' +
+      'the storage location and its snapshots. Hours and minutes: 720h is 30 days.',
+    fallback: "Velero's 30 days",
   },
   storageDefaultClass: {
     path: ['storage', 'defaultClass'],
