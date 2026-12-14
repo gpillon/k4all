@@ -51,6 +51,13 @@ export const ROOK_FEATURE: FeatureDef = {
   help: FIELDS.rookEnabled.help,
 };
 
+export const VELERO_FEATURE: FeatureDef = {
+  key: 'velero',
+  icon: 'mdi:backup-restore',
+  label: FEATURE_LABEL.velero,
+  help: FIELDS.veleroEnabled.help,
+};
+
 export const FEATURES: FeatureDef[] = [
   {
     key: 'virt',
@@ -99,7 +106,7 @@ export interface FeatureCardProps extends SectionProps {
 type Notice = ComponentNotice & { name: string };
 
 /** Features whose switch says what turning them off does (the operator guards their uninstall). */
-const GUARDED: Feature[] = ['virt', 'rook', 'nfs'];
+const GUARDED: Feature[] = ['virt', 'rook', 'nfs', 'velero'];
 
 export function FeatureCard(props: FeatureCardProps) {
   const theme = useTheme();

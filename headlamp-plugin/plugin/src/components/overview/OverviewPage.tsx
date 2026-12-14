@@ -43,10 +43,14 @@ import {
   INGRESS_LABEL,
   IngressController,
 } from '../../model/settings';
-import { ClusterConfigObject, CONDITION_ROOK_READY } from '../../model/types';
+import {
+  ClusterConfigObject,
+  CONDITION_ROOK_READY,
+  CONDITION_VELERO_READY,
+} from '../../model/types';
 import { hostPhaseLabel } from '../../model/upgrades';
 import { LiveStatusBar } from '../common/live';
-import { CAIRN_URL, clusterURL, HANGAR_URL } from '../common/nav';
+import { CAIRN_URL, clusterURL, HANGAR_URL, useCellarURL } from '../common/nav';
 import { K4allGate } from '../common/states';
 import { Metric, Mono, PageHeader, Panel, SegmentBar, TonePill } from '../common/ui';
 import { useIngresses } from '../settings/NginxIngresses';
@@ -70,7 +74,7 @@ function FeatureLine(props: {
   enabled: boolean;
   ready?: boolean;
   note?: string;
-  /** The console of the feature (Hangar, Cairn), linked while it is on. */
+  /** The console of the feature (Hangar, Cairn, Cellar), linked while it is on. */
   console?: { label: string; href: string };
 }) {
   const tone: Tone = !props.enabled ? 'neutral' : props.ready === false ? 'info' : 'success';
@@ -113,6 +117,9 @@ function FeaturesPanel(props: { cc: ClusterConfigObject; caps: Capabilities }) {
   const spec = props.cc.spec ?? {};
   const status = props.cc.status?.features ?? {};
   const rookReady = findCondition(props.cc.status?.conditions, CONDITION_ROOK_READY);
+  const veleroReady = findCondition(props.cc.status?.conditions, CONDITION_VELERO_READY);
+  const veleroOn = !!spec.features?.velero?.enabled;
+  const cellarURL = useCellarURL();
   return (
     <Panel
       title="Features"
@@ -159,6 +166,20 @@ function FeaturesPanel(props: { cc: ClusterConfigObject; caps: Capabilities }) {
           label="NFS storage"
           enabled={!!spec.features?.nfs?.enabled}
           note={nfsNote(spec.features?.nfs?.classes ?? [], spec.storage?.defaultClass)}
+        />
+      )}
+      {(props.caps.velero || spec.features?.velero) && (
+        <FeatureLine
+          icon="mdi:backup-restore"
+          label="Velero backups"
+          enabled={veleroOn}
+          ready={veleroReady?.reason === 'VeleroInstalling' ? false : undefined}
+          note={
+            veleroOn && veleroReady && veleroReady.status !== 'True'
+              ? veleroReady.reason
+              : undefined
+          }
+          console={cellarURL ? { label: 'Cellar, the backup console', href: cellarURL } : undefined}
         />
       )}
       <FeatureLine
