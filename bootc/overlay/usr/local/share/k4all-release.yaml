@@ -521,9 +521,14 @@ spec:
     # v0.1.2 (k4all v2.7.2): shows what k4all v2.7.2 owns (the CephCluster's
     # monitoring fields, the CSI image set k4all picks, CephFS behind the
     # k4all addon's switch); its roles are unchanged.
+    # v0.2.0: an object store can be exposed outside the cluster through
+    # k4all's ingress (the Exposure, an Ingress s3-<store> the store owns);
+    # cairn-viewer reads Ingresses, IngressClasses and cert-manager's
+    # issuers and certificates, and cairn-admin writes the Ingresses of the
+    # namespace it is bound in.
     cairn:
       type: manifest
-      version: "v0.1.2"
+      version: "v0.2.0"
       source: "https://github.com/kalik1/cairn/releases/download/{{ version }}/cairn-cluster.yaml"
       featureGate: rook
       dependsOn:
@@ -852,7 +857,9 @@ spec:
         # desktop client (IronRDP, about 5 MB), so its emptyDir takes 32Mi.
         # k4all v2.7.4: the k4all addon 0.3.2 (the Upgrades page's "Latest
         # hop" reads "running for" only for a node that drains or upgrades).
-        # Velero: Cellar 0.1.0, not published yet.
+        # Velero: Cellar 0.1.0, not published yet. Cairn 0.2.0: the
+        # Exposure of an object store (an Ingress of class traefik, host
+        # s3-<store>.<IP>.nip.io by default).
         initContainers:
           - name: k4all-plugin
             image: ghcr.io/gpillon/k4all-headlamp-plugin:0.3.2
@@ -909,7 +916,7 @@ spec:
               - name: hangar-plugin
                 mountPath: /hangar-plugin
           - name: cairn-plugin
-            image: ghcr.io/kalik1/cairn-headlamp-plugin:0.1.2
+            image: ghcr.io/kalik1/cairn-headlamp-plugin:0.2.0
             imagePullPolicy: IfNotPresent
             command:
               - sh
