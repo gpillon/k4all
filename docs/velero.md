@@ -1,0 +1,186 @@
+# Backups with Velero
+
+k4all can back up the cluster with [Velero](https://velero.io): namespaces
+with their objects, the data of their volumes, and virtual machines with
+their disks. It is optional: `features.velero.enabled: true` installs
+
+- Velero, in the namespace `velero`, with the plugin for S3 storage (Ceph's
+  object store, MinIO, AWS and other S3 services) and, with Virtualization,
+  KubeVirt's plugin for VMs;
+- the CSI snapshot controller, if Virtualization, Rook or NFS have not
+  installed it already;
+- [Cellar](https://github.com/kalik1/cellar), the backup console in
+  Headlamp, and its roles.
+
+Velero then waits for a place to keep backups, a **storage location**, that
+you add in Cellar. k4all creates none; see [Where backups go](#where-backups-go).
+
+It needs the k4all-operator that brings `features.velero`. An older operator
+does not know the feature, and installs nothing.
+
+## Turn it on
+
+On the k4all addon's **Backups** page (`/k4all/settings/backup`, see
+[headlamp-plugin.md](headlamp-plugin.md#backups)), or in the ClusterConfig:
+
+```yaml
+spec:
+  features:
+    velero:
+      enabled: true
+      nodeAgent: true                 # the default
+      defaults:
+        volumeMethod: SnapshotAndCopy # the default with the node agent
+        backupTTL: 720h               # Velero's default: 30 days
+```
+
+| Field | Default | What it is |
+|---|---|---|
+| `enabled` | off | install Velero and Cellar |
+| `nodeAgent` | `true` | Velero's node agent on every node, which copies the data of volumes to the storage location. Without it a backup keeps volumes only as snapshots |
+| `defaults.volumeMethod` | `SnapshotAndCopy` with the node agent, `Snapshot` without it | what a backup does with its volumes, unless the backup or its schedule says otherwise ([below](#volume-methods)) |
+| `defaults.backupTTL` | Velero's 30 days | how long a backup that sets no lifetime is kept, as hours and minutes: `720h` is 30 days, `168h` a week. There is no unit for days |
+
+`SnapshotAndCopy` and `FileCopy` need the node agent: the API server refuses
+them with `nodeAgent: false`. A change of `defaults` restarts the Velero
+server, and Velero marks a backup or a restore running at that moment as
+failed: change them when nothing runs.
+
+Everything else is done in Cellar: where backups go, what to back up and how
+often, restores.
+
+## Volume methods
+
+A backup always saves the Kubernetes objects of what it backs up, in the
+storage location. For the data of each volume it does one of three things:
+
+| Method | In the addon | What it keeps |
+|---|---|---|
+| `SnapshotAndCopy` | Snapshot, then copy out of the cluster | A CSI snapshot of the volume, then the node agent copies the snapshot's data to the storage location and deletes the snapshot. A real backup: consistent at the moment of the snapshot, and it outlives the cluster. The default |
+| `Snapshot` | Snapshot only | A CSI snapshot, kept in the volume's own storage. Fast to take and to restore, but only the objects go to the storage location: the data stays where the volume is ([below](#snapshots-per-storage)) |
+| `FileCopy` | File copy | The node agent reads the files of the volume through the pod that mounts it, and copies them to the storage location, without a snapshot. For storage without snapshots. The files are read while the apps write, so not at one point in time; volumes that no running pod mounts are skipped, and block volumes (VM disks) cannot be copied this way |
+
+Cellar can choose the method per backup, per schedule and per volume, for
+example hourly snapshots kept a day next to a nightly snapshot and copy kept
+30 days.
+
+## Snapshots per storage
+
+A snapshot needs a VolumeSnapshotClass of the volume's CSI driver. k4all
+makes one for each of its storages, once, and then leaves it to you:
+
+| StorageClass | VolumeSnapshotClass | Where a snapshot lives |
+|---|---|---|
+| `topolvm-provisioner` (the default) | `topolvm-provisioner-snapshot` | a thin snapshot in the same volume group of the same node |
+| `ceph-rbd` | `ceph-rbd-snapshot` | in the same Ceph pool |
+| `ceph-cephfs` | `ceph-cephfs-snapshot` | in the same CephFS |
+| an NFS server | `nfs` | an archive of the volume's folder, on the same server |
+
+So a snapshot alone is not a backup: a TopoLVM snapshot is lost with its
+node's disk, a Ceph snapshot with the Ceph cluster, an NFS one with the
+server. It protects from mistakes, such as a deleted namespace or a bad
+upgrade of an app, not from losing the storage. `SnapshotAndCopy` starts
+from the same snapshot and copies it out.
+
+By default Velero picks, for each driver, the VolumeSnapshotClass with the
+label `velero.io/csi-volumesnapshot-class`. The classes k4all makes from the
+operator that brings `features.velero` carry it; for a class made before, or
+one of your own, use **Mark for Velero** in Cellar.
+
+## Where backups go
+
+A storage location is an S3 bucket. Add it in Cellar, with its credentials,
+which Cellar writes into a Secret and never shows again. Where it is decides
+what a backup survives:
+
+- **Outside the cluster** (MinIO on another machine, a NAS with S3, AWS or
+  another S3 service): the backups outlive the cluster. This is the one to
+  have.
+- **On the cluster's own Ceph** (Rook's object store): fine for restoring a
+  namespace or going back after a mistake, but lost with the cluster.
+
+Cellar says which kind each location is. For Ceph's object store and MinIO
+it also sets what the S3 plugin needs there: a `region`, and
+`checksumAlgorithm: ""`.
+
+## Virtual machines
+
+With Virtualization on, Velero also runs KubeVirt's plugin. A backup of a VM
+then takes the VM with its disks, its DataVolumes and its running pod
+together, and KubeVirt freezes the guest's filesystems around the snapshot
+(its own backup hook on the VM's pod). VM disks on `ceph-rbd` are block
+volumes: back them up with snapshots (`SnapshotAndCopy` or `Snapshot`), not
+with file copy.
+
+KubeVirt's plugin image is published for amd64 only: on arm64 nodes with
+Virtualization, Velero's pod cannot start.
+
+## What k4all owns, and what Cellar owns
+
+k4all owns Velero's installation: the chart, its version, the node agent,
+the plugins, and the server's defaults above. Cellar owns every Velero object
+(storage locations, schedules, backups, restores) and the ConfigMaps Velero
+reads; on a k4all cluster it shows k4all's settings read-only, with a link to
+the addon ([ADR-0014](adr/0014-k4all-installs-velero-cellar-owns-its-objects.md)).
+Two of those ConfigMaps exist from the start: k4all creates
+`velero/velero-node-agent` (file copy runs privileged) and
+`velero/velero-repo-maintenance` (the last 3 maintenance jobs are kept) once,
+and from then on they are Cellar's.
+
+Velero needs one minor at a time to upgrade; k4all's releases pin its
+version and follow that.
+
+## SELinux
+
+k4all nodes run SELinux enforcing. What Velero needs for it, k4all sets:
+
+- The node agent is privileged. It reads the volumes of the node's pods
+  under `/var/lib/kubelet/pods`, which a container may not otherwise read.
+- File copy runs each volume's copy in a pod of its own, privileged too
+  (`privilegedFsBackup` in the node agent's ConfigMap).
+- The namespace `velero` allows privileged pods (Pod Security
+  `privileged`).
+
+A snapshot copy runs in a pod of its own that mounts a volume made from the
+snapshot; it runs as root, and is not privileged.
+
+## Cellar
+
+Cellar is the console of Velero in Headlamp (`/backup`), from the same
+release as its roles:
+
+| Role | Can |
+|---|---|
+| `cellar-viewer` | see backups, schedules, restores and locations; never a Secret |
+| `cellar-operator` | also back up now, restore, delete a backup |
+| `cellar-admin` | also add and change storage locations and their credentials, schedules, policies, the node agent's settings, and mark snapshot classes for Velero |
+
+The admin token can do everything. Cellar works without k4all too.
+
+## How it is doing
+
+The ClusterConfig's condition `VeleroReady` says whether Velero can back up:
+
+| Reason | Status | Meaning |
+|---|---|---|
+| `Ready` | True | the server runs, the node agents are ready, every storage location is available |
+| `SomeStorageLocationsUnavailable` | True | backups go to the locations that are available; the message names the others |
+| `NoStorageLocation` | False | Velero runs, with no storage location yet: add one in Cellar |
+| `StorageLocationsUnavailable` | False | no location is available; the message has Velero's reason for each |
+| `NodeAgentsNotReady` | False | the node agent runs on fewer nodes than it should |
+| `ServerUnavailable` | False | the Velero server is not available |
+| `VeleroInstalling` | False | Velero is not installed yet |
+| `CheckFailed` | Unknown | k4all could not read Velero's objects |
+
+```bash
+kubectl get clusterconfig k4all-cluster-config \
+  -o jsonpath='{.status.conditions[?(@.type=="VeleroReady")]}'
+```
+
+## Turning it off
+
+Turning Velero off is refused while a backup or a restore runs; the switch
+on the Backups page says so, and Velero goes once it has ended. Cellar goes
+with it. Velero's CRDs stay, with what Cellar made in the namespace `velero`
+(storage locations, schedules, backups), and every backup in the storage
+locations stays. Turned on again, Velero finds them.

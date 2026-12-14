@@ -26,6 +26,8 @@ disk (the first fixed disk of at least 10 GiB). Back up your data first.**
   console in the dashboard (optional; it replaced kubevirt-manager in v2.7.0),
   with its guest bridge for the VMs' guest agent and files
   ([docs/guest-bridge.md](docs/guest-bridge.md))
+- Backups with Velero and [Cellar](https://github.com/kalik1/cellar), a backup
+  console in the dashboard (optional, see [docs/velero.md](docs/velero.md))
 - ArgoCD (optional)
 - Image-based upgrades with `k4all-upgrade`
 
@@ -184,6 +186,7 @@ Take a look at
 
 ## References
 
- - [Hangar](https://github.com/kalik1/hangar) and [Cairn](https://github.com/kalik1/cairn)
+ - [Hangar](https://github.com/kalik1/hangar), [Cairn](https://github.com/kalik1/cairn)
+   and [Cellar](https://github.com/kalik1/cellar)
  - [kube-vip](https://kube-vip.io)
  - [bootc](https://bootc-dev.github.io/bootc/)
