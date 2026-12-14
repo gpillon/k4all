@@ -680,6 +680,24 @@ export function needsAcknowledgement(items: ChangeItem[]): boolean {
   return items.some(i => i.severity === 'danger');
 }
 
+/**
+ * The words of the box ticked to confirm a dangerous change. Turning a feature
+ * off may delete its data; Velero's does not: its CRDs, Cellar's objects and
+ * every backup stay. The OVS bridge has its own consequences, listed above.
+ */
+export function acknowledgementLabel(items: ChangeItem[]): string {
+  const offs = items.filter(
+    i => i.severity === 'danger' && /^features\.\w+\.enabled$/.test(i.key)
+  );
+  if (!offs.length || items.some(i => i.key === 'features.ovsBridge.enabled')) {
+    return 'I understand the consequences listed above.';
+  }
+  if (offs.every(i => i.key === 'features.velero.enabled')) {
+    return 'I understand that this uninstalls Velero and Cellar; the backups and their storage locations stay.';
+  }
+  return 'I understand that this uninstalls components and can delete their data.';
+}
+
 export interface Adjustment {
   path: string;
   sent: unknown;

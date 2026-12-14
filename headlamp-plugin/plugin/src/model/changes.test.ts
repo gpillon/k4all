@@ -1,5 +1,6 @@
 import { capabilitiesOf } from './capabilities';
 import {
+  acknowledgementLabel,
   describeChanges,
   formatValue,
   needsAcknowledgement,
@@ -362,6 +363,36 @@ describe('reappliedComponents', () => {
     const draft = setIn(on, ['features', 'argocd', 'enabled'], true);
     expect(reappliedComponents(on, draft, releaseManifestV272().spec!.components!)).toContain(
       'hangar-guest-bridge'
+    );
+  });
+});
+
+describe('acknowledgementLabel', () => {
+  const off = (feature: string) => ({
+    key: `features.${feature}.enabled`,
+    label: feature,
+    from: 'on',
+    to: 'off',
+    severity: 'danger' as const,
+    consequence: '',
+  });
+
+  it('says Velero off keeps the backups', () => {
+    expect(acknowledgementLabel([off('velero')])).toBe(
+      'I understand that this uninstalls Velero and Cellar; the backups and their storage locations stay.'
+    );
+  });
+
+  it('warns about data when another feature goes off too', () => {
+    expect(acknowledgementLabel([off('velero'), off('rook')])).toBe(
+      'I understand that this uninstalls components and can delete their data.'
+    );
+  });
+
+  it('keeps the generic words for the OVS bridge and for other dangers', () => {
+    expect(acknowledgementLabel([off('ovsBridge')])).toBe('I understand the consequences listed above.');
+    expect(acknowledgementLabel([{ ...off('virt'), key: 'cni.type' }])).toBe(
+      'I understand the consequences listed above.'
     );
   });
 });

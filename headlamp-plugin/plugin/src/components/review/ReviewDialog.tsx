@@ -25,7 +25,13 @@ import {
   useTheme,
 } from '@mui/material';
 import React from 'react';
-import { ChangeItem, ChangeSeverity, formatValue, needsAcknowledgement } from '../../model/changes';
+import {
+  acknowledgementLabel,
+  ChangeItem,
+  ChangeSeverity,
+  formatValue,
+  needsAcknowledgement,
+} from '../../model/changes';
 import { Issue } from '../../model/validation';
 import { Mono } from '../common/ui';
 import { ReviewData, SaveFlow } from './useSaveFlow';
@@ -229,13 +235,7 @@ export function ReviewDialog({ flow, title, warnings = [], extra }: ReviewDialog
             {needsAck && (
               <FormControlLabel
                 control={<Checkbox checked={ack} onChange={e => setAck(e.target.checked)} />}
-                label={
-                  reviewData.items.some(
-                    i => i.severity === 'danger' && /^features\.\w+\.enabled$/.test(i.key)
-                  ) && !reviewData.items.some(i => i.key === 'features.ovsBridge.enabled')
-                    ? 'I understand that this uninstalls components and can delete their data.'
-                    : 'I understand the consequences listed above.'
-                }
+                label={acknowledgementLabel(reviewData.items)}
               />
             )}
           </Stack>
