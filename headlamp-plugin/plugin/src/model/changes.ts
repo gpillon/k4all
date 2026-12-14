@@ -20,6 +20,7 @@ import { catalogEntry, DEFAULT_MODE } from './readiness';
 import { formatLabels, formatStorageNodes } from './rookSettings';
 import { activeIngress, effectiveIngress, INGRESS_LABEL } from './settings';
 import { ClusterConfigSpec, ComponentSpec, NFSClassStatus } from './types';
+import { formatBackupTTL, VOLUME_METHOD_LABEL } from './velero';
 
 export type ChangeSeverity = 'info' | 'warning' | 'danger';
 
@@ -84,6 +85,11 @@ const FEATURE_OFF: Record<string, string> = {
     'them: delete those volumes first. Then it deletes the StorageClasses of the NFS servers, ' +
     'their Secrets and the VolumeSnapshotClass nfs; the entries stay in the ClusterConfig, and ' +
     'StorageClasses k4all did not make stay. Nothing on the servers is deleted.',
+  velero:
+    'k4all-operator keeps Velero installed while a backup or a restore runs, and this switch says ' +
+    "so: wait for it to end. Velero's CRDs stay, with what Cellar made (storage locations, " +
+    'schedules, backups), and so does every backup in the storage locations: turned on again, ' +
+    'Velero finds them.',
 };
 
 /**
@@ -205,6 +211,7 @@ export function describeChanges(
     ['ovsCni', FIELDS.ovsCniEnabled.label],
     ['rook', FEATURE_LABEL.rook],
     ['nfs', FEATURE_LABEL.nfs],
+    ['velero', FEATURE_LABEL.velero],
   ];
   for (const [feature, label] of features) {
     const before = base.features?.[feature]?.enabled === true;
@@ -291,7 +298,7 @@ export function describeChanges(
     if (
       leaf.startsWith('ingress.traefik') ||
       leaf.startsWith('ingress.nginx') ||
-      /^features\.(virt|argocd|ovsCni|rook|nfs)\.enabled$/.test(leaf) ||
+      /^features\.(virt|argocd|ovsCni|rook|nfs|velero)\.enabled$/.test(leaf) ||
       /^features\.virt\.kubevirt\.(featureGates|disabledFeatureGates)$/.test(leaf)
     ) {
       continue; // described above
@@ -453,7 +460,25 @@ const FIELD_FORMAT: Record<string, (value: unknown) => string> = {
   'features.rook.filesystem.enabled': v =>
     v === true ? 'on' : v === false ? 'off' : 'not set (with a new Ceph cluster)',
   'storage.defaultClass': formatDefaultClass,
+  'features.velero.nodeAgent': v => (v === false ? 'off' : v === true ? 'on' : 'on (default)'),
+  'features.velero.defaults.volumeMethod': v =>
+    VOLUME_METHOD_LABEL[v as keyof typeof VOLUME_METHOD_LABEL] ??
+    (v === undefined ? 'not set (Snapshot, then copy with the node agent)' : String(v)),
+  'features.velero.defaults.backupTTL': formatBackupTTL,
 };
+
+/**
+ * Without a volume method set, the node agent decides the default (Snapshot
+ * and copy with it, Snapshot only without), which is a server flag.
+ */
+const VELERO_AGENT_DEFAULT =
+  'With no volume method set, the default method changes with it, and the Velero server ' +
+  'restarts: a backup or restore running at that moment fails.';
+
+/** A change of the Velero server's flags restarts it (Velero fails what was running). */
+const VELERO_RESTART =
+  'The Velero server restarts with it: a backup or restore running at that moment fails, and ' +
+  'has to be started again. Backups that set this themselves (Cellar can) keep their own.';
 
 /** Effects of the k4all v2.7.0 fields, by their path; `after` is the new value. */
 const FIELD_EFFECT: Record<string, (after: unknown) => Effect> = {
@@ -615,6 +640,33 @@ const FIELD_EFFECT: Record<string, (after: unknown) => Effect> = {
       'exist yet (ceph-rbd before Rook makes it, an NFS class before NFS is on) leaves the default ' +
       'where it is until it does.',
   }),
+  'features.velero.nodeAgent': after =>
+    after === false
+      ? {
+          severity: 'warning',
+          consequence:
+            'Removes the node agent from every node: backups can no longer copy a snapshot out of ' +
+            'the cluster or copy files, and restores of such backups wait for it. Snapshot-only ' +
+            `backups go on. ${VELERO_AGENT_DEFAULT}`,
+        }
+      : {
+          severity: 'info',
+          consequence:
+            'Installs the node agent: one privileged pod per node in the Velero namespace, which ' +
+            `copies the data of volumes to the storage location. ${VELERO_AGENT_DEFAULT}`,
+        },
+  'features.velero.defaults.volumeMethod': after => ({
+    severity: 'warning',
+    consequence:
+      (after === 'Snapshot'
+        ? "Backups that set no method keep their volumes' data only in snapshots inside the " +
+          "cluster's storage: lost with that disk or Ceph pool. "
+        : '') + VELERO_RESTART,
+  }),
+  'features.velero.defaults.backupTTL': () => ({
+    severity: 'warning',
+    consequence: `Applies to the backups made from now on; existing ones keep their expiry. ${VELERO_RESTART}`,
+  }),
   'nodes.rollout.paused': after =>
     after === true
       ? {
@@ -626,6 +678,24 @@ const FIELD_EFFECT: Record<string, (after: unknown) => Effect> = {
 
 export function needsAcknowledgement(items: ChangeItem[]): boolean {
   return items.some(i => i.severity === 'danger');
+}
+
+/**
+ * The words of the box ticked to confirm a dangerous change. Turning a feature
+ * off may delete its data; Velero's does not: its CRDs, Cellar's objects and
+ * every backup stay. The OVS bridge has its own consequences, listed above.
+ */
+export function acknowledgementLabel(items: ChangeItem[]): string {
+  const offs = items.filter(
+    i => i.severity === 'danger' && /^features\.\w+\.enabled$/.test(i.key)
+  );
+  if (!offs.length || items.some(i => i.key === 'features.ovsBridge.enabled')) {
+    return 'I understand the consequences listed above.';
+  }
+  if (offs.every(i => i.key === 'features.velero.enabled')) {
+    return 'I understand that this uninstalls Velero and Cellar; the backups and their storage locations stay.';
+  }
+  return 'I understand that this uninstalls components and can delete their data.';
 }
 
 export interface Adjustment {
@@ -674,6 +744,7 @@ export const HOOKED_COMPONENTS = [
   'snapshot-controller',
   'topolvm',
   'traefik',
+  'velero',
 ];
 
 /** The installed components k4all-operator applies again after this change. */

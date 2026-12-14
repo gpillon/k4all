@@ -14,9 +14,9 @@ import {
 } from './types';
 
 /** The ClusterConfig features that install components (the operator's feature gates). */
-export type Feature = 'virt' | 'argocd' | 'ovsCni' | 'rook' | 'nfs';
+export type Feature = 'virt' | 'argocd' | 'ovsCni' | 'rook' | 'nfs' | 'velero';
 
-export const FEATURES: Feature[] = ['virt', 'argocd', 'ovsCni', 'rook', 'nfs'];
+export const FEATURES: Feature[] = ['virt', 'argocd', 'ovsCni', 'rook', 'nfs', 'velero'];
 
 export interface Activation {
   active: boolean;
@@ -24,7 +24,7 @@ export interface Activation {
   reason?: string;
   /** The ClusterConfig feature that turns it on, when there is one. */
   feature?: Feature;
-  /** Any of these features turns it on (the snapshot controller: virt, Rook or NFS). */
+  /** Any of these features turns it on (the snapshot controller: virt, Rook, NFS or Velero). */
   anyOf?: Feature[];
   /**
    * The cluster's settings leave it out whatever its management: Off, never
@@ -45,6 +45,7 @@ export const FEATURE_LABEL: Record<Feature, string> = {
   ovsCni: 'OVS secondary networks',
   rook: 'Rook/Ceph storage',
   nfs: 'NFS storage',
+  velero: 'Velero backups',
 };
 
 /** Where the plugin turns each feature on and off. */
@@ -54,6 +55,7 @@ const FEATURE_PLACE: Record<Feature, string> = {
   ovsCni: 'Settings',
   rook: 'Settings > Storage',
   nfs: 'Settings > Storage',
+  velero: 'Settings > Backups',
 };
 
 export function featureEnabled(feature: string, config: ClusterConfigSpec): boolean {
@@ -70,6 +72,9 @@ export function featureEnabled(feature: string, config: ClusterConfigSpec): bool
     case 'nfs':
       // features.nfs exists from operator v0.7.0 (k4all v2.7.2); older CRDs prune it.
       return config.features?.nfs?.enabled === true;
+    case 'velero':
+      // features.velero exists from the operator that brings Velero; older CRDs prune it.
+      return config.features?.velero?.enabled === true;
   }
   return false;
 }
@@ -78,11 +83,12 @@ export function featureEnabled(feature: string, config: ClusterConfigSpec): bool
  * Gates that are not a ClusterConfig feature of their own
  * (engine.FeatureEnabled): snapshots (the CSI snapshot controller) is on
  * with virt or Rook (operator v0.6.0), or NFS (v0.7.0: csi-driver-nfs's
- * snapshotter needs the API); virtMetadata (k4all-metadata) is virt plus
+ * snapshotter needs the API), or Velero (its backups start from CSI
+ * snapshots); virtMetadata (k4all-metadata) is virt plus
  * features.virt.metadata.enabled.
  */
 const ANY_OF_GATE: Record<string, Feature[]> = {
-  snapshots: ['virt', 'rook', 'nfs'],
+  snapshots: ['virt', 'rook', 'nfs', 'velero'],
 };
 
 /** "a", "a or b", "a, b or c". */
@@ -420,6 +426,8 @@ export const CATEGORIES: Record<string, string> = {
   'hangar-guest-bridge': 'Virtualization',
   'k4all-metadata': 'Virtualization',
   cairn: 'Storage',
+  velero: 'Backup',
+  cellar: 'Backup',
   argocd: 'GitOps',
   'k4all-operator': 'Platform',
 };

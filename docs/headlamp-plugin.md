@@ -20,10 +20,11 @@ On a cluster restored from 1.x the Secret is `admin-user`. From v2.7.2,
 |---|---|
 | **Overview** | The k4all release, whether an upgrade is available or running, health, components, features, ingress, and each node with its release and upgrade phase. |
 | **Upgrades** | Move every node to a newer k4all release and follow it. |
-| **Settings** | Features (Virtualization, Argo CD, OVS secondary networks), ingress (dedicated IP, default IngressClass, Ingresses still on the nginx class), Cilium options. Install-time settings are shown read-only, with the reason. From v2.7.0 it links the three pages below and warns when Cilium's pod addresses overlap another network (`PodNetworkOverlap`). |
+| **Settings** | Features (Virtualization, Argo CD, OVS secondary networks), ingress (dedicated IP, default IngressClass, Ingresses still on the nginx class), Cilium options. Install-time settings are shown read-only, with the reason. From v2.7.0 it links the settings pages below and warns when Cilium's pod addresses overlap another network (`PodNetworkOverlap`). |
 | **Virtualization** (v2.7.0) | The Virtualization switch and emulation, the KubeVirt feature gates k4all turns on or off, where the VMs' persistent EFI/TPM state lives, Hangar's node agent (and from v2.7.2 its guest bridge), the metadata service. |
 | **Node settings** (v2.7.0) | Max pods, CPU manager, reserved CPUs, topology manager, hugepages, IOMMU, for every node; the plan before saving and the rollout after. |
 | **Storage** (v2.7.0) | Rook/Ceph: turn it on, which disks it takes, what to do below 3 nodes; once created, Cairn manages it. From v2.7.2 also named devices, the Ceph CSI image, the crash collector, monitoring and CephFS, the NFS servers and the default StorageClass. |
+| **Backups** | Velero: turn it on, the node agent, what a backup does with the data of volumes, how long backups are kept, and the way to Cellar, the backup console. |
 | **Components** | Every component of the release: state, versions, Helm value overrides that survive upgrades, management (Managed, Unmanaged, Removed), re-apply. Components the release removed (such as ingress-nginx from v2.4.0, kubevirt-manager from v2.7.0) are hidden unless you turn on "Show removed"; kubevirt-manager's page lists what its removal kept because it is still in use. |
 
 The Node page of Headlamp also gets a k4all section: role, release, upgrade
@@ -394,6 +395,34 @@ k4all waits for the chosen class to exist, and warns when another
 StorageClass is also marked as the default (Kubernetes then uses the
 newest).
 
+## Backups
+
+**k4all > Backups** (`/k4all/settings/backup`; Cellar links to it for what
+k4all owns) turns Velero on, with Cellar, the backup console. It needs the
+k4all-operator that brings `features.velero`; with an older one the page
+says so and is read-only. More in [velero.md](velero.md).
+
+- **Velero backups**: installs Velero and Cellar. Turning it off is refused
+  while a backup or a restore runs, and the switch says so. Velero's CRDs,
+  what Cellar made and the backups in the storage locations stay.
+- **Node agent** (on by default): copies the data of volumes out of the
+  cluster. Without it a backup keeps volumes only as snapshots.
+- **Volume method**: what a backup does with the data of its volumes, unless
+  it says otherwise. *Snapshot, then copy out of the cluster* (the default)
+  is a real backup; *Snapshot only* is fast but stays in the cluster's
+  storage; *File copy* reads the files from the running pods, without a
+  snapshot, so not of one point in time. The two that copy need the node
+  agent.
+- **Keep backups for**: how long a backup that sets no lifetime is kept, in
+  hours and minutes (`720h` is 30 days; empty: Velero's 30 days).
+
+A change of the volume method or of the lifetime restarts the Velero
+server, which fails a backup or restore running at that moment. The page
+shows the condition `VeleroReady` (for example "no storage location yet")
+and, while Headlamp has Cellar's plugin loaded, **Open Cellar**: storage
+locations, schedules, backups and restores are managed there. The page reads
+only the ClusterConfig and the ReleaseManifest.
+
 ## Fixes for drains: Settings → Upgrades (v2.7.2)
 
 **Settings → Upgrades** sets the mode of each fix the operator can apply
@@ -409,9 +438,10 @@ settings page lists what holds the rollout's drain with the same fixes.
 The Virtualization, Node settings and Storage pages need k4all-operator
 v0.6.0 (k4all v2.7.0); with an older operator they say so and are
 read-only. The NFS servers and the default StorageClass need k4all-operator
-v0.7.0 (k4all v2.7.2). Switching the CNI (Calico, Cilium) and turning the OVS bridge on
-or off are read-only, marked "coming with k4all-operator v0.8.0". Once the
-cluster runs that operator, the same rows become editable.
+v0.7.0 (k4all v2.7.2), and the Backups page the operator that brings
+`features.velero`. Switching the CNI (Calico, Cilium) and turning the OVS
+bridge on or off are read-only, marked "coming with k4all-operator v0.8.0".
+Once the cluster runs that operator, the same rows become editable.
 
 ## Users other than admin
 

@@ -1,6 +1,6 @@
 /*
  * Pieces /k4all/settings and the v2.7.0 settings pages share: the links to
- * the three pages, the PodNetworkOverlap banner, the capability notice.
+ * the settings pages, the PodNetworkOverlap banner, the capability notice.
  */
 
 import { Icon } from '@iconify/react';
@@ -27,7 +27,7 @@ import { findCondition } from '../../model/health';
 import { ClusterConfigStatus, CONDITION_POD_NETWORK_OVERLAP } from '../../model/types';
 import { CapabilityChip, Mono } from '../common/ui';
 
-/** The v2.7.0 settings pages: route name, path, what they hold, and the capability they need. */
+/** The settings pages: route name, path, what they hold, and the capability they need. */
 export const SETTINGS_PAGES: {
   route: string;
   path: string;
@@ -60,6 +60,14 @@ export const SETTINGS_PAGES: {
     help: 'Rook/Ceph with the Cairn console: disks, small clusters, CSI image, crash collector, monitoring, CephFS; NFS servers and the default StorageClass.',
     capability: 'rookStorage',
   },
+  {
+    route: 'k4all-settings-backup',
+    path: '/k4all/settings/backup',
+    label: 'Backups',
+    icon: 'mdi:backup-restore',
+    help: 'Velero with the Cellar console: the node agent, the volume method and how long backups are kept.',
+    capability: 'velero',
+  },
 ];
 
 export function SettingsPagesLinks(props: { caps: Capabilities }) {
@@ -67,7 +75,7 @@ export function SettingsPagesLinks(props: { caps: Capabilities }) {
   return (
     <Grid container spacing={1.5} sx={{ mb: 2.5 }}>
       {SETTINGS_PAGES.map(p => (
-        <Grid item xs={12} md={4} key={p.route}>
+        <Grid item xs={12} md={6} lg={3} key={p.route}>
           <Card variant="outlined" sx={{ height: '100%', borderRadius: 2 }}>
             <CardActionArea
               onClick={() => history.push(Router.createRouteURL(p.route))}

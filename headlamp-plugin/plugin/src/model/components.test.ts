@@ -159,22 +159,24 @@ describe('componentActivation (port of the operator shouldInstall)', () => {
     ).toEqual({ active: true, feature: 'virt' });
   });
 
-  // Gate snapshots (snapshot-controller): virt or Rook (operator v0.6.0), or NFS (v0.7.0).
-  it('installs what the snapshots gate covers with virt, Rook or NFS', () => {
+  // Gate snapshots (snapshot-controller): virt or Rook (operator v0.6.0), NFS (v0.7.0), or
+  // Velero (the operator that brings features.velero).
+  it('installs what the snapshots gate covers with virt, Rook, NFS or Velero', () => {
     const sc = spec({ type: 'manifest', featureGate: 'snapshots' });
+    const anyOf = ['virt', 'rook', 'nfs', 'velero'];
     expect(componentActivation('snapshot-controller', sc, calico())).toEqual({
       active: false,
-      anyOf: ['virt', 'rook', 'nfs'],
-      reason: 'Needs Virtualization, Rook/Ceph storage or NFS storage.',
+      anyOf,
+      reason: 'Needs Virtualization, Rook/Ceph storage, NFS storage or Velero backups.',
     });
-    for (const feature of ['virt', 'rook', 'nfs']) {
+    for (const feature of anyOf) {
       expect(
         componentActivation(
           'snapshot-controller',
           sc,
           setIn(calico(), ['features', feature, 'enabled'], true)
         )
-      ).toEqual({ active: true, anyOf: ['virt', 'rook', 'nfs'] });
+      ).toEqual({ active: true, anyOf });
     }
     // like the operator, the gate decides, not the name
     expect(

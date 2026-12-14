@@ -11,6 +11,7 @@ import {
 } from '@kinvolk/headlamp-plugin/lib';
 import React from 'react';
 import { K4allLive } from './api/live';
+import { BackupSettingsPage } from './components/backup/BackupSettingsPage';
 import { ComponentDetailPage } from './components/components/ComponentDetailPage';
 import { ComponentsPage } from './components/components/ComponentsPage';
 import { NodeSection } from './components/nodes/NodeSection';
@@ -64,6 +65,12 @@ registerSidebarEntry({
   name: 'k4all-settings-storage',
   label: 'Storage',
   url: '/k4all/settings/storage',
+});
+registerSidebarEntry({
+  parent: 'k4all',
+  name: 'k4all-settings-backup',
+  label: 'Backups',
+  url: '/k4all/settings/backup',
 });
 registerSidebarEntry({
   parent: 'k4all',
@@ -140,6 +147,19 @@ registerRoute({
   component: () => (
     <K4allLive>
       <StorageSettingsPage />
+    </K4allLive>
+  ),
+});
+
+// Velero backups; Cellar links to this path for what k4all owns.
+registerRoute({
+  path: '/k4all/settings/backup',
+  exact: true,
+  name: 'k4all-settings-backup',
+  sidebar: 'k4all-settings-backup',
+  component: () => (
+    <K4allLive>
+      <BackupSettingsPage />
     </K4allLive>
   ),
 });

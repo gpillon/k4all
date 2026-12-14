@@ -48,7 +48,8 @@ pins         Lists every artifact the release manifest (by default the one
              the image ships) pins, its templates resolved as the operator
              resolves them, and checks that each one exists: an image has
              a multi-arch index with linux/amd64 and linux/arm64 (skopeo
-             inspect --raw, anonymous), a Helm chart version is in its
+             inspect --raw, anonymous; the few in AMD64_ONLY, which
+             upstream publishes for amd64 only, need linux/amd64 alone), a Helm chart version is in its
              repository's index.yaml, a helm-oci chart tag is in its
              registry, a manifest or binary URL answers. A pin it cannot
              read or resolve is a problem too, never skipped. It prints
@@ -58,7 +59,10 @@ pins         Lists every artifact the release manifest (by default the one
              such as latest, a localhost image): the build of a release
              tag. --report turns every problem into a warning and exits 0:
              the pull request report, where a missing pin is normal (the
-             addon image of a release is published after its merge).
+             addon image of a release is published after its merge). A pin
+             that is not published yet says so: a registry that refuses an
+             anonymous read (ghcr.io answers 403 for an image that does not
+             exist), or a GitHub release asset that answers 404.
 
 Tags come one per line on stdin, as `git tag -l` or `git ls-remote --tags`
 prints them. Releases come as `gh release list --json tagName,isDraft`
@@ -278,6 +282,15 @@ VERSION_TEMPLATE = "{{ version }}"
 ARCH_TEMPLATE = "{{ arch }}"
 # The architectures of k4all: each image needs both, {{ arch }} takes both.
 ARCHES = ("amd64", "arm64")
+# Images upstream publishes for amd64 only, which k4all pins anyway, with
+# why: a single image passes, an index needs linux/amd64. Each one's limit
+# on arm64 nodes is in the docs.
+AMD64_ONLY = {
+    # Velero's KubeVirt plugin (v0.9.1: one amd64 image). Velero loads it
+    # only with Virtualization on; on an arm64 node that Velero pod cannot
+    # start (docs/velero.md).
+    "quay.io/kubevirt/kubevirt-velero-plugin": "KubeVirt publishes it for amd64 only",
+}
 COMPONENT_TYPES = ("helm", "helm-oci", "manifest", "binary", "static-pod")
 # (kind, label), in the order of the counts.
 PIN_KINDS = (("image", "images"), ("helm", "helm charts"),
@@ -640,14 +653,17 @@ def pin_problems(pin, lookup):
             name, _, digest = split_image(pin.ref)
             # skopeo refuses NAME:TAG@DIGEST; the runtime pulls the digest
             manifest = lookup.image("%s@%s" % (name, digest) if digest else pin.ref)
+            arches = ("amd64",) if name in AMD64_ONLY else ARCHES
             if not is_index(manifest):
+                if name in AMD64_ONLY:
+                    return []
                 return ["%s is a single image (%s), not a multi-arch index of %s"
                         % (pin.ref, manifest.get("mediaType", "?"),
                            " and ".join("linux/" + arch for arch in ARCHES))]
             have = {((m.get("platform") or {}).get("os"),
                      (m.get("platform") or {}).get("architecture"))
                     for m in manifest.get("manifests") or [] if isinstance(m, dict)}
-            missing = ["linux/" + arch for arch in ARCHES if ("linux", arch) not in have]
+            missing = ["linux/" + arch for arch in arches if ("linux", arch) not in have]
             if missing:
                 return ["%s has no %s image" % (pin.ref, " and no ".join(missing))]
         elif pin.kind == "helm-oci":
@@ -661,8 +677,25 @@ def pin_problems(pin, lookup):
         else:
             lookup.url(pin.ref)
     except LookupError as exc:
-        return ["cannot read %s: %s" % (pin_text(pin), exc)]
+        return ["cannot read %s: %s%s" % (pin_text(pin), exc, _unpublished(pin, str(exc)))]
     return []
+
+
+# skopeo's words when the registry refuses the anonymous token: ghcr.io
+# answers so for an image that does not exist as for a private one.
+REGISTRY_REFUSED = re.compile(r"invalid status code from registry 403\b")
+
+
+def _unpublished(pin, why):
+    """What a lookup failure means when the pin is not published yet: ""
+    when it says nothing more than the failure itself."""
+    if pin.kind == "image" and REGISTRY_REFUSED.search(why):
+        return " (no such image for an anonymous reader: not published yet, or private)"
+    if (pin.kind == "url" and why == "HTTP 404"
+            and urllib.parse.urlsplit(pin.ref).hostname == "github.com"
+            and "/releases/download/" in pin.ref):
+        return " (no such release asset: the release is not published yet, or lacks the file)"
+    return ""
 
 
 def prerelease(version):

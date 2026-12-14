@@ -720,16 +720,31 @@ describe('banners', () => {
 });
 
 describe('/k4all/settings links', () => {
-  it('links the three pages, marking those the operator cannot do yet', () => {
+  it('links the four pages, marking those the operator cannot do yet', () => {
     render(
       <MemoryRouter>
         <SettingsPagesLinks caps={capabilitiesOf('v0.5.7')} />
       </MemoryRouter>
     );
-    for (const name of ['Virtualization settings', 'Nodes settings', 'Storage settings']) {
+    for (const name of [
+      'Virtualization settings',
+      'Nodes settings',
+      'Storage settings',
+      'Backups settings',
+    ]) {
       expect(screen.getByRole('button', { name })).toBeTruthy();
     }
     expect(screen.getAllByText('Coming with k4all-operator v0.6.0 (k4all v2.7.0)')).toHaveLength(3);
+    expect(screen.getByText('Coming with k4all-operator v0.7.3')).toBeTruthy();
+  });
+
+  it('marks none on an operator with Velero', () => {
+    render(
+      <MemoryRouter>
+        <SettingsPagesLinks caps={capabilitiesOf('v0.7.3')} />
+      </MemoryRouter>
+    );
+    expect(screen.queryByText(/Coming with k4all-operator/)).toBeNull();
   });
 });
 
