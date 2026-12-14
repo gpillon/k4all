@@ -635,8 +635,9 @@ spec:
         # old CSI plugin: it is in Velero since 1.14 and would register
         # twice. Not root, no capabilities, read-only image: the AWS image
         # runs as 65532, KubeVirt's as nobody (65534 in its Alpine base, a
-        # name the kubelet cannot check, hence the number). The binaries are
-        # about 100 MB, and the copy's page cache counts against the limit.
+        # name the kubelet cannot check, hence the number). The images are
+        # 44 and 34 MB compressed, and the copy's page cache counts against
+        # the limit.
         # quay.io/kubevirt/kubevirt-velero-plugin is published for amd64
         # only (v0.9.1, built against Velero 1.18 and KubeVirt 1.7): to test
         # on Velero 1.19 and KubeVirt 1.9.
