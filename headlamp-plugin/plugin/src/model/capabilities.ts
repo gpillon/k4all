@@ -79,9 +79,7 @@ export const CAPABILITY_SINCE = {
   /**
    * features.velero (enabled, nodeAgent, defaults.volumeMethod and
    * .backupTTL) and the VeleroReady condition: Velero and its Cellar
-   * console. The operator that brings them is not tagged yet; this is the
-   * first version after v0.7.2, so any later one has it. Set it to that
-   * release, and add its k4all release to CAPABILITY_RELEASE.
+   * console (k4all v2.7.5).
    */
   velero: 'v0.7.3',
 } as const;
@@ -100,6 +98,7 @@ export const CAPABILITY_RELEASE: Partial<Record<CapabilityId, string>> = {
   guestBridge: 'v2.7.2',
   nfs: 'v2.7.2',
   retryRemediation: 'v2.7.3',
+  velero: 'v2.7.5',
 };
 
 export type Capabilities = Record<CapabilityId, boolean> & {
