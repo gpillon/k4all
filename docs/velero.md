@@ -211,9 +211,10 @@ kubectl get clusterconfig k4all-cluster-config \
 
 Turning Velero off is refused while a backup or a restore runs; the switch
 on the Backups page says so, and Velero goes once it has ended. Cellar goes
-with it. Velero's CRDs stay, with what Cellar made in the namespace `velero`
-(storage locations, schedules, backups), and every backup in the storage
-locations stays. Turned on again, Velero finds them.
+with it. The namespace `velero` stays, with Velero's CRDs, what Cellar made
+there (storage locations, schedules, backups), the storage locations'
+credentials Secrets and Velero's ConfigMaps; every backup in the storage
+locations stays too. Turned on again, Velero finds them.
 
 The refusal shows on the Backups page and in `VeleroReady` about a minute
 after the switch: the operator first applies the other components again.
