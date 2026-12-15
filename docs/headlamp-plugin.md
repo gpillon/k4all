@@ -24,7 +24,7 @@ On a cluster restored from 1.x the Secret is `admin-user`. From v2.7.2,
 | **Virtualization** (v2.7.0) | The Virtualization switch and emulation, the KubeVirt feature gates k4all turns on or off, where the VMs' persistent EFI/TPM state lives, Hangar's node agent (and from v2.7.2 its guest bridge), the metadata service. |
 | **Node settings** (v2.7.0) | Max pods, CPU manager, reserved CPUs, topology manager, hugepages, IOMMU, for every node; the plan before saving and the rollout after. |
 | **Storage** (v2.7.0) | Rook/Ceph: turn it on, which disks it takes, what to do below 3 nodes; once created, Cairn manages it. From v2.7.2 also named devices, the Ceph CSI image, the crash collector, monitoring and CephFS, the NFS servers and the default StorageClass. |
-| **Backups** | Velero: turn it on, the node agent, what a backup does with the data of volumes, how long backups are kept, and the way to Cellar, the backup console. |
+| **Backups** (v2.7.5) | Velero: turn it on, the node agent, what a backup does with the data of volumes, how long backups are kept, and the way to Cellar, the backup console. |
 | **Components** | Every component of the release: state, versions, Helm value overrides that survive upgrades, management (Managed, Unmanaged, Removed), re-apply. Components the release removed (such as ingress-nginx from v2.4.0, kubevirt-manager from v2.7.0) are hidden unless you turn on "Show removed"; kubevirt-manager's page lists what its removal kept because it is still in use. |
 
 The Node page of Headlamp also gets a k4all section: role, release, upgrade
@@ -398,9 +398,9 @@ newest).
 ## Backups
 
 **k4all > Backups** (`/k4all/settings/backup`; Cellar links to it for what
-k4all owns) turns Velero on, with Cellar, the backup console. It needs the
-k4all-operator that brings `features.velero`; with an older one the page
-says so and is read-only. More in [velero.md](velero.md).
+k4all owns) turns Velero on, with Cellar, the backup console. It needs
+k4all-operator v0.7.3 (k4all v2.7.5); with an older one the page says so
+and is read-only. More in [velero.md](velero.md).
 
 - **Velero backups**: installs Velero and Cellar. Turning it off is refused
   while a backup or a restore runs, and the switch says so. Velero's CRDs,
@@ -438,8 +438,8 @@ settings page lists what holds the rollout's drain with the same fixes.
 The Virtualization, Node settings and Storage pages need k4all-operator
 v0.6.0 (k4all v2.7.0); with an older operator they say so and are
 read-only. The NFS servers and the default StorageClass need k4all-operator
-v0.7.0 (k4all v2.7.2), and the Backups page the operator that brings
-`features.velero`. Switching the CNI (Calico, Cilium) and turning the OVS
+v0.7.0 (k4all v2.7.2), and the Backups page k4all-operator v0.7.3 (k4all
+v2.7.5). Switching the CNI (Calico, Cilium) and turning the OVS
 bridge on or off are read-only, marked "coming with k4all-operator v0.8.0".
 Once the cluster runs that operator, the same rows become editable.
 

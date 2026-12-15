@@ -158,7 +158,7 @@ describe('Velero settings (features.velero)', () => {
 
   it('is read-only with an operator that does not know features.velero, and says which does', () => {
     render(<VeleroSettingsPanel {...props(withVelero({ enabled: true }), { caps: OLD })} />);
-    expect(screen.getAllByText('Coming with k4all-operator v0.7.3')).toHaveLength(3);
+    expect(screen.getAllByText('Coming with k4all-operator v0.7.3 (k4all v2.7.5)')).toHaveLength(3);
   });
 });
 
@@ -270,7 +270,7 @@ describe('the Backups page', () => {
     const rm = releaseManifestVelero();
     rm.status!.components!['k4all-operator'] = { state: 'Installed', installedVersion: 'v0.7.2' };
     page(data(clusterConfigV270(), rm));
-    expect(screen.getByText('Velero backups need k4all-operator v0.7.3')).toBeTruthy();
+    expect(screen.getByText('Velero backups need k4all-operator v0.7.3 (k4all v2.7.5)')).toBeTruthy();
     expect(
       (screen.getByRole('checkbox', { name: 'Velero backups' }) as HTMLInputElement).disabled
     ).toBe(true);

@@ -15,7 +15,7 @@ their disks. It is optional: `features.velero.enabled: true` installs
 Velero then waits for a place to keep backups, a **storage location**, that
 you add in Cellar. k4all creates none; see [Where backups go](#where-backups-go).
 
-It needs the k4all-operator that brings `features.velero`. An older operator
+It needs k4all v2.7.5 (k4all-operator v0.7.3) or later. An older operator
 does not know the feature, and installs nothing.
 
 ## Turn it on
@@ -83,8 +83,8 @@ upgrade of an app, not from losing the storage. `SnapshotAndCopy` starts
 from the same snapshot and copies it out.
 
 By default Velero picks, for each driver, the VolumeSnapshotClass with the
-label `velero.io/csi-volumesnapshot-class`. The classes k4all makes from the
-operator that brings `features.velero` carry it; for a class made before, or
+label `velero.io/csi-volumesnapshot-class`. The classes k4all makes from
+k4all-operator v0.7.3 on carry it; for a class made before, or
 one of your own, use **Mark for Velero** in Cellar.
 
 ## Where backups go
@@ -112,8 +112,22 @@ together, and KubeVirt freezes the guest's filesystems around the snapshot
 volumes: back them up with snapshots (`SnapshotAndCopy` or `Snapshot`), not
 with file copy.
 
-KubeVirt's plugin image is published for amd64 only: on arm64 nodes with
-Virtualization, Velero's pod cannot start.
+KubeVirt's plugin image is published for amd64 only. Velero loads it only
+with Virtualization on; then k4all-operator v0.7.3 and later run Velero's
+server on amd64 nodes, and on a cluster with no amd64 node leave the plugin
+out (no VM backups there). The operator looks at the nodes when it applies
+Velero: an amd64 node that joins a cluster of arm64 nodes brings the plugin
+back only at the next apply of the component (a change of the ClusterConfig
+or of the release manifest).
+
+The chart gives the same node selector to Velero's server and to the job
+that applies Velero's CRDs before each install or upgrade. With
+Virtualization on and every amd64 node tainted or unschedulable (an amd64
+control plane with NoSchedule and arm64 workers), that job stays Pending:
+Velero's apply fails after 10 minutes, then retries. To lift the pin, set
+the component override `nodeSelector: null` (the plugin stays);
+`{"nodeSelector": {"kubernetes.io/arch": null}}` does not remove it, because
+Helm keeps the key.
 
 ## What k4all owns, and what Cellar owns
 

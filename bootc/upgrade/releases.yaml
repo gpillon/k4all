@@ -499,3 +499,37 @@ releases:
       here: the sync then also brings what v2.7.3 brings (Hangar 0.3.0, see
       its notes). Kubernetes 1.36.7, CRI-O 1.36, Fedora 45 and the other
       components are unchanged, and the hop runs no kubeadm.
+
+  - version: v2.7.5
+    kind: patch
+    # A node patch (ADR-0012): a new image whose hop does no new work before
+    # the reboot (since v2.7.4 only the release manifest changed in the
+    # image), so minFrom stays v2.7.2's and v2.7.2 nodes may skip v2.7.3 and
+    # v2.7.4. Kubernetes is 1.36.7 since v2.7.2, so no hop into v2.7.5 runs
+    # kubeadm.
+    minFrom: v2.7.2
+    kubernetes: "1.36.7"
+    crio: "1.36"
+    fedora: 45
+    # The sync brings k4all-operator and k4all-metadata v0.7.3, the k4all
+    # addon 0.4.0, Cairn 0.3.0, and Velero with Cellar 0.1.0 for clusters
+    # that turn features.velero on; from v2.7.2 it brings Hangar 0.3.0 too.
+    syncManifest: true
+    notes: >-
+      Backups with Velero, and Fedora's package updates. The manifest sync
+      starts k4all-operator v0.7.3 first: features.velero, off by default,
+      installs Velero 1.19.0 (chart 12.2.5) with its node agent and the S3
+      plugin, and KubeVirt's plugin with Virtualization on, and adds Cellar
+      0.1.0, Velero's console in Headlamp, where you add storage locations
+      and schedules (docs/velero.md). KubeVirt's plugin is published for
+      amd64 only: with Virtualization on, Velero's server runs on an amd64
+      node, and a cluster with no amd64 node runs Velero without it, so no
+      VM backups there. Once the snapshot API is served, TopoLVM gets a
+      VolumeSnapshotClass for Velero, topolvm-provisioner-snapshot (#134).
+      The ClusterConfig status publishes the ingress IP, domain and
+      IngressClass (k4all-operator#129), and Cairn 0.3.0 names an exposed
+      object store s3-<store>.<ingress domain>. Headlamp restarts with the
+      k4all addon 0.4.0 and its Backups page. Nodes on v2.7.2 or v2.7.3 may
+      hop straight here: the sync then also brings what v2.7.3 and v2.7.4
+      bring (see their notes). Kubernetes 1.36.7, CRI-O 1.36, Fedora 45 and
+      the other components are unchanged, and the hop runs no kubeadm.

@@ -18,6 +18,7 @@ from com_k4all_installer.constants import (
     VALID_ROOK_SMALL_CLUSTER, VALID_ROOK_CSI_IMAGE_VARIANTS,
     VALID_METADATA_SCOPES, VALID_NFS_VERSIONS, VALID_NFS_RECLAIM_POLICIES,
     VALID_NFS_ON_DELETE, VALID_NFS_CLONE_STRATEGIES, VALID_REMEDIATION_MODES,
+    VALID_VELERO_VOLUME_METHODS,
     VALID_CPU_MANAGER_POLICIES, VALID_TOPOLOGY_MANAGER_POLICIES,
     VALID_TOPOLOGY_MANAGER_SCOPES, HUGEPAGE_SIZES, MAX_PODS_RANGE,
     MAX_FEATURE_GATES, MIN_TOKEN_EXPIRATION_SECONDS, cluster_config_schema,
@@ -70,6 +71,7 @@ FIELD_RULES = {
     "features.nfs.classes[].onDelete": {"enum": VALID_NFS_ON_DELETE},
     "features.nfs.classes[].mountPermissions": {"pattern": r"^[0-7]{1,4}$"},
     "features.nfs.classes[].cloneStrategy": {"enum": VALID_NFS_CLONE_STRATEGIES},
+    "features.velero.defaults.volumeMethod": {"enum": VALID_VELERO_VOLUME_METHODS},
     "storage.defaultClass": {"maxLength": 63},
     "nodes.kubelet.maxPods": {
         "minimum": MAX_PODS_RANGE[0], "maximum": MAX_PODS_RANGE[1], "format": "int32"},
@@ -88,6 +90,18 @@ K4ALL_STORAGE_CLASSES = ("topolvm-provisioner", "ceph-rbd", "ceph-cephfs")
 # The fields an NFS class's subDir can name.
 NFS_SUBDIR_FIELDS = ("${pvc.metadata.namespace}", "${pvc.metadata.name}",
                      "${pv.metadata.name}")
+
+# A Go duration, as time.ParseDuration reads it (CEL's duration() and
+# metav1.Duration use it): "0", or numbers with a unit each, "720h",
+# "1h30m", "1.5h", ".5s". There is no unit for days.
+GO_DURATION = re.compile(
+    r"[-+]?(?:0|(?:(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:ns|us|\u00b5s|\u03bcs|ms|s|m|h))+)")
+GO_DURATION_PART = re.compile(
+    r"([0-9]+\.?[0-9]*|\.[0-9]+)(ns|us|\u00b5s|\u03bcs|ms|s|m|h)")
+GO_DURATION_UNITS = {"ns": 1e-9, "us": 1e-6, "\u00b5s": 1e-6, "\u03bcs": 1e-6,
+                     "ms": 1e-3, "s": 1, "m": 60, "h": 3600}
+# Go refuses a duration of more than 2^63-1 nanoseconds (about 292 years).
+GO_DURATION_MAX_SECONDS = (2**63 - 1) / 1e9
 
 
 def _at(spec, path):
@@ -223,6 +237,16 @@ def _check_nfs_class(entry, shown):
                 "one folder per volume: " + _quoted(sub_dir))
 
 
+def go_duration_seconds(text):
+    """The seconds of a Go duration, None when Go refuses the text."""
+    if not GO_DURATION.fullmatch(text):
+        return None
+    sign = -1 if text.startswith("-") else 1
+    seconds = sum(float(number) * GO_DURATION_UNITS[unit]
+                  for number, unit in GO_DURATION_PART.findall(text))
+    return None if seconds > GO_DURATION_MAX_SECONDS else sign * seconds
+
+
 def check_crd_rules(spec):
     """Raise ValueError at the first value of spec the CRD would refuse."""
     check_field_rules(spec, cluster_config_schema())
@@ -256,6 +280,21 @@ def check_crd_rules(spec):
         raise ValueError(
             "ClusterConfig features.nfs: at most one class can be defaultForVMs: "
             + ", ".join(for_vms))
+
+    # features.velero
+    ttl = _at(spec, "features.velero.defaults.backupTTL")
+    if ttl is not None:
+        seconds = go_duration_seconds(ttl)
+        if seconds is None or seconds < 60:
+            raise ValueError(
+                "ClusterConfig features.velero.defaults.backupTTL: backupTTL is a duration "
+                f"of 1m or more, e.g. 720h: {_quoted(ttl)} (hours and minutes: no unit for days)")
+    method = _at(spec, "features.velero.defaults.volumeMethod")
+    if method is not None and method != "Snapshot" and \
+            _at(spec, "features.velero.nodeAgent") is False:
+        raise ValueError(
+            "ClusterConfig features.velero: volumeMethod SnapshotAndCopy and FileCopy need "
+            f"the node agent: set nodeAgent true, or volumeMethod Snapshot: {method}")
 
     # storage
     default_class = _at(spec, "storage.defaultClass")

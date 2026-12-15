@@ -735,7 +735,7 @@ describe('/k4all/settings links', () => {
       expect(screen.getByRole('button', { name })).toBeTruthy();
     }
     expect(screen.getAllByText('Coming with k4all-operator v0.6.0 (k4all v2.7.0)')).toHaveLength(3);
-    expect(screen.getByText('Coming with k4all-operator v0.7.3')).toBeTruthy();
+    expect(screen.getByText('Coming with k4all-operator v0.7.3 (k4all v2.7.5)')).toBeTruthy();
   });
 
   it('marks none on an operator with Velero', () => {
