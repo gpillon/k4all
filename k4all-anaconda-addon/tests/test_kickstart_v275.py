@@ -7,10 +7,19 @@
 
 import copy
 import json
+import os
+import shutil
+import tempfile
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from com_k4all_installer.cluster_config import go_duration_seconds
+
+try:
+    import yaml
+except ImportError:
+    yaml = None
 
 
 VELERO = {
@@ -59,6 +68,52 @@ def test_velero_is_accepted_and_written():
 
 def test_a_kickstart_without_velero_writes_none():
     assert "velero" not in finalize(None).cluster_config["features"]
+
+
+def _written_spec(data):
+    from com_k4all_installer.service.installation import K4AllInstallationTask
+    sysroot = tempfile.mkdtemp(prefix="k4all-test-sysroot-")
+    try:
+        task = K4AllInstallationTask(sysroot=sysroot, role="bootstrap",
+                                     cluster_config=data.cluster_config,
+                                     install_config=data.install_config)
+        with patch("subprocess.run", return_value=MagicMock(returncode=1)):
+            task.run()
+        with open(os.path.join(sysroot, "etc", "k4all-config.yaml")) as fh:
+            return fh.read()
+    finally:
+        shutil.rmtree(sysroot, ignore_errors=True)
+
+
+@pytest.mark.skipif(yaml is None, reason="needs PyYAML")
+@pytest.mark.parametrize("writer", ["pyyaml", "fallback"])
+def test_velero_lands_in_the_clusterconfig(writer):
+    # backupTTL stays a string, nodeAgent a boolean, with or without PyYAML
+    # in the installer.
+    data = finalize(with_velero(nodeAgent=False, volumeMethod="Snapshot", backupTTL="1.5h"))
+    if writer == "fallback":
+        with patch("com_k4all_installer.service.installation.yaml", None):
+            text = _written_spec(data)
+    else:
+        text = _written_spec(data)
+    spec = yaml.safe_load(text)["spec"]
+    assert spec == data.cluster_config
+    assert spec["features"]["velero"] == {
+        "enabled": True, "nodeAgent": False,
+        "defaults": {"volumeMethod": "Snapshot", "backupTTL": "1.5h"}}
+
+
+def test_the_kickstart_text_carries_velero_back():
+    from com_k4all_installer.service.kickstart import K4AllData
+    data = finalize(VELERO)
+    text = str(data)
+    body = text[text.index("\n", text.index("%addon")) + 1:text.index("%end")]
+    again = K4AllData()
+    again.handle_header(["--role=bootstrap"])
+    again.handle_line(body)
+    again.finalize()
+    assert again.cluster_config == data.cluster_config
+    assert again.cluster_config["features"]["velero"] == VELERO["features"]["velero"]
 
 
 @pytest.mark.parametrize("fields", [
