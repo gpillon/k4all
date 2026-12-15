@@ -167,6 +167,7 @@ VALID = {
              "mountOptions": ["noatime"], "subDir": "${pv.metadata.name}", "defaultForVMs": True},
             {"name": "nfs-b", "server": "nfs.example.com", "share": "/b"},
         ]},
+        "velero": {"enabled": True, "defaults": {"volumeMethod": "FileCopy", "backupTTL": "720h"}},
     },
     "storage": {"defaultClass": "nfs-a"},
     "nodes": {"kubelet": {"cpuManagerPolicy": "static", "reservedSystemCPUs": "0"},
@@ -200,6 +201,10 @@ CEL_EXAMPLES = {
     "hugepages page sizes are 1Gi and 2Mi": ("nodes.hugepages", {"4Mi": 1}),
     "hugepage counts are 0 or more": ("nodes.hugepages", {"2Mi": -1}),
     "the static CPU manager needs reservedSystemCPUs": ("nodes.kubelet.reservedSystemCPUs", ""),
+    "backupTTL is a duration of 1m or more, e.g. 720h": (
+        "features.velero.defaults.backupTTL", "59s"),
+    "volumeMethod SnapshotAndCopy and FileCopy need the node agent: set nodeAgent true, "
+    "or volumeMethod Snapshot": ("features.velero.nodeAgent", False),
 }
 
 
