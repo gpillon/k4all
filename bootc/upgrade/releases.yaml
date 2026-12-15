@@ -517,7 +517,7 @@ releases:
     syncManifest: true
     notes: >-
       Backups with Velero, and Fedora's package updates. The manifest sync
-      starts k4all-operator v0.7.3 first: features.velero, off by default,
+      starts k4all-operator v0.7.3-rc.1 first: features.velero, off by default,
       installs Velero 1.19.0 (chart 12.2.5) with its node agent and the S3
       plugin, and KubeVirt's plugin with Virtualization on, and adds Cellar
       0.1.0, Velero's console in Headlamp, where you add storage locations
