@@ -324,8 +324,8 @@ spec:
     # runs the csi-snapshotter sidecar, which picks the API up when it
     # appears. Gate "snapshots": on with virt or rook (the operator of k4all
     # v2.7.0; an older one does not know the gate and installs nothing), with
-    # nfs (the operator of k4all v2.7.2), and with velero (the operator that
-    # brings features.velero): Velero's backups start from CSI snapshots.
+    # nfs (the operator of k4all v2.7.2), and with velero (the operator of
+    # k4all v2.7.5): Velero's backups start from CSI snapshots.
     # CRDs and RBAC are upstream's files at the tag. The Deployment is
     # inline: a tag's setup file runs an older image (v8.7.0's and v8.7.1's
     # run v8.6.0), so bump its image together with version.
@@ -580,8 +580,8 @@ spec:
 
     # --- Backups ---
     # Velero, optional: features.velero in the ClusterConfig (gate velero:
-    # the k4all-operator that brings features.velero; v0.7.2 and older do not
-    # know the gate and skip the component). Velero 1.19 is the only minor
+    # k4all-operator v0.7.3, k4all v2.7.5; v0.7.2 and older do not know the
+    # gate and skip the component). Velero 1.19 is the only minor
     # tested on Kubernetes 1.36 and 1.37; it upgrades one minor at a time.
     # The chart installs Velero itself, its CRDs and RBAC, and the plugins as
     # initContainers: the AWS object store plugin (any S3 store: Ceph RGW,
@@ -599,7 +599,10 @@ spec:
     #   /var/lib/kubelet/pods, which an unprivileged pod may not; and the
     #   namespace's PodSecurity label privileged for it;
     # - without virt, it drops the kubevirt-velero-plugin initContainer, by
-    #   name;
+    #   name; with virt, it runs Velero's server on amd64 nodes, and on a
+    #   cluster with no amd64 node it drops that initContainer (KubeVirt
+    #   publishes the plugin for amd64 only); it reads the nodes at each
+    #   apply of the component, not when a node joins;
     # - the server flags of features.velero.defaults: the volume method
     #   (--default-snapshot-move-data or --default-volumes-to-fs-backup) and
     #   --default-backup-ttl;
@@ -626,8 +629,9 @@ spec:
         # pull request vmware-tanzu/helm-charts#761: only Chart.yaml, the
         # CRDs and values change), so this runs 1.19.0 on chart 12.2.5. The
         # chart's crds/ are 1.18's, but its upgradeCRDs Job applies the CRDs
-        # of the image it runs (velero install --crds-only --apply). Re-pin to
-        # chart 13.0.0 before the release. The repository is here too, so
+        # of the image it runs (velero install --crds-only --apply). k4all
+        # v2.7.5 ships chart 12.2.5 with Velero 1.19.0, as tested; chart
+        # 13.0.0 waits for a later patch. The repository is here too, so
         # the release checks read the whole image, not only a tag.
         image:
           repository: docker.io/velero/velero
@@ -649,8 +653,11 @@ spec:
         # 44 and 34 MB compressed, and the copy's page cache counts against
         # the limit.
         # quay.io/kubevirt/kubevirt-velero-plugin is published for amd64
-        # only (v0.9.1, built against Velero 1.18 and KubeVirt 1.7): to test
-        # on Velero 1.19 and KubeVirt 1.9.
+        # only (v0.9.1, built against Velero 1.18 and KubeVirt 1.7; tested
+        # with Velero 1.19.0 and KubeVirt 1.9.1 on amd64, a VM backed up and
+        # restored): with virt on, the operator runs Velero's server on amd64
+        # nodes, or leaves the plugin out on a cluster with no amd64 node
+        # (AMD64_ONLY in bootc/upgrade/release-checks.py).
         initContainers:
           - name: velero-plugin-for-aws
             image: docker.io/velero/velero-plugin-for-aws:v1.15.0
@@ -765,7 +772,7 @@ spec:
     # (same tag as cellar-plugin in headlamp below, with a "v"). Cellar is
     # Velero's console: this component and Cellar's plugin come with
     # features.velero.enabled. dependsOn: turning Velero off uninstalls the
-    # console first. v0.1.0: Cellar's first release, not published yet.
+    # console first. v0.1.0 (k4all v2.7.5): Cellar's first release.
     cellar:
       type: manifest
       version: "v0.1.0"
@@ -848,10 +855,10 @@ spec:
         # release): k4all's pin stays. The hangar, hangar-node-agent,
         # hangar-guest-bridge, cairn and cellar components are the same
         # releases' cluster objects: bump their version with these tags.
-        # cellar-plugin is gated only by the k4all-operator that brings
-        # features.velero: v0.7.2 and older do not know its name and give it
-        # to Headlamp on every cluster. Release it only with that operator
-        # (the manifest sync applies the operator first, ADR-0005).
+        # cellar-plugin is gated only by k4all-operator v0.7.3 and later:
+        # v0.7.2 and older do not know its name and give it to Headlamp on
+        # every cluster. Release it only with that operator (the manifest
+        # sync applies the operator first, ADR-0005).
         # k4all v2.7.2: the k4all addon 0.3.0 (Before you upgrade, NFS, the
         # Rook settings, the guest bridge switch), Hangar 0.2.0 (the Guest
         # and Files tabs, published ports, the console resize) and Cairn
@@ -862,13 +869,14 @@ spec:
         # desktop client (IronRDP, about 5 MB), so its emptyDir takes 32Mi.
         # k4all v2.7.4: the k4all addon 0.3.2 (the Upgrades page's "Latest
         # hop" reads "running for" only for a node that drains or upgrades).
-        # Velero: Cellar 0.1.0, not published yet. Cairn 0.2.0: the
-        # Exposure of an object store (an Ingress of class traefik, host
-        # s3-<store>.<IP>.nip.io by default). Cairn 0.3.0: that host
-        # follows the ingress domain of the ClusterConfig's status.
+        # k4all v2.7.5: the k4all addon 0.4.0 (the Backups page, for
+        # Velero), Cellar 0.1.0, Velero's console, and Cairn 0.3.0. Cairn
+        # 0.2.0 brought the Exposure of an object store (an Ingress of class
+        # traefik, host s3-<store>.<IP>.nip.io by default); in 0.3.0 that
+        # host follows the ingress domain of the ClusterConfig's status.
         initContainers:
           - name: k4all-plugin
-            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.3.2
+            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.4.0
             imagePullPolicy: IfNotPresent
             command:
               - sh
@@ -1225,7 +1233,7 @@ spec:
     # k4all-operator's version.
     k4all-metadata:
       type: manifest
-      version: "v0.7.2"   # same tag as k4all-operator
+      version: "v0.7.3"   # same tag as k4all-operator
       image: "ghcr.io/gpillon/k4all-metadata:{{ version }}"
       featureGate: virtMetadata
       dependsOn:
@@ -1422,7 +1430,19 @@ spec:
       # k4all-operator, so Rook updates the OSDs of a single node one at a
       # time (k4all-operator#125). No CRD schema change: the ClusterUpgrade
       # CRD changes only completedAt's description.
-      version: "v0.7.2"
+      # v0.7.3 (k4all v2.7.5): Velero behind features.velero (the velero
+      # gate and hook: the node agent, the plugins, the server's flags, the
+      # two ConfigMaps seeded once for Cellar, the VeleroReady condition, an
+      # uninstall refused while a backup or restore runs), Cellar's plugin
+      # in Headlamp with it, the snapshot API with Velero, and the
+      # VolumeSnapshotClass topolvm-provisioner-snapshot once that API is
+      # served (k4all#134); with virt on, Velero's server runs on amd64
+      # nodes, and a cluster with no amd64 node gets no KubeVirt plugin
+      # (<op-PR-arm64>); the ClusterConfig status publishes the ingress IP,
+      # domain and IngressClass, status.ingress (k4all-operator#129,
+      # ADR-0013). CRD changes are additive only: features.velero and
+      # status.ingress in the ClusterConfig CRD.
+      version: "v0.7.3"
       versionUrl: "https://api.github.com/repos/gpillon/k4all-operator/releases"
       source: "https://github.com/gpillon/k4all-operator/releases/download/{{ version }}/install.yaml"
       namespace: k4all-operator-system
