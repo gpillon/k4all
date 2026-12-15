@@ -102,8 +102,35 @@ against the release file with the new chart version.
 | v2.7.2 | v0.7.0 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.3.0 |
 | v2.7.3 | v0.7.1 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.3.1 |
 | v2.7.4 | v0.7.2 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.3.2 |
+| v2.7.5 | v0.7.3 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.4.0 |
 
 ## Changelog
+
+### 0.4.0
+
+For k4all v2.7.5 (k4all-operator v0.7.3); with an older operator the
+Backups page says it needs k4all-operator v0.7.3 (k4all v2.7.5), is
+read-only and writes nothing.
+
+- Settings → Backups (`/k4all/settings/backup`, k4all#231): Velero
+  (`features.velero`) in the editor shell of the other settings pages. The
+  Velero switch, which installs Velero and Cellar, says what turning it off
+  keeps (the CRDs, Cellar's objects and every backup) and shows the
+  operator's refusal while a backup or restore runs; the node agent
+  (absent = on); the default volume method (Snapshot, then copy;
+  Snapshot only; File copy) in plain words; how long backups are kept (a
+  Go duration); the `VeleroReady` condition in words, every reason the
+  operator sets (`NotInRelease`, `InstallFailed`, `NotManaged`,
+  `UninstallRefused`, `VeleroUninstalling` among them). The review says
+  that a change of the defaults, or of the node agent when no method is
+  set, restarts the Velero server.
+- **Open Cellar** shows only while Headlamp has Cellar's `/backup` route.
+  The Settings page links Backups, the sidebar lists it, and the Overview
+  has a Velero line with Cellar's link.
+- Components: `velero` and `cellar` in the Backup category; the snapshot
+  controller comes with Velero too.
+- No new permission: the page reads only the ClusterConfig and the
+  ReleaseManifest.
 
 ### 0.3.2
 

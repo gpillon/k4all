@@ -287,8 +287,9 @@ ARCHES = ("amd64", "arm64")
 # on arm64 nodes is in the docs.
 AMD64_ONLY = {
     # Velero's KubeVirt plugin (v0.9.1: one amd64 image). Velero loads it
-    # only with Virtualization on; on an arm64 node that Velero pod cannot
-    # start (docs/velero.md).
+    # only with Virtualization on; then the operator (v0.7.3 on) runs
+    # Velero's server on amd64 nodes, and on a cluster with no amd64 node
+    # leaves the plugin out (no VM backups there).
     "quay.io/kubevirt/kubevirt-velero-plugin": "KubeVirt publishes it for amd64 only",
 }
 COMPONENT_TYPES = ("helm", "helm-oci", "manifest", "binary", "static-pod")

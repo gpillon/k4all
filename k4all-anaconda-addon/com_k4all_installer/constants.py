@@ -35,8 +35,9 @@ VALID_EMULATION_VALUES = ("true", "false", "auto")
 VALID_INGRESS_CONTROLLERS = ("traefik", "cilium", "both")
 VALID_INGRESS_IP_MODES = ("auto", "dedicated")
 # The bounds and enums of the ClusterConfig CRD (k4all-operator v0.7.0,
-# api/v1alpha1/clusterconfig_types.go and nfs_types.go), which a kickstart
-# is checked against (cluster_config.FIELD_RULES).
+# api/v1alpha1/clusterconfig_types.go and nfs_types.go; v0.7.3,
+# velero_types.go), which a kickstart is checked against
+# (cluster_config.FIELD_RULES).
 VALID_ROOK_SMALL_CLUSTER = ("Refuse", "Allow")
 VALID_ROOK_CSI_IMAGE_VARIANTS = ("Auto", "Standard", "OlderCPUs")
 VALID_NFS_VERSIONS = ("4.1", "4.2", "4.0")
@@ -44,6 +45,7 @@ VALID_NFS_RECLAIM_POLICIES = ("Delete", "Retain")
 VALID_NFS_ON_DELETE = ("delete", "retain", "archive")
 VALID_NFS_CLONE_STRATEGIES = ("", "copy", "csi-clone")
 VALID_REMEDIATION_MODES = ("auto", "ask", "off")
+VALID_VELERO_VOLUME_METHODS = ("SnapshotAndCopy", "Snapshot", "FileCopy")
 VALID_METADATA_SCOPES = ("Labelled", "All")
 VALID_CPU_MANAGER_POLICIES = ("none", "static")
 VALID_TOPOLOGY_MANAGER_POLICIES = ("none", "best-effort", "restricted", "single-numa-node")
@@ -119,7 +121,7 @@ DEFAULT_CLUSTER_CONFIG = {
 ANY_KEY = "*"
 
 # ClusterConfig fields a kickstart body may set that new installs leave
-# out: every field of the CRD (k4all-operator v0.7.0) but those of
+# out: every field of the CRD (k4all-operator v0.7.3) but those of
 # REFUSED_AT_INSTALL, so a kickstart sets at install what the ClusterConfig
 # accepts. tests/test_clusterconfig_crd.py compares them with the CRD. The
 # values give their type ([""]: a list of strings; [{...}]: a list of
@@ -178,6 +180,13 @@ OPTIONAL_CLUSTER_CONFIG = {
                 "defaultForVMs": True,
                 "cloneStrategy": "",
             }],
+        },
+        # k4all-operator v0.7.3 (k4all v2.7.5). Velero starts without a
+        # storage location: Cellar adds them on the running cluster.
+        "velero": {
+            "enabled": True,
+            "nodeAgent": True,
+            "defaults": {"volumeMethod": "", "backupTTL": ""},
         },
     },
     "nodes": {

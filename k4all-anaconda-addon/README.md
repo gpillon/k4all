@@ -58,11 +58,13 @@ ships (from k4all v2.7.0: `features.virt.kubevirt`, `features.virt.hangar`,
 `features.rook.storage.nodes`, `features.rook.csi`, `features.rook.monitoring`,
 `features.rook.filesystem`, `features.nfs`, `storage.defaultClass`,
 `features.virt.hangar.guestBridge`, `upgrades.remediations`, and the Cilium
-options `networking.cni.cilium`), checked at install as the ClusterConfig CRD
-checks it: an unknown field, a wrong type, a value out of its range, enum or
+options `networking.cni.cilium`; from v2.7.5: `features.velero`), checked at
+install as the ClusterConfig CRD checks it: an unknown field, a wrong type, a value out of its range, enum or
 pattern, or a broken rule (a gate both on and off, the static CPU manager
 without `reservedSystemCPUs`, a hugepage size other than `1Gi`/`2Mi`, both
-`deviceFilter` and `nodes`, a refused NFS mount option) stops the install
+`deviceFilter` and `nodes`, a refused NFS mount option, a Velero
+`backupTTL` that is not a duration of 1m or more, `SnapshotAndCopy` or
+`FileCopy` with `nodeAgent: false`) stops the install
 with the field in the message, instead of leaving the node with a
 ClusterConfig its first boot cannot apply. Two fields of the CRD are refused
 at install: `ingress.nginx` (deprecated: set `ingress.traefik`) and

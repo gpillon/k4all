@@ -5,7 +5,7 @@
 # release manifest pins a newer k4all-operator: then copy the new one here
 #   git -C <k4all-operator clone> show <tag>:config/crd/bases/k4all.magesgate.com_clusterconfigs.yaml
 # and set the version.
-# k4all-operator: v0.7.2
+# k4all-operator: v0.7.3
 ---
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
@@ -433,6 +433,69 @@ spec:
                         - message: deviceFilter and nodes are exclusive
                           rule: '!(has(self.deviceFilter) && has(self.nodes))'
                     type: object
+                  velero:
+                    description: |-
+                      Velero backups, with the Cellar console. Optional: absent or not
+                      enabled, k4all installs no Velero.
+                    properties:
+                      defaults:
+                        description: |-
+                          What a backup gets when it does not say: the Velero server's defaults.
+                          Absent: SnapshotAndCopy with the node agent (Snapshot without it), and
+                          Velero's backup lifetime of 30 days.
+                        properties:
+                          backupTTL:
+                            description: |-
+                              How long a backup is kept before Velero deletes it, with its data
+                              (e.g. 720h for 30 days, 168h for a week). Absent: Velero's 30 days.
+                            type: string
+                            x-kubernetes-validations:
+                            - message: backupTTL is a duration of 1m or more, e.g.
+                                720h
+                              rule: duration(self) >= duration('1m')
+                          volumeMethod:
+                            description: |-
+                              How a backup keeps the data of the volumes it finds:
+                                - SnapshotAndCopy: a CSI snapshot of each volume, whose data the node
+                                  agent then copies to the backup storage location (the snapshot is
+                                  deleted after the copy). A real backup: it outlives the cluster.
+                                - Snapshot: a CSI snapshot of each volume, kept where the volume is.
+                                  Fast, but not a backup by itself: it is lost with the storage.
+                                - FileCopy: the node agent copies the files of each mounted volume
+                                  to the backup storage location, without a snapshot; for volumes
+                                  whose storage has no snapshots. Not consistent at one point in
+                                  time.
+
+                              A snapshot needs a VolumeSnapshotClass of the volume's CSI driver:
+                              k4all makes one for TopoLVM, Ceph and NFS. SnapshotAndCopy and
+                              FileCopy need the node agent. Absent: SnapshotAndCopy with the node
+                              agent, Snapshot without it.
+                            enum:
+                            - SnapshotAndCopy
+                            - Snapshot
+                            - FileCopy
+                            type: string
+                        type: object
+                      enabled:
+                        description: |-
+                          Install Velero and the Cellar console. Turning it off does not remove
+                          Velero while a backup or a restore runs. Velero's CRDs stay, with the
+                          objects Cellar made, and so does every backup in the storage
+                          locations.
+                        type: boolean
+                      nodeAgent:
+                        description: |-
+                          Run Velero's node agent on every node: it moves the data of volume
+                          snapshots out of the cluster and copies files of volumes, so
+                          SnapshotAndCopy and FileCopy need it. Absent: true.
+                        type: boolean
+                    type: object
+                    x-kubernetes-validations:
+                    - message: 'volumeMethod SnapshotAndCopy and FileCopy need the
+                        node agent: set nodeAgent true, or volumeMethod Snapshot'
+                      rule: '!has(self.defaults) || !has(self.defaults.volumeMethod)
+                        || self.defaults.volumeMethod == ''Snapshot'' || !has(self.nodeAgent)
+                        || self.nodeAgent'
                   virt:
                     description: Virtualization feature (KubeVirt + CDI + the Hangar
                       console)
@@ -1030,6 +1093,31 @@ spec:
                     type: boolean
                   virtReady:
                     type: boolean
+                type: object
+              ingress:
+                description: |-
+                  Where k4all's ingress controller answers, and how routes on it are
+                  named: the ingress IP, the ingress domain and k4all's IngressClass
+                  (k4all ADR-0013). Consoles name a default route <name>.<domain>.
+                  Absent when there is no ingress IP: no dedicated IP and no node to
+                  choose.
+                properties:
+                  className:
+                    description: |-
+                      The IngressClass of k4all's ingress controller: Traefik's, or nginx
+                      on a cluster that has no IngressClass of Traefik yet.
+                    type: string
+                  domain:
+                    description: |-
+                      The ingress domain: routes are named <name>.<domain>. Today always
+                      <ip>.nip.io.
+                    type: string
+                  ip:
+                    description: |-
+                      The ingress IP: the controller's dedicated IP, or else the InternalIP
+                      of the node the operator chooses: a control plane, the bootstrap node
+                      first (any node on a cluster with no control-plane label).
+                    type: string
                 type: object
               lastReconcileTime:
                 description: Last time the config was reconciled
