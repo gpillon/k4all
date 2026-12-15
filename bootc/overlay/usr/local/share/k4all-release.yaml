@@ -1438,7 +1438,7 @@ spec:
       # VolumeSnapshotClass topolvm-provisioner-snapshot once that API is
       # served (k4all#134); with virt on, Velero's server runs on amd64
       # nodes, and a cluster with no amd64 node gets no KubeVirt plugin
-      # (<op-PR-arm64>); the ClusterConfig status publishes the ingress IP,
+      # (k4all-operator#135); the ClusterConfig status publishes the ingress IP,
       # domain and IngressClass, status.ingress (k4all-operator#129,
       # ADR-0013). CRD changes are additive only: features.velero and
       # status.ingress in the ClusterConfig CRD.

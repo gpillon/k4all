@@ -120,6 +120,15 @@ Velero: an amd64 node that joins a cluster of arm64 nodes brings the plugin
 back only at the next apply of the component (a change of the ClusterConfig
 or of the release manifest).
 
+The chart gives the same node selector to Velero's server and to the job
+that applies Velero's CRDs before each install or upgrade. With
+Virtualization on and every amd64 node tainted or unschedulable (an amd64
+control plane with NoSchedule and arm64 workers), that job stays Pending:
+Velero's apply fails after 10 minutes, then retries. To lift the pin, set
+the component override `nodeSelector: null` (the plugin stays);
+`{"nodeSelector": {"kubernetes.io/arch": null}}` does not remove it, because
+Helm keeps the key.
+
 ## What k4all owns, and what Cellar owns
 
 k4all owns Velero's installation: the chart, its version, the node agent,
