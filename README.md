@@ -28,6 +28,9 @@ disk (the first fixed disk of at least 10 GiB). Back up your data first.**
   ([docs/guest-bridge.md](docs/guest-bridge.md))
 - Backups with Velero and [Cellar](https://github.com/kalik1/cellar), a backup
   console in the dashboard (optional, see [docs/velero.md](docs/velero.md))
+- Kubernetes clusters inside the cluster with
+  [Cloister](https://github.com/kalik1/cloister), and its console in the
+  dashboard (optional, see [docs/cloister.md](docs/cloister.md))
 - ArgoCD (optional)
 - Image-based upgrades with `k4all-upgrade`
 
@@ -186,7 +189,7 @@ Take a look at
 
 ## References
 
- - [Hangar](https://github.com/kalik1/hangar), [Cairn](https://github.com/kalik1/cairn)
-   and [Cellar](https://github.com/kalik1/cellar)
+ - [Hangar](https://github.com/kalik1/hangar), [Cairn](https://github.com/kalik1/cairn),
+   [Cellar](https://github.com/kalik1/cellar) and [Cloister](https://github.com/kalik1/cloister)
  - [kube-vip](https://kube-vip.io)
  - [bootc](https://bootc-dev.github.io/bootc/)

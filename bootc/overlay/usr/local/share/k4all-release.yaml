@@ -838,27 +838,32 @@ spec:
         # The Headlamp plugins, pinned like every component: the k4all
         # addon (headlamp-plugin/ in this repo), Hangar, the console of
         # KubeVirt (github.com/kalik1/hangar), Cairn, the console of
-        # Rook/Ceph (github.com/kalik1/cairn), and Cellar, the console of
-        # Velero (github.com/kalik1/cellar). For each, an initContainer
-        # copies the plugin from its image into an emptyDir mounted
+        # Rook/Ceph (github.com/kalik1/cairn), Cellar, the console of
+        # Velero (github.com/kalik1/cellar), and Cloister, the console of
+        # hosted clusters (github.com/kalik1/cloister). For each, an
+        # initContainer copies the plugin from its image into an emptyDir mounted
         # read-only at <pluginsDir>/<name>-headlamp-plugin, so pluginsDir
         # stays usable for other plugins. A new plugin tag changes the pod
         # template: the operator re-applies headlamp and the new pod starts
         # with the new plugin. The operator's headlamp hook finds the
         # entries by name: it leaves out hangar-plugin without
-        # features.virt, cairn-plugin without Rook and cellar-plugin without
-        # Velero, and merges the
+        # features.virt, cairn-plugin without Rook, cellar-plugin without
+        # Velero and cloister-plugin without features.cloister, and merges the
         # entries of componentOverrides.headlamp with these by name
         # (volumeMounts by mountPath) instead of Helm's list replace. An
         # override entry with one of these names replaces it, unless it
         # runs another tag of the same image (a copy made for an older
         # release): k4all's pin stays. The hangar, hangar-node-agent,
-        # hangar-guest-bridge, cairn and cellar components are the same
-        # releases' cluster objects: bump their version with these tags.
+        # hangar-guest-bridge, cairn, cellar, cloister-engine and cloister
+        # components are the same releases' cluster objects: bump their
+        # version with these tags.
         # cellar-plugin is gated only by k4all-operator v0.7.3 and later:
         # v0.7.2 and older do not know its name and give it to Headlamp on
         # every cluster. Release it only with that operator (the manifest
         # sync applies the operator first, ADR-0005).
+        # cloister-plugin likewise: only the k4all-operator that brings
+        # features.cloister gates it, v0.7.3 and older give it to Headlamp
+        # on every cluster. Release it only with that operator.
         # k4all v2.7.2: the k4all addon 0.3.0 (Before you upgrade, NFS, the
         # Rook settings, the guest bridge switch), Hangar 0.2.0 (the Guest
         # and Files tabs, published ports, the console resize) and Cairn
@@ -874,6 +879,7 @@ spec:
         # 0.2.0 brought the Exposure of an object store (an Ingress of class
         # traefik, host s3-<store>.<IP>.nip.io by default); in 0.3.0 that
         # host follows the ingress domain of the ClusterConfig's status.
+        # Hosted clusters: Cloister 0.1.0, not published yet.
         initContainers:
           - name: k4all-plugin
             image: ghcr.io/gpillon/k4all-headlamp-plugin:0.4.0
@@ -983,6 +989,33 @@ spec:
             volumeMounts:
               - name: cellar-plugin
                 mountPath: /cellar-plugin
+          - name: cloister-plugin
+            image: ghcr.io/kalik1/cloister-headlamp-plugin:0.1.0
+            imagePullPolicy: IfNotPresent
+            command:
+              - sh
+              - -c
+              - cp -R /plugins/cloister-headlamp-plugin/. /cloister-plugin/
+            resources:
+              requests:
+                cpu: 10m
+                memory: 16Mi
+              limits:
+                memory: 32Mi
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 100
+              runAsGroup: 101
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                  - ALL
+              seccompProfile:
+                type: RuntimeDefault
+            volumeMounts:
+              - name: cloister-plugin
+                mountPath: /cloister-plugin
         volumes:
           - name: k4all-plugin
             emptyDir:
@@ -994,6 +1027,9 @@ spec:
             emptyDir:
               sizeLimit: 16Mi
           - name: cellar-plugin
+            emptyDir:
+              sizeLimit: 16Mi
+          - name: cloister-plugin
             emptyDir:
               sizeLimit: 16Mi
         volumeMounts:
@@ -1008,6 +1044,9 @@ spec:
             readOnly: true
           - name: cellar-plugin
             mountPath: /headlamp/plugins/cellar-headlamp-plugin
+            readOnly: true
+          - name: cloister-plugin
+            mountPath: /headlamp/plugins/cloister-headlamp-plugin
             readOnly: true
       # traefik: its Middleware traefik/redirect-https exists by the time
       # the headlamp hook writes the dashboard route.
@@ -1254,6 +1293,54 @@ spec:
       management: Removed
       version: "v1.5.4"
       featureGate: virt
+      custom: {}
+
+    # --- Hosted clusters ---
+    # Cloister, optional: features.cloister.enabled in the ClusterConfig
+    # (gate cloister: the k4all-operator that brings features.cloister;
+    # v0.7.3 and older do not know the gate and skip both components). It
+    # runs Kubernetes clusters inside this one: each hosted cluster's control
+    # plane and etcd are pods here, its nodes KubeVirt VMs, pods or physical
+    # machines. Two files of its GitHub Release, both pinned at the version
+    # of the plugin Headlamp runs (same tag as cloister-plugin in headlamp
+    # above, with a "v"). v0.1.0: Cloister's first release, not published
+    # yet.
+    # The engine: Cluster API's core and kubeadm bootstrap provider
+    # (namespaces capi-system, capi-kubeadm-bootstrap-system) and Kamaji
+    # (kamaji-system), each with its CRDs and webhooks, whose certificates
+    # cert-manager issues. The operator's apply is server-side: the CRDs
+    # (Kamaji's TenantControlPlane is 100 KB) need no option for it. It takes
+    # over a Cluster API already in those namespaces (docs/cloister.md).
+    # dependsOn: turning Cloister off uninstalls Cloister first, then the
+    # engine. The operator's cloister hook refuses both while a hosted
+    # cluster, or any Cluster of Cluster API or TenantControlPlane of Kamaji,
+    # exists, and keeps the CRDs of both files (ADR-0015).
+    cloister-engine:
+      type: manifest
+      version: "v0.1.0"   # same tag as cloister
+      source: "https://github.com/kalik1/cloister/releases/download/{{ version }}/cloister-engine.yaml"
+      featureGate: cloister
+      dependsOn:
+        - cert-manager
+      custom: {}
+
+    # Cloister itself (namespace cloister-system): its CRDs, the controller,
+    # the gateway, which serves the aggregated API
+    # gateway.cloister.magesgate.com (the APIService
+    # v1alpha1.gateway.cloister.magesgate.com) the console reaches hosted
+    # clusters through, the roles cloister-viewer, cloister-operator and
+    # cloister-admin, and two ValidatingAdmissionPolicies (who may change a
+    # HostedCluster's spec, and which namespaces the controller may touch).
+    # The gateway sets the APIService's caBundle to its own CA: the file has
+    # none, so k4all's apply never owns it. The boot server of physical
+    # machines is not in the file.
+    cloister:
+      type: manifest
+      version: "v0.1.0"
+      source: "https://github.com/kalik1/cloister/releases/download/{{ version }}/cloister-cluster.yaml"
+      featureGate: cloister
+      dependsOn:
+        - cloister-engine
       custom: {}
 
     # --- GitOps ---
