@@ -452,8 +452,8 @@ Headlamp's sidebar. It finds charts on Artifact Hub and in your own
 repositories, and operators in OLM's catalogs, and installs them with Helm,
 with Argo CD (the Argo CD feature), or as a commit to a Git repository that
 Argo CD follows; what already runs can be saved to Git. It is optional:
-turn on **Application store (Galleria)** in **Settings → Features**, under
-*Dashboard add-ons*, or set it in the ClusterConfig:
+turn on **Application store (Galleria)** in **Settings → Features**, or set
+it in the ClusterConfig:
 
 ```yaml
 spec:

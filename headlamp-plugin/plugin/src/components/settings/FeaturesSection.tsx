@@ -395,11 +395,6 @@ export function FeaturesSection(
       <Grid item xs={12} md={6} xl={4}>
         <OvsBridgeCard {...props} />
       </Grid>
-      <Grid item xs={12}>
-        <Typography variant="subtitle2" color="text.secondary" sx={{ mt: 1 }}>
-          Dashboard add-ons
-        </Typography>
-      </Grid>
       <Grid item xs={12} md={6} xl={4}>
         <FeatureCard
           {...props}

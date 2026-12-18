@@ -1,5 +1,5 @@
 /*
- * The dashboard add-ons in Settings > Features: Cloister (hosted clusters,
+ * Two switches of Settings > Features: Cloister (hosted clusters,
  * features.cloister) and Galleria (the application store,
  * features.galleria). Both need the k4all-operator that knows the field;
  * Galleria is a Headlamp plugin and nothing else.

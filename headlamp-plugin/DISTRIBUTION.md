@@ -113,7 +113,7 @@ For k4all v2.7.6 (k4all-operator v0.7.4); with an older operator the new
 switches say they need k4all-operator v0.7.4 (k4all v2.7.6), are read-only
 and write nothing.
 
-- Settings → Features, *Dashboard add-ons* (k4all#270): **Hosted clusters
+- Settings → Features (k4all#270): **Hosted clusters
   (Cloister)**, `features.cloister`, and **Application store (Galleria)**,
   `features.galleria`, each a switch of the ClusterConfig like Velero's.
   Cloister's card lists Cloister and its engine, is Ready when both are
