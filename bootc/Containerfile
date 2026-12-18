@@ -51,6 +51,7 @@ RUN dnf install -y \
     cri-tools \
     keepalived \
     openssl bash-completion tar gzip curl wget git python3 \
+    qemu-guest-agent \
     && dnf clean all \
     && rm -rf /var/cache/dnf /run/dnf
 
@@ -147,6 +148,10 @@ COPY overlay/usr/lib/systemd/system/ovs-delete-transient-ports.service.d/ \
      /usr/lib/systemd/system/ovs-delete-transient-ports.service.d/
 COPY overlay/usr/lib/systemd/system/fstrim.service.d/ \
      /usr/lib/systemd/system/fstrim.service.d/
+# The QEMU guest agent of nodes that run as VMs, without guest-exec (the
+# drop-in says what it blocks). udev starts it: no systemctl enable.
+COPY overlay/usr/lib/systemd/system/qemu-guest-agent.service.d/ \
+     /usr/lib/systemd/system/qemu-guest-agent.service.d/
 
 # Enable services that should start at boot
 RUN systemctl enable crio.service && \
