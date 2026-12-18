@@ -438,8 +438,10 @@ settings page lists what holds the rollout's drain with the same fixes.
 The Virtualization, Node settings and Storage pages need k4all-operator
 v0.6.0 (k4all v2.7.0); with an older operator they say so and are
 read-only. The NFS servers and the default StorageClass need k4all-operator
-v0.7.0 (k4all v2.7.2), and the Backups page k4all-operator v0.7.3 (k4all
-v2.7.5). Switching the CNI (Calico, Cilium) and turning the OVS
+v0.7.0 (k4all v2.7.2), the Backups page k4all-operator v0.7.3 (k4all
+v2.7.5), and the Cloister and Galleria switches and MetalLB's
+announcements from control-plane nodes k4all-operator v0.7.4 (k4all
+v2.7.6). Switching the CNI (Calico, Cilium) and turning the OVS
 bridge on or off are read-only, marked "coming with k4all-operator v0.8.0".
 Once the cluster runs that operator, the same rows become editable.
 
@@ -460,9 +462,9 @@ spec:
       enabled: true
 ```
 
-It needs the k4all-operator that brings `features.galleria` (v0.7.4): v0.7.3
-and older do not know the feature and give Galleria to Headlamp on every
-cluster, and the switch is off, marked "coming with k4all-operator v0.7.4".
+It needs k4all-operator v0.7.4 (k4all v2.7.6): v0.7.3 and older do not know
+the feature and give Galleria to Headlamp on every cluster, and the switch
+is off, marked "coming with k4all-operator v0.7.4 (k4all v2.7.6)".
 Headlamp restarts to load or unload the plugin, and the page reloads.
 
 **Hosted clusters (Cloister)** sits next to it, and turns on

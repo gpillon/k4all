@@ -863,9 +863,9 @@ spec:
         # v0.7.2 and older do not know its name and give it to Headlamp on
         # every cluster. Release it only with that operator (the manifest
         # sync applies the operator first, ADR-0005).
-        # cloister-plugin likewise: only the k4all-operator that brings
-        # features.cloister gates it, v0.7.3 and older give it to Headlamp
-        # on every cluster. Release it only with that operator.
+        # cloister-plugin likewise: only k4all-operator v0.7.4 and later gate
+        # it (features.cloister), v0.7.3 and older give it to Headlamp on
+        # every cluster. Release it only with that operator.
         # galleria-plugin likewise, with features.galleria. Galleria has no
         # component: its hub and OLM are installed from its Setup page only
         # when someone asks, so turning it off drops the plugin at once.
@@ -884,10 +884,14 @@ spec:
         # 0.2.0 brought the Exposure of an object store (an Ingress of class
         # traefik, host s3-<store>.<IP>.nip.io by default); in 0.3.0 that
         # host follows the ingress domain of the ClusterConfig's status.
-        # Hosted clusters: Cloister 0.1.3. Applications: Galleria 0.1.1.
+        # k4all v2.7.6: the k4all addon 0.5.0 (Cloister and Galleria
+        # switches in Settings, MetalLB on control-plane nodes in
+        # Networking), Hangar 0.3.1 (the routes of a Linux guest show
+        # again), Cloister 0.1.3 (hosted clusters) and Galleria 0.1.1
+        # (applications), both behind their feature (k4all-operator v0.7.4).
         initContainers:
           - name: k4all-plugin
-            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.4.0
+            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.5.0
             imagePullPolicy: IfNotPresent
             command:
               - sh
@@ -914,7 +918,7 @@ spec:
               - name: k4all-plugin
                 mountPath: /k4all-plugin
           - name: hangar-plugin
-            image: ghcr.io/kalik1/hangar-headlamp-plugin:0.3.0
+            image: ghcr.io/kalik1/hangar-headlamp-plugin:0.3.1
             imagePullPolicy: IfNotPresent
             command:
               - sh
@@ -1216,9 +1220,10 @@ spec:
     # remote desktop (rdpprobe), hangar-vm-operator opens remote desktops
     # (rdp), and hangar-guest-admin turns on Windows' Remote Desktop
     # (guestsetup); the aggregated roles keep their empty rules.
+    # v0.3.1 (k4all v2.7.6): the same file as v0.3.0.
     hangar:
       type: manifest
-      version: "v0.3.0"
+      version: "v0.3.1"
       source: "https://github.com/kalik1/hangar/releases/download/{{ version }}/hangar-cluster.yaml"
       featureGate: virt
       dependsOn:
@@ -1242,10 +1247,11 @@ spec:
     # keeps the operator away from it. Its removal leaves the VMs and the
     # devices already bound as they are. v0.2.0 (k4all v2.7.2): it also
     # reports whether firewalld runs on the node (published host ports).
-    # v0.3.0 (k4all v2.7.3): the same file as v0.2.0.
+    # v0.3.0 (k4all v2.7.3): the same file as v0.2.0. v0.3.1 (k4all
+    # v2.7.6): the same file as v0.3.0.
     hangar-node-agent:
       type: manifest
-      version: "v0.3.0"   # same tag as hangar
+      version: "v0.3.1"   # same tag as hangar
       source: "https://github.com/kalik1/hangar/releases/download/{{ version }}/hangar-node-agent.yaml"
       featureGate: virt
       dependsOn:
@@ -1285,10 +1291,12 @@ spec:
     # bridge also reads VirtualMachines (their remote desktop settings).
     # The FlowSchema and PriorityLevelConfiguration hangar-remote-desktop
     # give the sessions, which each hold an API server seat for their
-    # whole life, a priority level of their own.
+    # whole life, a priority level of their own. v0.3.1 (k4all v2.7.6):
+    # the bridge built with Go 1.26.12 and golang.org/x/net 0.64.0, and the
+    # routes of a Linux guest listed as ip route lists them.
     hangar-guest-bridge:
       type: manifest
-      version: "v0.3.0"   # same tag as hangar
+      version: "v0.3.1"   # same tag as hangar
       source: "https://github.com/kalik1/hangar/releases/download/{{ version }}/hangar-guest-bridge.yaml"
       featureGate: virt
       dependsOn:
@@ -1310,7 +1318,7 @@ spec:
     # k4all-operator's version.
     k4all-metadata:
       type: manifest
-      version: "v0.7.3"   # same tag as k4all-operator
+      version: "v0.7.4"   # same tag as k4all-operator
       image: "ghcr.io/gpillon/k4all-metadata:{{ version }}"
       featureGate: virtMetadata
       dependsOn:
@@ -1335,7 +1343,7 @@ spec:
 
     # --- Hosted clusters ---
     # Cloister, optional: features.cloister.enabled in the ClusterConfig
-    # (gate cloister: the k4all-operator that brings features.cloister;
+    # (gate cloister: k4all-operator v0.7.4 and later, k4all v2.7.6;
     # v0.7.3 and older do not know the gate and skip both components). It
     # runs Kubernetes clusters inside this one: each hosted cluster's control
     # plane and etcd are pods here, its nodes KubeVirt VMs, pods or physical
@@ -1566,7 +1574,21 @@ spec:
       # domain and IngressClass, status.ingress (k4all-operator#129,
       # ADR-0013). CRD changes are additive only: features.velero and
       # status.ingress in the ClusterConfig CRD.
-      version: "v0.7.3"
+      # v0.7.4 (k4all v2.7.6): Cloister behind features.cloister (the cloister
+      # gate for the cloister-engine and cloister components, the cloister
+      # hook: Cloister's plugin in Headlamp with it, a removal refused while a
+      # hosted cluster exists, the CRDs and the namespace cloister-system kept
+      # while its admins' objects are in it) and Galleria's plugin behind
+      # features.galleria (k4all-operator#137); MetalLB announces LoadBalancer
+      # addresses from control-plane nodes,
+      # networking.loadBalancer.announceFromControlPlane, left out: on when no
+      # node outside the control plane can run pods (k4all-operator#137);
+      # CDI's upload proxy is published through Traefik, taking over the
+      # Ingress k4all 1.x wrote, and websecure reads requests for up to 12 h
+      # (k4all-operator#138). CRD changes are additive only:
+      # features.cloister, features.galleria and networking.loadBalancer in
+      # the ClusterConfig CRD.
+      version: "v0.7.4"
       versionUrl: "https://api.github.com/repos/gpillon/k4all-operator/releases"
       source: "https://github.com/gpillon/k4all-operator/releases/download/{{ version }}/install.yaml"
       namespace: k4all-operator-system

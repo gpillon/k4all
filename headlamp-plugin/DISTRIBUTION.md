@@ -103,8 +103,32 @@ against the release file with the new chart version.
 | v2.7.3 | v0.7.1 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.3.1 |
 | v2.7.4 | v0.7.2 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.3.2 |
 | v2.7.5 | v0.7.3 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.4.0 |
+| v2.7.6 | v0.7.4 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.5.0 |
 
 ## Changelog
+
+### 0.5.0
+
+For k4all v2.7.6 (k4all-operator v0.7.4); with an older operator the new
+switches say they need k4all-operator v0.7.4 (k4all v2.7.6), are read-only
+and write nothing.
+
+- Settings → Features, *Dashboard add-ons* (k4all#270): **Hosted clusters
+  (Cloister)**, `features.cloister`, and **Application store (Galleria)**,
+  `features.galleria`, each a switch of the ClusterConfig like Velero's.
+  Cloister's card lists Cloister and its engine, is Ready when both are
+  installed, and says what k4all-operator keeps while hosted clusters
+  exist when it is turned off. Galleria is a Headlamp plugin and nothing
+  else: On, Will be loaded or Will be unloaded, and turning it off says
+  that what Galleria installed stays.
+- The components with the gate `cloister` belong to the Cloister feature,
+  no longer shown as an unknown feature gate.
+- Settings → Networking: a **Load balancer (MetalLB)** panel wherever
+  MetalLB runs (Calico, or Cilium with a dedicated ingress IP): Automatic,
+  On or Off for `networking.loadBalancer.announceFromControlPlane`;
+  Automatic takes the field away. The review says the three values in
+  words.
+- No new permission: the switches write only the ClusterConfig.
 
 ### 0.4.0
 

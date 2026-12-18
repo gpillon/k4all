@@ -16,8 +16,8 @@ are virtual machines or pods. It is optional:
 
 No hosted cluster exists until you make one, in **Cloister → New cluster**.
 
-It needs the k4all-operator that brings `features.cloister`. v0.7.3 and older
-do not know the feature, and install nothing.
+It needs k4all-operator v0.7.4 (k4all v2.7.6). v0.7.3 and older do not
+know the feature, and install nothing.
 
 ## Turn it on
 
