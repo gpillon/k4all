@@ -21,7 +21,12 @@ do not know the feature, and install nothing.
 
 ## Turn it on
 
-In the ClusterConfig:
+In the console: **Settings → Features**, under *Dashboard add-ons*, turn on
+**Hosted clusters (Cloister)**, then review and apply. The card shows Cloister
+and its engine as they install, and, when it is turned off, what
+k4all-operator keeps while hosted clusters exist.
+
+Or in the ClusterConfig:
 
 ```yaml
 spec:

@@ -309,6 +309,16 @@ export interface ClusterConfigSpec {
     nfs?: NFSConfig;
     /** A pointer in Go: absent on clusters without Velero. */
     velero?: VeleroConfig;
+    /**
+     * Cloister, its engine (Cluster API, Kamaji) and its console (operator
+     * v0.7.4). A pointer in Go: absent on clusters without Cloister.
+     */
+    cloister?: { enabled?: boolean };
+    /**
+     * Galleria's plugin in Headlamp (operator v0.7.4); no component of its
+     * own. A pointer in Go: absent on clusters without Galleria.
+     */
+    galleria?: { enabled?: boolean };
   };
   cluster?: {
     apiEndPointUseHostName?: boolean;

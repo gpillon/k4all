@@ -88,6 +88,17 @@ export const CAPABILITY_SINCE = {
    * cluster of control planes only. Older CRDs prune the field.
    */
   lbControlPlane: 'v0.7.4',
+  /**
+   * features.cloister: Cloister, its engine (Cluster API and Kamaji) and its
+   * console; the cloister-plugin entry of Headlamp follows it. Older
+   * operators prune the field and give the plugin to every cluster.
+   */
+  cloister: 'v0.7.4',
+  /**
+   * features.galleria: Galleria's plugin in Headlamp. Older operators prune
+   * the field and give the plugin to every cluster.
+   */
+  galleria: 'v0.7.4',
 } as const;
 
 export type CapabilityId = keyof typeof CAPABILITY_SINCE;

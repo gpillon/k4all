@@ -449,8 +449,9 @@ Once the cluster runs that operator, the same rows become editable.
 Headlamp's sidebar. It finds charts on Artifact Hub and in your own
 repositories, and operators in OLM's catalogs, and installs them with Helm,
 with Argo CD (the Argo CD feature), or as a commit to a Git repository that
-Argo CD follows; what already runs can be saved to Git. It is optional, in
-the ClusterConfig:
+Argo CD follows; what already runs can be saved to Git. It is optional:
+turn on **Application store (Galleria)** in **Settings → Features**, under
+*Dashboard add-ons*, or set it in the ClusterConfig:
 
 ```yaml
 spec:
@@ -459,9 +460,13 @@ spec:
       enabled: true
 ```
 
-It needs the k4all-operator that brings `features.galleria`: v0.7.3 and
-older do not know the feature and give Galleria to Headlamp on every
-cluster.
+It needs the k4all-operator that brings `features.galleria` (v0.7.4): v0.7.3
+and older do not know the feature and give Galleria to Headlamp on every
+cluster, and the switch is off, marked "coming with k4all-operator v0.7.4".
+Headlamp restarts to load or unload the plugin, and the page reloads.
+
+**Hosted clusters (Cloister)** sits next to it, and turns on
+`features.cloister` the same way (see [Cloister](cloister.md)).
 
 The feature is the plugin only. By itself Galleria changes nothing in the
 cluster: its backend, the hub (Helm releases, private chart repositories,

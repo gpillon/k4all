@@ -90,6 +90,21 @@ const FEATURE_OFF: Record<string, string> = {
     "so: wait for it to end. Velero's CRDs stay, with what Cellar made (storage locations, " +
     'schedules, backups), and so does every backup in the storage locations: turned on again, ' +
     'Velero finds them.',
+  cloister:
+    'k4all-operator keeps Cloister and its engine installed while a hosted cluster exists, or a ' +
+    'Cluster of Cluster API or a TenantControlPlane of Kamaji, and this switch says so: remove ' +
+    "the hosted clusters first. Cloister's CRDs stay, with its settings, node providers and " +
+    'machines, and cloister-system stays while a Host or a boot medium is in it. Headlamp restarts ' +
+    'without the Cloister console.',
+  galleria:
+    'Headlamp restarts without Galleria. What was installed with it stays and keeps running: ' +
+    'applications, operators, Argo CD applications, its hub and OLM. Turned on again, Galleria ' +
+    'finds them.',
+};
+
+/** What turning the feature on does, where it is not "installs its components". */
+const FEATURE_ON: Partial<Record<Feature, string>> = {
+  galleria: 'Headlamp restarts with Galleria, the application store: this page reloads.',
 };
 
 /**
@@ -100,6 +115,9 @@ const FEATURE_OFF: Record<string, string> = {
  * v2.7.0 removes it).
  */
 export function featureOffConsequence(feature: Feature, list: string, caps?: Capabilities): string {
+  if (feature === 'galleria') {
+    return FEATURE_OFF.galleria;
+  }
   if (feature !== 'virt') {
     return `Uninstalls ${list}. ${FEATURE_OFF[feature]}`;
   }
@@ -139,9 +157,9 @@ function featureChange(
     label,
     from: enabled ? 'off' : 'on',
     to: enabled ? 'on' : 'off',
-    severity: enabled ? 'info' : 'danger',
+    severity: enabled ? 'info' : feature === 'galleria' ? 'warning' : 'danger',
     consequence: enabled
-      ? `Installs ${list}. This takes a few minutes.`
+      ? FEATURE_ON[feature] ?? `Installs ${list}. This takes a few minutes.`
       : featureOffConsequence(feature, list, caps),
   };
 }
@@ -212,6 +230,8 @@ export function describeChanges(
     ['rook', FEATURE_LABEL.rook],
     ['nfs', FEATURE_LABEL.nfs],
     ['velero', FEATURE_LABEL.velero],
+    ['cloister', FEATURE_LABEL.cloister],
+    ['galleria', FEATURE_LABEL.galleria],
   ];
   for (const [feature, label] of features) {
     const before = base.features?.[feature]?.enabled === true;
@@ -298,7 +318,7 @@ export function describeChanges(
     if (
       leaf.startsWith('ingress.traefik') ||
       leaf.startsWith('ingress.nginx') ||
-      /^features\.(virt|argocd|ovsCni|rook|nfs|velero)\.enabled$/.test(leaf) ||
+      /^features\.(virt|argocd|ovsCni|rook|nfs|velero|cloister|galleria)\.enabled$/.test(leaf) ||
       /^features\.virt\.kubevirt\.(featureGates|disabledFeatureGates)$/.test(leaf)
     ) {
       continue; // described above
