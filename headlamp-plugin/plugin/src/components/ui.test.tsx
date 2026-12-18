@@ -351,7 +351,7 @@ describe('announcing LoadBalancer addresses from the control plane (k4all-operat
     );
     const select = screen.getByRole('combobox', { name: 'Announce from the control plane' });
     expect(select.getAttribute('aria-disabled')).toBe('true');
-    expect(screen.getByText('Coming with k4all-operator v0.7.4')).toBeTruthy();
+    expect(screen.getByText('Coming with k4all-operator v0.7.4 (k4all v2.7.6)')).toBeTruthy();
   });
 
   it('writes on and off, and Automatic takes the field away', () => {

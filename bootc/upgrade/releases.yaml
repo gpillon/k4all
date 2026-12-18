@@ -533,3 +533,39 @@ releases:
       hop straight here: the sync then also brings what v2.7.3 and v2.7.4
       bring (see their notes). Kubernetes 1.36.7, CRI-O 1.36, Fedora 45 and
       the other components are unchanged, and the hop runs no kubeadm.
+
+  - version: v2.7.6
+    kind: patch
+    # A node patch (ADR-0012): a new image whose hop does no new work before
+    # the reboot (since v2.7.5 only the release manifest changed in the
+    # image), so minFrom stays v2.7.2's and v2.7.2 nodes may skip v2.7.3,
+    # v2.7.4 and v2.7.5. Kubernetes is 1.36.7 since v2.7.2, so no hop into
+    # v2.7.6 runs kubeadm.
+    minFrom: v2.7.2
+    kubernetes: "1.36.7"
+    crio: "1.36"
+    fedora: 45
+    # The sync brings k4all-operator and k4all-metadata v0.7.4, the k4all
+    # addon 0.5.0 and Hangar 0.3.1, and Cloister 0.1.3 with its engine for
+    # clusters that turn features.cloister on; from v2.7.2 it brings what
+    # v2.7.3 to v2.7.5 bring too.
+    syncManifest: true
+    notes: >-
+      Hosted clusters with Cloister, the Galleria application store, and
+      Fedora's package updates. The manifest sync starts k4all-operator
+      v0.7.4 first: features.cloister, off by default, installs Cloister
+      0.1.3 with its engine, Cluster API v1.14.5 and Kamaji, to run
+      Kubernetes clusters inside this one, their control planes as pods and
+      their nodes as VMs or pods (docs/cloister.md); features.galleria, off
+      by default, loads Galleria 0.1.1 in Headlamp (docs/headlamp-plugin.md).
+      MetalLB announces LoadBalancer addresses from control-plane nodes on a
+      cluster of control planes only, or as
+      networking.loadBalancer.announceFromControlPlane says
+      (docs/networking.md). CDI's upload proxy is published through Traefik.
+      Headlamp restarts with the k4all addon 0.5.0, whose Settings turn
+      Cloister, Galleria and MetalLB's announcements on, and Hangar 0.3.1,
+      where the routes of a Linux guest show again. Nodes on v2.7.2 to
+      v2.7.4 may hop straight here: the sync then also brings what v2.7.3
+      to v2.7.5 bring (see their notes). Kubernetes 1.36.7, CRI-O 1.36,
+      Fedora 45 and the other components are unchanged, and the hop runs no
+      kubeadm.

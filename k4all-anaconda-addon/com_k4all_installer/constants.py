@@ -121,7 +121,7 @@ DEFAULT_CLUSTER_CONFIG = {
 ANY_KEY = "*"
 
 # ClusterConfig fields a kickstart body may set that new installs leave
-# out: every field of the CRD (k4all-operator v0.7.3) but those of
+# out: every field of the CRD (k4all-operator v0.7.4) but those of
 # REFUSED_AT_INSTALL, so a kickstart sets at install what the ClusterConfig
 # accepts. tests/test_clusterconfig_crd.py compares them with the CRD. The
 # values give their type ([""]: a list of strings; [{...}]: a list of
@@ -141,6 +141,10 @@ OPTIONAL_CLUSTER_CONFIG = {
                 "l2announcements": True,
             },
         },
+        # k4all-operator v0.7.4 (k4all v2.7.6). Left out, the operator
+        # decides from the nodes: on when no node outside the control plane
+        # can run pods.
+        "loadBalancer": {"announceFromControlPlane": True},
     },
     "features": {
         "virt": {
@@ -188,6 +192,11 @@ OPTIONAL_CLUSTER_CONFIG = {
             "nodeAgent": True,
             "defaults": {"volumeMethod": "", "backupTTL": ""},
         },
+        # k4all-operator v0.7.4 (k4all v2.7.6): Cloister, hosted Kubernetes
+        # clusters with its engine and console, and Galleria's plugin in
+        # Headlamp.
+        "cloister": {"enabled": True},
+        "galleria": {"enabled": True},
     },
     "nodes": {
         "kubelet": {

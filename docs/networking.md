@@ -103,7 +103,7 @@ LoadBalancer Service its address and never announce it: the address answers
 on the node and from pods, not from the network. A dedicated ingress IP
 (`spec.ingress.traefik.dedicatedIP`) is such an address.
 
-From k4all-operator v0.7.4 MetalLB's speaker runs with
+From k4all-operator v0.7.4 (k4all v2.7.6) MetalLB's speaker runs with
 `--ignore-exclude-lb` when it has to:
 
 | `spec.networking.loadBalancer.announceFromControlPlane` | MetalLB announces from control-plane nodes |

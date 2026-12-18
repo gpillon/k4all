@@ -5,7 +5,7 @@
 # release manifest pins a newer k4all-operator: then copy the new one here
 #   git -C <k4all-operator clone> show <tag>:config/crd/bases/k4all.magesgate.com_clusterconfigs.yaml
 # and set the version.
-# k4all-operator: v0.7.3
+# k4all-operator: v0.7.4
 ---
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
@@ -125,6 +125,30 @@ spec:
                     description: ArgoCD GitOps feature
                     properties:
                       enabled:
+                        type: boolean
+                    type: object
+                  cloister:
+                    description: |-
+                      Hosted Kubernetes clusters, with the Cloister console. Optional:
+                      absent or not enabled, k4all installs no Cloister.
+                    properties:
+                      enabled:
+                        description: |-
+                          Install Cloister, its engine and its console. Turning it off does not
+                          remove Cloister while a hosted cluster exists. Its CRDs stay, with the
+                          objects of its admins: settings, node providers, physical machines.
+                        type: boolean
+                    type: object
+                  galleria:
+                    description: |-
+                      The Galleria application store in Headlamp. Optional: absent or not
+                      enabled, Headlamp has no Galleria. It has no component of its own:
+                      its hub and OLM are installed from Galleria, when asked.
+                    properties:
+                      enabled:
+                        description: |-
+                          Load Galleria's plugin in Headlamp. Turning it off removes the plugin
+                          only: what was installed with Galleria, its hub and OLM stay.
                         type: boolean
                     type: object
                   nfs:
@@ -710,6 +734,22 @@ spec:
                     description: Firewalld settings
                     properties:
                       enabled:
+                        type: boolean
+                    type: object
+                  loadBalancer:
+                    description: How LoadBalancer addresses are announced on the local
+                      network.
+                    properties:
+                      announceFromControlPlane:
+                        description: |-
+                          Let MetalLB announce from control-plane nodes. kubeadm labels them
+                          node.kubernetes.io/exclude-from-external-load-balancers, and MetalLB
+                          announces nothing from a node with that label: on a cluster of control
+                          planes only, no LoadBalancer address (a dedicated ingress IP included)
+                          answers from the network. Left out, k4all decides from the nodes: on
+                          when no node outside the control plane can run pods, off when one can.
+                          The node label is not changed. MetalLB only: Cilium's L2 announcements
+                          are not concerned.
                         type: boolean
                     type: object
                 required:

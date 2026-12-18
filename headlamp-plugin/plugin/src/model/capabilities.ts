@@ -116,6 +116,9 @@ export const CAPABILITY_RELEASE: Partial<Record<CapabilityId, string>> = {
   nfs: 'v2.7.2',
   retryRemediation: 'v2.7.3',
   velero: 'v2.7.5',
+  lbControlPlane: 'v2.7.6',
+  cloister: 'v2.7.6',
+  galleria: 'v2.7.6',
 };
 
 export type Capabilities = Record<CapabilityId, boolean> & {
