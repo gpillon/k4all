@@ -884,7 +884,7 @@ spec:
         # 0.2.0 brought the Exposure of an object store (an Ingress of class
         # traefik, host s3-<store>.<IP>.nip.io by default); in 0.3.0 that
         # host follows the ingress domain of the ClusterConfig's status.
-        # Hosted clusters: Cloister 0.1.2. Applications: Galleria 0.1.1.
+        # Hosted clusters: Cloister 0.1.3. Applications: Galleria 0.1.1.
         initContainers:
           - name: k4all-plugin
             image: ghcr.io/gpillon/k4all-headlamp-plugin:0.4.0
@@ -995,7 +995,7 @@ spec:
               - name: cellar-plugin
                 mountPath: /cellar-plugin
           - name: cloister-plugin
-            image: ghcr.io/kalik1/cloister-headlamp-plugin:0.1.2
+            image: ghcr.io/kalik1/cloister-headlamp-plugin:0.1.3
             imagePullPolicy: IfNotPresent
             command:
               - sh
@@ -1354,7 +1354,7 @@ spec:
     # exists, and keeps the CRDs of both files (ADR-0015).
     cloister-engine:
       type: manifest
-      version: "v0.1.2"   # same tag as cloister
+      version: "v0.1.3"   # same tag as cloister
       source: "https://github.com/kalik1/cloister/releases/download/{{ version }}/cloister-engine.yaml"
       featureGate: cloister
       dependsOn:
@@ -1373,7 +1373,7 @@ spec:
     # machines is not in the file.
     cloister:
       type: manifest
-      version: "v0.1.2"
+      version: "v0.1.3"
       source: "https://github.com/kalik1/cloister/releases/download/{{ version }}/cloister-cluster.yaml"
       featureGate: cloister
       dependsOn:
