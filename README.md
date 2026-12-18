@@ -31,6 +31,10 @@ disk (the first fixed disk of at least 10 GiB). Back up your data first.**
 - Kubernetes clusters inside the cluster with
   [Cloister](https://github.com/kalik1/cloister), and its console in the
   dashboard (optional, see [docs/cloister.md](docs/cloister.md))
+- [Galleria](https://github.com/kalik1/galleria), an application store in the
+  dashboard: charts from Artifact Hub and your repositories, OLM operators,
+  installed with Helm, Argo CD or as Git commits (optional, see
+  [docs/headlamp-plugin.md](docs/headlamp-plugin.md#applications-galleria))
 - ArgoCD (optional)
 - Image-based upgrades with `k4all-upgrade`
 
@@ -190,6 +194,7 @@ Take a look at
 ## References
 
  - [Hangar](https://github.com/kalik1/hangar), [Cairn](https://github.com/kalik1/cairn),
-   [Cellar](https://github.com/kalik1/cellar) and [Cloister](https://github.com/kalik1/cloister)
+   [Cellar](https://github.com/kalik1/cellar), [Cloister](https://github.com/kalik1/cloister)
+   and [Galleria](https://github.com/kalik1/galleria)
  - [kube-vip](https://kube-vip.io)
  - [bootc](https://bootc-dev.github.io/bootc/)

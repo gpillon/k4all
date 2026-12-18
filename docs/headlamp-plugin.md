@@ -443,6 +443,38 @@ v2.7.5). Switching the CNI (Calico, Cilium) and turning the OVS
 bridge on or off are read-only, marked "coming with k4all-operator v0.8.0".
 Once the cluster runs that operator, the same rows become editable.
 
+## Applications: Galleria
+
+[Galleria](https://github.com/kalik1/galleria) is an application store in
+Headlamp's sidebar. It finds charts on Artifact Hub and in your own
+repositories, and operators in OLM's catalogs, and installs them with Helm,
+with Argo CD (the Argo CD feature), or as a commit to a Git repository that
+Argo CD follows; what already runs can be saved to Git. It is optional, in
+the ClusterConfig:
+
+```yaml
+spec:
+  features:
+    galleria:
+      enabled: true
+```
+
+It needs the k4all-operator that brings `features.galleria`: v0.7.3 and
+older do not know the feature and give Galleria to Headlamp on every
+cluster.
+
+The feature is the plugin only. By itself Galleria changes nothing in the
+cluster: its backend, the hub (Helm releases, private chart repositories,
+Git commits), and OLM are installed from its **Setup** page, when someone
+asks, and every change is shown before it is made. Turning the feature off
+removes the plugin from Headlamp at once; what was installed with Galleria,
+its hub and OLM stay (remove them from its Setup page first, if you want
+them gone). Galleria leaves k4all's own components to k4all and takes the
+cluster's ingress domain for the web addresses of what it installs. Its
+roles for users other than admin (`galleria-viewer`, `galleria-installer`,
+`galleria-admin`, `galleria-credentials`) come with the hub, or from
+`galleria-roles.yaml` of its release.
+
 ## Users other than admin
 
 The admin token can do everything. For other users, bind one of the

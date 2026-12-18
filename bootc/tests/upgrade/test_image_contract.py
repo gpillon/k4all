@@ -765,6 +765,7 @@ CONSOLE_PLUGINS = {
     "hangar": ("hangar-plugin", "ghcr.io/kalik1/hangar-headlamp-plugin", "virt"),
     "cairn": ("cairn-plugin", "ghcr.io/kalik1/cairn-headlamp-plugin", "rook"),
     "cloister": ("cloister-plugin", "ghcr.io/kalik1/cloister-headlamp-plugin", "cloister"),
+    "galleria": ("galleria-plugin", "ghcr.io/kalik1/galleria-headlamp-plugin", "galleria"),
 }
 
 
@@ -780,7 +781,7 @@ def plugin_tag(values, name, repo):
 
 
 def test_headlamp_carries_the_pinned_console_plugins():
-    # Hangar (KubeVirt), Cairn (Rook) and Cloister are copied into Headlamp
+    # Hangar (KubeVirt), Cairn (Rook), Cloister and Galleria are copied into Headlamp
     # like the k4all plugin: pinned images, an emptyDir each, mounted read-only at
     # <pluginsDir>/<package name>, the folder Headlamp loads the plugin from.
     values = release_components()["headlamp"]["values"]
@@ -849,6 +850,19 @@ def test_cloister_comes_after_its_engine_and_the_engine_after_cert_manager():
     components = release_components()
     assert components["cloister-engine"]["dependsOn"] == ["cert-manager"]
     assert components["cloister"]["dependsOn"] == ["cloister-engine"]
+
+
+def test_galleria_is_a_plugin_and_nothing_else():
+    # features.galleria gates only Headlamp's galleria-plugin entries:
+    # Galleria's hub and OLM are installed from Galleria when asked, so no
+    # component of the release has the gate. The entry runs the command of
+    # Galleria's image.
+    components = release_components()
+    assert not [n for n, c in components.items() if c.get("featureGate") == "galleria"]
+    init, = [c for c in components["headlamp"]["values"]["initContainers"]
+             if c["name"] == "galleria-plugin"]
+    assert init["command"] == [
+        "sh", "-c", "cp -R /plugins/galleria-headlamp-plugin/. /galleria-plugin/"]
 
 
 def test_hangar_replaces_kubevirt_manager():

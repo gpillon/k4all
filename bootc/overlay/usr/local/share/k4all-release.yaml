@@ -839,8 +839,9 @@ spec:
         # addon (headlamp-plugin/ in this repo), Hangar, the console of
         # KubeVirt (github.com/kalik1/hangar), Cairn, the console of
         # Rook/Ceph (github.com/kalik1/cairn), Cellar, the console of
-        # Velero (github.com/kalik1/cellar), and Cloister, the console of
-        # hosted clusters (github.com/kalik1/cloister). For each, an
+        # Velero (github.com/kalik1/cellar), Cloister, the console of
+        # hosted clusters (github.com/kalik1/cloister), and Galleria, the
+        # application store (github.com/kalik1/galleria). For each, an
         # initContainer copies the plugin from its image into an emptyDir mounted
         # read-only at <pluginsDir>/<name>-headlamp-plugin, so pluginsDir
         # stays usable for other plugins. A new plugin tag changes the pod
@@ -848,7 +849,8 @@ spec:
         # with the new plugin. The operator's headlamp hook finds the
         # entries by name: it leaves out hangar-plugin without
         # features.virt, cairn-plugin without Rook, cellar-plugin without
-        # Velero and cloister-plugin without features.cloister, and merges the
+        # Velero, cloister-plugin without features.cloister and
+        # galleria-plugin without features.galleria, and merges the
         # entries of componentOverrides.headlamp with these by name
         # (volumeMounts by mountPath) instead of Helm's list replace. An
         # override entry with one of these names replaces it, unless it
@@ -864,6 +866,9 @@ spec:
         # cloister-plugin likewise: only the k4all-operator that brings
         # features.cloister gates it, v0.7.3 and older give it to Headlamp
         # on every cluster. Release it only with that operator.
+        # galleria-plugin likewise, with features.galleria. Galleria has no
+        # component: its hub and OLM are installed from its Setup page only
+        # when someone asks, so turning it off drops the plugin at once.
         # k4all v2.7.2: the k4all addon 0.3.0 (Before you upgrade, NFS, the
         # Rook settings, the guest bridge switch), Hangar 0.2.0 (the Guest
         # and Files tabs, published ports, the console resize) and Cairn
@@ -879,7 +884,7 @@ spec:
         # 0.2.0 brought the Exposure of an object store (an Ingress of class
         # traefik, host s3-<store>.<IP>.nip.io by default); in 0.3.0 that
         # host follows the ingress domain of the ClusterConfig's status.
-        # Hosted clusters: Cloister 0.1.0, not published yet.
+        # Hosted clusters: Cloister 0.1.0. Applications: Galleria 0.1.0.
         initContainers:
           - name: k4all-plugin
             image: ghcr.io/gpillon/k4all-headlamp-plugin:0.4.0
@@ -1016,6 +1021,33 @@ spec:
             volumeMounts:
               - name: cloister-plugin
                 mountPath: /cloister-plugin
+          - name: galleria-plugin
+            image: ghcr.io/kalik1/galleria-headlamp-plugin:0.1.0
+            imagePullPolicy: IfNotPresent
+            command:
+              - sh
+              - -c
+              - cp -R /plugins/galleria-headlamp-plugin/. /galleria-plugin/
+            resources:
+              requests:
+                cpu: 10m
+                memory: 16Mi
+              limits:
+                memory: 32Mi
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 100
+              runAsGroup: 101
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                  - ALL
+              seccompProfile:
+                type: RuntimeDefault
+            volumeMounts:
+              - name: galleria-plugin
+                mountPath: /galleria-plugin
         volumes:
           - name: k4all-plugin
             emptyDir:
@@ -1030,6 +1062,9 @@ spec:
             emptyDir:
               sizeLimit: 16Mi
           - name: cloister-plugin
+            emptyDir:
+              sizeLimit: 16Mi
+          - name: galleria-plugin
             emptyDir:
               sizeLimit: 16Mi
         volumeMounts:
@@ -1047,6 +1082,9 @@ spec:
             readOnly: true
           - name: cloister-plugin
             mountPath: /headlamp/plugins/cloister-headlamp-plugin
+            readOnly: true
+          - name: galleria-plugin
+            mountPath: /headlamp/plugins/galleria-headlamp-plugin
             readOnly: true
       # traefik: its Middleware traefik/redirect-https exists by the time
       # the headlamp hook writes the dashboard route.
