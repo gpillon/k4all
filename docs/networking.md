@@ -92,3 +92,32 @@ the name resolves, run `join_cluster.sh` again. Its error stays in
 A cluster that already runs with a name as its endpoint is not checked
 again at an upgrade. A node that joins it later checks the name before its
 join.
+
+## LoadBalancer addresses from the control plane
+
+kubeadm labels every control-plane node
+`node.kubernetes.io/exclude-from-external-load-balancers`, and MetalLB
+announces no address from a node with that label. On a cluster made of
+control planes only, k4all of one node included, MetalLB would give a
+LoadBalancer Service its address and never announce it: the address answers
+on the node and from pods, not from the network. A dedicated ingress IP
+(`spec.ingress.traefik.dedicatedIP`) is such an address.
+
+From k4all-operator v0.7.4 MetalLB's speaker runs with
+`--ignore-exclude-lb` when it has to:
+
+| `spec.networking.loadBalancer.announceFromControlPlane` | MetalLB announces from control-plane nodes |
+|---|---|
+| left out (Automatic in the console) | while no node outside the control plane can run pods: a first worker turns it off, and MetalLB is applied again |
+| `true` | always |
+| `false` | never, as kubeadm means it |
+
+The node labels are not changed. Only MetalLB is concerned: Cilium's L2
+announcements (`spec.networking.cni.cilium.l2announcements`) are not. The
+setting is in the console under Settings, Networking, "Load balancer
+(MetalLB)".
+
+MetalLB answers ARP for the address; the router of the network must then
+use that answer. A router that only trusts addresses it gave by DHCP (on
+MikroTik, an interface with `arp=reply-only`) needs a static ARP entry for
+each address of MetalLB's pools, or ARP turned back on.

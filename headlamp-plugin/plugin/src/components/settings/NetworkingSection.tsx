@@ -10,8 +10,9 @@ import {
   Typography,
 } from '@mui/material';
 import React from 'react';
+import { dedicatedIPs } from '../../model/components';
 import { applyModeOf, FieldId, FIELDS } from '../../model/fields';
-import { setIn } from '../../model/objects';
+import { setIn, setPruned } from '../../model/objects';
 import { isCilium } from '../../model/settings';
 import { NodeConfigObject } from '../../model/types';
 import { ApplyBadge, CapabilityChip, Mono, Panel, SettingRow } from '../common/ui';
@@ -87,6 +88,62 @@ function CniPanel(props: SectionProps) {
   );
 }
 
+/** MetalLB runs with Calico, and with Cilium only for dedicated ingress IPs. */
+export function runsMetalLB(spec: Parameters<typeof dedicatedIPs>[0]): boolean {
+  return !isCilium(spec) || dedicatedIPs(spec).length > 0;
+}
+
+const ANNOUNCE_CHOICES = [
+  { value: 'auto', label: 'Automatic', set: undefined },
+  { value: 'on', label: 'On', set: true },
+  { value: 'off', label: 'Off', set: false },
+] as const;
+
+/**
+ * Whether MetalLB announces from control-plane nodes: automatic, on or off
+ * (operator v0.7.4). Read-only with an older operator, whose CRD would drop it.
+ */
+function LoadBalancerPanel(props: SectionProps) {
+  const { draft, update, disabled, caps } = props;
+  const info = FIELDS.lbControlPlane;
+  const value = draft.networking?.loadBalancer?.announceFromControlPlane;
+  const current = value === true ? 'on' : value === false ? 'off' : 'auto';
+  return (
+    <Panel title="Load balancer (MetalLB)" icon="mdi:ip-network-outline">
+      <SettingRow
+        label={info.label}
+        htmlFor={caps.lbControlPlane ? 'k4all-lbControlPlane' : undefined}
+        help={info.help}
+        badge={
+          caps.lbControlPlane ? <ApplyBadge mode="live" /> : <CapabilityChip id="lbControlPlane" />
+        }
+        changed={isChanged(props, info.path)}
+        last
+        control={
+          <Select
+            id="k4all-lbControlPlane"
+            size="small"
+            value={current}
+            disabled={disabled || !caps.lbControlPlane}
+            onChange={e => {
+              const choice = ANNOUNCE_CHOICES.find(c => c.value === e.target.value);
+              update(d => setPruned(d, info.path, choice?.set));
+            }}
+            inputProps={{ 'aria-label': info.label }}
+            sx={{ minWidth: 180 }}
+          >
+            {ANNOUNCE_CHOICES.map(c => (
+              <MenuItem key={c.value} value={c.value}>
+                {c.label}
+              </MenuItem>
+            ))}
+          </Select>
+        }
+      />
+    </Panel>
+  );
+}
+
 export function NetworkingSection(props: SectionProps & { nodeConfigs: NodeConfigObject[] }) {
   const { draft, update, disabled, issues } = props;
 
@@ -94,6 +151,7 @@ export function NetworkingSection(props: SectionProps & { nodeConfigs: NodeConfi
     return (
       <Stack spacing={2}>
         <CniPanel {...props} />
+        {runsMetalLB(draft) && <LoadBalancerPanel {...props} />}
         <Typography variant="body2" color="text.secondary">
           The Cilium options (L2 announcements, Hubble, Gateway API, devices) apply to Cilium
           clusters only.
@@ -109,6 +167,7 @@ export function NetworkingSection(props: SectionProps & { nodeConfigs: NodeConfi
   return (
     <Stack spacing={2}>
       <CniPanel {...props} />
+      {runsMetalLB(draft) && <LoadBalancerPanel {...props} />}
       <Alert severity="info">
         These options become Cilium Helm values. Saving a change upgrades Cilium: its agents restart
         one node at a time. Anything else can still be set in <Mono>componentOverrides.cilium</Mono>

@@ -295,6 +295,8 @@ export interface ClusterConfigSpec {
   networking?: {
     cni?: { type?: CNIType | string; cilium?: CiliumConfig };
     firewalld?: { enabled?: boolean };
+    /** A pointer in Go: absent unless set (operator v0.7.4). */
+    loadBalancer?: { announceFromControlPlane?: boolean };
   };
   features?: {
     virt?: VirtConfig;

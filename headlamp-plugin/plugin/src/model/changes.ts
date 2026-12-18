@@ -465,7 +465,13 @@ const FIELD_FORMAT: Record<string, (value: unknown) => string> = {
     VOLUME_METHOD_LABEL[v as keyof typeof VOLUME_METHOD_LABEL] ??
     (v === undefined ? 'not set (Snapshot, then copy with the node agent)' : String(v)),
   'features.velero.defaults.backupTTL': formatBackupTTL,
+  'networking.loadBalancer.announceFromControlPlane': formatAnnounce,
 };
+
+/** networking.loadBalancer.announceFromControlPlane, as the review says it. */
+export function formatAnnounce(v: unknown): string {
+  return v === true ? 'on' : v === false ? 'off' : 'automatic (on while no other node runs pods)';
+}
 
 /**
  * Without a volume method set, the node agent decides the default (Snapshot
@@ -686,9 +692,7 @@ export function needsAcknowledgement(items: ChangeItem[]): boolean {
  * every backup stay. The OVS bridge has its own consequences, listed above.
  */
 export function acknowledgementLabel(items: ChangeItem[]): string {
-  const offs = items.filter(
-    i => i.severity === 'danger' && /^features\.\w+\.enabled$/.test(i.key)
-  );
+  const offs = items.filter(i => i.severity === 'danger' && /^features\.\w+\.enabled$/.test(i.key));
   if (!offs.length || items.some(i => i.key === 'features.ovsBridge.enabled')) {
     return 'I understand the consequences listed above.';
   }

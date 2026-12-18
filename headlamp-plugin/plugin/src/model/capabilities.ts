@@ -82,6 +82,12 @@ export const CAPABILITY_SINCE = {
    * console (k4all v2.7.5).
    */
   velero: 'v0.7.3',
+  /**
+   * networking.loadBalancer.announceFromControlPlane: MetalLB's speaker
+   * announces from control-plane nodes (--ignore-exclude-lb), automatic on a
+   * cluster of control planes only. Older CRDs prune the field.
+   */
+  lbControlPlane: 'v0.7.4',
 } as const;
 
 export type CapabilityId = keyof typeof CAPABILITY_SINCE;

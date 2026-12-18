@@ -395,6 +395,18 @@ export const FIELDS = {
       'is restarted. Not supported on a running cluster.',
     liveWith: 'cniSwitch',
   },
+  lbControlPlane: {
+    path: ['networking', 'loadBalancer', 'announceFromControlPlane'],
+    label: 'Announce from the control plane',
+    group: 'networking',
+    mode: 'live',
+    fallback: 'automatic',
+    help:
+      'MetalLB answers for LoadBalancer addresses from control-plane nodes too. kubeadm marks ' +
+      'them as excluded from load balancers, so on a cluster of control planes only no address ' +
+      '(a dedicated ingress IP included) answers from the network. Automatic: on while no other ' +
+      'node can run pods. The node labels are not changed.',
+  },
   ciliumL2: {
     path: ['networking', 'cni', 'cilium', 'l2announcements'],
     label: 'L2 announcements',
