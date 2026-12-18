@@ -93,9 +93,9 @@ const FEATURE_OFF: Record<string, string> = {
   cloister:
     'k4all-operator keeps Cloister and its engine installed while a hosted cluster exists, or a ' +
     'Cluster of Cluster API or a TenantControlPlane of Kamaji, and this switch says so: remove ' +
-    "the hosted clusters first. Cloister's CRDs stay, with its settings, node providers and " +
-    'machines, and cloister-system stays while a Host or a boot medium is in it. Headlamp restarts ' +
-    'without the Cloister console.',
+    'the hosted clusters first. The CRDs of Cloister and of its engine stay, with ' +
+    "Cloister's settings, node providers and machines, and cloister-system stays while a Host " +
+    'or a boot medium is in it. Headlamp restarts without the Cloister console.',
   galleria:
     'Headlamp restarts without Galleria. What was installed with it stays and keeps running: ' +
     'applications, operators, Argo CD applications, its hub and OLM. Turned on again, Galleria ' +
