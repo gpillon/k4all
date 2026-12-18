@@ -49,15 +49,26 @@ shares, and of everything in the namespaces above.
 | Virtual machines | Virtualization (`features.virt`) | teams, production, people you do not know: each node has a kernel of its own |
 | Pods | `isolation.allowSharedKernel: true` in the hosted cluster | tests, CI, people you trust: a node starts in under a minute, but shares the kernel of the k4all node it runs on |
 
-Cloister can also use physical machines as nodes. On k4all that does not
-work yet: they start from Cloister's boot server, which is not in the file
-k4all installs.
+Cloister can also use physical machines as nodes. They start from Cloister's
+boot server, which is not in the file k4all installs: add it once from the
+same Cloister release, and turn the machines on in Cloister's settings
+([Cloister's guide](https://github.com/kalik1/cloister/blob/main/docs/bare-metal.md)):
 
-A node that is a pod has no controller that would make it again elsewhere,
-so a ClusterUpgrade does not drain the k4all node it runs on: the node waits,
-and the upgrade names the pod (see
-[upgrades.md](upgrades.md#pods-that-declare-no-controller)). Scale such pools
-to 0, or delete their machines in Cloister, before you upgrade.
+```bash
+kubectl apply --server-side -f \
+  https://github.com/kalik1/cloister/releases/download/v0.1.0/cloister-boot.yaml
+```
+
+k4all does not update or remove what that file makes: apply the file of the
+new release after an upgrade that changes Cloister's version.
+
+A node that is a pod is Cloister's to make again: when a ClusterUpgrade
+drains the k4all node it runs on, the pod is evicted and Cloister brings a
+new node up, on this single node after the upgrade. What ran on that hosted
+node is stopped meanwhile, so give such pools more than one k4all node, or
+expect the pause. A pod made by a Cloister before 0.1.0 declares no
+controller and holds the drain (see
+[upgrades.md](upgrades.md#pods-that-declare-no-controller)).
 
 ## Roles
 
