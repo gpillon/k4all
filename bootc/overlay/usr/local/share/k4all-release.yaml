@@ -884,7 +884,7 @@ spec:
         # 0.2.0 brought the Exposure of an object store (an Ingress of class
         # traefik, host s3-<store>.<IP>.nip.io by default); in 0.3.0 that
         # host follows the ingress domain of the ClusterConfig's status.
-        # Hosted clusters: Cloister 0.1.0. Applications: Galleria 0.1.0.
+        # Hosted clusters: Cloister 0.1.0. Applications: Galleria 0.1.1.
         initContainers:
           - name: k4all-plugin
             image: ghcr.io/gpillon/k4all-headlamp-plugin:0.4.0
@@ -1022,7 +1022,7 @@ spec:
               - name: cloister-plugin
                 mountPath: /cloister-plugin
           - name: galleria-plugin
-            image: ghcr.io/kalik1/galleria-headlamp-plugin:0.1.0
+            image: ghcr.io/kalik1/galleria-headlamp-plugin:0.1.1
             imagePullPolicy: IfNotPresent
             command:
               - sh
