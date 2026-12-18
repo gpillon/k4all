@@ -240,6 +240,26 @@ export const FIELDS = {
       'backup console in this dashboard, where backups, schedules, restores and storage locations ' +
       'are managed.',
   },
+  cloisterEnabled: {
+    path: ['features', 'cloister', 'enabled'],
+    label: 'Hosted clusters (Cloister)',
+    group: 'features',
+    mode: 'live',
+    help:
+      'Cloister runs Kubernetes clusters inside this one: their control planes as pods (Kamaji), ' +
+      'their workers as VMs or physical machines (Cluster API). Its console, in this dashboard, ' +
+      'creates, scales, upgrades and removes them.',
+  },
+  galleriaEnabled: {
+    path: ['features', 'galleria', 'enabled'],
+    label: 'Application store (Galleria)',
+    group: 'features',
+    mode: 'live',
+    help:
+      'Galleria, the application store in this dashboard: Helm charts from Artifact Hub and your ' +
+      'repositories, operators from OLM, Argo CD, and the cluster saved to Git and back. Only its ' +
+      'plugin: its hub and OLM are installed from Galleria, when you ask.',
+  },
   veleroNodeAgent: {
     path: ['features', 'velero', 'nodeAgent'],
     label: 'Node agent',
@@ -394,6 +414,18 @@ export const FIELDS = {
       'Switching the CNI re-creates the pod network: every pod loses connectivity until it ' +
       'is restarted. Not supported on a running cluster.',
     liveWith: 'cniSwitch',
+  },
+  lbControlPlane: {
+    path: ['networking', 'loadBalancer', 'announceFromControlPlane'],
+    label: 'Announce from the control plane',
+    group: 'networking',
+    mode: 'live',
+    fallback: 'automatic',
+    help:
+      'MetalLB answers for LoadBalancer addresses from control-plane nodes too. kubeadm marks ' +
+      'them as excluded from load balancers, so on a cluster of control planes only no address ' +
+      '(a dedicated ingress IP included) answers from the network. Automatic: on while no other ' +
+      'node can run pods. The node labels are not changed.',
   },
   ciliumL2: {
     path: ['networking', 'cni', 'cilium', 'l2announcements'],

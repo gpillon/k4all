@@ -334,3 +334,71 @@ describe('ReviewDialog', () => {
     expect(flow.resolve).toHaveBeenCalledWith('mine');
   });
 });
+
+describe('announcing LoadBalancer addresses from the control plane (k4all-operator v0.7.4)', () => {
+  const choose = (label: string) => {
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Announce from the control plane' }));
+    fireEvent.click(within(screen.getByRole('listbox')).getByText(label));
+  };
+
+  it('is read-only with an older operator, whose CRD would drop the field', () => {
+    const draft = defaultClusterConfig().spec!;
+    render(
+      <NetworkingSection
+        {...sectionProps(draft, vi.fn(), capabilitiesOf('v0.7.3'))}
+        nodeConfigs={[]}
+      />
+    );
+    const select = screen.getByRole('combobox', { name: 'Announce from the control plane' });
+    expect(select.getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByText('Coming with k4all-operator v0.7.4')).toBeTruthy();
+  });
+
+  it('writes on and off, and Automatic takes the field away', () => {
+    const update = vi.fn();
+    const caps = capabilitiesOf('v0.7.4');
+    const draft = defaultClusterConfig().spec!;
+    const view = render(
+      <NetworkingSection {...sectionProps(draft, update, caps)} nodeConfigs={[]} />
+    );
+    expect(
+      screen.getByRole('combobox', { name: 'Announce from the control plane' }).textContent
+    ).toBe('Automatic');
+    choose('Off');
+    expect(applied(update, draft).networking?.loadBalancer?.announceFromControlPlane).toBe(false);
+    view.unmount();
+
+    const forced = setIn(draft, ['networking', 'loadBalancer', 'announceFromControlPlane'], true);
+    update.mockClear();
+    render(<NetworkingSection {...sectionProps(forced, update, caps)} nodeConfigs={[]} />);
+    choose('Automatic');
+    expect(applied(update, forced).networking?.loadBalancer).toBeUndefined();
+  });
+
+  it('is shown only where MetalLB runs: Calico, or Cilium with a dedicated ingress IP', () => {
+    const caps = capabilitiesOf('v0.7.4');
+    const cilium = setIn(defaultClusterConfig().spec!, ['networking', 'cni', 'type'], 'cilium');
+    const a = render(
+      <NetworkingSection {...sectionProps(cilium, vi.fn(), caps)} nodeConfigs={[]} />
+    );
+    expect(screen.queryByRole('combobox', { name: 'Announce from the control plane' })).toBeNull();
+    a.unmount();
+    const withIP = setIn(cilium, ['ingress', 'cilium', 'dedicatedIP'], '192.168.1.240');
+    render(<NetworkingSection {...sectionProps(withIP, vi.fn(), caps)} nodeConfigs={[]} />);
+    expect(screen.getByRole('combobox', { name: 'Announce from the control plane' })).toBeTruthy();
+  });
+
+  it('says the three values in the review', () => {
+    const base = defaultClusterConfig().spec!;
+    const on = setIn(base, ['networking', 'loadBalancer', 'announceFromControlPlane'], true);
+    const items = describeChanges(
+      base,
+      on,
+      releaseManifest().spec!.components!,
+      capabilitiesOf('v0.7.4')
+    );
+    const item = items.find(i => i.key === 'networking.loadBalancer.announceFromControlPlane');
+    expect(item?.from).toBe('automatic (on while no other node runs pods)');
+    expect(item?.to).toBe('on');
+  });
+});

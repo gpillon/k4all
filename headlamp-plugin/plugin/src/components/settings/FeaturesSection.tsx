@@ -18,6 +18,7 @@ import {
   useTheme,
 } from '@mui/material';
 import React from 'react';
+import { CapabilityId } from '../../model/capabilities';
 import { featureOffConsequence } from '../../model/changes';
 import {
   belongsTo,
@@ -42,6 +43,10 @@ export interface FeatureDef {
   help: string;
   /** status.features key; features without one pass `ready` to the card. */
   readyKey?: 'virtReady' | 'argocdReady' | 'ovsCniReady';
+  /** The operator capability the switch needs; without it the switch is off and says why. */
+  capability?: CapabilityId;
+  /** A Headlamp plugin and nothing else: on is "On", never "Installing". */
+  pluginOnly?: boolean;
 }
 
 export const ROOK_FEATURE: FeatureDef = {
@@ -56,6 +61,23 @@ export const VELERO_FEATURE: FeatureDef = {
   icon: 'mdi:backup-restore',
   label: FEATURE_LABEL.velero,
   help: FIELDS.veleroEnabled.help,
+};
+
+export const CLOISTER_FEATURE: FeatureDef = {
+  key: 'cloister',
+  icon: 'mdi:server-network',
+  label: FEATURE_LABEL.cloister,
+  help: FIELDS.cloisterEnabled.help,
+  capability: 'cloister',
+};
+
+export const GALLERIA_FEATURE: FeatureDef = {
+  key: 'galleria',
+  icon: 'mdi:package-variant',
+  label: FEATURE_LABEL.galleria,
+  help: FIELDS.galleriaEnabled.help,
+  capability: 'galleria',
+  pluginOnly: true,
 };
 
 export const FEATURES: FeatureDef[] = [
@@ -106,7 +128,7 @@ export interface FeatureCardProps extends SectionProps {
 type Notice = ComponentNotice & { name: string };
 
 /** Features whose switch says what turning them off does (the operator guards their uninstall). */
-const GUARDED: Feature[] = ['virt', 'rook', 'nfs', 'velero'];
+const GUARDED: Feature[] = ['virt', 'rook', 'nfs', 'velero', 'cloister', 'galleria'];
 
 export function FeatureCard(props: FeatureCardProps) {
   const theme = useTheme();
@@ -117,6 +139,8 @@ export function FeatureCard(props: FeatureCardProps) {
   const changed =
     isChanged(props, path) || (def.key === 'virt' && isChanged(props, FIELDS.virtEmulation.path));
   const ready = def.readyKey ? props.status?.features?.[def.readyKey] : props.ready;
+  // An operator without the feature prunes it: the switch could not stay on.
+  const missing = !!def.capability && !props.caps[def.capability] && !wasEnabled;
   const names = componentsFor(def.key, props.components);
   const id = `k4all-feature-${def.key}`;
   // Components k4all-operator keeps installed though the feature is off
@@ -138,11 +162,26 @@ export function FeatureCard(props: FeatureCardProps) {
 
   let status: React.ReactNode;
   if (enabled !== wasEnabled) {
-    status = <TonePill tone="info" label={enabled ? 'Will be installed' : 'Will be removed'} />;
+    status = (
+      <TonePill
+        tone="info"
+        label={
+          def.pluginOnly
+            ? enabled
+              ? 'Will be loaded'
+              : 'Will be unloaded'
+            : enabled
+            ? 'Will be installed'
+            : 'Will be removed'
+        }
+      />
+    );
   } else if (!enabled && refusals.length > 0) {
     status = <TonePill tone="warning" label="Removal refused" />;
   } else if (!enabled) {
     status = <TonePill tone="neutral" label="Off" />;
+  } else if (def.pluginOnly) {
+    status = <TonePill tone="success" label="On" />;
   } else {
     status = ready ? (
       <TonePill tone="success" label="Ready" />
@@ -184,13 +223,16 @@ export function FeatureCard(props: FeatureCardProps) {
               <Typography component="label" htmlFor={id} sx={{ fontWeight: 600, display: 'block' }}>
                 {def.label}
               </Typography>
-              {status}
+              <Stack direction="row" spacing={0.5} alignItems="center">
+                {status}
+                {missing && <CapabilityChip id={def.capability!} />}
+              </Stack>
             </Box>
           </Stack>
           <Switch
             id={id}
             checked={enabled}
-            disabled={disabled}
+            disabled={disabled || missing}
             onChange={(_, checked) =>
               // Off where the spec had no value (features.rook on most clusters) leaves none.
               update(d =>
@@ -352,6 +394,24 @@ export function FeaturesSection(
       ))}
       <Grid item xs={12} md={6} xl={4}>
         <OvsBridgeCard {...props} />
+      </Grid>
+      <Grid item xs={12}>
+        <Typography variant="subtitle2" color="text.secondary" sx={{ mt: 1 }}>
+          Dashboard add-ons
+        </Typography>
+      </Grid>
+      <Grid item xs={12} md={6} xl={4}>
+        <FeatureCard
+          {...props}
+          def={CLOISTER_FEATURE}
+          ready={(() => {
+            const names = componentsFor('cloister', props.components);
+            return names.length > 0 && names.every(n => props.statuses?.[n]?.state === 'Installed');
+          })()}
+        />
+      </Grid>
+      <Grid item xs={12} md={6} xl={4}>
+        <FeatureCard {...props} def={GALLERIA_FEATURE} />
       </Grid>
     </Grid>
   );

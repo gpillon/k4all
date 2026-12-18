@@ -14,9 +14,26 @@ import {
 } from './types';
 
 /** The ClusterConfig features that install components (the operator's feature gates). */
-export type Feature = 'virt' | 'argocd' | 'ovsCni' | 'rook' | 'nfs' | 'velero';
+export type Feature =
+  | 'virt'
+  | 'argocd'
+  | 'ovsCni'
+  | 'rook'
+  | 'nfs'
+  | 'velero'
+  | 'cloister'
+  | 'galleria';
 
-export const FEATURES: Feature[] = ['virt', 'argocd', 'ovsCni', 'rook', 'nfs', 'velero'];
+export const FEATURES: Feature[] = [
+  'virt',
+  'argocd',
+  'ovsCni',
+  'rook',
+  'nfs',
+  'velero',
+  'cloister',
+  'galleria',
+];
 
 export interface Activation {
   active: boolean;
@@ -46,6 +63,8 @@ export const FEATURE_LABEL: Record<Feature, string> = {
   rook: 'Rook/Ceph storage',
   nfs: 'NFS storage',
   velero: 'Velero backups',
+  cloister: 'Hosted clusters (Cloister)',
+  galleria: 'Application store (Galleria)',
 };
 
 /** Where the plugin turns each feature on and off. */
@@ -56,6 +75,8 @@ const FEATURE_PLACE: Record<Feature, string> = {
   rook: 'Settings > Storage',
   nfs: 'Settings > Storage',
   velero: 'Settings > Backups',
+  cloister: 'Settings',
+  galleria: 'Settings',
 };
 
 export function featureEnabled(feature: string, config: ClusterConfigSpec): boolean {
@@ -75,6 +96,11 @@ export function featureEnabled(feature: string, config: ClusterConfigSpec): bool
     case 'velero':
       // features.velero exists from the operator that brings Velero; older CRDs prune it.
       return config.features?.velero?.enabled === true;
+    case 'cloister':
+      // features.cloister and .galleria exist from operator v0.7.4; older CRDs prune them.
+      return config.features?.cloister?.enabled === true;
+    case 'galleria':
+      return config.features?.galleria?.enabled === true;
   }
   return false;
 }
