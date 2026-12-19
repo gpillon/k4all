@@ -1,6 +1,7 @@
 /*
  * Small pieces the tabs of the Network page share: the phase pill, field
- * messages, a snippet with a copy button, a YAML dialog, rollout notes.
+ * messages, a snippet with a copy button, a YAML dialog, rollout notes,
+ * and the side panel that opens below Headlamp's app bar.
  */
 
 import { Icon } from '@iconify/react';
@@ -12,6 +13,7 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  Drawer,
   IconButton,
   Stack,
   Tooltip,
@@ -184,5 +186,66 @@ export function TabIntro(props: { children: React.ReactNode; action?: React.Reac
       </Typography>
       {props.action && <Box sx={{ flexShrink: 0 }}>{props.action}</Box>}
     </Stack>
+  );
+}
+
+/**
+ * Where Headlamp's app bar ends, in px from the top of the window: the
+ * bottom of the app bar at the top of the window (Headlamp's is static,
+ * with a z-index above drawers, so a drawer from the top of the window
+ * slides under it). 0 without one: a route that hides it, or tests.
+ */
+export function appBarBottom(doc: Document = document): number {
+  let bottom = 0;
+  for (const bar of Array.from(doc.querySelectorAll<HTMLElement>('.MuiAppBar-root'))) {
+    const r = bar.getBoundingClientRect();
+    if (r.height > 0 && r.top <= 1 && r.bottom > bottom) {
+      bottom = r.bottom;
+    }
+  }
+  return Math.max(0, Math.round(bottom));
+}
+
+function useAppBarBottom(active: boolean): number {
+  const [bottom, setBottom] = React.useState(0);
+  React.useLayoutEffect(() => {
+    if (!active) {
+      return;
+    }
+    const update = () => setBottom(appBarBottom());
+    update();
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, [active]);
+  return bottom;
+}
+
+/**
+ * A panel from the right that starts below Headlamp's app bar: its top
+ * (the element's name, the close button) is never hidden behind it, and
+ * the backdrop leaves the app bar alone.
+ */
+export function SidePanel(props: {
+  open: boolean;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  const top = useAppBarBottom(props.open);
+  return (
+    <Drawer
+      anchor="right"
+      open={props.open}
+      onClose={props.onClose}
+      sx={{ top }}
+      ModalProps={{ BackdropProps: { sx: { top } } }}
+      PaperProps={
+        {
+          sx: { top, height: `calc(100% - ${top}px)`, borderTopLeftRadius: 8 },
+          'data-testid': 'side-panel',
+        } as never
+      }
+    >
+      {props.children}
+    </Drawer>
   );
 }

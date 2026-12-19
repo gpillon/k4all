@@ -19,7 +19,6 @@ import {
   Chip,
   Collapse,
   Divider,
-  Drawer,
   FormControlLabel,
   IconButton,
   InputAdornment,
@@ -52,7 +51,7 @@ import {
 import { Centered } from '../common/states';
 import { toneColor } from '../common/ui';
 import { NetworkActions, NetworkPageData } from './pageData';
-import { PhasePill } from './parts';
+import { PhasePill, SidePanel } from './parts';
 
 const KIND_ICON: Record<string, string> = {
   nic: 'mdi:ethernet',
@@ -734,7 +733,7 @@ export function TopologyView(props: { data: NetworkPageData; actions: NetworkAct
         )}
       </Stack>
 
-      <Drawer anchor="right" open={!!openElement} onClose={() => setOpen(null)}>
+      <SidePanel open={!!openElement} onClose={() => setOpen(null)}>
         {openElement && open && (
           <ElementDetails
             node={open.node}
@@ -744,7 +743,7 @@ export function TopologyView(props: { data: NetworkPageData; actions: NetworkAct
             onClose={() => setOpen(null)}
           />
         )}
-      </Drawer>
+      </SidePanel>
     </Box>
   );
 }

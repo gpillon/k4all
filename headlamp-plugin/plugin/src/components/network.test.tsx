@@ -196,6 +196,24 @@ describe('topology', () => {
     expect((dialog.getByRole('checkbox', { name: 'eno4' }) as HTMLInputElement).checked).toBe(true);
   });
 
+  it('opens the details panel below the app bar, without covering it', () => {
+    const bar = document.createElement('header');
+    bar.className = 'MuiAppBar-root';
+    bar.getBoundingClientRect = () => ({ top: 0, bottom: 64, height: 64 } as DOMRect);
+    document.body.appendChild(bar);
+    try {
+      show(pageData(networkLab()));
+      fireEvent.click(screen.getByRole('button', { name: /^NIC eno4 on node-1/ }));
+      const paper = screen.getByTestId('side-panel');
+      expect(getComputedStyle(paper).top).toBe('64px');
+      expect(getComputedStyle(paper).height).toBe('calc(100% - 64px)');
+      const modal = paper.closest('.MuiDrawer-root') as HTMLElement;
+      expect(getComputedStyle(modal).top).toBe('64px');
+    } finally {
+      bar.remove();
+    }
+  });
+
   it('probes a VLAN on a free NIC from its details', () => {
     show(pageData(networkLab()));
     fireEvent.click(screen.getByRole('button', { name: /^NIC eno4 on node-1/ }));
