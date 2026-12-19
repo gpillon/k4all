@@ -92,6 +92,9 @@ export function TestResult(props: { test: NetworkTestObject }) {
   const matrix = testMatrix(test);
   const targets = testTargets(test, matrix.nodes);
   const unable = matrix.nodes.filter(n => matrix.sources[n]?.message);
+  // One node pings no other node: its node-to-node matrix would be a single empty cell.
+  const pairs = matrix.nodes.length > 1;
+  const alone = matrix.nodes.length === 1 ? matrix.nodes[0] : undefined;
   return (
     <Stack spacing={2}>
       <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
@@ -123,6 +126,16 @@ export function TestResult(props: { test: NetworkTestObject }) {
           {isTestDone(test)
             ? 'The test has no result.'
             : 'Waiting for the nodes to start the test…'}
+        </Typography>
+      ) : !pairs ? (
+        <Typography variant="body2" color="text.secondary">
+          {alone} is the only node in the test, so no node pings another
+          {targets.length > 0 ? ': only the extra targets are checked' : ''}.
+          {alone && matrix.sources[alone]?.address
+            ? ` It tested from ${matrix.sources[alone].address}${
+                matrix.sources[alone].interface ? ` on ${matrix.sources[alone].interface}` : ''
+              }.`
+            : ''}
         </Typography>
       ) : (
         <Box sx={{ overflowX: 'auto' }}>
@@ -186,11 +199,19 @@ export function TestResult(props: { test: NetworkTestObject }) {
           </Table>
         </Box>
       )}
-      <Typography variant="caption" color="text.secondary">
-        Each cell is one node pinging another. A MAC address means the peer answered ARP: with "no
-        ping, ARP ok" it is on the VLAN but drops pings, and two nodes that see the same MAC for
-        different peers point to an address used twice.
-      </Typography>
+      {(pairs || targets.length > 0) && (
+        <Typography variant="caption" color="text.secondary">
+          {pairs
+            ? 'Each cell is one node pinging another'
+            : 'Each cell is the node pinging a target'}
+          . A MAC address means the peer answered ARP: with "no ping, ARP ok" it is on the VLAN but
+          drops pings
+          {pairs
+            ? ', and two nodes that see the same MAC for different peers point to an address used twice'
+            : ''}
+          .
+        </Typography>
+      )}
     </Stack>
   );
 }

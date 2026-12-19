@@ -524,8 +524,8 @@ export interface NodeLayout {
 
 export const LAYOUT = {
   pad: 12,
-  columnX: [0, 204, 356, 528, 728],
-  columnW: [184, 132, 152, 180, 212],
+  columnX: [0, 204, 392, 564, 764],
+  columnW: [184, 168, 152, 180, 212],
   normal: { boxH: 44, rowH: 54 },
   compact: { boxH: 28, rowH: 36 },
   /** Air between two groups of connected elements. */

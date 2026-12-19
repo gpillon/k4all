@@ -156,43 +156,55 @@ function ElementBox(props: {
       <Box sx={{ color: e.free ? 'text.disabled' : 'text.secondary', display: 'flex' }}>
         <Icon icon={iconOf(e)} width={props.compact ? 16 : 20} height={props.compact ? 16 : 20} />
       </Box>
-      <Box sx={{ minWidth: 0, flex: 1, lineHeight: 1.2 }}>
-        <Stack direction="row" spacing={0.5} alignItems="center" sx={{ minWidth: 0 }}>
-          <Typography
-            noWrap
-            sx={{
-              fontSize: '0.82rem',
-              fontWeight: 600,
-              fontFamily: e.kind === 'use' ? undefined : 'monospace',
-            }}
-          >
-            {e.name}
-          </Typography>
-          {e.management && e.kind !== 'use' && (
-            <Box
-              component="span"
-              title="Management: the node reaches the cluster through it"
+      <Tooltip
+        title={
+          <Box sx={{ whiteSpace: 'pre-line' }}>
+            {[e.name, e.free ? `${e.view.label} · ${e.detail}` : e.detail]
+              .filter(Boolean)
+              .join('\n')}
+          </Box>
+        }
+        enterDelay={400}
+        disableInteractive
+      >
+        <Box sx={{ minWidth: 0, flex: 1, lineHeight: 1.2 }}>
+          <Stack direction="row" spacing={0.5} alignItems="center" sx={{ minWidth: 0 }}>
+            <Typography
+              noWrap
               sx={{
-                flexShrink: 0,
-                px: 0.5,
-                borderRadius: 0.75,
-                fontSize: '0.62rem',
-                fontWeight: 700,
-                letterSpacing: '0.04em',
-                color: theme.palette.primary.contrastText,
-                backgroundColor: theme.palette.primary.main,
+                fontSize: '0.82rem',
+                fontWeight: 600,
+                fontFamily: e.kind === 'use' ? undefined : 'monospace',
               }}
             >
-              MGMT
-            </Box>
+              {e.name}
+            </Typography>
+            {e.management && e.kind !== 'use' && (
+              <Box
+                component="span"
+                title="Management: the node reaches the cluster through it"
+                sx={{
+                  flexShrink: 0,
+                  px: 0.5,
+                  borderRadius: 0.75,
+                  fontSize: '0.62rem',
+                  fontWeight: 700,
+                  letterSpacing: '0.04em',
+                  color: theme.palette.primary.contrastText,
+                  backgroundColor: theme.palette.primary.main,
+                }}
+              >
+                MGMT
+              </Box>
+            )}
+          </Stack>
+          {!props.compact && (
+            <Typography noWrap sx={{ fontSize: '0.7rem', color: 'text.secondary' }}>
+              {e.free ? `${e.view.label} · ${e.detail}` : e.detail}
+            </Typography>
           )}
-        </Stack>
-        {!props.compact && (
-          <Typography noWrap sx={{ fontSize: '0.7rem', color: 'text.secondary' }}>
-            {e.free ? `${e.view.label} · ${e.detail}` : e.detail}
-          </Typography>
-        )}
-      </Box>
+        </Box>
+      </Tooltip>
       <Tooltip title={e.message ? `${e.view.label}: ${e.message}` : e.view.label}>
         <Box sx={{ display: 'flex', color: e.view.tone === 'neutral' ? 'text.disabled' : tone }}>
           <Icon icon={e.view.icon} width={16} height={16} />

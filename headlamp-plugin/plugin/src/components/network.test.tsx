@@ -28,6 +28,7 @@ import { AdvancedView } from './network/AdvancedTab';
 import { ConfirmBanner } from './network/ConfirmBanner';
 import { NetworkPageView, NetworkTabId } from './network/NetworkPage';
 import { buildPageData, NetworkPageData } from './network/pageData';
+import { TestResult } from './network/TestsTab';
 import { servedOf } from './network/useNetworkPage';
 
 const api = vi.hoisted(() => ({
@@ -518,6 +519,23 @@ describe('interfaces', () => {
 });
 
 describe('tests', () => {
+  it('shows no node-to-node table when one node took part', () => {
+    const test = networkLab().tests[0];
+    const one = {
+      ...test,
+      spec: { ...test.spec, nodes: ['node-1'] },
+      status: {
+        ...test.status,
+        nodes: test.status!.nodes!.filter(n => n.name === 'node-1'),
+        results: test.status!.results!.filter(r => r.from === 'node-1' && r.kind === 'target'),
+      },
+    };
+    render(<TestResult test={one} />);
+    expect(screen.queryByRole('table', { name: 'Who reached whom' })).toBeNull();
+    expect(screen.getByText(/node-1 is the only node in the test/)).toBeTruthy();
+    expect(screen.getByRole('table', { name: 'Extra targets' })).toBeTruthy();
+  });
+
   it('shows who reached whom, the target that did not answer, and the summary', () => {
     show(pageData(networkLab()), 'tests');
     expect(screen.getByRole('tab', { name: /Tests \(1 running\)/ })).toBeTruthy();
