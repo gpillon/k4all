@@ -61,7 +61,7 @@ same Cloister release, and turn the machines on in Cloister's settings
 
 ```bash
 kubectl apply --server-side -f \
-  https://github.com/kalik1/cloister/releases/download/v0.1.3/cloister-boot.yaml
+  https://github.com/kalik1/cloister/releases/download/v0.1.4/cloister-boot.yaml
 ```
 
 k4all does not update or remove what that file makes: apply the file of the
