@@ -259,6 +259,20 @@ export function filterMapRows(rows: MapRow[], text: string, onlyProblems: boolea
   );
 }
 
+/**
+ * The rows that fold to one line in a compact map: included, nothing
+ * wrong, the common NICs, not set in YAML. The first included row stays
+ * open, so there is always a row to pick NICs on.
+ */
+export function foldableRows(rows: MapRow[]): string[] {
+  const first = rows.find(r => r.included)?.node;
+  return rows
+    .filter(
+      r => r.included && r.node !== first && r.worst === 'ok' && !r.own && !r.kept && !r.unreported
+    )
+    .map(r => r.node);
+}
+
 // ----------------------------------------------------------------- layout
 
 export const MAP_LAYOUT = {

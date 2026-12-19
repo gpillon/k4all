@@ -775,7 +775,8 @@ recommended path never involves it: a bridge on free NICs.
   replication, Live migration, Custom), which fills roles and access.
   Static node addresses are typed per node, for the nodes the bridge is
   on, or filled from a start address (checked: inside the CIDR, no
-  duplicates).
+  duplicates); an address a node outside the bridge's nodes has already is
+  shown, kept, and said to be unused.
   With workload access and `features.ovsCni` off the dialog says so and
   links Settings → Features; the network can still be saved. After
   creation: the snippets to copy (KubeVirt `multus.networkName:
@@ -818,7 +819,10 @@ recommended path never involves it: a bridge on free NICs.
      `spec.nodes[]` entries only for the nodes that differ from the NICs
      most nodes have (an empty list is `uplink: {}`, no uplink there, a
      warning). With more than six nodes: a filter, "only nodes with a
-     problem", a scrolling list. Per-node uplinks the editor does not edit
+     problem", a scrolling list, and **Compact** (on): a node with the
+     common NICs and nothing wrong folds to one line ("eno4 · like the
+     others", **Show NICs**); the first node, and any node with a problem
+     or its own NICs, stays open. Per-node uplinks the editor does not edit
      (`defaultRoute` on one node, any override when the common uplink is
      not NICs) are shown as "set in the bridge's YAML" and kept; so are the
      entries of nodes outside the selection, a bond's name, and a bond

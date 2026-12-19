@@ -402,6 +402,28 @@ describe('networks', () => {
     );
   });
 
+  it('asks addresses only of the nodes the bridge is on, and keeps the others', async () => {
+    const fx = networkLab();
+    fx.bridges.find(b => b.metadata.name === 'br-data')!.spec!.nodeSelector = {
+      matchLabels: { rack: 'a' },
+    };
+    show(pageData(fx), 'networks');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit network storage' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Edit network storage' }));
+    expect(dialog.getByText(/br-data is only on node-1, node-2/)).toBeTruthy();
+    // node-3 has an address already: shown, kept, and said to be unused.
+    const node3 = dialog.getByLabelText('Address of node-3') as HTMLInputElement;
+    expect(node3.value).toBe('192.168.20.13/24');
+    expect(
+      dialog.getByText(/br-data is not on node-3: the address is kept but not used/)
+    ).toBeTruthy();
+    fireEvent.change(dialog.getByLabelText('MTU'), { target: { value: '8000' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Review' }));
+    await waitFor(() => expect(api.patchNetworkObject).toHaveBeenCalled());
+    const [, , ops] = api.patchNetworkObject.mock.calls[0];
+    expect(JSON.stringify(ops)).not.toContain('addresses');
+  });
+
   it('edits a network with a JSON Patch and writes the confirmation timeout', async () => {
     show(pageData(networkLab()), 'networks');
     fireEvent.click(screen.getByRole('button', { name: 'Edit network storage' }));
@@ -641,6 +663,62 @@ describe('bridges', () => {
     await waitFor(() => expect(api.patchNetworkObject).toHaveBeenCalled());
     const [, , ops] = api.patchNetworkObject.mock.calls[0];
     expect(JSON.stringify(ops)).not.toContain('nodeSelector');
+  });
+
+  it('stays usable with twenty nodes: compact rows, a filter, one row open to pick on', () => {
+    const lab = networkLab();
+    const names = Array.from({ length: 20 }, (_, i) => `n${i + 1}`);
+    const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
+    const fx: NetworkFixture = {
+      ...lab,
+      bridges: [],
+      networks: [],
+      tests: [],
+      firewallRules: [],
+      nodes: names.map(name => {
+        const n = clone(lab.nodes[0]);
+        n.metadata.name = name;
+        n.metadata.labels = { ...n.metadata.labels, 'kubernetes.io/hostname': name };
+        return n;
+      }),
+      nodeConfigs: names.map(name => {
+        const nc = clone(lab.nodeConfigs[0]);
+        nc.metadata.name = name;
+        nc.status = { ...nc.status, nodeName: name };
+        return nc;
+      }),
+    };
+    show(pageData(fx), 'bridges');
+    fireEvent.click(screen.getByRole('button', { name: 'New bridge' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'New bridge' }));
+    fireEvent.click(dialog.getByRole('button', { name: /^eno4 on n1,/ }));
+    // Every node but the first is folded to one line; one opens on demand.
+    expect(dialog.getAllByRole('button', { name: /^eno4 on / })).toHaveLength(1);
+    expect(dialog.getAllByText('eno4 · like the others')).toHaveLength(19);
+    fireEvent.click(dialog.getByRole('button', { name: 'Show the NICs of n12' }));
+    expect(dialog.getByRole('button', { name: /^eno4 on n12,/ }).getAttribute('aria-pressed')).toBe(
+      'true'
+    );
+    fireEvent.change(dialog.getByLabelText('Filter the nodes of the map'), {
+      target: { value: 'n2' },
+    });
+    expect(dialog.getAllByRole('listitem').map(li => li.getAttribute('aria-label'))).toEqual([
+      'n2: eno4',
+      'n20: eno4',
+    ]);
+  });
+
+  it('works with a single node: no same-or-per-node switch, no filter', () => {
+    show(pageData(networkSingleNode()), 'bridges');
+    fireEvent.click(screen.getByRole('button', { name: 'New bridge' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'New bridge' }));
+    expect(dialog.getAllByRole('listitem')).toHaveLength(1);
+    expect(dialog.queryByRole('button', { name: 'Different per node' })).toBeNull();
+    expect(dialog.queryByLabelText('Filter the nodes of the map')).toBeNull();
+    // Its only NIC is the main interface: the uplink on it, drawn as such.
+    expect(
+      dialog.getByRole('button', { name: /^ens18 on k4all-1, the uplink, as the main interface/ })
+    ).toBeTruthy();
   });
 
   it('refuses a name longer than an interface name', () => {

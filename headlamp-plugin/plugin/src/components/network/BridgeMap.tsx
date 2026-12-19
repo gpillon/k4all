@@ -12,6 +12,7 @@ import { Icon } from '@iconify/react';
 import {
   alpha,
   Box,
+  Button,
   ButtonBase,
   Checkbox,
   Chip,
@@ -29,7 +30,14 @@ import {
   useTheme,
 } from '@mui/material';
 import React from 'react';
-import { filterMapRows, MapPort, MapRow, mapRowLayout, PortTone } from '../../model/bridgeMap';
+import {
+  filterMapRows,
+  foldableRows,
+  MapPort,
+  MapRow,
+  mapRowLayout,
+  PortTone,
+} from '../../model/bridgeMap';
 import { BOND_MODE_HELP } from '../../model/networkForms';
 
 function toneOf(theme: Theme, tone: PortTone): string {
@@ -394,7 +402,10 @@ export function BridgeMap(props: {
   const [filter, setFilter] = React.useState('');
   const [onlyProblems, setOnlyProblems] = React.useState(false);
   const many = rows.length > 6;
+  const [compact, setCompact] = React.useState(many);
+  const [opened, setOpened] = React.useState<string[]>([]);
   const shown = filterMapRows(rows, filter, onlyProblems);
+  const folded = new Set(compact ? foldableRows(rows).filter(n => !opened.includes(n)) : []);
   const included = rows.filter(r => r.included).length;
   return (
     <Box>
@@ -461,6 +472,10 @@ export function BridgeMap(props: {
             }
             label={<Typography variant="body2">Only nodes with a problem</Typography>}
           />
+          <FormControlLabel
+            control={<Switch size="small" checked={compact} onChange={(_, v) => setCompact(v)} />}
+            label={<Typography variant="body2">Compact</Typography>}
+          />
           <Typography variant="body2" color="text.secondary">
             {included} of {rows.length} nodes get the bridge
           </Typography>
@@ -487,10 +502,10 @@ export function BridgeMap(props: {
             aria-label={`${row.node}: ${row.included ? row.uplink : 'not on this bridge'}`}
             direction={{ xs: 'column', md: 'row' }}
             spacing={1.5}
-            alignItems={{ md: row.included ? 'flex-start' : 'center' }}
+            alignItems={{ md: row.included && !folded.has(row.node) ? 'flex-start' : 'center' }}
             sx={{
               px: 1.25,
-              py: row.included ? 1.25 : 0.75,
+              py: row.included && !folded.has(row.node) ? 1.25 : 0.75,
               borderTop: i === 0 ? 'none' : `1px solid ${theme.palette.divider}`,
               opacity: row.included ? 1 : 0.7,
             }}
@@ -501,7 +516,21 @@ export function BridgeMap(props: {
               onInclude={() => props.onToggleNode(row.node)}
               onCopy={() => props.onCopy(row.node)}
             />
-            {row.included &&
+            {row.included && folded.has(row.node) ? (
+              <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0 }}>
+                <Typography variant="body2" color="text.secondary" noWrap>
+                  {row.uplink} · like the others
+                </Typography>
+                <Button
+                  size="small"
+                  onClick={() => setOpened([...opened, row.node])}
+                  aria-label={`Show the NICs of ${row.node}`}
+                >
+                  Show NICs
+                </Button>
+              </Stack>
+            ) : (
+              row.included &&
               (row.ports.length === 0 && row.mode === 'interfaces' ? (
                 <Typography variant="body2" color="text.secondary" sx={{ pt: 0.5 }}>
                   No NICs reported: the node takes the NICs picked for the others.
@@ -515,7 +544,8 @@ export function BridgeMap(props: {
                     onToggleNic={nic => props.onToggleNic(row.node, nic)}
                   />
                 </Box>
-              ))}
+              ))
+            )}
           </Stack>
         ))}
         {shown.length === 0 && (

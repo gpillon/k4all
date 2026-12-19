@@ -501,7 +501,8 @@ in the topology.
      can copy its NICs to every node. Only the nodes that differ are
      written in the bridge.
    - With many nodes, filter by name or show only the nodes with a
-     problem.
+     problem. **Compact** folds the nodes that have the same NICs as the
+     others and nothing wrong to one line; **Show NICs** opens one.
 5. **Review**, then **Apply changes**. The review lists every node: gets
    the bridge, uplink changes, unchanged, bridge removed, or not touched.
    When an edit takes the bridge off a node, its networks leave that node

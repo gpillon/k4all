@@ -4,7 +4,7 @@
  * ports, boxes and wires go.
  */
 
-import { bridgeMapRows, filterMapRows, MAP_LAYOUT, mapRowLayout } from './bridgeMap';
+import { bridgeMapRows, filterMapRows, foldableRows, MAP_LAYOUT, mapRowLayout } from './bridgeMap';
 import { networkLab, networkSingleNode } from './fixtures';
 import { buildInventory } from './network';
 import { bridgeFormOf, newBridgeForm, setPerNode, toggleNic } from './networkForms';
@@ -116,6 +116,17 @@ describe('rows', () => {
     const rows = bridgeMapRows(form, l.ctx);
     expect(filterMapRows(rows, 'NODE-2', false).map(r => r.node)).toEqual(['node-2']);
     expect(filterMapRows(rows, '', true).map(r => r.node)).toEqual(['node-3']);
+  });
+});
+
+describe('compact', () => {
+  it('folds the rows with nothing to say, keeping the first open', () => {
+    const l = lab();
+    const form = toggleNic({ ...newBridgeForm(l.inventory), name: 'br-x' }, 'node-1', 'eno4');
+    // node-3's eno4 has no link: it stays open.
+    expect(foldableRows(bridgeMapRows(form, l.ctx))).toEqual(['node-2']);
+    const own = toggleNic(setPerNode(form, true, l.ctx), 'node-2', 'eno4');
+    expect(foldableRows(bridgeMapRows(own, l.ctx))).toEqual([]);
   });
 });
 

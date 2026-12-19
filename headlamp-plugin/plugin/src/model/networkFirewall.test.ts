@@ -20,7 +20,9 @@ import {
   sourceText,
   validateFirewallForm,
 } from './networkFirewall';
+import { buildNetworkPatch } from './networkForms';
 import { nodeInfosOf } from './nodeSelection';
+import { applyOps } from './patch';
 import { hasErrors } from './validation';
 
 const lab = networkLab();
@@ -137,6 +139,27 @@ describe('the rule form', () => {
         { key: 'kubernetes.io/hostname', operator: 'In', values: ['node-1', 'node-3.lab'] },
       ],
     });
+  });
+
+  it('sends a JSON Patch that leaves no key of the old selector', () => {
+    const rule = {
+      metadata: { name: 'r', generation: 2 },
+      spec: {
+        ports: [{ port: 80 }],
+        nodeSelector: {
+          matchExpressions: [
+            { key: 'kubernetes.io/hostname', operator: 'In' as const, values: ['node-1'] },
+          ],
+        },
+      },
+    };
+    for (const where of [
+      { mode: 'label' as const, chosen: [], labels: 'rack=a' },
+      { mode: 'all' as const, chosen: [], labels: '' },
+    ]) {
+      const spec = firewallSpecOf({ ...firewallFormOf(rule, infos), where }, infos, rule.spec);
+      expect(applyOps(rule, buildNetworkPatch(rule, spec, null)).spec).toEqual(spec);
+    }
   });
 
   it('keeps a node selector it cannot show, and round-trips the ones it can', () => {

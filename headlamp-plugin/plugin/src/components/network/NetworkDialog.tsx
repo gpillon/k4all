@@ -125,6 +125,10 @@ export function NetworkDialog(props: {
   const onNodes = form.bridge
     ? nodesOfBridge(form.bridge, data.bridges, data.inventory, data.nodeInfos)
     : data.nodes;
+  // And the nodes outside it that have an address already: kept, and shown so it can be cleared.
+  const addressNodes = [
+    ...new Set([...onNodes, ...Object.keys(form.addresses).filter(n => form.addresses[n]?.trim())]),
+  ].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   const issues = validateNetworkForm(form, {
     bridges,
     networks: data.networks,
@@ -316,12 +320,13 @@ export function NetworkDialog(props: {
                     {onNodes.length === 1 ? 'that node gets' : 'those nodes get'} an address.
                   </Typography>
                 )}
-                {onNodes.map(node => {
+                {addressNodes.map(node => {
                   const err =
                     touched || editing ? fieldError(issues, `address:${node}`) : undefined;
                   const note = issues.find(
                     i => i.field === `address:${node}` && i.severity === 'warning'
                   );
+                  const outside = !onNodes.includes(node);
                   return (
                     <TextField
                       key={node}
@@ -333,7 +338,13 @@ export function NetworkDialog(props: {
                         set({ addresses: { ...form.addresses, [node]: e.target.value } })
                       }
                       error={!!err}
-                      helperText={err ?? note?.message}
+                      helperText={
+                        err ??
+                        note?.message ??
+                        (outside
+                          ? `${form.bridge} is not on ${node}: the address is kept but not used. Clear it to remove it.`
+                          : undefined)
+                      }
                       inputProps={{ spellCheck: false, 'aria-label': `Address of ${node}` }}
                       sx={{ maxWidth: 420 }}
                     />
