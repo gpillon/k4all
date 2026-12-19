@@ -6,9 +6,9 @@
 
 import {
   networkLab,
+  networkNodeConfig,
   networkSingleNode,
   nic,
-  networkNodeConfig,
   nodeNetworkState,
 } from './fixtures';
 import { buildInventory, inventoryFromNodeNetworkState } from './network';

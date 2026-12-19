@@ -4,6 +4,7 @@ import React from 'react';
 import { useK4allApiPresent } from '../../api/hooks';
 import { NodeConfig } from '../../api/resources';
 import { nodeUpgrades } from '../../model/health';
+import { inventoryFromNodeConfigs, nodeNetworkSummary } from '../../model/network';
 import {
   NODE_RELEASE_ANNOTATION,
   NODE_UPGRADE_MESSAGE_ANNOTATION,
@@ -27,6 +28,9 @@ function K4allNodeSection(props: { node: NodeLike }) {
     return null; // loading, not a k4all cluster, or no access: stay out of the way
   }
   const status = nodeConfig?.object.status;
+  const networkSummary = nodeConfig
+    ? nodeNetworkSummary(inventoryFromNodeConfigs([nodeConfig.object])[0])
+    : '';
   const annotations = props.node.metadata.annotations ?? {};
   const release = annotations[NODE_RELEASE_ANNOTATION];
   const hostPhase = annotations[NODE_UPGRADE_PHASE_ANNOTATION];
@@ -96,6 +100,11 @@ function K4allNodeSection(props: { node: NodeLike }) {
               <Chip key={i.name} size="small" variant="outlined" label={`${i.name} · ${i.mac}`} />
             ))}
           </Stack>
+        )}
+        {networkSummary && (
+          <Typography variant="body2" color="text.secondary">
+            Network: {networkSummary}. The wiring of every node is on the k4all Network page.
+          </Typography>
         )}
       </Stack>
     </SectionBox>

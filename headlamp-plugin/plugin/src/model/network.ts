@@ -853,3 +853,29 @@ export function hostOf(address: string): string {
 export function isIPv4(text: string): boolean {
   return parseIP(text)?.length === 4;
 }
+
+/**
+ * One line about a node's wiring, for the node's own page: "4 NICs, 1 free ·
+ * bridges br-mgmt, br-data · networks storage, vm". Empty without an inventory.
+ */
+export function nodeNetworkSummary(inv: NodeInventory | undefined): string {
+  if (!inv || inv.interfaces.length === 0) {
+    return '';
+  }
+  const nics = inv.interfaces.filter(i => i.type === 'ethernet');
+  const free = nics.filter(i => isFreeNic(inv, i)).length;
+  const uniq = (names: (string | undefined)[]) => [...new Set(names.filter(Boolean))] as string[];
+  const bridges = uniq(
+    inv.interfaces
+      .filter(i => i.type === 'ovs-bridge' || i.type === 'linux-bridge')
+      .map(i => i.name)
+  );
+  const networks = uniq(inv.interfaces.map(i => i.network));
+  return [
+    `${nics.length} NIC${nics.length === 1 ? '' : 's'}${free ? `, ${free} free` : ''}`,
+    bridges.length ? `bridge${bridges.length === 1 ? '' : 's'} ${bridges.join(', ')}` : '',
+    networks.length ? `network${networks.length === 1 ? '' : 's'} ${networks.join(', ')}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}

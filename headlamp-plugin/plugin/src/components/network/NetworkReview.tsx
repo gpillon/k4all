@@ -1,0 +1,409 @@
+/*
+ * The review of a change on the Network page, the same steps as a settings
+ * change (server dry run, what changes in words, the YAML diff), plus what
+ * a network change needs: how risky it is for the nodes' own connection,
+ * what protects the cluster, and "undo automatically unless I confirm".
+ *
+ *   form --dry run--> review --apply--> saved (the page then asks to keep it)
+ */
+
+import { Icon } from '@iconify/react';
+import {
+  Accordion,
+  AccordionDetails,
+  AccordionSummary,
+  Alert,
+  AlertTitle,
+  Box,
+  Button,
+  Checkbox,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  FormControlLabel,
+  MenuItem,
+  Select,
+  Stack,
+  Typography,
+} from '@mui/material';
+import { useSnackbar } from 'notistack';
+import React from 'react';
+import { createNetworkObject, patchNetworkObject } from '../../api/networkApi';
+import { ChangeItem } from '../../model/changes';
+import { ClassifiedError, classifyError } from '../../model/errors';
+import {
+  buildNetworkPatch,
+  CILIUM_DEVICE_LINE,
+  CONFIRM_TIMEOUTS,
+  DEFAULT_CONFIRM_TIMEOUT,
+  newNetworkObject,
+  PROTECTIONS,
+  Risk,
+} from '../../model/networkForms';
+import { NETWORK_API_VERSION, NETWORK_KIND, NetworkResource } from '../../model/networkTypes';
+import { Issue } from '../../model/validation';
+import { ChangeList } from '../review/ReviewDialog';
+import { YamlDiff } from '../review/YamlDiff';
+
+type Stored = {
+  metadata: {
+    name: string;
+    generation?: number;
+    resourceVersion?: string;
+    annotations?: Record<string, string>;
+  };
+  spec?: unknown;
+};
+
+export interface ChangeRequest {
+  resource: NetworkResource;
+  name: string;
+  /** The object as it is; null for a new one. */
+  base: Stored | null;
+  /** The spec wanted. */
+  spec: unknown;
+  /** The dialog's title: "Create bridge br-data". */
+  title: string;
+  items: ChangeItem[];
+  /** Bridges and networks: how risky, and the confirm option. Absent: no confirm option. */
+  risk?: Risk;
+  /** The cluster's CNI is Cilium. */
+  cilium?: boolean;
+  warnings?: Issue[];
+}
+
+export type ReviewPhase =
+  | { kind: 'idle' }
+  | { kind: 'dryRun'; request: ChangeRequest }
+  | { kind: 'review'; request: ChangeRequest; result: Stored }
+  | { kind: 'applying'; request: ChangeRequest; result: Stored }
+  | { kind: 'error'; request: ChangeRequest; error: ClassifiedError };
+
+export interface NetworkSaveFlow {
+  phase: ReviewPhase;
+  /** Dry-runs the change and opens the review. */
+  review: (request: ChangeRequest) => void;
+  /** Sends the change; timeout null: no confirmation asked. */
+  apply: (timeout: string | null) => void;
+  close: () => void;
+}
+
+function send(
+  request: ChangeRequest,
+  timeout: string | null,
+  dryRun: boolean
+): Promise<Stored> | null {
+  if (!request.base) {
+    return createNetworkObject<Stored>(
+      request.resource,
+      newNetworkObject(
+        NETWORK_API_VERSION,
+        NETWORK_KIND[request.resource],
+        request.name,
+        request.spec,
+        timeout
+      ),
+      dryRun
+    );
+  }
+  const ops = buildNetworkPatch(request.base, request.spec, timeout);
+  if (ops.length === 0) {
+    return null;
+  }
+  return patchNetworkObject<Stored>(request.resource, request.name, ops, dryRun);
+}
+
+/** What is sent, for the review's last panel. */
+export function payloadOf(request: ChangeRequest, timeout: string | null): unknown {
+  return request.base
+    ? buildNetworkPatch(request.base, request.spec, timeout)
+    : newNetworkObject(
+        NETWORK_API_VERSION,
+        NETWORK_KIND[request.resource],
+        request.name,
+        request.spec,
+        timeout
+      );
+}
+
+export function useNetworkSave(onSaved?: (request: ChangeRequest) => void): NetworkSaveFlow {
+  const [phase, setPhaseState] = React.useState<ReviewPhase>({ kind: 'idle' });
+  const { enqueueSnackbar } = useSnackbar();
+  // Results that arrive after the dialog was closed are dropped.
+  const session = React.useRef(0);
+
+  const review = (request: ChangeRequest) => {
+    const id = ++session.current;
+    const set = (next: ReviewPhase) => {
+      if (id === session.current) {
+        setPhaseState(next);
+      }
+    };
+    const pending = send(request, request.risk ? DEFAULT_CONFIRM_TIMEOUT : null, true);
+    if (!pending) {
+      setPhaseState({ kind: 'idle' });
+      enqueueSnackbar('Nothing to save: nothing changed.', { variant: 'info' });
+      return;
+    }
+    set({ kind: 'dryRun', request });
+    pending.then(
+      result => set({ kind: 'review', request, result }),
+      err => set({ kind: 'error', request, error: classifyError(err) })
+    );
+  };
+
+  const apply = (timeout: string | null) => {
+    if (phase.kind !== 'review') {
+      return;
+    }
+    const id = session.current;
+    const { request, result } = phase;
+    setPhaseState({ kind: 'applying', request, result });
+    const pending = send(request, timeout, false);
+    if (!pending) {
+      setPhaseState({ kind: 'idle' });
+      return;
+    }
+    pending.then(
+      () => {
+        // The write happened: say so even if the dialog is gone.
+        enqueueSnackbar(
+          timeout
+            ? `${request.name} saved. You will be asked to keep the change when it is on the nodes.`
+            : `${request.name} saved. k4all-operator is applying it.`,
+          { variant: 'success' }
+        );
+        onSaved?.(request);
+        if (id === session.current) {
+          setPhaseState({ kind: 'idle' });
+        }
+      },
+      err => {
+        if (id === session.current) {
+          setPhaseState({ kind: 'error', request, error: classifyError(err) });
+        }
+      }
+    );
+  };
+
+  const close = () => {
+    session.current += 1;
+    setPhaseState({ kind: 'idle' });
+  };
+
+  return { phase, review, apply, close };
+}
+
+/** The risk line, the Cilium line when the node address moves, and the three protections. */
+export function SafetyNotes(props: { risk: Risk; cilium?: boolean }) {
+  const { risk } = props;
+  return (
+    <Stack spacing={1.5}>
+      <Alert
+        severity={risk.risky ? 'warning' : 'success'}
+        icon={<Icon icon={risk.risky ? 'mdi:shield-alert-outline' : 'mdi:shield-check-outline'} />}
+      >
+        <AlertTitle sx={{ mb: risk.detail ? 0.5 : 0 }}>{risk.line}</AlertTitle>
+        {risk.detail && (
+          <Typography variant="body2" sx={{ wordBreak: 'break-word' }}>
+            {risk.detail.charAt(0).toUpperCase() + risk.detail.slice(1)}
+          </Typography>
+        )}
+        {props.cilium && risk.movesNodeAddress && (
+          <Typography variant="body2" sx={{ mt: 0.5 }}>
+            {CILIUM_DEVICE_LINE}
+          </Typography>
+        )}
+      </Alert>
+      <Box>
+        <Typography variant="overline" color="text.secondary">
+          What protects the cluster
+        </Typography>
+        <Stack component="ol" spacing={0.75} sx={{ m: 0, pl: 2.5 }}>
+          {PROTECTIONS.map(p => (
+            <Typography component="li" variant="body2" key={p.title}>
+              <Box component="span" sx={{ fontWeight: 600 }}>
+                {p.title}.
+              </Box>{' '}
+              {p.text}
+            </Typography>
+          ))}
+        </Stack>
+      </Box>
+    </Stack>
+  );
+}
+
+export function NetworkReviewDialog({ flow }: { flow: NetworkSaveFlow }) {
+  const { phase } = flow;
+  const [confirm, setConfirm] = React.useState(true);
+  const [timeout, setTimeoutValue] = React.useState(DEFAULT_CONFIRM_TIMEOUT);
+  const request = phase.kind === 'idle' ? null : phase.request;
+  const reviewing = phase.kind === 'review' || phase.kind === 'applying' ? phase : null;
+  const risk = request?.risk;
+
+  React.useEffect(() => {
+    if (phase.kind === 'dryRun') {
+      setConfirm(true);
+      setTimeoutValue(DEFAULT_CONFIRM_TIMEOUT);
+    }
+  }, [phase.kind]);
+
+  // A risky change cannot go without the confirmation.
+  const wantsConfirm = !!risk && (risk.risky || confirm);
+  const chosen = wantsConfirm ? timeout : null;
+  const minutes = CONFIRM_TIMEOUTS.find(t => t.value === timeout)?.label ?? timeout;
+
+  return (
+    <Dialog
+      open={phase.kind !== 'idle'}
+      onClose={phase.kind === 'applying' ? undefined : flow.close}
+      maxWidth="md"
+      fullWidth
+    >
+      <DialogTitle>{request?.title}</DialogTitle>
+      <DialogContent dividers>
+        {phase.kind === 'dryRun' && (
+          <Stack
+            direction="row"
+            spacing={2}
+            alignItems="center"
+            sx={{ py: 4, justifyContent: 'center' }}
+          >
+            <CircularProgress size={24} />
+            <Typography>Checking the change with the API server (dry run)…</Typography>
+          </Stack>
+        )}
+        {phase.kind === 'error' && (
+          <Alert severity="error">
+            <AlertTitle>
+              {phase.error.kind === 'conflict'
+                ? 'Someone changed this while you were editing. Close, open it again and repeat your change.'
+                : phase.error.hint}
+            </AlertTitle>
+            <Typography variant="body2" sx={{ wordBreak: 'break-word' }}>
+              {phase.error.message}
+            </Typography>
+          </Alert>
+        )}
+        {reviewing && request && (
+          <Stack spacing={2.5}>
+            {risk && <SafetyNotes risk={risk} cilium={request.cilium} />}
+            {risk && (
+              <Box
+                sx={theme => ({
+                  p: 1.5,
+                  borderRadius: 1.5,
+                  border: `1px solid ${theme.palette.divider}`,
+                })}
+              >
+                <Stack direction="row" alignItems="center" flexWrap="wrap" useFlexGap spacing={1}>
+                  <FormControlLabel
+                    sx={{ mr: 0 }}
+                    control={
+                      <Checkbox
+                        checked={wantsConfirm}
+                        disabled={risk.risky || phase.kind === 'applying'}
+                        onChange={e => setConfirm(e.target.checked)}
+                      />
+                    }
+                    label="Undo automatically unless I confirm within"
+                  />
+                  <Select
+                    size="small"
+                    value={timeout}
+                    disabled={!wantsConfirm || phase.kind === 'applying'}
+                    onChange={e => setTimeoutValue(e.target.value)}
+                    inputProps={{ 'aria-label': 'Time to confirm' }}
+                  >
+                    {CONFIRM_TIMEOUTS.map(t => (
+                      <MenuItem key={t.value} value={t.value}>
+                        {t.label}
+                      </MenuItem>
+                    ))}
+                  </Select>
+                </Stack>
+                <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+                  {wantsConfirm
+                    ? `When the change is on the nodes, this page shows "Keep the change" for ${minutes}. If nobody clicks it, k4all-operator puts everything back as it was.`
+                    : 'The change is kept as soon as it is on the nodes. Nothing undoes it if it cuts you off.'}
+                  {risk.risky && ' This cannot be turned off for a change to the main interface.'}
+                </Typography>
+              </Box>
+            )}
+            <Box>
+              <Typography variant="overline" color="text.secondary">
+                {request.items.length} change{request.items.length === 1 ? '' : 's'}
+              </Typography>
+              <ChangeList items={request.items} />
+            </Box>
+            {(request.warnings ?? []).length > 0 && (
+              <Alert severity="warning">
+                {request.warnings!.map(w => (
+                  <div key={w.field + w.message}>{w.message}</div>
+                ))}
+              </Alert>
+            )}
+            <Accordion defaultExpanded disableGutters variant="outlined">
+              <AccordionSummary expandIcon={<Icon icon="mdi:chevron-down" />}>
+                <Typography sx={{ fontWeight: 600 }}>Resulting spec (server dry run)</Typography>
+              </AccordionSummary>
+              <AccordionDetails>
+                <YamlDiff before={request.base?.spec ?? {}} after={reviewing.result.spec ?? {}} />
+              </AccordionDetails>
+            </Accordion>
+            <Accordion disableGutters variant="outlined">
+              <AccordionSummary expandIcon={<Icon icon="mdi:chevron-down" />}>
+                <Typography sx={{ fontWeight: 600 }}>
+                  {request.base
+                    ? 'JSON Patch sent to the API server'
+                    : 'Object sent to the API server'}
+                </Typography>
+              </AccordionSummary>
+              <AccordionDetails>
+                <Box
+                  component="pre"
+                  sx={{ m: 0, fontSize: '0.8rem', overflow: 'auto', maxHeight: 260 }}
+                >
+                  {JSON.stringify(payloadOf(request, chosen), null, 2)}
+                </Box>
+              </AccordionDetails>
+            </Accordion>
+          </Stack>
+        )}
+      </DialogContent>
+      <DialogActions>
+        {phase.kind === 'error' ? (
+          <>
+            <Button onClick={flow.close}>Close</Button>
+            {phase.error.kind !== 'forbidden' && phase.error.kind !== 'conflict' && (
+              <Button variant="contained" onClick={() => flow.review(phase.request)}>
+                Try again
+              </Button>
+            )}
+          </>
+        ) : (
+          <>
+            <Button onClick={flow.close} disabled={phase.kind === 'applying'}>
+              Cancel
+            </Button>
+            <Button
+              variant="contained"
+              onClick={() => flow.apply(chosen)}
+              disabled={phase.kind !== 'review'}
+              startIcon={
+                phase.kind === 'applying' ? (
+                  <CircularProgress size={16} color="inherit" />
+                ) : undefined
+              }
+            >
+              Apply changes
+            </Button>
+          </>
+        )}
+      </DialogActions>
+    </Dialog>
+  );
+}

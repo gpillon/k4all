@@ -10,6 +10,7 @@ import {
   buildInventory,
   carriesManagement,
   countdownText,
+  inventoryFromNodeConfigs,
   inventoryFromNodeNetworkState,
   isCniInterface,
   isFreeNic,
@@ -18,6 +19,7 @@ import {
   networkColors,
   networkRows,
   networkSupport,
+  nodeNetworkSummary,
   pendingChanges,
   phaseView,
   rolloutOf,
@@ -380,5 +382,17 @@ describe('what the page can do', () => {
     expect(networkSupport({ ...served, nmstateServed: false }).nmstateMissing).toBe(true);
     expect(networkSupport({ ...served, firewallServed: false }).firewall).toBe(false);
     expect(networkSupport({ ...served, testsServed: false }).tests).toBe(false);
+  });
+});
+
+describe('nodeNetworkSummary', () => {
+  it('says the NICs, the free ones, the bridges and the networks of a node', () => {
+    const lab = networkLab();
+    const inv = inventoryFromNodeConfigs(lab.nodeConfigs).find(i => i.node === 'node-1');
+    const text = nodeNetworkSummary(inv);
+    expect(text).toMatch(/^4 NICs, 1 free · bridges /);
+    expect(text).toContain('br-data');
+    expect(text).toContain('storage');
+    expect(nodeNetworkSummary(undefined)).toBe('');
   });
 });

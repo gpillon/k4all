@@ -1,0 +1,638 @@
+/*
+ * Rendering tests of the Network page (/k4all/network), from fixtures:
+ * the topology of one node with one NIC and of the three-node lab, the
+ * tables, "keep the change or it is undone", the review of a change with
+ * its risk line, the dialogs, tests, the firewall tab, the Advanced tab,
+ * and what a cluster with an older operator shows. Icons are stubbed; the
+ * API is mocked, so every write is seen as the request it would send.
+ */
+
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import React from 'react';
+import { MemoryRouter } from 'react-router-dom';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  attachmentDefinitions,
+  clusterConfigV270,
+  NetworkFixture,
+  networkLab,
+  networkSingleNode,
+  nmstatePolicies,
+  nodeNetworkState,
+  releaseManifestV270,
+} from '../model/fixtures';
+import { CILIUM_DEVICE_LINE, RISK_LINE, SAFE_LINE } from '../model/networkForms';
+import { CONFIRM_TIMEOUT_ANNOTATION, NodeNetworkStateObject } from '../model/networkTypes';
+import { ClusterConfigObject } from '../model/types';
+import { AdvancedView } from './network/AdvancedTab';
+import { ConfirmBanner } from './network/ConfirmBanner';
+import { NetworkPageView, NetworkTabId } from './network/NetworkPage';
+import { buildPageData, NetworkPageData } from './network/pageData';
+import { servedOf } from './network/useNetworkPage';
+
+const api = vi.hoisted(() => ({
+  createNetworkObject: vi.fn(),
+  patchNetworkObject: vi.fn(),
+  deleteNetworkObject: vi.fn(),
+  confirmNetworkChange: vi.fn(),
+  undoNetworkChange: vi.fn(),
+}));
+const snack = vi.hoisted(() => ({ enqueueSnackbar: vi.fn() }));
+
+vi.mock('@iconify/react', () => ({ Icon: () => null }));
+vi.mock('@kinvolk/headlamp-plugin/lib', () => ({
+  Utils: { getCluster: () => 'main' },
+  Router: { createRouteURL: (name: string) => `/c/main/${name}` },
+  ApiProxy: { request: vi.fn(async () => ({})) },
+}));
+vi.mock('notistack', () => ({ useSnackbar: () => snack }));
+vi.mock('../api/hooks', () => ({ useK4allData: vi.fn() }));
+vi.mock('../api/live', () => ({ useLiveStatus: vi.fn() }));
+vi.mock('../api/k4allApi', () => ({}));
+vi.mock('../api/clusterObjects', () => ({ usePolled: vi.fn() }));
+vi.mock('../api/networkApi', () => ({
+  ...api,
+  NETWORK_PATHS: {},
+  useRawObjects: vi.fn(),
+  useNetworkLists: vi.fn(),
+  useNodeNetworkStates: vi.fn(),
+  useNetworkPermissions: vi.fn(),
+}));
+
+// MUI dialogs with selects are slow to render in jsdom.
+vi.setConfig({ testTimeout: 30000 });
+
+const NOW = Date.parse('2026-12-19T10:00:30Z');
+
+function clusterConfig(cni: string, ovsCni = true): ClusterConfigObject {
+  const cc = clusterConfigV270();
+  return {
+    ...cc,
+    spec: {
+      ...cc.spec,
+      features: { ...cc.spec?.features, ovsCni: { enabled: ovsCni } },
+      networking: { ...cc.spec?.networking, cni: { type: cni } },
+    },
+    status: { ...cc.status, activeCNI: cni },
+  } as ClusterConfigObject;
+}
+
+function pageData(
+  fx: NetworkFixture,
+  opts: {
+    cni?: string;
+    ovsCni?: boolean;
+    edit?: boolean;
+    served?: boolean;
+    nns?: NodeNetworkStateObject[];
+    nmstate?: boolean;
+  } = {}
+): NetworkPageData {
+  const served = opts.served ?? true;
+  const edit = opts.edit ?? true;
+  return buildPageData({
+    cc: clusterConfig(opts.cni ?? 'calico', opts.ovsCni ?? true),
+    rm: releaseManifestV270(),
+    nodes: fx.nodes,
+    nodeConfigs: fx.nodeConfigs,
+    bridges: served ? fx.bridges : null,
+    networks: served ? fx.networks : null,
+    tests: served ? fx.tests : null,
+    firewallRules: served ? fx.firewallRules : null,
+    served: {
+      bridges: served,
+      networks: served,
+      tests: served,
+      firewall: served,
+      nmstate: opts.nmstate ?? true,
+    },
+    nodeNetworkStates: opts.nns ?? [],
+    perms: { checking: false, edit, test: edit, firewall: edit },
+    refresh: vi.fn(),
+  });
+}
+
+function Harness(props: { data: NetworkPageData; tab?: NetworkTabId }) {
+  const [tab, setTab] = React.useState<NetworkTabId>(props.tab ?? 'topology');
+  return (
+    <MemoryRouter>
+      <NetworkPageView
+        data={props.data}
+        tab={tab}
+        onTab={setTab}
+        now={NOW}
+        advanced={<div>advanced tab</div>}
+      />
+    </MemoryRouter>
+  );
+}
+
+/** The row of a table whose first cell starts with the name. */
+function rowOf(table: HTMLElement, name: string) {
+  const row = within(table)
+    .getAllByRole('row')
+    .find(r => r.querySelector('td')?.textContent?.startsWith(name));
+  expect(row, `row ${name}`).toBeTruthy();
+  return within(row!);
+}
+
+const show = (data: NetworkPageData, tab?: NetworkTabId) =>
+  render(<Harness data={data} tab={tab} />);
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  // The dry run and the write answer with the object sent (or a patched stand-in).
+  api.createNetworkObject.mockImplementation(async (_r: string, body: unknown) => body);
+  api.patchNetworkObject.mockImplementation(async (_r: string, name: string) => ({
+    metadata: { name },
+    spec: {},
+  }));
+  api.deleteNetworkObject.mockResolvedValue({});
+  api.confirmNetworkChange.mockResolvedValue({});
+  api.undoNetworkChange.mockResolvedValue('restored');
+});
+
+describe('topology', () => {
+  it('draws one node with one NIC: the NIC is the management interface, nothing to keep', () => {
+    show(pageData(networkSingleNode()));
+    const nic = screen.getByRole('button', { name: /^NIC ens18 on k4all-1/ });
+    expect(nic.getAttribute('aria-label')).toMatch(/management/);
+    expect(screen.queryByText(/keep this change/)).toBeNull();
+    expect(screen.getByText(/There is no bridge yet/)).toBeTruthy();
+    // One node: no filter, no collapse-all.
+    expect(screen.queryByLabelText('Filter nodes')).toBeNull();
+  });
+
+  it('draws the lab: every node, its bond, bridges and networks, with the state in words', () => {
+    show(pageData(networkLab()));
+    for (const node of ['node-1', 'node-2', 'node-3']) {
+      expect(screen.getByRole('region', { name: `Node ${node}` })).toBeTruthy();
+    }
+    const n1 = within(screen.getByRole('region', { name: 'Node node-1' }));
+    expect(n1.getByRole('button', { name: /^Bond br-data-bond on node-1/ })).toBeTruthy();
+    expect(n1.getByRole('button', { name: /^Bridge br-data on node-1/ })).toBeTruthy();
+    expect(n1.getByRole('button', { name: /^NIC eno4 on node-1, Free/ })).toBeTruthy();
+    const vm = n1.getAllByRole('button', { name: /^Network vm on node-1/ })[0];
+    expect(vm.getAttribute('data-state')).toBe('waiting');
+    // The network that failed on node-2 says so there, with an icon and a word, not only a colour.
+    const n2 = within(screen.getByRole('region', { name: 'Node node-2' }));
+    const failed = n2.getAllByRole('button', { name: /^Network migration on node-2/ })[0];
+    expect(failed.getAttribute('aria-label')).toMatch(/Failed/);
+    // firewalld runs on the lab's nodes: the shield says so.
+    expect(screen.getByRole('img', { name: /node-1: firewalld is running/ })).toBeTruthy();
+  });
+
+  it('opens the details of a free NIC, with "Make a bridge on this NIC"', () => {
+    show(pageData(networkLab()));
+    fireEvent.click(screen.getByRole('button', { name: /^NIC eno4 on node-1/ }));
+    const panel = within(screen.getByRole('dialog', { name: 'eno4 on node-1' }));
+    expect(panel.getByText('MAC')).toBeTruthy();
+    fireEvent.click(panel.getByRole('button', { name: 'Make a bridge on this NIC' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'New bridge' }));
+    // "Choose NICs" is the choice, with eno4 ticked.
+    expect((dialog.getByRole('radio', { name: /Choose NICs/ }) as HTMLInputElement).checked).toBe(
+      true
+    );
+    expect((dialog.getByRole('checkbox', { name: 'eno4' }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('probes a VLAN on a free NIC from its details', () => {
+    show(pageData(networkLab()));
+    fireEvent.click(screen.getByRole('button', { name: /^NIC eno4 on node-1/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Test a VLAN on this NIC first' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Test that the nodes talk' }));
+    expect((dialog.getByLabelText('Interface') as HTMLInputElement).value).toBe('eno4');
+  });
+
+  it('collapses a node and filters by name', async () => {
+    show(pageData(networkLab()));
+    expect(screen.getByRole('button', { name: /^NIC eno1 on node-2/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse node-2' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /^NIC eno1 on node-2/ })).toBeNull()
+    );
+    fireEvent.change(screen.getByLabelText('Filter nodes'), { target: { value: 'node-3' } });
+    expect(screen.queryByRole('region', { name: 'Node node-1' })).toBeNull();
+    expect(screen.getByRole('region', { name: 'Node node-3' })).toBeTruthy();
+  });
+
+  it('with an older operator shows what nmstate reports, read only, without CNI interfaces', () => {
+    const fx: NetworkFixture = {
+      ...networkSingleNode(),
+      nodeConfigs: [],
+    };
+    for (const cni of ['calico', 'cilium'] as const) {
+      const view = show(
+        pageData(fx, { served: false, cni, nns: [nodeNetworkState('k4all-1', cni)] })
+      );
+      expect(screen.getByText(/cannot be managed on this cluster yet/)).toBeTruthy();
+      expect(screen.getByRole('button', { name: /^NIC ens18 on k4all-1/ })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /cali|cilium|lxc|vxlan|tunl/ })).toBeNull();
+      expect(screen.queryByRole('tab', { name: 'Networks' })).toBeNull();
+      expect(screen.queryByRole('tab', { name: 'Firewall' })).toBeNull();
+      expect(screen.getByRole('tab', { name: 'Interfaces' })).toBeTruthy();
+      view.unmount();
+    }
+  });
+
+  it('says so when nmstate is not installed either', () => {
+    show(pageData({ ...networkSingleNode(), nodeConfigs: [] }, { served: false, nmstate: false }));
+    expect(screen.getAllByText(/nmstate is not installed/).length).toBeGreaterThan(0);
+  });
+});
+
+describe('servedOf', () => {
+  it('tells a kind that is not served from one that could not be read', () => {
+    const base = { loading: false, refresh: () => undefined };
+    expect(servedOf({ ...base, value: null, missing: true, error: null } as never)).toBe(false);
+    expect(servedOf({ ...base, value: [], missing: false, error: null } as never)).toBe(true);
+    expect(servedOf({ ...base, value: null, missing: false, error: null } as never)).toBe(null);
+    expect(
+      servedOf({ ...base, value: null, missing: false, error: { status: 403 } } as never)
+    ).toBe(true);
+  });
+});
+
+describe('keep the change or it is undone', () => {
+  it('counts down to the deadline on every tab and confirms the generation', async () => {
+    const data = pageData(networkLab());
+    show(data, 'interfaces');
+    const banner = screen.getByText('Network vm: keep this change?').closest('[role="alert"]')!;
+    expect(within(banner as HTMLElement).getByRole('timer').textContent).toBe('1:30');
+    fireEvent.click(within(banner as HTMLElement).getByRole('button', { name: 'Keep the change' }));
+    const vm = networkLab().networks.find(n => n.metadata.name === 'vm')!;
+    expect(api.confirmNetworkChange).toHaveBeenCalledWith(
+      'clusternetworks',
+      'vm',
+      vm.status!.confirmation!.generation
+    );
+    await waitFor(() => expect(data.refresh).toHaveBeenCalled());
+  });
+
+  it('undoes now, and says what happened', async () => {
+    show(pageData(networkLab()), 'networks');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo now' }));
+    expect(api.undoNetworkChange).toHaveBeenCalledWith('clusternetworks', 'vm');
+    await waitFor(() =>
+      expect(snack.enqueueSnackbar).toHaveBeenCalledWith(
+        expect.stringMatching(/last confirmed settings are back/),
+        expect.anything()
+      )
+    );
+  });
+
+  it('a viewer sees the countdown but cannot answer', () => {
+    show(pageData(networkLab(), { edit: false }));
+    expect(
+      (screen.getByRole('button', { name: 'Keep the change' }) as HTMLButtonElement).disabled
+    ).toBe(true);
+    expect(screen.getByRole('timer')).toBeTruthy();
+  });
+
+  it('says a change is on its way before the timer starts', () => {
+    const fx = networkLab();
+    const storage = fx.networks.find(n => n.metadata.name === 'storage')!;
+    storage.metadata.annotations = { [CONFIRM_TIMEOUT_ANNOTATION]: '2m' };
+    storage.metadata.generation = 9;
+    render(
+      <ConfirmBanner bridges={[]} networks={[storage]} canEdit onDone={() => undefined} now={NOW} />
+    );
+    expect(screen.getByText(/Network storage: the change is going to the nodes/)).toBeTruthy();
+  });
+});
+
+describe('networks', () => {
+  it('lists the networks with access and state', () => {
+    show(pageData(networkLab()), 'networks');
+    const table = screen.getByRole('table', { name: 'Networks' });
+    const storage = rowOf(table, 'storage');
+    expect(storage.getByText('VLAN 20')).toBeTruthy();
+    expect(storage.getByText(/3\/3 nodes/)).toBeTruthy();
+    const migration = rowOf(table, 'migration');
+    expect(migration.getByText(/node-2 failed/)).toBeTruthy();
+    const vm = rowOf(table, 'vm');
+    expect(vm.getByText('default/vm')).toBeTruthy();
+  });
+
+  it('creates a VM network from its preset: review, safe line, optional confirmation, snippets', async () => {
+    const data = pageData(networkLab());
+    show(data, 'networks');
+    fireEvent.click(screen.getByRole('button', { name: 'New network' }));
+    fireEvent.click(screen.getByRole('button', { name: /VM network/ }));
+    const dialog = within(screen.getByRole('dialog', { name: 'New network' }));
+    fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'tenants' } });
+    fireEvent.mouseDown(dialog.getByLabelText('Bridge'));
+    fireEvent.click(screen.getByRole('option', { name: 'br-data' }));
+    fireEvent.change(dialog.getByLabelText('VLAN'), { target: { value: '60' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Review' }));
+
+    // The dry run went with the object, then the review shows.
+    await waitFor(() => expect(screen.getByText(SAFE_LINE)).toBeTruthy());
+    const [resource, body, dryRun] = api.createNetworkObject.mock.calls[0];
+    expect(resource).toBe('clusternetworks');
+    expect(dryRun).toBe(true);
+    expect(body.spec).toMatchObject({ bridge: 'br-data', vlan: 60 });
+    expect(body.spec.workloadAccess).toBeTruthy();
+    expect(screen.queryByText(CILIUM_DEVICE_LINE)).toBeNull();
+    // Safe: the confirmation is on, and can be turned off.
+    const confirm = screen.getByRole('checkbox', {
+      name: 'Undo automatically unless I confirm within',
+    }) as HTMLInputElement;
+    expect(confirm.checked).toBe(true);
+    expect(confirm.disabled).toBe(false);
+    fireEvent.click(confirm);
+    fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
+    await waitFor(() => expect(api.createNetworkObject).toHaveBeenCalledTimes(2));
+    const sent = api.createNetworkObject.mock.calls[1];
+    expect(sent[2]).toBe(false);
+    expect(sent[1].metadata.annotations?.[CONFIRM_TIMEOUT_ANNOTATION]).toBeUndefined();
+    // Then: how to use it.
+    await waitFor(() => expect(screen.getByText('Network tenants is saved')).toBeTruthy());
+    expect(screen.getByText(/networkName: default\/tenants/)).toBeTruthy();
+    expect(screen.getByText(/k8s\.v1\.cni\.cncf\.io\/networks: default\/tenants/)).toBeTruthy();
+    expect(data.refresh).toHaveBeenCalled();
+  });
+
+  it('says that attachments need OVS secondary networks, with the way to Settings', () => {
+    show(pageData(networkLab(), { ovsCni: false }), 'networks');
+    fireEvent.click(screen.getByRole('button', { name: 'New network' }));
+    fireEvent.click(screen.getByRole('button', { name: /VM network/ }));
+    expect(screen.getByText(/OVS secondary networks is off/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Settings → Features' })).toBeTruthy();
+  });
+
+  it('fills the node addresses from a start address', () => {
+    show(pageData(networkLab()), 'networks');
+    fireEvent.click(screen.getByRole('button', { name: 'New network' }));
+    fireEvent.click(screen.getByRole('button', { name: /Storage network/ }));
+    const dialog = within(screen.getByRole('dialog', { name: 'New network' }));
+    fireEvent.change(dialog.getByLabelText('Subnet (CIDR)'), { target: { value: '10.9.0.0/24' } });
+    fireEvent.change(dialog.getByLabelText('Start address'), { target: { value: '10.9.0.11' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Fill' }));
+    expect((dialog.getByLabelText('Address of node-1') as HTMLInputElement).value).toBe(
+      '10.9.0.11/24'
+    );
+    expect((dialog.getByLabelText('Address of node-3') as HTMLInputElement).value).toBe(
+      '10.9.0.13/24'
+    );
+  });
+
+  it('edits a network with a JSON Patch and writes the confirmation timeout', async () => {
+    show(pageData(networkLab()), 'networks');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit network storage' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Edit network storage' }));
+    fireEvent.change(dialog.getByLabelText('MTU'), { target: { value: '8000' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Review' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Apply changes' })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
+    await waitFor(() => expect(api.patchNetworkObject).toHaveBeenCalledTimes(2));
+    const [resource, name, ops, dryRun] = api.patchNetworkObject.mock.calls[1];
+    expect([resource, name, dryRun]).toEqual(['clusternetworks', 'storage', false]);
+    expect(ops).toContainEqual(expect.objectContaining({ path: '/spec/mtu', value: 8000 }));
+    expect(JSON.stringify(ops)).toContain('confirm-timeout');
+    expect(JSON.stringify(ops)).toContain('"2m"');
+  });
+
+  it('a viewer cannot create, edit or delete', () => {
+    show(pageData(networkLab(), { edit: false }), 'networks');
+    expect(
+      (screen.getByRole('button', { name: 'New network' }) as HTMLButtonElement).disabled
+    ).toBe(true);
+    expect(
+      (screen.getByRole('button', { name: 'Edit network storage' }) as HTMLButtonElement).disabled
+    ).toBe(true);
+    expect(screen.getByText(/You can view but not change bridges and networks/)).toBeTruthy();
+  });
+});
+
+describe('bridges', () => {
+  it('lists bridges, which carries the node address, and adopted ones read only', () => {
+    const fx = networkSingleNode();
+    const data = pageData({ ...fx, nodeConfigs: [] }, { nns: [nodeNetworkState('k4all-1')] });
+    show(data, 'bridges');
+    const row = rowOf(screen.getByRole('table', { name: 'Bridges' }), 'ovs-bridge');
+    expect(row.getByText('Adopted')).toBeTruthy();
+    expect(row.queryByRole('button', { name: /Edit bridge/ })).toBeNull();
+    expect(row.queryByRole('button', { name: /Delete bridge/ })).toBeNull();
+  });
+
+  it('the lab: br-mgmt carries the node address, br-data has the bond', () => {
+    show(pageData(networkLab()), 'bridges');
+    const mgmt = rowOf(screen.getByRole('table', { name: 'Bridges' }), 'br-mgmt');
+    expect(mgmt.getByText('carries it')).toBeTruthy();
+    const data = rowOf(screen.getByRole('table', { name: 'Bridges' }), 'br-data');
+    expect(data.getByText(/eno2 \+ eno3/)).toBeTruthy();
+    expect(data.getByText('9000')).toBeTruthy();
+  });
+
+  it('offers free NICs first; the main interface comes with the risk line and, on Cilium, its device line', async () => {
+    show(pageData(networkLab(), { cni: 'cilium' }), 'bridges');
+    fireEvent.click(screen.getByRole('button', { name: 'New bridge' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'New bridge' }));
+    const radios = dialog.getAllByRole('radio');
+    expect(radios[0].getAttribute('value')).toBe('interfaces');
+    expect((radios[0] as HTMLInputElement).checked).toBe(true);
+    expect(dialog.getByText(/For nodes with a single NIC/)).toBeTruthy();
+    expect(dialog.queryByText(new RegExp(RISK_LINE))).toBeNull();
+
+    fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'br-new' } });
+    fireEvent.click(dialog.getByRole('radio', { name: /The node's main interface/ }));
+    expect(dialog.getByText(new RegExp(RISK_LINE))).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: 'Review' }));
+    await waitFor(() => expect(screen.getByText(CILIUM_DEVICE_LINE)).toBeTruthy());
+    expect(screen.getByText(RISK_LINE)).toBeTruthy();
+    // Risky: the confirmation cannot be turned off.
+    const confirm = screen.getByRole('checkbox', {
+      name: 'Undo automatically unless I confirm within',
+    }) as HTMLInputElement;
+    expect(confirm.checked).toBe(true);
+    expect(confirm.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
+    await waitFor(() => expect(api.createNetworkObject).toHaveBeenCalledTimes(2));
+    const body = api.createNetworkObject.mock.calls[1][1];
+    expect(body.kind).toBe('NetworkBridge');
+    expect(body.metadata.annotations[CONFIRM_TIMEOUT_ANNOTATION]).toBe('2m');
+    expect(body.spec.uplink).toEqual({ defaultRoute: true });
+  });
+
+  it('a bridge on free NICs is safe, and never mentions the CNI', async () => {
+    show(pageData(networkLab(), { cni: 'cilium' }), 'bridges');
+    fireEvent.click(screen.getByRole('button', { name: 'New bridge' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'New bridge' }));
+    fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'br-lab' } });
+    fireEvent.click(dialog.getByRole('checkbox', { name: 'eno4' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Review' }));
+    await waitFor(() => expect(screen.getByText(SAFE_LINE)).toBeTruthy());
+    expect(screen.queryByText(CILIUM_DEVICE_LINE)).toBeNull();
+    expect(document.body.textContent).not.toMatch(/calico/i);
+    expect(api.createNetworkObject.mock.calls[0][1].spec.uplink.interfaces).toEqual(['eno4']);
+  });
+
+  it('refuses a name longer than an interface name', () => {
+    show(pageData(networkLab()), 'bridges');
+    fireEvent.click(screen.getByRole('button', { name: 'New bridge' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'New bridge' }));
+    fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'br-way-too-long-name' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Review' }));
+    expect(api.createNetworkObject).not.toHaveBeenCalled();
+    expect(dialog.getByText(/15 characters/)).toBeTruthy();
+  });
+
+  it('does not delete a bridge that carries networks', () => {
+    show(pageData(networkLab()), 'bridges');
+    fireEvent.click(screen.getByRole('button', { name: 'Delete bridge br-data' }));
+    expect(screen.getByText(/Delete them first|Delete it first/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+  });
+});
+
+describe('interfaces', () => {
+  it('lists every interface and filters the free NICs', () => {
+    show(pageData(networkLab()), 'interfaces');
+    const table = screen.getByRole('table', { name: 'Interfaces' });
+    const all = within(table).getAllByRole('row').length;
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Free NICs only' }));
+    const free = within(screen.getByRole('table', { name: 'Interfaces' })).getAllByRole('row');
+    expect(free.length).toBeLessThan(all);
+    // eno4 on each of the three nodes, and the header.
+    expect(free.length).toBe(4);
+  });
+});
+
+describe('tests', () => {
+  it('shows who reached whom, the target that did not answer, and the summary', () => {
+    show(pageData(networkLab()), 'tests');
+    expect(screen.getByRole('tab', { name: /Tests \(1 running\)/ })).toBeTruthy();
+    const recent = within(screen.getByRole('list', { name: 'Recent tests' }));
+    fireEvent.click(recent.getByText('storage'));
+    expect(screen.getByText('test-storage-x7k2p')).toBeTruthy();
+    const matrix = within(screen.getByRole('table', { name: 'Who reached whom' }));
+    expect(matrix.getAllByRole('row').length).toBe(4);
+    expect(matrix.getAllByLabelText(/MTU/).length).toBeGreaterThan(0);
+    const targets = within(screen.getByRole('table', { name: 'Extra targets' }));
+    expect(targets.getByText('192.168.20.1')).toBeTruthy();
+  });
+
+  it('runs a test on a network: the gateway is a target already', async () => {
+    api.createNetworkObject.mockResolvedValue({ metadata: { name: 'test-storage-abcde' } });
+    const data = pageData(networkLab());
+    show(data, 'networks');
+    fireEvent.click(screen.getByRole('button', { name: 'Test network storage' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Test that the nodes talk' }));
+    expect((dialog.getByLabelText('Extra targets') as HTMLInputElement).value).toBe('192.168.20.1');
+    fireEvent.click(dialog.getByRole('button', { name: 'Run test' }));
+    await waitFor(() => expect(api.createNetworkObject).toHaveBeenCalled());
+    const [resource, body, dryRun] = api.createNetworkObject.mock.calls[0];
+    expect([resource, dryRun]).toEqual(['networktests', false]);
+    expect(body.metadata.generateName).toMatch(/^test-storage-/);
+    expect(body.spec).toMatchObject({ network: 'storage', targets: ['192.168.20.1'] });
+    // The page goes to the Tests tab.
+    await waitFor(() =>
+      expect(screen.getByRole('tab', { selected: true }).textContent).toMatch(/Tests/)
+    );
+  });
+
+  it('probes a VLAN on a bridge before anything is configured', async () => {
+    api.createNetworkObject.mockResolvedValue({ metadata: { name: 'probe-x' } });
+    show(pageData(networkLab()), 'bridges');
+    fireEvent.click(screen.getByRole('button', { name: 'Test bridge br-data' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Test that the nodes talk' }));
+    fireEvent.change(dialog.getByLabelText('VLAN'), { target: { value: '50' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Run test' }));
+    await waitFor(() => expect(api.createNetworkObject).toHaveBeenCalled());
+    expect(api.createNetworkObject.mock.calls[0][1].spec.probe).toMatchObject({
+      bridge: 'br-data',
+      vlan: 50,
+    });
+  });
+});
+
+describe('firewall', () => {
+  it('shows firewalld per node, the rules and who made them', () => {
+    show(pageData(networkLab()), 'firewall');
+    expect(screen.getByText(/k4all only opens ports here; it never closes one/)).toBeTruthy();
+    expect(screen.getAllByText('firewalld runs').length).toBe(3);
+    const cairn = rowOf(screen.getByRole('table', { name: 'Firewall rules' }), 'cairn-ceph-mon');
+    expect(cairn.getByText('made by cairn')).toBeTruthy();
+    expect(cairn.getByText('read only')).toBeTruthy();
+    expect(cairn.queryByRole('button', { name: /Edit/ })).toBeNull();
+    const nfs = rowOf(screen.getByRole('table', { name: 'Firewall rules' }), 'nfs');
+    expect(nfs.getByText('2049/tcp')).toBeTruthy();
+    expect(nfs.getByRole('button', { name: 'Edit firewall rule nfs' })).toBeTruthy();
+  });
+
+  it('without firewalld: every port is open, said as a fact and not as an error', () => {
+    const fx = networkSingleNode();
+    show(pageData(fx), 'firewall');
+    expect(screen.getByText(/firewalld is not running on any node/)).toBeTruthy();
+    expect(screen.getByText(/firewalld is not running: every port is open/)).toBeTruthy();
+    expect(screen.getByText('no firewalld')).toBeTruthy();
+  });
+
+  it('opens ports from a preset, to a network, with a review that has no confirmation timer', async () => {
+    show(pageData(networkLab()), 'firewall');
+    fireEvent.click(screen.getByRole('button', { name: 'Open ports' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Open ports on the nodes' }));
+    fireEvent.click(dialog.getByText(/Ceph monitors/));
+    expect((dialog.getByLabelText('Ports') as HTMLInputElement).value).toMatch(/3300/);
+    fireEvent.click(dialog.getByRole('radio', { name: 'A network (its subnet)' }));
+    fireEvent.mouseDown(dialog.getByLabelText('Network'));
+    fireEvent.click(screen.getByRole('option', { name: /^storage/ }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Review' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Apply changes' })).toBeTruthy());
+    expect(
+      screen.queryByRole('checkbox', { name: 'Undo automatically unless I confirm within' })
+    ).toBeNull();
+    const [resource, body] = api.createNetworkObject.mock.calls[0];
+    expect(resource).toBe('firewallrules');
+    expect(body.kind).toBe('FirewallRule');
+    expect(body.spec.network).toBe('storage');
+    expect(body.spec.ports).toEqual([
+      { port: 3300, protocol: 'TCP' },
+      { port: 6789, protocol: 'TCP' },
+    ]);
+    expect(body.metadata.annotations).toBeUndefined();
+  });
+});
+
+describe('advanced', () => {
+  it('lists nmstate policies, enactments and attachment definitions, k4all-made or not', () => {
+    const { policies, enactments } = nmstatePolicies();
+    const list = <T,>(value: T[]) => ({
+      value,
+      loading: false,
+      missing: false,
+      error: null,
+      refresh: () => undefined,
+    });
+    render(
+      <MemoryRouter>
+        <AdvancedView
+          raw={
+            {
+              policies: list(policies),
+              enactments: list(enactments),
+              attachments: list(attachmentDefinitions()),
+            } as never
+          }
+        />
+      </MemoryRouter>
+    );
+    expect(screen.getAllByText('made by k4all').length).toBeGreaterThan(0);
+    expect(screen.getAllByText("not k4all's").length).toBeGreaterThan(0);
+    fireEvent.click(screen.getAllByRole('button', { name: /^YAML of / })[0]);
+    expect(screen.getByRole('dialog').textContent).toMatch(/desiredState|spec:/);
+  });
+
+  it('says when nmstate is not installed', () => {
+    const missing = { value: null, loading: false, missing: true, error: null };
+    render(
+      <MemoryRouter>
+        <AdvancedView
+          raw={{ policies: missing, enactments: missing, attachments: missing } as never}
+        />
+      </MemoryRouter>
+    );
+    expect(screen.getAllByText('nmstate is not installed on this cluster.').length).toBe(2);
+  });
+});

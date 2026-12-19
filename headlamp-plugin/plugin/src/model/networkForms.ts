@@ -7,7 +7,7 @@
  */
 
 import { ChangeItem, formatValue } from './changes';
-import { cidrContains, CIDR, IPBytes, parseCIDR, parseIP } from './net';
+import { CIDR, cidrContains, IPBytes, parseCIDR, parseIP } from './net';
 import {
   bridgeCarriesAddress,
   carriesManagement,

@@ -1,0 +1,169 @@
+/*
+ * Everything the Network page shows, in one value: the lists, the
+ * inventory, what the cluster supports and what the user may do. The page
+ * builds it from its hooks (useNetworkPage); tests build it from fixtures.
+ */
+
+import { operatorVersion } from '../../model/capabilities';
+import { buildInventory, NetworkSupport, networkSupport, NodeInventory } from '../../model/network';
+import { isTestDone } from '../../model/networkTests';
+import {
+  ClusterNetworkObject,
+  FirewallRuleObject,
+  NetworkBridgeObject,
+  NetworkTestObject,
+  NodeNetworkStateObject,
+} from '../../model/networkTypes';
+import {
+  ClusterConfigObject,
+  NodeConfigObject,
+  NodeLike,
+  ReleaseManifestObject,
+} from '../../model/types';
+
+export interface NetworkPermissionsLike {
+  checking: boolean;
+  edit: boolean;
+  test: boolean;
+  firewall: boolean;
+}
+
+export interface NetworkPageData {
+  cc: ClusterConfigObject | null;
+  /** The CNI the cluster runs, for the header. */
+  cni?: string;
+  /** Node names, in name order. */
+  nodes: string[];
+  /** node → bootstrap, control or worker. */
+  roles: Record<string, string>;
+  nodeConfigs: NodeConfigObject[];
+  bridges: NetworkBridgeObject[];
+  networks: ClusterNetworkObject[];
+  tests: NetworkTestObject[];
+  firewallRules: FirewallRuleObject[];
+  inventory: NodeInventory[];
+  /** The inventory was read from nmstate by the page, not written by the operator. */
+  fromNmstate: boolean;
+  support: NetworkSupport;
+  /** The lists have not answered yet. */
+  loading: boolean;
+  /** features.ovsCni is on: NetworkAttachmentDefinitions can be made. */
+  attachmentsAvailable: boolean;
+  /** Bridges and networks can be changed: the kinds are served and the user may. */
+  canEdit: boolean;
+  canTest: boolean;
+  canFirewall: boolean;
+  perms: NetworkPermissionsLike;
+  /** Asks the lists again now. */
+  refresh: () => void;
+}
+
+export interface NetworkPageInput {
+  cc: ClusterConfigObject | null;
+  rm: ReleaseManifestObject | null;
+  nodes: NodeLike[];
+  nodeConfigs: NodeConfigObject[];
+  bridges: NetworkBridgeObject[] | null;
+  networks: ClusterNetworkObject[] | null;
+  tests: NetworkTestObject[] | null;
+  firewallRules: FirewallRuleObject[] | null;
+  /** true served, false 404, null not known yet. */
+  served: {
+    bridges: boolean | null;
+    networks: boolean | null;
+    tests: boolean | null;
+    firewall: boolean | null;
+    nmstate: boolean | null;
+  };
+  nodeNetworkStates: NodeNetworkStateObject[];
+  perms: NetworkPermissionsLike;
+  refresh?: () => void;
+}
+
+/** Whether nmstate must be asked: a node has no inventory from the operator. */
+export function needsNodeNetworkStates(
+  nodes: NodeLike[],
+  nodeConfigs: NodeConfigObject[]
+): boolean {
+  const have = new Set(
+    nodeConfigs.filter(nc => nc.status?.network).map(nc => nc.status?.nodeName || nc.metadata.name)
+  );
+  return nodes.length === 0 ? have.size === 0 : nodes.some(n => !have.has(n.metadata.name));
+}
+
+/** Whether the lists should be asked more often: a change or a test is under way. */
+export function isBusy(
+  bridges: NetworkBridgeObject[],
+  networks: ClusterNetworkObject[],
+  tests: NetworkTestObject[],
+  firewallRules: FirewallRuleObject[] = []
+): boolean {
+  const moving = (o: { status?: { phase?: string; confirmation?: { state?: string } } }) =>
+    o.status?.phase === 'Applying' ||
+    o.status?.phase === 'Pending' ||
+    o.status?.phase === undefined ||
+    o.status?.confirmation?.state === 'Waiting';
+  return (
+    bridges.some(moving) ||
+    networks.some(moving) ||
+    tests.some(t => !isTestDone(t)) ||
+    firewallRules.some(r => r.status?.phase === 'Applying' || r.status?.phase === undefined)
+  );
+}
+
+export function buildPageData(input: NetworkPageInput): NetworkPageData {
+  const inventory = buildInventory(input.nodeConfigs, input.nodeNetworkStates, input.nodes);
+  const support = networkSupport({
+    bridgesServed: input.served.bridges,
+    networksServed: input.served.networks,
+    testsServed: input.served.tests,
+    firewallServed: input.served.firewall,
+    nmstateServed: input.served.nmstate,
+    operatorVersion: operatorVersion(input.rm),
+  });
+  const names = new Set<string>([
+    ...input.nodes.map(n => n.metadata.name),
+    ...inventory.map(i => i.node),
+  ]);
+  const roles: Record<string, string> = {};
+  for (const nc of input.nodeConfigs) {
+    if (nc.status?.nodeType) {
+      roles[nc.status.nodeName || nc.metadata.name] = nc.status.nodeType;
+    }
+  }
+  return {
+    cc: input.cc,
+    cni: input.cc?.status?.activeCNI || input.cc?.spec?.networking?.cni?.type,
+    nodes: [...names].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })),
+    roles,
+    nodeConfigs: input.nodeConfigs,
+    bridges: input.bridges ?? [],
+    networks: input.networks ?? [],
+    tests: input.tests ?? [],
+    firewallRules: input.firewallRules ?? [],
+    inventory,
+    fromNmstate: inventory.some(i => i.source === 'nmstate'),
+    support,
+    loading: input.served.bridges === null || input.served.networks === null,
+    attachmentsAvailable: input.cc?.spec?.features?.ovsCni?.enabled === true,
+    canEdit: support.manage && input.perms.edit,
+    canTest: support.tests && input.perms.test,
+    canFirewall: support.firewall && input.perms.firewall,
+    perms: input.perms,
+    refresh: input.refresh ?? (() => undefined),
+  };
+}
+
+/** What the tabs can ask the page to open. */
+export interface NetworkActions {
+  newBridge: (nic?: string) => void;
+  editBridge: (name: string) => void;
+  deleteBridge: (name: string) => void;
+  newNetwork: (bridge?: string) => void;
+  editNetwork: (name: string) => void;
+  deleteNetwork: (name: string) => void;
+  /** How to attach a VM or a pod to the network. */
+  useNetwork: (name: string) => void;
+  newTest: (on?: { network?: string; bridge?: string; iface?: string }) => void;
+  openTab: (tab: string) => void;
+}

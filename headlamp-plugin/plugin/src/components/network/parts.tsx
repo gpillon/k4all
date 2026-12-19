@@ -1,0 +1,188 @@
+/*
+ * Small pieces the tabs of the Network page share: the phase pill, field
+ * messages, a snippet with a copy button, a YAML dialog, rollout notes.
+ */
+
+import { Icon } from '@iconify/react';
+import {
+  Alert,
+  Box,
+  Button,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  IconButton,
+  Stack,
+  Tooltip,
+  Typography,
+  useTheme,
+} from '@mui/material';
+import React from 'react';
+import { PhaseView, Rollout } from '../../model/network';
+import { toYaml } from '../../model/textDiff';
+import { Issue } from '../../model/validation';
+import { toneColor, TonePill } from '../common/ui';
+
+/** A phase with its icon: the state is never told by colour alone. */
+export function PhasePill(props: { view: PhaseView; title?: string }) {
+  const theme = useTheme();
+  const { view } = props;
+  return (
+    <TonePill
+      tone={view.tone}
+      busy={view.busy}
+      title={props.title}
+      label={
+        <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5 }}>
+          <Icon
+            icon={view.icon}
+            width={14}
+            height={14}
+            color={toneColor(theme, view.tone)}
+            aria-hidden
+          />
+          {view.label}
+        </Box>
+      }
+    />
+  );
+}
+
+/** Where a rollout is, and nmstate's message for each node that failed. */
+export function RolloutNote(props: { rollout: Rollout; message?: string }) {
+  const { rollout } = props;
+  if (rollout.total === 0 && !props.message) {
+    return null;
+  }
+  return (
+    <Stack spacing={0.5} sx={{ mt: 0.5 }}>
+      {rollout.applying.length > 0 && (
+        <Typography variant="caption" color="text.secondary">
+          {rollout.ready} of {rollout.total} nodes done · now {rollout.applying.join(', ')}
+        </Typography>
+      )}
+      {rollout.failed.map(f => (
+        <Typography key={f.node} variant="caption" color="error" sx={{ wordBreak: 'break-word' }}>
+          {f.node} {f.phase === 'RolledBack' ? 'rolled back' : 'failed'}
+          {f.message ? `: ${f.message}` : ''}
+        </Typography>
+      ))}
+      {rollout.failed.length === 0 && props.message && (
+        <Typography variant="caption" color="text.secondary" sx={{ wordBreak: 'break-word' }}>
+          {props.message}
+        </Typography>
+      )}
+    </Stack>
+  );
+}
+
+export function fieldError(issues: Issue[], field: string): string | undefined {
+  return issues.find(i => i.field === field && i.severity === 'error')?.message;
+}
+
+/** The messages of one field that are not shown under its input (warnings, notes). */
+export function FieldNotes(props: { issues: Issue[]; field: string; all?: boolean }) {
+  const own = props.issues.filter(
+    i => i.field === props.field && (props.all || i.severity !== 'error')
+  );
+  if (own.length === 0) {
+    return null;
+  }
+  return (
+    <Stack spacing={0.75}>
+      {own.map(i => (
+        <Alert key={i.message} severity={i.severity} sx={{ py: 0 }}>
+          {i.message}
+        </Alert>
+      ))}
+    </Stack>
+  );
+}
+
+/** A block of text to paste, with a Copy button. */
+export function CopyBlock(props: { label: string; text: string }) {
+  const [copied, setCopied] = React.useState(false);
+  const copy = () => {
+    const done = () => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    };
+    const clip = navigator.clipboard?.writeText(props.text);
+    if (clip) {
+      clip.then(done, () => undefined);
+    }
+  };
+  return (
+    <Box>
+      <Stack direction="row" alignItems="center" justifyContent="space-between">
+        <Typography variant="caption" color="text.secondary">
+          {props.label}
+        </Typography>
+        <Tooltip title={copied ? 'Copied' : 'Copy'}>
+          <IconButton size="small" onClick={copy} aria-label={`Copy: ${props.label}`}>
+            <Icon icon={copied ? 'mdi:check' : 'mdi:content-copy'} width={16} height={16} />
+          </IconButton>
+        </Tooltip>
+      </Stack>
+      <Box
+        component="pre"
+        sx={{
+          m: 0,
+          p: 1.25,
+          borderRadius: 1,
+          fontSize: '0.8rem',
+          overflow: 'auto',
+          backgroundColor: 'action.hover',
+        }}
+      >
+        {props.text}
+      </Box>
+    </Box>
+  );
+}
+
+/** An object as YAML, read-only. */
+export function YamlDialog(props: {
+  title: string;
+  object: unknown | null;
+  onClose: () => void;
+  link?: { href: string; label: string };
+}) {
+  return (
+    <Dialog open={props.object !== null} onClose={props.onClose} maxWidth="md" fullWidth>
+      <DialogTitle>{props.title}</DialogTitle>
+      <DialogContent dividers>
+        <Box component="pre" sx={{ m: 0, fontSize: '0.8rem', overflow: 'auto' }}>
+          {props.object !== null ? toYaml(props.object) : ''}
+        </Box>
+      </DialogContent>
+      <DialogActions>
+        {props.link && (
+          <Button href={props.link.href} startIcon={<Icon icon="mdi:open-in-new" />}>
+            {props.link.label}
+          </Button>
+        )}
+        <Button onClick={props.onClose}>Close</Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
+/** A short line above a table: what it is, and the button that adds to it. */
+export function TabIntro(props: { children: React.ReactNode; action?: React.ReactNode }) {
+  return (
+    <Stack
+      direction={{ xs: 'column', md: 'row' }}
+      spacing={2}
+      alignItems={{ md: 'center' }}
+      justifyContent="space-between"
+      sx={{ mb: 2 }}
+    >
+      <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 820 }}>
+        {props.children}
+      </Typography>
+      {props.action && <Box sx={{ flexShrink: 0 }}>{props.action}</Box>}
+    </Stack>
+  );
+}
