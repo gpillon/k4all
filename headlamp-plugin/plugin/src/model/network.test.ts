@@ -1,0 +1,384 @@
+/*
+ * The Network page's read side: inventories (the operator's, and nmstate's
+ * as the fallback, with either CNI's interfaces left out), phases, pending
+ * confirmations, bridge and network rows, colours, and the gate.
+ */
+
+import { networkLab, networkSingleNode, nodeNetworkState } from './fixtures';
+import {
+  bridgeRows,
+  buildInventory,
+  carriesManagement,
+  countdownText,
+  inventoryFromNodeNetworkState,
+  isCniInterface,
+  isFreeNic,
+  neighborText,
+  NETWORK_PALETTE,
+  networkColors,
+  networkRows,
+  networkSupport,
+  pendingChanges,
+  phaseView,
+  rolloutOf,
+  speedText,
+  uplinkText,
+} from './network';
+
+const NOW = Date.parse('2026-12-19T10:00:15Z');
+
+describe('inventory', () => {
+  it('takes the operator inventory of every node, in node order', () => {
+    const lab = networkLab();
+    const inv = buildInventory(lab.nodeConfigs, [], lab.nodes);
+    expect(inv.map(i => i.node)).toEqual(['node-1', 'node-2', 'node-3']);
+    expect(inv[0].source).toBe('nodeconfig');
+    expect(inv[0].defaultRouteInterface).toBe('br-mgmt');
+  });
+
+  it('knows a free NIC from a used one', () => {
+    const lab = networkLab();
+    const inv = buildInventory(lab.nodeConfigs, [], lab.nodes)[0];
+    const free = inv.interfaces.filter(i => isFreeNic(inv, i)).map(i => i.name);
+    expect(free).toEqual(['eno4']);
+    const single = buildInventory(networkSingleNode().nodeConfigs, [], [])[0];
+    expect(single.interfaces.filter(i => isFreeNic(single, i))).toEqual([]);
+  });
+
+  it('follows the management path down to the NIC under the bridge', () => {
+    const lab = networkLab();
+    const inv = buildInventory(lab.nodeConfigs, [], lab.nodes)[0];
+    expect(carriesManagement(inv, 'eno1')).toBe(true);
+    expect(carriesManagement(inv, 'eno2')).toBe(false);
+    expect(carriesManagement(inv, 'eno4')).toBe(false);
+    expect(carriesManagement(inv, 'nope')).toBe(false);
+  });
+
+  describe('from nmstate, when NodeConfig has no status.network', () => {
+    it.each(['calico', 'cilium'] as const)('leaves the interfaces of %s out', cni => {
+      const inv = inventoryFromNodeNetworkState(nodeNetworkState('k4all-1', cni), [
+        '192.168.6.200',
+      ]);
+      expect(inv.interfaces.map(i => `${i.type}:${i.name}`)).toEqual([
+        'ethernet:ens18',
+        'ethernet:ens19',
+        'ovs-bridge:ovs-bridge',
+        'ovs-interface:ovs-bridge',
+      ]);
+      expect(inv.source).toBe('nmstate');
+    });
+
+    it('names the CNI interfaces of both CNIs, and the temporary ones of a test', () => {
+      for (const name of [
+        'cali3a1f0b2c4d5',
+        'vxlan.calico',
+        'tunl0',
+        'cilium_host',
+        'cilium_net',
+        'cilium_vxlan',
+        'lxc1a2b3c4d5e6f',
+        'lxc_health',
+        'k4t30a',
+        'ovs-system',
+      ]) {
+        expect([name, isCniInterface(name)]).toEqual([name, true]);
+      }
+      for (const name of ['ens18', 'eno1', 'bond0', 'br-data', 'ovs-bridge', 'storage']) {
+        expect([name, isCniInterface(name)]).toEqual([name, false]);
+      }
+    });
+
+    it('shapes interfaces like the operator does', () => {
+      const inv = inventoryFromNodeNetworkState(nodeNetworkState(), ['192.168.6.200']);
+      const ens18 = inv.interfaces.find(i => i.name === 'ens18')!;
+      expect(ens18).toEqual({
+        name: 'ens18',
+        type: 'ethernet',
+        state: 'up',
+        mac: 'BC:24:11:00:00:01',
+        mtu: 1500,
+        speedMbps: 10000,
+        controller: 'ovs-bridge',
+        neighbor: { systemName: 'sw-lab', portID: 'ge-0/0/7', vlans: [6, 30] },
+      });
+      const ens19 = inv.interfaces.find(i => i.name === 'ens19')!;
+      expect(ens19.state).toBe('down');
+      expect(ens19.speedMbps).toBeUndefined();
+      const port = inv.interfaces.find(i => i.type === 'ovs-interface')!;
+      expect(port.addresses).toEqual(['192.168.6.200/24']);
+      expect(port.dhcp).toBe(true);
+      expect(port.controller).toBe('ovs-bridge');
+      expect(port.management).toBe(true);
+      const bridge = inv.interfaces.find(i => i.type === 'ovs-bridge')!;
+      expect(bridge.ports).toEqual(['ens18', 'ovs-bridge']);
+      expect(bridge.management).toBeUndefined();
+      expect(bridge.controller).toBeUndefined();
+      expect(inv.defaultRouteInterface).toBe('ovs-bridge');
+      expect(inv.defaultGateway).toBe('192.168.6.1');
+      expect(inv.dnsServers).toEqual(['192.168.6.1']);
+      expect(isFreeNic(inv, ens19)).toBe(true);
+      expect(isFreeNic(inv, ens18)).toBe(false);
+    });
+
+    it('marks the default route interface when the node address is not known', () => {
+      const inv = inventoryFromNodeNetworkState(nodeNetworkState());
+      expect(inv.interfaces.filter(i => i.management).map(i => `${i.type}:${i.name}`)).toEqual([
+        'ovs-interface:ovs-bridge',
+      ]);
+    });
+
+    it('is used only for nodes the operator has no inventory of', () => {
+      const single = networkSingleNode();
+      const both = buildInventory(single.nodeConfigs, [nodeNetworkState('k4all-1')], single.nodes);
+      expect(both).toHaveLength(1);
+      expect(both[0].source).toBe('nodeconfig');
+      const old = buildInventory(
+        [{ metadata: { name: 'k4all-1' }, status: { nodeName: 'k4all-1' } }],
+        [nodeNetworkState('k4all-1')],
+        single.nodes
+      );
+      expect(old[0].source).toBe('nmstate');
+      expect(old[0].interfaces.find(i => i.management)?.name).toBe('ovs-bridge');
+    });
+  });
+
+  it('writes speeds and neighbours', () => {
+    expect(speedText(10000)).toBe('10 Gb/s');
+    expect(speedText(2500)).toBe('2.5 Gb/s');
+    expect(speedText(100)).toBe('100 Mb/s');
+    expect(speedText(0)).toBe('');
+    expect(neighborText({ systemName: 'sw-core-1', portID: 'Te1/0/2' })).toBe(
+      'sw-core-1 · Te1/0/2'
+    );
+    expect(neighborText({ portDescription: 'uplink' })).toBe('uplink');
+    expect(neighborText(undefined)).toBe('');
+  });
+});
+
+describe('phases', () => {
+  it('reads each phase with a state, a label and an icon', () => {
+    expect(phaseView('Ready').label).toBe('Ready');
+    expect(phaseView('Ready').state).toBe('up');
+    expect(phaseView('Applying').busy).toBe(true);
+    expect(phaseView('Failed').tone).toBe('error');
+    expect(phaseView('RolledBack').label).toBe('Rolled back');
+    expect(phaseView('Adopted').state).toBe('adopted');
+    expect(phaseView(undefined).state).toBe('pending');
+    for (const p of ['Ready', 'Applying', 'Failed', 'RolledBack', 'Adopted', 'Skipped', '']) {
+      expect(phaseView(p).icon).toMatch(/^mdi:/);
+    }
+  });
+
+  it('says a ready change still waits for its confirmation', () => {
+    const waiting = phaseView('Ready', { generation: 3, state: 'Waiting' });
+    expect(waiting.state).toBe('waiting');
+    expect(waiting.label).toBe('Waiting for confirmation');
+    expect(phaseView('Ready', { generation: 3, state: 'Confirmed' }).state).toBe('up');
+    expect(phaseView('Failed', { generation: 3, state: 'Waiting' }).state).toBe('failed');
+  });
+
+  it('counts a rollout and keeps the failure messages', () => {
+    const migration = networkLab().networks.find(n => n.metadata.name === 'migration')!;
+    const r = rolloutOf(migration.status?.nodes);
+    expect(r.text).toBe('1/3 nodes');
+    expect(r.failed).toEqual([
+      {
+        node: 'node-2',
+        phase: 'Failed',
+        message:
+          'nmstate rolled the node back: failed to verify the state, the API server did not answer',
+      },
+    ]);
+    expect(rolloutOf([{ name: 'a', phase: 'Skipped' }]).total).toBe(0);
+    expect(rolloutOf(undefined).text).toBe('0/0 nodes');
+  });
+});
+
+describe('pending confirmations', () => {
+  it('finds the change that waits, with what is left', () => {
+    const lab = networkLab();
+    const pending = pendingChanges(lab.bridges, lab.networks, NOW);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toMatchObject({
+      resource: 'clusternetworks',
+      what: 'Network',
+      name: 'vm',
+      state: 'Waiting',
+      generation: 3,
+      remainingMs: 105000,
+      neverConfirmed: false,
+    });
+    expect(countdownText(pending[0].remainingMs!)).toBe('1:45');
+  });
+
+  it('never goes below zero, and reads a waiting change without a deadline', () => {
+    const lab = networkLab();
+    const late = pendingChanges([], lab.networks, Date.parse('2026-12-19T11:00:00Z'));
+    expect(late[0].remainingMs).toBe(0);
+    expect(countdownText(0)).toBe('0:00');
+    expect(countdownText(7000)).toBe('0:07');
+    const vm = lab.networks.find(n => n.metadata.name === 'vm')!;
+    delete vm.status!.confirmation!.deadline;
+    expect(pendingChanges([], [vm], NOW)[0].remainingMs).toBeUndefined();
+  });
+
+  it('shows a change with a timeout that is still on its way to the nodes', () => {
+    const lab = networkLab();
+    const bridge = lab.bridges[1];
+    bridge.metadata.annotations = { 'network.k4all.magesgate.com/confirm-timeout': '2m' };
+    bridge.metadata.generation = 3;
+    bridge.status = { ...bridge.status, phase: 'Applying' };
+    const pending = pendingChanges([bridge], [], NOW);
+    expect(pending[0]).toMatchObject({ name: 'br-data', state: 'Applying', neverConfirmed: true });
+  });
+
+  it('puts the most urgent first', () => {
+    const lab = networkLab();
+    const storage = lab.networks[0];
+    storage.status!.confirmation = {
+      generation: 1,
+      state: 'Waiting',
+      deadline: '2026-12-19T10:00:30Z',
+    };
+    expect(pendingChanges(lab.bridges, lab.networks, NOW).map(p => p.name)).toEqual([
+      'storage',
+      'vm',
+    ]);
+  });
+});
+
+describe('bridge rows', () => {
+  it('describes the NetworkBridges', () => {
+    const lab = networkLab();
+    const inv = buildInventory(lab.nodeConfigs, [], lab.nodes);
+    const rows = bridgeRows(lab.bridges, lab.networks, inv);
+    expect(rows.map(r => r.name)).toEqual(['br-data', 'br-mgmt']);
+    const data = rows[0];
+    expect(data.managed).toBe(true);
+    expect(data.uplinks).toEqual(['eno2 + eno3 (bond, 802.3ad)']);
+    expect(data.bondMode).toBe('802.3ad');
+    expect(data.mtu).toBe(9000);
+    expect(data.networks).toEqual(['migration', 'storage', 'vm']);
+    expect(data.carriesNodeAddress).toEqual([]);
+    expect(data.rollout.text).toBe('3/3 nodes');
+    const mgmt = rows[1];
+    expect(mgmt.uplinks).toEqual(["the node's main interface"]);
+    expect(mgmt.carriesNodeAddress).toEqual(['node-1', 'node-2', 'node-3']);
+  });
+
+  it('lists the bridge of features.ovsBridge, and any other nobody describes, as adopted', () => {
+    const inv = [inventoryFromNodeNetworkState(nodeNetworkState(), ['192.168.6.200'])];
+    const rows = bridgeRows([], [], inv);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      name: 'ovs-bridge',
+      managed: false,
+      legacy: true,
+      uplinks: ['ens18'],
+      carriesNodeAddress: ['k4all-1'],
+      nodes: ['k4all-1'],
+    });
+    expect(rows[0].view.state).toBe('adopted');
+  });
+
+  it('writes uplinks in words, per-node ones too', () => {
+    expect(uplinkText(undefined)).toBe('no uplink');
+    expect(uplinkText({ interfaces: ['eno2'] })).toBe('eno2');
+    expect(uplinkText({ interfaces: ['a', 'b'] })).toBe('a + b (bond, active-backup)');
+    const lab = networkLab();
+    lab.bridges[1].spec!.nodes = [{ name: 'node-3', uplink: { interfaces: ['eno4'] } }];
+    const rows = bridgeRows(lab.bridges, [], []);
+    expect(rows[0].uplinks).toEqual(['eno2 + eno3 (bond, 802.3ad)', 'node-3: eno4']);
+  });
+});
+
+describe('network rows', () => {
+  it('summarises node and workload access', () => {
+    const rows = networkRows(networkLab().networks);
+    expect(rows.map(r => r.name)).toEqual(['migration', 'storage', 'vm']);
+    const [migration, storage, vm] = rows;
+    expect(storage).toMatchObject({
+      bridge: 'br-data',
+      vlan: 'VLAN 20',
+      cidr: '192.168.20.0/24',
+      roles: ['storage'],
+      nodeAccess: '3/3 nodes',
+      attachments: [],
+    });
+    expect(vm.nodeAccess).toBe('none');
+    expect(vm.attachments).toEqual(['default/vm']);
+    expect(vm.view.state).toBe('waiting');
+    expect(migration.nodeAccess).toBe('1/3 nodes');
+    expect(migration.view.state).toBe('failed');
+  });
+
+  it('names the attachments before the operator made them, and reads DHCP and untagged', () => {
+    const rows = networkRows([
+      {
+        metadata: { name: 'lab' },
+        spec: {
+          bridge: 'br0',
+          nodeAccess: { mode: 'DHCP' },
+          workloadAccess: { enabled: true, namespaces: ['team-b', 'team-a'] },
+        },
+      },
+    ]);
+    expect(rows[0].vlan).toBe('untagged');
+    expect(rows[0].nodeAccess).toBe('DHCP · 0/0 nodes');
+    expect(rows[0].attachments).toEqual(['team-a/lab', 'team-b/lab']);
+  });
+});
+
+describe('network colours', () => {
+  it('gives every network its own colour while the palette lasts', () => {
+    const names = ['storage', 'vm', 'migration', 'backup', 'dmz', 'lab'];
+    const colors = networkColors(names);
+    expect(new Set(Object.values(colors)).size).toBe(names.length);
+    for (const c of Object.values(colors)) {
+      expect(NETWORK_PALETTE).toContain(c);
+    }
+  });
+
+  it('does not depend on the order, and repeats past the palette', () => {
+    expect(networkColors(['b', 'a', 'c'])).toEqual(networkColors(['c', 'b', 'a', 'a']));
+    const many = Array.from({ length: 14 }, (_, i) => `net-${i}`);
+    expect(Object.keys(networkColors(many))).toHaveLength(14);
+  });
+});
+
+describe('what the page can do', () => {
+  const served = {
+    bridgesServed: true,
+    networksServed: true,
+    testsServed: true,
+    firewallServed: true,
+    nmstateServed: true,
+    operatorVersion: 'v0.7.4',
+  };
+
+  it('manages when the kinds are served, whatever the operator version says', () => {
+    expect(networkSupport(served)).toEqual({
+      manage: true,
+      tests: true,
+      firewall: true,
+      nmstateMissing: false,
+      reason: '',
+    });
+  });
+
+  it('explains an operator that is too old', () => {
+    const s = networkSupport({ ...served, bridgesServed: false, networksServed: false });
+    expect(s.manage).toBe(false);
+    expect(s.tests).toBe(false);
+    expect(s.reason).toBe(
+      'Bridges, networks and tests come with k4all-operator v0.8.0 (k4all v2.8.0). This cluster runs k4all-operator v0.7.4.'
+    );
+  });
+
+  it('waits while it does not know, and says nmstate is missing', () => {
+    expect(networkSupport({ ...served, bridgesServed: null }).manage).toBe(false);
+    expect(networkSupport({ ...served, nmstateServed: false }).nmstateMissing).toBe(true);
+    expect(networkSupport({ ...served, firewallServed: false }).firewall).toBe(false);
+    expect(networkSupport({ ...served, testsServed: false }).tests).toBe(false);
+  });
+});
