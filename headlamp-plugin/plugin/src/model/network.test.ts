@@ -196,6 +196,21 @@ describe('phases', () => {
     expect(rolloutOf([{ name: 'a', phase: 'Skipped' }]).total).toBe(0);
     expect(rolloutOf(undefined).text).toBe('0/0 nodes');
   });
+
+  it('counts a node that left the node selector apart, while the object is removed from it', () => {
+    const r = rolloutOf([
+      { name: 'node-1', phase: 'Ready' },
+      { name: 'node-2', phase: 'Ready' },
+      { name: 'node-3', phase: 'Applying', message: 'outside the nodeSelector: being removed…' },
+    ]);
+    expect(r).toMatchObject({ total: 2, ready: 2, applying: [], removing: ['node-3'] });
+    expect(r.text).toBe('2/2 nodes');
+    // A removal that fails is a failure like any other.
+    const failed = rolloutOf([
+      { name: 'node-3', phase: 'Failed', message: 'outside the nodeSelector: removal failed' },
+    ]);
+    expect(failed.failed[0].node).toBe('node-3');
+  });
 });
 
 describe('pending confirmations', () => {

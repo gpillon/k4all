@@ -398,24 +398,35 @@ export function phaseView(
 }
 
 export interface Rollout {
-  /** Nodes the object concerns (Skipped ones left out). */
+  /** Nodes the object concerns (Skipped ones, and the ones it is leaving, left out). */
   total: number;
   ready: number;
   applying: string[];
+  /** Nodes outside the node selector that the object is being removed from. */
+  removing: string[];
   /** Failed or rolled back, with nmstate's message. */
   failed: { node: string; phase: string; message?: string }[];
   /** "2/3 nodes". */
   text: string;
 }
 
+/**
+ * The operator's message on a node that has left an object's node selector:
+ * Applying while the object is removed from it, then Skipped.
+ */
+export const LEAVING_MESSAGE = 'outside the nodeSelector';
+
 /** Where a rollout is, from the per-node statuses. */
 export function rolloutOf(nodes: (BridgeNodeStatus | NetworkNodeStatus)[] | undefined): Rollout {
-  const concerned = (nodes ?? []).filter(n => n.phase !== 'Skipped');
+  const leaving = (n: BridgeNodeStatus | NetworkNodeStatus) =>
+    n.phase === 'Applying' && !!n.message?.startsWith(LEAVING_MESSAGE);
+  const concerned = (nodes ?? []).filter(n => n.phase !== 'Skipped' && !leaving(n));
   const ready = concerned.filter(n => n.phase === 'Ready' || n.phase === 'Adopted').length;
   return {
     total: concerned.length,
     ready,
     applying: concerned.filter(n => n.phase === 'Applying').map(n => n.name),
+    removing: (nodes ?? []).filter(leaving).map(n => n.name),
     failed: concerned
       .filter(n => n.phase === 'Failed' || n.phase === 'RolledBack')
       .map(n => ({ node: n.name, phase: n.phase!, message: n.message })),

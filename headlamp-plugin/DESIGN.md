@@ -896,7 +896,16 @@ from Headlamp, nobody clicks, and the operator undoes it at the deadline:
 the banner is for the case where the page still works. Before the timer
 starts (the change is on its way to the nodes) the banner says so. Tables
 show the rollout ("2 of 3 nodes done · now node-3") and nmstate's message
-for each node that failed or was rolled back.
+for each node that failed or was rolled back. A node an edit took out of
+the node selector reports Applying with "outside the nodeSelector: being
+removed…" until the object is gone from it (then Skipped): it is counted
+apart, "Being removed from node-3", not as a node to roll out to. A
+selector the API server takes but the operator cannot use makes the object
+Failed with "the nodeSelector is not valid: …", shown as its message.
+Edits are JSON Patches (`application/json-patch+json`), so going from
+chosen nodes to a label, or to All nodes, leaves no key of the old
+selector behind; an empty Chosen nodes is refused in the form, as `In`
+with no values is not a valid selector.
 
 A delete is not covered by the confirmation (there is nothing left to put
 back) and its dialog says so; a bridge that carries networks cannot be

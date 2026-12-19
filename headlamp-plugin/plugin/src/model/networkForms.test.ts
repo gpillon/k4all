@@ -423,6 +423,63 @@ describe('the bridge form', () => {
   });
 });
 
+describe('the patch an edit of the node selector sends', () => {
+  const hostIn = (...values: string[]) => ({
+    matchExpressions: [{ key: 'kubernetes.io/hostname', operator: 'In' as const, values }],
+  });
+  const bridgeWith = (nodeSelector?: object) => ({
+    apiVersion: 'k4all.magesgate.com/v1alpha1',
+    kind: 'NetworkBridge',
+    metadata: { name: 'br-x', generation: 4 },
+    spec: { ...(nodeSelector ? { nodeSelector } : {}), uplink: { interfaces: ['eno4'] } },
+  });
+  // The page sends a JSON Patch (application/json-patch+json), not a merge
+  // patch: what the ops do to the object is exactly the new spec, with no key
+  // of the old selector left over.
+  const cases: [string, object | undefined, Parameters<typeof bridgeSpecOf>[0]['where']][] = [
+    [
+      'chosen nodes to by label',
+      hostIn('node-1', 'node-3.lab'),
+      { mode: 'label', chosen: [], labels: 'rack=a' },
+    ],
+    [
+      'by label to chosen nodes',
+      { matchLabels: { rack: 'a' } },
+      { mode: 'chosen', chosen: ['node-2'], labels: '' },
+    ],
+    ['chosen nodes to all nodes', hostIn('node-1'), { mode: 'all', chosen: [], labels: '' }],
+    [
+      'by label to all nodes',
+      { matchLabels: { rack: 'a' } },
+      { mode: 'all', chosen: [], labels: '' },
+    ],
+    ['all nodes to chosen nodes', undefined, { mode: 'chosen', chosen: ['node-3'], labels: '' }],
+    [
+      'a kept selector to by label',
+      { matchLabels: { rack: 'a' }, ...hostIn('node-1') },
+      { mode: 'label', chosen: [], labels: 'rack=b' },
+    ],
+  ];
+  for (const [what, before, where] of cases) {
+    it(what, () => {
+      const { infos } = lab();
+      const bridge = bridgeWith(before);
+      const form = { ...bridgeFormOf(bridge, infos), where };
+      const spec = bridgeSpecOf(form, bridge.spec, infos);
+      const ops = buildNetworkPatch(bridge, spec, null);
+      expect(ops[0]).toEqual({ op: 'test', path: '/metadata/generation', value: 4 });
+      expect(applyOps(bridge, ops).spec).toEqual(spec);
+      if (where.mode === 'all') {
+        expect(spec.nodeSelector).toBeUndefined();
+      } else {
+        expect(Object.keys(spec.nodeSelector!)).toEqual([
+          where.mode === 'chosen' ? 'matchExpressions' : 'matchLabels',
+        ]);
+      }
+    });
+  }
+});
+
 describe('the network form', () => {
   it('starts from a purpose', () => {
     expect(presetForm('workload', 'br-data')).toMatchObject({

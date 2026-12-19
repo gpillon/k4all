@@ -23,6 +23,7 @@ import {
 } from '../model/fixtures';
 import { CILIUM_DEVICE_LINE, RISK_LINE, SAFE_LINE } from '../model/networkForms';
 import { CONFIRM_TIMEOUT_ANNOTATION, NodeNetworkStateObject } from '../model/networkTypes';
+import { applyOps } from '../model/patch';
 import { ClusterConfigObject } from '../model/types';
 import { AdvancedView } from './network/AdvancedTab';
 import { ConfirmBanner } from './network/ConfirmBanner';
@@ -588,6 +589,37 @@ describe('bridges', () => {
     expect(ops).toContainEqual(
       expect.objectContaining({ path: '/spec/nodeSelector', value: { matchLabels: { rack: 'a' } } })
     );
+  });
+
+  it('needs at least one chosen node, and drops the selector for All nodes', async () => {
+    const fx = networkLab();
+    const data = fx.bridges.find(b => b.metadata.name === 'br-data')!;
+    data.spec!.nodeSelector = {
+      matchExpressions: [
+        { key: 'kubernetes.io/hostname', operator: 'In', values: ['node-1', 'node-2'] },
+      ],
+    };
+    show(pageData(fx), 'bridges');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit bridge br-data' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Edit bridge br-data' }));
+    expect((dialog.getByRole('radio', { name: 'Chosen nodes' }) as HTMLInputElement).checked).toBe(
+      true
+    );
+    // An empty In is not a valid selector: no node chosen is refused.
+    fireEvent.click(dialog.getByRole('checkbox', { name: 'node-1 gets the bridge' }));
+    fireEvent.click(dialog.getByRole('checkbox', { name: 'node-2 gets the bridge' }));
+    expect(dialog.getByText('Choose at least one node, or choose All nodes.')).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: 'Review' }));
+    expect(api.patchNetworkObject).not.toHaveBeenCalled();
+    // All nodes: the JSON Patch takes the whole selector away.
+    fireEvent.click(dialog.getByRole('radio', { name: /All nodes/ }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Review' }));
+    await waitFor(() => expect(api.patchNetworkObject).toHaveBeenCalled());
+    const [resource, name, ops] = api.patchNetworkObject.mock.calls[0];
+    expect([resource, name]).toEqual(['networkbridges', 'br-data']);
+    const after = applyOps(data, ops);
+    expect(after.spec!.nodeSelector).toBeUndefined();
+    expect(after.spec!.uplink).toEqual(data.spec!.uplink);
   });
 
   it('shows a node selector it cannot edit as written, and keeps it', async () => {

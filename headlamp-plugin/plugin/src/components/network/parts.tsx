@@ -54,7 +54,7 @@ export function PhasePill(props: { view: PhaseView; title?: string }) {
 /** Where a rollout is, and nmstate's message for each node that failed. */
 export function RolloutNote(props: { rollout: Rollout; message?: string }) {
   const { rollout } = props;
-  if (rollout.total === 0 && !props.message) {
+  if (rollout.total === 0 && rollout.removing.length === 0 && !props.message) {
     return null;
   }
   return (
@@ -62,6 +62,11 @@ export function RolloutNote(props: { rollout: Rollout; message?: string }) {
       {rollout.applying.length > 0 && (
         <Typography variant="caption" color="text.secondary">
           {rollout.ready} of {rollout.total} nodes done · now {rollout.applying.join(', ')}
+        </Typography>
+      )}
+      {rollout.removing.length > 0 && (
+        <Typography variant="caption" color="text.secondary">
+          Being removed from {rollout.removing.join(', ')}: outside its nodes now
         </Typography>
       )}
       {rollout.failed.map(f => (
