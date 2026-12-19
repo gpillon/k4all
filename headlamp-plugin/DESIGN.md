@@ -725,10 +725,15 @@ inventory k4all-operator keeps in `NodeConfig.status.network` and
 
 | Kind | In the page | What the operator makes of it |
 |---|---|---|
-| `NetworkBridge` | a bridge: an Open vSwitch bridge on every node, with a NIC, a bond or nothing as uplink | one nmstate policy per node |
-| `ClusterNetwork` | a network: a VLAN (or the untagged network) on a bridge; node access (an address per node) and/or workload access | an interface per node, NetworkAttachmentDefinitions |
+| `NetworkBridge` | a bridge: an Open vSwitch bridge on every node or on the nodes its `nodeSelector` picks, with a NIC, a bond or nothing as uplink | one nmstate policy per node |
+| `ClusterNetwork` | a network: a VLAN (or the untagged network) on a bridge; node access (an address per node) and/or workload access (VMs and pods) | an interface per node, NetworkAttachmentDefinitions |
 | `NetworkTest` | a connectivity test, on a network or as a probe of a VLAN | pings between the nodes, results in status |
 | `FirewallRule` | ports opened on the nodes | firewalld rules where firewalld runs |
+
+The words are the glossary's (`GLOSSARY.md`, "The node network"): network
+bridge, uplink, cluster network, workload network (never "VM network": pods
+attach too), main interface and main address (the one the node reaches the
+cluster through), node address, free NIC.
 
 The header shows the cluster's CNI by name ("Pod network: Cilium",
 `status.activeCNI`, else `spec.networking.cni.type`). Nothing else on the
@@ -741,14 +746,19 @@ recommended path never involves it: a bridge on free NICs.
   (link, speed, MAC, the switch port LLDP reports) → bond (mode) → bridge →
   networks (VLAN, the node's address) → who uses it (the node itself, or
   "VMs and pods" with the attachment's name). Lines join them; a network
-  has the same colour on every node. The interface the node reaches the
-  cluster through carries a **MGMT** badge, wherever it is (a NIC, or the
-  bridge's port once the address moved). Free NICs are dashed and say
-  "Free"; their details offer **Make a bridge on this NIC** and a probe.
+  has the same colour on every node. The main interface carries a **MGMT**
+  badge, wherever it is (a NIC, or the bridge's port once the address
+  moved), and its address is drawn as "Main address". A bridge whose node
+  selector leaves a node out is not drawn there. Free NICs are dashed and
+  say "Free"; their details offer **Make a bridge on this NIC** and a
+  probe. Every box has a tooltip with its full name and detail (the bond
+  column is wide enough for "br-data-bond" and "LACP").
   Hovering or focusing a box lights up its path on the node and the same
   network on the other nodes; a click opens a side panel with the
   inventory's facts and the actions (edit, add a network, test, how to
-  attach). State is a colour and an icon and a word: Up, Down, Free,
+  attach); the panel opens below Headlamp's app bar (its top is measured,
+  `SidePanel` in `parts.tsx`), and its backdrop leaves the app bar alone.
+  State is a colour and an icon and a word: Up, Down, Free,
   Applying, Waiting for confirmation, Failed, Rolled back, Adopted. A node
   where firewalld runs has a shield. For many nodes: filter by name, "only
   nodes that need attention", compact rows, expand/collapse all; with more
@@ -760,24 +770,69 @@ recommended path never involves it: a bridge on free NICs.
   state and detail.
 - **Networks**: name, bridge, VLAN, subnet, roles, node access ("3/3
   nodes"), attachments, phase, with create, edit, delete, test and "how to
-  attach". A new network starts from what it is for (VM network, Storage
-  network, Storage replication, Live migration, Custom), which fills roles
-  and access. Static node addresses are typed per node or filled from a
-  start address (checked: inside the CIDR, no duplicates).
+  attach". A new network starts from what it is for (Workload network,
+  role `workload`, default name `workloads`; Storage network, Storage
+  replication, Live migration, Custom), which fills roles and access.
+  Static node addresses are typed per node, for the nodes the bridge is
+  on, or filled from a start address (checked: inside the CIDR, no
+  duplicates).
   With workload access and `features.ovsCni` off the dialog says so and
   links Settings → Features; the network can still be saved. After
   creation: the snippets to copy (KubeVirt `multus.networkName:
   default/<name>`, the pod annotation `k8s.v1.cni.cncf.io/networks`).
-- **Bridges**: name, uplink per node, MTU, whether it carries the node
-  address, networks, phase. The dialog's uplink choices, in this order:
-  **Choose NICs** (first, and the choice when a node has a free NIC: it
-  does not touch the nodes' main interface), **The node's main interface**
-  (for nodes with a single NIC; shows the risk line at once), **No uplink
-  (internal)**. NICs are picked in a table of NIC name by node (free, in
-  use by what, link, LLDP neighbour), for every node at once or per node
-  (`spec.nodes[]`); two or more make a bond, with one line per bond mode.
-  The legacy bridge of `features.ovsBridge` and bridges no NetworkBridge
-  describes are listed as **Adopted**, read only; networks can go on them.
+- **Bridges**: name, uplink per node (and "only on ..." when the node
+  selector does not pick every node), MTU, whether it carries the main
+  address, networks, phase. The dialog (`BridgeDialog.tsx`) has three
+  steps on one page:
+  1. **Where**: **All nodes** (default, no selector), **Chosen nodes**
+     (written as `matchExpressions: [{key: kubernetes.io/hostname,
+     operator: In, values}]` with each node's hostname label, its name when
+     it has none), or **By label** (`matchLabels`, typed as `key=value`,
+     with the labels some nodes have as suggestions and the nodes that
+     match shown live). A selector the form cannot show (other operators,
+     several expressions, a plain map from before the LabelSelector) is
+     shown as written, read only, with a link to the object in Headlamp;
+     it is kept unless another way is chosen. `NodeTargetPicker`
+     (`NodePicker.tsx`), shared with the firewall dialog;
+     `model/nodeSelection.ts`.
+  2. **Uplink**: **Choose NICs** (first, and the choice when a node has a
+     free NIC: it does not touch the nodes' main interface), **The node's
+     main interface** (for nodes with a single NIC; shows the risk line at
+     once), **No uplink (internal)**.
+  3. **On each node**, the mapping editor (`BridgeMap.tsx`,
+     `model/bridgeMap.ts`): one row per node (name, role, an in/out
+     checkbox with Chosen nodes), its NICs as ports in a line (name, MGMT,
+     speed or "no link", the use that locks it; MAC and LLDP neighbour in
+     the tooltip), and from the picked ones wires down to a line that runs
+     into a bond box (two or more NICs, with the bond mode) and on into the
+     bridge box. Ports are buttons with `aria-pressed` and an aria-label
+     with node, state and link. A NIC another bridge, bond, VLAN or address
+     uses is hatched with a lock and cannot be picked, the reason on hover;
+     the main interface cannot be picked as a NIC (the second uplink choice
+     is the way); a NIC without link can, with a warning mark and a dashed
+     wire. **Same NICs on every node** (default): a click picks the NIC of
+     that name on every selected node; a node that lacks it gets a dashed
+     ghost port and an error ("set the NICs per node, or take the node
+     out"). **Different per node**: a click changes that node only, each
+     row has "use these NICs on every node", and the spec gets
+     `spec.nodes[]` entries only for the nodes that differ from the NICs
+     most nodes have (an empty list is `uplink: {}`, no uplink there, a
+     warning). With more than six nodes: a filter, "only nodes with a
+     problem", a scrolling list. Per-node uplinks the editor does not edit
+     (`defaultRoute` on one node, any override when the common uplink is
+     not NICs) are shown as "set in the bridge's YAML" and kept; so are the
+     entries of nodes outside the selection, a bond's name, and a bond
+     mode nobody changed (bonds with different modes keep theirs until a
+     mode is chosen for all). The spec is minimal and round-trips:
+     `bridgeSpecOf(bridgeFormOf(b), b.spec)` is `b.spec`.
+
+  The review adds **On each node**: for every node, the uplink before and
+  after and what happens: gets the bridge, uplink changes (rebuilt),
+  unchanged, bridge removed (its NICs become free, and its networks leave
+  with it: the node addresses it loses are listed, with a warning item per
+  node), or not touched. The legacy bridge of `features.ovsBridge` and
+  bridges no NetworkBridge describes are listed as **Adopted**, read only;
+  networks can go on them.
 - **Interfaces**: the inventory as a table, filtered by node, type, "free
   NICs only".
 - **Tests**: run a NetworkTest on a network (its gateway is a target
@@ -786,7 +841,8 @@ recommended path never involves it: a bridge on free NICs.
   check. A test changes nothing, so it is created at once
   (`generateName`), without a review. The result is a node × node table
   (reachable, loss, round trip, MTU, the peer's MAC), the targets and the
-  operator's summary, filled in while the test runs; the newest twenty
+  operator's summary, filled in while the test runs; with a single node
+  the node × node table is left out and a line says so. The newest twenty
   tests are listed and can be deleted.
 - **Firewall** (shown when `firewallrules` is served): per node whether
   firewalld runs, its zones with interfaces and open services and ports
@@ -796,7 +852,9 @@ recommended path never involves it: a bridge on free NICs.
   port is open", and a rule there is *Not enforced*, in a neutral tone:
   not an error. Creating starts from presets (Ceph monitors, Ceph OSDs,
   NFS, iSCSI, Custom); the source is Anywhere, a ClusterNetwork (the rule
-  follows its CIDR) or CIDRs; nodes are all or by label. A rule with
+  follows its CIDR) or CIDRs; nodes are all, chosen (node chips with
+  `aria-pressed`) or by label, the same `NodeTargetPicker` and selector as
+  a bridge's. A rule with
   `app.kubernetes.io/managed-by` is shown as "made by cairn" and is read
   only: that console writes it again. Whether firewalld runs is
   `spec.networking.firewalld`, an install-time choice the page only shows.
@@ -811,11 +869,11 @@ spec, the payload), plus:
 
 - a **risk line** from the model (`bridgeRisk`, `networkRisk`): "This
   changes the interface the nodes use to reach the cluster" when the change
-  takes or releases the management interface of a node (a `defaultRoute`
-  uplink, a NIC that carries the node address, or an edit or MTU change of
-  a bridge that carries it), else "This does not touch the nodes' main
-  interface";
-- when the node address moves onto a bridge and the CNI is Cilium, one more
+  takes or releases the main interface of a node the bridge is on, before
+  or after (a `defaultRoute` uplink, a NIC that carries the main address,
+  or an edit or MTU change of a bridge that carries it), else "This does
+  not touch the nodes' main interface";
+- when the main address moves onto a bridge and the CNI is Cilium, one more
   line: "Cilium is told to use the bridge as its device; its agents restart
   once" (the operator does it). Never on the free-NIC path;
 - the three protections, in words: nmstate's own rollback when a node loses
@@ -1444,8 +1502,14 @@ plugin/
     networkTopology.ts              elements and edges of a node, highlight
                                     paths, equal layouts, box and line layout
     networkForms.ts                 bridge and network forms, validation, auto-fill
-                                    of addresses, risk, the patch with the confirm
-                                    timeout, confirm and undo, review texts
+                                    of addresses, risk, the plan node by node, the
+                                    patch with the confirm timeout, confirm and
+                                    undo, review texts
+    nodeSelection.ts                node selectors (LabelSelector): matching, the
+                                    All / Chosen / By label target of a form, the
+                                    selector it writes, labels as text
+    bridgeMap.ts                    the bridge dialog's map: a row per node, its
+                                    ports, problems, and the row's geometry
     networkTests.ts                 test form, node × node matrix, targets
     networkFirewall.ts              ports text, presets, rule form, rows, owners
   src/icons.ts                      offline registration of the mdi icons used
@@ -1462,7 +1526,10 @@ plugin/
                                     build it from fixtures), TopologyView,
                                     tables (Networks, Bridges, Interfaces),
                                     TestsTab, FirewallTab, AdvancedTab, the
-                                    dialogs, NetworkReview, ConfirmBanner
+                                    dialogs, BridgeMap (the NIC mapping
+                                    editor), NodePicker (where a bridge or a
+                                    rule goes), NetworkReview, ConfirmBanner,
+                                    parts (SidePanel below the app bar)
     settings/editorShell.tsx        the edit session, stale notice, unsaved bar
                                     every settings page shares
     virtualization/, nodes/, storage/  the k4all v2.7.0 pages and their sections
@@ -1583,6 +1650,19 @@ fallback with an older operator, the banner's countdown and its two
 writes, each dialog through its review to the request sent, viewers, the
 Firewall and Advanced tabs. Not done: the page in a real Headlamp against
 operator v0.8.0; the drawing has not been looked at in a browser.
+
+Node selection and the mapping editor add model tests for selectors (the
+four operators, a legacy plain map, kubectl-style text, label suggestions),
+the three ways a form says where and the selectors it keeps as written,
+the bridge spec round trip over every kind of spec (per-node entries,
+`uplink: {}`, kept `defaultRoute` overrides, bonds of one NIC, nodes
+outside the selection, unknown hostnames), same-or-per-node picking, the
+map's rows (locked, missing, no-link and main-interface ports, chosen
+rows) and geometry, the plan node by node and its review items; and
+rendering tests of the map (a locked NIC, a pick on every node, per node),
+chosen nodes and their review table, a node taken out losing its
+addresses, a selector kept as written, the firewall's node chips, the side
+panel below the app bar, and a one-node test result.
 
 ## 11. Later
 

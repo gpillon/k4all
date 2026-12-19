@@ -20,7 +20,7 @@ On a cluster restored from 1.x the Secret is `admin-user`. From v2.7.2,
 |---|---|
 | **Overview** | The k4all release, whether an upgrade is available or running, health, components, features, ingress, and each node with its release and upgrade phase. |
 | **Upgrades** | Move every node to a newer k4all release and follow it. |
-| **Network** (v2.8.0) | How every node is wired, the bridges and networks for VMs, storage and migrations, tests that the nodes really talk, and the ports open on the nodes. |
+| **Network** (v2.8.0) | How every node is wired, the bridges and networks for VMs and pods, storage and live migration, tests that the nodes really talk, and the ports open on the nodes. |
 | **Settings** | Features (Virtualization, Argo CD, OVS secondary networks), ingress (dedicated IP, default IngressClass, Ingresses still on the nginx class), Cilium options. Install-time settings are shown read-only, with the reason. From v2.7.0 it links the settings pages below and warns when Cilium's pod addresses overlap another network (`PodNetworkOverlap`). |
 | **Virtualization** (v2.7.0) | The Virtualization switch and emulation, the KubeVirt feature gates k4all turns on or off, where the VMs' persistent EFI/TPM state lives, Hangar's node agent (and from v2.7.2 its guest bridge), the metadata service. |
 | **Node settings** (v2.7.0) | Max pods, CPU manager, reserved CPUs, topology manager, hugepages, IOMMU, for every node; the plan before saving and the rollout after. |
@@ -430,11 +430,13 @@ only the ClusterConfig and the ReleaseManifest.
 **k4all > Network** (`/k4all/network`) shows how the nodes are wired and
 lets you add what a virtualizer calls virtual switches and port groups:
 
-- a **bridge** is a virtual switch on every node (Open vSwitch). Its uplink
-  is a NIC, a bond of NICs, or nothing;
+- a **bridge** is a virtual switch (Open vSwitch) on every node, or on the
+  nodes you choose. Its **uplink** is a NIC, a bond of NICs, or nothing;
 - a **network** is a VLAN, or the untagged network, on a bridge. Nodes can
   have an address on it (storage, live migration), and VMs and pods can
-  attach to it.
+  attach to it: a network for VMs and pods is a **workload network**.
+
+The words are explained in the [glossary](../GLOSSARY.md#the-node-network).
 
 It needs k4all-operator v0.8.0 (k4all v2.8.0). With an older operator the
 page says so and still shows the topology and the interfaces, read only.
@@ -447,13 +449,15 @@ Each node is a row. From left to right: its NICs (link, speed, the switch
 and port it is plugged into when the switch announces it), a bond if there
 is one, the bridge, the networks on it, and who uses each network: the
 node itself, with its address, or "VMs and pods". The interface the node
-reaches the cluster through is marked **MGMT**. A NIC nothing uses is
-dashed and says **Free**.
+reaches the cluster through (its main interface) is marked **MGMT**, and
+its address is shown as the **Main address**. A NIC nothing uses is dashed
+and says **Free**. A bridge that is not for a node is not drawn on it.
 
 Point at a box to light up its path and the same network on the other
 nodes. Click it for the details (MAC, MTU, addresses, switch port) and for
 what you can do there: make a bridge on a free NIC, add a network to a
-bridge, edit, test. With many nodes use the filter, "Only nodes that need
+bridge, edit, test. The details open in a panel on the right, below the
+top bar. With many nodes use the filter, "Only nodes that need
 attention", **Compact**, and expand or collapse all; nodes wired like an
 earlier one start collapsed.
 
@@ -464,18 +468,44 @@ in the topology.
 
 1. Name it (at most 15 characters: it is also the interface name on the
    nodes).
-2. Choose the uplink:
+2. **Where**: which nodes get the bridge.
+   - **All nodes** (the default): every node, and the nodes that join
+     later.
+   - **Chosen nodes**: tick the nodes in the map below. A node that joins
+     later does not get the bridge.
+   - **By label**: for nodes you label yourself, such as `rack=a`. The
+     dialog suggests the labels some nodes have and shows which nodes match
+     now; nodes that get the label later get the bridge too.
+
+   A bridge whose node selector was written by hand in a way the dialog
+   cannot show keeps it: the dialog shows it as written, read only, with a
+   link to edit the YAML.
+3. **Uplink**:
    - **Choose NICs** is the recommended way when the nodes have a free
-     NIC. Tick the NICs in the table; it shows for every node whether the
-     NIC is free, has link, and which switch port it is on. If the nodes
-     use different NICs, turn on "Different NICs per node". Two or more
-     NICs make a bond; each bond mode has a line that says what it needs
-     from the switch.
+     NIC.
    - **The node's main interface** is for nodes with a single NIC. The
      node keeps its address, which moves onto the bridge. This is the
      risky choice: read "Safe changes" below.
    - **No uplink (internal)**: a network inside each node.
-3. **Review**, then **Apply changes**.
+4. **On each node**: a map with a row per node and its NICs. Click a NIC to
+   use it; lines show the picked NICs going into a bond (two or more NICs,
+   with the bond mode) and into the bridge.
+   - A NIC that is in use (in another bridge or bond, with an address, or
+     the node's main interface) has a lock and cannot be picked; point at
+     it to see why. A NIC without link can be picked, with a warning.
+   - **Same NICs on every node** (the default): clicking a NIC picks the
+     NIC of that name on every node. A node that has no NIC of that name
+     is marked in red: set the NICs per node, or take it out of the
+     bridge.
+   - **Different per node**: a click changes that node only, and each row
+     can copy its NICs to every node. Only the nodes that differ are
+     written in the bridge.
+   - With many nodes, filter by name or show only the nodes with a
+     problem.
+5. **Review**, then **Apply changes**. The review lists every node: gets
+   the bridge, uplink changes, unchanged, bridge removed, or not touched.
+   When an edit takes the bridge off a node, its networks leave that node
+   too, and the review warns which node addresses it loses.
 
 Bridges k4all did not make (the one of *OVS bridge on every node* in
 Settings → Features, or one made by hand) are listed as **Adopted**. The
@@ -483,14 +513,16 @@ page does not change them, but networks can go on them.
 
 ### Make a network
 
-**Networks → New network** starts from what the network is for: VM
-network, Storage network, Storage replication, Live migration, or Custom.
-That sets its roles and who gets access; you can change everything.
+**Networks → New network** starts from what the network is for:
+**Workload network** (VMs and pods attach to it; named `workloads` unless
+you change it), Storage network, Storage replication, Live migration, or
+Custom. That sets its roles and who gets access; you can change
+everything.
 
 - **Bridge** and **VLAN** (empty: untagged), optional MTU, subnet and
   gateway. The gateway is never used as a node's default route.
-- **Node access**: none, **Static addresses** (type one per node, or give a
-  start address and press **Fill**), or **DHCP**.
+- **Node access**: none, **Static addresses** (type one per node the
+  bridge is on, or give a start address and press **Fill**), or **DHCP**.
 - **VMs and pods can attach**: makes an attachment named after the
   network, in `default` (usable from every namespace) or in the namespaces
   you list. It needs *OVS secondary networks* in Settings → Features; the
@@ -502,16 +534,16 @@ what to paste. The same is behind the `{ }` button of its row:
 ```yaml
 # KubeVirt VirtualMachine
 networks:
-  - name: vm
+  - name: workloads
     multus:
-      networkName: default/vm
+      networkName: default/workloads
 ```
 
 ```yaml
 # Pod
 metadata:
   annotations:
-    k8s.v1.cni.cncf.io/networks: default/vm
+    k8s.v1.cni.cncf.io/networks: default/workloads
 ```
 
 ### Safe changes
@@ -537,7 +569,7 @@ on the Network page (and a line on the Overview) counts down and asks.
 
 For a change of the main interface the confirmation cannot be turned off.
 For the others it is on, and you can turn it off or pick another time. On
-a cluster with Cilium, moving the node address onto a bridge also restarts
+a cluster with Cilium, moving the main address onto a bridge also restarts
 Cilium's agents once; the review says so.
 
 While a change is applied the tables show which nodes are done, and for a
@@ -556,7 +588,8 @@ jumbo frames pass whole.
 
 The result is a table of who reached whom, with loss, round-trip time,
 the MTU result and the MAC address that answered, then the targets and a
-summary in words. A test leaves nothing on the nodes. There is a test
+summary in words. A test with a single node has no one to ping but its
+targets, so it shows only those. A test leaves nothing on the nodes. There is a test
 button on every network and bridge too.
 
 ### Firewall
@@ -571,7 +604,8 @@ Ceph on the host network or an NFS server.
   nothing to do there, and that is not an error.
 - **Open ports** makes a rule: ports (presets for Ceph monitors, Ceph
   OSDs, NFS and iSCSI), who may connect (anywhere, a network of the
-  Networks tab, or subnets), and which nodes (all, or by label).
+  Networks tab, or subnets), and which nodes (all, chosen ones, or by
+  label).
 - k4all only opens ports here; it never closes one. Deleting a rule stops
   k4all opening its ports; a port something else opens stays open.
 - Rules made by a console (for example "made by cairn") are shown so you
