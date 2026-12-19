@@ -221,6 +221,24 @@ check_file_contains "$FSTRIM_DROPIN" \
     "the fstrim drop-in trims every mounted filesystem"
 check "systemctl cat fstrim.service shows the k4all drop-in" \
     "systemctl cat fstrim.service | grep -qxF '# $FSTRIM_DROPIN'"
+# The QEMU guest agent of nodes that run as VMs, without guest-exec: udev
+# starts it on the agent's virtio port, the drop-in blocks the calls that
+# would let the hypervisor run commands on the node.
+QGA_DROPIN=/usr/lib/systemd/system/qemu-guest-agent.service.d/10-k4all.conf
+check "qemu-guest-agent is installed" "rpm -q qemu-guest-agent"
+QGA_BLOCKS="^Environment=QEMU_GA_ARGS=--block-rpcs=\\(.*,\\)\\?"
+for rpc in guest-exec guest-file-write guest-ssh-add-authorized-keys; do
+    check_file_contains "$QGA_DROPIN" "$QGA_BLOCKS$rpc\\(,.*\\)\\?\$" \
+        "the guest agent drop-in blocks $rpc"
+done
+# Cloud providers reset a VM's password through the agent.
+check "the guest agent drop-in leaves guest-set-user-password allowed" \
+    "! grep -q 'guest-set-user-password' '$QGA_DROPIN'"
+check "systemctl cat qemu-guest-agent.service shows the k4all drop-in" \
+    "systemctl cat qemu-guest-agent.service | grep -qxF '# $QGA_DROPIN'"
+check "the guest agent's sysconfig leaves QEMU_GA_ARGS to the drop-in" \
+    "! grep -q '^QEMU_GA_ARGS=' /etc/sysconfig/qemu-ga"
+
 state="$(unit_state fstrim.timer)"
 if [ "$state" = "enabled" ]; then
     pass "fstrim.timer is enabled"
