@@ -685,6 +685,12 @@ def _plain(version):
 # Removed), because its uninstall would break what runs on it: KubeVirt while
 # VMs exist. The component stays Installed at the version it runs.
 UNINSTALL_REFUSED = "uninstall refused: "
+# The reasons k4all-operator gives the ReleaseManifest's Ready condition at the
+# end of a reconcile, once it looked at every component (setReadySummary). The
+# others, like UpgradeInProgress or MigrationFailed, come before that.
+RECONCILE_ENDED_REASONS = (
+    "AllComponentsReconciled", "ComponentsFailed", "ComponentsUninstalling",
+    "ComponentsUpgrading", "UninstallRefused")
 
 
 def uninstall_refusals(cr):
@@ -743,6 +749,35 @@ def components_settled(cr):
                 and cond.get("reason") == "UpgradeInProgress":
             waiting.append("(operator paused: %s)" % cond.get("message", ""))
     return (not failed and not waiting), failed, waiting
+
+
+def generation_of(cr):
+    """The generation of an object's spec, None when it has none."""
+    return ((cr or {}).get("metadata") or {}).get("generation")
+
+
+def component_checked(cr, name, replaced_generation):
+    """True when the new operator ended a reconcile of the ReleaseManifest as
+    it is now and left ``name`` Installed: what it had to apply for it, it
+    applied. ``replaced_generation`` is the last generation the operator it
+    replaced may have reconciled: up to there the answer may be that one's.
+
+    A Ready reason this tool does not know is no answer. Not for a component
+    whose hook reads the cluster for its values (ClusterInputs in
+    k4all-operator; Cilium's does not): when that read fails, the operator
+    leaves it Installed without comparing it."""
+    generation = generation_of(cr)
+    if generation is None or replaced_generation is None \
+            or generation <= replaced_generation:
+        return False
+    status = cr.get("status") or {}
+    if ((status.get("components") or {}).get(name) or {}).get(
+            "state") != "Installed":
+        return False
+    return any(cond.get("type") == "Ready"
+               and cond.get("observedGeneration") == generation
+               and cond.get("reason") in RECONCILE_ENDED_REASONS
+               for cond in status.get("conditions") or [])
 
 
 # =========================================================================
@@ -3144,6 +3179,11 @@ class Upgrader:
         self.cfg = cfg
         self.graph_loader = graph_loader or (lambda: load_best_graph(host, cfg))
         self._name = None
+        # The ReleaseManifest's generation once the operator a manifest sync
+        # brought was rolled out: the operator it replaced may have reconciled
+        # up to here, a later one is the new operator's (component_checked).
+        # As the two steps do, this relies on _wait_operator's rollout.
+        self._replaced_generation = None
 
     # --- helpers ---------------------------------------------------------
     def _role(self):
@@ -4421,7 +4461,10 @@ class Upgrader:
         The operator is paused during the hop and re-applies Cilium only once
         the sync is done, after the components already look settled: when the
         sync brought another k4all-operator, wait (5 minutes at most) until it
-        re-applied Cilium (its appliedHash moved) or cilium-config changed.
+        re-applied Cilium (its appliedHash moved), cilium-config changed, or
+        it ended a reconcile that left Cilium as it was (component_checked,
+        #273). An Unmanaged k4all-operator is not waited for: whoever runs it
+        by hand decides its version.
         Best effort: a problem is logged, never a HOLD."""
         host = self.host
         kc = self._kubeconfig()
@@ -4435,19 +4478,41 @@ class Upgrader:
             return ((((rm or {}).get("status") or {}).get("components") or {})
                     .get("cilium") or {}).get("appliedHash")
 
-        after = self._cilium_config(kc)
-        rm = self._release_manifest(kc)
+        def look():
+            """(ReleaseManifest, cilium-config), read in this order: the
+            operator writes its status after cilium-config, so the config
+            read here is at least the one the status stands for."""
+            rm = self._release_manifest(kc)
+            return rm, self._cilium_config(kc)
+
+        def answered():
+            """The new operator looked at Cilium, or already changed it. A
+            read that failed is no answer."""
+            return rm is not None and after is not None and (
+                after != before or applied(rm) != applied(before_rm) or
+                component_checked(rm, "cilium", self._replaced_generation))
+
+        rm, after = look()
+        operator = comp(rm, OPERATOR_COMPONENT)
+        version = operator.get("version")
         new_operator = (before_rm is not None and rm is not None and
-                        comp(before_rm, "k4all-operator").get("version")
-                        != comp(rm, "k4all-operator").get("version"))
-        if new_operator and after == before:
+                        operator.get("management") != "Unmanaged" and
+                        comp(before_rm, OPERATOR_COMPONENT).get("version")
+                        != version)
+        if new_operator and not answered():
+            host.log("cilium: waiting until %s %s has checked Cilium (5 "
+                     "minutes at most)" % (OPERATOR_COMPONENT, version))
             deadline = host.now() + datetime.timedelta(minutes=5)
-            while after == before and applied(rm) == applied(before_rm):
+            while not answered():
                 if host.now() >= deadline:
+                    host.log("cilium: %s %s did not say in 5 minutes that it "
+                             "checked Cilium, going on; if it changes "
+                             "cilium-config later, restart this node's Cilium "
+                             "agent, then Multus where it runs"
+                             % (OPERATOR_COMPONENT, version))
                     break
                 host.sleep(10)
-                after = self._cilium_config(kc)
-                rm = self._release_manifest(kc)
+                rm, after = look()
         if not after or after == before:
             return
         if not self._restart_local_pods(kc, CILIUM_AGENT_SELECTOR):
@@ -4910,6 +4975,7 @@ class Upgrader:
                      "the manifest" % want)
         if want:
             self._wait_operator(kc, want)
+            self._replaced_generation = generation_of(self._release_manifest(kc))
         host.log("ReleaseManifest sync 2/2: components")
         self._apply(kc, merged)
         return self._wait_components(kc, state)

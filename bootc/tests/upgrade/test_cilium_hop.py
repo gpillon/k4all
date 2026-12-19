@@ -10,6 +10,7 @@ restarts its agent (and Multus) when cilium-config changed.
 import json
 
 import pytest
+import yaml
 
 from conftest import FakeHost, Proc, ku
 
@@ -227,3 +228,197 @@ def test_the_same_operator_is_not_waited_for(make):
     start = host.now()
     upgrader(host)._cilium_after_sync(dict(host.cilium_data), before_rm)
     assert host.now() == start and host.deleted == []
+
+
+# --- a new operator with nothing to change for Cilium (#273) -------------------
+class SyncHost(CiliumHost):
+    """CiliumHost whose ReleaseManifest has a generation, as the API server
+    numbers it, and an operator that ends a reconcile of the components as
+    k4all-operator does: with a Ready condition for the generation it read."""
+
+    def __init__(self, root, **kw):
+        super().__init__(root, **kw)
+        self.component_status = {"cilium": {"appliedHash": "h1"}}
+        self.release_manifest = manifest_with("v0.7.3", "v0.3.0")
+        self.release_manifest["metadata"]["generation"] = 25
+        self._refresh_status()
+        self.end_reconcile()
+        self.reconciles = True      # False: the operator has not looked yet
+        self.ready_reason = "AllComponentsReconciled"
+        self.ready_generation = None    # None: the current one
+
+    def _kubectl(self, args, input_text, kubeconfig=""):
+        before = json.dumps(self.release_manifest["spec"], sort_keys=True)
+        conditions = self.release_manifest["status"]["conditions"]
+        got = super()._kubectl(args, input_text, kubeconfig)
+        self.release_manifest["status"]["conditions"] = conditions
+        if json.dumps(self.release_manifest["spec"], sort_keys=True) != before:
+            self.release_manifest["metadata"]["generation"] += 1
+            if self.reconciles:
+                self.end_reconcile(self.ready_reason, self.ready_generation)
+        return got
+
+    def end_reconcile(self, reason="AllComponentsReconciled", generation=None):
+        self.release_manifest["status"]["conditions"] = [{
+            "type": "Ready", "reason": reason,
+            "status": "True" if reason == "AllComponentsReconciled" else "False",
+            "observedGeneration": generation or
+            self.release_manifest["metadata"]["generation"]}]
+
+    def reapply_cilium(self):
+        """The operator renders Cilium again, then writes the status."""
+        self.cilium_data["bpf-lb-sock-hostns-only"] = "true"
+        self.release_manifest["status"]["components"]["cilium"]["appliedHash"] = "h2"
+        self.end_reconcile()
+
+    def after_sleep(self, number, act):
+        """Run ``act`` at the end of the tool's sleep ``number``."""
+        real_sleep = self.sleep
+
+        def sleep(seconds):
+            real_sleep(seconds)
+            if len(self.sleeps) == number:
+                act()
+        self.sleep = sleep
+
+
+def manifest_with(operator, hangar):
+    return {"apiVersion": "k4all.magesgate.com/v1alpha1", "kind": "ReleaseManifest",
+            "metadata": {"name": "k4all"},
+            "spec": {"components": {
+                "cilium": {"type": "helm", "version": "1.20.5"},
+                "hangar": {"type": "manifest", "version": hangar},
+                "k4all-operator": {"type": "manifest", "version": operator}}}}
+
+
+@pytest.fixture
+def sync_host(tmp_path):
+    return SyncHost(tmp_path / "root")
+
+
+def run_sync(host, hangar="v0.3.1", components_wait=True):
+    """The SYNC phase with an image that brings k4all-operator v0.7.4; the
+    seconds it waited. ``components_wait`` False: the components looked
+    settled from their old states."""
+    host.write(ku.IMAGE_RELEASE_MANIFEST,
+               yaml.safe_dump(manifest_with("v0.7.4", hangar)))
+    up = upgrader(host)
+    if not components_wait:
+        up._wait_components = lambda kc, state: []
+    start = host.now()
+    up.sync({"hop": {"syncManifest": True}})
+    return (host.now() - start).total_seconds()
+
+
+def cilium_log(host):
+    return [line for line in host.logs if line.startswith("cilium: ")]
+
+
+def test_a_new_operator_that_leaves_cilium_alone_is_not_waited_for(sync_host):
+    assert run_sync(sync_host) == 0
+    assert sync_host.deleted == [] and cilium_log(sync_host) == []
+
+
+def test_the_wait_ends_with_the_reconcile_that_leaves_cilium_alone(sync_host):
+    sync_host.reconciles = False
+    sync_host.after_sleep(3, sync_host.end_reconcile)
+    assert run_sync(sync_host) == 30
+    assert sync_host.deleted == []
+
+
+def test_a_reconcile_the_replaced_operator_may_have_ended_is_no_answer(sync_host):
+    """The second step changes nothing: the operator the manifest sync
+    replaced read this generation too, when it installed the new one."""
+    assert run_sync(sync_host, hangar="v0.3.0") == 300
+
+
+@pytest.mark.parametrize("reason", [
+    "ComponentsFailed", "ComponentsUninstalling", "ComponentsUpgrading",
+    "UninstallRefused"])
+def test_what_other_components_wait_for_does_not_matter(sync_host, reason):
+    sync_host.ready_reason = reason
+    assert run_sync(sync_host, components_wait=False) == 0
+
+
+@pytest.mark.parametrize("reason,generation,cilium", [
+    ("AllComponentsReconciled", 25, "Installed"),   # the manifest before
+    ("UpgradeInProgress", None, "Installed"),       # no component looked at
+    ("MigrationFailed", None, "Installed"),
+    ("SomeLaterReason", None, "Installed"),
+    ("ComponentsUpgrading", None, "Pending"),       # Helm busy: it comes back
+    ("UninstallRefused", None, "Pending"),
+    ("ComponentsFailed", None, "Failed"),
+])
+def test_a_ready_condition_that_proves_no_check_of_cilium_is_no_answer(
+        sync_host, reason, generation, cilium):
+    sync_host.ready_reason, sync_host.ready_generation = reason, generation
+    sync_host.component_status["cilium"]["state"] = cilium
+    assert run_sync(sync_host, components_wait=False) == 300
+
+
+def test_cilium_reapplied_after_the_components_looked_settled_restarts(sync_host):
+    sync_host.reconciles = False
+    sync_host.after_sleep(3, sync_host.reapply_cilium)
+    assert run_sync(sync_host) == 30
+    assert sync_host.deleted == ["k8s-app=cilium", "name=multus"]
+
+
+@pytest.mark.parametrize("read", ["configmap", "releasemanifest"])
+@pytest.mark.parametrize("sleeps", [0, 1])
+def test_a_reconcile_that_ends_between_two_reads_is_not_missed(
+        sync_host, monkeypatch, read, sleeps):
+    """The operator re-applies Cilium right after the tool read one of the
+    two objects: the first time it looks, or while it waits."""
+    host = sync_host
+    host.reconciles = False
+    real_kubectl = host._kubectl
+    done = []
+
+    def kubectl(args, input_text, kubeconfig=""):
+        got = real_kubectl(args, input_text, kubeconfig)
+        if "components reconciled" in host.logs and len(host.sleeps) == sleeps \
+                and not done and "get" in args and read in args:
+            done.append(True)
+            host.reapply_cilium()
+        return got
+    monkeypatch.setattr(host, "_kubectl", kubectl)
+    run_sync(host)
+    assert done and host.deleted == ["k8s-app=cilium", "name=multus"]
+
+
+@pytest.mark.parametrize("unread", ["configmap", "releasemanifest"])
+def test_a_failed_read_does_not_end_the_wait(sync_host, monkeypatch, unread):
+    """The API server does not answer once while the tool waits; the operator
+    re-applies Cilium later."""
+    host = sync_host
+    host.reconciles = False
+    real_kubectl = host._kubectl
+
+    def kubectl(args, input_text, kubeconfig=""):
+        if len(host.sleeps) == 1 and "get" in args and unread in args:
+            return Proc(returncode=1, stderr="The connection to the server was refused")
+        return real_kubectl(args, input_text, kubeconfig)
+    monkeypatch.setattr(host, "_kubectl", kubectl)
+    host.after_sleep(3, host.reapply_cilium)
+    assert run_sync(host) == 30
+    assert host.deleted == ["k8s-app=cilium", "name=multus"]
+
+
+def test_an_operator_run_by_hand_is_not_waited_for(sync_host):
+    """k4all-operator Unmanaged: the manifest names another version, but
+    nobody installs it."""
+    comps = sync_host.release_manifest["spec"]["components"]
+    comps["k4all-operator"]["management"] = "Unmanaged"
+    assert run_sync(sync_host) == 0
+    assert cilium_log(sync_host) == []
+
+
+def test_the_log_says_what_the_hop_waits_for_and_when_it_gave_up(sync_host):
+    sync_host.reconciles = False
+    assert run_sync(sync_host) == 300
+    assert cilium_log(sync_host) == [
+        "cilium: waiting until k4all-operator v0.7.4 has checked Cilium "
+        "(5 minutes at most)",
+        "cilium: k4all-operator v0.7.4 did not say in 5 minutes that it "
+        "checked Cilium, going on; if it changes cilium-config later, restart "
+        "this node's Cilium agent, then Multus where it runs"]

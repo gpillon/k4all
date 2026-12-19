@@ -267,7 +267,12 @@ Don't unmask it.
    sync, the bootstrap node of a cluster with more than one node gives a
    Cilium with kube-proxy replacement the API server's endpoint
    (`KUBERNETES_SERVICE_HOST`, `_PORT`) when its agents have none, so the
-   workers find the API server again after its reboot (#172).
+   workers find the API server again after its reboot (#172). After a manifest
+   sync that brought another k4all-operator, the bootstrap node of a cluster
+   with Cilium Managed waits until that operator has checked Cilium, 5
+   minutes at most, and restarts its Cilium agent if `cilium-config` changed.
+   The log says when it waits. Up to v2.7.6 it waited the whole 5 minutes, with nothing in
+   the log, when the release left Cilium as it was (#273).
 8. **Commit.** The annotation is removed and the next hop starts.
 
 The state of the upgrade is in `/var/lib/k4all/upgrade/state.json`.
