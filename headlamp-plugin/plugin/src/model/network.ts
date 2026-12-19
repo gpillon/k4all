@@ -23,6 +23,7 @@ import {
   NmstateInterface,
   NodeNetworkStateObject,
 } from './networkTypes';
+import { isEverySelector, NodeInfo, selectedNodes, whereText } from './nodeSelection';
 import { InterfaceNeighbor, NodeConfigObject, NodeInterface, NodeLike } from './types';
 
 // ------------------------------------------------------------- inventory
@@ -551,10 +552,36 @@ export interface BridgeRow {
   carriesNodeAddress: string[];
   /** The nodes the bridge is on. */
   nodes: string[];
+  /** Where its node selector puts it, when not on every node: "node-1, node-2", "nodes with rack=a". */
+  where?: string;
   networks: string[];
   view: PhaseView;
   rollout: Rollout;
   message?: string;
+}
+
+/**
+ * The nodes a bridge is on, or will be: those its node selector selects
+ * for a NetworkBridge; those that have it for a bridge k4all adopted.
+ */
+export function nodesOfBridge(
+  name: string,
+  bridges: NetworkBridgeObject[],
+  inventory: NodeInventory[],
+  nodeInfos: NodeInfo[]
+): string[] {
+  const obj = bridges.find(b => b.metadata.name === name);
+  if (obj) {
+    return selectedNodes(obj.spec?.nodeSelector, nodeInfos);
+  }
+  const found = inventory
+    .filter(inv =>
+      inv.interfaces.some(
+        i => i.name === name && (i.type === 'ovs-bridge' || i.type === 'linux-bridge')
+      )
+    )
+    .map(inv => inv.node);
+  return found.length > 0 ? found : nodeInfos.map(i => i.name);
 }
 
 /** The bridge holds the interface the node reaches the cluster through. */
@@ -589,7 +616,8 @@ export function bridgeUplinkOnNode(
 export function bridgeRows(
   bridges: NetworkBridgeObject[],
   networks: ClusterNetworkObject[],
-  inventory: NodeInventory[]
+  inventory: NodeInventory[],
+  nodeInfos: NodeInfo[] = []
 ): BridgeRow[] {
   const networksOn = (name: string) =>
     networks
@@ -626,6 +654,9 @@ export function bridgeRows(
         mtu: b.spec?.mtu,
         carriesNodeAddress: [...carries].sort(),
         nodes: [...onNodes].sort(),
+        where: isEverySelector(b.spec?.nodeSelector)
+          ? undefined
+          : whereText(b.spec?.nodeSelector, nodeInfos),
         networks: networksOn(name),
         view: phaseView(b.status?.phase, b.status?.confirmation),
         rollout: rolloutOf(statusNodes),

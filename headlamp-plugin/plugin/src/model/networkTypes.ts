@@ -51,7 +51,36 @@ export type NetworkPhase =
   | 'Skipped'
   | 'Adopted';
 
-export const KNOWN_ROLES = ['vm', 'storage', 'storage-replication', 'migration', 'backup'] as const;
+/** The roles consoles look networks up by. workload: VMs and pods attach to it (a workload network). */
+export const KNOWN_ROLES = [
+  'workload',
+  'storage',
+  'storage-replication',
+  'migration',
+  'backup',
+] as const;
+
+// ------------------------------------------------------------ node selector
+
+/** The label every node has with its hostname: "chosen nodes" select on it. */
+export const HOSTNAME_LABEL = 'kubernetes.io/hostname';
+
+export type SelectorOperator = 'In' | 'NotIn' | 'Exists' | 'DoesNotExist';
+
+export interface LabelSelectorRequirement {
+  key: string;
+  operator: SelectorOperator | string;
+  values?: string[];
+}
+
+/**
+ * A Kubernetes LabelSelector over the Node objects: matchLabels and
+ * matchExpressions must all hold. Absent or empty: every node.
+ */
+export interface LabelSelector {
+  matchLabels?: Record<string, string>;
+  matchExpressions?: LabelSelectorRequirement[];
+}
 
 export const BOND_MODES = [
   'active-backup',
@@ -82,7 +111,8 @@ export interface BridgeNodeUplink {
 
 export interface NetworkBridgeSpec {
   description?: string;
-  nodeSelector?: Record<string, string>;
+  /** The nodes that get the bridge. Absent or empty: every node. */
+  nodeSelector?: LabelSelector;
   uplink?: BridgeUplink;
   nodes?: BridgeNodeUplink[];
   mtu?: number;
@@ -255,8 +285,8 @@ export interface FirewallPort {
 
 export interface FirewallRuleSpec {
   description?: string;
-  /** Absent: every node. */
-  nodeSelector?: Record<string, string>;
+  /** The nodes the ports open on. Absent or empty: every node. */
+  nodeSelector?: LabelSelector;
   ports: FirewallPort[];
   /** CIDRs; absent: from anywhere. */
   sources?: string[];

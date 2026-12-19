@@ -24,6 +24,7 @@ import {
   Typography,
 } from '@mui/material';
 import React from 'react';
+import { useHistory } from 'react-router-dom';
 import {
   describeFirewallChange,
   FIREWALL_PRESETS,
@@ -36,7 +37,9 @@ import {
 } from '../../model/networkFirewall';
 import { FirewallRuleObject } from '../../model/networkTypes';
 import { hasErrors } from '../../model/validation';
+import { clusterURL } from '../common/nav';
 import { ChangeRequest } from './NetworkReview';
+import { NodeTargetPicker } from './NodePicker';
 import { NetworkPageData } from './pageData';
 import { fieldError, FieldNotes } from './parts';
 
@@ -48,8 +51,9 @@ export function FirewallDialog(props: {
 }) {
   const { data, rule } = props;
   const editing = rule?.metadata.name;
+  const history = useHistory();
   const [form, setForm] = React.useState<FirewallForm>(() =>
-    rule ? firewallFormOf(rule) : newFirewallForm()
+    rule ? firewallFormOf(rule, data.nodeInfos) : newFirewallForm()
   );
   const [touched, setTouched] = React.useState(false);
   const [preset, setPreset] = React.useState<string | null>(null);
@@ -57,6 +61,7 @@ export function FirewallDialog(props: {
     rules: data.firewallRules.map(r => r.metadata.name),
     networks: data.networks,
     editing,
+    nodes: data.nodeInfos,
   });
   const show = (field: string) => (touched || editing ? fieldError(issues, field) : undefined);
   const set = (patch: Partial<FirewallForm>) => setForm({ ...form, ...patch });
@@ -67,14 +72,14 @@ export function FirewallDialog(props: {
     if (hasErrors(issues)) {
       return;
     }
-    const spec = firewallSpecOf(form);
+    const spec = firewallSpecOf(form, data.nodeInfos, rule?.spec);
     props.onReview({
       resource: 'firewallrules',
       name: form.name,
       base: rule ?? null,
       spec,
       title: `${editing ? 'Change' : 'Create'} firewall rule ${form.name}`,
-      items: describeFirewallChange(form.name, rule?.spec, spec, data.networks),
+      items: describeFirewallChange(form.name, rule?.spec, spec, data.networks, data.nodeInfos),
       warnings: issues.filter(i => i.severity === 'warning'),
     });
   };
@@ -189,35 +194,30 @@ export function FirewallDialog(props: {
               <FieldNotes issues={issues} field="sources" />
             </Box>
           </Box>
-          <Box>
-            <Typography sx={{ fontWeight: 600 }} id="k4all-firewall-nodes">
-              Nodes
-            </Typography>
-            <RadioGroup
-              row
-              aria-labelledby="k4all-firewall-nodes"
-              value={form.nodeMode}
-              onChange={e => set({ nodeMode: e.target.value as FirewallForm['nodeMode'] })}
-            >
-              <FormControlLabel value="all" control={<Radio />} label="Every node" />
-              <FormControlLabel value="label" control={<Radio />} label="Nodes with a label" />
-            </RadioGroup>
-            {form.nodeMode === 'label' && (
-              <TextField
-                fullWidth
-                sx={{ mt: 1 }}
-                label="Node labels"
-                value={form.selector}
-                onChange={e => set({ selector: e.target.value })}
-                error={!!show('selector')}
-                helperText={
-                  show('selector') ??
-                  'key=value, separated by commas. node-role.kubernetes.io/control-plane for the control planes.'
-                }
-                inputProps={{ spellCheck: false }}
-              />
-            )}
-          </Box>
+          <NodeTargetPicker
+            title="Nodes"
+            target={form.where}
+            nodes={data.nodeInfos}
+            roles={data.roles}
+            what="rule"
+            chips
+            issues={issues}
+            showErrors={touched || !!editing}
+            yaml={
+              editing
+                ? {
+                    label: 'Open the rule in Headlamp',
+                    onOpen: () =>
+                      history.push(
+                        clusterURL(
+                          `/customresources/firewallrules.k4all.magesgate.com/-/${editing}`
+                        )
+                      ),
+                  }
+                : undefined
+            }
+            onChange={where => set({ where })}
+          />
           <TextField
             label="Description"
             value={form.description}

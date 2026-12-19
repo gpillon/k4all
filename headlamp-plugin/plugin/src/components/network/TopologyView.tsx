@@ -182,7 +182,7 @@ function ElementBox(props: {
             {e.management && e.kind !== 'use' && (
               <Box
                 component="span"
-                title="Management: the node reaches the cluster through it"
+                title="The main interface: the node's main address is on it"
                 sx={{
                   flexShrink: 0,
                   px: 0.5,
@@ -547,8 +547,8 @@ export function TopologyView(props: { data: NetworkPageData; actions: NetworkAct
   const { data, actions } = props;
   const theme = useTheme();
   const topologies = React.useMemo(
-    () => buildTopology(data.inventory, data.bridges, data.networks),
-    [data.inventory, data.bridges, data.networks]
+    () => buildTopology(data.inventory, data.bridges, data.networks, data.nodeInfos),
+    [data.inventory, data.bridges, data.networks, data.nodeInfos]
   );
   const colors = React.useMemo(
     () => networkColors(data.networks.map(n => n.metadata.name)),

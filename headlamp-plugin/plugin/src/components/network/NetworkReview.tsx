@@ -26,6 +26,11 @@ import {
   MenuItem,
   Select,
   Stack,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableRow,
   Typography,
 } from '@mui/material';
 import { useSnackbar } from 'notistack';
@@ -34,6 +39,7 @@ import { createNetworkObject, patchNetworkObject } from '../../api/networkApi';
 import { ChangeItem } from '../../model/changes';
 import { ClassifiedError, classifyError } from '../../model/errors';
 import {
+  BridgeNodeStep,
   buildNetworkPatch,
   CILIUM_DEVICE_LINE,
   CONFIRM_TIMEOUTS,
@@ -72,6 +78,8 @@ export interface ChangeRequest {
   /** The cluster's CNI is Cilium. */
   cilium?: boolean;
   warnings?: Issue[];
+  /** A bridge: what happens on each node. */
+  nodes?: BridgeNodeStep[];
 }
 
 export type ReviewPhase =
@@ -236,6 +244,63 @@ export function SafetyNotes(props: { risk: Risk; cilium?: boolean }) {
   );
 }
 
+const STEP_LOOK: Record<BridgeNodeStep['kind'], { icon: string; word: string; color: string }> = {
+  new: { icon: 'mdi:plus-circle-outline', word: 'Gets the bridge', color: 'success.main' },
+  change: { icon: 'mdi:swap-horizontal', word: 'Uplink changes', color: 'warning.main' },
+  same: { icon: 'mdi:check', word: 'Unchanged', color: 'text.secondary' },
+  remove: { icon: 'mdi:minus-circle-outline', word: 'Bridge removed', color: 'warning.main' },
+  untouched: { icon: 'mdi:minus', word: 'Not touched', color: 'text.disabled' },
+};
+
+/** What a bridge change does on each node: made, rebuilt, removed or not touched. */
+export function NodeSteps(props: { steps: BridgeNodeStep[] }) {
+  return (
+    <Box sx={{ overflowX: 'auto' }}>
+      <Table size="small" aria-label="On each node">
+        <TableHead>
+          <TableRow>
+            <TableCell>Node</TableCell>
+            <TableCell>Uplink now</TableCell>
+            <TableCell>Uplink after</TableCell>
+            <TableCell>What happens</TableCell>
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {props.steps.map(step => {
+            const look = STEP_LOOK[step.kind];
+            return (
+              <TableRow
+                key={step.node}
+                sx={{ opacity: step.kind === 'untouched' ? 0.65 : 1, verticalAlign: 'top' }}
+              >
+                <TableCell sx={{ whiteSpace: 'nowrap', fontWeight: 600 }}>{step.node}</TableCell>
+                <TableCell>{step.before ?? '—'}</TableCell>
+                <TableCell>{step.after ?? '—'}</TableCell>
+                <TableCell>
+                  <Stack direction="row" spacing={0.75} alignItems="center">
+                    <Box sx={{ display: 'flex', color: look.color }}>
+                      <Icon icon={look.icon} width={16} height={16} />
+                    </Box>
+                    <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                      {look.word}
+                    </Typography>
+                  </Stack>
+                  <Typography
+                    variant="body2"
+                    color={step.lost.length > 0 ? 'warning.main' : 'text.secondary'}
+                  >
+                    {step.text}
+                  </Typography>
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
+    </Box>
+  );
+}
+
 export function NetworkReviewDialog({ flow }: { flow: NetworkSaveFlow }) {
   const { phase } = flow;
   const [confirm, setConfirm] = React.useState(true);
@@ -339,6 +404,19 @@ export function NetworkReviewDialog({ flow }: { flow: NetworkSaveFlow }) {
               </Typography>
               <ChangeList items={request.items} />
             </Box>
+            {request.nodes && request.nodes.length > 0 && (
+              <Accordion defaultExpanded disableGutters variant="outlined">
+                <AccordionSummary expandIcon={<Icon icon="mdi:chevron-down" />}>
+                  <Typography sx={{ fontWeight: 600 }}>
+                    On each node ({request.nodes.filter(n => n.kind !== 'untouched').length} of{' '}
+                    {request.nodes.length} concerned)
+                  </Typography>
+                </AccordionSummary>
+                <AccordionDetails>
+                  <NodeSteps steps={request.nodes} />
+                </AccordionDetails>
+              </Accordion>
+            )}
             {(request.warnings ?? []).length > 0 && (
               <Alert severity="warning">
                 {request.warnings!.map(w => (

@@ -1461,11 +1461,13 @@ function labInterfaces(n: number, opts: { eno4Up?: boolean } = {}): NodeInterfac
 
 /**
  * Three nodes with four NICs each: eno1 under the management bridge br-mgmt
- * (it carries the node address), eno2 + eno3 bonded (LACP) under br-data,
- * eno4 free (no link on node-3). On br-data: storage (VLAN 20, node
- * addresses), vm (VLAN 30, VMs and pods; its last change waits for a
- * confirmation) and migration (VLAN 40), whose rollout failed on node-2 and
- * never reached node-3. firewalld runs on the three nodes.
+ * (it carries the node's main address), eno2 + eno3 bonded (LACP) under
+ * br-data, eno4 free (no link on node-3). On br-data: storage (VLAN 20,
+ * node addresses), workloads (VLAN 30, a workload network that VMs and pods
+ * attach to; its last change waits for a confirmation) and migration (VLAN
+ * 40), whose rollout failed on node-2 and never reached node-3. firewalld
+ * runs on the three nodes. node-1 and node-2 are in rack a, node-3 in rack
+ * b; node-3's hostname label is node-3.lab, not its name.
  */
 export function networkLab(): NetworkFixture {
   const names = ['node-1', 'node-2', 'node-3'];
@@ -1492,7 +1494,15 @@ export function networkLab(): NetworkFixture {
     nodes: names.map((name, i) =>
       node(
         name,
-        i === 2 ? { labels: { 'node-role.kubernetes.io/worker': '' } } : {},
+        {
+          labels: {
+            ...(i === 2
+              ? { 'node-role.kubernetes.io/worker': '' }
+              : { 'node-role.kubernetes.io/control-plane': '' }),
+            'kubernetes.io/hostname': i === 2 ? 'node-3.lab' : name,
+            rack: i === 2 ? 'b' : 'a',
+          },
+        },
         `192.168.1.1${i + 1}`
       )
     ),
@@ -1536,7 +1546,7 @@ export function networkLab(): NetworkFixture {
         kind: 'NetworkBridge',
         metadata: { name: 'br-data', generation: 2, resourceVersion: '901' },
         spec: {
-          description: 'Storage and VM traffic',
+          description: 'Storage, VM and pod traffic',
           uplink: { interfaces: ['eno2', 'eno3'], bond: { mode: '802.3ad' } },
           mtu: 9000,
         },
@@ -1584,19 +1594,19 @@ export function networkLab(): NetworkFixture {
         apiVersion: K4ALL_API,
         kind: 'ClusterNetwork',
         metadata: {
-          name: 'vm',
+          name: 'workloads',
           generation: 3,
           resourceVersion: '911',
           annotations: {
             'network.k4all.magesgate.com/confirm-timeout': '2m',
             'network.k4all.magesgate.com/last-confirmed-spec':
-              '{"bridge":"br-data","vlan":31,"roles":["vm"],"workloadAccess":{"enabled":true}}',
+              '{"bridge":"br-data","vlan":31,"roles":["workload"],"workloadAccess":{"enabled":true}}',
           },
         },
         spec: {
           bridge: 'br-data',
           vlan: 30,
-          roles: ['vm'],
+          roles: ['workload'],
           cidr: '192.168.30.0/24',
           workloadAccess: { enabled: true },
         },
@@ -1604,7 +1614,7 @@ export function networkLab(): NetworkFixture {
           observedGeneration: 3,
           phase: 'Ready',
           nodes: names.map(name => ({ name, phase: 'Ready' })),
-          attachments: [{ namespace: 'default', name: 'vm' }],
+          attachments: [{ namespace: 'default', name: 'workloads' }],
           confirmation: {
             generation: 3,
             state: 'Waiting',
@@ -1750,7 +1760,7 @@ export function networkLab(): NetworkFixture {
         },
         spec: {
           description: 'Ceph monitors on the host network',
-          nodeSelector: { 'node-role.kubernetes.io/control-plane': '' },
+          nodeSelector: { matchLabels: { 'node-role.kubernetes.io/control-plane': '' } },
           ports: [
             { port: 3300, protocol: 'TCP' },
             { port: 6789, protocol: 'TCP' },
@@ -1819,7 +1829,7 @@ export function nodeNetworkState(
                     type: 127,
                     'ieee-802-1-vlans': [
                       { name: 'lab', vid: 6 },
-                      { name: 'vm', vid: 30 },
+                      { name: 'workloads', vid: 30 },
                     ],
                   },
                 ],
@@ -1952,7 +1962,7 @@ export function attachmentDefinitions(): AttachmentDefinitionObject[] {
       apiVersion: 'k8s.cni.cncf.io/v1',
       kind: 'NetworkAttachmentDefinition',
       metadata: {
-        name: 'vm',
+        name: 'workloads',
         namespace: 'default',
         labels: { 'network.k4all.magesgate.com/managed': 'true' },
         annotations: { 'k8s.v1.cni.cncf.io/resourceName': 'ovs-cni.network.kubevirt.io/br-data' },

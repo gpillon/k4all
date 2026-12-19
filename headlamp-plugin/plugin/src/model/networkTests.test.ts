@@ -19,7 +19,7 @@ import {
 const lab = networkLab();
 const storage = lab.networks.find(n => n.metadata.name === 'storage')!;
 const [storageTest, probeTest] = lab.tests;
-const ctx = { networks: ['storage', 'vm'], bridges: ['br-data', 'br-mgmt'] };
+const ctx = { networks: ['storage', 'workloads'], bridges: ['br-data', 'br-mgmt'] };
 const messages = (issues: { message: string }[]) => issues.map(i => i.message);
 
 describe('the test form', () => {

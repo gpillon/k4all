@@ -16,6 +16,15 @@ import {
   FirewallRuleSpec,
   MANAGED_BY_LABEL,
 } from './networkTypes';
+import {
+  allNodesTarget,
+  NodeInfo,
+  NodeTarget,
+  nodeTargetOf,
+  selectorOf,
+  validateNodeTarget,
+  whereText,
+} from './nodeSelection';
 import { jsonEqual } from './objects';
 import { NodeConfigObject, NodeFirewallStatus } from './types';
 import { Issue } from './validation';
@@ -98,9 +107,8 @@ export interface FirewallForm {
   network: string;
   /** CIDRs, comma or space separated. */
   sources: string;
-  nodeMode: 'all' | 'label';
-  /** "key=value, key2=value2". */
-  selector: string;
+  /** The nodes the ports open on. */
+  where: NodeTarget;
 }
 
 export function newFirewallForm(): FirewallForm {
@@ -111,35 +119,11 @@ export function newFirewallForm(): FirewallForm {
     sourceMode: 'anywhere',
     network: '',
     sources: '',
-    nodeMode: 'all',
-    selector: '',
+    where: allNodesTarget(),
   };
 }
 
-export function selectorText(selector: Record<string, string> | undefined): string {
-  return Object.keys(selector ?? {})
-    .sort()
-    .map(k => (selector![k] === '' ? k : `${k}=${selector![k]}`))
-    .join(', ');
-}
-
-/** Labels from "key=value, key2" text; null when an item is not a label. */
-export function parseSelector(text: string): Record<string, string> | null {
-  const out: Record<string, string> = {};
-  for (const item of splitList(text)) {
-    const [key, value, extra] = item.split('=');
-    if (!key || extra !== undefined || !/^[A-Za-z0-9]([-A-Za-z0-9_./]*[A-Za-z0-9])?$/.test(key)) {
-      return null;
-    }
-    if (value && !/^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$/.test(value)) {
-      return null;
-    }
-    out[key] = value ?? '';
-  }
-  return out;
-}
-
-export function firewallFormOf(rule: FirewallRuleObject): FirewallForm {
+export function firewallFormOf(rule: FirewallRuleObject, nodes: NodeInfo[] = []): FirewallForm {
   const spec = rule.spec ?? { ports: [] };
   const sources = spec.sources ?? [];
   return {
@@ -150,21 +134,23 @@ export function firewallFormOf(rule: FirewallRuleObject): FirewallForm {
     sourceMode: sources.length > 0 ? 'addresses' : spec.network ? 'network' : 'anywhere',
     network: spec.network ?? '',
     sources: sources.join(', '),
-    nodeMode: Object.keys(spec.nodeSelector ?? {}).length > 0 ? 'label' : 'all',
-    selector: selectorText(spec.nodeSelector),
+    where: nodeTargetOf(spec.nodeSelector, nodes),
   };
 }
 
-export function firewallSpecOf(form: FirewallForm): FirewallRuleSpec {
+/** The spec of a rule form; a node selector the form cannot show is kept from base. */
+export function firewallSpecOf(
+  form: FirewallForm,
+  nodes: NodeInfo[] = [],
+  base?: FirewallRuleSpec
+): FirewallRuleSpec {
   const spec: FirewallRuleSpec = { ports: parsePorts(form.ports).ports };
   if (form.description.trim()) {
     spec.description = form.description.trim();
   }
-  if (form.nodeMode === 'label') {
-    const selector = parseSelector(form.selector);
-    if (selector && Object.keys(selector).length > 0) {
-      spec.nodeSelector = selector;
-    }
+  const selector = selectorOf(form.where, nodes, base?.nodeSelector);
+  if (selector !== undefined) {
+    spec.nodeSelector = JSON.parse(JSON.stringify(selector));
   }
   if (form.sourceMode === 'addresses') {
     const sources = splitList(form.sources);
@@ -182,7 +168,7 @@ export function firewallSpecOf(form: FirewallForm): FirewallRuleSpec {
 
 export function validateFirewallForm(
   form: FirewallForm,
-  ctx: { rules: string[]; networks: ClusterNetworkObject[]; editing?: string }
+  ctx: { rules: string[]; networks: ClusterNetworkObject[]; editing?: string; nodes?: NodeInfo[] }
 ): Issue[] {
   const issues: Issue[] = [];
   const error = (field: string, message: string) =>
@@ -237,14 +223,7 @@ export function validateFirewallForm(
       error('sources', 'A rule has at most 16 subnets.');
     }
   }
-  if (form.nodeMode === 'label') {
-    const selector = parseSelector(form.selector);
-    if (!selector) {
-      error('selector', 'Write node labels as key=value, separated by commas.');
-    } else if (Object.keys(selector).length === 0) {
-      error('selector', 'Give at least one node label, or choose every node.');
-    }
-  }
+  issues.push(...validateNodeTarget(form.where, ctx.nodes ?? [], 'rule'));
   if (form.sourceMode === 'anywhere' && parsed.ports.length > 0) {
     issues.push({
       field: 'sources',
@@ -268,9 +247,9 @@ export function sourceText(
   return parts.length === 0 ? 'from anywhere' : `from ${parts.join(', ')}`;
 }
 
-export function nodesText(spec: FirewallRuleSpec | undefined): string {
-  const text = selectorText(spec?.nodeSelector);
-  return text ? `nodes with ${text}` : 'every node';
+/** "every node", "node-1, node-2", "nodes with rack=a". */
+export function nodesText(spec: FirewallRuleSpec | undefined, nodes: NodeInfo[] = []): string {
+  return whereText(spec?.nodeSelector, nodes);
 }
 
 export interface FirewallRuleView {
@@ -315,7 +294,8 @@ export interface FirewallRow {
 
 export function firewallRows(
   rules: FirewallRuleObject[],
-  networks: ClusterNetworkObject[]
+  networks: ClusterNetworkObject[],
+  nodeInfos: NodeInfo[] = []
 ): FirewallRow[] {
   return [...rules]
     .sort((a, b) => a.metadata.name.localeCompare(b.metadata.name))
@@ -330,7 +310,7 @@ export function firewallRows(
         object: rule,
         ports: portsText(rule.spec?.ports),
         source: sourceText(rule.spec, networks),
-        nodes: nodesText(rule.spec),
+        nodes: nodesText(rule.spec, nodeInfos),
         owner: rule.metadata.labels?.[MANAGED_BY_LABEL] || undefined,
         view: allNotEnforced
           ? firewallPhaseView('NotEnforced')
@@ -388,7 +368,8 @@ export function describeFirewallChange(
   name: string,
   before: FirewallRuleSpec | undefined,
   after: FirewallRuleSpec,
-  networks: ClusterNetworkObject[]
+  networks: ClusterNetworkObject[],
+  nodes: NodeInfo[] = []
 ): ChangeItem[] {
   const out: ChangeItem[] = [];
   const add = (key: string, label: string, from: unknown, to: unknown, consequence?: string) => {
@@ -410,7 +391,10 @@ export function describeFirewallChange(
       from: 'none',
       to: `${portsText(after.ports)} ${sourceText(after, networks)}`,
       severity: 'info',
-      consequence: `The ports open on ${nodesText(after)}. Nothing else of the firewall changes.`,
+      consequence: `The ports open on ${nodesText(
+        after,
+        nodes
+      )}. Nothing else of the firewall changes.`,
     });
   } else {
     add(
@@ -421,7 +405,7 @@ export function describeFirewallChange(
       'k4all stops opening the ports that leave the rule. A port another rule or the node itself opens stays open.'
     );
     add('sources', 'Open to', sourceText(before, networks), sourceText(after, networks));
-    add('nodes', 'Nodes', nodesText(before), nodesText(after));
+    add('nodes', 'Nodes', nodesText(before, nodes), nodesText(after, nodes));
   }
   add('description', 'Description', before?.description, after.description);
   return out;

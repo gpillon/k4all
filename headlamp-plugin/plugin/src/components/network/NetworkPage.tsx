@@ -27,6 +27,7 @@ import { useHistory, useLocation } from 'react-router-dom';
 import { bridgeRows, pendingChanges } from '../../model/network';
 import { bridgeRisk, networkRisk } from '../../model/networkForms';
 import { isTestDone } from '../../model/networkTests';
+import { whereText } from '../../model/nodeSelection';
 import { LiveStatusBar } from '../common/live';
 import { K4allGate, ReadOnlyNotice } from '../common/states';
 import { Mono, PageHeader } from '../common/ui';
@@ -143,10 +144,12 @@ export function NetworkPageView(props: {
               )}. Delete ${on.length === 1 ? 'it' : 'them'} first.`
             : undefined,
           consequences: [
-            'k4all-operator removes the bridge from every node, one node at a time, and gives its NICs back: they become free again.',
-            'Where the bridge carries the node address, the address goes back onto the NIC.',
+            `k4all-operator removes the bridge from ${
+              b ? whereText(b.spec?.nodeSelector, data.nodeInfos) : 'every node'
+            }, one node at a time, and gives its NICs back: they become free again.`,
+            "Where the bridge carries the node's main address, the address goes back onto the NIC.",
           ],
-          risk: b ? bridgeRisk(b, null, data.inventory) : undefined,
+          risk: b ? bridgeRisk(b, null, data.inventory, data.nodeInfos) : undefined,
         },
       });
     },
@@ -176,7 +179,7 @@ export function NetworkPageView(props: {
   const waiting = pendingChanges(data.bridges, data.networks, props.now ?? Date.now()).length;
   const running = data.tests.filter(t => !isTestDone(t)).length;
   const badge: Partial<Record<NetworkTabId, number>> = { tests: running };
-  const usable = bridgeRows(data.bridges, data.networks, data.inventory).length;
+  const usable = bridgeRows(data.bridges, data.networks, data.inventory, data.nodeInfos).length;
   const useNet = open?.kind === 'use' ? network(open.name) : undefined;
   const createdNet = created
     ? network(created.name) ?? { metadata: { name: created.name }, spec: created.spec as never }
@@ -245,8 +248,8 @@ export function NetworkPageView(props: {
                       </Button>
                     }
                   >
-                    There is no bridge yet. To give VMs or storage their own network, make a bridge
-                    on a free NIC, then add networks to it.
+                    There is no bridge yet. To give VMs and pods, or storage, their own network,
+                    make a bridge on a free NIC, then add networks to it.
                   </Alert>
                 )}
               <TopologyView data={data} actions={actions} />
@@ -388,7 +391,7 @@ export default function NetworkPage() {
     <Box sx={{ p: 3, maxWidth: 1600, mx: 'auto' }}>
       <PageHeader
         title="Network"
-        subtitle="The NICs of the nodes, and the bridges and networks on them for VMs, storage and migrations."
+        subtitle="The NICs of the nodes, and the bridges and networks on them: for VMs and pods, storage and live migration."
         icon="mdi:lan"
         actions={
           <>

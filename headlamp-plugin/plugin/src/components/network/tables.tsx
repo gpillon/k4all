@@ -244,7 +244,7 @@ export function NetworksTab(props: { data: NetworkPageData; actions: NetworkActi
 
 export function BridgesTab(props: { data: NetworkPageData; actions: NetworkActions }) {
   const { data, actions } = props;
-  const rows = bridgeRows(data.bridges, data.networks, data.inventory);
+  const rows = bridgeRows(data.bridges, data.networks, data.inventory, data.nodeInfos);
   return (
     <Box>
       <TabIntro
@@ -259,9 +259,9 @@ export function BridgesTab(props: { data: NetworkPageData; actions: NetworkActio
           </Button>
         }
       >
-        A bridge is an Open vSwitch bridge on every node: what a virtual switch is on a virtualizer.
-        Its uplink is a NIC, a bond of NICs, or nothing. Bridges k4all did not make are listed as
-        adopted and are not changed here.
+        A bridge is an Open vSwitch bridge on the nodes: what a virtual switch is on a virtualizer.
+        It goes on every node or on the nodes you choose; its uplink is a NIC, a bond of NICs, or
+        nothing. Bridges k4all did not make are listed as adopted and are not changed here.
       </TabIntro>
       <Panel dense>
         {rows.length === 0 ? (
@@ -274,7 +274,7 @@ export function BridgesTab(props: { data: NetworkPageData; actions: NetworkActio
                   <TableCell>Name</TableCell>
                   <TableCell>Uplink</TableCell>
                   <TableCell>MTU</TableCell>
-                  <TableCell>Node address</TableCell>
+                  <TableCell>Main address</TableCell>
                   <TableCell>Networks</TableCell>
                   <TableCell>State</TableCell>
                   <TableCell />
@@ -301,10 +301,17 @@ export function BridgesTab(props: { data: NetworkPageData; actions: NetworkActio
                       {r.uplinks.map(u => (
                         <Box key={u}>{u}</Box>
                       ))}
-                      {r.nodes.length > 0 && r.nodes.length < data.nodes.length && (
+                      {r.where ? (
                         <Typography variant="caption" color="text.secondary">
-                          on {r.nodes.join(', ')}
+                          only on {r.where}
                         </Typography>
+                      ) : (
+                        r.nodes.length > 0 &&
+                        r.nodes.length < data.nodes.length && (
+                          <Typography variant="caption" color="text.secondary">
+                            on {r.nodes.join(', ')}
+                          </Typography>
+                        )
                       )}
                     </TableCell>
                     <TableCell>{r.mtu ?? '—'}</TableCell>
@@ -313,7 +320,7 @@ export function BridgesTab(props: { data: NetworkPageData; actions: NetworkActio
                         'no'
                       ) : (
                         <Tooltip
-                          title={`The node's own address is on this bridge on ${r.carriesNodeAddress.join(
+                          title={`The node's main address is on this bridge on ${r.carriesNodeAddress.join(
                             ', '
                           )}.`}
                         >

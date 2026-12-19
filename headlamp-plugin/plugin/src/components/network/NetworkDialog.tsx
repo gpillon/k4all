@@ -1,9 +1,9 @@
 /*
  * Create or edit a ClusterNetwork. A new network starts from what it is
- * for (VM network, storage, replication, live migration, custom), which
- * sets its roles and who gets access; every field can still be changed.
- * Static node addresses are typed per node or filled in from a start
- * address.
+ * for (workload network, storage, replication, live migration, custom),
+ * which sets its roles and who gets access; every field can still be
+ * changed. Static node addresses are typed per node, for the nodes the
+ * bridge is on, or filled in from a start address.
  */
 
 import { Icon } from '@iconify/react';
@@ -34,7 +34,7 @@ import {
 } from '@mui/material';
 import React from 'react';
 import { useHistory } from 'react-router-dom';
-import { attachmentNames, bridgeRows } from '../../model/network';
+import { attachmentNames, bridgeRows, nodesOfBridge } from '../../model/network';
 import {
   autoFillAddresses,
   describeNetworkChange,
@@ -121,10 +121,14 @@ export function NetworkDialog(props: {
     );
   }
 
+  // Node addresses only for the nodes the bridge is on.
+  const onNodes = form.bridge
+    ? nodesOfBridge(form.bridge, data.bridges, data.inventory, data.nodeInfos)
+    : data.nodes;
   const issues = validateNetworkForm(form, {
     bridges,
     networks: data.networks,
-    nodes: data.nodes,
+    nodes: onNodes,
     editing,
     attachmentsAvailable: data.attachmentsAvailable,
   });
@@ -134,7 +138,7 @@ export function NetworkDialog(props: {
   const set = (patch: Partial<NetworkForm>) => setForm({ ...form, ...patch });
 
   const fill = () => {
-    const result = autoFillAddresses(start, data.nodes, form.cidr);
+    const result = autoFillAddresses(start, onNodes, form.cidr);
     setFillError(result.error);
     if (!result.error) {
       set({ addresses: result.addresses });
@@ -306,7 +310,13 @@ export function NetworkDialog(props: {
                     Fill
                   </Button>
                 </Stack>
-                {data.nodes.map(node => {
+                {onNodes.length < data.nodes.length && (
+                  <Typography variant="body2" color="text.secondary">
+                    {form.bridge} is only on {onNodes.join(', ') || 'no node'}: only{' '}
+                    {onNodes.length === 1 ? 'that node gets' : 'those nodes get'} an address.
+                  </Typography>
+                )}
+                {onNodes.map(node => {
                   const err =
                     touched || editing ? fieldError(issues, `address:${node}`) : undefined;
                   const note = issues.find(

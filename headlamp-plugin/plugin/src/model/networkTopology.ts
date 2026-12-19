@@ -22,6 +22,7 @@ import {
   vlanText,
 } from './network';
 import { ClusterNetworkObject, LEGACY_BRIDGE_NAME, NetworkBridgeObject } from './networkTypes';
+import { labelsFor, NodeInfo, selectorMatches } from './nodeSelection';
 import { NodeInterface } from './types';
 
 export type ElementKind = 'nic' | 'bond' | 'bridge' | 'network' | 'use';
@@ -98,11 +99,16 @@ function nicDetail(i: NodeInterface): string {
 
 const natural = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
 
-/** One node's elements and lines, from its inventory and the bridges and networks. */
+/**
+ * One node's elements and lines, from its inventory and the bridges and
+ * networks. labels: the node's, for the bridges' node selectors (absent:
+ * every bridge concerns the node).
+ */
 export function buildNodeTopology(
   inv: NodeInventory,
   bridges: NetworkBridgeObject[],
-  networks: ClusterNetworkObject[]
+  networks: ClusterNetworkObject[],
+  labels?: Record<string, string>
 ): NodeTopology {
   const elements: TopoElement[] = [];
   const edges: TopoEdge[] = [];
@@ -139,7 +145,7 @@ export function buildNodeTopology(
     elements.push({
       id,
       kind: 'use',
-      name: opts.management ? 'Node address' : 'Node interface',
+      name: opts.management ? 'Main address' : 'Node interface',
       detail: address,
       view: phaseViewOf('up'),
       use: 'node',
@@ -242,7 +248,11 @@ export function buildNodeTopology(
       continue;
     }
     const status = obj.status?.nodes?.find(n => n.name === inv.node);
-    if (status?.phase === 'Skipped') {
+    // Not for this node: its selector leaves the node out, or the operator says so.
+    if (
+      status?.phase === 'Skipped' ||
+      (labels && !status && !selectorMatches(obj.spec?.nodeSelector, labels))
+    ) {
       continue;
     }
     onNode.add(name);
@@ -416,9 +426,12 @@ export function buildNodeTopology(
 export function buildTopology(
   inventory: NodeInventory[],
   bridges: NetworkBridgeObject[],
-  networks: ClusterNetworkObject[]
+  networks: ClusterNetworkObject[],
+  nodes?: NodeInfo[]
 ): NodeTopology[] {
-  return inventory.map(inv => buildNodeTopology(inv, bridges, networks));
+  return inventory.map(inv =>
+    buildNodeTopology(inv, bridges, networks, nodes ? labelsFor(inv.node, nodes) : undefined)
+  );
 }
 
 /**

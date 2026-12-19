@@ -14,6 +14,7 @@ import {
   NetworkTestObject,
   NodeNetworkStateObject,
 } from '../../model/networkTypes';
+import { NodeInfo, nodeInfosOf } from '../../model/nodeSelection';
 import {
   ClusterConfigObject,
   NodeConfigObject,
@@ -34,6 +35,8 @@ export interface NetworkPageData {
   cni?: string;
   /** Node names, in name order. */
   nodes: string[];
+  /** The nodes with their labels, in name order: what node selectors match. */
+  nodeInfos: NodeInfo[];
   /** node → bootstrap, control or worker. */
   roles: Record<string, string>;
   nodeConfigs: NodeConfigObject[];
@@ -131,10 +134,12 @@ export function buildPageData(input: NetworkPageInput): NetworkPageData {
       roles[nc.status.nodeName || nc.metadata.name] = nc.status.nodeType;
     }
   }
+  const nodes = [...names].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   return {
     cc: input.cc,
     cni: input.cc?.status?.activeCNI || input.cc?.spec?.networking?.cni?.type,
-    nodes: [...names].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })),
+    nodes,
+    nodeInfos: nodeInfosOf(input.nodes, nodes),
     roles,
     nodeConfigs: input.nodeConfigs,
     bridges: input.bridges ?? [],

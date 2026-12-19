@@ -101,7 +101,7 @@ export function FirewallTab(props: {
 }) {
   const { data } = props;
   const nodes = nodeFirewalls(data.nodeConfigs);
-  const rows = firewallRows(data.firewallRules, data.networks);
+  const rows = firewallRows(data.firewallRules, data.networks, data.nodeInfos);
   const enabled = data.cc?.spec?.networking?.firewalld?.enabled;
   const noneRuns = nodes.length > 0 && nodes.every(n => n.running === false);
   return (

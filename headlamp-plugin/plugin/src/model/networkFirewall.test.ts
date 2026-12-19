@@ -16,16 +16,16 @@ import {
   nodeFirewalls,
   nodesText,
   parsePorts,
-  parseSelector,
   portsText,
-  selectorText,
   sourceText,
   validateFirewallForm,
 } from './networkFirewall';
+import { nodeInfosOf } from './nodeSelection';
 import { hasErrors } from './validation';
 
 const lab = networkLab();
-const ctx = { rules: ['nfs', 'cairn-ceph-mon'], networks: lab.networks };
+const infos = nodeInfosOf(lab.nodes);
+const ctx = { rules: ['nfs', 'cairn-ceph-mon'], networks: lab.networks, nodes: infos };
 const messages = (issues: { message: string }[]) => issues.map(i => i.message);
 
 describe('ports as text', () => {
@@ -100,12 +100,11 @@ describe('the rule form', () => {
       ports: '2049/tcp',
       sourceMode: 'network',
       network: 'storage',
-      nodeMode: 'all',
+      where: { mode: 'all' },
     });
     expect(firewallFormOf(lab.firewallRules[1])).toMatchObject({
       sourceMode: 'anywhere',
-      nodeMode: 'label',
-      selector: 'node-role.kubernetes.io/control-plane',
+      where: { mode: 'label', labels: 'node-role.kubernetes.io/control-plane' },
     });
   });
 
@@ -124,8 +123,44 @@ describe('the rule form', () => {
       ports: [{ port: 3260, protocol: 'TCP' }],
     });
     expect(
-      firewallSpecOf({ ...base, nodeMode: 'label', selector: 'rack=a, storage' }).nodeSelector
-    ).toEqual({ rack: 'a', storage: '' });
+      firewallSpecOf({ ...base, where: { mode: 'label', chosen: [], labels: 'rack=a, storage' } })
+        .nodeSelector
+    ).toEqual({ matchLabels: { rack: 'a', storage: '' } });
+    // Chosen nodes: their hostname labels (node-3's is node-3.lab).
+    expect(
+      firewallSpecOf(
+        { ...base, where: { mode: 'chosen', chosen: ['node-3', 'node-1'], labels: '' } },
+        infos
+      ).nodeSelector
+    ).toEqual({
+      matchExpressions: [
+        { key: 'kubernetes.io/hostname', operator: 'In', values: ['node-1', 'node-3.lab'] },
+      ],
+    });
+  });
+
+  it('keeps a node selector it cannot show, and round-trips the ones it can', () => {
+    const custom = {
+      matchExpressions: [{ key: 'zone', operator: 'NotIn' as const, values: ['x'] }],
+    };
+    for (const nodeSelector of [
+      undefined,
+      custom,
+      { matchLabels: { rack: 'a' } },
+      {
+        matchExpressions: [
+          { key: 'kubernetes.io/hostname', operator: 'In' as const, values: ['node-3.lab'] },
+        ],
+      },
+    ]) {
+      const rule = { metadata: { name: 'r' }, spec: { ports: [{ port: 80 }], nodeSelector } };
+      const form = firewallFormOf(rule, infos);
+      expect(firewallSpecOf(form, infos, rule.spec).nodeSelector).toEqual(nodeSelector);
+    }
+    expect(
+      firewallFormOf({ metadata: { name: 'r' }, spec: { ports: [], nodeSelector: custom } }, infos)
+        .where
+    ).toMatchObject({ mode: 'custom', custom });
   });
 
   it('accepts a complete rule, with a warning when it opens to anywhere', () => {
@@ -156,8 +191,7 @@ describe('the rule form', () => {
             ports: '',
             sourceMode: 'addresses',
             sources: '192.168.7.0, 10.0.0.0/33',
-            nodeMode: 'label',
-            selector: 'rack = a = b',
+            where: { mode: 'label', chosen: [], labels: 'rack = a = b' },
           },
           ctx
         )
@@ -206,14 +240,25 @@ describe('the rule form', () => {
     ).toBe(false);
   });
 
-  it('reads node labels', () => {
-    expect(parseSelector('rack=a, node-role.kubernetes.io/worker')).toEqual({
-      rack: 'a',
-      'node-role.kubernetes.io/worker': '',
-    });
-    expect(parseSelector('=a')).toBeNull();
-    expect(parseSelector('')).toEqual({});
-    expect(selectorText({ b: '2', a: '' })).toBe('a, b=2');
+  it('wants at least one chosen node', () => {
+    const form = {
+      ...newFirewallForm(),
+      name: 'a',
+      ports: '80',
+      sourceMode: 'network' as const,
+      network: 'storage',
+    };
+    expect(
+      messages(
+        validateFirewallForm({ ...form, where: { mode: 'chosen', chosen: [], labels: '' } }, ctx)
+      )
+    ).toEqual(['Choose at least one node, or choose All nodes.']);
+    expect(
+      validateFirewallForm(
+        { ...form, where: { mode: 'chosen', chosen: ['node-2'], labels: '' } },
+        ctx
+      )
+    ).toEqual([]);
   });
 });
 
@@ -227,7 +272,22 @@ describe('summaries', () => {
       'from 10.0.0.0/8, network gone'
     );
     expect(nodesText({ ports: [] })).toBe('every node');
-    expect(nodesText({ ports: [], nodeSelector: { rack: 'a' } })).toBe('nodes with rack=a');
+    expect(nodesText({ ports: [], nodeSelector: { matchLabels: { rack: 'a' } } })).toBe(
+      'nodes with rack=a'
+    );
+    expect(
+      nodesText(
+        {
+          ports: [],
+          nodeSelector: {
+            matchExpressions: [
+              { key: 'kubernetes.io/hostname', operator: 'In', values: ['node-1', 'node-3.lab'] },
+            ],
+          },
+        },
+        infos
+      )
+    ).toBe('node-1, node-3');
   });
 
   it('makes the rows, with the console that owns a rule', () => {

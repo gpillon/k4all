@@ -21,6 +21,7 @@ import {
 } from './network';
 import {
   BOND_MODES,
+  BridgeNodeUplink,
   BridgeUplink,
   ClusterNetworkObject,
   ClusterNetworkSpec,
@@ -30,9 +31,23 @@ import {
   NetworkBridgeObject,
   NetworkBridgeSpec,
 } from './networkTypes';
+import {
+  allNodesTarget,
+  labelsFor,
+  NodeInfo,
+  nodeInfosOf,
+  NodeTarget,
+  nodeTargetOf,
+  selectorMatches,
+  selectorOf,
+  targetNodes,
+  validateNodeTarget,
+} from './nodeSelection';
 import { escapePointerToken, jsonEqual } from './objects';
 import { diffToOps, JsonPatchOp, precondition } from './patch';
 import { Issue } from './validation';
+
+const natural = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
 
 // ------------------------------------------------------------------ names
 
@@ -88,36 +103,55 @@ export type UplinkMode = 'interfaces' | 'defaultRoute' | 'none';
 export interface BridgeForm {
   name: string;
   description: string;
+  /** Which nodes get the bridge. */
+  where: NodeTarget;
   uplinkMode: UplinkMode;
-  /** The NICs on every node. */
+  /** The NICs of every node, in the order picked. With perNode: of the nodes without their own. */
   interfaces: string[];
   bondMode: string;
+  /**
+   * The bond mode was chosen in the form: every bond takes it. Until then
+   * each bond the bridge has keeps its own mode (an edit does not change a
+   * mode nobody touched).
+   */
+  bondModeSet: boolean;
   /** Different NICs per node. */
   perNode: boolean;
-  /** With perNode: the NICs of each node that differs from interfaces. */
+  /** With perNode: each node's own NICs. A node without an entry takes interfaces. */
   nodeInterfaces: Record<string, string[]>;
+  /**
+   * Per-node uplinks the form does not edit (the node's main interface on
+   * one node, or any per-node uplink of a bridge whose common uplink is not
+   * a NIC list): written back as they are.
+   */
+  keptNodes: BridgeNodeUplink[];
   mtu: string;
 }
 
-export const BOND_MODE_HELP: Record<string, { label: string; help: string }> = {
+export const BOND_MODE_HELP: Record<string, { label: string; short: string; help: string }> = {
   'active-backup': {
     label: 'Active-backup',
+    short: 'active-backup',
     help: 'One NIC carries the traffic, the other takes over when it fails. Nothing to set on the switch.',
   },
   '802.3ad': {
     label: 'LACP (802.3ad)',
+    short: 'LACP',
     help: 'Both NICs carry traffic. The switch ports must be an LACP group.',
   },
   'balance-xor': {
     label: 'Balance XOR',
+    short: 'balance-xor',
     help: 'Both NICs carry traffic. The switch ports must be a static group (no LACP).',
   },
   'balance-tlb': {
     label: 'Balance TLB',
+    short: 'balance-tlb',
     help: 'Outgoing traffic is spread over the NICs. Nothing to set on the switch.',
   },
   'balance-alb': {
     label: 'Balance ALB',
+    short: 'balance-alb',
     help: 'Outgoing and incoming traffic are spread over the NICs. Nothing to set on the switch.',
   },
 };
@@ -128,18 +162,29 @@ export interface NicChoice {
   free: boolean;
   /** The node reaches the cluster through it. */
   management: boolean;
-  /** Why it cannot be picked; absent when it can. */
+  /** What else uses it: "in br-data-bond", "carries vlan20", "has 10.0.0.5/24". */
   usedBy?: string;
+  /** Why the form cannot take it ("in br-data-bond", "the node's main interface"); absent when it can. */
+  blocked?: string;
+  /** This bridge has it already. */
+  mine: boolean;
   up: boolean;
   speed: string;
   mac?: string;
   neighbor: string;
 }
 
+/** Why the main interface cannot be picked among NICs, and what to do instead. */
+export const MAIN_INTERFACE_BLOCKED = "the node's main interface";
+export const MAIN_INTERFACE_HINT =
+  'The node reaches the cluster through it. To put the bridge on it, choose "The node\'s main interface" as the uplink.';
+
 /**
- * The NICs of a node a bridge can take: free ones, the node's main one
- * (risky), and the ones this bridge has already. NICs of another bridge or
- * bond are listed with what uses them, and cannot be picked.
+ * The NICs of a node and whether a bridge can take them: free ones, and the
+ * ones this bridge has already. NICs of another bridge or bond, or with an
+ * address or a VLAN, are listed with what uses them and cannot be picked.
+ * The node's main interface cannot be picked as a NIC either: the uplink
+ * "The node's main interface" is the way to put a bridge on it.
  */
 export function nicChoices(inv: NodeInventory, bridge?: string): NicChoice[] {
   return inv.interfaces
@@ -170,13 +215,15 @@ export function nicChoices(inv: NodeInventory, bridge?: string): NicChoice[] {
         free,
         management,
         usedBy,
+        blocked: usedBy ?? (management && !mine ? MAIN_INTERFACE_BLOCKED : undefined),
+        mine,
         up: i.state === 'up',
         speed: speedText(i.speedMbps),
         mac: i.mac,
         neighbor: neighborText(i.neighbor),
       };
     })
-    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    .sort((a, b) => natural(a.name, b.name));
 }
 
 /** The NIC names every node has and can give to a bridge, in name order. */
@@ -192,9 +239,7 @@ export function commonFreeNics(inventory: NodeInventory[], bridge?: string): str
           .map(c => c.name)
       )
   );
-  return [...sets[0]]
-    .filter(name => sets.every(s => s.has(name)))
-    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  return [...sets[0]].filter(name => sets.every(s => s.has(name))).sort(natural);
 }
 
 /** At least one node has a NIC nothing uses. */
@@ -203,9 +248,9 @@ export function anyFreeNic(inventory: NodeInventory[]): boolean {
 }
 
 /**
- * A new bridge's form. Free NICs are the recommended start: a bridge on
- * them does not touch the nodes' main interface. Without any, the form
- * starts on the main interface, the choice for nodes with one NIC.
+ * A new bridge's form, on every node. Free NICs are the recommended start:
+ * a bridge on them does not touch the nodes' main interface. Without any,
+ * the form starts on the main interface, the choice for nodes with one NIC.
  */
 export function newBridgeForm(inventory: NodeInventory[], nic?: string): BridgeForm {
   const free = anyFreeNic(inventory);
@@ -213,85 +258,214 @@ export function newBridgeForm(inventory: NodeInventory[], nic?: string): BridgeF
   return {
     name: '',
     description: '',
+    where: allNodesTarget(),
     uplinkMode: free || nic ? 'interfaces' : 'defaultRoute',
     interfaces: nic ? [nic] : [],
     bondMode: 'active-backup',
+    bondModeSet: false,
     perNode: !nic && free && common.length === 0 && inventory.length > 1,
     nodeInterfaces: {},
+    keptNodes: [],
     mtu: '',
   };
 }
 
-export function bridgeFormOf(bridge: NetworkBridgeObject): BridgeForm {
+function uplinkModeOf(spec: NetworkBridgeSpec): UplinkMode {
+  if (spec.uplink?.defaultRoute) {
+    return 'defaultRoute';
+  }
+  const nicLists = [spec.uplink, ...(spec.nodes ?? []).map(n => n.uplink)];
+  return nicLists.some(u => (u?.interfaces ?? []).length > 0 && !u?.defaultRoute)
+    ? 'interfaces'
+    : 'none';
+}
+
+/** The form of a bridge, for an edit: bridgeSpecOf(bridgeFormOf(b), b.spec) is b.spec. */
+export function bridgeFormOf(bridge: NetworkBridgeObject, nodes: NodeInfo[] = []): BridgeForm {
   const spec = bridge.spec ?? {};
   const uplink = spec.uplink;
+  const uplinkMode = uplinkModeOf(spec);
+  // With NICs as the common uplink the form edits per-node NIC lists; any
+  // other per-node uplink is kept as it is.
+  const editable = (n: BridgeNodeUplink) => uplinkMode === 'interfaces' && !n.uplink.defaultRoute;
   const nodeInterfaces: Record<string, string[]> = {};
-  for (const n of spec.nodes ?? []) {
+  for (const n of (spec.nodes ?? []).filter(editable)) {
     nodeInterfaces[n.name] = [...(n.uplink.interfaces ?? [])];
   }
+  const firstBond = [uplink, ...(spec.nodes ?? []).map(n => n.uplink)].find(u => u?.bond?.mode);
   return {
     name: bridge.metadata.name,
     description: spec.description ?? '',
-    uplinkMode: uplink?.defaultRoute
-      ? 'defaultRoute'
-      : (uplink?.interfaces ?? []).length > 0 || (spec.nodes ?? []).length > 0
-      ? 'interfaces'
-      : 'none',
-    interfaces: [...(uplink?.interfaces ?? [])],
-    bondMode: uplink?.bond?.mode || spec.nodes?.[0]?.uplink.bond?.mode || 'active-backup',
-    perNode: (spec.nodes ?? []).length > 0,
+    where: nodeTargetOf(spec.nodeSelector, nodes),
+    uplinkMode,
+    interfaces: uplink?.defaultRoute ? [] : [...(uplink?.interfaces ?? [])],
+    bondMode: firstBond?.bond?.mode || 'active-backup',
+    bondModeSet: false,
+    perNode: Object.keys(nodeInterfaces).length > 0,
     nodeInterfaces,
+    keptNodes: (spec.nodes ?? []).filter(n => !editable(n)).map(n => clone(n)),
     mtu: spec.mtu === undefined ? '' : String(spec.mtu),
   };
 }
 
-function uplinkOf(interfaces: string[], bondMode: string, keep?: BridgeUplink): BridgeUplink {
-  const out: BridgeUplink = { interfaces: [...interfaces] };
-  if (interfaces.length > 1) {
-    out.bond = { ...(keep?.bond?.name ? { name: keep.bond.name } : {}), mode: bondMode };
+function clone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value));
+}
+
+/** The same NICs, in any order (a NIC list is a set to the API). */
+export function sameNics(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every(n => b.includes(n));
+}
+
+function uplinkOf(nics: string[], form: BridgeForm, keep?: BridgeUplink): BridgeUplink {
+  const out: BridgeUplink = { interfaces: [...nics] };
+  const keepBond = !!keep?.bond && !keep.defaultRoute;
+  if (nics.length > 1) {
+    out.bond =
+      keepBond && !form.bondModeSet
+        ? clone(keep!.bond!)
+        : {
+            ...(keepBond && keep!.bond!.name ? { name: keep!.bond!.name } : {}),
+            mode: form.bondMode,
+          };
+  } else if (nics.length === 1 && keepBond && sameNics(keep!.interfaces ?? [], nics)) {
+    // A bond of one NIC: the form does not make one, and keeps it.
+    out.bond = clone(keep!.bond!);
   }
   return out;
 }
 
+/** The nodes a form's bridge is on: its selection, among the nodes known. */
+export function formNodes(form: BridgeForm, nodes: NodeInfo[]): string[] {
+  return targetNodes(form.where, nodes);
+}
+
+/** The NICs a bridge form gives a node: its own with perNode, else the common ones. */
+export function formNicsOn(form: BridgeForm, node: string): string[] {
+  if (form.uplinkMode !== 'interfaces') {
+    return [];
+  }
+  const kept = form.keptNodes.find(k => k.name === node);
+  if (kept) {
+    return kept.uplink.interfaces ?? [];
+  }
+  if (form.perNode && Object.prototype.hasOwnProperty.call(form.nodeInterfaces, node)) {
+    return form.nodeInterfaces[node];
+  }
+  return form.interfaces;
+}
+
 /**
- * The spec a bridge form makes. What the form does not edit (nodeSelector,
- * a bond's own name, per-node uplinks that are not NIC lists) is kept from
- * base.
+ * The common uplink of a per-node form: the NICs most selected nodes have,
+ * so that spec.nodes lists as few nodes as it can. A tie keeps the bridge's
+ * own common uplink, else the form's, else the first node's.
  */
-export function bridgeSpecOf(form: BridgeForm, base?: NetworkBridgeSpec): NetworkBridgeSpec {
+export function commonNics(
+  form: BridgeForm,
+  selected: string[],
+  base?: NetworkBridgeSpec
+): string[] {
+  if (!form.perNode || selected.length === 0) {
+    return form.interfaces;
+  }
+  const kept = new Set(form.keptNodes.map(k => k.name));
+  const lists = selected.filter(n => !kept.has(n)).map(n => formNicsOn(form, n));
+  if (lists.length === 0) {
+    return form.interfaces;
+  }
+  const votes: { nics: string[]; count: number }[] = [];
+  for (const nics of lists) {
+    const vote = votes.find(v => sameNics(v.nics, nics));
+    if (vote) {
+      vote.count += 1;
+    } else {
+      votes.push({ nics, count: 1 });
+    }
+  }
+  const best = Math.max(...votes.map(v => v.count));
+  const top = votes.filter(v => v.count === best);
+  const baseNics = base?.uplink?.defaultRoute ? undefined : base?.uplink?.interfaces ?? [];
+  return (
+    (baseNics !== undefined ? top.find(v => sameNics(v.nics, baseNics)) : undefined)?.nics ??
+    top.find(v => sameNics(v.nics, form.interfaces))?.nics ??
+    top[0].nics
+  );
+}
+
+/**
+ * The spec a bridge form makes, as small as it can be: per-node uplinks
+ * only for the nodes that differ from the common one. What the form does
+ * not edit is kept from base: a selector it cannot show, a bond's name or
+ * mode nobody changed, per-node uplinks that are not NIC lists, and the
+ * entries of nodes outside the selection.
+ */
+export function bridgeSpecOf(
+  form: BridgeForm,
+  base?: NetworkBridgeSpec,
+  nodes: NodeInfo[] = []
+): NetworkBridgeSpec {
   const spec: NetworkBridgeSpec = {};
   if (form.description.trim()) {
     spec.description = form.description.trim();
   }
-  if (base?.nodeSelector && Object.keys(base.nodeSelector).length > 0) {
-    spec.nodeSelector = { ...base.nodeSelector };
+  const selector = selectorOf(form.where, nodes, base?.nodeSelector);
+  if (selector !== undefined) {
+    spec.nodeSelector = clone(selector);
   }
+  const known = (node: string) => nodes.some(i => i.name === node);
+  const entries: BridgeNodeUplink[] = [];
   if (form.uplinkMode === 'defaultRoute') {
     spec.uplink = { defaultRoute: true };
   } else if (form.uplinkMode === 'interfaces') {
-    if (form.interfaces.length > 0) {
-      spec.uplink = uplinkOf(form.interfaces, form.bondMode, base?.uplink);
+    const selected = formNodes(form, nodes);
+    const keptNames = new Set(form.keptNodes.map(k => k.name));
+    const common = commonNics(form, selected, base);
+    if (common.length > 0) {
+      spec.uplink = uplinkOf(common, form, base?.uplink?.defaultRoute ? undefined : base?.uplink);
     }
+    const baseEntry = (node: string) => base?.nodes?.find(n => n.name === node);
     if (form.perNode) {
-      const nodes = Object.keys(form.nodeInterfaces)
-        .sort()
-        .filter(
-          node =>
-            form.nodeInterfaces[node].length > 0 &&
-            !jsonEqual([...form.nodeInterfaces[node]].sort(), [...form.interfaces].sort())
-        )
-        .map(node => ({
+      const names = new Set([...Object.keys(form.nodeInterfaces), ...selected]);
+      for (const node of names) {
+        if (keptNames.has(node)) {
+          continue;
+        }
+        const own = baseEntry(node);
+        if (known(node) && !selected.includes(node)) {
+          // Outside the selection: its entry stays only as it was.
+          if (own) {
+            entries.push(clone(own));
+          }
+          continue;
+        }
+        const nics = formNicsOn(form, node);
+        if (sameNics(nics, common)) {
+          continue;
+        }
+        entries.push({
           name: node,
-          uplink: uplinkOf(
-            form.nodeInterfaces[node],
-            form.bondMode,
-            base?.nodes?.find(n => n.name === node)?.uplink
-          ),
-        }));
-      if (nodes.length > 0) {
-        spec.nodes = nodes;
+          uplink:
+            nics.length > 0
+              ? uplinkOf(nics, form, own && !own.uplink.defaultRoute ? own.uplink : base?.uplink)
+              : {},
+        });
+      }
+    } else {
+      for (const own of base?.nodes ?? []) {
+        if (!keptNames.has(own.name) && known(own.name) && !selected.includes(own.name)) {
+          entries.push(clone(own));
+        }
       }
     }
+  }
+  entries.push(...form.keptNodes.map(clone));
+  if (entries.length > 0) {
+    // In the bridge's own order, then new ones by name: an edit does not reorder.
+    const order = (name: string) => {
+      const i = (base?.nodes ?? []).findIndex(n => n.name === name);
+      return i < 0 ? Number.MAX_SAFE_INTEGER : i;
+    };
+    spec.nodes = entries.sort((a, b) => order(a.name) - order(b.name) || natural(a.name, b.name));
   }
   const mtu = intIn(form.mtu, MTU_MIN, MTU_MAX);
   if (mtu !== null) {
@@ -300,27 +474,95 @@ export function bridgeSpecOf(form: BridgeForm, base?: NetworkBridgeSpec): Networ
   return spec;
 }
 
+/** Toggle a NIC: on every node (same NICs) or on one node (per node). */
+export function toggleNic(form: BridgeForm, node: string, nic: string): BridgeForm {
+  const flip = (list: string[]) =>
+    list.includes(nic) ? list.filter(n => n !== nic) : [...list, nic];
+  if (!form.perNode) {
+    return { ...form, interfaces: flip(form.interfaces) };
+  }
+  return {
+    ...form,
+    nodeInterfaces: { ...form.nodeInterfaces, [node]: flip(formNicsOn(form, node)) },
+  };
+}
+
+/**
+ * Turn "different NICs per node" on or off. On: each selected node starts
+ * from the common NICs it can take. Off: every node takes the NICs most
+ * nodes have.
+ */
+export function setPerNode(
+  form: BridgeForm,
+  perNode: boolean,
+  ctx: { inventory: NodeInventory[]; nodes: NodeInfo[]; editing?: string }
+): BridgeForm {
+  if (perNode === form.perNode) {
+    return form;
+  }
+  const selected = formNodes(form, ctx.nodes);
+  if (!perNode) {
+    return { ...form, perNode: false, interfaces: [...commonNics(form, selected)] };
+  }
+  const nodeInterfaces = { ...form.nodeInterfaces };
+  for (const node of selected) {
+    if (nodeInterfaces[node] !== undefined) {
+      continue;
+    }
+    const inv = ctx.inventory.find(i => i.node === node);
+    const choices = inv ? nicChoices(inv, ctx.editing) : [];
+    nodeInterfaces[node] = form.interfaces.filter(n =>
+      choices.some(c => c.name === n && !c.blocked)
+    );
+  }
+  return { ...form, perNode: true, nodeInterfaces };
+}
+
+/** Give every selected node the NICs of one node. */
+export function copyNicsToAll(form: BridgeForm, from: string, nodes: NodeInfo[]): BridgeForm {
+  const nics = formNicsOn(form, from);
+  const nodeInterfaces = { ...form.nodeInterfaces };
+  for (const node of formNodes(form, nodes)) {
+    if (!form.keptNodes.some(k => k.name === node)) {
+      nodeInterfaces[node] = [...nics];
+    }
+  }
+  return { ...form, interfaces: [...nics], nodeInterfaces };
+}
+
+/** Put a node in or out of a "Chosen nodes" selection. */
+export function toggleChosenNode(form: BridgeForm, node: string): BridgeForm {
+  const chosen = form.where.chosen.includes(node)
+    ? form.where.chosen.filter(n => n !== node)
+    : [...form.where.chosen, node];
+  return { ...form, where: { ...form.where, mode: 'chosen', chosen } };
+}
+
 export interface BridgeFormContext {
   inventory: NodeInventory[];
   /** Names of the NetworkBridges that exist. */
   existing: string[];
   /** Editing: the bridge's name. */
   editing?: string;
+  /** The nodes and their labels; absent: the nodes of the inventory. */
+  nodes?: NodeInfo[];
 }
 
-/** The NICs a bridge form gives a node. */
-export function formNicsOn(form: BridgeForm, node: string): string[] {
-  if (form.uplinkMode !== 'interfaces') {
-    return [];
-  }
-  const own = form.perNode ? form.nodeInterfaces[node] : undefined;
-  return own && own.length > 0 ? own : form.interfaces;
+function contextNodes(ctx: { inventory: NodeInventory[]; nodes?: NodeInfo[] }): NodeInfo[] {
+  return (
+    ctx.nodes ??
+    nodeInfosOf(
+      [],
+      ctx.inventory.map(i => i.node)
+    )
+  );
 }
 
 export function validateBridgeForm(form: BridgeForm, ctx: BridgeFormContext): Issue[] {
   const issues: Issue[] = [];
   const error = (field: string, message: string) =>
     issues.push({ field, severity: 'error', message });
+  const nodes = contextNodes(ctx);
   const nameErr = bridgeNameError(form.name);
   if (nameErr) {
     error('name', nameErr);
@@ -348,55 +590,94 @@ export function validateBridgeForm(form: BridgeForm, ctx: BridgeFormContext): Is
   if (form.mtu.trim() && intIn(form.mtu, MTU_MIN, MTU_MAX) === null) {
     error('mtu', `The MTU is a number from ${MTU_MIN} to ${MTU_MAX}.`);
   }
+  issues.push(...validateNodeTarget(form.where, nodes, 'bridge'));
+  const selected = formNodes(form, nodes);
   if (form.uplinkMode === 'interfaces') {
     if (!BOND_MODES.includes(form.bondMode as (typeof BOND_MODES)[number])) {
       error('bondMode', 'Choose a bond mode.');
     }
-    const nodes = ctx.inventory;
-    const anyNics =
-      form.interfaces.length > 0 ||
-      (form.perNode && Object.values(form.nodeInterfaces).some(l => l.length > 0));
-    if (!anyNics) {
+    const kept = new Set(form.keptNodes.map(k => k.name));
+    const own = selected.filter(n => !kept.has(n));
+    const anyNics = own.some(n => formNicsOn(form, n).length > 0);
+    if (!anyNics && own.length > 0) {
       error('interfaces', 'Choose at least one NIC, or make the bridge internal.');
     }
-    for (const inv of nodes) {
-      const nics = formNicsOn(form, inv.node);
-      if (nics.length > 8) {
-        error('interfaces', `${inv.node}: a bridge takes at most 8 NICs.`);
-      }
-      if (anyNics && nics.length === 0) {
-        issues.push({
-          field: 'interfaces',
-          severity: 'warning',
-          message: `${inv.node} gets the bridge with no uplink: choose its NICs.`,
-        });
-      }
-      const choices = nicChoices(inv, ctx.editing);
-      for (const nic of nics) {
-        const choice = choices.find(c => c.name === nic);
-        if (!choice) {
-          error(
-            'interfaces',
-            `${inv.node} has no NIC named ${nic}: choose different NICs for this node.`
-          );
-        } else if (choice.usedBy) {
-          error('interfaces', `${inv.node}: ${nic} is ${choice.usedBy}.`);
-        } else if (!choice.up) {
-          issues.push({
-            field: 'interfaces',
-            severity: 'warning',
-            message: `${inv.node}: ${nic} has no link.`,
-          });
-        }
-      }
+    for (const node of own) {
+      issues.push(
+        ...nodeUplinkIssues(
+          form,
+          node,
+          ctx.inventory.find(i => i.node === node),
+          {
+            anyNics,
+            editing: ctx.editing,
+          }
+        )
+      );
     }
   }
   return issues;
 }
 
+/**
+ * What is wrong with the NICs a form gives one node of its selection
+ * (field "interfaces"): none while others have some, a NIC it does not
+ * have, one it cannot take, one without link.
+ */
+export function nodeUplinkIssues(
+  form: BridgeForm,
+  node: string,
+  inv: NodeInventory | undefined,
+  opts: { anyNics: boolean; editing?: string }
+): Issue[] {
+  const issues: Issue[] = [];
+  const error = (message: string) =>
+    issues.push({ field: 'interfaces', severity: 'error', message });
+  const warn = (message: string) =>
+    issues.push({ field: 'interfaces', severity: 'warning', message });
+  if (form.uplinkMode !== 'interfaces' || form.keptNodes.some(k => k.name === node)) {
+    return issues;
+  }
+  const nics = formNicsOn(form, node);
+  if (!inv) {
+    warn(`${node} has not reported its NICs yet.`);
+    return issues;
+  }
+  if (nics.length > 8) {
+    error(`${node}: a bridge takes at most 8 NICs.`);
+  }
+  if (opts.anyNics && nics.length === 0) {
+    warn(`${node} gets the bridge with no uplink: pick its NICs, or take it out of the bridge.`);
+  }
+  const choices = nicChoices(inv, opts.editing);
+  for (const nic of nics) {
+    const choice = choices.find(c => c.name === nic);
+    if (!choice) {
+      error(
+        form.perNode
+          ? `${node} has no NIC named ${nic}.`
+          : `${node} has no NIC named ${nic}: set the NICs per node, or take ${node} out of the bridge.`
+      );
+    } else if (choice.blocked) {
+      error(`${node}: ${nic} is ${choice.blocked}.`);
+    } else if (!choice.up) {
+      warn(`${node}: ${nic} has no link.`);
+    }
+  }
+  return issues;
+}
+
+/** The bond modes the bridge's bonds have, when they differ (the form shows one). */
+export function bondModesOf(spec: NetworkBridgeSpec | undefined): string[] {
+  const modes = [spec?.uplink, ...(spec?.nodes ?? []).map(n => n.uplink)]
+    .filter(u => (u?.interfaces ?? []).length > 1)
+    .map(u => u?.bond?.mode || 'active-backup');
+  return [...new Set(modes)];
+}
+
 // ---------------------------------------------------------------- network
 
-export type NetworkPreset = 'vm' | 'storage' | 'storage-replication' | 'migration' | 'custom';
+export type NetworkPreset = 'workload' | 'storage' | 'storage-replication' | 'migration' | 'custom';
 
 export const NETWORK_PRESETS: {
   id: NetworkPreset;
@@ -405,8 +686,8 @@ export const NETWORK_PRESETS: {
   help: string;
 }[] = [
   {
-    id: 'vm',
-    label: 'VM network',
+    id: 'workload',
+    label: 'Workload network',
     icon: 'mdi:monitor-multiple',
     help: 'VMs and pods attach to it. The nodes need no address on it.',
   },
@@ -473,8 +754,8 @@ export function presetForm(preset: NetworkPreset, bridge = ''): NetworkForm {
     namespaces: '',
   };
   switch (preset) {
-    case 'vm':
-      return { ...base, name: 'vm', roles: ['vm'], workloadAccess: true };
+    case 'workload':
+      return { ...base, name: 'workloads', roles: ['workload'], workloadAccess: true };
     case 'storage':
       return { ...base, name: 'storage', roles: ['storage'], nodeAccess: 'Static' };
     case 'storage-replication':
@@ -853,19 +1134,21 @@ function uplinkTouchesManagement(
     } moves onto the bridge`;
   }
   const nic = (uplink.interfaces ?? []).find(n => carriesManagement(inv, n));
-  return nic ? `${inv.node}: ${nic} carries the node's address` : null;
+  return nic ? `${inv.node}: ${nic} carries the node's main address` : null;
 }
 
 /**
  * Whether creating, changing or deleting a bridge can cut nodes off: its
  * uplink is the main interface (defaultRoute), or a NIC the node reaches
  * the cluster through, now or after the change, or the bridge carries the
- * node's address already.
+ * node's main address already. Only the nodes the bridge is on, before or
+ * after, count (all of them when nodes is not given).
  */
 export function bridgeRisk(
   before: NetworkBridgeObject | null,
   after: NetworkBridgeSpec | null,
-  inventory: NodeInventory[]
+  inventory: NodeInventory[],
+  nodes?: NodeInfo[]
 ): Risk {
   const reasons: string[] = [];
   const add = (r: string | null) => {
@@ -873,37 +1156,47 @@ export function bridgeRisk(
       reasons.push(r);
     }
   };
+  const on = (spec: NetworkBridgeSpec | undefined, node: string) =>
+    !nodes || selectorMatches(spec?.nodeSelector, labelsFor(node, nodes));
   // The node address moves onto the bridge: on a node where the bridge takes
   // the management interface and does not carry the address already.
   let moves = false;
   const takesAll =
-    !!after && !!(after.uplink?.defaultRoute || after.nodes?.some(n => n.uplink.defaultRoute));
+    !!after &&
+    !!(after.uplink?.defaultRoute || after.nodes?.some(n => n.uplink.defaultRoute)) &&
+    (inventory.length === 0 || inventory.some(inv => on(after, inv.node)));
   if (takesAll) {
     add("the bridge takes the nodes' main interface");
   }
   for (const inv of inventory) {
+    const wasOn = !!before && on(before.spec, inv.node);
+    const isOn = !!after && on(after, inv.node);
     const carries =
-      !!before &&
-      (!!before.status?.nodes?.find(n => n.name === inv.node)?.carriesNodeAddress ||
-        bridgeCarriesAddress(inv, before.metadata.name));
-    if (after) {
-      const takes = uplinkTouchesManagement(effectiveUplink({ spec: after }, inv.node), inv);
+      wasOn &&
+      (!!before!.status?.nodes?.find(n => n.name === inv.node)?.carriesNodeAddress ||
+        bridgeCarriesAddress(inv, before!.metadata.name));
+    if (isOn) {
+      const takes = uplinkTouchesManagement(effectiveUplink({ spec: after! }, inv.node), inv);
       add(takes);
-      const viaDefaultRoute = !!effectiveUplink({ spec: after }, inv.node)?.defaultRoute;
+      const viaDefaultRoute = !!effectiveUplink({ spec: after! }, inv.node)?.defaultRoute;
       if ((takes || viaDefaultRoute) && !carries) {
         moves = true;
       }
     }
-    if (before) {
+    if (wasOn) {
       if (carries) {
-        add(`${inv.node}: the bridge carries the node's address`);
+        add(
+          isOn
+            ? `${inv.node}: the bridge carries the node's main address`
+            : `${inv.node}: the bridge leaves the node, and it carries the node's main address`
+        );
       } else {
-        add(uplinkTouchesManagement(effectiveUplink(before, inv.node), inv));
+        add(uplinkTouchesManagement(effectiveUplink(before!, inv.node), inv));
       }
     }
   }
   if (before?.status?.nodes?.some(n => n.carriesNodeAddress)) {
-    add("the bridge carries a node's address");
+    add("the bridge carries a node's main address");
   }
   if (reasons.length === 0) {
     return safe();
@@ -914,6 +1207,112 @@ export function bridgeRisk(
     detail: reasons.slice(0, 4).join('; ') + (reasons.length > 4 ? '; …' : '') + '.',
     movesNodeAddress: moves || (takesAll && inventory.length === 0),
   };
+}
+
+// ------------------------------------------------------- node by node
+
+export type NodeStepKind = 'new' | 'change' | 'same' | 'remove' | 'untouched';
+
+/** What a bridge change does on one node, for the review. */
+export interface BridgeNodeStep {
+  node: string;
+  kind: NodeStepKind;
+  /** The uplink there before and after, in words; absent where the bridge is not. */
+  before?: string;
+  after?: string;
+  /** What happens, in words. */
+  text: string;
+  /** The node addresses the node loses with the bridge: "storage 192.168.20.13/24". */
+  lost: string[];
+}
+
+/** The node addresses the networks of a bridge give a node, as "network address". */
+export function nodeAddressesOn(
+  bridge: string,
+  node: string,
+  networks: ClusterNetworkObject[]
+): string[] {
+  const out: string[] = [];
+  for (const net of networks) {
+    if (net.spec?.bridge !== bridge || !net.spec.nodeAccess) {
+      continue;
+    }
+    const address =
+      net.status?.nodes?.find(n => n.name === node)?.address ||
+      net.spec.nodeAccess.addresses?.find(a => a.node === node)?.address ||
+      (net.spec.nodeAccess.mode === 'DHCP' ? 'by DHCP' : '');
+    if (address) {
+      out.push(`${net.metadata.name} ${address}`);
+    }
+  }
+  return out;
+}
+
+/**
+ * What a bridge create, change or delete (after null) does on each node:
+ * made, rebuilt on another uplink, unchanged, removed, or not touched
+ * because the bridge is not there before or after.
+ */
+export function bridgeNodePlan(
+  before: NetworkBridgeObject | null,
+  after: NetworkBridgeSpec | null,
+  ctx: { nodes: NodeInfo[]; networks: ClusterNetworkObject[] }
+): BridgeNodeStep[] {
+  const name = before?.metadata.name ?? '';
+  return ctx.nodes.map(info => {
+    const node = info.name;
+    const wasOn = !!before && selectorMatches(before.spec?.nodeSelector, info.labels);
+    const isOn = !!after && selectorMatches(after.nodeSelector, info.labels);
+    const was = wasOn ? uplinkText(effectiveUplink(before!, node)) : undefined;
+    const will = isOn ? uplinkText(effectiveUplink({ spec: after! }, node)) : undefined;
+    if (!wasOn && !isOn) {
+      return {
+        node,
+        kind: 'untouched',
+        text: 'Not touched: the bridge is not on this node.',
+        lost: [],
+      };
+    }
+    if (!wasOn) {
+      return { node, kind: 'new', after: will, text: `The bridge is made, on ${will}.`, lost: [] };
+    }
+    if (!isOn) {
+      const lost = nodeAddressesOn(name, node, ctx.networks);
+      const uplink = effectiveUplink(before!, node);
+      const nics = uplink?.defaultRoute ? [] : uplink?.interfaces ?? [];
+      const freed =
+        nics.length === 0
+          ? ''
+          : `: ${nics.join(' and ')} ${nics.length === 1 ? 'becomes' : 'become'} free`;
+      return {
+        node,
+        kind: 'remove',
+        before: was,
+        text:
+          `The bridge is removed from the node${freed}.` +
+          (lost.length > 0 ? ` Its networks go with it: the node loses ${lost.join(', ')}.` : ''),
+        lost,
+      };
+    }
+    if (was !== will) {
+      return {
+        node,
+        kind: 'change',
+        before: was,
+        after: will,
+        text: `The bridge is rebuilt on ${will}: traffic on its networks stops on the node while it changes.`,
+        lost: [],
+      };
+    }
+    return {
+      node,
+      kind: 'same',
+      before: was,
+      after: will,
+      text: 'The uplink stays as it is.',
+      lost: [],
+    };
+  });
 }
 
 /**
@@ -1147,15 +1546,38 @@ function uplinksText(spec: NetworkBridgeSpec | undefined): string | undefined {
   ].join('; ');
 }
 
-/** What a bridge create or change does, for the review. */
+/** "every node", or "node-1, node-2 (2 of 3 nodes)". */
+function nodesCountText(on: string[], total: number): string {
+  if (on.length === total && total > 0) {
+    return total === 1 ? 'the node' : `every node (${total})`;
+  }
+  if (on.length === 0) {
+    return 'no node';
+  }
+  return `${on.join(', ')} (${on.length} of ${total} nodes)`;
+}
+
+/**
+ * What a bridge create or change does, for the review. With the nodes, it
+ * says where the bridge goes and which nodes it leaves; the node by node
+ * plan (bridgeNodePlan) is shown next to it.
+ */
 export function describeBridgeChange(
   name: string,
   before: NetworkBridgeSpec | undefined,
   after: NetworkBridgeSpec,
-  risk: Risk
+  risk: Risk,
+  ctx?: { nodes: NodeInfo[]; plan: BridgeNodeStep[] }
 ): ChangeItem[] {
   const out: (ChangeItem | null)[] = [];
   const severity: ChangeItem['severity'] = risk.risky ? 'warning' : 'info';
+  const plan = ctx?.plan ?? [];
+  const on = (kinds: NodeStepKind[]) => plan.filter(p => kinds.includes(p.kind)).map(p => p.node);
+  const total = ctx?.nodes.length ?? 0;
+  const where =
+    !ctx || on(['new']).length === total
+      ? 'on every node'
+      : `on ${on(['new']).join(', ') || 'no node'}`;
   if (!before) {
     out.push({
       key: 'bridge',
@@ -1164,15 +1586,63 @@ export function describeBridgeChange(
       to: uplinksText(after)!,
       severity,
       consequence: after.uplink?.defaultRoute
-        ? "An OVS bridge is made on every node. The node's address, routes and DNS move from its main interface onto the bridge; the node keeps its address."
+        ? `An OVS bridge is made ${where}. The node's main address, routes and DNS move from its main interface onto the bridge; the node keeps its address.`
         : (after.uplink?.interfaces ?? []).length > 1 ||
           after.nodes?.some(n => (n.uplink.interfaces ?? []).length > 1)
-        ? 'An OVS bridge is made on every node, with a bond of the chosen NICs as its uplink.'
+        ? `An OVS bridge is made ${where}, with a bond of the chosen NICs as its uplink.`
         : after.uplink || after.nodes
-        ? 'An OVS bridge is made on every node, with the chosen NIC as its uplink.'
-        : 'An OVS bridge with no uplink is made on every node: a network inside each node.',
+        ? `An OVS bridge is made ${where}, with the chosen NIC as its uplink.`
+        : `An OVS bridge with no uplink is made ${where}: a network inside each node.`,
     });
+    if (ctx) {
+      const untouched = on(['untouched']);
+      out.push({
+        key: 'nodes',
+        label: 'Nodes',
+        from: 'none',
+        to: nodesCountText(on(['new']), total),
+        severity: 'info',
+        consequence:
+          untouched.length > 0
+            ? `${untouched.join(', ')} ${untouched.length === 1 ? 'is' : 'are'} not touched.`
+            : undefined,
+      });
+    }
   } else {
+    if (ctx && !jsonEqual(before.nodeSelector ?? null, after.nodeSelector ?? null)) {
+      const added = on(['new']);
+      const removed = on(['remove']);
+      const was = plan.filter(p => p.kind !== 'new' && p.kind !== 'untouched').map(p => p.node);
+      const now = plan.filter(p => p.kind !== 'remove' && p.kind !== 'untouched').map(p => p.node);
+      out.push({
+        key: 'nodes',
+        label: 'Nodes',
+        from: nodesCountText(was, total),
+        to: nodesCountText(now, total),
+        severity: removed.length > 0 ? 'warning' : 'info',
+        consequence:
+          [
+            added.length > 0 ? `The bridge is made on ${added.join(', ')}.` : '',
+            removed.length > 0
+              ? `It is removed from ${removed.join(', ')}, and the networks on it leave ${
+                  removed.length === 1 ? 'that node' : 'those nodes'
+                }.`
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' ') || 'The same nodes, selected another way.',
+      });
+    }
+    for (const step of plan.filter(p => p.kind === 'remove' && p.lost.length > 0)) {
+      out.push({
+        key: `lost:${step.node}`,
+        label: `${step.node} loses node addresses`,
+        from: step.lost.join(', '),
+        to: 'none',
+        severity: 'warning',
+        consequence: `The networks of the bridge leave ${step.node} with it. Whatever uses these addresses there (storage, migrations) stops on that node.`,
+      });
+    }
     out.push(
       item(
         'uplink',

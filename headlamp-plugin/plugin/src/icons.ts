@@ -19,6 +19,7 @@ import mdiBackupRestore from '@iconify/icons-mdi/backup-restore';
 import mdiBridge from '@iconify/icons-mdi/bridge';
 import mdiChartLine from '@iconify/icons-mdi/chart-line';
 import mdiCheck from '@iconify/icons-mdi/check';
+import mdiCheckCircle from '@iconify/icons-mdi/check-circle';
 import mdiCheckCircleOutline from '@iconify/icons-mdi/check-circle-outline';
 import mdiChevronDown from '@iconify/icons-mdi/chevron-down';
 import mdiChevronRight from '@iconify/icons-mdi/chevron-right';
@@ -50,6 +51,7 @@ import mdiFormatListNumbered from '@iconify/icons-mdi/format-list-numbered';
 import mdiHandBackLeftOutline from '@iconify/icons-mdi/hand-back-left-outline';
 import mdiHelpCircleOutline from '@iconify/icons-mdi/help-circle-outline';
 import mdiHelpNetworkOutline from '@iconify/icons-mdi/help-network-outline';
+import mdiHelpRhombusOutline from '@iconify/icons-mdi/help-rhombus-outline';
 import mdiHexagonMultipleOutline from '@iconify/icons-mdi/hexagon-multiple-outline';
 import mdiHexagonOutline from '@iconify/icons-mdi/hexagon-outline';
 import mdiHistory from '@iconify/icons-mdi/history';
@@ -61,12 +63,14 @@ import mdiLanConnect from '@iconify/icons-mdi/lan-connect';
 import mdiLanDisconnect from '@iconify/icons-mdi/lan-disconnect';
 import mdiLightningBolt from '@iconify/icons-mdi/lightning-bolt';
 import mdiLinkVariant from '@iconify/icons-mdi/link-variant';
+import mdiLinkVariantOff from '@iconify/icons-mdi/link-variant-off';
 import mdiLockOutline from '@iconify/icons-mdi/lock-outline';
 import mdiMagnify from '@iconify/icons-mdi/magnify';
 import mdiMapMarkerOutline from '@iconify/icons-mdi/map-marker-outline';
 import mdiMapMarkerPath from '@iconify/icons-mdi/map-marker-path';
 import mdiMemory from '@iconify/icons-mdi/memory';
 import mdiMinus from '@iconify/icons-mdi/minus';
+import mdiMinusCircleOutline from '@iconify/icons-mdi/minus-circle-outline';
 import mdiMonitorDashboard from '@iconify/icons-mdi/monitor-dashboard';
 import mdiMonitorMultiple from '@iconify/icons-mdi/monitor-multiple';
 import mdiNas from '@iconify/icons-mdi/nas';
@@ -132,6 +136,7 @@ export const ICONS: Record<string, IconifyIcon> = {
   bridge: mdiBridge,
   'chart-line': mdiChartLine,
   check: mdiCheck,
+  'check-circle': mdiCheckCircle,
   'check-circle-outline': mdiCheckCircleOutline,
   'chevron-down': mdiChevronDown,
   'chevron-right': mdiChevronRight,
@@ -163,6 +168,7 @@ export const ICONS: Record<string, IconifyIcon> = {
   'hand-back-left-outline': mdiHandBackLeftOutline,
   'help-circle-outline': mdiHelpCircleOutline,
   'help-network-outline': mdiHelpNetworkOutline,
+  'help-rhombus-outline': mdiHelpRhombusOutline,
   'hexagon-multiple-outline': mdiHexagonMultipleOutline,
   'hexagon-outline': mdiHexagonOutline,
   history: mdiHistory,
@@ -174,12 +180,14 @@ export const ICONS: Record<string, IconifyIcon> = {
   'lan-disconnect': mdiLanDisconnect,
   'lightning-bolt': mdiLightningBolt,
   'link-variant': mdiLinkVariant,
+  'link-variant-off': mdiLinkVariantOff,
   'lock-outline': mdiLockOutline,
   magnify: mdiMagnify,
   'map-marker-outline': mdiMapMarkerOutline,
   'map-marker-path': mdiMapMarkerPath,
   memory: mdiMemory,
   minus: mdiMinus,
+  'minus-circle-outline': mdiMinusCircleOutline,
   'monitor-dashboard': mdiMonitorDashboard,
   'monitor-multiple': mdiMonitorMultiple,
   nas: mdiNas,

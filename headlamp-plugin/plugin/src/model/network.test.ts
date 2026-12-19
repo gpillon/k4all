@@ -20,12 +20,14 @@ import {
   networkRows,
   networkSupport,
   nodeNetworkSummary,
+  nodesOfBridge,
   pendingChanges,
   phaseView,
   rolloutOf,
   speedText,
   uplinkText,
 } from './network';
+import { nodeInfosOf } from './nodeSelection';
 
 const NOW = Date.parse('2026-12-19T10:00:15Z');
 
@@ -204,7 +206,7 @@ describe('pending confirmations', () => {
     expect(pending[0]).toMatchObject({
       resource: 'clusternetworks',
       what: 'Network',
-      name: 'vm',
+      name: 'workloads',
       state: 'Waiting',
       generation: 3,
       remainingMs: 105000,
@@ -219,7 +221,7 @@ describe('pending confirmations', () => {
     expect(late[0].remainingMs).toBe(0);
     expect(countdownText(0)).toBe('0:00');
     expect(countdownText(7000)).toBe('0:07');
-    const vm = lab.networks.find(n => n.metadata.name === 'vm')!;
+    const vm = lab.networks.find(n => n.metadata.name === 'workloads')!;
     delete vm.status!.confirmation!.deadline;
     expect(pendingChanges([], [vm], NOW)[0].remainingMs).toBeUndefined();
   });
@@ -244,7 +246,7 @@ describe('pending confirmations', () => {
     };
     expect(pendingChanges(lab.bridges, lab.networks, NOW).map(p => p.name)).toEqual([
       'storage',
-      'vm',
+      'workloads',
     ]);
   });
 });
@@ -260,12 +262,30 @@ describe('bridge rows', () => {
     expect(data.uplinks).toEqual(['eno2 + eno3 (bond, 802.3ad)']);
     expect(data.bondMode).toBe('802.3ad');
     expect(data.mtu).toBe(9000);
-    expect(data.networks).toEqual(['migration', 'storage', 'vm']);
+    expect(data.networks).toEqual(['migration', 'storage', 'workloads']);
     expect(data.carriesNodeAddress).toEqual([]);
     expect(data.rollout.text).toBe('3/3 nodes');
     const mgmt = rows[1];
     expect(mgmt.uplinks).toEqual(["the node's main interface"]);
     expect(mgmt.carriesNodeAddress).toEqual(['node-1', 'node-2', 'node-3']);
+    expect(mgmt.where).toBeUndefined();
+  });
+
+  it('says where a bridge on some nodes is, and which nodes it is for', () => {
+    const lab = networkLab();
+    const inv = buildInventory(lab.nodeConfigs, [], lab.nodes);
+    const infos = nodeInfosOf(lab.nodes);
+    const bridges = [
+      ...lab.bridges,
+      {
+        metadata: { name: 'br-rack' },
+        spec: { nodeSelector: { matchLabels: { rack: 'b' } }, uplink: { interfaces: ['eno4'] } },
+      },
+    ];
+    const row = bridgeRows(bridges, [], inv, infos).find(r => r.name === 'br-rack')!;
+    expect(row.where).toBe('nodes with rack=b');
+    expect(nodesOfBridge('br-rack', bridges, inv, infos)).toEqual(['node-3']);
+    expect(nodesOfBridge('br-data', bridges, inv, infos)).toEqual(['node-1', 'node-2', 'node-3']);
   });
 
   it('lists the bridge of features.ovsBridge, and any other nobody describes, as adopted', () => {
@@ -297,7 +317,7 @@ describe('bridge rows', () => {
 describe('network rows', () => {
   it('summarises node and workload access', () => {
     const rows = networkRows(networkLab().networks);
-    expect(rows.map(r => r.name)).toEqual(['migration', 'storage', 'vm']);
+    expect(rows.map(r => r.name)).toEqual(['migration', 'storage', 'workloads']);
     const [migration, storage, vm] = rows;
     expect(storage).toMatchObject({
       bridge: 'br-data',
@@ -308,7 +328,7 @@ describe('network rows', () => {
       attachments: [],
     });
     expect(vm.nodeAccess).toBe('none');
-    expect(vm.attachments).toEqual(['default/vm']);
+    expect(vm.attachments).toEqual(['default/workloads']);
     expect(vm.view.state).toBe('waiting');
     expect(migration.nodeAccess).toBe('1/3 nodes');
     expect(migration.view.state).toBe('failed');

@@ -1,0 +1,157 @@
+/*
+ * The bridge dialog's map: a row per node with its NICs as ports, what is
+ * picked and why a NIC cannot be, the problems of each node, and where the
+ * ports, boxes and wires go.
+ */
+
+import { bridgeMapRows, filterMapRows, MAP_LAYOUT, mapRowLayout } from './bridgeMap';
+import { networkLab, networkSingleNode } from './fixtures';
+import { buildInventory } from './network';
+import { bridgeFormOf, newBridgeForm, setPerNode, toggleNic } from './networkForms';
+import { nodeInfosOf } from './nodeSelection';
+
+const lab = () => {
+  const f = networkLab();
+  const inventory = buildInventory(f.nodeConfigs, [], f.nodes);
+  const nodes = nodeInfosOf(f.nodes);
+  return { ...f, inventory, nodes, ctx: { inventory, nodes } };
+};
+
+describe('rows', () => {
+  it('shows every node with its NICs, the free one pickable', () => {
+    const l = lab();
+    const rows = bridgeMapRows({ ...newBridgeForm(l.inventory), name: 'br-x' }, l.ctx);
+    expect(rows.map(r => [r.node, r.included, r.toggle, r.editable])).toEqual([
+      ['node-1', true, false, true],
+      ['node-2', true, false, true],
+      ['node-3', true, false, true],
+    ]);
+    expect(rows[0].ports.map(p => [p.nic, p.clickable, p.tone, p.detail])).toEqual([
+      ['eno1', false, 'blocked', 'in br-mgmt'],
+      ['eno2', false, 'blocked', 'in br-data-bond'],
+      ['eno3', false, 'blocked', 'in br-data-bond'],
+      ['eno4', true, 'idle', '10 Gb/s'],
+    ]);
+    expect(rows[0].ports[0]).toMatchObject({ management: true, blocked: 'in br-mgmt' });
+    expect(rows[0].ports[0].title).toMatch(/In use: in br-mgmt/);
+    expect(rows[0].uplink).toBe('no NIC picked');
+  });
+
+  it('marks the picked NIC, a NIC without link, and a bond of two', () => {
+    const l = lab();
+    const form = toggleNic({ ...newBridgeForm(l.inventory), name: 'br-x' }, 'node-1', 'eno4');
+    const rows = bridgeMapRows(form, l.ctx);
+    expect(rows.map(r => r.uplink)).toEqual(['eno4', 'eno4', 'eno4']);
+    expect(rows[0].ports[3]).toMatchObject({ picked: true, tone: 'picked' });
+    // eno4 has no link on node-3: picked, with a warning.
+    expect(rows[2].ports[3]).toMatchObject({ picked: true, up: false, tone: 'warning' });
+    expect(rows[2].worst).toBe('warning');
+    expect(rows[2].issues[0].message).toBe('node-3: eno4 has no link.');
+    const bond = bridgeMapRows({ ...form, interfaces: ['eno4', 'eno5'] }, l.ctx)[0];
+    expect(bond.bond).toBe(true);
+    // node-1 has no eno5: a ghost port, flagged.
+    expect(bond.ports.map(p => p.nic)).toEqual(['eno1', 'eno2', 'eno3', 'eno4', 'eno5']);
+    expect(bond.ports[4]).toMatchObject({ missing: true, tone: 'error', clickable: true });
+    expect(bond.worst).toBe('error');
+  });
+
+  it('marks the main interface as the uplink of a bridge on it', () => {
+    const s = networkSingleNode();
+    const inventory = buildInventory(s.nodeConfigs, [], s.nodes);
+    const nodes = nodeInfosOf(s.nodes);
+    const form = { ...newBridgeForm(inventory), name: 'br0' };
+    expect(form.uplinkMode).toBe('defaultRoute');
+    const [row] = bridgeMapRows(form, { inventory, nodes });
+    expect(row).toMatchObject({ mode: 'defaultRoute', editable: false, picked: ['ens18'] });
+    expect(row.ports[0]).toMatchObject({ tone: 'main', clickable: false });
+    // Among NICs, the main interface is not offered.
+    const [nics] = bridgeMapRows({ ...form, uplinkMode: 'interfaces' }, { inventory, nodes });
+    expect(nics.ports[0]).toMatchObject({ clickable: false, blocked: "the node's main interface" });
+    expect(nics.ports[0].title).toMatch(/choose "The node's main interface" as the uplink/);
+  });
+
+  it('gives chosen nodes a switch, and leaves the others out', () => {
+    const l = lab();
+    const form = {
+      ...newBridgeForm(l.inventory),
+      name: 'br-x',
+      interfaces: ['eno4'],
+      where: { mode: 'chosen' as const, chosen: ['node-1'], labels: '' },
+    };
+    const rows = bridgeMapRows(form, l.ctx);
+    expect(rows.map(r => [r.node, r.included, r.toggle, r.picked])).toEqual([
+      ['node-1', true, true, ['eno4']],
+      ['node-2', false, true, []],
+      ['node-3', false, true, []],
+    ]);
+    expect(rows[2].issues).toEqual([]);
+  });
+
+  it("marks a node's own NICs, and a per-node uplink set in YAML", () => {
+    const l = lab();
+    let form = toggleNic({ ...newBridgeForm(l.inventory), name: 'br-x' }, 'node-1', 'eno4');
+    form = setPerNode(form, true, l.ctx);
+    form = toggleNic(form, 'node-3', 'eno4');
+    const rows = bridgeMapRows(form, l.ctx);
+    expect(rows.map(r => r.own)).toEqual([false, false, true]);
+    expect(rows[2].uplink).toBe('no NIC picked');
+    const kept = bridgeFormOf(
+      {
+        metadata: { name: 'br-x' },
+        spec: {
+          uplink: { interfaces: ['eno4'] },
+          nodes: [{ name: 'node-2', uplink: { defaultRoute: true } }],
+        },
+      },
+      l.nodes
+    );
+    const row = bridgeMapRows(kept, l.ctx)[1];
+    expect(row).toMatchObject({ mode: 'defaultRoute', editable: false });
+    expect(row.kept).toBe("the node's main interface, set in the bridge's YAML");
+  });
+
+  it('filters by name and by problem', () => {
+    const l = lab();
+    const form = toggleNic({ ...newBridgeForm(l.inventory), name: 'br-x' }, 'node-1', 'eno4');
+    const rows = bridgeMapRows(form, l.ctx);
+    expect(filterMapRows(rows, 'NODE-2', false).map(r => r.node)).toEqual(['node-2']);
+    expect(filterMapRows(rows, '', true).map(r => r.node)).toEqual(['node-3']);
+  });
+});
+
+describe('layout', () => {
+  it('stands the ports in a line, the bond and the bridge after them', () => {
+    const l = lab();
+    const form = toggleNic({ ...newBridgeForm(l.inventory), name: 'br-x' }, 'node-1', 'eno4');
+    const one = mapRowLayout(bridgeMapRows(form, l.ctx)[0]);
+    const L = MAP_LAYOUT;
+    expect(one.ports.map(p => p.x)).toEqual([0, 1, 2, 3].map(i => i * (L.portW + L.gap)));
+    expect(one.bond).toBeUndefined();
+    expect(one.bridge.x).toBe(4 * L.portW + 3 * L.gap + L.link);
+    // One wire, from the middle of eno4 down to the line and into the bridge.
+    expect(one.wires).toHaveLength(1);
+    const cx = 3 * (L.portW + L.gap) + L.portW / 2;
+    expect(one.wires[0].d).toBe(
+      `M ${cx} ${L.portH} L ${cx} ${one.busY - L.r} Q ${cx} ${one.busY} ${cx + L.r} ${one.busY} L ${
+        one.bridge.x
+      } ${one.busY}`
+    );
+    expect(one.width).toBe(one.bridge.x + L.boxW + 2);
+
+    const two = mapRowLayout(bridgeMapRows({ ...form, interfaces: ['eno4', 'eno5'] }, l.ctx)[0]);
+    expect(two.bond!.x).toBe(5 * L.portW + 4 * L.gap + L.link);
+    expect(two.bridge.x).toBe(two.bond!.x + L.boxW + L.link);
+    // eno4 and the missing eno5 into the bond (eno5 dashed), the bond into the bridge.
+    expect(two.wires.map(w => [w.from, w.tone, !!w.dashed])).toEqual([
+      ['eno4', 'picked', false],
+      ['eno5', 'error', true],
+      [undefined, 'error', false],
+    ]);
+  });
+
+  it('draws a bridge alone when nothing is picked', () => {
+    const layout = mapRowLayout({ ports: [], bond: false });
+    expect(layout.bridge.x).toBe(0);
+    expect(layout.wires).toEqual([]);
+  });
+});

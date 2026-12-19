@@ -12,11 +12,13 @@ import {
   autoFillAddresses,
   bridgeFormOf,
   bridgeNameError,
+  bridgeNodePlan,
   bridgeRisk,
   bridgeSpecOf,
   buildNetworkPatch,
   commonFreeNics,
   confirmPatch,
+  copyNicsToAll,
   describeBridgeChange,
   describeNetworkChange,
   networkFormOf,
@@ -30,18 +32,26 @@ import {
   presetForm,
   RISK_LINE,
   SAFE_LINE,
+  setPerNode,
   timeoutOps,
+  toggleChosenNode,
+  toggleNic,
   undoPlan,
   validateBridgeForm,
   validateNetworkForm,
   vmSnippet,
 } from './networkForms';
+import { nodeInfosOf } from './nodeSelection';
 import { applyOps } from './patch';
 import { hasErrors } from './validation';
 
 const lab = () => {
   const f = networkLab();
-  return { ...f, inventory: buildInventory(f.nodeConfigs, [], f.nodes) };
+  return {
+    ...f,
+    inventory: buildInventory(f.nodeConfigs, [], f.nodes),
+    infos: nodeInfosOf(f.nodes),
+  };
 };
 const single = () => {
   const f = networkSingleNode();
@@ -104,13 +114,22 @@ describe('the bridge form', () => {
     const mine = nicChoices(l.inventory[0], 'br-data');
     expect(mine.find(c => c.name === 'eno2')!.usedBy).toBeUndefined();
     expect(mine.find(c => c.name === 'eno1')!.usedBy).toBe('in br-mgmt');
-    // The plain main NIC of a node with one NIC can be picked: it is the risky choice.
+    // The main NIC is not picked as a NIC: the uplink "The node's main interface" is the way.
     expect(nicChoices(single().inventory[0])[0]).toMatchObject({
       name: 'ens18',
       free: false,
       management: true,
       usedBy: undefined,
+      blocked: "the node's main interface",
     });
+    // NICs in use say why they cannot be picked; the bridge's own can be kept.
+    expect(choices.map(c => c.blocked)).toEqual([
+      'in br-mgmt',
+      'in br-data-bond',
+      'in br-data-bond',
+      undefined,
+    ]);
+    expect(mine.find(c => c.name === 'eno2')).toMatchObject({ mine: true, blocked: undefined });
   });
 
   it('makes the three kinds of uplink', () => {
@@ -136,14 +155,19 @@ describe('the bridge form', () => {
   });
 
   it('writes per-node NICs only for the nodes that differ', () => {
-    const spec = bridgeSpecOf({
-      ...newBridgeForm([]),
-      uplinkMode: 'interfaces',
-      interfaces: ['eno4'],
-      perNode: true,
-      nodeInterfaces: { 'node-1': ['eno4'], 'node-3': ['eno5', 'eno6'], 'node-2': [] },
-      bondMode: 'active-backup',
-    });
+    const { infos } = lab();
+    const spec = bridgeSpecOf(
+      {
+        ...newBridgeForm([]),
+        uplinkMode: 'interfaces',
+        interfaces: ['eno4'],
+        perNode: true,
+        nodeInterfaces: { 'node-1': ['eno4'], 'node-3': ['eno5', 'eno6'], 'node-2': ['eno4'] },
+        bondMode: 'active-backup',
+      },
+      undefined,
+      infos
+    );
     expect(spec).toEqual({
       uplink: { interfaces: ['eno4'] },
       nodes: [
@@ -155,21 +179,174 @@ describe('the bridge form', () => {
     });
   });
 
+  it('takes the NICs most nodes have as the common uplink, and writes none as no uplink', () => {
+    const { infos } = lab();
+    const spec = bridgeSpecOf(
+      {
+        ...newBridgeForm([]),
+        uplinkMode: 'interfaces',
+        interfaces: ['eno9'],
+        perNode: true,
+        nodeInterfaces: { 'node-1': ['eno5'], 'node-2': ['eno5'], 'node-3': [] },
+      },
+      undefined,
+      infos
+    );
+    expect(spec).toEqual({
+      uplink: { interfaces: ['eno5'] },
+      nodes: [{ name: 'node-3', uplink: {} }],
+    });
+  });
+
+  it('writes the chosen nodes by hostname, and leaves the others alone', () => {
+    const { infos } = lab();
+    const form = {
+      ...newBridgeForm([]),
+      name: 'br-x',
+      where: { mode: 'chosen' as const, chosen: ['node-3', 'node-1'], labels: '' },
+      uplinkMode: 'interfaces' as const,
+      interfaces: ['eno4'],
+    };
+    expect(bridgeSpecOf(form, undefined, infos)).toEqual({
+      nodeSelector: {
+        matchExpressions: [
+          { key: 'kubernetes.io/hostname', operator: 'In', values: ['node-1', 'node-3.lab'] },
+        ],
+      },
+      uplink: { interfaces: ['eno4'] },
+    });
+    // A per-node uplink of a node taken out of the bridge stays as it was.
+    const base = {
+      uplink: { interfaces: ['eno4'] },
+      nodes: [{ name: 'node-2', uplink: { interfaces: ['eno5'] } }],
+    };
+    const edit = { ...bridgeFormOf({ metadata: { name: 'br-x' }, spec: base }, infos) };
+    expect(edit.perNode).toBe(true);
+    expect(bridgeSpecOf({ ...edit, where: form.where }, base, infos).nodes).toEqual(base.nodes);
+  });
+
   it('round-trips a bridge, keeping what the form does not edit', () => {
     const l = lab();
     const data = l.bridges.find(b => b.metadata.name === 'br-data')!;
-    data.spec!.nodeSelector = { rack: 'a' };
+    data.spec!.nodeSelector = { matchLabels: { rack: 'a' } };
     data.spec!.uplink!.bond!.name = 'bond-data';
-    const form = bridgeFormOf(data);
+    const form = bridgeFormOf(data, l.infos);
     expect(form).toMatchObject({
       name: 'br-data',
+      where: { mode: 'label', labels: 'rack=a' },
       uplinkMode: 'interfaces',
       interfaces: ['eno2', 'eno3'],
       bondMode: '802.3ad',
       mtu: '9000',
     });
-    expect(bridgeSpecOf(form, data.spec)).toEqual(data.spec);
+    expect(bridgeSpecOf(form, data.spec, l.infos)).toEqual(data.spec);
     expect(bridgeFormOf(l.bridges[0]).uplinkMode).toBe('defaultRoute');
+  });
+
+  it('round-trips every kind of bridge spec', () => {
+    const { infos } = lab();
+    const hostIn = (...values: string[]) => ({
+      matchExpressions: [{ key: 'kubernetes.io/hostname', operator: 'In' as const, values }],
+    });
+    const specs = [
+      {},
+      { description: 'inside' },
+      { uplink: { defaultRoute: true } },
+      {
+        uplink: { defaultRoute: true },
+        nodes: [{ name: 'node-2', uplink: { interfaces: ['eno4'] } }],
+      },
+      { uplink: { interfaces: ['eno4'] }, mtu: 9000 },
+      { uplink: { interfaces: ['eno2', 'eno3'], bond: { name: 'bond0', mode: 'balance-xor' } } },
+      // A bond of one NIC, made by hand.
+      { uplink: { interfaces: ['eno4'], bond: { mode: '802.3ad' } } },
+      {
+        uplink: { interfaces: ['eno4'] },
+        nodes: [
+          { name: 'node-3', uplink: { interfaces: ['eno5', 'eno6'], bond: { mode: '802.3ad' } } },
+          { name: 'node-1', uplink: {} },
+        ],
+      },
+      // A node on its main interface, the others on a NIC.
+      {
+        uplink: { interfaces: ['eno4'] },
+        nodes: [{ name: 'node-2', uplink: { defaultRoute: true } }],
+      },
+      // Nothing common: every node its own.
+      {
+        nodes: [
+          { name: 'node-1', uplink: { interfaces: ['eno4'] } },
+          { name: 'node-2', uplink: { interfaces: ['eno5'] } },
+        ],
+      },
+      { nodeSelector: hostIn('node-3.lab', 'node-1'), uplink: { interfaces: ['eno4'] } },
+      { nodeSelector: {}, uplink: { interfaces: ['eno4'] } },
+      { nodeSelector: { matchLabels: { rack: 'a' } } },
+      // Selectors the form cannot show, and a node no longer in the cluster.
+      {
+        nodeSelector: {
+          matchLabels: { rack: 'a' },
+          matchExpressions: [{ key: 'gpu', operator: 'DoesNotExist' as const }],
+        },
+      },
+      { nodeSelector: hostIn('gone'), uplink: { interfaces: ['eno4'] } },
+      // Per-node entries of nodes outside the selection.
+      {
+        nodeSelector: hostIn('node-1'),
+        uplink: { interfaces: ['eno4'] },
+        nodes: [{ name: 'node-2', uplink: { interfaces: ['eno5'] } }],
+      },
+    ];
+    for (const spec of specs) {
+      const bridge = { metadata: { name: 'br-x' }, spec };
+      expect([spec, bridgeSpecOf(bridgeFormOf(bridge, infos), spec, infos)]).toEqual([spec, spec]);
+    }
+  });
+
+  it('keeps a selector it cannot show, as written', () => {
+    const { infos } = lab();
+    const nodeSelector = {
+      matchExpressions: [{ key: 'rack', operator: 'NotIn' as const, values: ['b'] }],
+    };
+    const form = bridgeFormOf({ metadata: { name: 'br-x' }, spec: { nodeSelector } }, infos);
+    expect(form.where).toMatchObject({ mode: 'custom', custom: nodeSelector });
+    expect(bridgeSpecOf({ ...form, mtu: '9000' }, { nodeSelector }, infos)).toEqual({
+      nodeSelector,
+      mtu: 9000,
+    });
+  });
+
+  it('picks the same NIC on every node, or on one node', () => {
+    const l = lab();
+    const ctx = { inventory: l.inventory, nodes: l.infos };
+    let form = toggleNic({ ...newBridgeForm(l.inventory), name: 'br-x' }, 'node-1', 'eno4');
+    expect(form.interfaces).toEqual(['eno4']);
+    form = setPerNode(form, true, ctx);
+    expect(form.nodeInterfaces).toEqual({
+      'node-1': ['eno4'],
+      'node-2': ['eno4'],
+      'node-3': ['eno4'],
+    });
+    form = toggleNic(form, 'node-3', 'eno4');
+    expect(form.nodeInterfaces['node-3']).toEqual([]);
+    expect(bridgeSpecOf(form, undefined, l.infos)).toEqual({
+      uplink: { interfaces: ['eno4'] },
+      nodes: [{ name: 'node-3', uplink: {} }],
+    });
+    expect(messages(validateBridgeForm(form, { ...ctx, existing: [] }))).toEqual([
+      'node-3 gets the bridge with no uplink: pick its NICs, or take it out of the bridge.',
+    ]);
+    // Copy one node's NICs to every node, then back to the same NICs everywhere.
+    form = copyNicsToAll(form, 'node-3', l.infos);
+    expect(Object.values(form.nodeInterfaces)).toEqual([[], [], []]);
+    form = copyNicsToAll(toggleNic(form, 'node-2', 'eno4'), 'node-2', l.infos);
+    expect(setPerNode(form, false, ctx)).toMatchObject({ perNode: false, interfaces: ['eno4'] });
+    // Chosen nodes: a node goes in and out.
+    const chosen = toggleChosenNode(
+      { ...form, where: { mode: 'chosen', chosen: ['node-1', 'node-2'], labels: '' } },
+      'node-1'
+    );
+    expect(chosen.where.chosen).toEqual(['node-2']);
   });
 
   it('validates the name against what exists', () => {
@@ -201,7 +378,7 @@ describe('the bridge form', () => {
   it('checks the NICs on every node', () => {
     const l = lab();
     const ctx = { inventory: l.inventory, existing: [] };
-    const form = { ...newBridgeForm(l.inventory), name: 'br-vm' };
+    const form = { ...newBridgeForm(l.inventory), name: 'br-work' };
     expect(messages(validateBridgeForm(form, ctx))).toContain(
       'Choose at least one NIC, or make the bridge internal.'
     );
@@ -209,7 +386,7 @@ describe('the bridge form', () => {
     expect(messages(taken)).toContain('node-1: eno2 is in br-data-bond.');
     const missing = validateBridgeForm({ ...form, interfaces: ['eno9'] }, ctx);
     expect(messages(missing)).toContain(
-      'node-1 has no NIC named eno9: choose different NICs for this node.'
+      'node-1 has no NIC named eno9: set the NICs per node, or take node-1 out of the bridge.'
     );
     const ok = validateBridgeForm({ ...form, interfaces: ['eno4'] }, ctx);
     expect(hasErrors(ok)).toBe(false);
@@ -218,14 +395,40 @@ describe('the bridge form', () => {
     expect(
       messages(validateBridgeForm({ ...form, interfaces: ['eno4'], mtu: '90' }, ctx))
     ).toContain('The MTU is a number from 576 to 9216.');
+    // The main interface is not taken as a NIC.
+    expect(messages(validateBridgeForm({ ...form, interfaces: ['eno1'] }, ctx))).toContain(
+      'node-1: eno1 is in br-mgmt.'
+    );
+  });
+
+  it('checks only the nodes the bridge goes on', () => {
+    const l = lab();
+    const ctx = { inventory: l.inventory, existing: [], nodes: l.infos };
+    const form = {
+      ...newBridgeForm(l.inventory),
+      name: 'br-work',
+      interfaces: ['eno4'],
+      where: { mode: 'chosen' as const, chosen: ['node-1', 'node-2'], labels: '' },
+    };
+    // node-3's eno4 has no link, but node-3 is not chosen.
+    expect(validateBridgeForm(form, ctx)).toEqual([]);
+    expect(
+      messages(validateBridgeForm({ ...form, where: { ...form.where, chosen: [] } }, ctx))
+    ).toEqual(['Choose at least one node, or choose All nodes.']);
+    expect(
+      messages(
+        validateBridgeForm({ ...form, where: { mode: 'label', chosen: [], labels: 'rack=c' } }, ctx)
+      )
+    ).toEqual(['No node has these labels now: the bridge goes on the nodes that get them later.']);
   });
 });
 
 describe('the network form', () => {
   it('starts from a purpose', () => {
-    expect(presetForm('vm', 'br-data')).toMatchObject({
+    expect(presetForm('workload', 'br-data')).toMatchObject({
+      name: 'workloads',
       bridge: 'br-data',
-      roles: ['vm'],
+      roles: ['workload'],
       workloadAccess: true,
       nodeAccess: 'none',
     });
@@ -245,14 +448,13 @@ describe('the network form', () => {
     }
     expect(
       networkSpecOf({
-        ...presetForm('vm', 'br0'),
-        name: 'vm',
+        ...presetForm('workload', 'br0'),
         vlan: '',
         namespaces: 'team-a, team-b team-a',
       })
     ).toEqual({
       bridge: 'br0',
-      roles: ['vm'],
+      roles: ['workload'],
       workloadAccess: { enabled: true, namespaces: ['team-a', 'team-b'] },
     });
     expect(
@@ -356,7 +558,12 @@ describe('the network form', () => {
 
   it('says what workload access needs when the attachment CRD is absent', () => {
     const issues = validateNetworkForm(
-      { ...presetForm('vm', 'br-data'), name: 'vm2', vlan: '32', namespaces: 'Bad_NS' },
+      {
+        ...presetForm('workload', 'br-data'),
+        name: 'workloads2',
+        vlan: '32',
+        namespaces: 'Bad_NS',
+      },
       { ...ctx(), attachmentsAvailable: false }
     );
     expect(messages(issues)).toEqual([
@@ -431,7 +638,7 @@ describe('risk', () => {
     expect(byRoute.detail).toContain('k4all-1: the main interface (ens18) moves onto the bridge');
     const byName = bridgeRisk(null, { uplink: { interfaces: ['ens18'] } }, s.inventory);
     expect(byName.risky).toBe(true);
-    expect(byName.detail).toContain("k4all-1: ens18 carries the node's address");
+    expect(byName.detail).toContain("k4all-1: ens18 carries the node's main address");
     // Without any inventory, defaultRoute is still known to be risky.
     expect(bridgeRisk(null, { uplink: { defaultRoute: true } }, []).risky).toBe(true);
   });
@@ -447,10 +654,29 @@ describe('risk', () => {
       l.inventory
     );
     expect(risk.risky).toBe(true);
-    expect(risk.detail).toBe("node-2: eno1 carries the node's address.");
+    expect(risk.detail).toBe("node-2: eno1 carries the node's main address.");
   });
 
-  it('is there for any change or delete of the bridge that carries the node address', () => {
+  it('counts only the nodes the bridge is on', () => {
+    const l = lab();
+    const onNode1 = {
+      matchExpressions: [
+        { key: 'kubernetes.io/hostname', operator: 'In' as const, values: ['node-1'] },
+      ],
+    };
+    const spec = {
+      nodeSelector: onNode1,
+      uplink: { interfaces: ['eno4'] },
+      nodes: [{ name: 'node-2', uplink: { interfaces: ['eno1'] } }],
+    };
+    // node-2 has an entry on its main NIC, but the bridge does not go there.
+    expect(bridgeRisk(null, spec, l.inventory, l.infos).risky).toBe(false);
+    expect(bridgeRisk(null, spec, l.inventory).risky).toBe(true);
+    const none = { nodeSelector: { matchLabels: { rack: 'z' } }, uplink: { defaultRoute: true } };
+    expect(bridgeRisk(null, none, l.inventory, l.infos).risky).toBe(false);
+  });
+
+  it("is there for any change or delete of the bridge that carries the node's main address", () => {
     const l = lab();
     const mgmt = l.bridges.find(b => b.metadata.name === 'br-mgmt')!;
     const mtu = bridgeRisk(mgmt, { ...mgmt.spec, mtu: 9000 }, l.inventory);
@@ -509,7 +735,7 @@ describe('confirm or undo', () => {
   });
 
   it('keeps the other annotations, and removes an old timeout when none is wanted', () => {
-    const vm = lab().networks.find(n => n.metadata.name === 'vm')!;
+    const vm = lab().networks.find(n => n.metadata.name === 'workloads')!;
     const withTimeout = buildNetworkPatch(vm, { ...vm.spec, vlan: 32 }, '5m');
     expect(withTimeout[withTimeout.length - 1]).toEqual({
       op: 'add',
@@ -551,7 +777,7 @@ describe('confirm or undo', () => {
   });
 
   it('undoes a change by writing the last confirmed spec back, without a timeout', () => {
-    const vm = lab().networks.find(n => n.metadata.name === 'vm')!;
+    const vm = lab().networks.find(n => n.metadata.name === 'workloads')!;
     const plan = undoPlan(vm);
     expect(plan.kind).toBe('patch');
     if (plan.kind !== 'patch') {
@@ -562,7 +788,7 @@ describe('confirm or undo', () => {
     expect(after.spec).toEqual({
       bridge: 'br-data',
       vlan: 31,
-      roles: ['vm'],
+      roles: ['workload'],
       workloadAccess: { enabled: true },
     });
     expect(after.metadata.annotations![TIMEOUT]).toBeUndefined();
@@ -575,7 +801,7 @@ describe('confirm or undo', () => {
   });
 
   it('does nothing it cannot read', () => {
-    const vm = lab().networks.find(n => n.metadata.name === 'vm')!;
+    const vm = lab().networks.find(n => n.metadata.name === 'workloads')!;
     vm.metadata.annotations!['network.k4all.magesgate.com/last-confirmed-spec'] = '{not json';
     expect(undoPlan(vm).kind).toBe('none');
   });
@@ -585,13 +811,13 @@ describe('the review', () => {
   it('describes a new bridge by its uplink', () => {
     const safe = { risky: false, line: SAFE_LINE, movesNodeAddress: false };
     const items = describeBridgeChange(
-      'br-vm',
+      'br-work',
       undefined,
       { uplink: { interfaces: ['eno4'] }, mtu: 9000 },
       safe
     );
     expect(items.map(i => [i.label, i.from, i.to, i.severity])).toEqual([
-      ['New bridge br-vm', 'none', 'eno4', 'info'],
+      ['New bridge br-work', 'none', 'eno4', 'info'],
       ['MTU', 'not set', '9000', 'info'],
     ]);
     const risky = { risky: true, line: RISK_LINE, movesNodeAddress: true };
@@ -615,6 +841,60 @@ describe('the review', () => {
       to: 'eno2 + eno3 (bond, active-backup)',
       severity: 'warning',
     });
+  });
+
+  it('says, node by node, where a new bridge goes and which nodes it leaves alone', () => {
+    const l = lab();
+    const spec = {
+      nodeSelector: {
+        matchExpressions: [
+          { key: 'kubernetes.io/hostname', operator: 'In' as const, values: ['node-1', 'node-2'] },
+        ],
+      },
+      uplink: { interfaces: ['eno4'] },
+    };
+    const plan = bridgeNodePlan(null, spec, { nodes: l.infos, networks: l.networks });
+    expect(plan.map(p => [p.node, p.kind, p.after])).toEqual([
+      ['node-1', 'new', 'eno4'],
+      ['node-2', 'new', 'eno4'],
+      ['node-3', 'untouched', undefined],
+    ]);
+    const safe = { risky: false, line: SAFE_LINE, movesNodeAddress: false };
+    const items = describeBridgeChange('br-work', undefined, spec, safe, { nodes: l.infos, plan });
+    expect(items[0].consequence).toBe(
+      'An OVS bridge is made on node-1, node-2, with the chosen NIC as its uplink.'
+    );
+    expect(items[1]).toMatchObject({
+      label: 'Nodes',
+      to: 'node-1, node-2 (2 of 3 nodes)',
+      consequence: 'node-3 is not touched.',
+    });
+  });
+
+  it('warns when an edit takes the bridge off a node that has addresses on it', () => {
+    const l = lab();
+    const data = l.bridges.find(b => b.metadata.name === 'br-data')!;
+    const after = {
+      ...data.spec!,
+      nodeSelector: { matchLabels: { rack: 'a' } },
+    };
+    const plan = bridgeNodePlan(data, after, { nodes: l.infos, networks: l.networks });
+    expect(plan.map(p => [p.node, p.kind])).toEqual([
+      ['node-1', 'same'],
+      ['node-2', 'same'],
+      ['node-3', 'remove'],
+    ]);
+    // migration never reached node-3: the address it is to have counts too.
+    expect(plan[2].lost).toEqual(['storage 192.168.20.13/24', 'migration 192.168.40.13/24']);
+    expect(plan[2].text).toBe(
+      'The bridge is removed from the node: eno2 and eno3 become free. Its networks go with it: the node loses storage 192.168.20.13/24, migration 192.168.40.13/24.'
+    );
+    const risk = bridgeRisk(data, after, l.inventory, l.infos);
+    const items = describeBridgeChange('br-data', data.spec, after, risk, { nodes: l.infos, plan });
+    expect(items.map(i => [i.key, i.from, i.to, i.severity])).toEqual([
+      ['nodes', 'every node (3)', 'node-1, node-2 (2 of 3 nodes)', 'warning'],
+      ['lost:node-3', 'storage 192.168.20.13/24, migration 192.168.40.13/24', 'none', 'warning'],
+    ]);
   });
 
   it('describes a network, new and changed', () => {
@@ -651,10 +931,10 @@ describe('the review', () => {
 
 describe('how to use a network', () => {
   it('gives the VM stanza and the pod annotation', () => {
-    expect(vmSnippet('default/vm')).toContain('networkName: default/vm');
-    expect(vmSnippet('default/vm')).toContain('- name: vm');
-    expect(podSnippet('team-a/vm')).toBe(
-      'metadata:\n  annotations:\n    k8s.v1.cni.cncf.io/networks: team-a/vm\n'
+    expect(vmSnippet('default/workloads')).toContain('networkName: default/workloads');
+    expect(vmSnippet('default/workloads')).toContain('- name: workloads');
+    expect(podSnippet('team-a/workloads')).toBe(
+      'metadata:\n  annotations:\n    k8s.v1.cni.cncf.io/networks: team-a/workloads\n'
     );
   });
 });

@@ -23,6 +23,7 @@ import {
   pathOf,
   sameAs,
 } from './networkTopology';
+import { nodeInfosOf } from './nodeSelection';
 
 const labTopology = () => {
   const lab = networkLab();
@@ -41,7 +42,7 @@ describe('one node with one NIC', () => {
     expect(ids(t)).toEqual(['nic:ens18', 'use:nic:ens18']);
     expect(el(t, 'nic:ens18')).toMatchObject({ management: true, free: false });
     expect(el(t, 'use:nic:ens18')).toMatchObject({
-      name: 'Node address',
+      name: 'Main address',
       detail: '192.168.6.200/24',
       management: true,
     });
@@ -93,13 +94,13 @@ describe('three nodes with a bond, two bridges and three networks', () => {
     expect(ids(t, 'bridge')).toEqual(['bridge:br-data', 'bridge:br-mgmt']);
     expect(ids(t, 'network')).toEqual([
       'network:storage',
-      'network:vm',
+      'network:workloads',
       'network:migration',
       'network:port:br-mgmt',
     ]);
     expect(ids(t, 'use')).toEqual([
       'use:network:storage:node',
-      'use:network:vm:workloads',
+      'use:network:workloads:workloads',
       'use:network:migration:node',
       'use:network:port:br-mgmt',
     ]);
@@ -112,12 +113,12 @@ describe('three nodes with a bond, two bridges and three networks', () => {
       'bond:br-data-bond > bridge:br-data',
       'bridge:br-data > network:migration',
       'bridge:br-data > network:storage',
-      'bridge:br-data > network:vm',
+      'bridge:br-data > network:workloads',
       'bridge:br-mgmt > network:port:br-mgmt',
       'network:migration > use:network:migration:node',
       'network:port:br-mgmt > use:network:port:br-mgmt',
       'network:storage > use:network:storage:node',
-      'network:vm > use:network:vm:workloads',
+      'network:workloads > use:network:workloads:workloads',
       'nic:eno1 > bridge:br-mgmt',
       'nic:eno2 > bond:br-data-bond',
       'nic:eno3 > bond:br-data-bond',
@@ -134,13 +135,13 @@ describe('three nodes with a bond, two bridges and three networks', () => {
       bridge: 'br-data',
     });
     expect(el(t, 'use:network:storage:node').detail).toBe('192.168.20.11/24');
-    expect(el(t, 'use:network:vm:workloads')).toMatchObject({
+    expect(el(t, 'use:network:workloads:workloads')).toMatchObject({
       name: 'VMs and pods',
-      detail: 'default/vm',
+      detail: 'default/workloads',
     });
-    expect(el(t, 'network:vm').view.state).toBe('waiting');
+    expect(el(t, 'network:workloads').view.state).toBe('waiting');
     expect(el(t, 'use:network:port:br-mgmt')).toMatchObject({
-      name: 'Node address',
+      name: 'Main address',
       detail: '192.168.1.11/24',
       management: true,
     });
@@ -164,11 +165,11 @@ describe('three nodes with a bond, two bridges and three networks', () => {
       'bridge:br-data',
       'network:migration',
       'network:storage',
-      'network:vm',
+      'network:workloads',
       'nic:eno2',
       'use:network:migration:node',
       'use:network:storage:node',
-      'use:network:vm:workloads',
+      'use:network:workloads:workloads',
     ]);
     const h = highlightOf(topologies, 'node-1', 'network:storage');
     expect(Object.keys(h).sort()).toEqual(['node-1', 'node-2', 'node-3']);
@@ -285,16 +286,16 @@ describe('a bridge that is not on the node yet', () => {
       [
         ...lab.bridges,
         {
-          metadata: { name: 'br-vm', generation: 1 },
+          metadata: { name: 'br-work', generation: 1 },
           spec: { uplink: { interfaces: ['eno4'] } },
           status: { phase: 'Applying', nodes: [{ name: 'node-1', phase: 'Applying' }] },
         },
       ],
       lab.networks
     );
-    expect(el(t, 'bridge:br-vm')).toMatchObject({ planned: true, detail: 'not on the node yet' });
-    expect(el(t, 'bridge:br-vm').view.state).toBe('applying');
-    expect(t.edges).toContainEqual({ from: 'nic:eno4', to: 'bridge:br-vm', planned: true });
+    expect(el(t, 'bridge:br-work')).toMatchObject({ planned: true, detail: 'not on the node yet' });
+    expect(el(t, 'bridge:br-work').view.state).toBe('applying');
+    expect(t.edges).toContainEqual({ from: 'nic:eno4', to: 'bridge:br-work', planned: true });
     expect(t.worst).toBe('waiting');
   });
 
@@ -305,14 +306,36 @@ describe('a bridge that is not on the node yet', () => {
       inv,
       [
         {
-          metadata: { name: 'br-vm' },
-          spec: { nodeSelector: { rack: 'a' } },
+          metadata: { name: 'br-work' },
+          spec: { nodeSelector: { matchLabels: { rack: 'a' } } },
           status: { nodes: [{ name: 'node-3', phase: 'Skipped' }] },
         },
       ],
       []
     );
     expect(ids(t, 'bridge')).toEqual(['bridge:br-data', 'bridge:br-mgmt']);
+  });
+
+  it('is left out by its selector before the operator says so', () => {
+    const lab = networkLab();
+    const inventory = buildInventory(lab.nodeConfigs, [], lab.nodes);
+    const planned = {
+      metadata: { name: 'br-work', generation: 1 },
+      spec: {
+        nodeSelector: {
+          matchExpressions: [
+            { key: 'kubernetes.io/hostname', operator: 'In' as const, values: ['node-3.lab'] },
+          ],
+        },
+        uplink: { interfaces: ['eno4'] },
+      },
+    };
+    const all = buildTopology(inventory, [planned], [], nodeInfosOf(lab.nodes));
+    expect(all.map(t => ids(t, 'bridge').includes('bridge:br-work'))).toEqual([false, false, true]);
+    // Without the nodes' labels every planned bridge is drawn on every node.
+    expect(
+      buildTopology(inventory, [planned], []).map(t => ids(t, 'bridge').includes('bridge:br-work'))
+    ).toEqual([true, true, true]);
   });
 });
 
