@@ -20,6 +20,7 @@ On a cluster restored from 1.x the Secret is `admin-user`. From v2.7.2,
 |---|---|
 | **Overview** | The k4all release, whether an upgrade is available or running, health, components, features, ingress, and each node with its release and upgrade phase. |
 | **Upgrades** | Move every node to a newer k4all release and follow it. |
+| **Network** (v2.8.0) | How every node is wired, the bridges and networks for VMs, storage and migrations, tests that the nodes really talk, and the ports open on the nodes. |
 | **Settings** | Features (Virtualization, Argo CD, OVS secondary networks), ingress (dedicated IP, default IngressClass, Ingresses still on the nginx class), Cilium options. Install-time settings are shown read-only, with the reason. From v2.7.0 it links the settings pages below and warns when Cilium's pod addresses overlap another network (`PodNetworkOverlap`). |
 | **Virtualization** (v2.7.0) | The Virtualization switch and emulation, the KubeVirt feature gates k4all turns on or off, where the VMs' persistent EFI/TPM state lives, Hangar's node agent (and from v2.7.2 its guest bridge), the metadata service. |
 | **Node settings** (v2.7.0) | Max pods, CPU manager, reserved CPUs, topology manager, hugepages, IOMMU, for every node; the plan before saving and the rollout after. |
@@ -28,7 +29,8 @@ On a cluster restored from 1.x the Secret is `admin-user`. From v2.7.2,
 | **Components** | Every component of the release: state, versions, Helm value overrides that survive upgrades, management (Managed, Unmanaged, Removed), re-apply. Components the release removed (such as ingress-nginx from v2.4.0, kubevirt-manager from v2.7.0) are hidden unless you turn on "Show removed"; kubevirt-manager's page lists what its removal kept because it is still in use. |
 
 The Node page of Headlamp also gets a k4all section: role, release, upgrade
-phase, network interfaces.
+phase, network interfaces and, from v2.8.0, one line about its bridges and
+networks.
 
 Every change opens a review first. The API server checks it (dry run), and
 the review lists what changes and what that does to the cluster, with the
@@ -423,6 +425,167 @@ and, while Headlamp has Cellar's plugin loaded, **Open Cellar**: storage
 locations, schedules, backups and restores are managed there. The page reads
 only the ClusterConfig and the ReleaseManifest.
 
+## Network (v2.8.0)
+
+**k4all > Network** (`/k4all/network`) shows how the nodes are wired and
+lets you add what a virtualizer calls virtual switches and port groups:
+
+- a **bridge** is a virtual switch on every node (Open vSwitch). Its uplink
+  is a NIC, a bond of NICs, or nothing;
+- a **network** is a VLAN, or the untagged network, on a bridge. Nodes can
+  have an address on it (storage, live migration), and VMs and pods can
+  attach to it.
+
+It needs k4all-operator v0.8.0 (k4all v2.8.0). With an older operator the
+page says so and still shows the topology and the interfaces, read only.
+The header names the cluster's pod network (Calico or Cilium); the page
+does not change it and works the same with either.
+
+### Topology
+
+Each node is a row. From left to right: its NICs (link, speed, the switch
+and port it is plugged into when the switch announces it), a bond if there
+is one, the bridge, the networks on it, and who uses each network: the
+node itself, with its address, or "VMs and pods". The interface the node
+reaches the cluster through is marked **MGMT**. A NIC nothing uses is
+dashed and says **Free**.
+
+Point at a box to light up its path and the same network on the other
+nodes. Click it for the details (MAC, MTU, addresses, switch port) and for
+what you can do there: make a bridge on a free NIC, add a network to a
+bridge, edit, test. With many nodes use the filter, "Only nodes that need
+attention", **Compact**, and expand or collapse all; nodes wired like an
+earlier one start collapsed.
+
+### Make a bridge
+
+**Bridges → New bridge**, or **Make a bridge on this NIC** from a free NIC
+in the topology.
+
+1. Name it (at most 15 characters: it is also the interface name on the
+   nodes).
+2. Choose the uplink:
+   - **Choose NICs** is the recommended way when the nodes have a free
+     NIC. Tick the NICs in the table; it shows for every node whether the
+     NIC is free, has link, and which switch port it is on. If the nodes
+     use different NICs, turn on "Different NICs per node". Two or more
+     NICs make a bond; each bond mode has a line that says what it needs
+     from the switch.
+   - **The node's main interface** is for nodes with a single NIC. The
+     node keeps its address, which moves onto the bridge. This is the
+     risky choice: read "Safe changes" below.
+   - **No uplink (internal)**: a network inside each node.
+3. **Review**, then **Apply changes**.
+
+Bridges k4all did not make (the one of *OVS bridge on every node* in
+Settings → Features, or one made by hand) are listed as **Adopted**. The
+page does not change them, but networks can go on them.
+
+### Make a network
+
+**Networks → New network** starts from what the network is for: VM
+network, Storage network, Storage replication, Live migration, or Custom.
+That sets its roles and who gets access; you can change everything.
+
+- **Bridge** and **VLAN** (empty: untagged), optional MTU, subnet and
+  gateway. The gateway is never used as a node's default route.
+- **Node access**: none, **Static addresses** (type one per node, or give a
+  start address and press **Fill**), or **DHCP**.
+- **VMs and pods can attach**: makes an attachment named after the
+  network, in `default` (usable from every namespace) or in the namespaces
+  you list. It needs *OVS secondary networks* in Settings → Features; the
+  dialog says so when it is off.
+
+After a network that VMs and pods can attach to is created, the page shows
+what to paste. The same is behind the `{ }` button of its row:
+
+```yaml
+# KubeVirt VirtualMachine
+networks:
+  - name: vm
+    multus:
+      networkName: default/vm
+```
+
+```yaml
+# Pod
+metadata:
+  annotations:
+    k8s.v1.cni.cncf.io/networks: default/vm
+```
+
+### Safe changes
+
+Every change of a bridge or a network opens a review: what changes, the
+YAML diff as the API server would store it, and a line that says how risky
+it is:
+
+- "This does not touch the nodes' main interface", or
+- "This changes the interface the nodes use to reach the cluster".
+
+Three things protect the cluster. Each node rolls itself back if it loses
+its gateway or the API server after the change. The change goes to one
+node at a time and stops at the first failure. And **Undo automatically
+unless I confirm within 2 min**: when the change is on the nodes, a banner
+on the Network page (and a line on the Overview) counts down and asks.
+
+- **Keep the change**: the change stays.
+- **Undo now**: the last confirmed settings come back at once. A bridge or
+  network that was never confirmed is deleted.
+- Do nothing, for example because the change cut you off from this
+  dashboard: k4all-operator undoes it when the time is over.
+
+For a change of the main interface the confirmation cannot be turned off.
+For the others it is on, and you can turn it off or pick another time. On
+a cluster with Cilium, moving the node address onto a bridge also restarts
+Cilium's agents once; the review says so.
+
+While a change is applied the tables show which nodes are done, and for a
+node that failed or was rolled back, the message of nmstate. Deleting has
+no confirmation timer: the dialog says what it removes. A bridge that
+still carries networks cannot be deleted.
+
+### Tests
+
+**Tests → Run a test** checks that the nodes really talk on a network:
+every node pings every other one, and the extra targets you name (the
+gateway is filled in). It can also **probe a VLAN before anything is
+configured**, on a bridge or on a free NIC: useful to see that the switch
+passes the VLAN before you build on it. Give an **MTU** to check that
+jumbo frames pass whole.
+
+The result is a table of who reached whom, with loss, round-trip time,
+the MTU result and the MAC address that answered, then the targets and a
+summary in words. A test leaves nothing on the nodes. There is a test
+button on every network and bridge too.
+
+### Firewall
+
+The **Firewall** tab is about the firewall of the nodes themselves
+(firewalld), for services that listen on a node's own address, such as
+Ceph on the host network or an NFS server.
+
+- For each node it shows whether firewalld runs and, per zone, the
+  interfaces and the open services and ports. On a node without firewalld
+  it says "firewalld is not running: every port is open"; rules have
+  nothing to do there, and that is not an error.
+- **Open ports** makes a rule: ports (presets for Ceph monitors, Ceph
+  OSDs, NFS and iSCSI), who may connect (anywhere, a network of the
+  Networks tab, or subnets), and which nodes (all, or by label).
+- k4all only opens ports here; it never closes one. Deleting a rule stops
+  k4all opening its ports; a port something else opens stays open.
+- Rules made by a console (for example "made by cairn") are shown so you
+  see every opening in one place. They are read only: the console owns
+  them.
+
+Whether firewalld runs at all is chosen at installation.
+
+### Advanced
+
+The **Advanced** tab lists what is behind bridges and networks: nmstate's
+policies, what each node made of them, and the network attachment
+definitions, marked as made by k4all or not, with their YAML. Read only.
+
 ## Fixes for drains: Settings → Upgrades (v2.7.2)
 
 **Settings → Upgrades** sets the mode of each fix the operator can apply
@@ -441,7 +604,8 @@ read-only. The NFS servers and the default StorageClass need k4all-operator
 v0.7.0 (k4all v2.7.2), the Backups page k4all-operator v0.7.3 (k4all
 v2.7.5), and the Cloister and Galleria switches and MetalLB's
 announcements from control-plane nodes k4all-operator v0.7.4 (k4all
-v2.7.6). Switching the CNI (Calico, Cilium) and turning the OVS
+v2.7.6), and the Network page k4all-operator v0.8.0 (k4all v2.8.0).
+Switching the CNI (Calico, Cilium) and turning the OVS
 bridge on or off are read-only, marked "coming with k4all-operator v0.8.0".
 Once the cluster runs that operator, the same rows become editable.
 
@@ -489,8 +653,8 @@ ClusterRoles in `headlamp-plugin/distribution/rbac.yaml`:
 
 | Role | Can |
 |---|---|
-| `k4all-viewer` | see every page (with read access to the KubeVirt CR, StorageClasses, StorageProfiles and CephClusters for the v2.7.0 pages) |
-| `k4all-editor` | also change settings, overrides, management, re-apply, and switch Ingresses to traefik |
+| `k4all-viewer` | see every page (with read access to the KubeVirt CR, StorageClasses, StorageProfiles and CephClusters for the v2.7.0 pages, and to nmstate's objects and the network attachment definitions for the Network page) |
+| `k4all-editor` | also change settings, overrides, management, re-apply, and switch Ingresses to traefik; from v2.8.0 make, change and delete bridges, networks and firewall rules, run tests, keep or undo a network change |
 | `k4all-upgrader` | also start, pause, resume, stop and retry upgrades; from v2.7.2 check again, approve fixes, accept, put back now (and read the ClusterConfig) |
 
 Controls a user may not use are disabled, with the reason; the v2.7.2 fix

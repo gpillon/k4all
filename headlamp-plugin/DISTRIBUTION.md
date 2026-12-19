@@ -104,8 +104,47 @@ against the release file with the new chart version.
 | v2.7.4 | v0.7.2 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.3.2 |
 | v2.7.5 | v0.7.3 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.4.0 |
 | v2.7.6 | v0.7.4 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.5.0 |
+| v2.8.0 | v0.8.0 | 1.37 | 0.46.0 / v0.46.0 | 0.14.0 | 0.6.0 |
 
 ## Changelog
+
+### 0.6.0
+
+For k4all v2.8.0 (k4all-operator v0.8.0). The new page is gated on the
+kinds being served, not on the operator's number; with an older operator
+it says what is missing and shows the topology read only.
+
+- **Network** (`/k4all/network`, in the sidebar between Upgrades and
+  Settings), for the kinds NetworkBridge, ClusterNetwork, NetworkTest and
+  FirewallRule:
+  - **Topology**: every node from its NICs to the workloads (NIC → bond →
+    bridge → network → who uses it), the management interface marked, free
+    NICs offered for a bridge, state by colour, icon and word, a details
+    panel, filter and compact mode for many nodes.
+  - **Networks** and **Bridges**: tables with create, edit and delete.
+    Networks start from a purpose (VM, storage, replication, live
+    migration); static node addresses fill from a start address; after
+    creation the snippets for a VM and a pod. Bridges offer free NICs
+    first and the node's main interface second; other bridges show as
+    Adopted, read only.
+  - **Safe changes**: the review says whether the change touches the
+    nodes' main interface, names the three protections, and writes
+    `network.k4all.magesgate.com/confirm-timeout` (fixed on for a risky
+    change). While a change waits, a banner on every tab and a line on the
+    Overview count down, with **Keep the change** and **Undo now**.
+  - **Interfaces**, **Tests** (a node × node result table, probes of a
+    VLAN before anything is configured), **Firewall** (firewalld per
+    node, rules that open ports, console-owned rules read only) and
+    **Advanced** (nmstate policies, enactments, attachment definitions).
+- Without the operator's inventory (`NodeConfig.status.network`) the page
+  reads nmstate's NodeNetworkState and leaves out the interfaces the CNI
+  makes for pods (Calico's and Cilium's alike).
+- Settings → Features: the OVS bridge card links the Network page. The
+  node's page gets one line about its wiring.
+- **RBAC** (`distribution/rbac.yaml`): `k4all-viewer` reads the four new
+  kinds, nmstate's states, policies and enactments, and the network
+  attachment definitions; `k4all-editor` also creates, patches and deletes
+  the four kinds. Apply the file again on clusters that use these roles.
 
 ### 0.5.0
 
