@@ -453,7 +453,10 @@ describe('risk', () => {
   it('is there for any change or delete of the bridge that carries the node address', () => {
     const l = lab();
     const mgmt = l.bridges.find(b => b.metadata.name === 'br-mgmt')!;
-    expect(bridgeRisk(mgmt, { ...mgmt.spec, mtu: 9000 }, l.inventory).risky).toBe(true);
+    const mtu = bridgeRisk(mgmt, { ...mgmt.spec, mtu: 9000 }, l.inventory);
+    expect(mtu.risky).toBe(true);
+    // The address is on the bridge already: nothing moves, the CNI is not told anything.
+    expect(mtu.movesNodeAddress).toBe(false);
     const del = bridgeRisk(mgmt, null, l.inventory);
     expect(del.risky).toBe(true);
     expect(del.movesNodeAddress).toBe(false);

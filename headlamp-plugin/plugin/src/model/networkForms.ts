@@ -873,18 +873,29 @@ export function bridgeRisk(
       reasons.push(r);
     }
   };
-  if (after && (after.uplink?.defaultRoute || after.nodes?.some(n => n.uplink.defaultRoute))) {
+  // The node address moves onto the bridge: on a node where the bridge takes
+  // the management interface and does not carry the address already.
+  let moves = false;
+  const takesAll =
+    !!after && !!(after.uplink?.defaultRoute || after.nodes?.some(n => n.uplink.defaultRoute));
+  if (takesAll) {
     add("the bridge takes the nodes' main interface");
   }
   for (const inv of inventory) {
+    const carries =
+      !!before &&
+      (!!before.status?.nodes?.find(n => n.name === inv.node)?.carriesNodeAddress ||
+        bridgeCarriesAddress(inv, before.metadata.name));
     if (after) {
-      add(uplinkTouchesManagement(effectiveUplink({ spec: after }, inv.node), inv));
+      const takes = uplinkTouchesManagement(effectiveUplink({ spec: after }, inv.node), inv);
+      add(takes);
+      const viaDefaultRoute = !!effectiveUplink({ spec: after }, inv.node)?.defaultRoute;
+      if ((takes || viaDefaultRoute) && !carries) {
+        moves = true;
+      }
     }
     if (before) {
-      if (
-        before.status?.nodes?.find(n => n.name === inv.node)?.carriesNodeAddress ||
-        bridgeCarriesAddress(inv, before.metadata.name)
-      ) {
+      if (carries) {
         add(`${inv.node}: the bridge carries the node's address`);
       } else {
         add(uplinkTouchesManagement(effectiveUplink(before, inv.node), inv));
@@ -901,7 +912,7 @@ export function bridgeRisk(
     risky: true,
     line: RISK_LINE,
     detail: reasons.slice(0, 4).join('; ') + (reasons.length > 4 ? '; …' : '') + '.',
-    movesNodeAddress: !!after,
+    movesNodeAddress: moves || (takesAll && inventory.length === 0),
   };
 }
 
