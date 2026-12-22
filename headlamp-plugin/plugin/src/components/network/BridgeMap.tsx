@@ -39,6 +39,7 @@ import {
   PortTone,
 } from '../../model/bridgeMap';
 import { BOND_MODE_HELP } from '../../model/networkForms';
+import { MainBadge } from './parts';
 
 function toneOf(theme: Theme, tone: PortTone): string {
   switch (tone) {
@@ -144,24 +145,7 @@ function Port(props: {
             {p.nic}
           </Typography>
           <Stack direction="row" spacing={0.5} alignItems="center" sx={{ minWidth: 0 }}>
-            {p.management && (
-              <Box
-                component="span"
-                sx={{
-                  flexShrink: 0,
-                  px: 0.5,
-                  borderRadius: 0.75,
-                  fontSize: '0.6rem',
-                  fontWeight: 700,
-                  letterSpacing: '0.04em',
-                  lineHeight: 1.5,
-                  color: theme.palette.primary.contrastText,
-                  backgroundColor: theme.palette.primary.main,
-                }}
-              >
-                MGMT
-              </Box>
-            )}
+            {p.management && <MainBadge />}
             {!p.up && !p.missing && (
               <Box sx={{ display: 'flex', flexShrink: 0, color: 'warning.main' }} aria-hidden>
                 <Icon icon="mdi:alert-outline" width={12} height={12} />

@@ -51,7 +51,7 @@ import {
 import { Centered } from '../common/states';
 import { toneColor } from '../common/ui';
 import { NetworkActions, NetworkPageData } from './pageData';
-import { PhasePill, SidePanel } from './parts';
+import { MainBadge, PhasePill, SidePanel } from './parts';
 
 const KIND_ICON: Record<string, string> = {
   nic: 'mdi:ethernet',
@@ -179,24 +179,7 @@ function ElementBox(props: {
             >
               {e.name}
             </Typography>
-            {e.management && e.kind !== 'use' && (
-              <Box
-                component="span"
-                title="The main interface: the node's main address is on it"
-                sx={{
-                  flexShrink: 0,
-                  px: 0.5,
-                  borderRadius: 0.75,
-                  fontSize: '0.62rem',
-                  fontWeight: 700,
-                  letterSpacing: '0.04em',
-                  color: theme.palette.primary.contrastText,
-                  backgroundColor: theme.palette.primary.main,
-                }}
-              >
-                MGMT
-              </Box>
-            )}
+            {e.management && e.kind !== 'use' && <MainBadge explain />}
           </Stack>
           {!props.compact && (
             <Typography noWrap sx={{ fontSize: '0.7rem', color: 'text.secondary' }}>

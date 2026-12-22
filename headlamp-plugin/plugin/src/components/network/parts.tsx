@@ -82,6 +82,32 @@ export function RolloutNote(props: { rollout: Rollout; message?: string }) {
   );
 }
 
+/**
+ * The MGMT mark of the node's main interface, wherever it is drawn. explain
+ * adds a native tooltip, for a box whose own tooltip does not say it.
+ */
+export function MainBadge(props: { explain?: boolean }) {
+  return (
+    <Box
+      component="span"
+      title={props.explain ? "The main interface: the node's main address is on it" : undefined}
+      sx={{
+        flexShrink: 0,
+        px: 0.5,
+        borderRadius: 0.75,
+        fontSize: '0.6rem',
+        fontWeight: 700,
+        letterSpacing: '0.04em',
+        lineHeight: 1.5,
+        color: 'primary.contrastText',
+        bgcolor: 'primary.main',
+      }}
+    >
+      MGMT
+    </Box>
+  );
+}
+
 /** A block of text to paste, with a Copy button. */
 export function CopyBlock(props: { label: string; text: string }) {
   const [copied, setCopied] = React.useState(false);
