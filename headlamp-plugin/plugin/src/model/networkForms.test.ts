@@ -28,6 +28,7 @@ import {
   newBridgeForm,
   newNetworkObject,
   nicChoices,
+  nicUseText,
   podSnippet,
   presetForm,
   RISK_LINE,
@@ -100,9 +101,9 @@ describe('the bridge form', () => {
     const l = lab();
     const choices = nicChoices(l.inventory[0]);
     expect(choices.map(c => [c.name, c.free, c.management, c.usedBy])).toEqual([
-      ['eno1', false, true, 'in br-mgmt'],
-      ['eno2', false, false, 'in br-data-bond'],
-      ['eno3', false, false, 'in br-data-bond'],
+      ['eno1', false, true, { kind: 'port', of: 'br-mgmt' }],
+      ['eno2', false, false, { kind: 'port', of: 'br-data-bond' }],
+      ['eno3', false, false, { kind: 'port', of: 'br-data-bond' }],
       ['eno4', true, false, undefined],
     ]);
     expect(choices[3]).toMatchObject({
@@ -113,17 +114,17 @@ describe('the bridge form', () => {
     // The NICs a bridge has already can be kept when it is edited.
     const mine = nicChoices(l.inventory[0], 'br-data');
     expect(mine.find(c => c.name === 'eno2')!.usedBy).toBeUndefined();
-    expect(mine.find(c => c.name === 'eno1')!.usedBy).toBe('in br-mgmt');
+    expect(mine.find(c => c.name === 'eno1')!.usedBy).toEqual({ kind: 'port', of: 'br-mgmt' });
     // The main NIC is not picked as a NIC: the uplink "The node's main interface" is the way.
     expect(nicChoices(single().inventory[0])[0]).toMatchObject({
       name: 'ens18',
       free: false,
       management: true,
       usedBy: undefined,
-      blocked: "the node's main interface",
+      blocked: { kind: 'main' },
     });
     // NICs in use say why they cannot be picked; the bridge's own can be kept.
-    expect(choices.map(c => c.blocked)).toEqual([
+    expect(choices.map(c => c.blocked && nicUseText(c.blocked))).toEqual([
       'in br-mgmt',
       'in br-data-bond',
       'in br-data-bond',

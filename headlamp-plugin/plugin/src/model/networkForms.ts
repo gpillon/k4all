@@ -163,16 +163,41 @@ export const BOND_MODE_HELP: Record<string, { label: string; short: string; help
   },
 };
 
+/**
+ * What else uses a NIC, so that a bridge cannot take it: a port of a bond or
+ * of another bridge, the base of a VLAN interface, an address on it, or the
+ * node's main interface itself.
+ */
+export type NicUse =
+  | { kind: 'port'; of: string }
+  | { kind: 'vlan'; vlan: string }
+  | { kind: 'address'; address: string }
+  | { kind: 'main' };
+
+/** A NIC's use, short, for a port's second line: "in br-data-bond", "carries vlan20". */
+export function nicUseText(use: NicUse): string {
+  switch (use.kind) {
+    case 'port':
+      return `in ${use.of}`;
+    case 'vlan':
+      return `carries ${use.vlan}`;
+    case 'address':
+      return `has ${use.address}`;
+    case 'main':
+      return "the node's main interface";
+  }
+}
+
 export interface NicChoice {
   name: string;
   /** Nothing uses it. */
   free: boolean;
   /** The node reaches the cluster through it. */
   management: boolean;
-  /** What else uses it: "in br-data-bond", "carries vlan20", "has 10.0.0.5/24". */
-  usedBy?: string;
-  /** Why the form cannot take it ("in br-data-bond", "the node's main interface"); absent when it can. */
-  blocked?: string;
+  /** What else uses it. */
+  usedBy?: NicUse;
+  /** Why the form cannot take it (what uses it, or the main interface); absent when it can. */
+  blocked?: NicUse;
   /** This bridge has it already. */
   mine: boolean;
   up: boolean;
@@ -181,8 +206,7 @@ export interface NicChoice {
   neighbor: string;
 }
 
-/** Why the main interface cannot be picked among NICs, and what to do instead. */
-export const MAIN_INTERFACE_BLOCKED = "the node's main interface";
+/** What to do instead of picking the main interface as a NIC. */
 export const MAIN_INTERFACE_HINT =
   'The node reaches the cluster through it. To put the bridge on it, choose "The node\'s main interface" as the uplink.';
 
@@ -207,22 +231,22 @@ export function nicChoices(inv: NodeInventory, bridge?: string): NicChoice[] {
           ));
       const free = isFreeNic(inv, i);
       const vlanOn = inv.interfaces.find(v => v.baseInterface === i.name);
-      const usedBy =
+      const usedBy: NicUse | undefined =
         free || mine || (management && !i.controller)
           ? undefined
           : i.controller
-          ? `in ${i.controller}`
+          ? { kind: 'port', of: i.controller }
           : vlanOn
-          ? `carries ${vlanOn.name}`
+          ? { kind: 'vlan', vlan: vlanOn.name }
           : (i.addresses ?? []).length
-          ? `has ${i.addresses![0]}`
+          ? { kind: 'address', address: i.addresses![0] }
           : undefined;
       return {
         name: i.name,
         free,
         management,
         usedBy,
-        blocked: usedBy ?? (management && !mine ? MAIN_INTERFACE_BLOCKED : undefined),
+        blocked: usedBy ?? (management && !mine ? { kind: 'main' } : undefined),
         mine,
         up: i.state === 'up',
         speed: speedText(i.speedMbps),
@@ -666,7 +690,7 @@ export function nodeUplinkIssues(
           : `${node} has no NIC named ${nic}: set the NICs per node, or take ${node} out of the bridge.`
       );
     } else if (choice.blocked) {
-      error(`${node}: ${nic} is ${choice.blocked}.`);
+      error(`${node}: ${nic} is ${nicUseText(choice.blocked)}.`);
     } else if (!choice.up) {
       warn(`${node}: ${nic} has no link.`);
     }

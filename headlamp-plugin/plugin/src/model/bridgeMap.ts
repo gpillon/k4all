@@ -17,9 +17,9 @@ import {
   commonNics,
   formNicsOn,
   formNodes,
-  MAIN_INTERFACE_BLOCKED,
   MAIN_INTERFACE_HINT,
   nicChoices,
+  nicUseText,
   nodeUplinkIssues,
   sameNics,
   UplinkMode,
@@ -85,13 +85,14 @@ function portOf(
   mode: UplinkMode,
   editable: boolean
 ): MapPort {
-  const blocked = mode === 'interfaces' ? choice.blocked : undefined;
+  const use = mode === 'interfaces' ? choice.blocked : undefined;
+  const blocked = use ? nicUseText(use) : undefined;
   const link = choice.up ? choice.speed || 'link up' : 'no link';
   const facts = [link, choice.mac, choice.neighbor ? `switch ${choice.neighbor}` : '']
     .filter(Boolean)
     .join(' · ');
   const why =
-    blocked === MAIN_INTERFACE_BLOCKED
+    use?.kind === 'main'
       ? MAIN_INTERFACE_HINT
       : blocked
       ? `In use: ${blocked}. Free it first, or pick another NIC.`
