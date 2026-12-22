@@ -870,7 +870,10 @@ recommended path never involves it: a bridge on free NICs.
   check. Nodes and addresses are offered only for the nodes the test can
   run on (`testNodesOf`: those of the network's bridge, of the bridge, or
   with the NIC), and a change of network, bridge or NIC drops the ticks
-  and addresses outside them (`fitTestForm`). A test changes nothing, so it is created at once
+  and addresses outside them (`fitTestForm`). A probe address in use is
+  refused under the node's address, as the operator refuses it: a node's
+  own address, a node's default gateway, or one given to another node of
+  the test. A test changes nothing, so it is created at once
   (`generateName`), without a review. The result is a node × node table
   (reachable, loss, round trip, MTU, the peer's MAC), the targets and the
   operator's summary, filled in while the test runs; with a single node
@@ -957,9 +960,19 @@ case where the page still works. `Waiting` without a deadline means the
 change is still on its way to the nodes (the operator sets the deadline
 once the rollout has ended): the banner says so, with the progress ("1 of
 3 nodes done · now node-2"), **Keep the change** is disabled and **Undo
-now** is offered. Tables
-show the rollout ("2 of 3 nodes done · now node-3") and nmstate's message
-for each node that failed or was rolled back. A node an edit took out of
+now** is offered. `Reverting` means nobody
+kept the change and the operator is taking the nodes back to the last
+confirmed spec (or removing an object never confirmed): the banner says
+"the change is being undone" with the operator's message, which names the
+nodes not there yet, and offers no button; the tables and the topology
+say "Being undone", except on a node that has it back, until `Reverted`.
+The page writes only the confirm timeouts it offers (1, 2, 5, 10 min:
+Go durations inside the operator's 30s–30m), as the operator fails a
+change whose timeout is no duration; that message shows as the object's.
+Tables show the rollout ("2 of 3 nodes done · now node-3"), nmstate's
+message for each node that failed or was rolled back, and the reason of
+each node not done that gives one (not ready, not reported by nmstate,
+"waits for Cilium: …"), all as the operator words them and wrapped. A node an edit took out of
 the node selector reports Applying with "outside the nodeSelector: being
 removed…" until the object is gone from it (then Skipped): it is counted
 apart, "Being removed from node-3", not as a node to roll out to. A

@@ -569,15 +569,19 @@ on the Network page (and a line on the Overview) counts down and asks.
 - **Undo now**: the last confirmed settings come back at once. A bridge or
   network that was never confirmed is deleted.
 - Do nothing, for example because the change cut you off from this
-  dashboard: k4all-operator undoes it when the time is over.
+  dashboard: k4all-operator undoes it when the time is over. The banner
+  then says the change is being undone, and which nodes do not have the
+  settings of before yet, until every node has them.
 
 For a change of the main interface the confirmation cannot be turned off.
 For the others it is on, and you can turn it off or pick another time. On
 a cluster with Cilium, moving the main address onto a bridge also restarts
-Cilium's agents once; the review says so.
+Cilium's agents once, and a node's address moves only after its agent has
+restarted (the bridge waits there meanwhile); the review says so.
 
-While a change is applied the tables show which nodes are done, and for a
-node that failed or was rolled back, the message of nmstate. Deleting has
+While a change is applied the tables show which nodes are done, for a
+node that failed or was rolled back the message of nmstate, and for a
+node that waits, why (not ready, waiting for Cilium...). Deleting has
 no confirmation timer: the dialog says what it removes. A bridge that
 still carries networks cannot be deleted.
 
@@ -588,7 +592,9 @@ every node pings every other one, and the extra targets you name (the
 gateway is filled in). It can also **probe a VLAN before anything is
 configured**, on a bridge or on a free NIC: useful to see that the switch
 passes the VLAN before you build on it. Give an **MTU** to check that
-jumbo frames pass whole.
+jumbo frames pass whole. A probe's temporary address must be one nobody
+has: not a node's own, not a node's default gateway, and not the one of
+another node of the test; the dialog refuses it.
 
 The result is a table of who reached whom, with loss, round-trip time,
 the MTU result and the MAC address that answered, then the targets and a
@@ -615,6 +621,9 @@ Ceph on the host network or an NFS server.
 - Rules made by a console (for example "made by cairn") are shown so you
   see every opening in one place. They are read only: the console owns
   them.
+- A rule k4all cannot apply (for example its network has no subnet) is
+  Failed with the reason, and the nodes keep the openings they have. A
+  node that is not ready waits, and the rule says so for that node.
 
 Whether firewalld runs at all is chosen at installation.
 
