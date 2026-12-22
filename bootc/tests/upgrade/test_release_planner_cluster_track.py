@@ -169,6 +169,17 @@ def test_upstreams_text_notifies_nobody_and_does_not_break_the_table(track):
     assert "(application `v3.6.6 @octocat x`) |" in track.decide()[0]["body"]
 
 
+def test_the_body_says_the_age_that_the_rule_has(track, monkeypatch):
+    monkeypatch.syspath_prepend(UPGRADE)
+    from release_planner import bumps, cluster_track
+    track.release("kalik1/hangar", "v0.3.1", OLD)
+    assert "at least 7 days old" in track.decide()[0]["body"]
+    monkeypatch.setattr(bumps, "MINIMUM_AGE_DAYS", 9)
+    update = {"name": "x", "from": "1.0.0", "to": "1.0.1", "pins": [], "lab": False,
+              "released": OLD, "notes": None}
+    assert "at least 9 days old" in cluster_track.body([{"updates": [update]}], [], [], RUN_URL)
+
+
 def test_the_title_names_three_updates_at_most(track):
     track.argocd("10.20.12", "v3.6.6", OLD)
     track.release("kalik1/hangar", "v0.3.1", OLD)
@@ -422,6 +433,8 @@ elif method == "POST" and parts == ["pulls"]:
     git("rev-parse", "--verify", "refs/heads/" + fields["head"])
     state["pulls"].append(dict(out, state="open", ref=fields["head"], title=fields["title"],
                                body=fields["body"]))
+elif method == "POST" and parts[2:] == ["comments"]:
+    state["comments"].append(fields["body"])
 elif method == "PATCH":
     [p] = [p for p in state["pulls"] if str(p["number"]) == parts[1]]
     p.update(fields)
@@ -442,7 +455,7 @@ class GitHub:
                         GITHUB_REPOSITORY_OWNER="gpillon", GIT_CONFIG_GLOBAL=os.devnull,
                         GIT_CONFIG_SYSTEM=os.devnull)
         self.env.pop("GITHUB_STEP_SUMMARY", None)
-        self.state.write_text('{"calls": [], "pulls": []}')
+        self.state.write_text('{"calls": [], "comments": [], "pulls": []}')
         (path / "bin").mkdir()
         (path / "bin" / "gh").write_text(GH)
         (path / "bin" / "gh").chmod(0o755)
@@ -556,6 +569,10 @@ def test_nothing_left_to_move_closes_it(github):
     proc, red = github.run("", title=None)
     assert proc.returncode == 0 and red == [], proc.stderr
     assert github.pulls()[0]["state"] == "closed"
+    # the planner writes the comment, as the ones of the issues
+    [said] = json.loads(github.state.read_text())["comments"]
+    assert said == pull_request(github.path, [pull(BOT_EMAIL)], None)[0]["comment"]
+    assert "Nothing is left to move" in said
     assert "bot/cluster-track" not in github.git(github.origin, "branch")
     # and the next bump opens a new one
     github.run("new: 3\n")

@@ -125,7 +125,7 @@ def classify(track, facts):
         if waits:
             result["waiting"].append(number)
         elif problem:
-            result["red"].append(" ".join(problem.split()))     # one line, whatever the path
+            result["red"].append(problem)
         elif fragment and change not in before:
             result["included"].append(number)
             classes.add(fragment.release_class)

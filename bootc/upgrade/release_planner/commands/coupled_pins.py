@@ -52,9 +52,7 @@ def check(old, new):
 
 
 def run(args):
-    # one line each, whatever a version contains
-    red, warnings, lines = [[" ".join(text.split()) for text in texts]
-                            for texts in check(args.old, args.repo)]
+    red, warnings, lines = check(args.old, args.repo)
     sections = [(TITLE, red, ["**Warning** " + text for text in warnings] + lines)]
     print(verdict.markdown(sections))
     if args.verdict:

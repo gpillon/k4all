@@ -59,7 +59,7 @@ class Main:
     def classify(self, track):
         """(process, the JSON it printed, the verdict it left)."""
         verdict = self.facts / "verdict.json"
-        proc = run("classify", "--track", track, "--facts", self.facts,
+        proc = run("classify", "--track", track, "--today", "2026-12-22", "--facts", self.facts,
                    "--repo", self.repo, "--verdict", verdict)
         doc = json.loads(proc.stdout)
         assert proc.returncode == (1 if doc["red"] else 0), proc.stderr
@@ -270,6 +270,11 @@ def test_the_watch_shows_both_tracks_and_does_not_turn_red_for_them(main):
     assert "Node track, **RED**: #292" in text
     red = json.loads((repo.facts / "watch.json").read_text())["red"]
     assert not any("#29" in reason for reason in red)
+
+
+def test_the_day_is_an_argument_as_in_the_other_commands(tmp_path):
+    proc = run("classify", "--track", "node", "--facts", tmp_path)
+    assert proc.returncode == 2 and "--today" in proc.stderr
 
 
 def test_the_watch_shows_what_it_could_not_check_and_is_not_red_for_it(tmp_path):

@@ -40,6 +40,8 @@ HELP = "tell what main would ship on a track, and in which class of release"
 
 def add_arguments(parser):
     parser.add_argument("--track", required=True, choices=classifier.TRACKS)
+    parser.add_argument("--today", required=True, type=datetime.date.fromisoformat,
+                        metavar="YYYY-MM-DD")
     parser.add_argument("--facts", required=True, metavar="DIR",
                         help="the directory with the fetched facts")
     parser.add_argument("--repo", default=REPO, metavar="DIR",
@@ -49,7 +51,7 @@ def add_arguments(parser):
 
 
 def run(args):
-    facts = Facts(args.facts, datetime.date.today(), args.repo)
+    facts = Facts(args.facts, args.today, args.repo)
     result = classifier.classify(args.track, facts)
     print(json.dumps(result, indent=2))
     if args.verdict:

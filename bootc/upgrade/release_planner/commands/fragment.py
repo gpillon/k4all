@@ -85,8 +85,6 @@ def check(repo, number, paths):
 def run(args):
     paths = [path for path in sys.stdin.read().split("\0") if path]
     red, lines = check(args.repo, args.pull_request, paths)
-    # one line each, whatever a file name contains
-    red, lines = [[" ".join(text.split()) for text in texts] for texts in (red, lines)]
     print(verdict.markdown([(TITLE, red, lines)]))
     for reason in red:
         if args.report:

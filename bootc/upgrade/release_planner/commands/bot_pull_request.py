@@ -14,6 +14,7 @@ bootc/upgrade/bot-pull-request.sh applies:
   branch    the bot's branch
   name, email   the author of the bot's commits
   fragment  the text of its change fragment
+  comment   what to say on the pull request when it closes, else empty
 
 An open pull request is updated, never joined by a second one. It is closed
 when nothing moves any more, unless the bump is red: then an update may be
@@ -39,6 +40,8 @@ EMAIL = "369203270+%s@users.noreply.github.com" % classifier.RELEASE_BOT
 WEB_FLOW = "noreply@github.com"
 # It moves pins of the release manifest only, never the upgrade tool.
 FRAGMENT = "class: cluster\npreReboot: false\n"
+CLOSED = ("Nothing is left to move: main has these pins, or their updates are no longer in "
+          "line.")
 
 
 def add_arguments(parser):
@@ -57,7 +60,8 @@ def _is_somebodys(commit):
 def decide(bump, pulls):
     """(the decision, red reasons)."""
     decision = {"action": "none", "number": None, "head": None, "branch": BRANCH,
-                "name": classifier.RELEASE_BOT, "email": EMAIL, "fragment": FRAGMENT}
+                "name": classifier.RELEASE_BOT, "email": EMAIL, "fragment": FRAGMENT,
+                "comment": ""}
     if not pulls:
         decision["action"] = "create" if bump["title"] else "none"
         return decision, []
@@ -72,7 +76,7 @@ def decide(bump, pulls):
     if bump["title"]:
         decision["action"] = "update"
     elif not bump["red"]:
-        decision["action"] = "close"
+        decision.update(action="close", comment=CLOSED)
     return decision, []
 
 

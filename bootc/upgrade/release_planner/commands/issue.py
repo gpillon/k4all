@@ -60,8 +60,7 @@ def decide(track, reasons, issues, run_url):
             decision.update(action="close", numbers=[issue["number"] for issue in mine],
                             comment="Green again: %s" % run_url)
         return decision
-    # one line each, whatever an upstream text contains
-    listed = "".join("- %s\n" % " ".join(reason.split()) for reason in reasons)
+    listed = "".join("- %s\n" % reason for reason in reasons)
     decision["body"] = (
         "%s\nThe %s of the release automation is red and needs a human:\n\n%s\n"
         "Last red run: %s\n\n"

@@ -4,6 +4,8 @@ Used by `cluster-bump`; nothing here reads a file or the network."""
 
 import re
 
+from release_planner import bumps, one_line
+
 SHORT_TITLE = 3     # updates that the title names
 
 
@@ -85,12 +87,13 @@ def body(groups, left, unchecked, run_url):
             update["released"][:10],
             "[notes](%s)" % update["notes"] if update["notes"] else "none"))
     parts = ["The cluster track moves these pins inside their lines. Each version is at least "
-             "7 days old, and pins that belong together move together.",
+             "%d days old, and pins that belong together move together."
+             % bumps.MINIMUM_AGE_DAYS,
              "| Component | From | To | Released | Upstream |\n|---|---|---|---|---|\n"
              + "\n".join(rows)]
     if left:
         parts.append("Not in this pull request, because a human is needed:\n\n"
-                     + "\n".join("- " + " ".join(reason.split()) for reason in left))
+                     + "\n".join("- " + one_line(reason) for reason in left))
     if unchecked:
         parts.append("Could not be checked, so not here either: %s. The run says why."
                      % ", ".join(unchecked))

@@ -6,7 +6,7 @@ import shutil
 
 import pytest
 
-from planner import DATA, run
+from planner import DATA, UPGRADE, run
 
 FIXTURES = os.path.join(DATA, "watch")
 
@@ -151,3 +151,23 @@ def test_a_check_that_crashes_is_red_and_the_others_still_report():
     assert [title for title, _, _ in sections] == ["Broken check", "Fine check"]
     assert "could not check" in sections[0][1][0] and "boom" in sections[0][1][0]
     assert sections[1][1:] == (["it found something"], ["and looked at this"])
+
+
+def test_every_reason_is_one_line_wherever_it_comes_from(tmp_path, monkeypatch, capsys):
+    # an upstream text or a file name can have a line break; in an annotation,
+    # or in a list, the rest would be lost or pass for a line of its own
+    monkeypatch.syspath_prepend(UPGRADE)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    from release_planner import error, verdict, warning
+    path = tmp_path / "verdict.json"
+    sections = [("T", ["one\n::error::two"], ["three\n\n four"])]
+    verdict.write(path, "watch", sections)
+    doc = json.loads(path.read_text())
+    assert doc["red"] == doc["sections"][0]["red"] == ["one ::error::two"]
+    assert doc["sections"][0]["lines"] == ["three four"]
+    assert "- **RED** one ::error::two\n- three four\n" in verdict.markdown(sections)
+    path.write_text(json.dumps({"track": "watch", "red": ["one\ntwo"]}))
+    assert verdict.read_red(path, "watch") == ["one two"]
+    error("one\ntwo")
+    warning("T", "one\ntwo")
+    assert capsys.readouterr().err == "::error::one two\n::warning title=T::one two\n"

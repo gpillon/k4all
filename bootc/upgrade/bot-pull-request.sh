@@ -92,7 +92,7 @@ case "$ACTION" in
     ;;
   close)
     gh api -X POST "repos/{owner}/{repo}/issues/${NUMBER}/comments" --silent \
-      -f body="Nothing is left to move: main has these pins, or their updates are no longer in line."
+      -f body="$(field comment)"
     gh api -X PATCH "repos/{owner}/{repo}/pulls/${NUMBER}" -f state=closed --silent
     git push --force-with-lease="refs/heads/${BRANCH}:${HEAD}" origin ":refs/heads/${BRANCH}"
     ;;
