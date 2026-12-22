@@ -64,11 +64,11 @@ import {
 import { BOND_MODES, NetworkBridgeObject } from '../../model/networkTypes';
 import { hasErrors } from '../../model/validation';
 import { clusterURL } from '../common/nav';
+import { FieldMessages, firstError } from '../settings/common';
 import { BridgeMap } from './BridgeMap';
 import { ChangeRequest } from './NetworkReview';
 import { NodeTargetPicker } from './NodePicker';
 import { NetworkPageData } from './pageData';
-import { fieldError, FieldNotes } from './parts';
 
 const UPLINK_CHOICES: { mode: UplinkMode; label: string; help: string }[] = [
   {
@@ -142,7 +142,7 @@ export function BridgeDialog(props: {
   const spec = bridgeSpecOf(form, bridge?.spec, nodes);
   const risk = bridgeRisk(bridge ?? null, spec, data.inventory, nodes);
   const rows = bridgeMapRows(form, { ...ctx, nodeKinds: data.nodeKinds, bridge });
-  const show = (field: string) => (touched || editing ? fieldError(issues, field) : undefined);
+  const show = (field: string) => (touched || editing ? firstError(issues, field) : undefined);
   const maxNics = Math.max(0, ...rows.filter(r => r.included).map(r => r.picked.length));
   const free = anyFreeNic(data.inventory);
   const mixedModes = !form.bondModeSet && bondModesOf(bridge?.spec).length > 1;
@@ -202,7 +202,7 @@ export function BridgeDialog(props: {
               sx={{ flex: 2 }}
             />
           </Stack>
-          <FieldNotes issues={issues} field="name" />
+          <FieldMessages issues={issues} field="name" withoutErrors />
 
           <Divider />
 
@@ -264,7 +264,7 @@ export function BridgeDialog(props: {
                 k4all-operator puts the node back as it was.
               </Alert>
             )}
-            <FieldNotes issues={issues} field="uplink" all />
+            <FieldMessages issues={issues} field="uplink" />
           </Step>
 
           <Step n={3} title="On each node">
@@ -286,7 +286,7 @@ export function BridgeDialog(props: {
                 />
               )}
               {form.uplinkMode === 'interfaces' && touched && (
-                <FieldNotes issues={issues} field="interfaces" all />
+                <FieldMessages issues={issues} field="interfaces" />
               )}
               {form.uplinkMode === 'interfaces' && risk.risky && (
                 <Alert severity="warning" icon={<Icon icon="mdi:shield-alert-outline" />}>

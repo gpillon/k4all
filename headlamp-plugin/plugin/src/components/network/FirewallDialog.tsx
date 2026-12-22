@@ -40,10 +40,10 @@ import {
 import { FirewallRuleObject } from '../../model/networkTypes';
 import { hasErrors } from '../../model/validation';
 import { clusterURL } from '../common/nav';
+import { FieldMessages, firstError } from '../settings/common';
 import { ChangeRequest } from './NetworkReview';
 import { NodeTargetPicker } from './NodePicker';
 import { NetworkPageData } from './pageData';
-import { fieldError, FieldNotes } from './parts';
 
 export function FirewallDialog(props: {
   data: NetworkPageData;
@@ -65,7 +65,7 @@ export function FirewallDialog(props: {
     editing,
     nodes: data.nodeInfos,
   });
-  const show = (field: string) => (touched || editing ? fieldError(issues, field) : undefined);
+  const show = (field: string) => (touched || editing ? firstError(issues, field) : undefined);
   const set = (patch: Partial<FirewallForm>) => setForm({ ...form, ...patch });
   const networks = data.networks.map(n => n.metadata.name).sort();
 
@@ -199,7 +199,7 @@ export function FirewallDialog(props: {
               />
             )}
             <Box sx={{ mt: 1 }}>
-              <FieldNotes issues={issues} field="sources" />
+              <FieldMessages issues={issues} field="sources" withoutErrors />
             </Box>
           </Box>
           <NodeTargetPicker

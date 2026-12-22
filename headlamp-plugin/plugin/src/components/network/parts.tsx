@@ -6,7 +6,6 @@
 
 import { Icon } from '@iconify/react';
 import {
-  Alert,
   Box,
   Button,
   Dialog,
@@ -23,7 +22,6 @@ import {
 import React from 'react';
 import { PhaseView, Rollout } from '../../model/network';
 import { toYaml } from '../../model/textDiff';
-import { Issue } from '../../model/validation';
 import { toneColor, TonePill } from '../common/ui';
 
 /** A phase with its icon: the state is never told by colour alone. */
@@ -80,29 +78,6 @@ export function RolloutNote(props: { rollout: Rollout; message?: string }) {
           {props.message}
         </Typography>
       )}
-    </Stack>
-  );
-}
-
-export function fieldError(issues: Issue[], field: string): string | undefined {
-  return issues.find(i => i.field === field && i.severity === 'error')?.message;
-}
-
-/** The messages of one field that are not shown under its input (warnings, notes). */
-export function FieldNotes(props: { issues: Issue[]; field: string; all?: boolean }) {
-  const own = props.issues.filter(
-    i => i.field === props.field && (props.all || i.severity !== 'error')
-  );
-  if (own.length === 0) {
-    return null;
-  }
-  return (
-    <Stack spacing={0.75}>
-      {own.map(i => (
-        <Alert key={i.message} severity={i.severity} sx={{ py: 0 }}>
-          {i.message}
-        </Alert>
-      ))}
     </Stack>
   );
 }

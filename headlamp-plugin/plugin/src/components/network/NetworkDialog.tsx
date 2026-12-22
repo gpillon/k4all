@@ -53,9 +53,10 @@ import {
 import { ClusterNetworkObject, KNOWN_ROLES } from '../../model/networkTypes';
 import { natural } from '../../model/nodeSelection';
 import { hasErrors } from '../../model/validation';
+import { FieldMessages, firstError } from '../settings/common';
 import { ChangeRequest } from './NetworkReview';
 import { NetworkPageData } from './pageData';
-import { CopyBlock, fieldError, FieldNotes } from './parts';
+import { CopyBlock } from './parts';
 
 /** The first step of a new network: what it is for. */
 function PresetChooser(props: { onPick: (preset: NetworkPreset) => void }) {
@@ -139,7 +140,7 @@ export function NetworkDialog(props: {
   });
   const spec = networkSpecOf(form);
   const risk = networkRisk(network ?? null, spec, data.inventory);
-  const show = (field: string) => (touched || editing ? fieldError(issues, field) : undefined);
+  const show = (field: string) => (touched || editing ? firstError(issues, field) : undefined);
   const set = (patch: Partial<NetworkForm>) => setForm({ ...form, ...patch });
 
   const fill = () => {
@@ -232,7 +233,7 @@ export function NetworkDialog(props: {
               sx={{ flex: 1 }}
             />
           </Stack>
-          <FieldNotes issues={issues} field="vlan" />
+          <FieldMessages issues={issues} field="vlan" withoutErrors />
           <Stack direction={{ xs: 'column', md: 'row' }} spacing={2}>
             <TextField
               label="Subnet (CIDR)"
@@ -323,7 +324,7 @@ export function NetworkDialog(props: {
                 )}
                 {addressNodes.map(node => {
                   const err =
-                    touched || editing ? fieldError(issues, `address:${node}`) : undefined;
+                    touched || editing ? firstError(issues, `address:${node}`) : undefined;
                   const note = issues.find(
                     i => i.field === `address:${node}` && i.severity === 'warning'
                   );
@@ -351,7 +352,11 @@ export function NetworkDialog(props: {
                     />
                   );
                 })}
-                <FieldNotes issues={issues} field="addresses" all={touched || !!editing} />
+                <FieldMessages
+                  issues={issues}
+                  field="addresses"
+                  withoutErrors={!(touched || !!editing)}
+                />
               </Stack>
             )}
           </Box>
@@ -407,7 +412,7 @@ export function NetworkDialog(props: {
               </Stack>
             )}
           </Box>
-          <FieldNotes issues={issues} field="access" />
+          <FieldMessages issues={issues} field="access" withoutErrors />
           <TextField
             label="Description"
             value={form.description}

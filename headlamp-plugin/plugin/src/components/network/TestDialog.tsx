@@ -42,8 +42,8 @@ import {
 } from '../../model/networkTests';
 import { NETWORK_API_VERSION, NetworkTestObject } from '../../model/networkTypes';
 import { hasErrors } from '../../model/validation';
+import { FieldMessages, firstError } from '../settings/common';
 import { NetworkPageData } from './pageData';
-import { fieldError, FieldNotes } from './parts';
 
 export function TestDialog(props: {
   data: NetworkPageData;
@@ -85,7 +85,7 @@ export function TestDialog(props: {
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const issues = validateTestForm(form, { networks: networkNames, bridges });
-  const show = (field: string) => (touched ? fieldError(issues, field) : undefined);
+  const show = (field: string) => (touched ? firstError(issues, field) : undefined);
   const set = (patch: Partial<TestForm>) => setForm({ ...form, ...patch });
 
   const pickNetwork = (name: string) => {
@@ -308,7 +308,7 @@ export function TestDialog(props: {
             }
             inputProps={{ spellCheck: false }}
           />
-          <FieldNotes issues={issues} field="targets" />
+          <FieldMessages issues={issues} field="targets" withoutErrors />
           <TextField
             label="MTU check"
             value={form.mtu}

@@ -31,7 +31,7 @@ import {
   withMode,
 } from '../../model/nodeSelection';
 import { Issue } from '../../model/validation';
-import { fieldError, FieldNotes } from './parts';
+import { FieldMessages, firstError } from '../settings/common';
 
 const MODES: { mode: NodeMode; label: string }[] = [
   { mode: 'all', label: 'All nodes' },
@@ -93,7 +93,7 @@ export function NodeTargetPicker(props: {
   const id = React.useId();
   const selected = targetNodes(target, nodes);
   const suggestions = React.useMemo(() => labelSuggestions(nodes), [nodes]);
-  const labelError = props.showErrors ? fieldError(props.issues, 'nodes') : undefined;
+  const labelError = props.showErrors ? firstError(props.issues, 'nodes') : undefined;
   const modes = MODES.filter(m => m.mode !== 'custom' || target.custom !== undefined);
   const set = (patch: Partial<NodeTarget>) => props.onChange({ ...target, ...patch });
   const toggle = (node: string) =>
@@ -250,12 +250,12 @@ export function NodeTargetPicker(props: {
       )}
       {target.mode !== 'label' && props.showErrors && (
         <Box sx={{ mt: 1 }}>
-          <FieldNotes issues={props.issues} field="nodes" all />
+          <FieldMessages issues={props.issues} field="nodes" />
         </Box>
       )}
       {(target.mode === 'label' || !props.showErrors) && (
         <Box sx={{ mt: 1 }}>
-          <FieldNotes issues={props.issues} field="nodes" />
+          <FieldMessages issues={props.issues} field="nodes" withoutErrors />
         </Box>
       )}
     </Box>
