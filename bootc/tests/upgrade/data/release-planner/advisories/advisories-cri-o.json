@@ -1,0 +1,106 @@
+[
+ {
+  "ghsa_id": "GHSA-pgj4-7h26-2r47",
+  "cve_id": "CVE-2026-92574",
+  "severity": "critical",
+  "withdrawn_at": null,
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H",
+    "score": 9.9
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": null
+   }
+  },
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": ""
+    },
+    "vulnerable_version_range": "<=1.36.5, <=1.35.8, <=1.34.13",
+    "patched_versions": "1.37.0, 1.36.6, 1.35.9, 1.34.14"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-pw8r-75cr-c993",
+  "cve_id": "CVE-2026-106096",
+  "severity": "high",
+  "withdrawn_at": null,
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:H",
+    "score": 8.1
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": null
+   }
+  },
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": ""
+    },
+    "vulnerable_version_range": "<= 1.34, < v1.35.12, < v1.36.9, < v1.37.4",
+    "patched_versions": "v1.35.12, v1.36.9, v1.37.4"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-7j23-xcrq-2xff",
+  "cve_id": "CVE-2026-76061",
+  "severity": "medium",
+  "withdrawn_at": null,
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:N/AC:H/PR:H/UI:N/S:C/C:L/I:L/A:L",
+    "score": 5.5
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": null
+   }
+  },
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": ""
+    },
+    "vulnerable_version_range": "<=1.37.0, <=1.36.5, <=1.35.8, <=1.34.13",
+    "patched_versions": "1.37.1, 1.36.6, 1,35.9, 1.34.14 "
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-6wmc-5877-hgc9",
+  "cve_id": "CVE-2026-62146",
+  "severity": "critical",
+  "withdrawn_at": null,
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": null,
+    "score": null
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": null
+   }
+  },
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": "CRI-O"
+    },
+    "vulnerable_version_range": "< 1.34, <= 1.34.11, <= 1.35.6, <= 1.36.3",
+    "patched_versions": "1.34.12, 1.35.7, 1.36.4"
+   }
+  ]
+ }
+]
