@@ -8,13 +8,15 @@
 
 import { Icon } from '@iconify/react';
 import { Router } from '@kinvolk/headlamp-plugin/lib';
-import { ApiProxy } from '@kinvolk/headlamp-plugin/lib';
 import { Alert, AlertTitle, Box, Button, CircularProgress, Stack, Typography } from '@mui/material';
 import { useSnackbar } from 'notistack';
 import React from 'react';
 import { useHistory } from 'react-router-dom';
-import { Polled, usePolled } from '../../api/clusterObjects';
-import { confirmNetworkChange, NETWORK_PATHS, undoNetworkChange } from '../../api/networkApi';
+import {
+  confirmNetworkChange,
+  undoNetworkChange,
+  useWaitingNetworkLists,
+} from '../../api/networkApi';
 import { classifyError } from '../../model/errors';
 import { countdownText, PendingChange, pendingChanges } from '../../model/network';
 import { ClusterNetworkObject, NetworkBridgeObject } from '../../model/networkTypes';
@@ -188,30 +190,12 @@ export function ConfirmBanner(props: {
   );
 }
 
-async function list<T>(path: string): Promise<T[]> {
-  const body = (await ApiProxy.request(path)) as { items?: T[] };
-  return body?.items ?? [];
-}
-
 /** The small notice of the Overview: a network change waits, with the way to the page. */
 export function ConfirmNotice() {
   const history = useHistory();
-  const bridges: Polled<NetworkBridgeObject[]> = usePolled(
-    'network-notice-bridges',
-    () => list<NetworkBridgeObject>(NETWORK_PATHS.networkbridges),
-    [],
-    10000
-  );
-  const networks: Polled<ClusterNetworkObject[]> = usePolled(
-    'network-notice-networks',
-    () => list<ClusterNetworkObject>(NETWORK_PATHS.clusternetworks),
-    [],
-    10000
-  );
+  const { bridges, networks } = useWaitingNetworkLists();
   const now = useTick(1000);
-  const waiting = pendingChanges(bridges.value ?? [], networks.value ?? [], now).filter(
-    p => p.state === 'Waiting'
-  );
+  const waiting = pendingChanges(bridges, networks, now).filter(p => p.state === 'Waiting');
   if (waiting.length === 0) {
     return null;
   }

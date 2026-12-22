@@ -924,7 +924,10 @@ spec, the payload), plus:
 While `status.confirmation` is `Waiting` for the object's current
 generation and has a `deadline`, every tab (and, as one line, the
 Overview) shows a banner with a countdown to the deadline and two
-buttons. **Keep the change** is one merge patch on one annotation:
+buttons. The Overview's line reads the bridges and networks through
+`useWaitingNetworkLists` (api layer), and only when discovery lists
+`networkbridges` and `clusternetworks`: an older operator gets no
+requests. **Keep the change** is one merge patch on one annotation:
 `confirmed-generation: "<status.confirmation.generation>"`; the operator
 then drops the timeout itself (the plugin does not remove it: without a
 timeout the operator confirms whatever generation is current). **Undo

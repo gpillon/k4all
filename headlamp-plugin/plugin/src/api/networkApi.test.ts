@@ -6,14 +6,24 @@
  */
 
 import { ApiProxy } from '@kinvolk/headlamp-plugin/lib';
+import { renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { networkLab } from '../model/fixtures';
 import { CONFIRM_TIMEOUT_ANNOTATION, LAST_CONFIRMED_SPEC_ANNOTATION } from '../model/networkTypes';
 import { applyOps, JsonPatchOp } from '../model/patch';
-import { confirmNetworkChange, sendNetworkChange, undoNetworkChange } from './networkApi';
+import { usePolled } from './clusterObjects';
+import { useK4allDiscovery } from './discovery';
+import {
+  confirmNetworkChange,
+  NETWORK_PATHS,
+  sendNetworkChange,
+  undoNetworkChange,
+  useWaitingNetworkLists,
+} from './networkApi';
 
 vi.mock('@kinvolk/headlamp-plugin/lib', () => ({ ApiProxy: { request: vi.fn() } }));
 vi.mock('./clusterObjects', () => ({ usePolled: vi.fn() }));
+vi.mock('./discovery', () => ({ useK4allDiscovery: vi.fn() }));
 
 const request = vi.mocked(ApiProxy.request);
 const conflict = () =>
@@ -166,5 +176,28 @@ describe('confirmNetworkChange', () => {
     expect(JSON.parse(init.body as string)).toEqual({
       metadata: { annotations: { 'network.k4all.magesgate.com/confirmed-generation': '3' } },
     });
+  });
+});
+
+describe('useWaitingNetworkLists', () => {
+  it('asks for the bridges and networks only when the operator serves them', () => {
+    const polled = vi.mocked(usePolled);
+    polled.mockReturnValue({ value: [], missing: false, error: null });
+    const asked = (discovery: ReturnType<typeof useK4allDiscovery>) => {
+      polled.mockClear();
+      vi.mocked(useK4allDiscovery).mockReturnValue(discovery);
+      renderHook(() => useWaitingNetworkLists());
+      return polled.mock.calls.map(c => c[0]);
+    };
+    expect(asked({ present: null, resources: null })).toEqual([null, null]);
+    expect(asked({ present: false, resources: null })).toEqual([null, null]);
+    // An operator before the Network page: no request, no 404 every ten seconds.
+    expect(asked({ present: true, resources: new Set(['clusterconfigs']) })).toEqual([null, null]);
+    expect(
+      asked({ present: true, resources: new Set(['networkbridges', 'clusternetworks']) })
+    ).toEqual([`${NETWORK_PATHS.networkbridges}#0`, `${NETWORK_PATHS.clusternetworks}#0`]);
+    // Discovery failed (not a 404): asked, and the lists say what is wrong.
+    expect(asked({ present: true, resources: null })).toHaveLength(2);
+    expect(asked({ present: true, resources: null }).every(k => k !== null)).toBe(true);
   });
 });

@@ -29,6 +29,7 @@ import {
 import { JsonPatchOp, writeQuery } from '../model/patch';
 import { K4ALL_GROUP, K4ALL_GROUP_VERSION } from '../model/types';
 import { Polled, usePolled } from './clusterObjects';
+import { useK4allDiscovery } from './discovery';
 
 export const NETWORK_PATHS = {
   networkbridges: `/apis/${K4ALL_GROUP_VERSION}/networkbridges`,
@@ -78,6 +79,32 @@ export function useNetworkLists(fast: boolean): NetworkLists {
   const firewallRules = useList<FirewallRuleObject>(NETWORK_PATHS.firewallrules, interval, nonce);
   const refresh = React.useCallback(() => setNonce(n => n + 1), []);
   return { bridges, networks, tests, firewallRules, refresh };
+}
+
+/**
+ * The bridges and networks for the Overview's notice of a change that
+ * waits: asked only when the operator serves them (an operator before the
+ * Network page answers every list with a 404), every ten seconds.
+ */
+export function useWaitingNetworkLists(): {
+  bridges: NetworkBridgeObject[];
+  networks: ClusterNetworkObject[];
+} {
+  const { present, resources } = useK4allDiscovery();
+  // Resources unknown (discovery failed, not with a 404): ask, the lists say what is wrong.
+  const served = (resource: NetworkResource) =>
+    present === true && (resources === null || resources.has(resource));
+  const bridges = useList<NetworkBridgeObject>(
+    served('networkbridges') ? NETWORK_PATHS.networkbridges : null,
+    10000,
+    0
+  );
+  const networks = useList<ClusterNetworkObject>(
+    served('clusternetworks') ? NETWORK_PATHS.clusternetworks : null,
+    10000,
+    0
+  );
+  return { bridges: bridges.value ?? [], networks: networks.value ?? [] };
 }
 
 /** nmstate's view of every node; asked only when the page needs it. */
