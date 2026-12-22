@@ -513,7 +513,9 @@ export function InterfacesTab(props: { data: NetworkPageData }) {
                       </TableCell>
                       <TableCell>
                         <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
-                          {i.management && <Chip size="small" color="primary" label="main interface" />}
+                          {i.management && (
+                            <Chip size="small" color="primary" label="main interface" />
+                          )}
                           {free && <Chip size="small" variant="outlined" label="free" />}
                           {i.network && <Chip size="small" label={`network ${i.network}`} />}
                           {i.bridge && i.type !== 'ovs-bridge' && (
