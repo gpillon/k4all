@@ -1,7 +1,8 @@
 #!/bin/bash
 # after-install.sh: the VM test's steps after the install (.github/workflows/
 # vm-test.yaml). test-iso-install.sh runs it as its AFTER_INSTALL, after
-# phase E, while the installed VM still runs; it gets SSH_PORT, WORK_DIR and
+# phase E, while the installed VM still runs; it gets SSH_HOST, SSH_PORT,
+# GUEST_HOST_IP, GUEST_HOST_BIND, WORK_DIR and
 # INSTALL_RESULT from it.
 #
 #   fresh: the node installed from the candidate's ISO.
@@ -32,7 +33,10 @@ INSTALL_RESULT="${INSTALL_RESULT:-0}"
 GRAPH_PORT="${GRAPH_PORT:-8099}"
 HOP_TIMEOUT="${HOP_TIMEOUT:-5400}"
 SETTLE_TIMEOUT="${SETTLE_TIMEOUT:-1800}"
-GRAPH_URL="http://10.0.2.2:${GRAPH_PORT}/upgrade-graph.json"
+# This host, as the guest reaches it, and the address to listen on for it.
+GUEST_HOST_IP="${GUEST_HOST_IP:-10.0.2.2}"
+GUEST_HOST_BIND="${GUEST_HOST_BIND:-127.0.0.1}"
+GRAPH_URL="http://${GUEST_HOST_IP}:${GRAPH_PORT}/upgrade-graph.json"
 mkdir -p "$EVIDENCE_DIR"
 
 vm() { "$HERE/vm-ssh.sh" "$@"; }
@@ -52,7 +56,7 @@ status_field() {
 GRAPH_DIR="$(mktemp -d)"
 cp "$VM_GRAPH" "$GRAPH_DIR/upgrade-graph.json"
 GRAPH_LOG="$EVIDENCE_DIR/graph-server.log"
-python3 -m http.server "$GRAPH_PORT" --bind 127.0.0.1 --directory "$GRAPH_DIR" \
+python3 -m http.server "$GRAPH_PORT" --bind "$GUEST_HOST_BIND" --directory "$GRAPH_DIR" \
     >"$GRAPH_LOG" 2>&1 &
 GRAPH_PID=$!
 trap 'kill "$GRAPH_PID" 2>/dev/null || true' EXIT

@@ -59,6 +59,12 @@
 #   SMP             (default: 4)
 #   SSH_PORT        (default: 2222)
 #   HTTP_PORT       (default: random 8000-8999 — only used with KS_FILE)
+#   NET_TAP         (default: none, QEMU user networking — a tap device of this
+#                    user on a bridge: the lab's, bootc/tests/lab/lab-network.sh)
+#   NET_MAC, SSH_HOST, GUEST_HOST_IP
+#                   (with NET_TAP, all needed: the guest's MAC, the address the
+#                    bridge's DHCP gives it, and this host's on the bridge;
+#                    SSH_PORT is then the guest's own, default 22)
 #   KS_FILE         (default: none — use the ISO's own embedded kickstart)
 #   VNC_DISPLAY     (default: none — set e.g. ":1" to enable a VNC display)
 #   NO_AUTO_REBOOT  (default: false — see above)
@@ -81,7 +87,8 @@
 #                    for the "before vX.Y.Z" entries of KNOWN_UNITS)
 #   AFTER_INSTALL   (default: none — a command run on this host after phase E,
 #                    while the installed VM still runs, e.g. the VM test's
-#                    bootc/tests/vm/after-install.sh. It gets SSH_PORT, WORK_DIR
+#                    bootc/tests/vm/after-install.sh. It gets SSH_HOST, SSH_PORT,
+#                    GUEST_HOST_IP, GUEST_HOST_BIND, WORK_DIR
 #                    and INSTALL_RESULT (0 when phases C-E passed) in its
 #                    environment, and the test fails when it fails.)
 # =============================================================================
@@ -96,7 +103,19 @@ ISO="${1:-${ISO:-${BOOTC_DIR}/output/k4all-bootstrap.iso}}"
 DISK_SIZE="${DISK_SIZE:-60G}"
 MEM_MB="${MEM_MB:-8192}"
 SMP="${SMP:-4}"
-SSH_PORT="${SSH_PORT:-2222}"
+NET_TAP="${NET_TAP:-}"
+if [ -n "$NET_TAP" ]; then
+    : "${NET_MAC:?NET_TAP needs NET_MAC}" "${SSH_HOST:?NET_TAP needs SSH_HOST}"
+    : "${GUEST_HOST_IP:?NET_TAP needs GUEST_HOST_IP}"
+    SSH_PORT="${SSH_PORT:-22}"
+    GUEST_HOST_BIND="$GUEST_HOST_IP"
+else
+    NET_MAC=""
+    SSH_HOST=127.0.0.1
+    SSH_PORT="${SSH_PORT:-2222}"
+    GUEST_HOST_IP=10.0.2.2
+    GUEST_HOST_BIND=127.0.0.1
+fi
 INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-2400}"
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-300}"
 CLUSTER_TIMEOUT="${CLUSTER_TIMEOUT:-600}"
@@ -215,7 +234,12 @@ ok "Work dir: $WORK_DIR"
 # Never let verification attach to an unrelated machine.  Without this
 # guard QEMU can fail its hostfwd bind while the SSH polling loop connects to
 # whatever was already listening on SSH_PORT, producing a false PASS.
-if ss -H -ltn "sport = :${SSH_PORT}" | grep -q .; then
+if [ -n "$NET_TAP" ]; then
+    if timeout 5 bash -c "exec 3<>/dev/tcp/${SSH_HOST}/${SSH_PORT}" 2>/dev/null; then
+        fail "${SSH_HOST} already answers; refusing to run against an unrelated VM"
+        exit 1
+    fi
+elif ss -H -ltn "sport = :${SSH_PORT}" | grep -q .; then
     fail "SSH port ${SSH_PORT} is already in use; refusing to run against an unrelated VM"
     ss -H -ltnp "sport = :${SSH_PORT}" 2>/dev/null | sed 's/^/    /' || true
     exit 1
@@ -295,21 +319,21 @@ fi
 if [ -n "$KS_FILE" ]; then
     # Strip whatever inst.ks the ISO baked in and serve our own kickstart
     # over HTTP — the guest reaches the host at 10.0.2.2 under QEMU user
-    # networking. ip=dhcp ensures the installer brings up networking early
-    # enough in the initramfs to fetch it.
+    # networking, at GUEST_HOST_IP on a bridge. ip=dhcp ensures the
+    # installer brings up networking early enough in the initramfs to fetch it.
     BASE_ARGS="$(echo "$BASE_ARGS" | sed -E 's/inst\.ks=[^ ]+//')"
 
     HTTP_DIR="$WORK_DIR/http"
     mkdir -p "$HTTP_DIR"
     cp "$KS_FILE" "$HTTP_DIR/ks.cfg"
-    python3 -m http.server "$HTTP_PORT" --directory "$HTTP_DIR" --bind 127.0.0.1 \
+    python3 -m http.server "$HTTP_PORT" --directory "$HTTP_DIR" --bind "$GUEST_HOST_BIND" \
         >"$WORK_DIR/http-server.log" 2>&1 &
     HTTP_SERVER_PID=$!
     sleep 1
     kill -0 "$HTTP_SERVER_PID" 2>/dev/null || { fail "Kickstart HTTP server failed to start"; cat "$WORK_DIR/http-server.log"; exit 1; }
-    ok "Serving $KS_FILE at http://10.0.2.2:${HTTP_PORT}/ks.cfg (pid $HTTP_SERVER_PID)"
+    ok "Serving $KS_FILE at http://${GUEST_HOST_IP}:${HTTP_PORT}/ks.cfg (pid $HTTP_SERVER_PID)"
 
-    BASE_ARGS="$BASE_ARGS ip=dhcp inst.ks=http://10.0.2.2:${HTTP_PORT}/ks.cfg"
+    BASE_ARGS="$BASE_ARGS ip=dhcp inst.ks=http://${GUEST_HOST_IP}:${HTTP_PORT}/ks.cfg"
 fi
 
 # Force text-mode: we're headless (no VGA/display), and not every kickstart
@@ -341,6 +365,13 @@ NET_ARGS=(-netdev user,id=net0)
 # vsock-only debugging via the built-in generator has its own quirks — see
 # the module docstring — so plain TCP is the reliable path here).
 [ "$NO_AUTO_REBOOT" = "true" ] && NET_ARGS=(-netdev "user,id=net0,hostfwd=tcp::${SSH_PORT}-:22")
+# The installed system: SSH through a port forward, or straight on the bridge.
+BOOT_NET_ARGS=(-netdev "user,id=net0,hostfwd=tcp::${SSH_PORT}-:22")
+if [ -n "$NET_TAP" ]; then
+    NET_ARGS=(-netdev "tap,id=net0,ifname=${NET_TAP},script=no,downscript=no")
+    BOOT_NET_ARGS=("${NET_ARGS[@]}")
+fi
+NIC="virtio-net-pci,netdev=net0${NET_MAC:+,mac=${NET_MAC}}"
 
 # shellcheck disable=SC2086
 $QEMU_BIN \
@@ -350,7 +381,7 @@ $QEMU_BIN \
     -device virtio-blk-pci,drive=disk0,bootindex=1 \
     -cdrom "$QEMU_ISO" \
     -kernel "$VMLINUZ" -initrd "$INITRD" -append "$APPEND" \
-    "${NET_ARGS[@]}" -device virtio-net-pci,netdev=net0 \
+    "${NET_ARGS[@]}" -device "$NIC" \
     -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-pci,rng=rng0 \
     -serial file:"$INSTALL_LOG" \
     "${VNC_ARGS[@]}" -display none "${NOREBOOT_FLAG[@]}" \
@@ -424,7 +455,7 @@ $QEMU_BIN \
     -m "$MEM_MB" -smp "$SMP" \
     -drive file="$DISK",if=none,format=qcow2,id=disk0 \
     -device virtio-blk-pci,drive=disk0,bootindex=1 \
-    -netdev user,id=net0,hostfwd=tcp::"${SSH_PORT}"-:22 -device virtio-net-pci,netdev=net0 \
+    "${BOOT_NET_ARGS[@]}" -device "$NIC" \
     -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-pci,rng=rng0 \
     -serial file:"$BOOT_LOG" \
     "${VNC_ARGS[@]}" -display none \
@@ -446,7 +477,7 @@ SSH() {
     sshpass -p "$SSH_PASS" ssh -p "$SSH_PORT" \
         -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
         -o ConnectTimeout=5 -o LogLevel=ERROR \
-        "${SSH_USER}@127.0.0.1" "$@"
+        "${SSH_USER}@${SSH_HOST}" "$@"
 }
 
 elapsed=0
@@ -589,7 +620,8 @@ fi
 
 if [ -n "$AFTER_INSTALL" ]; then
     phase "AFTER INSTALL: $AFTER_INSTALL"
-    if SSH_PORT="$SSH_PORT" WORK_DIR="$WORK_DIR" INSTALL_RESULT="$RESULT" \
+    if SSH_HOST="$SSH_HOST" SSH_PORT="$SSH_PORT" GUEST_HOST_IP="$GUEST_HOST_IP" \
+            GUEST_HOST_BIND="$GUEST_HOST_BIND" WORK_DIR="$WORK_DIR" INSTALL_RESULT="$RESULT" \
             bash -c "$AFTER_INSTALL"; then
         ok "AFTER_INSTALL passed"
     else

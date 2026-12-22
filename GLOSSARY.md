@@ -256,3 +256,7 @@ _Avoid_: breaking update, major update, blocked update (a blocked release is som
 **Hold**:
 A recorded "not now" for an out-of-line update: the component, the version, a reason and an expiry date, reviewed in a pull request. While it lasts, the update and the later patches of its line do not turn the watch red. From its expiry date on, the update counts again.
 _Avoid_: ignore, skip, snooze, blocked update
+
+**Lab runner**:
+A VM that a lab owner lends to the release automation: a self-hosted GitHub runner with the label `k4all-lab`, which runs k4all nodes as VMs inside it, takes one job and is then reset from its template. It holds no credential that can publish.
+_Avoid_: lab (the place it runs in), self-hosted runner, lab node (a node is a k4all node)

@@ -1,0 +1,126 @@
+name: Lab
+
+# The tests that need more than a hosted runner has: k4all nodes as nested
+# VMs on a lab runner, a VM that a lab owner lends (docs/lab-runner.md).
+# Whichever lab is on takes the job. Today: the smoke scenario, one node
+# installed from the Latest release's ISO and checked with the VM test's node
+# checks.
+#
+# By dispatch only, never for a pull request: code of a fork must not run in
+# a lab. The lab job has no secret and no environment, and only reads the
+# repository. bootc/tests/upgrade/test_lab_workflow.py checks both.
+#
+# A lab's settings stay on its runner: the lab job masks and redacts them
+# (bootc/tests/lab/lab-redact.py) and uploads nothing when it cannot. The
+# report job, on a hosted runner, reads the artifact and says what happened:
+# passed, failed, no-lab (nobody took the job; GitHub drops it after 24
+# hours) or error (release-planner.py lab).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Latest release
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.latest.outputs.version }}
+    steps:
+      - id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+          case "${VERSION}" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::the Latest release is not a vX.Y.Z tag: '${VERSION}'"; exit 1 ;;
+          esac
+          echo "version=${VERSION}" | tee -a "$GITHUB_OUTPUT"
+
+  smoke:
+    name: smoke
+    needs: release
+    runs-on: [self-hosted, k4all-lab]
+    timeout-minutes: 150
+    env:
+      LAB: bootc/tests/lab
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Mask the lab's settings
+        run: |
+          set -euo pipefail
+          "$LAB/lab-facts.sh" > "$RUNNER_TEMP/words"
+          "$LAB/lab-redact.py" mask --words "$RUNNER_TEMP/words"
+
+      - name: The runner and its private bridge
+        run: |
+          set -euo pipefail
+          { "$LAB/lab-preflight.sh" smoke && sudo "$LAB/lab-network.sh" up; } 2>&1 \
+            | "$LAB/lab-redact.py" filter --words "$RUNNER_TEMP/words"
+
+      - name: Install one node and check it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          {
+            curl -fsSL --retry 5 -o "$RUNNER_TEMP/graph.json" \
+              "https://github.com/${GITHUB_REPOSITORY}/releases/download/${VERSION}/upgrade-graph.json" &&
+            WORK_DIR="$RUNNER_TEMP/work" \
+              "$LAB/lab-smoke.sh" "$VERSION" "$RUNNER_TEMP/graph.json" "$RUNNER_TEMP/out"
+          } 2>&1 | "$LAB/lab-redact.py" filter --words "$RUNNER_TEMP/words"
+
+      - name: Redact the results
+        id: redact
+        if: ${{ !cancelled() }}
+        run: |
+          "$LAB/lab-redact.py" tree "$RUNNER_TEMP/out" --words "$RUNNER_TEMP/words"
+
+      - name: Upload the results
+        if: ${{ !cancelled() && steps.redact.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: lab-smoke
+          path: ${{ runner.temp }}/out/
+          retention-days: 14
+          overwrite: true
+
+  report:
+    name: report
+    needs: [release, smoke]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read   # the run's jobs
+    outputs:
+      outcome: ${{ steps.report.outputs.outcome }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Download the results
+        continue-on-error: true   # none when no lab took the job
+        uses: actions/download-artifact@v4
+        with:
+          name: lab-smoke
+          path: result
+
+      - name: What happened
+        id: report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs" \
+            > jobs.json || true
+          python3 bootc/upgrade/release-planner.py lab --jobs jobs.json --job smoke \
+            --result result/result.json --output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""What a run of the lab workflow says.
+
+Reads the run's jobs, as GET /repos/O/R/actions/runs/N/jobs returns them,
+and the result.json of the lab job's artifact (which may be missing). Prints
+a report in Markdown, and with --output adds one line outcome=OUTCOME to a
+file ($GITHUB_OUTPUT):
+
+  passed   the lab took the job and the test is green
+  failed   the lab took the job and the test is red
+  no-lab   no lab runner took the job: GitHub drops it after 24 hours in the
+           queue. It says nothing about the release: run it again
+  error    neither: the job never queued, or the lab left no answer (it was
+           switched off, the job ran into its timeout, the redaction refused)
+
+Exit 0 for passed only. A runner took the job when the job names one: a job
+nobody took has "started_at" too, so that field proves nothing.
+"""
+
+import datetime
+import json
+
+from release_planner import verdict
+
+HELP = "tell a passed lab test from a failed one, and from no lab at all"
+
+
+def add_arguments(parser):
+    parser.add_argument("--jobs", required=True, metavar="FILE", help="the run's jobs")
+    parser.add_argument("--job", required=True, metavar="NAME", help="the lab job's name")
+    parser.add_argument("--result", required=True, metavar="FILE",
+                        help="the result.json of the lab job")
+    parser.add_argument("--output", metavar="FILE", help="add outcome=... to this file")
+
+
+def hours(job):
+    try:
+        first, last = (datetime.datetime.fromisoformat(job[key].replace("Z", "+00:00"))
+                       for key in ("created_at", "completed_at"))
+    except (KeyError, AttributeError, ValueError):
+        return "an unknown time"
+    return "%.0f h" % ((last - first).total_seconds() / 3600)
+
+
+def read_result(path):
+    """The result, or None when it is missing or not one."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            result = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(result, dict) or not isinstance(result.get("passed"), bool):
+        return None
+    return result
+
+
+def decide(jobs, name, result):
+    """(outcome, red reasons, other lines)"""
+    job = next((job for job in jobs if job["name"] == name), None)
+    if job is None or job.get("conclusion") == "skipped":
+        return "error", ["The lab job never queued: a job before it failed"], []
+    if not job.get("runner_name"):
+        return "no-lab", ["No lab took the job (it waited %s): no lab was on. This says "
+                          "nothing about the release; run it again when a lab is on"
+                          % hours(job)], []
+    lines = []
+    if result:
+        lines.append("%s of %s, %s minutes" % (result.get("scenario"), result.get("version"),
+                                               round((result.get("seconds") or 0) / 60)))
+    conclusion = job.get("conclusion")
+    if result and result["passed"] and conclusion == "success":
+        return "passed", [], ["The test passed"] + lines
+    if result and not result["passed"] and conclusion == "failure":
+        return "failed", ["The test failed"] + (result.get("failures") or []), lines
+    steps = [step["name"] for step in job.get("steps") or []
+             if step.get("conclusion") not in ("success", "skipped")]
+    return "error", ["A lab took the job and left no clear answer (job: %s, result: %s, "
+                     "steps not green: %s)"
+                     % (conclusion, "none" if result is None else
+                        "passed" if result["passed"] else "failed",
+                        ", ".join(steps) or "none")], lines
+
+
+def run(args):
+    try:
+        with open(args.jobs, encoding="utf-8") as fh:
+            jobs = json.load(fh)["jobs"]
+        outcome, red, lines = decide(jobs, args.job, read_result(args.result))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        outcome, red, lines = "error", ["could not check: the run's jobs: %r" % exc], []
+    print(verdict.markdown([("Lab test: %s" % outcome, red, lines)]))
+    if args.output:
+        with open(args.output, "a", encoding="utf-8") as fh:
+            fh.write("outcome=%s\n" % outcome)
+    return 0 if outcome == "passed" else 1
