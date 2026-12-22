@@ -28,3 +28,10 @@ def error(message):
     """An error line; a GitHub Actions annotation under Actions."""
     prefix = "::error::" if os.environ.get("GITHUB_ACTIONS") == "true" else "error: "
     print(prefix + message, file=sys.stderr)
+
+
+def warning(title, message):
+    """A warning line; a GitHub Actions annotation under Actions."""
+    prefix = ("::warning title=%s::" % title if os.environ.get("GITHUB_ACTIONS") == "true"
+              else "warning: ")
+    print(prefix + message, file=sys.stderr)

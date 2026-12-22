@@ -165,6 +165,13 @@ def _texts(node):
             yield from _texts(value)
 
 
+def _uses(node, repository):
+    """{(tag, digest or None)} of an image repository in ``node``."""
+    use = re.compile(r"(?<![\w./-])%s:([\w][\w.-]*)(?:@(sha256:[0-9a-f]{64}))?"
+                     % re.escape(repository))
+    return {(tag, digest or None) for text in _texts(node) for tag, digest in use.findall(text)}
+
+
 def _read(components, pin):
     """(version text, digest or None) at ``pin``: a build argument, a
     component's version, or the tag that every use of an image repository
@@ -178,15 +185,26 @@ def _read(components, pin):
         if not isinstance(version, str):
             raise PinError("no pin %s in the release manifest" % pin)
         return version, None
-    use = re.compile(r"(?<![\w./-])%s:([\w][\w.-]*)(?:@(sha256:[0-9a-f]{64}))?" % re.escape(pin))
-    found = {match.groups() for text in _texts(components) for match in use.finditer(text)}
+    found = _uses(components, pin)
     if not found:
         raise PinError("no image %s in the release manifest" % pin)
     if len(found) > 1:
         raise PinError("%s has more than one tag: %s" % (pin, ", ".join(sorted(
             tag + ("@" + digest if digest else "") for tag, digest in found))))
-    tag, digest = found.pop()
-    return tag, digest or None
+    return found.pop()
+
+
+def read_places(components, pin):
+    """{(place, version text, digest or None)} of every place that has
+    ``pin``: an image has one for each component, or build argument, that
+    uses it. Unlike read_pins, they may disagree; no place is an empty set."""
+    if "/" in pin:
+        return {("%s in %s" % (pin, holder),) + use
+                for holder, node in components.items() for use in _uses(node, pin)}
+    try:
+        return {(pin,) + _read(components, pin)}
+    except PinError:
+        return set()
 
 
 def read_pins(components, entry):

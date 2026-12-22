@@ -20,7 +20,7 @@ With --report red is a warning and the exit code is 0.
 import os
 import sys
 
-from release_planner import REPO, error, fragments, verdict
+from release_planner import REPO, error, fragments, verdict, warning
 
 HELP = "check a pull request's change fragment against its diff"
 TITLE = "Change fragment"
@@ -82,13 +82,6 @@ def check(repo, number, paths):
     return red, lines
 
 
-def warning(message):
-    """A warning line; a GitHub Actions annotation under Actions."""
-    prefix = ("::warning title=%s::" % TITLE if os.environ.get("GITHUB_ACTIONS") == "true"
-              else "warning: ")
-    print(prefix + message, file=sys.stderr)
-
-
 def run(args):
     paths = [path for path in sys.stdin.read().split("\0") if path]
     red, lines = check(args.repo, args.pull_request, paths)
@@ -96,5 +89,8 @@ def run(args):
     red, lines = [[" ".join(text.split()) for text in texts] for texts in (red, lines)]
     print(verdict.markdown([(TITLE, red, lines)]))
     for reason in red:
-        (warning if args.report else error)(reason)
+        if args.report:
+            warning(TITLE, reason)
+        else:
+            error(reason)
     return 1 if red and not args.report else 0

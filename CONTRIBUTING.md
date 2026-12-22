@@ -52,3 +52,15 @@ fix the file with its number in a new pull request.
 Do not delete fragments. The release commit of a node patch or a minor release
 deletes those of the changes it ships; a cluster patch keeps them, because the
 next node patch still reads them.
+
+## Coupled pins
+
+Some versions are written in more than one place, or belong together: KubeVirt
+and virtctl, a console and its Headlamp plugin image, TopoLVM's chart and its
+image. [`bootc/upgrade/bump-policy.yaml`](bootc/upgrade/bump-policy.yaml) says
+which. Move them in the same pull request.
+
+The `coupled-pins` check fails when a version moved in one place only, and names
+the places that did not move. It warns, and passes, when the diff cannot tell
+whether the other part had to move, for example Cilium without cilium-cli:
+check that there is nothing newer to take.
