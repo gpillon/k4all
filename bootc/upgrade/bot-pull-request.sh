@@ -31,7 +31,8 @@ gh api "repos/{owner}/{repo}/pulls?state=open&base=main&head=${GITHUB_REPOSITORY
 echo '[]' > "$WORK/pulls.json"
 for number in $(jq -r '.[].number' "$WORK/open.json"); do
   gh api --paginate "repos/{owner}/{repo}/pulls/${number}/commits" |
-    jq -s '[.[][] | {sha, email: .commit.author.email, parents: (.parents | length)}]' \
+    jq -s '[.[][] | {sha, email: .commit.author.email, committer: .commit.committer.email,
+                     parents: (.parents | length), verified: .commit.verification.verified}]' \
       > "$WORK/commits.json"
   jq --argjson number "$number" --slurpfile pulls "$WORK/pulls.json" \
     --slurpfile commits "$WORK/commits.json" \
@@ -63,7 +64,13 @@ add_fragment() {
 commit_bump() {
   local manifest=bootc/overlay/usr/local/share/k4all-release.yaml
   git switch --quiet --detach
-  cp "$BUMP/k4all-release.yaml" "$manifest"
+  # The planner makes the manifest again from the moves. The one in BUMP_DIR is
+  # only compared with it: the job that made it runs other people's code.
+  if ! python3 "$UPGRADE/release-planner.py" cluster-bump apply --bump "$BUMP" \
+      --repo . --verdict "$WORK/apply.json"; then
+    if [ -f "$WORK/apply.json" ]; then mv "$WORK/apply.json" "$VERDICT"; fi
+    exit 1
+  fi
   git add -- "$manifest"
   if [ -n "$NUMBER" ]; then add_fragment "$NUMBER"; fi
   bot_git commit --quiet -m "$(jq -r .title "$BUMP/bump.json")" \
@@ -91,7 +98,7 @@ case "$ACTION" in
     ;;
   close)
     gh api -X POST "repos/{owner}/{repo}/issues/${NUMBER}/comments" --silent \
-      -f body="Nothing is left to move: main has these pins, or their updates are no longer in line."
+      -f body="$(field comment)"
     gh api -X PATCH "repos/{owner}/{repo}/pulls/${NUMBER}" -f state=closed --silent
     git push --force-with-lease="refs/heads/${BRANCH}:${HEAD}" origin ":refs/heads/${BRANCH}"
     ;;

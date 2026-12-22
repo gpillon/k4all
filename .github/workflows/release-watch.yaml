@@ -1,4 +1,4 @@
-name: Release watch (weekly)
+name: Watch
 
 # The watch of the release automation (k4all#230): once a week it looks for
 # what needs a human before a release can go on, and it changes nothing in

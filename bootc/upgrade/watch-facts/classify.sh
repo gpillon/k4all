@@ -1,5 +1,5 @@
 #!/bin/bash
-# Facts of the weekly watch: what came to main since the last release of the
+# Facts of the watch: what came to main since the last release of the
 # cluster and of the node track, and whether the work before the reboot
 # changed, as classify-{cluster,node,pre-reboot}.json in the directory $1
 # (release_planner/classifier.py). A file is there only when its fetch succeeded.

@@ -110,7 +110,7 @@ A hop that cannot start yet, because a node that goes first is behind or the nod
 _Avoid_: blocked (a blocked release is something else), stuck
 
 **HOLD**:
-A hop stopped for a person: nothing more happens until someone clears it, then resumes or abandons the plan.
+A hop stopped for a person: nothing more happens until someone clears it, then resumes or abandons the plan. It is not a **Hold**, which is a decision about a component update.
 _Avoid_: failed, stuck, paused
 
 **Abandon**:
@@ -289,7 +289,7 @@ _Avoid_: rollback (a node's rollback is something else), revert
 
 **Track**:
 One of the scheduled jobs that keep the releases coming without a person: the **cluster track** (every two weeks, ships cluster patches), the **node track** (every three months, ships node patches) and the **watch** (every week, ships nothing and turns red when something needs a human). Each has at most one open `ready-for-human` issue.
-_Avoid_: pipeline, channel, stream (a stream is the releases that share `vX.Y`)
+_Avoid_: weekly watch, release watch (it is the **watch**), pipeline, channel, stream (a stream is the releases that share `vX.Y`)
 
 **Change fragment**:
 A small file in a pull request that says which class of release the change needs (a cluster patch, a node patch or a minor release) and whether it touches the work before the reboot. A pull request that touches the release manifest or the host has one, named after its number.
@@ -304,7 +304,7 @@ A new upstream version outside the pinned line: a component minor or major, a ch
 _Avoid_: breaking update, major update, blocked update (a blocked release is something else)
 
 **Hold**:
-A recorded "not now" for an out-of-line update: the component, the version, a reason and an expiry date, reviewed in a pull request. While it lasts, the update and the later patches of its line do not turn the watch red. From its expiry date on, the update counts again.
+A recorded "not now" for an out-of-line update: the component, the version, a reason and an expiry date, reviewed in a pull request. While it lasts, the update and the later patches of its line do not turn the watch red. From its expiry date on, the update counts again. It is not a **HOLD**, which stops a hop.
 _Avoid_: ignore, skip, snooze, blocked update
 
 **Lab runner**:

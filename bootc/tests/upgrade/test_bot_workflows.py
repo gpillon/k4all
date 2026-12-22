@@ -87,3 +87,21 @@ def test_the_cluster_track_neither_merges_nor_tags():
         text = WORKFLOWS["cluster-track.yaml"] + fh.read()
     assert not re.search(r"/merge\b|pr merge|auto-merge|git tag|refs/tags|--tags|gh release"
                          r"|/releases", text)
+
+
+def test_what_other_people_write_is_pinned_by_sha():
+    # a tag can move to other code: near the bot's key every action has a SHA,
+    # and in the other workflows of the release automation those that are not
+    # GitHub's own
+    automation = ["change-fragment.yaml", "chart-pins.yaml", "cluster-track.yaml",
+                  "coupled-pins.yaml", "kind-e2e.yaml", "lab.yaml", "release-watch.yaml"]
+    uses = [(name, "environment" in job, step["uses"])
+            for name in automation
+            for job in yaml.safe_load(WORKFLOWS[name])["jobs"].values()
+            for step in job["steps"] if "uses" in step]
+    assert any(near_the_key for _, near_the_key, _ in uses)
+    for name, near_the_key, action in uses:
+        if near_the_key or not action.startswith("actions/"):
+            assert re.search(r"@[0-9a-f]{40}$", action), "%s: %s" % (name, action)
+            # with the version, for the next person who moves it
+            assert re.search(re.escape(action) + r"  # v\d+\.\d+\.\d+\n", WORKFLOWS[name])

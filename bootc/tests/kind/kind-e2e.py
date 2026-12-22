@@ -1,23 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The operator's kind e2e with k4all's release manifests: what to run.
+"""The operator's kind e2e with k4all's release manifests.
 
-    kind-e2e.py affected < changed-files
-    kind-e2e.py select --releases RELEASES.json --graph RELEASES.yaml
-                       [--candidate VERSION] < tags
+What kind can run of them, and whether the cluster settled. When the test runs,
+and from which manifest to which, is the release planner's to say (kind-due and
+kind-manifests of bootc/upgrade/release-planner.py).
+
     kind-e2e.py operator RELEASE_MANIFEST
     kind-e2e.py prepare --from RELEASE_MANIFEST --to RELEASE_MANIFEST
                         --config CLUSTER_CONFIG --out DIR
     kind-e2e.py settled --manifest TO.yaml --release STATUS.json --pods PODS.json
 
-affected  Prints true when a changed file (one per line on stdin) is the
-          release manifest, this test or its workflow, false otherwise.
-select    Prints from= and to=, the tags whose release manifests are
-          installed first and upgraded to. from is the highest published
-          release (`gh release list --json tagName,isDraft,isPrerelease`),
-          below the candidate when there is one. to is empty for the
-          checked-out manifest: without a candidate, and for a candidate
-          that is not a tag yet but has its entry in releases.yaml.
 operator  Prints version= and install=: the k4all-operator the manifest
           pins, and the URL of its install.yaml.
 prepare   Writes from.yaml, to.yaml and cluster-config.yaml in DIR and
@@ -32,26 +25,12 @@ settled   Prints what is still wrong after the upgrade and fails if anything
           and a rolling update keeps the old pod serving, so the e2e alone
           does not see an image that does not exist. The pods in
           PODS_NOT_IN_KIND may stay not Ready, but their images must pull.
-
-Tags come one per line, as `git tag -l` prints them.
 """
 
 import argparse
-import importlib.machinery
-import importlib.util
 import json
 import os
 import sys
-
-HERE = os.path.dirname(os.path.abspath(__file__))
-TOOL = os.path.join(HERE, "..", "..", "overlay", "usr", "local", "bin",
-                    "k4all-upgrade")
-
-AFFECTED_FILES = (
-    "bootc/overlay/usr/local/share/k4all-release.yaml",
-    ".github/workflows/kind-e2e.yaml",
-)
-AFFECTED_DIRS = ("bootc/tests/kind/",)
 
 OPERATOR = "k4all-operator"
 
@@ -90,15 +69,6 @@ IMAGE_ERRORS = ("ErrImagePull", "ImagePullBackOff", "InvalidImageName",
                 "ErrImageNeverPull")
 
 
-def load_tool():
-    """k4all-upgrade, for its version rules (as build-graph.py loads it)."""
-    loader = importlib.machinery.SourceFileLoader("k4all_upgrade", TOOL)
-    spec = importlib.util.spec_from_loader("k4all_upgrade", loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module
-
-
 def load_yaml(path):
     import yaml
     with open(path, encoding="utf-8") as fh:
@@ -108,32 +78,6 @@ def load_yaml(path):
 def load_json(path):
     with open(path, encoding="utf-8") as fh:
         return json.load(fh)
-
-
-def is_affected(paths):
-    return any(path in AFFECTED_FILES or path.startswith(AFFECTED_DIRS)
-               for path in paths)
-
-
-def select(tool, releases, listed, tags, candidate=None):
-    """(from, to) as the docstring says; ValueError when there is none."""
-    published = [rel["tagName"] for rel in releases
-                 if not rel["isDraft"] and not rel["isPrerelease"]
-                 and tool.is_version(rel["tagName"])]
-    to = ""
-    if candidate:
-        candidate = tool.normalize_version(candidate)
-        key = tool.parse_version(candidate)
-        published = [tag for tag in published if tool.parse_version(tag) < key]
-        if candidate in tags:
-            to = candidate
-        elif candidate not in listed:
-            raise ValueError("%s is neither a tag nor an entry of releases.yaml"
-                             % candidate)
-    if not published:
-        raise ValueError("no published release%s"
-                         % (" before %s" % candidate if candidate else ""))
-    return max(published, key=tool.parse_version), to
 
 
 def components_of(manifest):
@@ -273,11 +217,6 @@ def prepare(old, new, config, out):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("affected")
-    cmd = sub.add_parser("select")
-    cmd.add_argument("--releases", required=True)
-    cmd.add_argument("--graph", required=True)
-    cmd.add_argument("--candidate")
     cmd = sub.add_parser("operator")
     cmd.add_argument("manifest")
     cmd = sub.add_parser("prepare")
@@ -292,15 +231,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
-        if args.command == "affected":
-            print("true" if is_affected(sys.stdin.read().splitlines()) else "false")
-        elif args.command == "select":
-            releases = load_json(args.releases)
-            listed = {rel["version"] for rel in load_yaml(args.graph)["releases"]}
-            print("from=%s\nto=%s" % select(load_tool(), releases, listed,
-                                            set(sys.stdin.read().split()),
-                                            args.candidate))
-        elif args.command == "operator":
+        if args.command == "operator":
             print("version=%s\ninstall=%s" % operator_pin(load_yaml(args.manifest)))
         elif args.command == "settled":
             problems = unsettled(load_yaml(args.manifest), load_json(args.release),

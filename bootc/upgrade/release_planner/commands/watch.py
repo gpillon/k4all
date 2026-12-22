@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The weekly watch: what needs a human, or nothing.
+"""The watch: what needs a human, or nothing.
 
 Runs every check of release_planner/watch_checks/ on the facts and prints
 their report in Markdown, for the run's summary. Exit 1 when a check gives a
@@ -16,7 +16,7 @@ import datetime
 from release_planner import REPO, modules_of, verdict, watch_checks
 from release_planner.facts import Facts
 
-HELP = "print what needs a human, from the facts of the weekly watch"
+HELP = "print what needs a human, from the facts of the watch"
 
 
 def add_arguments(parser):

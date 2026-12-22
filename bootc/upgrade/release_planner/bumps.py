@@ -199,7 +199,7 @@ def _update(entry, candidates, pinned, pins, version, app_pins=()):
     return update
 
 
-def _waiting(update, group, why):
+def _not_yet(update, group, why):
     return {"name": update["name"], "group": group, "from": update["from"], "to": update["to"],
             "released": update["released"], "notes": update["notes"], "why": why}
 
@@ -260,7 +260,7 @@ def _check(entry, components, sources, today):
 def decide(policy, components, sources, today):
     """The output of `bump` (commands/bump.py documents it)."""
     groups, blocked = collections.OrderedDict(), {}
-    doc = {"inLine": [], "outOfLine": [], "waiting": [], "errors": [], "checked": []}
+    doc = {"inLine": [], "outOfLine": [], "notYet": [], "errors": [], "checked": []}
     for entry in policy:
         groups.setdefault(entry.group, [])
         try:
@@ -272,18 +272,23 @@ def decide(policy, components, sources, today):
             blocked.setdefault(entry.group, []).append(entry.name)
             continue
         doc["outOfLine"] += out
+        if (out or any(group is None for group, _, _ in moves)) \
+                and entry.group not in [group for group, _, _ in moves]:
+            # it has something newer, and nothing of that is in line
+            blocked.setdefault(entry.group, []).append(entry.name)
         for group, update, usable in moves:
             if usable:
                 groups.setdefault(group, []).append(update)
             else:
-                doc["waiting"].append(_waiting(update, group, TOO_YOUNG))
+                doc["notYet"].append(_not_yet(update, group, TOO_YOUNG))
                 if group:
                     blocked.setdefault(group, []).append(entry.name)
-    # A group moves whole or not at all: a part that has a newer version it
-    # cannot take, or that could not be checked, holds the others.
+    # A group moves whole or not at all (k4all#230, story 24): a part keeps the
+    # others back when it could not be checked, or when it has newer versions
+    # and cannot take one of its own line now. A part with nothing newer does not.
     for group, updates in groups.items():
         if group in blocked:
-            doc["waiting"] += [_waiting(update, group, "moves with " + ", ".join(blocked[group]))
+            doc["notYet"] += [_not_yet(update, group, "moves with " + ", ".join(blocked[group]))
                                for update in updates]
         elif updates:
             doc["inLine"].append({"group": group, "lab": any(u["lab"] for u in updates),

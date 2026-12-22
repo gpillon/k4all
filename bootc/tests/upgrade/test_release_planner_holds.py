@@ -1,5 +1,5 @@
 """Holds and the 14-day rule: when an out-of-line update of a pinned
-component turns the weekly watch red (release-planner.py watch), what the
+component turns the watch red (release-planner.py watch), what the
 issue then says, and which holds are valid (release-planner.py holds)."""
 
 import json

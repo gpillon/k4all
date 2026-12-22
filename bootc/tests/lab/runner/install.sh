@@ -40,7 +40,7 @@ chmod 0440 /etc/sudoers.d/k4all-lab-runner
 install -d -m 0755 /etc/k4all-lab "$LIB"
 install -m 0640 -o root -g runner "$SETTINGS" /etc/k4all-lab/settings.env
 install -d -m 0755 -o runner -g runner /var/lib/k4all-lab "$RUNNER_DIR"
-install -m 0755 "$HERE"/{register,run-one-job,job-started,job-completed}.sh "$LIB/"
+install -m 0755 "$HERE"/{register,run-one-job,job-started,job-completed,end-machine}.sh "$LIB/"
 
 echo "== GitHub's runner"
 ASSET=$(curl -fsSL --retry 5 https://api.github.com/repos/actions/runner/releases/latest \

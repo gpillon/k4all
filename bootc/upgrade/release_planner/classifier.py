@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """What main would ship, per track (k4all#245). Used by `classify` and by the
-weekly watch.
+watch.
 
 A change is one that came to main since the track's last release: the commits
 of one merged pull request, or a commit that came without one. Its class is
@@ -10,45 +10,37 @@ of class cluster.
 
 Facts, written by watch-facts/classify.sh: classify-<track>.json (the output
 of fetch-changes.py) and classify-pre-reboot.json (the output of
-`release-planner.py pre-reboot`, since the last node release).
+`release-planner.py pre-reboot`, since the last node patch or minor).
 """
-
-import re
 
 from release_planner import fragments
 from release_planner.commands.fragment import described
 from release_planner.facts import FactError
+from release_planner.versions import release_key
 
 TRACKS = ("cluster", "node")
 # The login GitHub gives the App of the release automation. It is read from
 # the pull request: the author of a commit can be made up.
 RELEASE_BOT = "k4all-release-bot[bot]"
-VERSION = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
-
-
-def version(tag):
-    """The numbers of a final release's tag, or None."""
-    found = VERSION.fullmatch(tag)
-    return tuple(int(part) for part in found.groups()) if found else None
 
 
 def last_releases(latest, releases):
     """{track: tag}: where the changes of each track start.
 
     ``latest`` is GitHub's Latest release: a candidate that was never promoted
-    shipped nothing. The node track starts at the newest release with an image
-    of its own, which is one of ``releases`` of releases.yaml: a cluster patch
-    is not in that list. ValueError when there is no answer.
+    shipped nothing. The node track starts at the last node patch or minor,
+    which is one of ``releases`` of releases.yaml: a cluster patch is not in
+    that list. ValueError when there is no answer.
     """
-    top = version(latest)
+    top = release_key(latest)
     if top is None:
         raise ValueError("the latest release %r is not a final k4all release" % latest)
     nodes = [entry["version"] for entry in releases
-             if not entry.get("blocked") and version(entry["version"])
-             and version(entry["version"]) <= top]
+             if not entry.get("blocked") and release_key(entry["version"])
+             and release_key(entry["version"]) <= top]
     if not nodes:
         raise ValueError("releases.yaml has no release up to %s" % latest)
-    return {"cluster": latest, "node": max(nodes, key=version)}
+    return {"cluster": latest, "node": max(nodes, key=release_key)}
 
 
 def _changes(doc):
@@ -104,34 +96,43 @@ def _class_of(repo, name, number, author, areas):
 def classify(track, facts):
     """The verdict for ``track``; `classify --help` documents its fields."""
     result = {"track": track, "since": None, "class": None, "preReboot": None,
-              "preRebootWhy": [], "included": [], "waiting": [], "red": []}
+              "preRebootWhy": [], "included": [], "later": [], "red": []}
+    # Older than the Latest release, newer than the last OS image: a cluster
+    # patch shipped those of class cluster and left out the others, which main's
+    # manifest still has.
+    before = []
     try:
         since, changes = _changes(facts.json("classify-%s.json" % track))
+        if track == "cluster":
+            names = {name for name, *_ in changes}
+            before = [change for change in _changes(facts.json("classify-node.json"))[1]
+                      if change[0] not in names]
     except FactError as exc:
         result["red"].append("could not check what the %s track would ship: %s" % (track, exc))
         return result
     result["since"] = since
 
     classes = set()
-    for name, number, author, paths in changes:
+    for change in before + changes:
+        name, number, author, paths = change
         areas = fragments.touched(facts.repo, paths)
         if track == "cluster" and "manifest" not in areas:
             if "host" in areas and number:
-                result["waiting"].append(number)
+                result["later"].append(number)
             continue
         fragment, problem = _class_of(facts.repo, name, number, author, areas)
-        waits = track == "cluster" and fragment and fragment.release_class != "cluster"
-        if waits:
-            result["waiting"].append(number)
+        later = track == "cluster" and fragment and fragment.release_class != "cluster"
+        if later:
+            result["later"].append(number)
         elif problem:
-            result["red"].append(" ".join(problem.split()))     # one line, whatever the path
-        elif fragment:
+            result["red"].append(problem)
+        elif fragment and change not in before:
             result["included"].append(number)
             classes.add(fragment.release_class)
         if track == "node" and fragment and fragment.pre_reboot:
             result["preRebootWhy"].append("the fragment of %s" % name)
     result["included"].sort()
-    result["waiting"].sort()
+    result["later"].sort()
 
     if track == "cluster":
         result["class"] = "cluster" if classes else None
@@ -160,7 +161,7 @@ def lines(result):
         "class `%s`" % result["class"] if result["class"] else "nothing to ship",
         pre_reboot, ", without what is red" if result["red"] else "")]
     for title, numbers in (("included", result["included"]),
-                           ("waiting for a later class of release", result["waiting"])):
+                           ("for a later class of release", result["later"])):
         if numbers:
             out.append("%s, %s: %s" % (name, title,
                                        ", ".join("#%d" % number for number in numbers)))

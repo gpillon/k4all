@@ -1,5 +1,5 @@
 # Which files of the repository make a pull request need a change fragment
-# (CONTRIBUTING.md). Read by bootc/upgrade/release_planner/fragments.py.
+# (CONTRIBUTING.md), and which run the kind e2e. Read by bootc/upgrade/release_planner/fragments.py.
 #
 # A rule is a path from the root of the repository: a file, or with a final
 # "/" everything below a directory. A file belongs to the first area with a
@@ -25,3 +25,11 @@ host:
   - k4all-anaconda-addon/Makefile
   - k4all-anaconda-addon/com_k4all_installer/
   - k4all-anaconda-addon/data/
+
+# Not for the fragments: the kind e2e itself. A pull request runs that test
+# when it touches these files or the release manifest (kind-due).
+kindE2e:
+  - .github/workflows/kind-e2e.yaml
+  - bootc/tests/kind/
+  - bootc/upgrade/release_planner/commands/kind_due.py
+  - bootc/upgrade/release_planner/commands/kind_manifests.py

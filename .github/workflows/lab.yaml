@@ -29,15 +29,19 @@ jobs:
     outputs:
       version: ${{ steps.latest.outputs.version }}
     steps:
-      - id: latest
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Which release is the Latest
+        id: latest
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
-          case "${VERSION}" in
-            v[0-9]*.[0-9]*.[0-9]*) ;;
-            *) echo "::error::the Latest release is not a vX.Y.Z tag: '${VERSION}'"; exit 1 ;;
-          esac
+          set -euo pipefail
+          TAG="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+          VERSION="$(python3 bootc/upgrade/release-planner.py latest --tag "$TAG")"
           echo "version=${VERSION}" | tee -a "$GITHUB_OUTPUT"
 
   smoke:

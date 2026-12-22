@@ -1,5 +1,6 @@
-"""The kind e2e's own logic, offline: bootc/tests/kind/kind-e2e.py says when
-it runs, which manifests it installs, and what kind cannot run of them."""
+"""The kind e2e's own logic, offline: bootc/tests/kind/kind-e2e.py says what
+kind cannot run of the manifests, and whether the cluster settled. When it runs
+and with which manifests is the planner's: test_release_planner_kind.py."""
 
 import importlib.machinery
 import importlib.util
@@ -33,77 +34,6 @@ kind_e2e = _load()
 def run(*args, stdin=""):
     return subprocess.run([sys.executable, SCRIPT] + [str(a) for a in args],
                           input=stdin, capture_output=True, text=True, check=False)
-
-
-# --- affected -----------------------------------------------------------------
-@pytest.mark.parametrize("changed, expected", [
-    ([MANIFEST], "true"),
-    (["README.md", MANIFEST], "true"),
-    (["bootc/tests/kind/kind-e2e.py"], "true"),
-    ([".github/workflows/kind-e2e.yaml"], "true"),
-    (["README.md", "bootc/Containerfile"], "false"),
-    (["bootc/overlay/usr/local/share/k4all-release.yaml.md"], "false"),
-    ([], "false"),
-])
-def test_it_runs_only_when_the_release_manifest_or_the_test_changes(changed, expected):
-    proc = run("affected", stdin="".join(path + "\n" for path in changed))
-    assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.strip() == expected
-
-
-# --- select -------------------------------------------------------------------
-RELEASES = [
-    {"tagName": "v2.8.0-rc.1", "isDraft": False, "isPrerelease": True},
-    {"tagName": "v2.7.7", "isDraft": True, "isPrerelease": False},
-    {"tagName": "headlamp-plugin-v0.5.0", "isDraft": False, "isPrerelease": False},
-    {"tagName": "v2.7.6", "isDraft": False, "isPrerelease": False},
-    {"tagName": "v2.7.10", "isDraft": False, "isPrerelease": True},
-    {"tagName": "v2.7.5", "isDraft": False, "isPrerelease": False},
-]
-TAGS = "v2.7.5\nv2.7.6\nv2.7.7-rc.1\nv2.7.10\n"
-
-
-def select(tmp_path, candidate=None, tags=TAGS, listed=("v2.7.6", "v2.7.7")):
-    releases = tmp_path / "releases.json"
-    releases.write_text(json.dumps(RELEASES))
-    graph = tmp_path / "releases.yaml"
-    graph.write_text(yaml.safe_dump({"releases": [{"version": v} for v in listed]}))
-    args = ["select", "--releases", releases, "--graph", graph]
-    if candidate is not None:
-        args += ["--candidate", candidate]
-    return run(*args, stdin=tags)
-
-
-@pytest.mark.parametrize("candidate, expected", [
-    # a pull request: the checked-out manifest, after the latest release's
-    (None, "from=v2.7.6\nto=\n"),
-    ("", "from=v2.7.6\nto=\n"),
-    # a candidate with a tag: the manifest it was built from
-    ("v2.7.7-rc.1", "from=v2.7.6\nto=v2.7.7-rc.1\n"),
-    ("2.7.7-rc.1", "from=v2.7.6\nto=v2.7.7-rc.1\n"),
-    # published dark, as a prerelease (#254): not its own previous release
-    ("v2.7.10", "from=v2.7.6\nto=v2.7.10\n"),
-    # not tagged yet, but an entry of releases.yaml: the checked-out manifest
-    ("v2.7.7", "from=v2.7.6\nto=\n"),
-    # the latest release itself: after the one before it
-    ("v2.7.6", "from=v2.7.5\nto=v2.7.6\n"),
-])
-def test_the_new_manifest_follows_the_latest_release(tmp_path, candidate, expected):
-    proc = select(tmp_path, candidate)
-    assert proc.returncode == 0, proc.stderr
-    assert proc.stdout == expected
-
-
-@pytest.mark.parametrize("candidate, why", [
-    ("v2.7.8", "neither a tag nor an entry of releases.yaml"),
-    ("main", "not a release version"),
-    ("v2.7.5", "no published release before v2.7.5"),
-])
-def test_a_candidate_it_cannot_test_is_refused(tmp_path, candidate, why):
-    proc = select(tmp_path, candidate)
-    assert proc.returncode == 1
-    assert why in proc.stderr
-    assert proc.stdout == ""
 
 
 # --- operator -----------------------------------------------------------------
@@ -357,9 +287,63 @@ def test_every_step_after_the_decision_waits_for_it():
         assert "steps.decide.outputs.run" in step.get("if", ""), step["name"]
 
 
+def test_the_planner_makes_the_decisions_not_the_workflow():
+    steps = {step.get("id"): step["run"] for step in workflow()["jobs"]["kind-e2e"]["steps"]
+             if "run" in step}
+    assert "release-planner.py kind-due" in steps["decide"]
+    # which events always run is a rule too
+    assert "workflow_dispatch" not in steps["decide"]
+    assert "release-planner.py kind-manifests" in steps["manifests"]
+
+
 def test_kind_runs_the_kubernetes_minor_the_image_ships():
     with open(os.path.join(REPO, "bootc", "Containerfile"), encoding="utf-8") as fh:
         shipped = re.search(r"^ARG KUBERNETES_VERSION=(\d+\.\d+)\.", fh.read(), re.M).group(1)
     node = workflow()["env"]["KIND_NODE_IMAGE"]
     assert node.startswith("kindest/node:v%s." % shipped), (
-        "bump KIND_NODE_IMAGE (and KIND_VERSION) with the image's Kubernetes minor")
+        "bump KIND_NODE_IMAGE (and KIND_VERSION, KIND_SHA256) with the image's Kubernetes minor")
+
+
+def run_step(tmp_path, name, **commands):
+    """Runs the shell of a step of the workflow, with a stand-in for each of
+    ``commands`` {name: shell}."""
+    [step] = [step for step in workflow()["jobs"]["kind-e2e"]["steps"] if step["name"] == name]
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for command, text in commands.items():
+        (tools / command).write_text("#!/bin/bash\n" + text)
+        (tools / command).chmod(0o755)
+    (tmp_path / "bootc").symlink_to(os.path.join(REPO, "bootc"))
+    return subprocess.run(
+        ["bash", "-e", "-c", step["run"]], cwd=tmp_path, capture_output=True, text=True,
+        check=False, timeout=60, env=dict(
+            os.environ, **workflow()["env"], RUNNER_TEMP=str(tmp_path), GITHUB_STEP_SUMMARY=str(
+                tmp_path / "summary"), PATH="%s:%s" % (tools, os.environ["PATH"])))
+
+
+@pytest.mark.parametrize("answers, code, text", [
+    ("[ $n -gt 2 ]", 0, "every component"),     # the first two calls fail
+    ("false", 1, "kubectl"),
+])
+def test_one_kubectl_call_that_fails_does_not_end_the_wait(tmp_path, answers, code, text):
+    (tmp_path / "operator" / "k4all").mkdir(parents=True)
+    write(tmp_path / "operator" / "k4all" / "to.yaml", manifest(traefik={"version": "v2"}))
+    (tmp_path / "answer-releasemanifest").write_text(json.dumps({"status": {"components": {
+        "traefik": {"state": "Installed", "installedVersion": "v2"}}}}))
+    (tmp_path / "answer-pods").write_text(json.dumps({"items": [pod("a", "b")]}))
+    proc = run_step(tmp_path, "Every component and its pods settle", sleep="", kubectl=(
+        'echo x >> calls; n=$(wc -l < calls)\n%s && cat "answer-$2"\n' % answers))
+    assert proc.returncode == code, proc.stderr
+    assert text in proc.stdout.lower()
+
+
+@pytest.mark.parametrize("right", [True, False])
+def test_a_kind_that_is_not_the_pinned_one_is_not_installed(tmp_path, right):
+    log = tmp_path / "log"
+    sums = 'exit 0\n' if right else 'exec /usr/bin/sha256sum "$@"\n'
+    proc = run_step(
+        tmp_path, "Create the kind cluster", sudo='echo "sudo $*" >> log\n',
+        kind='echo "kind $1" >> log\n', sha256sum=sums,
+        curl='while [ "$1" != -o ]; do shift; done; echo something else > "$2"\n')
+    assert (proc.returncode == 0) is right
+    assert log.exists() is right

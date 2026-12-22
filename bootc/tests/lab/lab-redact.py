@@ -189,7 +189,9 @@ def main(argv=None):
     parser.add_argument("dir", nargs="?")
     parser.add_argument("--settings", default=SETTINGS)
     parser.add_argument("--words", default="")
-    args = parser.parse_args(argv)
+    # intermixed: before Python 3.12 an option between the command and the
+    # directory makes parse_args refuse the directory
+    args = parser.parse_intermixed_args(argv)
     if (args.command == "tree") != bool(args.dir):
         parser.error("tree, and only tree, needs a directory")
     try:

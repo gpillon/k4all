@@ -1,10 +1,13 @@
 """What keeps a lent lab safe: which workflows may reach a lab runner, and
 the runner recipe of bootc/tests/lab/runner."""
 
+import contextlib
 import glob
 import ipaddress
 import os
 import re
+import shutil
+import signal
 import subprocess
 
 import pytest
@@ -69,6 +72,13 @@ def test_the_lab_job_holds_no_credentials():
     assert "k4all-lab" in job["runs-on"]
     assert not {"environment", "permissions", "secrets"} & set(job)
     assert "secrets." not in WORKFLOWS["lab.yaml"]
+
+
+def test_the_planner_says_what_a_release_is():
+    # the glob v[0-9]*.[0-9]*.[0-9]* takes v2.8.0-rc1 too
+    [step] = [step for step in yaml.safe_load(WORKFLOWS["lab.yaml"])["jobs"]["release"]["steps"]
+              if step.get("id") == "latest"]
+    assert "release-planner.py latest --tag" in step["run"] and "[0-9]" not in step["run"]
 
 
 def test_nothing_is_uploaded_unless_it_was_redacted():
@@ -176,12 +186,62 @@ def test_a_persistent_runner_stops_after_its_first_job(vm):
     assert (vm / "run.log").read_text() == "stopped\n"
 
 
-@pytest.mark.parametrize("event,taken", [
-    ("workflow_dispatch", True), ("schedule", True),
-    ("pull_request", False), ("pull_request_target", False), ("push", False), ("", False)])
-def test_the_runner_itself_refuses_other_events(vm, event, taken):
-    proc = in_vm(vm, "job-started.sh", GITHUB_EVENT_NAME=event)
-    assert (proc.returncode == 0) is taken
+def start_job(vm, event, off="exit 0"):
+    """Starts a copy of the hook, next to a stand-in for end-machine.sh: the
+    real one would switch off the machine that runs the tests."""
+    hooks = vm / "hooks"
+    hooks.mkdir()
+    shutil.copy(os.path.join(RECIPE, "job-started.sh"), hooks)
+    script(hooks / "end-machine.sh", 'echo off >>"%s/off.log"\n%s\n' % (vm, off))
+    # as the runner starts it
+    return subprocess.Popen(["bash", "-e", hooks / "job-started.sh"], stdout=subprocess.DEVNULL,
+                            env=dict(os.environ, GITHUB_EVENT_NAME=event), start_new_session=True)
+
+
+@pytest.mark.parametrize("event", ["workflow_dispatch", "schedule"])
+def test_the_runner_takes_the_events_that_only_a_maintainer_starts(vm, event):
+    assert start_job(vm, event).wait(timeout=10) == 0
+    assert not (vm / "off.log").exists()
+
+
+@pytest.mark.parametrize("event", ["pull_request", "pull_request_target", "push", ""])
+@pytest.mark.parametrize("off", ["exit 0", "exit 1"])
+def test_a_refused_job_ends_the_machine_and_never_reaches_its_steps(vm, event, off):
+    # A hook that returns, also with an error, lets the job go on to its
+    # steps with `if: always()`.
+    hook = start_job(vm, event, off)
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            hook.wait(timeout=1)
+        assert (vm / "off.log").read_text() == "off\n"
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(hook.pid, signal.SIGKILL)
+        hook.wait()
+
+
+@pytest.mark.parametrize("lab", [True, False])
+def test_the_machine_is_switched_off_at_once_and_only_a_lab_runner(vm, lab):
+    with open(os.path.join(RECIPE, "end-machine.sh"), encoding="utf-8") as fh:
+        text = fh.read()
+    # never the real one: a copy with a stand-in for sudo
+    assert text.count("/usr/bin/sudo") == text.count("sudo") > 0
+    script(vm / "sudo", 'echo "$*" >>"%s/sudo.log"; cat >/dev/null\n' % vm)
+    script(vm / "end-machine.sh", text.replace("/usr/bin/sudo", str(vm / "sudo"))
+           .replace("/etc/k4all-lab", str(vm / "etc")))
+    if lab:
+        (vm / "etc" / "settings.env").touch()
+    subprocess.run([vm / "end-machine.sh"], stdin=subprocess.DEVNULL, timeout=10, check=False)
+    log = (vm / "sudo.log").read_text().splitlines() if (vm / "sudo.log").exists() else []
+    # twice --force: no service is stopped first, so nothing can delay it
+    assert log[:1] == (["-n /usr/bin/systemctl poweroff --force --force"] if lab else [])
+
+
+def test_the_template_gets_every_script_of_the_recipe_that_runs_in_the_vm():
+    with open(os.path.join(RECIPE, "install.sh"), encoding="utf-8") as fh:
+        [names] = re.findall(r'"\$HERE"/\{([\w,-]+)\}\.sh "\$LIB/"', fh.read())
+    scripts = {name[:-3] for name in os.listdir(RECIPE) if name.endswith(".sh")}
+    assert set(names.split(",")) == scripts - {"install", "reset-loop"}
 
 
 @pytest.mark.parametrize("off,waits,reset,want", [

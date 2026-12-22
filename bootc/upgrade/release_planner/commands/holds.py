@@ -3,7 +3,7 @@
 
 Exit 1 when a hold has no component, version, reason or expiry date, or names
 a component that the bump policy does not have. An expired hold is valid: the
-weekly watch, not this check, says that its update counts again.
+watch, not this check, says that its update counts again.
 """
 
 import os

@@ -54,17 +54,29 @@ def load(repo, number):
     return Fragment(doc["class"], doc["preReboot"])
 
 
+def _rules(repo):
+    import yaml
+    with open(os.path.join(repo, AREAS_FILE), encoding="utf-8") as fh:
+        return yaml.safe_load(fh)
+
+
+def _matches(path, rules):
+    return any(path.startswith(rule) if rule.endswith("/") else path == rule for rule in rules)
+
+
+def touches_kind(repo, paths):
+    """Whether ``paths`` have something that the kind e2e tests."""
+    rules = _rules(repo)
+    return any(_matches(path, rules["manifest"] + rules["kindE2e"]) for path in paths)
+
+
 def touched(repo, paths):
     """{area: [paths]} for the areas of AREAS that ``paths`` touch, by the
     path rules of the tree ``repo``."""
-    import yaml
-    with open(os.path.join(repo, AREAS_FILE), encoding="utf-8") as fh:
-        rules = yaml.safe_load(fh)
-    found = {}
+    rules, found = _rules(repo), {}
     for path in paths:
         for area in AREAS:
-            if any(path.startswith(rule) if rule.endswith("/") else path == rule
-                   for rule in rules[area]):
+            if _matches(path, rules[area]):
                 found.setdefault(area, []).append(path)
                 break
     return found

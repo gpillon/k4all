@@ -31,7 +31,7 @@ preReboot: false
 | `class` | Use it when |
 |---|---|
 | `cluster` | only the release manifest changes, and the change works on the OS image that nodes already run. It ships with the next cluster patch |
-| `node` | the host changes, or the release manifest changes in a way that needs a host change. It waits for the next node patch |
+| `node` | the host changes, or the release manifest changes in a way that needs a host change. It ships with the next node patch, not with a cluster patch |
 | `minor` | no node may skip the change, for example because it changes a contract that hops rely on ([ADR-0001](docs/adr/0001-minor-releases-are-mandatory-stops.md), [ADR-0012](docs/adr/0012-patches-are-cluster-or-node-patches.md)) |
 
 `preReboot` is `true` when the change touches what the upgrade tool does before

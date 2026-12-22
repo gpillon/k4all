@@ -81,7 +81,7 @@ def in_line(doc):
 
 def test_nothing_new_upstream(upstream):
     doc = upstream.bump()
-    assert doc["inLine"] == doc["outOfLine"] == doc["waiting"] == doc["errors"] == []
+    assert doc["inLine"] == doc["outOfLine"] == doc["notYet"] == doc["errors"] == []
     assert {"name": "argocd", "version": "10.19.1"} in doc["checked"]
 
 
@@ -100,8 +100,8 @@ def test_a_version_three_days_old_is_ignored(upstream):
     upstream.cilium("1.20.7", YOUNG)
     doc = upstream.bump()
     assert doc["inLine"] == doc["outOfLine"] == []
-    [waiting] = doc["waiting"]
-    assert (waiting["name"], waiting["to"]) == ("cilium", "1.20.7")
+    [update] = doc["notYet"]
+    assert (update["name"], update["to"]) == ("cilium", "1.20.7")
 
 
 def test_the_newest_version_old_enough_wins_in_version_order(upstream):
@@ -221,14 +221,46 @@ def test_a_group_moves_as_one(upstream):
         ("cilium", "1.20.5", "1.20.6"), ("cilium-cli", "v0.20.3", "v0.20.4")]}
 
 
-def test_a_group_waits_for_the_part_that_is_too_young(upstream):
+def test_a_part_that_is_too_young_keeps_its_group_back(upstream):
     upstream.cilium("1.20.6", OLD)
     upstream.release("cilium/cilium-cli", "v0.20.4", YOUNG)
     doc = upstream.bump()
     assert doc["inLine"] == []
-    assert {w["name"]: w["why"] for w in doc["waiting"]} == {
+    assert {w["name"]: w["why"] for w in doc["notYet"]} == {
         "cilium": "moves with cilium-cli",
         "cilium-cli": "younger than 7 days"}
+
+
+@pytest.mark.parametrize("day", [OLD, YOUNG])
+def test_a_group_does_not_move_without_a_part_that_is_out_of_line(upstream, day):
+    # cilium-cli alone would be half a group: Cilium's newer version is not
+    # one that may ship by itself
+    upstream.cilium("1.21.0", day)
+    upstream.release("cilium/cilium-cli", "v0.20.4", OLD)
+    doc = upstream.bump()
+    assert doc["inLine"] == []
+    assert [w["why"] for w in doc["notYet"] if w["name"] == "cilium-cli"] == ["moves with cilium"]
+    assert len(doc["outOfLine"]) == (1 if day == OLD else 0)
+
+
+def test_a_group_moves_when_each_part_has_an_in_line_update(upstream):
+    # the out-of-line 1.21.0 leaves no part behind in the line
+    upstream.cilium("1.21.0", OLD)
+    upstream.cilium("1.20.6", OLD)
+    upstream.release("cilium/cilium-cli", "v0.20.4", OLD)
+    assert in_line(upstream.bump()) == {"cilium": [
+        ("cilium", "1.20.5", "1.20.6"), ("cilium-cli", "v0.20.3", "v0.20.4")]}
+
+
+def test_a_part_with_nothing_newer_does_not_stop_its_group(upstream):
+    upstream.release("cilium/cilium-cli", "v0.20.4", OLD)
+    assert in_line(upstream.bump()) == {"cilium": [("cilium-cli", "v0.20.3", "v0.20.4")]}
+
+
+def test_an_upgrade_path_step_is_no_part_of_the_group(upstream):
+    upstream.cilium("1.21.0", OLD)
+    upstream.cilium("1.19.12", OLD)
+    assert in_line(upstream.bump()) == {"cilium step 1.19": [("cilium", "1.19.10", "1.19.12")]}
 
 
 def test_a_group_with_a_part_that_could_not_be_checked_does_not_move(upstream):
@@ -239,7 +271,7 @@ def test_a_group_with_a_part_that_could_not_be_checked_does_not_move(upstream):
     assert list(in_line(doc)) == ["hangar"]
     assert doc["errors"] == [{"name": "cilium-cli",
                               "error": "github:cilium/cilium-cli: HTTP 403"}]
-    assert [w["why"] for w in doc["waiting"]] == ["moves with cilium-cli"]
+    assert [w["why"] for w in doc["notYet"]] == ["moves with cilium-cli"]
 
 
 # --- could not check, never "no update" --------------------------------------------
@@ -342,7 +374,7 @@ def test_the_policy_of_the_repository_fits_its_release_manifest():
     assert kinds == {"helm", "oci", "github"}
 
 
-# --- the weekly watch ----------------------------------------------------------------
+# --- the watch -----------------------------------------------------------------------
 
 def watch(upstream, sources=True):
     """The exit code, the summary's section on updates, its red reasons."""

@@ -4,6 +4,9 @@ Used by `cluster-bump`; nothing here reads a file or the network."""
 
 import re
 
+from release_planner import bumps, one_line
+from release_planner.policy import read_steps
+
 SHORT_TITLE = 3     # updates that the title names
 
 
@@ -26,6 +29,41 @@ def choose(bump):
 def moves(groups):
     """Every place to edit."""
     return [pin for group in groups for update in group["updates"] for pin in update["pins"]]
+
+
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def _is_in_line(move, same):
+    """Whether ``move`` is to a newer version with the same first ``same``
+    numbers, and written as `bump` writes it: nothing else can get into the
+    manifest with it."""
+    old, new = bumps.parse(move["from"]), bumps.parse(move["to"])
+    digest = move.get("digest")
+    return bool(old and new and new > old and new[:same] == old[:same]
+                and move["to"] == bumps.restyle(move["from"], new)
+                and (digest is None or DIGEST.fullmatch(digest["to"])))
+
+
+def wrong_moves(moves, policy, components):
+    """Why ``moves`` are not the ones of a bump, as texts. Only what the policy
+    and the numbers tell: which application a chart has, and how old a version
+    is, is upstream's to say."""
+    known = {}      # {pin: how many of its numbers stay the same}
+    for entry in policy:
+        if entry.track != "cluster" or entry.by_hand or entry.line == "none":
+            continue
+        steps = [pin for pin, _ in read_steps(components, entry)]
+        known.update(dict.fromkeys(list(entry.pins) + steps, 1 if entry.line == "chart" else 2))
+        known.update(dict.fromkeys(entry.app_pins, 2))
+    wrong = []
+    for move in moves:
+        if move["pin"] not in known:
+            wrong.append("%s is no pin that the cluster track moves" % move["pin"])
+        elif not _is_in_line(move, known[move["pin"]]):
+            wrong.append("%s from %s to %s is not in line"
+                         % (move["pin"], move["from"], move["to"]))
+    return wrong
 
 
 def without_red_charts(groups, checks):
@@ -85,12 +123,13 @@ def body(groups, left, unchecked, run_url):
             update["released"][:10],
             "[notes](%s)" % update["notes"] if update["notes"] else "none"))
     parts = ["The cluster track moves these pins inside their lines. Each version is at least "
-             "7 days old, and pins that belong together move together.",
+             "%d days old, and pins that belong together move together."
+             % bumps.MINIMUM_AGE_DAYS,
              "| Component | From | To | Released | Upstream |\n|---|---|---|---|---|\n"
              + "\n".join(rows)]
     if left:
         parts.append("Not in this pull request, because a human is needed:\n\n"
-                     + "\n".join("- " + " ".join(reason.split()) for reason in left))
+                     + "\n".join("- " + one_line(reason) for reason in left))
     if unchecked:
         parts.append("Could not be checked, so not here either: %s. The run says why."
                      % ", ".join(unchecked))

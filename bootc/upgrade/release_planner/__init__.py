@@ -11,7 +11,7 @@ REPO = os.path.dirname(os.path.dirname(UPGRADE_DIR))
 
 # The tracks of the release automation (GLOSSARY.md), and their names.
 TRACKS = {
-    "watch": "weekly watch",
+    "watch": "watch",
     "cluster": "cluster track",
     "node": "node track",
 }
@@ -24,14 +24,20 @@ def modules_of(package):
             for info in pkgutil.iter_modules(package.__path__)]
 
 
+def one_line(text):
+    """``text`` without line breaks: a reason, or an annotation, is one line,
+    whatever an upstream text or a file name in it contains."""
+    return " ".join(text.split())
+
+
 def error(message):
     """An error line; a GitHub Actions annotation under Actions."""
     prefix = "::error::" if os.environ.get("GITHUB_ACTIONS") == "true" else "error: "
-    print(prefix + message, file=sys.stderr)
+    print(prefix + one_line(message), file=sys.stderr)
 
 
 def warning(title, message):
     """A warning line; a GitHub Actions annotation under Actions."""
     prefix = ("::warning title=%s::" % title if os.environ.get("GITHUB_ACTIONS") == "true"
               else "warning: ")
-    print(prefix + message, file=sys.stderr)
+    print(prefix + one_line(message), file=sys.stderr)

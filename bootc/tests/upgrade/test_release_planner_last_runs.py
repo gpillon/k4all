@@ -38,7 +38,7 @@ def test_a_watch_that_ran_on_sunday_is_fine_on_monday(tmp_path):
 
 def test_a_watch_that_missed_its_sunday_is_red_on_monday(tmp_path):
     [reason] = red(tmp_path, "cluster", "2026-12-21", ran("2026-12-06", "2026-12-13"))
-    assert "weekly watch" in reason and "8 days" in reason and "2026-12-13" in reason
+    assert "The watch did not run" in reason and "8 days" in reason and "2026-12-13" in reason
 
 
 def test_seven_days_are_not_eight(tmp_path):
@@ -75,6 +75,17 @@ def test_a_red_run_is_a_run_and_a_cancelled_one_is_not(tmp_path, checker, today)
     assert red(tmp_path, checker, today, ran(last, conclusion="failure")) == []
     for conclusion in ("cancelled", "timed_out", "startup_failure", None):
         assert red(tmp_path, checker, today, ran(last, conclusion=conclusion))
+
+
+@pytest.mark.parametrize("checker, today, last, fork", [
+    ("cluster", "2026-12-21", "2026-12-13", "2026-12-20"),
+    ("watch", "2026-12-27", "2026-12-07", "2026-12-22")])
+@pytest.mark.parametrize("event", ["pull_request", "pull_request_target", "push"])
+def test_a_run_that_nobody_scheduled_or_dispatched_is_no_run(
+        tmp_path, checker, today, last, fork, event):
+    # a fork's branch can be named main, and its workflow can add a trigger
+    [reason] = red(tmp_path, checker, today, ran(last) + ran(fork, event=event))
+    assert last in reason
 
 
 @pytest.mark.parametrize("checker", ["watch", "cluster"])
