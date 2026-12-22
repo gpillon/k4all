@@ -912,8 +912,11 @@ spec, the payload), plus:
   inventory (it is treated as risky: the confirmation is on and fixed);
   else "This does not touch the nodes' main interface";
 - when the main address moves onto a bridge and the CNI is Cilium, one more
-  line: "Cilium is told to use the bridge as its device; its agents restart
-  once" (the operator does it). Never on the free-NIC path;
+  line: "Cilium is told to use the bridge as its device, and its agents
+  restart once. A node's address moves onto the bridge only after its
+  Cilium agent has restarted: until then the bridge waits there
+  (Pending)" (the operator does it, and says "waits for Cilium: ..." on
+  the node meanwhile). Never on the free-NIC path;
 - when the main address of a control-plane node (bootstrap or control)
   moves onto a bridge or off one and `spec.cluster.ha.type` is `kubevip`
   or `keepalived`: "The cluster's API address" (`vipLine`). kube-vip's

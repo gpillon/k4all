@@ -1593,8 +1593,14 @@ export function networkRisk(
 }
 
 /** The review's line for a Cilium cluster when a node's address moves onto a bridge. */
+/**
+ * The review's line when the main address moves onto a bridge under
+ * Cilium: the operator has cilium-config name the bridge, and moves a
+ * node's address only once that node's agent started after it (the bridge
+ * is Pending on the node meanwhile, "waits for Cilium: ...").
+ */
 export const CILIUM_DEVICE_LINE =
-  'Cilium is told to use the bridge as its device; its agents restart once.';
+  "Cilium is told to use the bridge as its device, and its agents restart once. A node's address moves onto the bridge only after its Cilium agent has restarted: until then the bridge waits there (Pending).";
 
 /**
  * The review's line for the control planes whose main address moves while
