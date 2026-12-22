@@ -58,31 +58,9 @@ export function hostnameOf(node: string, infos: NodeInfo[]): string {
   return labelsFor(node, infos)[HOSTNAME_LABEL] || node;
 }
 
-const SELECTOR_KEYS = ['matchLabels', 'matchExpressions'];
-
-/**
- * The selector as matchLabels and matchExpressions. A plain map of labels
- * (what the API had before it took a LabelSelector) reads as matchLabels.
- */
-export function normalizeSelector(selector: LabelSelector | undefined | null): LabelSelector {
-  if (!selector || typeof selector !== 'object') {
-    return {};
-  }
-  const keys = Object.keys(selector);
-  if (keys.length > 0 && keys.every(k => !SELECTOR_KEYS.includes(k))) {
-    const legacy = selector as unknown as Record<string, unknown>;
-    return {
-      matchLabels: Object.fromEntries(
-        keys.filter(k => typeof legacy[k] === 'string').map(k => [k, legacy[k] as string])
-      ),
-    };
-  }
-  return selector;
-}
-
 /** The selector selects every node: absent, or with nothing in it. */
 export function isEverySelector(selector: LabelSelector | undefined | null): boolean {
-  const s = normalizeSelector(selector);
+  const s = selector ?? {};
   return Object.keys(s.matchLabels ?? {}).length === 0 && (s.matchExpressions ?? []).length === 0;
 }
 
@@ -109,7 +87,7 @@ export function selectorMatches(
   selector: LabelSelector | undefined | null,
   labels: Record<string, string>
 ): boolean {
-  const s = normalizeSelector(selector);
+  const s = selector ?? {};
   for (const [k, v] of Object.entries(s.matchLabels ?? {})) {
     if (labels[k] !== v) {
       return false;
@@ -184,7 +162,7 @@ function requirementText(r: LabelSelectorRequirement): string {
 
 /** A selector in kubectl's words: "rack=a, zone in (x, y), !gpu". */
 export function selectorText(selector: LabelSelector | undefined | null): string {
-  const s = normalizeSelector(selector);
+  const s = selector ?? {};
   return [labelsText(s.matchLabels), ...(s.matchExpressions ?? []).map(requirementText)]
     .filter(Boolean)
     .join(', ');
@@ -249,21 +227,18 @@ export function nodeTargetOf(
   selector: LabelSelector | undefined | null,
   infos: NodeInfo[]
 ): NodeTarget {
-  if (isEverySelector(selector)) {
+  if (!selector || isEverySelector(selector)) {
     return allNodesTarget();
   }
-  const raw = selector as Record<string, unknown>;
-  const legacy = Object.keys(raw).some(k => !SELECTOR_KEYS.includes(k));
-  const s = normalizeSelector(selector);
-  const hosts = legacy ? null : chosenHostnames(s);
+  const hosts = chosenHostnames(selector);
   if (hosts) {
     const chosen = hosts.map(h => infos.find(i => i.labels[HOSTNAME_LABEL] === h)?.name ?? h);
     return { mode: 'chosen', chosen: [...new Set(chosen)], labels: '' };
   }
-  if (!legacy && (s.matchExpressions ?? []).length === 0) {
-    return { mode: 'label', chosen: [], labels: labelsText(s.matchLabels) };
+  if ((selector.matchExpressions ?? []).length === 0) {
+    return { mode: 'label', chosen: [], labels: labelsText(selector.matchLabels) };
   }
-  return { mode: 'custom', chosen: [], labels: '', custom: selector as LabelSelector };
+  return { mode: 'custom', chosen: [], labels: '', custom: selector };
 }
 
 /** What a target is the "where" of, for the words: a network bridge or a firewall rule. */

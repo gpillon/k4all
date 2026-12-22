@@ -791,7 +791,7 @@ recommended path never involves it: a bridge on free NICs.
      it has none), or **By label** (`matchLabels`, typed as `key=value`,
      with the labels some nodes have as suggestions and the nodes that
      match shown live). A selector the form cannot show (other operators,
-     several expressions, a plain map from before the LabelSelector) is
+     several expressions) is
      shown as written, read only, with a link to the object in Headlamp;
      it is kept unless another way is chosen. `NodeTargetPicker`
      (`NodePicker.tsx`), shared with the firewall dialog;
@@ -1731,7 +1731,7 @@ Firewall and Advanced tabs. Not done: the page in a real Headlamp against
 operator v0.8.0; the drawing has not been looked at in a browser.
 
 Node selection and the mapping editor add model tests for selectors (the
-four operators, a legacy plain map, kubectl-style text, label suggestions),
+four operators, kubectl-style text, label suggestions),
 the three ways a form says where and the selectors it keeps as written,
 the bridge spec round trip over every kind of spec (per-node entries,
 `uplink: {}`, kept `defaultRoute` overrides, bonds of one NIC, nodes

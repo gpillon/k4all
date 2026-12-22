@@ -60,8 +60,6 @@ describe('selectors', () => {
     expect(selectorMatches(expr('NotIn', 'zone'), labels)).toBe(true);
     expect(selectorMatches(expr('Exists', 'gpu'), labels)).toBe(true);
     expect(selectorMatches(expr('DoesNotExist', 'gpu'), labels)).toBe(false);
-    // A plain map, as the API took before LabelSelector, reads as matchLabels.
-    expect(selectedNodes({ rack: 'b' } as never, infos)).toEqual(['node-3']);
   });
 
   it('says a selector the way kubectl does', () => {
@@ -117,7 +115,6 @@ describe('the form', () => {
     for (const custom of [
       { matchLabels: { rack: 'a' }, ...hostIn('node-1') },
       { matchExpressions: [{ key: 'rack', operator: 'NotIn' as const, values: ['b'] }] },
-      { rack: 'a' } as never,
     ]) {
       expect(nodeTargetOf(custom, infos)).toMatchObject({ mode: 'custom', custom });
     }
