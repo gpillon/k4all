@@ -875,8 +875,11 @@ spec, the payload), plus:
   changes the interface the nodes use to reach the cluster" when the change
   takes or releases the main interface of a node the bridge is on, before
   or after (a `defaultRoute` uplink, a NIC that carries the main address,
-  or an edit or MTU change of a bridge that carries it), else "This does
-  not touch the nodes' main interface";
+  or an edit or MTU change of a bridge that carries it); "Whether this
+  touches the nodes' main interface is not known: a node has not reported
+  its NICs" when the bridge takes or gives back NICs on a node without an
+  inventory (it is treated as risky: the confirmation is on and fixed);
+  else "This does not touch the nodes' main interface";
 - when the main address moves onto a bridge and the CNI is Cilium, one more
   line: "Cilium is told to use the bridge as its device; its agents restart
   once" (the operator does it). Never on the free-NIC path;

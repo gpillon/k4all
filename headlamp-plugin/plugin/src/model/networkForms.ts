@@ -1154,6 +1154,8 @@ export interface Risk {
 
 export const RISK_LINE = 'This changes the interface the nodes use to reach the cluster.';
 export const SAFE_LINE = "This does not touch the nodes' main interface.";
+export const UNKNOWN_NICS_LINE =
+  "Whether this touches the nodes' main interface is not known: a node has not reported its NICs.";
 
 function safe(): Risk {
   return { risky: false, line: SAFE_LINE, movesNodeAddress: false };
@@ -1236,13 +1238,38 @@ export function bridgeRisk(
   if (before?.status?.nodes?.some(n => n.carriesNodeAddress)) {
     add("the bridge carries a node's main address");
   }
-  if (reasons.length === 0) {
+  // A node whose NICs are not known: the NICs the bridge takes or gives back
+  // there may be the ones it reaches the cluster through.
+  const unknown = (nodes ?? [])
+    .map(n => n.name)
+    .filter(node => !inventory.some(inv => inv.node === node))
+    .filter(node => {
+      const nicsOf = (spec: NetworkBridgeSpec | undefined) =>
+        effectiveUplink({ spec }, node)?.interfaces ?? [];
+      const isOn = !!after && on(after, node);
+      const wasOn = !!before && on(before.spec, node);
+      const now = isOn ? nicsOf(after!) : [];
+      const was = wasOn ? nicsOf(before!.spec) : [];
+      return (now.length > 0 || was.length > 0) && !(isOn && wasOn && sameNics(now, was));
+    });
+  if (reasons.length === 0 && unknown.length === 0) {
     return safe();
   }
+  const details = [
+    ...reasons.slice(0, 4),
+    ...(reasons.length > 4 ? ['…'] : []),
+    ...(unknown.length > 0
+      ? [
+          `${unknown.join(', ')} ${unknown.length === 1 ? 'has' : 'have'} not reported ${
+            unknown.length === 1 ? 'its' : 'their'
+          } NICs`,
+        ]
+      : []),
+  ];
   return {
     risky: true,
-    line: RISK_LINE,
-    detail: reasons.slice(0, 4).join('; ') + (reasons.length > 4 ? '; …' : '') + '.',
+    line: reasons.length > 0 ? RISK_LINE : UNKNOWN_NICS_LINE,
+    detail: details.join('; ') + '.',
     movesNodeAddress: moves || (takesAll && inventory.length === 0),
   };
 }

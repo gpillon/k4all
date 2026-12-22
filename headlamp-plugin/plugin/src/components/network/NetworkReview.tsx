@@ -394,7 +394,8 @@ export function NetworkReviewDialog({ flow }: { flow: NetworkSaveFlow }) {
                   {wantsConfirm
                     ? `When the change is on the nodes, this page shows "Keep the change" for ${minutes}. If nobody clicks it, k4all-operator puts everything back as it was.`
                     : 'The change is kept as soon as it is on the nodes. Nothing undoes it if it cuts you off.'}
-                  {risk.risky && ' This cannot be turned off for a change to the main interface.'}
+                  {risk.risky &&
+                    " This cannot be turned off for a change that may touch the nodes' main interface."}
                 </Typography>
               </Box>
             )}

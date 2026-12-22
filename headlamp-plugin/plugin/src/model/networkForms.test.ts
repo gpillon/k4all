@@ -36,6 +36,7 @@ import {
   presetForm,
   RISK_LINE,
   SAFE_LINE,
+  UNKNOWN_NICS_LINE,
   setPerNode,
   timeoutOps,
   toggleChosenNode,
@@ -749,6 +750,41 @@ describe('risk', () => {
     expect(byName.detail).toContain("k4all-1: ens18 carries the node's main address");
     // Without any inventory, defaultRoute is still known to be risky.
     expect(bridgeRisk(null, { uplink: { defaultRoute: true } }, []).risky).toBe(true);
+  });
+
+  it('is not "safe" on a node whose NICs are not known', () => {
+    const l = lab();
+    const infos = nodeInfosOf(l.nodes, ['node-4']);
+    // node-4 has not reported its NICs: eno4 could be its main interface.
+    const risk = bridgeRisk(null, { uplink: { interfaces: ['eno4'] } }, l.inventory, infos);
+    expect(risk.risky).toBe(true);
+    expect(risk.line).toBe(UNKNOWN_NICS_LINE);
+    expect(risk.detail).toBe('node-4 has not reported its NICs.');
+    // Not on node-4, or no NIC there: nothing unknown is touched.
+    const elsewhere = {
+      nodeSelector: {
+        matchExpressions: [
+          { key: 'kubernetes.io/hostname', operator: 'In' as const, values: ['node-1'] },
+        ],
+      },
+      uplink: { interfaces: ['eno4'] },
+    };
+    expect(bridgeRisk(null, elsewhere, l.inventory, infos).risky).toBe(false);
+    expect(bridgeRisk(null, {}, l.inventory, infos).risky).toBe(false);
+    // With a known risk too, the line is the risk's and the unknown node is listed.
+    const both = bridgeRisk(
+      null,
+      {
+        uplink: { interfaces: ['eno4'] },
+        nodes: [{ name: 'node-2', uplink: { interfaces: ['eno1'] } }],
+      },
+      l.inventory,
+      infos
+    );
+    expect(both.line).toBe(RISK_LINE);
+    expect(both.detail).toBe(
+      "node-2: eno1 carries the node's main address; node-4 has not reported its NICs."
+    );
   });
 
   it('is there for a per-node uplink on a management NIC', () => {

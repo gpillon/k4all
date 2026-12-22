@@ -285,7 +285,7 @@ export function BridgeDialog(props: {
               )}
               {form.uplinkMode === 'interfaces' && risk.risky && (
                 <Alert severity="warning" icon={<Icon icon="mdi:shield-alert-outline" />}>
-                  {RISK_LINE} {risk.detail}
+                  {risk.line} {risk.detail}
                 </Alert>
               )}
               {form.uplinkMode === 'interfaces' && maxNics >= 2 && (
