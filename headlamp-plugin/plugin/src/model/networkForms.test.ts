@@ -6,7 +6,7 @@
  */
 
 import { networkLab, networkSingleNode, nodeNetworkState } from './fixtures';
-import { buildInventory, inventoryFromNodeNetworkState } from './network';
+import { buildInventory, inventoryFromNodeNetworkState, NodeInventory } from './network';
 import {
   anyFreeNic,
   autoFillAddresses,
@@ -28,7 +28,10 @@ import {
   newBridgeForm,
   newNetworkObject,
   nicChoices,
+  NicUse,
+  nicUseSentence,
   nicUseText,
+  nodeUplinkIssues,
   podSnippet,
   presetForm,
   RISK_LINE,
@@ -131,6 +134,53 @@ describe('the bridge form', () => {
       undefined,
     ]);
     expect(mine.find(c => c.name === 'eno2')).toMatchObject({ mine: true, blocked: undefined });
+  });
+
+  it('says in plain words why each NIC cannot be taken', () => {
+    const inv: NodeInventory = {
+      node: 'n1',
+      source: 'nodeconfig',
+      dnsServers: [],
+      defaultRouteInterface: 'eno1',
+      interfaces: [
+        {
+          name: 'eno1',
+          type: 'ethernet',
+          state: 'up',
+          management: true,
+          addresses: ['10.0.0.11/24'],
+        },
+        { name: 'eno2', type: 'ethernet', state: 'up' },
+        { name: 'vlan20', type: 'vlan', baseInterface: 'eno2', vlan: 20 },
+        { name: 'eno3', type: 'ethernet', state: 'up', addresses: ['10.0.5.5/24'] },
+        { name: 'eno4', type: 'ethernet', state: 'up', controller: 'bond0' },
+        { name: 'bond0', type: 'bond' },
+      ],
+    };
+    const form = {
+      ...newBridgeForm([inv]),
+      name: 'br-x',
+      uplinkMode: 'interfaces' as const,
+      interfaces: ['eno1', 'eno2', 'eno3', 'eno4'],
+    };
+    expect(nodeUplinkIssues(form, 'n1', inv, { anyNics: true }).map(i => i.message)).toEqual([
+      "n1: eno1 is the node's main interface.",
+      'n1: eno2 carries vlan20.',
+      'n1: eno3 has 10.0.5.5/24.',
+      'n1: eno4 is in bond0.',
+    ]);
+    const uses: NicUse[] = [
+      { kind: 'port', of: 'bond0' },
+      { kind: 'vlan', vlan: 'vlan20' },
+      { kind: 'address', address: '10.0.5.5/24' },
+      { kind: 'main' },
+    ];
+    expect(uses.map(u => nicUseSentence('eno9', u))).toEqual([
+      'eno9 is in bond0',
+      'eno9 carries vlan20',
+      'eno9 has 10.0.5.5/24',
+      "eno9 is the node's main interface",
+    ]);
   });
 
   it('makes the three kinds of uplink', () => {

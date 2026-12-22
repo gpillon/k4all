@@ -19,6 +19,7 @@ import {
   formNodes,
   MAIN_INTERFACE_HINT,
   nicChoices,
+  nicUseSentence,
   nicUseText,
   nodeUplinkIssues,
   sameNics,
@@ -94,8 +95,8 @@ function portOf(
   const why =
     use?.kind === 'main'
       ? MAIN_INTERFACE_HINT
-      : blocked
-      ? `In use: ${blocked}. Free it first, or pick another NIC.`
+      : use
+      ? `${nicUseSentence(choice.name, use)}. Free it first, or pick another NIC.`
       : '';
   const tone: PortTone =
     mode === 'defaultRoute' && picked
@@ -112,13 +113,13 @@ function portOf(
   const state = picked
     ? mode === 'defaultRoute'
       ? 'the uplink, as the main interface'
-      : blocked
-      ? `picked, but it is ${blocked}`
+      : use
+      ? `picked, but ${nicUseSentence('it', use)}`
       : choice.up
       ? 'picked'
       : 'picked, no link'
-    : blocked
-    ? `cannot be picked: ${blocked}`
+    : use
+    ? `cannot be picked: ${nicUseSentence('it', use)}`
     : choice.free
     ? 'free'
     : 'not picked';

@@ -33,7 +33,10 @@ describe('rows', () => {
       ['eno4', true, 'idle', '10 Gb/s'],
     ]);
     expect(rows[0].ports[0]).toMatchObject({ management: true, blocked: 'in br-mgmt' });
-    expect(rows[0].ports[0].title).toMatch(/In use: in br-mgmt/);
+    expect(rows[0].ports[0].title).toMatch(/eno1 is in br-mgmt\. Free it first/);
+    expect(rows[0].ports[1].label).toBe(
+      'eno2 on node-1, cannot be picked: it is in br-data-bond, 10 Gb/s'
+    );
     expect(rows[0].uplink).toBe('no NIC picked');
   });
 

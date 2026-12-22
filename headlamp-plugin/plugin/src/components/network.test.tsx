@@ -592,7 +592,7 @@ describe('bridges', () => {
     const dialog = within(screen.getByRole('dialog', { name: 'New bridge' }));
     const eno2 = dialog.getByRole('button', { name: /^eno2 on node-1/ });
     expect(eno2.getAttribute('aria-disabled')).toBe('true');
-    expect(eno2.getAttribute('aria-label')).toMatch(/cannot be picked: in br-data-bond/);
+    expect(eno2.getAttribute('aria-label')).toMatch(/cannot be picked: it is in br-data-bond/);
     fireEvent.click(eno2);
     expect(eno2.getAttribute('aria-pressed')).toBe('false');
     fireEvent.click(dialog.getByRole('button', { name: /^eno4 on node-2/ }));

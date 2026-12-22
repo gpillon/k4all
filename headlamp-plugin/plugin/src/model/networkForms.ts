@@ -188,6 +188,13 @@ export function nicUseText(use: NicUse): string {
   }
 }
 
+/** A NIC's use as a sentence about it: "eno2 is in br-data-bond", "eno2 carries vlan20". */
+export function nicUseSentence(nic: string, use: NicUse): string {
+  return use.kind === 'port' || use.kind === 'main'
+    ? `${nic} is ${nicUseText(use)}`
+    : `${nic} ${nicUseText(use)}`;
+}
+
 export interface NicChoice {
   name: string;
   /** Nothing uses it. */
@@ -690,7 +697,7 @@ export function nodeUplinkIssues(
           : `${node} has no NIC named ${nic}: set the NICs per node, or take ${node} out of the bridge.`
       );
     } else if (choice.blocked) {
-      error(`${node}: ${nic} is ${nicUseText(choice.blocked)}.`);
+      error(`${node}: ${nicUseSentence(nic, choice.blocked)}.`);
     } else if (!choice.up) {
       warn(`${node}: ${nic} has no link.`);
     }
