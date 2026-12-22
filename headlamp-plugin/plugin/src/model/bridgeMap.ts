@@ -308,13 +308,20 @@ export function foldableRows(rows: MapRow[]): string[] {
 // ----------------------------------------------------------------- layout
 
 export const MAP_LAYOUT = {
-  portW: 116,
+  /** A port: its name of up to 15 characters whole, the MGMT badge on the line below. */
+  portW: 160,
   portH: 42,
   gap: 8,
   /** From the bottom of the ports to the line that gathers them. */
   busGap: 16,
-  boxW: 132,
+  /** A bond or bridge box: a name of up to 15 characters whole. */
+  boxW: 156,
   boxH: 34,
+  /** The width of a character of an interface name (monospace, 0.8rem). */
+  charW: 7.7,
+  /** What a port or box draws beside its name: borders, padding, the icon and its gap. */
+  portChrome: 40,
+  boxChrome: 38,
   /** Between the last port and the first box, and between two boxes. */
   link: 36,
   /** Corner radius of a wire. */

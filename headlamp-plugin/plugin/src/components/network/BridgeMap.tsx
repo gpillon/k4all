@@ -140,13 +140,10 @@ function Port(props: {
           />
         </Box>
         <Box sx={{ minWidth: 0, flex: 1, lineHeight: 1.15 }}>
+          <Typography noWrap sx={{ fontSize: '0.8rem', fontWeight: 600, fontFamily: 'monospace' }}>
+            {p.nic}
+          </Typography>
           <Stack direction="row" spacing={0.5} alignItems="center" sx={{ minWidth: 0 }}>
-            <Typography
-              noWrap
-              sx={{ fontSize: '0.8rem', fontWeight: 600, fontFamily: 'monospace' }}
-            >
-              {p.nic}
-            </Typography>
             {p.management && (
               <Box
                 component="span"
@@ -157,6 +154,7 @@ function Port(props: {
                   fontSize: '0.6rem',
                   fontWeight: 700,
                   letterSpacing: '0.04em',
+                  lineHeight: 1.5,
                   color: theme.palette.primary.contrastText,
                   backgroundColor: theme.palette.primary.main,
                 }}
@@ -164,22 +162,22 @@ function Port(props: {
                 MGMT
               </Box>
             )}
+            {!p.up && !p.missing && (
+              <Box sx={{ display: 'flex', flexShrink: 0, color: 'warning.main' }} aria-hidden>
+                <Icon icon="mdi:alert-outline" width={12} height={12} />
+              </Box>
+            )}
+            <Typography
+              noWrap
+              sx={{
+                fontSize: '0.68rem',
+                color: p.tone === 'error' ? 'error.main' : 'text.secondary',
+              }}
+            >
+              {p.detail}
+            </Typography>
           </Stack>
-          <Typography
-            noWrap
-            sx={{
-              fontSize: '0.68rem',
-              color: p.tone === 'error' ? 'error.main' : 'text.secondary',
-            }}
-          >
-            {p.detail}
-          </Typography>
         </Box>
-        {!p.up && !p.missing && (
-          <Box sx={{ display: 'flex', color: 'warning.main' }} aria-hidden>
-            <Icon icon="mdi:alert-outline" width={14} height={14} />
-          </Box>
-        )}
       </ButtonBase>
     </Tooltip>
   );

@@ -811,9 +811,10 @@ recommended path never involves it: a bridge on free NICs.
      `model/bridgeMap.ts`): one row per node of the cluster's Nodes and
      of the inventory, shown even before any node has reported its NICs
      (so Chosen nodes can be ticked; a row without an inventory says so)
-     (name, role, an in/out checkbox with Chosen nodes), its NICs as ports in a line (name, MGMT,
-     speed or "no link", the use that locks it; MAC and LLDP neighbour in
-     the tooltip), and from the picked ones wires down to a line that runs
+     (name, role, an in/out checkbox with Chosen nodes), its NICs as ports in a line (the name, whole up to
+     15 characters, then a line with MGMT, speed or "no link", the use that
+     locks it; MAC and LLDP neighbour in the tooltip; a test pins the port
+     and box widths to 15 characters), and from the picked ones wires down to a line that runs
      into a bond box (two or more NICs; the bond's name and mode as the
      operator makes them: the spec's `bond.name`, else the bond the node
      reports, else `bond-<bridge>` shortened past 15 characters as

@@ -6,7 +6,7 @@
 
 import { bridgeMapRows, filterMapRows, foldableRows, MAP_LAYOUT, mapRowLayout } from './bridgeMap';
 import { networkLab, networkSingleNode } from './fixtures';
-import { buildInventory } from './network';
+import { buildInventory, INTERFACE_NAME_MAX } from './network';
 import { bridgeFormOf, newBridgeForm, setNoUplink, setPerNode, toggleNic } from './networkForms';
 import { nodeInfosOf } from './nodeSelection';
 
@@ -201,6 +201,12 @@ describe('layout', () => {
       ['eno5', 'error', true],
       [undefined, 'error', false],
     ]);
+  });
+
+  it('has room for a whole interface name in a port and in a box', () => {
+    const L = MAP_LAYOUT;
+    expect(L.portW - L.portChrome).toBeGreaterThanOrEqual(INTERFACE_NAME_MAX * L.charW);
+    expect(L.boxW - L.boxChrome).toBeGreaterThanOrEqual(INTERFACE_NAME_MAX * L.charW);
   });
 
   it('draws a bridge alone when nothing is picked', () => {
