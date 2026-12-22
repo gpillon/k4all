@@ -427,6 +427,37 @@ describe('networks', () => {
     expect(workloads.getByText('default/workloads')).toBeTruthy();
   });
 
+  it("shows the operator's words, long ones whole: a timeout that is no duration, a node not ready", () => {
+    const fx = networkLab();
+    const storage = fx.networks.find(n => n.metadata.name === 'storage')!;
+    const why =
+      'the confirm timeout "5min" is not a duration like 2m: the change is not rolled out; correct or remove the annotation network.k4all.magesgate.com/confirm-timeout; the nodes keep their current configuration';
+    storage.status = { ...storage.status, phase: 'Failed', message: why };
+    const workloads = fx.networks.find(n => n.metadata.name === 'workloads')!;
+    workloads.status = {
+      ...workloads.status,
+      phase: 'Applying',
+      nodes: [
+        { name: 'node-1', phase: 'Ready' },
+        { name: 'node-2', phase: 'Applying' },
+        {
+          name: 'node-3',
+          phase: 'Pending',
+          message:
+            'the node is not ready: it gets its configuration once it is back; the rollout goes on without it',
+        },
+      ],
+    };
+    show(pageData(fx), 'networks');
+    const table = screen.getByRole('table', { name: 'Networks' });
+    expect(rowOf(table, 'storage').getByText(why)).toBeTruthy();
+    expect(
+      rowOf(table, 'workloads').getByText(
+        'node-3: the node is not ready: it gets its configuration once it is back; the rollout goes on without it'
+      )
+    ).toBeTruthy();
+  });
+
   it('creates a workload network from its preset: review, safe line, optional confirmation, snippets', async () => {
     const data = pageData(networkLab());
     show(data, 'networks');

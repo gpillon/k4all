@@ -67,6 +67,16 @@ export function RolloutNote(props: { rollout: Rollout; message?: string }) {
           Being removed from {rollout.removing.join(', ')}: outside its nodes now
         </Typography>
       )}
+      {rollout.notes.map(n => (
+        <Typography
+          key={n.node}
+          variant="caption"
+          color="text.secondary"
+          sx={{ wordBreak: 'break-word' }}
+        >
+          {n.node}: {n.message}
+        </Typography>
+      ))}
       {rollout.failed.map(f => (
         <Typography key={f.node} variant="caption" color="error" sx={{ wordBreak: 'break-word' }}>
           {f.node} {f.phase === 'RolledBack' ? 'rolled back' : 'failed'}

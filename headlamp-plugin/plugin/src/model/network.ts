@@ -426,6 +426,11 @@ export interface Rollout {
   removing: string[];
   /** Failed or rolled back, with nmstate's message. */
   failed: { node: string; phase: string; message?: string }[];
+  /**
+   * Nodes not done yet that say why, as the operator words it (not ready,
+   * not reported by nmstate, waits for Cilium...): shown as they are.
+   */
+  notes: { node: string; message: string }[];
   /** "2/3 nodes". */
   text: string;
 }
@@ -442,6 +447,8 @@ export function isLeaving(n: BridgeNodeStatus | NetworkNodeStatus): boolean {
   return n.phase === 'Applying' && !!n.message?.startsWith('outside the nodeSelector');
 }
 
+const DONE_OR_FAILED = ['Ready', 'Adopted', 'Failed', 'RolledBack'];
+
 /** Where a rollout is, from the per-node statuses. */
 export function rolloutOf(nodes: (BridgeNodeStatus | NetworkNodeStatus)[] | undefined): Rollout {
   const concerned = (nodes ?? []).filter(n => n.phase !== 'Skipped' && !isLeaving(n));
@@ -454,6 +461,9 @@ export function rolloutOf(nodes: (BridgeNodeStatus | NetworkNodeStatus)[] | unde
     failed: concerned
       .filter(n => n.phase === 'Failed' || n.phase === 'RolledBack')
       .map(n => ({ node: n.name, phase: n.phase!, message: n.message })),
+    notes: concerned
+      .filter(n => !DONE_OR_FAILED.includes(n.phase ?? '') && !!n.message)
+      .map(n => ({ node: n.name, message: n.message! })),
     text: `${ready}/${concerned.length} node${concerned.length === 1 ? '' : 's'}`,
   };
 }
