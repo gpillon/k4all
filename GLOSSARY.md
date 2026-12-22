@@ -240,8 +240,12 @@ An address the node itself holds, as opposed to the VMs and pods on it: its main
 _Avoid_: host IP, node IP (Kubernetes' InternalIP is the main address only)
 
 **Network test**:
-A run that has the chosen nodes ping each other, and any extra targets, on a cluster network, a bridge or a VLAN, as a NetworkTest object. It reports who reached whom, ARP answers and the MTU that passes.
-_Avoid_: probe (a probe is one ping of a test), connectivity check
+A run that has the chosen nodes ping each other, and any extra targets, as a NetworkTest object: on a cluster network, or as a probe. It reports who reached whom, ARP answers and the MTU that passes.
+_Avoid_: connectivity check
+
+**Probe**:
+A network test of a VLAN that nothing configures yet, on a network bridge or on a NIC or bond that is in no bridge (the NetworkTest's `spec.probe`): the nodes get temporary interfaces for it, and nothing stays. It shows that the switch passes the VLAN before a cluster network is built on it.
+_Avoid_: probe for one ping of a test (that is a ping)
 
 **Firewall rule**:
 Ports that firewalld opens on the nodes a rule picks, from anywhere, from a cluster network's subnet or from given subnets, as a FirewallRule object.

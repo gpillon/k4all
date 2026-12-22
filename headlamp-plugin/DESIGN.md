@@ -727,7 +727,7 @@ inventory k4all-operator keeps in `NodeConfig.status.network` and
 |---|---|---|
 | `NetworkBridge` | a bridge: an Open vSwitch bridge on every node or on the nodes its `nodeSelector` picks, with a NIC, a bond or nothing as uplink | one nmstate policy per node |
 | `ClusterNetwork` | a network: a VLAN (or the untagged network) on a bridge; node access (an address per node) and/or workload access (VMs and pods) | an interface per node, NetworkAttachmentDefinitions |
-| `NetworkTest` | a connectivity test, on a network or as a probe of a VLAN | pings between the nodes, results in status |
+| `NetworkTest` | a network test, on a network or as a probe of a VLAN not configured yet | pings between the nodes, results in status |
 | `FirewallRule` | ports opened on the nodes | firewalld rules where firewalld runs |
 
 The words are the glossary's (`GLOSSARY.md`, "The node network"): network

@@ -156,7 +156,7 @@ rules:
     resources: [namespaces]
     resourceNames: [kubevirt-manager]
     verbs: [get]
-  # The Network page (k4all v2.8.0): bridges, networks, connectivity tests
+  # The Network page (k4all v2.8.0): bridges, networks, network tests
   # and ports opened on the nodes. patch also covers "Keep the change" and
   # "Undo now"; delete also covers undoing an object that was never confirmed.
   - apiGroups: [k4all.magesgate.com]

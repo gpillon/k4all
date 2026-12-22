@@ -1667,7 +1667,7 @@ export function networkLab(): NetworkFixture {
         spec: { network: 'storage', targets: ['192.168.20.1'], mtu: 9000 },
         status: {
           phase: 'Failed',
-          message: '7 of 9 probes passed: node-3 does not pass MTU 9000 to node-1',
+          message: '2 of 3 nodes reach each other on storage; node-3 does not pass MTU 9000 to node-1',
           startTime: '2026-12-19T09:50:01Z',
           completionTime: '2026-12-19T09:50:14Z',
           nodes: names.map((name, i) => ({

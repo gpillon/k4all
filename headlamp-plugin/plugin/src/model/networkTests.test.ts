@@ -213,7 +213,7 @@ describe('the result', () => {
     expect(testView(storageTest)).toMatchObject({
       tone: 'error',
       label: 'Failed',
-      counts: '2 of 9 probes failed',
+      counts: '2 of 9 pings failed',
     });
     expect(
       testView({
@@ -223,7 +223,7 @@ describe('the result', () => {
           results: [{ from: 'a', to: 'b', kind: 'node', reachable: true }],
         },
       })
-    ).toMatchObject({ tone: 'success', label: 'Passed', counts: '1/1 probes passed' });
+    ).toMatchObject({ tone: 'success', label: 'Passed', counts: '1/1 pings passed' });
     expect(testView({ metadata: {}, status: { phase: 'Error' } }).label).toBe('Could not run');
     expect(testView({ metadata: {} }).label).toBe('Pending');
     expect(testSubject(storageTest)).toBe('storage');

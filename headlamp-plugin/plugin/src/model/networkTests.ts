@@ -358,7 +358,7 @@ export interface TestView {
   label: string;
   busy: boolean;
   icon: string;
-  /** "6/6 probes passed", "2 of 8 probes failed". */
+  /** "6/6 pings passed", "2 of 8 pings failed": a ping is one result (the API calls it a probe). */
   counts: string;
 }
 
@@ -369,8 +369,8 @@ export function testView(test: NetworkTestObject): TestView {
     results.length === 0
       ? ''
       : bad === 0
-      ? `${results.length}/${results.length} probes passed`
-      : `${bad} of ${results.length} probes failed`;
+      ? `${results.length}/${results.length} pings passed`
+      : `${bad} of ${results.length} pings failed`;
   switch (test.status?.phase) {
     case 'Succeeded':
       return {
