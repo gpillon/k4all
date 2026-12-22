@@ -18,8 +18,8 @@ import {
   isMainInterface,
   neighborText,
   NodeInventory,
+  nodePhaseView,
   PhaseView,
-  phaseView,
   phaseViewOf,
   speedText,
   vlanText,
@@ -228,7 +228,7 @@ export function buildNodeTopology(
       i.type === 'linux-bridge'
         ? phaseViewOf('adopted', 'Linux bridge')
         : obj
-        ? phaseView(status?.phase ?? obj.status?.phase, confirmStateOf(obj, status))
+        ? nodePhaseView(status, obj.status?.phase, confirmStateOf(obj, status))
         : phaseViewOf('adopted', i.name === LEGACY_BRIDGE_NAME ? 'Adopted (legacy)' : 'Adopted');
     elements.push({
       id: `bridge:${i.name}`,
@@ -262,7 +262,7 @@ export function buildNodeTopology(
       continue;
     }
     onNode.add(name);
-    const view = phaseView(status?.phase ?? obj.status?.phase, confirmStateOf(obj, status));
+    const view = nodePhaseView(status, obj.status?.phase, confirmStateOf(obj, status));
     elements.push({
       id: `bridge:${name}`,
       kind: 'bridge',
@@ -333,7 +333,7 @@ export function buildNodeTopology(
       kind: 'network',
       name,
       detail: [vlanText(net.spec?.vlan), net.spec?.cidr].filter(Boolean).join(' · '),
-      view: phaseView(status?.phase ?? net.status?.phase, confirmStateOf(net, status)),
+      view: nodePhaseView(status, net.status?.phase, confirmStateOf(net, status)),
       network: name,
       bridge,
       managed: true,

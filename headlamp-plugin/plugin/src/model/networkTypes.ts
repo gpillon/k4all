@@ -42,6 +42,32 @@ export const NETWORK_MANAGED_LABEL = 'network.k4all.magesgate.com/managed';
 /** The bridge features.ovsBridge makes on every node. */
 export const LEGACY_BRIDGE_NAME = 'ovs-bridge';
 
+// ------------------------------------------- names the operator settles
+//
+// The operator's names below are not final yet (k4all-operator's
+// fix/network-followups): adjust them here, and only here.
+
+/**
+ * status.nodes[].reason of a bridge or a network: why a node is where it
+ * is. The page picks a node's icon and label by it; the message is still
+ * shown as the operator words it.
+ */
+export const NODE_REASONS = {
+  /** The node left the node selector: the object is being removed from it. */
+  outsideSelector: 'OutsideSelector',
+  /** The node is not ready: it gets the change once it is back. */
+  notReady: 'NotReady',
+  /** nmstate has not reported the node's network. */
+  unreported: 'Unreported',
+  /** The bridge waits for Cilium to name it among its devices before it takes the node's address. */
+  waitsForCilium: 'WaitsForCilium',
+  /** The spec cannot be planned on the node: it keeps its current configuration. */
+  keepsCurrent: 'KeepsCurrent',
+  /** nmstate did not finish in time, or the node stopped answering: the rollout stopped there. */
+  timeout: 'Timeout',
+} as const;
+export type NodeReason = (typeof NODE_REASONS)[keyof typeof NODE_REASONS];
+
 export type NetworkPhase =
   | 'Pending'
   | 'Applying'
@@ -137,6 +163,8 @@ export interface BridgeNodeStatus {
   uplink?: string[];
   bond?: string;
   carriesNodeAddress?: boolean;
+  /** Why the node is where it is (NODE_REASONS); absent with an older operator. */
+  reason?: NodeReason | string;
   message?: string;
 }
 
@@ -191,6 +219,8 @@ export interface NetworkNodeStatus {
   name: string;
   phase?: NetworkPhase | string;
   address?: string;
+  /** Why the node is where it is (NODE_REASONS); absent with an older operator. */
+  reason?: NodeReason | string;
   message?: string;
 }
 

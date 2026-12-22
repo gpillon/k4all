@@ -599,6 +599,43 @@ describe('bridges', () => {
     expect(data.getByText('9000')).toBeTruthy();
   });
 
+  it("says why each node waits, by the operator's reason: its icon, and the message as it is", () => {
+    const fx = networkLab();
+    const data = fx.bridges.find(b => b.metadata.name === 'br-data')!;
+    data.status = {
+      ...data.status,
+      phase: 'Applying',
+      nodes: [
+        { name: 'node-1', phase: 'Ready' },
+        {
+          name: 'node-2',
+          phase: 'Pending',
+          reason: 'NotReady',
+          message:
+            'the node is not ready: it gets its configuration once it is back; the rollout goes on without it',
+        },
+        // With a reason the words do not count: this node is leaving.
+        { name: 'node-3', phase: 'Applying', reason: 'OutsideSelector', message: 'being removed' },
+      ],
+    };
+    show(pageData(fx), 'bridges');
+    const row = rowOf(screen.getByRole('table', { name: 'Bridges' }), 'br-data');
+    const note = row.getByText(
+      'node-2: the node is not ready: it gets its configuration once it is back; the rollout goes on without it'
+    );
+    expect(within(note).getByRole('img', { name: 'node not ready' })).toBeTruthy();
+    expect(row.getByText(/Being removed from node-3: outside its nodes now/)).toBeTruthy();
+    // node-3 is not counted as a node to roll out to.
+    expect(row.queryByText(/now node-3/)).toBeNull();
+    // The topology says the same on node-2's box.
+    cleanup();
+    show(pageData(fx));
+    const n2 = within(screen.getByRole('region', { name: 'Node node-2' }));
+    expect(
+      n2.getByRole('button', { name: /^Bridge br-data on node-2, Pending · node not ready/ })
+    ).toBeTruthy();
+  });
+
   it('offers free NICs first; the main interface comes with the risk line and, on Cilium, its device line', async () => {
     show(pageData(networkLab(), { cni: 'cilium' }), 'bridges');
     fireEvent.click(screen.getByRole('button', { name: 'New bridge' }));

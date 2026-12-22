@@ -20,7 +20,7 @@ import {
   useTheme,
 } from '@mui/material';
 import React from 'react';
-import { PhaseView, Rollout } from '../../model/network';
+import { PhaseView, reasonView, Rollout } from '../../model/network';
 import { toYaml } from '../../model/textDiff';
 import { toneColor, TonePill } from '../common/ui';
 
@@ -49,7 +49,32 @@ export function PhasePill(props: { view: PhaseView; title?: string }) {
   );
 }
 
-/** Where a rollout is, and nmstate's message for each node that failed. */
+/**
+ * The icon of a node's reason (REASON_VIEW), named for screen readers and
+ * on hover; nothing for no reason or one the page does not know.
+ */
+export function ReasonMark(props: { reason?: string }) {
+  const view = reasonView(props.reason);
+  if (!view) {
+    return null;
+  }
+  return (
+    <Box
+      component="span"
+      role="img"
+      aria-label={view.label}
+      title={view.label}
+      sx={{ display: 'inline-flex', verticalAlign: '-2px', mr: 0.5 }}
+    >
+      <Icon icon={view.icon} width={13} height={13} />
+    </Box>
+  );
+}
+
+/**
+ * Where a rollout is, and for each node not done or failed its message as
+ * the operator words it, after the icon of its reason.
+ */
 export function RolloutNote(props: { rollout: Rollout; message?: string }) {
   const { rollout } = props;
   if (rollout.total === 0 && rollout.removing.length === 0 && !props.message) {
@@ -74,11 +99,13 @@ export function RolloutNote(props: { rollout: Rollout; message?: string }) {
           color="text.secondary"
           sx={{ wordBreak: 'break-word' }}
         >
+          <ReasonMark reason={n.reason} />
           {n.node}: {n.message}
         </Typography>
       ))}
       {rollout.failed.map(f => (
         <Typography key={f.node} variant="caption" color="error" sx={{ wordBreak: 'break-word' }}>
+          <ReasonMark reason={f.reason} />
           {f.node} {f.phase === 'RolledBack' ? 'rolled back' : 'failed'}
           {f.message ? `: ${f.message}` : ''}
         </Typography>

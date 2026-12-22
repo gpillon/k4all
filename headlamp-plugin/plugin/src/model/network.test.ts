@@ -16,6 +16,7 @@ import {
   inventoryFromNodeNetworkState,
   isCniInterface,
   isFreeNic,
+  isLeaving,
   isMainInterface,
   neighborText,
   NETWORK_PALETTE,
@@ -23,14 +24,19 @@ import {
   networkRows,
   networkSupport,
   nodeNetworkSummary,
+  nodePhaseView,
+  nodeReasonOf,
   nodesOfBridge,
   pendingChanges,
   phaseView,
+  REASON_VIEW,
+  reasonView,
   rolloutOf,
   shortInterfaceName,
   speedText,
   uplinkText,
 } from './network';
+import { NODE_REASONS } from './networkTypes';
 import { nodeInfosOf } from './nodeSelection';
 
 const NOW = Date.parse('2026-12-19T10:00:15Z');
@@ -218,6 +224,103 @@ describe('phases', () => {
       { name: 'node-3', phase: 'Failed', message: 'outside the nodeSelector: removal failed' },
     ]);
     expect(failed.failed[0].node).toBe('node-3');
+  });
+});
+
+describe('reasons', () => {
+  it("takes the operator's reason, and reads the message only for a node outside the selector", () => {
+    // The reason wins over the words.
+    expect(
+      nodeReasonOf({ name: 'a', phase: 'Pending', reason: 'NotReady', message: 'anything' })
+    ).toBe('NotReady');
+    // An older operator: no reason. Only the node selector's prefix is read.
+    expect(
+      nodeReasonOf({ name: 'a', phase: 'Applying', message: 'outside the nodeSelector: x' })
+    ).toBe('OutsideSelector');
+    expect(
+      nodeReasonOf({
+        name: 'a',
+        phase: 'Pending',
+        message: 'waits for Cilium: kube-system/cilium-config does not name the bridge',
+      })
+    ).toBeUndefined();
+    expect(nodeReasonOf({ name: 'a', phase: 'Pending' })).toBeUndefined();
+    // A reason the page does not know is kept, and has no look of its own.
+    expect(nodeReasonOf({ name: 'a', reason: 'SomethingNew' })).toBe('SomethingNew');
+    expect(reasonView('SomethingNew')).toBeUndefined();
+    expect(reasonView('toString')).toBeUndefined();
+    // Every known reason has words and an icon.
+    for (const reason of Object.values(NODE_REASONS)) {
+      expect(REASON_VIEW[reason].label).toBeTruthy();
+      expect(REASON_VIEW[reason].icon).toMatch(/^mdi:/);
+    }
+  });
+
+  it('counts a node leaving by its reason, whatever the message says', () => {
+    const leaving = { name: 'node-3', phase: 'Applying', reason: 'OutsideSelector', message: 'x' };
+    expect(isLeaving(leaving)).toBe(true);
+    expect(rolloutOf([{ name: 'node-1', phase: 'Ready' }, leaving])).toMatchObject({
+      total: 1,
+      removing: ['node-3'],
+    });
+    // With a reason, the words no longer count.
+    expect(
+      isLeaving({
+        name: 'node-3',
+        phase: 'Applying',
+        reason: 'NotReady',
+        message: 'outside the nodeSelector: but the reason says otherwise',
+      })
+    ).toBe(false);
+    // A removal that failed is a failure.
+    expect(isLeaving({ ...leaving, phase: 'Failed' })).toBe(false);
+  });
+
+  it('gives each waiting or failed node its reason in the rollout', () => {
+    const r = rolloutOf([
+      { name: 'node-1', phase: 'Ready', reason: 'WaitsForCilium' },
+      {
+        name: 'node-2',
+        phase: 'Pending',
+        reason: 'WaitsForCilium',
+        message: 'waits for Cilium: the agent on this node started before ...',
+      },
+      { name: 'node-3', phase: 'Pending', message: 'the node is not ready: ...' },
+      { name: 'node-4', phase: 'Failed', reason: 'Timeout', message: 'nmstate has not finished' },
+    ]);
+    expect(r.notes).toEqual([
+      {
+        node: 'node-2',
+        message: 'waits for Cilium: the agent on this node started before ...',
+        reason: 'WaitsForCilium',
+      },
+      { node: 'node-3', message: 'the node is not ready: ...' },
+    ]);
+    expect(r.failed).toEqual([
+      { node: 'node-4', phase: 'Failed', message: 'nmstate has not finished', reason: 'Timeout' },
+    ]);
+  });
+
+  it('reads a node by its phase, and while it is not done by its reason', () => {
+    const waits = nodePhaseView({ name: 'n', phase: 'Pending', reason: 'WaitsForCilium' }, 'Ready');
+    expect(waits).toMatchObject({
+      state: 'pending',
+      label: 'Pending · waits for Cilium',
+      icon: REASON_VIEW.WaitsForCilium.icon,
+    });
+    expect(nodePhaseView({ name: 'n', phase: 'Failed', reason: 'Timeout' }, undefined).label).toBe(
+      'Failed · nmstate did not finish'
+    );
+    // Done: the reason does not matter.
+    expect(nodePhaseView({ name: 'n', phase: 'Ready', reason: 'NotReady' }, undefined)).toEqual(
+      phaseView('Ready')
+    );
+    // Unknown reason, or none: the phase alone.
+    expect(nodePhaseView({ name: 'n', phase: 'Pending', reason: 'New' }, undefined)).toEqual(
+      phaseView('Pending')
+    );
+    // No status on the node: the object's phase.
+    expect(nodePhaseView(undefined, 'Applying')).toEqual(phaseView('Applying'));
   });
 });
 

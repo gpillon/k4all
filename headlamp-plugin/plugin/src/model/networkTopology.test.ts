@@ -320,6 +320,33 @@ describe('a bridge that is not on the node yet', () => {
     expect(t.worst).toBe('waiting');
   });
 
+  it("says why it waits, by the operator's reason, with the message as it is", () => {
+    const lab = networkLab();
+    const inv = buildInventory(lab.nodeConfigs, [], lab.nodes)[0];
+    const message =
+      'waits for Cilium: kube-system/cilium-config does not name the bridge among its devices yet';
+    const t = buildNodeTopology(
+      inv,
+      [
+        {
+          metadata: { name: 'br-work', generation: 1 },
+          spec: { uplink: { defaultRoute: true } },
+          status: {
+            phase: 'Pending',
+            nodes: [{ name: 'node-1', phase: 'Pending', reason: 'WaitsForCilium', message }],
+          },
+        },
+      ],
+      []
+    );
+    expect(el(t, 'bridge:br-work').view).toMatchObject({
+      state: 'pending',
+      label: 'Pending · waits for Cilium',
+      icon: 'mdi:timer-sand',
+    });
+    expect(el(t, 'bridge:br-work').message).toBe(message);
+  });
+
   it('is left out on a node its selector skips', () => {
     const lab = networkLab();
     const inv = buildInventory(lab.nodeConfigs, [], lab.nodes)[2];

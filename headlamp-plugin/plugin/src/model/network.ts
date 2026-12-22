@@ -22,7 +22,9 @@ import {
   NetworkConfirmation,
   NetworkNodeStatus,
   NmstateInterface,
+  NODE_REASONS,
   NodeNetworkStateObject,
+  NodeReason,
 } from './networkTypes';
 import { isEverySelector, NodeInfo, selectedNodes, whereText } from './nodeSelection';
 import { sha256Hex } from './sha256';
@@ -417,6 +419,90 @@ export function phaseView(phase: string | undefined, confirm?: ConfirmState): Ph
   }
 }
 
+// ---------------------------------------------------------------- reasons
+
+type NodeStatus = BridgeNodeStatus | NetworkNodeStatus;
+
+/**
+ * What the operator starts a node's message with when the node left the
+ * node selector (network_status.go, bridgeOn), read only when the status
+ * has no reason: an operator from before status.nodes[].reason.
+ */
+const OUTSIDE_SELECTOR_PREFIX = 'outside the nodeSelector';
+
+/**
+ * Why a node is where it is: the operator's reason. Without one (an older
+ * operator) the message is read for the one reason the page counts by, a
+ * node outside the node selector; nothing else is guessed from the words.
+ * A reason the page does not know is returned as it is.
+ */
+export function nodeReasonOf(n: NodeStatus): string | undefined {
+  if (n.reason) {
+    return n.reason;
+  }
+  return n.message?.startsWith(OUTSIDE_SELECTOR_PREFIX) ? NODE_REASONS.outsideSelector : undefined;
+}
+
+/** A node's reason as the page shows it: a few words and an icon. */
+export interface ReasonView {
+  /** "waits for Cilium": after the phase, "Pending · waits for Cilium". */
+  label: string;
+  icon: string;
+}
+
+export const REASON_VIEW: Record<NodeReason, ReasonView> = {
+  OutsideSelector: { label: 'outside its nodes', icon: 'mdi:arrow-right-bold-box-outline' },
+  NotReady: { label: 'node not ready', icon: 'mdi:server-off' },
+  Unreported: { label: 'not reported by nmstate', icon: 'mdi:help-circle-outline' },
+  WaitsForCilium: { label: 'waits for Cilium', icon: 'mdi:timer-sand' },
+  KeepsCurrent: { label: 'keeps its configuration', icon: 'mdi:pause-circle-outline' },
+  Timeout: { label: 'nmstate did not finish', icon: 'mdi:clock-alert-outline' },
+};
+
+/** The view of a reason the page knows; undefined for none or an unknown one. */
+export function reasonView(reason: string | undefined): ReasonView | undefined {
+  return reason && Object.prototype.hasOwnProperty.call(REASON_VIEW, reason)
+    ? REASON_VIEW[reason as NodeReason]
+    : undefined;
+}
+
+/**
+ * A node the object is being removed from, because it left the object's
+ * node selector: Applying with the reason OutsideSelector, and Skipped once
+ * done. A removal that failed is a failure, not a node leaving.
+ */
+export function isLeaving(n: NodeStatus): boolean {
+  return n.phase === 'Applying' && nodeReasonOf(n) === NODE_REASONS.outsideSelector;
+}
+
+/**
+ * How a bridge or a network reads on one node: its phase (phaseView), and,
+ * while the node is not done, why, by the operator's reason: "Pending ·
+ * waits for Cilium", with the reason's icon. A node that is done, or a
+ * reason the page does not know, reads as its phase.
+ */
+export function nodePhaseView(
+  status: NodeStatus | undefined,
+  fallbackPhase: string | undefined,
+  confirm?: ConfirmState
+): PhaseView {
+  const view = phaseView(status?.phase ?? fallbackPhase, confirm);
+  const why = status ? reasonView(nodeReasonOf(status)) : undefined;
+  if (!why || !['pending', 'applying', 'failed', 'rolledBack'].includes(view.state)) {
+    return view;
+  }
+  return { ...view, label: `${view.label} · ${why.label}`, icon: why.icon };
+}
+
+// ---------------------------------------------------------------- rollout
+
+/** A node of a rollout, with its reason (absent when the operator gives none). */
+export interface RolloutNode {
+  node: string;
+  message?: string;
+  reason?: string;
+}
+
 export interface Rollout {
   /** Nodes the object concerns (Skipped ones, and the ones it is leaving, left out). */
   total: number;
@@ -425,34 +511,27 @@ export interface Rollout {
   /** Nodes outside the node selector that the object is being removed from. */
   removing: string[];
   /** Failed or rolled back, with nmstate's message. */
-  failed: { node: string; phase: string; message?: string }[];
+  failed: (RolloutNode & { phase: string })[];
   /**
    * Nodes not done yet that say why, as the operator words it (not ready,
-   * not reported by nmstate, waits for Cilium...): shown as they are.
+   * not reported by nmstate, waits for Cilium...): shown as they are, with
+   * the icon of their reason.
    */
-  notes: { node: string; message: string }[];
+  notes: (RolloutNode & { message: string })[];
   /** "2/3 nodes". */
   text: string;
-}
-
-/**
- * A node the object is being removed from, because it left the object's
- * node selector: Applying, and Skipped once done. The status has no field
- * for it, so this is the one place that reads it from the message, which
- * the operator starts with "outside the nodeSelector: "
- * (internal/controller/network_status.go, bridgeOn:
- * entry.Message = "outside the nodeSelector: " + entry.Message).
- */
-export function isLeaving(n: BridgeNodeStatus | NetworkNodeStatus): boolean {
-  return n.phase === 'Applying' && !!n.message?.startsWith('outside the nodeSelector');
 }
 
 const DONE_OR_FAILED = ['Ready', 'Adopted', 'Failed', 'RolledBack'];
 
 /** Where a rollout is, from the per-node statuses. */
-export function rolloutOf(nodes: (BridgeNodeStatus | NetworkNodeStatus)[] | undefined): Rollout {
+export function rolloutOf(nodes: NodeStatus[] | undefined): Rollout {
   const concerned = (nodes ?? []).filter(n => n.phase !== 'Skipped' && !isLeaving(n));
   const ready = concerned.filter(n => n.phase === 'Ready' || n.phase === 'Adopted').length;
+  const reason = (n: NodeStatus) => {
+    const r = nodeReasonOf(n);
+    return r ? { reason: r } : {};
+  };
   return {
     total: concerned.length,
     ready,
@@ -460,10 +539,10 @@ export function rolloutOf(nodes: (BridgeNodeStatus | NetworkNodeStatus)[] | unde
     removing: (nodes ?? []).filter(isLeaving).map(n => n.name),
     failed: concerned
       .filter(n => n.phase === 'Failed' || n.phase === 'RolledBack')
-      .map(n => ({ node: n.name, phase: n.phase!, message: n.message })),
+      .map(n => ({ node: n.name, phase: n.phase!, message: n.message, ...reason(n) })),
     notes: concerned
       .filter(n => !DONE_OR_FAILED.includes(n.phase ?? '') && !!n.message)
-      .map(n => ({ node: n.name, message: n.message! })),
+      .map(n => ({ node: n.name, message: n.message!, ...reason(n) })),
     text: `${ready}/${concerned.length} node${concerned.length === 1 ? '' : 's'}`,
   };
 }
