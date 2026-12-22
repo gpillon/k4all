@@ -151,7 +151,7 @@ export function NetworkPageView(props: {
             "Where the bridge carries the node's main address, the address goes back onto the NIC.",
           ],
           risk,
-          vip: risk && vipLine(risk, data.cc?.spec?.cluster?.ha, data.roles),
+          vip: risk && vipLine(risk, data.cc?.spec?.cluster?.ha, data.nodeKinds),
         },
       });
     },

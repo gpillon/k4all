@@ -37,8 +37,8 @@ export interface NetworkPageData {
   nodes: string[];
   /** The nodes with their labels, in name order: what node selectors match. */
   nodeInfos: NodeInfo[];
-  /** node → bootstrap, control or worker. */
-  roles: Record<string, string>;
+  /** node → its kind: bootstrap, control or worker (NodeConfig status.nodeType). */
+  nodeKinds: Record<string, string>;
   nodeConfigs: NodeConfigObject[];
   bridges: NetworkBridgeObject[];
   networks: ClusterNetworkObject[];
@@ -128,10 +128,10 @@ export function buildPageData(input: NetworkPageInput): NetworkPageData {
     ...input.nodes.map(n => n.metadata.name),
     ...inventory.map(i => i.node),
   ]);
-  const roles: Record<string, string> = {};
+  const nodeKinds: Record<string, string> = {};
   for (const nc of input.nodeConfigs) {
     if (nc.status?.nodeType) {
-      roles[nc.status.nodeName || nc.metadata.name] = nc.status.nodeType;
+      nodeKinds[nc.status.nodeName || nc.metadata.name] = nc.status.nodeType;
     }
   }
   const nodes = [...names].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
@@ -140,7 +140,7 @@ export function buildPageData(input: NetworkPageInput): NetworkPageData {
     cni: input.cc?.status?.activeCNI || input.cc?.spec?.networking?.cni?.type,
     nodes,
     nodeInfos: nodeInfosOf(input.nodes, nodes),
-    roles,
+    nodeKinds,
     nodeConfigs: input.nodeConfigs,
     bridges: input.bridges ?? [],
     networks: input.networks ?? [],

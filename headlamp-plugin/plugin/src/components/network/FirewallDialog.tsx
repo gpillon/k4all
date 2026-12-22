@@ -206,7 +206,7 @@ export function FirewallDialog(props: {
             title="Nodes"
             target={form.where}
             nodes={data.nodeInfos}
-            roles={data.roles}
+            nodeKinds={data.nodeKinds}
             what="rule"
             chips
             issues={issues}

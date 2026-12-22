@@ -692,11 +692,11 @@ export function TopologyView(props: { data: NetworkPageData; actions: NetworkAct
                 </IconButton>
                 <Icon icon="mdi:server-outline" width={20} height={20} />
                 <Typography sx={{ fontWeight: 600 }}>{t.node}</Typography>
-                {data.roles[t.node] && (
+                {data.nodeKinds[t.node] && (
                   <Chip
                     size="small"
                     variant="outlined"
-                    label={data.roles[t.node]}
+                    label={data.nodeKinds[t.node]}
                     sx={{ height: 20, fontSize: '0.7rem' }}
                   />
                 )}

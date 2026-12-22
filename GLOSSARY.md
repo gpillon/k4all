@@ -215,6 +215,10 @@ _Avoid_: hop (a hop moves a node to another release)
 The interface a node reaches the cluster through: the one its default route and its main address are on. The Network page marks it MGMT. A NodeConfig reports a node's network interfaces, this one among them.
 _Avoid_: management NIC, primary interface, uplink (an uplink is a bridge's)
 
+**Main address**:
+The address a node reaches the cluster with: Kubernetes' InternalIP, on the main interface. A bridge whose uplink is the main interface takes it over, and the node keeps it; the Network page draws it as "Main address" wherever it is.
+_Avoid_: management IP, host IP
+
 **Free NIC**:
 A NIC that nothing uses, as its NodeConfig reports it: no address, no bridge or bond, no VLAN on it. A network bridge is best put on free NICs, as it leaves the main interface alone.
 _Avoid_: unused port, spare interface
@@ -222,6 +226,10 @@ _Avoid_: unused port, spare interface
 **Network bridge**:
 An Open vSwitch bridge that k4all makes on the nodes its node selector picks (every node by default), as a NetworkBridge object. On the Network page "bridge" alone means this.
 _Avoid_: vswitch, virtual switch (fine to explain it, not as its name); "bridge" alone outside the Network page (also the bridge release)
+
+**Adopted** (bridge):
+A bridge on the nodes that k4all did not make: the OVS bridge of Settings → Features, one made by hand, or one a network bridge of the same name takes over. k4all keeps it as it is and never changes its uplink; cluster networks can go on it. The Network page lists it as Adopted, read only.
+_Avoid_: unmanaged (that is a component's management), foreign bridge
 
 **Uplink**:
 What connects a network bridge to the physical network on a node: one free NIC, a bond of two or more, or the node's main interface. The same NICs on every node unless the bridge sets them per node; a bridge without one is internal to each node.

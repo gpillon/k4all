@@ -44,7 +44,7 @@ const MODES: { mode: NodeMode; label: string }[] = [
 export function NodeChips(props: {
   nodes: NodeInfo[];
   chosen: string[];
-  roles?: Record<string, string>;
+  nodeKinds?: Record<string, string>;
   onToggle: (node: string) => void;
 }) {
   return (
@@ -56,7 +56,9 @@ export function NodeChips(props: {
             key={n.name}
             component="button"
             aria-pressed={on}
-            aria-label={`${n.name}${props.roles?.[n.name] ? `, ${props.roles[n.name]}` : ''}`}
+            aria-label={`${n.name}${
+              props.nodeKinds?.[n.name] ? `, ${props.nodeKinds[n.name]}` : ''
+            }`}
             onClick={() => props.onToggle(n.name)}
             icon={<Icon icon={on ? 'mdi:check' : 'mdi:server-outline'} width={16} height={16} />}
             label={n.name}
@@ -75,7 +77,7 @@ export function NodeTargetPicker(props: {
   title: string;
   target: NodeTarget;
   nodes: NodeInfo[];
-  roles?: Record<string, string>;
+  nodeKinds?: Record<string, string>;
   /** "bridge" or "rule", for the words. */
   what: string;
   /** Show chosen nodes as chips here (the bridge dialog ticks them in its map). */
@@ -142,7 +144,7 @@ export function NodeTargetPicker(props: {
               <NodeChips
                 nodes={nodes}
                 chosen={target.chosen}
-                roles={props.roles}
+                nodeKinds={props.nodeKinds}
                 onToggle={toggle}
               />
               {nodes.length > 3 && (

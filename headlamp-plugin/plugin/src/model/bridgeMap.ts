@@ -55,7 +55,8 @@ export interface MapPort {
 
 export interface MapRow {
   node: string;
-  role?: string;
+  /** bootstrap, control or worker. */
+  nodeKind?: string;
   /** The bridge goes on the node. */
   included: boolean;
   /** Chosen nodes: the row has its own in/out switch. */
@@ -182,7 +183,7 @@ export function bridgeMapRows(
   ctx: {
     inventory: NodeInventory[];
     nodes: NodeInfo[];
-    roles?: Record<string, string>;
+    nodeKinds?: Record<string, string>;
     editing?: string;
     /** Editing: the bridge, for its spec and the bonds its nodes report. */
     bridge?: NetworkBridgeObject;
@@ -262,7 +263,7 @@ export function bridgeMapRows(
         : picked[0];
     return {
       node,
-      role: ctx.roles?.[node],
+      nodeKind: ctx.nodeKinds?.[node],
       included,
       toggle: form.where.mode === 'chosen',
       unreported: !inv,

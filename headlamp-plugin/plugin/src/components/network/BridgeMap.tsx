@@ -330,11 +330,11 @@ function RowHeader(props: {
         <Typography noWrap sx={{ fontWeight: 600, fontSize: '0.9rem' }} title={row.node}>
           {row.node}
         </Typography>
-        {row.role && (
+        {row.nodeKind && (
           <Chip
             size="small"
             variant="outlined"
-            label={row.role}
+            label={row.nodeKind}
             sx={{ height: 18, fontSize: '0.66rem', flexShrink: 0 }}
           />
         )}

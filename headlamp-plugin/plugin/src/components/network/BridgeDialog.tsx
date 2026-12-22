@@ -141,7 +141,7 @@ export function BridgeDialog(props: {
   });
   const spec = bridgeSpecOf(form, bridge?.spec, nodes);
   const risk = bridgeRisk(bridge ?? null, spec, data.inventory, nodes);
-  const rows = bridgeMapRows(form, { ...ctx, roles: data.roles, bridge });
+  const rows = bridgeMapRows(form, { ...ctx, nodeKinds: data.nodeKinds, bridge });
   const show = (field: string) => (touched || editing ? fieldError(issues, field) : undefined);
   const maxNics = Math.max(0, ...rows.filter(r => r.included).map(r => r.picked.length));
   const free = anyFreeNic(data.inventory);
@@ -162,7 +162,7 @@ export function BridgeDialog(props: {
       items: describeBridgeChange(form.name, bridge?.spec, spec, risk, { nodes, plan }),
       risk,
       cilium: data.cni === 'cilium',
-      vip: vipLine(risk, data.cc?.spec?.cluster?.ha, data.roles),
+      vip: vipLine(risk, data.cc?.spec?.cluster?.ha, data.nodeKinds),
       warnings: issues.filter(i => i.severity === 'warning'),
       nodes: plan,
     });
@@ -211,7 +211,7 @@ export function BridgeDialog(props: {
               title="Which nodes get the bridge"
               target={form.where}
               nodes={nodes}
-              roles={data.roles}
+              nodeKinds={data.nodeKinds}
               what="bridge"
               issues={issues}
               showErrors={touched || !!editing}
