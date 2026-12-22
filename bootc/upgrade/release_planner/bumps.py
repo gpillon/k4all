@@ -206,6 +206,7 @@ def _check(entry, components, sources, today):
                 moves.append((None, update, False))
                 continue
             update.update(line=candidates.line_name(version.key), since=write_date(found.since),
+                          versions=[number(version.key) for version in found.versions],
                           why=candidates.why_out_of_line(pinned, version.key, bool(steps)))
             out.append(update)
     for step in steps if entry.line != "none" else []:

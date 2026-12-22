@@ -1,0 +1,23 @@
+# The holds (k4all#230): "not now" for an out-of-line update of a pinned
+# component. The weekly watch turns red when such an update is out for 14 days
+# with no decision. A decision is a merged pull request that moves the pin, or
+# one that adds a hold here:
+#
+#   holds:
+#     - component: kubevirt
+#       version: v1.10.0
+#       reason: wait for the first patch of the new minor
+#       expires: 2027-02-01
+#
+#   component  the name of its entry in bump-policy.yaml
+#   version    the version, as the watch names it. The hold covers its line,
+#              so later patches of that line too; the next line needs its own
+#              decision.
+#   reason     why not now
+#   expires    from this day on the update counts again
+#
+# All four are required. "release-planner.py holds" checks this file, and so do
+# the tests of every pull request. A hold only keeps the watch quiet: with or
+# without it, an out-of-line update never ships by itself. Remove a hold when
+# the pin has moved.
+holds: []

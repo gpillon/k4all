@@ -6,9 +6,11 @@ bootc/upgrade/fetch-upstream.py wrote, and prints a JSON object:
 
     inLine     [{group, lab, updates}]: what may ship by itself. A group
                moves whole or not at all.
-    outOfLine  [update + {line, since, why}]: what needs a human, one per
-               newer line. since is the date of the first version of the
-               line, so a new patch of it does not make it look new.
+    outOfLine  [update + {line, since, versions, why}]: what needs a human,
+               one per newer line. since is the date of the first version of
+               the line, so a new patch of it does not make it look new.
+               versions are all of the line, young ones too. The holds are
+               not applied here: the weekly watch does it.
     waiting    [{name, group, from, to, released, notes, why}]: too young, or
                held by another part of its group. Nothing to do.
     errors     [{name, error}]: could not be checked. Never "no update".

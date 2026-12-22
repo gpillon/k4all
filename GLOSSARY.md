@@ -252,3 +252,7 @@ _Avoid_: automatic update, safe update, minor bump
 **Out-of-line update**:
 A new upstream version outside the pinned line: a component minor or major, a chart major, a new component upgrade path step, or any new kube-vip. It never ships by itself: a human decides it.
 _Avoid_: breaking update, major update, blocked update (a blocked release is something else)
+
+**Hold**:
+A recorded "not now" for an out-of-line update: the component, the version, a reason and an expiry date, reviewed in a pull request. While it lasts, the update and the later patches of its line do not turn the watch red. From its expiry date on, the update counts again.
+_Avoid_: ignore, skip, snooze, blocked update
