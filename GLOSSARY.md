@@ -228,7 +228,7 @@ An Open vSwitch bridge that k4all makes on the nodes its node selector picks (ev
 _Avoid_: vswitch, virtual switch (fine to explain it, not as its name); "bridge" alone outside the Network page (also the bridge release)
 
 **Adopted** (bridge):
-A bridge on the nodes that k4all did not make: the OVS bridge of Settings → Features, one made by hand, or one a network bridge of the same name takes over. k4all keeps it as it is and never changes its uplink; cluster networks can go on it. The Network page lists it as Adopted, read only.
+An OVS bridge a node had before a network bridge of the same name took it over: k4all leaves it as it is, its uplink stays its own, and cluster networks can go on it; the network bridge's phase on that node is Adopted. The Network page also lists as Adopted, read only, the OVS bridges no network bridge describes, such as the one of Settings → Features (`features.ovsBridge`).
 _Avoid_: unmanaged (that is a component's management), foreign bridge
 
 **Uplink**:
