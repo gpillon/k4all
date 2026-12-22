@@ -25,9 +25,9 @@ import {
   pendingChanges,
   phaseView,
   rolloutOf,
+  shortInterfaceName,
   speedText,
   uplinkText,
-  shortInterfaceName,
 } from './network';
 import { nodeInfosOf } from './nodeSelection';
 
