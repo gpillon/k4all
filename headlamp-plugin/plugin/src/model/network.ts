@@ -793,7 +793,7 @@ export interface NetworkRow {
   roles: string[];
   /** "3/3 nodes", "DHCP · 2/3 nodes", or "none". */
   nodeAccess: string;
-  /** "default/vm-net", one per attachment the operator made (or will make). */
+  /** "default/workloads", one per attachment the operator made (or will make). */
   attachments: string[];
   workloadAccess: boolean;
   view: PhaseView;
@@ -960,7 +960,7 @@ export function isIPv4(text: string): boolean {
 
 /**
  * One line about a node's wiring, for the node's own page: "4 NICs, 1 free ·
- * bridges br-mgmt, br-data · networks storage, vm". Empty without an inventory.
+ * bridges br-mgmt, br-data · networks storage, workloads". Empty without an inventory.
  */
 export function nodeNetworkSummary(inv: NodeInventory | undefined): string {
   if (!inv || inv.interfaces.length === 0) {

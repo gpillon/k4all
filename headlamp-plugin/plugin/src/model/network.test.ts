@@ -376,7 +376,7 @@ describe('network rows', () => {
   it('summarises node and workload access', () => {
     const rows = networkRows(networkLab().networks);
     expect(rows.map(r => r.name)).toEqual(['migration', 'storage', 'workloads']);
-    const [migration, storage, vm] = rows;
+    const [migration, storage, workloads] = rows;
     expect(storage).toMatchObject({
       bridge: 'br-data',
       vlan: 'VLAN 20',
@@ -385,9 +385,9 @@ describe('network rows', () => {
       nodeAccess: '3/3 nodes',
       attachments: [],
     });
-    expect(vm.nodeAccess).toBe('none');
-    expect(vm.attachments).toEqual(['default/workloads']);
-    expect(vm.view.state).toBe('waiting');
+    expect(workloads.nodeAccess).toBe('none');
+    expect(workloads.attachments).toEqual(['default/workloads']);
+    expect(workloads.view.state).toBe('waiting');
     expect(migration.nodeAccess).toBe('1/3 nodes');
     expect(migration.view.state).toBe('failed');
   });

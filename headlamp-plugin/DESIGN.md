@@ -367,7 +367,7 @@ NodeConfig), release (`k4all.magesgate.com/release`), upgrade phase on the
 node (`upgrade-phase`, with its message in HOLD), or the hop in progress
 (`upgrade-in-progress`), interfaces with MAC addresses, and from 0.6.0 one
 line about its wiring from `status.network` ("4 NICs, 1 free · bridges
-br-mgmt, br-data · networks storage, vm"). Hidden on non-k4all clusters.
+br-mgmt, br-data · networks storage, workloads"). Hidden on non-k4all clusters.
 
 ### 3.7 Look and feel
 

@@ -122,7 +122,7 @@ it says what is missing and shows the topology read only.
     NICs offered for a bridge, state by colour, icon and word, a details
     panel, filter and compact mode for many nodes.
   - **Networks** and **Bridges**: tables with create, edit and delete.
-    Networks start from a purpose (VM, storage, replication, live
+    Networks start from a purpose (workloads, storage, replication, live
     migration); static node addresses fill from a start address; after
     creation the snippets for a VM and a pod. Bridges offer free NICs
     first and the node's main interface second; other bridges show as
