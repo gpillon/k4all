@@ -1,8 +1,8 @@
 /*
- * The rules the bridge and network forms share: names.
+ * What the forms of the Network page share: names, and lists typed as text.
  */
 
-import { bridgeNameError, networkNameError } from './networkFields';
+import { bridgeNameError, networkNameError, splitList } from './networkFields';
 
 describe('names', () => {
   it('takes bridge names that are Kubernetes names and Linux interfaces', () => {
@@ -22,5 +22,17 @@ describe('names', () => {
     expect(networkNameError('')).toMatch(/Give the network a name/);
     expect(networkNameError('Storage')).not.toBeNull();
     expect(networkNameError('a'.repeat(64))).toMatch(/at most 63/);
+  });
+});
+
+describe('lists typed as text', () => {
+  it('splits on commas and white space, each item once, in the order typed', () => {
+    expect(splitList('10.0.0.0/24, 10.0.1.0/24\n 10.0.0.0/24  ns-a,,ns-b')).toEqual([
+      '10.0.0.0/24',
+      '10.0.1.0/24',
+      'ns-a',
+      'ns-b',
+    ]);
+    expect(splitList('  ,  ')).toEqual([]);
   });
 });

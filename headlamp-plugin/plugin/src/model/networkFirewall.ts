@@ -6,9 +6,9 @@
  */
 
 import { ChangeItem, formatValue } from './changes';
-import { splitList } from './clusterNetworkForm';
 import { Tone } from './components';
 import { parseCIDR } from './net';
+import { splitList } from './networkFields';
 import {
   ClusterNetworkObject,
   FirewallPort,
