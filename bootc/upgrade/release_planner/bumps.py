@@ -272,6 +272,10 @@ def decide(policy, components, sources, today):
             blocked.setdefault(entry.group, []).append(entry.name)
             continue
         doc["outOfLine"] += out
+        if (out or any(group is None for group, _, _ in moves)) \
+                and entry.group not in [group for group, _, _ in moves]:
+            # it has something newer, and nothing of that is in line
+            blocked.setdefault(entry.group, []).append(entry.name)
         for group, update, usable in moves:
             if usable:
                 groups.setdefault(group, []).append(update)
@@ -279,8 +283,9 @@ def decide(policy, components, sources, today):
                 doc["waiting"].append(_waiting(update, group, TOO_YOUNG))
                 if group:
                     blocked.setdefault(group, []).append(entry.name)
-    # A group moves whole or not at all: a part that has a newer version it
-    # cannot take, or that could not be checked, holds the others.
+    # A group moves whole or not at all (k4all#230, story 24): a part keeps the
+    # others back when it could not be checked, or when it has newer versions
+    # and cannot take one of its own line now. A part with nothing newer does not.
     for group, updates in groups.items():
         if group in blocked:
             doc["waiting"] += [_waiting(update, group, "moves with " + ", ".join(blocked[group]))

@@ -5,8 +5,9 @@ Reads the bump policy, the release manifest and the upstream versions that
 bootc/upgrade/fetch-upstream.py wrote, and prints a JSON object:
 
     inLine     [{group, lab, track, updates}]: what may ship by itself. A
-               group moves whole or not at all. track: cluster, or node for
-               a pin of the Containerfile.
+               group moves whole or not at all: a part whose newer versions are
+               all out of line, or too young, keeps the other parts back.
+               track: cluster, or node for a pin of the Containerfile.
     outOfLine  [update + {line, since, versions, why}]: what needs a human,
                one per newer line. since is the date of the first version of
                the line, so a new patch of it does not make it look new.

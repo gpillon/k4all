@@ -231,6 +231,38 @@ def test_a_group_waits_for_the_part_that_is_too_young(upstream):
         "cilium-cli": "younger than 7 days"}
 
 
+@pytest.mark.parametrize("day", [OLD, YOUNG])
+def test_a_group_does_not_move_without_a_part_that_is_out_of_line(upstream, day):
+    # cilium-cli alone would be half a group: Cilium's newer version is not
+    # one that may ship by itself
+    upstream.cilium("1.21.0", day)
+    upstream.release("cilium/cilium-cli", "v0.20.4", OLD)
+    doc = upstream.bump()
+    assert doc["inLine"] == []
+    assert [w["why"] for w in doc["waiting"] if w["name"] == "cilium-cli"] == ["moves with cilium"]
+    assert len(doc["outOfLine"]) == (1 if day == OLD else 0)
+
+
+def test_a_group_moves_when_each_part_has_an_in_line_update(upstream):
+    # the out-of-line 1.21.0 leaves no part behind in the line
+    upstream.cilium("1.21.0", OLD)
+    upstream.cilium("1.20.6", OLD)
+    upstream.release("cilium/cilium-cli", "v0.20.4", OLD)
+    assert in_line(upstream.bump()) == {"cilium": [
+        ("cilium", "1.20.5", "1.20.6"), ("cilium-cli", "v0.20.3", "v0.20.4")]}
+
+
+def test_a_part_with_nothing_newer_does_not_stop_its_group(upstream):
+    upstream.release("cilium/cilium-cli", "v0.20.4", OLD)
+    assert in_line(upstream.bump()) == {"cilium": [("cilium-cli", "v0.20.3", "v0.20.4")]}
+
+
+def test_an_upgrade_path_step_is_no_part_of_the_group(upstream):
+    upstream.cilium("1.21.0", OLD)
+    upstream.cilium("1.19.12", OLD)
+    assert in_line(upstream.bump()) == {"cilium step 1.19": [("cilium", "1.19.10", "1.19.12")]}
+
+
 def test_a_group_with_a_part_that_could_not_be_checked_does_not_move(upstream):
     upstream.cilium("1.20.6", OLD)
     upstream.sources["github:cilium/cilium-cli"] = {"error": "HTTP 403"}
