@@ -537,7 +537,79 @@ export interface NodeConfigObject {
       message?: string;
       lastUpdateTime?: string;
     };
+    /** The node's interfaces as nmstate reports them (k4all-operator v0.8.0). */
+    network?: NodeNetworkStatus;
+    /** The node's firewall as last read (k4all-operator v0.8.0). */
+    firewall?: NodeFirewallStatus;
   };
+}
+
+/** An active firewalld zone of a node. */
+export interface FirewallZone {
+  name: string;
+  interfaces?: string[];
+  services?: string[];
+  /** "6443/tcp". */
+  ports?: string[];
+}
+
+export interface NodeFirewallStatus {
+  /** firewalld is active. */
+  running?: boolean;
+  defaultZone?: string;
+  /** Hash of the k4all policy the node has. */
+  appliedHash?: string;
+  observedAt?: string;
+  zones?: FirewallZone[];
+  /** What the k4all policy opens, as text ("6789-6790/tcp from 192.168.7.0/24"). */
+  k4allPorts?: string[];
+}
+
+/** What LLDP says of the other end of a link. */
+export interface InterfaceNeighbor {
+  systemName?: string;
+  portID?: string;
+  portDescription?: string;
+  /** The VLANs the switch port announces. */
+  vlans?: number[];
+}
+
+/** One interface of a node (NodeConfig status.network.interfaces[]). */
+export interface NodeInterface {
+  name: string;
+  /** ethernet, bond, vlan, ovs-bridge, ovs-interface or linux-bridge. */
+  type: string;
+  /** up or down. */
+  state?: string;
+  mac?: string;
+  mtu?: number;
+  /** Mb/s; 0 or absent when the link is down or the NIC does not say. */
+  speedMbps?: number;
+  /** address/prefix; IPv6 link-local ones left out. */
+  addresses?: string[];
+  dhcp?: boolean;
+  /** The bond or the bridge the interface is a port of. */
+  controller?: string;
+  ports?: string[];
+  bondMode?: string;
+  /** Of a vlan interface, or the access tag of an OVS port. */
+  vlan?: number;
+  baseInterface?: string;
+  neighbor?: InterfaceNeighbor;
+  /** The NetworkBridge the interface belongs to (the bridge, its uplink, its bond). */
+  bridge?: string;
+  /** The ClusterNetwork whose node interface this is. */
+  network?: string;
+  /** The node reaches the cluster through it. */
+  management?: boolean;
+}
+
+export interface NodeNetworkStatus {
+  interfaces?: NodeInterface[];
+  defaultRouteInterface?: string;
+  defaultGateway?: string;
+  dnsServers?: string[];
+  observedAt?: string;
 }
 
 // ------------------------------------------------------------------------ Nodes

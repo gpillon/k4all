@@ -209,6 +209,56 @@ _Avoid_: node update, rolling restart, upgrade
 One node's turn in the node-settings rollout, from its cordon to its uncordon (or, for a restart, from the request to the answer).
 _Avoid_: hop (a hop moves a node to another release)
 
+## The node network
+
+**Main interface**:
+The interface a node reaches the cluster through: the one its default route and its main address are on. The Network page marks it MGMT. A NodeConfig reports a node's network interfaces, this one among them.
+_Avoid_: management NIC, primary interface, uplink (an uplink is a bridge's)
+
+**Main address**:
+The address a node reaches the cluster with: Kubernetes' InternalIP, on the main interface. A bridge whose uplink is the main interface takes it over, and the node keeps it; the Network page draws it as "Main address" wherever it is.
+_Avoid_: management IP, host IP
+
+**Free NIC**:
+A NIC that nothing uses, as its NodeConfig reports it: no address, no bridge or bond, no VLAN on it. A network bridge is best put on free NICs, as it leaves the main interface alone.
+_Avoid_: unused port, spare interface
+
+**Network bridge**:
+An Open vSwitch bridge that k4all makes on the nodes its node selector picks (every node by default), as a NetworkBridge object. On the Network page "bridge" alone means this.
+_Avoid_: vswitch, virtual switch (fine to explain it, not as its name); "bridge" alone outside the Network page (also the bridge release)
+
+**Adopted** (bridge):
+An OVS bridge a node had before a network bridge of the same name took it over: k4all leaves it as it is, its uplink stays its own, and cluster networks can go on it; the network bridge's phase on that node is Adopted. The Network page also lists as Adopted, read only, the OVS bridges no network bridge describes, such as the one of Settings → Features (`features.ovsBridge`).
+_Avoid_: unmanaged (that is a component's management), foreign bridge
+
+**Uplink**:
+What connects a network bridge to the physical network on a node: one free NIC, a bond of two or more, or the node's main interface. The same NICs on every node unless the bridge sets them per node; a bridge without one is internal to each node.
+_Avoid_: trunk, port (for the uplink as a whole)
+
+**Cluster network**:
+A network on a network bridge, with or without a VLAN, that the nodes, VMs or pods attach to, as a ClusterNetwork object. Its roles say what it is for. The pod network of the CNI is not one.
+_Avoid_: port group, VLAN (for the whole network), "network" for the pod network
+
+**Workload network**:
+A cluster network that VMs and pods attach to, with the `workload` role. The nodes need no address on it.
+_Avoid_: VM network (pods attach too), pod network (that is the CNI's)
+
+**Node address**:
+An address the node itself holds, as opposed to the VMs and pods on it: its main address, or one a cluster network gives it with node access, for storage or live migration.
+_Avoid_: host IP, node IP (Kubernetes' InternalIP is the main address only)
+
+**Network test**:
+A run that has the chosen nodes ping each other, and any extra targets, as a NetworkTest object: on a cluster network, or as a probe. It reports who reached whom, ARP answers and the MTU that passes.
+_Avoid_: connectivity check
+
+**Probe**:
+A network test of a VLAN that nothing configures yet, on a network bridge or on a NIC or bond that is in no bridge (the NetworkTest's `spec.probe`): the nodes get temporary interfaces for it, and nothing stays. It shows that the switch passes the VLAN before a cluster network is built on it.
+_Avoid_: probe for one ping of a test (that is a ping)
+
+**Firewall rule**:
+Ports that firewalld opens on the nodes a rule picks, from anywhere, from a cluster network's subnet or from given subnets, as a FirewallRule object.
+_Avoid_: network policy (Kubernetes' NetworkPolicy is between pods), security group
+
 ## Upgrade readiness
 
 **Readiness report**:

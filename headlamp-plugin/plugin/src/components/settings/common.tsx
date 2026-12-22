@@ -21,9 +21,15 @@ export function isChanged(props: Pick<SectionProps, 'draft' | 'base'>, path: Pat
   return !jsonEqual(getIn(props.base, path), getIn(props.draft, path));
 }
 
-/** Validation messages of one field, as compact alerts. */
-export function FieldMessages(props: { issues: Issue[]; field: string }) {
-  const own = props.issues.filter(i => i.field === props.field);
+/**
+ * Validation messages of one field, as compact alerts. withoutErrors leaves
+ * the errors out, for an input that shows its first error itself
+ * (firstError as its helper text).
+ */
+export function FieldMessages(props: { issues: Issue[]; field: string; withoutErrors?: boolean }) {
+  const own = props.issues.filter(
+    i => i.field === props.field && !(props.withoutErrors && i.severity === 'error')
+  );
   if (own.length === 0) {
     return null;
   }

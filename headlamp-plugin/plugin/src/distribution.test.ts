@@ -69,6 +69,43 @@ describe('distribution/rbac.yaml', () => {
     expect(allows(role('k4all-viewer'), K4ALL, 'clusterconfigs', 'patch')).toBe(false);
   });
 
+  it('the Network page: the viewer reads, the editor also creates, patches and deletes', () => {
+    const viewer = role('k4all-viewer');
+    const editor = role('k4all-editor');
+    for (const resource of ['networkbridges', 'clusternetworks', 'networktests', 'firewallrules']) {
+      for (const rules of [viewer, editor]) {
+        expect([resource, allows(rules, K4ALL, resource, 'list')]).toEqual([resource, true]);
+      }
+      for (const verb of ['create', 'patch', 'delete']) {
+        expect([resource, verb, allows(editor, K4ALL, resource, verb)]).toEqual([
+          resource,
+          verb,
+          true,
+        ]);
+        expect([resource, verb, allows(viewer, K4ALL, resource, verb)]).toEqual([
+          resource,
+          verb,
+          false,
+        ]);
+      }
+    }
+    for (const rules of [viewer, editor]) {
+      for (const resource of [
+        'nodenetworkstates',
+        'nodenetworkconfigurationpolicies',
+        'nodenetworkconfigurationenactments',
+      ]) {
+        expect([resource, allows(rules, 'nmstate.io', resource, 'list')]).toEqual([resource, true]);
+        // k4all-operator writes them; no role of the plugin does.
+        expect(allows(rules, 'nmstate.io', resource, 'patch')).toBe(false);
+      }
+      expect(allows(rules, 'k8s.cni.cncf.io', 'network-attachment-definitions', 'list')).toBe(true);
+      expect(allows(rules, 'k8s.cni.cncf.io', 'network-attachment-definitions', 'create')).toBe(
+        false
+      );
+    }
+  });
+
   it.each(ROLES)('%s reads no Secret and does not patch the CephCluster', name => {
     const rules = role(name);
     expect(rules.some(r => (r.resources ?? []).some(x => x === 'secrets' || x === '*'))).toBe(

@@ -53,6 +53,7 @@ import { LiveStatusBar } from '../common/live';
 import { CAIRN_URL, clusterURL, HANGAR_URL, useCellarURL } from '../common/nav';
 import { K4allGate } from '../common/states';
 import { Metric, Mono, PageHeader, Panel, SegmentBar, TonePill } from '../common/ui';
+import { ConfirmNotice } from '../network/ConfirmBanner';
 import { useIngresses } from '../settings/NginxIngresses';
 import { UpgradesCard } from '../upgrades/UpgradesCard';
 
@@ -451,6 +452,7 @@ function OverviewContent({ data, now }: { data: ReturnType<typeof useK4allData>;
 
       <LiveStatusBar />
       <Stack spacing={1.5} sx={{ mb: 2 }}>
+        <ConfirmNotice />
         {health.banners.map(b => {
           const target = BANNER_TARGET[b.id];
           return (

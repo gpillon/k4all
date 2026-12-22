@@ -1,0 +1,257 @@
+/*
+ * "Keep the change, or it is undone": the banner on every tab of the
+ * Network page (and, small, on the Overview) while a bridge or a network
+ * waits for its confirmation. The countdown runs to the operator's
+ * deadline. If the change cut the admin off from this dashboard, nobody can
+ * click, and the operator undoes it: that is the point.
+ */
+
+import { Icon } from '@iconify/react';
+import { Router } from '@kinvolk/headlamp-plugin/lib';
+import { Alert, AlertTitle, Box, Button, CircularProgress, Stack, Typography } from '@mui/material';
+import { useSnackbar } from 'notistack';
+import React from 'react';
+import { useHistory } from 'react-router-dom';
+import { useNow } from '../../api/clock';
+import {
+  confirmNetworkChange,
+  undoNetworkChange,
+  useWaitingNetworkLists,
+} from '../../api/networkApi';
+import { classifyError } from '../../model/errors';
+import { countdownText, PendingChange, pendingChanges } from '../../model/network';
+import { ClusterNetworkObject, NetworkBridgeObject } from '../../model/networkTypes';
+
+function ChangeBanner(props: { change: PendingChange; canEdit: boolean; onDone: () => void }) {
+  const { change } = props;
+  const { enqueueSnackbar } = useSnackbar();
+  const [busy, setBusy] = React.useState<'keep' | 'undo' | null>(null);
+  const subject = `${change.what} ${change.name}`;
+
+  const run = (kind: 'keep' | 'undo') => {
+    setBusy(kind);
+    const done =
+      kind === 'keep'
+        ? confirmNetworkChange(change.resource, change.name, change.generation ?? 0).then(
+            () => `${subject}: the change is kept.`
+          )
+        : undoNetworkChange(change.resource, change.name).then(what =>
+            what === 'deleted'
+              ? `${subject} was never confirmed: it is deleted.`
+              : what === 'restored'
+              ? `${subject}: the last confirmed settings are back. k4all-operator is applying them.`
+              : `${subject}: there was nothing to undo.`
+          );
+    done
+      .then(
+        message => enqueueSnackbar(message, { variant: 'success' }),
+        err => enqueueSnackbar(`${subject}: ${classifyError(err).message}`, { variant: 'error' })
+      )
+      .then(() => {
+        setBusy(null);
+        props.onDone();
+      });
+  };
+
+  if (change.state === 'Reverting') {
+    return <RevertingBanner change={change} />;
+  }
+  // Rolling out: nothing to keep yet (the timer starts when the change is on
+  // the nodes), but it can be undone at once.
+  const rollingOut = change.state === 'Applying';
+  const rollout = change.rollout;
+  const left = change.remainingMs;
+  return (
+    <Alert
+      severity={rollingOut ? 'info' : 'warning'}
+      icon={
+        rollingOut ? (
+          <CircularProgress size={18} thickness={5} color="inherit" />
+        ) : (
+          <Icon icon="mdi:timer-sand" />
+        )
+      }
+      sx={{ alignItems: 'center', '& .MuiAlert-message': { flex: 1 } }}
+    >
+      <Stack
+        direction={{ xs: 'column', md: 'row' }}
+        spacing={2}
+        alignItems={{ md: 'center' }}
+        justifyContent="space-between"
+      >
+        {rollingOut ? (
+          <Box>
+            <AlertTitle sx={{ mb: 0.25 }}>{subject}: the change is going to the nodes</AlertTitle>
+            <Typography variant="body2">
+              One node at a time. When it is on the nodes, this page asks you to keep it; the time
+              to answer starts then.
+            </Typography>
+            {rollout && rollout.total > 0 && (
+              <Typography variant="body2" color="text.secondary">
+                {rollout.ready} of {rollout.total} nodes done
+                {rollout.applying.length > 0 ? ` · now ${rollout.applying.join(', ')}` : ''}
+                {rollout.failed.length > 0
+                  ? ` · failed on ${rollout.failed.map(f => f.node).join(', ')}`
+                  : ''}
+              </Typography>
+            )}
+          </Box>
+        ) : (
+          <Box>
+            <AlertTitle sx={{ mb: 0.25 }}>{subject}: keep this change?</AlertTitle>
+            <Typography variant="body2">
+              {change.phase === 'Failed' || change.phase === 'RolledBack'
+                ? 'The change failed on a node. '
+                : 'The change is on the nodes and this page still reaches the cluster. '}
+              {change.neverConfirmed
+                ? 'If nobody confirms in time, k4all-operator deletes it.'
+                : 'If nobody confirms in time, k4all-operator puts the last confirmed settings back.'}
+            </Typography>
+          </Box>
+        )}
+        <Stack direction="row" spacing={1.5} alignItems="center" sx={{ flexShrink: 0 }}>
+          {!rollingOut && left !== undefined && (
+            <Box
+              role="timer"
+              aria-label={`${countdownText(left)} left to confirm ${subject}`}
+              sx={{
+                fontFamily: 'monospace',
+                fontSize: '1.5rem',
+                fontWeight: 700,
+                lineHeight: 1,
+                minWidth: 64,
+                textAlign: 'right',
+              }}
+            >
+              {countdownText(left)}
+            </Box>
+          )}
+          <Button
+            variant="contained"
+            color="warning"
+            disabled={
+              rollingOut || !props.canEdit || busy !== null || change.generation === undefined
+            }
+            onClick={() => run('keep')}
+            startIcon={busy === 'keep' ? <CircularProgress size={16} color="inherit" /> : undefined}
+          >
+            Keep the change
+          </Button>
+          <Button
+            color="inherit"
+            disabled={!props.canEdit || busy !== null}
+            onClick={() => run('undo')}
+            startIcon={
+              busy === 'undo' ? (
+                <CircularProgress size={16} color="inherit" />
+              ) : (
+                <Icon icon="mdi:undo-variant" />
+              )
+            }
+          >
+            Undo now
+          </Button>
+        </Stack>
+      </Stack>
+    </Alert>
+  );
+}
+
+/**
+ * A change nobody kept, being undone on the nodes: in progress, nothing to
+ * answer. The operator's message says what was undone and which nodes do
+ * not have the configuration of before yet.
+ */
+function RevertingBanner(props: { change: PendingChange }) {
+  const { change } = props;
+  const subject = `${change.what} ${change.name}`;
+  const rollout = change.rollout;
+  return (
+    <Alert
+      severity="info"
+      icon={<CircularProgress size={18} thickness={5} color="inherit" />}
+      sx={{ alignItems: 'center', '& .MuiAlert-message': { flex: 1, minWidth: 0 } }}
+    >
+      <AlertTitle sx={{ mb: 0.25 }}>
+        {subject}: {change.neverConfirmed ? 'it is being removed' : 'the change is being undone'}
+      </AlertTitle>
+      <Typography variant="body2">
+        Nobody kept it in time.{' '}
+        {change.neverConfirmed
+          ? 'k4all-operator removes it from the nodes, one at a time.'
+          : 'k4all-operator puts the last confirmed settings back on the nodes, one at a time.'}
+      </Typography>
+      {change.message && (
+        <Typography variant="body2" color="text.secondary" sx={{ wordBreak: 'break-word' }}>
+          {change.message}
+        </Typography>
+      )}
+      {rollout && rollout.failed.length > 0 && (
+        <Typography variant="body2" color="error" sx={{ wordBreak: 'break-word' }}>
+          Failed on {rollout.failed.map(f => f.node).join(', ')}
+        </Typography>
+      )}
+    </Alert>
+  );
+}
+
+/** The banners of the Network page: one per change that waits, is on its way, or is being undone. */
+export function ConfirmBanner(props: {
+  bridges: NetworkBridgeObject[];
+  networks: ClusterNetworkObject[];
+  canEdit: boolean;
+  onDone: () => void;
+  /** For tests: the time, instead of a clock that ticks. */
+  now?: number;
+}) {
+  const tick = useNow(1000);
+  const pending = pendingChanges(props.bridges, props.networks, props.now ?? tick);
+  if (pending.length === 0) {
+    return null;
+  }
+  return (
+    <Stack spacing={1} sx={{ mb: 2 }} aria-live="polite">
+      {pending.map(change => (
+        <ChangeBanner
+          key={`${change.resource}/${change.name}`}
+          change={change}
+          canEdit={props.canEdit}
+          onDone={props.onDone}
+        />
+      ))}
+    </Stack>
+  );
+}
+
+/** The small notice of the Overview: a network change waits, with the way to the page. */
+export function ConfirmNotice() {
+  const history = useHistory();
+  const { bridges, networks } = useWaitingNetworkLists();
+  const now = useNow(1000);
+  const waiting = pendingChanges(bridges, networks, now).filter(p => p.state === 'Waiting');
+  if (waiting.length === 0) {
+    return null;
+  }
+  const first = waiting[0];
+  return (
+    <Alert
+      severity="warning"
+      icon={<Icon icon="mdi:timer-sand" />}
+      action={
+        <Button
+          color="inherit"
+          size="small"
+          onClick={() => history.push(Router.createRouteURL('k4all-network'))}
+        >
+          Network
+        </Button>
+      }
+    >
+      {waiting.length === 1
+        ? `${first.what} ${first.name}: a network change waits for your confirmation`
+        : `${waiting.length} network changes wait for your confirmation`}
+      {first.remainingMs !== undefined && ` (${countdownText(first.remainingMs)} left)`}. Without
+      it, the change is undone.
+    </Alert>
+  );
+}

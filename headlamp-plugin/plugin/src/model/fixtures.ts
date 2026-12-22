@@ -7,12 +7,23 @@
  */
 
 import {
+  AttachmentDefinitionObject,
+  ClusterNetworkObject,
+  FirewallRuleObject,
+  NetworkBridgeObject,
+  NetworkTestObject,
+  NmstatePolicyObject,
+  NodeNetworkStateObject,
+} from './networkTypes';
+import {
   CephClusterLike,
   ClusterConfigObject,
   ClusterUpgradeObject,
   Finding,
   KubeVirtLike,
   NFSClass,
+  NodeConfigObject,
+  NodeInterface,
   NodeLike,
   ObjectRef,
   ReleaseInfo,
@@ -1295,4 +1306,675 @@ export function clusterConfigVelero(
     };
   }
   return cc;
+}
+
+// ------------------------------------------------------------ node network
+
+const K4ALL_API = 'k4all.magesgate.com/v1alpha1';
+
+/** An up 10 Gb/s NIC of the network fixtures. */
+export function nic(name: string, extra: Partial<NodeInterface> = {}): NodeInterface {
+  return { name, type: 'ethernet', state: 'up', mtu: 1500, speedMbps: 10000, ...extra };
+}
+
+export function networkNodeConfig(
+  nodeName: string,
+  nodeType: string,
+  interfaces: NodeInterface[],
+  network: Partial<NonNullable<NonNullable<NodeConfigObject['status']>['network']>> = {},
+  firewall?: NonNullable<NodeConfigObject['status']>['firewall']
+): NodeConfigObject {
+  return {
+    metadata: { name: nodeName, resourceVersion: '1' },
+    status: {
+      nodeName,
+      nodeType,
+      network: {
+        interfaces,
+        dnsServers: ['192.168.1.1'],
+        observedAt: '2026-12-19T10:00:00Z',
+        ...network,
+      },
+      ...(firewall ? { firewall } : {}),
+    },
+  };
+}
+
+export interface NetworkFixture {
+  nodes: NodeLike[];
+  nodeConfigs: NodeConfigObject[];
+  bridges: NetworkBridgeObject[];
+  networks: ClusterNetworkObject[];
+  tests: NetworkTestObject[];
+  firewallRules: FirewallRuleObject[];
+}
+
+/**
+ * The smallest cluster: one node with one NIC that carries its address, no
+ * bridge, nothing configured, firewalld not running (the lab VM).
+ */
+export function networkSingleNode(): NetworkFixture {
+  return {
+    nodes: [node('k4all-1', {}, '192.168.6.200')],
+    nodeConfigs: [
+      networkNodeConfig(
+        'k4all-1',
+        'bootstrap',
+        [
+          nic('ens18', {
+            mac: 'BC:24:11:00:00:01',
+            addresses: ['192.168.6.200/24'],
+            dhcp: true,
+            management: true,
+          }),
+        ],
+        { defaultRouteInterface: 'ens18', defaultGateway: '192.168.6.1' },
+        { running: false }
+      ),
+    ],
+    bridges: [],
+    networks: [],
+    tests: [],
+    firewallRules: [],
+  };
+}
+
+function labInterfaces(n: number, opts: { eno4Up?: boolean } = {}): NodeInterface[] {
+  const mac = (i: number) => `3C:EC:EF:00:0${n}:0${i}`;
+  const sw = (port: number) => ({
+    neighbor: { systemName: 'sw-core-1', portID: `Te1/0/${(n - 1) * 4 + port}` },
+  });
+  return [
+    {
+      name: 'br-data',
+      type: 'ovs-bridge',
+      state: 'up',
+      mtu: 9000,
+      bridge: 'br-data',
+      ports: ['bond-br-data', 'storage', 'migration'],
+    },
+    {
+      name: 'bond-br-data',
+      type: 'bond',
+      state: 'up',
+      mtu: 9000,
+      bondMode: '802.3ad',
+      controller: 'br-data',
+      bridge: 'br-data',
+      ports: ['eno2', 'eno3'],
+    },
+    {
+      name: 'br-mgmt',
+      type: 'ovs-bridge',
+      state: 'up',
+      mtu: 1500,
+      bridge: 'br-mgmt',
+      ports: ['br-mgmt', 'eno1'],
+    },
+    {
+      name: 'br-mgmt',
+      type: 'ovs-interface',
+      state: 'up',
+      mtu: 1500,
+      mac: mac(1),
+      addresses: [`192.168.1.1${n}/24`],
+      controller: 'br-mgmt',
+      bridge: 'br-mgmt',
+      management: true,
+    },
+    nic('eno1', {
+      mac: mac(1),
+      speedMbps: 1000,
+      controller: 'br-mgmt',
+      bridge: 'br-mgmt',
+      ...sw(1),
+    }),
+    nic('eno2', {
+      mac: mac(2),
+      mtu: 9000,
+      controller: 'bond-br-data',
+      bridge: 'br-data',
+      ...sw(2),
+    }),
+    nic('eno3', {
+      mac: mac(3),
+      mtu: 9000,
+      controller: 'bond-br-data',
+      bridge: 'br-data',
+      ...sw(3),
+    }),
+    opts.eno4Up === false
+      ? nic('eno4', { mac: mac(4), state: 'down', speedMbps: 0 })
+      : nic('eno4', { mac: mac(4), ...sw(4) }),
+    {
+      name: 'storage',
+      type: 'ovs-interface',
+      state: 'up',
+      mtu: 9000,
+      addresses: [`192.168.20.1${n}/24`],
+      controller: 'br-data',
+      vlan: 20,
+      network: 'storage',
+    },
+  ];
+}
+
+/**
+ * Three nodes with four NICs each: eno1 under br-mgmt, the bridge of the main interface
+ * (it carries the node's main address), eno2 + eno3 bonded (LACP) under
+ * br-data, eno4 free (no link on node-3). On br-data: storage (VLAN 20,
+ * node addresses), workloads (VLAN 30, a workload network that VMs and pods
+ * attach to; its last change waits for a confirmation) and migration (VLAN
+ * 40), whose rollout failed on node-2 and never reached node-3. firewalld
+ * runs on the three nodes. node-1 and node-2 are in rack a, node-3 in rack
+ * b; node-3's hostname label is node-3.lab, not its name.
+ */
+export function networkLab(): NetworkFixture {
+  const names = ['node-1', 'node-2', 'node-3'];
+  const types = ['bootstrap', 'control', 'worker'];
+  const firewall = (n: number) => ({
+    running: true,
+    defaultZone: 'public',
+    appliedHash: '9f2c41',
+    observedAt: '2026-12-19T10:00:00Z',
+    zones: [
+      {
+        name: 'public',
+        interfaces: ['br-mgmt', 'storage'],
+        services: ['ssh', 'dhcpv6-client'],
+        ports: ['6443/tcp', '10250/tcp'],
+      },
+    ],
+    k4allPorts:
+      n === 3
+        ? ['2049/tcp from 192.168.20.0/24']
+        : ['2049/tcp from 192.168.20.0/24', '3300/tcp', '6789/tcp'],
+  });
+  return {
+    nodes: names.map((name, i) =>
+      node(
+        name,
+        {
+          labels: {
+            ...(i === 2
+              ? { 'node-role.kubernetes.io/worker': '' }
+              : { 'node-role.kubernetes.io/control-plane': '' }),
+            'kubernetes.io/hostname': i === 2 ? 'node-3.lab' : name,
+            rack: i === 2 ? 'b' : 'a',
+          },
+        },
+        `192.168.1.1${i + 1}`
+      )
+    ),
+    nodeConfigs: names.map((name, i) =>
+      networkNodeConfig(
+        name,
+        types[i],
+        labInterfaces(i + 1, { eno4Up: i !== 2 }),
+        { defaultRouteInterface: 'br-mgmt', defaultGateway: '192.168.1.1' },
+        firewall(i + 1)
+      )
+    ),
+    bridges: [
+      {
+        apiVersion: K4ALL_API,
+        kind: 'NetworkBridge',
+        metadata: {
+          name: 'br-mgmt',
+          generation: 1,
+          resourceVersion: '900',
+          annotations: {
+            'network.k4all.magesgate.com/confirmed-generation': '1',
+            'network.k4all.magesgate.com/last-confirmed-spec': '{"uplink":{"defaultRoute":true}}',
+          },
+        },
+        spec: { description: 'Management', uplink: { defaultRoute: true } },
+        status: {
+          observedGeneration: 1,
+          phase: 'Ready',
+          nodes: names.map(name => ({
+            name,
+            phase: 'Ready',
+            uplink: ['eno1'],
+            carriesNodeAddress: true,
+          })),
+          confirmation: { generation: 1, state: 'Confirmed' },
+        },
+      },
+      {
+        apiVersion: K4ALL_API,
+        kind: 'NetworkBridge',
+        metadata: { name: 'br-data', generation: 2, resourceVersion: '901' },
+        spec: {
+          description: 'Storage, VM and pod traffic',
+          uplink: { interfaces: ['eno2', 'eno3'], bond: { mode: '802.3ad' } },
+          mtu: 9000,
+        },
+        status: {
+          observedGeneration: 2,
+          phase: 'Ready',
+          nodes: names.map(name => ({
+            name,
+            phase: 'Ready',
+            uplink: ['eno2', 'eno3'],
+            bond: 'bond-br-data',
+          })),
+        },
+      },
+    ],
+    networks: [
+      {
+        apiVersion: K4ALL_API,
+        kind: 'ClusterNetwork',
+        metadata: { name: 'storage', generation: 1, resourceVersion: '910' },
+        spec: {
+          bridge: 'br-data',
+          vlan: 20,
+          mtu: 9000,
+          roles: ['storage'],
+          cidr: '192.168.20.0/24',
+          gateway: '192.168.20.1',
+          nodeAccess: {
+            mode: 'Static',
+            addresses: names.map((n, i) => ({ node: n, address: `192.168.20.1${i + 1}/24` })),
+          },
+        },
+        status: {
+          observedGeneration: 1,
+          phase: 'Ready',
+          interfaceName: 'storage',
+          nodes: names.map((name, i) => ({
+            name,
+            phase: 'Ready',
+            address: `192.168.20.1${i + 1}/24`,
+          })),
+        },
+      },
+      {
+        apiVersion: K4ALL_API,
+        kind: 'ClusterNetwork',
+        metadata: {
+          name: 'workloads',
+          generation: 3,
+          resourceVersion: '911',
+          annotations: {
+            'network.k4all.magesgate.com/confirm-timeout': '2m',
+            'network.k4all.magesgate.com/last-confirmed-spec':
+              '{"bridge":"br-data","vlan":31,"roles":["workload"],"workloadAccess":{"enabled":true}}',
+          },
+        },
+        spec: {
+          bridge: 'br-data',
+          vlan: 30,
+          roles: ['workload'],
+          cidr: '192.168.30.0/24',
+          workloadAccess: { enabled: true },
+        },
+        status: {
+          observedGeneration: 3,
+          phase: 'Ready',
+          nodes: names.map(name => ({ name, phase: 'Ready' })),
+          attachments: [{ namespace: 'default', name: 'workloads' }],
+          confirmation: {
+            generation: 3,
+            state: 'Waiting',
+            deadline: '2026-12-19T10:02:00Z',
+            message: 'The change is on the nodes: confirm it, or it is undone.',
+          },
+        },
+      },
+      {
+        apiVersion: K4ALL_API,
+        kind: 'ClusterNetwork',
+        metadata: { name: 'migration', generation: 1, resourceVersion: '912' },
+        spec: {
+          bridge: 'br-data',
+          vlan: 40,
+          roles: ['migration'],
+          cidr: '192.168.40.0/24',
+          nodeAccess: {
+            mode: 'Static',
+            addresses: names.map((n, i) => ({ node: n, address: `192.168.40.1${i + 1}/24` })),
+          },
+        },
+        status: {
+          observedGeneration: 1,
+          phase: 'Failed',
+          message: 'node-2 failed: the rollout stopped, node-3 was not touched',
+          interfaceName: 'migration',
+          nodes: [
+            { name: 'node-1', phase: 'Ready', address: '192.168.40.11/24' },
+            {
+              name: 'node-2',
+              phase: 'Failed',
+              message:
+                'nmstate rolled the node back: failed to verify the state, the API server did not answer',
+            },
+            { name: 'node-3', phase: 'Pending' },
+          ],
+        },
+      },
+    ],
+    tests: [
+      {
+        apiVersion: K4ALL_API,
+        kind: 'NetworkTest',
+        metadata: {
+          name: 'test-storage-x7k2p',
+          creationTimestamp: '2026-12-19T09:50:00Z',
+          resourceVersion: '920',
+        },
+        spec: { network: 'storage', targets: ['192.168.20.1'], mtu: 9000 },
+        status: {
+          phase: 'Failed',
+          message:
+            '2 of 3 nodes reach each other on storage; node-3 does not pass MTU 9000 to node-1',
+          startTime: '2026-12-19T09:50:01Z',
+          completionTime: '2026-12-19T09:50:14Z',
+          nodes: names.map((name, i) => ({
+            name,
+            interface: 'storage',
+            address: `192.168.20.1${i + 1}`,
+          })),
+          results: [
+            ...names.flatMap((from, i) =>
+              names
+                .filter(to => to !== from)
+                .map(to => ({
+                  from,
+                  to,
+                  kind: 'node',
+                  address: `192.168.20.1${names.indexOf(to) + 1}`,
+                  reachable: true,
+                  lossPercent: 0,
+                  rtt: `0.${3 + i}1 ms`,
+                  mtuOK: !(from === 'node-3' && to === 'node-1'),
+                  mac: `3C:EC:EF:00:0${names.indexOf(to) + 1}:02`,
+                }))
+            ),
+            ...names.map(from => ({
+              from,
+              to: '192.168.20.1',
+              kind: 'target',
+              address: '192.168.20.1',
+              reachable: from !== 'node-2',
+              lossPercent: from === 'node-2' ? 100 : 0,
+              ...(from === 'node-2' ? { message: 'no answer' } : { rtt: '0.62 ms', mtuOK: true }),
+            })),
+          ],
+        },
+      },
+      {
+        apiVersion: K4ALL_API,
+        kind: 'NetworkTest',
+        metadata: {
+          name: 'probe-br-data-vlan50-q9m4t',
+          creationTimestamp: '2026-12-19T09:58:00Z',
+          resourceVersion: '921',
+        },
+        spec: { probe: { bridge: 'br-data', vlan: 50 }, nodes: ['node-1', 'node-2'] },
+        status: {
+          phase: 'Running',
+          startTime: '2026-12-19T09:58:01Z',
+          nodes: [
+            { name: 'node-1', interface: 'k4t50a', address: '169.254.77.1' },
+            { name: 'node-2', interface: 'k4t50a', address: '169.254.77.2' },
+          ],
+          results: [
+            {
+              from: 'node-1',
+              to: 'node-2',
+              kind: 'node',
+              address: '169.254.77.2',
+              reachable: true,
+              lossPercent: 0,
+              rtt: '0.38 ms',
+            },
+          ],
+        },
+      },
+    ],
+    firewallRules: [
+      {
+        apiVersion: K4ALL_API,
+        kind: 'FirewallRule',
+        metadata: { name: 'nfs', generation: 1, resourceVersion: '930' },
+        spec: {
+          description: 'NFS exports of the nodes',
+          ports: [{ port: 2049, protocol: 'TCP' }],
+          network: 'storage',
+        },
+        status: {
+          observedGeneration: 1,
+          phase: 'Ready',
+          nodes: names.map(name => ({ name, phase: 'Ready' })),
+        },
+      },
+      {
+        apiVersion: K4ALL_API,
+        kind: 'FirewallRule',
+        metadata: {
+          name: 'cairn-ceph-mon',
+          generation: 1,
+          resourceVersion: '931',
+          labels: { 'app.kubernetes.io/managed-by': 'cairn' },
+        },
+        spec: {
+          description: 'Ceph monitors on the host network',
+          nodeSelector: { matchLabels: { 'node-role.kubernetes.io/control-plane': '' } },
+          ports: [
+            { port: 3300, protocol: 'TCP' },
+            { port: 6789, protocol: 'TCP' },
+          ],
+        },
+        status: {
+          observedGeneration: 1,
+          phase: 'Ready',
+          nodes: [
+            { name: 'node-1', phase: 'Ready' },
+            { name: 'node-2', phase: 'Ready' },
+            { name: 'node-3', phase: 'Skipped' },
+          ],
+        },
+      },
+    ],
+  };
+}
+
+/**
+ * A NodeNetworkState as nmstate writes it, for a node where the legacy
+ * bridge of features.ovsBridge took ens18, with a free ens19 and a CNI's
+ * interfaces: cni is "calico" or "cilium".
+ */
+export function nodeNetworkState(
+  name = 'k4all-1',
+  cni: 'calico' | 'cilium' = 'calico'
+): NodeNetworkStateObject {
+  const cniInterfaces =
+    cni === 'calico'
+      ? [
+          { name: 'cali3a1f0b2c4d5', type: 'veth', state: 'up' },
+          { name: 'vxlan.calico', type: 'vxlan', state: 'up' },
+          { name: 'tunl0', type: 'ip-tunnel', state: 'down' },
+        ]
+      : [
+          { name: 'cilium_host', type: 'veth', state: 'up' },
+          { name: 'cilium_net', type: 'veth', state: 'up' },
+          { name: 'cilium_vxlan', type: 'vxlan', state: 'up' },
+          { name: 'lxc1a2b3c4d5e6f', type: 'veth', state: 'up' },
+          { name: 'lxc_health', type: 'ethernet', state: 'up' },
+        ];
+  return {
+    metadata: { name, resourceVersion: '77' },
+    status: {
+      lastSuccessfulUpdateTime: '2026-12-19T10:00:00Z',
+      currentState: {
+        interfaces: [
+          { name: 'lo', type: 'loopback', state: 'up' },
+          {
+            name: 'ens18',
+            type: 'ethernet',
+            state: 'up',
+            'mac-address': 'BC:24:11:00:00:01',
+            mtu: 1500,
+            controller: 'ovs-bridge',
+            ethernet: { speed: 10000 },
+            ipv4: { enabled: false },
+            lldp: {
+              enabled: true,
+              neighbors: [
+                [
+                  { type: 5, 'system-name': 'sw-lab' },
+                  { type: 2, 'port-id': 'ge-0/0/7' },
+                  {
+                    type: 127,
+                    'ieee-802-1-vlans': [
+                      { name: 'lab', vid: 6 },
+                      { name: 'workloads', vid: 30 },
+                    ],
+                  },
+                ],
+              ],
+            },
+          },
+          {
+            name: 'ens19',
+            type: 'ethernet',
+            state: 'down',
+            'mac-address': 'BC:24:11:00:00:02',
+            mtu: 1500,
+            ethernet: { speed: -1 },
+            ipv4: { enabled: false },
+          },
+          {
+            name: 'ovs-bridge',
+            type: 'ovs-bridge',
+            state: 'up',
+            bridge: { port: [{ name: 'ens18' }, { name: 'ovs-bridge' }] },
+          },
+          {
+            name: 'ovs-bridge',
+            type: 'ovs-interface',
+            state: 'up',
+            'mac-address': 'BC:24:11:00:00:01',
+            mtu: 1500,
+            ipv4: {
+              enabled: true,
+              dhcp: true,
+              address: [{ ip: '192.168.6.200', 'prefix-length': 24 }],
+            },
+            ipv6: {
+              enabled: true,
+              address: [{ ip: 'fe80::be24:11ff:fe00:1', 'prefix-length': 64 }],
+            },
+          },
+          { name: 'ovs-system', type: 'ovs-interface', state: 'down' },
+          ...cniInterfaces,
+        ],
+        routes: {
+          running: [
+            { destination: '10.100.0.0/26', 'next-hop-interface': 'vxlan.calico' },
+            {
+              destination: '0.0.0.0/0',
+              'next-hop-interface': 'ovs-bridge',
+              'next-hop-address': '192.168.6.1',
+            },
+          ],
+        },
+        'dns-resolver': { running: { server: ['192.168.6.1'] } },
+      },
+    },
+  };
+}
+
+/** The NNCP k4all makes for a node, a foreign one, and their enactments. */
+export function nmstatePolicies(): {
+  policies: NmstatePolicyObject[];
+  enactments: NmstatePolicyObject[];
+} {
+  const available = { type: 'Available', status: 'True', reason: 'SuccessfullyConfigured' };
+  return {
+    policies: [
+      {
+        apiVersion: 'nmstate.io/v1',
+        kind: 'NodeNetworkConfigurationPolicy',
+        metadata: {
+          name: 'k4all-network-node-1',
+          labels: { 'network.k4all.magesgate.com/managed': 'true' },
+        },
+        spec: {
+          nodeSelector: { 'kubernetes.io/hostname': 'node-1' },
+          desiredState: { interfaces: [{ name: 'br-data', type: 'ovs-bridge', state: 'up' }] },
+        },
+        status: { conditions: [available] },
+      },
+      {
+        apiVersion: 'nmstate.io/v1',
+        kind: 'NodeNetworkConfigurationPolicy',
+        metadata: { name: 'lab-dummy' },
+        spec: { desiredState: { interfaces: [{ name: 'dummy0', type: 'dummy', state: 'up' }] } },
+        status: {
+          conditions: [
+            {
+              type: 'Degraded',
+              status: 'True',
+              reason: 'FailedToConfigure',
+              message: '1/3 nodes failed to configure',
+            },
+          ],
+        },
+      },
+    ],
+    enactments: [
+      {
+        apiVersion: 'nmstate.io/v1beta1',
+        kind: 'NodeNetworkConfigurationEnactment',
+        metadata: {
+          name: 'node-1.k4all-network-node-1',
+          labels: { 'nmstate.io/policy': 'k4all-network-node-1', 'nmstate.io/node': 'node-1' },
+        },
+        status: { conditions: [available] },
+      },
+      {
+        apiVersion: 'nmstate.io/v1beta1',
+        kind: 'NodeNetworkConfigurationEnactment',
+        metadata: {
+          name: 'node-2.lab-dummy',
+          labels: { 'nmstate.io/policy': 'lab-dummy', 'nmstate.io/node': 'node-2' },
+        },
+        status: {
+          conditions: [
+            {
+              type: 'Failing',
+              status: 'True',
+              reason: 'FailedToConfigure',
+              message: 'error reconciling NodeNetworkConfigurationPolicy: rolling back',
+            },
+          ],
+        },
+      },
+    ],
+  };
+}
+
+export function attachmentDefinitions(): AttachmentDefinitionObject[] {
+  return [
+    {
+      apiVersion: 'k8s.cni.cncf.io/v1',
+      kind: 'NetworkAttachmentDefinition',
+      metadata: {
+        name: 'workloads',
+        namespace: 'default',
+        labels: { 'network.k4all.magesgate.com/managed': 'true' },
+        annotations: { 'k8s.v1.cni.cncf.io/resourceName': 'ovs-cni.network.kubevirt.io/br-data' },
+      },
+      spec: { config: '{"cniVersion":"0.4.0","type":"ovs","bridge":"br-data","vlan":30}' },
+    },
+    {
+      apiVersion: 'k8s.cni.cncf.io/v1',
+      kind: 'NetworkAttachmentDefinition',
+      metadata: { name: 'legacy-net', namespace: 'tenant-a' },
+      spec: { config: '{"cniVersion":"0.4.0","type":"ovs","bridge":"ovs-bridge"}' },
+    },
+  ];
 }
