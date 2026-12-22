@@ -10,6 +10,7 @@ import {
   bridgeRows,
   buildInventory,
   carriesManagement,
+  confirmStateOf,
   countdownText,
   inventoryFromNodeConfigs,
   inventoryFromNodeNetworkState,
@@ -180,12 +181,12 @@ describe('phases', () => {
     const lab = networkLab();
     const net = lab.networks.find(n => n.metadata.name === 'workloads')!;
     expect(awaitsConfirmation(net)).toBe(true);
-    const waiting = phaseView('Ready', awaitsConfirmation(net));
+    const waiting = phaseView('Ready', confirmStateOf(net));
     expect(waiting.state).toBe('waiting');
     expect(waiting.label).toBe('Waiting for confirmation');
     net.status!.confirmation!.state = 'Confirmed';
-    expect(phaseView('Ready', awaitsConfirmation(net)).state).toBe('up');
-    expect(phaseView('Failed', true).state).toBe('failed');
+    expect(phaseView('Ready', confirmStateOf(net)).state).toBe('up');
+    expect(phaseView('Failed', 'waiting').state).toBe('failed');
   });
 
   it('counts a rollout and keeps the failure messages', () => {
@@ -260,7 +261,7 @@ describe('pending confirmations', () => {
     expect(p.remainingMs).toBeUndefined();
     expect(p.rollout).toMatchObject({ ready: 1, total: 3, applying: ['node-2'] });
     expect(awaitsConfirmation(net)).toBe(false);
-    expect(phaseView('Ready', awaitsConfirmation(net)).state).toBe('up');
+    expect(phaseView('Ready', confirmStateOf(net)).state).toBe('up');
   });
 
   it('does not offer to keep a generation the waiting status is not about', () => {
@@ -281,6 +282,45 @@ describe('pending confirmations', () => {
     bridge.status = { ...bridge.status, phase: 'Applying' };
     const pending = pendingChanges([bridge], [], NOW);
     expect(pending[0]).toMatchObject({ name: 'br-data', state: 'Applying', neverConfirmed: true });
+  });
+
+  it('follows a revert until every node has the last confirmed configuration', () => {
+    // network_confirm.go: Reverting from the spec put back until the nodes have it.
+    const lab = networkLab();
+    const net = lab.networks.find(n => n.metadata.name === 'workloads')!;
+    net.metadata.generation = 4;
+    delete net.metadata.annotations!['network.k4all.magesgate.com/confirm-timeout'];
+    net.status = {
+      ...net.status,
+      phase: 'Applying',
+      nodes: [
+        { name: 'node-1', phase: 'Ready' },
+        { name: 'node-2', phase: 'Applying' },
+      ],
+      confirmation: {
+        generation: 3,
+        state: 'Reverting',
+        message:
+          'the change (generation 3) was not confirmed within 2m0s: the spec was put back as last confirmed; not on every node yet: node-2 Applying',
+      },
+    };
+    const [p] = pendingChanges([], [net], NOW);
+    expect(p).toMatchObject({ name: 'workloads', state: 'Reverting' });
+    expect(p.message).toMatch(/not on every node yet: node-2 Applying$/);
+    expect(p.rollout).toMatchObject({ ready: 1, total: 2, applying: ['node-2'] });
+    // In progress where the object is drawn, not on a node that has it back.
+    expect(confirmStateOf(net)).toBe('reverting');
+    expect(phaseView('Applying', confirmStateOf(net))).toMatchObject({
+      state: 'reverting',
+      label: 'Being undone',
+      busy: true,
+    });
+    expect(confirmStateOf(net, { phase: 'Ready' })).toBeUndefined();
+    expect(phaseView('Failed', confirmStateOf(net)).state).toBe('failed');
+    // Reverted: done, nothing to show.
+    net.status.confirmation!.state = 'Reverted';
+    expect(pendingChanges([], [net], NOW)).toEqual([]);
+    expect(confirmStateOf(net)).toBeUndefined();
   });
 
   it('puts the most urgent first', () => {

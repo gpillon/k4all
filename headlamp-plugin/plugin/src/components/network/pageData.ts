@@ -99,7 +99,8 @@ export function isBusy(
     o.status?.phase === 'Applying' ||
     o.status?.phase === 'Pending' ||
     o.status?.phase === undefined ||
-    o.status?.confirmation?.state === 'Waiting';
+    o.status?.confirmation?.state === 'Waiting' ||
+    o.status?.confirmation?.state === 'Reverting';
   return (
     bridges.some(moving) ||
     networks.some(moving) ||

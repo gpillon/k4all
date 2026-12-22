@@ -354,6 +354,28 @@ describe('keep the change or it is undone', () => {
     expect(screen.getByRole('timer')).toBeTruthy();
   });
 
+  it("says a change is being undone, with the operator's message, and offers nothing", () => {
+    const fx = networkLab();
+    const net = fx.networks.find(n => n.metadata.name === 'workloads')!;
+    net.metadata.generation = 4;
+    // The timeout went with the revert; the last confirmed spec stays.
+    delete net.metadata.annotations![CONFIRM_TIMEOUT_ANNOTATION];
+    net.status!.confirmation = {
+      generation: 3,
+      state: 'Reverting',
+      message:
+        'the change (generation 3) was not confirmed within 2m0s: the spec was put back as last confirmed; not on every node yet: node-2 Applying',
+    };
+    render(
+      <ConfirmBanner bridges={[]} networks={[net]} canEdit onDone={() => undefined} now={NOW} />
+    );
+    expect(screen.getByText(/Network workloads: the change is being undone/)).toBeTruthy();
+    expect(screen.getByText(/not on every node yet: node-2 Applying/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Keep the change' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Undo now' })).toBeNull();
+    expect(screen.queryByRole('timer')).toBeNull();
+  });
+
   it('says a change is on its way before the timer starts', () => {
     const fx = networkLab();
     const storage = fx.networks.find(n => n.metadata.name === 'storage')!;

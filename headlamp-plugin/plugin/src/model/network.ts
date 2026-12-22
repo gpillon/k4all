@@ -354,6 +354,7 @@ export type ElementState =
   | 'rolledBack'
   | 'adopted'
   | 'waiting'
+  | 'reverting'
   | 'pending'
   | 'skipped'
   | 'free';
@@ -374,6 +375,7 @@ const PHASE_VIEW: Record<ElementState, Omit<PhaseView, 'state'>> = {
   rolledBack: { label: 'Rolled back', tone: 'warning', icon: 'mdi:undo-variant' },
   adopted: { label: 'Adopted', tone: 'neutral', icon: 'mdi:link-variant' },
   waiting: { label: 'Waiting for confirmation', tone: 'warning', icon: 'mdi:timer-sand' },
+  reverting: { label: 'Being undone', tone: 'warning', icon: 'mdi:undo-variant', busy: true },
   pending: { label: 'Pending', tone: 'neutral', icon: 'mdi:timer-outline' },
   skipped: { label: 'Not on this node', tone: 'neutral', icon: 'mdi:minus' },
   free: { label: 'Free', tone: 'neutral', icon: 'mdi:plus-circle-outline' },
@@ -385,16 +387,23 @@ export function phaseViewOf(state: ElementState, label?: string): PhaseView {
 }
 
 /**
- * How a bridge's or a network's phase reads, cluster-wide or on one node. A
- * change that waits for its confirmation (awaitsConfirmation) says so while
- * the phase is Ready.
+ * How a bridge's or a network's phase reads, cluster-wide or on one node,
+ * with where its confirmation is (confirmStateOf): a change that waits for
+ * it says so while the phase is Ready; one being undone says so until it
+ * fails or is done.
  */
-export function phaseView(phase: string | undefined, waiting = false): PhaseView {
+export function phaseView(phase: string | undefined, confirm?: ConfirmState): PhaseView {
+  const waiting = confirm === 'waiting';
   switch (phase) {
     case 'Failed':
       return phaseViewOf('failed');
     case 'RolledBack':
       return phaseViewOf('rolledBack');
+  }
+  if (confirm === 'reverting') {
+    return phaseViewOf('reverting');
+  }
+  switch (phase) {
     case 'Applying':
       return phaseViewOf('applying');
     case 'Adopted':
@@ -460,15 +469,16 @@ export interface PendingChange {
   /**
    * Waiting: on the nodes, confirm before the deadline or it is undone.
    * Applying: still rolling out; the timer has not started, and there is
-   * nothing to keep yet.
+   * nothing to keep yet. Reverting: nobody kept it, and it is being undone
+   * on the nodes; nothing to answer.
    */
-  state: 'Waiting' | 'Applying';
+  state: 'Waiting' | 'Applying' | 'Reverting';
   /** The generation to confirm. */
   generation?: number;
   deadline?: string;
   /** ms left; only while Waiting. Never negative. */
   remainingMs?: number;
-  /** Applying: where the rollout is, from the per-node statuses. */
+  /** Applying, Reverting: where the rollout is, from the per-node statuses. */
   rollout?: Rollout;
   /** The object was never confirmed: undoing it deletes it. */
   neverConfirmed: boolean;
@@ -496,6 +506,27 @@ function deadlineOf(obj: Confirmable): number | null {
   return Number.isNaN(at) ? null : at;
 }
 
+/** Where a change's confirmation is, when it is more than its phase says. */
+export type ConfirmState = 'waiting' | 'reverting';
+
+/**
+ * waiting: the change waits for "Keep the change" (awaitsConfirmation).
+ * reverting: nobody kept it, the operator put the last confirmed spec back
+ * (or deletes an object never confirmed), and the nodes do not all have it
+ * yet. On one node (node, its status), a node that has it again is not
+ * reverting.
+ */
+export function confirmStateOf(
+  obj: Confirmable,
+  node?: { phase?: string }
+): ConfirmState | undefined {
+  if (awaitsConfirmation(obj)) {
+    return 'waiting';
+  }
+  const back = node?.phase === 'Ready' || node?.phase === 'Adopted';
+  return obj.status?.confirmation?.state === 'Reverting' && !back ? 'reverting' : undefined;
+}
+
 /**
  * The change of a bridge or a network waits for "Keep the change": the
  * operator's confirmation is about the object's current generation, waits,
@@ -521,6 +552,15 @@ function pendingOf(
     phase: obj.status?.phase,
     neverConfirmed: !obj.metadata.annotations?.[LAST_CONFIRMED_SPEC_ANNOTATION],
   };
+  if (confirmation?.state === 'Reverting') {
+    return {
+      ...base,
+      state: 'Reverting',
+      generation: confirmation.generation,
+      rollout: rolloutOf(obj.status?.nodes),
+      message: confirmation.message,
+    };
+  }
   const at = deadlineOf(obj);
   if (at !== null) {
     return {
@@ -788,7 +828,7 @@ export function bridgeRows(
           ? undefined
           : whereText(b.spec?.nodeSelector, nodeInfos),
         networks: networksOn(name),
-        view: phaseView(b.status?.phase, awaitsConfirmation(b)),
+        view: phaseView(b.status?.phase, confirmStateOf(b)),
         rollout: rolloutOf(statusNodes),
         message: b.status?.message,
       };
@@ -903,7 +943,7 @@ export function networkRows(networks: ClusterNetworkObject[]): NetworkRow[] {
         nodeAccess: !access ? 'none' : access.mode === 'DHCP' ? `DHCP · ${count}` : count,
         attachments: attachmentNames(n),
         workloadAccess: n.spec?.workloadAccess?.enabled === true,
-        view: phaseView(n.status?.phase, awaitsConfirmation(n)),
+        view: phaseView(n.status?.phase, confirmStateOf(n)),
         rollout,
         message: n.status?.message,
       };

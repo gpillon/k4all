@@ -120,7 +120,13 @@ export interface NetworkBridgeSpec {
 
 export interface NetworkConfirmation {
   generation: number;
-  state: 'Waiting' | 'Confirmed' | 'Reverted' | string;
+  /**
+   * Waiting (confirm before the deadline), Confirmed, Reverting (the spec
+   * was put back as last confirmed, and the nodes are being taken back:
+   * the message says which are not there yet) or Reverted (the nodes have
+   * the last confirmed configuration again).
+   */
+  state: 'Waiting' | 'Confirmed' | 'Reverting' | 'Reverted' | string;
   deadline?: string;
   message?: string;
 }

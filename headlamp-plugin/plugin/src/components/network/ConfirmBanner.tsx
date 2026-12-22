@@ -53,6 +53,9 @@ function ChangeBanner(props: { change: PendingChange; canEdit: boolean; onDone: 
       });
   };
 
+  if (change.state === 'Reverting') {
+    return <RevertingBanner change={change} />;
+  }
   // Rolling out: nothing to keep yet (the timer starts when the change is on
   // the nodes), but it can be undone at once.
   const rollingOut = change.state === 'Applying';
@@ -154,7 +157,45 @@ function ChangeBanner(props: { change: PendingChange; canEdit: boolean; onDone: 
   );
 }
 
-/** The banners of the Network page: one per change that waits or is on its way. */
+/**
+ * A change nobody kept, being undone on the nodes: in progress, nothing to
+ * answer. The operator's message says what was undone and which nodes do
+ * not have the configuration of before yet.
+ */
+function RevertingBanner(props: { change: PendingChange }) {
+  const { change } = props;
+  const subject = `${change.what} ${change.name}`;
+  const rollout = change.rollout;
+  return (
+    <Alert
+      severity="info"
+      icon={<CircularProgress size={18} thickness={5} color="inherit" />}
+      sx={{ alignItems: 'center', '& .MuiAlert-message': { flex: 1, minWidth: 0 } }}
+    >
+      <AlertTitle sx={{ mb: 0.25 }}>
+        {subject}: {change.neverConfirmed ? 'it is being removed' : 'the change is being undone'}
+      </AlertTitle>
+      <Typography variant="body2">
+        Nobody kept it in time.{' '}
+        {change.neverConfirmed
+          ? 'k4all-operator removes it from the nodes, one at a time.'
+          : 'k4all-operator puts the last confirmed settings back on the nodes, one at a time.'}
+      </Typography>
+      {change.message && (
+        <Typography variant="body2" color="text.secondary" sx={{ wordBreak: 'break-word' }}>
+          {change.message}
+        </Typography>
+      )}
+      {rollout && rollout.failed.length > 0 && (
+        <Typography variant="body2" color="error" sx={{ wordBreak: 'break-word' }}>
+          Failed on {rollout.failed.map(f => f.node).join(', ')}
+        </Typography>
+      )}
+    </Alert>
+  );
+}
+
+/** The banners of the Network page: one per change that waits, is on its way, or is being undone. */
 export function ConfirmBanner(props: {
   bridges: NetworkBridgeObject[];
   networks: ClusterNetworkObject[];
