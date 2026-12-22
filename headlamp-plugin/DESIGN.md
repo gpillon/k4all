@@ -887,18 +887,24 @@ spec, the payload), plus:
   annotation `network.k4all.magesgate.com/confirm-timeout` in the same
   request as the spec.
 
-While `status.confirmation.state` is `Waiting`, every tab (and, as one
-line, the Overview) shows a banner with a countdown to
-`status.confirmation.deadline` and two buttons. **Keep the change** is one
-merge patch: `confirmed-generation: "<status.confirmation.generation>"`
-and `confirm-timeout: null`. **Undo now** reads the object and JSON-Patches
-its spec back to the `last-confirmed-spec` annotation, removing the
-timeout (so the operator applies the old spec as confirmed); an object that
-was never confirmed has nothing to go back to and is deleted. Both are
-disabled for a user who may not patch. If the change cut the admin off
-from Headlamp, nobody clicks, and the operator undoes it at the deadline:
-the banner is for the case where the page still works. Before the timer
-starts (the change is on its way to the nodes) the banner says so. Tables
+While `status.confirmation` is `Waiting` for the object's current
+generation and has a `deadline`, every tab (and, as one line, the
+Overview) shows a banner with a countdown to the deadline and two
+buttons. **Keep the change** is one merge patch on one annotation:
+`confirmed-generation: "<status.confirmation.generation>"`; the operator
+then drops the timeout itself (the plugin does not remove it: without a
+timeout the operator confirms whatever generation is current). **Undo
+now** reads the object and JSON-Patches its spec back to the
+`last-confirmed-spec` annotation, removing the timeout (so the operator
+applies the old spec as confirmed); an object that was never confirmed
+has nothing to go back to and is deleted. Both are disabled for a user who
+may not patch. If the change cut the admin off from Headlamp, nobody
+clicks, and the operator undoes it at the deadline: the banner is for the
+case where the page still works. `Waiting` without a deadline means the
+change is still on its way to the nodes (the operator sets the deadline
+once the rollout has ended): the banner says so, with the progress ("1 of
+3 nodes done · now node-2"), **Keep the change** is disabled and **Undo
+now** is offered. Tables
 show the rollout ("2 of 3 nodes done · now node-3") and nmstate's message
 for each node that failed or was rolled back. A node an edit took out of
 the node selector reports Applying with "outside the nodeSelector: being

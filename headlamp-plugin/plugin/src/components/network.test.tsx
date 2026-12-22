@@ -324,6 +324,32 @@ describe('keep the change or it is undone', () => {
     );
     expect(screen.getByText(/Network storage: the change is going to the nodes/)).toBeTruthy();
   });
+
+  it('does not offer to keep a change that waits without a deadline: it is still rolling out', async () => {
+    const fx = networkLab();
+    const net = fx.networks.find(n => n.metadata.name === 'workloads')!;
+    delete net.status!.confirmation!.deadline;
+    net.status!.nodes = [
+      { name: 'node-1', phase: 'Ready' },
+      { name: 'node-2', phase: 'Applying' },
+      { name: 'node-3', phase: 'Pending' },
+    ];
+    render(
+      <ConfirmBanner bridges={[]} networks={[net]} canEdit onDone={() => undefined} now={NOW} />
+    );
+    expect(screen.getByText(/Network workloads: the change is going to the nodes/)).toBeTruthy();
+    expect(screen.queryByText(/The change is on the nodes/)).toBeNull();
+    expect(screen.getByText(/1 of 3 nodes done · now node-2/)).toBeTruthy();
+    expect(screen.queryByRole('timer')).toBeNull();
+    expect(
+      (screen.getByRole('button', { name: 'Keep the change' }) as HTMLButtonElement).disabled
+    ).toBe(true);
+    const undo = screen.getByRole('button', { name: 'Undo now' }) as HTMLButtonElement;
+    expect(undo.disabled).toBe(false);
+    fireEvent.click(undo);
+    expect(api.undoNetworkChange).toHaveBeenCalledWith('clusternetworks', 'workloads');
+    await waitFor(() => expect(snack.enqueueSnackbar).toHaveBeenCalled());
+  });
 });
 
 describe('networks', () => {

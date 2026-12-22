@@ -59,20 +59,21 @@ function ChangeBanner(props: { change: PendingChange; canEdit: boolean; onDone: 
       });
   };
 
-  if (change.state === 'Applying') {
-    return (
-      <Alert severity="info" icon={<CircularProgress size={18} thickness={5} color="inherit" />}>
-        <AlertTitle sx={{ mb: 0 }}>{subject}: the change is going to the nodes</AlertTitle>
-        One node at a time. When it is on the nodes, this page asks you to keep it; the time to
-        answer starts then.
-      </Alert>
-    );
-  }
+  // Rolling out: nothing to keep yet (the timer starts when the change is on
+  // the nodes), but it can be undone at once.
+  const rollingOut = change.state === 'Applying';
+  const rollout = change.rollout;
   const left = change.remainingMs;
   return (
     <Alert
-      severity="warning"
-      icon={<Icon icon="mdi:timer-sand" />}
+      severity={rollingOut ? 'info' : 'warning'}
+      icon={
+        rollingOut ? (
+          <CircularProgress size={18} thickness={5} color="inherit" />
+        ) : (
+          <Icon icon="mdi:timer-sand" />
+        )
+      }
       sx={{ alignItems: 'center', '& .MuiAlert-message': { flex: 1 } }}
     >
       <Stack
@@ -81,21 +82,38 @@ function ChangeBanner(props: { change: PendingChange; canEdit: boolean; onDone: 
         alignItems={{ md: 'center' }}
         justifyContent="space-between"
       >
-        <Box>
-          <AlertTitle sx={{ mb: 0.25 }}>{subject}: keep this change?</AlertTitle>
-          <Typography variant="body2">
-            {change.phase === 'Failed' || change.phase === 'RolledBack'
-              ? 'The change failed on a node. '
-              : 'The change is on the nodes and this page still reaches the cluster. '}
-            {left === undefined
-              ? 'If nobody confirms, k4all-operator undoes it.'
-              : change.neverConfirmed
-              ? 'If nobody confirms in time, k4all-operator deletes it.'
-              : 'If nobody confirms in time, k4all-operator puts the last confirmed settings back.'}
-          </Typography>
-        </Box>
+        {rollingOut ? (
+          <Box>
+            <AlertTitle sx={{ mb: 0.25 }}>{subject}: the change is going to the nodes</AlertTitle>
+            <Typography variant="body2">
+              One node at a time. When it is on the nodes, this page asks you to keep it; the time
+              to answer starts then.
+            </Typography>
+            {rollout && rollout.total > 0 && (
+              <Typography variant="body2" color="text.secondary">
+                {rollout.ready} of {rollout.total} nodes done
+                {rollout.applying.length > 0 ? ` · now ${rollout.applying.join(', ')}` : ''}
+                {rollout.failed.length > 0
+                  ? ` · failed on ${rollout.failed.map(f => f.node).join(', ')}`
+                  : ''}
+              </Typography>
+            )}
+          </Box>
+        ) : (
+          <Box>
+            <AlertTitle sx={{ mb: 0.25 }}>{subject}: keep this change?</AlertTitle>
+            <Typography variant="body2">
+              {change.phase === 'Failed' || change.phase === 'RolledBack'
+                ? 'The change failed on a node. '
+                : 'The change is on the nodes and this page still reaches the cluster. '}
+              {change.neverConfirmed
+                ? 'If nobody confirms in time, k4all-operator deletes it.'
+                : 'If nobody confirms in time, k4all-operator puts the last confirmed settings back.'}
+            </Typography>
+          </Box>
+        )}
         <Stack direction="row" spacing={1.5} alignItems="center" sx={{ flexShrink: 0 }}>
-          {left !== undefined && (
+          {!rollingOut && left !== undefined && (
             <Box
               role="timer"
               aria-label={`${countdownText(left)} left to confirm ${subject}`}
@@ -114,7 +132,9 @@ function ChangeBanner(props: { change: PendingChange; canEdit: boolean; onDone: 
           <Button
             variant="contained"
             color="warning"
-            disabled={!props.canEdit || busy !== null || change.generation === undefined}
+            disabled={
+              rollingOut || !props.canEdit || busy !== null || change.generation === undefined
+            }
             onClick={() => run('keep')}
             startIcon={busy === 'keep' ? <CircularProgress size={16} color="inherit" /> : undefined}
           >

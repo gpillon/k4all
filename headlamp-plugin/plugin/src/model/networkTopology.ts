@@ -8,6 +8,7 @@
 
 import {
   attachmentNames,
+  awaitsConfirmation,
   bridgeCarriesAddress,
   carriesManagement,
   effectiveUplink,
@@ -222,7 +223,7 @@ export function buildNodeTopology(
       i.type === 'linux-bridge'
         ? phaseViewOf('adopted', 'Linux bridge')
         : obj
-        ? phaseView(status?.phase ?? obj.status?.phase, obj.status?.confirmation)
+        ? phaseView(status?.phase ?? obj.status?.phase, awaitsConfirmation(obj))
         : phaseViewOf('adopted', i.name === LEGACY_BRIDGE_NAME ? 'Adopted (legacy)' : 'Adopted');
     elements.push({
       id: `bridge:${i.name}`,
@@ -256,7 +257,7 @@ export function buildNodeTopology(
       continue;
     }
     onNode.add(name);
-    const view = phaseView(status?.phase ?? obj.status?.phase, obj.status?.confirmation);
+    const view = phaseView(status?.phase ?? obj.status?.phase, awaitsConfirmation(obj));
     elements.push({
       id: `bridge:${name}`,
       kind: 'bridge',
@@ -327,7 +328,7 @@ export function buildNodeTopology(
       kind: 'network',
       name,
       detail: [vlanText(net.spec?.vlan), net.spec?.cidr].filter(Boolean).join(' · '),
-      view: phaseView(status?.phase ?? net.status?.phase, net.status?.confirmation),
+      view: phaseView(status?.phase ?? net.status?.phase, awaitsConfirmation(net)),
       network: name,
       bridge,
       managed: true,

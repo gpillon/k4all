@@ -44,7 +44,7 @@ import {
   validateNodeTarget,
 } from './nodeSelection';
 import { escapePointerToken, jsonEqual } from './objects';
-import { diffToOps, JsonPatchOp, precondition } from './patch';
+import { annotationMergePatch, diffToOps, JsonPatchOp, precondition } from './patch';
 import { Issue } from './validation';
 
 const natural = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
@@ -1464,18 +1464,14 @@ export function newNetworkObject<S>(
 }
 
 /**
- * "Keep the change": the generation is confirmed and the timeout goes, in
- * one merge patch.
+ * "Keep the change": the generation is confirmed, in a merge patch on that
+ * one annotation. The operator then drops the timeout itself
+ * (network_confirm.go). The timeout is not removed here: without one the
+ * operator confirms whatever generation is current, which may be a newer
+ * change than the one the user kept.
  */
 export function confirmPatch(generation: number): Record<string, unknown> {
-  return {
-    metadata: {
-      annotations: {
-        [CONFIRMED_GENERATION_ANNOTATION]: String(generation),
-        [CONFIRM_TIMEOUT_ANNOTATION]: null,
-      },
-    },
-  };
+  return annotationMergePatch(CONFIRMED_GENERATION_ANNOTATION, String(generation));
 }
 
 export type UndoPlan =

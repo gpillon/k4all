@@ -822,13 +822,12 @@ describe('confirm or undo', () => {
     ).toEqual({ name: 'br0' });
   });
 
-  it('keeps a change by confirming its generation and dropping the timeout', () => {
+  it('keeps a change by confirming its generation only', () => {
+    // The operator drops the timeout of a confirmed generation itself. Removing
+    // it here would confirm whatever generation is current when it lands.
     expect(confirmPatch(3)).toEqual({
       metadata: {
-        annotations: {
-          'network.k4all.magesgate.com/confirmed-generation': '3',
-          [TIMEOUT]: null,
-        },
+        annotations: { 'network.k4all.magesgate.com/confirmed-generation': '3' },
       },
     });
   });

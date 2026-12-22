@@ -372,13 +372,10 @@ export function phaseViewOf(state: ElementState, label?: string): PhaseView {
 
 /**
  * How a bridge's or a network's phase reads, cluster-wide or on one node. A
- * change that waits for its confirmation says so while the phase is Ready.
+ * change that waits for its confirmation (awaitsConfirmation) says so while
+ * the phase is Ready.
  */
-export function phaseView(
-  phase: string | undefined,
-  confirmation?: NetworkConfirmation | undefined
-): PhaseView {
-  const waiting = confirmation?.state === 'Waiting';
+export function phaseView(phase: string | undefined, waiting = false): PhaseView {
   switch (phase) {
     case 'Failed':
       return phaseViewOf('failed');
@@ -443,17 +440,55 @@ export interface PendingChange {
   /** "Bridge" or "Network". */
   what: string;
   name: string;
-  /** Waiting: confirm or it is undone. Applying: the timer has not started. */
+  /**
+   * Waiting: on the nodes, confirm before the deadline or it is undone.
+   * Applying: still rolling out; the timer has not started, and there is
+   * nothing to keep yet.
+   */
   state: 'Waiting' | 'Applying';
   /** The generation to confirm. */
   generation?: number;
   deadline?: string;
-  /** ms left; undefined without a deadline. Never negative. */
+  /** ms left; only while Waiting. Never negative. */
   remainingMs?: number;
+  /** Applying: where the rollout is, from the per-node statuses. */
+  rollout?: Rollout;
   /** The object was never confirmed: undoing it deletes it. */
   neverConfirmed: boolean;
   message?: string;
   phase?: string;
+}
+
+type Confirmable = {
+  metadata: { generation?: number };
+  status?: { confirmation?: NetworkConfirmation };
+};
+
+/** When the operator undoes the change unless it is kept: the deadline of a confirmation, as ms. */
+function deadlineOf(obj: Confirmable): number | null {
+  const confirmation = obj.status?.confirmation;
+  if (
+    !confirmation ||
+    confirmation.state !== 'Waiting' ||
+    confirmation.generation !== obj.metadata.generation ||
+    !confirmation.deadline
+  ) {
+    return null;
+  }
+  const at = Date.parse(confirmation.deadline);
+  return Number.isNaN(at) ? null : at;
+}
+
+/**
+ * The change of a bridge or a network waits for "Keep the change": the
+ * operator's confirmation is about the object's current generation, waits,
+ * and has a deadline. Without the deadline the change is still on its way
+ * to the nodes (the operator sets it once the rollout has ended,
+ * network_confirm.go): keeping it then would keep a change that may still
+ * cut a node off.
+ */
+export function awaitsConfirmation(obj: Confirmable): boolean {
+  return deadlineOf(obj) !== null;
 }
 
 function pendingOf(
@@ -469,22 +504,28 @@ function pendingOf(
     phase: obj.status?.phase,
     neverConfirmed: !obj.metadata.annotations?.[LAST_CONFIRMED_SPEC_ANNOTATION],
   };
-  if (confirmation?.state === 'Waiting') {
-    const at = confirmation.deadline ? Date.parse(confirmation.deadline) : NaN;
+  const at = deadlineOf(obj);
+  if (at !== null) {
     return {
       ...base,
       state: 'Waiting',
-      generation: confirmation.generation,
-      deadline: confirmation.deadline,
-      remainingMs: Number.isNaN(at) ? undefined : Math.max(0, at - now),
-      message: confirmation.message,
+      generation: confirmation!.generation,
+      deadline: confirmation!.deadline,
+      remainingMs: Math.max(0, at - now),
+      message: confirmation!.message,
     };
   }
-  // The change is on its way to the nodes; its timer starts when it is there.
+  // The change is on its way to the nodes; its timer starts when it is there:
+  // the operator waits without a deadline, or has not seen this generation yet.
   const timeout = obj.metadata.annotations?.[CONFIRM_TIMEOUT_ANNOTATION];
-  const settled = confirmation !== undefined && confirmation.generation === obj.metadata.generation;
-  if (timeout && !settled) {
-    return { ...base, state: 'Applying', generation: obj.metadata.generation };
+  const current = confirmation !== undefined && confirmation.generation === obj.metadata.generation;
+  if ((current && confirmation!.state === 'Waiting') || (timeout && !current)) {
+    return {
+      ...base,
+      state: 'Applying',
+      generation: obj.metadata.generation,
+      rollout: rolloutOf(obj.status?.nodes),
+    };
   }
   return null;
 }
@@ -669,7 +710,7 @@ export function bridgeRows(
           ? undefined
           : whereText(b.spec?.nodeSelector, nodeInfos),
         networks: networksOn(name),
-        view: phaseView(b.status?.phase, b.status?.confirmation),
+        view: phaseView(b.status?.phase, awaitsConfirmation(b)),
         rollout: rolloutOf(statusNodes),
         message: b.status?.message,
       };
@@ -777,7 +818,7 @@ export function networkRows(networks: ClusterNetworkObject[]): NetworkRow[] {
         nodeAccess: !access ? 'none' : access.mode === 'DHCP' ? `DHCP · ${count}` : count,
         attachments: attachmentNames(n),
         workloadAccess: n.spec?.workloadAccess?.enabled === true,
-        view: phaseView(n.status?.phase, n.status?.confirmation),
+        view: phaseView(n.status?.phase, awaitsConfirmation(n)),
         rollout,
         message: n.status?.message,
       };

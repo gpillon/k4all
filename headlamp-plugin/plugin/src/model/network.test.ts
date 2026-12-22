@@ -6,6 +6,7 @@
 
 import { networkLab, networkSingleNode, nodeNetworkState } from './fixtures';
 import {
+  awaitsConfirmation,
   bridgeRows,
   buildInventory,
   carriesManagement,
@@ -174,11 +175,15 @@ describe('phases', () => {
   });
 
   it('says a ready change still waits for its confirmation', () => {
-    const waiting = phaseView('Ready', { generation: 3, state: 'Waiting' });
+    const lab = networkLab();
+    const net = lab.networks.find(n => n.metadata.name === 'workloads')!;
+    expect(awaitsConfirmation(net)).toBe(true);
+    const waiting = phaseView('Ready', awaitsConfirmation(net));
     expect(waiting.state).toBe('waiting');
     expect(waiting.label).toBe('Waiting for confirmation');
-    expect(phaseView('Ready', { generation: 3, state: 'Confirmed' }).state).toBe('up');
-    expect(phaseView('Failed', { generation: 3, state: 'Waiting' }).state).toBe('failed');
+    net.status!.confirmation!.state = 'Confirmed';
+    expect(phaseView('Ready', awaitsConfirmation(net)).state).toBe('up');
+    expect(phaseView('Failed', true).state).toBe('failed');
   });
 
   it('counts a rollout and keeps the failure messages', () => {
@@ -230,15 +235,40 @@ describe('pending confirmations', () => {
     expect(countdownText(pending[0].remainingMs!)).toBe('1:45');
   });
 
-  it('never goes below zero, and reads a waiting change without a deadline', () => {
+  it('never goes below zero', () => {
     const lab = networkLab();
     const late = pendingChanges([], lab.networks, Date.parse('2026-12-19T11:00:00Z'));
     expect(late[0].remainingMs).toBe(0);
     expect(countdownText(0)).toBe('0:00');
     expect(countdownText(7000)).toBe('0:07');
-    const vm = lab.networks.find(n => n.metadata.name === 'workloads')!;
-    delete vm.status!.confirmation!.deadline;
-    expect(pendingChanges([], [vm], NOW)[0].remainingMs).toBeUndefined();
+  });
+
+  it('reads Waiting without a deadline as still rolling out, with the progress', () => {
+    // network_confirm.go: the deadline is set once the change is on the nodes.
+    const lab = networkLab();
+    const net = lab.networks.find(n => n.metadata.name === 'workloads')!;
+    delete net.status!.confirmation!.deadline;
+    net.status!.nodes = [
+      { name: 'node-1', phase: 'Ready' },
+      { name: 'node-2', phase: 'Applying' },
+      { name: 'node-3', phase: 'Pending' },
+    ];
+    const [p] = pendingChanges([], [net], NOW);
+    expect(p).toMatchObject({ name: 'workloads', state: 'Applying', generation: 3 });
+    expect(p.remainingMs).toBeUndefined();
+    expect(p.rollout).toMatchObject({ ready: 1, total: 3, applying: ['node-2'] });
+    expect(awaitsConfirmation(net)).toBe(false);
+    expect(phaseView('Ready', awaitsConfirmation(net)).state).toBe('up');
+  });
+
+  it('does not offer to keep a generation the waiting status is not about', () => {
+    const lab = networkLab();
+    const net = lab.networks.find(n => n.metadata.name === 'workloads')!;
+    // Someone saved generation 4 with a timeout; the status still waits for 3.
+    net.metadata.generation = 4;
+    const [p] = pendingChanges([], [net], NOW);
+    expect(p).toMatchObject({ state: 'Applying', generation: 4 });
+    expect(awaitsConfirmation(net)).toBe(false);
   });
 
   it('shows a change with a timeout that is still on its way to the nodes', () => {
