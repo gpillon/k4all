@@ -635,6 +635,29 @@ describe('bridges', () => {
     expect(rowOf(steps, 'node-1').getByText('Gets the bridge')).toBeTruthy();
   });
 
+  it('lets the nodes be chosen before any node has reported its NICs', async () => {
+    const fx = networkLab();
+    fx.nodeConfigs = [];
+    show(pageData(fx), 'bridges');
+    fireEvent.click(screen.getByRole('button', { name: 'New bridge' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'New bridge' }));
+    expect(dialog.getByText('The nodes have not reported their NICs yet.')).toBeTruthy();
+    fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'br-x' } });
+    fireEvent.click(dialog.getByRole('radio', { name: /^No uplink/ }));
+    fireEvent.click(dialog.getByRole('radio', { name: 'Chosen nodes' }));
+    // Chosen nodes starts from every node: take node-2 out.
+    fireEvent.click(dialog.getByRole('checkbox', { name: 'node-2 gets the bridge' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Review' }));
+    await waitFor(() => expect(api.createNetworkObject).toHaveBeenCalled());
+    expect(api.createNetworkObject.mock.calls[0][1].spec).toEqual({
+      nodeSelector: {
+        matchExpressions: [
+          { key: 'kubernetes.io/hostname', operator: 'In', values: ['node-1', 'node-3.lab'] },
+        ],
+      },
+    });
+  });
+
   it('sets different NICs on one node, and writes only that node', async () => {
     show(pageData(networkLab()), 'bridges');
     fireEvent.click(screen.getByRole('button', { name: 'New bridge' }));

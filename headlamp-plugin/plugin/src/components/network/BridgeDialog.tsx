@@ -266,9 +266,10 @@ export function BridgeDialog(props: {
 
           <Step n={3} title="On each node">
             <Stack spacing={1.5}>
-              {data.inventory.length === 0 ? (
+              {data.inventory.length === 0 && (
                 <Alert severity="info">The nodes have not reported their NICs yet.</Alert>
-              ) : (
+              )}
+              {rows.length > 0 && (
                 <BridgeMap
                   rows={rows}
                   bridge={form.name || 'new bridge'}

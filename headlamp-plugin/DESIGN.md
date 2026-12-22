@@ -801,8 +801,10 @@ recommended path never involves it: a bridge on free NICs.
      main interface** (for nodes with a single NIC; shows the risk line at
      once), **No uplink (internal)**.
   3. **On each node**, the mapping editor (`BridgeMap.tsx`,
-     `model/bridgeMap.ts`): one row per node (name, role, an in/out
-     checkbox with Chosen nodes), its NICs as ports in a line (name, MGMT,
+     `model/bridgeMap.ts`): one row per node of the cluster's Nodes and
+     of the inventory, shown even before any node has reported its NICs
+     (so Chosen nodes can be ticked; a row without an inventory says so)
+     (name, role, an in/out checkbox with Chosen nodes), its NICs as ports in a line (name, MGMT,
      speed or "no link", the use that locks it; MAC and LLDP neighbour in
      the tooltip), and from the picked ones wires down to a line that runs
      into a bond box (two or more NICs, with the bond mode) and on into the
