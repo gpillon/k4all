@@ -19,7 +19,7 @@ AREAS = "bootc/upgrade/change-areas.yaml"
 def check(tmp_path):
     """Checks pull request 290 whose diff has ``paths``, in a repository with
     the real path rules and ``fragments``, {file name: text}."""
-    def check(paths, fragments=None, *options):
+    def check(paths, fragments=None, *options, actions=False):
         changes = tmp_path / "bootc" / "upgrade" / "changes"
         changes.mkdir(parents=True)
         with open(os.path.join(REPO, AREAS), encoding="utf-8") as fh:
@@ -27,7 +27,8 @@ def check(tmp_path):
         for name, text in (fragments or {}).items():
             (changes / name).write_text(text)
         return run("fragment", "--pull-request", 290, "--repo", tmp_path, *options,
-                   stdin="".join(path + "\0" for path in paths))
+                   stdin="".join(path + "\0" for path in paths),
+                   actions=actions)
     return check
 
 
@@ -123,17 +124,21 @@ def test_a_file_not_named_after_a_pull_request_is_red(check, name):
 
 
 # --- on the pull request ------------------------------------------------------
-def test_report_warns_and_passes(check, monkeypatch):
-    monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    proc = check([HOST], None, "--report")
+def test_under_actions_red_is_an_error_annotation(check):
+    proc = check([HOST], actions=True)
+    assert proc.returncode == 1 and "**RED**" in proc.stdout
+    assert proc.stderr.startswith("::error::no change fragment")
+
+
+def test_report_warns_and_passes(check):
+    proc = check([HOST], None, "--report", actions=True)
     assert proc.returncode == 0
     assert "**RED**" in proc.stdout
     assert proc.stderr.startswith("::warning title=Change fragment::")
 
 
-def test_a_path_cannot_write_a_workflow_command(check, monkeypatch):
-    monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    proc = check(["bootc/systemd/x\n::error::y"], None, "--report")
+def test_a_path_cannot_write_a_workflow_command(check):
+    proc = check(["bootc/systemd/x\n::error::y"], None, "--report", actions=True)
     assert "\n::error" not in proc.stdout + proc.stderr
 
 
