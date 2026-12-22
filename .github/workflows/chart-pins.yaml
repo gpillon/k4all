@@ -1,0 +1,63 @@
+name: Chart pins
+
+# For each Helm chart pin of the release manifest
+# (bootc/overlay/usr/local/share/k4all-release.yaml) that a pull request
+# changes (k4all#239): the chart is pulled and rendered at the old and the
+# new pin. Red when a CRD changes in a way that is not additive (the update
+# is then a minor and goes to a human), or when the new chart's values schema
+# refuses k4all's values. The rules are in the release planner
+# (bootc/upgrade/release-planner.py chart-pins --help), not here.
+#
+# On every pull request, with no path filter: the job reports success when no
+# chart pin changed, so that it can be a required check of main. The branch
+# protection would name the job: "chart-pins".
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  chart-pins:
+    name: chart-pins
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      MANIFEST: bootc/overlay/usr/local/share/k4all-release.yaml
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          # The merge commit of the pull request and its parents: the first
+          # one is the tip of the base branch.
+          fetch-depth: 2
+
+      - name: Which chart pins changed
+        id: plan
+        run: |
+          set -euo pipefail
+          python3 -m pip install --user --quiet pyyaml 'jsonschema>=4.18'
+          mkdir facts
+          echo "Comparing $(git rev-parse HEAD^1) with $(git rev-parse HEAD)"
+          git show "HEAD^1:${MANIFEST}" > facts/old.yaml
+          python3 bootc/upgrade/release-planner.py chart-pins plan \
+            --old facts/old.yaml --new "${MANIFEST}" | tee facts/plan.json
+          echo "helm=$(sed -n 's/^ARG HELM_VERSION=//p' bootc/Containerfile)" >> "$GITHUB_OUTPUT"
+          echo "charts=$(jq '.renders | length' facts/plan.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Helm (the version the image ships)
+        if: steps.plan.outputs.charts != '0'
+        uses: azure/setup-helm@v4
+        with:
+          version: ${{ steps.plan.outputs.helm }}
+
+      - name: Pull and render the charts
+        if: steps.plan.outputs.charts != '0'
+        run: bash bootc/upgrade/chart-facts.sh facts/plan.json facts || echo "::warning::a chart is missing"
+
+      - name: Check the CRDs and the values
+        run: |
+          set -o pipefail
+          python3 bootc/upgrade/release-planner.py chart-pins check \
+            --plan facts/plan.json --facts facts | tee -a "$GITHUB_STEP_SUMMARY"

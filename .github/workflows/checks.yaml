@@ -32,7 +32,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install test and lint dependencies
-        run: python3 -m pip install --user pytest pyyaml pre-commit
+        run: python3 -m pip install --user pytest pyyaml pre-commit 'jsonschema>=4.18'
 
       - name: Install yq (the version the image ships)
         # test_ingress_scripts.py runs the node scripts with mikefarah yq v4;

@@ -1,0 +1,1 @@
+{"type": "object", "required": ["class", "global"], "properties": {"size": {"type": "string"}}}
