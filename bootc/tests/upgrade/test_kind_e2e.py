@@ -362,4 +362,49 @@ def test_kind_runs_the_kubernetes_minor_the_image_ships():
         shipped = re.search(r"^ARG KUBERNETES_VERSION=(\d+\.\d+)\.", fh.read(), re.M).group(1)
     node = workflow()["env"]["KIND_NODE_IMAGE"]
     assert node.startswith("kindest/node:v%s." % shipped), (
-        "bump KIND_NODE_IMAGE (and KIND_VERSION) with the image's Kubernetes minor")
+        "bump KIND_NODE_IMAGE (and KIND_VERSION, KIND_SHA256) with the image's Kubernetes minor")
+
+
+def run_step(tmp_path, name, **commands):
+    """Runs the shell of a step of the workflow, with a stand-in for each of
+    ``commands`` {name: shell}."""
+    [step] = [step for step in workflow()["jobs"]["kind-e2e"]["steps"] if step["name"] == name]
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for command, text in commands.items():
+        (tools / command).write_text("#!/bin/bash\n" + text)
+        (tools / command).chmod(0o755)
+    (tmp_path / "bootc").symlink_to(os.path.join(REPO, "bootc"))
+    return subprocess.run(
+        ["bash", "-e", "-c", step["run"]], cwd=tmp_path, capture_output=True, text=True,
+        check=False, timeout=60, env=dict(
+            os.environ, **workflow()["env"], RUNNER_TEMP=str(tmp_path), GITHUB_STEP_SUMMARY=str(
+                tmp_path / "summary"), PATH="%s:%s" % (tools, os.environ["PATH"])))
+
+
+@pytest.mark.parametrize("answers, code, text", [
+    ("[ $n -gt 2 ]", 0, "every component"),     # the first two calls fail
+    ("false", 1, "kubectl"),
+])
+def test_one_kubectl_call_that_fails_does_not_end_the_wait(tmp_path, answers, code, text):
+    (tmp_path / "operator" / "k4all").mkdir(parents=True)
+    write(tmp_path / "operator" / "k4all" / "to.yaml", manifest(traefik={"version": "v2"}))
+    (tmp_path / "answer-releasemanifest").write_text(json.dumps({"status": {"components": {
+        "traefik": {"state": "Installed", "installedVersion": "v2"}}}}))
+    (tmp_path / "answer-pods").write_text(json.dumps({"items": [pod("a", "b")]}))
+    proc = run_step(tmp_path, "Every component and its pods settle", sleep="", kubectl=(
+        'echo x >> calls; n=$(wc -l < calls)\n%s && cat "answer-$2"\n' % answers))
+    assert proc.returncode == code, proc.stderr
+    assert text in proc.stdout.lower()
+
+
+@pytest.mark.parametrize("right", [True, False])
+def test_a_kind_that_is_not_the_pinned_one_is_not_installed(tmp_path, right):
+    log = tmp_path / "log"
+    sums = 'exit 0\n' if right else 'exec /usr/bin/sha256sum "$@"\n'
+    proc = run_step(
+        tmp_path, "Create the kind cluster", sudo='echo "sudo $*" >> log\n',
+        kind='echo "kind $1" >> log\n', sha256sum=sums,
+        curl='while [ "$1" != -o ]; do shift; done; echo something else > "$2"\n')
+    assert (proc.returncode == 0) is right
+    assert log.exists() is right

@@ -42,6 +42,8 @@ concurrency:
 env:
   MANIFEST: bootc/overlay/usr/local/share/k4all-release.yaml
   KIND_VERSION: v0.33.0
+  # Of KIND_VERSION's kind-linux-amd64: kind-linux-amd64.sha256sum of its release.
+  KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
   KIND_CLUSTER: k4all-e2e
   # One of KIND_VERSION's images, of the Kubernetes minor of bootc/Containerfile.
   KIND_NODE_IMAGE: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
@@ -139,6 +141,7 @@ jobs:
           set -euo pipefail
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/kind" \
             "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          echo "${KIND_SHA256}  $RUNNER_TEMP/kind" | sha256sum --check
           sudo install "$RUNNER_TEMP/kind" /usr/local/bin/kind
           kind create cluster --name "$KIND_CLUSTER" --image "$KIND_NODE_IMAGE" --wait 2m
 
@@ -158,9 +161,11 @@ jobs:
         run: |
           set -euo pipefail
           for _ in $(seq 40); do
-            kubectl get releasemanifest k4all -o json > "$RUNNER_TEMP/release.json"
-            kubectl get pods -A -o json > "$RUNNER_TEMP/pods.json"
-            if python3 bootc/tests/kind/kind-e2e.py settled \
+            # one answer that does not come is not the end of the wait
+            if ! { kubectl get releasemanifest k4all -o json > "$RUNNER_TEMP/release.json" &&
+                   kubectl get pods -A -o json > "$RUNNER_TEMP/pods.json"; }; then
+              echo "kubectl could not read the cluster at the last try" > "$RUNNER_TEMP/problems"
+            elif python3 bootc/tests/kind/kind-e2e.py settled \
                 --manifest operator/k4all/to.yaml --release "$RUNNER_TEMP/release.json" \
                 --pods "$RUNNER_TEMP/pods.json" > "$RUNNER_TEMP/problems"; then
               echo "Every component is at its version and its pods are Ready."
