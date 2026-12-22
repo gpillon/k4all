@@ -1268,8 +1268,8 @@ describe('the review', () => {
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({
       label: 'Uplink',
-      from: 'eno2 + eno3 (bond, 802.3ad)',
-      to: 'eno2 + eno3 (bond, active-backup)',
+      from: 'eno2 + eno3 (bond-br-data, LACP)',
+      to: 'eno2 + eno3 (bond-br-data, active-backup)',
       severity: 'warning',
     });
   });

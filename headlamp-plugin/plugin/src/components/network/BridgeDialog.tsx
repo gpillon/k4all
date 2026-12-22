@@ -39,9 +39,9 @@ import {
 import React from 'react';
 import { useHistory } from 'react-router-dom';
 import { bridgeMapRows } from '../../model/bridgeMap';
+import { BOND_MODE_HELP } from '../../model/network';
 import {
   anyFreeNic,
-  BOND_MODE_HELP,
   bondModesOf,
   BRIDGE_NAME_MAX,
   BridgeForm,
@@ -152,7 +152,11 @@ export function BridgeDialog(props: {
     if (hasErrors(issues)) {
       return;
     }
-    const plan = bridgeNodePlan(bridge ?? null, spec, { nodes, networks: data.networks });
+    const plan = bridgeNodePlan(bridge ?? null, spec, {
+      nodes,
+      networks: data.networks,
+      name: form.name,
+    });
     props.onReview({
       resource: 'networkbridges',
       name: form.name,

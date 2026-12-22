@@ -604,22 +604,69 @@ export function effectiveUplink(
   return bridge.spec?.nodes?.find(n => n.name === node)?.uplink ?? bridge.spec?.uplink;
 }
 
-/** "eno2 + eno3 (bond, 802.3ad)", "the node's main interface", "no uplink". */
-export function uplinkText(uplink: BridgeUplink | undefined): string {
-  if (!uplink) {
-    return 'no uplink';
-  }
-  if (uplink.defaultRoute) {
-    return "the node's main interface";
-  }
-  const nics = uplink.interfaces ?? [];
+/** The mode of a bond whose spec names none, as the operator makes it (defaultBondMode). */
+export const DEFAULT_BOND_MODE = 'active-backup';
+
+export const BOND_MODE_HELP: Record<string, { label: string; short: string; help: string }> = {
+  'active-backup': {
+    label: 'Active-backup',
+    short: 'active-backup',
+    help: 'One NIC carries the traffic, the other takes over when it fails. Nothing to set on the switch.',
+  },
+  '802.3ad': {
+    label: 'LACP (802.3ad)',
+    short: 'LACP',
+    help: 'Both NICs carry traffic. The switch ports must be an LACP group.',
+  },
+  'balance-xor': {
+    label: 'Balance XOR',
+    short: 'balance-xor',
+    help: 'Both NICs carry traffic. The switch ports must be a static group (no LACP).',
+  },
+  'balance-tlb': {
+    label: 'Balance TLB',
+    short: 'balance-tlb',
+    help: 'Outgoing traffic is spread over the NICs. Nothing to set on the switch.',
+  },
+  'balance-alb': {
+    label: 'Balance ALB',
+    short: 'balance-alb',
+    help: 'Outgoing and incoming traffic are spread over the NICs. Nothing to set on the switch.',
+  },
+};
+
+/** A bond mode, short: "LACP", "active-backup"; the mode itself when unknown. */
+export function bondModeText(mode: string | undefined): string {
+  return mode ? BOND_MODE_HELP[mode]?.short ?? mode : 'unknown mode';
+}
+
+/**
+ * NICs in words, with the bond over them when there is one:
+ * "eno2 + eno3 (bond-br-data, LACP)", "eno2", "no uplink". Every uplink
+ * the page writes goes through here.
+ */
+export function nicsText(nics: string[], bond?: { name: string; mode?: string }): string {
   if (nics.length === 0) {
     return 'no uplink';
   }
-  if (nics.length === 1) {
-    return nics[0];
+  return bond ? `${nics.join(' + ')} (${bond.name}, ${bondModeText(bond.mode)})` : nics.join(' + ');
+}
+
+/** A bridge's uplink in words: "eno2 + eno3 (bond-br-data, LACP)", "the node's main interface", "no uplink". */
+export function uplinkText(bridge: string, uplink: BridgeUplink | undefined): string {
+  if (uplink?.defaultRoute) {
+    return "the node's main interface";
   }
-  return `${nics.join(' + ')} (bond, ${uplink.bond?.mode || 'active-backup'})`;
+  const nics = uplink?.interfaces ?? [];
+  return nicsText(
+    nics,
+    nics.length > 1
+      ? {
+          name: bridge ? bondNameOf(bridge, uplink) : uplink?.bond?.name || 'bond',
+          mode: uplink?.bond?.mode || DEFAULT_BOND_MODE,
+        }
+      : undefined
+  );
 }
 
 export interface BridgeRow {
@@ -630,9 +677,8 @@ export interface BridgeRow {
   legacy: boolean;
   object?: NetworkBridgeObject;
   description?: string;
-  /** One line per distinct uplink: "eno2 + eno3 (bond, 802.3ad)" or "node-3: eno4". */
+  /** One line per distinct uplink: "eno2 + eno3 (bond-br-data, LACP)" or "node-3: eno4". */
   uplinks: string[];
-  bondMode?: string;
   mtu?: number;
   /** The nodes on which the bridge carries the node's own address. */
   carriesNodeAddress: string[];
@@ -714,7 +760,7 @@ export function bridgeRows(
     .map(b => {
       const name = b.metadata.name;
       const statusNodes = b.status?.nodes ?? [];
-      const overrides = (b.spec?.nodes ?? []).map(n => `${n.name}: ${uplinkText(n.uplink)}`);
+      const overrides = (b.spec?.nodes ?? []).map(n => `${n.name}: ${uplinkText(name, n.uplink)}`);
       const carries = new Set(statusNodes.filter(n => n.carriesNodeAddress).map(n => n.name));
       const onNodes = new Set(statusNodes.filter(n => n.phase !== 'Skipped').map(n => n.name));
       for (const inv of inventory) {
@@ -731,11 +777,7 @@ export function bridgeRows(
         legacy: false,
         object: b,
         description: b.spec?.description,
-        uplinks: [uplinkText(b.spec?.uplink), ...overrides],
-        bondMode:
-          (b.spec?.uplink?.interfaces ?? []).length > 1
-            ? b.spec?.uplink?.bond?.mode || 'active-backup'
-            : undefined,
+        uplinks: [uplinkText(name, b.spec?.uplink), ...overrides],
         mtu: b.spec?.mtu,
         carriesNodeAddress: [...carries].sort(),
         nodes: [...onNodes].sort(),
@@ -773,15 +815,10 @@ export function bridgeRows(
       }
       row.nodes.push(inv.node);
       const up = bridgeUplinkOnNode(inv, i.name);
-      const text =
-        up.nics.length === 0
-          ? 'no uplink'
-          : up.bond
-          ? `${up.nics.join(' + ')} (bond, ${up.bond.bondMode || 'unknown mode'})`
-          : up.nics.join(' + ');
-      if (up.bond?.bondMode) {
-        row.bondMode = up.bond.bondMode;
-      }
+      const text = nicsText(
+        up.nics,
+        up.bond ? { name: up.bond.name, mode: up.bond.bondMode } : undefined
+      );
       if (!row.uplinks.includes(text)) {
         row.uplinks.push(text);
       }

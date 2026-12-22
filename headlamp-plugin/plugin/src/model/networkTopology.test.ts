@@ -142,7 +142,7 @@ describe('three nodes with a bond, two bridges and three networks', () => {
 
   it('says what each element is and how it is', () => {
     expect(el(t, 'nic:eno2').detail).toBe('10 Gb/s · sw-core-1 · Te1/0/2');
-    expect(el(t, 'bond:bond-br-data').detail).toBe('802.3ad');
+    expect(el(t, 'bond:bond-br-data').detail).toBe('LACP');
     expect(el(t, 'bridge:br-mgmt')).toMatchObject({ managed: true, management: true });
     expect(el(t, 'network:storage')).toMatchObject({
       detail: 'VLAN 20 · 192.168.20.0/24',

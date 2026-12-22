@@ -10,13 +10,18 @@
  *                  └────────┴──────────▶ (bond) ──▶ [bridge]
  */
 
-import { bondNameOf, effectiveUplink, NodeInventory, uplinkText } from './network';
 import {
-  BOND_MODE_HELP,
+  bondNameOf,
+  DEFAULT_BOND_MODE,
+  effectiveUplink,
+  nicsText,
+  NodeInventory,
+  uplinkText,
+} from './network';
+import {
   BridgeForm,
   bridgeSpecOf,
   commonNics,
-  DEFAULT_BOND_MODE,
   formNicsOn,
   formNodes,
   MAIN_INTERFACE_HINT,
@@ -256,9 +261,7 @@ export function bridgeMapRows(
         ? 'no uplink'
         : picked.length === 0
         ? 'no NIC picked'
-        : bond
-        ? `${picked.join(' + ')} (${bondName}, ${BOND_MODE_HELP[bondMode!]?.short ?? bondMode})`
-        : picked[0];
+        : nicsText(picked, bond ? { name: bondName!, mode: bondMode } : undefined);
     return {
       node,
       nodeKind: ctx.nodeKinds?.[node],
@@ -273,7 +276,7 @@ export function bridgeMapRows(
       bondName,
       bondMode,
       uplink,
-      kept: kept ? `${uplinkText(kept.uplink)}, set in the bridge's YAML` : undefined,
+      kept: kept ? `${uplinkText(form.name, kept.uplink)}, set in the bridge's YAML` : undefined,
       own: form.perNode && !kept && included && !sameNics(picked, common),
       noUplink,
       issues,

@@ -9,6 +9,7 @@
 import {
   attachmentNames,
   awaitsConfirmation,
+  bondModeText,
   bridgeCarriesAddress,
   carriesManagement,
   effectiveUplink,
@@ -182,7 +183,12 @@ export function buildNodeTopology(
         id: `bond:${i.name}`,
         kind: 'bond',
         name: i.name,
-        detail: i.type === 'bond' ? i.bondMode || 'bond' : `VLAN ${i.vlan ?? '?'}`,
+        detail:
+          i.type === 'bond'
+            ? i.bondMode
+              ? bondModeText(i.bondMode)
+              : 'bond'
+            : `VLAN ${i.vlan ?? '?'}`,
         view: phaseViewOf(i.state === 'up' ? 'up' : 'down'),
         management: carriesManagement(inv, i.name),
         bridge: i.bridge,

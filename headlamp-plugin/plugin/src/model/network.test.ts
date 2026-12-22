@@ -332,8 +332,7 @@ describe('bridge rows', () => {
     expect(rows.map(r => r.name)).toEqual(['br-data', 'br-mgmt']);
     const data = rows[0];
     expect(data.managed).toBe(true);
-    expect(data.uplinks).toEqual(['eno2 + eno3 (bond, 802.3ad)']);
-    expect(data.bondMode).toBe('802.3ad');
+    expect(data.uplinks).toEqual(['eno2 + eno3 (bond-br-data, LACP)']);
     expect(data.mtu).toBe(9000);
     expect(data.networks).toEqual(['migration', 'storage', 'workloads']);
     expect(data.carriesNodeAddress).toEqual([]);
@@ -376,14 +375,26 @@ describe('bridge rows', () => {
     expect(rows[0].view.state).toBe('adopted');
   });
 
-  it('writes uplinks in words, per-node ones too', () => {
-    expect(uplinkText(undefined)).toBe('no uplink');
-    expect(uplinkText({ interfaces: ['eno2'] })).toBe('eno2');
-    expect(uplinkText({ interfaces: ['a', 'b'] })).toBe('a + b (bond, active-backup)');
+  it('writes the bond of an adopted bridge as it writes a described one', () => {
+    const lab = networkLab();
+    const rows = bridgeRows([], [], buildInventory(lab.nodeConfigs, [], lab.nodes));
+    expect(rows.find(r => r.name === 'br-data')!.uplinks).toEqual([
+      'eno2 + eno3 (bond-br-data, LACP)',
+    ]);
+  });
+
+  it('writes uplinks in words, per-node ones too, as the bridge map does', () => {
+    expect(uplinkText('br-x', undefined)).toBe('no uplink');
+    expect(uplinkText('br-x', { interfaces: ['eno2'] })).toBe('eno2');
+    expect(uplinkText('br-x', { interfaces: ['a', 'b'] })).toBe('a + b (bond-br-x, active-backup)');
+    expect(
+      uplinkText('br-x', { interfaces: ['a', 'b'], bond: { name: 'bond0', mode: '802.3ad' } })
+    ).toBe('a + b (bond0, LACP)');
+    expect(uplinkText('br-x', { defaultRoute: true })).toBe("the node's main interface");
     const lab = networkLab();
     lab.bridges[1].spec!.nodes = [{ name: 'node-3', uplink: { interfaces: ['eno4'] } }];
     const rows = bridgeRows(lab.bridges, [], []);
-    expect(rows[0].uplinks).toEqual(['eno2 + eno3 (bond, 802.3ad)', 'node-3: eno4']);
+    expect(rows[0].uplinks).toEqual(['eno2 + eno3 (bond-br-data, LACP)', 'node-3: eno4']);
   });
 });
 

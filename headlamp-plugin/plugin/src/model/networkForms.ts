@@ -11,6 +11,7 @@ import { CIDR, cidrContains, IPBytes, parseCIDR, parseIP } from './net';
 import {
   bridgeCarriesAddress,
   carriesManagement,
+  DEFAULT_BOND_MODE,
   effectiveUplink,
   INTERFACE_TYPE_LABEL,
   isFreeNic,
@@ -145,37 +146,6 @@ export interface BridgeForm {
   keptNodes: BridgeNodeUplink[];
   mtu: string;
 }
-
-/** The mode of a bond whose spec names none, as the operator makes it (defaultBondMode). */
-export const DEFAULT_BOND_MODE = 'active-backup';
-
-export const BOND_MODE_HELP: Record<string, { label: string; short: string; help: string }> = {
-  'active-backup': {
-    label: 'Active-backup',
-    short: 'active-backup',
-    help: 'One NIC carries the traffic, the other takes over when it fails. Nothing to set on the switch.',
-  },
-  '802.3ad': {
-    label: 'LACP (802.3ad)',
-    short: 'LACP',
-    help: 'Both NICs carry traffic. The switch ports must be an LACP group.',
-  },
-  'balance-xor': {
-    label: 'Balance XOR',
-    short: 'balance-xor',
-    help: 'Both NICs carry traffic. The switch ports must be a static group (no LACP).',
-  },
-  'balance-tlb': {
-    label: 'Balance TLB',
-    short: 'balance-tlb',
-    help: 'Outgoing traffic is spread over the NICs. Nothing to set on the switch.',
-  },
-  'balance-alb': {
-    label: 'Balance ALB',
-    short: 'balance-alb',
-    help: 'Outgoing and incoming traffic are spread over the NICs. Nothing to set on the switch.',
-  },
-};
 
 /**
  * What else uses a NIC, so that a bridge cannot take it: a port of a bond or
@@ -313,7 +283,7 @@ export function newBridgeForm(inventory: NodeInventory[], nic?: string): BridgeF
     where: allNodesTarget(),
     uplinkMode: free || nic ? 'interfaces' : 'defaultRoute',
     interfaces: nic ? [nic] : [],
-    bondMode: 'active-backup',
+    bondMode: DEFAULT_BOND_MODE,
     bondModeSet: false,
     perNode: !nic && free && common.length === 0 && inventory.length > 1,
     nodeInterfaces: {},
@@ -357,7 +327,7 @@ export function bridgeFormOf(bridge: NetworkBridgeObject, nodes: NodeInfo[] = []
     where: nodeTargetOf(spec.nodeSelector, nodes),
     uplinkMode,
     interfaces: uplink?.defaultRoute ? [] : [...(uplink?.interfaces ?? [])],
-    bondMode: firstBond?.bond?.mode || 'active-backup',
+    bondMode: firstBond?.bond?.mode || DEFAULT_BOND_MODE,
     bondModeSet: false,
     perNode: Object.keys(nodeInterfaces).length > 0 || noUplinkNodes.length > 0,
     nodeInterfaces,
@@ -845,7 +815,7 @@ export function nodeUplinkIssues(
 export function bondModesOf(spec: NetworkBridgeSpec | undefined): string[] {
   const modes = [spec?.uplink, ...(spec?.nodes ?? []).map(n => n.uplink)]
     .filter(u => (u?.interfaces ?? []).length > 1)
-    .map(u => u?.bond?.mode || 'active-backup');
+    .map(u => u?.bond?.mode || DEFAULT_BOND_MODE);
   return [...new Set(modes)];
 }
 
@@ -1464,15 +1434,20 @@ export function nodeAddressesOn(
 export function bridgeNodePlan(
   before: NetworkBridgeObject | null,
   after: NetworkBridgeSpec | null,
-  ctx: { nodes: NodeInfo[]; networks: ClusterNetworkObject[] }
+  ctx: {
+    nodes: NodeInfo[];
+    networks: ClusterNetworkObject[];
+    /** The bridge's name, for a new one (it names the bond). */
+    name?: string;
+  }
 ): BridgeNodeStep[] {
-  const name = before?.metadata.name ?? '';
+  const name = before?.metadata.name ?? ctx.name ?? '';
   return ctx.nodes.map(info => {
     const node = info.name;
     const wasOn = !!before && selectorMatches(before.spec?.nodeSelector, info.labels);
     const isOn = !!after && selectorMatches(after.nodeSelector, info.labels);
-    const was = wasOn ? uplinkText(effectiveUplink(before!, node)) : undefined;
-    const will = isOn ? uplinkText(effectiveUplink({ spec: after! }, node)) : undefined;
+    const was = wasOn ? uplinkText(name, effectiveUplink(before!, node)) : undefined;
+    const will = isOn ? uplinkText(name, effectiveUplink({ spec: after! }, node)) : undefined;
     if (!wasOn && !isOn) {
       return {
         node,
@@ -1776,13 +1751,13 @@ function item(
   };
 }
 
-function uplinksText(spec: NetworkBridgeSpec | undefined): string | undefined {
+function uplinksText(name: string, spec: NetworkBridgeSpec | undefined): string | undefined {
   if (!spec) {
     return undefined;
   }
   return [
-    uplinkText(spec.uplink),
-    ...(spec.nodes ?? []).map(n => `${n.name}: ${uplinkText(n.uplink)}`),
+    uplinkText(name, spec.uplink),
+    ...(spec.nodes ?? []).map(n => `${n.name}: ${uplinkText(name, n.uplink)}`),
   ].join('; ');
 }
 
@@ -1823,7 +1798,7 @@ export function describeBridgeChange(
       key: 'bridge',
       label: `New bridge ${name}`,
       from: 'none',
-      to: uplinksText(after)!,
+      to: uplinksText(name, after)!,
       severity,
       consequence: after.uplink?.defaultRoute
         ? `An OVS bridge is made ${where}. The node's main address, routes and DNS move from its main interface onto the bridge; the node keeps its address.`
@@ -1887,8 +1862,8 @@ export function describeBridgeChange(
       item(
         'uplink',
         'Uplink',
-        uplinksText(before),
-        uplinksText(after),
+        uplinksText(name, before),
+        uplinksText(name, after),
         'The bridge is rebuilt on its new uplink, one node at a time. Traffic on its networks stops on a node while it changes.',
         'warning'
       )

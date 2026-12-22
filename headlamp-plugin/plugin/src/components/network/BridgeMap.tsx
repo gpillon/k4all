@@ -38,7 +38,7 @@ import {
   mapRowLayout,
   PortTone,
 } from '../../model/bridgeMap';
-import { BOND_MODE_HELP } from '../../model/networkForms';
+import { BOND_MODE_HELP } from '../../model/network';
 import { MainBadge } from './parts';
 
 function toneOf(theme: Theme, tone: PortTone): string {

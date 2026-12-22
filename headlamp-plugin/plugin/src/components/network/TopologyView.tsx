@@ -32,6 +32,7 @@ import {
 } from '@mui/material';
 import React from 'react';
 import {
+  BOND_MODE_HELP,
   INTERFACE_TYPE_LABEL,
   neighborText,
   networkColors,
@@ -385,7 +386,9 @@ export function ElementDetails(props: {
           </Fact>
           <Fact label="Port of">{i.controller}</Fact>
           <Fact label="Ports">{(i.ports ?? []).join(', ')}</Fact>
-          <Fact label="Bond mode">{i.bondMode}</Fact>
+          <Fact label="Bond mode">
+            {i.bondMode && (BOND_MODE_HELP[i.bondMode]?.label ?? i.bondMode)}
+          </Fact>
           <Fact label="VLAN">{i.vlan}</Fact>
           <Fact label="On">{i.baseInterface}</Fact>
           <Fact label="Switch port">{neighborText(i.neighbor)}</Fact>
