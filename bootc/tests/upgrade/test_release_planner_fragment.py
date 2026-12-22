@@ -179,7 +179,7 @@ def test_every_path_rule_names_something_in_the_repository():
     with open(os.path.join(REPO, AREAS), encoding="utf-8") as fh:
         areas = yaml.safe_load(fh)
     assert areas["manifest"] == [MANIFEST]
-    for rule in areas["manifest"] + areas["host"]:
+    for rule in areas["manifest"] + areas["host"] + areas["kindE2e"]:
         path = os.path.join(REPO, rule)
         assert os.path.isdir(path) if rule.endswith("/") else os.path.isfile(path), rule
 

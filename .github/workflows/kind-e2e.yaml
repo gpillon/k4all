@@ -10,7 +10,9 @@ name: Kind e2e
 # install.yaml and its image. So the operator pin is tested too.
 #
 # kind cannot run every component: bootc/tests/kind/kind-e2e.py leaves them
-# out of both manifests, and the job summary lists them with the reason.
+# out of both manifests, and the job summary lists them with the reason. When
+# the test has something to do, and from which manifest to which, is decided by
+# the release planner (release-planner.py kind-due and kind-manifests).
 #
 # Runs:
 # - on every pull request, with no path filter, so that it can be a required
@@ -66,12 +68,9 @@ jobs:
         run: |
           set -euo pipefail
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            run=true
-          else
-            git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/changed"
-            run="$(python3 bootc/tests/kind/kind-e2e.py affected < "$RUNNER_TEMP/changed")"
-          fi
+          git diff --name-only --no-renames -z HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+          run="$(python3 bootc/upgrade/release-planner.py kind-due \
+            --event "$GITHUB_EVENT_NAME" < "$RUNNER_TEMP/changed")"
           echo "run=$run" >> "$GITHUB_OUTPUT"
           if [ "$run" != true ]; then
             echo "The release manifest does not change: nothing to test in kind." | tee -a "$GITHUB_STEP_SUMMARY"
@@ -86,7 +85,7 @@ jobs:
         run: |
           set -euo pipefail
           gh release list --limit 100 --json tagName,isDraft,isPrerelease > "$RUNNER_TEMP/releases.json"
-          git tag -l | python3 bootc/tests/kind/kind-e2e.py select \
+          git tag -l | python3 bootc/upgrade/release-planner.py kind-manifests \
             --releases "$RUNNER_TEMP/releases.json" \
             --graph bootc/upgrade/releases.yaml \
             --candidate "$CANDIDATE" > "$RUNNER_TEMP/selected"
