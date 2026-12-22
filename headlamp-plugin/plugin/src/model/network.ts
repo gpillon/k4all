@@ -422,22 +422,26 @@ export interface Rollout {
 }
 
 /**
- * The operator's message on a node that has left an object's node selector:
- * Applying while the object is removed from it, then Skipped.
+ * A node the object is being removed from, because it left the object's
+ * node selector: Applying, and Skipped once done. The status has no field
+ * for it, so this is the one place that reads it from the message, which
+ * the operator starts with "outside the nodeSelector: "
+ * (internal/controller/network_status.go, bridgeOn:
+ * entry.Message = "outside the nodeSelector: " + entry.Message).
  */
-export const LEAVING_MESSAGE = 'outside the nodeSelector';
+export function isLeaving(n: BridgeNodeStatus | NetworkNodeStatus): boolean {
+  return n.phase === 'Applying' && !!n.message?.startsWith('outside the nodeSelector');
+}
 
 /** Where a rollout is, from the per-node statuses. */
 export function rolloutOf(nodes: (BridgeNodeStatus | NetworkNodeStatus)[] | undefined): Rollout {
-  const leaving = (n: BridgeNodeStatus | NetworkNodeStatus) =>
-    n.phase === 'Applying' && !!n.message?.startsWith(LEAVING_MESSAGE);
-  const concerned = (nodes ?? []).filter(n => n.phase !== 'Skipped' && !leaving(n));
+  const concerned = (nodes ?? []).filter(n => n.phase !== 'Skipped' && !isLeaving(n));
   const ready = concerned.filter(n => n.phase === 'Ready' || n.phase === 'Adopted').length;
   return {
     total: concerned.length,
     ready,
     applying: concerned.filter(n => n.phase === 'Applying').map(n => n.name),
-    removing: (nodes ?? []).filter(leaving).map(n => n.name),
+    removing: (nodes ?? []).filter(isLeaving).map(n => n.name),
     failed: concerned
       .filter(n => n.phase === 'Failed' || n.phase === 'RolledBack')
       .map(n => ({ node: n.name, phase: n.phase!, message: n.message })),
