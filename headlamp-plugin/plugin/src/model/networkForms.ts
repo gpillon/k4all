@@ -1648,13 +1648,23 @@ export const PROTECTIONS: { title: string; text: string }[] = [
 
 // ---------------------------------------------------------- confirm, undo
 
+/**
+ * The confirm timeouts the page writes: Go durations inside the operator's
+ * bounds (30s to 30m, network_confirm.go). Nothing else is ever written:
+ * the operator fails a change whose timeout is no duration.
+ */
 export const CONFIRM_TIMEOUTS = [
   { value: '1m', label: '1 min' },
   { value: '2m', label: '2 min' },
   { value: '5m', label: '5 min' },
   { value: '10m', label: '10 min' },
-];
-export const DEFAULT_CONFIRM_TIMEOUT = '2m';
+] as const;
+export type ConfirmTimeout = (typeof CONFIRM_TIMEOUTS)[number]['value'];
+export const DEFAULT_CONFIRM_TIMEOUT: ConfirmTimeout = '2m';
+
+export function isConfirmTimeout(value: string): value is ConfirmTimeout {
+  return CONFIRM_TIMEOUTS.some(t => t.value === value);
+}
 
 type Stored = Annotatable & {
   metadata: { generation?: number; resourceVersion?: string; uid?: string };

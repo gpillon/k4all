@@ -43,7 +43,9 @@ import {
   buildNetworkPatch,
   CILIUM_DEVICE_LINE,
   CONFIRM_TIMEOUTS,
+  ConfirmTimeout,
   DEFAULT_CONFIRM_TIMEOUT,
+  isConfirmTimeout,
   newNetworkObject,
   PROTECTIONS,
   Risk,
@@ -315,7 +317,7 @@ export function NodeSteps(props: { steps: BridgeNodeStep[] }) {
 export function NetworkReviewDialog({ flow }: { flow: NetworkSaveFlow }) {
   const { phase } = flow;
   const [confirm, setConfirm] = React.useState(true);
-  const [timeout, setTimeoutValue] = React.useState(DEFAULT_CONFIRM_TIMEOUT);
+  const [timeout, setTimeoutValue] = React.useState<ConfirmTimeout>(DEFAULT_CONFIRM_TIMEOUT);
   const request = phase.kind === 'idle' ? null : phase.request;
   const reviewing = phase.kind === 'review' || phase.kind === 'applying' ? phase : null;
   const risk = request?.risk;
@@ -391,7 +393,11 @@ export function NetworkReviewDialog({ flow }: { flow: NetworkSaveFlow }) {
                     size="small"
                     value={timeout}
                     disabled={!wantsConfirm || phase.kind === 'applying'}
-                    onChange={e => setTimeoutValue(e.target.value)}
+                    onChange={e => {
+                      if (isConfirmTimeout(e.target.value)) {
+                        setTimeoutValue(e.target.value);
+                      }
+                    }}
                     inputProps={{ 'aria-label': 'Time to confirm' }}
                   >
                     {CONFIRM_TIMEOUTS.map(t => (

@@ -17,10 +17,13 @@ import {
   bridgeSpecOf,
   buildNetworkPatch,
   commonFreeNics,
+  CONFIRM_TIMEOUTS,
   confirmPatch,
   copyNicsToAll,
+  DEFAULT_CONFIRM_TIMEOUT,
   describeBridgeChange,
   describeNetworkChange,
+  isConfirmTimeout,
   networkFormOf,
   networkNameError,
   networkRisk,
@@ -1243,6 +1246,33 @@ describe('confirm or undo', () => {
     const vm = lab().networks.find(n => n.metadata.name === 'workloads')!;
     vm.metadata.annotations!['network.k4all.magesgate.com/last-confirmed-spec'] = '{not json';
     expect(undoPlan(vm).kind).toBe('none');
+  });
+});
+
+describe('the confirm timeout', () => {
+  // time.ParseDuration's units, for the values the page writes.
+  const UNIT_MS: Record<string, number> = { ms: 1, s: 1000, m: 60000, h: 3600000 };
+  const goDurationMs = (text: string): number | null => {
+    if (!/^(\d+(\.\d+)?(ms|s|m|h))+$/.test(text)) {
+      return null;
+    }
+    let ms = 0;
+    for (const [, n, , unit] of text.matchAll(/(\d+(\.\d+)?)(ms|s|m|h)/g)) {
+      ms += Number(n) * UNIT_MS[unit];
+    }
+    return ms;
+  };
+
+  it('is only ever a Go duration the operator takes (30s to 30m)', () => {
+    for (const t of CONFIRM_TIMEOUTS) {
+      const ms = goDurationMs(t.value);
+      expect(ms, t.value).not.toBeNull();
+      expect(ms!).toBeGreaterThanOrEqual(30000);
+      expect(ms!).toBeLessThanOrEqual(1800000);
+    }
+    expect(isConfirmTimeout(DEFAULT_CONFIRM_TIMEOUT)).toBe(true);
+    expect(isConfirmTimeout('5min')).toBe(false);
+    expect(goDurationMs('5min')).toBeNull();
   });
 });
 
