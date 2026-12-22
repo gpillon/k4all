@@ -12,6 +12,7 @@ import { Alert, AlertTitle, Box, Button, CircularProgress, Stack, Typography } f
 import { useSnackbar } from 'notistack';
 import React from 'react';
 import { useHistory } from 'react-router-dom';
+import { useNow } from '../../api/clock';
 import {
   confirmNetworkChange,
   undoNetworkChange,
@@ -20,15 +21,6 @@ import {
 import { classifyError } from '../../model/errors';
 import { countdownText, PendingChange, pendingChanges } from '../../model/network';
 import { ClusterNetworkObject, NetworkBridgeObject } from '../../model/networkTypes';
-
-export function useTick(ms: number): number {
-  const [now, setNow] = React.useState(() => Date.now());
-  React.useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), ms);
-    return () => clearInterval(id);
-  }, [ms]);
-  return now;
-}
 
 function ChangeBanner(props: { change: PendingChange; canEdit: boolean; onDone: () => void }) {
   const { change } = props;
@@ -171,7 +163,7 @@ export function ConfirmBanner(props: {
   /** For tests: the time, instead of a clock that ticks. */
   now?: number;
 }) {
-  const tick = useTick(1000);
+  const tick = useNow(1000);
   const pending = pendingChanges(props.bridges, props.networks, props.now ?? tick);
   if (pending.length === 0) {
     return null;
@@ -194,7 +186,7 @@ export function ConfirmBanner(props: {
 export function ConfirmNotice() {
   const history = useHistory();
   const { bridges, networks } = useWaitingNetworkLists();
-  const now = useTick(1000);
+  const now = useNow(1000);
   const waiting = pendingChanges(bridges, networks, now).filter(p => p.state === 'Waiting');
   if (waiting.length === 0) {
     return null;

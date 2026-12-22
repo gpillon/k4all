@@ -28,7 +28,7 @@ import {
 } from '../model/networkTypes';
 import { JsonPatchOp, writeQuery } from '../model/patch';
 import { K4ALL_GROUP, K4ALL_GROUP_VERSION } from '../model/types';
-import { Polled, usePolled } from './clusterObjects';
+import { listItems, Polled, usePolled } from './clusterObjects';
 import { useK4allDiscovery } from './discovery';
 
 export const NETWORK_PATHS = {
@@ -44,11 +44,6 @@ export const NETWORK_PATHS = {
 
 export const POLL_MS = 5000;
 export const POLL_FAST_MS = 2000;
-
-async function listItems<T>(path: string): Promise<T[]> {
-  const body = (await ApiProxy.request(path)) as { items?: T[] };
-  return body?.items ?? [];
-}
 
 /** A list, polled; `nonce` asks again now. A null path skips the request. */
 function useList<T>(path: string | null, intervalMs: number, nonce: number): Polled<T[]> {

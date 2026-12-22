@@ -103,7 +103,8 @@ export function usePolled<T>(
   return state;
 }
 
-async function listItems<T>(path: string): Promise<T[]> {
+/** The items of a list request. */
+export async function listItems<T>(path: string): Promise<T[]> {
   const body = (await ApiProxy.request(path)) as { items?: T[] };
   return body?.items ?? [];
 }

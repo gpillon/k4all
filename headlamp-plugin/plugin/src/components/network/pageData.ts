@@ -4,6 +4,7 @@
  * builds it from its hooks (useNetworkPage); tests build it from fixtures.
  */
 
+import type { NetworkPermissions } from '../../api/networkApi';
 import { operatorVersion } from '../../model/capabilities';
 import { buildInventory, NetworkSupport, networkSupport, NodeInventory } from '../../model/network';
 import { isTestDone } from '../../model/networkTests';
@@ -14,20 +15,13 @@ import {
   NetworkTestObject,
   NodeNetworkStateObject,
 } from '../../model/networkTypes';
-import { NodeInfo, nodeInfosOf } from '../../model/nodeSelection';
+import { natural, NodeInfo, nodeInfosOf } from '../../model/nodeSelection';
 import {
   ClusterConfigObject,
   NodeConfigObject,
   NodeLike,
   ReleaseManifestObject,
 } from '../../model/types';
-
-export interface NetworkPermissionsLike {
-  checking: boolean;
-  edit: boolean;
-  test: boolean;
-  firewall: boolean;
-}
 
 export interface NetworkPageData {
   cc: ClusterConfigObject | null;
@@ -56,7 +50,7 @@ export interface NetworkPageData {
   canEdit: boolean;
   canTest: boolean;
   canFirewall: boolean;
-  perms: NetworkPermissionsLike;
+  perms: NetworkPermissions;
   /** Asks the lists again now. */
   refresh: () => void;
 }
@@ -79,7 +73,7 @@ export interface NetworkPageInput {
     nmstate: boolean | null;
   };
   nodeNetworkStates: NodeNetworkStateObject[];
-  perms: NetworkPermissionsLike;
+  perms: NetworkPermissions;
   refresh?: () => void;
 }
 
@@ -134,7 +128,7 @@ export function buildPageData(input: NetworkPageInput): NetworkPageData {
       nodeKinds[nc.status.nodeName || nc.metadata.name] = nc.status.nodeType;
     }
   }
-  const nodes = [...names].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const nodes = [...names].sort(natural);
   return {
     cc: input.cc,
     cni: input.cc?.status?.activeCNI || input.cc?.spec?.networking?.cni?.type,

@@ -18,6 +18,7 @@ import {
 } from './networkTypes';
 import {
   allNodesTarget,
+  natural,
   NodeInfo,
   NodeTarget,
   nodeTargetOf,
@@ -373,7 +374,7 @@ export function nodeFirewalls(nodeConfigs: NodeConfigObject[]): NodeFirewallView
         firewall: fw,
       };
     })
-    .sort((a, b) => a.node.localeCompare(b.node, undefined, { numeric: true }));
+    .sort((a, b) => natural(a.node, b.node));
 }
 
 /** What a rule create or change does, for the review. */

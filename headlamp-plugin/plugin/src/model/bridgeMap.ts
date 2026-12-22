@@ -28,7 +28,7 @@ import {
   UplinkMode,
 } from './networkForms';
 import { NetworkBridgeObject } from './networkTypes';
-import { NodeInfo } from './nodeSelection';
+import { natural, NodeInfo } from './nodeSelection';
 import { Issue } from './validation';
 
 export type PortTone = 'picked' | 'idle' | 'blocked' | 'error' | 'warning' | 'main';
@@ -85,8 +85,6 @@ export interface MapRow {
   issues: Issue[];
   worst: 'error' | 'warning' | 'ok';
 }
-
-const natural = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
 
 function portOf(
   node: string,

@@ -14,7 +14,7 @@ import {
   NetworkTestResult,
   NetworkTestSpec,
 } from './networkTypes';
-import { NodeInfo } from './nodeSelection';
+import { natural, NodeInfo } from './nodeSelection';
 import { Issue } from './validation';
 
 export type TestMode = 'network' | 'probe';
@@ -304,7 +304,7 @@ export function testMatrix(test: NetworkTestObject): TestMatrix {
     ...(test.status?.nodes ?? []).map(n => n.name),
     ...results.flatMap(r => [r.from, r.to]),
   ]);
-  const nodes = [...names].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const nodes = [...names].sort(natural);
   const done = isTestDone(test);
   const cells: TestMatrix['cells'] = {};
   for (const from of nodes) {

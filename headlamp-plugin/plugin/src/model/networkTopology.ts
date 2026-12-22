@@ -24,7 +24,7 @@ import {
   vlanText,
 } from './network';
 import { ClusterNetworkObject, LEGACY_BRIDGE_NAME, NetworkBridgeObject } from './networkTypes';
-import { labelsFor, NodeInfo, selectorMatches } from './nodeSelection';
+import { labelsFor, natural, NodeInfo, selectorMatches } from './nodeSelection';
 import { NodeInterface } from './types';
 
 export type ElementKind = 'nic' | 'bond' | 'bridge' | 'network' | 'use';
@@ -98,8 +98,6 @@ function nicDetail(i: NodeInterface): string {
   }
   return parts.join(' · ');
 }
-
-const natural = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
 
 /**
  * One node's elements and lines, from its inventory and the bridges and
@@ -591,7 +589,7 @@ function groupsOf(topology: NodeTopology): Group[] {
     .sort((a, b) => {
       const [ta, na] = rank(a.ids);
       const [tb, nb] = rank(b.ids);
-      return ta - tb || na.localeCompare(nb, undefined, { numeric: true });
+      return ta - tb || natural(na, nb);
     });
 }
 

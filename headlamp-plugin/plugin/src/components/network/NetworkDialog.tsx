@@ -51,6 +51,7 @@ import {
   vmSnippet,
 } from '../../model/networkForms';
 import { ClusterNetworkObject, KNOWN_ROLES } from '../../model/networkTypes';
+import { natural } from '../../model/nodeSelection';
 import { hasErrors } from '../../model/validation';
 import { ChangeRequest } from './NetworkReview';
 import { NetworkPageData } from './pageData';
@@ -128,7 +129,7 @@ export function NetworkDialog(props: {
   // And the nodes outside it that have an address already: kept, and shown so it can be cleared.
   const addressNodes = [
     ...new Set([...onNodes, ...Object.keys(form.addresses).filter(n => form.addresses[n]?.trim())]),
-  ].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  ].sort(natural);
   const issues = validateNetworkForm(form, {
     bridges,
     networks: data.networks,

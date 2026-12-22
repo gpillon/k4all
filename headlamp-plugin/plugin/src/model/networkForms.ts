@@ -36,6 +36,7 @@ import {
 import {
   allNodesTarget,
   labelsFor,
+  natural,
   NodeInfo,
   nodeInfosOf,
   NodeTarget,
@@ -45,7 +46,7 @@ import {
   targetNodes,
   validateNodeTarget,
 } from './nodeSelection';
-import { jsonEqual } from './objects';
+import { clone, jsonEqual } from './objects';
 import {
   Annotatable,
   annotationMergePatch,
@@ -55,8 +56,6 @@ import {
   precondition,
 } from './patch';
 import { Issue } from './validation';
-
-const natural = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
 
 // ------------------------------------------------------------------ names
 
@@ -365,10 +364,6 @@ export function bridgeFormOf(bridge: NetworkBridgeObject, nodes: NodeInfo[] = []
     keptNodes: (spec.nodes ?? []).filter(n => !editable(n)).map(n => clone(n)),
     mtu: spec.mtu === undefined ? '' : String(spec.mtu),
   };
-}
-
-function clone<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value));
 }
 
 /** The same NICs, in any order (a NIC list is a set to the API). */

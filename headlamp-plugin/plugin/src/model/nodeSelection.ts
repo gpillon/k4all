@@ -24,7 +24,8 @@ export interface NodeInfo {
   labels: Record<string, string>;
 }
 
-const natural = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
+/** Names in natural order: node-2 before node-10, eno2 before eno10. */
+export const natural = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
 
 /**
  * The nodes, from the Node objects and from names known otherwise (the

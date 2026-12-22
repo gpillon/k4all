@@ -24,6 +24,7 @@ import {
   useTheme,
 } from '@mui/material';
 import React from 'react';
+import { useNow } from '../../api/clock';
 import { Tone } from '../../model/components';
 import {
   CellState,
@@ -38,7 +39,6 @@ import {
 import { NetworkTestObject } from '../../model/networkTypes';
 import { agoText } from '../common/live';
 import { Mono, Panel, toneColor, TonePill } from '../common/ui';
-import { useTick } from './ConfirmBanner';
 import { NetworkActions, NetworkPageData } from './pageData';
 import { TabIntro } from './parts';
 
@@ -224,7 +224,7 @@ export function TestsTab(props: {
   onDelete: (name: string) => void;
 }) {
   const { data, actions } = props;
-  const now = useTick(5000);
+  const now = useNow(5000);
   const tests = sortTests(data.tests);
   const current = tests.find(t => t.metadata.name === props.selected) ?? tests[0];
   return (
