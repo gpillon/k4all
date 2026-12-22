@@ -8,6 +8,7 @@ import pytest
 
 from conftest import REPO
 from planner import run
+from test_release_checks import checks as release_checks
 
 MANIFEST = "bootc/overlay/usr/local/share/k4all-release.yaml"
 HOST = "bootc/Containerfile"
@@ -315,3 +316,23 @@ def test_a_latest_release_that_makes_no_sense_is_an_error(tmp_path, latest):
     path.write_text(RELEASES)
     proc = run("classify-since", "--latest", latest, "--repo", tmp_path)
     assert proc.returncode == 1 and proc.stdout == ""
+
+
+# --- which tags are releases --------------------------------------------------
+@pytest.mark.parametrize("tag", [
+    "v2.8.9", "v2.8.10", "v2.10.0", "v2.8.0-rc1", "v2.8.0-rc.1", "2.8.10", "v2.8", "v2.8.10.1",
+    "headlamp-plugin-v0.5.0", "v2.8.10+x", " v2.8.10", ""])
+def test_the_planner_and_the_release_workflow_agree_on_what_a_release_is(tool, tag):
+    proc = run("latest", "--tag", tag)
+    release = release_checks.is_latest(tag, [], tool.parse_version)
+    assert (proc.returncode, proc.stdout) == ((0, tag + "\n") if release else (1, ""))
+    assert release or repr(tag) in proc.stderr
+
+
+def test_releases_are_in_the_order_of_the_upgrade_tool(tmp_path, tool):
+    versions = ["v2.10.0", "v2.9.9", "v2.8.10", "v2.8.9"]
+    path = tmp_path / "bootc" / "upgrade" / "releases.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"releases": [{"version": v} for v in versions]}))
+    proc = run("classify-since", "--latest", "v2.11.0", "--repo", tmp_path)
+    assert json.loads(proc.stdout)["node"] == max(versions, key=tool.parse_version)

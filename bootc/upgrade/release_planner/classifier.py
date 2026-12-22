@@ -13,23 +13,15 @@ of fetch-changes.py) and classify-pre-reboot.json (the output of
 `release-planner.py pre-reboot`, since the last node release).
 """
 
-import re
-
 from release_planner import fragments
 from release_planner.commands.fragment import described
 from release_planner.facts import FactError
+from release_planner.versions import release_key
 
 TRACKS = ("cluster", "node")
 # The login GitHub gives the App of the release automation. It is read from
 # the pull request: the author of a commit can be made up.
 RELEASE_BOT = "k4all-release-bot[bot]"
-VERSION = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
-
-
-def version(tag):
-    """The numbers of a final release's tag, or None."""
-    found = VERSION.fullmatch(tag)
-    return tuple(int(part) for part in found.groups()) if found else None
 
 
 def last_releases(latest, releases):
@@ -40,15 +32,15 @@ def last_releases(latest, releases):
     of its own, which is one of ``releases`` of releases.yaml: a cluster patch
     is not in that list. ValueError when there is no answer.
     """
-    top = version(latest)
+    top = release_key(latest)
     if top is None:
         raise ValueError("the latest release %r is not a final k4all release" % latest)
     nodes = [entry["version"] for entry in releases
-             if not entry.get("blocked") and version(entry["version"])
-             and version(entry["version"]) <= top]
+             if not entry.get("blocked") and release_key(entry["version"])
+             and release_key(entry["version"]) <= top]
     if not nodes:
         raise ValueError("releases.yaml has no release up to %s" % latest)
-    return {"cluster": latest, "node": max(nodes, key=version)}
+    return {"cluster": latest, "node": max(nodes, key=release_key)}
 
 
 def _changes(doc):
