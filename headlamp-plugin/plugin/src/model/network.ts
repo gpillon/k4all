@@ -268,37 +268,49 @@ export function controllersOf(inv: NodeInventory, name: string): string[] {
 }
 
 /**
+ * The node's main interface: the inventory marks it (the main address is
+ * on it), or the default route goes through it. Never the ovs-bridge entry
+ * itself, whose internal port of the same name is the interface. See
+ * carriesManagement for the NICs and bonds under it.
+ */
+export function isMainInterface(inv: NodeInventory, iface: NodeInterface): boolean {
+  return (
+    iface.type !== 'ovs-bridge' && (!!iface.management || iface.name === inv.defaultRouteInterface)
+  );
+}
+
+/**
  * A NIC nothing uses: no bond or bridge above it, no address, no VLAN
- * interface on it, and not the way the node reaches the cluster.
+ * interface on it, and not the main interface.
  */
 export function isFreeNic(inv: NodeInventory, iface: NodeInterface): boolean {
   return (
     iface.type === 'ethernet' &&
     !iface.controller &&
-    !iface.management &&
+    !isMainInterface(inv, iface) &&
     !iface.bridge &&
     (iface.addresses ?? []).length === 0 &&
-    iface.name !== inv.defaultRouteInterface &&
     !inv.interfaces.some(i => i.baseInterface === iface.name)
   );
 }
 
 /**
- * Whether the node reaches the cluster through this interface: it is marked
- * so, or the bond or bridge above it carries the marked interface.
+ * Whether the node reaches the cluster through this interface: it is the
+ * main interface, or under the bond or bridge that is (or holds) it.
  */
 export function carriesManagement(inv: NodeInventory, name: string): boolean {
-  const iface = inv.interfaces.find(i => i.name === name);
-  if (!iface) {
+  const named = inv.interfaces.filter(i => i.name === name);
+  if (named.length === 0) {
     return false;
   }
-  const marked = (i: NodeInterface) => !!i.management || i.name === inv.defaultRouteInterface;
-  if (marked(iface)) {
+  if (named.some(i => isMainInterface(inv, i))) {
     return true;
   }
   const above = controllersOf(inv, name);
   return inv.interfaces.some(
-    i => marked(i) && (above.includes(i.name) || (!!i.controller && above.includes(i.controller)))
+    i =>
+      isMainInterface(inv, i) &&
+      (above.includes(i.name) || (!!i.controller && above.includes(i.controller)))
   );
 }
 
@@ -659,10 +671,9 @@ export function nodesOfBridge(
 
 /** The bridge holds the interface the node reaches the cluster through. */
 export function bridgeCarriesAddress(inv: NodeInventory, bridge: string): boolean {
-  const marked = (i: NodeInterface) => !!i.management || i.name === inv.defaultRouteInterface;
   return inv.interfaces.some(
     i =>
-      marked(i) &&
+      isMainInterface(inv, i) &&
       (i.name === bridge || i.controller === bridge) &&
       (i.type === 'ovs-interface' || i.type === 'ovs-bridge' || i.type === 'linux-bridge')
   );

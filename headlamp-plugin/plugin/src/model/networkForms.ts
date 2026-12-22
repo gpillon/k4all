@@ -14,6 +14,7 @@ import {
   effectiveUplink,
   INTERFACE_TYPE_LABEL,
   isFreeNic,
+  isMainInterface,
   neighborText,
   NodeInventory,
   speedText,
@@ -1541,7 +1542,7 @@ export function networkRisk(
   const reasons: string[] = [];
   const port = before?.status?.interfaceName;
   for (const inv of inventory) {
-    const mgmt = inv.interfaces.filter(i => i.management || i.name === inv.defaultRouteInterface);
+    const mgmt = inv.interfaces.filter(i => isMainInterface(inv, i));
     if (
       before &&
       mgmt.some(i => i.network === before.metadata.name || (!!port && i.name === port))

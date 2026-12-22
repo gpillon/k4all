@@ -29,6 +29,7 @@ import {
   bridgeRows,
   INTERFACE_TYPE_LABEL,
   isFreeNic,
+  isMainInterface,
   neighborText,
   networkColors,
   networkRows,
@@ -513,7 +514,7 @@ export function InterfacesTab(props: { data: NetworkPageData }) {
                       </TableCell>
                       <TableCell>
                         <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
-                          {i.management && (
+                          {isMainInterface(inv, i) && (
                             <Chip size="small" color="primary" label="main interface" />
                           )}
                           {free && <Chip size="small" variant="outlined" label="free" />}

@@ -14,6 +14,7 @@ import {
   effectiveUplink,
   ElementState,
   isFreeNic,
+  isMainInterface,
   neighborText,
   NodeInventory,
   PhaseView,
@@ -125,7 +126,7 @@ export function buildNodeTopology(
       byName.set(i.name, i);
     }
   }
-  const marked = (i: NodeInterface) => !!i.management || i.name === inv.defaultRouteInterface;
+  const marked = (i: NodeInterface) => isMainInterface(inv, i);
   const idOf = (i: NodeInterface): string | null => {
     switch (i.type) {
       case 'ethernet':

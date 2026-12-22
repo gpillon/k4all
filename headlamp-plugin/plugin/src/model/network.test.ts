@@ -15,6 +15,7 @@ import {
   inventoryFromNodeNetworkState,
   isCniInterface,
   isFreeNic,
+  isMainInterface,
   neighborText,
   NETWORK_PALETTE,
   networkColors,
@@ -294,6 +295,20 @@ describe('pending confirmations', () => {
       'storage',
       'workloads',
     ]);
+  });
+});
+
+describe('the main interface', () => {
+  it("is the marked interface or the default route's, never the ovs-bridge entry", () => {
+    const inv = buildInventory(networkLab().nodeConfigs, [], networkLab().nodes)[0];
+    const main = inv.interfaces
+      .filter(i => isMainInterface(inv, i))
+      .map(i => `${i.name}/${i.type}`);
+    expect(main).toEqual(['br-mgmt/ovs-interface']);
+    // Under it: the NIC of br-mgmt carries the management traffic, and is not free.
+    expect(carriesManagement(inv, 'eno1')).toBe(true);
+    expect(isFreeNic(inv, inv.interfaces.find(i => i.name === 'eno1')!)).toBe(false);
+    expect(carriesManagement(inv, 'eno4')).toBe(false);
   });
 });
 
