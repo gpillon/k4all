@@ -19,6 +19,7 @@ import {
   portsText,
   sourceText,
   validateFirewallForm,
+  withSourceMode,
 } from './networkFirewall';
 import { buildNetworkPatch } from './networkForms';
 import { nodeInfosOf } from './nodeSelection';
@@ -120,6 +121,35 @@ describe('the rule form', () => {
     expect(firewallSpecOf({ ...base, sourceMode: 'network', network: 'storage' }).network).toBe(
       'storage'
     );
+    // A network chosen, then addresses: only the addresses (a network would open to its subnet too).
+    const switched = withSourceMode(
+      withSourceMode({ ...base, network: 'storage' }, 'network'),
+      'addresses'
+    );
+    expect(firewallSpecOf({ ...switched, sources: '10.0.0.0/8' })).toEqual({
+      ports: [{ port: 3260, protocol: 'TCP' }],
+      sources: ['10.0.0.0/8'],
+    });
+    expect(
+      firewallSpecOf({
+        ...base,
+        sourceMode: 'addresses',
+        sources: '10.0.0.0/8',
+        network: 'storage',
+      }).network
+    ).toBeUndefined();
+    // A rule with both (written in YAML) keeps both until another source is chosen.
+    const both = {
+      metadata: { name: 'both' },
+      spec: { ports: [{ port: 22, protocol: 'TCP' }], sources: ['10.0.0.0/8'], network: 'storage' },
+    };
+    const form = firewallFormOf(both);
+    expect(form).toMatchObject({ sourceMode: 'addresses', alsoNetwork: 'storage' });
+    expect(firewallSpecOf(form)).toEqual(both.spec);
+    expect(firewallSpecOf(withSourceMode(withSourceMode(form, 'anywhere'), 'addresses'))).toEqual({
+      ports: [{ port: 22, protocol: 'TCP' }],
+      sources: ['10.0.0.0/8'],
+    });
     // Addresses typed and then "anywhere" chosen: nothing of them is written.
     expect(firewallSpecOf({ ...base, sources: '10.0.0.0/8', network: 'storage' })).toEqual({
       ports: [{ port: 3260, protocol: 'TCP' }],

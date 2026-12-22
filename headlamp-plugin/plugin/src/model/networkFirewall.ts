@@ -104,9 +104,15 @@ export interface FirewallForm {
   description: string;
   ports: string;
   sourceMode: SourceMode;
+  /** With the network source: the network. */
   network: string;
-  /** CIDRs, comma or space separated. */
+  /** With the addresses source: CIDRs, comma or space separated. */
   sources: string;
+  /**
+   * With the addresses source: the network a rule read with both keeps
+   * (its subnet opens too). Choosing another source drops it.
+   */
+  alsoNetwork: string;
   /** The nodes the ports open on. */
   where: NodeTarget;
 }
@@ -119,8 +125,14 @@ export function newFirewallForm(): FirewallForm {
     sourceMode: 'anywhere',
     network: '',
     sources: '',
+    alsoNetwork: '',
     where: allNodesTarget(),
   };
+}
+
+/** Choose where a rule opens to: the addresses source never keeps a network chosen before. */
+export function withSourceMode(form: FirewallForm, sourceMode: SourceMode): FirewallForm {
+  return sourceMode === form.sourceMode ? form : { ...form, sourceMode, alsoNetwork: '' };
 }
 
 export function firewallFormOf(rule: FirewallRuleObject, nodes: NodeInfo[] = []): FirewallForm {
@@ -134,6 +146,7 @@ export function firewallFormOf(rule: FirewallRuleObject, nodes: NodeInfo[] = [])
     sourceMode: sources.length > 0 ? 'addresses' : spec.network ? 'network' : 'anywhere',
     network: spec.network ?? '',
     sources: sources.join(', '),
+    alsoNetwork: sources.length > 0 ? spec.network ?? '' : '',
     where: nodeTargetOf(spec.nodeSelector, nodes),
   };
 }
@@ -157,8 +170,8 @@ export function firewallSpecOf(
     if (sources.length > 0) {
       spec.sources = sources;
     }
-    if (form.network) {
-      spec.network = form.network;
+    if (form.alsoNetwork) {
+      spec.network = form.alsoNetwork;
     }
   } else if (form.sourceMode === 'network' && form.network) {
     spec.network = form.network;

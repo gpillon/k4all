@@ -5,6 +5,7 @@
  */
 
 import {
+  Alert,
   Box,
   Button,
   Chip,
@@ -34,6 +35,7 @@ import {
   newFirewallForm,
   SourceMode,
   validateFirewallForm,
+  withSourceMode,
 } from '../../model/networkFirewall';
 import { FirewallRuleObject } from '../../model/networkTypes';
 import { hasErrors } from '../../model/validation';
@@ -139,7 +141,7 @@ export function FirewallDialog(props: {
             <RadioGroup
               aria-labelledby="k4all-firewall-source"
               value={form.sourceMode}
-              onChange={e => set({ sourceMode: e.target.value as SourceMode })}
+              onChange={e => setForm(withSourceMode(form, e.target.value as SourceMode))}
             >
               <FormControlLabel value="anywhere" control={<Radio />} label="Anywhere" />
               <FormControlLabel
@@ -177,6 +179,12 @@ export function FirewallDialog(props: {
                   {show('network') ?? 'The rule follows the CIDR of the network.'}
                 </Typography>
               </FormControl>
+            )}
+            {form.sourceMode === 'addresses' && form.alsoNetwork && (
+              <Alert severity="info" sx={{ mt: 1 }}>
+                The rule also opens to the subnet of the network {form.alsoNetwork}, as its YAML
+                says. Choosing another source drops it.
+              </Alert>
             )}
             {form.sourceMode === 'addresses' && (
               <TextField

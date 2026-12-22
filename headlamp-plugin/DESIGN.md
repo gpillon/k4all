@@ -877,7 +877,10 @@ recommended path never involves it: a bridge on free NICs.
   port is open", and a rule there is *Not enforced*, in a neutral tone:
   not an error. Creating starts from presets (Ceph monitors, Ceph OSDs,
   NFS, iSCSI, Custom); the source is Anywhere, a ClusterNetwork (the rule
-  follows its CIDR) or CIDRs; nodes are all, chosen (node chips with
+  follows its CIDR) or CIDRs, and the spec has only the chosen one (the
+  operator adds a network's CIDR to the sources, so a network left behind
+  would open more); a rule written with both keeps both, said in a note,
+  until another source is chosen; nodes are all, chosen (node chips with
   `aria-pressed`) or by label, the same `NodeTargetPicker` and selector as
   a bridge's. A rule with
   `app.kubernetes.io/managed-by` is shown as "made by cairn" and is read
