@@ -200,6 +200,19 @@ describe('topology', () => {
     expect(screen.queryByLabelText('Filter nodes')).toBeNull();
   });
 
+  it('gives a NIC its whole name: MGMT goes below it, or on the edge of a compact row', () => {
+    show(pageData(networkSingleNode()));
+    const nic = within(screen.getByRole('button', { name: /^NIC ens18 on k4all-1/ }));
+    // The name is alone on its line; the badge starts the line below.
+    const name = nic.getByText('ens18');
+    expect(name.nextElementSibling?.textContent).toMatch(/^MGMT/);
+    expect(nic.queryByTestId('mgmt-on-edge')).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Compact' }));
+    const compact = within(screen.getByRole('button', { name: /^NIC ens18 on k4all-1/ }));
+    expect(compact.getByText('ens18').nextElementSibling).toBeNull();
+    expect(compact.getByTestId('mgmt-on-edge').textContent).toBe('MGMT');
+  });
+
   it('draws the lab: every node, its bond, bridges and networks, with the state in words', () => {
     show(pageData(networkLab()));
     for (const node of ['node-1', 'node-2', 'node-3']) {

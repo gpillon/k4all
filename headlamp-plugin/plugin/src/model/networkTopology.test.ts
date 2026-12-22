@@ -11,7 +11,7 @@ import {
   nic,
   nodeNetworkState,
 } from './fixtures';
-import { buildInventory, inventoryFromNodeNetworkState } from './network';
+import { buildInventory, INTERFACE_NAME_MAX, inventoryFromNodeNetworkState } from './network';
 import {
   buildNodeTopology,
   buildTopology,
@@ -244,6 +244,12 @@ describe('three nodes with a bond, two bridges and three networks', () => {
       for (let i = 1; i < LAYOUT.columnX.length; i++) {
         expect(LAYOUT.columnX[i]).toBeGreaterThan(LAYOUT.columnX[i - 1] + LAYOUT.columnW[i - 1]);
       }
+    });
+
+    it("has room for a NIC's whole name, up to 15 characters", () => {
+      expect(LAYOUT.columnW[COLUMN_OF.nic] - LAYOUT.boxChrome).toBeGreaterThanOrEqual(
+        INTERFACE_NAME_MAX * LAYOUT.nameCharW
+      );
     });
 
     it('fits everything in its width and height', () => {
