@@ -13,6 +13,7 @@
 import {
   clone,
   deleteIn,
+  escapePointerToken,
   fromPointer,
   getIn,
   isPlainObject,
@@ -182,6 +183,50 @@ export function writeQuery(opts: { dryRun?: boolean }): string {
  */
 export function annotationMergePatch(key: string, value: string | null): JsonObject {
   return { metadata: { annotations: { [key]: value } } };
+}
+
+export interface Annotatable {
+  metadata: { resourceVersion?: string; annotations?: Record<string, string> };
+}
+
+/**
+ * JSON Patch operations that set (or, with null, remove) some annotations,
+ * one key at a time, so annotations others wrote are kept. An object with no
+ * annotations at all needs the map added whole, which would wipe a map
+ * someone added meanwhile: that add is guarded by a test of the
+ * resourceVersion, so obj must be the object as just read (and the write
+ * read again and retried on a conflict).
+ */
+export function annotationOps(obj: Annotatable, set: Record<string, string | null>): JsonPatchOp[] {
+  const annotations = obj.metadata.annotations;
+  const keys = Object.keys(set).sort();
+  if (!annotations) {
+    const added = keys.filter(k => set[k] !== null);
+    if (added.length === 0) {
+      return [];
+    }
+    return [
+      { op: 'test', path: '/metadata/resourceVersion', value: obj.metadata.resourceVersion },
+      {
+        op: 'add',
+        path: '/metadata/annotations',
+        value: Object.fromEntries(added.map(k => [k, set[k]])),
+      },
+    ];
+  }
+  const ops: JsonPatchOp[] = [];
+  for (const key of keys) {
+    const path = `/metadata/annotations/${escapePointerToken(key)}`;
+    const value = set[key];
+    if (value === null) {
+      if (key in annotations) {
+        ops.push({ op: 'remove', path });
+      }
+    } else if (annotations[key] !== value) {
+      ops.push({ op: 'add', path, value });
+    }
+  }
+  return ops;
 }
 
 /** Leaf paths (relative to the diffed documents) touched by a set of changes. */

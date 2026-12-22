@@ -7,17 +7,9 @@
 import { Icon } from '@iconify/react';
 import { Alert, Box, Button, CircularProgress, Stack, Tooltip, Typography } from '@mui/material';
 import React from 'react';
+import { useNow } from '../../api/clock';
 import { LiveStatus, useLiveStatus } from '../../api/live';
 import { formatDuration } from '../../model/upgrades';
-
-function useTick(ms: number): number {
-  const [now, setNow] = React.useState(() => Date.now());
-  React.useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), ms);
-    return () => clearInterval(id);
-  }, [ms]);
-  return now;
-}
 
 /** "just now", "12 s ago", "3 min ago". */
 export function agoText(updatedAt: number | null, now: number): string {
@@ -79,6 +71,6 @@ export function LiveStatusView(props: { status: LiveStatus; now: number }) {
 
 export function LiveStatusBar() {
   const status = useLiveStatus();
-  const now = useTick(1000);
+  const now = useNow(1000);
   return <LiveStatusView status={status} now={now} />;
 }

@@ -1,4 +1,5 @@
 import { Icon } from '@iconify/react';
+import { Router } from '@kinvolk/headlamp-plugin/lib';
 import {
   Alert,
   AlertTitle,
@@ -10,6 +11,7 @@ import {
   FormControl,
   Grid,
   InputLabel,
+  Link,
   MenuItem,
   Select,
   Stack,
@@ -18,6 +20,7 @@ import {
   useTheme,
 } from '@mui/material';
 import React from 'react';
+import { useHistory } from 'react-router-dom';
 import { CapabilityId } from '../../model/capabilities';
 import { featureOffConsequence } from '../../model/changes';
 import {
@@ -326,6 +329,7 @@ function OvsBridgeCard(props: SectionProps) {
   const live = applyModeOf(info, caps) === 'live';
   const changed = isChanged(props, info.path);
   const wasEnabled = base.features?.ovsBridge?.enabled === true;
+  const history = useHistory();
   return (
     <Card
       variant="outlined"
@@ -373,6 +377,18 @@ function OvsBridgeCard(props: SectionProps) {
           {live
             ? 'Changing it moves every node address between its interface and the bridge, one node at a time.'
             : info.why}
+        </Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+          More bridges, bonds and VLAN networks are made on the{' '}
+          <Link
+            component="button"
+            type="button"
+            variant="body2"
+            onClick={() => history?.push(Router.createRouteURL('k4all-network'))}
+          >
+            Network page
+          </Link>
+          , where this bridge shows as adopted.
         </Typography>
       </CardContent>
     </Card>

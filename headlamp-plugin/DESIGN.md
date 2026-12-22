@@ -1,12 +1,16 @@
 # k4all Headlamp plugin: design
 
-Status: built and unit-tested (689 tests), not yet run against a live
-cluster. Ships from k4all v2.4.0 (k4all-operator v0.5.0, Traefik, Headlamp
-chart 0.46.0, Kubernetes 1.35 and later); plugin 0.2.0 adds the k4all v2.7.0
-pages (k4all-operator v0.6.0, section 3.8-3.10); plugin 0.3.0 adds upgrade
-readiness (k4all v2.7.2, k4all-operator v0.7.0, section 3.11), the Rook
-settings of v0.7.0, the NFS servers and the default StorageClass (3.10),
-and the guest bridge switch (3.8). User guide:
+Status: built and unit-tested (1,097 tests). Ships from k4all v2.4.0
+(k4all-operator v0.5.0, Traefik, Headlamp chart 0.46.0, Kubernetes 1.35
+and later); plugin 0.2.0 adds the k4all v2.7.0 pages (k4all-operator
+v0.6.0, section 3.8-3.10); plugin 0.3.0 adds upgrade readiness (k4all
+v2.7.2, k4all-operator v0.7.0, section 3.11), the Rook settings of v0.7.0,
+the NFS servers and the default StorageClass (3.10), and the guest bridge
+switch (3.8); plugin 0.4.0 adds Settings → Backups (k4all v2.7.5,
+k4all-operator v0.7.3), 0.5.0 the Cloister, Galleria and load balancer
+settings (k4all v2.7.6, k4all-operator v0.7.4), and 0.6.0 the Network page
+(k4all v2.8.0, k4all-operator v0.8.0, section 3.12), not yet tried in a
+browser on a lab cluster since its last review round. User guide:
 `docs/headlamp-plugin.md`. Packaging and release: `DISTRIBUTION.md`.
 
 ## 1. Summary
@@ -92,13 +96,14 @@ Non-goals (and why):
 ## 3. Screens
 
 Sidebar (cluster scope): `k4all` (icon `mdi:hexagon-multiple-outline`) with
-Overview, Upgrades, Settings, Virtualization, Node settings, Storage,
-Components. Routes, all cluster-prefixed by Headlamp:
+Overview, Upgrades, Network, Settings, Virtualization, Node settings,
+Storage, Components. Routes, all cluster-prefixed by Headlamp:
 
 | Route name | Path | Screen |
 |---|---|---|
 | `k4all-overview` | `/k4all` | Overview |
 | `k4all-upgrades` | `/k4all/upgrades` | Upgrades |
+| `k4all-network` | `/k4all/network?tab=topology\|networks\|bridges\|interfaces\|tests\|firewall\|advanced` | Network (3.12) |
 | `k4all-settings` | `/k4all/settings?tab=features\|ingress\|networking\|install` | Settings |
 | `k4all-settings-virtualization` | `/k4all/settings/virtualization` (anchors `#feature-gates`, `#vm-state`, `#metadata`) | Virtualization (3.8) |
 | `k4all-settings-nodes` | `/k4all/settings/nodes` | Node settings (3.9) |
@@ -364,8 +369,9 @@ switched back.
 On Headlamp's Node details: k4all role (bootstrap/control/worker from
 NodeConfig), release (`k4all.magesgate.com/release`), upgrade phase on the
 node (`upgrade-phase`, with its message in HOLD), or the hop in progress
-(`upgrade-in-progress`), interfaces with MAC addresses. Hidden on non-k4all
-clusters.
+(`upgrade-in-progress`), interfaces with MAC addresses, and from 0.6.0 one
+line about its wiring from `status.network` ("4 NICs, 1 free · bridges
+br-mgmt, br-data · networks storage, workloads"). Hidden on non-k4all clusters.
 
 ### 3.7 Look and feel
 
@@ -712,6 +718,298 @@ capability none of this is shown and nothing new is written: the page is
 - **Drain settings**: `spec.drain.confirmDisruptions` ("ask also for
   disruptions") in the start review and the upgrade settings.
 
+### 3.12 Network (k4all v2.8.0)
+
+`/k4all/network`, plugin 0.6.0: how the nodes are wired, and the bridges
+and networks k4all makes on them, for someone who knows a virtualizer's
+"virtual switch" and "port group" and not nmstate. The page writes four
+kinds of `k4all.magesgate.com/v1alpha1`, all cluster-scoped, and reads the
+inventory k4all-operator keeps in `NodeConfig.status.network` and
+`status.firewall`:
+
+| Kind | In the page | What the operator makes of it |
+|---|---|---|
+| `NetworkBridge` | a bridge: an Open vSwitch bridge on every node or on the nodes its `nodeSelector` picks, with a NIC, a bond or nothing as uplink | one nmstate policy per node |
+| `ClusterNetwork` | a network: a VLAN (or the untagged network) on a bridge; node access (an address per node) and/or workload access (VMs and pods) | an interface per node, NetworkAttachmentDefinitions |
+| `NetworkTest` | a network test, on a network or as a probe of a VLAN not configured yet | pings between the nodes, results in status |
+| `FirewallRule` | ports opened on the nodes | firewalld rules where firewalld runs |
+
+The words are the glossary's (`GLOSSARY.md`, "The node network"): network
+bridge, uplink, cluster network, workload network (never "VM network": pods
+attach too), main interface and main address (the one the node reaches the
+cluster through), node address, free NIC.
+
+The header shows the cluster's CNI by name ("Pod network: Cilium",
+`status.activeCNI`, else `spec.networking.cni.type`). Nothing else on the
+page branches on the CNI, with one exception in the review (below). The
+recommended path never involves it: a bridge on free NICs.
+
+**Tabs** (`?tab=`):
+
+- **Topology** (default). One lane per node; in it, left to right: NICs
+  (link, speed, MAC, the switch port LLDP reports) → bond (mode) → bridge →
+  networks (VLAN, the node's address) → who uses it (the node itself, or
+  "VMs and pods" with the attachment's name). Lines join them; a network
+  has the same colour on every node. The main interface carries a **MGMT**
+  badge, wherever it is (a NIC, or the bridge's port once the address
+  moved), and its address is drawn as "Main address". A bridge whose node
+  selector leaves a node out is not drawn there. Free NICs are dashed and
+  say "Free"; their details offer **Make a bridge on this NIC** and a
+  probe. Every box has a tooltip with its full name and detail (the bond
+  column is wide enough for "bond-br-data" and "LACP").
+  Hovering or focusing a box lights up its path on the node and the same
+  network on the other nodes; a click opens a side panel with the
+  inventory's facts and the actions (edit, add a network, test, how to
+  attach); the panel opens below Headlamp's app bar (its top is measured,
+  `SidePanel` in `parts.tsx`), and its backdrop leaves the app bar alone.
+  State is a colour and an icon and a word: Up, Down, Free,
+  Applying, Waiting for confirmation, Failed, Rolled back, Adopted. A node
+  where firewalld runs has a shield. For many nodes: filter by name, "only
+  nodes that need attention", compact rows, expand/collapse all; with more
+  than three nodes, a node whose layout equals an earlier node's starts
+  collapsed with "same layout as node-1" (unless something is wrong on
+  it). The drawing is HTML buttons over an SVG of lines, placed by
+  `layoutNode` (`model/networkTopology.ts`): text stays text, every box is
+  reachable by keyboard and has an aria-label that says kind, name, node,
+  state and detail.
+- **Networks**: name, bridge, VLAN, subnet, roles, node access ("3/3
+  nodes"), attachments, phase, with create, edit, delete, test and "how to
+  attach". A new network starts from what it is for (Workload network,
+  role `workload`, default name `workloads`; Storage network, Storage
+  replication, Live migration, Custom), which fills roles and access.
+  Static node addresses are typed per node, for the nodes the bridge is
+  on, or filled from a start address (checked: inside the CIDR, no
+  duplicates); an address a node outside the bridge's nodes has already is
+  shown, kept, and said to be unused.
+  With workload access and `features.ovsCni` off the dialog says so and
+  links Settings → Features; the network can still be saved. After
+  creation: the snippets to copy (KubeVirt `multus.networkName:
+  default/<name>`, the pod annotation `k8s.v1.cni.cncf.io/networks`).
+- **Bridges**: name, uplink per node (and "only on ..." when the node
+  selector does not pick every node), MTU, whether it carries the main
+  address, networks, phase. The dialog (`BridgeDialog.tsx`) has three
+  steps on one page:
+  1. **Where**: **All nodes** (default, no selector), **Chosen nodes**
+     (written as `matchExpressions: [{key: kubernetes.io/hostname,
+     operator: In, values}]` with each node's hostname label, its name when
+     it has none), or **By label** (`matchLabels`, typed as `key=value`,
+     with the labels some nodes have as suggestions and the nodes that
+     match shown live). A selector the form cannot show (other operators,
+     several expressions) is
+     shown as written, read only, with a link to the object in Headlamp;
+     it is kept unless another way is chosen. `NodeTargetPicker`
+     (`NodePicker.tsx`), shared with the firewall dialog;
+     `model/nodeSelection.ts`.
+  2. **Uplink**: **Choose NICs** (first, and the choice when a node has a
+     free NIC: it does not touch the nodes' main interface), **The node's
+     main interface** (for nodes with a single NIC; shows the risk line at
+     once), **No uplink (internal)**. The main interface is refused, per
+     node, where the operator would refuse it (`mainInterfaceProblem`,
+     mirroring the `defaultRoute` case of `network_plan.go` and `uplink()`
+     in `nodeconfig_ovs.go`): no default route; the main address on an OVS
+     bridge already (the legacy `ovs-bridge`, or another k4all bridge),
+     unless it is the bridge being edited and the route goes through it; a
+     main interface that is not an ethernet, bond or VLAN interface, or is
+     a port of something else.
+  3. **On each node**, the mapping editor (`BridgeMap.tsx`,
+     `model/bridgeMap.ts`): one row per node of the cluster's Nodes and
+     of the inventory, shown even before any node has reported its NICs
+     (so Chosen nodes can be ticked; a row without an inventory says so)
+     (name, role, an in/out checkbox with Chosen nodes), its NICs as ports in a line (the name, whole up to
+     15 characters, then a line with MGMT, speed or "no link", the use that
+     locks it; MAC and LLDP neighbour in the tooltip; a test pins the port
+     and box widths to 15 characters), and from the picked ones wires down to a line that runs
+     into a bond box (two or more NICs; the bond's name and mode as the
+     operator makes them: the spec's `bond.name`, else the bond the node
+     reports, else `bond-<bridge>` shortened past 15 characters as
+     `shortInterfaceName` does, with a SHA-256) and on into the bridge
+     box. Ports are buttons with `aria-pressed` and an aria-label
+     with node, state and link. A NIC another bridge, bond, VLAN or address
+     uses is hatched with a lock and cannot be picked, the reason on hover;
+     the main interface cannot be picked as a NIC (the second uplink choice
+     is the way); a NIC without link can, with a warning mark and a dashed
+     wire. **Same NICs on every node** (default): a click picks the NIC of
+     that name on every selected node; a node that lacks it gets a dashed
+     ghost port and an error ("set the NICs per node, or take the node
+     out"). **Different per node**: every node keeps the common NICs until
+     it is given its own; a click changes that node only, each row has
+     "use these NICs on every node" and **No uplink on this node**, and
+     the spec gets `spec.nodes[]` entries only for the nodes given an
+     uplink of their own that differs from the NICs most nodes have. A
+     node with no uplink of its own, or one that has not reported its
+     NICs, gets no entry; while one does, the common uplink stays the
+     form's. Only "No uplink" writes `uplink: {}`; a node whose NICs were
+     all unticked is an error ("pick its NICs, or choose No uplink"), never
+     an empty uplink. With more than six nodes: a filter, "only nodes with a
+     problem", a scrolling list, and **Compact** (on): a node with the
+     common NICs and nothing wrong folds to one line ("eno4 · like the
+     others", **Show NICs**); the first node, and any node with a problem
+     or its own NICs, stays open. Per-node uplinks the editor does not edit
+     (`defaultRoute` on one node, any override when the common uplink is
+     not NICs) are shown as "set in the bridge's YAML" and kept; so are the
+     entries of nodes outside the selection, a bond's name, and a bond
+     mode nobody changed (bonds with different modes keep theirs until a
+     mode is chosen for all). The spec is minimal and round-trips:
+     `bridgeSpecOf(bridgeFormOf(b), b.spec)` is `b.spec` for every spec
+     the API takes (a test generates them: `uplink: {}`, `interfaces: []`,
+     `defaultRoute: false`, bonds of one NIC, named bonds, mixed modes,
+     entries that repeat the common uplink, entries of unknown or
+     unselected nodes, a description with spaces), so an edit that changes
+     nothing sends nothing. What the form did not change is written as the
+     bridge wrote it; a new bridge's common uplink is the NICs most nodes
+     have, an edit keeps the bridge's own.
+
+  The review adds **On each node**: for every node, the uplink before and
+  after and what happens: gets the bridge, uplink changes (rebuilt),
+  unchanged, bridge removed (its NICs become free, and its networks leave
+  with it: the node addresses it loses are listed, with a warning item per
+  node), or not touched. The legacy bridge of `features.ovsBridge` and
+  bridges no NetworkBridge describes are listed as **Adopted**, read only;
+  networks can go on them.
+- **Interfaces**: the inventory as a table, filtered by node, type, "free
+  NICs only".
+- **Tests**: run a NetworkTest on a network (its gateway is a target
+  already) or probe a VLAN on a bridge or on a NIC that is in no bridge,
+  with optional temporary addresses, nodes, extra targets and an MTU
+  check. Nodes and addresses are offered only for the nodes the test can
+  run on (`testNodesOf`: those of the network's bridge, of the bridge, or
+  with the NIC), and a change of network, bridge or NIC drops the ticks
+  and addresses outside them (`fitTestForm`). A probe address in use is
+  refused under the node's address, as the operator refuses it: a node's
+  own address, a node's default gateway, or one given to another node of
+  the test. A test changes nothing, so it is created at once
+  (`generateName`), without a review. The result is a node × node table
+  (reachable, loss, round trip, MTU, the peer's MAC), the targets and the
+  operator's summary, filled in while the test runs; with a single node
+  the node × node table is left out and a line says so. The newest twenty
+  tests are listed and can be deleted.
+- **Firewall** (shown when `firewallrules` is served): per node whether
+  firewalld runs, its zones with interfaces and open services and ports
+  (read only), and the FirewallRules (ports, open to, nodes, made by,
+  phase). "k4all only opens ports here; it never closes one." Where
+  firewalld does not run the page says "firewalld is not running: every
+  port is open", and a rule there is *Not enforced*, in a neutral tone:
+  not an error. Creating starts from presets (Ceph monitors, Ceph OSDs,
+  NFS, iSCSI, Custom); the source is Anywhere, a ClusterNetwork (the rule
+  follows its CIDR) or CIDRs, and the spec has only the chosen one (the
+  operator adds a network's CIDR to the sources, so a network left behind
+  would open more); a rule written with both keeps both, said in a note,
+  until another source is chosen; nodes are all, chosen (node chips with
+  `aria-pressed`) or by label, the same `NodeTargetPicker` and selector as
+  a bridge's. A rule with
+  `app.kubernetes.io/managed-by` is shown as "made by cairn" and is read
+  only: that console writes it again. Whether firewalld runs is
+  `spec.networking.firewalld`, an install-time choice the page only shows.
+- **Advanced**: nmstate's policies and enactments and the
+  NetworkAttachmentDefinitions, each marked "made by k4all" (label
+  `network.k4all.magesgate.com/managed`) or "not k4all's", with the YAML
+  and a link to Headlamp's own page. Read only.
+
+**Safe changes.** Creating or editing a bridge or a network opens a review
+like every settings change (server dry run, change list, YAML diff of the
+spec, the payload), plus:
+
+- a **risk line** from the model (`bridgeRisk`, `networkRisk`): "This
+  changes the interface the nodes use to reach the cluster" when the change
+  takes or releases the main interface of a node the bridge is on, before
+  or after (a `defaultRoute` uplink, a NIC that carries the main address,
+  or an edit or MTU change of a bridge that carries it); "Whether this
+  touches the nodes' main interface is not known: a node has not reported
+  its NICs" when the bridge takes or gives back NICs on a node without an
+  inventory (it is treated as risky: the confirmation is on and fixed);
+  else "This does not touch the nodes' main interface";
+- when the main address moves onto a bridge and the CNI is Cilium, one more
+  line: "Cilium is told to use the bridge as its device, and its agents
+  restart once. A node's address moves onto the bridge only after its
+  Cilium agent has restarted: until then the bridge waits there
+  (Pending)" (the operator does it, and says "waits for Cilium: ..." on
+  the node meanwhile). Never on the free-NIC path;
+- when the main address of a control-plane node (bootstrap or control)
+  moves onto a bridge or off one and `spec.cluster.ha.type` is `kubevip`
+  or `keepalived`: "The cluster's API address" (`vipLine`). kube-vip's
+  `vip_interface` is fixed in its static-pod manifest, which only the
+  host writes (ADR 0007: at install, after a join, at each hop, and only
+  with `ha.interface: auto` follows the default route); keepalived's
+  `interface` is written once, at install. Neither follows the address,
+  so the review says which nodes and what to run there (`sudo k4all-upgrade
+  kube-vip-manifest --write`, or edit `/etc/keepalived/keepalived.conf`).
+  The delete dialog of a bridge says the same;
+- the three protections, in words: nmstate's own rollback when a node loses
+  its gateway or the API server, one node at a time, and the confirmation;
+- **Undo automatically unless I confirm within [1, 2, 5, 10 min]**: on and
+  fixed for a risky change, on and optional otherwise. Saving writes the
+  annotation `network.k4all.magesgate.com/confirm-timeout` in the same
+  request as the spec.
+
+While `status.confirmation` is `Waiting` for the object's current
+generation and has a `deadline`, every tab (and, as one line, the
+Overview) shows a banner with a countdown to the deadline and two
+buttons. The Overview's line reads the bridges and networks through
+`useWaitingNetworkLists` (api layer), and only when discovery lists
+`networkbridges` and `clusternetworks`: an older operator gets no
+requests. **Keep the change** is one merge patch on one annotation:
+`confirmed-generation: "<status.confirmation.generation>"`; the operator
+then drops the timeout itself (the plugin does not remove it: without a
+timeout the operator confirms whatever generation is current). **Undo
+now** reads the object and decides on that read: it JSON-Patches the
+spec back to the `last-confirmed-spec` annotation, removing the timeout
+(so the operator applies the old spec as confirmed), under a test of the
+generation; an object that was never confirmed has nothing to go back to
+and is deleted, with `preconditions` (uid and resourceVersion of the read)
+so that a confirmation recorded meanwhile makes the delete fail instead;
+without the timeout annotation there is nothing left to undo. Both are disabled for a user who
+may not patch. If the change cut the admin off from Headlamp, nobody
+clicks, and the operator undoes it at the deadline: the banner is for the
+case where the page still works. `Waiting` without a deadline means the
+change is still on its way to the nodes (the operator sets the deadline
+once the rollout has ended): the banner says so, with the progress ("1 of
+3 nodes done · now node-2"), **Keep the change** is disabled and **Undo
+now** is offered. `Reverting` means nobody
+kept the change and the operator is taking the nodes back to the last
+confirmed spec (or removing an object never confirmed): the banner says
+"the change is being undone" with the operator's message, which names the
+nodes not there yet, and offers no button; the tables and the topology
+say "Being undone", except on a node that has it back, until `Reverted`.
+The page writes only the confirm timeouts it offers (1, 2, 5, 10 min:
+Go durations inside the operator's 30s–30m), as the operator fails a
+change whose timeout is no duration; that message shows as the object's.
+Tables show the rollout ("2 of 3 nodes done · now node-3"), nmstate's
+message for each node that failed or was rolled back, and the reason of
+each node not done that gives one (not ready, not reported by nmstate,
+"waits for Cilium: …"), all as the operator words them and wrapped. A node an edit took out of
+the node selector reports Applying with "outside the nodeSelector: being
+removed…" until the object is gone from it (then Skipped): it is counted
+apart, "Being removed from node-3", not as a node to roll out to. A
+selector the API server takes but the operator cannot use makes the object
+Failed with "the nodeSelector is not valid: …", shown as its message.
+Edits are JSON Patches (`application/json-patch+json`), so going from
+chosen nodes to a label, or to All nodes, leaves no key of the old
+selector behind; an empty Chosen nodes is refused in the form, as `In`
+with no values is not a valid selector.
+
+A delete is not covered by the confirmation (there is nothing left to put
+back) and its dialog says so; a bridge that carries networks cannot be
+deleted. FirewallRules use the same review without the risk line and the
+confirmation: an opening cannot cut a node off.
+
+**What the cluster supports.** The page asks for its lists; a 404 means
+the kind is not served. Bridges and networks are managed when both kinds
+are served; tests and the Firewall tab each need their own kind. The
+operator version (`nodeNetwork`, v0.8.0 / k4all v2.8.0, 4.1) only words
+the explanation, so a development operator with the CRDs works whatever
+its number. Without the kinds the page still shows the topology and the
+interfaces, read only, from nmstate's `NodeNetworkState`
+(`nmstate.io/v1beta1`), with the interfaces the CNI makes for pods left
+out (`cali*`, `vxlan.calico`, `tunl0`, `cilium_*`, `lxc*`, and veths); the
+main interface is then the one with the node's InternalIP. Without
+nmstate it says that nothing reports the interfaces. The same fallback
+fills in a node whose NodeConfig has no `status.network` yet.
+
+**Data.** The four lists are polled every 5 s, every 2 s while a change is
+applying, waits for confirmation or a test runs; a write refreshes them at
+once. NodeNetworkStates are asked only when a node lacks the operator's
+inventory, the Advanced tab's objects only while that tab is open.
+
 ## 4. Field mapping
 
 Paths are under `ClusterConfig.spec` unless stated. "Consumer" is what acts
@@ -788,6 +1086,7 @@ release's spec version) in one table, `src/model/capabilities.ts`:
 | `guestBridge` | v0.7.0 (k4all v2.7.2) | the guest bridge switch on the Virtualization page (3.8) |
 | `nfs` | v0.7.0 (k4all v2.7.2) | NFS storage, the NFS servers and Probe now, the default StorageClass on the Storage page (3.10); NFS in the Overview |
 | `upgradeReadiness` | v0.7.0 (k4all v2.7.2) | the readiness report, live blockers, records, Check again, approvals, Put back now, `confirmDisruptions`, Settings → Upgrades, the rollout's blockers and approvals (3.11) |
+| `nodeNetwork` | v0.8.0 (k4all v2.8.0) | words why the Network page cannot manage bridges and networks; the page itself is gated on the kinds being served (3.12) |
 | `virtUninstallGuard` | v0.5.7 (k4all v2.6.6) | turning Virtualization off is reviewed as "uninstalls once nothing runs on them" (the operator keeps KubeVirt and kubevirt-manager while VMs exist, CDI while DataVolumes or PVCs made by CDI exist); older operators are reviewed as deleting KubeVirt and CDI from under running VMs |
 
 An unknown or unparsable version has no optional capability. Fields that
@@ -919,6 +1218,14 @@ that the operator creates (v0.4.0+).
   a JSON merge patch on that single key. A JSON
   Patch `add /metadata/annotations` would replace the whole map when the
   object had none at load time, wiping annotations someone added meanwhile.
+- The Network page writes the confirm-timeout annotation in the same JSON
+  Patch as the spec (the operator must see both at once). The spec ops and
+  the generation test come from the object the user edited; the annotation
+  op is built on the object read right before the dry run and again right
+  before the apply, one key at a time. When that object has no
+  annotations, the map is added whole behind a `test` of the
+  resourceVersion read, and a conflict reads and sends again (at most three
+  times). Never replace the annotations map from an older copy.
 
 ### 5.2 Dry run and review
 
@@ -1083,6 +1390,7 @@ therefore wrapped in `K4allLive` (`src/api/live.tsx`, logic in
 | Settings → Upgrades (remediation modes); the rollout's Apply fix and Accept | `patch` on `clusterconfigs` |
 | Ingresses on the nginx class | `list,watch` on `ingresses` (`networking.k8s.io`); "Switch to traefik": `patch` on `ingresses`, and on `services` for backend-protocol HTTPS |
 | v2.7.0 pages | `list` on `kubevirts` (`kubevirt.io`), `storageclasses`, `storageprofiles` (`cdi.kubevirt.io`), `cephclusters` (`ceph.rook.io`); `get` on the kubevirt-manager leftovers; saving and Pause / Resume: `patch` on `clusterconfigs` |
+| Network page (3.12) | `list` on `networkbridges`, `clusternetworks`, `networktests`, `firewallrules`; `list` on nmstate's `nodenetworkstates`, `nodenetworkconfigurationpolicies`, `nodenetworkconfigurationenactments` and on `network-attachment-definitions` (`k8s.cni.cncf.io`). Changes: `create,patch,delete` on the four k4all kinds (Keep the change and Undo now are patches; undoing an object never confirmed is a delete) |
 | Optional | `list` pods in `k4all-operator-system` (the operator's node, last in the plan), `list` pods and `get` pods/proxy in `hangar-system` (the disks Ceph would take), `get` the ConfigMap `kube-system/kubelet-config` (what a cleared kubelet field goes back to), `list` pods in `headlamp` (the node this page runs on, 3.11); without them the pages say "unknown" or give the rule |
 
 The plugin asks the API server (SelfSubjectAccessReview via
@@ -1218,6 +1526,20 @@ tagged, if possible).
     operator's node last); once saved the rollout shows its real state.
 25. **Pause / Resume of the node rollout apply at once**, like the upgrade's,
     outside the draft.
+26. **The Network page is gated on the kinds, not on the version** (3.12):
+    a 404 on the list is the only "no"; the version words the explanation.
+27. **Undo now restores the last confirmed spec from its annotation**, or
+    deletes an object that was never confirmed; it does not wait for the
+    operator's timer or invent a rollback verb.
+28. **Network lists are polled, not watched**: four small cluster-scoped
+    lists on one page, faster while something moves; K4allLive stays as it
+    is.
+29. **A conflict on a network save is an error to repeat**, not a rebase:
+    the dialogs are short and a bridge changed by someone else should be
+    looked at again.
+30. **The CNI appears by name in the header and in one review line**
+    (Cilium, when the node address moves onto a bridge); the page has no
+    other CNI branch, and the default path (free NICs) has none.
 
 ## 10. Code layout, build, tests
 
@@ -1268,13 +1590,51 @@ plugin/
     overrides.ts                    overrides form <-> componentOverrides
     textDiff.ts                     line diff, folding, YAML dump
     errors.ts                       API error classification
+    networkTypes.ts                 NetworkBridge, ClusterNetwork, NetworkTest,
+                                    FirewallRule, nmstate and NAD types, annotations
+    network.ts                      inventory (NodeConfig, else NodeNetworkState
+                                    without CNI interfaces), phases in words,
+                                    rollout, pending confirmations, table rows,
+                                    what the cluster supports
+    networkTopology.ts              elements and edges of a node, highlight
+                                    paths, equal layouts, box and line layout
+    networkFields.ts                what both forms share: names, numbers, MTU
+    bridgeForm.ts                   the bridge form, its spec, NIC choices,
+                                    validation node by node
+    clusterNetworkForm.ts           the network form, presets, its spec, auto-fill
+                                    of addresses, snippets
+    networkRisk.ts                  risk of a change, address moves, the API
+                                    address line, the plan node by node
+    networkConfirm.ts               confirm timeouts, the patch with them,
+                                    Keep the change, Undo now
+    networkChanges.ts               the review's change lists
+    nodeSelection.ts                node selectors (LabelSelector): matching, the
+                                    All / Chosen / By label target of a form, the
+                                    selector it writes, labels as text
+    bridgeMap.ts                    the bridge dialog's map: a row per node, its
+                                    ports, problems, and the row's geometry
+    networkTests.ts                 test form, node × node matrix, targets
+    networkFirewall.ts              ports text, presets, rule form, rows, owners
+    sha256.ts                       SHA-256 at once, for interface names as the
+                                    operator shortens them
   src/icons.ts                      offline registration of the mdi icons used
   src/api/                          KubeObject classes, discovery, K4allLive (live
                                     data for every route), hooks, writes
   src/api/clusterObjects.ts         KubeVirt CR, StorageClasses, StorageProfiles,
                                     CephClusters, operator pod, agent inventories,
                                     kubevirt-manager leftovers, Headlamp's pod (polled)
+  src/api/networkApi.ts             the Network page's lists (polled), writes,
+                                    Keep the change, Undo now, permissions
   src/components/                   pages and widgets (MUI + Headlamp)
+    network/                        the Network page: NetworkPage (tabs, dialogs),
+                                    pageData (one value the view renders; tests
+                                    build it from fixtures), TopologyView,
+                                    tables (Networks, Bridges, Interfaces),
+                                    TestsTab, FirewallTab, AdvancedTab, the
+                                    dialogs, BridgeMap (the NIC mapping
+                                    editor), NodePicker (where a bridge or a
+                                    rule goes), NetworkReview, ConfirmBanner,
+                                    parts (SidePanel below the app bar)
     settings/editorShell.tsx        the edit session, stale notice, unsaved bar
                                     every settings page shares
     virtualization/, nodes/, storage/  the k4all v2.7.0 pages and their sections
@@ -1291,7 +1651,7 @@ npm ci
 npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
 ```
 
-Tests: 689 (vitest, jsdom). NFS (0.3.0) adds model tests for the CRD's
+Tests: 1,097 (vitest, jsdom). NFS (0.3.0) adds model tests for the CRD's
 entry rules (names, server and share, mount options, `subDir` variables,
 one default for VMs), the form (defaults written for a new entry, only the
 changed fields on an edit), every probe result and its text, the nfs-probe
@@ -1383,11 +1743,40 @@ all fixed.
 Not done: a run against a live Headlamp/cluster (planned on the lab cluster,
 see DISTRIBUTION.md) with the real ClusterUpgrade controller.
 
+The Network page (0.6.0) adds model tests for the inventory from NodeConfig
+and from NodeNetworkState (Calico's and Cilium's interfaces left out, the
+main-interface mark), phases, rollout and pending confirmations, the topology
+(elements, edges, highlight, equal layouts, layout of one node × one NIC
+and of the lab), the forms and their validation, address auto-fill, risk,
+the patch with the confirm timeout, confirm and undo, tests and their
+matrix, firewall ports, presets and rows; and rendering tests of the page
+from fixtures (`components/network.test.tsx`): both topologies, the
+fallback with an older operator, the banner's countdown and its two
+writes, each dialog through its review to the request sent, viewers, the
+Firewall and Advanced tabs. Not done: the page in a real Headlamp against
+operator v0.8.0; the drawing has not been looked at in a browser.
+
+Node selection and the mapping editor add model tests for selectors (the
+four operators, kubectl-style text, label suggestions),
+the three ways a form says where and the selectors it keeps as written,
+the bridge spec round trip over every kind of spec (per-node entries,
+`uplink: {}`, kept `defaultRoute` overrides, bonds of one NIC, nodes
+outside the selection, unknown hostnames), same-or-per-node picking, the
+map's rows (locked, missing, no-link and main-interface ports, chosen
+rows) and geometry, the plan node by node and its review items; and
+rendering tests of the map (a locked NIC, a pick on every node, per node),
+chosen nodes and their review table, a node taken out losing its
+addresses, a selector kept as written, the firewall's node chips, the side
+panel below the app bar, and a one-node test result.
+
 ## 11. Later
 
 - An app-bar indicator while an upgrade runs (needs a cheap watch).
 - Overrides editor with Monaco and the chart's values schema for completion.
 - CNI switch and OVS bridge once operator v0.8.0 ships (4.1).
+- Network page: watches instead of polls if the lists grow; a rebase on
+  conflict; a diagram of the switches from LLDP across nodes; creating a
+  ClusterNetwork straight from a successful probe.
 - Per-node groups of node settings (the v2.7.0 field names are chosen for
   them), and per-node kernel arguments in the plan from Hangar's inventory.
 - Italian (and other) translations through Headlamp's i18n.

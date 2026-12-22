@@ -142,11 +142,4 @@ export function usePermissions(): Permissions {
 }
 
 /** Re-renders every interval ms; for "x minutes ago" and staleness checks. */
-export function useNow(intervalMs = 30000): number {
-  const [now, setNow] = React.useState(() => Date.now());
-  React.useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(id);
-  }, [intervalMs]);
-  return now;
-}
+export { useNow } from './clock';

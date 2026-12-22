@@ -14,6 +14,7 @@ import { K4allLive } from './api/live';
 import { BackupSettingsPage } from './components/backup/BackupSettingsPage';
 import { ComponentDetailPage } from './components/components/ComponentDetailPage';
 import { ComponentsPage } from './components/components/ComponentsPage';
+import NetworkPage from './components/network/NetworkPage';
 import { NodeSection } from './components/nodes/NodeSection';
 import { NodeSettingsPage } from './components/nodes/NodeSettingsPage';
 import { OverviewPage } from './components/overview/OverviewPage';
@@ -40,6 +41,12 @@ registerSidebarEntry({
   name: 'k4all-upgrades',
   label: 'Upgrades',
   url: '/k4all/upgrades',
+});
+registerSidebarEntry({
+  parent: 'k4all',
+  name: 'k4all-network',
+  label: 'Network',
+  url: '/k4all/network',
 });
 registerSidebarEntry({
   parent: 'k4all',
@@ -99,6 +106,18 @@ registerRoute({
   component: () => (
     <K4allLive>
       <UpgradesPage />
+    </K4allLive>
+  ),
+});
+
+registerRoute({
+  path: '/k4all/network',
+  exact: true,
+  name: 'k4all-network',
+  sidebar: 'k4all-network',
+  component: () => (
+    <K4allLive>
+      <NetworkPage />
     </K4allLive>
   ),
 });
