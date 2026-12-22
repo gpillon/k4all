@@ -1,6 +1,7 @@
 """fetch-upstream.py: what it makes of the answers of Helm repositories,
-GitHub and quay.io, whose rows here are copied from real ones."""
+GitHub, quay.io and ghcr.io, whose rows here are copied from real ones."""
 
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -29,7 +30,7 @@ def load():
 
 def fetch(source, answers, wanted=()):
     """What the script writes for ``source``; ``answers`` is the network."""
-    def get(url):
+    def get(url, headers=None):
         answer = answers.get(url, urllib.error.HTTPError(url, 404, "Not Found", {}, None))
         if isinstance(answer, Exception):
             raise answer
@@ -94,20 +95,46 @@ def test_every_page_of_quay_is_read_and_a_push_date_is_utc():
     # a rebuilt tag is pushed again, so the order says nothing
     answers = {
         TAGS % 1: {"has_additional": True, "tags": [
-            {"name": "1.20.5", "last_modified": "Sun, 20 Dec 2026 10:00:00 -0000"}]},
+            {"name": "1.20.5", "last_modified": "Sun, 20 Dec 2026 10:00:00 -0000",
+             "manifest_digest": "sha256:05"}]},
         TAGS % 2: {"has_additional": False, "tags": [
-            {"name": "1.20.6", "last_modified": "Thu, 17 Dec 2026 11:09:22 -0000"}]}}
+            {"name": "1.20.6", "last_modified": "Thu, 17 Dec 2026 11:09:22 -0000",
+             "manifest_digest": "sha256:06"}]}}
     assert fetch("oci:quay.io/cilium/charts/cilium", answers, ["1.20.5"])["versions"] == [
-        {"version": "1.20.5", "date": "2026-12-20T10:00:00Z"},
-        {"version": "1.20.6", "date": "2026-12-17T11:09:22Z"}]
+        {"version": "1.20.5", "date": "2026-12-20T10:00:00Z", "digest": "sha256:05"},
+        {"version": "1.20.6", "date": "2026-12-17T11:09:22Z", "digest": "sha256:06"}]
+
+
+def test_ghcr_gives_the_build_date_and_the_digest_of_the_pinned_tag_and_newer_ones():
+    # ghcr.io tells no push date: the date is the one in the image's config
+    api = "https://ghcr.io/v2/gpillon/k4all-headlamp-plugin/"
+    index = json.dumps({"manifests": [
+        {"digest": "sha256:arm", "platform": {"os": "linux", "architecture": "arm64"}},
+        {"digest": "sha256:amd", "platform": {"os": "linux", "architecture": "amd64"}}]}).encode()
+    single = json.dumps({"config": {"digest": "sha256:cfg6"}}).encode()
+    answers = {
+        "https://ghcr.io/token?scope=repository:gpillon/k4all-headlamp-plugin:pull": {"token": "t"},
+        api + "tags/list?n=1000": {"tags": ["0.4.0", "0.6.0", "0.6.0-rc.1", "0.5.0"]},
+        api + "tags/list?n=1000&last=0.5.0": {"tags": None},
+        api + "manifests/0.5.0": index,
+        api + "manifests/sha256:amd": {"config": {"digest": "sha256:cfg5"}},
+        api + "blobs/sha256:cfg5": {"created": "2026-12-18T10:11:12.123456789Z"},
+        api + "manifests/0.6.0": single,
+        api + "blobs/sha256:cfg6": {}}
+    versions = fetch("oci:ghcr.io/gpillon/k4all-headlamp-plugin", answers, ["0.5.0"])["versions"]
+    assert versions == [
+        {"version": "0.5.0", "date": "2026-12-18T10:11:12Z",
+         "digest": "sha256:" + hashlib.sha256(index).hexdigest()},
+        {"version": "0.6.0", "date": None,
+         "digest": "sha256:" + hashlib.sha256(single).hexdigest()}]
 
 
 def test_a_registry_it_cannot_read_is_an_error():
-    assert "ghcr.io" in fetch("oci:ghcr.io/kalik1/cairn", {})["error"]
+    assert "docker.io" in fetch("oci:docker.io/velero/velero", {})["error"]
 
 
 def test_one_source_that_fails_does_not_stop_the_others():
-    def get(url):
+    def get(url, headers=None):
         if "hangar" in url:
             raise urllib.error.URLError("timed out")
         return b"[]"

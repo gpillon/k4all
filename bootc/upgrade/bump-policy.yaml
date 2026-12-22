@@ -7,7 +7,8 @@
 #
 #   source     where its versions are:
 #                helm:REPOSITORY_URL#CHART
-#                oci:REPOSITORY          the tags of an image or an OCI chart
+#                oci:REPOSITORY          the tags of an image or an OCI chart,
+#                                        on quay.io or ghcr.io
 #                github:OWNER/REPO       the final GitHub releases
 #   releases   github:OWNER/REPO, when source is not GitHub: the release of
 #              the same version gives the date for the 7-day rule and the
@@ -26,15 +27,37 @@
 #              places with the same version are `pins` of one entry.
 #   lab        true: a release that moves it needs the multi-node lab.
 #   nodeImage  true: the node image carries a copy. The image build takes it
-#              from the release manifest, so there is no second place to edit.
-#   pins       every place with this version, in the release manifest
+#              from the release manifest, so there is no second place to edit
+#              (Traefik's image: the application version of the pinned chart).
+#   final      a regular expression that the tag of a final version matches,
+#              for a project whose prereleases have ordinary numbers.
+#   variants   suffixes of the tags that must exist too, or the version does
+#              not count. Nothing pins them: they are derived from the tag.
+#   pins       every place with this version. In the release manifest
 #              (bootc/overlay/usr/local/share/k4all-release.yaml):
 #                COMPONENT.version    its upgradePath steps are found with it,
 #                                     and each moves alone, in its own line
 #                an image repository  every use of the image, whose tag may
-#                                     leave out the v
+#                                     leave out the v; also an image that
+#                                     Helm values split in repository and tag.
+#                                     A digest next to the tag moves with it
+#              in the node image (bootc/Containerfile):
+#                ARG NAME             a build argument. Only a new OS image
+#                                     brings it, so the entry belongs to the
+#                                     node track; all others belong to the
+#                                     cluster track
+#   appPins    with line: chart, the images that have the version of the
+#              chart's application: they move with the chart, when its
+#              application does.
+#
+# notBumped: the pins for which no update is looked for, each with its reason.
+# A pin that is in neither list fails the tests.
 components:
-  # --- Components ---
+  # --- Networking ---
+  calico:
+    source: github:projectcalico/calico
+    pins: [calico.version]
+
   cilium:
     source: oci:quay.io/cilium/charts/cilium
     releases: github:cilium/cilium
@@ -48,6 +71,21 @@ components:
     lab: true
     pins: [cilium-cli.version]
 
+  metallb:
+    source: github:metallb/metallb
+    pins: [metallb.version]
+
+  gateway-api:
+    # Not in Cilium's group, but Cilium 1.20 needs v1.6.1 or later: a new
+    # minor of Cilium may need a new one of this first.
+    source: github:kubernetes-sigs/gateway-api
+    pins: [gateway-api.version]
+
+  nmstate:
+    source: github:nmstate/kubernetes-nmstate
+    lab: true
+    pins: [nmstate.version]
+
   kube-vip:
     # The host writes its static pod (ADR-0007): a new version needs a node
     # release, and a look at upstream's notes.
@@ -56,10 +94,109 @@ components:
     nodeImage: true
     pins: [kube-vip.version]
 
-  kubevirt:
-    source: github:kubevirt/kubevirt
+  traefik:
+    source: helm:https://traefik.github.io/charts#traefik
+    releases: github:traefik/traefik-helm-chart
+    line: chart
+    nodeImage: true
+    pins: [traefik.version]
+
+  multus-cni:
+    source: github:k8snetworkplumbingwg/multus-cni
     lab: true
-    pins: [kubevirt.version, virtctl.version]
+    pins: [multus-cni.version, ghcr.io/k8snetworkplumbingwg/multus-cni]
+
+  ovs-cni:
+    source: github:k8snetworkplumbingwg/ovs-cni
+    pins: [ovs-cni.version, ghcr.io/k8snetworkplumbingwg/ovs-cni-plugin]
+
+  # --- Storage and backup ---
+  topolvm:
+    source: helm:https://topolvm.github.io/topolvm#topolvm
+    releases: github:topolvm/topolvm
+    tagPrefix: topolvm-chart-
+    line: chart
+    pins: [topolvm.version]
+    appPins: [ghcr.io/topolvm/topolvm-with-sidecar]
+
+  snapshot-controller:
+    source: github:kubernetes-csi/external-snapshotter
+    pins:
+      - snapshot-controller.version
+      - registry.k8s.io/sig-storage/snapshot-controller
+
+  rook-ceph:
+    source: helm:https://charts.rook.io/release#rook-ceph
+    releases: github:rook/rook
+    lab: true
+    pins: [rook-ceph.version]
+
+  ceph:
+    # Ceph makes no GitHub releases: the date is the last push of the tag,
+    # which a rebuild renews. x.0.z and x.1.z are development versions and
+    # release candidates.
+    source: oci:quay.io/ceph/ceph
+    notes: https://docs.ceph.com/en/latest/releases/
+    final: '^v\d+\.2\.'
+    lab: true
+    pins: [quay.io/ceph/ceph]
+
+  ceph-csi-drivers:
+    source: helm:https://ceph.github.io/ceph-csi-operator#ceph-csi-drivers
+    releases: github:ceph/ceph-csi-operator
+    lab: true
+    pins: [ceph-csi-drivers.version]
+
+  cephcsi:
+    # The operator picks the -rocky9 build on older CPUs.
+    source: oci:quay.io/cephcsi/cephcsi
+    releases: github:ceph/ceph-csi
+    variants: ["-rocky9"]
+    lab: true
+    pins: [quay.io/cephcsi/cephcsi]
+
+  csi-driver-nfs:
+    source: helm:https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts#csi-driver-nfs
+    releases: github:kubernetes-csi/csi-driver-nfs
+    pins: [csi-driver-nfs.version]
+
+  velero:
+    # The chart alone. Its image is pinned ahead of the chart's application
+    # on purpose (see the release manifest), so it has an entry of its own.
+    source: helm:https://vmware-tanzu.github.io/helm-charts#velero
+    releases: github:vmware-tanzu/helm-charts
+    tagPrefix: velero-
+    line: chart
+    pins: [velero.version]
+
+  velero-server:
+    source: github:vmware-tanzu/velero
+    pins: [docker.io/velero/velero]
+
+  velero-plugin-for-aws:
+    source: github:vmware-tanzu/velero-plugin-for-aws
+    pins: [docker.io/velero/velero-plugin-for-aws]
+
+  kubevirt-velero-plugin:
+    source: github:kubevirt/kubevirt-velero-plugin
+    pins: [quay.io/kubevirt/kubevirt-velero-plugin]
+
+  # --- Platform ---
+  cert-manager:
+    source: helm:https://charts.jetstack.io#cert-manager
+    releases: github:cert-manager/cert-manager
+    pins: [cert-manager.version]
+
+  headlamp:
+    source: helm:https://kubernetes-sigs.github.io/headlamp#headlamp
+    releases: github:kubernetes-sigs/headlamp
+    tagPrefix: headlamp-helm-
+    line: chart
+    pins: [headlamp.version]
+
+  metrics-server:
+    source: github:kubernetes-sigs/metrics-server
+    pins: [metrics-server.version]
 
   argocd:
     source: helm:https://argoproj.github.io/argo-helm#argo-cd
@@ -68,7 +205,30 @@ components:
     line: chart
     pins: [argocd.version]
 
+  # --- Virtualization ---
+  kubevirt:
+    source: github:kubevirt/kubevirt
+    lab: true
+    pins: [kubevirt.version, virtctl.version]
+
+  cdi:
+    source: github:kubevirt/containerized-data-importer
+    lab: true
+    pins: [cdi.version]
+
   # --- k4all's own projects: the same rules; tagging them stays human ---
+  k4all-operator:
+    source: github:gpillon/k4all-operator
+    nodeImage: true
+    pins: [k4all-operator.version, k4all-metadata.version]
+
+  k4all-addon:
+    # Its releases are Git tags of this repository (headlamp-plugin-v*), with
+    # no GitHub release: the date is the one in the image.
+    source: oci:ghcr.io/gpillon/k4all-headlamp-plugin
+    notes: https://github.com/gpillon/k4all/blob/headlamp-plugin-v{version}/headlamp-plugin/DISTRIBUTION.md#changelog
+    pins: [ghcr.io/gpillon/k4all-headlamp-plugin]
+
   hangar:
     source: github:kalik1/hangar
     lab: true
@@ -77,3 +237,45 @@ components:
       - hangar-node-agent.version
       - hangar-guest-bridge.version
       - ghcr.io/kalik1/hangar-headlamp-plugin
+
+  cairn:
+    source: github:kalik1/cairn
+    lab: true
+    pins: [cairn.version, ghcr.io/kalik1/cairn-headlamp-plugin]
+
+  cellar:
+    source: github:kalik1/cellar
+    pins: [cellar.version, ghcr.io/kalik1/cellar-headlamp-plugin]
+
+  cloister:
+    source: github:kalik1/cloister
+    pins: [cloister.version, cloister-engine.version, ghcr.io/kalik1/cloister-headlamp-plugin]
+
+  galleria:
+    source: github:kalik1/galleria
+    pins: [ghcr.io/kalik1/galleria-headlamp-plugin]
+
+  # --- The node image ---
+  kubernetes:
+    # kubeadm, kubelet and kubectl; kubeadm names the control plane images.
+    # A new patch also needs its entry in bootc/upgrade/releases.yaml.
+    source: github:kubernetes/kubernetes
+    pins: [ARG KUBERNETES_VERSION]
+
+  yq:
+    source: github:mikefarah/yq
+    pins: [ARG YQ_VERSION]
+
+  helm:
+    source: github:helm/helm
+    pins: [ARG HELM_VERSION]
+
+notBumped:
+  ARG CRIO_PACKAGE: >-
+    names the CRI-O minor, which moves with the Kubernetes minor; each image
+    build installs the newest patch that Fedora has, so no patch is pinned
+  ARG CRIO_MINOR: the same minor as CRIO_PACKAGE
+  ARG FEDORA_MAJOR: >-
+    a new major is a minor release; each image build takes the newest base
+    image of this one
+  kubevirt-manager.version: "removed from the clusters (management: Removed)"

@@ -1,20 +1,27 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The bump policy (bootc/upgrade/bump-policy.yaml, which documents its
-format) and the pins of the release manifest that it names."""
+format) and the pins it names: in the release manifest, and in the build
+arguments of the node image."""
 
 import collections
 import re
 
 POLICY = "bootc/upgrade/bump-policy.yaml"
 MANIFEST = "bootc/overlay/usr/local/share/k4all-release.yaml"
+CONTAINERFILE = "bootc/Containerfile"
 
 LINES = ("major.minor", "chart", "none")
 SOURCE = re.compile(r"^(helm:https://[^#\s]+#\S+|oci:[^\s:]+|github:[^/\s]+/[^/\s]+)$")
-FIELDS = {"source", "releases", "tagPrefix", "notes", "line", "group", "lab", "nodeImage", "pins"}
+FIELDS = {"source", "releases", "tagPrefix", "notes", "line", "group", "lab", "nodeImage", "pins",
+          "appPins", "variants", "final"}
+# How the policy names a build argument of the Containerfile.
+ARG = "ARG "
+BUILD_ARG = re.compile(r"^ARG[ \t]+(\w+)=(\S+)", re.M)
 
 # One entry of the policy, with every default filled in.
 Entry = collections.namedtuple(
-    "Entry", "name source releases tag_prefix notes line group lab node_image pins")
+    "Entry", "name source releases tag_prefix notes line group lab node_image pins"
+    " app_pins variants final track")
 
 
 class PolicyError(Exception):
@@ -32,6 +39,10 @@ def _yaml(path):
             return yaml.safe_load(fh)
     except (OSError, yaml.YAMLError) as exc:
         raise PolicyError("cannot read %s: %s" % (path, " ".join(str(exc).split()))) from None
+
+
+def _is_texts(value):
+    return isinstance(value, list) and all(isinstance(text, str) and text for text in value)
 
 
 def _entry(name, fields):
@@ -57,14 +68,28 @@ def _entry(name, fields):
     for flag in ("lab", "nodeImage"):
         need(isinstance(fields.get(flag, False), bool), "%s is not true or false" % flag)
     pins = fields.get("pins")
-    need(isinstance(pins, list) and pins and all(isinstance(pin, str) for pin in pins),
-         "pins is not a list of pins")
+    need(pins and _is_texts(pins), "pins is not a list of pins")
     for pin in pins:
-        need("/" in pin or pin.endswith(".version"),
-             "pins: %s is neither COMPONENT.version nor an image repository" % pin)
+        need(pin.startswith(ARG) or "/" in pin or pin.endswith(".version"),
+             "pins: %s is not COMPONENT.version, an image repository or ARG NAME" % pin)
+    args = [pin for pin in pins if pin.startswith(ARG)]
+    need(not args or args == pins, "pins of the cluster track and of the node track (ARG)")
+    app_pins = fields.get("appPins", [])
+    need(_is_texts(app_pins) and all("/" in pin for pin in app_pins),
+         "appPins is not a list of image repositories")
+    need(not app_pins or line == "chart", "appPins without line: chart")
+    variants = fields.get("variants", [])
+    need(_is_texts(variants), "variants is not a list of tag suffixes")
+    need(not variants or source.startswith("oci:"), "variants without an oci source")
+    final = fields.get("final")
+    try:
+        final = re.compile(final) if final is not None else None
+    except (TypeError, re.error):
+        need(False, "final is not a regular expression")
     return Entry(name, source, releases, fields.get("tagPrefix", ""), fields.get("notes"), line,
                  fields.get("group", name), fields.get("lab", False),
-                 fields.get("nodeImage", False), tuple(pins))
+                 fields.get("nodeImage", False), tuple(pins), tuple(app_pins), tuple(variants),
+                 final, "node" if args else "cluster")
 
 
 def load_policy(path):
@@ -73,7 +98,48 @@ def load_policy(path):
     components = doc.get("components") if isinstance(doc, dict) else None
     if not isinstance(components, dict) or not components:
         raise PolicyError("bump-policy.yaml: no components")
-    return [_entry(name, fields) for name, fields in components.items()]
+    entries = [_entry(name, fields) for name, fields in components.items()]
+    tracks, owners = {}, dict.fromkeys(load_not_bumped(path), "notBumped")
+    for entry in entries:
+        if tracks.setdefault(entry.group, entry.track) != entry.track:
+            raise PolicyError("bump-policy.yaml: the group %s has pins of the cluster track "
+                              "and of the node track" % entry.group)
+        for pin in entry.pins + entry.app_pins:
+            if pin in owners:
+                raise PolicyError("bump-policy.yaml: %s is in %s and in %s"
+                                  % (pin, owners[pin], entry.name))
+            owners[pin] = entry.name
+    return entries
+
+
+def load_not_bumped(path):
+    """{pin: why the bump never moves it}. PolicyError."""
+    doc = _yaml(path)
+    reasons = (doc.get("notBumped") if isinstance(doc, dict) else None) or {}
+    if not isinstance(reasons, dict):
+        raise PolicyError("bump-policy.yaml: notBumped is not a mapping")
+    for pin, why in reasons.items():
+        if not isinstance(why, str) or not why.strip():
+            raise PolicyError("bump-policy.yaml: notBumped: %s has no reason" % pin)
+    return {str(pin): " ".join(why.split()) for pin, why in reasons.items()}
+
+
+def load_pinned(repo_path):
+    """Everything the policy's pins can name, for read_pins: the components
+    of the release manifest, and the build arguments of the Containerfile as
+    {"ARG NAME": value}. ``repo_path`` gives a file of the repository."""
+    path = repo_path(CONTAINERFILE)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            args = build_args(fh.read())
+    except OSError as exc:
+        raise PolicyError("cannot read %s: %s" % (path, exc)) from None
+    return dict(load_components(repo_path(MANIFEST)), **args)
+
+
+def build_args(containerfile):
+    """{"ARG NAME": value} of the build arguments that have a default."""
+    return {ARG + name: value for name, value in BUILD_ARG.findall(containerfile)}
 
 
 def load_components(path):
@@ -91,37 +157,67 @@ def _texts(node):
     if isinstance(node, str):
         yield node
     elif isinstance(node, (dict, list)):
+        if isinstance(node, dict) and isinstance(node.get("repository"), str) \
+                and isinstance(node.get("tag"), str):
+            # Helm values that split an image
+            yield "%s:%s" % (node["repository"], node["tag"])
         for value in (node.values() if isinstance(node, dict) else node):
             yield from _texts(value)
 
 
 def _read(components, pin):
-    """The version text at ``pin``: a component's version, or the tag that
-    every use of an image repository has (values, inline manifests, patches)."""
+    """(version text, digest or None) at ``pin``: a build argument, a
+    component's version, or the tag that every use of an image repository
+    has (values, inline manifests, patches)."""
+    if pin.startswith(ARG):
+        if pin not in components:
+            raise PinError("no %s in the Containerfile" % pin)
+        return components[pin], None
     if "/" not in pin:
         version = (components.get(pin[:-len(".version")]) or {}).get("version")
         if not isinstance(version, str):
             raise PinError("no pin %s in the release manifest" % pin)
-        return version
-    use = re.compile(r"(?<![\w./-])%s:([\w][\w.-]*)(@sha256:)?" % re.escape(pin))
+        return version, None
+    use = re.compile(r"(?<![\w./-])%s:([\w][\w.-]*)(?:@(sha256:[0-9a-f]{64}))?" % re.escape(pin))
     found = {match.groups() for text in _texts(components) for match in use.finditer(text)}
     if not found:
         raise PinError("no image %s in the release manifest" % pin)
-    if any(digest for _, digest in found):
-        raise PinError("%s is pinned by digest, which the bump cannot move yet" % pin)
     if len(found) > 1:
-        raise PinError("%s has more than one tag: %s"
-                       % (pin, ", ".join(sorted(tag for tag, _ in found))))
-    return found.pop()[0]
+        raise PinError("%s has more than one tag: %s" % (pin, ", ".join(sorted(
+            tag + ("@" + digest if digest else "") for tag, digest in found))))
+    tag, digest = found.pop()
+    return tag, digest or None
 
 
 def read_pins(components, entry):
     """[(pin, version text)] of the entry's pins."""
-    return [(pin, _read(components, pin)) for pin in entry.pins]
+    return [(pin, _read(components, pin)[0]) for pin in entry.pins]
+
+
+def read_app_pins(components, entry):
+    """[(pin, version text)] of the images that have the application's
+    version of the entry's chart."""
+    return [(pin, _read(components, pin)[0]) for pin in entry.app_pins]
+
+
+def read_digests(components, entry):
+    """{pin: digest} of the entry's images that are pinned by digest too."""
+    digests = {pin: _read(components, pin)[1] for pin in entry.pins + entry.app_pins}
+    return {pin: digest for pin, digest in digests.items() if digest}
+
+
+def read_not_bumped(components, reasons):
+    """[{pin, version, why}] of load_not_bumped's pins. PolicyError."""
+    try:
+        return [{"pin": pin, "version": _read(components, pin)[0], "why": why}
+                for pin, why in reasons.items()]
+    except PinError as exc:
+        raise PolicyError("bump-policy.yaml: notBumped: %s" % exc) from None
 
 
 def read_steps(components, entry):
     """[(pin, version text)] of the upgradePath steps of its components."""
     return [("%s.upgradePath[%d].version" % (name, i), str(step["version"]))
-            for name in (pin[:-len(".version")] for pin in entry.pins if "/" not in pin)
+            for name in (pin[:-len(".version")] for pin in entry.pins
+                         if pin.endswith(".version"))
             for i, step in enumerate((components.get(name) or {}).get("upgradePath") or [])]

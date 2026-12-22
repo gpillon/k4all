@@ -12,8 +12,7 @@ import os
 import sys
 
 from release_planner import REPO, bumps, error
-from release_planner.policy import (MANIFEST, POLICY, PinError, PolicyError, load_components,
-                                    load_policy)
+from release_planner.policy import POLICY, PinError, PolicyError, load_pinned, load_policy
 
 HELP = "list the upstream sources that bump needs"
 
@@ -25,8 +24,9 @@ def add_arguments(parser):
 
 def run(args):
     try:
-        sources = bumps.sources_to_fetch(load_policy(os.path.join(args.repo, POLICY)),
-                                         load_components(os.path.join(args.repo, MANIFEST)))
+        sources = bumps.sources_to_fetch(
+            load_policy(os.path.join(args.repo, POLICY)),
+            load_pinned(lambda path: os.path.join(args.repo, path)))
     except (PolicyError, PinError) as exc:
         error(str(exc))
         return 1

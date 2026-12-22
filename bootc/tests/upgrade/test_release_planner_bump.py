@@ -331,7 +331,9 @@ def test_the_policy_of_the_repository_fits_its_release_manifest():
     for name, entry in real(POLICY)["components"].items():
         kind, _, ref = entry["source"].partition(":")
         kinds.add(kind)
-        component = components[entry["pins"][0].removesuffix(".version")]
+        component = components.get(entry["pins"][0].removesuffix(".version"))
+        if component is None:       # an image, or a pin of the node image
+            continue
         # the source is where the cluster installs the chart from
         if component["type"] == "helm":
             assert ref == "%s#%s" % (component["repo"].rstrip("/"), component["chart"]), name

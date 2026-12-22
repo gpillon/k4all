@@ -75,4 +75,5 @@ def check(facts):
                for entry in doc["checked"] if entry["name"] not in seen]
     if current:
         lines.append("No update: " + ", ".join(current))
+    lines += ["Not bumped: %(pin)s %(version)s (%(why)s)" % pin for pin in doc["notBumped"]]
     return red, lines

@@ -4,8 +4,9 @@
 Reads the bump policy, the release manifest and the upstream versions that
 bootc/upgrade/fetch-upstream.py wrote, and prints a JSON object:
 
-    inLine     [{group, lab, updates}]: what may ship by itself. A group
-               moves whole or not at all.
+    inLine     [{group, lab, track, updates}]: what may ship by itself. A
+               group moves whole or not at all. track: cluster, or node for
+               a pin of the Containerfile.
     outOfLine  [update + {line, since, versions, why}]: what needs a human,
                one per newer line. since is the date of the first version of
                the line, so a new patch of it does not make it look new.
@@ -15,9 +16,11 @@ bootc/upgrade/fetch-upstream.py wrote, and prints a JSON object:
                held by another part of its group. Nothing to do.
     errors     [{name, error}]: could not be checked. Never "no update".
     checked    [{name, version}]: the entries that were checked.
+    notBumped  [{pin, version, why}]: the pins the policy never moves.
 
-An update is {name, from, to, released, notes, lab, nodeImage, pins} and,
-for a chart, app {from, to}. pins is every place to edit, [{pin, from, to}].
+An update is {name, from, to, released, notes, lab, nodeImage, track, pins}
+and, for a chart, app {from, to}. pins is every place to edit, [{pin, from,
+to}], with digest {from, to} for an image pinned by digest.
 
 Rules: an update is out of line when it is a component minor or major, a
 chart major, a new component upgrade path step, or a pin whose policy says
@@ -34,7 +37,8 @@ import sys
 
 from release_planner import REPO, bumps, error
 from release_planner.facts import FactError, Facts
-from release_planner.policy import MANIFEST, POLICY, PolicyError, load_components, load_policy
+from release_planner.policy import (POLICY, PolicyError, load_not_bumped, load_pinned,
+                                    load_policy, read_not_bumped)
 
 HELP = "print the in-line and out-of-line updates of the pinned components"
 
@@ -52,12 +56,13 @@ def decide(facts, upstream):
     """The updates, from the repository of ``facts`` and the file
     ``upstream`` of its directory. PolicyError, FactError."""
     policy = load_policy(facts.repo_path(POLICY))
-    components = load_components(facts.repo_path(MANIFEST))
+    components = load_pinned(facts.repo_path)
+    not_bumped = read_not_bumped(components, load_not_bumped(facts.repo_path(POLICY)))
     doc = facts.json(upstream)
     sources = doc.get("sources") if isinstance(doc, dict) else None
     if not isinstance(sources, dict):
         raise FactError("no sources in %s" % upstream)
-    return bumps.decide(policy, components, sources, facts.today)
+    return dict(bumps.decide(policy, components, sources, facts.today), notBumped=not_bumped)
 
 
 def run(args):

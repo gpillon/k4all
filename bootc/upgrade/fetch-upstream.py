@@ -13,15 +13,19 @@ The network side of bump detection: it applies no rule. It writes
     appVersion  Helm repositories: the version of the application
     prerelease  GitHub
     url         GitHub: the page of the release
+    digest      registries: what the tag points to
 
-Sources: helm:REPOSITORY_URL#CHART, oci:quay.io/REPOSITORY (the date is the
-last push of the tag) and github:OWNER/REPO (releases, no drafts; GH_TOKEN
-is used when set). A source that fails becomes an error in the file: the
+Sources: helm:REPOSITORY_URL#CHART, github:OWNER/REPO (releases, no drafts;
+GH_TOKEN is used when set), oci:quay.io/REPOSITORY (the date is the last
+push of the tag) and oci:ghcr.io/REPOSITORY (it tells no push date: the date
+is the one its publisher wrote in the image; only for the tags from the
+oldest version asked for up, as each one takes a few requests). A source that fails becomes an error in the file: the
 planner reports it as "could not check". Exit 1 only without any file.
 """
 
 import datetime
 import email.utils
+import hashlib
 import json
 import os
 import re
@@ -31,14 +35,23 @@ import urllib.error
 import urllib.request
 
 ATTEMPTS = 3
+VERSION_TAG = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+MANIFEST_TYPES = ", ".join((
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.v2+json"))
 
 
-def get(url):
-    request = urllib.request.Request(url, headers={"User-Agent": "k4all-release-watch"})
+def get(url, headers=None):
+    headers = dict(headers or {})
     token = os.environ.get("GH_TOKEN")
     if token and url.startswith("https://api.github.com/"):
-        # unredirected: the token never follows a redirect to another host
-        request.add_unredirected_header("Authorization", "Bearer " + token)
+        headers["Authorization"] = "Bearer " + token
+    request = urllib.request.Request(url, headers={"User-Agent": "k4all-release-watch"})
+    for name, value in headers.items():
+        # unredirected: a token never follows a redirect to another host
+        request.add_unredirected_header(name, value)
     for attempt in range(1, ATTEMPTS + 1):
         try:
             with urllib.request.urlopen(request, timeout=60) as answer:
@@ -57,8 +70,8 @@ def utc(date):
     return date.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def helm_date(value):
-    """The `created` of a Helm index: RFC 3339, often with nanoseconds."""
+def rfc3339(value):
+    """A date of a Helm index or an image config, often with nanoseconds."""
     if isinstance(value, datetime.datetime):
         return utc(value)
     text = re.sub(r"\.\d+", "", str(value or "")).replace("Z", "+00:00")
@@ -73,7 +86,7 @@ def helm(ref, wanted, get):
     url, _, chart = ref.partition("#")
     index = yaml.load(get(url.rstrip("/") + "/index.yaml"),
                       Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
-    return [{"version": row["version"], "date": helm_date(row.get("created")),
+    return [{"version": row["version"], "date": rfc3339(row.get("created")),
              "appVersion": row.get("appVersion")} for row in index["entries"][chart]]
 
 
@@ -97,19 +110,60 @@ def github(repo, wanted, get):
         page += 1
 
 
-def oci(repo, wanted, get):
-    host, _, path = repo.partition("/")
-    if host != "quay.io":
-        raise ValueError("no way to read the dates of %s yet" % host)
+def quay(path, wanted, get):
     versions, page, more = [], 1, True
     while more:
         doc = json.loads(get("https://quay.io/api/v1/repository/%s/tag/"
                              "?onlyActiveTags=true&limit=100&page=%d" % (path, page)))
         versions += [{"version": row["name"],
-                      "date": utc(email.utils.parsedate_to_datetime(row["last_modified"]))}
+                      "date": utc(email.utils.parsedate_to_datetime(row["last_modified"])),
+                      "digest": row["manifest_digest"]}
                      for row in doc["tags"]]
         page, more = page + 1, doc.get("has_additional")
     return versions
+
+
+def version_key(tag):
+    match = VERSION_TAG.match(tag)
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def ghcr(path, wanted, get):
+    api = "https://ghcr.io/v2/%s/" % path
+    token = json.loads(get("https://ghcr.io/token?scope=repository:%s:pull" % path))["token"]
+    headers = {"Authorization": "Bearer " + token, "Accept": MANIFEST_TYPES}
+
+    def read(what):
+        return get(api + what, headers)
+
+    tags, page = [], json.loads(read("tags/list?n=1000"))["tags"]
+    while page:
+        tags += page
+        page = json.loads(read("tags/list?n=1000&last=" + page[-1]))["tags"]
+    oldest = min(filter(None, map(version_key, wanted)), default=(0, 0, 0))
+    versions = []
+    for tag in sorted((tag for tag in tags if (version_key(tag) or ()) >= oldest),
+                      key=version_key):
+        body = read("manifests/" + tag)
+        manifest = json.loads(body)
+        if "manifests" in manifest:
+            [child] = [row["digest"] for row in manifest["manifests"]
+                       if row.get("platform") == {"os": "linux", "architecture": "amd64"}]
+            manifest = json.loads(read("manifests/" + child))
+        config = json.loads(read("blobs/" + manifest["config"]["digest"]))
+        versions.append({"version": tag, "date": rfc3339(config.get("created")),
+                         "digest": "sha256:" + hashlib.sha256(body).hexdigest()})
+    return versions
+
+
+REGISTRIES = {"quay.io": quay, "ghcr.io": ghcr}
+
+
+def oci(repo, wanted, get):
+    host, _, path = repo.partition("/")
+    if host not in REGISTRIES:
+        raise ValueError("no way to read the dates of %s yet" % host)
+    return REGISTRIES[host](path, wanted, get)
 
 
 KINDS = {"helm": helm, "github": github, "oci": oci}
