@@ -13,7 +13,7 @@ fetch() {
   local file="${facts}/last-runs-$1.json" since
   # the commit of main's own line that brought the workflow
   since="$(git log --first-parent -m --diff-filter=A --format=%cI -1 -- ".github/workflows/$2")"
-  if [ -n "${since}" ] && gh api \
+  if [ -n "${since}" ] && RATE_LIMIT_NOTE="${file}.rate-limit" python3 bootc/upgrade/github_api.py \
       "repos/{owner}/{repo}/actions/workflows/$2/runs?branch=main&status=completed&per_page=100" |
       jq -e --arg since "${since}" \
         '{since: $since, runs: [.workflow_runs[] | {created_at, event, conclusion}]}' \

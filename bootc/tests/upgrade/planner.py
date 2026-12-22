@@ -8,6 +8,8 @@ from conftest import REPO
 
 UPGRADE = os.path.join(REPO, "bootc", "upgrade")
 SCRIPT = os.path.join(UPGRADE, "release-planner.py")
+# the fetchers import github_api.py from their own directory
+sys.path.append(UPGRADE)
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "release-planner")
 
 

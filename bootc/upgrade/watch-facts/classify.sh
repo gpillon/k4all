@@ -13,7 +13,7 @@ status=0
 keep() {
   local file="${facts}/classify-$1.json"
   shift
-  if "$@" > "${file}.part"; then
+  if RATE_LIMIT_NOTE="${file}.rate-limit" "$@" > "${file}.part"; then
     mv "${file}.part" "${file}"
   else
     rm -f "${file}.part"
@@ -22,7 +22,16 @@ keep() {
 }
 
 facts="$(cd "$1" && pwd)" && cd "${upgrade}" || exit 1
-latest="$(gh api 'repos/{owner}/{repo}/releases/latest' --jq .tag_name)" || exit 1
+note="${facts}/classify-cluster.json.rate-limit"
+if ! latest="$(RATE_LIMIT_NOTE="${note}" python3 github_api.py 'repos/{owner}/{repo}/releases/latest' |
+    jq -er .tag_name)"; then
+  # without the release none of the three facts can be fetched
+  if [ -e "${note}" ]; then
+    cp "${note}" "${facts}/classify-node.json.rate-limit"
+    cp "${note}" "${facts}/classify-pre-reboot.json.rate-limit"
+  fi
+  exit 1
+fi
 since="$(python3 release-planner.py classify-since --latest "${latest}")" || exit 1
 cluster="$(jq -er .cluster <<< "${since}")" || exit 1
 node="$(jq -er .node <<< "${since}")" || exit 1

@@ -19,8 +19,10 @@ Sources: helm:REPOSITORY_URL#CHART, github:OWNER/REPO (releases, no drafts;
 GH_TOKEN is used when set), oci:quay.io/REPOSITORY (the date is the last
 push of the tag) and oci:ghcr.io/REPOSITORY (it tells no push date: the date
 is the one its publisher wrote in the image; only for the tags from the
-oldest version asked for up, as each one takes a few requests). A source that fails becomes an error in the file: the
-planner reports it as "could not check". Exit 1 only without any file.
+oldest version asked for up, as each one takes a few requests). A rate limit
+is waited out (github_api.py). A source that fails becomes an error in the
+file: the planner reports it as "could not check". Exit 1 only without any
+file.
 """
 
 import datetime
@@ -32,9 +34,13 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
+import github_api
+
 ATTEMPTS = 3
+GITHUB_API = "https://api.github.com"
 VERSION_TAG = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 MANIFEST_TYPES = ", ".join((
     "application/vnd.oci.image.index.v1+json",
@@ -43,24 +49,54 @@ MANIFEST_TYPES = ", ".join((
     "application/vnd.docker.distribution.manifest.v2+json"))
 
 
+class SameServerRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect keeps the token on the same server and nowhere else. GitHub
+    redirects a repository that was renamed: without the token that request
+    counts against the 60 an hour of the runner's address, which it shares."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new and urllib.parse.urlsplit(new.full_url)[:2] == \
+                urllib.parse.urlsplit(req.full_url)[:2]:
+            for name, value in req.unredirected_hdrs.items():
+                new.add_unredirected_header(name, value)
+        return new
+
+
+OPENER = urllib.request.build_opener(SameServerRedirect)
+
+
+def rate_limit(exc):
+    """The seconds to wait when the HTTPError is a rate limit, or None."""
+    headers = {name.lower(): value for name, value in exc.headers.items()}
+    body = exc.read(10000).decode("utf-8", "replace") if exc.code == 403 else ""
+    return github_api.limit_wait(exc.code, headers, body)
+
+
 def get(url, headers=None):
     headers = dict(headers or {})
     token = os.environ.get("GH_TOKEN")
-    if token and url.startswith("https://api.github.com/"):
+    if token and url.startswith(GITHUB_API + "/"):
         headers["Authorization"] = "Bearer " + token
     request = urllib.request.Request(url, headers={"User-Agent": "k4all-release-watch"})
     for name, value in headers.items():
         # unredirected: a token never follows a redirect to another host
         request.add_unredirected_header(name, value)
-    for attempt in range(1, ATTEMPTS + 1):
+    failures = 0
+    while True:
         try:
-            with urllib.request.urlopen(request, timeout=60) as answer:
+            with OPENER.open(request, timeout=60) as answer:
                 return answer.read()
         except OSError as exc:      # HTTPError and URLError are OSErrors
-            lasting = isinstance(exc, urllib.error.HTTPError) and exc.code < 500
-            if lasting or attempt == ATTEMPTS:
+            answered = isinstance(exc, urllib.error.HTTPError)
+            seconds = rate_limit(exc) if answered else None
+            if seconds is not None:
+                github_api.patience.wait(seconds)       # RateLimited when it is too long
+                continue
+            failures += 1
+            if (answered and exc.code < 500) or failures == ATTEMPTS:
                 raise
-            time.sleep(5 * attempt)
+            time.sleep(5 * failures)
 
 
 def utc(date):
@@ -99,7 +135,7 @@ def github(repo, wanted, get):
     """Newest first, so it stops at the page that has the last wanted one."""
     versions, missing, page = [], set(wanted), 1
     while True:
-        rows = json.loads(get("https://api.github.com/repos/%s/releases?per_page=100&page=%d"
+        rows = json.loads(get(GITHUB_API + "/repos/%s/releases?per_page=100&page=%d"
                               % (repo, page)))
         versions += [{"version": row["tag_name"], "date": row["published_at"],
                       "prerelease": row["prerelease"], "url": row["html_url"]}
@@ -173,6 +209,8 @@ def reason(exc):
     """One short line, the same each time the same thing fails."""
     if isinstance(exc, urllib.error.HTTPError):
         return "HTTP %d" % exc.code
+    if isinstance(exc, github_api.RateLimited):
+        return str(exc)
     if isinstance(exc, OSError):
         return "no answer from the server"
     return "%s: %s" % (type(exc).__name__, " ".join(str(exc).split())[:200])

@@ -28,6 +28,11 @@ class Facts:
             with open(os.path.join(self.directory, name), encoding="utf-8") as fh:
                 return json.load(fh)
         except FileNotFoundError:
+            # left by github_api.py
+            if os.path.exists(os.path.join(self.directory, name + ".rate-limit")):
+                raise FactError("no %s: GitHub's rate limit stopped its fetch, and did not reset "
+                                "in time. Nothing is wrong with the source: run it again later"
+                                % name) from None
             raise FactError("no %s: its fetch failed, see the log of the run" % name) from None
         except (OSError, ValueError) as exc:
             raise FactError("cannot read %s: %s" % (name, exc)) from None

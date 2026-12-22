@@ -18,6 +18,7 @@ BODHI_API="${BODHI_API:-https://bodhi.fedoraproject.org/updates/}"
 export CVE_API
 
 facts="$1"
+api="$(cd "$(dirname "$0")/.." && pwd)/github_api.py"
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
 status=0
@@ -37,7 +38,7 @@ failed() {
 }
 
 fetch() {
-  curl -fsSL --retry 3 --max-time 60 -o "$1" "$2"
+  curl -fsSL --retry 3 --retry-max-time 180 --max-time 60 -o "$1" "$2"
 }
 
 # The packages of the Latest release's image: Fedora decides the versions of
@@ -45,7 +46,8 @@ fetch() {
 # repository has them.
 shipped() {
   local release image
-  release="$(gh release view --repo "${REPOSITORY}" --json tagName --jq .tagName)" || return 1
+  release="$(RATE_LIMIT_NOTE="${facts}/advisories-shipped.json.rate-limit" \
+    python3 "${api}" "repos/${REPOSITORY}/releases/latest" | jq -er .tag_name)" || return 1
   image="${IMAGE}:${release}"
   docker pull --quiet "${image}" >&2 || return 1
   docker run --rm --network none --entrypoint rpm "${image}" \
@@ -59,7 +61,8 @@ if shipped; then keep shipped.json; else failed "the packages of the Latest rele
 
 for repo in opencontainers/runc containers/crun cri-o/cri-o; do
   name="${repo#*/}.json"
-  if gh api "repos/${repo}/security-advisories?state=published&per_page=100" > "${work}/${name}"; then
+  if RATE_LIMIT_NOTE="${facts}/advisories-${name}.rate-limit" python3 "${api}" \
+      "repos/${repo}/security-advisories?state=published&per_page=100" > "${work}/${name}"; then
     keep "${name}"
   else
     failed "the advisories of ${repo}"
@@ -92,7 +95,7 @@ fi
 # published yet) gets the state NO RECORD; any other failure leaves it out.
 record() {
   local code
-  code="$(curl -sSL --retry 3 --max-time 60 -o "$2/$1" -w '%{http_code}' "${CVE_API}/$1")"
+  code="$(curl -sSL --retry 3 --retry-max-time 180 --max-time 60 -o "$2/$1" -w '%{http_code}' "${CVE_API}/$1")"
   case "${code}" in
     200) ;;
     404) printf '{"cveMetadata": {"cveId": "%s", "state": "NO RECORD"}}' "$1" > "$2/$1" ;;

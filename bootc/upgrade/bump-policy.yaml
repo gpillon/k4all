@@ -177,11 +177,11 @@ components:
     pins: [velero.version]
 
   velero-server:
-    source: github:vmware-tanzu/velero
+    source: github:velero-io/velero
     pins: [docker.io/velero/velero]
 
   velero-plugin-for-aws:
-    source: github:vmware-tanzu/velero-plugin-for-aws
+    source: github:velero-io/velero-plugin-for-aws
     pins: [docker.io/velero/velero-plugin-for-aws]
 
   kubevirt-velero-plugin:

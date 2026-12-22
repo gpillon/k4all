@@ -15,7 +15,8 @@ the first-parent line from TAG to HEAD, oldest first, it writes
 
 into {"since": TAG, "changes": [...]}. GitHub is asked for the pull request,
 not the commit message: "(#273)" in a message is often an issue. Needs the
-tags and the history, and `gh` with GH_TOKEN. Exit 1, and no file, when a
+tags and the history, and `gh` with GH_TOKEN; a rate limit is waited out
+(github_api.py). Exit 1, and no file, when a
 part of it cannot be read: a list with a gap would hide a change.
 """
 
@@ -23,10 +24,10 @@ import json
 import os
 import subprocess
 import sys
-import time
+
+import github_api
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-ATTEMPTS = 3
 MAIN = "main"
 
 
@@ -37,15 +38,7 @@ def git(repo, *args):
 
 def pulls_of(commit):
     """The pull requests that GitHub knows for ``commit``, open ones too."""
-    for attempt in range(1, ATTEMPTS + 1):
-        try:
-            return json.loads(subprocess.run(
-                ("gh", "api", "repos/{owner}/{repo}/commits/%s/pulls" % commit),
-                cwd=REPO, stdout=subprocess.PIPE, encoding="utf-8", check=True).stdout)
-        except subprocess.CalledProcessError:
-            if attempt == ATTEMPTS:
-                raise
-            time.sleep(5 * attempt)
+    return json.loads(github_api.gh_api("repos/{owner}/{repo}/commits/%s/pulls" % commit))
 
 
 def merged_with(commit, pulls):
@@ -77,7 +70,8 @@ def main():
         return 2
     try:
         doc = fetch(REPO, sys.argv[1], pulls_of)
-    except (subprocess.CalledProcessError, ValueError) as exc:
+    except (subprocess.CalledProcessError, ValueError, github_api.ApiError) as exc:
+        github_api.leave_note(exc)
         print("cannot read the changes since %s: %s" % (sys.argv[1], exc), file=sys.stderr)
         return 1
     json.dump(doc, sys.stdout, indent=1)
