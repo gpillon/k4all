@@ -1289,6 +1289,8 @@ export interface Risk {
   detail?: string;
   /** The node's address moves onto a bridge (the CNI must follow it). */
   movesNodeAddress: boolean;
+  /** The nodes whose main address changes interface: onto a bridge, or off one. */
+  addressMoves: string[];
 }
 
 export const RISK_LINE = 'This changes the interface the nodes use to reach the cluster.';
@@ -1297,7 +1299,7 @@ export const UNKNOWN_NICS_LINE =
   "Whether this touches the nodes' main interface is not known: a node has not reported its NICs.";
 
 function safe(): Risk {
-  return { risky: false, line: SAFE_LINE, movesNodeAddress: false };
+  return { risky: false, line: SAFE_LINE, movesNodeAddress: false, addressMoves: [] };
 }
 
 function uplinkTouchesManagement(
@@ -1340,6 +1342,7 @@ export function bridgeRisk(
   // The node address moves onto the bridge: on a node where the bridge takes
   // the management interface and does not carry the address already.
   let moves = false;
+  const addressMoves: string[] = [];
   const takesAll =
     !!after &&
     !!(after.uplink?.defaultRoute || after.nodes?.some(n => n.uplink.defaultRoute)) &&
@@ -1360,7 +1363,10 @@ export function bridgeRisk(
       const viaDefaultRoute = !!effectiveUplink({ spec: after! }, inv.node)?.defaultRoute;
       if ((takes || viaDefaultRoute) && !carries) {
         moves = true;
+        addressMoves.push(inv.node);
       }
+    } else if (carries) {
+      addressMoves.push(inv.node);
     }
     if (wasOn) {
       if (carries) {
@@ -1410,6 +1416,7 @@ export function bridgeRisk(
     line: reasons.length > 0 ? RISK_LINE : UNKNOWN_NICS_LINE,
     detail: details.join('; ') + '.',
     movesNodeAddress: moves || (takesAll && inventory.length === 0),
+    addressMoves: addressMoves.sort(natural),
   };
 }
 
@@ -1570,12 +1577,48 @@ export function networkRisk(
     line: RISK_LINE,
     detail: reasons.slice(0, 4).join('; ') + (reasons.length > 4 ? '; …' : '') + '.',
     movesNodeAddress: false,
+    addressMoves: [],
   };
 }
 
 /** The review's line for a Cilium cluster when a node's address moves onto a bridge. */
 export const CILIUM_DEVICE_LINE =
   'Cilium is told to use the bridge as its device; its agents restart once.';
+
+/**
+ * The review's line for the control planes whose main address moves while
+ * kube-vip or keepalived holds the API address on the interface it was on:
+ * the host writes kube-vip's manifest at install, after a join and at each
+ * hop (ADR 0007), keepalived's configuration at install only; neither
+ * follows the address. Undefined when no control plane is concerned.
+ */
+export function vipLine(
+  risk: Risk,
+  ha: { type?: string; interface?: string } | undefined,
+  nodeKinds: Record<string, string>
+): string | undefined {
+  const planes = risk.addressMoves.filter(
+    n => nodeKinds[n] === 'bootstrap' || nodeKinds[n] === 'control'
+  );
+  if (planes.length === 0 || (ha?.type !== 'kubevip' && ha?.type !== 'keepalived')) {
+    return undefined;
+  }
+  const one = planes.length === 1;
+  const who = one
+    ? `${planes[0]} is a control-plane node`
+    : `${planes.slice(0, -1).join(', ')} and ${planes[planes.length - 1]} are control-plane nodes`;
+  const there = one ? 'it' : 'each of them';
+  if (ha.type === 'keepalived') {
+    return `${who}: keepalived there holds the cluster's API address on the interface of the main address, and this change moves that address. Its configuration is written once, at install: after the change, set "interface" in /etc/keepalived/keepalived.conf to the new one on ${there} and restart keepalived.`;
+  }
+  const named =
+    ha.interface && ha.interface !== 'auto'
+      ? ` ha.interface in the ClusterConfig names ${ha.interface}: the manifest keeps it while the node has it; set it to auto first.`
+      : '';
+  return `${who}: kube-vip there announces the cluster's API address on the interface of the main address (vip_interface in its manifest), and this change moves that address. Only the host rewrites the manifest, at the next upgrade hop; until then the API address may stop answering from ${
+    one ? 'it' : 'them'
+  }. After the change, run "sudo k4all-upgrade kube-vip-manifest --write" on ${there}.${named}`;
+}
 
 export const PROTECTIONS: { title: string; text: string }[] = [
   {

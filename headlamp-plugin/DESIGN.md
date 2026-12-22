@@ -914,6 +914,16 @@ spec, the payload), plus:
 - when the main address moves onto a bridge and the CNI is Cilium, one more
   line: "Cilium is told to use the bridge as its device; its agents restart
   once" (the operator does it). Never on the free-NIC path;
+- when the main address of a control-plane node (bootstrap or control)
+  moves onto a bridge or off one and `spec.cluster.ha.type` is `kubevip`
+  or `keepalived`: "The cluster's API address" (`vipLine`). kube-vip's
+  `vip_interface` is fixed in its static-pod manifest, which only the
+  host writes (ADR 0007: at install, after a join, at each hop, and only
+  with `ha.interface: auto` follows the default route); keepalived's
+  `interface` is written once, at install. Neither follows the address,
+  so the review says which nodes and what to run there (`sudo k4all-upgrade
+  kube-vip-manifest --write`, or edit `/etc/keepalived/keepalived.conf`).
+  The delete dialog of a bridge says the same;
 - the three protections, in words: nmstate's own rollback when a node loses
   its gateway or the API server, one node at a time, and the confirmation;
 - **Undo automatically unless I confirm within [1, 2, 5, 10 min]**: on and

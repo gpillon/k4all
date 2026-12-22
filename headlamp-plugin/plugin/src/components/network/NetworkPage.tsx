@@ -25,7 +25,7 @@ import {
 import React from 'react';
 import { useHistory, useLocation } from 'react-router-dom';
 import { bridgeRows, pendingChanges } from '../../model/network';
-import { bridgeRisk, networkRisk } from '../../model/networkForms';
+import { bridgeRisk, networkRisk, vipLine } from '../../model/networkForms';
 import { isTestDone } from '../../model/networkTests';
 import { whereText } from '../../model/nodeSelection';
 import { LiveStatusBar } from '../common/live';
@@ -132,6 +132,7 @@ export function NetworkPageView(props: {
     deleteBridge: name => {
       const b = bridge(name);
       const on = data.networks.filter(n => n.spec?.bridge === name).map(n => n.metadata.name);
+      const risk = b ? bridgeRisk(b, null, data.inventory, data.nodeInfos) : undefined;
       setOpen({
         kind: 'delete',
         request: {
@@ -149,7 +150,8 @@ export function NetworkPageView(props: {
             }, one node at a time, and gives its NICs back: they become free again.`,
             "Where the bridge carries the node's main address, the address goes back onto the NIC.",
           ],
-          risk: b ? bridgeRisk(b, null, data.inventory, data.nodeInfos) : undefined,
+          risk,
+          vip: risk && vipLine(risk, data.cc?.spec?.cluster?.ha, data.roles),
         },
       });
     },

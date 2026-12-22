@@ -77,6 +77,8 @@ export interface ChangeRequest {
   risk?: Risk;
   /** The cluster's CNI is Cilium. */
   cilium?: boolean;
+  /** The control planes whose API address does not follow the main address (vipLine). */
+  vip?: string;
   warnings?: Issue[];
   /** A bridge: what happens on each node. */
   nodes?: BridgeNodeStep[];
@@ -204,8 +206,11 @@ export function useNetworkSave(onSaved?: (request: ChangeRequest) => void): Netw
   return { phase, review, apply, close };
 }
 
-/** The risk line, the Cilium line when the node address moves, and the three protections. */
-export function SafetyNotes(props: { risk: Risk; cilium?: boolean }) {
+/**
+ * The risk line, the Cilium line when the node address moves, the API
+ * address of the control planes, and the three protections.
+ */
+export function SafetyNotes(props: { risk: Risk; cilium?: boolean; vip?: string }) {
   const { risk } = props;
   return (
     <Stack spacing={1.5}>
@@ -225,6 +230,12 @@ export function SafetyNotes(props: { risk: Risk; cilium?: boolean }) {
           </Typography>
         )}
       </Alert>
+      {props.vip && (
+        <Alert severity="warning" icon={<Icon icon="mdi:ip-network-outline" />}>
+          <AlertTitle sx={{ mb: 0.5 }}>The cluster's API address</AlertTitle>
+          {props.vip}
+        </Alert>
+      )}
       <Box>
         <Typography variant="overline" color="text.secondary">
           What protects the cluster
@@ -355,7 +366,7 @@ export function NetworkReviewDialog({ flow }: { flow: NetworkSaveFlow }) {
         )}
         {reviewing && request && (
           <Stack spacing={2.5}>
-            {risk && <SafetyNotes risk={risk} cilium={request.cilium} />}
+            {risk && <SafetyNotes risk={risk} cilium={request.cilium} vip={request.vip} />}
             {risk && (
               <Box
                 sx={theme => ({

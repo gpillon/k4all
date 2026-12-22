@@ -30,6 +30,8 @@ export interface DeleteRequest {
   /** What deleting does, in sentences. */
   consequences: string[];
   risk?: Risk;
+  /** The control planes whose API address does not follow the main address (vipLine). */
+  vip?: string;
   /** Why it cannot be deleted now. */
   blocked?: string;
 }
@@ -88,6 +90,7 @@ export function DeleteDialog(props: {
                     ' A delete cannot be undone by the confirmation timer: there is nothing left to put back. Each node still rolls itself back if it loses its gateway or the API server, and the nodes change one at a time.'}
                 </Alert>
               )}
+              {request.vip && <Alert severity="warning">{request.vip}</Alert>}
             </>
           )}
           {error && <Alert severity="error">{error}</Alert>}

@@ -45,6 +45,7 @@ import {
   UNKNOWN_NICS_LINE,
   validateBridgeForm,
   validateNetworkForm,
+  vipLine,
   vmSnippet,
 } from './networkForms';
 import { BridgeBond, BridgeUplink, LabelSelector, NetworkBridgeSpec } from './networkTypes';
@@ -937,7 +938,12 @@ describe('risk', () => {
   it('is none for a new bridge on free NICs', () => {
     const l = lab();
     const risk = bridgeRisk(null, { uplink: { interfaces: ['eno4'] } }, l.inventory);
-    expect(risk).toEqual({ risky: false, line: SAFE_LINE, movesNodeAddress: false });
+    expect(risk).toEqual({
+      risky: false,
+      line: SAFE_LINE,
+      movesNodeAddress: false,
+      addressMoves: [],
+    });
     expect(bridgeRisk(null, {}, l.inventory).risky).toBe(false);
   });
 
@@ -988,6 +994,41 @@ describe('risk', () => {
     expect(both.detail).toBe(
       "node-2: eno1 carries the node's main address; node-4 has not reported its NICs."
     );
+  });
+
+  it('warns a control plane where kube-vip or keepalived holds the API address', () => {
+    const s = single();
+    const onto = bridgeRisk(null, { uplink: { defaultRoute: true } }, s.inventory);
+    expect(onto.addressMoves).toEqual(['k4all-1']);
+    const bootstrap = { 'k4all-1': 'bootstrap' };
+    expect(vipLine(onto, { type: 'kubevip' }, bootstrap)).toBe(
+      'k4all-1 is a control-plane node: kube-vip there announces the cluster\'s API address on the interface of the main address (vip_interface in its manifest), and this change moves that address. Only the host rewrites the manifest, at the next upgrade hop; until then the API address may stop answering from it. After the change, run "sudo k4all-upgrade kube-vip-manifest --write" on it.'
+    );
+    expect(vipLine(onto, { type: 'kubevip', interface: 'ens18' }, bootstrap)).toMatch(
+      /ha\.interface in the ClusterConfig names ens18: the manifest keeps it while the node has it; set it to auto first\.$/
+    );
+    expect(vipLine(onto, { type: 'keepalived' }, bootstrap)).toBe(
+      'k4all-1 is a control-plane node: keepalived there holds the cluster\'s API address on the interface of the main address, and this change moves that address. Its configuration is written once, at install: after the change, set "interface" in /etc/keepalived/keepalived.conf to the new one on it and restart keepalived.'
+    );
+    expect(vipLine(onto, { type: 'none' }, bootstrap)).toBeUndefined();
+    expect(vipLine(onto, undefined, bootstrap)).toBeUndefined();
+    expect(vipLine(onto, { type: 'kubevip' }, { 'k4all-1': 'worker' })).toBeUndefined();
+    // Off the bridge: deleting br-mgmt gives every node's address back to its NIC.
+    const l = lab();
+    const mgmt = l.bridges[0];
+    const off = bridgeRisk(mgmt, null, l.inventory, l.infos);
+    expect(off.addressMoves).toEqual(['node-1', 'node-2', 'node-3']);
+    expect(
+      vipLine(
+        off,
+        { type: 'kubevip' },
+        { 'node-1': 'bootstrap', 'node-2': 'control', 'node-3': 'worker' }
+      )
+    ).toMatch(/^node-1 and node-2 are control-plane nodes: .* on each of them\.$/);
+    // An MTU change: the address stays on the bridge.
+    expect(
+      bridgeRisk(mgmt, { ...mgmt.spec, mtu: 9000 }, l.inventory, l.infos).addressMoves
+    ).toEqual([]);
   });
 
   it('is there for a per-node uplink on a management NIC', () => {
@@ -1194,7 +1235,7 @@ describe('confirm or undo', () => {
 
 describe('the review', () => {
   it('describes a new bridge by its uplink', () => {
-    const safe = { risky: false, line: SAFE_LINE, movesNodeAddress: false };
+    const safe = { risky: false, line: SAFE_LINE, movesNodeAddress: false, addressMoves: [] };
     const items = describeBridgeChange(
       'br-work',
       undefined,
@@ -1205,7 +1246,12 @@ describe('the review', () => {
       ['New bridge br-work', 'none', 'eno4', 'info'],
       ['MTU', 'not set', '9000', 'info'],
     ]);
-    const risky = { risky: true, line: RISK_LINE, movesNodeAddress: true };
+    const risky = {
+      risky: true,
+      line: RISK_LINE,
+      movesNodeAddress: true,
+      addressMoves: ['k4all-1'],
+    };
     const main = describeBridgeChange('br0', undefined, { uplink: { defaultRoute: true } }, risky);
     expect(main[0].severity).toBe('warning');
     expect(main[0].consequence).toMatch(/the node keeps its address/);
@@ -1217,7 +1263,7 @@ describe('the review', () => {
       'br-data',
       data.spec,
       { ...data.spec, uplink: { interfaces: ['eno2', 'eno3'], bond: { mode: 'active-backup' } } },
-      { risky: false, line: SAFE_LINE, movesNodeAddress: false }
+      { risky: false, line: SAFE_LINE, movesNodeAddress: false, addressMoves: [] }
     );
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({
@@ -1244,7 +1290,7 @@ describe('the review', () => {
       ['node-2', 'new', 'eno4'],
       ['node-3', 'untouched', undefined],
     ]);
-    const safe = { risky: false, line: SAFE_LINE, movesNodeAddress: false };
+    const safe = { risky: false, line: SAFE_LINE, movesNodeAddress: false, addressMoves: [] };
     const items = describeBridgeChange('br-work', undefined, spec, safe, { nodes: l.infos, plan });
     expect(items[0].consequence).toBe(
       'An OVS bridge is made on node-1, node-2, with the chosen NIC as its uplink.'
@@ -1283,7 +1329,7 @@ describe('the review', () => {
   });
 
   it('describes a network, new and changed', () => {
-    const safe = { risky: false, line: SAFE_LINE, movesNodeAddress: false };
+    const safe = { risky: false, line: SAFE_LINE, movesNodeAddress: false, addressMoves: [] };
     const storage = lab().networks.find(n => n.metadata.name === 'storage')!;
     const created = describeNetworkChange('storage', undefined, storage.spec!, safe);
     expect(created[0]).toMatchObject({ label: 'New network storage', to: 'VLAN 20 on br-data' });

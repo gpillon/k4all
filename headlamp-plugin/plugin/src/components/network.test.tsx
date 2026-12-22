@@ -587,6 +587,22 @@ describe('bridges', () => {
     expect(body.spec.uplink).toEqual({ defaultRoute: true });
   });
 
+  it('says the API address of a kube-vip control plane does not follow the main address', async () => {
+    const data = pageData(networkSingleNode());
+    data.cc!.spec!.cluster = { ...data.cc!.spec!.cluster, ha: { type: 'kubevip' } };
+    show(data, 'bridges');
+    fireEvent.click(screen.getByRole('button', { name: 'New bridge' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'New bridge' }));
+    fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'br-new' } });
+    fireEvent.click(dialog.getByRole('radio', { name: /The node's main interface/ }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Review' }));
+    await waitFor(() => expect(screen.getByText("The cluster's API address")).toBeTruthy());
+    expect(
+      screen.getByText(/k4all-1 is a control-plane node: kube-vip there announces/)
+    ).toBeTruthy();
+    expect(screen.getByText(/sudo k4all-upgrade kube-vip-manifest --write/)).toBeTruthy();
+  });
+
   it('a bridge on free NICs is safe, and never mentions the CNI', async () => {
     show(pageData(networkLab(), { cni: 'cilium' }), 'bridges');
     fireEvent.click(screen.getByRole('button', { name: 'New bridge' }));

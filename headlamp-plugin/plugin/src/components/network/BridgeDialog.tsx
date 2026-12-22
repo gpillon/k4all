@@ -59,6 +59,7 @@ import {
   toggleNic,
   UplinkMode,
   validateBridgeForm,
+  vipLine,
 } from '../../model/networkForms';
 import { BOND_MODES, NetworkBridgeObject } from '../../model/networkTypes';
 import { hasErrors } from '../../model/validation';
@@ -161,6 +162,7 @@ export function BridgeDialog(props: {
       items: describeBridgeChange(form.name, bridge?.spec, spec, risk, { nodes, plan }),
       risk,
       cilium: data.cni === 'cilium',
+      vip: vipLine(risk, data.cc?.spec?.cluster?.ha, data.roles),
       warnings: issues.filter(i => i.severity === 'warning'),
       nodes: plan,
     });
