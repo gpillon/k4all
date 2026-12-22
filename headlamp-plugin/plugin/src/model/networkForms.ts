@@ -144,6 +144,9 @@ export interface BridgeForm {
   mtu: string;
 }
 
+/** The mode of a bond whose spec names none, as the operator makes it (defaultBondMode). */
+export const DEFAULT_BOND_MODE = 'active-backup';
+
 export const BOND_MODE_HELP: Record<string, { label: string; short: string; help: string }> = {
   'active-backup': {
     label: 'Active-backup',
@@ -371,20 +374,49 @@ export function sameNics(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every(n => b.includes(n));
 }
 
+/**
+ * What an uplink makes on a node, to tell two uplinks written differently
+ * apart: `{}`, `{interfaces: []}` and `{defaultRoute: false}` are all no
+ * uplink; NICs are a set; two or more NICs, or a bond, are a bond whose
+ * name and mode default as the operator defaults them.
+ */
+function uplinkMeaning(u: BridgeUplink | undefined): string {
+  if (u?.defaultRoute) {
+    return 'defaultRoute';
+  }
+  const nics = [...(u?.interfaces ?? [])].sort();
+  const bonded = nics.length > 1 || !!u?.bond;
+  return JSON.stringify(
+    bonded
+      ? { nics, bond: u?.bond?.name ?? '', mode: u?.bond?.mode || DEFAULT_BOND_MODE }
+      : { nics }
+  );
+}
+
+/** The uplink to write: what was written, while it means the same. */
+function asWritten(made: BridgeUplink | undefined, was: BridgeUplink | undefined) {
+  return was !== undefined && uplinkMeaning(made) === uplinkMeaning(was) ? clone(was) : made;
+}
+
 function uplinkOf(nics: string[], form: BridgeForm, keep?: BridgeUplink): BridgeUplink {
   const out: BridgeUplink = { interfaces: [...nics] };
-  const keepBond = !!keep?.bond && !keep.defaultRoute;
+  const kept = keep && !keep.defaultRoute ? keep : undefined;
+  const keptBonded = !!kept && ((kept.interfaces ?? []).length > 1 || !!kept.bond);
   if (nics.length > 1) {
-    out.bond =
-      keepBond && !form.bondModeSet
-        ? clone(keep!.bond!)
-        : {
-            ...(keepBond && keep!.bond!.name ? { name: keep!.bond!.name } : {}),
-            mode: form.bondMode,
-          };
-  } else if (nics.length === 1 && keepBond && sameNics(keep!.interfaces ?? [], nics)) {
+    if (keptBonded && !form.bondModeSet) {
+      // A bond keeps its name and mode (none written: the default) until a mode is chosen.
+      if (kept!.bond) {
+        out.bond = clone(kept!.bond);
+      }
+    } else {
+      out.bond = {
+        ...(kept?.bond?.name ? { name: kept.bond.name } : {}),
+        mode: form.bondMode,
+      };
+    }
+  } else if (nics.length === 1 && kept?.bond && sameNics(kept.interfaces ?? [], nics)) {
     // A bond of one NIC: the form does not make one, and keeps it.
-    out.bond = clone(keep!.bond!);
+    out.bond = clone(kept.bond);
   }
   return out;
 }
@@ -422,17 +454,19 @@ function hasOwnUplink(form: BridgeForm, node: string): boolean {
 }
 
 /**
- * The common uplink of a per-node form: the NICs most selected nodes have,
- * so that spec.nodes lists as few nodes as it can. A tie keeps the bridge's
- * own common uplink, else the form's, else the first node's. While a node
- * has no uplink of its own it takes the form's common NICs, and they stay
- * the common uplink: a node is never written with NICs it was not given.
+ * The common uplink of a per-node form. A new bridge takes the NICs most
+ * selected nodes have, so that spec.nodes lists as few nodes as it can (a
+ * tie keeps the form's, else the first node's). An edit keeps the bridge's
+ * own (form.interfaces): no node moves to other NICs by a vote, and an
+ * edit that changes nothing writes nothing. While a node has no uplink of
+ * its own it takes the form's common NICs, and they stay the common uplink:
+ * a node is never written with NICs it was not given.
  */
-export function commonNics(
-  form: BridgeForm,
-  selected: string[],
-  base?: NetworkBridgeSpec
-): string[] {
+export function commonNics(form: BridgeForm, selected: string[], editing = false): string[] {
+  return editing ? form.interfaces : mostCommonNics(form, selected);
+}
+
+function mostCommonNics(form: BridgeForm, selected: string[]): string[] {
   if (!form.perNode || selected.length === 0) {
     return form.interfaces;
   }
@@ -453,12 +487,7 @@ export function commonNics(
   }
   const best = Math.max(...votes.map(v => v.count));
   const top = votes.filter(v => v.count === best);
-  const baseNics = base?.uplink?.defaultRoute ? undefined : base?.uplink?.interfaces ?? [];
-  return (
-    (baseNics !== undefined ? top.find(v => sameNics(v.nics, baseNics)) : undefined)?.nics ??
-    top.find(v => sameNics(v.nics, form.interfaces))?.nics ??
-    top[0].nics
-  );
+  return top.find(v => sameNics(v.nics, form.interfaces))?.nics ?? top[0].nics;
 }
 
 /**
@@ -466,7 +495,10 @@ export function commonNics(
  * only for the nodes that differ from the common one. What the form does
  * not edit is kept from base: a selector it cannot show, a bond's name or
  * mode nobody changed, per-node uplinks that are not NIC lists, and the
- * entries of nodes outside the selection.
+ * entries of nodes outside the selection. What it edits but did not change
+ * is written as base wrote it (a description with spaces around it, an
+ * uplink written another way, a node's entry that repeats the common
+ * uplink), so an edit that changes nothing sends nothing.
  */
 export function bridgeSpecOf(
   form: BridgeForm,
@@ -474,7 +506,9 @@ export function bridgeSpecOf(
   nodes: NodeInfo[] = []
 ): NetworkBridgeSpec {
   const spec: NetworkBridgeSpec = {};
-  if (form.description.trim()) {
+  if (base?.description !== undefined && base.description.trim() === form.description.trim()) {
+    spec.description = base.description;
+  } else if (form.description.trim()) {
     spec.description = form.description.trim();
   }
   const selector = selectorOf(form.where, nodes, base?.nodeSelector);
@@ -488,9 +522,9 @@ export function bridgeSpecOf(
   } else if (form.uplinkMode === 'interfaces') {
     const selected = formNodes(form, nodes);
     const keptNames = new Set(form.keptNodes.map(k => k.name));
-    const common = commonNics(form, selected, base);
+    const common = commonNics(form, selected, !!base);
     if (common.length > 0) {
-      spec.uplink = uplinkOf(common, form, base?.uplink?.defaultRoute ? undefined : base?.uplink);
+      spec.uplink = uplinkOf(common, form, base?.uplink);
     }
     const baseEntry = (node: string) => base?.nodes?.find(n => n.name === node);
     if (form.perNode) {
@@ -517,16 +551,18 @@ export function bridgeSpecOf(
         }
         const nics = formNicsOn(form, node);
         const noUplink = form.noUplinkNodes.includes(node);
-        if ((nics.length === 0 && !noUplink) || sameNics(nics, common)) {
+        if (nics.length === 0 && !noUplink) {
           // No NIC picked yet is not "no uplink": the form says so, and writes nothing.
           continue;
         }
-        entries.push({
-          name: node,
-          uplink: noUplink
-            ? {}
-            : uplinkOf(nics, form, own && !own.uplink.defaultRoute ? own.uplink : base?.uplink),
-        });
+        const uplink = noUplink
+          ? {}
+          : uplinkOf(nics, form, own && !own.uplink.defaultRoute ? own.uplink : base?.uplink);
+        if (own && uplinkMeaning(uplink) === uplinkMeaning(own.uplink)) {
+          entries.push(clone(own));
+        } else if (uplinkMeaning(uplink) !== uplinkMeaning(spec.uplink)) {
+          entries.push({ name: node, uplink });
+        }
       }
     } else {
       for (const own of base?.nodes ?? []) {
@@ -536,8 +572,14 @@ export function bridgeSpecOf(
       }
     }
   }
+  const uplink = asWritten(spec.uplink, base?.uplink);
+  if (uplink !== undefined) {
+    spec.uplink = uplink;
+  }
   entries.push(...form.keptNodes.map(clone));
-  if (entries.length > 0) {
+  if (entries.length === 0 && base?.nodes?.length === 0) {
+    spec.nodes = [];
+  } else if (entries.length > 0) {
     // In the bridge's own order, then new ones by name: an edit does not reorder.
     const order = (name: string) => {
       const i = (base?.nodes ?? []).findIndex(n => n.name === name);

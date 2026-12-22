@@ -835,7 +835,14 @@ recommended path never involves it: a bridge on free NICs.
      entries of nodes outside the selection, a bond's name, and a bond
      mode nobody changed (bonds with different modes keep theirs until a
      mode is chosen for all). The spec is minimal and round-trips:
-     `bridgeSpecOf(bridgeFormOf(b), b.spec)` is `b.spec`.
+     `bridgeSpecOf(bridgeFormOf(b), b.spec)` is `b.spec` for every spec
+     the API takes (a test generates them: `uplink: {}`, `interfaces: []`,
+     `defaultRoute: false`, bonds of one NIC, named bonds, mixed modes,
+     entries that repeat the common uplink, entries of unknown or
+     unselected nodes, a description with spaces), so an edit that changes
+     nothing sends nothing. What the form did not change is written as the
+     bridge wrote it; a new bridge's common uplink is the NICs most nodes
+     have, an edit keeps the bridge's own.
 
   The review adds **On each node**: for every node, the uplink before and
   after and what happens: gets the bridge, uplink changes (rebuilt),

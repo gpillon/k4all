@@ -47,6 +47,7 @@ import {
   validateNetworkForm,
   vmSnippet,
 } from './networkForms';
+import { BridgeBond, BridgeUplink, LabelSelector, NetworkBridgeSpec } from './networkTypes';
 import { nodeInfosOf } from './nodeSelection';
 import { applyOps } from './patch';
 import { hasErrors } from './validation';
@@ -375,6 +376,92 @@ describe('the bridge form', () => {
     for (const spec of specs) {
       const bridge = { metadata: { name: 'br-x' }, spec };
       expect([spec, bridgeSpecOf(bridgeFormOf(bridge, infos), spec, infos)]).toEqual([spec, spec]);
+    }
+  });
+
+  it('sends nothing for an edit that changes nothing, whatever the spec', () => {
+    // Specs made at random, of every shape the API takes: a no-op edit is an empty patch.
+    const { nodes } = lab();
+    const infos = nodeInfosOf(nodes, ['node-4']);
+    let seed = 7;
+    const rand = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648;
+    };
+    const pick = <T>(items: T[]): T => items[Math.floor(rand() * items.length)];
+    const some = <T>(items: T[], max: number): T[] =>
+      items.filter(() => rand() < max / items.length);
+    const NICS = ['eno2', 'eno3', 'eno4', 'eno5'];
+    const MODES = ['active-backup', '802.3ad', 'balance-xor'];
+    const bond = (): BridgeBond => {
+      const out: BridgeBond = {};
+      if (rand() < 0.4) out.name = 'bond0';
+      if (rand() < 0.7) out.mode = pick(MODES);
+      return out;
+    };
+    const uplink = (common?: BridgeUplink): BridgeUplink => {
+      switch (pick(['none', 'empty', 'false', 'route', 'one', 'two', 'same'])) {
+        case 'none':
+          return {};
+        case 'empty':
+          return { interfaces: [] };
+        case 'false':
+          return rand() < 0.5
+            ? { defaultRoute: false }
+            : { defaultRoute: false, interfaces: ['eno4'] };
+        case 'route':
+          return { defaultRoute: true };
+        case 'one':
+          return rand() < 0.3
+            ? { interfaces: [pick(NICS)], bond: bond() }
+            : { interfaces: [pick(NICS)] };
+        case 'same':
+          if (common) return JSON.parse(JSON.stringify(common));
+        // falls through
+        default: {
+          const nics = some(NICS, 2.5);
+          const two = nics.length > 1 ? nics : ['eno2', 'eno3'];
+          return rand() < 0.6 ? { interfaces: two, bond: bond() } : { interfaces: two };
+        }
+      }
+    };
+    const selector = (): LabelSelector | undefined =>
+      pick([
+        undefined,
+        {},
+        { matchLabels: { rack: 'a' } },
+        {
+          matchExpressions: [
+            {
+              key: 'kubernetes.io/hostname',
+              operator: 'In' as const,
+              values: some(['node-1', 'node-2', 'node-3.lab', 'gone'], 2).concat('node-1'),
+            },
+          ],
+        },
+        { matchExpressions: [{ key: 'gpu', operator: 'DoesNotExist' as const }] },
+      ]);
+    const valid = (u: BridgeUplink) => !(u.defaultRoute && (u.interfaces ?? []).length > 0);
+    for (let i = 0; i < 600; i++) {
+      const spec: NetworkBridgeSpec = {};
+      const description = pick([undefined, '', 'data', '  data  ']);
+      if (description !== undefined) spec.description = description;
+      const sel = selector();
+      if (sel !== undefined) spec.nodeSelector = sel;
+      const common = rand() < 0.8 ? uplink() : undefined;
+      if (common && valid(common)) spec.uplink = common;
+      if (rand() < 0.6) {
+        spec.nodes = some(['node-1', 'node-2', 'node-3', 'node-4', 'gone'], 2)
+          .map(name => ({ name, uplink: uplink(spec.uplink) }))
+          .filter(n => valid(n.uplink));
+      }
+      if (rand() < 0.3) spec.mtu = pick([1500, 9000]);
+      const bridge = {
+        metadata: { name: 'br-x', generation: 1, resourceVersion: '1' },
+        spec,
+      };
+      const again = bridgeSpecOf(bridgeFormOf(bridge, infos), spec, infos);
+      expect([spec, buildNetworkPatch(bridge, again, null)]).toEqual([spec, []]);
     }
   });
 

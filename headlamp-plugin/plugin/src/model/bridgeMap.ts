@@ -181,7 +181,7 @@ export function bridgeMapRows(
   }
 ): MapRow[] {
   const selected = formNodes(form, ctx.nodes);
-  const common = commonNics(form, selected);
+  const common = commonNics(form, selected, !!ctx.editing);
   const names = [
     ...new Set([...ctx.nodes.map(n => n.name), ...ctx.inventory.map(i => i.node)]),
   ].sort(natural);
