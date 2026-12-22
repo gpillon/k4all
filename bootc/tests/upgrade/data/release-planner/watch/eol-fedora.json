@@ -1,0 +1,4 @@
+{"schema_version": "1.2.1", "result": {"name": "fedora", "releases": [
+  {"name": "45", "isEol": false, "eolFrom": "2027-12-08"},
+  {"name": "44", "isEol": false, "eolFrom": "2027-06-02"}
+]}}

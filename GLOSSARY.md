@@ -234,3 +234,9 @@ _Avoid_: consent, override
 **Remediation record**:
 What k4all changed on an object for a drain and must put back, kept on that object and shown in the ClusterUpgrade status. **Restore**: putting it back.
 _Avoid_: rollback (a node's rollback is something else), revert
+
+## Release automation
+
+**Track**:
+One of the scheduled jobs that keep the releases coming without a person: the **cluster track** (every two weeks, ships cluster patches), the **node track** (every three months, ships node patches) and the **watch** (every week, ships nothing and turns red when something needs a human). Each has at most one open `ready-for-human` issue.
+_Avoid_: pipeline, channel, stream (a stream is the releases that share `vX.Y`)

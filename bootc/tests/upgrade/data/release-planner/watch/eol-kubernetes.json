@@ -1,0 +1,5 @@
+{"schema_version": "1.2.1", "result": {"name": "kubernetes", "releases": [
+  {"name": "1.37", "eoasFrom": "2027-08-28", "isEol": false, "eolFrom": "2027-10-28"},
+  {"name": "1.36", "eoasFrom": "2027-04-28", "isEol": false, "eolFrom": "2027-06-28"},
+  {"name": "1.35", "eoasFrom": "2026-12-28", "isEol": false, "eolFrom": "2027-02-28"}
+]}}
