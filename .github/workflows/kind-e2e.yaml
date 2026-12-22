@@ -1,0 +1,195 @@
+name: Kind e2e
+
+# The operator's own end-to-end suite (gpillon/k4all-operator, test/e2e) in
+# a kind cluster, with this repository's release manifests: it installs the
+# manifest of the latest release, then upgrades to the new one, and checks
+# that every component reaches its version and that the k4all routes and the
+# dashboard answer (#243).
+#
+# The operator is the published one the NEW manifest pins: its suite, its
+# install.yaml and its image. So the operator pin is tested too.
+#
+# kind cannot run every component: bootc/tests/kind/kind-e2e.py leaves them
+# out of both manifests, and the job summary lists them with the reason.
+#
+# Runs:
+# - on every pull request, with no path filter, so that it can be a required
+#   check (a required check that does not run blocks the merge). When the
+#   pull request changes neither the release manifest nor this test, the job
+#   ends at "Decide" and reports success;
+# - by hand with a candidate version: the manifest of its tag or, before the
+#   tag, the one of the branch it is dispatched on.
+#
+# A pull request that pins an operator or an addon image not published yet
+# is red until it is: this test pulls them.
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      candidate_version:
+        description: "The release under test (vX.Y.Z): a tag, or an entry of the branch's releases.yaml; empty: the branch's manifest"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kind-e2e-${{ github.ref }}-${{ inputs.candidate_version }}
+  cancel-in-progress: true
+
+env:
+  MANIFEST: bootc/overlay/usr/local/share/k4all-release.yaml
+  KIND_VERSION: v0.33.0
+  KIND_CLUSTER: k4all-e2e
+  # One of KIND_VERSION's images, of the Kubernetes minor of bootc/Containerfile.
+  KIND_NODE_IMAGE: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
+
+jobs:
+  kind-e2e:
+    name: kind-e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          # With the tags: the latest release's manifest is read from its tag.
+          fetch-depth: 0
+
+      - name: Decide
+        id: decide
+        # On a pull request HEAD is its merge commit, HEAD^1 the base branch.
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            run=true
+          else
+            git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+            run="$(python3 bootc/tests/kind/kind-e2e.py affected < "$RUNNER_TEMP/changed")"
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          if [ "$run" != true ]; then
+            echo "The release manifest does not change: nothing to test in kind." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Choose the manifests
+        id: manifests
+        if: steps.decide.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.candidate_version }}
+        run: |
+          set -euo pipefail
+          gh release list --limit 100 --json tagName,isDraft,isPrerelease > "$RUNNER_TEMP/releases.json"
+          git tag -l | python3 bootc/tests/kind/kind-e2e.py select \
+            --releases "$RUNNER_TEMP/releases.json" \
+            --graph bootc/upgrade/releases.yaml \
+            --candidate "$CANDIDATE" > "$RUNNER_TEMP/selected"
+          cat "$RUNNER_TEMP/selected"
+          from="$(sed -n 's/^from=//p' "$RUNNER_TEMP/selected")"
+          to="$(sed -n 's/^to=//p' "$RUNNER_TEMP/selected")"
+          git show "$from:$MANIFEST" > "$RUNNER_TEMP/from.yaml"
+          if [ -n "$to" ]; then
+            git show "$to:$MANIFEST" > "$RUNNER_TEMP/to.yaml"
+          else
+            cp "$MANIFEST" "$RUNNER_TEMP/to.yaml"
+          fi
+          python3 bootc/tests/kind/kind-e2e.py operator "$RUNNER_TEMP/to.yaml" | tee -a "$GITHUB_OUTPUT"
+          echo "From the manifest of $from to the one of ${to:-this checkout ($GITHUB_SHA)}." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check out the operator the manifest pins
+        if: steps.decide.outputs.run == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: gpillon/k4all-operator
+          ref: ${{ steps.manifests.outputs.version }}
+          path: operator
+          persist-credentials: false
+
+      - name: Leave out what kind cannot run
+        if: steps.decide.outputs.run == 'true'
+        # Into the operator's checkout: its suite reads paths from its root.
+        run: |
+          set -euo pipefail
+          mkdir -p operator/k4all operator/dist
+          python3 bootc/tests/kind/kind-e2e.py prepare \
+            --from "$RUNNER_TEMP/from.yaml" --to "$RUNNER_TEMP/to.yaml" \
+            --config operator/test/e2e/testdata/clusterconfig-v2.6.yaml \
+            --out operator/k4all | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Fetch the operator's install.yaml
+        if: steps.decide.outputs.run == 'true'
+        env:
+          INSTALL: ${{ steps.manifests.outputs.install }}
+        run: curl -fsSL --retry 3 -o operator/dist/install.yaml "$INSTALL"
+
+      - name: Set up Go
+        if: steps.decide.outputs.run == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: operator/go.mod
+          cache-dependency-path: operator/go.sum
+
+      - name: Create the kind cluster
+        if: steps.decide.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/kind" \
+            "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          sudo install "$RUNNER_TEMP/kind" /usr/local/bin/kind
+          kind create cluster --name "$KIND_CLUSTER" --image "$KIND_NODE_IMAGE" --wait 2m
+
+      - name: Install the latest release's components, then upgrade
+        if: steps.decide.outputs.run == 'true'
+        working-directory: operator
+        env:
+          E2E_CLUSTER_CONFIG: k4all/cluster-config.yaml
+          E2E_RELEASE_MANIFEST: k4all/from.yaml
+          E2E_UPGRADE_TO: k4all/to.yaml
+        run: go test ./test/e2e/ -v -ginkgo.v -timeout 75m
+
+      - name: Every component and its pods settle
+        if: steps.decide.outputs.run == 'true'
+        # An image pin that does not exist shows only here: see "settled" in
+        # kind-e2e.py.
+        run: |
+          set -euo pipefail
+          for _ in $(seq 40); do
+            kubectl get releasemanifest k4all -o json > "$RUNNER_TEMP/release.json"
+            kubectl get pods -A -o json > "$RUNNER_TEMP/pods.json"
+            if python3 bootc/tests/kind/kind-e2e.py settled \
+                --manifest operator/k4all/to.yaml --release "$RUNNER_TEMP/release.json" \
+                --pods "$RUNNER_TEMP/pods.json" > "$RUNNER_TEMP/problems"; then
+              echo "Every component is at its version and its pods are Ready."
+              exit 0
+            fi
+            sleep 15
+          done
+          sed 's/^/::error::/' "$RUNNER_TEMP/problems"
+          { echo "### Not settled after 10 minutes"; echo; sed 's/^/- /' "$RUNNER_TEMP/problems"; } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      - name: State of the cluster
+        if: always() && steps.decide.outputs.run == 'true'
+        run: |
+          kubectl get releasemanifest k4all -o json \
+            | jq -r '.status.components | to_entries[] | [.key, .value.state, .value.installedVersion, .value.message] | @tsv' || true
+          kubectl get pods -A -o wide || true
+          kubectl get events -A --field-selector type=Warning --sort-by .lastTimestamp | tail -n 60 || true
+          df -h / ; free -m
+
+      - name: Export the kind logs
+        if: failure() && steps.decide.outputs.run == 'true'
+        run: kind export logs "$RUNNER_TEMP/kind-logs" --name "$KIND_CLUSTER" || true
+
+      - name: Upload the kind logs
+        if: failure() && steps.decide.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kind-logs-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kind-logs
+          retention-days: 7
+          if-no-files-found: ignore
