@@ -1,0 +1,29 @@
+components:
+  cilium:
+    source: oci:quay.io/cilium/charts/cilium
+    releases: github:cilium/cilium
+    group: cilium
+    lab: true
+    pins: [cilium.version]
+  cilium-cli:
+    source: github:cilium/cilium-cli
+    group: cilium
+    pins: [cilium-cli.version]
+  kube-vip:
+    source: github:kube-vip/kube-vip
+    line: none
+    nodeImage: true
+    pins: [kube-vip.version]
+  argocd:
+    source: helm:https://argoproj.github.io/argo-helm#argo-cd
+    releases: github:argoproj/argo-helm
+    tagPrefix: argo-cd-
+    line: chart
+    pins: [argocd.version]
+  hangar:
+    source: github:kalik1/hangar
+    lab: true
+    pins:
+      - hangar.version
+      - hangar-node-agent.version
+      - ghcr.io/kalik1/hangar-headlamp-plugin

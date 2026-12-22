@@ -1,0 +1,79 @@
+# The bump policy (k4all#230): where the updates of each pinned component
+# come from, and which of them may ship by themselves. The rules are in the
+# release planner (`release-planner.py bump --help`); this file is the only
+# place that names sources, lines and groups.
+#
+# An entry is one version that moves, with every place it is written in:
+#
+#   source     where its versions are:
+#                helm:REPOSITORY_URL#CHART
+#                oci:REPOSITORY          the tags of an image or an OCI chart
+#                github:OWNER/REPO       the final GitHub releases
+#   releases   github:OWNER/REPO, when source is not GitHub: the release of
+#              the same version gives the date for the 7-day rule and the
+#              link to the notes. Leave it out only where the project makes
+#              no releases; then the date is the source's own.
+#   tagPrefix  what its GitHub tags have before the version (a v needs none).
+#   notes      a link to the notes, with {version}, where there is no release.
+#   line       which updates are in line:
+#                major.minor  the default: the same major.minor
+#                chart        the same chart major AND the same major.minor of
+#                             the application (the chart's appVersion). For a
+#                             chart that has its own version numbers
+#                none         no update: a human decides each one
+#   group      entries of one group move together or not at all (default: the
+#              entry alone). For parts with version numbers of their own;
+#              places with the same version are `pins` of one entry.
+#   lab        true: a release that moves it needs the multi-node lab.
+#   nodeImage  true: the node image carries a copy. The image build takes it
+#              from the release manifest, so there is no second place to edit.
+#   pins       every place with this version, in the release manifest
+#              (bootc/overlay/usr/local/share/k4all-release.yaml):
+#                COMPONENT.version    its upgradePath steps are found with it,
+#                                     and each moves alone, in its own line
+#                an image repository  every use of the image, whose tag may
+#                                     leave out the v
+components:
+  # --- Components ---
+  cilium:
+    source: oci:quay.io/cilium/charts/cilium
+    releases: github:cilium/cilium
+    group: cilium
+    lab: true
+    pins: [cilium.version]
+
+  cilium-cli:
+    source: github:cilium/cilium-cli
+    group: cilium
+    lab: true
+    pins: [cilium-cli.version]
+
+  kube-vip:
+    # The host writes its static pod (ADR-0007): a new version needs a node
+    # release, and a look at upstream's notes.
+    source: github:kube-vip/kube-vip
+    line: none
+    nodeImage: true
+    pins: [kube-vip.version]
+
+  kubevirt:
+    source: github:kubevirt/kubevirt
+    lab: true
+    pins: [kubevirt.version, virtctl.version]
+
+  argocd:
+    source: helm:https://argoproj.github.io/argo-helm#argo-cd
+    releases: github:argoproj/argo-helm
+    tagPrefix: argo-cd-
+    line: chart
+    pins: [argocd.version]
+
+  # --- k4all's own projects: the same rules; tagging them stays human ---
+  hangar:
+    source: github:kalik1/hangar
+    lab: true
+    pins:
+      - hangar.version
+      - hangar-node-agent.version
+      - hangar-guest-bridge.version
+      - ghcr.io/kalik1/hangar-headlamp-plugin

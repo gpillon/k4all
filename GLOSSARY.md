@@ -240,3 +240,11 @@ _Avoid_: rollback (a node's rollback is something else), revert
 **Track**:
 One of the scheduled jobs that keep the releases coming without a person: the **cluster track** (every two weeks, ships cluster patches), the **node track** (every three months, ships node patches) and the **watch** (every week, ships nothing and turns red when something needs a human). Each has at most one open `ready-for-human` issue.
 _Avoid_: pipeline, channel, stream (a stream is the releases that share `vX.Y`)
+
+**In-line update**:
+A new upstream version of a pinned component that stays inside the pinned line: a patch of the same minor, or a chart whose major and application minor stay the same. It may ship by itself in a cluster patch, once the version is 7 days old.
+_Avoid_: automatic update, safe update, minor bump
+
+**Out-of-line update**:
+A new upstream version outside the pinned line: a component minor or major, a chart major, a new component upgrade path step, or any new kube-vip. It never ships by itself: a human decides it.
+_Avoid_: breaking update, major update, blocked update (a blocked release is something else)
