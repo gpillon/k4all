@@ -799,7 +799,14 @@ recommended path never involves it: a bridge on free NICs.
   2. **Uplink**: **Choose NICs** (first, and the choice when a node has a
      free NIC: it does not touch the nodes' main interface), **The node's
      main interface** (for nodes with a single NIC; shows the risk line at
-     once), **No uplink (internal)**.
+     once), **No uplink (internal)**. The main interface is refused, per
+     node, where the operator would refuse it (`mainInterfaceProblem`,
+     mirroring the `defaultRoute` case of `network_plan.go` and `uplink()`
+     in `nodeconfig_ovs.go`): no default route; the main address on an OVS
+     bridge already (the legacy `ovs-bridge`, or another k4all bridge),
+     unless it is the bridge being edited and the route goes through it; a
+     main interface that is not an ethernet, bond or VLAN interface, or is
+     a port of something else.
   3. **On each node**, the mapping editor (`BridgeMap.tsx`,
      `model/bridgeMap.ts`): one row per node of the cluster's Nodes and
      of the inventory, shown even before any node has reported its NICs

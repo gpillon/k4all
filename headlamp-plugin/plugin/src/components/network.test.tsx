@@ -7,7 +7,7 @@
  * API is mocked, so every write is seen as the request it would send.
  */
 
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -550,11 +550,27 @@ describe('bridges', () => {
     expect((radios[0] as HTMLInputElement).checked).toBe(true);
     expect(dialog.getByText(/For nodes with a single NIC/)).toBeTruthy();
     expect(dialog.queryByText(new RegExp(RISK_LINE))).toBeNull();
-
+    // Here br-mgmt has the main interface: a second bridge cannot take it, as the operator says.
     fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'br-new' } });
     fireEvent.click(dialog.getByRole('radio', { name: /The node's main interface/ }));
-    expect(dialog.getByText(new RegExp(RISK_LINE))).toBeTruthy();
+    expect(
+      dialog.getByText(
+        'node-1: its main address is on the OVS bridge br-mgmt already: choose NICs, or put the networks on br-mgmt.'
+      )
+    ).toBeTruthy();
     fireEvent.click(dialog.getByRole('button', { name: 'Review' }));
+    expect(api.createNetworkObject).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+
+    // A node whose main interface is a plain NIC.
+    cleanup();
+    show(pageData(networkSingleNode(), { cni: 'cilium' }), 'bridges');
+    fireEvent.click(screen.getByRole('button', { name: 'New bridge' }));
+    const single = within(screen.getByRole('dialog', { name: 'New bridge' }));
+    fireEvent.change(single.getByLabelText('Name'), { target: { value: 'br-new' } });
+    fireEvent.click(single.getByRole('radio', { name: /The node's main interface/ }));
+    expect(single.getByText(new RegExp(RISK_LINE))).toBeTruthy();
+    fireEvent.click(single.getByRole('button', { name: 'Review' }));
     await waitFor(() => expect(screen.getByText(CILIUM_DEVICE_LINE)).toBeTruthy());
     expect(screen.getByText(RISK_LINE)).toBeTruthy();
     // Risky: the confirmation cannot be turned off.

@@ -12,6 +12,7 @@ import {
   bridgeCarriesAddress,
   carriesManagement,
   effectiveUplink,
+  INTERFACE_TYPE_LABEL,
   isFreeNic,
   neighborText,
   NodeInventory,
@@ -713,31 +714,71 @@ export function validateBridgeForm(form: BridgeForm, ctx: BridgeFormContext): Is
   }
   issues.push(...validateNodeTarget(form.where, nodes, 'bridge'));
   const selected = formNodes(form, nodes);
+  const kept = new Set(form.keptNodes.map(k => k.name));
+  const own = selected.filter(n => !kept.has(n));
+  const anyNics = own.some(n => formNicsOn(form, n).length > 0);
   if (form.uplinkMode === 'interfaces') {
     if (!BOND_MODES.includes(form.bondMode as (typeof BOND_MODES)[number])) {
       error('bondMode', 'Choose a bond mode.');
     }
-    const kept = new Set(form.keptNodes.map(k => k.name));
-    const own = selected.filter(n => !kept.has(n));
-    const anyNics = own.some(n => formNicsOn(form, n).length > 0);
     if (!anyNics && own.length > 0) {
       error('interfaces', 'Choose at least one NIC, or make the bridge internal.');
     }
-    for (const node of own) {
-      issues.push(
-        ...nodeUplinkIssues(
-          form,
-          node,
-          ctx.inventory.find(i => i.node === node),
-          {
-            anyNics,
-            editing: ctx.editing,
-          }
-        )
-      );
-    }
+  }
+  for (const node of selected) {
+    const inv = ctx.inventory.find(i => i.node === node);
+    issues.push(...nodeUplinkIssues(form, node, inv, { anyNics, editing: ctx.editing }));
   }
   return issues;
+}
+
+/** The interface types a bridge's uplink can be, as the operator has them (uplinkTypes). */
+const UPLINK_TYPES = ['ethernet', 'bond', 'vlan'];
+
+/**
+ * Why the node's main interface cannot be the uplink of the bridge there,
+ * as the operator decides it (network_plan.go, the defaultRoute uplink, and
+ * uplink() in nodeconfig_ovs.go); undefined when it can, or when the
+ * inventory does not say. A bridge that has its uplink already keeps it
+ * while the default route goes through the bridge.
+ */
+export function mainInterfaceProblem(
+  node: string,
+  inv: NodeInventory,
+  bridge: string
+): string | undefined {
+  const route = inv.defaultRouteInterface;
+  const ports = inv.interfaces.filter(
+    i => i.controller === bridge && UPLINK_TYPES.includes(i.type)
+  );
+  if (ports.length > 0) {
+    const inside = inv.interfaces.some(i => i.name === bridge && i.type === 'ovs-interface');
+    return ports.length === 1 && inside && (!route || route === bridge)
+      ? undefined
+      : `${node}: the bridge has an uplink already (${ports
+          .map(p => p.name)
+          .join(', ')}), and the default route does not go through it: choose its NICs.`;
+  }
+  if (!route) {
+    return `${node} has no default route: choose NICs instead.`;
+  }
+  const named = inv.interfaces.filter(i => i.name === route);
+  for (const i of named) {
+    if (i.type === 'ovs-interface' || i.type === 'ovs-bridge') {
+      const owner = i.type === 'ovs-bridge' ? i.name : i.controller ?? i.name;
+      return `${node}: its main address is on the OVS bridge ${owner} already: choose NICs, or put the networks on ${owner}.`;
+    }
+    if (!UPLINK_TYPES.includes(i.type)) {
+      return `${node}: its main interface ${route} is a ${
+        INTERFACE_TYPE_LABEL[i.type] ?? i.type
+      }: an uplink is an ethernet, bond or VLAN interface. Choose NICs.`;
+    }
+  }
+  const controller = named.find(i => i.controller)?.controller;
+  if (controller && controller !== bridge) {
+    return `${node}: its main interface ${route} is a port of ${controller}: choose NICs, or put the networks on ${controller}.`;
+  }
+  return undefined;
 }
 
 /**
@@ -756,7 +797,15 @@ export function nodeUplinkIssues(
     issues.push({ field: 'interfaces', severity: 'error', message });
   const warn = (message: string) =>
     issues.push({ field: 'interfaces', severity: 'warning', message });
-  if (form.uplinkMode !== 'interfaces' || form.keptNodes.some(k => k.name === node)) {
+  const kept = form.keptNodes.find(k => k.name === node);
+  if (kept ? kept.uplink.defaultRoute : form.uplinkMode === 'defaultRoute') {
+    const why = inv && mainInterfaceProblem(node, inv, form.name);
+    if (why) {
+      issues.push({ field: 'uplink', severity: 'error', message: why });
+    }
+    return issues;
+  }
+  if (form.uplinkMode !== 'interfaces' || kept) {
     return issues;
   }
   const nics = formNicsOn(form, node);

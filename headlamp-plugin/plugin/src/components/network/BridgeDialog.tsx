@@ -262,6 +262,7 @@ export function BridgeDialog(props: {
                 k4all-operator puts the node back as it was.
               </Alert>
             )}
+            <FieldNotes issues={issues} field="uplink" all />
           </Step>
 
           <Step n={3} title="On each node">

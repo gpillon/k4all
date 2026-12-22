@@ -556,6 +556,80 @@ describe('the bridge form', () => {
     expect(issues[0].message).toMatch(/k4all adopts it as it is/);
   });
 
+  it("refuses the node's main interface as uplink where the operator would", () => {
+    // The legacy ovs-bridge holds the main interface: the main address is on its inside.
+    const legacy = [inventoryFromNodeNetworkState(nodeNetworkState(), ['192.168.6.200'])];
+    const onMain = { ...newBridgeForm(legacy), name: 'br-x', uplinkMode: 'defaultRoute' as const };
+    const issues = validateBridgeForm(onMain, { inventory: legacy, existing: [] });
+    expect(issues.filter(i => i.field === 'uplink')).toEqual([
+      {
+        field: 'uplink',
+        severity: 'error',
+        message:
+          'k4all-1: its main address is on the OVS bridge ovs-bridge already: choose NICs, or put the networks on ovs-bridge.',
+      },
+    ]);
+    // The bridge that has it keeps it.
+    expect(
+      validateBridgeForm(
+        { ...onMain, name: 'ovs-bridge' },
+        { inventory: legacy, existing: ['ovs-bridge'], editing: 'ovs-bridge' }
+      ).filter(i => i.field === 'uplink')
+    ).toEqual([]);
+    // The lab: br-mgmt has the main interface; a second bridge cannot take it, br-mgmt keeps it.
+    const l = lab();
+    const ctx = { inventory: l.inventory, existing: ['br-mgmt', 'br-data'] };
+    expect(
+      messages(validateBridgeForm({ ...newBridgeForm(l.inventory), ...onMain }, ctx))
+    ).toContain(
+      'node-2: its main address is on the OVS bridge br-mgmt already: choose NICs, or put the networks on br-mgmt.'
+    );
+    expect(
+      hasErrors(validateBridgeForm(bridgeFormOf(l.bridges[0]), { ...ctx, editing: 'br-mgmt' }))
+    ).toBe(false);
+    // A main interface that is a port of something else, or no default route at all.
+    const single = (patch: Partial<NodeInventory>): NodeInventory => ({
+      node: 'n1',
+      source: 'nodeconfig',
+      dnsServers: [],
+      defaultRouteInterface: 'eth0',
+      interfaces: [{ name: 'eth0', type: 'ethernet', state: 'up', management: true }],
+      ...patch,
+    });
+    const reason = (inv: NodeInventory) =>
+      nodeUplinkIssues(onMain, 'n1', inv, { anyNics: false }).map(i => i.message);
+    expect(reason(single({}))).toEqual([]);
+    expect(reason(single({ defaultRouteInterface: undefined }))).toEqual([
+      'n1 has no default route: choose NICs instead.',
+    ]);
+    expect(
+      reason(
+        single({
+          defaultRouteInterface: 'br0',
+          interfaces: [
+            { name: 'eth0', type: 'ethernet', controller: 'br0' },
+            { name: 'br0', type: 'linux-bridge', management: true },
+          ],
+        })
+      )
+    ).toEqual([
+      'n1: its main interface br0 is a Linux bridge: an uplink is an ethernet, bond or VLAN interface. Choose NICs.',
+    ]);
+    expect(
+      reason(
+        single({
+          defaultRouteInterface: 'eth0',
+          interfaces: [
+            { name: 'eth0', type: 'ethernet', controller: 'br0', management: true },
+            { name: 'br0', type: 'linux-bridge' },
+          ],
+        })
+      )
+    ).toEqual([
+      'n1: its main interface eth0 is a port of br0: choose NICs, or put the networks on br0.',
+    ]);
+  });
+
   it('checks the NICs on every node', () => {
     const l = lab();
     const ctx = { inventory: l.inventory, existing: [] };
