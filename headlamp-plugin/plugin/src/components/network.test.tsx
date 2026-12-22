@@ -1042,6 +1042,32 @@ describe('firewall', () => {
     expect(nfs.getByRole('button', { name: 'Edit firewall rule nfs' })).toBeTruthy();
   });
 
+  it("shows a rule's failure and the nodes it waits for, in the operator's words", () => {
+    const fx = networkLab();
+    const nfs = fx.firewallRules.find(r => r.metadata.name === 'nfs')!;
+    nfs.status = {
+      phase: 'Failed',
+      message: 'the network storage has no subnet yet; the nodes keep their current openings',
+      nodes: [
+        { name: 'node-1', phase: 'Ready' },
+        { name: 'node-2', phase: 'Ready' },
+        {
+          name: 'node-3',
+          phase: 'Pending',
+          message: 'the node is not ready: it gets its openings once it is back',
+        },
+      ],
+    };
+    show(pageData(fx), 'firewall');
+    const row = rowOf(screen.getByRole('table', { name: 'Firewall rules' }), 'nfs');
+    expect(
+      row.getByText('the network storage has no subnet yet; the nodes keep their current openings')
+    ).toBeTruthy();
+    expect(
+      row.getByText('node-3: the node is not ready: it gets its openings once it is back')
+    ).toBeTruthy();
+  });
+
   it('without firewalld: every port is open, said as a fact and not as an error', () => {
     const fx = networkSingleNode();
     show(pageData(fx), 'firewall');

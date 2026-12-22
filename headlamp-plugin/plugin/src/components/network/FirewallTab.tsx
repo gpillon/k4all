@@ -205,6 +205,16 @@ export function FirewallTab(props: {
                           {r.progress}
                         </Typography>
                       )}
+                      {r.message && (
+                        <Typography
+                          variant="caption"
+                          color={r.view.tone === 'error' ? 'error' : 'text.secondary'}
+                          component="div"
+                          sx={{ wordBreak: 'break-word' }}
+                        >
+                          {r.message}
+                        </Typography>
+                      )}
                       {r.failed.map(f => (
                         <Typography
                           key={f.node}
@@ -214,6 +224,17 @@ export function FirewallTab(props: {
                           sx={{ wordBreak: 'break-word' }}
                         >
                           {f.node}: {f.message ?? 'failed'}
+                        </Typography>
+                      ))}
+                      {r.notes.map(n => (
+                        <Typography
+                          key={n.node}
+                          variant="caption"
+                          color="text.secondary"
+                          component="div"
+                          sx={{ wordBreak: 'break-word' }}
+                        >
+                          {n.node}: {n.message}
                         </Typography>
                       ))}
                     </TableCell>

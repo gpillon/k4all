@@ -303,6 +303,9 @@ export interface FirewallRow {
   progress: string;
   /** Per-node failures, with the message. */
   failed: { node: string; message?: string }[];
+  /** Nodes not done yet (Pending, Applying) that say why, as the operator words it. */
+  notes: { node: string; message: string }[];
+  /** The rule's message, when it is not open everywhere (Failed: why, and that the nodes keep their openings). */
   message?: string;
 }
 
@@ -340,7 +343,10 @@ export function firewallRows(
         failed: nodes
           .filter(n => n.phase === 'Failed')
           .map(n => ({ node: n.name, message: n.message })),
-        message: rule.status?.message,
+        notes: nodes
+          .filter(n => (n.phase === 'Pending' || n.phase === 'Applying') && !!n.message)
+          .map(n => ({ node: n.name, message: n.message! })),
+        message: rule.status?.phase === 'Ready' ? undefined : rule.status?.message,
       };
     });
 }
