@@ -99,6 +99,48 @@ describe('the test form', () => {
     ]);
   });
 
+  it('refuses a probe address in use, as the operator does', () => {
+    const inv = (node: string, address: string, gateway: string) => ({
+      node,
+      interfaces: [{ name: 'ens18', type: 'ethernet', state: 'up', addresses: [address] }],
+      defaultRouteInterface: 'ens18',
+      defaultGateway: gateway,
+      dnsServers: [],
+      source: 'nodeconfig' as const,
+    });
+    const inventory = [
+      inv('n1', '192.168.6.200/24', '192.168.6.1'),
+      inv('n2', '192.168.6.201/24', '192.168.6.254'),
+    ];
+    const probe = (addresses: Record<string, string>, nodes: string[] = []) =>
+      validateTestForm(
+        { ...newTestForm(undefined, 'br-data'), addresses, nodes },
+        { ...ctx, inventory }
+      ).filter(i => i.severity === 'error');
+    // A free address in the node's own subnet is fine: the probe adds no route.
+    expect(probe({ n1: '192.168.6.204/24' })).toEqual([]);
+    expect(messages(probe({ n1: '192.168.6.200/24' }))).toEqual([
+      "n1: 192.168.6.200 is the address of n1's interface ens18: give the probe an address nobody has.",
+    ]);
+    expect(messages(probe({ n1: '192.168.6.201/24' }))).toEqual([
+      "n1: 192.168.6.201 is the address of n2's interface ens18: give the probe an address nobody has.",
+    ]);
+    expect(messages(probe({ n1: '192.168.6.1/24' }))).toEqual([
+      'n1: 192.168.6.1 is the default gateway of n1: give the probe an address nobody has.',
+    ]);
+    expect(messages(probe({ n1: '192.168.6.254/24' }))).toEqual([
+      'n1: 192.168.6.254 is the default gateway of n2: give the probe an address nobody has.',
+    ]);
+    expect(probe({ n1: '192.168.6.204/24', n2: '192.168.6.204/24' })).toMatchObject([
+      {
+        field: 'address:n2',
+        message: 'n2: 192.168.6.204 is given to n1 too: give each node its own address.',
+      },
+    ]);
+    // Only the nodes that take part count.
+    expect(probe({ n1: '192.168.6.204/24', n2: '192.168.6.204/24' }, ['n1'])).toEqual([]);
+  });
+
   it('warns that targets need addresses in their subnet', () => {
     const issues = validateTestForm(
       { ...newTestForm(undefined, 'br-data'), vlan: '50', targets: '192.168.50.1' },

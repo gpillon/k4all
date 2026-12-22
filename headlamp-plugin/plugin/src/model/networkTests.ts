@@ -4,7 +4,7 @@
  */
 
 import { Tone } from './components';
-import { parseCIDR, parseIP } from './net';
+import { parseCIDR, parseIP, sameIP } from './net';
 import { NodeInventory, nodesOfBridge } from './network';
 import { MTU_MAX, MTU_MIN, splitList } from './networkForms';
 import {
@@ -154,9 +154,59 @@ export function testNamePrefix(form: TestForm): string {
   return `probe-${on}-${form.vlan.trim() ? `vlan${form.vlan.trim()}` : 'untagged'}-`;
 }
 
+/**
+ * The probe addresses the operator refuses, as it does (networktest_plan.go,
+ * probeAddressesInUse): an address a node of the test is given that is a
+ * node's own, a node's default gateway, or given to another node of the
+ * test too. A free address in a node's own subnet is fine. Only the nodes
+ * that take part count. node → why, in node order.
+ */
+function probeAddressesInUse(form: TestForm, inventory: NodeInventory[]): [string, string][] {
+  const out: [string, string][] = [];
+  const given = new Map<string, string>();
+  const nodes = Object.keys(form.addresses)
+    .filter(n => form.nodes.length === 0 || form.nodes.includes(n))
+    .sort();
+  const nobody = 'give the probe an address nobody has.';
+  for (const node of nodes) {
+    const cidr = parseCIDR(form.addresses[node]);
+    if (!cidr) {
+      continue;
+    }
+    const ip = form.addresses[node].trim().split('/')[0];
+    const key = cidr.address.join(',');
+    const other = given.get(key);
+    if (other) {
+      out.push([node, `${ip} is given to ${other} too: give each node its own address.`]);
+      continue;
+    }
+    given.set(key, node);
+    const why = inventory
+      .map(inv => {
+        if (inv.defaultGateway && sameIP(inv.defaultGateway, ip)) {
+          return `${ip} is the default gateway of ${inv.node}: ${nobody}`;
+        }
+        const owner = inv.interfaces.find(i =>
+          (i.addresses ?? []).some(a => sameIP(a.split('/')[0], ip))
+        );
+        return owner && `${ip} is the address of ${inv.node}'s interface ${owner.name}: ${nobody}`;
+      })
+      .find(Boolean);
+    if (why) {
+      out.push([node, why]);
+    }
+  }
+  return out;
+}
+
 export function validateTestForm(
   form: TestForm,
-  ctx: { networks: string[]; bridges: string[] }
+  ctx: {
+    networks: string[];
+    bridges: string[];
+    /** The nodes' networks, to refuse a probe address in use. */
+    inventory?: NodeInventory[];
+  }
 ): Issue[] {
   const issues: Issue[] = [];
   const error = (field: string, message: string) =>
@@ -195,6 +245,9 @@ export function validateTestForm(
           `${node}: write the address with its prefix length, such as 192.168.30.11/24.`
         );
       }
+    }
+    for (const [node, why] of probeAddressesInUse(form, ctx.inventory ?? [])) {
+      error(`address:${node}`, `${node}: ${why}`);
     }
   }
   const targets = splitList(form.targets);

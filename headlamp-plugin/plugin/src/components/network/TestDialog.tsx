@@ -84,7 +84,11 @@ export function TestDialog(props: {
   const [touched, setTouched] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const issues = validateTestForm(form, { networks: networkNames, bridges });
+  const issues = validateTestForm(form, {
+    networks: networkNames,
+    bridges,
+    inventory: data.inventory,
+  });
   const show = (field: string) => (touched ? firstError(issues, field) : undefined);
   const set = (patch: Partial<TestForm>) => setForm({ ...form, ...patch });
 
