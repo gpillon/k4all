@@ -752,7 +752,7 @@ recommended path never involves it: a bridge on free NICs.
   selector leaves a node out is not drawn there. Free NICs are dashed and
   say "Free"; their details offer **Make a bridge on this NIC** and a
   probe. Every box has a tooltip with its full name and detail (the bond
-  column is wide enough for "br-data-bond" and "LACP").
+  column is wide enough for "bond-br-data" and "LACP").
   Hovering or focusing a box lights up its path on the node and the same
   network on the other nodes; a click opens a side panel with the
   inventory's facts and the actions (edit, add a network, test, how to
@@ -814,8 +814,11 @@ recommended path never involves it: a bridge on free NICs.
      (name, role, an in/out checkbox with Chosen nodes), its NICs as ports in a line (name, MGMT,
      speed or "no link", the use that locks it; MAC and LLDP neighbour in
      the tooltip), and from the picked ones wires down to a line that runs
-     into a bond box (two or more NICs, with the bond mode) and on into the
-     bridge box. Ports are buttons with `aria-pressed` and an aria-label
+     into a bond box (two or more NICs; the bond's name and mode as the
+     operator makes them: the spec's `bond.name`, else the bond the node
+     reports, else `bond-<bridge>` shortened past 15 characters as
+     `shortInterfaceName` does, with a SHA-256) and on into the bridge
+     box. Ports are buttons with `aria-pressed` and an aria-label
      with node, state and link. A NIC another bridge, bond, VLAN or address
      uses is hatched with a lock and cannot be picked, the reason on hover;
      the main interface cannot be picked as a NIC (the second uplink choice
@@ -1572,6 +1575,8 @@ plugin/
                                     ports, problems, and the row's geometry
     networkTests.ts                 test form, node × node matrix, targets
     networkFirewall.ts              ports text, presets, rule form, rows, owners
+    sha256.ts                       SHA-256 at once, for interface names as the
+                                    operator shortens them
   src/icons.ts                      offline registration of the mdi icons used
   src/api/                          KubeObject classes, discovery, K4allLive (live
                                     data for every route), hooks, writes

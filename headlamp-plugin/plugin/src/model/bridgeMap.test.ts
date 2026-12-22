@@ -28,14 +28,14 @@ describe('rows', () => {
     ]);
     expect(rows[0].ports.map(p => [p.nic, p.clickable, p.tone, p.detail])).toEqual([
       ['eno1', false, 'blocked', 'in br-mgmt'],
-      ['eno2', false, 'blocked', 'in br-data-bond'],
-      ['eno3', false, 'blocked', 'in br-data-bond'],
+      ['eno2', false, 'blocked', 'in bond-br-data'],
+      ['eno3', false, 'blocked', 'in bond-br-data'],
       ['eno4', true, 'idle', '10 Gb/s'],
     ]);
     expect(rows[0].ports[0]).toMatchObject({ management: true, blocked: 'in br-mgmt' });
     expect(rows[0].ports[0].title).toMatch(/eno1 is in br-mgmt\. Free it first/);
     expect(rows[0].ports[1].label).toBe(
-      'eno2 on node-1, cannot be picked: it is in br-data-bond, 10 Gb/s'
+      'eno2 on node-1, cannot be picked: it is in bond-br-data, 10 Gb/s'
     );
     expect(rows[0].uplink).toBe('no NIC picked');
   });
@@ -56,6 +56,43 @@ describe('rows', () => {
     expect(bond.ports.map(p => p.nic)).toEqual(['eno1', 'eno2', 'eno3', 'eno4', 'eno5']);
     expect(bond.ports[4]).toMatchObject({ missing: true, tone: 'error', clickable: true });
     expect(bond.worst).toBe('error');
+  });
+
+  it('names the bond and its mode as the operator makes them', () => {
+    const l = lab();
+    const pair = (name: string) =>
+      bridgeMapRows(
+        {
+          ...newBridgeForm(l.inventory),
+          name,
+          uplinkMode: 'interfaces',
+          interfaces: ['eno4', 'eno5'],
+        },
+        l.ctx
+      )[0];
+    expect(pair('br-x')).toMatchObject({ bondName: 'bond-br-x', bondMode: 'active-backup' });
+    // Past 15 characters: 9 of them, a dash and 5 of the name's hash.
+    expect(pair('br-replication').bondName).toBe('bond-br-r-54a9a');
+    expect(pair('').bondName).toBe('bond');
+    // An edit: the bond the node reports, its mode; a name the spec gives wins.
+    const data = l.bridges.find(b => b.metadata.name === 'br-data')!;
+    const ctx = { ...l.ctx, editing: 'br-data', bridge: data };
+    const row = bridgeMapRows(bridgeFormOf(data, l.nodes), ctx)[0];
+    expect(row).toMatchObject({ bond: true, bondName: 'bond-br-data', bondMode: '802.3ad' });
+    expect(row.uplink).toBe('eno2 + eno3 (bond-br-data, LACP)');
+    const named = {
+      ...data,
+      spec: {
+        ...data.spec,
+        uplink: { ...data.spec!.uplink, bond: { name: 'uplink0', mode: 'balance-xor' } },
+      },
+    };
+    expect(bridgeMapRows(bridgeFormOf(named, l.nodes), { ...ctx, bridge: named })[0]).toMatchObject(
+      {
+        bondName: 'uplink0',
+        bondMode: 'balance-xor',
+      }
+    );
   });
 
   it('marks the main interface as the uplink of a bridge on it', () => {

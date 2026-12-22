@@ -187,7 +187,7 @@ export type NicUse =
   | { kind: 'address'; address: string }
   | { kind: 'main' };
 
-/** A NIC's use, short, for a port's second line: "in br-data-bond", "carries vlan20". */
+/** A NIC's use, short, for a port's second line: "in bond-br-data", "carries vlan20". */
 export function nicUseText(use: NicUse): string {
   switch (use.kind) {
     case 'port':
@@ -201,7 +201,7 @@ export function nicUseText(use: NicUse): string {
   }
 }
 
-/** A NIC's use as a sentence about it: "eno2 is in br-data-bond", "eno2 carries vlan20". */
+/** A NIC's use as a sentence about it: "eno2 is in bond-br-data", "eno2 carries vlan20". */
 export function nicUseSentence(nic: string, use: NicUse): string {
   return use.kind === 'port' || use.kind === 'main'
     ? `${nic} is ${nicUseText(use)}`

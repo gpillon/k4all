@@ -24,6 +24,7 @@ import {
   NodeNetworkStateObject,
 } from './networkTypes';
 import { isEverySelector, NodeInfo, selectedNodes, whereText } from './nodeSelection';
+import { sha256Hex } from './sha256';
 import { InterfaceNeighbor, NodeConfigObject, NodeInterface, NodeLike } from './types';
 
 // ------------------------------------------------------------- inventory
@@ -561,6 +562,26 @@ export function countdownText(remainingMs: number): string {
 }
 
 // ------------------------------------------------------------ bridge rows
+
+/** The longest name a Linux interface takes. */
+export const INTERFACE_NAME_MAX = 15;
+
+/**
+ * An interface name as k4all-operator makes it (shortInterfaceName,
+ * network_inventory.go): the name when it fits, else its first 9
+ * characters without a trailing dash or dot, a dash and 5 of its SHA-256.
+ */
+export function shortInterfaceName(name: string): string {
+  if (name.length <= INTERFACE_NAME_MAX) {
+    return name;
+  }
+  return `${name.slice(0, 9).replace(/[-.]+$/, '')}-${sha256Hex(name).slice(0, 5)}`;
+}
+
+/** The bond k4all makes for a bridge's uplink: the name its spec gives, else bond-<bridge>. */
+export function bondNameOf(bridge: string, uplink: BridgeUplink | undefined): string {
+  return uplink?.bond?.name || shortInterfaceName(`bond-${bridge}`);
+}
 
 /** The uplink a bridge has on a node: the node's entry in spec.nodes, else spec.uplink. */
 export function effectiveUplink(

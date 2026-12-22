@@ -10,11 +10,13 @@
  *                  └────────┴──────────▶ (bond) ──▶ [bridge]
  */
 
-import { NodeInventory, uplinkText } from './network';
+import { bondNameOf, effectiveUplink, NodeInventory, uplinkText } from './network';
 import {
   BOND_MODE_HELP,
   BridgeForm,
+  bridgeSpecOf,
   commonNics,
+  DEFAULT_BOND_MODE,
   formNicsOn,
   formNodes,
   MAIN_INTERFACE_HINT,
@@ -25,6 +27,7 @@ import {
   sameNics,
   UplinkMode,
 } from './networkForms';
+import { NetworkBridgeObject } from './networkTypes';
 import { NodeInfo } from './nodeSelection';
 import { Issue } from './validation';
 
@@ -35,7 +38,7 @@ export interface MapPort {
   picked: boolean;
   /** Can be clicked: picked ones (to drop them) and the ones the node can give. */
   clickable: boolean;
-  /** Why it cannot be picked, short: "in br-data-bond", "the node's main interface". */
+  /** Why it cannot be picked, short: "in bond-br-data", "the node's main interface". */
   blocked?: string;
   /** Picked on every node, and this node has no NIC of that name. */
   missing: boolean;
@@ -67,6 +70,9 @@ export interface MapRow {
   /** The picked NICs, in pick order (the main interface, for its uplink). */
   picked: string[];
   bond: boolean;
+  /** With a bond: its name on the node and its mode, as the operator makes them. */
+  bondName?: string;
+  bondMode?: string;
   /** The uplink in words. */
   uplink: string;
   /** A per-node uplink set outside this editor, in words. */
@@ -178,9 +184,12 @@ export function bridgeMapRows(
     nodes: NodeInfo[];
     roles?: Record<string, string>;
     editing?: string;
+    /** Editing: the bridge, for its spec and the bonds its nodes report. */
+    bridge?: NetworkBridgeObject;
   }
 ): MapRow[] {
   const selected = formNodes(form, ctx.nodes);
+  const spec = bridgeSpecOf(form, ctx.bridge?.spec, ctx.nodes);
   const common = commonNics(form, selected, !!ctx.editing);
   const names = [
     ...new Set([...ctx.nodes.map(n => n.name), ...ctx.inventory.map(i => i.node)]),
@@ -225,7 +234,22 @@ export function bridgeMapRows(
       : issues.some(i => i.severity === 'warning')
       ? 'warning'
       : 'ok';
+    // The uplink the spec gives the node, for its bond's name and mode.
+    const written = kept ? kept.uplink : effectiveUplink({ spec }, node);
+    const writtenBond =
+      !!written &&
+      !written.defaultRoute &&
+      ((written.interfaces ?? []).length > 1 || !!written.bond);
     const bond = mode === 'interfaces' && picked.length > 1;
+    const reported = ctx.bridge?.status?.nodes?.find(n => n.name === node)?.bond;
+    const bondName = !bond
+      ? undefined
+      : written?.bond?.name || reported || (form.name ? bondNameOf(form.name, written) : 'bond');
+    const bondMode = !bond
+      ? undefined
+      : writtenBond
+      ? written!.bond?.mode || DEFAULT_BOND_MODE
+      : form.bondMode;
     const uplink =
       mode === 'defaultRoute'
         ? `the node's main interface${picked.length ? ` (${picked.join(', ')})` : ''}`
@@ -234,7 +258,7 @@ export function bridgeMapRows(
         : picked.length === 0
         ? 'no NIC picked'
         : bond
-        ? `${picked.join(' + ')} (bond, ${BOND_MODE_HELP[form.bondMode]?.short ?? form.bondMode})`
+        ? `${picked.join(' + ')} (${bondName}, ${BOND_MODE_HELP[bondMode!]?.short ?? bondMode})`
         : picked[0];
     return {
       node,
@@ -247,6 +271,8 @@ export function bridgeMapRows(
       ports,
       picked,
       bond,
+      bondName,
+      bondMode,
       uplink,
       kept: kept ? `${uplinkText(kept.uplink)}, set in the bridge's YAML` : undefined,
       own: form.perNode && !kept && included && !sameNics(picked, common),

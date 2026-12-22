@@ -209,7 +209,7 @@ describe('topology', () => {
       expect(screen.getByRole('region', { name: `Node ${node}` })).toBeTruthy();
     }
     const n1 = within(screen.getByRole('region', { name: 'Node node-1' }));
-    expect(n1.getByRole('button', { name: /^Bond br-data-bond on node-1/ })).toBeTruthy();
+    expect(n1.getByRole('button', { name: /^Bond bond-br-data on node-1/ })).toBeTruthy();
     expect(n1.getByRole('button', { name: /^Bridge br-data on node-1/ })).toBeTruthy();
     expect(n1.getByRole('button', { name: /^NIC eno4 on node-1, Free/ })).toBeTruthy();
     const workloads = n1.getAllByRole('button', { name: /^Network workloads on node-1/ })[0];
@@ -608,7 +608,7 @@ describe('bridges', () => {
     const dialog = within(screen.getByRole('dialog', { name: 'New bridge' }));
     const eno2 = dialog.getByRole('button', { name: /^eno2 on node-1/ });
     expect(eno2.getAttribute('aria-disabled')).toBe('true');
-    expect(eno2.getAttribute('aria-label')).toMatch(/cannot be picked: it is in br-data-bond/);
+    expect(eno2.getAttribute('aria-label')).toMatch(/cannot be picked: it is in bond-br-data/);
     fireEvent.click(eno2);
     expect(eno2.getAttribute('aria-pressed')).toBe('false');
     fireEvent.click(dialog.getByRole('button', { name: /^eno4 on node-2/ }));

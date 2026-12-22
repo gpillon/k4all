@@ -108,8 +108,8 @@ describe('the bridge form', () => {
     const choices = nicChoices(l.inventory[0]);
     expect(choices.map(c => [c.name, c.free, c.management, c.usedBy])).toEqual([
       ['eno1', false, true, { kind: 'port', of: 'br-mgmt' }],
-      ['eno2', false, false, { kind: 'port', of: 'br-data-bond' }],
-      ['eno3', false, false, { kind: 'port', of: 'br-data-bond' }],
+      ['eno2', false, false, { kind: 'port', of: 'bond-br-data' }],
+      ['eno3', false, false, { kind: 'port', of: 'bond-br-data' }],
       ['eno4', true, false, undefined],
     ]);
     expect(choices[3]).toMatchObject({
@@ -132,8 +132,8 @@ describe('the bridge form', () => {
     // NICs in use say why they cannot be picked; the bridge's own can be kept.
     expect(choices.map(c => c.blocked && nicUseText(c.blocked))).toEqual([
       'in br-mgmt',
-      'in br-data-bond',
-      'in br-data-bond',
+      'in bond-br-data',
+      'in bond-br-data',
       undefined,
     ]);
     expect(mine.find(c => c.name === 'eno2')).toMatchObject({ mine: true, blocked: undefined });
@@ -638,7 +638,7 @@ describe('the bridge form', () => {
       'Choose at least one NIC, or make the bridge internal.'
     );
     const taken = validateBridgeForm({ ...form, interfaces: ['eno2'] }, ctx);
-    expect(messages(taken)).toContain('node-1: eno2 is in br-data-bond.');
+    expect(messages(taken)).toContain('node-1: eno2 is in bond-br-data.');
     const missing = validateBridgeForm({ ...form, interfaces: ['eno9'] }, ctx);
     expect(messages(missing)).toContain(
       'node-1 has no NIC named eno9: set the NICs per node, or take node-1 out of the bridge.'

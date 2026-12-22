@@ -27,6 +27,7 @@ import {
   rolloutOf,
   speedText,
   uplinkText,
+  shortInterfaceName,
 } from './network';
 import { nodeInfosOf } from './nodeSelection';
 
@@ -293,6 +294,18 @@ describe('pending confirmations', () => {
       'storage',
       'workloads',
     ]);
+  });
+});
+
+describe('interface names', () => {
+  it('are shortened as the operator shortens them', () => {
+    expect(shortInterfaceName('bond-br-data')).toBe('bond-br-data');
+    expect(shortInterfaceName('bond-br-storage')).toBe('bond-br-storage');
+    expect(shortInterfaceName('bond-br-replication')).toBe('bond-br-r-54a9a');
+    expect(shortInterfaceName('bond-bridge-long-nm')).toBe('bond-brid-14d37');
+    // The first nine end in no dash or dot.
+    expect(shortInterfaceName('bond-abc-defghijklm')).toBe('bond-abc-d2ca3');
+    expect(shortInterfaceName('bond-ab.-cdefghijk')).toBe('bond-ab-97816');
   });
 });
 

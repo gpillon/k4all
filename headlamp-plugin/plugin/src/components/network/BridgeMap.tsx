@@ -230,16 +230,12 @@ function UplinkBox(props: {
   );
 }
 
-function RowDiagram(props: {
-  row: MapRow;
-  bridge: string;
-  bondMode: string;
-  onToggleNic: (nic: string) => void;
-}) {
+function RowDiagram(props: { row: MapRow; bridge: string; onToggleNic: (nic: string) => void }) {
   const theme = useTheme();
   const { row } = props;
   const layout = mapRowLayout(row);
-  const bondHelp = BOND_MODE_HELP[props.bondMode];
+  const bondMode = row.bondMode ?? '';
+  const bondHelp = BOND_MODE_HELP[bondMode];
   return (
     <Box sx={{ overflowX: 'auto', pb: 0.5 }}>
       <Box sx={{ position: 'relative', width: layout.width, height: layout.height }}>
@@ -288,11 +284,11 @@ function RowDiagram(props: {
           <UplinkBox
             box={layout.bond}
             icon="mdi:vector-link"
-            name="bond"
-            detail={bondHelp?.short ?? props.bondMode}
-            title={`A bond of ${row.picked.join(' and ')}: ${bondHelp?.label ?? props.bondMode}. ${
-              bondHelp?.help ?? ''
-            }`}
+            name={row.bondName ?? 'bond'}
+            detail={bondHelp?.short ?? bondMode}
+            title={`The bond ${row.bondName ?? ''} of ${row.picked.join(' and ')}: ${
+              bondHelp?.label ?? bondMode
+            }. ${bondHelp?.help ?? ''}`}
           />
         )}
         <UplinkBox
@@ -409,7 +405,6 @@ function RowHeader(props: {
 export function BridgeMap(props: {
   rows: MapRow[];
   bridge: string;
-  bondMode: string;
   /** NICs are picked: the "same or per node" switch shows. */
   picking: boolean;
   perNode: boolean;
@@ -565,7 +560,6 @@ export function BridgeMap(props: {
                   <RowDiagram
                     row={row}
                     bridge={props.bridge}
-                    bondMode={props.bondMode}
                     onToggleNic={nic => props.onToggleNic(row.node, nic)}
                   />
                 </Box>

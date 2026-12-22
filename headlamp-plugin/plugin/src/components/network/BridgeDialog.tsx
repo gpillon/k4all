@@ -140,7 +140,7 @@ export function BridgeDialog(props: {
   });
   const spec = bridgeSpecOf(form, bridge?.spec, nodes);
   const risk = bridgeRisk(bridge ?? null, spec, data.inventory, nodes);
-  const rows = bridgeMapRows(form, { ...ctx, roles: data.roles });
+  const rows = bridgeMapRows(form, { ...ctx, roles: data.roles, bridge });
   const show = (field: string) => (touched || editing ? fieldError(issues, field) : undefined);
   const maxNics = Math.max(0, ...rows.filter(r => r.included).map(r => r.picked.length));
   const free = anyFreeNic(data.inventory);
@@ -274,7 +274,6 @@ export function BridgeDialog(props: {
                 <BridgeMap
                   rows={rows}
                   bridge={form.name || 'new bridge'}
-                  bondMode={form.bondMode}
                   picking={form.uplinkMode === 'interfaces'}
                   perNode={form.perNode}
                   onPerNode={perNode => setForm(setPerNode(form, perNode, ctx))}

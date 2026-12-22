@@ -90,7 +90,7 @@ describe('three nodes with a bond, two bridges and three networks', () => {
 
   it('draws every element once', () => {
     expect(ids(t, 'nic')).toEqual(['nic:eno1', 'nic:eno2', 'nic:eno3', 'nic:eno4']);
-    expect(ids(t, 'bond')).toEqual(['bond:br-data-bond']);
+    expect(ids(t, 'bond')).toEqual(['bond:bond-br-data']);
     expect(ids(t, 'bridge')).toEqual(['bridge:br-data', 'bridge:br-mgmt']);
     expect(ids(t, 'network')).toEqual([
       'network:storage',
@@ -110,7 +110,7 @@ describe('three nodes with a bond, two bridges and three networks', () => {
 
   it('joins ports to their controllers and networks to who uses them', () => {
     expect(edges(t)).toEqual([
-      'bond:br-data-bond > bridge:br-data',
+      'bond:bond-br-data > bridge:br-data',
       'bridge:br-data > network:migration',
       'bridge:br-data > network:storage',
       'bridge:br-data > network:workloads',
@@ -120,14 +120,14 @@ describe('three nodes with a bond, two bridges and three networks', () => {
       'network:storage > use:network:storage:node',
       'network:workloads > use:network:workloads:workloads',
       'nic:eno1 > bridge:br-mgmt',
-      'nic:eno2 > bond:br-data-bond',
-      'nic:eno3 > bond:br-data-bond',
+      'nic:eno2 > bond:bond-br-data',
+      'nic:eno3 > bond:bond-br-data',
     ]);
   });
 
   it('says what each element is and how it is', () => {
     expect(el(t, 'nic:eno2').detail).toBe('10 Gb/s · sw-core-1 · Te1/0/2');
-    expect(el(t, 'bond:br-data-bond').detail).toBe('802.3ad');
+    expect(el(t, 'bond:bond-br-data').detail).toBe('802.3ad');
     expect(el(t, 'bridge:br-mgmt')).toMatchObject({ managed: true, management: true });
     expect(el(t, 'network:storage')).toMatchObject({
       detail: 'VLAN 20 · 192.168.20.0/24',
@@ -161,7 +161,7 @@ describe('three nodes with a bond, two bridges and three networks', () => {
 
   it('lights up the path of an element, and the same network on the other nodes', () => {
     expect([...pathOf(t, 'nic:eno2')].sort()).toEqual([
-      'bond:br-data-bond',
+      'bond:bond-br-data',
       'bridge:br-data',
       'network:migration',
       'network:storage',
@@ -174,7 +174,7 @@ describe('three nodes with a bond, two bridges and three networks', () => {
     const h = highlightOf(topologies, 'node-1', 'network:storage');
     expect(Object.keys(h).sort()).toEqual(['node-1', 'node-2', 'node-3']);
     expect([...h['node-2']].sort()).toEqual([
-      'bond:br-data-bond',
+      'bond:bond-br-data',
       'bridge:br-data',
       'network:storage',
       'nic:eno2',
@@ -248,16 +248,16 @@ describe('three nodes with a bond, two bridges and three networks', () => {
 
     it('centres a bond on its NICs and a network on who uses it', () => {
       const mid = (id: string) => layout.boxes[id].y + layout.boxes[id].h / 2;
-      expect(mid('bond:br-data-bond')).toBe((mid('nic:eno2') + mid('nic:eno3')) / 2);
+      expect(mid('bond:bond-br-data')).toBe((mid('nic:eno2') + mid('nic:eno3')) / 2);
       expect(mid('network:storage')).toBe(mid('use:network:storage:node'));
       expect(mid('use:network:port:br-mgmt')).toBe(mid('nic:eno1'));
     });
 
     it('draws each line from the right edge of one box to the left edge of the next', () => {
       expect(layout.edges).toHaveLength(t.edges.length);
-      const e = layout.edges.find(x => x.from === 'nic:eno2' && x.to === 'bond:br-data-bond')!;
+      const e = layout.edges.find(x => x.from === 'nic:eno2' && x.to === 'bond:bond-br-data')!;
       const a = layout.boxes['nic:eno2'];
-      const b = layout.boxes['bond:br-data-bond'];
+      const b = layout.boxes['bond:bond-br-data'];
       const mid = (a.x + a.w + b.x) / 2;
       expect(e.d).toBe(
         `M ${a.x + a.w} ${a.y + a.h / 2} C ${mid} ${a.y + a.h / 2}, ${mid} ${b.y + b.h / 2}, ${
