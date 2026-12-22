@@ -25,14 +25,37 @@ the VM the host's CPU type. It also needs direct HTTPS access to the internet
   and your side puts it back to its template.
 - It has no access to your hypervisor and holds no credential of the k4all
   release automation. It can never publish or push.
-- Jobs start by dispatch or on a schedule, never for a pull request. A test
-  of the repository checks the workflows, and the runner itself refuses other
-  events, because a pull request can bring a workflow of its own.
+- Jobs start by dispatch or on a schedule, never for a pull request: see
+  [Pull requests stay out](#pull-requests-stay-out).
 - A job is root inside the VM, and the VM is a machine on your network. Put
   it on a network that reaches the internet only. The nested nodes cannot
   reach private addresses, but the VM can.
 - The logs and artifacts are public. Your settings are redacted from them:
   see [What is redacted](#what-is-redacted).
+
+## Pull requests stay out
+
+A pull request of a fork can bring a workflow of its own that names the label
+of the lab runners. Three things keep its code out of your lab. The first two
+are both needed:
+
+1. **A setting of the repository**: Settings > Actions > General > "Require
+   approval for all external contributors". No workflow of an outside pull
+   request starts before a maintainer approves it. If this setting is weaker,
+   anybody can send jobs to your lab. Maintainers: keep it on, and read the
+   workflow files of a pull request before you approve its run.
+2. **The runner itself** checks the event before the first step
+   ([`job-started.sh`](../bootc/tests/lab/runner/job-started.sh)). For any
+   other event than a dispatch or a schedule it switches the VM off at once
+   ([`end-machine.sh`](../bootc/tests/lab/runner/end-machine.sh)). To fail the
+   job is not enough: GitHub's runner still runs the steps that have
+   `if: always()`. The refused job ends as a lost runner on GitHub, and your
+   reset loop puts the VM back to its template as after any other job.
+3. **A test of the repository** checks that no workflow on `main` brings a
+   pull request to a lab runner.
+
+A template made before `end-machine.sh` existed does not have the second
+barrier: build it again.
 
 ## Set it up
 
