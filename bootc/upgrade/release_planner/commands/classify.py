@@ -18,8 +18,9 @@ Prints one JSON object:
   preRebootWhy    what changed, or which fragment says so
   included        the pull requests it ships
   waiting         cluster track: the pull requests that wait for a node patch
-                  or a minor. Those that touch the release manifest are in
-                  main's manifest already: a cluster patch must leave them out
+                  or a minor, all of them since the last one. Those that touch
+                  the release manifest are in main's manifest already: a
+                  cluster patch must leave them out
   red             the red reasons: a change nobody classified, a fragment that
                   is not valid or contradicts the diff, a missing fact
 

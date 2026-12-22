@@ -105,15 +105,24 @@ def classify(track, facts):
     """The verdict for ``track``; `classify --help` documents its fields."""
     result = {"track": track, "since": None, "class": None, "preReboot": None,
               "preRebootWhy": [], "included": [], "waiting": [], "red": []}
+    # Older than the Latest release, newer than the last OS image: a cluster
+    # patch shipped those of class cluster and left out the others, which main's
+    # manifest still has.
+    before = []
     try:
         since, changes = _changes(facts.json("classify-%s.json" % track))
+        if track == "cluster":
+            names = {name for name, *_ in changes}
+            before = [change for change in _changes(facts.json("classify-node.json"))[1]
+                      if change[0] not in names]
     except FactError as exc:
         result["red"].append("could not check what the %s track would ship: %s" % (track, exc))
         return result
     result["since"] = since
 
     classes = set()
-    for name, number, author, paths in changes:
+    for change in before + changes:
+        name, number, author, paths = change
         areas = fragments.touched(facts.repo, paths)
         if track == "cluster" and "manifest" not in areas:
             if "host" in areas and number:
@@ -125,7 +134,7 @@ def classify(track, facts):
             result["waiting"].append(number)
         elif problem:
             result["red"].append(" ".join(problem.split()))     # one line, whatever the path
-        elif fragment:
+        elif fragment and change not in before:
             result["included"].append(number)
             classes.add(fragment.release_class)
         if track == "node" and fragment and fragment.pre_reboot:

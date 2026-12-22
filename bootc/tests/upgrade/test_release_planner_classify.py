@@ -32,9 +32,11 @@ def fragment(release_class, pre_reboot=False):
 
 
 class Main:
-    """A main with ``changes`` since v2.7.6 and ``fragments`` {number: text}."""
+    """A main with ``changes`` since v2.7.6 and ``fragments`` {number: text}.
+    With ``patched`` a cluster patch, v2.7.7, shipped before the changes
+    ``patched``: they are the only ones since the Latest release."""
 
-    def __init__(self, root, changes, fragments, detector=()):
+    def __init__(self, root, changes, fragments, detector=(), patched=None):
         self.repo, self.facts = root / "repo", root / "facts"
         folder = self.repo / "bootc" / "upgrade" / "changes"
         folder.mkdir(parents=True)
@@ -47,6 +49,8 @@ class Main:
             self.write("classify-%s.json" % track, {"since": "v2.7.6", "changes": changes})
         self.write("classify-pre-reboot.json",
                    {"since": "v2.7.6", "changed": bool(detector), "changes": list(detector)})
+        if patched is not None:
+            self.write("classify-cluster.json", {"since": "v2.7.7", "changes": patched})
 
     def write(self, name, doc):
         (self.facts / name).write_text(json.dumps(doc))
@@ -108,6 +112,25 @@ def test_a_manifest_change_of_a_later_class_waits(main):
     cluster = repo.classify("cluster")
     assert cluster["included"] == [292] and cluster["waiting"] == [290, 291]
     assert cluster["red"] == [] and cluster["class"] == "cluster"
+
+
+def test_a_change_that_a_cluster_patch_left_out_is_not_forgotten(main):
+    # v2.7.7 shipped #292 and left #290 out, which main's manifest still has
+    new = [change(293, MANIFEST)]
+    repo = main([change(290, MANIFEST), change(291, HOST), change(292, MANIFEST)] + new,
+                {290: fragment("node"), 291: fragment("node"), 292: fragment("cluster"),
+                 293: fragment("cluster")}, patched=new)
+    cluster = repo.classify("cluster")
+    assert cluster["since"] == "v2.7.7" and cluster["red"] == []
+    assert cluster["included"] == [293] and cluster["waiting"] == [290, 291]
+
+
+@pytest.mark.parametrize("paths, red", [([MANIFEST], 1), ([HOST], 0)])
+def test_an_unclassified_change_from_before_a_cluster_patch_still_stops_the_next(main, paths, red):
+    # nobody said whether v2.7.7 could ship it
+    cluster = main([change(290, *paths)], patched=[]).classify("cluster")
+    assert len(cluster["red"]) == red and all("#290" in reason for reason in cluster["red"])
+    assert cluster["included"] == []
 
 
 def test_one_minor_change_makes_the_release_a_minor(main):
@@ -204,7 +227,9 @@ def test_without_such_a_change_min_from_stays(main):
 
 # --- facts that are missing or wrong ------------------------------------------
 @pytest.mark.parametrize("name, tracks", [
-    ("classify-cluster.json", ["cluster"]), ("classify-node.json", ["node"]),
+    ("classify-cluster.json", ["cluster"]),
+    # the cluster track reads there what the cluster patches left out
+    ("classify-node.json", ["cluster", "node"]),
     ("classify-pre-reboot.json", ["node"]),
 ])
 @pytest.mark.parametrize("doc", [None, [], {}, {"since": "v2.7.6"},
