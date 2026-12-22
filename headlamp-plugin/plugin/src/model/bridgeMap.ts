@@ -28,13 +28,13 @@ import {
   nicChoices,
   nicUseSentence,
   nicUseText,
+  NodeIssue,
   nodeUplinkIssues,
   sameNics,
   UplinkMode,
 } from './networkForms';
 import { NetworkBridgeObject } from './networkTypes';
 import { natural, NodeInfo } from './nodeSelection';
-import { Issue } from './validation';
 
 export type PortTone = 'picked' | 'idle' | 'blocked' | 'error' | 'warning' | 'main';
 
@@ -87,7 +87,7 @@ export interface MapRow {
   own: boolean;
   /** Different NICs per node: the node was chosen to get the bridge with no uplink. */
   noUplink: boolean;
-  issues: Issue[];
+  issues: NodeIssue[];
   worst: 'error' | 'warning' | 'ok';
 }
 

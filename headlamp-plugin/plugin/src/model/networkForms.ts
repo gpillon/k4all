@@ -703,17 +703,47 @@ export function validateBridgeForm(form: BridgeForm, ctx: BridgeFormContext): Is
 const UPLINK_TYPES = ['ethernet', 'bond', 'vlan'];
 
 /**
+ * An issue of one node of a bridge form. Its message names the node
+ * ("node-2: eno3 has no link."); rowText says the same without it, for
+ * the node's row of the bridge map, which shows the node already.
+ */
+export interface NodeIssue extends Issue {
+  rowText: string;
+}
+
+/**
+ * What is said of a node: "node-2: rest", or with subject "node-2 rest"
+ * (rest then starts the row's text, capitalised).
+ */
+interface NodeText {
+  rest: string;
+  subject?: boolean;
+}
+
+function nodeIssue(
+  field: string,
+  severity: Issue['severity'],
+  node: string,
+  text: NodeText
+): NodeIssue {
+  return text.subject
+    ? {
+        field,
+        severity,
+        message: `${node} ${text.rest}`,
+        rowText: text.rest.charAt(0).toUpperCase() + text.rest.slice(1),
+      }
+    : { field, severity, message: `${node}: ${text.rest}`, rowText: text.rest };
+}
+
+/**
  * Why the node's main interface cannot be the uplink of the bridge there,
  * as the operator decides it (network_plan.go, the defaultRoute uplink, and
  * uplink() in nodeconfig_ovs.go); undefined when it can, or when the
  * inventory does not say. A bridge that has its uplink already keeps it
  * while the default route goes through the bridge.
  */
-export function mainInterfaceProblem(
-  node: string,
-  inv: NodeInventory,
-  bridge: string
-): string | undefined {
+export function mainInterfaceProblem(inv: NodeInventory, bridge: string): NodeText | undefined {
   const route = inv.defaultRouteInterface;
   const ports = inv.interfaces.filter(
     i => i.controller === bridge && UPLINK_TYPES.includes(i.type)
@@ -722,28 +752,36 @@ export function mainInterfaceProblem(
     const inside = inv.interfaces.some(i => i.name === bridge && i.type === 'ovs-interface');
     return ports.length === 1 && inside && (!route || route === bridge)
       ? undefined
-      : `${node}: the bridge has an uplink already (${ports
-          .map(p => p.name)
-          .join(', ')}), and the default route does not go through it: choose its NICs.`;
+      : {
+          rest: `the bridge has an uplink already (${ports
+            .map(p => p.name)
+            .join(', ')}), and the default route does not go through it: choose its NICs.`,
+        };
   }
   if (!route) {
-    return `${node} has no default route: choose NICs instead.`;
+    return { rest: 'has no default route: choose NICs instead.', subject: true };
   }
   const named = inv.interfaces.filter(i => i.name === route);
   for (const i of named) {
     if (i.type === 'ovs-interface' || i.type === 'ovs-bridge') {
       const owner = i.type === 'ovs-bridge' ? i.name : i.controller ?? i.name;
-      return `${node}: its main address is on the OVS bridge ${owner} already: choose NICs, or put the networks on ${owner}.`;
+      return {
+        rest: `its main address is on the OVS bridge ${owner} already: choose NICs, or put the networks on ${owner}.`,
+      };
     }
     if (!UPLINK_TYPES.includes(i.type)) {
-      return `${node}: its main interface ${route} is a ${
-        INTERFACE_TYPE_LABEL[i.type] ?? i.type
-      }: an uplink is an ethernet, bond or VLAN interface. Choose NICs.`;
+      return {
+        rest: `its main interface ${route} is a ${
+          INTERFACE_TYPE_LABEL[i.type] ?? i.type
+        }: an uplink is an ethernet, bond or VLAN interface. Choose NICs.`,
+      };
     }
   }
   const controller = named.find(i => i.controller)?.controller;
   if (controller && controller !== bridge) {
-    return `${node}: its main interface ${route} is a port of ${controller}: choose NICs, or put the networks on ${controller}.`;
+    return {
+      rest: `its main interface ${route} is a port of ${controller}: choose NICs, or put the networks on ${controller}.`,
+    };
   }
   return undefined;
 }
@@ -758,17 +796,17 @@ export function nodeUplinkIssues(
   node: string,
   inv: NodeInventory | undefined,
   opts: { anyNics: boolean; editing?: string }
-): Issue[] {
-  const issues: Issue[] = [];
-  const error = (message: string) =>
-    issues.push({ field: 'interfaces', severity: 'error', message });
-  const warn = (message: string) =>
-    issues.push({ field: 'interfaces', severity: 'warning', message });
+): NodeIssue[] {
+  const issues: NodeIssue[] = [];
+  const error = (rest: string, subject = false) =>
+    issues.push(nodeIssue('interfaces', 'error', node, { rest, subject }));
+  const warn = (rest: string, subject = false) =>
+    issues.push(nodeIssue('interfaces', 'warning', node, { rest, subject }));
   const kept = form.keptNodes.find(k => k.name === node);
   if (kept ? kept.uplink.defaultRoute : form.uplinkMode === 'defaultRoute') {
-    const why = inv && mainInterfaceProblem(node, inv, form.name);
+    const why = inv && mainInterfaceProblem(inv, form.name);
     if (why) {
-      issues.push({ field: 'uplink', severity: 'error', message: why });
+      issues.push(nodeIssue('uplink', 'error', node, why));
     }
     return issues;
   }
@@ -778,20 +816,20 @@ export function nodeUplinkIssues(
   const nics = formNicsOn(form, node);
   const noUplink = form.perNode && form.noUplinkNodes.includes(node);
   if (hasOwnUplink(form, node) && nics.length === 0 && !noUplink) {
-    error(`${node}: no NIC picked: pick its NICs, or choose "No uplink" for it.`);
+    error('no NIC picked: pick its NICs, or choose "No uplink" for it.');
     return issues;
   }
   if (!inv) {
     if (!noUplink) {
-      warn(`${node} has not reported its NICs yet.`);
+      warn('has not reported its NICs yet.', true);
     }
     return issues;
   }
   if (nics.length > 8) {
-    error(`${node}: a bridge takes at most 8 NICs.`);
+    error('a bridge takes at most 8 NICs.');
   }
   if (opts.anyNics && nics.length === 0 && !noUplink) {
-    warn(`${node} gets the bridge with no uplink: pick its NICs, or take it out of the bridge.`);
+    warn('gets the bridge with no uplink: pick its NICs, or take it out of the bridge.', true);
   }
   const choices = nicChoices(inv, opts.editing);
   for (const nic of nics) {
@@ -799,13 +837,14 @@ export function nodeUplinkIssues(
     if (!choice) {
       error(
         form.perNode
-          ? `${node} has no NIC named ${nic}.`
-          : `${node} has no NIC named ${nic}: set the NICs per node, or take ${node} out of the bridge.`
+          ? `has no NIC named ${nic}.`
+          : `has no NIC named ${nic}: set the NICs per node, or take ${node} out of the bridge.`,
+        true
       );
     } else if (choice.blocked) {
-      error(`${node}: ${nicUseSentence(nic, choice.blocked)}.`);
+      error(`${nicUseSentence(nic, choice.blocked)}.`);
     } else if (!choice.up) {
-      warn(`${node}: ${nic} has no link.`);
+      warn(`${nic} has no link.`);
     }
   }
   return issues;

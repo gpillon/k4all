@@ -167,11 +167,19 @@ describe('the bridge form', () => {
       uplinkMode: 'interfaces' as const,
       interfaces: ['eno1', 'eno2', 'eno3', 'eno4'],
     };
-    expect(nodeUplinkIssues(form, 'n1', inv, { anyNics: true }).map(i => i.message)).toEqual([
+    const issues = nodeUplinkIssues(form, 'n1', inv, { anyNics: true });
+    expect(issues.map(i => i.message)).toEqual([
       "n1: eno1 is the node's main interface.",
       'n1: eno2 carries vlan20.',
       'n1: eno3 has 10.0.5.5/24.',
       'n1: eno4 is in bond0.',
+    ]);
+    // The bridge map's row of n1 says it without the node's name.
+    expect(issues.map(i => i.rowText)).toEqual([
+      "eno1 is the node's main interface.",
+      'eno2 carries vlan20.',
+      'eno3 has 10.0.5.5/24.',
+      'eno4 is in bond0.',
     ]);
     const uses: NicUse[] = [
       { kind: 'port', of: 'bond0' },
@@ -562,7 +570,7 @@ describe('the bridge form', () => {
     const legacy = [inventoryFromNodeNetworkState(nodeNetworkState(), ['192.168.6.200'])];
     const onMain = { ...newBridgeForm(legacy), name: 'br-x', uplinkMode: 'defaultRoute' as const };
     const issues = validateBridgeForm(onMain, { inventory: legacy, existing: [] });
-    expect(issues.filter(i => i.field === 'uplink')).toEqual([
+    expect(issues.filter(i => i.field === 'uplink')).toMatchObject([
       {
         field: 'uplink',
         severity: 'error',
@@ -603,6 +611,11 @@ describe('the bridge form', () => {
     expect(reason(single({ defaultRouteInterface: undefined }))).toEqual([
       'n1 has no default route: choose NICs instead.',
     ]);
+    expect(
+      nodeUplinkIssues(onMain, 'n1', single({ defaultRouteInterface: undefined }), {
+        anyNics: false,
+      }).map(i => i.rowText)
+    ).toEqual(['Has no default route: choose NICs instead.']);
     expect(
       reason(
         single({

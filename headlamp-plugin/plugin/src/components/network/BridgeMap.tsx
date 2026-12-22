@@ -372,7 +372,7 @@ function RowHeader(props: {
           : row.kept
           ? row.kept
           : problem
-          ? problem.message.replace(`${row.node}: `, '')
+          ? problem.rowText
           : row.unreported
           ? 'Has not reported its NICs'
           : `${row.uplink}${row.own ? ' · its own' : ''}`}
