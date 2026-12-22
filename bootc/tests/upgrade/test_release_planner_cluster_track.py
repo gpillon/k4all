@@ -461,7 +461,7 @@ class GitHub:
         (path / "bin" / "gh").chmod(0o755)
         self.git(path, "init", "--quiet", "--bare", "-b", "main", self.origin)
         seed = path / "seed"
-        for name in (MANIFEST, "bootc/upgrade/change-areas.yaml"):
+        for name in (MANIFEST, POLICY, "bootc/Containerfile", "bootc/upgrade/change-areas.yaml"):
             (seed / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(os.path.join(REPO, name), seed / name)
         self.git(seed, "init", "--quiet", "-b", "main")
@@ -477,17 +477,32 @@ class GitHub:
                  "commit", "--quiet", "-m", "x")
         self.git(cwd, "push", "--quiet", self.origin, "HEAD:refs/heads/" + branch)
 
-    def run(self, manifest, title="chore(pins): x", red=False):
-        """One run of the track; (process, its verdict's red reasons or None)."""
+    def bumped(self, patch):
+        """(moves, manifest) of a bump of MetalLB by ``patch`` versions."""
+        text = (self.path / "seed" / MANIFEST).read_text()
+        old = yaml.safe_load(text)["spec"]["components"]["metallb"]["version"]
+        new = re.sub(r"\d+$", lambda last: str(int(last[0]) + patch), old)
+        line = 'version: "%s"\n'
+        assert text.count(line % old) == 1
+        return ([{"pin": "metallb.version", "from": old, "to": new}],
+                text.replace(line % old, line % new))
+
+    def run(self, patch=0, title="chore(pins): x", red=False, moves=None, manifest=None):
+        """One run of the track, with a bump by ``patch`` versions or, with 0,
+        nothing to move; (process, its verdict's red reasons or None)."""
         bump, checkout = self.path / "bump", self.path / "checkout"
         verdict = self.path / "verdict.json"
         for old in (bump, checkout):
             shutil.rmtree(old, ignore_errors=True)
         verdict.unlink(missing_ok=True)
         bump.mkdir()
+        good_moves, good_manifest = self.bumped(patch) if patch else ([], None)
+        title = title if patch else None
         (bump / "bump.json").write_text(json.dumps(
-            {"title": title, "body": "body of " + str(title), "moves": [], "red": red}))
-        (bump / "k4all-release.yaml").write_text(manifest)
+            {"title": title, "body": "body of " + str(title), "red": red,
+             "moves": good_moves if moves is None else moves}))
+        if patch:
+            (bump / "k4all-release.yaml").write_text(manifest or good_manifest)
         self.git(self.path, "clone", "--quiet", "--branch", "main", self.origin, checkout)
         proc = subprocess.run(["bash", os.path.join(UPGRADE, "bot-pull-request.sh"), bump, verdict],
                               cwd=checkout, env=self.env, capture_output=True, text=True,
@@ -507,7 +522,7 @@ def github(tmp_path):
 
 
 def test_the_first_run_opens_the_pull_request_with_its_fragment(github):
-    proc, red = github.run("new: 1\n")
+    proc, red = github.run(1)
     assert proc.returncode == 0 and red == [], proc.stderr
     [opened] = github.pulls()
     assert (opened["title"], opened["body"]) == ("chore(pins): x", "body of chore(pins): x")
@@ -524,49 +539,51 @@ def test_the_first_run_opens_the_pull_request_with_its_fragment(github):
 
 
 def test_the_next_run_updates_it_on_top_of_main(github):
-    github.run("new: 1\n")
+    github.run(1)
     (github.path / "seed" / "other").write_text("x")
     github.commit(github.path / "seed", "main")
-    proc, red = github.run("new: 2\n", title="chore(pins): y")
+    proc, red = github.run(2, title="chore(pins): y")
     assert proc.returncode == 0 and red == [], proc.stderr
     [updated] = github.pulls()
     assert (updated["title"], updated["state"]) == ("chore(pins): y", "open")
     assert github.paths() == [MANIFEST, "bootc/upgrade/changes/300.yaml"]
-    assert github.git(github.origin, "show", "bot/cluster-track:" + MANIFEST) == "new: 2\n"
+    assert github.git(github.origin, "show", "bot/cluster-track:" + MANIFEST) == \
+        github.bumped(2)[1]
 
 
 def test_a_pull_request_with_a_persons_commit_is_red_and_untouched(github):
-    github.run("new: 1\n")
+    github.run(1)
     seed = github.path / "seed"
     github.git(seed, "fetch", "--quiet", github.origin, "bot/cluster-track")
     github.git(seed, "switch", "--quiet", "--detach", "FETCH_HEAD")
     (seed / "mine").write_text("x")
     github.commit(seed, "bot/cluster-track")
     head = github.git(github.origin, "rev-parse", "bot/cluster-track")
-    proc, red = github.run("new: 2\n")
+    proc, red = github.run(2)
     assert proc.returncode == 1 and "#300" in red[0]
     assert github.git(github.origin, "rev-parse", "bot/cluster-track") == head
 
 
 def test_a_commit_that_a_person_amended_is_red_and_untouched(github):
-    github.run("new: 1\n")
+    github.run(1)
     seed = github.path / "seed"
     github.git(seed, "fetch", "--quiet", github.origin, "bot/cluster-track")
     github.git(seed, "switch", "--quiet", "--detach", "FETCH_HEAD")
-    (seed / MANIFEST).write_text("mine: 1\n")
+    (seed / "mine").write_text("x")
+    github.git(seed, "add", "mine")
     github.git(seed, "-c", "user.name=x", "-c", "user.email=me@example.org",
                "commit", "--quiet", "--amend", "--all", "--no-edit")
     github.git(seed, "push", "--quiet", "--force", github.origin, "HEAD:refs/heads/bot/cluster-track")
-    proc, red = github.run("new: 2\n")
+    proc, red = github.run(2)
     assert proc.returncode == 1 and "#300" in red[0]
-    assert github.git(github.origin, "show", "bot/cluster-track:" + MANIFEST) == "mine: 1\n"
+    assert github.git(github.origin, "show", "bot/cluster-track:mine") == "x"
 
 
 def test_nothing_left_to_move_closes_it(github):
-    github.run("new: 1\n")
-    assert github.run("", title=None, red=True)[1] == []
+    github.run(1)
+    assert github.run(red=True)[1] == []
     assert github.pulls()[0]["state"] == "open"
-    proc, red = github.run("", title=None)
+    proc, red = github.run()
     assert proc.returncode == 0 and red == [], proc.stderr
     assert github.pulls()[0]["state"] == "closed"
     # the planner writes the comment, as the ones of the issues
@@ -575,13 +592,70 @@ def test_nothing_left_to_move_closes_it(github):
     assert "Nothing is left to move" in said
     assert "bot/cluster-track" not in github.git(github.origin, "branch")
     # and the next bump opens a new one
-    github.run("new: 3\n")
+    github.run(3)
     assert [each["state"] for each in github.pulls()] == ["closed", "open"]
+
+
+# The job that makes the bump runs upstream's charts and has no secret; the job
+# with the App's token must not commit whatever the first one left.
+@pytest.mark.parametrize("change", [
+    lambda text: text + "# x\n",
+    lambda text: text.replace("ghcr.io/kalik1/", "ghcr.io/somebody/"),
+    lambda text: "x: 1\n",
+])
+def test_a_manifest_that_is_not_the_result_of_its_moves_is_never_pushed(github, change):
+    text = change(github.bumped(1)[1])
+    assert text != github.bumped(1)[1]
+    proc, red = github.run(1, manifest=text)
+    assert proc.returncode == 1 and "is not main's with the moves" in red[0], proc.stderr
+    assert github.pulls() == [] and "bot/" not in github.git(github.origin, "branch")
+
+
+def test_such_a_manifest_does_not_reach_an_open_pull_request(github):
+    github.run(1)
+    head = github.git(github.origin, "rev-parse", "bot/cluster-track")
+    proc, red = github.run(2, manifest=github.bumped(2)[1] + "# x\n")
+    assert proc.returncode == 1 and len(red) == 1
+    assert github.git(github.origin, "rev-parse", "bot/cluster-track") == head
+
+
+def moved(github, pin, change):
+    """A move of ``pin`` from its version to ``change`` of it, and the
+    manifest it gives, as if it were right."""
+    components = yaml.safe_load(github.bumped(1)[1])["spec"]["components"]
+    old = components[pin[:-len(".version")]]["version"]
+    return [{"pin": pin, "from": old, "to": change(old)}]
+
+
+@pytest.mark.parametrize("pin, change, why", [
+    ("metallb.version", lambda old: "v0.0.1", "not in line"),
+    ("metallb.version", lambda old: old, "not in line"),
+    ("metallb.version", lambda old: "v99.0.0", "not in line"),
+    ("metallb.version", lambda old: next_patch(old) + '"\n      source: "https://x/', "not in line"),
+    ("argocd.version", lambda old: "99.0.0", "not in line"),
+    ("kube-vip.version", next_patch, "no pin that the cluster track moves"),
+    ("k4all-operator.version", next_patch, "no pin that the cluster track moves"),
+    ("nothing.version", None, "no pin that the cluster track moves"),
+])
+def test_a_move_that_no_bump_makes_is_never_pushed(github, pin, change, why):
+    moves = moved(github, pin, change) if change else [{"pin": pin, "from": "1", "to": "2"}]
+    proc, red = github.run(1, moves=moves)
+    assert proc.returncode == 1 and pin in red[0] and why in red[0], proc.stderr
+    assert github.pulls() == [] and "bot/" not in github.git(github.origin, "branch")
+
+
+def test_the_check_takes_every_move_the_track_can_make(tmp_path):
+    _, new, moves, _ = everything_moves(tmp_path)
+    (tmp_path / "bump.json").write_text(json.dumps({"moves": moves}))
+    (tmp_path / "k4all-release.yaml").write_text(new)
+    proc = run("cluster-bump", "apply", "--bump", tmp_path, "--repo", tmp_path / "repo")
+    assert proc.returncode == 0, proc.stderr
+    assert (tmp_path / "repo" / MANIFEST).read_text() == new
 
 
 def test_a_push_that_fails_leaves_no_green_verdict(github):
     hook = github.origin / "hooks" / "pre-receive"
     hook.write_text("#!/bin/sh\nexit 1\n")
     hook.chmod(0o755)
-    proc, red = github.run("new: 1\n")
+    proc, red = github.run(1)
     assert proc.returncode != 0 and red is None and github.pulls() == []

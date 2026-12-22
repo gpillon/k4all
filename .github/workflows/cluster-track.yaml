@@ -18,7 +18,9 @@ name: Cluster track
 #   pull-request  the only job with the App's token. The environment
 #                 release-bot gives the key to main alone, and this file must
 #                 keep the job on a hosted runner
-#                 (bootc/tests/upgrade/test_bot_workflows.py).
+#                 (bootc/tests/upgrade/test_bot_workflows.py). Of the artifact it
+#                 takes the text and the moves, and makes the manifest again
+#                 itself. Its actions are pinned by SHA.
 #   report        the issue of the track.
 
 on:
@@ -82,7 +84,7 @@ jobs:
 
       - name: Set up Helm (the version the image ships)
         if: steps.due.outputs.due == 'true'
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4  # v4.3.1
         with:
           version: ${{ env.HELM }}
 
@@ -134,7 +136,7 @@ jobs:
       - name: Token of the release bot
         # What the default token pushes or opens starts no workflow, so the
         # required checks of the pull request would never run.
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
         id: app
         with:
           client-id: ${{ vars.K4ALL_BOT_CLIENT_ID }}
@@ -143,12 +145,12 @@ jobs:
           permission-pull-requests: write
 
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           token: ${{ steps.app.outputs.token }}
 
       - name: Download the bump
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
           name: bump
           path: ${{ runner.temp }}/bump
@@ -162,7 +164,7 @@ jobs:
 
       - name: Upload the verdict
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: pull-request
           path: ${{ runner.temp }}/verdict-pull-request.json

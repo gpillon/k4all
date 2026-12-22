@@ -12,8 +12,14 @@ updates applied, and the text of the pull request.
                                   the verdict is red
                k4all-release.yaml the manifest, when something moves
              and prints the report in Markdown.
+  apply      --bump DIR [--verdict FILE]
+             moves the pins of the repository's own manifest as the bump.json
+             in DIR says. DIR comes from a job that ran other people's code:
+             the moves must be ones that a bump can make, and the result the
+             k4all-release.yaml in DIR, byte for byte. Otherwise the manifest
+             stays as it is, and red.
 
-Facts, in one directory: upstream.json (watch-facts/upstream.sh),
+Facts of `candidate` and `decide`, in one directory: upstream.json (watch-facts/upstream.sh),
 last-runs-watch.json (watch-facts/last-runs.sh), and charts/, with the
 plan.json of `chart-pins plan` for the candidate and the charts of
 chart-facts.sh.
@@ -23,8 +29,8 @@ image, and only the version text of the release manifest changes. Left to a
 human, so red: an update that the policy marks `byHand`, and a group with a
 chart that `chart-pins check` refuses. Red too: what could not be checked, and
 a watch that has not run for 8 days. Red does not stop the other updates.
-The new manifest must pass the `coupled-pins`
-check, or there is no decision. Exit 1 when red. Without bump.json there is no decision, and nobody may open,
+The new manifest must pass the `coupled-pins` check, or there is no decision.
+Exit 1 when red. Without bump.json there is no decision, and nobody may open,
 update or close a pull request.
 """
 
@@ -32,7 +38,7 @@ import datetime
 import json
 import os
 
-from release_planner import REPO, cluster_track, coupled, last_runs, verdict
+from release_planner import REPO, cluster_track, coupled, error, last_runs, verdict
 from release_planner.commands import bump, chart_pins
 from release_planner.facts import FactError, Facts
 from release_planner.manifest_edit import EditError, apply
@@ -57,13 +63,26 @@ def add_arguments(parser):
         else:
             mode.add_argument("--output", required=True, metavar="DIR")
             mode.add_argument("--run-url", required=True)
-            mode.add_argument("--verdict", metavar="FILE",
-                              help="also write the verdict there, for the issue command")
+            _add_verdict(mode)
+    mode = modes.add_parser("apply", help="move the pins of this repository's manifest")
+    mode.add_argument("--bump", required=True, metavar="DIR", help="what `decide` wrote")
+    mode.add_argument("--repo", default=REPO, metavar="DIR",
+                      help="the repository whose manifest changes (default: this one)")
+    _add_verdict(mode)
+
+
+def _add_verdict(mode):
+    mode.add_argument("--verdict", metavar="FILE",
+                      help="also write the verdict there, for the issue command")
+
+
+def _read(path):
+    with open(path, encoding="utf-8", newline="") as fh:
+        return fh.read()
 
 
 def _manifest(facts, groups):
-    with open(facts.repo_path(MANIFEST), encoding="utf-8", newline="") as fh:
-        return apply(fh.read(), cluster_track.moves(groups))
+    return apply(_read(facts.repo_path(MANIFEST)), cluster_track.moves(groups))
 
 
 def _check_coupled(facts, text):
@@ -97,8 +116,8 @@ def _chart_checks(facts):
 def _decide(facts, output, run_url):
     """(red reasons, lines), with the files written."""
     updates = bump.decide(facts, "upstream.json")
-    red = ["could not check the updates of %(name)s: %(error)s" % error
-           for error in updates["errors"]]
+    red = ["could not check the updates of %(name)s: %(error)s" % each
+           for each in updates["errors"]]
     groups, left = cluster_track.choose(updates)
     if groups:
         groups, refused = cluster_track.without_red_charts(groups, _chart_checks(facts))
@@ -116,7 +135,7 @@ def _decide(facts, output, run_url):
         _check_coupled(facts, manifest)
         _write(os.path.join(output, os.path.basename(MANIFEST)), manifest)
         doc.update(title=cluster_track.title(groups), body=cluster_track.body(
-            groups, left, [error["name"] for error in updates["errors"]], run_url))
+            groups, left, [each["name"] for each in updates["errors"]], run_url))
         lines.insert(0, "Moves: %s" % doc["title"].partition(": ")[2])
         lines += ["%(pin)s: %(from)s → %(to)s" % move for move in doc["moves"]]
     else:
@@ -125,7 +144,33 @@ def _decide(facts, output, run_url):
     return red, lines
 
 
+def _apply(repo, directory):
+    """The red reasons; with none, the manifest of ``repo`` is the new one."""
+    manifest = os.path.join(repo, MANIFEST)
+    try:
+        moves = json.loads(_read(os.path.join(directory, "bump.json")))["moves"]
+        red = cluster_track.wrong_moves(
+            moves, load_policy(os.path.join(repo, POLICY)),
+            load_pinned(lambda path: os.path.join(repo, path)))
+        text = None if red else apply(_read(manifest), moves)
+        if not red and text != _read(os.path.join(directory, os.path.basename(MANIFEST))):
+            red = ["the new manifest is not main's with the moves of bump.json and nothing else"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError,
+            PolicyError, EditError) as exc:
+        red = ["%s: %s" % (type(exc).__name__, exc)]
+    if not red:
+        _write(manifest, text)
+    return ["did not take the bump: " + reason for reason in red]
+
+
 def run(args):
+    if args.mode == "apply":
+        red = _apply(args.repo, args.bump)
+        for reason in red:
+            error(reason)
+        if args.verdict:
+            verdict.write(args.verdict, "cluster", [(TITLE, red, [])])
+        return 1 if red else 0
     facts = Facts(args.facts, args.today, args.repo)
     if args.mode == "candidate":
         groups, _ = cluster_track.choose(bump.decide(facts, "upstream.json"))

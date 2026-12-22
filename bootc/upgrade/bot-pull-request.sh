@@ -64,7 +64,13 @@ add_fragment() {
 commit_bump() {
   local manifest=bootc/overlay/usr/local/share/k4all-release.yaml
   git switch --quiet --detach
-  cp "$BUMP/k4all-release.yaml" "$manifest"
+  # The planner makes the manifest again from the moves. The one in BUMP_DIR is
+  # only compared with it: the job that made it runs other people's code.
+  if ! python3 "$UPGRADE/release-planner.py" cluster-bump apply --bump "$BUMP" \
+      --repo . --verdict "$WORK/apply.json"; then
+    if [ -f "$WORK/apply.json" ]; then mv "$WORK/apply.json" "$VERDICT"; fi
+    exit 1
+  fi
   git add -- "$manifest"
   if [ -n "$NUMBER" ]; then add_fragment "$NUMBER"; fi
   bot_git commit --quiet -m "$(jq -r .title "$BUMP/bump.json")" \
