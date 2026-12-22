@@ -266,37 +266,113 @@ export function nodeTargetOf(
   return { mode: 'custom', chosen: [], labels: '', custom: selector as LabelSelector };
 }
 
-/** The node names a target selects now, in node order. */
-export function targetNodes(target: NodeTarget, infos: NodeInfo[]): string[] {
-  switch (target.mode) {
-    case 'all':
-      return infos.map(i => i.name);
-    case 'chosen':
-      return infos.filter(i => target.chosen.includes(i.name)).map(i => i.name);
-    case 'label': {
-      const labels = parseLabels(target.labels);
-      return labels ? selectedNodes({ matchLabels: labels }, infos) : [];
-    }
-    default:
-      return selectedNodes(target.custom, infos);
-  }
+/** What a target is the "where" of, for the words: a network bridge or a firewall rule. */
+export type TargetOwner = 'bridge' | 'rule';
+
+type Note = [Issue['severity'], string];
+
+/** How each mode selects, writes, checks and says its nodes: one entry per mode. */
+interface ModeRules {
+  /** The node names it selects now, in node order. */
+  nodes(target: NodeTarget, infos: NodeInfo[]): string[];
+  /** Two targets of this mode select the same way. */
+  same(a: NodeTarget, b: NodeTarget): boolean;
+  /** The selector it writes; undefined selects every node. */
+  selector(target: NodeTarget, infos: NodeInfo[]): LabelSelector | undefined;
+  /** What is wrong with it. */
+  notes(target: NodeTarget, infos: NodeInfo[], owner: TargetOwner): Note[];
+  /** Where it is, in words. */
+  text(target: NodeTarget): string;
 }
 
-/** Two selectors select the same way: the same mode and the same nodes or labels. */
-function sameTarget(a: NodeTarget, b: NodeTarget): boolean {
-  if (a.mode !== b.mode) {
-    return false;
-  }
-  switch (a.mode) {
-    case 'all':
-      return true;
-    case 'chosen':
-      return jsonEqual([...a.chosen].sort(), [...b.chosen].sort());
-    case 'label':
-      return jsonEqual(parseLabels(a.labels), parseLabels(b.labels));
-    default:
-      return jsonEqual(a.custom, b.custom);
-  }
+const MODE_RULES: Record<NodeMode, ModeRules> = {
+  all: {
+    nodes: (_, infos) => infos.map(i => i.name),
+    same: () => true,
+    selector: () => undefined,
+    notes: () => [],
+    text: () => 'every node',
+  },
+  chosen: {
+    nodes: (target, infos) => infos.filter(i => target.chosen.includes(i.name)).map(i => i.name),
+    same: (a, b) => jsonEqual([...a.chosen].sort(), [...b.chosen].sort()),
+    selector: (target, infos) => {
+      const known = infos.filter(i => target.chosen.includes(i.name));
+      const unknown = target.chosen.filter(n => !infos.some(i => i.name === n));
+      const values = [...known.map(i => i.labels[HOSTNAME_LABEL] || i.name), ...unknown];
+      return values.length === 0
+        ? undefined
+        : { matchExpressions: [{ key: HOSTNAME_LABEL, operator: 'In', values }] };
+    },
+    notes: (target, infos, owner) => {
+      const out: Note[] = [];
+      if (target.chosen.length === 0) {
+        out.push(['error', 'Choose at least one node, or choose All nodes.']);
+      }
+      const unknown = target.chosen.filter(n => !infos.some(i => i.name === n));
+      if (unknown.length > 0) {
+        out.push([
+          'warning',
+          `${unknown.join(', ')} ${
+            unknown.length === 1 ? 'is' : 'are'
+          } not in the cluster now: the ${owner} goes there if a node with that hostname joins.`,
+        ]);
+      }
+      if (infos.length > 1 && unknown.length === 0 && target.chosen.length === infos.length) {
+        out.push([
+          'info',
+          `Every node is chosen. With All nodes, nodes that join later get the ${owner} too.`,
+        ]);
+      }
+      return out;
+    },
+    text: target => target.chosen.join(', '),
+  },
+  label: {
+    nodes: (target, infos) => {
+      const labels = parseLabels(target.labels);
+      return labels ? selectedNodes({ matchLabels: labels }, infos) : [];
+    },
+    same: (a, b) => jsonEqual(parseLabels(a.labels), parseLabels(b.labels)),
+    selector: target => {
+      const labels = parseLabels(target.labels);
+      return labels && Object.keys(labels).length > 0 ? { matchLabels: labels } : undefined;
+    },
+    notes: (target, infos, owner) => {
+      const labels = parseLabels(target.labels);
+      if (!labels) {
+        return [['error', 'Write node labels as key=value, separated by commas.']];
+      }
+      if (Object.keys(labels).length === 0) {
+        return [['error', 'Give at least one node label, or choose All nodes.']];
+      }
+      if (selectedNodes({ matchLabels: labels }, infos).length === 0) {
+        return [
+          [
+            'warning',
+            `No node has these labels now: the ${owner} goes on the nodes that get them later.`,
+          ],
+        ];
+      }
+      return [];
+    },
+    text: target => `nodes with ${target.labels}`,
+  },
+  custom: {
+    nodes: (target, infos) => selectedNodes(target.custom, infos),
+    same: (a, b) => jsonEqual(a.custom, b.custom),
+    selector: target => target.custom,
+    notes: (target, infos) =>
+      selectedNodes(target.custom, infos).length === 0
+        ? [['warning', 'The selector matches no node now.']]
+        : [],
+    text: target => `nodes matching ${selectorText(target.custom)}`,
+  },
+};
+
+/** The node names a target selects now, in node order. */
+export function targetNodes(target: NodeTarget, infos: NodeInfo[]): string[] {
+  return MODE_RULES[target.mode].nodes(target, infos);
 }
 
 /**
@@ -309,72 +385,24 @@ export function selectorOf(
   infos: NodeInfo[],
   base?: LabelSelector
 ): LabelSelector | undefined {
-  if (base !== undefined && base !== null && sameTarget(target, nodeTargetOf(base, infos))) {
-    return base;
-  }
-  switch (target.mode) {
-    case 'all':
-      return undefined;
-    case 'chosen': {
-      const known = infos.filter(i => target.chosen.includes(i.name));
-      const unknown = target.chosen.filter(n => !infos.some(i => i.name === n));
-      const values = [...known.map(i => i.labels[HOSTNAME_LABEL] || i.name), ...unknown];
-      return values.length === 0
-        ? undefined
-        : { matchExpressions: [{ key: HOSTNAME_LABEL, operator: 'In', values }] };
+  if (base !== undefined && base !== null) {
+    const was = nodeTargetOf(base, infos);
+    if (was.mode === target.mode && MODE_RULES[target.mode].same(target, was)) {
+      return base;
     }
-    case 'label': {
-      const labels = parseLabels(target.labels);
-      return labels && Object.keys(labels).length > 0 ? { matchLabels: labels } : undefined;
-    }
-    default:
-      return target.custom;
   }
+  return MODE_RULES[target.mode].selector(target, infos);
 }
 
-/**
- * What is wrong with a target (field "nodes"). what: "bridge" or "rule",
- * for the words.
- */
-export function validateNodeTarget(target: NodeTarget, infos: NodeInfo[], what: string): Issue[] {
-  const issues: Issue[] = [];
-  const add = (severity: Issue['severity'], message: string) =>
-    issues.push({ field: 'nodes', severity, message });
-  if (target.mode === 'chosen') {
-    if (target.chosen.length === 0) {
-      add('error', 'Choose at least one node, or choose All nodes.');
-    }
-    const unknown = target.chosen.filter(n => !infos.some(i => i.name === n));
-    if (unknown.length > 0) {
-      add(
-        'warning',
-        `${unknown.join(', ')} ${
-          unknown.length === 1 ? 'is' : 'are'
-        } not in the cluster now: the ${what} goes there if a node with that hostname joins.`
-      );
-    }
-    if (infos.length > 1 && unknown.length === 0 && target.chosen.length === infos.length) {
-      add(
-        'info',
-        `Every node is chosen. With All nodes, nodes that join later get the ${what} too.`
-      );
-    }
-  } else if (target.mode === 'label') {
-    const labels = parseLabels(target.labels);
-    if (!labels) {
-      add('error', 'Write node labels as key=value, separated by commas.');
-    } else if (Object.keys(labels).length === 0) {
-      add('error', 'Give at least one node label, or choose All nodes.');
-    } else if (selectedNodes({ matchLabels: labels }, infos).length === 0) {
-      add(
-        'warning',
-        `No node has these labels now: the ${what} goes on the nodes that get them later.`
-      );
-    }
-  } else if (target.mode === 'custom' && selectedNodes(target.custom, infos).length === 0) {
-    add('warning', `The selector matches no node now.`);
-  }
-  return issues;
+/** What is wrong with a target (field "nodes"), in the words of its owner. */
+export function validateNodeTarget(
+  target: NodeTarget,
+  infos: NodeInfo[],
+  owner: TargetOwner
+): Issue[] {
+  return MODE_RULES[target.mode]
+    .notes(target, infos, owner)
+    .map(([severity, message]) => ({ field: 'nodes', severity, message }));
 }
 
 /**
@@ -383,16 +411,7 @@ export function validateNodeTarget(target: NodeTarget, infos: NodeInfo[], what: 
  */
 export function whereText(selector: LabelSelector | undefined | null, infos: NodeInfo[]): string {
   const target = nodeTargetOf(selector, infos);
-  switch (target.mode) {
-    case 'all':
-      return 'every node';
-    case 'chosen':
-      return target.chosen.join(', ');
-    case 'label':
-      return `nodes with ${target.labels}`;
-    default:
-      return `nodes matching ${selectorText(selector)}`;
-  }
+  return MODE_RULES[target.mode].text(target);
 }
 
 /**
