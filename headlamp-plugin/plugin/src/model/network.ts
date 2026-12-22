@@ -814,7 +814,13 @@ export function bridgeRows(
       const name = b.metadata.name;
       const statusNodes = b.status?.nodes ?? [];
       const overrides = (b.spec?.nodes ?? []).map(n => `${n.name}: ${uplinkText(name, n.uplink)}`);
-      const carries = new Set(statusNodes.filter(n => n.carriesNodeAddress).map(n => n.name));
+      // Marked, and there: under Cilium a node is marked while the bridge
+      // still waits (Pending) to take the address.
+      const carries = new Set(
+        statusNodes
+          .filter(n => n.carriesNodeAddress && (n.phase === 'Ready' || n.phase === 'Adopted'))
+          .map(n => n.name)
+      );
       const onNodes = new Set(statusNodes.filter(n => n.phase !== 'Skipped').map(n => n.name));
       for (const inv of inventory) {
         if (bridgeCarriesAddress(inv, name)) {

@@ -415,6 +415,25 @@ describe('bridge rows', () => {
     expect(rows[0].view.state).toBe('adopted');
   });
 
+  it('does not say a bridge carries the main address while it waits for Cilium to take it', () => {
+    // Under Cilium the operator marks the node carriesNodeAddress while the
+    // bridge is still Pending there: the address has not moved yet.
+    const lab = networkLab();
+    const data = lab.bridges.find(b => b.metadata.name === 'br-data')!;
+    data.status!.nodes = [
+      {
+        name: 'node-1',
+        phase: 'Pending',
+        carriesNodeAddress: true,
+        message:
+          'waits for Cilium: kube-system/cilium-config does not name the bridge among its devices yet',
+      },
+      { name: 'node-2', phase: 'Ready', carriesNodeAddress: true },
+    ];
+    const rows = bridgeRows([data], [], []);
+    expect(rows[0].carriesNodeAddress).toEqual(['node-2']);
+  });
+
   it('writes the bond of an adopted bridge as it writes a described one', () => {
     const lab = networkLab();
     const rows = bridgeRows([], [], buildInventory(lab.nodeConfigs, [], lab.nodes));
