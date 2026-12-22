@@ -11,14 +11,6 @@
  */
 
 import {
-  bondNameOf,
-  DEFAULT_BOND_MODE,
-  effectiveUplink,
-  nicsText,
-  NodeInventory,
-  uplinkText,
-} from './network';
-import {
   BridgeForm,
   bridgeSpecOf,
   commonNics,
@@ -32,7 +24,15 @@ import {
   nodeUplinkIssues,
   sameNics,
   UplinkMode,
-} from './networkForms';
+} from './bridgeForm';
+import {
+  bondNameOf,
+  DEFAULT_BOND_MODE,
+  effectiveUplink,
+  nicsText,
+  NodeInventory,
+  uplinkText,
+} from './network';
 import { NetworkBridgeObject } from './networkTypes';
 import { natural, NodeInfo } from './nodeSelection';
 

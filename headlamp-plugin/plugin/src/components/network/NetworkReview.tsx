@@ -39,17 +39,14 @@ import { sendNetworkChange, SentChange, StoredObject } from '../../api/networkAp
 import { ChangeItem } from '../../model/changes';
 import { ClassifiedError, classifyError } from '../../model/errors';
 import {
-  BridgeNodeStep,
   buildNetworkPatch,
-  CILIUM_DEVICE_LINE,
   CONFIRM_TIMEOUTS,
   ConfirmTimeout,
   DEFAULT_CONFIRM_TIMEOUT,
   isConfirmTimeout,
   newNetworkObject,
-  PROTECTIONS,
-  Risk,
-} from '../../model/networkForms';
+} from '../../model/networkConfirm';
+import { BridgeNodeStep, CILIUM_DEVICE_LINE, PROTECTIONS, Risk } from '../../model/networkRisk';
 import { NETWORK_API_VERSION, NETWORK_KIND, NetworkResource } from '../../model/networkTypes';
 import { Issue } from '../../model/validation';
 import { ChangeList } from '../review/ReviewDialog';

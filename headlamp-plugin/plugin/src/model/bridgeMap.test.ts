@@ -4,10 +4,10 @@
  * ports, boxes and wires go.
  */
 
+import { bridgeFormOf, newBridgeForm, setNoUplink, setPerNode, toggleNic } from './bridgeForm';
 import { bridgeMapRows, filterMapRows, foldableRows, MAP_LAYOUT, mapRowLayout } from './bridgeMap';
 import { networkLab, networkSingleNode } from './fixtures';
 import { buildInventory, INTERFACE_NAME_MAX } from './network';
-import { bridgeFormOf, newBridgeForm, setNoUplink, setPerNode, toggleNic } from './networkForms';
 import { nodeInfosOf } from './nodeSelection';
 
 const lab = () => {

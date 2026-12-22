@@ -34,22 +34,22 @@ import {
 } from '@mui/material';
 import React from 'react';
 import { useHistory } from 'react-router-dom';
-import { attachmentNames, bridgeRows, nodesOfBridge } from '../../model/network';
 import {
   autoFillAddresses,
-  describeNetworkChange,
   NETWORK_PRESETS,
   NetworkForm,
   networkFormOf,
   NetworkPreset,
-  networkRisk,
   networkSpecOf,
   NodeAccessMode,
   podSnippet,
   presetForm,
   validateNetworkForm,
   vmSnippet,
-} from '../../model/networkForms';
+} from '../../model/clusterNetworkForm';
+import { attachmentNames, bridgeRows, nodesOfBridge } from '../../model/network';
+import { describeNetworkChange } from '../../model/networkChanges';
+import { networkRisk } from '../../model/networkRisk';
 import { ClusterNetworkObject, KNOWN_ROLES } from '../../model/networkTypes';
 import { natural } from '../../model/nodeSelection';
 import { hasErrors } from '../../model/validation';

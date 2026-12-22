@@ -19,7 +19,7 @@ import { useSnackbar } from 'notistack';
 import React from 'react';
 import { deleteNetworkObject } from '../../api/networkApi';
 import { classifyError } from '../../model/errors';
-import { Risk } from '../../model/networkForms';
+import { Risk } from '../../model/networkRisk';
 import { NetworkResource } from '../../model/networkTypes';
 
 export interface DeleteRequest {

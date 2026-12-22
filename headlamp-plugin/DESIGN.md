@@ -1594,10 +1594,16 @@ plugin/
                                     what the cluster supports
     networkTopology.ts              elements and edges of a node, highlight
                                     paths, equal layouts, box and line layout
-    networkForms.ts                 bridge and network forms, validation, auto-fill
-                                    of addresses, risk, the plan node by node, the
-                                    patch with the confirm timeout, confirm and
-                                    undo, review texts
+    networkFields.ts                what both forms share: names, numbers, MTU
+    bridgeForm.ts                   the bridge form, its spec, NIC choices,
+                                    validation node by node
+    clusterNetworkForm.ts           the network form, presets, its spec, auto-fill
+                                    of addresses, snippets
+    networkRisk.ts                  risk of a change, address moves, the API
+                                    address line, the plan node by node
+    networkConfirm.ts               confirm timeouts, the patch with them,
+                                    Keep the change, Undo now
+    networkChanges.ts               the review's change lists
     nodeSelection.ts                node selectors (LabelSelector): matching, the
                                     All / Chosen / By label target of a form, the
                                     selector it writes, labels as text

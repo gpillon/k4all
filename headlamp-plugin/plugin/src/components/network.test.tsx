@@ -21,13 +21,8 @@ import {
   nodeNetworkState,
   releaseManifestV270,
 } from '../model/fixtures';
-import {
-  buildNetworkPatch,
-  CILIUM_DEVICE_LINE,
-  newNetworkObject,
-  RISK_LINE,
-  SAFE_LINE,
-} from '../model/networkForms';
+import { buildNetworkPatch, newNetworkObject } from '../model/networkConfirm';
+import { CILIUM_DEVICE_LINE, RISK_LINE, SAFE_LINE } from '../model/networkRisk';
 import {
   CONFIRM_TIMEOUT_ANNOTATION,
   NETWORK_API_VERSION,

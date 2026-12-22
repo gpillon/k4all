@@ -5,6 +5,7 @@
  */
 
 import { networkLab, networkSingleNode } from './fixtures';
+import { buildNetworkPatch } from './networkConfirm';
 import {
   describeFirewallChange,
   FIREWALL_PRESETS,
@@ -21,7 +22,6 @@ import {
   validateFirewallForm,
   withSourceMode,
 } from './networkFirewall';
-import { buildNetworkPatch } from './networkForms';
 import { nodeInfosOf } from './nodeSelection';
 import { applyOps } from './patch';
 import { hasErrors } from './validation';

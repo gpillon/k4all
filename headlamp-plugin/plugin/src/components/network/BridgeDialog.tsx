@@ -11,7 +11,7 @@
  *            different per node
  *
  * The form, its spec, the rows of the map and the checks are the model's
- * (networkForms.ts, bridgeMap.ts, nodeSelection.ts); this file only draws
+ * (bridgeForm.ts, bridgeMap.ts, nodeSelection.ts); this file only draws
  * them and passes clicks back.
  */
 
@@ -38,29 +38,26 @@ import {
 } from '@mui/material';
 import React from 'react';
 import { useHistory } from 'react-router-dom';
-import { bridgeMapRows } from '../../model/bridgeMap';
-import { BOND_MODE_HELP } from '../../model/network';
 import {
   anyFreeNic,
   bondModesOf,
-  BRIDGE_NAME_MAX,
   BridgeForm,
   bridgeFormOf,
-  bridgeNodePlan,
-  bridgeRisk,
   bridgeSpecOf,
   copyNicsToAll,
-  describeBridgeChange,
   newBridgeForm,
-  RISK_LINE,
   setNoUplink,
   setPerNode,
   toggleChosenNode,
   toggleNic,
   UplinkMode,
   validateBridgeForm,
-  vipLine,
-} from '../../model/networkForms';
+} from '../../model/bridgeForm';
+import { bridgeMapRows } from '../../model/bridgeMap';
+import { BOND_MODE_HELP } from '../../model/network';
+import { describeBridgeChange } from '../../model/networkChanges';
+import { BRIDGE_NAME_MAX } from '../../model/networkFields';
+import { bridgeNodePlan, bridgeRisk, RISK_LINE, vipLine } from '../../model/networkRisk';
 import { BOND_MODES, NetworkBridgeObject } from '../../model/networkTypes';
 import { hasErrors } from '../../model/validation';
 import { clusterURL } from '../common/nav';

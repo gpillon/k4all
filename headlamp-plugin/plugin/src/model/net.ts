@@ -134,3 +134,63 @@ export function sameIP(a: string, b: string): boolean {
   const pb = parseIP(b);
   return !!pa && !!pb && pa.length === pb.length && pa.every((byte, i) => byte === pb[i]);
 }
+
+export function bytesToIP(bytes: IPBytes): string {
+  if (bytes.length === 4) {
+    return bytes.join('.');
+  }
+  const groups: string[] = [];
+  for (let i = 0; i < 16; i += 2) {
+    groups.push(((bytes[i] << 8) | bytes[i + 1]).toString(16));
+  }
+  // Compress the longest run of zero groups, as addresses are usually written.
+  let best = -1;
+  let bestLen = 0;
+  for (let i = 0; i < 8; ) {
+    if (groups[i] !== '0') {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < 8 && groups[j] === '0') {
+      j++;
+    }
+    if (j - i > bestLen) {
+      best = i;
+      bestLen = j - i;
+    }
+    i = j;
+  }
+  if (bestLen < 2) {
+    return groups.join(':');
+  }
+  return `${groups.slice(0, best).join(':')}::${groups.slice(best + bestLen).join(':')}`;
+}
+
+export function addTo(bytes: IPBytes, n: number): IPBytes | null {
+  const out = [...bytes];
+  let carry = n;
+  for (let i = out.length - 1; i >= 0 && carry > 0; i--) {
+    const sum = out[i] + carry;
+    out[i] = sum & 0xff;
+    carry = sum >> 8;
+  }
+  return carry > 0 ? null : out;
+}
+
+export function isNetworkOrBroadcast(cidr: CIDR, ip: IPBytes): boolean {
+  if (ip.length !== 4 || cidr.prefix >= 31) {
+    return false;
+  }
+  let allZero = true;
+  let allOne = true;
+  for (let bit = cidr.prefix; bit < 32; bit++) {
+    const set = (ip[bit >> 3] >> (7 - (bit & 7))) & 1;
+    if (set) {
+      allZero = false;
+    } else {
+      allOne = false;
+    }
+  }
+  return allZero || allOne;
+}

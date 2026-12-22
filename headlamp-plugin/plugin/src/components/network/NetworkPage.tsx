@@ -25,7 +25,7 @@ import {
 import React from 'react';
 import { useHistory, useLocation } from 'react-router-dom';
 import { bridgeRows, pendingChanges } from '../../model/network';
-import { bridgeRisk, networkRisk, vipLine } from '../../model/networkForms';
+import { bridgeRisk, networkRisk, vipLine } from '../../model/networkRisk';
 import { isTestDone } from '../../model/networkTests';
 import { whereText } from '../../model/nodeSelection';
 import { LiveStatusBar } from '../common/live';

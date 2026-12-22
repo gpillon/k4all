@@ -5,52 +5,56 @@
  * the snippets.
  */
 
-import { networkLab, networkSingleNode, nodeNetworkState } from './fixtures';
-import { buildInventory, inventoryFromNodeNetworkState, NodeInventory } from './network';
 import {
   anyFreeNic,
-  autoFillAddresses,
   bridgeFormOf,
-  bridgeNameError,
-  bridgeNodePlan,
-  bridgeRisk,
   bridgeSpecOf,
-  buildNetworkPatch,
   commonFreeNics,
-  CONFIRM_TIMEOUTS,
-  confirmPatch,
   copyNicsToAll,
-  DEFAULT_CONFIRM_TIMEOUT,
-  describeBridgeChange,
-  describeNetworkChange,
-  isConfirmTimeout,
-  networkFormOf,
-  networkNameError,
-  networkRisk,
-  networkSpecOf,
   newBridgeForm,
-  newNetworkObject,
   nicChoices,
   NicUse,
   nicUseSentence,
   nicUseText,
   nodeUplinkIssues,
-  podSnippet,
-  presetForm,
-  RISK_LINE,
-  SAFE_LINE,
   setNoUplink,
   setPerNode,
-  timeoutOps,
   toggleChosenNode,
   toggleNic,
-  undoPlan,
-  UNKNOWN_NICS_LINE,
   validateBridgeForm,
+} from './bridgeForm';
+import {
+  autoFillAddresses,
+  networkFormOf,
+  networkSpecOf,
+  podSnippet,
+  presetForm,
   validateNetworkForm,
-  vipLine,
   vmSnippet,
-} from './networkForms';
+} from './clusterNetworkForm';
+import { networkLab, networkSingleNode, nodeNetworkState } from './fixtures';
+import { buildInventory, inventoryFromNodeNetworkState, NodeInventory } from './network';
+import { describeBridgeChange, describeNetworkChange } from './networkChanges';
+import {
+  buildNetworkPatch,
+  CONFIRM_TIMEOUTS,
+  confirmPatch,
+  DEFAULT_CONFIRM_TIMEOUT,
+  isConfirmTimeout,
+  newNetworkObject,
+  timeoutOps,
+  undoPlan,
+} from './networkConfirm';
+import { bridgeNameError, networkNameError } from './networkFields';
+import {
+  bridgeNodePlan,
+  bridgeRisk,
+  networkRisk,
+  RISK_LINE,
+  SAFE_LINE,
+  UNKNOWN_NICS_LINE,
+  vipLine,
+} from './networkRisk';
 import { BridgeBond, BridgeUplink, LabelSelector, NetworkBridgeSpec } from './networkTypes';
 import { nodeInfosOf } from './nodeSelection';
 import { applyOps } from './patch';

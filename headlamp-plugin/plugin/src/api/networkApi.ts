@@ -13,7 +13,12 @@
 import { ApiProxy } from '@kinvolk/headlamp-plugin/lib';
 import React from 'react';
 import { classifyError } from '../model/errors';
-import { buildNetworkPatch, confirmPatch, newNetworkObject, undoPlan } from '../model/networkForms';
+import {
+  buildNetworkPatch,
+  confirmPatch,
+  newNetworkObject,
+  undoPlan,
+} from '../model/networkConfirm';
 import {
   AttachmentDefinitionObject,
   ClusterNetworkObject,
