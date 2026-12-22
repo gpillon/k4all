@@ -146,7 +146,7 @@ export function buildNodeTopology(
     elements.push({
       id,
       kind: 'use',
-      name: opts.management ? 'Main address' : 'Node interface',
+      name: opts.management ? 'Main address' : 'Node address',
       detail: address,
       view: phaseViewOf('up'),
       use: 'node',

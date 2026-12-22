@@ -51,6 +51,21 @@ describe('one node with one NIC', () => {
     expect(t.worst).toBe('up');
   });
 
+  it('calls an address on another NIC a node address, as the glossary does', () => {
+    const inv = buildInventory(single.nodeConfigs, [], single.nodes)[0];
+    const second = {
+      ...inv,
+      interfaces: [
+        ...inv.interfaces,
+        { name: 'ens19', type: 'ethernet', state: 'up', addresses: ['10.0.9.5/24'] },
+      ],
+    };
+    expect(el(buildNodeTopology(second, [], []), 'use:nic:ens19')).toMatchObject({
+      name: 'Node address',
+      detail: '10.0.9.5/24',
+    });
+  });
+
   it('lays it out on one row', () => {
     const layout = layoutNode(t);
     expect(layout.boxes['nic:ens18'].y).toBe(layout.boxes['use:nic:ens18'].y);
