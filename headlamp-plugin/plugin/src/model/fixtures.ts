@@ -1460,7 +1460,7 @@ function labInterfaces(n: number, opts: { eno4Up?: boolean } = {}): NodeInterfac
 }
 
 /**
- * Three nodes with four NICs each: eno1 under the management bridge br-mgmt
+ * Three nodes with four NICs each: eno1 under br-mgmt, the bridge of the main interface
  * (it carries the node's main address), eno2 + eno3 bonded (LACP) under
  * br-data, eno4 free (no link on node-3). On br-data: storage (VLAN 20,
  * node addresses), workloads (VLAN 30, a workload network that VMs and pods

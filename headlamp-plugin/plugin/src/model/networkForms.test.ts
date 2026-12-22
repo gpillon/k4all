@@ -1031,7 +1031,7 @@ describe('risk', () => {
     ).toEqual([]);
   });
 
-  it('is there for a per-node uplink on a management NIC', () => {
+  it('is there for a per-node uplink on the main interface', () => {
     const l = lab();
     const risk = bridgeRisk(
       null,

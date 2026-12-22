@@ -193,10 +193,12 @@ beforeEach(() => {
 });
 
 describe('topology', () => {
-  it('draws one node with one NIC: the NIC is the management interface, nothing to keep', () => {
+  it('draws one node with one NIC: the NIC is the main interface, nothing to keep', () => {
     show(pageData(networkSingleNode()));
     const nic = screen.getByRole('button', { name: /^NIC ens18 on k4all-1/ });
-    expect(nic.getAttribute('aria-label')).toMatch(/management/);
+    expect(nic.getAttribute('aria-label')).toMatch(
+      /the main interface: the node reaches the cluster through it/
+    );
     expect(screen.queryByText(/keep this change/)).toBeNull();
     expect(screen.getByText(/There is no bridge yet/)).toBeTruthy();
     // One node: no filter, no collapse-all.

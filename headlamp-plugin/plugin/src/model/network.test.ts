@@ -51,7 +51,7 @@ describe('inventory', () => {
     expect(single.interfaces.filter(i => isFreeNic(single, i))).toEqual([]);
   });
 
-  it('follows the management path down to the NIC under the bridge', () => {
+  it('follows the main interface down to the NIC under the bridge', () => {
     const lab = networkLab();
     const inv = buildInventory(lab.nodeConfigs, [], lab.nodes)[0];
     expect(carriesManagement(inv, 'eno1')).toBe(true);

@@ -981,7 +981,7 @@ its number. Without the kinds the page still shows the topology and the
 interfaces, read only, from nmstate's `NodeNetworkState`
 (`nmstate.io/v1beta1`), with the interfaces the CNI makes for pods left
 out (`cali*`, `vxlan.calico`, `tunl0`, `cilium_*`, `lxc*`, and veths); the
-management interface is then the one with the node's InternalIP. Without
+main interface is then the one with the node's InternalIP. Without
 nmstate it says that nothing reports the interfaces. The same fallback
 fills in a node whose NodeConfig has no `status.network` yet.
 
@@ -1719,7 +1719,7 @@ see DISTRIBUTION.md) with the real ClusterUpgrade controller.
 
 The Network page (0.6.0) adds model tests for the inventory from NodeConfig
 and from NodeNetworkState (Calico's and Cilium's interfaces left out, the
-management mark), phases, rollout and pending confirmations, the topology
+main-interface mark), phases, rollout and pending confirmations, the topology
 (elements, edges, highlight, equal layouts, layout of one node × one NIC
 and of the lab), the forms and their validation, address auto-fill, risk,
 the patch with the confirm timeout, confirm and undo, tests and their

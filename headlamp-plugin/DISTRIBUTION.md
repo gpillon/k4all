@@ -118,7 +118,7 @@ it says what is missing and shows the topology read only.
   Settings), for the kinds NetworkBridge, ClusterNetwork, NetworkTest and
   FirewallRule:
   - **Topology**: every node from its NICs to the workloads (NIC → bond →
-    bridge → network → who uses it), the management interface marked, free
+    bridge → network → who uses it), the main interface marked MGMT, free
     NICs offered for a bridge, state by colour, icon and word, a details
     panel, filter and compact mode for many nodes.
   - **Networks** and **Bridges**: tables with create, edit and delete.

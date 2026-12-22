@@ -77,7 +77,7 @@ export function elementLabel(node: string, e: TopoElement): string {
   return [
     `${KIND_LABEL[e.kind]} ${e.name} on ${node}`,
     e.view.label,
-    e.management ? 'management: the node reaches the cluster through it' : '',
+    e.management ? 'the main interface: the node reaches the cluster through it' : '',
     e.detail,
   ]
     .filter(Boolean)
@@ -362,7 +362,7 @@ export function ElementDetails(props: {
           <Chip
             size="small"
             color="primary"
-            label="Management"
+            label="Main interface"
             icon={<Icon icon="mdi:shield-check-outline" />}
           />
         )}
