@@ -313,6 +313,7 @@ function RowHeader(props: {
   perNode: boolean;
   onInclude: () => void;
   onCopy: () => void;
+  onNoUplink: (noUplink: boolean) => void;
 }) {
   const { row } = props;
   const problem = row.issues.find(i => i.severity === 'error') ?? row.issues[0];
@@ -344,16 +345,36 @@ function RowHeader(props: {
           />
         )}
         {props.perNode && row.included && row.editable && (
-          <Tooltip title="Use these NICs on every node">
-            <IconButton
-              size="small"
-              onClick={props.onCopy}
-              aria-label={`Use the NICs of ${row.node} on every node`}
-              sx={{ ml: 'auto !important' }}
+          <Stack direction="row" sx={{ ml: 'auto !important' }}>
+            <Tooltip
+              title={
+                row.noUplink
+                  ? 'No uplink on this node. Click to give it the NICs picked for the others.'
+                  : 'No uplink on this node: the bridge stays inside it.'
+              }
             >
-              <Icon icon="mdi:content-copy" width={16} height={16} />
-            </IconButton>
-          </Tooltip>
+              <IconButton
+                size="small"
+                onClick={() => props.onNoUplink(!row.noUplink)}
+                aria-label={`No uplink on ${row.node}`}
+                aria-pressed={row.noUplink}
+                color={row.noUplink ? 'primary' : 'default'}
+              >
+                <Icon icon="mdi:link-variant-off" width={16} height={16} />
+              </IconButton>
+            </Tooltip>
+            {!row.noUplink && (
+              <Tooltip title="Use these NICs on every node">
+                <IconButton
+                  size="small"
+                  onClick={props.onCopy}
+                  aria-label={`Use the NICs of ${row.node} on every node`}
+                >
+                  <Icon icon="mdi:content-copy" width={16} height={16} />
+                </IconButton>
+              </Tooltip>
+            )}
+          </Stack>
         )}
       </Stack>
       <Typography
@@ -396,6 +417,7 @@ export function BridgeMap(props: {
   onToggleNic: (node: string, nic: string) => void;
   onToggleNode: (node: string) => void;
   onCopy: (node: string) => void;
+  onNoUplink: (node: string, noUplink: boolean) => void;
 }) {
   const { rows } = props;
   const theme = useTheme();
@@ -515,6 +537,7 @@ export function BridgeMap(props: {
               perNode={props.perNode}
               onInclude={() => props.onToggleNode(row.node)}
               onCopy={() => props.onCopy(row.node)}
+              onNoUplink={noUplink => props.onNoUplink(row.node, noUplink)}
             />
             {row.included && folded.has(row.node) ? (
               <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0 }}>
@@ -533,7 +556,9 @@ export function BridgeMap(props: {
               row.included &&
               (row.ports.length === 0 && row.mode === 'interfaces' ? (
                 <Typography variant="body2" color="text.secondary" sx={{ pt: 0.5 }}>
-                  No NICs reported: the node takes the NICs picked for the others.
+                  {row.noUplink
+                    ? 'No NICs reported: the node gets the bridge with no uplink.'
+                    : 'No NICs reported: the node takes the NICs picked for the others.'}
                 </Typography>
               ) : (
                 <Box sx={{ minWidth: 0, flex: 1 }}>

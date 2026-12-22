@@ -36,12 +36,13 @@ import {
   presetForm,
   RISK_LINE,
   SAFE_LINE,
-  UNKNOWN_NICS_LINE,
+  setNoUplink,
   setPerNode,
   timeoutOps,
   toggleChosenNode,
   toggleNic,
   undoPlan,
+  UNKNOWN_NICS_LINE,
   validateBridgeForm,
   validateNetworkForm,
   vmSnippet,
@@ -231,7 +232,7 @@ describe('the bridge form', () => {
     });
   });
 
-  it('takes the NICs most nodes have as the common uplink, and writes none as no uplink', () => {
+  it('takes the NICs most nodes have as the common uplink, and writes "No uplink" as none', () => {
     const { infos } = lab();
     const spec = bridgeSpecOf(
       {
@@ -239,7 +240,8 @@ describe('the bridge form', () => {
         uplinkMode: 'interfaces',
         interfaces: ['eno9'],
         perNode: true,
-        nodeInterfaces: { 'node-1': ['eno5'], 'node-2': ['eno5'], 'node-3': [] },
+        nodeInterfaces: { 'node-1': ['eno5'], 'node-2': ['eno5'] },
+        noUplinkNodes: ['node-3'],
       },
       undefined,
       infos
@@ -248,6 +250,27 @@ describe('the bridge form', () => {
       uplink: { interfaces: ['eno5'] },
       nodes: [{ name: 'node-3', uplink: {} }],
     });
+  });
+
+  it('writes nothing for a node it knows nothing about', () => {
+    const l = lab();
+    // node-4 has not reported its NICs.
+    const infos = nodeInfosOf(l.nodes, ['node-4']);
+    const ctx = { inventory: l.inventory, nodes: infos };
+    const form = setPerNode(
+      { ...newBridgeForm(l.inventory), uplinkMode: 'interfaces', interfaces: ['eno4'] },
+      true,
+      ctx
+    );
+    expect(bridgeSpecOf(form, undefined, infos)).toEqual({ uplink: { interfaces: ['eno4'] } });
+    // The others all move to eno5: node-4 still takes the common NICs, and gets no entry.
+    const moved = ['node-1', 'node-2', 'node-3'].reduce(
+      (f, n) => toggleNic(toggleNic(f, n, 'eno4'), n, 'eno5'),
+      form
+    );
+    const spec = bridgeSpecOf(moved, undefined, infos);
+    expect(spec.uplink).toEqual({ interfaces: ['eno4'] });
+    expect(spec.nodes!.map(n => n.name)).toEqual(['node-1', 'node-2', 'node-3']);
   });
 
   it('writes the chosen nodes by hostname, and leaves the others alone', () => {
@@ -374,24 +397,43 @@ describe('the bridge form', () => {
     let form = toggleNic({ ...newBridgeForm(l.inventory), name: 'br-x' }, 'node-1', 'eno4');
     expect(form.interfaces).toEqual(['eno4']);
     form = setPerNode(form, true, ctx);
-    expect(form.nodeInterfaces).toEqual({
-      'node-1': ['eno4'],
-      'node-2': ['eno4'],
-      'node-3': ['eno4'],
-    });
+    // No node has NICs of its own until it is given some: each takes the common ones.
+    expect(form.nodeInterfaces).toEqual({});
+    expect(bridgeSpecOf(form, undefined, l.infos)).toEqual({ uplink: { interfaces: ['eno4'] } });
     form = toggleNic(form, 'node-3', 'eno4');
     expect(form.nodeInterfaces['node-3']).toEqual([]);
-    expect(bridgeSpecOf(form, undefined, l.infos)).toEqual({
+    // No NIC left is not "no uplink": the form says so, and writes nothing for it.
+    expect(bridgeSpecOf(form, undefined, l.infos)).toEqual({ uplink: { interfaces: ['eno4'] } });
+    expect(messages(validateBridgeForm(form, { ...ctx, existing: [] }))).toEqual([
+      'node-3: no NIC picked: pick its NICs, or choose "No uplink" for it.',
+    ]);
+    // "No uplink" is a choice of its own, and an edit reads it back.
+    form = setNoUplink(form, 'node-3', true);
+    const noUplink = bridgeSpecOf(form, undefined, l.infos);
+    expect(noUplink).toEqual({
       uplink: { interfaces: ['eno4'] },
       nodes: [{ name: 'node-3', uplink: {} }],
     });
-    expect(messages(validateBridgeForm(form, { ...ctx, existing: [] }))).toEqual([
-      'node-3 gets the bridge with no uplink: pick its NICs, or take it out of the bridge.',
-    ]);
+    expect(messages(validateBridgeForm(form, { ...ctx, existing: [] }))).toEqual([]);
+    expect(bridgeFormOf({ metadata: { name: 'br-x' }, spec: noUplink }, l.infos)).toMatchObject({
+      perNode: true,
+      nodeInterfaces: {},
+      noUplinkNodes: ['node-3'],
+    });
+    // Picking a NIC there gives it an uplink again; so does taking the choice back.
+    expect(toggleNic(form, 'node-3', 'eno4')).toMatchObject({
+      noUplinkNodes: [],
+      nodeInterfaces: { 'node-3': ['eno4'] },
+    });
+    expect(bridgeSpecOf(setNoUplink(form, 'node-3', false), undefined, l.infos)).toEqual({
+      uplink: { interfaces: ['eno4'] },
+    });
     // Copy one node's NICs to every node, then back to the same NICs everywhere.
-    form = copyNicsToAll(form, 'node-3', l.infos);
-    expect(Object.values(form.nodeInterfaces)).toEqual([[], [], []]);
-    form = copyNicsToAll(toggleNic(form, 'node-2', 'eno4'), 'node-2', l.infos);
+    form = copyNicsToAll(form, 'node-2', l.infos);
+    expect(form).toMatchObject({
+      nodeInterfaces: { 'node-1': ['eno4'], 'node-2': ['eno4'], 'node-3': ['eno4'] },
+      noUplinkNodes: [],
+    });
     expect(setPerNode(form, false, ctx)).toMatchObject({ perNode: false, interfaces: ['eno4'] });
     // Chosen nodes: a node goes in and out.
     const chosen = toggleChosenNode(

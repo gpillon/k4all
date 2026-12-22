@@ -7,7 +7,7 @@
 import { bridgeMapRows, filterMapRows, foldableRows, MAP_LAYOUT, mapRowLayout } from './bridgeMap';
 import { networkLab, networkSingleNode } from './fixtures';
 import { buildInventory } from './network';
-import { bridgeFormOf, newBridgeForm, setPerNode, toggleNic } from './networkForms';
+import { bridgeFormOf, newBridgeForm, setNoUplink, setPerNode, toggleNic } from './networkForms';
 import { nodeInfosOf } from './nodeSelection';
 
 const lab = () => {
@@ -98,6 +98,9 @@ describe('rows', () => {
     const rows = bridgeMapRows(form, l.ctx);
     expect(rows.map(r => r.own)).toEqual([false, false, true]);
     expect(rows[2].uplink).toBe('no NIC picked');
+    expect(rows[2].noUplink).toBe(false);
+    const none = bridgeMapRows(setNoUplink(form, 'node-3', true), l.ctx)[2];
+    expect(none).toMatchObject({ noUplink: true, uplink: 'no uplink', own: true, issues: [] });
     const kept = bridgeFormOf(
       {
         metadata: { name: 'br-x' },

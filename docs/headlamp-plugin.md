@@ -498,8 +498,11 @@ in the topology.
      is marked in red: set the NICs per node, or take it out of the
      bridge.
    - **Different per node**: a click changes that node only, and each row
-     can copy its NICs to every node. Only the nodes that differ are
-     written in the bridge.
+     can copy its NICs to every node. A node keeps the NICs of the others
+     until you change its own. To give a node the bridge with no uplink,
+     use **No uplink on this node** on its row (a node whose NICs you all
+     untick is marked in red until you pick some or choose that). Only the
+     nodes that differ are written in the bridge.
    - With many nodes, filter by name or show only the nodes with a
      problem. **Compact** folds the nodes that have the same NICs as the
      others and nothing wrong to one line; **Show NICs** opens one.

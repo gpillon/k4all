@@ -124,8 +124,17 @@ export interface BridgeForm {
   bondModeSet: boolean;
   /** Different NICs per node. */
   perNode: boolean;
-  /** With perNode: each node's own NICs. A node without an entry takes interfaces. */
+  /**
+   * With perNode: each node's own NICs. A node without an entry, or one the
+   * form knows nothing about, takes the common ones and gets no entry in the
+   * spec. An empty list is "no NIC picked yet", not "no uplink".
+   */
   nodeInterfaces: Record<string, string[]>;
+  /**
+   * With perNode: the nodes chosen to get the bridge with no uplink
+   * (an entry with an empty uplink in the spec).
+   */
+  noUplinkNodes: string[];
   /**
    * Per-node uplinks the form does not edit (the node's main interface on
    * one node, or any per-node uplink of a bridge whose common uplink is not
@@ -303,6 +312,7 @@ export function newBridgeForm(inventory: NodeInventory[], nic?: string): BridgeF
     bondModeSet: false,
     perNode: !nic && free && common.length === 0 && inventory.length > 1,
     nodeInterfaces: {},
+    noUplinkNodes: [],
     keptNodes: [],
     mtu: '',
   };
@@ -327,8 +337,13 @@ export function bridgeFormOf(bridge: NetworkBridgeObject, nodes: NodeInfo[] = []
   // other per-node uplink is kept as it is.
   const editable = (n: BridgeNodeUplink) => uplinkMode === 'interfaces' && !n.uplink.defaultRoute;
   const nodeInterfaces: Record<string, string[]> = {};
+  const noUplinkNodes: string[] = [];
   for (const n of (spec.nodes ?? []).filter(editable)) {
-    nodeInterfaces[n.name] = [...(n.uplink.interfaces ?? [])];
+    if ((n.uplink.interfaces ?? []).length > 0) {
+      nodeInterfaces[n.name] = [...n.uplink.interfaces!];
+    } else {
+      noUplinkNodes.push(n.name);
+    }
   }
   const firstBond = [uplink, ...(spec.nodes ?? []).map(n => n.uplink)].find(u => u?.bond?.mode);
   return {
@@ -339,8 +354,9 @@ export function bridgeFormOf(bridge: NetworkBridgeObject, nodes: NodeInfo[] = []
     interfaces: uplink?.defaultRoute ? [] : [...(uplink?.interfaces ?? [])],
     bondMode: firstBond?.bond?.mode || 'active-backup',
     bondModeSet: false,
-    perNode: Object.keys(nodeInterfaces).length > 0,
+    perNode: Object.keys(nodeInterfaces).length > 0 || noUplinkNodes.length > 0,
     nodeInterfaces,
+    noUplinkNodes,
     keptNodes: (spec.nodes ?? []).filter(n => !editable(n)).map(n => clone(n)),
     mtu: spec.mtu === undefined ? '' : String(spec.mtu),
   };
@@ -387,16 +403,30 @@ export function formNicsOn(form: BridgeForm, node: string): string[] {
   if (kept) {
     return kept.uplink.interfaces ?? [];
   }
+  if (form.perNode && form.noUplinkNodes.includes(node)) {
+    return [];
+  }
   if (form.perNode && Object.prototype.hasOwnProperty.call(form.nodeInterfaces, node)) {
     return form.nodeInterfaces[node];
   }
   return form.interfaces;
 }
 
+/** Per node, the node has an uplink of its own in the form: its own NICs, or "No uplink". */
+function hasOwnUplink(form: BridgeForm, node: string): boolean {
+  return (
+    form.perNode &&
+    (form.noUplinkNodes.includes(node) ||
+      Object.prototype.hasOwnProperty.call(form.nodeInterfaces, node))
+  );
+}
+
 /**
  * The common uplink of a per-node form: the NICs most selected nodes have,
  * so that spec.nodes lists as few nodes as it can. A tie keeps the bridge's
- * own common uplink, else the form's, else the first node's.
+ * own common uplink, else the form's, else the first node's. While a node
+ * has no uplink of its own it takes the form's common NICs, and they stay
+ * the common uplink: a node is never written with NICs it was not given.
  */
 export function commonNics(
   form: BridgeForm,
@@ -407,10 +437,11 @@ export function commonNics(
     return form.interfaces;
   }
   const kept = new Set(form.keptNodes.map(k => k.name));
-  const lists = selected.filter(n => !kept.has(n)).map(n => formNicsOn(form, n));
-  if (lists.length === 0) {
+  const own = selected.filter(n => !kept.has(n));
+  if (own.length === 0 || own.some(n => !hasOwnUplink(form, n))) {
     return form.interfaces;
   }
+  const lists = own.map(n => formNicsOn(form, n));
   const votes: { nics: string[]; count: number }[] = [];
   for (const nics of lists) {
     const vote = votes.find(v => sameNics(v.nics, nics));
@@ -463,7 +494,11 @@ export function bridgeSpecOf(
     }
     const baseEntry = (node: string) => base?.nodes?.find(n => n.name === node);
     if (form.perNode) {
-      const names = new Set([...Object.keys(form.nodeInterfaces), ...selected]);
+      const names = new Set([
+        ...Object.keys(form.nodeInterfaces),
+        ...form.noUplinkNodes,
+        ...selected,
+      ]);
       for (const node of names) {
         if (keptNames.has(node)) {
           continue;
@@ -476,16 +511,21 @@ export function bridgeSpecOf(
           }
           continue;
         }
+        if (!hasOwnUplink(form, node)) {
+          // It takes the common uplink.
+          continue;
+        }
         const nics = formNicsOn(form, node);
-        if (sameNics(nics, common)) {
+        const noUplink = form.noUplinkNodes.includes(node);
+        if ((nics.length === 0 && !noUplink) || sameNics(nics, common)) {
+          // No NIC picked yet is not "no uplink": the form says so, and writes nothing.
           continue;
         }
         entries.push({
           name: node,
-          uplink:
-            nics.length > 0
-              ? uplinkOf(nics, form, own && !own.uplink.defaultRoute ? own.uplink : base?.uplink)
-              : {},
+          uplink: noUplink
+            ? {}
+            : uplinkOf(nics, form, own && !own.uplink.defaultRoute ? own.uplink : base?.uplink),
         });
       }
     } else {
@@ -522,13 +562,25 @@ export function toggleNic(form: BridgeForm, node: string, nic: string): BridgeFo
   return {
     ...form,
     nodeInterfaces: { ...form.nodeInterfaces, [node]: flip(formNicsOn(form, node)) },
+    noUplinkNodes: form.noUplinkNodes.filter(n => n !== node),
   };
 }
 
 /**
- * Turn "different NICs per node" on or off. On: each selected node starts
- * from the common NICs it can take. Off: every node takes the NICs most
- * nodes have.
+ * Per node: give a node the bridge with no uplink, or take that back (the
+ * node then takes the common NICs).
+ */
+export function setNoUplink(form: BridgeForm, node: string, noUplink: boolean): BridgeForm {
+  const nodeInterfaces = { ...form.nodeInterfaces };
+  delete nodeInterfaces[node];
+  const others = form.noUplinkNodes.filter(n => n !== node);
+  return { ...form, nodeInterfaces, noUplinkNodes: noUplink ? [...others, node] : others };
+}
+
+/**
+ * Turn "different NICs per node" on or off. On: every node keeps the common
+ * NICs until it is given its own. Off: every node takes the NICs most nodes
+ * have.
  */
 export function setPerNode(
   form: BridgeForm,
@@ -538,34 +590,23 @@ export function setPerNode(
   if (perNode === form.perNode) {
     return form;
   }
-  const selected = formNodes(form, ctx.nodes);
   if (!perNode) {
+    const selected = formNodes(form, ctx.nodes);
     return { ...form, perNode: false, interfaces: [...commonNics(form, selected)] };
   }
-  const nodeInterfaces = { ...form.nodeInterfaces };
-  for (const node of selected) {
-    if (nodeInterfaces[node] !== undefined) {
-      continue;
-    }
-    const inv = ctx.inventory.find(i => i.node === node);
-    const choices = inv ? nicChoices(inv, ctx.editing) : [];
-    nodeInterfaces[node] = form.interfaces.filter(n =>
-      choices.some(c => c.name === n && !c.blocked)
-    );
-  }
-  return { ...form, perNode: true, nodeInterfaces };
+  return { ...form, perNode: true };
 }
 
 /** Give every selected node the NICs of one node. */
 export function copyNicsToAll(form: BridgeForm, from: string, nodes: NodeInfo[]): BridgeForm {
   const nics = formNicsOn(form, from);
   const nodeInterfaces = { ...form.nodeInterfaces };
-  for (const node of formNodes(form, nodes)) {
-    if (!form.keptNodes.some(k => k.name === node)) {
-      nodeInterfaces[node] = [...nics];
-    }
+  const given = formNodes(form, nodes).filter(n => !form.keptNodes.some(k => k.name === n));
+  for (const node of given) {
+    nodeInterfaces[node] = [...nics];
   }
-  return { ...form, interfaces: [...nics], nodeInterfaces };
+  const noUplinkNodes = form.noUplinkNodes.filter(n => !given.includes(n));
+  return { ...form, interfaces: [...nics], nodeInterfaces, noUplinkNodes };
 }
 
 /** Put a node in or out of a "Chosen nodes" selection. */
@@ -677,14 +718,21 @@ export function nodeUplinkIssues(
     return issues;
   }
   const nics = formNicsOn(form, node);
+  const noUplink = form.perNode && form.noUplinkNodes.includes(node);
+  if (hasOwnUplink(form, node) && nics.length === 0 && !noUplink) {
+    error(`${node}: no NIC picked: pick its NICs, or choose "No uplink" for it.`);
+    return issues;
+  }
   if (!inv) {
-    warn(`${node} has not reported its NICs yet.`);
+    if (!noUplink) {
+      warn(`${node} has not reported its NICs yet.`);
+    }
     return issues;
   }
   if (nics.length > 8) {
     error(`${node}: a bridge takes at most 8 NICs.`);
   }
-  if (opts.anyNics && nics.length === 0) {
+  if (opts.anyNics && nics.length === 0 && !noUplink) {
     warn(`${node} gets the bridge with no uplink: pick its NICs, or take it out of the bridge.`);
   }
   const choices = nicChoices(inv, opts.editing);

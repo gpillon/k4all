@@ -53,6 +53,7 @@ import {
   describeBridgeChange,
   newBridgeForm,
   RISK_LINE,
+  setNoUplink,
   setPerNode,
   toggleChosenNode,
   toggleNic,
@@ -278,6 +279,7 @@ export function BridgeDialog(props: {
                   onToggleNic={(node, nic) => setForm(toggleNic(form, node, nic))}
                   onToggleNode={node => setForm(toggleChosenNode(form, node))}
                   onCopy={node => setForm(copyNicsToAll(form, node, nodes))}
+                  onNoUplink={(node, noUplink) => setForm(setNoUplink(form, node, noUplink))}
                 />
               )}
               {form.uplinkMode === 'interfaces' && touched && (

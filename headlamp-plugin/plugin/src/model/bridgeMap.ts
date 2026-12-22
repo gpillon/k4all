@@ -73,6 +73,8 @@ export interface MapRow {
   kept?: string;
   /** Different NICs per node: this node's differ from the common ones. */
   own: boolean;
+  /** Different NICs per node: the node was chosen to get the bridge with no uplink. */
+  noUplink: boolean;
   issues: Issue[];
   worst: 'error' | 'warning' | 'ok';
 }
@@ -196,6 +198,7 @@ export function bridgeMapRows(
         : 'none'
       : form.uplinkMode;
     const editable = included && !kept && form.uplinkMode === 'interfaces';
+    const noUplink = editable && form.perNode && form.noUplinkNodes.includes(node);
     const picked = !included
       ? []
       : mode === 'defaultRoute'
@@ -226,7 +229,7 @@ export function bridgeMapRows(
     const uplink =
       mode === 'defaultRoute'
         ? `the node's main interface${picked.length ? ` (${picked.join(', ')})` : ''}`
-        : mode === 'none'
+        : mode === 'none' || noUplink
         ? 'no uplink'
         : picked.length === 0
         ? 'no NIC picked'
@@ -247,6 +250,7 @@ export function bridgeMapRows(
       uplink,
       kept: kept ? `${uplinkText(kept.uplink)}, set in the bridge's YAML` : undefined,
       own: form.perNode && !kept && included && !sameNics(picked, common),
+      noUplink,
       issues,
       worst,
     };

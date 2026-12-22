@@ -814,11 +814,16 @@ recommended path never involves it: a bridge on free NICs.
      wire. **Same NICs on every node** (default): a click picks the NIC of
      that name on every selected node; a node that lacks it gets a dashed
      ghost port and an error ("set the NICs per node, or take the node
-     out"). **Different per node**: a click changes that node only, each
-     row has "use these NICs on every node", and the spec gets
-     `spec.nodes[]` entries only for the nodes that differ from the NICs
-     most nodes have (an empty list is `uplink: {}`, no uplink there, a
-     warning). With more than six nodes: a filter, "only nodes with a
+     out"). **Different per node**: every node keeps the common NICs until
+     it is given its own; a click changes that node only, each row has
+     "use these NICs on every node" and **No uplink on this node**, and
+     the spec gets `spec.nodes[]` entries only for the nodes given an
+     uplink of their own that differs from the NICs most nodes have. A
+     node with no uplink of its own, or one that has not reported its
+     NICs, gets no entry; while one does, the common uplink stays the
+     form's. Only "No uplink" writes `uplink: {}`; a node whose NICs were
+     all unticked is an error ("pick its NICs, or choose No uplink"), never
+     an empty uplink. With more than six nodes: a filter, "only nodes with a
      problem", a scrolling list, and **Compact** (on): a node with the
      common NICs and nothing wrong folds to one line ("eno4 · like the
      others", **Show NICs**); the first node, and any node with a problem

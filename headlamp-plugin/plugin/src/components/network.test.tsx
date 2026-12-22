@@ -649,6 +649,14 @@ describe('bridges', () => {
     expect(
       dialog.getByRole('button', { name: /^eno4 on node-3/ }).getAttribute('aria-pressed')
     ).toBe('false');
+    // No NIC left on node-3 is not taken for "no uplink": the form asks.
+    expect(
+      dialog.getByText('no NIC picked: pick its NICs, or choose "No uplink" for it.')
+    ).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: 'No uplink on node-3' }));
+    expect(
+      dialog.getByRole('button', { name: 'No uplink on node-3' }).getAttribute('aria-pressed')
+    ).toBe('true');
     fireEvent.click(dialog.getByRole('button', { name: 'Review' }));
     await waitFor(() => expect(api.createNetworkObject).toHaveBeenCalled());
     expect(api.createNetworkObject.mock.calls[0][1].spec).toEqual({
