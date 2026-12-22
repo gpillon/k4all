@@ -29,6 +29,10 @@
 #   nodeImage  true: the node image carries a copy. The image build takes it
 #              from the release manifest, so there is no second place to edit
 #              (Traefik's image: the application version of the pinned chart).
+#   byHand     what a pull request with this update needs besides the pins, for
+#              an update that would fail the tests without it. The cluster
+#              track then leaves the entry's group to a human, and is red until
+#              somebody makes that pull request.
 #   final      a regular expression that the tag of a final version matches,
 #              for a project whose prereleases have ordinary numbers.
 #   variants   suffixes of the tags that must exist too, or the version does
@@ -116,6 +120,9 @@ components:
     releases: github:topolvm/topolvm
     tagPrefix: topolvm-chart-
     line: chart
+    byHand: >-
+      the image of the new chart in TOPOLVM_CHART_IMAGES of
+      bootc/tests/upgrade/test_image_contract.py
     pins: [topolvm.version]
     appPins: [ghcr.io/topolvm/topolvm-with-sidecar]
 
@@ -220,6 +227,9 @@ components:
   k4all-operator:
     source: github:gpillon/k4all-operator
     nodeImage: true
+    byHand: >-
+      a release in bootc/upgrade/releases.yaml that syncs the release manifest
+      and names the new operator in its notes
     pins: [k4all-operator.version, k4all-metadata.version]
 
   k4all-addon:

@@ -191,6 +191,7 @@ def _update(entry, candidates, pinned, pins, version, app_pins=()):
         "name": entry.name, "from": pins[0][1], "to": restyle(pins[0][1], version.key),
         "released": write_date(version.date), "notes": version.notes,
         "lab": entry.lab, "nodeImage": entry.node_image, "track": entry.track,
+        "byHand": entry.by_hand,
         "pins": [candidates.move(pin, text, version.key) for pin, text in pins] + app_moves,
     }
     if entry.line == "chart":

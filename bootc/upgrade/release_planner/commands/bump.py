@@ -18,8 +18,9 @@ bootc/upgrade/fetch-upstream.py wrote, and prints a JSON object:
     checked    [{name, version}]: the entries that were checked.
     notBumped  [{pin, version, why}]: the pins the policy never moves.
 
-An update is {name, from, to, released, notes, lab, nodeImage, track, pins}
-and, for a chart, app {from, to}. pins is every place to edit, [{pin, from,
+An update is {name, from, to, released, notes, lab, nodeImage, track, byHand,
+pins} and, for a chart, app {from, to}. byHand is what else the pull request
+needs, for an update that the cluster track leaves to a human, or null. pins is every place to edit, [{pin, from,
 to}], with digest {from, to} for an image pinned by digest.
 
 Rules: an update is out of line when it is a component minor or major, a

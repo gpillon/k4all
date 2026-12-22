@@ -18,6 +18,7 @@ on:
 permissions:
   contents: read
   issues: write
+  actions: read    # when the cluster track last ran
 
 concurrency:
   group: release-watch

@@ -105,7 +105,8 @@ def _check_values(facts, new):
     return [], ["the values schema takes k4all's values"]
 
 
-def _sections(plan, facts):
+def sections_of(plan, facts):
+    """[(title, red reasons, lines)], one for each change of ``plan``."""
     renders = {render["id"]: render for render in plan["renders"]}
     sections = []
     for change in plan["changes"]:
@@ -127,7 +128,7 @@ def run(args):
             return 1
         return 0
     with open(args.plan, encoding="utf-8") as fh:
-        sections = _sections(json.load(fh), args.facts)
+        sections = sections_of(json.load(fh), args.facts)
     print(verdict.markdown(sections))
     red = [reason for _, reasons, _ in sections for reason in reasons]
     for reason in red:

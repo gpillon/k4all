@@ -1,0 +1,536 @@
+"""The cluster track: release-planner.py cluster-due, cluster-bump and
+bot-pull-request, and bot-pull-request.sh, which applies the last one."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+
+import pytest
+import yaml
+
+from conftest import REPO
+from planner import UPGRADE, run
+from test_release_planner_bump import MANIFEST, OLD, POLICY, TODAY, YOUNG, Upstream
+
+RUN_URL = "https://github.com/gpillon/k4all/actions/runs/1"
+BOT_EMAIL = "369203270+k4all-release-bot[bot]@users.noreply.github.com"
+
+
+# --- which Mondays -------------------------------------------------------------
+@pytest.mark.parametrize("event, day, due", [
+    ("schedule", "2026-12-21", "true"),     # week 52
+    ("schedule", "2026-12-28", "false"),    # week 53
+    ("schedule", "2027-01-04", "false"),    # week 1
+    ("schedule", "2027-01-11", "true"),     # week 2
+    ("workflow_dispatch", "2026-12-28", "true"),
+    ("workflow_dispatch", "2026-12-30", "true"),
+])
+def test_it_works_in_even_iso_weeks_and_on_dispatch(event, day, due):
+    proc = run("cluster-due", "--event", event, "--today", day)
+    assert (proc.returncode, proc.stdout) == (0, due + "\n")
+
+
+# --- the bump ------------------------------------------------------------------
+class Track(Upstream):
+    """The fixture repository and its facts, as the workflow lays them out."""
+
+    def __init__(self, path):
+        super().__init__(path)
+        self.edit(MANIFEST, 'version: "0.46.0"\n', 'version: "0.46.0"\n'
+                  "      repo: https://example.org\n      chart: headlamp\n")
+        (path / "charts").mkdir()
+        self.last_run("2026-12-20T05:50:00Z")
+
+    def last_run(self, *times):
+        (self.path / "last-runs-watch.json").write_text(json.dumps({
+            "since": "2026-10-01T10:00:00+02:00",
+            "runs": [{"created_at": time, "event": "schedule", "conclusion": "success"}
+                     for time in times]}))
+
+    def command(self, mode, *args):
+        (self.path / "upstream.json").write_text(json.dumps({"sources": self.sources}))
+        return run("cluster-bump", mode, "--today", TODAY, "--facts", self.path,
+                   "--repo", self.repo, *args)
+
+    def candidate(self):
+        file = self.path / "candidate.yaml"
+        proc = self.command("candidate", "--manifest", file)
+        assert proc.returncode == 0, proc.stderr
+        return file
+
+    def decide(self):
+        """(bump.json, the new manifest or None, red reasons, the report)."""
+        plan = run("chart-pins", "plan", "--old", self.repo / MANIFEST, "--new", self.candidate())
+        assert plan.returncode == 0, plan.stderr
+        (self.path / "charts" / "plan.json").write_text(plan.stdout)
+        for render in json.loads(plan.stdout)["renders"]:
+            pytest.importorskip("jsonschema")       # lint-and-test has it
+            chart = self.path / "charts" / render["id"]
+            if not chart.exists():
+                (chart / "chart").mkdir(parents=True)
+                (chart / "chart" / "Chart.yaml").write_text("name: x\nversion: 1.0.0\n")
+                (chart / "manifests.yaml").write_text("kind: ConfigMap\n")
+        return self.decide_only()
+
+    def decide_only(self):
+        output = self.path / "output"
+        shutil.rmtree(output, ignore_errors=True)
+        output.mkdir()
+        proc = self.command("decide", "--output", output, "--run-url", RUN_URL,
+                            "--verdict", output / "verdict.json")
+        verdict = json.loads((output / "verdict.json").read_text())
+        assert verdict["track"] == "cluster"
+        assert proc.returncode == (1 if verdict["red"] else 0), proc.stderr
+        bump, manifest = output / "bump.json", output / "k4all-release.yaml"
+        return (json.loads(bump.read_text()) if bump.exists() else None,
+                manifest.read_text() if manifest.exists() else None, verdict["red"], proc.stdout)
+
+    def policy(self, name, **fields):
+        path = self.repo / POLICY
+        doc = yaml.safe_load(path.read_text())
+        doc["components"][name].update(fields)
+        path.write_text(yaml.safe_dump(doc))
+
+
+@pytest.fixture
+def track(tmp_path):
+    return Track(tmp_path)
+
+
+def changed(old, new):
+    """[(old line, new line)] of two texts with the same number of lines."""
+    old, new = old.splitlines(), new.splitlines()
+    assert len(old) == len(new)
+    return [(a.strip(), b.strip()) for a, b in zip(old, new) if a != b]
+
+
+def test_every_place_of_an_update_moves_and_the_rest_of_the_file_stays(track):
+    track.release("kalik1/hangar", "v0.3.1", OLD)
+    bump, manifest, red, _ = track.decide()
+    assert red == []
+    assert changed((track.repo / MANIFEST).read_text(), manifest) == [
+        ('version: "v0.3.0"', 'version: "v0.3.1"'),
+        ('version: "v0.3.0"   # same tag as hangar', 'version: "v0.3.1"   # same tag as hangar'),
+        ("image: ghcr.io/kalik1/hangar-headlamp-plugin:0.3.0",
+         "image: ghcr.io/kalik1/hangar-headlamp-plugin:0.3.1")]
+    assert bump["title"] == "chore(pins): hangar v0.3.1"
+
+
+def test_a_group_moves_whole_or_not_at_all(track):
+    track.cilium("1.20.6", OLD)
+    track.release("cilium/cilium-cli", "v0.20.4", YOUNG)
+    assert track.decide()[:3] == ({"title": None, "body": None, "moves": [], "red": False}, None, [])
+    track.sources["github:cilium/cilium-cli"]["versions"][-1]["date"] = OLD + "T12:00:00Z"
+    bump, manifest, _, _ = track.decide()
+    assert [move["pin"] for move in bump["moves"]] == ["cilium.version", "cilium-cli.version"]
+    assert len(changed((track.repo / MANIFEST).read_text(), manifest)) == 2
+
+
+def test_an_upgrade_path_step_moves_and_not_the_version_next_to_it(track):
+    track.edit(MANIFEST, 'version: "1.19.10"', 'version: "1.19.10"  # the last 1.19.10')
+    track.cilium("1.19.11", OLD)
+    bump, manifest, _, _ = track.decide()
+    assert changed((track.repo / MANIFEST).read_text(), manifest) == [
+        ('- version: "1.19.10"  # the last 1.19.10', '- version: "1.19.11"  # the last 1.19.10')]
+    assert "| cilium (upgrade path step), needs the lab | `1.19.10` | `1.19.11` |" in bump["body"]
+
+
+def test_out_of_line_young_and_node_image_updates_do_not_move(track):
+    track.release("kube-vip/kube-vip", "v1.3.2", OLD)
+    track.cilium("1.21.0", OLD)
+    track.release("kalik1/hangar", "v0.3.1", YOUNG)
+    doc = yaml.safe_load((track.repo / POLICY).read_text())
+    doc["components"]["kubernetes"] = {"source": "github:kubernetes/kubernetes",
+                                       "pins": ["ARG KUBERNETES_VERSION"]}
+    (track.repo / POLICY).write_text(yaml.safe_dump(doc))
+    track.release("kubernetes/kubernetes", "v1.36.7", "2026-11-01")
+    track.release("kubernetes/kubernetes", "v1.36.8", OLD)
+    bump, manifest, red, text = track.decide()
+    assert (bump["title"], manifest, red) == (None, None, [])
+    assert "No pin moves" in text
+
+
+def test_the_body_has_each_component_from_to_and_a_link(track):
+    track.argocd("10.20.12", "v3.6.6", OLD)
+    track.release("kalik1/hangar", "v0.3.1", OLD)
+    body = track.decide()[0]["body"]
+    assert ("| argocd | `10.19.1` (application `v3.6.3`) | `10.20.12` (application `v3.6.6`) | "
+            "2026-12-14 | [notes](https://github.com/argoproj/argo-helm/releases/tag/"
+            "argo-cd-10.20.12) |") in body
+    assert ("| hangar, needs the lab | `v0.3.0` | `v0.3.1` | 2026-12-14 | "
+            "[notes](https://github.com/kalik1/hangar/releases/tag/v0.3.1) |") in body
+    assert RUN_URL in body
+
+
+def test_upstreams_text_notifies_nobody_and_does_not_break_the_table(track):
+    track.argocd("10.20.12", "v3.6.6 @octocat | `x`", OLD)
+    assert "(application `v3.6.6 @octocat x`) |" in track.decide()[0]["body"]
+
+
+def test_the_title_names_three_updates_at_most(track):
+    track.argocd("10.20.12", "v3.6.6", OLD)
+    track.release("kalik1/hangar", "v0.3.1", OLD)
+    track.cilium("1.19.11", OLD)
+    assert track.decide()[0]["title"] == \
+        "chore(pins): cilium 1.19.11, argocd 10.20.12 and hangar v0.3.1"
+    track.cilium("1.20.6", OLD)
+    assert track.decide()[0]["title"].endswith(" and 1 more")
+
+
+def test_an_update_that_needs_more_than_its_pins_is_left_to_a_human(track):
+    track.policy("hangar", byHand="a line in a test")
+    track.release("kalik1/hangar", "v0.3.1", OLD)
+    bump, manifest, red, _ = track.decide()
+    # alone it makes no pull request, so only red can tell
+    assert (bump["title"], manifest) == (None, None)
+    assert red == ["hangar v0.3.0 → v0.3.1 is left to a human: a line in a test"]
+    track.argocd("10.20.12", "v3.6.6", OLD)
+    bump, manifest, red, _ = track.decide()
+    assert "hangar-headlamp-plugin:0.3.0" in manifest and "10.20.12" in manifest
+    assert "hangar v0.3.0 → v0.3.1 is left to a human: a line in a test" in bump["body"]
+    assert len(red) == 1
+
+
+def test_a_chart_with_a_crd_that_is_not_additive_is_left_to_a_human(track):
+    track.argocd("10.20.12", "v3.6.6", OLD)
+    track.release("kalik1/hangar", "v0.3.1", OLD)
+    track.decide()
+    crd = {"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
+           "metadata": {"name": "apps.example.org"},
+           "spec": {"group": "example.org", "scope": "Namespaced", "names": {"kind": "App"},
+                    "versions": [{"name": "v1", "served": True, "storage": True,
+                                  "schema": {"openAPIV3Schema": {"type": "object"}}}]}}
+    (track.path / "charts" / "argocd-old-10.19.1" / "manifests.yaml").write_text(
+        yaml.safe_dump(crd))
+    bump, manifest, red, _ = track.decide()
+    [reason] = red
+    assert "argocd 10.19.1 → 10.20.12" in reason and "apps.example.org" in reason
+    assert '"10.19.1"' in manifest and "v0.3.1" in manifest
+    assert [move["to"] for move in bump["moves"]] == ["v0.3.1", "v0.3.1", "0.3.1"]
+
+
+def test_a_chart_that_was_not_fetched_does_not_move(track):
+    track.argocd("10.20.12", "v3.6.6", OLD)
+    track.decide()
+    (track.path / "charts" / "argocd-new-10.20.12" / "manifests.yaml").unlink()
+    bump, _, red, _ = track.decide()
+    assert bump["title"] is None and "could not check" in red[0]
+
+
+def test_what_cannot_be_checked_is_red_and_does_not_stop_the_others(track):
+    track.release("kalik1/hangar", "v0.3.1", OLD)
+    track.sources["github:kube-vip/kube-vip"] = {"error": "HTTP 403"}
+    bump, manifest, red, _ = track.decide()
+    assert "v0.3.1" in manifest and bump["red"] is True
+    assert len(red) == 1 and "kube-vip" in red[0] and "HTTP 403" in red[0]
+    assert "Could not be checked, so not here either: kube-vip" in bump["body"]
+
+
+def test_without_the_facts_there_is_no_decision(track):
+    track.release("kalik1/hangar", "v0.3.1", OLD)
+    bump, manifest, red, _ = track.decide_only()        # no charts/plan.json
+    assert (bump, manifest) == (None, None) and "plan.json" in red[0]
+
+
+def test_a_pin_written_in_another_way_stops_the_bump(track):
+    # the planner reads this one; the editor would have to guess
+    track.edit(MANIFEST, 'version: "10.19.1"', 'version: "10.19\\x2e1"')
+    track.argocd("10.20.12", "v3.6.6", OLD)
+    (track.path / "charts" / "plan.json").write_text('{"changes": [], "renders": []}')
+    bump, manifest, red, _ = track.decide_only()
+    assert (bump, manifest) == (None, None) and "argocd.version" in red[0]
+
+
+def test_a_bump_that_fails_the_coupled_pins_check_is_no_decision(track):
+    # the image has a digest that upstream gives to the new tag too
+    digest = "@sha256:" + "a" * 64
+    track.edit(MANIFEST, "hangar-headlamp-plugin:0.3.0", "hangar-headlamp-plugin:0.3.0" + digest)
+    for version in ("0.3.0", "0.3.1"):
+        track.add("oci:ghcr.io/kalik1/hangar-headlamp-plugin", version, OLD, digest=digest[1:])
+    track.release("kalik1/hangar", "v0.3.1", OLD)
+    bump, manifest, red, _ = track.decide()
+    assert (bump, manifest) == (None, None) and "hangar moved in part" in red[0]
+
+
+# --- every pin of the real manifest ---------------------------------------------
+def next_patch(version):
+    return re.sub(r"(\d+)$", lambda last: str(int(last[0]) + 1), version)
+
+
+def everything_moves(tmp_path):
+    """The real manifest and policy, and an upstream with one more patch of
+    everything: (the repository, the new manifest, its moves)."""
+    repo, facts = tmp_path / "repo", tmp_path / "facts"
+    for path in (MANIFEST, POLICY, "bootc/Containerfile"):
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(os.path.join(REPO, path), repo / path)
+    policy = yaml.safe_load((repo / POLICY).read_text())
+    for entry in policy["components"].values():
+        entry.pop("byHand", None)
+    (repo / POLICY).write_text(yaml.safe_dump(policy))
+    proc = run("bump-sources", "--repo", repo)
+    assert proc.returncode == 0, proc.stderr
+    manifest = (repo / MANIFEST).read_text()
+    [topolvm] = set(re.findall(r"topolvm-with-sidecar:([\d.]+)@", manifest))
+    sources = {}
+    for source, pinned in json.loads(proc.stdout)["sources"].items():
+        rows = sources[source] = []
+        for version in pinned:
+            for tag, app in ((version, topolvm), (next_patch(version), next_patch(topolvm))):
+                old = re.search(r"%s@(sha256:\w+)" % re.escape(version), manifest)
+                name = "v" + tag if tag[0].isdigit() else tag       # Ceph's needs one
+                rows += [{"version": name + variant, "appVersion": app, "url": "https://x/" + tag,
+                          "date": "2026-10-01T00:00:00Z",
+                          "digest": old[1] if old and tag == version else "sha256:" + "e" * 64}
+                         for variant in ("", "-rocky9")]
+    facts.mkdir()
+    (facts / "upstream.json").write_text(json.dumps(
+        {"sources": {source: {"versions": rows} for source, rows in sources.items()}}))
+    doc = json.loads(run("bump", "--today", TODAY, "--upstream", facts / "upstream.json",
+                         "--repo", repo).stdout)
+    assert doc["errors"] == []
+    proc = run("cluster-bump", "candidate", "--today", TODAY, "--facts", facts,
+               "--repo", repo, "--manifest", facts / "new.yaml")
+    assert proc.returncode == 0, proc.stderr
+    return manifest, (facts / "new.yaml").read_text(), [
+        pin for group in doc["inLine"] if group["track"] == "cluster"
+        for update in group["updates"] for pin in update["pins"]], policy
+
+
+def test_every_pin_of_the_real_manifest_can_move(tmp_path):
+    old, new, moves, policy = everything_moves(tmp_path)
+    pins = {move["pin"] for move in moves}
+    for name, entry in policy["components"].items():
+        wanted = set() if entry.get("line") == "none" or entry["pins"][0].startswith("ARG ") \
+            else set(entry["pins"] + entry.get("appPins", []))
+        assert wanted <= pins, name
+    # only versions and digests changed, no comment and no line
+    version = re.compile(r"sha256:[0-9a-f]{64}|\d+\.\d+\.\d+")
+    for before, after in changed(old, new):
+        assert version.sub("X", before) == version.sub("X", after)
+        assert before.partition(" #")[2] == after.partition(" #")[2]
+    for move in moves:
+        if "/" in move["pin"]:
+            assert "%s:%s" % (move["pin"], move["from"]) not in new
+    assert "e" * 64 in new                                          # TopoLVM's digest
+
+
+# --- the pull request ------------------------------------------------------------
+def pull(*emails, number=300, parents=1):
+    return {"number": number, "head": "a" * 40,
+            "commits": [{"sha": "%07d" % i + "0" * 33, "email": email, "parents": parents}
+                        for i, email in enumerate(emails)]}
+
+
+def pull_request(tmp_path, pulls, title="chore(pins): x", red=False):
+    bump, verdict = tmp_path / "bump.json", tmp_path / "verdict.json"
+    bump.write_text(json.dumps({"title": title, "body": "text", "moves": [], "red": red}))
+    proc = run("bot-pull-request", "--bump", bump, "--verdict", verdict, stdin=json.dumps(pulls))
+    reasons = json.loads(verdict.read_text())["red"]
+    assert proc.returncode == (1 if reasons else 0)
+    return json.loads(proc.stdout), reasons
+
+
+@pytest.mark.parametrize("pulls, title, red, action", [
+    ([], "chore(pins): x", False, "create"),
+    ([], None, False, "none"),
+    ([pull(BOT_EMAIL)], "chore(pins): x", False, "update"),
+    ([pull(BOT_EMAIL)], "chore(pins): x", True, "update"),
+    ([pull(BOT_EMAIL)], None, False, "close"),
+    # an update may be missing because upstream did not answer
+    ([pull(BOT_EMAIL)], None, True, "none"),
+])
+def test_there_is_one_pull_request(tmp_path, pulls, title, red, action):
+    decision, reasons = pull_request(tmp_path, pulls, title, red)
+    assert decision["action"] == action and reasons == []
+
+
+def test_the_commits_of_somebody_else_are_never_dropped(tmp_path):
+    decision, [reason] = pull_request(tmp_path, [pull(BOT_EMAIL, "me@example.org")])
+    assert decision["action"] == "leave" and "#300" in reason and "0000001" in reason
+
+
+def test_main_merged_into_the_branch_is_not_somebodys_work(tmp_path):
+    pulls = [pull(BOT_EMAIL)]
+    pulls[0]["commits"] += pull("me@example.org", parents=2)["commits"]
+    assert pull_request(tmp_path, pulls)[0]["action"] == "update"
+
+
+@pytest.mark.parametrize("text", ["", "{}", "[{}]", "<html>"])
+def test_an_unreadable_list_of_pull_requests_is_no_decision(tmp_path, text):
+    (tmp_path / "bump.json").write_text('{"title": "x", "body": "x", "moves": [], "red": false}')
+    proc = run("bot-pull-request", "--bump", tmp_path / "bump.json", stdin=text)
+    if text != "{}":
+        assert proc.returncode == 1 and proc.stdout == ""
+
+
+# --- bot-pull-request.sh -----------------------------------------------------------
+GH = r"""#!/usr/bin/env python3
+# A GitHub with the pull requests of $STATE: enough of `gh api` for the script.
+import json, os, subprocess, sys
+path = os.environ["STATE"]
+state = json.load(open(path))
+args = sys.argv[1:]
+assert args.pop(0) == "api"
+method, fields, jq, url, body = "GET", {}, None, None, None
+while args:
+    arg = args.pop(0)
+    if arg == "-X": method = args.pop(0)
+    elif arg == "-f":
+        key, _, value = args.pop(0).partition("="); fields[key] = value
+    elif arg == "--jq": jq = args.pop(0)
+    elif arg == "--input":
+        args.pop(0); fields = json.load(sys.stdin)
+    elif not arg.startswith("--"): url = arg
+state["calls"].append([method, url, sorted(fields)])
+def git(*a):
+    return subprocess.run(("git", "-C", os.environ["ORIGIN"]) + a, capture_output=True,
+                          text=True, check=True).stdout
+parts = url.partition("?")[0].split("/")[3:]
+out = {}
+if method == "GET" and parts == ["pulls"]:
+    out = [dict(p, head={"sha": git("rev-parse", "refs/heads/" + p["ref"]).strip()})
+           for p in state["pulls"] if p["state"] == "open" and url.endswith(":" + p["ref"])]
+elif method == "GET" and parts[2:] == ["commits"]:
+    ref = state["pulls"][-1]["ref"]
+    out = [{"sha": sha, "commit": {"author": {"email": email}}, "parents": [{}]} for sha, email in
+           (line.split() for line in git("log", "--format=%H %ae", "main.." + ref).splitlines())]
+elif method == "POST" and parts == ["pulls"]:
+    out = {"number": 300 + len(state["pulls"])}
+    git("rev-parse", "--verify", "refs/heads/" + fields["head"])
+    state["pulls"].append(dict(out, state="open", ref=fields["head"], title=fields["title"],
+                               body=fields["body"]))
+elif method == "PATCH":
+    [p] = [p for p in state["pulls"] if str(p["number"]) == parts[1]]
+    p.update(fields)
+json.dump(state, open(path, "w"))
+if "--silent" not in sys.argv:
+    print(out[jq[1:]] if jq else json.dumps(out))
+"""
+
+
+class GitHub:
+    """A bare origin, a checkout of its main, and a fake `gh`."""
+
+    def __init__(self, path):
+        self.path = path
+        self.origin, self.state = path / "origin.git", path / "state.json"
+        self.env = dict(os.environ, STATE=str(self.state), ORIGIN=str(self.origin),
+                        PATH="%s:%s" % (path / "bin", os.environ["PATH"]),
+                        GITHUB_REPOSITORY_OWNER="gpillon", GIT_CONFIG_GLOBAL=os.devnull,
+                        GIT_CONFIG_SYSTEM=os.devnull)
+        self.env.pop("GITHUB_STEP_SUMMARY", None)
+        self.state.write_text('{"calls": [], "pulls": []}')
+        (path / "bin").mkdir()
+        (path / "bin" / "gh").write_text(GH)
+        (path / "bin" / "gh").chmod(0o755)
+        self.git(path, "init", "--quiet", "--bare", "-b", "main", self.origin)
+        seed = path / "seed"
+        for name in (MANIFEST, "bootc/upgrade/change-areas.yaml"):
+            (seed / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(os.path.join(REPO, name), seed / name)
+        self.git(seed, "init", "--quiet", "-b", "main")
+        self.commit(seed, "main")
+
+    def git(self, cwd, *args):
+        return subprocess.run(("git",) + args, cwd=cwd, env=self.env, capture_output=True,
+                              text=True, check=True).stdout
+
+    def commit(self, cwd, branch):
+        self.git(cwd, "add", "-A")
+        self.git(cwd, "-c", "user.name=x", "-c", "user.email=me@example.org",
+                 "commit", "--quiet", "-m", "x")
+        self.git(cwd, "push", "--quiet", self.origin, "HEAD:refs/heads/" + branch)
+
+    def run(self, manifest, title="chore(pins): x", red=False):
+        """One run of the track; (process, its verdict's red reasons or None)."""
+        bump, checkout = self.path / "bump", self.path / "checkout"
+        verdict = self.path / "verdict.json"
+        for old in (bump, checkout):
+            shutil.rmtree(old, ignore_errors=True)
+        verdict.unlink(missing_ok=True)
+        bump.mkdir()
+        (bump / "bump.json").write_text(json.dumps(
+            {"title": title, "body": "body of " + str(title), "moves": [], "red": red}))
+        (bump / "k4all-release.yaml").write_text(manifest)
+        self.git(self.path, "clone", "--quiet", "--branch", "main", self.origin, checkout)
+        proc = subprocess.run(["bash", os.path.join(UPGRADE, "bot-pull-request.sh"), bump, verdict],
+                              cwd=checkout, env=self.env, capture_output=True, text=True,
+                              check=False)
+        return proc, json.loads(verdict.read_text())["red"] if verdict.exists() else None
+
+    def pulls(self):
+        return json.loads(self.state.read_text())["pulls"]
+
+    def paths(self):
+        return self.git(self.origin, "diff", "--name-only", "main", "bot/cluster-track").split()
+
+
+@pytest.fixture
+def github(tmp_path):
+    return GitHub(tmp_path)
+
+
+def test_the_first_run_opens_the_pull_request_with_its_fragment(github):
+    proc, red = github.run("new: 1\n")
+    assert proc.returncode == 0 and red == [], proc.stderr
+    [opened] = github.pulls()
+    assert (opened["title"], opened["body"]) == ("chore(pins): x", "body of chore(pins): x")
+    assert github.paths() == [MANIFEST, "bootc/upgrade/changes/300.yaml"]
+    authors = github.git(github.origin, "log", "--format=%an %ae", "main..bot/cluster-track")
+    assert set(authors.splitlines()) == {"k4all-release-bot[bot] " + BOT_EMAIL}
+    # the check of the pull request takes the fragment
+    tree = github.path / "tree"
+    github.git(github.path, "clone", "--quiet", "--branch", "bot/cluster-track",
+               github.origin, tree)
+    proc = run("fragment", "--pull-request", "300", "--repo", tree,
+               stdin="\0".join(github.paths()))
+    assert proc.returncode == 0, proc.stdout
+
+
+def test_the_next_run_updates_it_on_top_of_main(github):
+    github.run("new: 1\n")
+    (github.path / "seed" / "other").write_text("x")
+    github.commit(github.path / "seed", "main")
+    proc, red = github.run("new: 2\n", title="chore(pins): y")
+    assert proc.returncode == 0 and red == [], proc.stderr
+    [updated] = github.pulls()
+    assert (updated["title"], updated["state"]) == ("chore(pins): y", "open")
+    assert github.paths() == [MANIFEST, "bootc/upgrade/changes/300.yaml"]
+    assert github.git(github.origin, "show", "bot/cluster-track:" + MANIFEST) == "new: 2\n"
+
+
+def test_a_pull_request_with_a_persons_commit_is_red_and_untouched(github):
+    github.run("new: 1\n")
+    seed = github.path / "seed"
+    github.git(seed, "fetch", "--quiet", github.origin, "bot/cluster-track")
+    github.git(seed, "switch", "--quiet", "--detach", "FETCH_HEAD")
+    (seed / "mine").write_text("x")
+    github.commit(seed, "bot/cluster-track")
+    head = github.git(github.origin, "rev-parse", "bot/cluster-track")
+    proc, red = github.run("new: 2\n")
+    assert proc.returncode == 1 and "#300" in red[0]
+    assert github.git(github.origin, "rev-parse", "bot/cluster-track") == head
+
+
+def test_nothing_left_to_move_closes_it(github):
+    github.run("new: 1\n")
+    assert github.run("", title=None, red=True)[1] == []
+    assert github.pulls()[0]["state"] == "open"
+    proc, red = github.run("", title=None)
+    assert proc.returncode == 0 and red == [], proc.stderr
+    assert github.pulls()[0]["state"] == "closed"
+    assert "bot/cluster-track" not in github.git(github.origin, "branch")
+    # and the next bump opens a new one
+    github.run("new: 3\n")
+    assert [each["state"] for each in github.pulls()] == ["closed", "open"]
+
+
+def test_a_push_that_fails_leaves_no_green_verdict(github):
+    hook = github.origin / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    proc, red = github.run("new: 1\n")
+    assert proc.returncode != 0 and red is None and github.pulls() == []

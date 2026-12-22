@@ -13,7 +13,7 @@ CONTAINERFILE = "bootc/Containerfile"
 LINES = ("major.minor", "chart", "none")
 SOURCE = re.compile(r"^(helm:https://[^#\s]+#\S+|oci:[^\s:]+|github:[^/\s]+/[^/\s]+)$")
 FIELDS = {"source", "releases", "tagPrefix", "notes", "line", "group", "lab", "nodeImage", "pins",
-          "appPins", "variants", "final"}
+          "appPins", "variants", "final", "byHand"}
 # How the policy names a build argument of the Containerfile.
 ARG = "ARG "
 BUILD_ARG = re.compile(r"^ARG[ \t]+(\w+)=(\S+)", re.M)
@@ -21,7 +21,7 @@ BUILD_ARG = re.compile(r"^ARG[ \t]+(\w+)=(\S+)", re.M)
 # One entry of the policy, with every default filled in.
 Entry = collections.namedtuple(
     "Entry", "name source releases tag_prefix notes line group lab node_image pins"
-    " app_pins variants final track")
+    " app_pins variants final track by_hand")
 
 
 class PolicyError(Exception):
@@ -59,7 +59,7 @@ def _entry(name, fields):
     need(releases is None or (isinstance(releases, str) and releases.startswith("github:")
                               and SOURCE.match(releases)),
          "releases is not github:OWNER/REPO")
-    for text in ("tagPrefix", "notes", "group"):
+    for text in ("tagPrefix", "notes", "group", "byHand"):
         need(isinstance(fields.get(text, ""), str), "%s is not a text" % text)
     need(releases or source.startswith("github:") or fields.get("notes"),
          "no link to upstream's notes: set releases, or notes")
@@ -89,7 +89,8 @@ def _entry(name, fields):
     return Entry(name, source, releases, fields.get("tagPrefix", ""), fields.get("notes"), line,
                  fields.get("group", name), fields.get("lab", False),
                  fields.get("nodeImage", False), tuple(pins), tuple(app_pins), tuple(variants),
-                 final, "node" if args else "cluster")
+                 final, "node" if args else "cluster",
+                 " ".join(fields.get("byHand", "").split()) or None)
 
 
 def load_policy(path):
@@ -172,7 +173,7 @@ def _uses(node, repository):
     return {(tag, digest or None) for text in _texts(node) for tag, digest in use.findall(text)}
 
 
-def _read(components, pin):
+def read_pin(components, pin):
     """(version text, digest or None) at ``pin``: a build argument, a
     component's version, or the tag that every use of an image repository
     has (values, inline manifests, patches)."""
@@ -202,32 +203,32 @@ def read_places(components, pin):
         return {("%s in %s" % (pin, holder),) + use
                 for holder, node in components.items() for use in _uses(node, pin)}
     try:
-        return {(pin,) + _read(components, pin)}
+        return {(pin,) + read_pin(components, pin)}
     except PinError:
         return set()
 
 
 def read_pins(components, entry):
     """[(pin, version text)] of the entry's pins."""
-    return [(pin, _read(components, pin)[0]) for pin in entry.pins]
+    return [(pin, read_pin(components, pin)[0]) for pin in entry.pins]
 
 
 def read_app_pins(components, entry):
     """[(pin, version text)] of the images that have the application's
     version of the entry's chart."""
-    return [(pin, _read(components, pin)[0]) for pin in entry.app_pins]
+    return [(pin, read_pin(components, pin)[0]) for pin in entry.app_pins]
 
 
 def read_digests(components, entry):
     """{pin: digest} of the entry's images that are pinned by digest too."""
-    digests = {pin: _read(components, pin)[1] for pin in entry.pins + entry.app_pins}
+    digests = {pin: read_pin(components, pin)[1] for pin in entry.pins + entry.app_pins}
     return {pin: digest for pin, digest in digests.items() if digest}
 
 
 def read_not_bumped(components, reasons):
     """[{pin, version, why}] of load_not_bumped's pins. PolicyError."""
     try:
-        return [{"pin": pin, "version": _read(components, pin)[0], "why": why}
+        return [{"pin": pin, "version": read_pin(components, pin)[0], "why": why}
                 for pin, why in reasons.items()]
     except PinError as exc:
         raise PolicyError("bump-policy.yaml: notBumped: %s" % exc) from None
