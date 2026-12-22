@@ -21,8 +21,20 @@ import {
   nodeNetworkState,
   releaseManifestV270,
 } from '../model/fixtures';
-import { CILIUM_DEVICE_LINE, RISK_LINE, SAFE_LINE } from '../model/networkForms';
-import { CONFIRM_TIMEOUT_ANNOTATION, NodeNetworkStateObject } from '../model/networkTypes';
+import {
+  buildNetworkPatch,
+  CILIUM_DEVICE_LINE,
+  newNetworkObject,
+  RISK_LINE,
+  SAFE_LINE,
+} from '../model/networkForms';
+import {
+  CONFIRM_TIMEOUT_ANNOTATION,
+  NETWORK_API_VERSION,
+  NETWORK_KIND,
+  NetworkResource,
+  NodeNetworkStateObject,
+} from '../model/networkTypes';
 import { applyOps } from '../model/patch';
 import { ClusterConfigObject } from '../model/types';
 import { AdvancedView } from './network/AdvancedTab';
@@ -38,6 +50,7 @@ const api = vi.hoisted(() => ({
   deleteNetworkObject: vi.fn(),
   confirmNetworkChange: vi.fn(),
   undoNetworkChange: vi.fn(),
+  sendNetworkChange: vi.fn(),
 }));
 const snack = vi.hoisted(() => ({ enqueueSnackbar: vi.fn() }));
 
@@ -149,6 +162,31 @@ beforeEach(() => {
     metadata: { name },
     spec: {},
   }));
+  // The re-read and retry of sendNetworkChange are tested in api/networkApi.test.ts;
+  // here it routes to the create or the patch it would send.
+  api.sendNetworkChange.mockImplementation(
+    async (
+      resource: NetworkResource,
+      name: string,
+      base: Parameters<typeof buildNetworkPatch>[0] | null,
+      spec: unknown,
+      timeout: string | null,
+      dryRun: boolean
+    ) => {
+      if (!base) {
+        const body = newNetworkObject(
+          NETWORK_API_VERSION,
+          NETWORK_KIND[resource],
+          name,
+          spec,
+          timeout
+        );
+        return { result: await api.createNetworkObject(resource, body, dryRun), sent: body };
+      }
+      const ops = buildNetworkPatch(base, spec, timeout);
+      return { result: await api.patchNetworkObject(resource, name, ops, dryRun), sent: ops };
+    }
+  );
   api.deleteNetworkObject.mockResolvedValue({});
   api.confirmNetworkChange.mockResolvedValue({});
   api.undoNetworkChange.mockResolvedValue('restored');

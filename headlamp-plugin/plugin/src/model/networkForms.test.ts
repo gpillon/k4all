@@ -785,10 +785,37 @@ describe('confirm or undo', () => {
     expect(ops).toEqual([
       { op: 'test', path: '/metadata/generation', value: 2 },
       { op: 'replace', path: '/spec/mtu', value: 1500 },
+      // No annotations at all: the map is added whole, only on the object as read.
+      { op: 'test', path: '/metadata/resourceVersion', value: '901' },
       { op: 'add', path: '/metadata/annotations', value: { [TIMEOUT]: '2m' } },
     ]);
     expect(applyOps(data, ops).metadata.annotations).toEqual({ [TIMEOUT]: '2m' });
     expect(buildNetworkPatch(data, data.spec, '2m')).toEqual([]);
+  });
+
+  it('never wipes annotations written after the dialog opened', () => {
+    const LAST = 'network.k4all.magesgate.com/last-confirmed-spec';
+    const base = lab().bridges.find(b => b.metadata.name === 'br-data')!;
+    // Meanwhile the operator recorded the confirmed spec: a new resourceVersion, same generation.
+    const now = {
+      ...base,
+      metadata: {
+        ...base.metadata,
+        resourceVersion: '902',
+        annotations: { [LAST]: '{"mtu":9000}' },
+      },
+    };
+    // Built on the stale copy, the patch no longer applies: it never replaces the map.
+    const stale = buildNetworkPatch(base, { ...base.spec, mtu: 1500 }, '2m');
+    expect(() => applyOps(now, stale)).toThrow(/resourceVersion/);
+    // Built on the object as read now, it sets the timeout key alone.
+    const fresh = buildNetworkPatch(base, { ...base.spec, mtu: 1500 }, '2m', now);
+    expect(fresh).toContainEqual({ op: 'test', path: '/metadata/generation', value: 2 });
+    expect(fresh.some(op => op.path === '/metadata/annotations')).toBe(false);
+    expect(applyOps(now, fresh).metadata.annotations).toEqual({
+      [LAST]: '{"mtu":9000}',
+      [TIMEOUT]: '2m',
+    });
   });
 
   it('keeps the other annotations, and removes an old timeout when none is wanted', () => {
@@ -850,10 +877,22 @@ describe('confirm or undo', () => {
     expect(after.metadata.annotations![TIMEOUT]).toBeUndefined();
   });
 
-  it('undoes an object that was never confirmed by deleting it', () => {
+  it('undoes an object that was never confirmed by deleting it, if it is still the one read', () => {
     const data = lab().bridges.find(b => b.metadata.name === 'br-data')!;
     data.metadata.annotations = { [TIMEOUT]: '2m' };
-    expect(undoPlan(data)).toEqual({ kind: 'delete' });
+    data.metadata.uid = 'u-1';
+    expect(undoPlan(data)).toEqual({
+      kind: 'delete',
+      preconditions: { uid: 'u-1', resourceVersion: '901' },
+    });
+  });
+
+  it('has nothing to undo once the timeout is gone', () => {
+    const vm = lab().networks.find(n => n.metadata.name === 'workloads')!;
+    delete vm.metadata.annotations![TIMEOUT];
+    expect(undoPlan(vm)).toMatchObject({ kind: 'none' });
+    const data = lab().bridges.find(b => b.metadata.name === 'br-data')!;
+    expect(undoPlan(data)).toMatchObject({ kind: 'none' });
   });
 
   it('does nothing it cannot read', () => {

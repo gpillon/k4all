@@ -35,7 +35,7 @@ import {
 } from '@mui/material';
 import { useSnackbar } from 'notistack';
 import React from 'react';
-import { createNetworkObject, patchNetworkObject } from '../../api/networkApi';
+import { sendNetworkChange, SentChange, StoredObject } from '../../api/networkApi';
 import { ChangeItem } from '../../model/changes';
 import { ClassifiedError, classifyError } from '../../model/errors';
 import {
@@ -85,8 +85,8 @@ export interface ChangeRequest {
 export type ReviewPhase =
   | { kind: 'idle' }
   | { kind: 'dryRun'; request: ChangeRequest }
-  | { kind: 'review'; request: ChangeRequest; result: Stored }
-  | { kind: 'applying'; request: ChangeRequest; result: Stored }
+  | { kind: 'review'; request: ChangeRequest; result: Stored; current?: StoredObject }
+  | { kind: 'applying'; request: ChangeRequest; result: Stored; current?: StoredObject }
   | { kind: 'error'; request: ChangeRequest; error: ClassifiedError };
 
 export interface NetworkSaveFlow {
@@ -102,31 +102,33 @@ function send(
   request: ChangeRequest,
   timeout: string | null,
   dryRun: boolean
-): Promise<Stored> | null {
-  if (!request.base) {
-    return createNetworkObject<Stored>(
-      request.resource,
-      newNetworkObject(
-        NETWORK_API_VERSION,
-        NETWORK_KIND[request.resource],
-        request.name,
-        request.spec,
-        timeout
-      ),
-      dryRun
-    );
-  }
-  const ops = buildNetworkPatch(request.base, request.spec, timeout);
-  if (ops.length === 0) {
-    return null;
-  }
-  return patchNetworkObject<Stored>(request.resource, request.name, ops, dryRun);
+): Promise<SentChange<Stored> | null> {
+  return sendNetworkChange<Stored>(
+    request.resource,
+    request.name,
+    request.base,
+    request.spec,
+    timeout,
+    dryRun
+  );
 }
 
-/** What is sent, for the review's last panel. */
-export function payloadOf(request: ChangeRequest, timeout: string | null): unknown {
+/** Nothing to send: the spec does not change. */
+function isNoop(request: ChangeRequest): boolean {
+  return !!request.base && buildNetworkPatch(request.base, request.spec, null).length === 0;
+}
+
+/**
+ * What is sent, for the review's last panel: built on the object as the dry
+ * run read it, as the apply builds it again on its own read.
+ */
+export function payloadOf(
+  request: ChangeRequest,
+  timeout: string | null,
+  current?: StoredObject
+): unknown {
   return request.base
-    ? buildNetworkPatch(request.base, request.spec, timeout)
+    ? buildNetworkPatch(request.base, request.spec, timeout, current ?? request.base)
     : newNetworkObject(
         NETWORK_API_VERSION,
         NETWORK_KIND[request.resource],
@@ -149,15 +151,17 @@ export function useNetworkSave(onSaved?: (request: ChangeRequest) => void): Netw
         setPhaseState(next);
       }
     };
-    const pending = send(request, request.risk ? DEFAULT_CONFIRM_TIMEOUT : null, true);
-    if (!pending) {
+    if (isNoop(request)) {
       setPhaseState({ kind: 'idle' });
       enqueueSnackbar('Nothing to save: nothing changed.', { variant: 'info' });
       return;
     }
     set({ kind: 'dryRun', request });
-    pending.then(
-      result => set({ kind: 'review', request, result }),
+    send(request, request.risk ? DEFAULT_CONFIRM_TIMEOUT : null, true).then(
+      sent =>
+        sent
+          ? set({ kind: 'review', request, result: sent.result, current: sent.current })
+          : set({ kind: 'idle' }),
       err => set({ kind: 'error', request, error: classifyError(err) })
     );
   };
@@ -167,14 +171,10 @@ export function useNetworkSave(onSaved?: (request: ChangeRequest) => void): Netw
       return;
     }
     const id = session.current;
-    const { request, result } = phase;
-    setPhaseState({ kind: 'applying', request, result });
-    const pending = send(request, timeout, false);
-    if (!pending) {
-      setPhaseState({ kind: 'idle' });
-      return;
-    }
-    pending.then(
+    const { request, result, current } = phase;
+    setPhaseState({ kind: 'applying', request, result, current });
+    // Read again and built on that read: the review may have been open a while.
+    send(request, timeout, false).then(
       () => {
         // The write happened: say so even if the dialog is gone.
         enqueueSnackbar(
@@ -445,7 +445,7 @@ export function NetworkReviewDialog({ flow }: { flow: NetworkSaveFlow }) {
                   component="pre"
                   sx={{ m: 0, fontSize: '0.8rem', overflow: 'auto', maxHeight: 260 }}
                 >
-                  {JSON.stringify(payloadOf(request, chosen), null, 2)}
+                  {JSON.stringify(payloadOf(request, chosen, reviewing.current), null, 2)}
                 </Box>
               </AccordionDetails>
             </Accordion>

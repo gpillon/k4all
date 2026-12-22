@@ -894,10 +894,13 @@ buttons. **Keep the change** is one merge patch on one annotation:
 `confirmed-generation: "<status.confirmation.generation>"`; the operator
 then drops the timeout itself (the plugin does not remove it: without a
 timeout the operator confirms whatever generation is current). **Undo
-now** reads the object and JSON-Patches its spec back to the
-`last-confirmed-spec` annotation, removing the timeout (so the operator
-applies the old spec as confirmed); an object that was never confirmed
-has nothing to go back to and is deleted. Both are disabled for a user who
+now** reads the object and decides on that read: it JSON-Patches the
+spec back to the `last-confirmed-spec` annotation, removing the timeout
+(so the operator applies the old spec as confirmed), under a test of the
+generation; an object that was never confirmed has nothing to go back to
+and is deleted, with `preconditions` (uid and resourceVersion of the read)
+so that a confirmation recorded meanwhile makes the delete fail instead;
+without the timeout annotation there is nothing left to undo. Both are disabled for a user who
 may not patch. If the change cut the admin off from Headlamp, nobody
 clicks, and the operator undoes it at the deadline: the banner is for the
 case where the page still works. `Waiting` without a deadline means the
@@ -1148,6 +1151,14 @@ that the operator creates (v0.4.0+).
   a JSON merge patch on that single key. A JSON
   Patch `add /metadata/annotations` would replace the whole map when the
   object had none at load time, wiping annotations someone added meanwhile.
+- The Network page writes the confirm-timeout annotation in the same JSON
+  Patch as the spec (the operator must see both at once). The spec ops and
+  the generation test come from the object the user edited; the annotation
+  op is built on the object read right before the dry run and again right
+  before the apply, one key at a time. When that object has no
+  annotations, the map is added whole behind a `test` of the
+  resourceVersion read, and a conflict reads and sends again (at most three
+  times). Never replace the annotations map from an older copy.
 
 ### 5.2 Dry run and review
 

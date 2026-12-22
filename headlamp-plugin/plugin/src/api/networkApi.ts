@@ -13,11 +13,13 @@
 import { ApiProxy } from '@kinvolk/headlamp-plugin/lib';
 import React from 'react';
 import { classifyError } from '../model/errors';
-import { confirmPatch, undoPlan } from '../model/networkForms';
+import { buildNetworkPatch, confirmPatch, newNetworkObject, undoPlan } from '../model/networkForms';
 import {
   AttachmentDefinitionObject,
   ClusterNetworkObject,
   FirewallRuleObject,
+  NETWORK_API_VERSION,
+  NETWORK_KIND,
   NetworkBridgeObject,
   NetworkResource,
   NetworkTestObject,
@@ -143,16 +145,91 @@ export function patchNetworkObject<T>(
   }) as Promise<T>;
 }
 
-export function deleteNetworkObject(resource: NetworkResource, name: string): Promise<unknown> {
+/**
+ * Deletes an object; with preconditions, only if it is still the object
+ * read (same uid and resourceVersion), else the API server answers 409.
+ */
+export function deleteNetworkObject(
+  resource: NetworkResource,
+  name: string,
+  preconditions?: { uid?: string; resourceVersion?: string }
+): Promise<unknown> {
   return ApiProxy.request(networkObjectPath(resource, name), {
     method: 'DELETE',
     headers: JSON_HEADERS,
+    ...(preconditions
+      ? {
+          body: JSON.stringify({ apiVersion: 'v1', kind: 'DeleteOptions', preconditions }),
+        }
+      : {}),
   });
 }
 
+export type StoredObject = {
+  metadata: {
+    name?: string;
+    uid?: string;
+    generation?: number;
+    resourceVersion?: string;
+    annotations?: Record<string, string>;
+  };
+  spec?: unknown;
+};
+
+export interface SentChange<T> {
+  /** What the API server answered: the object (stored, or as a dry run would store it). */
+  result: T;
+  /** What was sent: the new object, or the JSON Patch. */
+  sent: unknown;
+  /** A change: the object as read right before it was sent. */
+  current?: StoredObject;
+}
+
 /**
- * "Keep the change": confirms the generation and removes the timeout, in
- * one merge patch on those two annotations only.
+ * A create (base null) or a spec change of a bridge, a network or a
+ * firewall rule, with the confirm timeout in the same request. A change is
+ * built on the object read right before sending (buildNetworkPatch): the
+ * spec and its generation test from base, the object the user edited, the
+ * annotation from the object as it is now, so an annotation written since
+ * (the operator's last-confirmed-spec) is never lost. Read and sent again
+ * on a conflict, at most three times; a newer generation keeps failing the
+ * test and comes back as the conflict. null: the spec does not change.
+ */
+export async function sendNetworkChange<T>(
+  resource: NetworkResource,
+  name: string,
+  base: StoredObject | null,
+  spec: unknown,
+  timeout: string | null,
+  dryRun: boolean
+): Promise<SentChange<T> | null> {
+  if (!base) {
+    const body = newNetworkObject(NETWORK_API_VERSION, NETWORK_KIND[resource], name, spec, timeout);
+    return { result: await createNetworkObject<T>(resource, body, dryRun), sent: body };
+  }
+  if (buildNetworkPatch(base, spec, timeout).length === 0) {
+    return null;
+  }
+  for (let attempt = 0; ; attempt++) {
+    const current = await getNetworkObject<StoredObject>(resource, name);
+    const ops = buildNetworkPatch(base, spec, timeout, current);
+    try {
+      return {
+        result: await patchNetworkObject<T>(resource, name, ops, dryRun),
+        sent: ops,
+        current,
+      };
+    } catch (err) {
+      if (attempt >= 2 || classifyError(err).kind !== 'conflict') {
+        throw err;
+      }
+    }
+  }
+}
+
+/**
+ * "Keep the change": confirms the generation, in a merge patch on that one
+ * annotation (confirmPatch).
  */
 export function confirmNetworkChange(
   resource: NetworkResource,
@@ -168,9 +245,10 @@ export function confirmNetworkChange(
 
 /**
  * "Undo now": what the operator does at the deadline, without waiting for
- * it (undoPlan). The object is read first, so the patch is made from what
- * is stored now; read and sent again once when someone changed it between.
- * Returns what was done.
+ * it (undoPlan). The object is read first, and whether it goes back or is
+ * deleted is decided on that read: the patch tests its generation, the
+ * delete its uid and resourceVersion. Read and sent again once when someone
+ * changed it between. Returns what was done.
  */
 export async function undoNetworkChange(
   resource: NetworkResource,
@@ -184,7 +262,7 @@ export async function undoNetworkChange(
     }
     try {
       if (plan.kind === 'delete') {
-        await deleteNetworkObject(resource, name);
+        await deleteNetworkObject(resource, name, plan.preconditions);
         return 'deleted';
       }
       await patchNetworkObject(resource, name, plan.ops, false);

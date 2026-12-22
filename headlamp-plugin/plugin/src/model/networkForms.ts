@@ -43,8 +43,15 @@ import {
   targetNodes,
   validateNodeTarget,
 } from './nodeSelection';
-import { escapePointerToken, jsonEqual } from './objects';
-import { annotationMergePatch, diffToOps, JsonPatchOp, precondition } from './patch';
+import { jsonEqual } from './objects';
+import {
+  Annotatable,
+  annotationMergePatch,
+  annotationOps,
+  diffToOps,
+  JsonPatchOp,
+  precondition,
+} from './patch';
 import { Issue } from './validation';
 
 const natural = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
@@ -1398,50 +1405,41 @@ export const CONFIRM_TIMEOUTS = [
 ];
 export const DEFAULT_CONFIRM_TIMEOUT = '2m';
 
-type Annotated = { metadata: { annotations?: Record<string, string> } };
+type Stored = Annotatable & {
+  metadata: { generation?: number; resourceVersion?: string; uid?: string };
+  spec?: unknown;
+};
 
-function annotationPath(key: string): string {
-  return `/metadata/annotations/${escapePointerToken(key)}`;
-}
-
-/** The operations that set (or, with null, remove) the confirm timeout on an object. */
-export function timeoutOps(obj: Annotated, timeout: string | null): JsonPatchOp[] {
-  const annotations = obj.metadata.annotations;
-  if (timeout === null) {
-    return annotations && CONFIRM_TIMEOUT_ANNOTATION in annotations
-      ? [{ op: 'remove', path: annotationPath(CONFIRM_TIMEOUT_ANNOTATION) }]
-      : [];
-  }
-  if (!annotations) {
-    return [
-      {
-        op: 'add',
-        path: '/metadata/annotations',
-        value: { [CONFIRM_TIMEOUT_ANNOTATION]: timeout },
-      },
-    ];
-  }
-  return [{ op: 'add', path: annotationPath(CONFIRM_TIMEOUT_ANNOTATION), value: timeout }];
+/**
+ * The operations that set (or, with null, remove) the confirm timeout on an
+ * object, that key only (annotationOps): obj is the object as just read.
+ */
+export function timeoutOps(obj: Annotatable, timeout: string | null): JsonPatchOp[] {
+  return annotationOps(obj, { [CONFIRM_TIMEOUT_ANNOTATION]: timeout });
 }
 
 /**
  * The JSON Patch of a spec change, with the confirm timeout written in the
  * same request (null: no timeout, the change is confirmed at once). Empty
- * when the spec does not change.
+ * when the spec does not change. The spec change and its generation test
+ * come from base, the object the user edited; the annotation from current,
+ * the object as read just before sending (by default base), so that the
+ * annotations written since (the operator's last-confirmed-spec) are kept.
  */
 export function buildNetworkPatch(
-  obj: Annotated & { metadata: { generation?: number; resourceVersion?: string }; spec?: unknown },
+  base: Stored,
   desiredSpec: unknown,
-  timeout: string | null
+  timeout: string | null,
+  current: Stored = base
 ): JsonPatchOp[] {
   const changes =
-    obj.spec === undefined
+    base.spec === undefined
       ? [{ op: 'add' as const, path: '/spec', value: desiredSpec }]
-      : diffToOps(obj.spec, desiredSpec, ['spec']);
+      : diffToOps(base.spec, desiredSpec, ['spec']);
   if (changes.length === 0) {
     return [];
   }
-  return [precondition(obj), ...changes, ...timeoutOps(obj, timeout)];
+  return [precondition(base), ...changes, ...timeoutOps(current, timeout)];
 }
 
 /** The object a create sends. */
@@ -1475,22 +1473,31 @@ export function confirmPatch(generation: number): Record<string, unknown> {
 }
 
 export type UndoPlan =
-  | { kind: 'delete' }
+  | { kind: 'delete'; preconditions: { uid?: string; resourceVersion?: string } }
   | { kind: 'patch'; ops: JsonPatchOp[] }
   | { kind: 'none'; reason: string };
 
 /**
- * "Undo now": what the operator does at the deadline, done at once. The
- * last confirmed spec (the operator keeps it in an annotation) is written
- * back without a timeout, which the operator takes as confirmed; an object
- * that was never confirmed is deleted.
+ * "Undo now": what the operator does at the deadline, done at once. obj is
+ * the object as just read: whether it goes back or goes away is decided on
+ * it, never on an older copy. The last confirmed spec (the operator keeps it
+ * in an annotation) is written back without a timeout, which the operator
+ * takes as confirmed; an object that was never confirmed is deleted, on
+ * condition that it is still the object read (a confirmation recorded
+ * since makes the delete fail instead). Without a timeout there is nothing
+ * to undo: the change was kept or undone already.
  */
-export function undoPlan(
-  obj: Annotated & { metadata: { generation?: number; resourceVersion?: string }; spec?: unknown }
-): UndoPlan {
-  const last = obj.metadata.annotations?.[LAST_CONFIRMED_SPEC_ANNOTATION];
+export function undoPlan(obj: Stored): UndoPlan {
+  const annotations = obj.metadata.annotations ?? {};
+  if (!(CONFIRM_TIMEOUT_ANNOTATION in annotations)) {
+    return { kind: 'none', reason: 'The change was kept or undone already.' };
+  }
+  const last = annotations[LAST_CONFIRMED_SPEC_ANNOTATION];
   if (!last) {
-    return { kind: 'delete' };
+    return {
+      kind: 'delete',
+      preconditions: { uid: obj.metadata.uid, resourceVersion: obj.metadata.resourceVersion },
+    };
   }
   let spec: unknown;
   try {
