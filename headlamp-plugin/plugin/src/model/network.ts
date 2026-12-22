@@ -14,6 +14,7 @@ import {
   BridgeNodeStatus,
   BridgeUplink,
   ClusterNetworkObject,
+  ClusterNetworkSpec,
   CONFIRM_TIMEOUT_ANNOTATION,
   LAST_CONFIRMED_SPEC_ANNOTATION,
   LEGACY_BRIDGE_NAME,
@@ -825,10 +826,22 @@ export function attachmentNames(net: ClusterNetworkObject): string[] {
   if (made && made.length > 0) {
     return made.map(a => `${a.namespace}/${a.name}`).sort();
   }
-  const namespaces = net.spec.workloadAccess.namespaces?.length
-    ? net.spec.workloadAccess.namespaces
+  return wantedAttachments(net.metadata.name, net.spec);
+}
+
+/**
+ * The attachments a network's spec asks for: "default/name", one per
+ * namespace of its workload access (default when it names none); none
+ * without workload access.
+ */
+export function wantedAttachments(name: string, spec: ClusterNetworkSpec | undefined): string[] {
+  if (!spec?.workloadAccess?.enabled) {
+    return [];
+  }
+  const namespaces = spec.workloadAccess.namespaces?.length
+    ? spec.workloadAccess.namespaces
     : ['default'];
-  return namespaces.map(ns => `${ns}/${net.metadata.name}`).sort();
+  return namespaces.map(ns => `${ns}/${name}`).sort();
 }
 
 export function networkRows(networks: ClusterNetworkObject[]): NetworkRow[] {

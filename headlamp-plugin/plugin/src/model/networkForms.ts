@@ -20,6 +20,7 @@ import {
   speedText,
   uplinkText,
   vlanText,
+  wantedAttachments,
 } from './network';
 import {
   BOND_MODES,
@@ -1918,13 +1919,7 @@ function nodeAccessText(spec: ClusterNetworkSpec | undefined): string | undefine
 }
 
 function workloadText(name: string, spec: ClusterNetworkSpec | undefined): string | undefined {
-  if (!spec?.workloadAccess?.enabled) {
-    return undefined;
-  }
-  const namespaces = spec.workloadAccess.namespaces?.length
-    ? spec.workloadAccess.namespaces
-    : ['default'];
-  return namespaces.map(ns => `${ns}/${name}`).join(', ');
+  return wantedAttachments(name, spec).join(', ') || undefined;
 }
 
 /** What a network create or change does, for the review. */
