@@ -25,8 +25,7 @@ import { NetworkResource } from '../../model/networkTypes';
 export interface DeleteRequest {
   resource: NetworkResource;
   name: string;
-  /** "bridge", "network", "test", "firewall rule". */
-  what: string;
+  what: 'bridge' | 'network' | 'test' | 'firewall rule';
   /** What deleting does, in sentences. */
   consequences: string[];
   risk?: Risk;

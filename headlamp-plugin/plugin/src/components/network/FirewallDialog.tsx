@@ -74,7 +74,7 @@ export function FirewallDialog(props: {
     if (hasErrors(issues)) {
       return;
     }
-    const spec = firewallSpecOf(form, data.nodeInfos, rule?.spec);
+    const spec = firewallSpecOf(form, rule?.spec, data.nodeInfos);
     props.onReview({
       resource: 'firewallrules',
       name: form.name,

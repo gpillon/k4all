@@ -451,8 +451,7 @@ export type ConfirmKind = 'networkbridges' | 'clusternetworks';
 
 export interface PendingChange {
   resource: ConfirmKind;
-  /** "Bridge" or "Network". */
-  what: string;
+  what: 'Bridge' | 'Network';
   name: string;
   /**
    * Waiting: on the nodes, confirm before the deadline or it is undone.
@@ -513,7 +512,7 @@ function pendingOf(
   const confirmation = obj.status?.confirmation;
   const base = {
     resource,
-    what: resource === 'networkbridges' ? 'Bridge' : 'Network',
+    what: resource === 'networkbridges' ? ('Bridge' as const) : ('Network' as const),
     name: obj.metadata.name,
     phase: obj.status?.phase,
     neverConfirmed: !obj.metadata.annotations?.[LAST_CONFIRMED_SPEC_ANNOTATION],

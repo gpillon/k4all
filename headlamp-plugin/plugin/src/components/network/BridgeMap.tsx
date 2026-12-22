@@ -33,6 +33,7 @@ import React from 'react';
 import {
   filterMapRows,
   foldableRows,
+  MapBox,
   MapPort,
   MapRow,
   mapRowLayout,
@@ -55,11 +56,7 @@ function toneOf(theme: Theme, tone: PortTone): string {
   }
 }
 
-function Port(props: {
-  port: MapPort;
-  box: { x: number; y: number; w: number; h: number };
-  onToggle: () => void;
-}) {
+function Port(props: { port: MapPort; box: MapBox; onToggle: () => void }) {
   const theme = useTheme();
   const { port: p, box } = props;
   const accent = toneOf(theme, p.tone);
@@ -168,7 +165,7 @@ function Port(props: {
 }
 
 function UplinkBox(props: {
-  box: { x: number; y: number; w: number; h: number };
+  box: MapBox;
   icon: string;
   name: string;
   detail: string;

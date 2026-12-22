@@ -41,6 +41,7 @@ import {
 } from '../../model/network';
 import { nodeFirewalls } from '../../model/networkFirewall';
 import {
+  Box as LayoutBox,
   buildTopology,
   COLUMN_TITLES,
   highlightOf,
@@ -97,7 +98,7 @@ interface Highlight {
 function ElementBox(props: {
   node: string;
   element: TopoElement;
-  box: { x: number; y: number; w: number; h: number };
+  box: LayoutBox;
   color?: string;
   compact: boolean;
   dimmed: boolean;

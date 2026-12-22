@@ -162,6 +162,7 @@ describe('the rule form', () => {
     expect(
       firewallSpecOf(
         { ...base, where: { mode: 'chosen', chosen: ['node-3', 'node-1'], labels: '' } },
+        undefined,
         infos
       ).nodeSelector
     ).toEqual({
@@ -187,7 +188,7 @@ describe('the rule form', () => {
       { mode: 'label' as const, chosen: [], labels: 'rack=a' },
       { mode: 'all' as const, chosen: [], labels: '' },
     ]) {
-      const spec = firewallSpecOf({ ...firewallFormOf(rule, infos), where }, infos, rule.spec);
+      const spec = firewallSpecOf({ ...firewallFormOf(rule, infos), where }, rule.spec, infos);
       expect(applyOps(rule, buildNetworkPatch(rule, spec, null)).spec).toEqual(spec);
     }
   });
@@ -208,7 +209,7 @@ describe('the rule form', () => {
     ]) {
       const rule = { metadata: { name: 'r' }, spec: { ports: [{ port: 80 }], nodeSelector } };
       const form = firewallFormOf(rule, infos);
-      expect(firewallSpecOf(form, infos, rule.spec).nodeSelector).toEqual(nodeSelector);
+      expect(firewallSpecOf(form, rule.spec, infos).nodeSelector).toEqual(nodeSelector);
     }
     expect(
       firewallFormOf({ metadata: { name: 'r' }, spec: { ports: [], nodeSelector: custom } }, infos)

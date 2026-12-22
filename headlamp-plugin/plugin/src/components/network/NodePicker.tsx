@@ -28,6 +28,7 @@ import {
   parseLabels,
   selectorText,
   targetNodes,
+  TargetOwner,
   withMode,
 } from '../../model/nodeSelection';
 import { Issue } from '../../model/validation';
@@ -78,8 +79,8 @@ export function NodeTargetPicker(props: {
   target: NodeTarget;
   nodes: NodeInfo[];
   nodeKinds?: Record<string, string>;
-  /** "bridge" or "rule", for the words. */
-  what: string;
+  /** For the words. */
+  what: TargetOwner;
   /** Show chosen nodes as chips here (the bridge dialog ticks them in its map). */
   chips?: boolean;
   issues: Issue[];

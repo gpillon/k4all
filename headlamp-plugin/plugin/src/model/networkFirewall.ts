@@ -155,8 +155,8 @@ export function firewallFormOf(rule: FirewallRuleObject, nodes: NodeInfo[] = [])
 /** The spec of a rule form; a node selector the form cannot show is kept from base. */
 export function firewallSpecOf(
   form: FirewallForm,
-  nodes: NodeInfo[] = [],
-  base?: FirewallRuleSpec
+  base?: FirewallRuleSpec,
+  nodes: NodeInfo[] = []
 ): FirewallRuleSpec {
   const spec: FirewallRuleSpec = { ports: parsePorts(form.ports).ports };
   if (form.description.trim()) {
