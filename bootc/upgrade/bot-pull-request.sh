@@ -31,7 +31,8 @@ gh api "repos/{owner}/{repo}/pulls?state=open&base=main&head=${GITHUB_REPOSITORY
 echo '[]' > "$WORK/pulls.json"
 for number in $(jq -r '.[].number' "$WORK/open.json"); do
   gh api --paginate "repos/{owner}/{repo}/pulls/${number}/commits" |
-    jq -s '[.[][] | {sha, email: .commit.author.email, parents: (.parents | length)}]' \
+    jq -s '[.[][] | {sha, email: .commit.author.email, committer: .commit.committer.email,
+                     parents: (.parents | length), verified: .commit.verification.verified}]' \
       > "$WORK/commits.json"
   jq --argjson number "$number" --slurpfile pulls "$WORK/pulls.json" \
     --slurpfile commits "$WORK/commits.json" \

@@ -318,10 +318,18 @@ def test_every_pin_of_the_real_manifest_can_move(tmp_path):
 
 
 # --- the pull request ------------------------------------------------------------
-def pull(*emails, number=300, parents=1):
+WEB_FLOW = "noreply@github.com"       # the committer of what GitHub itself commits
+
+
+def commit(email, committer=None, parents=1, verified=False):
+    return {"email": email, "committer": committer or email, "parents": parents,
+            "verified": verified}
+
+
+def pull(*commits, number=300):
     return {"number": number, "head": "a" * 40,
-            "commits": [{"sha": "%07d" % i + "0" * 33, "email": email, "parents": parents}
-                        for i, email in enumerate(emails)]}
+            "commits": [dict(each if isinstance(each, dict) else commit(each),
+                             sha="%07d" % i + "0" * 33) for i, each in enumerate(commits)]}
 
 
 def pull_request(tmp_path, pulls, title="chore(pins): x", red=False):
@@ -347,15 +355,25 @@ def test_there_is_one_pull_request(tmp_path, pulls, title, red, action):
     assert decision["action"] == action and reasons == []
 
 
-def test_the_commits_of_somebody_else_are_never_dropped(tmp_path):
-    decision, [reason] = pull_request(tmp_path, [pull(BOT_EMAIL, "me@example.org")])
+@pytest.mark.parametrize("theirs", [
+    commit("me@example.org"),
+    # `git commit --amend` keeps the author
+    commit(BOT_EMAIL, committer="me@example.org"),
+    # a merge made by hand can have any edit in it
+    commit("me@example.org", parents=2),
+    commit("me@example.org", committer="me@example.org", parents=2, verified=True),
+    # anybody can write GitHub's address, only GitHub can sign with it
+    commit("me@example.org", committer=WEB_FLOW, parents=2),
+    commit(BOT_EMAIL, committer=WEB_FLOW, verified=True),
+])
+def test_the_work_of_somebody_else_is_never_dropped(tmp_path, theirs):
+    decision, [reason] = pull_request(tmp_path, [pull(BOT_EMAIL, theirs)])
     assert decision["action"] == "leave" and "#300" in reason and "0000001" in reason
 
 
-def test_main_merged_into_the_branch_is_not_somebodys_work(tmp_path):
-    pulls = [pull(BOT_EMAIL)]
-    pulls[0]["commits"] += pull("me@example.org", parents=2)["commits"]
-    assert pull_request(tmp_path, pulls)[0]["action"] == "update"
+def test_main_merged_into_the_branch_by_github_is_not_somebodys_work(tmp_path):
+    merge = commit("me@example.org", committer=WEB_FLOW, parents=2, verified=True)
+    assert pull_request(tmp_path, [pull(BOT_EMAIL, merge)])[0]["action"] == "update"
 
 
 @pytest.mark.parametrize("text", ["", "{}", "[{}]", "<html>"])
@@ -395,8 +413,10 @@ if method == "GET" and parts == ["pulls"]:
            for p in state["pulls"] if p["state"] == "open" and url.endswith(":" + p["ref"])]
 elif method == "GET" and parts[2:] == ["commits"]:
     ref = state["pulls"][-1]["ref"]
-    out = [{"sha": sha, "commit": {"author": {"email": email}}, "parents": [{}]} for sha, email in
-           (line.split() for line in git("log", "--format=%H %ae", "main.." + ref).splitlines())]
+    out = [{"sha": sha, "parents": [{}], "commit": {
+               "author": {"email": author}, "committer": {"email": committer},
+               "verification": {"verified": False}}} for sha, author, committer in
+           (line.split() for line in git("log", "--format=%H %ae %ce", "main.." + ref).splitlines())]
 elif method == "POST" and parts == ["pulls"]:
     out = {"number": 300 + len(state["pulls"])}
     git("rev-parse", "--verify", "refs/heads/" + fields["head"])
@@ -513,6 +533,20 @@ def test_a_pull_request_with_a_persons_commit_is_red_and_untouched(github):
     proc, red = github.run("new: 2\n")
     assert proc.returncode == 1 and "#300" in red[0]
     assert github.git(github.origin, "rev-parse", "bot/cluster-track") == head
+
+
+def test_a_commit_that_a_person_amended_is_red_and_untouched(github):
+    github.run("new: 1\n")
+    seed = github.path / "seed"
+    github.git(seed, "fetch", "--quiet", github.origin, "bot/cluster-track")
+    github.git(seed, "switch", "--quiet", "--detach", "FETCH_HEAD")
+    (seed / MANIFEST).write_text("mine: 1\n")
+    github.git(seed, "-c", "user.name=x", "-c", "user.email=me@example.org",
+               "commit", "--quiet", "--amend", "--all", "--no-edit")
+    github.git(seed, "push", "--quiet", "--force", github.origin, "HEAD:refs/heads/bot/cluster-track")
+    proc, red = github.run("new: 2\n")
+    assert proc.returncode == 1 and "#300" in red[0]
+    assert github.git(github.origin, "show", "bot/cluster-track:" + MANIFEST) == "mine: 1\n"
 
 
 def test_nothing_left_to_move_closes_it(github):

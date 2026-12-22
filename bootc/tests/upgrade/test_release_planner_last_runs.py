@@ -77,6 +77,17 @@ def test_a_red_run_is_a_run_and_a_cancelled_one_is_not(tmp_path, checker, today)
         assert red(tmp_path, checker, today, ran(last, conclusion=conclusion))
 
 
+@pytest.mark.parametrize("checker, today, last, fork", [
+    ("cluster", "2026-12-21", "2026-12-13", "2026-12-20"),
+    ("watch", "2026-12-27", "2026-12-07", "2026-12-22")])
+@pytest.mark.parametrize("event", ["pull_request", "pull_request_target", "push"])
+def test_a_run_that_nobody_scheduled_or_dispatched_is_no_run(
+        tmp_path, checker, today, last, fork, event):
+    # a fork's branch can be named main, and its workflow can add a trigger
+    [reason] = red(tmp_path, checker, today, ran(last) + ran(fork, event=event))
+    assert last in reason
+
+
 @pytest.mark.parametrize("checker", ["watch", "cluster"])
 def test_a_workflow_that_is_new_on_main_has_the_time_of_one_run(tmp_path, checker):
     new = "2026-12-22T23:30:00-05:00"       # the 23rd, in UTC

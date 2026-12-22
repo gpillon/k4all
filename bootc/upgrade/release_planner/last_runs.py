@@ -18,6 +18,9 @@ DAY = datetime.timedelta(days=1)
 LIMITS = {"watch": 8, "cluster": 15}
 # Any other conclusion (cancelled, timed_out, ...) left no verdict.
 DONE = ("success", "failure")
+# What starts the two workflows. A fork's branch can be named main too, and a
+# pull request from it can add a trigger to the workflow file.
+EVENTS = ("schedule", "workflow_dispatch")
 
 
 def cluster_track_is_due(event, day):
@@ -55,7 +58,7 @@ def check(track, facts):
     try:
         since = _day(doc["since"])
         runs = [(_day(run["created_at"]), run["event"]) for run in doc["runs"]
-                if run["conclusion"] in DONE]
+                if run["conclusion"] in DONE and run["event"] in EVENTS]
     except (KeyError, TypeError, ValueError):
         raise FactError("the runs of the %s are not in the format of last-runs.sh"
                         % TRACKS[track]) from None
