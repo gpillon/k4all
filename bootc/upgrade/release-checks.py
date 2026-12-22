@@ -9,6 +9,7 @@
     release-checks.py body VERSION --repository OWNER/REPO [--notes-dir DIR]
     release-checks.py cephcsi [RELEASE_MANIFEST]
     release-checks.py pins [RELEASE_MANIFEST] [--final] [--report]
+    release-checks.py vm-summary < jobs
 
 new-version  Fails when VERSION is already a tag. A build with that
              version pushes the images of a published release again, and
@@ -63,10 +64,14 @@ pins         Lists every artifact the release manifest (by default the one
              that is not published yet says so: a registry that refuses an
              anonymous read (ghcr.io answers 403 for an image that does not
              exist), or a GitHub release asset that answers 404.
+vm-summary   Prints, as Markdown for the run summary, which VM tests of a
+             build.yaml run passed. It only tells: what stops a release is
+             that the release job needs vm-test.
 
 Tags come one per line on stdin, as `git tag -l` or `git ls-remote --tags`
 prints them. Releases come as `gh release list --json tagName,isDraft`
-prints them. Versions compare as k4all-upgrade compares them.
+prints them. Jobs come as a JSON list of the run's jobs, as GitHub's API
+gives them (name, conclusion, html_url). Versions compare as k4all-upgrade compares them.
 """
 
 import argparse
@@ -922,6 +927,36 @@ def release_body(version, repository, notes_dir, is_version,
     return text, problem
 
 
+# Jobs of vm-test.yaml, as the API names them in a run of build.yaml: the
+# calling job, then the job.
+VM_JOB_PREFIX = "vm-test / "
+VM_GRAPH_JOB = "test graph"     # what the VM tests start from, not a test
+
+
+def vm_summary(jobs):
+    """Markdown that says which VM tests in ``jobs`` passed."""
+    rows = []
+    ran = passed = 0
+    for job in jobs:
+        if not job["name"].startswith(VM_JOB_PREFIX):
+            continue
+        name = job["name"][len(VM_JOB_PREFIX):]
+        conclusion = job.get("conclusion") or "not finished"
+        success = conclusion == "success"
+        if name == VM_GRAPH_JOB:
+            if success:
+                continue
+        elif conclusion != "skipped":
+            ran += 1
+            passed += success
+        rows.append("| [%s](%s) | %s |" % (name, job["html_url"],
+                                           "passed" if success else "**%s**" % conclusion))
+    lines = ["### VM tests: " + ("%d of %d passed" % (passed, ran) if ran else "none ran")]
+    if rows:
+        lines += ["", "| VM test | Result |", "|---|---|"] + rows
+    return "\n".join(lines) + "\n"
+
+
 def warning(message):
     """A warning line; a GitHub Actions annotation under Actions."""
     prefix = "::warning::" if os.environ.get("GITHUB_ACTIONS") == "true" else "warning: "
@@ -973,6 +1008,8 @@ def main(argv=None, lookup=None):
                            "(a prerelease, a moving tag, a localhost image)")
     pins.add_argument("--report", action="store_true",
                       help="report only: print each problem as a warning and exit 0")
+    sub.add_parser("vm-summary",
+                   help="print which VM tests of a run passed, as Markdown")
     args = parser.parse_args(argv)
 
     if args.command == "new-version":
@@ -1044,6 +1081,16 @@ def main(argv=None, lookup=None):
     elif args.command == "pins":
         return pins_command(args.manifest, args.final, args.report,
                             lookup if lookup is not None else Network())
+    elif args.command == "vm-summary":
+        try:
+            jobs = json.loads(sys.stdin.read())
+        except ValueError as exc:
+            error("cannot read the job list: %s" % exc)
+            return 1
+        if not isinstance(jobs, list):
+            error("the job list is not a JSON array")
+            return 1
+        sys.stdout.write(vm_summary(jobs))
     return 0
 
 

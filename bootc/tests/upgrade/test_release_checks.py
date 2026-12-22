@@ -1018,6 +1018,168 @@ def test_a_final_tag_build_checks_the_pins_before_the_isos():
         assert "release-pins" in jobs[name]["needs"], name
 
 
+# --- the VM test gates the release (ADR-0012) -----------------------------------
+VM_TEST = "./.github/workflows/vm-test.yaml"
+
+
+def vm_test_workflow():
+    import yaml
+    with open(os.path.join(REPO, ".github", "workflows", "vm-test.yaml"),
+              encoding="utf-8") as fh:
+        return yaml.safe_load(fh)
+
+
+def needs(job):
+    value = job.get("needs", [])
+    return [value] if isinstance(value, str) else value
+
+
+def gate_problems(build, vm_test):
+    """How a VM test job that fails, is cancelled or is skipped could still
+    let the release job of ``build`` run."""
+    import re
+    problems = []
+    callers = [name for name, job in build["jobs"].items() if job.get("uses") == VM_TEST]
+    if not callers:
+        problems.append("no job calls vm-test.yaml")
+    release = build["jobs"]["release"]
+    for name in callers:
+        if name not in needs(release):
+            problems.append("release does not need %s" % name)
+    # Without a status function in the if, GitHub adds success(): every job
+    # in needs, and every job those need, must have succeeded. With any of
+    # them, success() included, it adds nothing.
+    if re.search(r"\b(always|failure|cancelled|success)\s*\(", str(release.get("if", "")), re.I):
+        problems.append("release has a status function in its if")
+    # A failure under continue-on-error counts as a success for needs.
+    jobs = [("release needs", name, build["jobs"][name]) for name in callers]
+    jobs += [("vm-test.yaml", name, job) for name, job in vm_test["jobs"].items()]
+    for where, name, job in jobs:
+        for part in [job] + job.get("steps", []):
+            if part.get("continue-on-error", False) is not False:
+                problems.append("%s: %s has continue-on-error" % (where, name))
+    return problems
+
+
+def test_every_vm_test_job_gates_the_release():
+    assert gate_problems(workflow(), vm_test_workflow()) == []
+
+
+def _drop_need(build, vm_test):
+    build["jobs"]["release"]["needs"].remove("vm-test")
+
+
+def _second_vm_test(build, vm_test):
+    build["jobs"]["vm-test-lineage"] = dict(build["jobs"]["vm-test"])
+
+
+def _no_vm_test(build, vm_test):
+    del build["jobs"]["vm-test"]
+
+
+def _release_if(prefix):
+    def change(build, vm_test):
+        release = build["jobs"]["release"]
+        release["if"] = "%s && %s" % (prefix, release["if"])
+    return change
+
+
+def _job_continues(build, vm_test):
+    vm_test["jobs"]["vm"]["continue-on-error"] = True
+
+
+def _step_continues(build, vm_test):
+    vm_test["jobs"]["vm"]["steps"][-2]["continue-on-error"] = "${{ matrix.job == 'hop' }}"
+
+
+@pytest.mark.parametrize("change, problem", [
+    (_drop_need, "release does not need vm-test"),
+    (_second_vm_test, "release does not need vm-test-lineage"),
+    (_no_vm_test, "no job calls vm-test.yaml"),
+    (_release_if("always()"), "release has a status function in its if"),
+    (_release_if("!cancelled()"), "release has a status function in its if"),
+    (_release_if("(success() || failure())"), "release has a status function in its if"),
+    (_job_continues, "vm-test.yaml: vm has continue-on-error"),
+    (_step_continues, "vm-test.yaml: vm has continue-on-error"),
+])
+def test_a_release_that_escapes_the_vm_test_is_found(change, problem):
+    build, vm_test = workflow(), vm_test_workflow()
+    change(build, vm_test)
+    assert gate_problems(build, vm_test) == [problem]
+
+
+def vm_job(name, conclusion="success", number=1):
+    return {"name": name, "conclusion": conclusion,
+            "html_url": "https://github.com/o/r/actions/runs/1/job/%d" % number}
+
+
+def vm_summary(*jobs):
+    result = run("vm-summary", stdin=json.dumps(list(jobs)))
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+# The names of the v2.7.6 run (50343914964).
+OTHER_JOBS = [vm_job("version"), vm_job("build-iso (amd64, attended)"),
+              vm_job("release", None)]
+GRAPH_OK = vm_job("vm-test / test graph")
+
+
+def test_the_vm_summary_lists_the_tests_that_passed():
+    assert vm_summary(*OTHER_JOBS, GRAPH_OK, vm_job("vm-test / fresh", number=7),
+                      vm_job("vm-test / hop from v2.7.5", number=8)) == """\
+### VM tests: 2 of 2 passed
+
+| VM test | Result |
+|---|---|
+| [fresh](https://github.com/o/r/actions/runs/1/job/7) | passed |
+| [hop from v2.7.5](https://github.com/o/r/actions/runs/1/job/8) | passed |
+"""
+
+
+def test_the_vm_summary_says_which_did_not_pass():
+    text = vm_summary(GRAPH_OK, vm_job("vm-test / fresh", "failure"),
+                      vm_job("vm-test / hop from v2.7.2", "cancelled"),
+                      vm_job("vm-test / hop from v2.7.5"))
+    assert text.startswith("### VM tests: 1 of 3 passed\n")
+    results = [line.split("|")[2].strip() for line in text.splitlines()[4:]]
+    assert results == ["**failure**", "**cancelled**", "passed"]
+
+
+@pytest.mark.parametrize("jobs", [
+    [vm_job("vm-test / test graph", "failure")],
+    [vm_job("vm-test / test graph", "failure"), vm_job("vm-test / vm", "skipped")],
+])
+def test_the_vm_summary_without_a_test_graph_says_no_test_ran(jobs):
+    text = vm_summary(*OTHER_JOBS, *jobs)
+    assert text.startswith("### VM tests: none ran\n")
+    assert "[test graph](https://github.com/o/r/actions/runs/1/job/1) | **failure**" in text
+    assert "passed" not in text
+
+
+def test_the_vm_summary_without_any_vm_job_says_no_test_ran():
+    assert vm_summary(*OTHER_JOBS) == "### VM tests: none ran\n"
+
+
+def test_the_vm_summary_refuses_what_is_not_a_job_list():
+    result = run("vm-summary", stdin='{"message": "Not Found"}')
+    assert result.returncode == 1 and "job list" in result.stderr
+
+
+def test_the_run_summary_names_the_vm_tests_and_gates_nothing():
+    jobs = workflow()["jobs"]
+    job = jobs["vm-summary"]
+    assert needs(job) == ["vm-test"]
+    # also after a red VM test: that is when it is read
+    assert "!cancelled()" in job["if"]
+    assert "needs.vm-test.result != 'skipped'" in job["if"]
+    assert job["permissions"] == {"contents": "read", "actions": "read"}
+    script = job["steps"][-1]["run"]
+    assert "release-checks.py vm-summary" in script and "GITHUB_STEP_SUMMARY" in script
+    # a summary that cannot be written stops no release
+    assert [name for name, other in jobs.items() if "vm-summary" in needs(other)] == []
+
+
 def test_the_required_check_reads_no_registry():
     # lint-and-test is main's required check: offline only
     with open(os.path.join(REPO, ".github", "workflows", "checks.yaml"), encoding="utf-8") as fh:

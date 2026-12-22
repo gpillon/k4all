@@ -401,6 +401,31 @@ jobs:
       candidate_digest: ${{ needs.push-manifest.outputs.digest }}
       iso_source: artifact
 
+  # Which VM tests passed, in the run summary. It only tells, and no job needs
+  # it: a summary that cannot be written stops no release.
+  vm-summary:
+    needs: vm-test
+    if: ${{ !cancelled() && needs.vm-test.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Which VM tests passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # The jobs of the latest attempt: after a rerun of the failed ones,
+        # those that passed before are in it too.
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
+              --jq '.jobs[]' | jq -s . \
+            | python3 bootc/upgrade/release-checks.py vm-summary \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
   # ------------------------------------------------------------------
   # 4. Create GitHub Release — only on tags
   # ------------------------------------------------------------------
