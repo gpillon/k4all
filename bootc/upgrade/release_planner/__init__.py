@@ -11,7 +11,7 @@ REPO = os.path.dirname(os.path.dirname(UPGRADE_DIR))
 
 # The tracks of the release automation (GLOSSARY.md), and their names.
 TRACKS = {
-    "watch": "weekly watch",
+    "watch": "watch",
     "cluster": "cluster track",
     "node": "node track",
 }

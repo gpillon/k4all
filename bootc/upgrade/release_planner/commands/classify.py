@@ -3,9 +3,9 @@
 
   cluster track   the changes of the release manifest since the latest release
                   whose fragment says `class: cluster`, and the bumps of the
-                  release bot. Host changes wait for the next node patch, and
+                  release bot. Host changes are for the next node patch, and
                   never make this track red.
-  node track      everything since the last node release (or minor).
+  node track      everything since the last node patch or minor.
 
 Prints one JSON object:
 
@@ -17,7 +17,7 @@ Prints one JSON object:
                   it or a newer one (ADR-0012); its own minFrom stays
   preRebootWhy    what changed, or which fragment says so
   included        the pull requests it ships
-  waiting         cluster track: the pull requests that wait for a node patch
+  later           cluster track: the pull requests that ship with a node patch
                   or a minor, all of them since the last one. Those that touch
                   the release manifest are in main's manifest already: a
                   cluster patch must leave them out

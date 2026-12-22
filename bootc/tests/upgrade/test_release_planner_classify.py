@@ -85,7 +85,7 @@ def test_a_host_change_with_no_fragment_stops_the_node_track_only(main):
     assert "#290" in reason and "changes/290.yaml" in reason
     assert node["included"] == []
     assert cluster["red"] == []
-    assert cluster["class"] is None and cluster["waiting"] == [290]
+    assert cluster["class"] is None and cluster["later"] == [290]
 
 
 def test_a_manifest_change_of_class_cluster_ships_with_the_cluster_track(main):
@@ -93,7 +93,7 @@ def test_a_manifest_change_of_class_cluster_ships_with_the_cluster_track(main):
     cluster, node = repo.classify("cluster"), repo.classify("node")
     assert cluster == {"track": "cluster", "since": "v2.7.6", "class": "cluster",
                        "preReboot": False, "preRebootWhy": [], "included": [290],
-                       "waiting": [], "red": []}
+                       "later": [], "red": []}
     # a node that skipped the cluster patches gets it with the node patch
     assert node["included"] == [290] and node["class"] == "node" and node["red"] == []
 
@@ -107,11 +107,11 @@ def test_an_unclassified_manifest_change_stops_both_tracks(main, paths):
         assert "#290" in reason and doc["included"] == []
 
 
-def test_a_manifest_change_of_a_later_class_waits(main):
+def test_a_manifest_change_of_a_later_class_is_for_later(main):
     repo = main([change(290, MANIFEST), change(291, MANIFEST, HOST), change(292, MANIFEST)],
                 {290: fragment("node"), 291: fragment("minor"), 292: fragment("cluster")})
     cluster = repo.classify("cluster")
-    assert cluster["included"] == [292] and cluster["waiting"] == [290, 291]
+    assert cluster["included"] == [292] and cluster["later"] == [290, 291]
     assert cluster["red"] == [] and cluster["class"] == "cluster"
 
 
@@ -123,7 +123,7 @@ def test_a_change_that_a_cluster_patch_left_out_is_not_forgotten(main):
                  293: fragment("cluster")}, patched=new)
     cluster = repo.classify("cluster")
     assert cluster["since"] == "v2.7.7" and cluster["red"] == []
-    assert cluster["included"] == [293] and cluster["waiting"] == [290, 291]
+    assert cluster["included"] == [293] and cluster["later"] == [290, 291]
 
 
 @pytest.mark.parametrize("paths, red", [([MANIFEST], 1), ([HOST], 0)])
@@ -166,7 +166,7 @@ def test_another_bot_or_a_host_change_of_the_release_bot_needs_a_fragment(main):
 def test_the_fragment_of_a_bot_bump_counts(main):
     repo = main([change(290, MANIFEST, author=BOT)], {290: fragment("node")})
     cluster = repo.classify("cluster")
-    assert cluster["included"] == [] and cluster["waiting"] == [290]
+    assert cluster["included"] == [] and cluster["later"] == [290]
 
 
 # --- fragments that say the wrong thing ---------------------------------------
@@ -256,7 +256,7 @@ def test_a_detector_run_since_another_release_does_not_count(main):
     assert "could not check" in reason and "v2.7.5" in reason
 
 
-# --- the weekly watch ---------------------------------------------------------
+# --- the watch ----------------------------------------------------------------
 def test_the_watch_shows_both_tracks_and_does_not_turn_red_for_them(main):
     repo = main([change(290, MANIFEST), change(291, HOST), change(292, HOST),
                  change(293, MANIFEST)],

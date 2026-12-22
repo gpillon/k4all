@@ -1,6 +1,6 @@
-# Security advisories in the release watch
+# Security advisories in the watch
 
-The weekly release watch (`.github/workflows/release-watch.yaml`) compares
+Every week the watch (`.github/workflows/release-watch.yaml`) compares
 what the Latest release ships with the public security advisories about it.
 A critical advisory that affects a shipped version turns the watch red and
 goes to its `ready-for-human` issue, with the fixed version and a link. The

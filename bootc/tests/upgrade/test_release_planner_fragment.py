@@ -70,7 +70,7 @@ def test_an_empty_diff_is_red_never_not_needed(check):
 # --- against the diff ---------------------------------------------------------
 @pytest.mark.parametrize("paths, files", [
     ([MANIFEST], fragment("cluster")),
-    ([MANIFEST], fragment("node")),         # waits for the host change it needs
+    ([MANIFEST], fragment("node")),         # needs a host change
     ([MANIFEST], fragment("minor")),
     ([HOST], fragment("node")),
     ([HOST], fragment("node", "true")),

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """What main would ship, per track (k4all#245). Used by `classify` and by the
-weekly watch.
+watch.
 
 A change is one that came to main since the track's last release: the commits
 of one merged pull request, or a commit that came without one. Its class is
@@ -10,7 +10,7 @@ of class cluster.
 
 Facts, written by watch-facts/classify.sh: classify-<track>.json (the output
 of fetch-changes.py) and classify-pre-reboot.json (the output of
-`release-planner.py pre-reboot`, since the last node release).
+`release-planner.py pre-reboot`, since the last node patch or minor).
 """
 
 from release_planner import fragments
@@ -28,9 +28,9 @@ def last_releases(latest, releases):
     """{track: tag}: where the changes of each track start.
 
     ``latest`` is GitHub's Latest release: a candidate that was never promoted
-    shipped nothing. The node track starts at the newest release with an image
-    of its own, which is one of ``releases`` of releases.yaml: a cluster patch
-    is not in that list. ValueError when there is no answer.
+    shipped nothing. The node track starts at the last node patch or minor,
+    which is one of ``releases`` of releases.yaml: a cluster patch is not in
+    that list. ValueError when there is no answer.
     """
     top = release_key(latest)
     if top is None:
@@ -96,7 +96,7 @@ def _class_of(repo, name, number, author, areas):
 def classify(track, facts):
     """The verdict for ``track``; `classify --help` documents its fields."""
     result = {"track": track, "since": None, "class": None, "preReboot": None,
-              "preRebootWhy": [], "included": [], "waiting": [], "red": []}
+              "preRebootWhy": [], "included": [], "later": [], "red": []}
     # Older than the Latest release, newer than the last OS image: a cluster
     # patch shipped those of class cluster and left out the others, which main's
     # manifest still has.
@@ -118,12 +118,12 @@ def classify(track, facts):
         areas = fragments.touched(facts.repo, paths)
         if track == "cluster" and "manifest" not in areas:
             if "host" in areas and number:
-                result["waiting"].append(number)
+                result["later"].append(number)
             continue
         fragment, problem = _class_of(facts.repo, name, number, author, areas)
-        waits = track == "cluster" and fragment and fragment.release_class != "cluster"
-        if waits:
-            result["waiting"].append(number)
+        later = track == "cluster" and fragment and fragment.release_class != "cluster"
+        if later:
+            result["later"].append(number)
         elif problem:
             result["red"].append(problem)
         elif fragment and change not in before:
@@ -132,7 +132,7 @@ def classify(track, facts):
         if track == "node" and fragment and fragment.pre_reboot:
             result["preRebootWhy"].append("the fragment of %s" % name)
     result["included"].sort()
-    result["waiting"].sort()
+    result["later"].sort()
 
     if track == "cluster":
         result["class"] = "cluster" if classes else None
@@ -161,7 +161,7 @@ def lines(result):
         "class `%s`" % result["class"] if result["class"] else "nothing to ship",
         pre_reboot, ", without what is red" if result["red"] else "")]
     for title, numbers in (("included", result["included"]),
-                           ("waiting for a later class of release", result["waiting"])):
+                           ("for a later class of release", result["later"])):
         if numbers:
             out.append("%s, %s: %s" % (name, title,
                                        ", ".join("#%d" % number for number in numbers)))

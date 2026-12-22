@@ -1,5 +1,5 @@
 #!/bin/bash
-# Facts of the weekly watch: what the Latest release ships, and the security
+# Facts of the watch: what the Latest release ships, and the security
 # advisories about it, as advisories-*.json in the directory $1
 # (release_planner/watch_checks/advisories.py; docs/security-advisories.md
 # says why these feeds). A file is there only when its fetch succeeded.

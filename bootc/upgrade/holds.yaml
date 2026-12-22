@@ -1,5 +1,5 @@
 # The holds (k4all#230): "not now" for an out-of-line update of a pinned
-# component. The weekly watch turns red when such an update is out for 14 days
+# component. The watch turns red when such an update is out for 14 days
 # with no decision. A decision is a merged pull request that moves the pin, or
 # one that adds a hold here:
 #

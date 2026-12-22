@@ -38,7 +38,7 @@ def test_a_watch_that_ran_on_sunday_is_fine_on_monday(tmp_path):
 
 def test_a_watch_that_missed_its_sunday_is_red_on_monday(tmp_path):
     [reason] = red(tmp_path, "cluster", "2026-12-21", ran("2026-12-06", "2026-12-13"))
-    assert "weekly watch" in reason and "8 days" in reason and "2026-12-13" in reason
+    assert "The watch did not run" in reason and "8 days" in reason and "2026-12-13" in reason
 
 
 def test_seven_days_are_not_eight(tmp_path):

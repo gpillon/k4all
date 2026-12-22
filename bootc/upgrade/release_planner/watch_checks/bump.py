@@ -67,10 +67,10 @@ def check(facts):
                          "With no decision it is red from %s" % (
                              ", ".join(update["why"]), _text(update), update["line"],
                              update["since"][:10], state.red_from))
-    for update in doc["waiting"]:
+    for update in doc["notYet"]:
         lines.append("Not yet, %s: %s" % (update["why"], _text(update)))
     seen = {update["name"] for group in doc["inLine"] for update in group["updates"]}
-    seen |= {update["name"] for update in doc["outOfLine"] + doc["waiting"]}
+    seen |= {update["name"] for update in doc["outOfLine"] + doc["notYet"]}
     current = ["%s %s" % (entry["name"], entry["version"])
                for entry in doc["checked"] if entry["name"] not in seen]
     if current:

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Facts of the weekly watch: the end-of-life dates of Kubernetes and Fedora,
+# Facts of the watch: the end-of-life dates of Kubernetes and Fedora,
 # as eol-<product>.json in the directory $1 (release_planner/watch_checks/eol.py).
 # A file is there only when its fetch succeeded.
 set -uo pipefail

@@ -12,9 +12,9 @@ bootc/upgrade/fetch-upstream.py wrote, and prints a JSON object:
                one per newer line. since is the date of the first version of
                the line, so a new patch of it does not make it look new.
                versions are all of the line, young ones too. The holds are
-               not applied here: the weekly watch does it.
-    waiting    [{name, group, from, to, released, notes, why}]: too young, or
-               held by another part of its group. Nothing to do.
+               not applied here: the watch does it.
+    notYet     [{name, group, from, to, released, notes, why}]: too young, or
+               kept back by another part of its group. Nothing to do.
     errors     [{name, error}]: could not be checked. Never "no update".
     checked    [{name, version}]: the entries that were checked.
     notBumped  [{pin, version, why}]: the pins the policy never moves.

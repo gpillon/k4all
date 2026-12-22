@@ -1,5 +1,5 @@
 #!/bin/bash
-# Facts of the weekly watch: the upstream versions of the pinned components,
+# Facts of the watch: the upstream versions of the pinned components,
 # as upstream.json in the directory $1 (release_planner/watch_checks/bump.py).
 # A source that cannot be read is an error inside the file.
 set -uo pipefail
