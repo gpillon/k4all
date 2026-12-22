@@ -19,8 +19,9 @@ updates applied, and the text of the pull request.
              k4all-release.yaml in DIR, byte for byte. Otherwise the manifest
              stays as it is, and red.
 
-Facts of `candidate` and `decide`, in one directory: upstream.json (watch-facts/upstream.sh),
-last-runs-watch.json (watch-facts/last-runs.sh), and charts/, with the
+Facts of `candidate` and `decide`, in one directory: upstream.json
+(watch-facts/upstream.sh), last-runs-watch.json (watch-facts/last-runs.sh),
+and charts/, with the
 plan.json of `chart-pins plan` for the candidate and the charts of
 chart-facts.sh.
 
