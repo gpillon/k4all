@@ -1,12 +1,16 @@
 # k4all Headlamp plugin: design
 
-Status: built and unit-tested (689 tests), not yet run against a live
-cluster. Ships from k4all v2.4.0 (k4all-operator v0.5.0, Traefik, Headlamp
-chart 0.46.0, Kubernetes 1.35 and later); plugin 0.2.0 adds the k4all v2.7.0
-pages (k4all-operator v0.6.0, section 3.8-3.10); plugin 0.3.0 adds upgrade
-readiness (k4all v2.7.2, k4all-operator v0.7.0, section 3.11), the Rook
-settings of v0.7.0, the NFS servers and the default StorageClass (3.10),
-and the guest bridge switch (3.8). User guide:
+Status: built and unit-tested (1,097 tests). Ships from k4all v2.4.0
+(k4all-operator v0.5.0, Traefik, Headlamp chart 0.46.0, Kubernetes 1.35
+and later); plugin 0.2.0 adds the k4all v2.7.0 pages (k4all-operator
+v0.6.0, section 3.8-3.10); plugin 0.3.0 adds upgrade readiness (k4all
+v2.7.2, k4all-operator v0.7.0, section 3.11), the Rook settings of v0.7.0,
+the NFS servers and the default StorageClass (3.10), and the guest bridge
+switch (3.8); plugin 0.4.0 adds Settings → Backups (k4all v2.7.5,
+k4all-operator v0.7.3), 0.5.0 the Cloister, Galleria and load balancer
+settings (k4all v2.7.6, k4all-operator v0.7.4), and 0.6.0 the Network page
+(k4all v2.8.0, k4all-operator v0.8.0, section 3.12), not yet tried in a
+browser on a lab cluster since its last review round. User guide:
 `docs/headlamp-plugin.md`. Packaging and release: `DISTRIBUTION.md`.
 
 ## 1. Summary
@@ -1647,7 +1651,7 @@ npm ci
 npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
 ```
 
-Tests: 689 (vitest, jsdom). NFS (0.3.0) adds model tests for the CRD's
+Tests: 1,097 (vitest, jsdom). NFS (0.3.0) adds model tests for the CRD's
 entry rules (names, server and share, mount options, `subDir` variables,
 one default for VMs), the form (defaults written for a new entry, only the
 changed fields on an edit), every probe result and its text, the nfs-probe
