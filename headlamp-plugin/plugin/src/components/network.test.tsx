@@ -913,6 +913,35 @@ describe('tests', () => {
     );
   });
 
+  it('offers only the nodes the bridge is on', async () => {
+    api.createNetworkObject.mockResolvedValue({ metadata: { name: 'probe-x' } });
+    const fx = networkLab();
+    fx.bridges.find(b => b.metadata.name === 'br-data')!.spec!.nodeSelector = {
+      matchExpressions: [
+        { key: 'kubernetes.io/hostname', operator: 'In', values: ['node-1', 'node-2'] },
+      ],
+    };
+    show(pageData(fx), 'bridges');
+    fireEvent.click(screen.getByRole('button', { name: 'Test bridge br-data' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Test that the nodes talk' }));
+    expect(dialog.getAllByRole('checkbox').map(c => c.closest('label')?.textContent)).toEqual([
+      'node-1',
+      'node-2',
+    ]);
+    expect(dialog.queryByLabelText('Temporary address of node-3')).toBeNull();
+    fireEvent.change(dialog.getByLabelText('Temporary address of node-2'), {
+      target: { value: '10.0.50.2/24' },
+    });
+    fireEvent.click(dialog.getByRole('checkbox', { name: 'node-1' }));
+    // Only node-1 ticked: node-2's address goes.
+    expect(dialog.queryByLabelText('Temporary address of node-2')).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: 'Run test' }));
+    await waitFor(() => expect(api.createNetworkObject).toHaveBeenCalled());
+    const spec = api.createNetworkObject.mock.calls[0][1].spec;
+    expect(spec.nodes).toEqual(['node-1']);
+    expect(spec.probe.addresses).toBeUndefined();
+  });
+
   it('probes a VLAN on a bridge before anything is configured', async () => {
     api.createNetworkObject.mockResolvedValue({ metadata: { name: 'probe-x' } });
     show(pageData(networkLab()), 'bridges');

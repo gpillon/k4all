@@ -5,13 +5,16 @@
 
 import { Tone } from './components';
 import { parseCIDR, parseIP } from './net';
+import { NodeInventory, nodesOfBridge } from './network';
 import { MTU_MAX, MTU_MIN, splitList } from './networkForms';
 import {
   ClusterNetworkObject,
+  NetworkBridgeObject,
   NetworkTestObject,
   NetworkTestResult,
   NetworkTestSpec,
 } from './networkTypes';
+import { NodeInfo } from './nodeSelection';
 import { Issue } from './validation';
 
 export type TestMode = 'network' | 'probe';
@@ -49,6 +52,53 @@ export function newTestForm(network?: ClusterNetworkObject, bridge = ''): TestFo
     targets: network?.spec?.gateway ?? '',
     mtu: network?.spec?.mtu ? String(network.spec.mtu) : '',
   };
+}
+
+export interface TestNodesContext {
+  networks: ClusterNetworkObject[];
+  bridges: NetworkBridgeObject[];
+  inventory: NodeInventory[];
+  nodeInfos: NodeInfo[];
+}
+
+/**
+ * The nodes a test form can run on: those of the network's bridge, of the
+ * bridge probed, or those with the NIC probed (every node while no NIC is
+ * named or no node has reported its NICs).
+ */
+export function testNodesOf(form: TestForm, ctx: TestNodesContext): string[] {
+  const ofBridge = (bridge: string) =>
+    bridge ? nodesOfBridge(bridge, ctx.bridges, ctx.inventory, ctx.nodeInfos) : [];
+  if (form.mode === 'network') {
+    const net = ctx.networks.find(n => n.metadata.name === form.network);
+    return ofBridge(net?.spec?.bridge ?? '');
+  }
+  if (form.probeOn === 'bridge') {
+    return ofBridge(form.bridge);
+  }
+  const nic = form.interface.trim();
+  if (!nic || ctx.inventory.length === 0) {
+    return ctx.nodeInfos.map(n => n.name);
+  }
+  return ctx.inventory
+    .filter(inv => inv.interfaces.some(i => i.name === nic))
+    .map(inv => inv.node)
+    .filter(node => ctx.nodeInfos.length === 0 || ctx.nodeInfos.some(n => n.name === node));
+}
+
+/**
+ * A test form with no node ticked and no temporary address outside the
+ * nodes it can run on (of those ticked, when some are).
+ */
+export function fitTestForm(form: TestForm, ctx: TestNodesContext): TestForm {
+  const testable = testNodesOf(form, ctx);
+  const nodes = form.nodes.filter(n => testable.includes(n));
+  const on = nodes.length > 0 ? nodes : testable;
+  const addresses: Record<string, string> = {};
+  for (const node of Object.keys(form.addresses).filter(n => on.includes(n))) {
+    addresses[node] = form.addresses[node];
+  }
+  return { ...form, nodes, addresses };
 }
 
 function num(text: string, min: number, max: number): number | null {

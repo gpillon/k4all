@@ -863,7 +863,10 @@ recommended path never involves it: a bridge on free NICs.
 - **Tests**: run a NetworkTest on a network (its gateway is a target
   already) or probe a VLAN on a bridge or on a NIC that is in no bridge,
   with optional temporary addresses, nodes, extra targets and an MTU
-  check. A test changes nothing, so it is created at once
+  check. Nodes and addresses are offered only for the nodes the test can
+  run on (`testNodesOf`: those of the network's bridge, of the bridge, or
+  with the NIC), and a change of network, bridge or NIC drops the ticks
+  and addresses outside them (`fitTestForm`). A test changes nothing, so it is created at once
   (`generateName`), without a review. The result is a node × node table
   (reachable, loss, round trip, MTU, the peer's MAC), the targets and the
   operator's summary, filled in while the test runs; with a single node

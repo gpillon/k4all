@@ -32,9 +32,11 @@ import { createNetworkObject } from '../../api/networkApi';
 import { classifyError } from '../../model/errors';
 import { bridgeRows } from '../../model/network';
 import {
+  fitTestForm,
   newTestForm,
   TestForm,
   testNamePrefix,
+  testNodesOf,
   testSpecOf,
   validateTestForm,
 } from '../../model/networkTests';
@@ -59,7 +61,7 @@ export function TestDialog(props: {
     [data.bridges, data.networks, data.inventory]
   );
   const networkNames = data.networks.map(n => n.metadata.name).sort();
-  const [form, setForm] = React.useState<TestForm>(() => {
+  const [form, setFormState] = React.useState<TestForm>(() => {
     const net = data.networks.find(n => n.metadata.name === props.network);
     if (net) {
       return newTestForm(net);
@@ -76,6 +78,9 @@ export function TestDialog(props: {
     }
     return { ...newTestForm(undefined, bridges[0] ?? ''), mode: 'network' };
   });
+  // Every change keeps the ticked nodes and the addresses to the nodes the test can run on.
+  const setForm = (next: TestForm) => setFormState(fitTestForm(next, data));
+  const testable = testNodesOf(form, data);
   const [touched, setTouched] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -243,7 +248,7 @@ export function TestDialog(props: {
                   VLAN passes. Targets answer only to an address in their subnet.
                 </Typography>
                 <Stack spacing={1}>
-                  {(form.nodes.length > 0 ? form.nodes : data.nodes).map(node => (
+                  {(form.nodes.length > 0 ? form.nodes : testable).map(node => (
                     <TextField
                       key={node}
                       size="small"
@@ -266,7 +271,7 @@ export function TestDialog(props: {
             </Stack>
           )}
 
-          {data.nodes.length > 1 && (
+          {testable.length > 1 && (
             <Box>
               <Typography variant="body2" sx={{ fontWeight: 600 }}>
                 Nodes
@@ -275,7 +280,7 @@ export function TestDialog(props: {
                 None ticked: every node the network or the bridge is on.
               </Typography>
               <FormGroup row>
-                {data.nodes.map(node => (
+                {testable.map(node => (
                   <FormControlLabel
                     key={node}
                     control={

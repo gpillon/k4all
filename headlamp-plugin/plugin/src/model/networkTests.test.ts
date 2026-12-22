@@ -4,17 +4,21 @@
  */
 
 import { networkLab } from './fixtures';
+import { buildInventory } from './network';
 import {
+  fitTestForm,
   newTestForm,
   sortTests,
   testMatrix,
   testNamePrefix,
   testSpecOf,
+  testNodesOf,
   testSubject,
   testTargets,
   testView,
   validateTestForm,
 } from './networkTests';
+import { nodeInfosOf } from './nodeSelection';
 
 const lab = networkLab();
 const storage = lab.networks.find(n => n.metadata.name === 'storage')!;
@@ -102,6 +106,53 @@ describe('the test form', () => {
     );
     expect(issues).toHaveLength(1);
     expect(issues[0].severity).toBe('warning');
+  });
+});
+
+describe('the nodes of a test', () => {
+  const fx = networkLab();
+  // br-data on node-1 and node-2 only; storage and migration are on it.
+  fx.bridges.find(b => b.metadata.name === 'br-data')!.spec!.nodeSelector = {
+    matchExpressions: [
+      { key: 'kubernetes.io/hostname', operator: 'In', values: ['node-1', 'node-2'] },
+    ],
+  };
+  const data = {
+    networks: fx.networks,
+    bridges: fx.bridges,
+    inventory: buildInventory(fx.nodeConfigs, [], fx.nodes),
+    nodeInfos: nodeInfosOf(fx.nodes),
+  };
+
+  it('are those of the network, of the bridge, or with the NIC', () => {
+    expect(testNodesOf(newTestForm(storage), data)).toEqual(['node-1', 'node-2']);
+    expect(testNodesOf(newTestForm(undefined, 'br-data'), data)).toEqual(['node-1', 'node-2']);
+    expect(testNodesOf(newTestForm(undefined, 'br-mgmt'), data)).toEqual([
+      'node-1',
+      'node-2',
+      'node-3',
+    ]);
+    const onNic = { ...newTestForm(), probeOn: 'interface' as const, interface: 'eno4' };
+    expect(testNodesOf(onNic, data)).toEqual(['node-1', 'node-2', 'node-3']);
+    expect(testNodesOf({ ...onNic, interface: 'eno9' }, data)).toEqual([]);
+    expect(testNodesOf({ ...newTestForm(), mode: 'network', network: 'gone' }, data)).toEqual([]);
+  });
+
+  it('keep no node or address outside them', () => {
+    const form = {
+      ...newTestForm(undefined, 'br-mgmt'),
+      nodes: ['node-1', 'node-3'],
+      addresses: { 'node-1': '10.0.50.1/24', 'node-2': '10.0.50.2/24', 'node-3': '10.0.50.3/24' },
+    };
+    expect(fitTestForm({ ...form, bridge: 'br-data' }, data)).toMatchObject({
+      nodes: ['node-1'],
+      addresses: { 'node-1': '10.0.50.1/24' },
+    });
+    // No node ticked: the addresses of every node it can run on stay.
+    expect(fitTestForm({ ...form, nodes: [], bridge: 'br-data' }, data).addresses).toEqual({
+      'node-1': '10.0.50.1/24',
+      'node-2': '10.0.50.2/24',
+    });
   });
 });
 
