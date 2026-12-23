@@ -19,7 +19,7 @@ const lab = () => {
 
 describe('the review', () => {
   it('describes a new bridge by its uplink', () => {
-    const safe = { risky: false, line: SAFE_LINE, movesNodeAddress: false, addressMoves: [] };
+    const safe = { risky: false, line: SAFE_LINE, movesNodeAddress: false, addressMoves: [], addressBack: [] };
     const items = describeBridgeChange(
       'br-work',
       undefined,
@@ -34,7 +34,7 @@ describe('the review', () => {
       risky: true,
       line: RISK_LINE,
       movesNodeAddress: true,
-      addressMoves: ['k4all-1'],
+      addressMoves: ['k4all-1'], addressBack: [],
     };
     const main = describeBridgeChange('br0', undefined, { uplink: { defaultRoute: true } }, risky);
     expect(main[0].severity).toBe('warning');
@@ -47,7 +47,7 @@ describe('the review', () => {
       'br-data',
       data.spec,
       { ...data.spec, uplink: { interfaces: ['eno2', 'eno3'], bond: { mode: 'active-backup' } } },
-      { risky: false, line: SAFE_LINE, movesNodeAddress: false, addressMoves: [] }
+      { risky: false, line: SAFE_LINE, movesNodeAddress: false, addressMoves: [], addressBack: [] }
     );
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({
@@ -74,7 +74,7 @@ describe('the review', () => {
       ['node-2', 'new', 'eno4'],
       ['node-3', 'untouched', undefined],
     ]);
-    const safe = { risky: false, line: SAFE_LINE, movesNodeAddress: false, addressMoves: [] };
+    const safe = { risky: false, line: SAFE_LINE, movesNodeAddress: false, addressMoves: [], addressBack: [] };
     const items = describeBridgeChange('br-work', undefined, spec, safe, { nodes: l.infos, plan });
     expect(items[0].consequence).toBe(
       'An OVS bridge is made on node-1, node-2, with the chosen NIC as its uplink.'
@@ -113,7 +113,7 @@ describe('the review', () => {
   });
 
   it('describes a network, new and changed', () => {
-    const safe = { risky: false, line: SAFE_LINE, movesNodeAddress: false, addressMoves: [] };
+    const safe = { risky: false, line: SAFE_LINE, movesNodeAddress: false, addressMoves: [], addressBack: [] };
     const storage = lab().networks.find(n => n.metadata.name === 'storage')!;
     const created = describeNetworkChange('storage', undefined, storage.spec!, safe);
     expect(created[0]).toMatchObject({ label: 'New network storage', to: 'VLAN 20 on br-data' });

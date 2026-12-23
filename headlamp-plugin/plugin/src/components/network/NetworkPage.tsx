@@ -25,8 +25,9 @@ import {
 import React from 'react';
 import { useHistory, useLocation } from 'react-router-dom';
 import { bridgeRows, pendingChanges } from '../../model/network';
-import { bridgeRisk, networkRisk, vipLine } from '../../model/networkRisk';
+import { bridgeRisk, networkRisk } from '../../model/networkRisk';
 import { isTestDone } from '../../model/networkTests';
+import { vipNotices } from '../../model/networkVip';
 import { whereText } from '../../model/nodeSelection';
 import { LiveStatusBar } from '../common/live';
 import { K4allGate, ReadOnlyNotice } from '../common/states';
@@ -152,7 +153,7 @@ export function NetworkPageView(props: {
             "Where the bridge carries the node's main address, the address goes back onto the NIC.",
           ],
           risk,
-          vip: risk && vipLine(risk, data.cc?.spec?.cluster?.ha, data.nodeKinds),
+          vip: risk && vipNotices(risk, data.cc?.spec?.cluster?.ha, data.nodeKinds),
         },
       });
     },

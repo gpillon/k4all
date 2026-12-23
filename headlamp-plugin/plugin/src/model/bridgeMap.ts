@@ -190,6 +190,8 @@ export function bridgeMapRows(
     editing?: string;
     /** Editing: the bridge, for its spec and the bonds its nodes report. */
     bridge?: NetworkBridgeObject;
+    /** What else is wrong on a node, found outside the form (vipRefusal). */
+    more?: Record<string, NodeIssue>;
   }
 ): MapRow[] {
   const selected = formNodes(form, ctx.nodes);
@@ -230,8 +232,12 @@ export function bridgeMapRows(
         }
       }
     }
+    const more = ctx.more?.[node];
     const issues = included
-      ? nodeUplinkIssues(form, node, inv, { anyNics, editing: ctx.editing })
+      ? [
+          ...nodeUplinkIssues(form, node, inv, { anyNics, editing: ctx.editing }),
+          ...(more ? [more] : []),
+        ]
       : [];
     const worst = issues.some(i => i.severity === 'error')
       ? 'error'

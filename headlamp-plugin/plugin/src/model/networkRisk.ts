@@ -1,7 +1,6 @@
 /*
  * How risky a bridge or network change is for the nodes' own connection
- * (the risk line, the moves of the main address, the API address of the
- * control planes), and what a bridge change does on each node.
+ * (the risk line, the moves of the main address), and what a bridge change does on each node.
  */
 
 import { sameNics } from './bridgeForm';
@@ -35,6 +34,8 @@ export interface Risk {
   movesNodeAddress: boolean;
   /** The nodes whose main address changes interface: onto a bridge, or off one. */
   addressMoves: string[];
+  /** Of those, the nodes whose main address goes back off the bridge. */
+  addressBack: string[];
 }
 
 export const RISK_LINE = 'This changes the interface the nodes use to reach the cluster.';
@@ -43,7 +44,7 @@ export const UNKNOWN_NICS_LINE =
   "Whether this touches the nodes' main interface is not known: a node has not reported its NICs.";
 
 function safe(): Risk {
-  return { risky: false, line: SAFE_LINE, movesNodeAddress: false, addressMoves: [] };
+  return { risky: false, line: SAFE_LINE, movesNodeAddress: false, addressMoves: [], addressBack: [] };
 }
 
 function uplinkTouchesManagement(
@@ -87,6 +88,7 @@ export function bridgeRisk(
   // the management interface and does not carry the address already.
   let moves = false;
   const addressMoves: string[] = [];
+  const addressBack: string[] = [];
   const takesAll =
     !!after &&
     !!(after.uplink?.defaultRoute || after.nodes?.some(n => n.uplink.defaultRoute)) &&
@@ -111,6 +113,7 @@ export function bridgeRisk(
       }
     } else if (carries) {
       addressMoves.push(inv.node);
+      addressBack.push(inv.node);
     }
     if (wasOn) {
       if (carries) {
@@ -141,6 +144,20 @@ export function bridgeRisk(
       const was = wasOn ? nicsOf(before!.spec) : [];
       return (now.length > 0 || was.length > 0) && !(isOn && wasOn && sameNics(now, was));
     });
+  // The main interface of a node that has not reported its NICs is taken all the same.
+  for (const { name } of nodes ?? []) {
+    if (
+      after &&
+      !inventory.some(inv => inv.node === name) &&
+      on(after, name) &&
+      effectiveUplink({ spec: after }, name)?.defaultRoute &&
+      !before?.status?.nodes?.find(n => n.name === name)?.carriesNodeAddress
+    ) {
+      add("the bridge takes the nodes' main interface");
+      moves = true;
+      addressMoves.push(name);
+    }
+  }
   if (reasons.length === 0 && unknown.length === 0) {
     return safe();
   }
@@ -161,6 +178,7 @@ export function bridgeRisk(
     detail: details.join('; ') + '.',
     movesNodeAddress: moves || (takesAll && inventory.length === 0),
     addressMoves: addressMoves.sort(natural),
+    addressBack: addressBack.sort(natural),
   };
 }
 
@@ -327,6 +345,7 @@ export function networkRisk(
     detail: reasons.slice(0, 4).join('; ') + (reasons.length > 4 ? '; …' : '') + '.',
     movesNodeAddress: false,
     addressMoves: [],
+    addressBack: [],
   };
 }
 
@@ -346,41 +365,6 @@ export const CILIUM_DEVICE_LINE =
  */
 export const CILIUM_UNMANAGED_LINE =
   "k4all does not manage Cilium on this cluster, so it cannot add the bridge to Cilium's devices. The bridge waits on each node (Pending), the node keeping its address, until you add it there, restart the Cilium agents, and say so on this page: it then shows how.";
-
-/**
- * The review's line for the control planes whose main address moves while
- * kube-vip or keepalived holds the API address on the interface it was on:
- * the host writes kube-vip's manifest at install, after a join and at each
- * hop (ADR 0007), keepalived's configuration at install only; neither
- * follows the address. Undefined when no control plane is concerned.
- */
-export function vipLine(
-  risk: Risk,
-  ha: { type?: string; interface?: string } | undefined,
-  nodeKinds: Record<string, string>
-): string | undefined {
-  const planes = risk.addressMoves.filter(
-    n => nodeKinds[n] === 'bootstrap' || nodeKinds[n] === 'control'
-  );
-  if (planes.length === 0 || (ha?.type !== 'kubevip' && ha?.type !== 'keepalived')) {
-    return undefined;
-  }
-  const one = planes.length === 1;
-  const who = one
-    ? `${planes[0]} is a control-plane node`
-    : `${planes.slice(0, -1).join(', ')} and ${planes[planes.length - 1]} are control-plane nodes`;
-  const there = one ? 'it' : 'each of them';
-  if (ha.type === 'keepalived') {
-    return `${who}: keepalived there holds the cluster's API address on the interface of the main address, and this change moves that address. Its configuration is written once, at install: after the change, set "interface" in /etc/keepalived/keepalived.conf to the new one on ${there} and restart keepalived.`;
-  }
-  const named =
-    ha.interface && ha.interface !== 'auto'
-      ? ` ha.interface in the ClusterConfig names ${ha.interface}: the manifest keeps it while the node has it; set it to auto first.`
-      : '';
-  return `${who}: kube-vip there announces the cluster's API address on the interface of the main address (vip_interface in its manifest), and this change moves that address. Only the host rewrites the manifest, at the next upgrade hop; until then the API address may stop answering from ${
-    one ? 'it' : 'them'
-  }. After the change, run "sudo k4all-upgrade kube-vip-manifest --write" on ${there}.${named}`;
-}
 
 export const PROTECTIONS: { title: string; text: string }[] = [
   {

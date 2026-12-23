@@ -57,8 +57,9 @@ import { bridgeMapRows } from '../../model/bridgeMap';
 import { BOND_MODE_HELP } from '../../model/network';
 import { describeBridgeChange } from '../../model/networkChanges';
 import { BRIDGE_NAME_MAX } from '../../model/networkFields';
-import { bridgeNodePlan, bridgeRisk, RISK_LINE, vipLine } from '../../model/networkRisk';
+import { bridgeNodePlan, bridgeRisk, RISK_LINE } from '../../model/networkRisk';
 import { BOND_MODES, NetworkBridgeObject } from '../../model/networkTypes';
+import { vipNotices, vipRefusal } from '../../model/networkVip';
 import { hasErrors } from '../../model/validation';
 import { clusterURL } from '../common/nav';
 import { FieldMessages, firstError } from '../settings/common';
@@ -132,13 +133,15 @@ export function BridgeDialog(props: {
   const [touched, setTouched] = React.useState(false);
   const editing = bridge?.metadata.name;
   const ctx = { inventory: data.inventory, nodes, editing };
-  const issues = validateBridgeForm(form, {
-    ...ctx,
-    existing: data.bridges.map(b => b.metadata.name),
-  });
   const spec = bridgeSpecOf(form, bridge?.spec, nodes);
   const risk = bridgeRisk(bridge ?? null, spec, data.inventory, nodes);
-  const rows = bridgeMapRows(form, { ...ctx, nodeKinds: data.nodeKinds, bridge });
+  const ha = data.cc?.spec?.cluster?.ha;
+  const refused = vipRefusal(risk, ha, data.nodeKinds);
+  const issues = [
+    ...validateBridgeForm(form, { ...ctx, existing: data.bridges.map(b => b.metadata.name) }),
+    ...(refused ? [refused.issue] : []),
+  ];
+  const rows = bridgeMapRows(form, { ...ctx, nodeKinds: data.nodeKinds, bridge, more: refused?.rows });
   const show = (field: string) => (touched || editing ? firstError(issues, field) : undefined);
   const maxNics = Math.max(0, ...rows.filter(r => r.included).map(r => r.picked.length));
   const free = anyFreeNic(data.inventory);
@@ -163,7 +166,7 @@ export function BridgeDialog(props: {
       items: describeBridgeChange(form.name, bridge?.spec, spec, risk, { nodes, plan }),
       risk,
       cilium: !data.cilium ? undefined : data.cilium.managed === false ? 'unmanaged' : 'managed',
-      vip: vipLine(risk, data.cc?.spec?.cluster?.ha, data.nodeKinds),
+      vip: vipNotices(risk, ha, data.nodeKinds),
       warnings: issues.filter(i => i.severity === 'warning'),
       nodes: plan,
     });

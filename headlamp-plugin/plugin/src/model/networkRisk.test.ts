@@ -1,6 +1,6 @@
 /*
  * The risk of a bridge or network change for the nodes' own connection, the
- * moves of the main address, the API address of the control planes, and the
+ * moves of the main address, and the
  * plan node by node.
  */
 
@@ -12,7 +12,6 @@ import {
   RISK_LINE,
   SAFE_LINE,
   UNKNOWN_NICS_LINE,
-  vipLine,
 } from './networkRisk';
 import { nodeInfosOf } from './nodeSelection';
 
@@ -38,6 +37,7 @@ describe('risk', () => {
       line: SAFE_LINE,
       movesNodeAddress: false,
       addressMoves: [],
+      addressBack: [],
     });
     expect(bridgeRisk(null, {}, l.inventory).risky).toBe(false);
   });
@@ -91,39 +91,44 @@ describe('risk', () => {
     );
   });
 
-  it('warns a control plane where kube-vip or keepalived holds the API address', () => {
+  it('names the nodes whose main address moves, onto the bridge or back off it', () => {
     const s = single();
     const onto = bridgeRisk(null, { uplink: { defaultRoute: true } }, s.inventory);
-    expect(onto.addressMoves).toEqual(['k4all-1']);
-    const bootstrap = { 'k4all-1': 'bootstrap' };
-    expect(vipLine(onto, { type: 'kubevip' }, bootstrap)).toBe(
-      'k4all-1 is a control-plane node: kube-vip there announces the cluster\'s API address on the interface of the main address (vip_interface in its manifest), and this change moves that address. Only the host rewrites the manifest, at the next upgrade hop; until then the API address may stop answering from it. After the change, run "sudo k4all-upgrade kube-vip-manifest --write" on it.'
-    );
-    expect(vipLine(onto, { type: 'kubevip', interface: 'ens18' }, bootstrap)).toMatch(
-      /ha\.interface in the ClusterConfig names ens18: the manifest keeps it while the node has it; set it to auto first\.$/
-    );
-    expect(vipLine(onto, { type: 'keepalived' }, bootstrap)).toBe(
-      'k4all-1 is a control-plane node: keepalived there holds the cluster\'s API address on the interface of the main address, and this change moves that address. Its configuration is written once, at install: after the change, set "interface" in /etc/keepalived/keepalived.conf to the new one on it and restart keepalived.'
-    );
-    expect(vipLine(onto, { type: 'none' }, bootstrap)).toBeUndefined();
-    expect(vipLine(onto, undefined, bootstrap)).toBeUndefined();
-    expect(vipLine(onto, { type: 'kubevip' }, { 'k4all-1': 'worker' })).toBeUndefined();
-    // Off the bridge: deleting br-mgmt gives every node's address back to its NIC.
+    expect([onto.addressMoves, onto.addressBack]).toEqual([['k4all-1'], []]);
     const l = lab();
     const mgmt = l.bridges[0];
+    const all = ['node-1', 'node-2', 'node-3'];
     const off = bridgeRisk(mgmt, null, l.inventory, l.infos);
-    expect(off.addressMoves).toEqual(['node-1', 'node-2', 'node-3']);
-    expect(
-      vipLine(
-        off,
-        { type: 'kubevip' },
-        { 'node-1': 'bootstrap', 'node-2': 'control', 'node-3': 'worker' }
-      )
-    ).toMatch(/^node-1 and node-2 are control-plane nodes: .* on each of them\.$/);
+    expect([off.addressMoves, off.addressBack]).toEqual([all, all]);
     // An MTU change: the address stays on the bridge.
-    expect(
-      bridgeRisk(mgmt, { ...mgmt.spec, mtu: 9000 }, l.inventory, l.infos).addressMoves
-    ).toEqual([]);
+    const mtu = bridgeRisk(mgmt, { ...mgmt.spec, mtu: 9000 }, l.inventory, l.infos);
+    expect([mtu.addressMoves, mtu.addressBack]).toEqual([[], []]);
+  });
+
+  it("counts the main interface of a node that has not reported its NICs, not a bridge's own", () => {
+    const l = lab();
+    const infos = nodeInfosOf(l.nodes, ['node-4']);
+    const spec = {
+      nodeSelector: {
+        matchExpressions: [
+          { key: 'kubernetes.io/hostname', operator: 'In' as const, values: ['node-4'] },
+        ],
+      },
+      uplink: { defaultRoute: true },
+    };
+    const risk = bridgeRisk(null, spec, l.inventory, infos);
+    expect(risk).toMatchObject({
+      risky: true,
+      line: RISK_LINE,
+      movesNodeAddress: true,
+      addressMoves: ['node-4'],
+    });
+    const there = {
+      metadata: { name: 'br-x' },
+      spec,
+      status: { nodes: [{ name: 'node-4', phase: 'Ready', carriesNodeAddress: true }] },
+    };
+    expect(bridgeRisk(there, { ...spec, mtu: 9000 }, l.inventory, infos).addressMoves).toEqual([]);
   });
 
   it('is there for a per-node uplink on the main interface', () => {

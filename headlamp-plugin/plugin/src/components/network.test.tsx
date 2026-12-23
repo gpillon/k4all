@@ -819,20 +819,45 @@ describe('bridges', () => {
     expect(body.spec.uplink).toEqual({ defaultRoute: true });
   });
 
-  it('says the API address of a kube-vip control plane does not follow the main address', async () => {
+  /** New bridge on the main interface of the single-node lab, whose control plane has this HA. */
+  function mainInterfaceDialog(ha: { type: string; interface?: string }) {
     const data = pageData(networkSingleNode());
-    data.cc!.spec!.cluster = { ...data.cc!.spec!.cluster, ha: { type: 'kubevip' } };
+    data.cc!.spec!.cluster = { ...data.cc!.spec!.cluster, ha };
     show(data, 'bridges');
     fireEvent.click(screen.getByRole('button', { name: 'New bridge' }));
     const dialog = within(screen.getByRole('dialog', { name: 'New bridge' }));
     fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'br-new' } });
     fireEvent.click(dialog.getByRole('radio', { name: /The node's main interface/ }));
+    return dialog;
+  }
+
+  it('says in the review that k4all moves the API address of a kube-vip control plane', async () => {
+    const dialog = mainInterfaceDialog({ type: 'kubevip', interface: 'auto' });
     fireEvent.click(dialog.getByRole('button', { name: 'Review' }));
     await waitFor(() => expect(screen.getByText("The cluster's API address")).toBeTruthy());
     expect(
-      screen.getByText(/k4all-1 is a control-plane node: kube-vip there announces/)
+      screen.getByText(/On k4all-1 \(control plane\) k4all moves the API address to the bridge/)
     ).toBeTruthy();
-    expect(screen.getByText(/sudo k4all-upgrade kube-vip-manifest --write/)).toBeTruthy();
+  });
+
+  it('blocks the main interface of a control plane whose API address cannot follow', () => {
+    for (const [ha, why] of [
+      [{ type: 'keepalived' }, /refuses the main interface of k4all-1 \(control plane\): keepalived/],
+      [{ type: 'kubevip', interface: 'ens18' }, /set cluster\.ha\.interface to auto/],
+    ] as const) {
+      const dialog = mainInterfaceDialog(ha);
+      expect(dialog.getByText(why)).toBeTruthy();
+      expect(dialog.getByText(/cannot follow: refused/)).toBeTruthy();
+      const review = dialog.getByRole('button', { name: 'Review' }) as HTMLButtonElement;
+      fireEvent.click(review);
+      expect(review.disabled).toBe(true);
+      expect(api.createNetworkObject).not.toHaveBeenCalled();
+      // The way forward: not the main interface.
+      fireEvent.click(dialog.getByRole('radio', { name: /No uplink/ }));
+      expect(dialog.queryByText(why)).toBeNull();
+      expect(review.disabled).toBe(false);
+      cleanup();
+    }
   });
 
   it('a bridge on free NICs is safe, and never mentions the CNI', async () => {
