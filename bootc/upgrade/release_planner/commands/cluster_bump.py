@@ -29,7 +29,8 @@ image, and only the version text of the release manifest changes. Left to a
 human, so red: an update that the policy marks `byHand`, and a group with a
 chart or manifest that `chart-pins check` refuses. Red too: what could not be
 checked, and a watch that has not run for 8 days. Red does not stop the other
-updates.
+updates. What is out of line, held or too young does not move either, and is
+not red: the report and the pull request list it with the same lines.
 The new manifest must pass the `coupled-pins` check, or there is no decision.
 Exit 1 when red. Without bump.json there is no decision, and nobody may open,
 update or close a pull request.
@@ -41,7 +42,9 @@ import os
 
 from release_planner import REPO, cluster_track, coupled, error, last_runs, verdict
 from release_planner.commands import bump, chart_pins
+from release_planner.entries import EntryError
 from release_planner.facts import FactError, Facts
+from release_planner.holds import HOLDS, load_holds
 from release_planner.manifest_edit import EditError, apply
 from release_planner.policy import MANIFEST, POLICY, PolicyError, load_pinned, load_policy
 
@@ -115,6 +118,18 @@ def _chart_checks(facts):
     return checks
 
 
+def _held_back(facts, updates):
+    """(what does not move, a line when the holds cannot be read). The latter
+    is the watch's red reason, and changes nothing here."""
+    names = {entry.name for entry in load_policy(facts.repo_path(POLICY))}
+    holds, lines = [], []
+    try:
+        holds = load_holds(facts.repo_path(HOLDS), names)
+    except EntryError as exc:
+        lines = ["could not check the holds: %s" % exc]
+    return cluster_track.held_back(updates, holds, facts.today), lines
+
+
 def _decide(facts, output, run_url):
     """(red reasons, lines), with the files written."""
     updates = bump.decide(facts, "upstream.json")
@@ -132,17 +147,18 @@ def _decide(facts, output, run_url):
     red += late
 
     doc = {"title": None, "body": None, "moves": cluster_track.moves(groups), "red": bool(red)}
+    held, unread = _held_back(facts, updates)
     if groups:
         manifest = _manifest(facts, groups)
         _check_coupled(facts, manifest)
         _write(os.path.join(output, os.path.basename(MANIFEST)), manifest)
         doc.update(title=cluster_track.title(groups), body=cluster_track.body(
-            groups, left, [each["name"] for each in updates["errors"]], run_url))
+            groups, left, held, [each["name"] for each in updates["errors"]], run_url))
         lines.insert(0, "Moves: %s" % doc["title"].partition(": ")[2])
         lines += ["%(pin)s: %(from)s → %(to)s" % move for move in doc["moves"]]
     else:
         lines.insert(0, "No pin moves.")
-    lines += cluster_track.held_back(updates)
+    lines += ["Does not move: " + line for line in held] + unread
     _write(os.path.join(output, "bump.json"), json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
     return red, lines
 

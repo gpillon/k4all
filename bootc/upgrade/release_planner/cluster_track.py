@@ -5,9 +5,11 @@ Used by `cluster-bump`; nothing here reads a file or the network."""
 import re
 
 from release_planner import bumps, one_line
+from release_planner.holds import decision
 from release_planner.policy import read_steps
 
 SHORT_TITLE = 3     # updates that the title names
+SHORT_LIST = 10     # lines about what does not move; the rest is folded
 
 
 def choose(bump):
@@ -26,12 +28,24 @@ def choose(bump):
     return groups, reasons
 
 
-def held_back(bump):
-    """Why the newer versions of the cluster track's pins that are out of line
-    do not move. Not red here: the watch asks a human about them."""
-    return ["Does not move: %s %s → %s, out of line: %s"
-            % (update["name"], update["from"], update["to"], ", ".join(update["why"]))
-            for update in bump["outOfLine"] if update["track"] == "cluster"]
+def held_back(bump, holds, today):
+    """Why the other newer versions of the cluster track's pins do not move,
+    for the run's summary and the pull request: what is out of line first. Not
+    red here: the watch asks a human about that, and ``holds`` only keep it
+    quiet."""
+    out, not_yet = [], []
+    for update in bump["outOfLine"]:
+        state = decision(update, holds, today)
+        out.append((update, "out of line: " + ", ".join(update["why"]) + (
+            ", held until %s (%s)" % (state.hold.expires, _cell(state.hold.reason))
+            if state.held else "")))
+    for update in bump["notYet"]:
+        if update["group"] is None:     # its age is not all that keeps it here
+            out.append((update, "out of line, and " + update["why"]))
+        else:
+            not_yet.append((update, "not yet: " + update["why"]))
+    return ["%s %s → %s, %s" % (_name(update), update["from"], update["to"], why)
+            for update, why in out + not_yet if update["track"] == "cluster"]
 
 
 def moves(groups):
@@ -117,9 +131,9 @@ def _cell(text):
     return "`%s`" % re.sub(r"[`|\s]+", " ", str(text)).strip()
 
 
-def body(groups, left, unchecked, run_url):
+def body(groups, left, held, unchecked, run_url):
     """The pull request's text. left: reasons of what stays with a human;
-    unchecked: the names that could not be checked."""
+    held: the lines of `held_back`; unchecked: the names that could not be checked."""
     rows = []
     for update in (update for group in groups for update in group["updates"]):
         app = update.get("app") or {"from": None, "to": None}
@@ -138,6 +152,12 @@ def body(groups, left, unchecked, run_url):
     if left:
         parts.append("Not in this pull request, because a human is needed:\n\n"
                      + "\n".join("- " + one_line(reason) for reason in left))
+    if held:
+        rows = ["- " + one_line(line) for line in held]
+        parts.append("Does not move:\n\n" + "\n".join(rows[:SHORT_LIST]))
+        if rows[SHORT_LIST:]:
+            parts.append("<details><summary>%d more</summary>\n\n%s\n\n</details>"
+                         % (len(rows) - SHORT_LIST, "\n".join(rows[SHORT_LIST:])))
     if unchecked:
         parts.append("Could not be checked, so not here either: %s. The run says why."
                      % ", ".join(unchecked))

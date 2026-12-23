@@ -13,8 +13,9 @@ bootc/upgrade/fetch-upstream.py wrote, and prints a JSON object:
                the line, so a new patch of it does not make it look new.
                versions are all of the line, young ones too. The holds are
                not applied here: the watch does it.
-    notYet     [{name, group, from, to, released, notes, why}]: too young, or
-               kept back by another part of its group. Nothing to do.
+    notYet     [{name, group, from, to, released, notes, track, pins, why}]:
+               too young, or kept back by another part of its group. Nothing
+               to do. group is null for a version that is out of line too.
     errors     [{name, error}]: could not be checked. Never "no update".
     checked    [{name, version}]: the entries that were checked.
     notBumped  [{pin, version, why}]: the pins the policy never moves.
