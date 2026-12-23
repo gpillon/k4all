@@ -62,7 +62,7 @@ export function vipOutcome(
         ? {
             kind: 'refused',
             why: `kube-vip holds the API address on ${ha.interface}, set by hand (cluster.ha.interface in the ClusterConfig), and k4all does not change that`,
-            instead: `${FREE_NICS}, or first set cluster.ha.interface to auto, in the ClusterConfig and in /etc/k4all-config.yaml on each control plane: k4all then moves the API address with the main address.`,
+            instead: `${FREE_NICS}, or first set cluster.ha.interface to auto in the ClusterConfig: k4all then moves the API address with the main address.`,
           }
         : { kind: 'moves' };
     default:

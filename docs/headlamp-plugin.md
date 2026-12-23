@@ -589,8 +589,7 @@ bridge takes that interface, the API address must go with it:
   it, one control plane at a time; the review names the nodes;
 - with kube-vip on an interface set by hand, the bridge is refused on the
   control planes: use free NICs, or first set `cluster.ha.interface` to
-  `auto`, in the ClusterConfig and in `/etc/k4all-config.yaml` on each
-  control plane;
+  `auto` in the ClusterConfig;
 - with keepalived it is refused too: use free NICs, or put the bridge on
   worker nodes only.
 
