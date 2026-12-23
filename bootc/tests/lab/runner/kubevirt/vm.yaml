@@ -47,6 +47,7 @@ spec:
       guest: 48Gi
     devices:
       autoattachGraphicsDevice: false
+      logSerialConsole: true            # its log says why a VM took no job
       rng: {}
       disks:
         - name: root
