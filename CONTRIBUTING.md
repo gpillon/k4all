@@ -64,3 +64,11 @@ The `coupled-pins` check fails when a version moved in one place only, and names
 the places that did not move. It warns, and passes, when the diff cannot tell
 whether the other part had to move, for example Cilium without cilium-cli:
 check that there is nothing newer to take.
+
+The cluster track's bot moves versions in the release manifest, never the
+comments. So a comment quotes an exact version that its component pins only in
+a history entry, which starts with `X.Y.Z (k4all vA.B.C):`, `X.Y.Z:` or
+`k4all vA.B.C:` and stands at the end of its comment block; everywhere else it
+names the line only ("1.19", "chart 12"). A test checks this for the pinned
+versions; follow it also for the application version of a chart, which the
+test cannot know.
