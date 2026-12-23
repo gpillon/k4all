@@ -906,7 +906,10 @@ spec:
         # (applications), both behind their feature (k4all-operator v0.7.4).
         # k4all v2.7.7: Cloister 0.1.4 and Cellar 0.1.1: a page opened
         # while k4all installs them says so, and opens on its own when they
-        # are there (Headlamp gets the plugins before that).
+        # are there (Headlamp gets the plugins before that). Cloister 0.1.5:
+        # a hosted cluster can be in Headlamp's own list (config.extraArgs
+        # above), and where Cilium enforces the policies the nodes of a
+        # hosted cluster reach the node ports of their own API server.
         initContainers:
           - name: k4all-plugin
             image: ghcr.io/gpillon/k4all-headlamp-plugin:0.5.0
@@ -1017,7 +1020,7 @@ spec:
               - name: cellar-plugin
                 mountPath: /cellar-plugin
           - name: cloister-plugin
-            image: ghcr.io/kalik1/cloister-headlamp-plugin:0.1.4
+            image: ghcr.io/kalik1/cloister-headlamp-plugin:0.1.5
             imagePullPolicy: IfNotPresent
             command:
               - sh
@@ -1390,7 +1393,7 @@ spec:
     # exists, and keeps the CRDs of both files (ADR-0015).
     cloister-engine:
       type: manifest
-      version: "v0.1.4"   # same tag as cloister
+      version: "v0.1.5"   # same tag as cloister
       source: "https://github.com/kalik1/cloister/releases/download/{{ version }}/cloister-engine.yaml"
       featureGate: cloister
       dependsOn:
@@ -1409,7 +1412,7 @@ spec:
     # machines is not in the file.
     cloister:
       type: manifest
-      version: "v0.1.4"
+      version: "v0.1.5"
       source: "https://github.com/kalik1/cloister/releases/download/{{ version }}/cloister-cluster.yaml"
       featureGate: cloister
       dependsOn:

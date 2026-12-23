@@ -61,7 +61,7 @@ same Cloister release, and turn the machines on in Cloister's settings
 
 ```bash
 kubectl apply --server-side -f \
-  https://github.com/kalik1/cloister/releases/download/v0.1.4/cloister-boot.yaml
+  https://github.com/kalik1/cloister/releases/download/v0.1.5/cloister-boot.yaml
 ```
 
 k4all does not update or remove what that file makes: apply the file of the
@@ -93,8 +93,8 @@ Cloister's pages show what runs in a hosted cluster. Headlamp can also have
 the cluster in its own list of clusters, next to this one (`main`), with
 every page it has: turn on **List it in Headlamp** for the cluster, in
 **People** when you make or edit it or in its **Access** tab
-(`spec.access.listInHeadlamp`). It needs a Cloister with that switch, newer
-than 0.1.4.
+(`spec.access.listInHeadlamp`). It needs Cloister 0.1.5 or newer, which
+k4all v2.7.7 installs.
 
 Headlamp gets no credential for it. Cloister writes the list, a kubeconfig
 without credentials, to the ConfigMap `cloister-clusters` of the namespace
