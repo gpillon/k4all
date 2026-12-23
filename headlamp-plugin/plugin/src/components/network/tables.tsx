@@ -1,5 +1,5 @@
 /*
- * The Networks, Bridges and Interfaces tabs of the Network page: tables of
+ * The Interfaces, Bridges and Networks tabs of the Network page: tables of
  * what the cluster has, with the buttons that open the page's dialogs.
  */
 

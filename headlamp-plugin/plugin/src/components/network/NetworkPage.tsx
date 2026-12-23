@@ -50,9 +50,10 @@ import { useNetworkPage } from './useNetworkPage';
 
 export const NETWORK_TABS = [
   { id: 'topology', label: 'Topology', icon: 'mdi:sitemap-outline' },
-  { id: 'networks', label: 'Networks', icon: 'mdi:lan' },
-  { id: 'bridges', label: 'Bridges', icon: 'mdi:bridge' },
+  // Interfaces, bridges, networks: the order of the topology's columns.
   { id: 'interfaces', label: 'Interfaces', icon: 'mdi:ethernet' },
+  { id: 'bridges', label: 'Bridges', icon: 'mdi:bridge' },
+  { id: 'networks', label: 'Networks', icon: 'mdi:lan' },
   { id: 'tests', label: 'Tests', icon: 'mdi:test-tube' },
   { id: 'firewall', label: 'Firewall', icon: 'mdi:shield-lock-outline' },
   { id: 'advanced', label: 'Advanced', icon: 'mdi:code-braces' },

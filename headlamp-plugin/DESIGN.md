@@ -103,7 +103,7 @@ Storage, Components. Routes, all cluster-prefixed by Headlamp:
 |---|---|---|
 | `k4all-overview` | `/k4all` | Overview |
 | `k4all-upgrades` | `/k4all/upgrades` | Upgrades |
-| `k4all-network` | `/k4all/network?tab=topology\|networks\|bridges\|interfaces\|tests\|firewall\|advanced` | Network (3.12) |
+| `k4all-network` | `/k4all/network?tab=topology\|interfaces\|bridges\|networks\|tests\|firewall\|advanced` | Network (3.12) |
 | `k4all-settings` | `/k4all/settings?tab=features\|ingress\|networking\|install` | Settings |
 | `k4all-settings-virtualization` | `/k4all/settings/virtualization` (anchors `#feature-gates`, `#vm-state`, `#metadata`) | Virtualization (3.8) |
 | `k4all-settings-nodes` | `/k4all/settings/nodes` | Node settings (3.9) |
@@ -1678,7 +1678,7 @@ plugin/
     network/                        the Network page: NetworkPage (tabs, dialogs),
                                     pageData (one value the view renders; tests
                                     build it from fixtures), TopologyView,
-                                    tables (Networks, Bridges, Interfaces),
+                                    tables (Interfaces, Bridges, Networks),
                                     TestsTab, FirewallTab, AdvancedTab, the
                                     dialogs, BridgeMap (the NIC mapping
                                     editor), NodePicker (where a bridge or a
