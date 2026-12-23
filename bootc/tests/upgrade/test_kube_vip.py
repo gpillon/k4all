@@ -506,10 +506,69 @@ def test_a_control_plane_writes_kube_vip_after_its_join():
     join = text.index('sudo bash -c "$JOIN_COMMAND"')
     write = text.index("k4all-upgrade kube-vip-manifest --write")
     assert join < write
+    assert "kube-vip-manifest --write --save-ha" in text
     # Review 2: only after a join that worked
     assert 'if sudo bash -c "$JOIN_COMMAND" && [ -f /etc/kubernetes/kubelet.conf ]' \
         in text
     assert text.rindex('if [ "$JOINED" = true ]', 0, write) > join
+
+
+def test_a_join_saves_the_ha_settings_on_the_node(control_plane):
+    # The installer asks for HA on the bootstrap node only: without them in
+    # its own file a joined node cannot write kube-vip while the API is away.
+    host = control_plane(role="control")
+    with open(os.path.join(REPO, "bootc", "overlay", "etc",
+                           "k4all-config.yaml.default"), encoding="utf-8") as fh:
+        text = fh.read()
+    host.write("/etc/k4all-config.yaml", text, mode=0o600)
+    assert run_cli(host, "kube-vip-manifest", "--write") == 0
+    assert host.read("/etc/k4all-config.yaml") == text, "only when asked"
+    assert run_cli(host, "kube-vip-manifest", "--write", "--save-ha") == 0
+    saved = host.read("/etc/k4all-config.yaml")
+    want = yaml.safe_load(text)
+    ha = cluster_config()["spec"]["cluster"]["ha"]
+    want["spec"]["cluster"]["ha"].update(
+        type="kubevip", interface=ha.get("interface") or "auto",
+        apiControlEndpoint=ha["apiControlEndpoint"])
+    assert yaml.safe_load(saved)["spec"]["cluster"]["ha"].items() >= {
+        k: v for k, v in want["spec"]["cluster"]["ha"].items()
+        if k != "apiControlEndpointSubnetSize"}.items()
+    del want["spec"]["cluster"]["ha"]
+    rest = yaml.safe_load(saved)
+    del rest["spec"]["cluster"]["ha"]
+    assert rest == want, "nothing else changes"
+    assert [li for li in saved.splitlines() if "#" in li] == \
+        [li for li in text.splitlines() if "#" in li], "the comments stay"
+    assert os.stat(host.path("/etc/k4all-config.yaml")).st_mode & 0o777 == 0o600
+    # and with the API gone the node says the same
+    pod = written(host)
+    os.remove(host.path(ku.KUBE_VIP_MANIFEST))
+    host.k4all_config = None
+    assert run_cli(host, "kube-vip-manifest", "--write") == 0
+    assert written(host) == pod
+
+
+@pytest.mark.parametrize("text", [
+    yaml.safe_dump({"spec": {"cluster": {"ha": {
+        "type": "keepalived", "apiControlEndpoint": "192.0.2.9"}}}}),
+    "spec: {cluster: {ha: {type: none}}}\n",
+    "spec: [unclosed\n",
+])
+def test_a_file_that_says_otherwise_is_left_alone(control_plane, text):
+    host = control_plane(role="control")
+    host.write("/etc/k4all-config.yaml", text)
+    assert run_cli(host, "kube-vip-manifest", "--write", "--save-ha") == 0
+    assert host.read("/etc/k4all-config.yaml") == text
+    assert host.exists(ku.KUBE_VIP_MANIFEST), "kube-vip is written all the same"
+
+
+def test_a_file_without_an_ha_section_gets_one():
+    want = {"type": "kubevip", "apiControlEndpoint": "192.0.2.9"}
+    for text in ("spec:\n  cluster:\n    ha: {}\n  other: 1\n",
+                 "spec:\n  cluster:\n    ha:\n  other: 1\n",
+                 "spec:\n  other: 1\n  cluster:\n    ha:\n      type: none\n"):
+        got = yaml.safe_load(ku.with_ha_settings(text, want))
+        assert got == {"spec": {"other": 1, "cluster": {"ha": want}}}
 
 
 def test_the_docs_example_is_what_the_generator_prints():

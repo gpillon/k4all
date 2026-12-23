@@ -18,8 +18,8 @@ import {
   isMainInterface,
   neighborText,
   NodeInventory,
+  nodePhaseView,
   PhaseView,
-  phaseView,
   phaseViewOf,
   speedText,
   vlanText,
@@ -228,7 +228,7 @@ export function buildNodeTopology(
       i.type === 'linux-bridge'
         ? phaseViewOf('adopted', 'Linux bridge')
         : obj
-        ? phaseView(status?.phase ?? obj.status?.phase, confirmStateOf(obj, status))
+        ? nodePhaseView(status, obj.status?.phase, confirmStateOf(obj, status))
         : phaseViewOf('adopted', i.name === LEGACY_BRIDGE_NAME ? 'Adopted (legacy)' : 'Adopted');
     elements.push({
       id: `bridge:${i.name}`,
@@ -262,7 +262,7 @@ export function buildNodeTopology(
       continue;
     }
     onNode.add(name);
-    const view = phaseView(status?.phase ?? obj.status?.phase, confirmStateOf(obj, status));
+    const view = nodePhaseView(status, obj.status?.phase, confirmStateOf(obj, status));
     elements.push({
       id: `bridge:${name}`,
       kind: 'bridge',
@@ -333,7 +333,7 @@ export function buildNodeTopology(
       kind: 'network',
       name,
       detail: [vlanText(net.spec?.vlan), net.spec?.cidr].filter(Boolean).join(' · '),
-      view: phaseView(status?.phase ?? net.status?.phase, confirmStateOf(net, status)),
+      view: nodePhaseView(status, net.status?.phase, confirmStateOf(net, status)),
       network: name,
       bridge,
       managed: true,
@@ -543,10 +543,20 @@ export interface NodeLayout {
 
 export const LAYOUT = {
   pad: 12,
-  columnX: [0, 204, 392, 564, 764],
-  columnW: [184, 168, 152, 180, 212],
+  columnX: [0, 212, 400, 572, 772],
+  /** The NIC column takes a NIC's name of up to 15 characters whole. */
+  columnW: [192, 168, 152, 180, 212],
   normal: { boxH: 44, rowH: 54 },
   compact: { boxH: 28, rowH: 36 },
+  /** The width of a character of a box's name (monospace, 0.82rem). */
+  nameCharW: 7.9,
+  /**
+   * What a box draws beside its name, in px: the borders (4 + 1), the
+   * padding (8 + 6), the kind's icon (20) and the state's (16), and the two
+   * gaps (6 each). The MGMT badge is not beside the name: it is on the line
+   * below, or on the box's top edge in compact rows.
+   */
+  boxChrome: 67,
   /** Air between two groups of connected elements. */
   groupGap: 10,
 };

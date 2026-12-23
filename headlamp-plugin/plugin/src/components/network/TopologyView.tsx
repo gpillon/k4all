@@ -113,6 +113,7 @@ function ElementBox(props: {
     e.view.state === 'failed' || e.view.state === 'rolledBack' || e.view.state === 'waiting';
   const tone = toneColor(theme, e.view.tone);
   const hover = { node: props.node, id: e.id };
+  const badge = !!e.management && e.kind !== 'use';
   return (
     <ButtonBase
       focusRipple
@@ -170,26 +171,37 @@ function ElementBox(props: {
         disableInteractive
       >
         <Box sx={{ minWidth: 0, flex: 1, lineHeight: 1.2 }}>
-          <Stack direction="row" spacing={0.5} alignItems="center" sx={{ minWidth: 0 }}>
-            <Typography
-              noWrap
-              sx={{
-                fontSize: '0.82rem',
-                fontWeight: 600,
-                fontFamily: e.kind === 'use' ? undefined : 'monospace',
-              }}
-            >
-              {e.name}
-            </Typography>
-            {e.management && e.kind !== 'use' && <MainBadge explain />}
-          </Stack>
+          {/* The name has the whole width (LAYOUT.boxChrome): the MGMT badge goes below. */}
+          <Typography
+            noWrap
+            sx={{
+              fontSize: '0.82rem',
+              fontWeight: 600,
+              fontFamily: e.kind === 'use' ? undefined : 'monospace',
+            }}
+          >
+            {e.name}
+          </Typography>
           {!props.compact && (
-            <Typography noWrap sx={{ fontSize: '0.7rem', color: 'text.secondary' }}>
-              {e.free ? `${e.view.label} · ${e.detail}` : e.detail}
-            </Typography>
+            <Stack direction="row" spacing={0.5} alignItems="center" sx={{ minWidth: 0 }}>
+              {badge && <MainBadge explain />}
+              <Typography noWrap sx={{ fontSize: '0.7rem', color: 'text.secondary' }}>
+                {e.free ? `${e.view.label} · ${e.detail}` : e.detail}
+              </Typography>
+            </Stack>
           )}
         </Box>
       </Tooltip>
+      {props.compact && badge && (
+        // A compact row has no second line: the badge sits on the box's top edge.
+        <Box
+          component="span"
+          data-testid="mgmt-on-edge"
+          sx={{ position: 'absolute', top: -7, right: 26, display: 'flex' }}
+        >
+          <MainBadge explain />
+        </Box>
+      )}
       <Tooltip title={e.message ? `${e.view.label}: ${e.message}` : e.view.label}>
         <Box sx={{ display: 'flex', color: e.view.tone === 'neutral' ? 'text.disabled' : tone }}>
           <Icon icon={e.view.icon} width={16} height={16} />

@@ -1,6 +1,6 @@
 # k4all Headlamp plugin: design
 
-Status: built and unit-tested (1,097 tests). Ships from k4all v2.4.0
+Status: built and unit-tested (1,136 tests). Ships from k4all v2.4.0
 (k4all-operator v0.5.0, Traefik, Headlamp chart 0.46.0, Kubernetes 1.35
 and later); plugin 0.2.0 adds the k4all v2.7.0 pages (k4all-operator
 v0.6.0, section 3.8-3.10); plugin 0.3.0 adds upgrade readiness (k4all
@@ -103,7 +103,7 @@ Storage, Components. Routes, all cluster-prefixed by Headlamp:
 |---|---|---|
 | `k4all-overview` | `/k4all` | Overview |
 | `k4all-upgrades` | `/k4all/upgrades` | Upgrades |
-| `k4all-network` | `/k4all/network?tab=topology\|networks\|bridges\|interfaces\|tests\|firewall\|advanced` | Network (3.12) |
+| `k4all-network` | `/k4all/network?tab=topology\|interfaces\|bridges\|networks\|tests\|firewall\|advanced` | Network (3.12) |
 | `k4all-settings` | `/k4all/settings?tab=features\|ingress\|networking\|install` | Settings |
 | `k4all-settings-virtualization` | `/k4all/settings/virtualization` (anchors `#feature-gates`, `#vm-state`, `#metadata`) | Virtualization (3.8) |
 | `k4all-settings-nodes` | `/k4all/settings/nodes` | Node settings (3.9) |
@@ -919,21 +919,38 @@ spec, the payload), plus:
   inventory (it is treated as risky: the confirmation is on and fixed);
   else "This does not touch the nodes' main interface";
 - when the main address moves onto a bridge and the CNI is Cilium, one more
-  line: "Cilium is told to use the bridge as its device, and its agents
-  restart once. A node's address moves onto the bridge only after its
-  Cilium agent has restarted: until then the bridge waits there
-  (Pending)" (the operator does it, and says "waits for Cilium: ..." on
-  the node meanwhile). Never on the free-NIC path;
+  line: "Cilium is told to use the bridge as its device, and k4all restarts
+  the Cilium agent of each node once, one node at a time. A node's address
+  moves onto the bridge once its new agent is ready; if the agent does not
+  come back, the change stops there with the address where it was" (the
+  operator does it in the node's turn: `RestartsCilium`, or
+  `CiliumNotReady` when it does not come back). Never on the free-NIC path.
+  Where k4all does not manage Cilium (the release's component is
+  Unmanaged) the line says instead that the bridge will wait until the
+  admin adds it to Cilium's devices, and that the page then shows how;
 - when the main address of a control-plane node (bootstrap or control)
-  moves onto a bridge or off one and `spec.cluster.ha.type` is `kubevip`
-  or `keepalived`: "The cluster's API address" (`vipLine`). kube-vip's
-  `vip_interface` is fixed in its static-pod manifest, which only the
-  host writes (ADR 0007: at install, after a join, at each hop, and only
-  with `ha.interface: auto` follows the default route); keepalived's
-  `interface` is written once, at install. Neither follows the address,
-  so the review says which nodes and what to run there (`sudo k4all-upgrade
-  kube-vip-manifest --write`, or edit `/etc/keepalived/keepalived.conf`).
-  The delete dialog of a bridge says the same;
+  moves onto a bridge or off one and the cluster has a VIP: "The cluster's
+  API address", with what happens to it on those nodes, by name. The VIP is
+  bound to an interface, so it must follow. `vipOutcome(ha, nodeKind,
+  uplinkMode)` (`networkVip.ts`) is the operator's rule, and the one place
+  that has it:
+
+  | `cluster.ha` | On a control plane whose main interface the bridge takes |
+  |---|---|
+  | `type: none`, or `kubevip` without `apiControlEndpoint` | nothing |
+  | `kubevip`, `interface` empty or `auto` | k4all moves the API address to the bridge, one control plane at a time (a line of the review) |
+  | `kubevip` with an `interface` set by hand | refused: free NICs, or `auto` first |
+  | `keepalived` | refused: free NICs, or worker nodes only |
+
+  A refusal is an error of the form, under the uplink, and marks the nodes'
+  rows in the map, so it never gets to a review. Only nodes whose main
+  address moves count: an MTU change of a bridge that carries it already is
+  not refused. Off a bridge (it is deleted, or leaves the node) the form
+  refuses nothing: the review and the delete dialog say that k4all moves
+  the API address back, or, where it cannot, that the main address goes
+  back only to the NIC that has the API address already. What only the node
+  knows (the host tool missing, another interface in its manifest) the
+  operator reports there: `VIPRefused`, `MovesVIP`, `VIPNotMoved`;
 - the three protections, in words: nmstate's own rollback when a node loses
   its gateway or the API server, one node at a time, and the confirmation;
 - **Undo automatically unless I confirm within [1, 2, 5, 10 min]**: on and
@@ -962,26 +979,64 @@ may not patch. If the change cut the admin off from Headlamp, nobody
 clicks, and the operator undoes it at the deadline: the banner is for the
 case where the page still works. `Waiting` without a deadline means the
 change is still on its way to the nodes (the operator sets the deadline
-once the rollout has ended): the banner says so, with the progress ("1 of
-3 nodes done · now node-2"), **Keep the change** is disabled and **Undo
-now** is offered. `Reverting` means nobody
+once every node has it): the banner says so, with the progress ("1 of
+3 nodes done · now node-2") and, before a node's address moves under a
+Cilium k4all manages, what k4all does with its agent ("k4all restarts the
+Cilium agent of node-2 ...") or what the bridge waits for, in the
+operator's words. **Keep the change** is disabled and **Undo
+now** is offered. A `deadline` with `stoppedAt` is of a rollout that
+stands still before every node has the change: the banner says "the change
+is not on every node" with the operator's message (how many have it, where
+it stopped, when it is undone), the countdown to that, and both buttons.
+When it goes on the deadline goes and `stoppedAt` stays until one more node
+has the change: the banner of a change on its way adds the operator's
+message, which says what happens if it stops again. `Reverting` means nobody
 kept the change and the operator is taking the nodes back to the last
 confirmed spec (or removing an object never confirmed): the banner says
 "the change is being undone" with the operator's message, which names the
 nodes not there yet, and offers no button; the tables and the topology
 say "Being undone", except on a node that has it back, until `Reverted`.
+A bridge or network that is being deleted with its change not kept ("Undo
+now" on an object never confirmed) shows "it is being removed: the change
+is being taken back", also while its confirmation still says `Waiting`,
+and offers no button either.
 The page writes only the confirm timeouts it offers (1, 2, 5, 10 min:
 Go durations inside the operator's 30s–30m), as the operator fails a
 change whose timeout is no duration; that message shows as the object's.
 Tables show the rollout ("2 of 3 nodes done · now node-3"), nmstate's
-message for each node that failed or was rolled back, and the reason of
-each node not done that gives one (not ready, not reported by nmstate,
-"waits for Cilium: …"), all as the operator words them and wrapped. A node an edit took out of
-the node selector reports Applying with "outside the nodeSelector: being
-removed…" until the object is gone from it (then Skipped): it is counted
-apart, "Being removed from node-3", not as a node to roll out to. A
+message for each node that failed or was rolled back, and for each node
+not done that says why its message, as the operator words them and
+wrapped. In front of a message an icon stands for the node's
+`status.nodes[].reason`, the operator's enum: `NODE_REASONS` and
+`REASON_VIEW` for bridges and networks (`NetworkNodeReasons`, 25 values),
+`FIREWALL_REASONS` and `FIREWALL_REASON_VIEW` for firewall rules
+(`FirewallNodeReasons`, 13 values); a test pins both lists. A box of the
+topology has the same after the phase ("Pending · waits for Cilium"). The
+page reads the reason, never the words, with one fallback for an operator
+that gives no reason: a message that starts with "outside the
+nodeSelector" is `OutsideSelector`. A reason the page does not know, from
+a newer operator, gets a neutral icon named by the reason, and its message
+as it is. A node the object is being removed from reports Applying with
+`OutsideSelector` (an edit took it out of the node selector), `NoAddress`
+(a network has no address for it any more) or `Removing` (the object is
+being deleted): it is counted apart, "Being removed from node-3: outside
+its nodes now", not as a node to roll out to. A
 selector the API server takes but the operator cannot use makes the object
 Failed with "the nodeSelector is not valid: …", shown as its message.
+
+**A Cilium k4all does not manage.** The operator lets a bridge take a
+node's address only once Cilium names it among its devices, and there it
+cannot see to that itself. A bridge that is Pending with the reason
+`WaitsForCilium` while the release's `cilium` component is not Managed
+gets a notice on every tab (`CiliumNotice.tsx`, `networkCilium.ts`): the
+steps in order (the devices, `forceDeviceDetection`, the restarts, a
+check), with the commands, and **I added it to Cilium's devices**. After a
+dialog that says what is declared, and what happens if it is not so, the
+button writes `network.k4all.magesgate.com/cilium-device-added: "true"` on
+the bridge. The operator still checks what it can read (cilium-config names
+the bridge, the agent started after its last change): while it waits, the
+notice says it is declared, with the operator's message of what is missing.
+
 Edits are JSON Patches (`application/json-patch+json`), so going from
 chosen nodes to a label, or to All nodes, leaves no key of the old
 selector behind; an empty Chosen nodes is refused in the form, as `In`
@@ -1218,6 +1273,9 @@ that the operator creates (v0.4.0+).
   a JSON merge patch on that single key. A JSON
   Patch `add /metadata/annotations` would replace the whole map when the
   object had none at load time, wiping annotations someone added meanwhile.
+- **Keep the change** and **I added it to Cilium's devices** on the Network
+  page are such merge patches too, each on one annotation of the bridge or
+  the network (`confirmed-generation`, `cilium-device-added`).
 - The Network page writes the confirm-timeout annotation in the same JSON
   Patch as the spec (the operator must see both at once). The spec ops and
   the generation test come from the object the user edited; the annotation
@@ -1603,10 +1661,15 @@ plugin/
                                     validation node by node
     clusterNetworkForm.ts           the network form, presets, its spec, auto-fill
                                     of addresses, snippets
-    networkRisk.ts                  risk of a change, address moves, the API
-                                    address line, the plan node by node
+    networkRisk.ts                  risk of a change, address moves, the plan
+                                    node by node
+    networkVip.ts                   the API address when a control plane's main
+                                    address moves: the operator's rule
+                                    (vipOutcome), the form's refusal, the review
+    networkCilium.ts                bridges that wait for a Cilium k4all does not
+                                    manage, and the steps
     networkConfirm.ts               confirm timeouts, the patch with them,
-                                    Keep the change, Undo now
+                                    Keep the change, Undo now, the Cilium word
     networkChanges.ts               the review's change lists
     nodeSelection.ts                node selectors (LabelSelector): matching, the
                                     All / Chosen / By label target of a form, the
@@ -1629,12 +1692,12 @@ plugin/
     network/                        the Network page: NetworkPage (tabs, dialogs),
                                     pageData (one value the view renders; tests
                                     build it from fixtures), TopologyView,
-                                    tables (Networks, Bridges, Interfaces),
+                                    tables (Interfaces, Bridges, Networks),
                                     TestsTab, FirewallTab, AdvancedTab, the
                                     dialogs, BridgeMap (the NIC mapping
                                     editor), NodePicker (where a bridge or a
                                     rule goes), NetworkReview, ConfirmBanner,
-                                    parts (SidePanel below the app bar)
+                                    CiliumNotice, parts (SidePanel below the app bar)
     settings/editorShell.tsx        the edit session, stale notice, unsaved bar
                                     every settings page shares
     virtualization/, nodes/, storage/  the k4all v2.7.0 pages and their sections
@@ -1651,7 +1714,7 @@ npm ci
 npm run lint && npm run tsc && npm test && npm run build   # dist/main.js
 ```
 
-Tests: 1,097 (vitest, jsdom). NFS (0.3.0) adds model tests for the CRD's
+Tests: 1,136 (vitest, jsdom). NFS (0.3.0) adds model tests for the CRD's
 entry rules (names, server and share, mount options, `subDir` variables,
 one default for VMs), the form (defaults written for a new entry, only the
 changed fields on an edit), every probe result and its text, the nfs-probe

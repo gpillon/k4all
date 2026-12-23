@@ -485,7 +485,9 @@ in the topology.
      NIC.
    - **The node's main interface** is for nodes with a single NIC. The
      node keeps its address, which moves onto the bridge. This is the
-     risky choice: read "Safe changes" below.
+     risky choice: read "Safe changes" below. On a cluster with a virtual
+     API address (HA), see "The API address" there too: on control planes
+     it can be refused.
    - **No uplink (internal)**: a network inside each node.
 4. **On each node**: a map with a row per node and its NICs. Click a NIC to
    use it; lines show the picked NICs going into a bond (two or more NICs,
@@ -562,7 +564,7 @@ it is:
 Three things protect the cluster. Each node rolls itself back if it loses
 its gateway or the API server after the change. The change goes to one
 node at a time and stops at the first failure. And **Undo automatically
-unless I confirm within 2 min**: when the change is on the nodes, a banner
+unless I confirm within 2 min**: when the change is on every node, a banner
 on the Network page (and a line on the Overview) counts down and asks.
 
 - **Keep the change**: the change stays.
@@ -573,15 +575,56 @@ on the Network page (and a line on the Overview) counts down and asks.
   then says the change is being undone, and which nodes do not have the
   settings of before yet, until every node has them.
 
+When the change stops before every node has it (a node failed, or it waits
+for Cilium with some nodes done), you have 15 minutes to repair the cause, or
+the time you picked if it is longer. The banner says where it stopped and
+counts down to when it is undone. If it goes on, the countdown stops, and the
+time to confirm starts when the change is on every node.
+
 For a change of the main interface the confirmation cannot be turned off.
 For the others it is on, and you can turn it off or pick another time. On
-a cluster with Cilium, moving the main address onto a bridge also restarts
-Cilium's agents once, and a node's address moves only after its agent has
-restarted (the bridge waits there meanwhile); the review says so.
+a cluster whose Cilium k4all manages, moving the main address onto a bridge
+also restarts Cilium's agents once: k4all restarts the agent of one node,
+waits until it is ready, moves that node's address, and goes to the next
+node. You have nothing to run. The nodes after a node that waits for Cilium
+wait too. It stops, with every address that has not moved where it was, in
+two cases:
+
+- the new agent is not ready after 5 minutes: the node's message has the
+  command that shows its log, and the change goes on by itself once the
+  agent is ready;
+- the agent has not read other changes of Cilium's settings either. A
+  restart would activate them, so k4all leaves it to you: the message names
+  them, and the command to run when they may take effect.
+
+**The API address.** On an HA cluster kube-vip or keepalived holds the
+cluster's API address on the main interface of a control plane. When a
+bridge takes that interface, the API address must go with it:
+
+- with kube-vip and `cluster.ha.interface: auto` (the default), k4all moves
+  it, one control plane at a time; the review names the nodes;
+- with kube-vip on an interface set by hand, the bridge is refused on the
+  control planes: use free NICs, or first set `cluster.ha.interface` to
+  `auto` in the ClusterConfig;
+- with keepalived it is refused too: use free NICs, or put the bridge on
+  worker nodes only.
+
+**A Cilium that k4all does not manage.** If you set Cilium to Unmanaged,
+k4all cannot add the bridge to Cilium's devices, and the bridge waits: the
+node keeps its address where it is. The Network page then shows the steps
+(add the bridge to `devices`, keep `forceDeviceDetection` on, restart
+cilium-operator and the agents) with the commands. When you have done them,
+click **I added it to Cilium's devices**: k4all then moves the address, one
+node at a time. Do not say so before it is true: a Cilium agent that does
+not know the bridge stops at its next restart, and the pods of the node
+lose their network. The button sets the annotation
+`network.k4all.magesgate.com/cilium-device-added: "true"` on the
+NetworkBridge.
 
 While a change is applied the tables show which nodes are done, for a
 node that failed or was rolled back the message of nmstate, and for a
-node that waits, why (not ready, waiting for Cilium...). Deleting has
+node that waits, why (not ready, waiting for Cilium...), with an icon for
+the kind of reason. Deleting has
 no confirmation timer: the dialog says what it removes. A bridge that
 still carries networks cannot be deleted.
 

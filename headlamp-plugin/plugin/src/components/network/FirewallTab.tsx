@@ -23,10 +23,15 @@ import {
   Typography,
 } from '@mui/material';
 import React from 'react';
-import { firewallRows, nodeFirewalls, NodeFirewallView } from '../../model/networkFirewall';
+import {
+  FIREWALL_REASON_VIEW,
+  firewallRows,
+  nodeFirewalls,
+  NodeFirewallView,
+} from '../../model/networkFirewall';
 import { Mono, Panel, TonePill } from '../common/ui';
 import { NetworkPageData } from './pageData';
-import { TabIntro } from './parts';
+import { ReasonMark, TabIntro } from './parts';
 
 function NodeFirewallCard(props: { view: NodeFirewallView }) {
   const { view } = props;
@@ -223,6 +228,7 @@ export function FirewallTab(props: {
                           component="div"
                           sx={{ wordBreak: 'break-word' }}
                         >
+                          <ReasonMark reason={f.reason} views={FIREWALL_REASON_VIEW} />
                           {f.node}: {f.message ?? 'failed'}
                         </Typography>
                       ))}
@@ -234,6 +240,7 @@ export function FirewallTab(props: {
                           component="div"
                           sx={{ wordBreak: 'break-word' }}
                         >
+                          <ReasonMark reason={n.reason} views={FIREWALL_REASON_VIEW} />
                           {n.node}: {n.message}
                         </Typography>
                       ))}

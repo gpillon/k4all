@@ -16,6 +16,7 @@ import {
   inventoryFromNodeNetworkState,
   isCniInterface,
   isFreeNic,
+  isLeaving,
   isMainInterface,
   neighborText,
   NETWORK_PALETTE,
@@ -23,14 +24,20 @@ import {
   networkRows,
   networkSupport,
   nodeNetworkSummary,
+  nodePhaseView,
+  nodeReasonOf,
   nodesOfBridge,
   pendingChanges,
   phaseView,
+  REASON_VIEW,
+  reasonLook,
+  reasonView,
   rolloutOf,
   shortInterfaceName,
   speedText,
   uplinkText,
 } from './network';
+import { NODE_REASONS } from './networkTypes';
 import { nodeInfosOf } from './nodeSelection';
 
 const NOW = Date.parse('2026-12-19T10:00:15Z');
@@ -94,6 +101,32 @@ describe('inventory', () => {
       for (const name of ['ens18', 'eno1', 'bond0', 'br-data', 'ovs-bridge', 'storage']) {
         expect([name, isCniInterface(name)]).toEqual([name, false]);
       }
+    });
+
+    it('does not say DHCP of a static address next to an automatic IPv6', () => {
+      const nns = nodeNetworkState();
+      const port = nns.status!.currentState!.interfaces!.find(i => i.type === 'ovs-interface')!;
+      port.ipv4!.dhcp = false;
+      port.ipv6 = {
+        enabled: true,
+        dhcp: true,
+        autoconf: true,
+        address: [{ ip: 'fe80::1', 'prefix-length': 64 }],
+      };
+      const inv = inventoryFromNodeNetworkState(nns, ['192.168.6.200']);
+      expect(inv.interfaces.find(i => i.type === 'ovs-interface')!.dhcp).toBeUndefined();
+    });
+
+    it('leaves out what NetworkManager remembers of a veth, and keeps a NIC that is down', () => {
+      const nns = nodeNetworkState();
+      nns.status!.currentState!.interfaces!.push(
+        { name: 'eth0', type: 'ethernet', state: 'ignore' },
+        { name: 'ens20', type: 'ethernet', state: 'ignore', 'mac-address': 'BC:24:11:00:00:03' }
+      );
+      const names = inventoryFromNodeNetworkState(nns).interfaces.map(i => i.name);
+      expect(names).not.toContain('eth0');
+      expect(names).toContain('ens20');
+      expect(names).toContain('ens19');
     });
 
     it('shapes interfaces like the operator does', () => {
@@ -221,6 +254,152 @@ describe('phases', () => {
   });
 });
 
+describe('reasons', () => {
+  it("takes the operator's reason, and reads the message only for a node outside the selector", () => {
+    // The reason wins over the words.
+    expect(
+      nodeReasonOf({ name: 'a', phase: 'Pending', reason: 'NotReady', message: 'anything' })
+    ).toBe('NotReady');
+    // An older operator: no reason. Only the node selector's prefix is read.
+    expect(
+      nodeReasonOf({ name: 'a', phase: 'Applying', message: 'outside the nodeSelector: x' })
+    ).toBe('OutsideSelector');
+    expect(
+      nodeReasonOf({
+        name: 'a',
+        phase: 'Pending',
+        message: 'waits for Cilium: kube-system/cilium-config does not name the bridge',
+      })
+    ).toBeUndefined();
+    expect(nodeReasonOf({ name: 'a', phase: 'Pending' })).toBeUndefined();
+    // A reason the page does not know is kept, and has no look of its own.
+    expect(nodeReasonOf({ name: 'a', reason: 'SomethingNew' })).toBe('SomethingNew');
+    expect(reasonView('SomethingNew')).toBeUndefined();
+    expect(reasonView('toString')).toBeUndefined();
+    // It still marks its message: a neutral icon, and the reason as written.
+    expect(reasonLook('SomethingNew')).toEqual({
+      label: 'SomethingNew',
+      icon: 'mdi:information-outline',
+    });
+    expect(reasonLook(undefined)).toBeUndefined();
+  });
+
+  it("covers every reason of the operator's enum", () => {
+    // NetworkNodeReasons, api/v1alpha1/network_types.go.
+    const operator =
+      'OutsideSelector;NoAddress;Removing;Adopted;Unreported;NoNmstate;NotReady;WaitsForCilium;RestartsCilium;CiliumNotReady;WaitsForBridge;WaitsForTurn;NodesBusy;StoppedByFailure;Applying;ApplyFailed;Lost;Timeout;Unplannable;KeepsCurrent;NameTaken;Stuck;VIPRefused;MovesVIP;VIPNotMoved'.split(
+        ';'
+      );
+    expect(Object.values(NODE_REASONS).sort()).toEqual([...operator].sort());
+    for (const reason of operator) {
+      expect(reasonLook(reason)?.label, reason).toBeTruthy();
+      expect(reasonLook(reason)?.icon, reason).toMatch(/^mdi:/);
+      expect(reasonLook(reason)?.icon, reason).not.toBe('mdi:information-outline');
+    }
+  });
+
+  it('tells a removal by its reason: left the nodes, lost its address, or deleted', () => {
+    const r = rolloutOf([
+      { name: 'node-1', phase: 'Ready' },
+      { name: 'node-2', phase: 'Applying', reason: 'OutsideSelector', message: 'x' },
+      { name: 'node-3', phase: 'Applying', reason: 'NoAddress', message: 'x' },
+      { name: 'node-4', phase: 'Applying', reason: 'Applying' },
+      { name: 'node-5', phase: 'Skipped', reason: 'NoAddress', message: 'x' },
+      { name: 'node-6', phase: 'Failed', reason: 'Stuck', message: 'x' },
+      { name: 'node-7', phase: 'Applying', reason: 'toString' },
+    ]);
+    expect(r).toMatchObject({
+      total: 4,
+      ready: 1,
+      applying: ['node-4', 'node-7'],
+      removing: ['node-2', 'node-3'],
+      removingLines: [
+        'Being removed from node-2: outside its nodes now',
+        'Being removed from node-3: it has no address for the node now',
+      ],
+    });
+    expect(r.failed.map(f => f.node)).toEqual(['node-6']);
+    // Deleted: every node left in the status is one it goes away from.
+    expect(
+      rolloutOf([
+        { name: 'node-1', phase: 'Applying', reason: 'Removing', message: 'being removed' },
+        { name: 'node-2', phase: 'Applying', reason: 'Removing', message: 'being removed' },
+      ])
+    ).toMatchObject({ total: 0, removingLines: ['Being removed from node-1, node-2'] });
+  });
+
+  it('counts a node leaving by its reason, whatever the message says', () => {
+    const leaving = { name: 'node-3', phase: 'Applying', reason: 'OutsideSelector', message: 'x' };
+    expect(isLeaving(leaving)).toBe(true);
+    expect(rolloutOf([{ name: 'node-1', phase: 'Ready' }, leaving])).toMatchObject({
+      total: 1,
+      removing: ['node-3'],
+    });
+    // With a reason, the words no longer count.
+    expect(
+      isLeaving({
+        name: 'node-3',
+        phase: 'Applying',
+        reason: 'NotReady',
+        message: 'outside the nodeSelector: but the reason says otherwise',
+      })
+    ).toBe(false);
+    // A removal that failed is a failure.
+    expect(isLeaving({ ...leaving, phase: 'Failed' })).toBe(false);
+  });
+
+  it('gives each waiting or failed node its reason in the rollout', () => {
+    const r = rolloutOf([
+      { name: 'node-1', phase: 'Ready', reason: 'WaitsForCilium' },
+      {
+        name: 'node-2',
+        phase: 'Pending',
+        reason: 'WaitsForCilium',
+        message: 'waits for Cilium: the agent on this node started before ...',
+      },
+      { name: 'node-3', phase: 'Pending', message: 'the node is not ready: ...' },
+      { name: 'node-4', phase: 'Failed', reason: 'Timeout', message: 'nmstate has not finished' },
+    ]);
+    expect(r.notes).toEqual([
+      {
+        node: 'node-2',
+        message: 'waits for Cilium: the agent on this node started before ...',
+        reason: 'WaitsForCilium',
+      },
+      { node: 'node-3', message: 'the node is not ready: ...' },
+    ]);
+    expect(r.failed).toEqual([
+      { node: 'node-4', phase: 'Failed', message: 'nmstate has not finished', reason: 'Timeout' },
+    ]);
+  });
+
+  it('reads a node by its phase, and while it is not done by its reason', () => {
+    const waits = nodePhaseView({ name: 'n', phase: 'Pending', reason: 'WaitsForCilium' }, 'Ready');
+    expect(waits).toMatchObject({
+      state: 'pending',
+      label: 'Pending · waits for Cilium',
+      icon: REASON_VIEW.WaitsForCilium.icon,
+    });
+    expect(nodePhaseView({ name: 'n', phase: 'Failed', reason: 'Timeout' }, undefined).label).toBe(
+      'Failed · nmstate did not finish'
+    );
+    // Done: the reason does not matter.
+    expect(nodePhaseView({ name: 'n', phase: 'Ready', reason: 'NotReady' }, undefined)).toEqual(
+      phaseView('Ready')
+    );
+    // Being applied says no more than Applying.
+    expect(nodePhaseView({ name: 'n', phase: 'Applying', reason: 'Applying' }, undefined)).toEqual(
+      phaseView('Applying')
+    );
+    // Unknown reason, or none: the phase alone.
+    expect(nodePhaseView({ name: 'n', phase: 'Pending', reason: 'New' }, undefined)).toEqual(
+      phaseView('Pending')
+    );
+    // No status on the node: the object's phase.
+    expect(nodePhaseView(undefined, 'Applying')).toEqual(phaseView('Applying'));
+  });
+});
+
 describe('pending confirmations', () => {
   it('finds the change that waits, with what is left', () => {
     const lab = networkLab();
@@ -262,6 +441,31 @@ describe('pending confirmations', () => {
     expect(p.rollout).toMatchObject({ ready: 1, total: 3, applying: ['node-2'] });
     expect(awaitsConfirmation(net)).toBe(false);
     expect(phaseView('Ready', confirmStateOf(net)).state).toBe('up');
+  });
+
+  it('tells a rollout that stopped from a change to confirm', () => {
+    // network_confirm.go: the deadline of a stopped rollout comes with stoppedAt.
+    const lab = networkLab();
+    const net = lab.networks.find(n => n.metadata.name === 'workloads')!;
+    const confirmation = net.status!.confirmation!;
+    confirmation.stoppedAt = '2026-12-19T09:50:00Z';
+    confirmation.message = 'the change is on 1 of 3 nodes, and the rollout stopped at node-2';
+    const [p] = pendingChanges([], [net], NOW);
+    expect(p).toMatchObject({
+      state: 'Stopped',
+      generation: 3,
+      remainingMs: 105000,
+      message: confirmation.message,
+    });
+    // A node that has the change is Ready: it is not that which waits.
+    expect(awaitsConfirmation(net)).toBe(false);
+    expect(confirmStateOf(net)).toBeUndefined();
+    // It goes on: no deadline, and the operator says what happens if it stops again.
+    delete confirmation.deadline;
+    expect(pendingChanges([], [net], NOW)[0]).toMatchObject({
+      state: 'Applying',
+      message: confirmation.message,
+    });
   });
 
   it('does not offer to keep a generation the waiting status is not about', () => {

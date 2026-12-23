@@ -757,7 +757,11 @@ cluster with `spec.cluster.ha.type: kubevip`:
 `sudo k4all-upgrade kube-vip-manifest` prints it, `--write` writes it when it
 differs. It reads the HA settings from the ClusterConfig when the API answers,
 else from `/etc/k4all-config.yaml`, and the kube-vip version from
-`/etc/k4all-release.yaml`, else from the image's release manifest. The
+`/etc/k4all-release.yaml`, else from the image's release manifest. A control
+plane that joins gets the cluster's HA settings in that file (`--save-ha`,
+from the release after v2.7.6): the installer asks for them on the bootstrap node only. On a
+node that joined before, `sudo k4all-upgrade kube-vip-manifest --write
+--save-ha` does the same. The
 generator ships with `k4all-upgrade` from v2.2.4, but the release manifests
 of v2.2.4 and v2.3.0 say kube-vip `latest`: there it writes nothing and says
 so (`upgrade-message` during a hop), until v2.4.0 pins kube-vip. `--version
@@ -1727,6 +1731,9 @@ reached by rollback. The next hop's image keeps the kernel arguments.
   never registered (`Unable to find all Cilium CRDs necessary`) and
   crash-loop until it restarts. The message goes once the agents run the new
   configuration. It does not hold a hop.
+  When all that changed is the bridges of the Network page among Cilium's
+  devices, there is no message and nothing to run: k4all restarts the agent
+  of a node itself, before a bridge takes the node's address.
 - A cluster restored from 1.x keeps its 1.x Headlamp, `Unmanaged` like the
   other components found at the restore, so Headlamp has no k4all section.
   Headlamp keeps no state of its own, so handing it to k4all is safe:

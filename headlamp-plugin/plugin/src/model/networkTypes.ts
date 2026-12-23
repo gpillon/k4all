@@ -42,6 +42,109 @@ export const NETWORK_MANAGED_LABEL = 'network.k4all.magesgate.com/managed';
 /** The bridge features.ovsBridge makes on every node. */
 export const LEGACY_BRIDGE_NAME = 'ovs-bridge';
 
+// --------------------------------------------------- names the operator sets
+//
+// The names of k4all-operator (api/v1alpha1/network_types.go,
+// firewall_types.go), here and only here. It may add reasons: a reason not
+// listed here still renders (reasonLook in network.ts).
+
+/**
+ * status.nodes[].reason of a bridge or a network: why a node is where it
+ * is (NetworkReason*). The page picks a node's icon and label by it; the
+ * message is still shown as the operator words it.
+ */
+export const NODE_REASONS = {
+  /** Outside the node selector (Skipped); Applying or Failed: it left it, and the object is being removed there. */
+  outsideSelector: 'OutsideSelector',
+  /** A network has no address for the node (Skipped); Applying: it lost it, and its interface is being removed. */
+  noAddress: 'NoAddress',
+  /** The object is being deleted, and removed from the node. */
+  removing: 'Removing',
+  /** The bridge was on the node before k4all managed it. */
+  adopted: 'Adopted',
+  /** nmstate has not reported the node's network. */
+  unreported: 'Unreported',
+  /** nmstate is not installed on the cluster. */
+  noNmstate: 'NoNmstate',
+  /** The node is not ready: it gets the change once it is back. */
+  notReady: 'NotReady',
+  /** The bridge waits for Cilium to name it among its devices before it takes the node's address. */
+  waitsForCilium: 'WaitsForCilium',
+  /** k4all restarts the node's Cilium agent, which then knows the bridge; the address moves next. */
+  restartsCilium: 'RestartsCilium',
+  /** The Cilium agent k4all restarted was not ready in time: the rollout stopped, no address moved there. */
+  ciliumNotReady: 'CiliumNotReady',
+  /** The network waits for its bridge on the node. */
+  waitsForBridge: 'WaitsForBridge',
+  /** Another node goes first. */
+  waitsForTurn: 'WaitsForTurn',
+  /** An upgrade hop or a node-settings step changes a node now. */
+  nodesBusy: 'NodesBusy',
+  /** The rollout stopped at another node, where the change failed. */
+  stoppedByFailure: 'StoppedByFailure',
+  /** nmstate applies the change now. */
+  applying: 'Applying',
+  /** nmstate failed the change, or rolled the node back. */
+  applyFailed: 'ApplyFailed',
+  /** The node stopped answering while nmstate applied its change. */
+  lost: 'Lost',
+  /** nmstate did not finish in time. */
+  timeout: 'Timeout',
+  /** The spec cannot be made on the node, which never had it. */
+  unplannable: 'Unplannable',
+  /** The spec cannot be made on the node, which keeps what it has. */
+  keepsCurrent: 'KeepsCurrent',
+  /** The node has an interface of the name that k4all did not make. */
+  nameTaken: 'NameTaken',
+  /** The bridge carries the node's addresses and has no single uplink to give them back to. */
+  stuck: 'Stuck',
+  /** The API address of this control plane cannot follow the main address: nothing changed there. */
+  vipRefused: 'VIPRefused',
+  /** The main address moves, and the API address with it. */
+  movesVIP: 'MovesVIP',
+  /** The main address moved, and the API address did not follow in time. */
+  vipNotMoved: 'VIPNotMoved',
+} as const;
+export type NodeReason = (typeof NODE_REASONS)[keyof typeof NODE_REASONS];
+
+/** status.nodes[].reason of a FirewallRule (FirewallReason*). */
+export const FIREWALL_REASONS = {
+  /** Outside the rule's node selector (Skipped). */
+  outsideSelector: 'OutsideSelector',
+  notReady: 'NotReady',
+  /** The node's firewall has not been read yet. */
+  unread: 'Unread',
+  /** The node's firewall could not be read. */
+  readFailed: 'ReadFailed',
+  /** firewalld does not run there: every port is open. */
+  notEnforced: 'NotEnforced',
+  applying: 'Applying',
+  /** Open now, not yet in the permanent configuration. */
+  notPermanent: 'NotPermanent',
+  waitsForTurn: 'WaitsForTurn',
+  /** With the change the node lost the API server: it was taken back. */
+  checkFailed: 'CheckFailed',
+  /** The node did not reach the API server before the change: nothing changed. */
+  unchecked: 'Unchecked',
+  /** The running firewall has changes a reload would drop: nothing changed. */
+  unsaved: 'Unsaved',
+  /** Another change ran on the node: this one did not start, or is not what was asked. */
+  busy: 'Busy',
+  /** firewalld refused the change. */
+  refused: 'Refused',
+} as const;
+export type FirewallReason = (typeof FIREWALL_REASONS)[keyof typeof FIREWALL_REASONS];
+
+/**
+ * On a NetworkBridge, written by the admin from the page: "Cilium names
+ * this bridge among its devices, and its agents restarted since". For a
+ * Cilium that k4all does not manage, where the operator cannot tell; it
+ * then lets the bridge take the nodes' address.
+ */
+export const CILIUM_DEVICE_ADDED_ANNOTATION = 'network.k4all.magesgate.com/cilium-device-added';
+/** The value the page writes in CILIUM_DEVICE_ADDED_ANNOTATION. */
+export const CILIUM_DEVICE_ADDED_VALUE = 'true';
+
 export type NetworkPhase =
   | 'Pending'
   | 'Applying'
@@ -127,7 +230,14 @@ export interface NetworkConfirmation {
    * the last confirmed configuration again).
    */
   state: 'Waiting' | 'Confirmed' | 'Reverting' | 'Reverted' | string;
+  /** When the operator undoes the change; absent while it goes to the nodes. */
   deadline?: string;
+  /**
+   * When the rollout stopped before every node had the change. With a
+   * deadline it stands still, and the deadline is the end of the time to
+   * repair it; without one it goes on.
+   */
+  stoppedAt?: string;
   message?: string;
 }
 
@@ -137,6 +247,8 @@ export interface BridgeNodeStatus {
   uplink?: string[];
   bond?: string;
   carriesNodeAddress?: boolean;
+  /** Why the node is where it is (NODE_REASONS); absent with an older operator. */
+  reason?: NodeReason | string;
   message?: string;
 }
 
@@ -191,6 +303,8 @@ export interface NetworkNodeStatus {
   name: string;
   phase?: NetworkPhase | string;
   address?: string;
+  /** Why the node is where it is (NODE_REASONS); absent with an older operator. */
+  reason?: NodeReason | string;
   message?: string;
 }
 
@@ -304,6 +418,8 @@ export interface FirewallNodeStatus {
   name: string;
   /** Pending, Applying, Ready, Failed, Skipped or NotEnforced. */
   phase?: string;
+  /** Why the node is where it is (FIREWALL_REASONS); absent with an older operator. */
+  reason?: FirewallReason | string;
   message?: string;
 }
 
@@ -328,6 +444,7 @@ export interface FirewallRuleObject {
 export interface NmstateIP {
   enabled?: boolean;
   dhcp?: boolean;
+  autoconf?: boolean;
   address?: { ip: string; 'prefix-length': number }[];
 }
 

@@ -6,7 +6,7 @@
 
 import { addTo, bytesToIP, cidrContains, isNetworkOrBroadcast, parseCIDR, parseIP } from './net';
 import { vlanText } from './network';
-import { DNS_LABEL, intIn, MTU_MAX, MTU_MIN, networkNameError } from './networkFields';
+import { DNS_LABEL, intIn, MTU_MAX, MTU_MIN, networkNameError, splitList } from './networkFields';
 import { ClusterNetworkObject, ClusterNetworkSpec } from './networkTypes';
 import { Issue } from './validation';
 
@@ -105,17 +105,6 @@ export function presetForm(preset: NetworkPreset, bridge = ''): NetworkForm {
     default:
       return base;
   }
-}
-
-export function splitList(text: string): string[] {
-  return [
-    ...new Set(
-      text
-        .split(/[\s,]+/)
-        .map(s => s.trim())
-        .filter(Boolean)
-    ),
-  ];
 }
 
 export function networkFormOf(net: ClusterNetworkObject): NetworkForm {

@@ -2,7 +2,8 @@
  * "Keep the change, or it is undone": the banner on every tab of the
  * Network page (and, small, on the Overview) while a bridge or a network
  * waits for its confirmation. The countdown runs to the operator's
- * deadline. If the change cut the admin off from this dashboard, nobody can
+ * deadline; so it does when the rollout stopped before every node had the
+ * change, and is undone unless it goes on. If the change cut the admin off from this dashboard, nobody can
  * click, and the operator undoes it: that is the point.
  */
 
@@ -19,10 +20,47 @@ import {
   useWaitingNetworkLists,
 } from '../../api/networkApi';
 import { classifyError } from '../../model/errors';
-import { countdownText, PendingChange, pendingChanges } from '../../model/network';
+import {
+  ciliumProgress,
+  countdownText,
+  PendingChange,
+  pendingChanges,
+  Rollout,
+} from '../../model/network';
+import { CiliumInfo } from '../../model/networkCilium';
 import { ClusterNetworkObject, NetworkBridgeObject } from '../../model/networkTypes';
 
-function ChangeBanner(props: { change: PendingChange; canEdit: boolean; onDone: () => void }) {
+/**
+ * What the rollout does with Cilium before a node's address moves. Where
+ * k4all does not manage Cilium, what the bridge waits for is in
+ * CiliumNotice, with the steps.
+ */
+function CiliumLines(props: { rollout: Rollout; cilium?: CiliumInfo }) {
+  const { restarting, waits } = ciliumProgress(props.rollout);
+  return (
+    <>
+      {restarting.length > 0 && (
+        <Typography variant="body2">
+          k4all restarts the Cilium agent of {restarting.join(', ')}, so that Cilium knows the
+          bridge. The node's address moves once the agent is ready.
+        </Typography>
+      )}
+      {props.cilium?.managed !== false &&
+        waits.map(line => (
+          <Typography key={line} variant="body2" sx={{ wordBreak: 'break-word' }}>
+            {line}
+          </Typography>
+        ))}
+    </>
+  );
+}
+
+function ChangeBanner(props: {
+  change: PendingChange;
+  cilium?: CiliumInfo;
+  canEdit: boolean;
+  onDone: () => void;
+}) {
   const { change } = props;
   const { enqueueSnackbar } = useSnackbar();
   const [busy, setBusy] = React.useState<'keep' | 'undo' | null>(null);
@@ -59,6 +97,7 @@ function ChangeBanner(props: { change: PendingChange; canEdit: boolean; onDone: 
   // Rolling out: nothing to keep yet (the timer starts when the change is on
   // the nodes), but it can be undone at once.
   const rollingOut = change.state === 'Applying';
+  const stopped = change.state === 'Stopped';
   const rollout = change.rollout;
   const left = change.remainingMs;
   return (
@@ -95,6 +134,25 @@ function ChangeBanner(props: { change: PendingChange; canEdit: boolean; onDone: 
                   : ''}
               </Typography>
             )}
+            {rollout && <CiliumLines rollout={rollout} cilium={props.cilium} />}
+            {change.message && (
+              <Typography variant="body2" sx={{ wordBreak: 'break-word' }}>
+                {change.message}
+              </Typography>
+            )}
+          </Box>
+        ) : stopped ? (
+          <Box sx={{ minWidth: 0 }}>
+            <AlertTitle sx={{ mb: 0.25 }}>{subject}: the change is not on every node</AlertTitle>
+            <Typography variant="body2" sx={{ wordBreak: 'break-word' }}>
+              {change.message}
+            </Typography>
+            <Typography variant="body2">
+              {change.neverConfirmed
+                ? 'Undone, it is deleted.'
+                : 'Undone, the last confirmed settings are back.'}{' '}
+              Kept, it stays on the nodes that have it, and nothing undoes it any more.
+            </Typography>
           </Box>
         ) : (
           <Box>
@@ -113,7 +171,11 @@ function ChangeBanner(props: { change: PendingChange; canEdit: boolean; onDone: 
           {!rollingOut && left !== undefined && (
             <Box
               role="timer"
-              aria-label={`${countdownText(left)} left to confirm ${subject}`}
+              aria-label={
+                stopped
+                  ? `${countdownText(left)} left before ${subject} is undone`
+                  : `${countdownText(left)} left to confirm ${subject}`
+              }
               sx={{
                 fontFamily: 'monospace',
                 fontSize: '1.5rem',
@@ -158,14 +220,15 @@ function ChangeBanner(props: { change: PendingChange; canEdit: boolean; onDone: 
 }
 
 /**
- * A change nobody kept, being undone on the nodes: in progress, nothing to
- * answer. The operator's message says what was undone and which nodes do
+ * A change nobody kept, or one that "Undo now" takes back by deleting its
+ * object, being undone on the nodes: in progress, nothing to answer. The operator's message says what was undone and which nodes do
  * not have the configuration of before yet.
  */
 function RevertingBanner(props: { change: PendingChange }) {
   const { change } = props;
   const subject = `${change.what} ${change.name}`;
   const rollout = change.rollout;
+  const removed = change.neverConfirmed || change.deleted;
   return (
     <Alert
       severity="info"
@@ -173,11 +236,15 @@ function RevertingBanner(props: { change: PendingChange }) {
       sx={{ alignItems: 'center', '& .MuiAlert-message': { flex: 1, minWidth: 0 } }}
     >
       <AlertTitle sx={{ mb: 0.25 }}>
-        {subject}: {change.neverConfirmed ? 'it is being removed' : 'the change is being undone'}
+        {subject}: {removed ? 'it is being removed' : 'the change is being undone'}
       </AlertTitle>
       <Typography variant="body2">
-        Nobody kept it in time.{' '}
-        {change.neverConfirmed
+        {change.deleted
+          ? 'The change is being taken back.'
+          : change.stopped
+          ? 'Its rollout stopped, and did not go on in time.'
+          : 'Nobody kept it in time.'}{' '}
+        {removed
           ? 'k4all-operator removes it from the nodes, one at a time.'
           : 'k4all-operator puts the last confirmed settings back on the nodes, one at a time.'}
       </Typography>
@@ -199,6 +266,7 @@ function RevertingBanner(props: { change: PendingChange }) {
 export function ConfirmBanner(props: {
   bridges: NetworkBridgeObject[];
   networks: ClusterNetworkObject[];
+  cilium?: CiliumInfo;
   canEdit: boolean;
   onDone: () => void;
   /** For tests: the time, instead of a clock that ticks. */
@@ -215,6 +283,7 @@ export function ConfirmBanner(props: {
         <ChangeBanner
           key={`${change.resource}/${change.name}`}
           change={change}
+          cilium={props.cilium}
           canEdit={props.canEdit}
           onDone={props.onDone}
         />
@@ -228,7 +297,9 @@ export function ConfirmNotice() {
   const history = useHistory();
   const { bridges, networks } = useWaitingNetworkLists();
   const now = useNow(1000);
-  const waiting = pendingChanges(bridges, networks, now).filter(p => p.state === 'Waiting');
+  const waiting = pendingChanges(bridges, networks, now).filter(
+    p => p.state === 'Waiting' || p.state === 'Stopped'
+  );
   if (waiting.length === 0) {
     return null;
   }

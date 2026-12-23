@@ -47,8 +47,11 @@ kubectl --kubeconfig=/etc/kubernetes/admin.conf taint nodes $(hostnamectl --stat
 # static pod, written after the join (kubeadm join wants the manifest
 # directory empty, and admin.conf exists only now).
 # Only after a join that worked: rc 0 and kubelet.conf there.
+# --save-ha: the installer asks for the HA settings on the bootstrap node
+# only, and k4all-upgrade needs them in this node's k4all-config.yaml when
+# the API does not answer.
 if [ "$JOINED" = true ]; then
-    /usr/local/bin/k4all-upgrade kube-vip-manifest --write \
+    /usr/local/bin/k4all-upgrade kube-vip-manifest --write --save-ha \
         || echo "WARNING: kube-vip not written; run 'k4all-upgrade kube-vip-manifest --write'"
 else
     echo "WARNING: the join did not work: kube-vip not written"
