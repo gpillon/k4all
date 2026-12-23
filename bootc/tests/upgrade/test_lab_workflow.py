@@ -193,8 +193,8 @@ def test_a_jit_runner_reads_its_one_job_config_from_the_attached_disk(vm):
     env = {"mode": "jit", "LAB_JIT": str(vm / "jit")}
     # nobody registers this VM: without its disk it only waits
     assert in_vm(vm, "register.sh", "--needs-token", **env).returncode != 0
-    with pytest.raises(subprocess.TimeoutExpired):
-        in_vm(vm, "run-one-job.sh", timeout=1, **env)
+    proc = in_vm(vm, "run-one-job.sh", JIT_TIMEOUT="1", **env)
+    assert proc.returncode != 0 and "no config" in proc.stderr      # and the VM goes off
     assert not (vm / "run.log").exists()
     (vm / "jit" / "jitToken").write_text("SjFU")
     proc = in_vm(vm, "run-one-job.sh", **env)
@@ -206,6 +206,19 @@ def test_a_jit_runner_reads_its_one_job_config_from_the_attached_disk(vm):
     assert (vm / "run.log").read_text() == "SjFU|\n"
 
 
+@pytest.mark.parametrize("job", [True, False])
+def test_a_jit_vm_that_gets_no_job_goes_off(vm, job):
+    # ARC starts it for a job that waits: a VM without one is broken (no
+    # network, a runner that is too old), and holds the lab's only place.
+    (vm / "jit").mkdir()
+    (vm / "jit" / "jitToken").write_text("SjFU")
+    script(vm / "runner" / "run.sh", "%s\nsleep 3\necho ran >>'%s/run.log'\n"
+           % ("GITHUB_EVENT_NAME=schedule '%s/job-started.sh'" % RECIPE if job else "", vm))
+    proc = in_vm(vm, "run-one-job.sh", mode="jit", LAB_JIT=str(vm / "jit"), IDLE_TIMEOUT="1")
+    assert (proc.returncode == 0) is job
+    assert (vm / "run.log").exists() is job
+
+
 def start_job(vm, event, off="exit 0"):
     """Starts a copy of the hook, next to a stand-in for end-machine.sh: the
     real one would switch off the machine that runs the tests."""
@@ -215,7 +228,7 @@ def start_job(vm, event, off="exit 0"):
     script(hooks / "end-machine.sh", 'echo off >>"%s/off.log"\n%s\n' % (vm, off))
     # as the runner starts it
     return subprocess.Popen(["bash", "-e", hooks / "job-started.sh"], stdout=subprocess.DEVNULL,
-                            env=dict(os.environ, GITHUB_EVENT_NAME=event), start_new_session=True)
+                            env=dict(os.environ, GITHUB_EVENT_NAME=event, LAB_STATE=str(vm / "state")), start_new_session=True)
 
 
 @pytest.mark.parametrize("event", ["workflow_dispatch", "schedule"])

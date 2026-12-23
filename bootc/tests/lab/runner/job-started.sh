@@ -8,7 +8,9 @@
 # the runner goes on, and runs the steps that have `if: always()`. So for a
 # refused job this script never returns.
 case "${GITHUB_EVENT_NAME:-}" in
-    workflow_dispatch|schedule) exit 0 ;;
+    workflow_dispatch|schedule)
+        touch "${LAB_STATE:-/var/lib/k4all-lab}/job-started"
+        exit 0 ;;
 esac
 echo "this lab runner takes no job of the event '${GITHUB_EVENT_NAME:-}': the machine goes off"
 "${0%/*}/end-machine.sh" || true

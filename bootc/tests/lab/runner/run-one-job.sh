@@ -5,7 +5,9 @@
 # from its template (reset-loop.sh). A VM that was not reset takes no job.
 #
 # In jit mode nobody registers the VM: its one-job config is on a disk that
-# the launcher attached (kubevirt/launcher.sh), mounted at LAB_JIT.
+# the launcher attached (kubevirt/launcher.sh), mounted at LAB_JIT. A job
+# waits for such a VM already. One that finds no config or gets no job is
+# broken, and ends: it holds the lab's only place.
 set -euo pipefail
 LAB_ETC="${LAB_ETC:-/etc/k4all-lab}"
 LAB_STATE="${LAB_STATE:-/var/lib/k4all-lab}"
@@ -20,7 +22,13 @@ if [ -e "$LAB_STATE/used" ]; then
 fi
 READY="$RUNNER_DIR/.runner"
 if mode jit; then READY="$LAB_JIT/jitToken"; fi
-until [ -e "$READY" ]; do sleep "${POLL:-2}"; done
+until [ -e "$READY" ]; do
+    if mode jit && [ "$SECONDS" -ge "${JIT_TIMEOUT:-300}" ]; then
+        echo "no config for a job on the attached disk" >&2
+        exit 1
+    fi
+    sleep "${POLL:-2}"
+done
 touch "$LAB_STATE/used"
 sync "$LAB_STATE/used"
 
@@ -29,6 +37,15 @@ if mode jit; then
     # The runner takes it from the environment; no command line has it.
     ACTIONS_RUNNER_INPUT_JITCONFIG=$(cat "$READY")
     export ACTIONS_RUNNER_INPUT_JITCONFIG
+    END=$((SECONDS + ${IDLE_TIMEOUT:-900}))
+    # $$ is the runner after the exec below. job-started.sh leaves the mark.
+    while kill -0 $$ 2>/dev/null && [ ! -e "$LAB_STATE/job-started" ]; do
+        if [ "$SECONDS" -ge "$END" ]; then
+            echo "no job for ${IDLE_TIMEOUT:-900} s: this VM goes off" >&2
+            kill -KILL $$
+        fi
+        sleep "${POLL:-2}"
+    done &
 fi
 if ! mode persistent; then
     exec ./run.sh       # --ephemeral or JIT: GitHub gives it one job and it ends
