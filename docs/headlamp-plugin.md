@@ -485,7 +485,9 @@ in the topology.
      NIC.
    - **The node's main interface** is for nodes with a single NIC. The
      node keeps its address, which moves onto the bridge. This is the
-     risky choice: read "Safe changes" below.
+     risky choice: read "Safe changes" below. On a cluster with a virtual
+     API address (HA), see "The API address" there too: on control planes
+     it can be refused.
    - **No uplink (internal)**: a network inside each node.
 4. **On each node**: a map with a row per node and its NICs. Click a NIC to
    use it; lines show the picked NICs going into a bond (two or more NICs,
@@ -579,9 +581,35 @@ a cluster with Cilium, moving the main address onto a bridge also restarts
 Cilium's agents once, and a node's address moves only after its agent has
 restarted (the bridge waits there meanwhile); the review says so.
 
+**The API address.** On an HA cluster kube-vip or keepalived holds the
+cluster's API address on the main interface of a control plane. When a
+bridge takes that interface, the API address must go with it:
+
+- with kube-vip and `cluster.ha.interface: auto` (the default), k4all moves
+  it, one control plane at a time; the review names the nodes;
+- with kube-vip on an interface set by hand, the bridge is refused on the
+  control planes: use free NICs, or first set `cluster.ha.interface` to
+  `auto`, in the ClusterConfig and in `/etc/k4all-config.yaml` on each
+  control plane;
+- with keepalived it is refused too: use free NICs, or put the bridge on
+  worker nodes only.
+
+**A Cilium that k4all does not manage.** If you set Cilium to Unmanaged,
+k4all cannot add the bridge to Cilium's devices, and the bridge waits: the
+node keeps its address where it is. The Network page then shows the steps
+(add the bridge to `devices`, keep `forceDeviceDetection` on, restart
+cilium-operator and the agents) with the commands. When you have done them,
+click **I added it to Cilium's devices**: k4all then moves the address, one
+node at a time. Do not say so before it is true: a Cilium agent that does
+not know the bridge stops at its next restart, and the pods of the node
+lose their network. The button sets the annotation
+`network.k4all.magesgate.com/cilium-device-added: "true"` on the
+NetworkBridge.
+
 While a change is applied the tables show which nodes are done, for a
 node that failed or was rolled back the message of nmstate, and for a
-node that waits, why (not ready, waiting for Cilium...). Deleting has
+node that waits, why (not ready, waiting for Cilium...), with an icon for
+the kind of reason. Deleting has
 no confirmation timer: the dialog says what it removes. A bridge that
 still carries networks cannot be deleted.
 
