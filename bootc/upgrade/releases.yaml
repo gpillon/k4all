@@ -585,7 +585,7 @@ releases:
     crio: "1.36"
     fedora: 45
     # The sync brings Cloister 0.1.4, Cellar 0.1.1, Rook 1.21.4 with Ceph
-    # v20.2.5, Argo CD 3.6.6 and Velero's chart 12.2.6; k4all-operator and
+    # v20.2.5, Argo CD 3.6.7 and Velero's chart 12.2.6; k4all-operator and
     # k4all-metadata stay v0.7.4 and the k4all addon 0.5.0. From v2.7.2 it
     # brings what v2.7.3 to v2.7.6 bring too.
     syncManifest: true
@@ -603,8 +603,9 @@ releases:
       new k4all-operator and leaves Cilium as it was (#273). The manifest
       sync brings Cloister 0.1.4 and Cellar 0.1.1, whose pages open on their
       own once k4all has installed them, Rook 1.21.4 with Ceph v20.2.5
-      (Ceph's daemons restart), Argo CD 3.6.6 and Velero's chart 12.2.6,
-      where they run. Headlamp restarts. It keeps k4all-operator v0.7.4 and
+      (Ceph's daemons restart), Argo CD 3.6.7, which fixes two critical
+      advisories (a Git repository could run commands in its repo-server),
+      and Velero's chart 12.2.6, where they run. Headlamp restarts. It keeps k4all-operator v0.7.4 and
       the k4all addon 0.5.0. Nodes on v2.7.2 to v2.7.5 may hop straight
       here: the sync then also brings what v2.7.3 to v2.7.6 bring (see
       their notes). CRI-O 1.36, Fedora 45 and the other components are

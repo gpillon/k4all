@@ -1418,10 +1418,12 @@ spec:
       # notifications controller keeps its namespaced Role.
       # 10.19.1 (k4all v2.7.2): Argo CD 3.6.3 fixes four high advisories,
       # one of them an unauthenticated request that crashes the API server.
-      # 10.20.12 (k4all v2.7.7): Argo CD 3.6.6, whose Helm 4.3.3 refuses a
+      # 10.20.13 (k4all v2.7.7): Argo CD 3.6.7 fixes two critical advisories
+      # (GHSA-32j2-vqvw-hj3m, GHSA-43vj-mr2c-f2gw: a Git repository can run
+      # commands in the repo-server). From 3.6.6 its Helm 4.3.3 refuses a
       # $ref to another file or URL in a chart's values.schema.json; from
       # 3.6.4 a diff leaves out what resource.selectors filters out.
-      version: "10.20.12"
+      version: "10.20.13"
       repo: "https://argoproj.github.io/argo-helm"
       chart: argo-cd
       namespace: argocd
