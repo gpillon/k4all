@@ -577,9 +577,19 @@ on the Network page (and a line on the Overview) counts down and asks.
 
 For a change of the main interface the confirmation cannot be turned off.
 For the others it is on, and you can turn it off or pick another time. On
-a cluster with Cilium, moving the main address onto a bridge also restarts
-Cilium's agents once, and a node's address moves only after its agent has
-restarted (the bridge waits there meanwhile); the review says so.
+a cluster whose Cilium k4all manages, moving the main address onto a bridge
+also restarts Cilium's agents once: k4all restarts the agent of one node,
+waits until it is ready, moves that node's address, and goes to the next
+node. You have nothing to run. The nodes after a node that waits for Cilium
+wait too. It stops, with every address that has not moved where it was, in
+two cases:
+
+- the new agent is not ready after 5 minutes: the node's message has the
+  command that shows its log, and the change goes on by itself once the
+  agent is ready;
+- the agent has not read other changes of Cilium's settings either. A
+  restart would activate them, so k4all leaves it to you: the message names
+  them, and the command to run when they may take effect.
 
 **The API address.** On an HA cluster kube-vip or keepalived holds the
 cluster's API address on the main interface of a control plane. When a

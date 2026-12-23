@@ -201,6 +201,7 @@ export function NetworkPageView(props: {
         <ConfirmBanner
           bridges={data.bridges}
           networks={data.networks}
+          cilium={data.cilium}
           canEdit={data.canEdit}
           onDone={data.refresh}
           now={props.now}

@@ -2,7 +2,8 @@
  * A bridge that takes a node's address waits for Cilium: Cilium must name
  * it among its devices, and its agent on the node must have restarted
  * since, before the address moves (k4all-operator, hooks/cilium_devices.go).
- * When k4all manages Cilium it does both itself. When it does not, the
+ * When k4all manages Cilium it does both itself, a node's agent in the
+ * node's turn (reason RestartsCilium). When it does not, the
  * admin does them and says so with an annotation on the bridge
  * (CILIUM_DEVICE_ADDED_ANNOTATION): this module finds the bridges that
  * wait so, and words the steps.

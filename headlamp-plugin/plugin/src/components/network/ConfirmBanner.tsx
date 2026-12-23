@@ -19,10 +19,47 @@ import {
   useWaitingNetworkLists,
 } from '../../api/networkApi';
 import { classifyError } from '../../model/errors';
-import { countdownText, PendingChange, pendingChanges } from '../../model/network';
+import {
+  ciliumProgress,
+  countdownText,
+  PendingChange,
+  pendingChanges,
+  Rollout,
+} from '../../model/network';
+import { CiliumInfo } from '../../model/networkCilium';
 import { ClusterNetworkObject, NetworkBridgeObject } from '../../model/networkTypes';
 
-function ChangeBanner(props: { change: PendingChange; canEdit: boolean; onDone: () => void }) {
+/**
+ * What the rollout does with Cilium before a node's address moves. Where
+ * k4all does not manage Cilium, what the bridge waits for is in
+ * CiliumNotice, with the steps.
+ */
+function CiliumLines(props: { rollout: Rollout; cilium?: CiliumInfo }) {
+  const { restarting, waits } = ciliumProgress(props.rollout);
+  return (
+    <>
+      {restarting.length > 0 && (
+        <Typography variant="body2">
+          k4all restarts the Cilium agent of {restarting.join(', ')}, so that Cilium knows the
+          bridge. The node's address moves once the agent is ready.
+        </Typography>
+      )}
+      {props.cilium?.managed !== false &&
+        waits.map(line => (
+          <Typography key={line} variant="body2" sx={{ wordBreak: 'break-word' }}>
+            {line}
+          </Typography>
+        ))}
+    </>
+  );
+}
+
+function ChangeBanner(props: {
+  change: PendingChange;
+  cilium?: CiliumInfo;
+  canEdit: boolean;
+  onDone: () => void;
+}) {
   const { change } = props;
   const { enqueueSnackbar } = useSnackbar();
   const [busy, setBusy] = React.useState<'keep' | 'undo' | null>(null);
@@ -95,6 +132,7 @@ function ChangeBanner(props: { change: PendingChange; canEdit: boolean; onDone: 
                   : ''}
               </Typography>
             )}
+            {rollout && <CiliumLines rollout={rollout} cilium={props.cilium} />}
           </Box>
         ) : (
           <Box>
@@ -200,6 +238,7 @@ function RevertingBanner(props: { change: PendingChange }) {
 export function ConfirmBanner(props: {
   bridges: NetworkBridgeObject[];
   networks: ClusterNetworkObject[];
+  cilium?: CiliumInfo;
   canEdit: boolean;
   onDone: () => void;
   /** For tests: the time, instead of a clock that ticks. */
@@ -216,6 +255,7 @@ export function ConfirmBanner(props: {
         <ChangeBanner
           key={`${change.resource}/${change.name}`}
           change={change}
+          cilium={props.cilium}
           canEdit={props.canEdit}
           onDone={props.onDone}
         />

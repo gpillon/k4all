@@ -351,12 +351,12 @@ export function networkRisk(
 
 /**
  * The review's line when the main address moves onto a bridge under
- * Cilium: the operator has cilium-config name the bridge, and moves a
- * node's address only once that node's agent started after it (the bridge
- * is Pending on the node meanwhile, "waits for Cilium: ...").
+ * a Cilium k4all manages: the operator has cilium-config name the bridge,
+ * restarts each node's agent in the node's turn (RestartsCilium), and moves
+ * the node's address once the new agent is ready.
  */
 export const CILIUM_DEVICE_LINE =
-  "Cilium is told to use the bridge as its device, and its agents restart once. A node's address moves onto the bridge only after its Cilium agent has restarted: until then the bridge waits there (Pending).";
+  "Cilium is told to use the bridge as its device, and k4all restarts the Cilium agent of each node once, one node at a time. A node's address moves onto the bridge once its new agent is ready; if the agent does not come back, the change stops there with the address where it was.";
 
 /**
  * The same line where k4all does not manage Cilium: nobody tells Cilium,

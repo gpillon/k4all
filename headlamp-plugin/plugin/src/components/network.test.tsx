@@ -34,6 +34,7 @@ import {
   CONFIRM_TIMEOUT_ANNOTATION,
   NETWORK_API_VERSION,
   NETWORK_KIND,
+  NetworkBridgeObject,
   NetworkResource,
   NodeNetworkStateObject,
 } from '../model/networkTypes';
@@ -472,6 +473,55 @@ describe('keep the change or it is undone', () => {
       <ConfirmBanner bridges={[]} networks={[storage]} canEdit onDone={() => undefined} now={NOW} />
     );
     expect(screen.getByText(/Network storage: the change is going to the nodes/)).toBeTruthy();
+  });
+
+  it('says what k4all does with Cilium before an address moves', () => {
+    const bridge = (nodes: NonNullable<NetworkBridgeObject['status']>['nodes']) => ({
+      metadata: {
+        name: 'br-main',
+        generation: 1,
+        annotations: { [CONFIRM_TIMEOUT_ANNOTATION]: '2m' },
+      },
+      spec: { uplink: { defaultRoute: true } },
+      status: { phase: 'Applying', nodes, confirmation: { generation: 1, state: 'Waiting' } },
+    });
+    const banner = (b: NetworkBridgeObject, managed: boolean | null) =>
+      render(
+        <ConfirmBanner
+          bridges={[b]}
+          networks={[]}
+          cilium={{ managed, namespace: 'kube-system' }}
+          canEdit
+          onDone={() => undefined}
+          now={NOW}
+        />
+      );
+    banner(
+      bridge([
+        { name: 'node-1', phase: 'Ready' },
+        { name: 'node-2', phase: 'Applying', reason: 'RestartsCilium', message: 'restarts' },
+        { name: 'node-3', phase: 'Pending', reason: 'WaitsForTurn', message: 'waits for node-2' },
+      ]),
+      true
+    );
+    expect(
+      screen.getByText(
+        "k4all restarts the Cilium agent of node-2, so that Cilium knows the bridge. The node's address moves once the agent is ready."
+      )
+    ).toBeTruthy();
+    expect(screen.queryByText(/kubectl/)).toBeNull();
+    cleanup();
+
+    const waits = bridge([
+      { name: 'node-1', phase: 'Pending', reason: 'WaitsForCilium', message: 'waits for Cilium: x' },
+      { name: 'node-2', phase: 'Pending', reason: 'WaitsForCilium', message: 'waits for Cilium: x' },
+    ]);
+    banner(waits, true);
+    expect(screen.getByText('node-1, node-2: waits for Cilium: x')).toBeTruthy();
+    cleanup();
+    // The notice of a Cilium k4all does not manage has it already.
+    banner(waits, false);
+    expect(screen.queryByText(/waits for Cilium: x/)).toBeNull();
   });
 
   it('does not offer to keep a change that waits without a deadline: it is still rolling out', async () => {

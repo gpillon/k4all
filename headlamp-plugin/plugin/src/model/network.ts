@@ -472,6 +472,8 @@ export const REASON_VIEW: Record<NodeReason, ReasonView> = {
   NoNmstate: { label: 'nmstate is not installed', icon: 'mdi:package-variant-closed-remove' },
   NotReady: { label: 'node not ready', icon: 'mdi:server-off' },
   WaitsForCilium: { label: 'waits for Cilium', icon: 'mdi:timer-sand' },
+  RestartsCilium: { label: 'restarts the Cilium agent', icon: 'mdi:restart' },
+  CiliumNotReady: { label: 'Cilium agent did not come back', icon: 'mdi:restart-alert' },
   WaitsForBridge: { label: 'waits for its bridge', icon: 'mdi:bridge' },
   WaitsForTurn: { label: 'waits for its turn', icon: 'mdi:format-list-numbered' },
   NodesBusy: { label: 'nodes busy', icon: 'mdi:progress-wrench' },
@@ -754,6 +756,27 @@ function pendingOf(
     };
   }
   return null;
+}
+
+/**
+ * What a rollout does with Cilium before a node's address moves onto a
+ * bridge: the nodes whose agent k4all restarts now, and what the others
+ * wait for, in the operator's words, the nodes with the same message
+ * together.
+ */
+export function ciliumProgress(rollout: Rollout): { restarting: string[]; waits: string[] } {
+  const waits = new Map<string, string[]>();
+  for (const n of rollout.notes) {
+    if (n.reason === NODE_REASONS.waitsForCilium) {
+      waits.set(n.message, [...(waits.get(n.message) ?? []), n.node]);
+    }
+  }
+  return {
+    restarting: rollout.notes
+      .filter(n => n.reason === NODE_REASONS.restartsCilium)
+      .map(n => n.node),
+    waits: [...waits].map(([message, nodes]) => `${nodes.join(', ')}: ${message}`),
+  };
 }
 
 /** The changes that wait for "Keep the change", the most urgent first. */

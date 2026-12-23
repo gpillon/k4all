@@ -92,6 +92,7 @@ import mdiPuzzleOutline from '@iconify/icons-mdi/puzzle-outline';
 import mdiRefresh from '@iconify/icons-mdi/refresh';
 import mdiReplay from '@iconify/icons-mdi/replay';
 import mdiRestart from '@iconify/icons-mdi/restart';
+import mdiRestartAlert from '@iconify/icons-mdi/restart-alert';
 import mdiRobotOutline from '@iconify/icons-mdi/robot-outline';
 import mdiRocketLaunchOutline from '@iconify/icons-mdi/rocket-launch-outline';
 import mdiRoutes from '@iconify/icons-mdi/routes';
@@ -213,6 +214,7 @@ export const ICONS: Record<string, IconifyIcon> = {
   refresh: mdiRefresh,
   replay: mdiReplay,
   restart: mdiRestart,
+  'restart-alert': mdiRestartAlert,
   'robot-outline': mdiRobotOutline,
   'rocket-launch-outline': mdiRocketLaunchOutline,
   routes: mdiRoutes,

@@ -287,7 +287,7 @@ describe('reasons', () => {
   it("covers every reason of the operator's enum", () => {
     // NetworkNodeReasons, api/v1alpha1/network_types.go.
     const operator =
-      'OutsideSelector;NoAddress;Removing;Adopted;Unreported;NoNmstate;NotReady;WaitsForCilium;WaitsForBridge;WaitsForTurn;NodesBusy;StoppedByFailure;Applying;ApplyFailed;Lost;Timeout;Unplannable;KeepsCurrent;NameTaken;Stuck;VIPRefused;MovesVIP;VIPNotMoved'.split(
+      'OutsideSelector;NoAddress;Removing;Adopted;Unreported;NoNmstate;NotReady;WaitsForCilium;RestartsCilium;CiliumNotReady;WaitsForBridge;WaitsForTurn;NodesBusy;StoppedByFailure;Applying;ApplyFailed;Lost;Timeout;Unplannable;KeepsCurrent;NameTaken;Stuck;VIPRefused;MovesVIP;VIPNotMoved'.split(
         ';'
       );
     expect(Object.values(NODE_REASONS).sort()).toEqual([...operator].sort());

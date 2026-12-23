@@ -1730,6 +1730,9 @@ reached by rollback. The next hop's image keeps the kernel arguments.
   never registered (`Unable to find all Cilium CRDs necessary`) and
   crash-loop until it restarts. The message goes once the agents run the new
   configuration. It does not hold a hop.
+  When all that changed is the bridges of the Network page among Cilium's
+  devices, there is no message and nothing to run: k4all restarts the agent
+  of a node itself, before a bridge takes the node's address.
 - A cluster restored from 1.x keeps its 1.x Headlamp, `Unmanaged` like the
   other components found at the restore, so Headlamp has no k4all section.
   Headlamp keeps no state of its own, so handing it to k4all is safe:

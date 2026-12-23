@@ -70,6 +70,10 @@ export const NODE_REASONS = {
   notReady: 'NotReady',
   /** The bridge waits for Cilium to name it among its devices before it takes the node's address. */
   waitsForCilium: 'WaitsForCilium',
+  /** k4all restarts the node's Cilium agent, which then knows the bridge; the address moves next. */
+  restartsCilium: 'RestartsCilium',
+  /** The Cilium agent k4all restarted was not ready in time: the rollout stopped, no address moved there. */
+  ciliumNotReady: 'CiliumNotReady',
   /** The network waits for its bridge on the node. */
   waitsForBridge: 'WaitsForBridge',
   /** Another node goes first. */

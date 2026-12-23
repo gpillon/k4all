@@ -919,11 +919,12 @@ spec, the payload), plus:
   inventory (it is treated as risky: the confirmation is on and fixed);
   else "This does not touch the nodes' main interface";
 - when the main address moves onto a bridge and the CNI is Cilium, one more
-  line: "Cilium is told to use the bridge as its device, and its agents
-  restart once. A node's address moves onto the bridge only after its
-  Cilium agent has restarted: until then the bridge waits there
-  (Pending)" (the operator does it, and says "waits for Cilium: ..." on
-  the node meanwhile). Never on the free-NIC path.
+  line: "Cilium is told to use the bridge as its device, and k4all restarts
+  the Cilium agent of each node once, one node at a time. A node's address
+  moves onto the bridge once its new agent is ready; if the agent does not
+  come back, the change stops there with the address where it was" (the
+  operator does it in the node's turn: `RestartsCilium`, or
+  `CiliumNotReady` when it does not come back). Never on the free-NIC path.
   Where k4all does not manage Cilium (the release's component is
   Unmanaged) the line says instead that the bridge will wait until the
   admin adds it to Cilium's devices, and that the page then shows how;
@@ -979,7 +980,10 @@ clicks, and the operator undoes it at the deadline: the banner is for the
 case where the page still works. `Waiting` without a deadline means the
 change is still on its way to the nodes (the operator sets the deadline
 once the rollout has ended): the banner says so, with the progress ("1 of
-3 nodes done · now node-2"), **Keep the change** is disabled and **Undo
+3 nodes done · now node-2") and, before a node's address moves under a
+Cilium k4all manages, what k4all does with its agent ("k4all restarts the
+Cilium agent of node-2 ...") or what the bridge waits for, in the
+operator's words. **Keep the change** is disabled and **Undo
 now** is offered. `Reverting` means nobody
 kept the change and the operator is taking the nodes back to the last
 confirmed spec (or removing an object never confirmed): the banner says
@@ -998,7 +1002,7 @@ message for each node that failed or was rolled back, and for each node
 not done that says why its message, as the operator words them and
 wrapped. In front of a message an icon stands for the node's
 `status.nodes[].reason`, the operator's enum: `NODE_REASONS` and
-`REASON_VIEW` for bridges and networks (`NetworkNodeReasons`, 23 values),
+`REASON_VIEW` for bridges and networks (`NetworkNodeReasons`, 25 values),
 `FIREWALL_REASONS` and `FIREWALL_REASON_VIEW` for firewall rules
 (`FirewallNodeReasons`, 13 values); a test pins both lists. A box of the
 topology has the same after the phase ("Pending · waits for Cilium"). The
