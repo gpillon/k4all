@@ -798,6 +798,47 @@ kube-vip holds the API VIP and the LoadBalancer Services of class
 `kube-vip.io/kube-vip-class` (`lb_class_only`); MetalLB takes the Services
 without a class, so no address has two announcers.
 
+### keepalived: not supported from v2.8.0
+
+From v2.8.0 k4all has no keepalived: `spec.cluster.ha.type` is `none` or
+`kubevip`. A cluster whose API address keepalived holds moves it to kube-vip
+before its hop into v2.8.0:
+<https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip> has the steps.
+They can be done on any 2.7 release.
+
+From v2.7.8 the preflight of a hop into v2.8.0 or a later release looks for
+keepalived, and the hop does not start while the node finds it:
+
+| Where | Read by |
+|---|---|
+| `spec.cluster.ha.type: keepalived` in the ClusterConfig | the bootstrap node and the control planes (it needs `admin.conf`) |
+| the same key in the node's own `/etc/k4all-config.yaml` | every node |
+| the `keepalived` unit, enabled or active (`systemctl is-enabled keepalived`, `systemctl is-active keepalived`) | every node |
+
+`/etc/keepalived/keepalived.conf` is not read: the package ships one on every
+node. Hops inside 2.7 are never stopped.
+
+This is not a HOLD, and it needs no `clear-hold`. Nothing is downloaded and
+nothing on the node changes. The reason, with what was found and the link, is
+in `k4all-upgrade status` (`Waiting:`) and in the Node's `upgrade-message`
+(`waiting: …`), next to `upgrade-phase: PREFLIGHT`. The node looks again at
+every try, as for a hop that waits for another node (see
+[Hops from the command line](#hops-from-the-command-line)): `k4all-upgrade run`
+says why and exits with 3, the timer tries again inside the window, the agent
+every minute. Once the ClusterConfig and the node's file no longer say
+`keepalived` and the unit is disabled and stopped, the hop starts by itself.
+
+- In a ClusterUpgrade the bootstrap node goes first, and the operator has
+  cordoned and drained it before its agent looks. It waits in PREFLIGHT, still
+  cordoned, and no other node starts. The Upgrades page says that the node is
+  upgrading (`PREFLIGHT`); the reason is on the Node, and on its page in
+  Headlamp. Once the API address is on kube-vip the upgrade goes on.
+- A worker cannot read the ClusterConfig, and keepalived never ran on it: a
+  worker whose own file does not say `keepalived` is not stopped by itself.
+  The bootstrap node and the control planes are, and they go first: a
+  ClusterUpgrade stops at the bootstrap node, and by hand you move them
+  before the workers, as always.
+
 ## Operator-driven upgrades (from v2.4.0)
 
 From v2.4.0 the k4all-operator can upgrade the whole cluster: set the target
