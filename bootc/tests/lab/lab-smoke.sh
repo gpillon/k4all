@@ -27,6 +27,8 @@ read -r NET_TAP NET_MAC SSH_HOST < <("$HERE/lab-network.sh" node control)
 export NET_TAP NET_MAC SSH_HOST WORK_DIR
 export SSH_PORT=22 GUEST_HOST_IP="$LAB_HOST_IP"
 export KEEP_WORK_DIR=true REQUIRE_KVM=true
+# A lab may have slow disks, and etcd in the node waits for each flush.
+export DISK_CACHE=unsafe
 export INSTALL_TIMEOUT=3600 BOOT_TIMEOUT=900 CLUSTER_TIMEOUT=1800 OPERATOR_TIMEOUT=3600
 export AFTER_INSTALL="$TESTS/vm/after-install.sh"
 export KNOWN_UNITS="$TESTS/vm/known-failed-units.txt" INSTALLED_RELEASE="$VERSION"

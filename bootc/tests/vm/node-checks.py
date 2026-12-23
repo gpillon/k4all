@@ -134,13 +134,34 @@ def pod_problems(pods):
     return problems
 
 
+def pods_on_bridge(pods):
+    """The pods with an address of CRI-O's bridge: those that go on, those
+    that have finished."""
+    on_bridge, finished = [], []
+    for pod in (pods or {}).get("items") or []:
+        meta, status = pod.get("metadata") or {}, pod.get("status") or {}
+        if (pod.get("spec") or {}).get("hostNetwork"):
+            continue
+        ips = [p.get("ip") for p in status.get("podIPs") or []] or [status.get("podIP")]
+        for ip in ips:
+            try:
+                inside = ip and ipaddress.ip_address(ip) in CRIO_BRIDGE
+            except ValueError:
+                inside = False
+            if inside:
+                row = "%s/%s %s %s" % (meta.get("namespace"), meta.get("name"),
+                                       status.get("phase"), ip)
+                (finished if status.get("phase") == "Succeeded" else on_bridge).append(row)
+    return on_bridge, finished
+
+
 def cmd_settled(args):
     rm = read_json(os.path.join(args.dir, "releasemanifest.json"))
     pods = read_json(os.path.join(args.dir, "pods.json"))
     if rm is None or pods is None:
         print("no ReleaseManifest or pods yet")
         return 1
-    waits = component_waits(rm) + pod_problems(pods)
+    waits = component_waits(rm) + pod_problems(pods) + pods_on_bridge(pods)[0]
     if waits:
         print("waiting for: %s" % ", ".join(waits))
         return 1
@@ -370,21 +391,7 @@ def check_pods(rep, d):
         rep.fail("pods", "no pods")
         return
     problems = pod_problems(pods)
-    on_bridge, finished = [], []
-    for pod in pods.get("items") or []:
-        meta, status = pod.get("metadata") or {}, pod.get("status") or {}
-        if (pod.get("spec") or {}).get("hostNetwork"):
-            continue
-        ips = [p.get("ip") for p in status.get("podIPs") or []] or [status.get("podIP")]
-        for ip in ips:
-            try:
-                inside = ip and ipaddress.ip_address(ip) in CRIO_BRIDGE
-            except ValueError:
-                inside = False
-            if inside:
-                row = "%s/%s %s %s" % (meta.get("namespace"), meta.get("name"),
-                                       status.get("phase"), ip)
-                (finished if status.get("phase") == "Succeeded" else on_bridge).append(row)
+    on_bridge, finished = pods_on_bridge(pods)
     if problems:
         rep.fail("pods", "not Running and ready: %s" % ", ".join(problems))
     else:
