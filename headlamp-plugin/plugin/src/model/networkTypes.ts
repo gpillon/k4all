@@ -230,7 +230,14 @@ export interface NetworkConfirmation {
    * the last confirmed configuration again).
    */
   state: 'Waiting' | 'Confirmed' | 'Reverting' | 'Reverted' | string;
+  /** When the operator undoes the change; absent while it goes to the nodes. */
   deadline?: string;
+  /**
+   * When the rollout stopped before every node had the change. With a
+   * deadline it stands still, and the deadline is the end of the time to
+   * repair it; without one it goes on.
+   */
+  stoppedAt?: string;
   message?: string;
 }
 

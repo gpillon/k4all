@@ -628,14 +628,16 @@ export interface PendingChange {
   /**
    * Waiting: on the nodes, confirm before the deadline or it is undone.
    * Applying: still rolling out; the timer has not started, and there is
-   * nothing to keep yet. Reverting: nobody kept it, or the object is being
-   * deleted, and it is being undone on the nodes; nothing to answer.
+   * nothing to keep yet. Stopped: the rollout stands still before every node
+   * has the change, and at the deadline it is undone. Reverting: nobody kept
+   * it, or the object is being deleted, and it is being undone on the nodes;
+   * nothing to answer.
    */
-  state: 'Waiting' | 'Applying' | 'Reverting';
+  state: 'Waiting' | 'Applying' | 'Stopped' | 'Reverting';
   /** The generation to confirm. */
   generation?: number;
   deadline?: string;
-  /** ms left; only while Waiting. Never negative. */
+  /** ms left; only while Waiting or Stopped. Never negative. */
   remainingMs?: number;
   /** Applying, Reverting: where the rollout is, from the per-node statuses. */
   rollout?: Rollout;
@@ -646,6 +648,8 @@ export interface PendingChange {
    * ("Undo now" deletes an object never confirmed): no deadline passed.
    */
   deleted?: boolean;
+  /** Reverting: its rollout stopped, and did not go on in time. */
+  stopped?: boolean;
   message?: string;
   phase?: string;
 }
@@ -655,7 +659,7 @@ type Confirmable = {
   status?: { confirmation?: NetworkConfirmation };
 };
 
-/** When the operator undoes the change unless it is kept: the deadline of a confirmation, as ms. */
+/** When the operator undoes the change unless it is kept or its rollout goes on: the deadline of a confirmation, as ms. */
 function deadlineOf(obj: Confirmable): number | null {
   const confirmation = obj.status?.confirmation;
   if (
@@ -696,12 +700,12 @@ export function confirmStateOf(
  * The change of a bridge or a network waits for "Keep the change": the
  * operator's confirmation is about the object's current generation, waits,
  * and has a deadline. Without the deadline the change is still on its way
- * to the nodes (the operator sets it once the rollout has ended,
- * network_confirm.go): keeping it then would keep a change that may still
- * cut a node off.
+ * to the nodes (network_confirm.go): keeping it then would keep a change
+ * that may still cut a node off. With stoppedAt the deadline is of a
+ * rollout that stopped before every node had the change.
  */
 export function awaitsConfirmation(obj: Confirmable): boolean {
-  return deadlineOf(obj) !== null;
+  return deadlineOf(obj) !== null && !obj.status?.confirmation?.stoppedAt;
 }
 
 function pendingOf(
@@ -723,6 +727,7 @@ function pendingOf(
       state: 'Reverting',
       generation: confirmation.generation,
       rollout: rolloutOf(obj.status?.nodes),
+      stopped: !!confirmation.stoppedAt,
       message: confirmation.message,
     };
   }
@@ -730,7 +735,7 @@ function pendingOf(
   if (at !== null) {
     return {
       ...base,
-      state: 'Waiting',
+      state: confirmation!.stoppedAt ? 'Stopped' : 'Waiting',
       generation: confirmation!.generation,
       deadline: confirmation!.deadline,
       remainingMs: Math.max(0, at - now),
@@ -753,6 +758,8 @@ function pendingOf(
       state: 'Applying',
       generation: obj.metadata.generation,
       rollout: rolloutOf(obj.status?.nodes),
+      // It stopped once: what happens if it does again.
+      ...(current && confirmation!.stoppedAt ? { message: confirmation!.message } : {}),
     };
   }
   return null;
@@ -799,7 +806,9 @@ export function pendingChanges(
     }
   }
   const rank = (p: PendingChange) =>
-    p.state === 'Waiting' ? p.remainingMs ?? Number.MAX_SAFE_INTEGER - 1 : Number.MAX_SAFE_INTEGER;
+    p.state === 'Waiting' || p.state === 'Stopped'
+      ? p.remainingMs ?? Number.MAX_SAFE_INTEGER - 1
+      : Number.MAX_SAFE_INTEGER;
   return out.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 

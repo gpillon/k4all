@@ -443,6 +443,31 @@ describe('pending confirmations', () => {
     expect(phaseView('Ready', confirmStateOf(net)).state).toBe('up');
   });
 
+  it('tells a rollout that stopped from a change to confirm', () => {
+    // network_confirm.go: the deadline of a stopped rollout comes with stoppedAt.
+    const lab = networkLab();
+    const net = lab.networks.find(n => n.metadata.name === 'workloads')!;
+    const confirmation = net.status!.confirmation!;
+    confirmation.stoppedAt = '2026-12-19T09:50:00Z';
+    confirmation.message = 'the change is on 1 of 3 nodes, and the rollout stopped at node-2';
+    const [p] = pendingChanges([], [net], NOW);
+    expect(p).toMatchObject({
+      state: 'Stopped',
+      generation: 3,
+      remainingMs: 105000,
+      message: confirmation.message,
+    });
+    // A node that has the change is Ready: it is not that which waits.
+    expect(awaitsConfirmation(net)).toBe(false);
+    expect(confirmStateOf(net)).toBeUndefined();
+    // It goes on: no deadline, and the operator says what happens if it stops again.
+    delete confirmation.deadline;
+    expect(pendingChanges([], [net], NOW)[0]).toMatchObject({
+      state: 'Applying',
+      message: confirmation.message,
+    });
+  });
+
   it('does not offer to keep a generation the waiting status is not about', () => {
     const lab = networkLab();
     const net = lab.networks.find(n => n.metadata.name === 'workloads')!;

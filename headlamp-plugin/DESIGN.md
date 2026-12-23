@@ -979,12 +979,18 @@ may not patch. If the change cut the admin off from Headlamp, nobody
 clicks, and the operator undoes it at the deadline: the banner is for the
 case where the page still works. `Waiting` without a deadline means the
 change is still on its way to the nodes (the operator sets the deadline
-once the rollout has ended): the banner says so, with the progress ("1 of
+once every node has it): the banner says so, with the progress ("1 of
 3 nodes done · now node-2") and, before a node's address moves under a
 Cilium k4all manages, what k4all does with its agent ("k4all restarts the
 Cilium agent of node-2 ...") or what the bridge waits for, in the
 operator's words. **Keep the change** is disabled and **Undo
-now** is offered. `Reverting` means nobody
+now** is offered. A `deadline` with `stoppedAt` is of a rollout that
+stands still before every node has the change: the banner says "the change
+is not on every node" with the operator's message (how many have it, where
+it stopped, when it is undone), the countdown to that, and both buttons.
+When it goes on the deadline goes and `stoppedAt` stays until one more node
+has the change: the banner of a change on its way adds the operator's
+message, which says what happens if it stops again. `Reverting` means nobody
 kept the change and the operator is taking the nodes back to the last
 confirmed spec (or removing an object never confirmed): the banner says
 "the change is being undone" with the operator's message, which names the

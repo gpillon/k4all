@@ -564,7 +564,7 @@ it is:
 Three things protect the cluster. Each node rolls itself back if it loses
 its gateway or the API server after the change. The change goes to one
 node at a time and stops at the first failure. And **Undo automatically
-unless I confirm within 2 min**: when the change is on the nodes, a banner
+unless I confirm within 2 min**: when the change is on every node, a banner
 on the Network page (and a line on the Overview) counts down and asks.
 
 - **Keep the change**: the change stays.
@@ -574,6 +574,12 @@ on the Network page (and a line on the Overview) counts down and asks.
   dashboard: k4all-operator undoes it when the time is over. The banner
   then says the change is being undone, and which nodes do not have the
   settings of before yet, until every node has them.
+
+When the change stops before every node has it (a node failed, or it waits
+for Cilium with some nodes done), you have 15 minutes to repair the cause, or
+the time you picked if it is longer. The banner says where it stopped and
+counts down to when it is undone. If it goes on, the countdown stops, and the
+time to confirm starts when the change is on every node.
 
 For a change of the main interface the confirmation cannot be turned off.
 For the others it is on, and you can turn it off or pick another time. On

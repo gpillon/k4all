@@ -452,7 +452,13 @@ describe('keep the change or it is undone', () => {
         status: { phase: 'Applying', nodes, confirmation },
       };
       render(
-        <ConfirmBanner bridges={[bridge]} networks={[]} canEdit onDone={() => undefined} now={NOW} />
+        <ConfirmBanner
+          bridges={[bridge]}
+          networks={[]}
+          canEdit
+          onDone={() => undefined}
+          now={NOW}
+        />
       );
       expect(screen.getByText('Bridge br-new: it is being removed')).toBeTruthy();
       expect(screen.getByText(/The change is being taken back/)).toBeTruthy();
@@ -473,6 +479,40 @@ describe('keep the change or it is undone', () => {
       <ConfirmBanner bridges={[]} networks={[storage]} canEdit onDone={() => undefined} now={NOW} />
     );
     expect(screen.getByText(/Network storage: the change is going to the nodes/)).toBeTruthy();
+  });
+
+  it('says when a rollout that stopped is undone, and that it goes on', () => {
+    const net = networkLab().networks.find(n => n.metadata.name === 'workloads')!;
+    const confirmation = net.status!.confirmation!;
+    const banner = () =>
+      render(
+        <ConfirmBanner bridges={[]} networks={[net]} canEdit onDone={() => undefined} now={NOW} />
+      );
+    confirmation.stoppedAt = '2026-12-19T09:50:00Z';
+    confirmation.message = 'the change is on 1 of 3 nodes: it is undone at 10:02';
+    banner();
+    expect(screen.getByText('Network workloads: the change is not on every node')).toBeTruthy();
+    expect(screen.getByText(/it is undone at 10:02/)).toBeTruthy();
+    expect(screen.queryByText(/this page still reaches the cluster/)).toBeNull();
+    expect(screen.getByRole('timer').getAttribute('aria-label')).toBe(
+      '1:30 left before Network workloads is undone'
+    );
+    for (const name of ['Keep the change', 'Undo now']) {
+      expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(false);
+    }
+    cleanup();
+
+    delete confirmation.deadline;
+    confirmation.message = 'the rollout goes on: if it stops again, it is undone at once';
+    banner();
+    expect(screen.getByText('Network workloads: the change is going to the nodes')).toBeTruthy();
+    expect(screen.getByText(/if it stops again, it is undone at once/)).toBeTruthy();
+    expect(screen.queryByRole('timer')).toBeNull();
+    cleanup();
+
+    confirmation.state = 'Reverting';
+    banner();
+    expect(screen.getByText(/Its rollout stopped, and did not go on in time./)).toBeTruthy();
   });
 
   it('says what k4all does with Cilium before an address moves', () => {
