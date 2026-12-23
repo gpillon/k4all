@@ -84,12 +84,13 @@ def runs_on(scenario, size):
     return json.loads(smoke if scenario == "smoke" else sized.replace("{0}", size))
 
 
-def test_only_an_install_asks_for_a_size():
+def test_only_a_cluster_asks_for_a_size():
     inputs = yaml.safe_load(WORKFLOWS["lab.yaml"])[True]["workflow_dispatch"]["inputs"]
     assert inputs["scenario"]["default"] == "smoke"
     assert runs_on("smoke", "lab-3node") == ["self-hosted", "k4all-lab"]
     for size in inputs["size"]["options"]:
-        assert runs_on("install", size) == ["self-hosted", "k4all-lab", size]
+        for scenario in ("install", "hop"):
+            assert runs_on(scenario, size) == ["self-hosted", "k4all-lab", size]
         # the preflight knows it too
         proc = subprocess.run([os.path.join(LAB, "lab-preflight.sh"), size],
                               capture_output=True, text=True, check=False)
@@ -98,13 +99,72 @@ def test_only_an_install_asks_for_a_size():
         assert os.access(os.path.join(LAB, "lab-%s.sh" % scenario), os.X_OK)
 
 
-def test_an_install_ends_before_github_ends_the_job():
+@pytest.mark.parametrize("scenario,steps", [("install", 3), ("hop", 5)])
+def test_a_scenario_ends_before_github_ends_the_job(scenario, steps):
     # a job that runs into its limit uploads nothing
-    with open(os.path.join(LAB, "lab-install.sh"), encoding="utf-8") as fh:
-        limits = re.findall(r"\b(?:UP|CHECK|LOGS)_TIMEOUT:-(\d+)", fh.read())
+    with open(os.path.join(LAB, "lab-%s.sh" % scenario), encoding="utf-8") as fh:
+        limits = re.findall(r"\b[A-Z_]+_TIMEOUT:-(\d+)", fh.read())
     job = yaml.safe_load(WORKFLOWS["lab.yaml"])["jobs"]["scenario"]
-    assert len(limits) == 3
+    assert len(limits) == steps
     assert sum(map(int, limits)) / 60 + 30 <= job["timeout-minutes"]
+
+
+def graph_step(tmp_path, scenario="hop", version="v2.7.7", start="", url="", assets=()):
+    """Runs the step that finds the graph, with ASSETS as what GitHub serves."""
+    [step] = [step for step in yaml.safe_load(WORKFLOWS["lab.yaml"])["jobs"]["release"]["steps"]
+              if step.get("id") == "graph"]
+    for path in ("bootc", ".github"):
+        (tmp_path / path).symlink_to(os.path.join(REPO, path))
+    entries = [{"version": v, "kind": "patch", "minFrom": "v2.7.2", "kubernetes": "1.36.7",
+                "crio": "1.36", "fedora": 45, "syncManifest": True, "blocked": False, "notes": "",
+                "indexDigest": "sha256:" + 64 * v[-1]} for v in ("v2.7.5", "v2.7.6", "v2.7.7")]
+    (tmp_path / "web").mkdir()
+    for number, (address, upto) in enumerate(dict(assets).items()):
+        (tmp_path / "web" / str(number)).write_text(json.dumps(
+            {"schema": 1, "image": "i", "releases": [e for e in entries if e["version"] <= upto]}))
+        with open(tmp_path / "web" / "index", "a", encoding="utf-8") as fh:
+            fh.write("%s %d\n" % (address, number))
+    script(tmp_path / "curl", 'n=$(awk -v u="${@: -1}" \'$1 == u { print $2 }\' "%s/web/index")\n'
+           '[ -n "$n" ] || exit 22\nwhile [ "$1" != -o ]; do shift; done\ncp "%s/web/$n" "$2"\n'
+           % (tmp_path, tmp_path))
+    script(tmp_path / "docker", "echo '{\"digest\": \"sha256:%s\"}'\n" % (64 * "c"))
+    base = "https://github.com/gpillon/k4all/releases"
+    proc = subprocess.run(
+        ["bash", "-c", step["run"]], cwd=tmp_path, capture_output=True, text=True, check=False,
+        env=dict(os.environ, PATH="%s:%s" % (tmp_path, os.environ["PATH"]), SCENARIO=scenario,
+                 VERSION=version, START=start, GRAPH_URL=url, RELEASES=base, IMAGE="i",
+                 GITHUB_OUTPUT=str(tmp_path / "output")))
+    graph = tmp_path / "graph" / "upgrade-graph.json"
+    entry = json.loads(graph.read_text())["releases"][-1] if graph.exists() else {}
+    output = (tmp_path / "output").read_text().split() if (tmp_path / "output").exists() else []
+    return proc, output, entry.get("indexDigest", "")[7:8]
+
+
+OWN = "https://github.com/gpillon/k4all/releases/download/v2.7.7/upgrade-graph.json"
+LATEST = "https://github.com/gpillon/k4all/releases/latest/download/upgrade-graph.json"
+OTHER = "https://github.com/gpillon/k4all/releases/download/v2.7.7-rc.1/upgrade-graph.json"
+
+
+@pytest.mark.parametrize("args,digest", [
+    # a release, a graph somewhere else, and an image with a tag only
+    ({"assets": {OWN: "v2.7.7"}}, "7"),
+    ({"assets": {OWN: "v2.7.6", OTHER: "v2.7.7"}, "url": OTHER}, "7"),
+    ({"assets": {LATEST: "v2.7.6"}}, "c"),
+])
+def test_a_candidate_is_found_with_and_without_a_release(tmp_path, args, digest):
+    proc, output, found = graph_step(tmp_path, **args)
+    assert proc.returncode == 0, proc.stderr
+    assert output == ["version=v2.7.7", "start=v2.7.6"] and found == digest
+
+
+@pytest.mark.parametrize("args", [
+    {"assets": {LATEST: "v2.7.6"}, "scenario": "install"},              # no release to install
+    {"assets": {OWN: "v2.7.7"}, "url": OTHER},                          # a mistyped URL
+    {"assets": {OWN: "v2.7.7"}, "start": "v2.7.7"},
+])
+def test_what_no_lab_can_test_is_red_before_it_waits_for_one(tmp_path, args):
+    proc, output, _ = graph_step(tmp_path, **args)
+    assert proc.returncode != 0 and output == []
 
 
 def test_the_planner_says_what_a_release_is():

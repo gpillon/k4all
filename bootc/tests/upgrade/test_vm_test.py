@@ -157,6 +157,40 @@ def test_graph_script_writes_the_graph(tmp_path):
     assert vm_graph.main(["graph", str(pub), RELEASES_YAML, "v2.7.3", "sha256:x"]) == 1
 
 
+def test_graph_upto_ends_at_the_candidate(tmp_path, capsys):
+    # what a lab serves for a candidate that has its own published graph
+    data = releases_yaml()
+    published = published_graph(data)
+    pub, out = tmp_path / "published.json", tmp_path / "graph.json"
+    pub.write_text(json.dumps(published))
+    assert vm_graph.main(["upto", str(pub), "v2.7.6", "-o", str(out)]) == 0
+    # the start: the newest release before it
+    assert json.loads(capsys.readouterr().out) == {
+        "start": "v2.7.5", "path": ["v2.7.6"], "digest":
+        [e["indexDigest"] for e in published["releases"] if e["version"] == "v2.7.6"][0]}
+    versions = [e["version"] for e in json.loads(out.read_text())["releases"]]
+    assert versions[-1] == "v2.7.6" and "v2.7.5" in versions
+    assert vm_graph.main(["upto", str(pub), "v2.7.7", "--from", "v2.7.0", "-o", str(out)]) == 0
+    assert json.loads(capsys.readouterr().out)["path"] == ["v2.7.2", "v2.7.7"]
+
+
+@pytest.mark.parametrize("candidate,start,change,error", [
+    ("v9.9.9", "", lambda entry: None, "v9.9.9 is not in the graph"),
+    ("v2.7.6", "", lambda entry: entry.pop("indexDigest"), "not an index digest"),
+    ("v2.7.6", "", lambda entry: entry.update(blocked=True), "blocked"),
+    ("v2.7.6", "v2.7.7", lambda entry: None, "not older"),
+    ("v2.7.6", "v2.7.6", lambda entry: None, "not older"),
+])
+def test_graph_upto_refuses(tmp_path, capsys, candidate, start, change, error):
+    published = published_graph(releases_yaml())
+    change([e for e in published["releases"] if e["version"] == "v2.7.6"][0])
+    pub = tmp_path / "published.json"
+    pub.write_text(json.dumps(published))
+    out = tmp_path / "graph.json"
+    assert vm_graph.main(["upto", str(pub), candidate, "--from", start, "-o", str(out)]) == 1
+    assert error in capsys.readouterr().err and not out.exists()
+
+
 # ---------------------------------------------------------------------------
 # node-checks.py
 # ---------------------------------------------------------------------------

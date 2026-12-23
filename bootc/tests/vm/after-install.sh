@@ -9,21 +9,25 @@
 #   hop:   the node installed from VM_START's published ISO hops to the
 #          candidate through the test graph, which this host serves to the
 #          guest (QEMU user networking: the host is 10.0.2.2 from the guest).
+#   hopped: the node hopped from VM_START to the candidate already, through the
+#          operator (the lab). VM_BOOT_BEFORE is its boot before the hop.
 #
-# Then both wait for the cluster to settle, save the evidence in
+# Then all wait for the cluster to settle, save the evidence in
 # EVIDENCE_DIR (collect.sh) and run node-checks.py on it.
 #
 # Environment:
-#   VM_JOB               fresh | hop
+#   VM_JOB               fresh | hop | hopped
 #   VM_CANDIDATE         the release under test (vX.Y.Z)
 #   VM_CANDIDATE_DIGEST  its image's multi-arch index digest (sha256:...)
-#   VM_START             hop: the release the node is installed from
+#   VM_START             hop, hopped: the release the node is installed from
 #   VM_GRAPH             the test graph (vm-graph.py graph)
 #   VM_NODES             (default 1) the nodes the cluster must have
 #   CLUSTER_SSH_HOST     (default SSH_HOST) the control plane, when this node is
 #                        a worker (the lab's clusters)
 #   EVIDENCE_DIR         where the evidence goes
 #   GRAPH_PORT           (default 8099) the graph server's port on this host
+#   GRAPH_SERVER_LOG     the log of a graph server that runs already, for all
+#                        nodes of a lab's cluster (default: start one, here)
 #   HOP_TIMEOUT          (default 5400 s) from `k4all-upgrade run` to COMMIT
 #   SETTLE_TIMEOUT       (default 1800 s) components final, pods ready
 set -euo pipefail
@@ -57,15 +61,17 @@ status_field() {
 }
 
 # --- the test graph, served to the guest ------------------------------------
-GRAPH_DIR="$(mktemp -d)"
-cp "$VM_GRAPH" "$GRAPH_DIR/upgrade-graph.json"
-GRAPH_LOG="$EVIDENCE_DIR/graph-server.log"
-python3 -m http.server "$GRAPH_PORT" --bind "$GUEST_HOST_BIND" --directory "$GRAPH_DIR" \
-    >"$GRAPH_LOG" 2>&1 &
-GRAPH_PID=$!
-trap 'kill "$GRAPH_PID" 2>/dev/null || true' EXIT
-sleep 1
-kill -0 "$GRAPH_PID" 2>/dev/null || { cat "$GRAPH_LOG"; echo "✗ the graph server did not start"; exit 1; }
+GRAPH_LOG="${GRAPH_SERVER_LOG:-$EVIDENCE_DIR/graph-server.log}"
+if [ -z "${GRAPH_SERVER_LOG:-}" ]; then
+    GRAPH_DIR="$(mktemp -d)"
+    cp "$VM_GRAPH" "$GRAPH_DIR/upgrade-graph.json"
+    python3 -m http.server "$GRAPH_PORT" --bind "$GUEST_HOST_BIND" --directory "$GRAPH_DIR" \
+        >"$GRAPH_LOG" 2>&1 &
+    GRAPH_PID=$!
+    trap 'kill "$GRAPH_PID" 2>/dev/null || true' EXIT
+    sleep 1
+    kill -0 "$GRAPH_PID" 2>/dev/null || { cat "$GRAPH_LOG"; echo "✗ the graph server did not start"; exit 1; }
+fi
 cp "$VM_GRAPH" "$EVIDENCE_DIR/test-graph.json"
 
 graph_gets() { grep -c 'GET /upgrade-graph.json' "$GRAPH_LOG" || true; }
@@ -211,6 +217,13 @@ if [ "$INSTALL_RESULT" != 0 ]; then
 elif [ "$VM_JOB" = hop ]; then
     : "${VM_START:?VM_START is needed for a hop}"
     run_hop || FAILED=1
+elif [ "$VM_JOB" = hopped ]; then
+    : "${VM_START:?}" "${VM_BOOT_BEFORE:?}"
+    # The candidate's boot, as run_hop saves it.
+    vm cat /proc/sys/kernel/random/boot_id >"$EVIDENCE_DIR/boot-candidate.txt" || FAILED=1
+    [ "$(cat "$EVIDENCE_DIR/boot-candidate.txt")" != "$VM_BOOT_BEFORE" ] \
+        || failure "the node has not rebooted since before the hop"
+    plan_with_test_graph plan-after-hop.txt || FAILED=1
 else
     { point_at_test_graph && plan_with_test_graph plan-after-install.txt; } || FAILED=1
 fi
@@ -221,7 +234,7 @@ say "collecting the evidence in $EVIDENCE_DIR"
 
 CHECK_ARGS=(--version "$VM_CANDIDATE" --nodes "${VM_NODES:-1}" --graph "$VM_GRAPH" --graph-url "$GRAPH_URL"
             --allow "$HERE/avc-allow.txt" --known-units "$HERE/known-failed-units.txt")
-if [ "$VM_JOB" = hop ]; then
+if [ "$VM_JOB" != fresh ]; then
     # Only the boots from the last hop's reboot on run the candidate.
     CHECK_ARGS+=(--start "$VM_START" --digest "$VM_CANDIDATE_DIGEST" --gate-from-boot
                  "$(cat "$EVIDENCE_DIR/boot-candidate.txt" 2>/dev/null || echo none)")

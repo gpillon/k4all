@@ -1,16 +1,21 @@
-"""The multi-node install of the lab runner (bootc/tests/lab/lab-cluster.sh,
-lab-install.sh), offline: the real scripts between stand-ins for the install
-of one node, the SSH connection and the VM test's checks."""
+"""The clusters of the lab runner (bootc/tests/lab/lab-cluster.sh,
+lab-install.sh, lab-hop.sh), offline: the real scripts between stand-ins for
+the install of one node, the SSH connection with the cluster behind it, and the
+VM test's checks."""
 
 import base64
 import gzip
 import json
 import os
+import re
 import shutil
+import socket
 import subprocess
 import time
+import urllib.request
 
 import pytest
+import yaml
 
 from conftest import REPO
 
@@ -41,14 +46,21 @@ case "$*" in
 *join_cluster.sh*)
     [ ! -e "$C/join-hangs" ] || exec sleep 60
     read -r code; echo "$code" >>"$C/codes"; echo "$SSH_HOST" >>"$C/joined" ;;
-*"get nodes"*)
+*"get nodes --no-headers"*)
     echo "kube-bootstrap-a Ready control-plane 5m v1.36.7"
     while read -r ip; do echo "kube-$ip Ready <none> 1m v1.36.7"; done <"$C/joined" ;;
 hostname) echo "kube-$SSH_HOST" ;;
+*"tee /etc/k4all-upgrade.yaml"*) cat >"$C/config-$SSH_HOST" ;;
+*k4all-lab-fault*) cat >"$C/fault-$SSH_HOST" ;;
+*"apply -f -"*) cat >"$C/applied" ;;
+*boot_id*) cat "$C/hopped" 2>/dev/null || echo boot-0 ;;
+*kubectl*) exec "$C/operator" "$@" ;;
 esac
 """,
     "vm/after-install.sh": r"""
 echo "check $SSH_HOST cluster=$CLUSTER_SSH_HOST nodes=$VM_NODES" >>"$C/calls"
+echo "$VM_JOB $VM_CANDIDATE $VM_START $VM_CANDIDATE_DIGEST $VM_BOOT_BEFORE" >>"$C/jobs"
+curl -fsS "http://127.0.0.1:$GRAPH_PORT/upgrade-graph.json" | cmp - "$VM_GRAPH" || exit 1
 mkdir -p "$EVIDENCE_DIR"
 if [ -e "$C/red-$SSH_HOST" ]; then
     echo "FAIL pods               x/y Pending" >"$EVIDENCE_DIR/checks.txt"; exit 1
@@ -57,6 +69,80 @@ echo "PASS: 0 check(s) failed" >"$EVIDENCE_DIR/checks.txt"
 """,
     "vm/collect.sh": 'mkdir -p "$1"; echo "$SSH_HOST" >"$1/journal.txt.gz"\n',
 }
+
+# The cluster's API, with an operator that upgrades it. $C has what is broken.
+OPERATOR = r"""#!/usr/bin/env python3
+import json, os, re, sys
+C, K = os.environ["C"], "k4all.magesgate.com/"
+path, args = os.path.join(C, "cu.json"), " ".join(sys.argv[1:])
+broken = lambda name: os.path.exists(os.path.join(C, name))
+if os.path.exists(path):
+    cu = json.load(open(path))
+else:
+    cu = {"metadata": {"name": "k4all", "generation": 1, "annotations": {}}, "spec": {},
+          "status": {"phase": "Idle", "observedGeneration": 1, "polls": 0, "checks": 0}}
+status = cu["status"]
+names = ["b", "w"]
+def node(name):
+    marks = {K + "release": "v2.7.6", K + "node-type": "worker"}
+    return {"metadata": {"name": name, "annotations": marks},
+            "spec": {"unschedulable": broken("cordoned")},
+            "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
+answer = None
+if "patch clusterupgrade" in args:
+    cu["spec"].update(json.loads(re.search(r"-p '(.*)'", args).group(1))["spec"])
+    cu["metadata"]["generation"] += 1
+    status["graphUrl"] = cu["spec"]["graphUrl"]
+    status["conditions"] = [{"type": "GraphAvailable", "status": "True"}]
+    status["availableReleases"] = [{"version": "v2.7.7"}]
+elif "annotate clusterupgrade" in args:
+    status["checks"] += 1
+    found = [{"severity": "Blocks", "kind": "PDBNeverAllows", "message": "allows none",
+              "object": {"namespace": "x", "name": "stuck"}}] if broken("blocker") else []
+    status["readiness"] = {"checkedAt": "check-%d" % status["checks"], "dryRun": True,
+                           "release": "v2.7.7", "nodes": [{"name": n, "findings": found} for n in names]}
+elif "get clusterupgrade" in args:
+    if cu["spec"].get("targetRelease"):
+        status["polls"] += 1
+        if status["polls"] == 2:
+            json.dump(cu, open(path, "w"))
+            sys.exit("the connection to the server was refused")
+        status.update(observedGeneration=cu["metadata"]["generation"], phase="Progressing",
+                      message="draining w")
+        if broken("hold"):
+            status.update(phase="Failed", message="w: HOLD: no space")
+        elif broken("held"):
+            status["conditions"] = [{"type": "Blocked", "status": "True", "reason": "DrainBlocked",
+                                     "message": "a budget"}]
+        elif status["polls"] > 3 and not broken("slow"):
+            open(os.path.join(C, "hopped"), "w").write("boot-1")
+            status.update(phase="Succeeded", currentRelease="v2.7.7", message="", nodes=[
+                {"name": n, "role": "worker", "phase": "Done", "release": "v2.7.7",
+                 "startedAt": "2026-12-24T01:00:00Z", "completedAt": "2026-12-24T01:05:00Z"}
+                for n in names])
+    answer = cu
+elif "get releasemanifest" in args:
+    answer = {"spec": {"components": {}}}
+elif "get nodes" in args:
+    answer = {"items": [node(n) for n in names]}
+elif "get pods" in args or "get poddisruptionbudgets" in args:
+    answer = {"items": []}
+json.dump(cu, open(path, "w"))
+if answer:
+    print(json.dumps(answer))
+"""
+GRAPH = {"schema": 1, "image": "ghcr.io/gpillon/k4all-bootc", "releases": [
+    {"version": version, "kind": "patch", "minFrom": min_from, "kubernetes": "1.36.7",
+     "crio": "1.36", "fedora": 45, "syncManifest": True, "blocked": False, "notes": "",
+     "indexDigest": "sha256:" + 32 * digit}
+    for version, min_from, digit in (("v2.7.6", "v2.7.5", "06"), ("v2.7.7", "v2.7.6", "07"),
+                                     ("v2.7.8", "v2.7.6", "08"))]}
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return str(sock.getsockname()[1])
 
 
 @pytest.fixture
@@ -67,17 +153,34 @@ def lab(tmp_path):
     for name, text in FAKES.items():
         (tests / name).write_text("#!/bin/bash\n" + text)
         (tests / name).chmod(0o755)
+    for name in ("vm-graph.py", "node-checks.py"):
+        shutil.copy(os.path.join(TESTS, "vm", name), tests / "vm")
+    (tmp_path / "overlay").symlink_to(os.path.join(REPO, "bootc", "overlay"))
+    (tmp_path / "operator").write_text(OPERATOR)
+    (tmp_path / "operator").chmod(0o755)
+    (tmp_path / "graph.json").write_text(json.dumps(GRAPH))
     (tmp_path / "join").write_text(JOIN + " \n")
     for name in ("joined", "calls", "vms"):
         (tmp_path / name).touch()
     return tmp_path
 
 
-def install(lab, size="lab-3node", **env):
+def scenario(lab, name, version, size, **env):
+    env = dict({"START_TIMEOUT": "20", "READINESS_TIMEOUT": "4"}, **env)
     return subprocess.run(
-        [lab / "tests" / "lab" / "lab-install.sh", "v2.7.6", size, lab / "graph.json", lab / "out"],
+        [lab / "tests" / "lab" / ("lab-%s.sh" % name), version, size, lab / "graph.json",
+         lab / "out"],
         capture_output=True, text=True, check=False, timeout=60,
-        env=dict(os.environ, C=str(lab), POLL="0.1", READY_TIMEOUT="2", **env))
+        env=dict(os.environ, C=str(lab), POLL="0.1", READY_TIMEOUT="2", GRAPH_BIND="127.0.0.1",
+                 GRAPH_PORT=free_port(), **env))
+
+
+def install(lab, size="lab-3node", **env):
+    return scenario(lab, "install", "v2.7.6", size, **env)
+
+
+def hop(lab, size="lab-2node", **env):
+    return scenario(lab, "hop", "v2.7.7", size, **env)
 
 
 def result(lab):
@@ -174,6 +277,96 @@ def test_the_nodes_stay_on_for_a_scenario_until_it_ends_them(lab):
     assert out == "kube-%s\n" % WORKER1
     subprocess.run([tool, "down"], env=env, check=True, timeout=30)
     assert alive(lab) == []
+
+
+def test_every_node_reads_one_graph_and_upgrades_on_request_only(lab):
+    env = dict(os.environ, C=str(lab), POLL="0.1", CLUSTER_DIR=str(lab / "state"),
+               GRAPH_BIND="127.0.0.1", GRAPH_PORT=free_port())
+    tool = lab / "tests" / "lab" / "lab-cluster.sh"
+    subprocess.run([tool, "up", "v2.7.6", "lab-2node"], env=env, check=True, timeout=30,
+                   stdout=subprocess.DEVNULL)
+    subprocess.run([tool, "serve", lab / "graph.json"], env=env, check=True, timeout=30,
+                   stdout=subprocess.DEVNULL)
+    url = "http://127.0.0.1:%s/upgrade-graph.json" % env["GRAPH_PORT"]
+    with urllib.request.urlopen(url) as answer:
+        assert json.load(answer) == GRAPH
+    for ip in (CONTROL, WORKER1):
+        assert (lab / ("config-" + ip)).read_text() == \
+            "mode: manual\ngraphUrl: http://10.213.77.1:%s/upgrade-graph.json\n" % env["GRAPH_PORT"]
+    subprocess.run([tool, "down"], env=env, check=True, timeout=30)
+    with pytest.raises(OSError):
+        urllib.request.urlopen(url)
+
+
+def test_a_cluster_hops_to_the_candidate_through_the_operator(lab):
+    proc = hop(lab)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert sorted(calls(lab, "fetch")) == ["bootstrap v2.7.6", "worker v2.7.6"]
+    assert [c for c in calls(lab, "ssh") if "k4all-upgrade run" in c] == []
+    # nothing newer than the candidate, and the whole hop reads it
+    served = json.loads((lab / "out.work" / "graph" / "www" / "upgrade-graph.json").read_text())
+    assert [r["version"] for r in served["releases"]] == ["v2.7.6", "v2.7.7"]
+    digest = "sha256:" + 32 * "07"
+    assert (lab / "jobs").read_text().splitlines() == \
+        2 * ["hopped v2.7.7 v2.7.6 %s boot-0" % digest]
+    got = result(lab)
+    assert (got["scenario"], got["version"], got["start"], got["digest"], got["path"], got["size"],
+            got["nodes"], got["passed"], got["failures"]) == (
+        "hop", "v2.7.7", "v2.7.6", digest, ["v2.7.7"], "lab-2node", 2, True, [])
+    assert got["node_hops"] == 2 * [{"role": "worker", "seconds": 300}]
+    assert all(isinstance(got[key], int) for key in
+               ("seconds", "download_seconds", "install_seconds", "hop_seconds"))
+    assert [(c["name"], c["result"]) for c in got["checks"] if c["node"] == "cluster"] == [
+        (name, "PASS") for name in ("readiness-before", "hop", "readiness-after",
+                                    "cluster-upgrade", "nodes", "pdb")]
+    assert alive(lab) == []
+
+
+@pytest.mark.parametrize("broken,env,want", [
+    ("blocker", {}, "readiness-before.*b: PDBNeverAllows x/stuck"),
+    ("hold", {}, "hop .*Failed: w: HOLD: no space"),
+    ("held", {"BLOCKED_LIMIT": "1"}, "hop .*DrainBlocked: a budget"),
+    ("slow", {"HOP_TIMEOUT": "2"}, "hop .*not over after 2s: Progressing: draining w"),
+    ("slow", {"UPGRADE_TIMEOUT": "6"}, "hop: not done after 6s"),
+    ("cordoned", {}, "nodes .*b: cordoned"),
+    ("red-" + WORKER1, {}, "worker1: FAIL pods"),
+])
+def test_a_hop_that_goes_wrong_is_red_and_says_why(lab, broken, env, want):
+    (lab / broken).touch()
+    proc = hop(lab, **env)
+    assert proc.returncode == 1
+    got = result(lab)
+    assert got["passed"] is False
+    assert any(re.search(want, line) for line in got["failures"]), got
+    ended = broken in ("cordoned", "red-" + WORKER1)
+    assert (got["hop_seconds"] is not None) is ended
+    # nothing is asked of the cluster when the hop could not end
+    target = [c for c in calls(lab, "ssh") if "targetRelease" in c]
+    assert len(target) == (0 if broken == "blocker" else 1)
+    for name in ("control", "worker1"):
+        assert (lab / "out" / "evidence" / name).is_dir()
+    assert alive(lab) == []
+
+
+def test_a_hop_can_be_broken_on_purpose(lab):
+    assert hop(lab, LAB_FAULT="stuck-pdb").returncode == 0      # the stand-in has no drain
+    applied = list(yaml.safe_load_all((lab / "applied").read_text()))
+    assert [doc["kind"] for doc in applied] == ["Namespace", "Deployment", "PodDisruptionBudget"]
+    [_, deployment, budget] = applied
+    assert deployment["spec"]["template"]["spec"]["nodeSelector"] == {
+        "kubernetes.io/hostname": "kube-" + WORKER1}
+    assert budget["spec"]["minAvailable"] == deployment["spec"]["replicas"] == 1
+
+
+def test_a_service_that_fails_at_boot_can_be_left_on_a_worker(lab):
+    assert hop(lab, LAB_FAULT="failed-unit").returncode == 0
+    assert "ExecStart=/usr/bin/false" in (lab / ("fault-" + WORKER1)).read_text()
+
+
+def test_a_candidate_that_the_start_cannot_reach_installs_nothing(lab):
+    proc = hop(lab, START="v2.7.8")
+    assert proc.returncode != 0 and "not older" in proc.stderr
+    assert calls(lab, "install") == []
 
 
 def test_a_worker_s_evidence_has_the_cluster_s_objects(tmp_path):

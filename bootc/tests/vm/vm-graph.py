@@ -5,6 +5,7 @@
     vm-graph.py graph PUBLISHED.json RELEASES.yaml CANDIDATE INDEX_DIGEST
                 [--from VERSION ...] -o OUT.json
     vm-graph.py starts PUBLISHED.json RELEASES.yaml CANDIDATE
+    vm-graph.py upto GRAPH.json CANDIDATE [--from VERSION] -o OUT.json
 
 graph: the test graph = the published graph, the one every node reads
 (the upgrade-graph.json of the Latest release), plus the candidate's entry
@@ -18,6 +19,11 @@ starts: the start releases of the hop jobs, as a JSON list: the newest
 published release before the candidate, and the candidate's minFrom
 (ADR-0012). One release when they are the same; a minFrom that has no
 entry in the published graph (no k4all-upgrade, no ISO) is left out.
+
+upto: for a graph that has the candidate already: the same without what is
+newer, so that the candidate is the latest release a node can reach. Prints
+{"start", "path", "digest"}: the start release (--from, else the newest one
+before the candidate), its hops, and the candidate's index digest.
 """
 
 import argparse
@@ -125,6 +131,40 @@ def start_releases(tool, published, releases_yaml, candidate):
     return sorted(starts, key=tool.parse_version)
 
 
+def graph_upto(tool, graph, candidate, start=""):
+    """(the graph up to the candidate, start, path, digest). Raises ValueError."""
+    version = tool.normalize_version(candidate)
+    key = tool.parse_version(version)
+    entries = [e for e in graph.get("releases", [])
+               if tool.parse_version(tool.normalize_version(e["version"])) <= key]
+    graph = dict(graph, releases=entries)
+    releases = {r.version: r for r in tool.load_graph(graph)}
+    if version not in releases:
+        raise ValueError("%s is not in the graph" % version)
+    if releases[version].blocked:
+        raise ValueError("%s is blocked in the graph" % version)
+    [entry] = [e for e in entries if tool.normalize_version(e["version"]) == version]
+    if not DIGEST_RE.match(entry.get("indexDigest") or ""):
+        raise ValueError("%s: not an index digest: %r" % (version, entry.get("indexDigest")))
+    errors = tool.validate_graph(list(releases.values()))
+    if errors:
+        raise ValueError("the graph is invalid: %s" % "; ".join(errors))
+    if start:
+        start = tool.normalize_version(start)
+        if tool.parse_version(start) >= key:
+            raise ValueError("the start %s is not older than %s" % (start, version))
+    else:
+        before = [r for r in releases.values() if r.version != version and not r.blocked]
+        if not before:
+            raise ValueError("nothing before %s in the graph" % version)
+        start = max(before, key=lambda r: r.key).version
+    try:
+        path = tool.plan_path(list(releases.values()), start, version)
+    except tool.NoPathError as exc:
+        raise ValueError("no path from %s to %s: %s" % (start, version, exc)) from exc
+    return graph, start, [r.version for r in path], entry["indexDigest"]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -139,9 +179,25 @@ def main(argv=None):
     p.add_argument("published")
     p.add_argument("releases")
     p.add_argument("candidate")
+    p = sub.add_parser("upto")
+    p.add_argument("graph")
+    p.add_argument("candidate")
+    p.add_argument("--from", dest="start", default="")
+    p.add_argument("-o", "--output", required=True)
     args = parser.parse_args(argv)
 
     tool = load_tool()
+    if args.command == "upto":
+        try:
+            graph, start, path, digest = graph_upto(tool, load_json(args.graph),
+                                                    args.candidate, args.start)
+        except ValueError as exc:
+            print("vm-graph: %s" % exc, file=sys.stderr)
+            return 1
+        with open(args.output, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(graph, indent=2) + "\n")
+        print(json.dumps({"start": start, "path": path, "digest": digest}))
+        return 0
     published = load_json(args.published)
     releases_yaml = load_yaml(args.releases)
     try:

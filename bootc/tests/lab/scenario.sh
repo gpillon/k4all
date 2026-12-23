@@ -1,0 +1,18 @@
+# shellcheck shell=bash
+# What the scenarios with a cluster share (lab-install.sh, lab-hop.sh), to be
+# sourced: how the nodes are installed, a limit for each step, and that no node
+# outlives the scenario.
+: "${HERE:?}" "${CLUSTER_DIR:?}"
+export REQUIRE_KVM=true
+# A lab may have slow disks, and etcd in the node waits for each flush.
+export DISK_CACHE=unsafe
+export INSTALL_TIMEOUT=3600 BOOT_TIMEOUT=900 CLUSTER_TIMEOUT=1800 OPERATOR_TIMEOUT=3600
+export KNOWN_UNITS="$HERE/../vm/known-failed-units.txt"
+trap '"$HERE/lab-cluster.sh" down' EXIT
+
+limited() { # SECONDS TOOL ARGS...: lab-TOOL.sh ARGS
+    local rc=0 limit=$1 tool=$2; shift 2
+    timeout -k 30 "$limit" "$HERE/lab-$tool.sh" "$@" || rc=$?
+    [ "$rc" != 124 ] || echo "$1: not done after ${limit}s" | tee -a "$CLUSTER_DIR/failures"
+    return "$rc"
+}

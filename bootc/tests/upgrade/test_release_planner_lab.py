@@ -56,6 +56,18 @@ def test_an_install_says_how_long_it_took(tmp_path):
     assert "The nodes were never all Ready" in proc.stdout
 
 
+def test_a_hop_says_where_it_went_and_how_long_it_took(tmp_path):
+    result = dict(PASSED, scenario="hop", version="v2.7.7", start="v2.7.1", size="lab-3node",
+                  path=["v2.7.2", "v2.7.7"], nodes=3, seconds=6000, download_seconds=600,
+                  install_seconds=720, hop_seconds=1500)
+    proc, _ = report(tmp_path, [job()], result)
+    assert "hop of v2.7.7, 100 minutes" in proc.stdout
+    assert "v2.7.1 -> v2.7.2 -> v2.7.7 through the ClusterUpgrade in 25 minutes" in proc.stdout
+    proc, _ = report(tmp_path, [job(conclusion="failure")],
+                     dict(result, passed=False, failures=["x"], hop_seconds=None))
+    assert "The hop v2.7.1 -> v2.7.2 -> v2.7.7 did not end" in proc.stdout
+
+
 def test_a_failed_test_names_its_failures(tmp_path):
     proc, output = report(tmp_path, [job(conclusion="failure")], FAILED)
     assert proc.returncode == 1

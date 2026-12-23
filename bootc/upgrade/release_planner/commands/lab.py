@@ -67,6 +67,13 @@ def install_time(result):
                            minutes(result, "download_seconds")))
 
 
+def hop_time(result):
+    path = " -> ".join([str(result.get("start"))] + (result.get("path") or []))
+    if result["hop_seconds"] is None:
+        return "The hop %s did not end" % path
+    return "%s through the ClusterUpgrade in %d minutes" % (path, minutes(result, "hop_seconds"))
+
+
 def decide(jobs, name, result):
     """(outcome, red reasons, other lines)"""
     job = next((job for job in jobs if job["name"] == name), None)
@@ -83,6 +90,8 @@ def decide(jobs, name, result):
                                                minutes(result, "seconds")))
         if "install_seconds" in result:
             lines.append(install_time(result))
+        if "hop_seconds" in result:
+            lines.append(hop_time(result))
     conclusion = job.get("conclusion")
     if result and result["passed"] and conclusion == "success":
         return "passed", [], ["The test passed"] + lines

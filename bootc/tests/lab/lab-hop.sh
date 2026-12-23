@@ -1,0 +1,77 @@
+#!/bin/bash
+# lab-hop.sh VERSION SIZE GRAPH OUT: the hop scenario of the lab workflow.
+# Installs a cluster of SIZE (lab-3node, lab-2node) from the ISOs of START, hops
+# it to the candidate VERSION through the operator's ClusterUpgrade, and checks
+# every node and the cluster: lab-cluster.sh and lab-cluster-upgrade.sh do the
+# work.
+#
+# START: the release to install, an older one of GRAPH (default: the newest
+# before VERSION). GRAPH: the graph every node reads, from `vm-graph.py upto`: it
+# has the candidate, with the digest of the image under test, and nothing newer.
+# So the candidate needs no GitHub release. OUT is as lab-install.sh leaves it,
+# with evidence/cluster next to the nodes.
+#
+# LAB_FAULT, to see it red: stuck-pdb = a budget on a worker that never lets its
+# only pod go; the scenario must stop before the hop. failed-unit = a service on
+# a worker that fails at each boot; the hop must end, and a node check fail.
+#
+# Every step has its limit, and all together stay under the job's.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+VERSION=${1:?} SIZE=${2:?} GRAPH=${3:?} OUT=${4:?}
+UP_TIMEOUT="${UP_TIMEOUT:-9000}" UPGRADE_TIMEOUT="${UPGRADE_TIMEOUT:-9600}"
+CHECK_TIMEOUT="${CHECK_TIMEOUT:-3600}" CLUSTER_CHECK_TIMEOUT="${CLUSTER_CHECK_TIMEOUT:-600}"
+LOGS_TIMEOUT="${LOGS_TIMEOUT:-1800}"
+export CLUSTER_DIR="${WORK_DIR:-$OUT.work}"
+mkdir -p "$OUT" "$CLUSTER_DIR"
+SECONDS=0
+# shellcheck source=scenario.sh
+. "$HERE/scenario.sh"
+
+PLAN=$("$HERE/../vm/vm-graph.py" upto "$GRAPH" "$VERSION" --from "${START:-}" \
+    -o "$CLUSTER_DIR/graph.json")
+START=$(jq -r .start <<<"$PLAN")
+GRAPH="$CLUSTER_DIR/graph.json"
+export INSTALLED_RELEASE="$START"
+echo "$START -> $(jq -r '.path | join(" -> ")' <<<"$PLAN"), $(jq -r .digest <<<"$PLAN")"
+
+break_it() { # on the last worker
+    local worker node
+    worker=$(tail -1 "$CLUSTER_DIR/nodes")
+    case "${LAB_FAULT:-none}" in
+        stuck-pdb)
+            node=$("$HERE/lab-cluster.sh" ssh "$worker" hostname </dev/null)
+            sed "s/@NODE@/$node/" "$HERE/fault-stuck-pdb.yaml" | "$HERE/lab-cluster.sh" ssh control \
+                "sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl apply -f -" || return 1 ;;
+        failed-unit)
+            "$HERE/lab-cluster.sh" ssh "$worker" "sudo tee /etc/systemd/system/k4all-lab-fault.service \
+                >/dev/null && sudo systemctl enable k4all-lab-fault.service" <<'UNIT' || return 1
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/false
+[Install]
+WantedBy=multi-user.target
+UNIT
+            ;;
+        *) return 0 ;;
+    esac
+    echo "$worker: broken on purpose (LAB_FAULT=$LAB_FAULT)"
+}
+
+# The checks run after a hop that ended, good or bad for the first of them.
+RC=0
+if limited "$UP_TIMEOUT" cluster up "$START" "$SIZE" \
+        && limited 300 cluster serve "$GRAPH" \
+        && break_it \
+        && limited "$UPGRADE_TIMEOUT" cluster-upgrade hop "$VERSION" "$OUT"; then
+    limited "$CHECK_TIMEOUT" cluster check "$VERSION" "$GRAPH" "$OUT" "$START" || RC=1
+    limited "$CLUSTER_CHECK_TIMEOUT" cluster-upgrade check "$VERSION" "$OUT" || RC=1
+else
+    RC=1
+fi
+limited "$LOGS_TIMEOUT" cluster logs "$OUT" || true
+
+"$HERE/lab-result.py" "$OUT" "$CLUSTER_DIR" --scenario hop --version "$VERSION" \
+    --size "$SIZE" --exit-code "$RC" --seconds "$SECONDS" \
+    --start "$START" --graph "$GRAPH" --path "$(jq -r '.path | join(" ")' <<<"$PLAN")"
+exit "$RC"
