@@ -530,7 +530,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 bootc/upgrade/release-checks.py body "$VERSION" \
-            --repository "$GITHUB_REPOSITORY" > release-body.md
+            --repository "$GITHUB_REPOSITORY" --isos isos > release-body.md
 
       - name: Create GitHub Release
         if: steps.published.outputs.published == 'false'

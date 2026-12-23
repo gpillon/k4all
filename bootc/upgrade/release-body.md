@@ -9,15 +9,15 @@ ghcr.io/@@OWNER@@/k4all-bootc:@@VERSION@@
 
 | Variant | x86_64 | aarch64 |
 |---------|--------|---------|
-| **Attended** (interactive GUI) | `k4all-attended-*-x86_64.iso.zst*` | `k4all-attended-*-aarch64.iso.zst` |
-| **Bootstrap** (unattended, first node) | `k4all-bootstrap-*-x86_64.iso.zst*` | `k4all-bootstrap-*-aarch64.iso.zst` |
-| **Control** (unattended, control plane) | `k4all-control-*-x86_64.iso.zst*` | `k4all-control-*-aarch64.iso.zst` |
-| **Worker** (unattended, worker node) | `k4all-worker-*-x86_64.iso.zst*` | `k4all-worker-*-aarch64.iso.zst` |
+| **Attended** (interactive GUI) | `k4all-attended-*-x86_64.iso.zst*` | `k4all-attended-*-aarch64.iso.zst*` |
+| **Bootstrap** (unattended, first node) | `k4all-bootstrap-*-x86_64.iso.zst*` | `k4all-bootstrap-*-aarch64.iso.zst*` |
+| **Control** (unattended, control plane) | `k4all-control-*-x86_64.iso.zst*` | `k4all-control-*-aarch64.iso.zst*` |
+| **Worker** (unattended, worker node) | `k4all-worker-*-x86_64.iso.zst*` | `k4all-worker-*-aarch64.iso.zst*` |
 
 
 #### Linux / Mac
 ISOs are compressed with zstd. Decompress with: `unzstd <file>.iso.zst`
-If the ISO was split (x86_64), reassemble first: `cat <file>.iso.zst.part-* > <file>.iso.zst`
+@@SPLIT_ISOS@@: `cat <file>.iso.zst.part-* > <file>.iso.zst`
 
 #### Windows
 - combine the ISOs using the following command: `copy /b k4all-attended-@@VERSION@@-x86_64.iso.zst.part-* k4all-attended-@@VERSION@@-x86_64.iso.zst`
