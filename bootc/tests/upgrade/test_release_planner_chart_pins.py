@@ -32,8 +32,8 @@ def edit_manifest(case, name, change):
     path.write_text(yaml.safe_dump(doc))
 
 
-def edit_crd(case, change, render=NEW, name=CRD):
-    path = case / "facts" / render / "manifests.yaml"
+def edit_crd(case, change, render=NEW + "/manifests.yaml", name=CRD):
+    path = case / "facts" / render
     docs = list(yaml.load_all(path.read_text(), Loader=yaml.BaseLoader))
     [crd] = [doc for doc in docs if doc["metadata"]["name"] == name]
     change(crd["spec"])
@@ -84,17 +84,18 @@ def test_plan_names_both_sides_of_each_changed_pin(case):
     assert renders["plain-new-0.9.2"]["chart"] == "oci://registry.example.com/charts/plain"
 
 
-def test_no_chart_pin_changed_is_green_with_nothing_to_fetch(case):
-    # another component's version, and a value: not a chart pin
+def test_no_pin_changed_is_green_with_nothing_to_fetch(case):
+    # a value, and the version of a binary: no pin with CRDs
     shutil.copy(case / "old.yaml", case / "new.yaml")
-    edit_manifest(case, "new.yaml", lambda c: (c["raw"].update(version="v2.0.0"),
+    edit_manifest(case, "old.yaml", lambda c: c["raw"].update(type="binary"))
+    edit_manifest(case, "new.yaml", lambda c: (c["raw"].update(type="binary", version="v2.0.0"),
                                                c["widgets"]["values"].update(extra=1)))
     assert json.loads(plan(case).stdout) == {"changes": [], "renders": []}
     shutil.rmtree(case / "facts")
     (case / "facts").mkdir()
     proc = check(case)
     assert red(proc) == []
-    assert "No chart pin changed" in proc.stdout
+    assert "No chart or manifest version changed" in proc.stdout
 
 
 def pairs(case):
@@ -172,14 +173,20 @@ def test_an_unreadable_manifest_is_red(case, text):
 
 
 def test_the_release_manifest_can_be_read(case):
-    # every chart of the real manifest counts as new against one without charts
+    # every pin of the real manifest counts as new against one without them
     real = os.path.join(REPO, "bootc", "overlay", "usr", "local", "share", "k4all-release.yaml")
-    edit_manifest(case, "old.yaml", lambda c: (c.pop("widgets"), c.pop("plain")))
+    edit_manifest(case, "old.yaml", lambda c: c.clear())
     shutil.copy(real, case / "new.yaml")
     proc = plan(case)
     assert proc.returncode == 0, proc.stderr
-    versions = {each["component"] for each in json.loads(proc.stdout)["renders"]}
-    assert {"cilium", "cert-manager", "traefik", "rook-ceph"} <= versions
+    renders = json.loads(proc.stdout)["renders"]
+    assert {"cilium", "cert-manager", "traefik", "rook-ceph", "calico", "kubevirt",
+            "k4all-operator"} <= {each["component"] for each in renders}
+    for each in renders:
+        assert "{{" not in " ".join(each.get("urls", []))
+        # its CRDs could not be compared
+        assert all("{{ version }}" in source for source in each.get("sources", []))
+        assert each.get("patchedCrds", []) == []
 
 
 # --- check: the CRDs ----------------------------------------------------
@@ -206,7 +213,7 @@ def swap_storage(crd):
     version_of(crd, "v2").update(storage="true")
 
 
-@pytest.mark.parametrize("change, said", [
+NOT_ADDITIVE = pytest.mark.parametrize("change, said", [
     pytest.param(lambda c: spec_of(c)["properties"].pop("color"),
                  ["v1", ".spec.color", "removed"], id="field removed"),
     pytest.param(lambda c: spec_of(c)["properties"]["parts"]["items"]["properties"].pop("weight"),
@@ -236,6 +243,9 @@ def swap_storage(crd):
     pytest.param(lambda c: c.update(scope="Cluster"),
                  ["Namespaced", "Cluster"], id="scope"),
 ])
+
+
+@NOT_ADDITIVE
 def test_a_change_that_is_not_additive_is_red(case, change, said):
     edit_crd(case, change)
     [reason] = red(check(case))
@@ -343,6 +353,177 @@ def test_a_failed_chart_does_not_hide_the_others(case):
     reasons = red(check(case))
     assert any(".spec.color" in reason for reason in reasons)
     assert any("plain" in reason and "could not check" in reason for reason in reasons)
+
+
+# --- components of type manifest (k4all#284) -----------------------------
+
+RAW_OLD = "raw-old-v1.0.0"
+RAW_NEW = "raw-new-v1.0.1"
+RAW_URL = "https://example.com/%s/raw.yaml"
+
+
+@pytest.fixture
+def raw(case):
+    """The fixtures with a new version of `raw` alone, whose one source has
+    the CRDs of the widgets chart."""
+    shutil.copy(case / "old.yaml", case / "new.yaml")
+    edit_raw(case, version="v1.0.1")
+    for render, chart in ((RAW_OLD, OLD), (RAW_NEW, NEW)):
+        (case / "facts" / render).mkdir()
+        shutil.copy(case / "facts" / chart / "manifests.yaml",
+                    case / "facts" / render / "source-0.yaml")
+    return case
+
+
+def edit_raw(case, name="new.yaml", **fields):
+    edit_manifest(case, name, lambda c: c["raw"].update(fields))
+
+
+def test_the_sources_are_filled_with_the_old_and_the_new_version(raw):
+    sources = ["https://example.com/{{ version }}/{{ arch }}/a-{{ version }}.yaml",
+               "https://example.com/{{ version }}/b.yaml"]
+    # the operator reads `source` only without `sources`
+    edit_raw(raw, sources=sources)
+    doc = json.loads(plan(raw).stdout)
+    assert doc["changes"] == [{"component": "raw", "old": RAW_OLD, "new": RAW_NEW}]
+    assert {each["id"]: each["urls"] for each in doc["renders"]} == {
+        RAW_OLD: [RAW_URL % "v1.0.0"],
+        RAW_NEW: ["https://example.com/v1.0.1/amd64/a-v1.0.1.yaml",
+                  "https://example.com/v1.0.1/b.yaml"]}
+
+
+def test_a_moved_source_is_a_changed_pin(raw):
+    edit_raw(raw, version="v1.0.0", source="https://new.example.com/{{ version }}/raw.yaml")
+    [change] = json.loads(plan(raw).stdout)["changes"]
+    assert (change["old"], change["new"]) == (RAW_OLD, "raw-new-v1.0.0")
+
+
+def test_a_step_of_a_manifest_is_compared_with_the_step_of_its_line(raw):
+    edit_raw(raw, "old.yaml", version="v1.1.0", upgradePath=[{"version": "v1.0.0"}])
+    edit_raw(raw, version="v1.1.0", upgradePath=[{"version": "v1.0.1"}])
+    [change] = json.loads(plan(raw).stdout)["changes"]
+    assert (change["old"], change["new"]) == (RAW_OLD, RAW_NEW)
+
+
+def test_additive_crd_changes_of_a_manifest_are_green(raw):
+    proc = check(raw)
+    assert red(proc) == []
+    assert "raw v1.0.0 -> v1.0.1" in proc.stdout
+    assert "gadgets.example.com" in proc.stdout
+    assert "values schema" not in proc.stdout       # a manifest has no values
+
+
+@NOT_ADDITIVE
+def test_a_change_of_a_manifest_that_is_not_additive_is_red(raw, change, said):
+    edit_crd(raw, change, RAW_NEW + "/source-0.yaml")
+    [reason] = red(check(raw))
+    for text in ["raw v1.0.0 -> v1.0.1", CRD] + said:
+        assert text in reason
+
+
+def test_a_crd_may_move_to_another_source(raw):
+    edit_raw(raw, sources=["https://example.com/{{ version }}/%s.yaml" % name for name in "ab"])
+    facts = raw / "facts" / RAW_NEW
+    shutil.move(facts / "source-0.yaml", facts / "source-1.yaml")
+    (facts / "source-0.yaml").write_text("kind: Namespace\nmetadata: {name: raw}\n")
+    assert red(check(raw)) == []
+    edit_crd(raw, lambda c: spec_of(c)["properties"].pop("color"), RAW_NEW + "/source-1.yaml")
+    assert len(red(check(raw))) == 1
+
+
+@pytest.mark.parametrize("fields", [{}, {"source": None}])
+def test_a_manifest_without_crds_passes_with_a_note(raw, fields):
+    # without sources, as k4all-metadata: the operator makes its objects
+    for name in ("old.yaml", "new.yaml"):
+        edit_raw(raw, name, **fields)
+    for render in (RAW_OLD, RAW_NEW):
+        (raw / "facts" / render / "source-0.yaml").write_text("kind: Namespace\n---\n")
+    proc = check(raw)
+    assert red(proc) == []
+    assert "no CRD in its manifests" in proc.stdout
+
+
+@pytest.mark.parametrize("render", [RAW_OLD, RAW_NEW])
+def test_a_source_that_was_not_fetched_is_red(raw, render):
+    (raw / "facts" / render / "source-0.yaml").unlink()
+    [reason] = red(check(raw))
+    assert "could not check" in reason and RAW_URL % render.rpartition("-")[2] in reason
+
+
+@pytest.mark.parametrize("text", [
+    "", "a: [", "<html><body>Not here</body></html>", "Not Found", "- a list", "a: 1",
+    "kind: CustomResourceDefinition\nmetadata: {name: x}\n"])
+def test_a_source_that_is_no_manifest_is_red(raw, text):
+    (raw / "facts" / RAW_NEW / "source-0.yaml").write_text(text)
+    [reason] = red(check(raw))
+    assert "could not check" in reason and "raw" in reason
+
+
+@pytest.mark.parametrize("name", ["old.yaml", "new.yaml"])
+def test_a_source_without_the_version_is_red(raw, name):
+    # it is the same file for both versions: a comparison would tell nothing
+    edit_raw(raw, name, source="https://example.com/latest/raw.yaml")
+    [reason] = red(check(raw))
+    assert "could not check" in reason and "https://example.com/latest/raw.yaml" in reason
+
+
+def crd_text(case, render, change=lambda crd: None):
+    path = case / "facts" / render / "source-0.yaml"
+    edit_crd(case, change, "%s/source-0.yaml" % render)
+    text = path.read_text()
+    path.write_text("kind: Namespace\n")
+    return text
+
+
+def test_the_crds_of_inline_manifests_are_compared_too(raw):
+    edit_raw(raw, "old.yaml", inlineManifests=[crd_text(raw, RAW_OLD)])
+    edit_raw(raw, inlineManifests=["kind: Namespace\n", crd_text(
+        raw, RAW_NEW, lambda c: spec_of(c)["properties"].pop("color"))])
+    [reason] = red(check(raw))
+    assert CRD in reason and ".spec.color" in reason
+
+
+def test_an_inline_manifest_that_cannot_be_read_is_red(raw):
+    edit_raw(raw, inlineManifests=["a: ["])
+    [reason] = red(check(raw))
+    assert "could not check" in reason and "inline manifest" in reason
+
+
+def test_a_patch_of_a_crd_is_red(raw):
+    # patches are not applied here
+    patch = {"target": {"apiVersion": "apps/v1", "kind": "Deployment", "name": "raw"}}
+    edit_raw(raw, patches=[patch])
+    assert red(check(raw)) == []
+    edit_raw(raw, patches=[patch, {"target": {"kind": "CustomResourceDefinition", "name": CRD}}])
+    [reason] = red(check(raw))
+    assert "could not check" in reason and CRD in reason
+
+
+def test_a_manifest_new_to_the_release_has_nothing_to_compare(raw):
+    edit_manifest(raw, "old.yaml", lambda c: c.pop("raw"))
+    proc = check(raw)
+    assert red(proc) == []
+    assert "nothing to compare" in proc.stdout
+
+
+def test_a_manifest_that_becomes_a_chart_is_compared(raw):
+    edit_manifest(raw, "new.yaml", lambda c: c.update(
+        raw={"type": "helm", "version": "1.0.1", "repo": "https://example.com", "chart": "raw"}))
+    shutil.copytree(raw / "facts" / "plain-new-0.9.2", raw / "facts" / "raw-new-1.0.1")
+    reasons = red(check(raw))
+    assert any(CRD in reason and "removed" in reason for reason in reasons)
+
+
+@pytest.mark.parametrize("fields, said", [
+    ({"version": "latest"}, "latest"), ({"sources": "text"}, "sources"),
+    ({"sources": [5]}, "sources"), ({"inlineManifests": [{}]}, "inlineManifests"),
+    ({"patches": ["text"]}, "patches"),
+])
+def test_a_manifest_the_planner_cannot_read_is_red(raw, fields, said):
+    edit_raw(raw, **fields)
+    proc = plan(raw)
+    assert proc.returncode == 1
+    assert "raw" in proc.stderr and said in proc.stderr and "Traceback" not in proc.stderr
 
 
 # --- the workflow ---------------------------------------------------------

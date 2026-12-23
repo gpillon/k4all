@@ -72,6 +72,8 @@ class Track(Upstream):
                 (chart / "chart").mkdir(parents=True)
                 (chart / "chart" / "Chart.yaml").write_text("name: x\nversion: 1.0.0\n")
                 (chart / "manifests.yaml").write_text("kind: ConfigMap\n")
+                for i, _ in enumerate(render.get("urls", [])):
+                    (chart / ("source-%d.yaml" % i)).write_text("kind: ConfigMap\n")
         return self.decide_only()
 
     def decide_only(self):
@@ -204,22 +206,44 @@ def test_an_update_that_needs_more_than_its_pins_is_left_to_a_human(track):
     assert len(red) == 1
 
 
+CRD = yaml.safe_dump({
+    "apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
+    "metadata": {"name": "apps.example.org"},
+    "spec": {"group": "example.org", "scope": "Namespaced", "names": {"kind": "App"},
+             "versions": [{"name": "v1", "served": True, "storage": True,
+                           "schema": {"openAPIV3Schema": {"type": "object"}}}]}})
+
+
 def test_a_chart_with_a_crd_that_is_not_additive_is_left_to_a_human(track):
     track.argocd("10.20.12", "v3.6.6", OLD)
     track.release("kalik1/hangar", "v0.3.1", OLD)
     track.decide()
-    crd = {"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
-           "metadata": {"name": "apps.example.org"},
-           "spec": {"group": "example.org", "scope": "Namespaced", "names": {"kind": "App"},
-                    "versions": [{"name": "v1", "served": True, "storage": True,
-                                  "schema": {"openAPIV3Schema": {"type": "object"}}}]}}
-    (track.path / "charts" / "argocd-old-10.19.1" / "manifests.yaml").write_text(
-        yaml.safe_dump(crd))
+    (track.path / "charts" / "argocd-old-10.19.1" / "manifests.yaml").write_text(CRD)
     bump, manifest, red, _ = track.decide()
     [reason] = red
     assert "argocd 10.19.1 → 10.20.12" in reason and "apps.example.org" in reason
     assert '"10.19.1"' in manifest and "v0.3.1" in manifest
     assert [move["to"] for move in bump["moves"]] == ["v0.3.1", "v0.3.1", "0.3.1"]
+
+
+def test_a_manifest_with_a_crd_that_is_not_additive_is_left_to_a_human(track):
+    track.edit(MANIFEST, 'version: "v0.3.0"   # same tag as hangar\n',
+               'version: "v0.3.0"   # same tag as hangar\n'
+               '      source: "https://example.org/{{ version }}/agent.yaml"\n')
+    track.argocd("10.20.12", "v3.6.6", OLD)
+    track.release("kalik1/hangar", "v0.3.1", OLD)
+    assert track.decide()[2] == []
+    (track.path / "charts" / "hangar-node-agent-old-v0.3.0" / "source-0.yaml").write_text(CRD)
+    bump, manifest, red, _ = track.decide()
+    [reason] = red
+    assert "hangar v0.3.0 → v0.3.1 is left to a human" in reason
+    assert "hangar-node-agent" in reason and "apps.example.org: the CRD is removed" in reason
+    assert reason in bump["body"]
+    # its whole group stays, the others move
+    assert "0.3.1" not in manifest
+    assert [move["to"] for move in bump["moves"]] == ["10.20.12"]
+    (track.path / "charts" / "hangar-node-agent-new-v0.3.1" / "source-0.yaml").unlink()
+    assert "could not check" in track.decide()[2][0]
 
 
 def test_a_chart_that_was_not_fetched_does_not_move(track):

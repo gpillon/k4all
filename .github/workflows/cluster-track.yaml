@@ -88,7 +88,7 @@ jobs:
         with:
           version: ${{ env.HELM }}
 
-      - name: Pull and render the charts that would move
+      - name: Fetch the charts and manifests that would move
         if: steps.due.outputs.due == 'true'
         run: |
           python3 bootc/upgrade/release-planner.py cluster-bump candidate \
@@ -96,7 +96,7 @@ jobs:
           python3 bootc/upgrade/release-planner.py chart-pins plan \
             --old "$MANIFEST" --new facts/candidate.yaml > facts/charts/plan.json &&
           bash bootc/upgrade/chart-facts.sh facts/charts/plan.json facts/charts ||
-            echo "::warning::a chart is missing"
+            echo "::warning::a chart or a manifest is missing"
 
       - name: Decide what moves
         id: bump

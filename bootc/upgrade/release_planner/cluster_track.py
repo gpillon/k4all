@@ -67,7 +67,7 @@ def wrong_moves(moves, policy, components):
 
 
 def without_red_charts(groups, checks):
-    """(groups, reasons) without the groups whose chart is red.
+    """(groups, reasons) without the groups with a red chart or manifest.
 
     ``checks``: [(component, version, red reasons)] of `chart-pins`.
     """
@@ -78,7 +78,7 @@ def without_red_charts(groups, checks):
                           re.escape(component) + r"(\.upgradePath\[\d+\])?\.version", pin["pin"])
                       for pin in moves([group]))]
         if red:
-            reasons.append("%s is left to a human, its chart does not pass the chart pin check: "
+            reasons.append("%s is left to a human, it does not pass the chart pin check: "
                            "%s" % (_moves(group), "; ".join(red)))
         else:
             kept.append(group)

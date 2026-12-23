@@ -107,6 +107,43 @@ def test_a_rate_limit_is_waited_out(clock, serve, status, headers, body, waited)
     assert clock == [waited]
 
 
+# --- chart-facts.sh: the sources of a manifest component ---------------------------
+def fetch_sources(tmp_path, *renders):
+    """{file: text} that chart-facts.sh leaves, and its exit code."""
+    plan, facts = tmp_path / "plan.json", tmp_path / "facts"
+    plan.write_text(json.dumps({"renders": [
+        {"id": name, "component": name, "version": "v1.0.0", "urls": urls}
+        for name, urls in renders]}))
+    env = {name: value for name, value in os.environ.items() if name != "RUNNER_TEMP"}
+    proc = subprocess.run(["bash", os.path.join(UPGRADE, "chart-facts.sh"), plan, facts],
+                          env=dict(env, GH_TOKEN="t0ken"), capture_output=True, text=True,
+                          check=False)
+    return {str(path.relative_to(facts)): path.read_text()
+            for path in facts.rglob("*") if path.is_file()}, proc
+
+
+def test_the_sources_are_fetched_through_redirects_and_a_rate_limit(serve, tmp_path):
+    # GitHub sends a release's file from another host, raw files answer 429
+    cdn = serve({"/file?sig=a%2Bb": [(200, {}, b"kind: A")]})
+    github = serve({"/a.yaml": [(302, {"Location": cdn.url + "/file?sig=a%2Bb"}, b"")],
+                    "/b.yaml": [(429, {"Retry-After": 0}, b""), (200, {}, b"kind: B\n")]})
+    files, proc = fetch_sources(
+        tmp_path, ("raw", [github.url + "/a.yaml", github.url + "/b.yaml"]), ("none", []))
+    assert proc.returncode == 0, proc.stderr
+    assert files == {"raw/source-0.yaml": "kind: A", "raw/source-1.yaml": "kind: B\n"}
+    assert {token for _, token in cdn.seen + github.seen} == {None}
+
+
+def test_a_source_that_fails_leaves_a_gap_and_does_not_stop_the_others(serve, tmp_path):
+    server = serve({"/a": [(404, {}, b"Not Found")], "/b": [(200, {}, b"kind: B")],
+                    "/c": [(200, {}, b"kind: C")]})
+    files, proc = fetch_sources(tmp_path, ("one", [server.url + "/a", server.url + "/b"]),
+                                ("two", [server.url + "/c"]))
+    assert proc.returncode == 1
+    assert files == {"one/source-1.yaml": "kind: B", "two/source-0.yaml": "kind: C"}
+    assert "HTTP 404" in proc.stderr and "Traceback" not in proc.stderr
+
+
 def test_a_403_that_is_no_rate_limit_fails_at_once(clock, serve):
     server = serve({"/x": [(403, {"X-RateLimit-Remaining": 4000}, b"forbidden")]})
     found = load_upstream().fetch_all({"helm:%s/x#c" % server.url: []}, lambda url, headers=None:

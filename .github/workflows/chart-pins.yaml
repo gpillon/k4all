@@ -1,15 +1,16 @@
 name: Chart pins
 
-# For each Helm chart pin of the release manifest
-# (bootc/overlay/usr/local/share/k4all-release.yaml) that a pull request
-# changes (k4all#239): the chart is pulled and rendered at the old and the
-# new pin. Red when a CRD changes in a way that is not additive (the update
+# For each Helm chart and each component of type manifest in the release
+# manifest (bootc/overlay/usr/local/share/k4all-release.yaml) whose version a
+# pull request changes (k4all#239, k4all#284): the chart is pulled and
+# rendered, or the sources are fetched, at the old and the new pin. Red when a CRD changes in a way that is not additive (the update
 # is then a minor and goes to a human), or when the new chart's values schema
-# refuses k4all's values. The rules are in the release planner
-# (bootc/upgrade/release-planner.py chart-pins --help), not here.
+# refuses k4all's values. The rules, and what they do not cover, are in the
+# release planner (bootc/upgrade/release-planner.py chart-pins --help), not
+# here.
 #
 # On every pull request, with no path filter: the job reports success when no
-# chart pin changed, so that it can be a required check of main. The branch
+# such pin changed, so that it can be a required check of main. The branch
 # protection would name the job: "chart-pins".
 
 on:
@@ -33,7 +34,7 @@ jobs:
           # one is the tip of the base branch.
           fetch-depth: 2
 
-      - name: Which chart pins changed
+      - name: Which pins changed
         id: plan
         run: |
           set -euo pipefail
@@ -52,9 +53,9 @@ jobs:
         with:
           version: ${{ steps.plan.outputs.helm }}
 
-      - name: Pull and render the charts
+      - name: Pull and render the charts, fetch the manifests
         if: steps.plan.outputs.charts != '0'
-        run: bash bootc/upgrade/chart-facts.sh facts/plan.json facts || echo "::warning::a chart is missing"
+        run: bash bootc/upgrade/chart-facts.sh facts/plan.json facts || echo "::warning::a chart or a manifest is missing"
 
       - name: Check the CRDs and the values
         run: |

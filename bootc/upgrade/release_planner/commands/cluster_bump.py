@@ -21,15 +21,15 @@ updates applied, and the text of the pull request.
 
 Facts of `candidate` and `decide`, in one directory: upstream.json
 (watch-facts/upstream.sh), last-runs-watch.json (watch-facts/last-runs.sh),
-and charts/, with the
-plan.json of `chart-pins plan` for the candidate and the charts of
-chart-facts.sh.
+and charts/, with the plan.json of `chart-pins plan` for the candidate and the
+charts and manifests of chart-facts.sh.
 
 What moves: the in-line groups of `bump`, whole. Never a pin of the node
 image, and only the version text of the release manifest changes. Left to a
 human, so red: an update that the policy marks `byHand`, and a group with a
-chart that `chart-pins check` refuses. Red too: what could not be checked, and
-a watch that has not run for 8 days. Red does not stop the other updates.
+chart or manifest that `chart-pins check` refuses. Red too: what could not be
+checked, and a watch that has not run for 8 days. Red does not stop the other
+updates.
 The new manifest must pass the `coupled-pins` check, or there is no decision.
 Exit 1 when red. Without bump.json there is no decision, and nobody may open,
 update or close a pull request.
@@ -103,7 +103,8 @@ def _write(path, text):
 
 
 def _chart_checks(facts):
-    """[(component, version, red reasons)] of the changed charts."""
+    """[(component, version, red reasons)] of the changed charts and
+    manifests."""
     plan, checks = facts.json("charts/plan.json"), []
     renders = {render["id"]: render for render in plan["renders"]}
     for change in plan["changes"]:

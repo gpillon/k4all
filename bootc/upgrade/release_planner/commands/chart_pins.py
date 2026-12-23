@@ -1,15 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Whether the changed Helm chart pins of the release manifest may ship by
-themselves (k4all#239).
+"""Whether the changed Helm charts and manifests of the release manifest may
+ship by themselves (k4all#239, k4all#284).
 
   plan   --old MANIFEST --new MANIFEST
-         prints, as JSON, the chart pins that changed (component version or
-         upgrade path step, repository, chart) and the charts to pull and
-         render: bootc/upgrade/chart-facts.sh does it.
+         prints, as JSON, the pins that changed (component version or
+         upgrade path step, repository, chart, sources) and the charts to pull
+         and render and the sources to fetch: bootc/upgrade/chart-facts.sh
+         does it.
   check  --plan PLAN --facts DIR
          prints the verdict as Markdown. DIR/<render id>/ has chart/, the
          unpacked chart, and manifests.yaml, what Helm renders with k4all's
-         values, CRDs included.
+         values, CRDs included. For a component of type manifest it has
+         source-<n>.yaml, its sources in their order.
 
 Red, for each changed pin:
 - a CRD changes in a way that is not additive: the CRD, a version, a field or
@@ -17,11 +19,26 @@ Red, for each changed pin:
   a new required field; an enum on a field that had none; another type or
   scope. The update is then a minor and goes to a human;
 - the new chart's values schema, or a subchart's, refuses k4all's values;
-- a chart was not fetched, or cannot be read: "could not check".
+- a chart or a source was not fetched, or cannot be read; a source has no
+  {{ version }}, so the old file cannot be told from the new one; a patch of
+  the release manifest changes a CRD: "could not check".
 
-A chart with no CRD or no schema passes with a note, and so does a manifest
-with no changed chart pin. The values the operator's hooks add on a cluster
-are not in the manifest, so they are not checked.
+A component with no CRD, or a chart with no schema, passes with a note, and so
+does a release manifest with no changed pin. The CRDs of inlineManifests are
+compared like those of the sources.
+
+Not checked:
+- the values the operator's hooks add on a cluster: not in the manifest;
+- CRDs, values and patches that change without a changed pin;
+- binaries and static pods: they bring no CRDs;
+- CRDs that a component creates at runtime. Green says nothing about them:
+  KubeVirt   all but kubevirts.kubevirt.io (VirtualMachine and the others)
+  CDI        all but cdis.cdi.kubevirt.io (DataVolume and the others)
+  nmstate    all but nmstates.nmstate.io (NodeNetworkConfigurationPolicy, ...)
+  Cilium     all of them, its operator makes them
+  Velero     its upgrade job applies the ones in its image
+  Calico     they are in its sources and are compared, but its operator also
+             updates them itself, from its own image.
 """
 
 import json
@@ -32,15 +49,15 @@ from release_planner import chart_pins_values as chart_values
 from release_planner import chart_pins_plan as pins
 from release_planner import error, verdict
 
-HELP = "check the CRDs and the values schema of changed chart pins"
+HELP = "check the CRDs and the values schema of changed charts and manifests"
 
 
 def add_arguments(parser):
     modes = parser.add_subparsers(dest="mode", required=True)
-    plan = modes.add_parser("plan", help="which charts to pull and render")
+    plan = modes.add_parser("plan", help="which charts and sources to fetch")
     plan.add_argument("--old", required=True, metavar="MANIFEST")
     plan.add_argument("--new", required=True, metavar="MANIFEST")
-    check = modes.add_parser("check", help="the verdict on the rendered charts")
+    check = modes.add_parser("check", help="the verdict on what was fetched")
     check.add_argument("--plan", required=True)
     check.add_argument("--facts", required=True, metavar="DIR")
 
@@ -48,13 +65,12 @@ def add_arguments(parser):
 def _pins(path):
     try:
         with open(path, encoding="utf-8") as fh:
-            return pins.chart_pins(fh.read())
+            return pins.component_pins(fh.read())
     except (OSError, ValueError, pins.PlanError) as exc:
         raise pins.PlanError("%s: %s" % (path, exc)) from None
 
 
-def _crds(facts, render):
-    """The CRDs of a render. ValueError when it is missing or unreadable."""
+def _chart_objects(facts, render):
     try:
         with open(os.path.join(facts, render["id"], "manifests.yaml"), encoding="utf-8") as fh:
             docs = [doc for doc in pins.yaml_documents(fh.read()) if doc]
@@ -63,7 +79,52 @@ def _crds(facts, render):
                          "see the log of the step before") from None
     if not docs:
         raise ValueError("Helm rendered nothing")
-    return crds.crds_of(docs)
+    return docs
+
+
+def _objects(text):
+    """The objects of a manifest. ValueError when it is something else: an
+    error page is YAML too."""
+    docs = [doc for doc in pins.yaml_documents(text) if doc is not None]
+    if not docs or not all(isinstance(doc, dict) and doc.get("kind") for doc in docs):
+        raise ValueError("not a manifest of Kubernetes objects")
+    return docs
+
+
+def _manifest_objects(facts, render):
+    docs = []
+    for i, url in enumerate(render["urls"]):
+        try:
+            with open(os.path.join(facts, render["id"], "source-%d.yaml" % i),
+                      encoding="utf-8") as fh:
+                docs += _objects(fh.read())
+        except FileNotFoundError:
+            raise ValueError("%s was not fetched, see the log of the step before" % url) from None
+        except ValueError as exc:
+            raise ValueError("%s: %s" % (url, exc)) from None
+    for i, text in enumerate(render["inlineManifests"]):
+        try:
+            docs += _objects(text)
+        except ValueError as exc:
+            raise ValueError("inline manifest %d: %s" % (i, exc)) from None
+    return docs
+
+
+def _crds(facts, render):
+    """The CRDs of a render. ValueError when it is missing or unreadable."""
+    read = _manifest_objects if "urls" in render else _chart_objects
+    return crds.crds_of(read(facts, render))
+
+
+def _refuse_blind(render):
+    """ValueError when the CRDs of a manifest say nothing about what a cluster
+    gets at this version."""
+    for source in render.get("sources", []):
+        if "{{ version }}" not in source:
+            raise ValueError("%s has no {{ version }}, so it is not the file of one version"
+                             % source)
+    for name in render.get("patchedCrds", []):
+        raise ValueError("a patch changes the CRD %s, and patches are not applied here" % name)
 
 
 def _check_crds(facts, old, new):
@@ -71,16 +132,19 @@ def _check_crds(facts, old, new):
     sides = []
     for render in [new] if old is None else [old, new]:
         try:
+            if old is not None:
+                _refuse_blind(render)
             sides.append(_crds(facts, render))
         except ValueError as exc:
             return ["could not check the CRDs of %s %s: %s"
                     % (render["component"], render["version"], exc)], []
     if old is None:
-        return [], ["a chart new to the manifest, with %d CRDs: nothing to compare"
+        return [], ["new to the release manifest, with %d CRDs: nothing to compare"
                     % len(sides[0])]
     before, after = sides
     if not before and not after:
-        return [], ["no CRD in what the chart renders"]
+        return [], ["no CRD in %s" % ("its manifests" if "urls" in new
+                                      else "what the chart renders")]
     title = "%s %s -> %s" % (new["component"], old["version"], new["version"])
     try:
         red = ["%s: %s" % (title, what) for what in crds.compare(before, after)]
@@ -113,10 +177,12 @@ def sections_of(plan, facts):
         old, new = renders.get(change["old"]), renders[change["new"]]
         title = "%s %s%s" % (new["component"], old["version"] + " -> " if old else "",
                              new["version"])
-        checks = [_check_crds(facts, old, new), _check_values(facts, new)]
+        checks = [_check_crds(facts, old, new)]
+        if "chart" in new:
+            checks.append(_check_values(facts, new))
         sections.append((title, [each for red, _ in checks for each in red],
                          [each for _, lines in checks for each in lines]))
-    return sections or [("Chart pins", [], ["No chart pin changed."])]
+    return sections or [("Chart pins", [], ["No chart or manifest version changed."])]
 
 
 def run(args):

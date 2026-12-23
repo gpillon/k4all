@@ -3,6 +3,7 @@
 """The upstream versions of the pinned components, for `release-planner.py bump`.
 
     release-planner.py bump-sources | fetch-upstream.py > upstream.json
+    fetch-upstream.py --url URL       prints the file at URL, for chart-facts.sh
 
 The network side of bump detection: it applies no rule. It writes
 {"fetchedAt": DATE, "sources": {SOURCE: ENTRY}}, where ENTRY is
@@ -229,11 +230,24 @@ def fetch_all(sources, get):
     return found
 
 
+def print_file(url):
+    try:
+        body = get(url)
+    except (OSError, ValueError, github_api.ApiError) as exc:
+        print("%s: %s" % (url, reason(exc)), file=sys.stderr)
+        return 1
+    sys.stdout.buffer.write(body)
+    return 0
+
+
 def main():
+    if sys.argv[1:2] == ["--url"]:
+        return print_file(*sys.argv[2:])
     sources = json.load(sys.stdin)["sources"]
     json.dump({"fetchedAt": utc(datetime.datetime.now(datetime.timezone.utc)),
                "sources": fetch_all(sources, get)}, sys.stdout, indent=1)
     print()
+    return 0
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The chart pins of a release manifest, and which ones changed."""
+"""The Helm charts and the manifests that a release manifest pins, and which
+ones changed."""
 
 import collections
 import copy
@@ -11,6 +12,9 @@ SET_KEY = re.compile(r"^[^\s.,=\[\]{}\\]+(\.[^\s.,=\[\]{}\\]+)*$")
 
 # repo is empty for an OCI chart, whose chart is the whole oci:// reference.
 Pin = collections.namedtuple("Pin", "repo chart version namespace values")
+# A component of type manifest. urls: its sources, filled in. In both kinds the
+# first three fields say what is fetched: another one is a changed pin.
+Manifest = collections.namedtuple("Manifest", "sources urls version inlineManifests patchedCrds")
 
 
 class PlanError(Exception):
@@ -65,13 +69,36 @@ def _apply_set(values, arg):
         node[last] = _set_value(value)
 
 
+def _list(comp, key, kind):
+    items = comp.get(key) or []
+    if not isinstance(items, list) or not all(isinstance(item, kind) for item in items):
+        raise PlanError("%s: not a list, or an item of it is not a %s" % (key, kind.__name__))
+    return items
+
+
+def _manifest(comp, version):
+    """The Manifest of a component at ``version``, read and filled in as the
+    operator does it. CRDs do not depend on the architecture."""
+    sources = _list(comp, "sources", str)
+    if not sources and comp.get("source"):
+        sources = [str(comp["source"])]
+    urls = [source.replace("{{ version }}", version).replace("{{ arch }}", "amd64")
+            for source in sources]
+    targets = [patch.get("target") or {} for patch in _list(comp, "patches", dict)]
+    return Manifest(sources, urls, version, _list(comp, "inlineManifests", str),
+                    [str(target.get("name")) for target in targets
+                     if target.get("kind") == "CustomResourceDefinition"])
+
+
 def _pin(comp, step):
-    """The Pin of a component at its version, or at a step of its upgrade
-    path: a step's values and helmArgs replace the component's."""
+    """The Pin or Manifest of a component at its version, or at a step of its
+    upgrade path: a step's values and helmArgs replace the component's."""
     step = step or {}
     version = step.get("version") if step else comp.get("version")
     if not isinstance(version, str) or not VERSION.match(version):
-        raise PlanError("%r is not a chart version" % (version,))
+        raise PlanError("%r is not a version" % (version,))
+    if comp["type"] == "manifest":
+        return _manifest(comp, version)
     repo, chart = comp.get("repo"), comp.get("chart")
     if not isinstance(repo, str) or not repo:
         raise PlanError("no repo")
@@ -88,10 +115,10 @@ def _pin(comp, step):
     return Pin(repo, chart, version, comp.get("namespace") or "default", values)
 
 
-def chart_pins(text):
-    """{component: [Pin]} of a release manifest: each component's version
-    first, then the steps of its upgrade path. PlanError when it cannot be
-    read."""
+def component_pins(text):
+    """{component: [Pin or Manifest]} of a release manifest: each component's
+    version first, then the steps of its upgrade path. PlanError when it cannot
+    be read. Binaries and static pods bring no CRDs and are left out."""
     try:
         [manifest] = yaml_documents(text)
         components = manifest["spec"]["components"]
@@ -102,7 +129,7 @@ def chart_pins(text):
     for name, comp in items:
         if not isinstance(comp, dict):
             raise PlanError("%s: not a mapping" % name)
-        if comp.get("type") not in ("helm", "helm-oci"):
+        if comp.get("type") not in ("helm", "helm-oci", "manifest"):
             continue
         steps = comp.get("upgradePath") or []
         if not isinstance(steps, list) or not all(isinstance(s, dict) and s for s in steps):
@@ -127,12 +154,14 @@ def _replaced(step, old):
 
 
 def plan(old, new):
-    """The changed chart pins between two chart_pins(), and the charts to
-    pull and render to check them:
+    """The changed pins between two component_pins(), and the charts to pull
+    and render and the sources to fetch to check them:
 
-      changes  [{component, old, new}]  render ids; old is null for a chart
-                                        that was not in the manifest
-      renders  [{id, component, namespace, repo, chart, version, values}]
+      changes  [{component, old, new}]  render ids; old is null for a
+                                        component that was not in the manifest
+      renders  [{id, component, namespace, repo, chart, version, values}] or
+               [{id, component, sources, urls, version, inlineManifests,
+                 patchedCrds}]
     """
     changes, renders = [], {}
 

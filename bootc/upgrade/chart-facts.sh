@@ -1,12 +1,14 @@
 #!/bin/bash
 # Facts of `release-planner.py chart-pins check`: pulls and renders each chart
 # of the plan $1 into the directory $2, as <render id>/chart/ (unpacked) and
-# <render id>/manifests.yaml. Each is there only when it worked: the planner
+# <render id>/manifests.yaml, and fetches each source of a manifest component,
+# as <render id>/source-<n>.yaml. Each is there only when it worked: the planner
 # turns a gap into a red reason, so this script goes on after a failure.
 #
 # The values schema is left to the planner: with Helm's own check a chart that
 # refuses k4all's values would not render, and its CRDs would stay unchecked.
-# Needs helm (the version the image ships, HELM_VERSION in the Containerfile) and jq.
+# Needs helm (the version the image ships, HELM_VERSION in the Containerfile),
+# jq and python3.
 set -uo pipefail
 
 plan="$1" facts="$2"
@@ -38,5 +40,18 @@ while IFS=$'\t' read -r id component namespace chart version repo; do
     echo "${id}: cannot pull or render ${chart} ${version}" >&2
     status=1
   fi
-done < <(jq -r '.renders[] | [.id, .component, .namespace, .chart, .version, .repo] | @tsv' "$plan")
+done < <(jq -r '.renders[] | select(.chart) | [.id, .component, .namespace, .chart, .version, .repo] | @tsv' "$plan")
+
+fetch="$(dirname "$0")/fetch-upstream.py"
+while IFS=$'\t' read -r file url; do
+  echo "== ${file}: ${url}"
+  mkdir -p "$(dirname "${facts}/${file}")"
+  if python3 "$fetch" --url "$url" > "${facts}/${file}.part"; then
+    mv "${facts}/${file}.part" "${facts}/${file}"
+  else
+    rm -f "${facts}/${file}.part"
+    status=1
+  fi
+done < <(jq -r '.renders[] | select(.urls) | .id as $id | .urls | to_entries[]
+                | ["\($id)/source-\(.key).yaml", .value] | @tsv' "$plan")
 exit "$status"
