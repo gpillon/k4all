@@ -486,6 +486,7 @@ def test_pods_that_cannot_be_read_do_not_hold_the_hop(make_host):
     (bare(), True),
     (bare(phase="Pending"), True),      # bound and starting: still deleted
     (pod(owner="ReplicaSet"), False),
+    (pod(owner="Node"), False),         # the operator runs a script there
     (pod(owner="ConfigMap", controller=False), True),
     (bare(mirror=True), False),
     (bare(phase="Succeeded"), False),
