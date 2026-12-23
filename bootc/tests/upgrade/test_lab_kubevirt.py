@@ -171,6 +171,15 @@ def test_an_api_that_does_not_answer_ends_no_job(cluster):
     assert (cluster / "phases").read_text().strip() == "Succeeded"
 
 
+@pytest.mark.parametrize("phases", [["Scheduling", "down", "Failed"], ["Scheduling", "down", "gone"],
+                                    ["Scheduling"] + ["down"] * 100])
+def test_a_vm_that_may_have_run_unseen_is_never_started_again(cluster, phases):
+    proc = launch(cluster, *phases, START_TIMEOUT="1")
+    out, _ = proc.communicate(timeout=20)
+    assert proc.returncode == 0, out
+    assert "FAIL" in out and left(cluster) == []
+
+
 def test_no_vm_without_a_template_and_half_a_vm_is_removed(cluster):
     (cluster / "refuse").touch()
     (cluster / "disk").touch()                  # the first of the two objects was made
@@ -245,7 +254,7 @@ def test_the_launcher_may_read_no_secret():
                for resource in rule["resources"]}
     assert granted == {"virtualmachines": {"create", "get", "delete"},
                        "virtualmachineinstances": {"get"},
-                       "persistentvolumeclaims": {"create", "get", "delete"},
+                       "persistentvolumeclaims": {"create", "delete"},
                        "volumesnapshots": {"get"}}
 
 
@@ -316,10 +325,13 @@ BUILD_KUBECTL = r"""#!/bin/bash
 shift 2
 case "$1 $2" in
 "create secret") cp "${5#--from-file=userdata=}" "$C/userdata"; echo "secret" >>"$C/log" ;;
-"create -f") cat >"$C/doc"; sed -n 's/^kind: /create /p' "$C/doc" >>"$C/log" ;;
+"create -f") cat >"$C/doc"; grep -E '^(kind|  name):' "$C/doc" | paste - - | awk '{ print "create", $2, $4 }' >>"$C/log" ;;
 "get vmi") echo "$PHASE" ;;
 "logs -l") cat "$C/console" ;;
-"delete "*|"wait "*) echo "$1 $2" >>"$C/log" ;;
+"wait "*)
+    echo "$1 $2" >>"$C/log"
+    [ ! -e "$C/no-snapshot" ] || { echo "timed out waiting" >&2; exit 1; } ;;
+"delete "*) echo "$1 $2 $3" >>"$C/log" ;;
 *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 """
@@ -343,12 +355,22 @@ def build(tmp_path, console="", phase="Succeeded", mode="jit", **env):
     return proc, (tmp_path / "log").read_text().splitlines()
 
 
+def steps(log):
+    """The log with a stable name in place of the build's own, which has the time."""
+    return [re.sub(r"k4all-lab-template-\d{14}", "BUILD", line).replace('"', "") for line in log]
+
+
+LAST = "delete vm,datavolume,volumesnapshot,secret BUILD"
+
+
 def test_a_template_replaces_the_one_before_when_it_is_installed(tmp_path):
     proc, log = build(tmp_path, "...\nk4all-lab-template: exit 0\n", LAB_REF="v2.8.0")
     assert proc.returncode == 0, proc.stderr
-    assert log == ["secret", "create DataVolume", "create VirtualMachine", "delete vm",
-                   "delete volumesnapshot", "create VolumeSnapshot",
-                   "wait volumesnapshot/k4all-lab-template", "delete vm,datavolume,secret"]
+    assert steps(log) == [
+        "secret", "create DataVolume BUILD", "create VirtualMachine BUILD", "delete vm BUILD",
+        "create VolumeSnapshot BUILD", "wait volumesnapshot/BUILD",
+        "delete volumesnapshot k4all-lab-template", "create VolumeSnapshot k4all-lab-template",
+        "wait volumesnapshot/k4all-lab-template", LAST]
     userdata = (tmp_path / "userdata").read_text()
     assert "'v2.8.0'" in userdata
     subprocess.run(["bash", "-n", tmp_path / "userdata"], check=True)
@@ -362,8 +384,17 @@ def test_a_template_replaces_the_one_before_when_it_is_installed(tmp_path):
 def test_a_failed_build_leaves_the_template_as_it_was(tmp_path, console, phase, env):
     proc, log = build(tmp_path, console, phase, **env)
     assert proc.returncode != 0 and "FAIL" in proc.stdout
-    assert "delete volumesnapshot" not in log
-    assert log[-1] == "delete vm,datavolume,secret"
+    assert "delete volumesnapshot k4all-lab-template" not in log
+    assert steps(log)[-1] == LAST
+
+
+def test_a_cluster_that_makes_no_snapshot_keeps_the_template_it_has(tmp_path):
+    # no such snapshot class, a full pool
+    (tmp_path / "no-snapshot").touch()
+    proc, log = build(tmp_path, "k4all-lab-template: exit 0\n")
+    assert proc.returncode != 0 and "FAIL" in proc.stdout
+    assert "delete volumesnapshot k4all-lab-template" not in log
+    assert steps(log)[-1] == LAST
 
 
 def test_a_template_of_another_registration_mode_is_refused(tmp_path):

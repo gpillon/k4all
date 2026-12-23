@@ -9,7 +9,7 @@
 # Secret as a disk; this script never reads it. Both objects belong to this
 # pod: when the launcher is killed, the cluster removes them with the pod.
 #
-# Exit 0 when the VM ran, however it ended: the job's result goes from the VM
+# Exit 0 when the VM ran or may have run, however it ended: the result goes from it
 # to GitHub. Another code makes ARC start the launcher again, so it means that
 # no job can have started.
 #
@@ -54,12 +54,17 @@ fi
 
 START=$SECONDS
 RAN=
+UNSEEN=     # no answer since the last look at a VM that did not run yet
 LAST=
 UID1=
 ended() { # HOW
     say "VM: $1, after $((SECONDS - START)) s"
     [ -z "$RAN" ] || end 0
-    say "FAIL: the VM ended before it ran"
+    never_ran "the VM ended before it ran"
+}
+never_ran() { # WHY
+    say "FAIL: $1"
+    [ -z "$UNSEEN" ] || { say "or it ran while the API did not answer"; end 0; }
     end 1
 }
 while true; do
@@ -81,12 +86,14 @@ while true; do
             Succeeded) RAN=${RAN:-$SECONDS}; ended "$PHASE" ;;  # maybe it ran between two looks
             Failed) ended "$PHASE" ;;
         esac
+        UNSEEN=
         [ "$PHASE" = "$LAST" ] || say "VM: $PHASE, after $((SECONDS - START)) s"
         LAST=$PHASE
+    else
+        UNSEEN=yes
     fi
     if [ -z "$RAN" ] && [ $((SECONDS - START)) -ge "$START_TIMEOUT" ]; then
-        say "FAIL: the VM does not run after $START_TIMEOUT s"
-        end 1
+        never_ran "the VM does not run after $START_TIMEOUT s"
     elif [ -n "$RAN" ] && [ $((SECONDS - RAN)) -ge "$RUN_TIMEOUT" ]; then
         say "FAIL: the VM still runs after $RUN_TIMEOUT s"
         end 0

@@ -86,7 +86,7 @@ UNIT
 systemctl daemon-reload
 systemctl enable k4all-lab-runner.service       # not started: this VM becomes the template
 
-if grep -q '^LAB_REGISTRATION=persistent' /etc/k4all-lab/settings.env; then
+if grep -qE "^LAB_REGISTRATION=[\"']?persistent" /etc/k4all-lab/settings.env; then
     echo "== registration, kept in the template"
     "$LIB/register.sh"
 fi

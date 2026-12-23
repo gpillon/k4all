@@ -32,7 +32,7 @@ SHA256=$(curl -fsSL --retry 5 "$IMAGES/SHA256SUMS" \
 WORK=$(mktemp -d)
 cleanup() {
     rm -rf "$WORK"
-    k delete vm,datavolume,secret "$VM" --ignore-not-found --wait=false >/dev/null || true
+    k delete vm,datavolume,volumesnapshot,secret "$VM" --ignore-not-found --wait=false >/dev/null || true
 }
 trap cleanup EXIT
 
@@ -77,14 +77,12 @@ if ! grep -q 'k4all-lab-template: exit 0' "$WORK/console"; then
     exit 1
 fi
 
-# The disk must be free before the snapshot.
-k delete vm "$VM" --wait
-k delete volumesnapshot "$TEMPLATE" --ignore-not-found --wait
-k create -f - <<EOF
+snapshot() { # NAME
+    k create -f - <<EOF
 apiVersion: snapshot.storage.k8s.io/v1
 kind: VolumeSnapshot
 metadata:
-  name: $TEMPLATE
+  name: $1
   labels:
     app.kubernetes.io/name: k4all-lab-template
 spec:
@@ -92,5 +90,16 @@ spec:
   source:
     persistentVolumeClaimName: $VM
 EOF
-k wait "volumesnapshot/$TEMPLATE" --for=jsonpath='{.status.readyToUse}'=true --timeout=600s
+    k wait "volumesnapshot/$1" --for=jsonpath='{.status.readyToUse}'=true --timeout=600s
+}
+
+# The disk must be free before the snapshot. A snapshot has no other name
+# later, so a first one shows that the cluster can make it.
+k delete vm "$VM" --wait
+if ! snapshot "$VM"; then
+    say "FAIL: no snapshot of the disk; the template stays as it was"
+    exit 1
+fi
+k delete volumesnapshot "$TEMPLATE" --ignore-not-found --wait
+snapshot "$TEMPLATE"
 say "template $TEMPLATE is ready, after $((SECONDS - START)) s"

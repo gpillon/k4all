@@ -21,7 +21,7 @@ rules:
     verbs: [get]
   - apiGroups: [""]
     resources: [persistentvolumeclaims]
-    verbs: [create, get, delete]
+    verbs: [create, delete]
   - apiGroups: [snapshot.storage.k8s.io]
     resources: [volumesnapshots]
     verbs: [get]
