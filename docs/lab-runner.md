@@ -159,8 +159,9 @@ kubevirt/build-template.sh ~/settings.env
 rm ~/settings.env
 ```
 
-`build-template.sh` takes a while: a VM installs Ubuntu and the recipe, then
-its disk becomes the VolumeSnapshot `k4all-lab-template`.
+`LAB_WORDS` can stay empty here: the VMs see no name and no address of your
+lab. `build-template.sh` takes about 10 minutes: a VM installs Ubuntu and the
+recipe, then its disk becomes the VolumeSnapshot `k4all-lab-template`.
 
 ### Set up ARC
 
