@@ -83,6 +83,15 @@ export function isCniInterface(name: string): boolean {
   return CNI_INTERFACE.some(re => re.test(name));
 }
 
+/**
+ * An ethernet interface the node does not have, as the operator tells it:
+ * NetworkManager remembers the veth a pod had for a moment, and nmstate lists
+ * it without a MAC address.
+ */
+function isPhantom(i: NmstateInterface): boolean {
+  return i.type === 'ethernet' && i.state !== 'up' && !i['mac-address'];
+}
+
 function nodeNameOf(nc: NodeConfigObject): string {
   return nc.status?.nodeName || nc.metadata.name;
 }
@@ -155,7 +164,7 @@ export function inventoryFromNodeNetworkState(
 ): NodeInventory {
   const state = nns.status?.currentState ?? {};
   const raw = (state.interfaces ?? []).filter(
-    i => INVENTORY_TYPES.includes(i.type ?? '') && !isCniInterface(i.name)
+    i => INVENTORY_TYPES.includes(i.type ?? '') && !isCniInterface(i.name) && !isPhantom(i)
   );
   const defaults = (state.routes?.running ?? []).filter(
     r => r.destination === '0.0.0.0/0' || r.destination === '::/0'

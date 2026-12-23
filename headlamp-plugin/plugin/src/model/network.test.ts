@@ -117,6 +117,18 @@ describe('inventory', () => {
       expect(inv.interfaces.find(i => i.type === 'ovs-interface')!.dhcp).toBeUndefined();
     });
 
+    it('leaves out what NetworkManager remembers of a veth, and keeps a NIC that is down', () => {
+      const nns = nodeNetworkState();
+      nns.status!.currentState!.interfaces!.push(
+        { name: 'eth0', type: 'ethernet', state: 'ignore' },
+        { name: 'ens20', type: 'ethernet', state: 'ignore', 'mac-address': 'BC:24:11:00:00:03' }
+      );
+      const names = inventoryFromNodeNetworkState(nns).interfaces.map(i => i.name);
+      expect(names).not.toContain('eth0');
+      expect(names).toContain('ens20');
+      expect(names).toContain('ens19');
+    });
+
     it('shapes interfaces like the operator does', () => {
       const inv = inventoryFromNodeNetworkState(nodeNetworkState(), ['192.168.6.200']);
       const ens18 = inv.interfaces.find(i => i.name === 'ens18')!;
