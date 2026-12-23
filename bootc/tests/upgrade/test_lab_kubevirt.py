@@ -2,6 +2,7 @@
 each job, and the manifests of bootc/tests/lab/runner/kubevirt."""
 
 import ipaddress
+import json
 import os
 import re
 import signal
@@ -440,7 +441,23 @@ def test_the_scale_set_has_one_file_of_values():
     [path] = chart["helm"]["valueFiles"]
     assert os.path.samefile(path.replace("$values", REPO),
                             os.path.join(KUBEVIRT, "arc-runners.yaml"))
-    assert set(chart["helm"]) == {"releaseName", "valueFiles"}
+    assert set(chart["helm"]) == {"releaseName", "valueFiles", "valuesObject"}
+    # only what the docs change on the cluster, and nothing that differs
+    assert chart["helm"]["valuesObject"] == {"maxRunners": only_values()["maxRunners"]}
+
+
+def test_a_pause_changes_nothing_but_the_number_of_runners():
+    # the labels of a smaller lab are beside it: a pause once dropped them
+    with open(os.path.join(REPO, "docs", "lab-runner.md"), encoding="utf-8") as fh:
+        patches = [json.loads(text) for text in
+                   re.findall(r"application k4all-lab-runners --type json -p \\\n\s+'([^']+)'", fh.read())]
+    assert [patch["value"] for [patch] in patches] == [0, 1]
+    for [patch] in patches:
+        assert patch["op"] == "replace"
+        here = applications()[1]
+        for key in patch["path"].strip("/").split("/"):
+            here = here[int(key) if isinstance(here, list) else key]
+        assert here == 1
 
 
 def test_the_scale_set_names_its_controller():

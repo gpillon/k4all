@@ -187,10 +187,8 @@ recipe, then its disk becomes the VolumeSnapshot `k4all-lab-template`.
      --from-literal=github_app_installation_id=INSTALLATION_ID \
      --from-file=github_app_private_key=KEY.pem
    ```
-3. Install ARC with Argo CD or with `helm`, see below. Look at
-   [`arc-runners.yaml`](../bootc/tests/lab/runner/kubevirt/arc-runners.yaml)
-   before: a later change of the labels does not reach GitHub, you would have
-   to delete the scale set and install it again.
+3. Decide [what your lab offers](#what-your-lab-offers), then install ARC with
+   Argo CD or with `helm`, see below.
 
 **With Argo CD** (k4all can install it). Two Applications,
 [`argocd-controller.yaml`](../bootc/tests/lab/runner/kubevirt/argocd-controller.yaml)
@@ -225,6 +223,31 @@ helm install k4all-lab $CHARTS/gha-runner-scale-set --version 0.15.1 \
 
 A pod with `listener` in its name now runs in `k4all-lab-arc`: the lab is on.
 
+### What your lab offers
+
+The labels of the scale set say which sizes your lab takes.
+[`arc-runners.yaml`](../bootc/tests/lab/runner/kubevirt/arc-runners.yaml) offers
+both, `lab-3node` and `lab-2node`, for the VM of `vm.yaml` as it is. If you made
+the VM smaller, offer `lab-2node` only, else jobs for three nodes come and fail
+at the check of the size:
+
+- with Argo CD, in your copy of `argocd-runners.yaml`, next to `maxRunners`:
+  `scaleSetLabels: [self-hosted, k4all-lab, lab-2node]`;
+- with `helm`, add
+  `--set-json 'scaleSetLabels=["self-hosted","k4all-lab","lab-2node"]'` to
+  every install and upgrade.
+
+The VM's 48 GiB are not all the node needs: leave about 20 GiB for the cluster
+itself. Three nodes at once are also the heaviest load for its disk.
+
+ARC does not send a later change of the labels to GitHub. While no job runs,
+delete the scale set and install it again:
+
+```bash
+kubectl -n k4all-lab delete autoscalingrunnerset k4all-lab
+# Argo CD: refresh and Sync k4all-lab-runners. Or helm uninstall and install
+```
+
 ### Keep it going
 
 - **Build the template again at least every 55 days**, and when the recipe
@@ -236,11 +259,17 @@ A pod with `listener` in its name now runs in `k4all-lab-arc`: the lab is on.
 
   ```bash
   kubectl -n argocd patch application k4all-lab-runners --type json -p \
-    '[{"op": "add", "path": "/spec/sources/0/helm/valuesObject", "value": {"maxRunners": 0}}]'
+    '[{"op": "replace", "path": "/spec/sources/0/helm/valuesObject/maxRunners", "value": 0}]'
   ```
 
-  and sync. To turn it on again, apply `argocd-runners.yaml` and sync. With
-  helm:
+  and sync. To turn it on again:
+
+  ```bash
+  kubectl -n argocd patch application k4all-lab-runners --type json -p \
+    '[{"op": "replace", "path": "/spec/sources/0/helm/valuesObject/maxRunners", "value": 1}]'
+  ```
+
+  and sync. With helm:
 
   ```bash
   helm upgrade k4all-lab $CHARTS/gha-runner-scale-set --version 0.15.1 \

@@ -168,7 +168,7 @@ keep_vm_running_if_requested() {
             local vnc_port=$((5900 + ${VNC_DISPLAY#:}))
             info "VNC remains available at 127.0.0.1:${vnc_port}."
         fi
-        info "SSH remains available at 127.0.0.1:${SSH_PORT}."
+        info "SSH remains available at ${SSH_HOST}:${SSH_PORT}."
         info "Press Ctrl-C here, or shut down the guest, to stop the VM."
         wait "$QEMU_PID"
         QEMU_PID=""
