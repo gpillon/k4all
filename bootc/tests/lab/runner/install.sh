@@ -78,6 +78,7 @@ After=network-online.target
 User=runner
 ExecStart=$LIB/run-one-job.sh
 ExecStopPost=+/usr/bin/systemctl --no-block poweroff
+StandardOutput=journal+console
 
 [Install]
 WantedBy=multi-user.target

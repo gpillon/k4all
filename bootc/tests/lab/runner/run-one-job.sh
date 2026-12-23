@@ -39,10 +39,11 @@ if mode jit; then
     export ACTIONS_RUNNER_INPUT_JITCONFIG
     END=$((SECONDS + ${IDLE_TIMEOUT:-900}))
     # $$ is the runner after the exec below. job-started.sh leaves the mark.
-    while kill -0 $$ 2>/dev/null && [ ! -e "$LAB_STATE/job-started" ]; do
+    while [ -e /proc/$$/exe ] && [ ! -e "$LAB_STATE/job-started" ]; do
         if [ "$SECONDS" -ge "$END" ]; then
             echo "no job for ${IDLE_TIMEOUT:-900} s: this VM goes off" >&2
             kill -KILL $$
+            break
         fi
         sleep "${POLL:-2}"
     done &
