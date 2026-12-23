@@ -288,6 +288,88 @@ def test_a_version_without_notes_gets_the_template_and_a_warning(tmp_path):
     assert "v2.7.1.md" in proc.stderr
 
 
+# What it says of the ISOs: up to v2.7.7 it named only the x86_64 ones as split,
+# while the aarch64 ones were split too, from v2.2.0 on.
+ISO_KINDS = ("attended", "bootstrap", "control", "worker")
+REASSEMBLE = "`cat <file>.iso.zst.part-* > <file>.iso.zst`"
+
+
+def iso_files(split, whole=()):
+    names = ["k4all-bridge.sh", "upgrade-graph.json"]
+    for kind in ISO_KINDS:
+        for arch in split:
+            names += ["k4all-%s-v2.7.0-%s.iso.zst.part-%s" % (kind, arch, part)
+                      for part in ("aa", "ab")]
+        names += ["k4all-%s-v2.7.0-%s.iso.zst" % (kind, arch) for arch in whole]
+    return names
+
+
+def body_with_isos(tmp_path, names):
+    isos = tmp_path / "isos"
+    isos.mkdir()
+    for name in names:
+        (isos / name).touch()
+    (tmp_path / "v2.7.0.md").write_text("")
+    return run("body", "v2.7.0", "--repository", "gpillon/k4all",
+               "--notes-dir", str(tmp_path), "--isos", str(isos))
+
+
+def reassemble_line(text):
+    lines = [line for line in text.splitlines() if REASSEMBLE in line]
+    assert len(lines) == 1, lines
+    return lines[0]
+
+
+def test_the_body_says_that_every_iso_is_split(tmp_path):
+    proc = body_with_isos(tmp_path, iso_files(("x86_64", "aarch64")))
+    assert proc.returncode == 0, proc.stderr
+    assert reassemble_line(proc.stdout) == (
+        "The ISOs are split into parts (x86_64 and aarch64), "
+        "reassemble them first: " + REASSEMBLE)
+    assert "@@" not in proc.stdout
+
+
+def test_the_body_names_the_only_architecture_that_is_split(tmp_path):
+    proc = body_with_isos(tmp_path, iso_files(("x86_64",), whole=("aarch64",)))
+    assert proc.returncode == 0, proc.stderr
+    assert reassemble_line(proc.stdout) == (
+        "The x86_64 ISOs are split into parts, reassemble them first: "
+        + REASSEMBLE)
+
+
+@pytest.mark.parametrize("names", [
+    iso_files((), whole=("x86_64", "aarch64")),
+    # one kind of an architecture is split, the others are not
+    iso_files((), whole=("x86_64", "aarch64"))[:-1]
+    + ["k4all-worker-v2.7.0-aarch64.iso.zst.part-aa"],
+])
+def test_the_body_names_no_architecture_that_is_not_all_split(tmp_path, names):
+    proc = body_with_isos(tmp_path, names)
+    assert proc.returncode == 0, proc.stderr
+    assert reassemble_line(proc.stdout) == (
+        "If an ISO is split into parts, reassemble it first: " + REASSEMBLE)
+
+
+def test_the_body_without_the_isos_names_no_architecture(tmp_path):
+    proc = body("v2.7.0", tmp_path, notes="")
+    assert reassemble_line(proc.stdout) == (
+        "If an ISO is split into parts, reassemble it first: " + REASSEMBLE)
+
+
+def test_a_body_for_isos_that_cannot_be_listed_fails(tmp_path):
+    proc = run("body", "v2.7.0", "--repository", "gpillon/k4all",
+               "--notes-dir", str(tmp_path), "--isos", str(tmp_path / "none"))
+    assert proc.returncode == 1
+    assert proc.stdout == ""
+
+
+def test_the_table_names_whole_and_split_isos_for_each_architecture(tmp_path):
+    text = body("v2.7.0", tmp_path, notes="").stdout
+    for kind in ISO_KINDS:
+        for arch in ("x86_64", "aarch64"):
+            assert "| `k4all-%s-*-%s.iso.zst*` |" % (kind, arch) in text
+
+
 @pytest.mark.parametrize("version", ["../v2.7.0", "v2.7.0/x", "main", ""])
 def test_a_body_is_made_only_for_a_version(tmp_path, version):
     proc = body(version, tmp_path)
@@ -332,6 +414,8 @@ def test_the_release_step_reads_the_body_from_a_file():
     # made only when the release is created: a rerun keeps its body
     assert make.get("if") == "steps.published.outputs.published == 'false'"
     assert "release-checks.py body" in make["run"]
+    # it says which ISOs are split from the files that are uploaded
+    assert "--isos isos" in make["run"]
     assert "> release-body.md" in make["run"]
     assert create["with"]["body_path"] == "release-body.md"
     assert "body" not in create["with"]

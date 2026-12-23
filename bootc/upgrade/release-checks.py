@@ -32,7 +32,10 @@ latest       Prints true when VERSION is a release (not a prerelease) and
              makes Latest whichever release it writes last.
 body         Prints the GitHub release body of VERSION: release-body.md
              (next to this script) for VERSION and REPO, then
-             docs/release-notes/VERSION.md (or DIR/VERSION.md). Without
+             docs/release-notes/VERSION.md (or DIR/VERSION.md). With
+             --isos it says which ISOs are split, from the files in that
+             directory: the text named x86_64 only, long after the aarch64
+             ones were split too. Without
              notes it warns: the release job published v2.6.7 without
              them, added by hand later. The release step reads the body
              from a file, so the notes never pass through a ${{ }}
@@ -907,10 +910,29 @@ def release_notes(version, notes_dir, is_version):
     return text, None
 
 
+# An ISO of a release, whole or a part of it, as the build-iso job names it.
+ISO_FILE = re.compile(r"^k4all-.+-(x86_64|aarch64)\.iso\.zst(\.part-[a-z]+)?$")
+
+
+def split_isos(names):
+    """The start of the sentence on how to reassemble the ISOs: it names an
+    architecture only when all its ISOs in ``names`` are split."""
+    split, whole = set(), set()
+    for match in filter(None, map(ISO_FILE.match, names)):
+        (split if match.group(2) else whole).add(match.group(1))
+    if not split or split & whole:
+        return "If an ISO is split into parts, reassemble it first"
+    arches = " and ".join(sorted(split, reverse=True))
+    if whole:
+        return "The %s ISOs are split into parts, reassemble them first" % arches
+    return "The ISOs are split into parts (%s), reassemble them first" % arches
+
+
 def release_body(version, repository, notes_dir, is_version,
-                 template=BODY_TEMPLATE):
-    """(body, warning): the template for ``version`` and ``repository``
-    (OWNER/REPO), then a blank line and the notes, if any."""
+                 template=BODY_TEMPLATE, isos=()):
+    """(body, warning): the template for ``version``, ``repository``
+    (OWNER/REPO) and the file names ``isos``, then a blank line and the
+    notes, if any."""
     owner, sep, name = repository.partition("/")
     if not (owner and sep and name) or "/" in name:
         raise ValueError("not OWNER/REPO: %r" % (repository,))
@@ -919,7 +941,8 @@ def release_body(version, repository, notes_dir, is_version,
         text = fh.read()
     text = (text.replace("@@VERSION@@", version)
             .replace("@@REPOSITORY@@", repository)
-            .replace("@@OWNER@@", owner))
+            .replace("@@OWNER@@", owner)
+            .replace("@@SPLIT_ISOS@@", split_isos(isos)))
     if not text.endswith("\n"):
         text += "\n"
     if notes:
@@ -993,6 +1016,9 @@ def main(argv=None, lookup=None):
                       help="OWNER/REPO, as GITHUB_REPOSITORY")
     body.add_argument("--notes-dir", default=NOTES_DIR,
                       help="the notes directory (default: docs/release-notes)")
+    body.add_argument("--isos", metavar="DIR",
+                      help="the directory of the ISOs to upload, to say which "
+                           "are split")
     cephcsi = sub.add_parser("cephcsi",
                              help="check that both cephcsi builds are in the registry")
     cephcsi.add_argument("manifest", nargs="?", default=RELEASE_MANIFEST,
@@ -1048,8 +1074,10 @@ def main(argv=None, lookup=None):
         print("true" if latest else "false")
     elif args.command == "body":
         try:
+            isos = os.listdir(args.isos) if args.isos is not None else ()
             text, problem = release_body(args.version, args.repository,
-                                         args.notes_dir, load_tool().is_version)
+                                         args.notes_dir, load_tool().is_version,
+                                         isos=isos)
         except (OSError, ValueError) as exc:
             error("release body: %s" % exc)
             return 1
