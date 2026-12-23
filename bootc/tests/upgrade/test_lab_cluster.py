@@ -3,6 +3,7 @@ lab-install.sh), offline: the real scripts between stand-ins for the install
 of one node, the SSH connection and the VM test's checks."""
 
 import base64
+import gzip
 import json
 import os
 import shutil
@@ -189,6 +190,20 @@ def test_a_worker_s_evidence_has_the_cluster_s_objects(tmp_path):
         for name, host in (("pods.json", want), ("releasemanifest.json", want),
                            ("status.json", WORKER1), ("selinux.txt", WORKER1)):
             assert (tmp_path / "e" / name).read_text() == host + "\n", name
+
+
+def test_the_journal_in_the_evidence_has_no_join_token(tmp_path):
+    shutil.copy(os.path.join(TESTS, "vm", "collect.sh"), tmp_path)
+    fake = tmp_path / "vm-ssh.sh"
+    fake.write_text('#!/bin/bash\necho "[bootstrap-token] Using token: abcdef.0123456789abcdef"\n'
+                    'echo "COMMAND=/usr/sbin/bash -c \'%s\'"\n' % JOIN)
+    fake.chmod(0o755)
+    subprocess.run([tmp_path / "collect.sh", tmp_path / "e"], check=True,
+                   stdout=subprocess.DEVNULL)
+    with gzip.open(tmp_path / "e" / "journal.txt.gz", "rt") as fh:
+        journal = fh.read()
+    assert "Using token: ***" in journal and "--token ***" in journal
+    assert "0123456789abcdef" not in journal
 
 
 @pytest.mark.parametrize("kind", [None, "worker"])

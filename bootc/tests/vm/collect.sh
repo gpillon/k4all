@@ -68,7 +68,7 @@ grab upgrade-journal.txt sudo journalctl --no-pager -o short-iso -u 'k4all-upgra
 # evidence is public: kubeadm's join token and certificate key, and any
 # JWT, are masked even if the VM is gone with the job.
 if vm "sudo journalctl --no-pager -o short-iso" 2>"$OUT/journal.err" \
-        | sed -E 's/(--token|--certificate-key)([ =]+)[^ ]+/\1\2***/g; s/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_.-]+/***JWT***/g' \
+        | sed -E 's/(--token|--certificate-key|Using token:)([ =]+)[^ ]+/\1\2***/g; s/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_.-]+/***JWT***/g' \
         | gzip -c >"$OUT/journal.txt.gz"; then
     rm -f "$OUT/journal.err"
 fi
