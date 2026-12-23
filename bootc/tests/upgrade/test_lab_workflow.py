@@ -123,6 +123,29 @@ def test_every_nested_node_has_its_own_address():
         assert len("lab-" + name) <= 15     # the kernel's limit
 
 
+@pytest.mark.parametrize("mtu", [1500, 1280])
+def test_the_nested_nodes_send_and_ask_for_no_more_than_the_lab_carries(tmp_path, mtu):
+    # The VM of a Kubernetes lab is behind a tunnel. The nodes' bridge has 1500,
+    # and an answer that is too large for the lab never arrives.
+    for name, text in {
+            "ip": 'case "$*" in\n"-j route get "*) echo \'[{"dst":"1.1.1.1","dev":"up0"}]\' ;;\n'
+                  '"-j link show dev up0") echo \'[{"ifname":"up0","mtu":%d}]\' ;;\n'
+                  '-j*) echo "[]" ;;\nesac\n' % mtu,
+            "iptables": 'echo "$*" >>"%s/rules"\n' % tmp_path,
+            "sysctl": "", "dnsmasq": ""}.items():
+        script(tmp_path / name, text)
+    subprocess.run([os.path.join(LAB, "lab-network.sh"), "up"], check=True, timeout=20,
+                   env=dict(os.environ, LAB_RUN=str(tmp_path / "run"),
+                            PATH="%s:%s" % (tmp_path, os.environ["PATH"])))
+    rules = (tmp_path / "rules").read_text().splitlines()
+    clamps = [i for i, rule in enumerate(rules) if "TCPMSS" in rule]
+    accepts = [i for i, rule in enumerate(rules)
+               if rule.endswith("ACCEPT") and "-i k4alllab0 -o k4alllab0" not in rule]
+    assert [re.search(r"-([io]) k4alllab0 .*--set-mss (\d+)", rules[i]).groups()
+            for i in clamps] == [("i", str(mtu - 40)), ("o", str(mtu - 40))]
+    assert max(clamps) < min(accepts)
+
+
 # ---------------------------------------------------------------------------
 # The recipe
 # ---------------------------------------------------------------------------
