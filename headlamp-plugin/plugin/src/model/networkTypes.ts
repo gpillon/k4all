@@ -1,5 +1,5 @@
 /*
- * TypeScript mirror of the node network API of k4all-operator v0.8.0
+ * TypeScript mirror of the node network API of k4all-operator v0.7.5
  * (api/v1alpha1/network_types.go): NetworkBridge, ClusterNetwork and
  * NetworkTest, all cluster-scoped in k4all.magesgate.com/v1alpha1. The
  * interface inventory (NodeConfig status.network) is in types.ts, with the

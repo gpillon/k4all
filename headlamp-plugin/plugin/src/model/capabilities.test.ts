@@ -2,6 +2,7 @@ import {
   atLeast,
   capabilities,
   capabilitiesOf,
+  CAPABILITY_SINCE,
   capabilityNote,
   operatorVersion,
 } from './capabilities';
@@ -70,6 +71,23 @@ describe('operator capabilities', () => {
     expect(capabilitiesOf('v0.6.0')).toMatchObject({ cniSwitch: false, ovsBridgeToggle: false });
     expect(capabilitiesOf('v0.7.0')).toMatchObject({ cniSwitch: false, ovsBridgeToggle: false });
     expect(capabilitiesOf('v0.8.0')).toMatchObject({ cniSwitch: true, ovsBridgeToggle: true });
+  });
+
+  it('keeps the CNI switch and the OVS bridge toggle closed with the node network (v0.7.5)', () => {
+    // The two gates open by the operator's number alone, and the operator does
+    // not carry out either change (gpillon/k4all#127). The node network was
+    // going to be released as v0.8.0, which would have opened both by accident:
+    // it is v0.7.5 (k4all v2.7.7). Move these gates only together with an
+    // operator that does the changes; do not release a v0.8.0 without it.
+    expect(CAPABILITY_SINCE.cniSwitch).toBe('v0.8.0');
+    expect(CAPABILITY_SINCE.ovsBridgeToggle).toBe('v0.8.0');
+    expect(capabilitiesOf('v0.7.5')).toMatchObject({
+      nodeNetwork: true,
+      cniSwitch: false,
+      ovsBridgeToggle: false,
+    });
+    expect(capabilitiesOf('v0.7.4').nodeNetwork).toBe(false);
+    expect(capabilityNote('nodeNetwork')).toBe('coming with k4all-operator v0.7.5 (k4all v2.7.7)');
   });
 
   it('has the k4all v2.7.0 settings from v0.6.0', () => {

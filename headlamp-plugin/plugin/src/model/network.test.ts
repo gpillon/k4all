@@ -740,7 +740,7 @@ describe('what the page can do', () => {
     expect(s.manage).toBe(false);
     expect(s.tests).toBe(false);
     expect(s.reason).toBe(
-      'Bridges, networks and tests come with k4all-operator v0.8.0 (k4all v2.8.0). This cluster runs k4all-operator v0.7.4.'
+      'Bridges, networks and tests come with k4all-operator v0.7.5 (k4all v2.7.7). This cluster runs k4all-operator v0.7.4.'
     );
   });
 

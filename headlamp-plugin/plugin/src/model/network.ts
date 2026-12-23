@@ -1226,7 +1226,7 @@ export interface NetworkSupport {
 /**
  * What the page can do here. The CRDs being served decides: an operator
  * that serves networkbridges and clusternetworks can manage them, whatever
- * its version says (a test build of v0.8.0 is numbered lower). The version
+ * its version says (a test build of v0.7.5 is numbered lower). The version
  * only words the explanation when they are not served. true = served,
  * false = the API answered 404, null = not known yet.
  */
