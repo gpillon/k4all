@@ -539,9 +539,9 @@ export interface NodeConfigObject {
       message?: string;
       lastUpdateTime?: string;
     };
-    /** The node's interfaces as nmstate reports them (k4all-operator v0.8.0). */
+    /** The node's interfaces as nmstate reports them (k4all-operator v0.7.5). */
     network?: NodeNetworkStatus;
-    /** The node's firewall as last read (k4all-operator v0.8.0). */
+    /** The node's firewall as last read (k4all-operator v0.7.5). */
     firewall?: NodeFirewallStatus;
   };
 }

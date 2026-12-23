@@ -9,7 +9,7 @@ the NFS servers and the default StorageClass (3.10), and the guest bridge
 switch (3.8); plugin 0.4.0 adds Settings → Backups (k4all v2.7.5,
 k4all-operator v0.7.3), 0.5.0 the Cloister, Galleria and load balancer
 settings (k4all v2.7.6, k4all-operator v0.7.4), and 0.6.0 the Network page
-(k4all v2.8.0, k4all-operator v0.8.0, section 3.12), not yet tried in a
+(k4all v2.7.7, k4all-operator v0.7.5, section 3.12), not yet tried in a
 browser on a lab cluster since its last review round. User guide:
 `docs/headlamp-plugin.md`. Packaging and release: `DISTRIBUTION.md`.
 
@@ -718,7 +718,7 @@ capability none of this is shown and nothing new is written: the page is
 - **Drain settings**: `spec.drain.confirmDisruptions` ("ask also for
   disruptions") in the start review and the upgrade settings.
 
-### 3.12 Network (k4all v2.8.0)
+### 3.12 Network (k4all v2.7.7)
 
 `/k4all/network`, plugin 0.6.0: how the nodes are wired, and the bridges
 and networks k4all makes on them, for someone who knows a virtualizer's
@@ -1050,7 +1050,7 @@ confirmation: an opening cannot cut a node off.
 **What the cluster supports.** The page asks for its lists; a 404 means
 the kind is not served. Bridges and networks are managed when both kinds
 are served; tests and the Firewall tab each need their own kind. The
-operator version (`nodeNetwork`, v0.8.0 / k4all v2.8.0, 4.1) only words
+operator version (`nodeNetwork`, v0.7.5 / k4all v2.7.7, 4.1) only words
 the explanation, so a development operator with the CRDs works whatever
 its number. Without the kinds the page still shows the topology and the
 interfaces, read only, from nmstate's `NodeNetworkState`
@@ -1141,7 +1141,7 @@ release's spec version) in one table, `src/model/capabilities.ts`:
 | `guestBridge` | v0.7.0 (k4all v2.7.2) | the guest bridge switch on the Virtualization page (3.8) |
 | `nfs` | v0.7.0 (k4all v2.7.2) | NFS storage, the NFS servers and Probe now, the default StorageClass on the Storage page (3.10); NFS in the Overview |
 | `upgradeReadiness` | v0.7.0 (k4all v2.7.2) | the readiness report, live blockers, records, Check again, approvals, Put back now, `confirmDisruptions`, Settings → Upgrades, the rollout's blockers and approvals (3.11) |
-| `nodeNetwork` | v0.8.0 (k4all v2.8.0) | words why the Network page cannot manage bridges and networks; the page itself is gated on the kinds being served (3.12) |
+| `nodeNetwork` | v0.7.5 (k4all v2.7.7) | words why the Network page cannot manage bridges and networks; the page itself is gated on the kinds being served (3.12) |
 | `virtUninstallGuard` | v0.5.7 (k4all v2.6.6) | turning Virtualization off is reviewed as "uninstalls once nothing runs on them" (the operator keeps KubeVirt and kubevirt-manager while VMs exist, CDI while DataVolumes or PVCs made by CDI exist); older operators are reviewed as deleting KubeVirt and CDI from under running VMs |
 
 An unknown or unparsable version has no optional capability. Fields that

@@ -20,7 +20,7 @@ On a cluster restored from 1.x the Secret is `admin-user`. From v2.7.2,
 |---|---|
 | **Overview** | The k4all release, whether an upgrade is available or running, health, components, features, ingress, and each node with its release and upgrade phase. |
 | **Upgrades** | Move every node to a newer k4all release and follow it. |
-| **Network** (v2.8.0) | How every node is wired, the bridges and networks for VMs and pods, storage and live migration, tests that the nodes really talk, and the ports open on the nodes. |
+| **Network** (v2.7.7) | How every node is wired, the bridges and networks for VMs and pods, storage and live migration, tests that the nodes really talk, and the ports open on the nodes. |
 | **Settings** | Features (Virtualization, Argo CD, OVS secondary networks), ingress (dedicated IP, default IngressClass, Ingresses still on the nginx class), Cilium options. Install-time settings are shown read-only, with the reason. From v2.7.0 it links the settings pages below and warns when Cilium's pod addresses overlap another network (`PodNetworkOverlap`). |
 | **Virtualization** (v2.7.0) | The Virtualization switch and emulation, the KubeVirt feature gates k4all turns on or off, where the VMs' persistent EFI/TPM state lives, Hangar's node agent (and from v2.7.2 its guest bridge), the metadata service. |
 | **Node settings** (v2.7.0) | Max pods, CPU manager, reserved CPUs, topology manager, hugepages, IOMMU, for every node; the plan before saving and the rollout after. |
@@ -29,7 +29,7 @@ On a cluster restored from 1.x the Secret is `admin-user`. From v2.7.2,
 | **Components** | Every component of the release: state, versions, Helm value overrides that survive upgrades, management (Managed, Unmanaged, Removed), re-apply. Components the release removed (such as ingress-nginx from v2.4.0, kubevirt-manager from v2.7.0) are hidden unless you turn on "Show removed"; kubevirt-manager's page lists what its removal kept because it is still in use. |
 
 The Node page of Headlamp also gets a k4all section: role, release, upgrade
-phase, network interfaces and, from v2.8.0, one line about its bridges and
+phase, network interfaces and, from v2.7.7, one line about its bridges and
 networks.
 
 Every change opens a review first. The API server checks it (dry run), and
@@ -425,7 +425,7 @@ and, while Headlamp has Cellar's plugin loaded, **Open Cellar**: storage
 locations, schedules, backups and restores are managed there. The page reads
 only the ClusterConfig and the ReleaseManifest.
 
-## Network (v2.8.0)
+## Network (v2.7.7)
 
 **k4all > Network** (`/k4all/network`) shows how the nodes are wired and
 lets you add what a virtualizer calls virtual switches and port groups:
@@ -438,7 +438,7 @@ lets you add what a virtualizer calls virtual switches and port groups:
 
 The words are explained in the [glossary](../GLOSSARY.md#the-node-network).
 
-It needs k4all-operator v0.8.0 (k4all v2.8.0). With an older operator the
+It needs k4all-operator v0.7.5 (k4all v2.7.7). With an older operator the
 page says so and still shows the topology and the interfaces, read only.
 The header names the cluster's pod network (Calico or Cilium); the page
 does not change it and works the same with either.
@@ -694,7 +694,7 @@ read-only. The NFS servers and the default StorageClass need k4all-operator
 v0.7.0 (k4all v2.7.2), the Backups page k4all-operator v0.7.3 (k4all
 v2.7.5), and the Cloister and Galleria switches and MetalLB's
 announcements from control-plane nodes k4all-operator v0.7.4 (k4all
-v2.7.6), and the Network page k4all-operator v0.8.0 (k4all v2.8.0).
+v2.7.6), and the Network page k4all-operator v0.7.5 (k4all v2.7.7).
 Switching the CNI (Calico, Cilium) and turning the OVS
 bridge on or off are read-only, marked "coming with k4all-operator v0.8.0".
 Once the cluster runs that operator, the same rows become editable.
@@ -744,7 +744,7 @@ ClusterRoles in `headlamp-plugin/distribution/rbac.yaml`:
 | Role | Can |
 |---|---|
 | `k4all-viewer` | see every page (with read access to the KubeVirt CR, StorageClasses, StorageProfiles and CephClusters for the v2.7.0 pages, and to nmstate's objects and the network attachment definitions for the Network page) |
-| `k4all-editor` | also change settings, overrides, management, re-apply, and switch Ingresses to traefik; from v2.8.0 make, change and delete bridges, networks and firewall rules, run tests, keep or undo a network change |
+| `k4all-editor` | also change settings, overrides, management, re-apply, and switch Ingresses to traefik; from v2.7.7 make, change and delete bridges, networks and firewall rules, run tests, keep or undo a network change |
 | `k4all-upgrader` | also start, pause, resume, stop and retry upgrades; from v2.7.2 check again, approve fixes, accept, put back now (and read the ClusterConfig) |
 
 Controls a user may not use are disabled, with the reason; the v2.7.2 fix
