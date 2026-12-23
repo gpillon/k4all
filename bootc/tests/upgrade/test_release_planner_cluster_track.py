@@ -159,6 +159,84 @@ def test_out_of_line_young_and_node_image_updates_do_not_move(track):
     assert "kubernetes" not in text
 
 
+def not_moved(track):
+    """The lines of the pull request about what does not move; the run's
+    summary must have the same ones."""
+    bump, _, red, text = track.decide()
+    assert red == []
+    lines = [line[2:] for line in bump["body"].splitlines() if line.startswith("- ")]
+    assert ["- Does not move: " + line for line in lines] == [
+        line for line in text.splitlines() if line.startswith("- Does not move: ")]
+    return lines
+
+
+def test_the_pull_request_says_what_is_out_of_line_as_the_run_does(track):
+    track.release("kalik1/hangar", "v0.3.1", OLD)
+    assert not_moved(track) == []
+    assert "Does not move" not in track.decide()[0]["body"]
+    track.release("kube-vip/kube-vip", "v1.3.2", OLD)
+    track.cilium("1.21.0", OLD)
+    assert not_moved(track) == [
+        "cilium 1.20.5 → 1.21.0, out of line: component minor, "
+        "new component upgrade path step",
+        "kube-vip v1.3.1 → v1.3.2, out of line: the policy leaves every update to a human"]
+
+
+def test_the_pull_request_says_what_is_too_young_and_what_waits_for_it(track):
+    track.release("kalik1/hangar", "v0.3.1", OLD)
+    track.cilium("1.19.11", YOUNG)
+    track.cilium("1.20.6", OLD)
+    track.release("cilium/cilium-cli", "v0.20.4", YOUNG)
+    assert sorted(not_moved(track)) == [
+        "cilium (upgrade path step) 1.19.10 → 1.19.11, not yet: younger than 7 days",
+        "cilium 1.20.5 → 1.20.6, not yet: moves with cilium-cli",
+        "cilium-cli v0.20.3 → v0.20.4, not yet: younger than 7 days"]
+
+
+def test_a_young_version_that_is_out_of_line_does_not_read_as_not_yet(track):
+    # age alone would not make it move
+    track.release("kalik1/hangar", "v0.3.1", OLD)
+    track.release("cilium/cilium-cli", "v0.20.4", YOUNG)
+    track.cilium("1.21.0", YOUNG)
+    assert not_moved(track) == [
+        "cilium 1.20.5 → 1.21.0, out of line, and younger than 7 days",
+        "cilium-cli v0.20.3 → v0.20.4, not yet: younger than 7 days"]
+
+
+def test_the_pull_request_says_what_is_held(track):
+    track.release("kalik1/hangar", "v0.3.1", OLD)
+    track.release("kube-vip/kube-vip", "v1.3.2", OLD)
+    holds = track.repo / "bootc/upgrade/holds.yaml"
+    text = ("holds:\n  - component: kube-vip\n    version: v1.3.2\n"
+            "    reason: ask @octocat first\n    expires: %s\n")
+    out = ("kube-vip v1.3.1 → v1.3.2, out of line: the policy leaves every update to a human")
+    holds.write_text(text % "2027-02-01")
+    assert not_moved(track) == [out + ", held until 2027-02-01 (`ask @octocat first`)"]
+    holds.write_text(text % TODAY)          # expired
+    assert not_moved(track) == [out]
+    # a file that cannot be used is the watch's red, and here the run says it
+    holds.write_text("holds: 1\n")
+    assert not_moved(track) == [out]
+    assert "- could not check the holds: holds.yaml: holds is not a list\n" in track.decide()[3]
+
+
+def test_the_end_of_a_long_list_of_what_does_not_move_is_folded(track):
+    track.release("kalik1/hangar", "v0.3.1", OLD)
+    track.release("cilium/cilium-cli", "v0.20.4", YOUNG)
+    for minor in range(21, 30):
+        track.cilium("1.%d.0" % minor, OLD)
+    assert len(not_moved(track)) == 10
+    assert "<details>" not in track.decide()[0]["body"]
+    track.cilium("1.30.0", OLD)
+    assert len(not_moved(track)) == 11
+    # what is out of line needs a decision: it comes first, in plain sight
+    shown, folded = track.decide()[0]["body"].split("\n\n<details><summary>1 more</summary>\n\n")
+    assert shown.count(", out of line: ") == 10
+    # GitHub reads a folded list as Markdown only between empty lines
+    assert folded.startswith("- cilium-cli v0.20.3 → v0.20.4, not yet: younger than 7 days\n\n"
+                             "</details>\n\n")
+
+
 def test_the_body_has_each_component_from_to_and_a_link(track):
     track.argocd("10.20.12", "v3.6.6", OLD)
     track.release("kalik1/hangar", "v0.3.1", OLD)
@@ -184,7 +262,7 @@ def test_the_body_says_the_age_that_the_rule_has(track, monkeypatch):
     monkeypatch.setattr(bumps, "MINIMUM_AGE_DAYS", 9)
     update = {"name": "x", "from": "1.0.0", "to": "1.0.1", "pins": [], "lab": False,
               "released": OLD, "notes": None}
-    assert "at least 9 days old" in cluster_track.body([{"updates": [update]}], [], [], RUN_URL)
+    assert "at least 9 days old" in cluster_track.body([{"updates": [update]}], [], [], [], RUN_URL)
 
 
 def test_the_title_names_three_updates_at_most(track):

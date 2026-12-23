@@ -201,7 +201,8 @@ def _update(entry, candidates, pinned, pins, version, app_pins=()):
 
 def _not_yet(update, group, why):
     return {"name": update["name"], "group": group, "from": update["from"], "to": update["to"],
-            "released": update["released"], "notes": update["notes"], "why": why}
+            "released": update["released"], "notes": update["notes"], "track": update["track"],
+            "pins": update["pins"], "why": why}
 
 
 def _pinned(pins):
