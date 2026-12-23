@@ -517,7 +517,7 @@ describe('a bridge that waits for a Cilium k4all does not manage', () => {
     await waitFor(() => expect(api.declareCiliumDevice).toHaveBeenCalledWith('br-work'));
     await waitFor(() => expect(data.refresh).toHaveBeenCalled());
     expect(snack.enqueueSnackbar).toHaveBeenCalledWith(
-      expect.stringMatching(/br-work: k4all-operator moves/),
+      expect.stringMatching(/br-work: said\. k4all-operator checks it/),
       expect.anything()
     );
   });
@@ -530,6 +530,8 @@ describe('a bridge that waits for a Cilium k4all does not manage', () => {
     show(pageData(fx, { cni: 'cilium', rm: unmanaged() }), 'bridges');
     const notice = within(screen.getByRole('region', { name: 'Bridge br-work waits for Cilium' }));
     expect(notice.getByText(/You said that Cilium names br-work among its devices/)).toBeTruthy();
+    // What the operator still finds missing, as it words it.
+    expect(notice.getByText(`k4all-operator: ${WAITS}`)).toBeTruthy();
     expect(notice.queryByRole('button', { name: "I added it to Cilium's devices" })).toBeNull();
   });
 

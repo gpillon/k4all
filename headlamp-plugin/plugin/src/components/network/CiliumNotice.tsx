@@ -58,8 +58,8 @@ function DeclareDialog(props: {
             </Typography>
           </Stack>
           <Typography variant="body2">
-            k4all cannot check either here: it does not manage Cilium. k4all-operator then moves the
-            node's address onto {wait.bridge}, one node at a time.
+            k4all-operator checks what it can read of this (cilium-config, and when the agents
+            started), then moves the node's address onto {wait.bridge}, one node at a time.
           </Typography>
           <Alert severity="warning" icon={<Icon icon="mdi:alert-outline" />}>
             If Cilium does not know the bridge, its agent on the node finds no device at its next
@@ -101,7 +101,7 @@ function WaitNotice(props: {
       .then(
         () => {
           enqueueSnackbar(
-            `Bridge ${wait.bridge}: k4all-operator moves the nodes' address onto it now.`,
+            `Bridge ${wait.bridge}: said. k4all-operator checks it, then moves the nodes' address.`,
             { variant: 'success' }
           );
           setAsking(false);
@@ -130,7 +130,8 @@ function WaitNotice(props: {
       {wait.declared ? (
         <Typography variant="body2">
           You said that Cilium names {wait.bridge} among its devices. k4all-operator moves the
-          node's address onto it once it has read that.
+          node's address onto it when it finds nothing against that; while the bridge waits, its
+          message says what is missing.
         </Typography>
       ) : (
         <Stack spacing={1}>

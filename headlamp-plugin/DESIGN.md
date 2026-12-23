@@ -1019,8 +1019,9 @@ steps in order (the devices, `forceDeviceDetection`, the restarts, a
 check), with the commands, and **I added it to Cilium's devices**. After a
 dialog that says what is declared, and what happens if it is not so, the
 button writes `network.k4all.magesgate.com/cilium-device-added: "true"` on
-the bridge. Then the notice says it is declared until the operator has
-moved on.
+the bridge. The operator still checks what it can read (cilium-config names
+the bridge, the agent started after its last change): while it waits, the
+notice says it is declared, with the operator's message of what is missing.
 
 Edits are JSON Patches (`application/json-patch+json`), so going from
 chosen nodes to a label, or to All nodes, leaves no key of the old
