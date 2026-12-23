@@ -15,6 +15,7 @@ import React from 'react';
 import { classifyError } from '../model/errors';
 import {
   buildNetworkPatch,
+  ciliumDevicePatch,
   confirmPatch,
   newNetworkObject,
   undoPlan,
@@ -268,6 +269,21 @@ export function confirmNetworkChange(
     body: JSON.stringify(confirmPatch(generation)),
     headers: { 'Content-Type': 'application/merge-patch+json', Accept: 'application/json' },
   });
+}
+
+/**
+ * "I added it to Cilium's devices": the annotation on the bridge, in a
+ * merge patch on that one key (ciliumDevicePatch).
+ */
+export function declareCiliumDevice(bridge: string): Promise<unknown> {
+  return ApiProxy.request(
+    `${networkObjectPath('networkbridges', bridge)}?${writeQuery({ dryRun: false })}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(ciliumDevicePatch()),
+      headers: { 'Content-Type': 'application/merge-patch+json', Accept: 'application/json' },
+    }
+  );
 }
 
 /**

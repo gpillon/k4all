@@ -11,7 +11,7 @@ import {
   nic,
   nodeNetworkState,
 } from './fixtures';
-import { buildInventory, inventoryFromNodeNetworkState } from './network';
+import { buildInventory, INTERFACE_NAME_MAX, inventoryFromNodeNetworkState } from './network';
 import {
   buildNodeTopology,
   buildTopology,
@@ -246,6 +246,12 @@ describe('three nodes with a bond, two bridges and three networks', () => {
       }
     });
 
+    it("has room for a NIC's whole name, up to 15 characters", () => {
+      expect(LAYOUT.columnW[COLUMN_OF.nic] - LAYOUT.boxChrome).toBeGreaterThanOrEqual(
+        INTERFACE_NAME_MAX * LAYOUT.nameCharW
+      );
+    });
+
     it('fits everything in its width and height', () => {
       for (const box of Object.values(layout.boxes)) {
         expect(box.x + box.w).toBeLessThanOrEqual(layout.width - LAYOUT.pad);
@@ -312,6 +318,33 @@ describe('a bridge that is not on the node yet', () => {
     expect(el(t, 'bridge:br-work').view.state).toBe('applying');
     expect(t.edges).toContainEqual({ from: 'nic:eno4', to: 'bridge:br-work', planned: true });
     expect(t.worst).toBe('waiting');
+  });
+
+  it("says why it waits, by the operator's reason, with the message as it is", () => {
+    const lab = networkLab();
+    const inv = buildInventory(lab.nodeConfigs, [], lab.nodes)[0];
+    const message =
+      'waits for Cilium: kube-system/cilium-config does not name the bridge among its devices yet';
+    const t = buildNodeTopology(
+      inv,
+      [
+        {
+          metadata: { name: 'br-work', generation: 1 },
+          spec: { uplink: { defaultRoute: true } },
+          status: {
+            phase: 'Pending',
+            nodes: [{ name: 'node-1', phase: 'Pending', reason: 'WaitsForCilium', message }],
+          },
+        },
+      ],
+      []
+    );
+    expect(el(t, 'bridge:br-work').view).toMatchObject({
+      state: 'pending',
+      label: 'Pending · waits for Cilium',
+      icon: 'mdi:timer-sand',
+    });
+    expect(el(t, 'bridge:br-work').message).toBe(message);
   });
 
   it('is left out on a node its selector skips', () => {

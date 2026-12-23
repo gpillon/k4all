@@ -3,11 +3,10 @@
  * of who reached whom, the targets, and one line that says how it went.
  */
 
-import { splitList } from './clusterNetworkForm';
 import { Tone } from './components';
 import { parseCIDR, parseIP, sameIP } from './net';
 import { NodeInventory, nodesOfBridge } from './network';
-import { MTU_MAX, MTU_MIN } from './networkFields';
+import { MTU_MAX, MTU_MIN, splitList } from './networkFields';
 import {
   ClusterNetworkObject,
   NetworkBridgeObject,

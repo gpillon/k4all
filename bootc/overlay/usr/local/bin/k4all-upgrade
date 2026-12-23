@@ -4185,6 +4185,42 @@ class Upgrader:
                     or {}), K4ALL_CONFIG_FILE
         return {}, "no configuration"
 
+    def save_ha_config(self):
+        """Give /etc/k4all-config.yaml the cluster's HA settings, on a control
+        plane that joined: the installer asks for them on the bootstrap node
+        only, and kube_vip_ha reads that file when the API does not answer,
+        which is when the VIP has to move. Only where the file knows of no
+        HA; the rest of it stays as it is, comments too."""
+        host = self.host
+        ha, source = self.kube_vip_ha()
+        if source != "the ClusterConfig" or ha.get("type") != "kubevip" \
+                or not ha.get("apiControlEndpoint") \
+                or not host.exists(K4ALL_CONFIG_FILE):
+            return
+        text = host.read(K4ALL_CONFIG_FILE)
+        want = {"type": "kubevip", "interface": ha.get("interface") or "auto",
+                "apiControlEndpoint": ha["apiControlEndpoint"],
+                "apiControlEndpointSubnetSize":
+                    ha.get("apiControlEndpointSubnetSize") or ""}
+        want = {key: str(value) for key, value in want.items()}
+        try:
+            cfg = load_yaml_text(host, text) or {}
+            mine = cfg["spec"]["cluster"].get("ha") or {}
+            if (mine.get("type") or "none") != "none":
+                return
+            new = with_ha_settings(text, want)
+            cfg["spec"]["cluster"]["ha"] = dict(mine, **want)
+            if load_yaml_text(host, new) != cfg:
+                raise ValueError("its spec.cluster.ha is not as k4all writes it")
+        except Exception as exc:  # pylint: disable=broad-except
+            host.log("WARNING: %s does not get the cluster's HA settings: %s"
+                     % (K4ALL_CONFIG_FILE, exc))
+            return
+        mode = os.stat(host.path(K4ALL_CONFIG_FILE)).st_mode & 0o777
+        host.write(K4ALL_CONFIG_FILE, new, mode=mode)
+        host.log("%s has the cluster's HA settings (kube-vip, %s)"
+                 % (K4ALL_CONFIG_FILE, want["apiControlEndpoint"]))
+
     def kube_vip_manifest(self, before_init=False, version=None):
         """What kube-vip's static pod for this node should be: a KubeVipPlan.
 
@@ -5356,6 +5392,41 @@ def kubeadm_doc_to_v1beta4(doc):
     return doc, True
 
 
+def with_ha_settings(text, want):
+    """The text of k4all-config.yaml with the settings ``want`` in its
+    spec.cluster.ha. The caller checks what it reads as."""
+    lines, out, path, left = text.splitlines(), [], [], dict(want)
+    ha = ["spec", "cluster", "ha"]
+    indent = None
+
+    def rest():
+        out.extend("%s%s: %s" % (indent, key, json.dumps(value))
+                   for key, value in left.items())
+        left.clear()
+
+    for line in lines:
+        m = re.match(r"( *)([A-Za-z][A-Za-z0-9]*):(.*)$", line)
+        if m:
+            depth = len(m.group(1))
+            path = [p for p in path if p[0] < depth] + [(depth, m.group(2))]
+            names = [name for _, name in path]
+            if indent is not None and names[:3] != ha:
+                rest()
+                indent = None
+            if names == ha:
+                line = m.group(1) + "ha:"   # not "ha: {}"
+                indent = m.group(1) + "  "
+            elif names[:3] == ha and len(names) == 4:
+                indent = m.group(1)
+                if names[3] in left:
+                    line = "%s%s: %s" % (indent, names[3],
+                                         json.dumps(left.pop(names[3])))
+        out.append(line)
+    if indent is not None:
+        rest()
+    return "\n".join(out) + "\n"
+
+
 def dump_yaml_docs(host, docs):
     try:
         import yaml  # pylint: disable=import-outside-toplevel
@@ -6053,6 +6124,8 @@ def cmd_kube_vip_manifest(host, cfg, args, upgrader):
         sys.stdout.write(dump_yaml_docs(host, [plan.want]))
         return 0
     with Lock(host, LOCK_WAIT, name="kube-vip.lock"):
+        if args.save_ha:
+            upgrader.save_ha_config()
         plan = upgrader.kube_vip_manifest(args.before_init, version)
         if plan.action == "warn":
             raise UpgradeError(plan.detail)
@@ -6506,6 +6579,10 @@ def build_parser():
                    help="on the bootstrap node before kubeadm init "
                    "(setup-k8s-ph3.sh): mount super-admin.conf, which init "
                    "writes")
+    p.add_argument("--save-ha", action="store_true",
+                   help="with --write, on a control plane that joined: also "
+                   "write the cluster's HA settings into %s, when it has none"
+                   % K4ALL_CONFIG_FILE)
     p.add_argument("--version", dest="kube_vip_version", metavar="VERSION",
                    help="the kube-vip release to write, when the release "
                    "manifest pins none (\"latest\" up to v2.3.0)")

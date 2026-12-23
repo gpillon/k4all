@@ -13,6 +13,7 @@ import mdiApi from '@iconify/icons-mdi/api';
 import mdiArrowCollapseVertical from '@iconify/icons-mdi/arrow-collapse-vertical';
 import mdiArrowExpandVertical from '@iconify/icons-mdi/arrow-expand-vertical';
 import mdiArrowRight from '@iconify/icons-mdi/arrow-right';
+import mdiArrowRightBoldBoxOutline from '@iconify/icons-mdi/arrow-right-bold-box-outline';
 import mdiArrowRightBoldOutline from '@iconify/icons-mdi/arrow-right-bold-outline';
 import mdiArrowUpBoldCircleOutline from '@iconify/icons-mdi/arrow-up-bold-circle-outline';
 import mdiBackupRestore from '@iconify/icons-mdi/backup-restore';
@@ -26,6 +27,7 @@ import mdiChevronRight from '@iconify/icons-mdi/chevron-right';
 import mdiChip from '@iconify/icons-mdi/chip';
 import mdiClipboardCheckOutline from '@iconify/icons-mdi/clipboard-check-outline';
 import mdiClipboardListOutline from '@iconify/icons-mdi/clipboard-list-outline';
+import mdiClockAlertOutline from '@iconify/icons-mdi/clock-alert-outline';
 import mdiClose from '@iconify/icons-mdi/close';
 import mdiCloseCircleOutline from '@iconify/icons-mdi/close-circle-outline';
 import mdiCloudAlertOutline from '@iconify/icons-mdi/cloud-alert-outline';
@@ -79,6 +81,7 @@ import mdiPackageVariant from '@iconify/icons-mdi/package-variant';
 import mdiPackageVariantClosed from '@iconify/icons-mdi/package-variant-closed';
 import mdiPackageVariantClosedRemove from '@iconify/icons-mdi/package-variant-closed-remove';
 import mdiPause from '@iconify/icons-mdi/pause';
+import mdiPauseCircleOutline from '@iconify/icons-mdi/pause-circle-outline';
 import mdiPencilOutline from '@iconify/icons-mdi/pencil-outline';
 import mdiPlay from '@iconify/icons-mdi/play';
 import mdiPlus from '@iconify/icons-mdi/plus';
@@ -89,10 +92,12 @@ import mdiPuzzleOutline from '@iconify/icons-mdi/puzzle-outline';
 import mdiRefresh from '@iconify/icons-mdi/refresh';
 import mdiReplay from '@iconify/icons-mdi/replay';
 import mdiRestart from '@iconify/icons-mdi/restart';
+import mdiRestartAlert from '@iconify/icons-mdi/restart-alert';
 import mdiRobotOutline from '@iconify/icons-mdi/robot-outline';
 import mdiRocketLaunchOutline from '@iconify/icons-mdi/rocket-launch-outline';
 import mdiRoutes from '@iconify/icons-mdi/routes';
 import mdiServerNetwork from '@iconify/icons-mdi/server-network';
+import mdiServerOff from '@iconify/icons-mdi/server-off';
 import mdiServerOutline from '@iconify/icons-mdi/server-outline';
 import mdiShieldAlertOutline from '@iconify/icons-mdi/shield-alert-outline';
 import mdiShieldCheckOutline from '@iconify/icons-mdi/shield-check-outline';
@@ -130,6 +135,7 @@ export const ICONS: Record<string, IconifyIcon> = {
   'arrow-collapse-vertical': mdiArrowCollapseVertical,
   'arrow-expand-vertical': mdiArrowExpandVertical,
   'arrow-right': mdiArrowRight,
+  'arrow-right-bold-box-outline': mdiArrowRightBoldBoxOutline,
   'arrow-right-bold-outline': mdiArrowRightBoldOutline,
   'arrow-up-bold-circle-outline': mdiArrowUpBoldCircleOutline,
   'backup-restore': mdiBackupRestore,
@@ -143,6 +149,7 @@ export const ICONS: Record<string, IconifyIcon> = {
   chip: mdiChip,
   'clipboard-check-outline': mdiClipboardCheckOutline,
   'clipboard-list-outline': mdiClipboardListOutline,
+  'clock-alert-outline': mdiClockAlertOutline,
   close: mdiClose,
   'close-circle-outline': mdiCloseCircleOutline,
   'cloud-alert-outline': mdiCloudAlertOutline,
@@ -196,6 +203,7 @@ export const ICONS: Record<string, IconifyIcon> = {
   'package-variant-closed': mdiPackageVariantClosed,
   'package-variant-closed-remove': mdiPackageVariantClosedRemove,
   pause: mdiPause,
+  'pause-circle-outline': mdiPauseCircleOutline,
   'pencil-outline': mdiPencilOutline,
   play: mdiPlay,
   plus: mdiPlus,
@@ -206,10 +214,12 @@ export const ICONS: Record<string, IconifyIcon> = {
   refresh: mdiRefresh,
   replay: mdiReplay,
   restart: mdiRestart,
+  'restart-alert': mdiRestartAlert,
   'robot-outline': mdiRobotOutline,
   'rocket-launch-outline': mdiRocketLaunchOutline,
   routes: mdiRoutes,
   'server-network': mdiServerNetwork,
+  'server-off': mdiServerOff,
   'server-outline': mdiServerOutline,
   'shield-alert-outline': mdiShieldAlertOutline,
   'shield-check-outline': mdiShieldCheckOutline,

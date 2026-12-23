@@ -6,12 +6,14 @@
  */
 
 import { ChangeItem, formatValue } from './changes';
-import { splitList } from './clusterNetworkForm';
 import { Tone } from './components';
 import { parseCIDR } from './net';
+import { ReasonView } from './network';
+import { splitList } from './networkFields';
 import {
   ClusterNetworkObject,
   FirewallPort,
+  FirewallReason,
   FirewallRuleObject,
   FirewallRuleSpec,
   MANAGED_BY_LABEL,
@@ -290,6 +292,23 @@ export function firewallPhaseView(phase: string | undefined): FirewallRuleView {
   }
 }
 
+/** A node's reason in a rule's status: a few words and an icon. */
+export const FIREWALL_REASON_VIEW: Record<FirewallReason, ReasonView> = {
+  OutsideSelector: { label: 'outside its nodes', icon: 'mdi:arrow-right-bold-box-outline' },
+  NotReady: { label: 'node not ready', icon: 'mdi:server-off' },
+  Unread: { label: 'firewall not read yet', icon: 'mdi:timer-outline' },
+  ReadFailed: { label: 'firewall could not be read', icon: 'mdi:file-question-outline' },
+  NotEnforced: { label: 'firewalld does not run', icon: 'mdi:shield-off-outline' },
+  Applying: { label: 'being applied', icon: 'mdi:sync' },
+  NotPermanent: { label: 'open, not permanent yet', icon: 'mdi:progress-upload' },
+  WaitsForTurn: { label: 'waits for its turn', icon: 'mdi:format-list-numbered' },
+  CheckFailed: { label: 'cut off from the API server, taken back', icon: 'mdi:lan-disconnect' },
+  Unchecked: { label: 'API server not reached before it', icon: 'mdi:help-network-outline' },
+  Unsaved: { label: 'unsaved firewall changes on the node', icon: 'mdi:alert-octagon-outline' },
+  Busy: { label: 'another change ran on the node', icon: 'mdi:timer-sand' },
+  Refused: { label: 'refused by firewalld', icon: 'mdi:close-circle-outline' },
+};
+
 export interface FirewallRow {
   name: string;
   object: FirewallRuleObject;
@@ -302,9 +321,9 @@ export interface FirewallRow {
   /** "2/3 nodes", "not enforced on 3 nodes". */
   progress: string;
   /** Per-node failures, with the message. */
-  failed: { node: string; message?: string }[];
+  failed: { node: string; message?: string; reason?: string }[];
   /** Nodes not done yet (Pending, Applying) that say why, as the operator words it. */
-  notes: { node: string; message: string }[];
+  notes: { node: string; message: string; reason?: string }[];
   /** The rule's message, when it is not open everywhere (Failed: why, and that the nodes keep their openings). */
   message?: string;
 }
@@ -342,10 +361,10 @@ export function firewallRows(
               }${notEnforced ? `, not enforced on ${notEnforced}` : ''}`,
         failed: nodes
           .filter(n => n.phase === 'Failed')
-          .map(n => ({ node: n.name, message: n.message })),
+          .map(n => ({ node: n.name, message: n.message, reason: n.reason })),
         notes: nodes
           .filter(n => (n.phase === 'Pending' || n.phase === 'Applying') && !!n.message)
-          .map(n => ({ node: n.name, message: n.message! })),
+          .map(n => ({ node: n.name, message: n.message!, reason: n.reason })),
         message: rule.status?.phase === 'Ready' ? undefined : rule.status?.message,
       };
     });

@@ -25,14 +25,16 @@ import {
 import React from 'react';
 import { useHistory, useLocation } from 'react-router-dom';
 import { bridgeRows, pendingChanges } from '../../model/network';
-import { bridgeRisk, networkRisk, vipLine } from '../../model/networkRisk';
+import { bridgeRisk, networkRisk } from '../../model/networkRisk';
 import { isTestDone } from '../../model/networkTests';
+import { vipNotices } from '../../model/networkVip';
 import { whereText } from '../../model/nodeSelection';
 import { LiveStatusBar } from '../common/live';
 import { K4allGate, ReadOnlyNotice } from '../common/states';
 import { Mono, PageHeader } from '../common/ui';
 import { AdvancedTab } from './AdvancedTab';
 import { BridgeDialog } from './BridgeDialog';
+import { CiliumNotice } from './CiliumNotice';
 import { ConfirmBanner } from './ConfirmBanner';
 import { DeleteDialog, DeleteRequest } from './DeleteDialog';
 import { FirewallDialog } from './FirewallDialog';
@@ -48,9 +50,10 @@ import { useNetworkPage } from './useNetworkPage';
 
 export const NETWORK_TABS = [
   { id: 'topology', label: 'Topology', icon: 'mdi:sitemap-outline' },
-  { id: 'networks', label: 'Networks', icon: 'mdi:lan' },
-  { id: 'bridges', label: 'Bridges', icon: 'mdi:bridge' },
+  // Interfaces, bridges, networks: the order of the topology's columns.
   { id: 'interfaces', label: 'Interfaces', icon: 'mdi:ethernet' },
+  { id: 'bridges', label: 'Bridges', icon: 'mdi:bridge' },
+  { id: 'networks', label: 'Networks', icon: 'mdi:lan' },
   { id: 'tests', label: 'Tests', icon: 'mdi:test-tube' },
   { id: 'firewall', label: 'Firewall', icon: 'mdi:shield-lock-outline' },
   { id: 'advanced', label: 'Advanced', icon: 'mdi:code-braces' },
@@ -151,7 +154,7 @@ export function NetworkPageView(props: {
             "Where the bridge carries the node's main address, the address goes back onto the NIC.",
           ],
           risk,
-          vip: risk && vipLine(risk, data.cc?.spec?.cluster?.ha, data.nodeKinds),
+          vip: risk && vipNotices(risk, data.cc?.spec?.cluster?.ha, data.nodeKinds),
         },
       });
     },
@@ -198,11 +201,13 @@ export function NetworkPageView(props: {
         <ConfirmBanner
           bridges={data.bridges}
           networks={data.networks}
+          cilium={data.cilium}
           canEdit={data.canEdit}
           onDone={data.refresh}
           now={props.now}
         />
       )}
+      {data.support.manage && <CiliumNotice data={data} />}
       <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 3 }}>
         <Tabs
           value={tab}

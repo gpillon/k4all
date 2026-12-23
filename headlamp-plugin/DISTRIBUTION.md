@@ -132,6 +132,15 @@ it says what is missing and shows the topology read only.
     `network.k4all.magesgate.com/confirm-timeout` (fixed on for a risky
     change). While a change waits, a banner on every tab and a line on the
     Overview count down, with **Keep the change** and **Undo now**.
+  - A bridge on a control plane's main interface: the review says that
+    k4all moves the cluster's API address with it (kube-vip); with
+    keepalived, or an interface set by hand, the form refuses it and says
+    what to do instead.
+  - Where k4all does not manage Cilium, a bridge that takes the nodes'
+    address waits; the page shows the steps, and **I added it to Cilium's
+    devices** writes `network.k4all.magesgate.com/cilium-device-added`.
+  - Why a node waits or failed is an icon and a few words from the
+    operator's `status.nodes[].reason`, next to its message.
   - **Interfaces**, **Tests** (a node × node result table, probes of a
     VLAN before anything is configured), **Firewall** (firewalld per
     node, rules that open ports, console-owned rules read only) and

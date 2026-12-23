@@ -1,6 +1,6 @@
 /*
- * What the bridge and network forms share: the rules for their names, the
- * numbers they read, and the MTU bounds.
+ * What the forms of the Network page share: the rules for the names of
+ * bridges and networks, the numbers and lists they read, and the MTU bounds.
  */
 
 // ------------------------------------------------------------------ names
@@ -45,6 +45,21 @@ export function intIn(text: string, min: number, max: number): number | null {
   }
   const n = Number(text.trim());
   return n >= min && n <= max ? n : null;
+}
+
+/**
+ * A list typed as text, split on commas and white space: "a, b c" is
+ * [a, b, c], each once, in the order typed.
+ */
+export function splitList(text: string): string[] {
+  return [
+    ...new Set(
+      text
+        .split(/[\s,]+/)
+        .map(s => s.trim())
+        .filter(Boolean)
+    ),
+  ];
 }
 
 export const MTU_MIN = 576;

@@ -22,16 +22,24 @@ import {
   releaseManifestV270,
 } from '../model/fixtures';
 import { buildNetworkPatch, newNetworkObject } from '../model/networkConfirm';
-import { CILIUM_DEVICE_LINE, RISK_LINE, SAFE_LINE } from '../model/networkRisk';
 import {
+  CILIUM_DEVICE_LINE,
+  CILIUM_UNMANAGED_LINE,
+  RISK_LINE,
+  SAFE_LINE,
+} from '../model/networkRisk';
+import {
+  CILIUM_DEVICE_ADDED_ANNOTATION,
+  CILIUM_DEVICE_ADDED_VALUE,
   CONFIRM_TIMEOUT_ANNOTATION,
   NETWORK_API_VERSION,
   NETWORK_KIND,
+  NetworkBridgeObject,
   NetworkResource,
   NodeNetworkStateObject,
 } from '../model/networkTypes';
 import { applyOps } from '../model/patch';
-import { ClusterConfigObject } from '../model/types';
+import { ClusterConfigObject, ReleaseManifestObject } from '../model/types';
 import { AdvancedView } from './network/AdvancedTab';
 import { ConfirmBanner } from './network/ConfirmBanner';
 import { NetworkPageView, NetworkTabId } from './network/NetworkPage';
@@ -46,6 +54,7 @@ const api = vi.hoisted(() => ({
   confirmNetworkChange: vi.fn(),
   undoNetworkChange: vi.fn(),
   sendNetworkChange: vi.fn(),
+  declareCiliumDevice: vi.fn(),
 }));
 const snack = vi.hoisted(() => ({ enqueueSnackbar: vi.fn() }));
 
@@ -96,13 +105,14 @@ function pageData(
     served?: boolean;
     nns?: NodeNetworkStateObject[];
     nmstate?: boolean;
+    rm?: ReleaseManifestObject;
   } = {}
 ): NetworkPageData {
   const served = opts.served ?? true;
   const edit = opts.edit ?? true;
   return buildPageData({
     cc: clusterConfig(opts.cni ?? 'calico', opts.ovsCni ?? true),
-    rm: releaseManifestV270(),
+    rm: opts.rm ?? releaseManifestV270(),
     nodes: fx.nodes,
     nodeConfigs: fx.nodeConfigs,
     bridges: served ? fx.bridges : null,
@@ -185,6 +195,7 @@ beforeEach(() => {
   api.deleteNetworkObject.mockResolvedValue({});
   api.confirmNetworkChange.mockResolvedValue({});
   api.undoNetworkChange.mockResolvedValue('restored');
+  api.declareCiliumDevice.mockResolvedValue({});
 });
 
 describe('topology', () => {
@@ -198,6 +209,19 @@ describe('topology', () => {
     expect(screen.getByText(/There is no bridge yet/)).toBeTruthy();
     // One node: no filter, no collapse-all.
     expect(screen.queryByLabelText('Filter nodes')).toBeNull();
+  });
+
+  it('gives a NIC its whole name: MGMT goes below it, or on the edge of a compact row', () => {
+    show(pageData(networkSingleNode()));
+    const nic = within(screen.getByRole('button', { name: /^NIC ens18 on k4all-1/ }));
+    // The name is alone on its line; the badge starts the line below.
+    const name = nic.getByText('ens18');
+    expect(name.nextElementSibling?.textContent).toMatch(/^MGMT/);
+    expect(nic.queryByTestId('mgmt-on-edge')).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Compact' }));
+    const compact = within(screen.getByRole('button', { name: /^NIC ens18 on k4all-1/ }));
+    expect(compact.getByText('ens18').nextElementSibling).toBeNull();
+    expect(compact.getByTestId('mgmt-on-edge').textContent).toBe('MGMT');
   });
 
   it('draws the lab: every node, its bond, bridges and networks, with the state in words', () => {
@@ -371,6 +395,81 @@ describe('keep the change or it is undone', () => {
     expect(screen.queryByRole('timer')).toBeNull();
   });
 
+  it('says a bridge nobody confirmed is being removed, on which nodes it failed, on every tab', () => {
+    const fx = networkLab();
+    fx.bridges.push({
+      metadata: { name: 'br-new', generation: 1 },
+      spec: { uplink: { interfaces: ['eno4'] } },
+      status: {
+        phase: 'Failed',
+        nodes: [
+          { name: 'node-1', phase: 'Applying', reason: 'Removing', message: 'being removed' },
+          { name: 'node-2', phase: 'Failed', reason: 'Stuck', message: 'cannot be removed' },
+        ],
+        confirmation: {
+          generation: 1,
+          state: 'Reverting',
+          message: 'the bridge was not confirmed within 2m0s: it is being deleted',
+        },
+      },
+    });
+    for (const tab of ['topology', 'bridges', 'firewall'] as const) {
+      show(pageData(fx), tab);
+      expect(screen.getByText('Bridge br-new: it is being removed')).toBeTruthy();
+      expect(screen.getByText(/k4all-operator removes it from the nodes/)).toBeTruthy();
+      expect(screen.getByText(/not confirmed within 2m0s: it is being deleted/)).toBeTruthy();
+      expect(screen.getByText('Failed on node-2')).toBeTruthy();
+      cleanup();
+    }
+    show(pageData(fx), 'bridges');
+    const row = rowOf(screen.getByRole('table', { name: 'Bridges' }), 'br-new');
+    expect(row.getByText('Being removed from node-1')).toBeTruthy();
+    expect(row.getByText('node-2 failed: cannot be removed')).toBeTruthy();
+  });
+
+  it('says a new bridge that is undone is being removed, and offers nothing', () => {
+    // "Undo now" deletes an object nobody confirmed. The deletion makes a new
+    // generation; the operator's confirmation is still the one of before.
+    const nodes = [
+      { name: 'node-1', phase: 'Applying', reason: 'Removing', message: 'being removed' },
+      { name: 'node-2', phase: 'Ready' },
+    ];
+    const waiting = { generation: 1, state: 'Waiting' };
+    for (const [generation, confirmation] of [
+      [2, waiting],
+      [1, waiting],
+      [1, { ...waiting, deadline: new Date(NOW + 60_000).toISOString() }],
+      [1, undefined],
+    ] as const) {
+      const bridge = {
+        metadata: {
+          name: 'br-new',
+          generation,
+          deletionTimestamp: new Date(NOW).toISOString(),
+          annotations: { [CONFIRM_TIMEOUT_ANNOTATION]: '2m' },
+        },
+        spec: { uplink: { defaultRoute: true } },
+        status: { phase: 'Applying', nodes, confirmation },
+      };
+      render(
+        <ConfirmBanner
+          bridges={[bridge]}
+          networks={[]}
+          canEdit
+          onDone={() => undefined}
+          now={NOW}
+        />
+      );
+      expect(screen.getByText('Bridge br-new: it is being removed')).toBeTruthy();
+      expect(screen.getByText(/The change is being taken back/)).toBeTruthy();
+      expect(screen.queryByText(/Nobody kept it/)).toBeNull();
+      expect(screen.queryByText(/going to the nodes/)).toBeNull();
+      expect(screen.queryByRole('button')).toBeNull();
+      expect(screen.queryByRole('timer')).toBeNull();
+      cleanup();
+    }
+  });
+
   it('says a change is on its way before the timer starts', () => {
     const fx = networkLab();
     const storage = fx.networks.find(n => n.metadata.name === 'storage')!;
@@ -380,6 +479,89 @@ describe('keep the change or it is undone', () => {
       <ConfirmBanner bridges={[]} networks={[storage]} canEdit onDone={() => undefined} now={NOW} />
     );
     expect(screen.getByText(/Network storage: the change is going to the nodes/)).toBeTruthy();
+  });
+
+  it('says when a rollout that stopped is undone, and that it goes on', () => {
+    const net = networkLab().networks.find(n => n.metadata.name === 'workloads')!;
+    const confirmation = net.status!.confirmation!;
+    const banner = () =>
+      render(
+        <ConfirmBanner bridges={[]} networks={[net]} canEdit onDone={() => undefined} now={NOW} />
+      );
+    confirmation.stoppedAt = '2026-12-19T09:50:00Z';
+    confirmation.message = 'the change is on 1 of 3 nodes: it is undone at 10:02';
+    banner();
+    expect(screen.getByText('Network workloads: the change is not on every node')).toBeTruthy();
+    expect(screen.getByText(/it is undone at 10:02/)).toBeTruthy();
+    expect(screen.queryByText(/this page still reaches the cluster/)).toBeNull();
+    expect(screen.getByRole('timer').getAttribute('aria-label')).toBe(
+      '1:30 left before Network workloads is undone'
+    );
+    for (const name of ['Keep the change', 'Undo now']) {
+      expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(false);
+    }
+    cleanup();
+
+    delete confirmation.deadline;
+    confirmation.message = 'the rollout goes on: if it stops again, it is undone at once';
+    banner();
+    expect(screen.getByText('Network workloads: the change is going to the nodes')).toBeTruthy();
+    expect(screen.getByText(/if it stops again, it is undone at once/)).toBeTruthy();
+    expect(screen.queryByRole('timer')).toBeNull();
+    cleanup();
+
+    confirmation.state = 'Reverting';
+    banner();
+    expect(screen.getByText(/Its rollout stopped, and did not go on in time./)).toBeTruthy();
+  });
+
+  it('says what k4all does with Cilium before an address moves', () => {
+    const bridge = (nodes: NonNullable<NetworkBridgeObject['status']>['nodes']) => ({
+      metadata: {
+        name: 'br-main',
+        generation: 1,
+        annotations: { [CONFIRM_TIMEOUT_ANNOTATION]: '2m' },
+      },
+      spec: { uplink: { defaultRoute: true } },
+      status: { phase: 'Applying', nodes, confirmation: { generation: 1, state: 'Waiting' } },
+    });
+    const banner = (b: NetworkBridgeObject, managed: boolean | null) =>
+      render(
+        <ConfirmBanner
+          bridges={[b]}
+          networks={[]}
+          cilium={{ managed, namespace: 'kube-system' }}
+          canEdit
+          onDone={() => undefined}
+          now={NOW}
+        />
+      );
+    banner(
+      bridge([
+        { name: 'node-1', phase: 'Ready' },
+        { name: 'node-2', phase: 'Applying', reason: 'RestartsCilium', message: 'restarts' },
+        { name: 'node-3', phase: 'Pending', reason: 'WaitsForTurn', message: 'waits for node-2' },
+      ]),
+      true
+    );
+    expect(
+      screen.getByText(
+        "k4all restarts the Cilium agent of node-2, so that Cilium knows the bridge. The node's address moves once the agent is ready."
+      )
+    ).toBeTruthy();
+    expect(screen.queryByText(/kubectl/)).toBeNull();
+    cleanup();
+
+    const waits = bridge([
+      { name: 'node-1', phase: 'Pending', reason: 'WaitsForCilium', message: 'waits for Cilium: x' },
+      { name: 'node-2', phase: 'Pending', reason: 'WaitsForCilium', message: 'waits for Cilium: x' },
+    ]);
+    banner(waits, true);
+    expect(screen.getByText('node-1, node-2: waits for Cilium: x')).toBeTruthy();
+    cleanup();
+    // The notice of a Cilium k4all does not manage has it already.
+    banner(waits, false);
+    expect(screen.queryByText(/waits for Cilium: x/)).toBeNull();
   });
 
   it('does not offer to keep a change that waits without a deadline: it is still rolling out', async () => {
@@ -406,6 +588,105 @@ describe('keep the change or it is undone', () => {
     fireEvent.click(undo);
     expect(api.undoNetworkChange).toHaveBeenCalledWith('clusternetworks', 'workloads');
     await waitFor(() => expect(snack.enqueueSnackbar).toHaveBeenCalled());
+  });
+});
+
+describe('a bridge that waits for a Cilium k4all does not manage', () => {
+  const WAITS =
+    "waits for Cilium: kube-system/cilium-config has no k4all.magesgate.com/config-hash, so k4all cannot tell whether the agents run a configuration that names the bridge (k4all does not manage Cilium here): the bridge does not take the node's addresses";
+
+  /** The lab with br-work on the main interface, waiting for Cilium on node-1 and node-2. */
+  function waitingLab(reason: string | null = 'WaitsForCilium'): NetworkFixture {
+    const fx = networkLab();
+    fx.bridges.push({
+      metadata: { name: 'br-work', generation: 1 },
+      spec: { uplink: { defaultRoute: true } },
+      status: {
+        phase: 'Pending',
+        nodes: ['node-1', 'node-2'].map(name => ({
+          name,
+          phase: 'Pending',
+          carriesNodeAddress: true,
+          ...(reason ? { reason } : {}),
+          message: WAITS,
+        })),
+      },
+    });
+    return fx;
+  }
+
+  function unmanaged(): ReleaseManifestObject {
+    const rm = releaseManifestV270();
+    rm.spec!.components!.cilium.management = 'Unmanaged';
+    return rm;
+  }
+
+  it('says what to do, and declares it with the annotation after a confirmation', async () => {
+    const data = pageData(waitingLab(), { cni: 'cilium', rm: unmanaged() });
+    show(data, 'bridges');
+    const notice = within(screen.getByRole('region', { name: 'Bridge br-work waits for Cilium' }));
+    expect(notice.getByText('Bridge br-work waits for Cilium on node-1 and node-2')).toBeTruthy();
+    expect(notice.getByText(/k4all does not manage Cilium on this cluster/)).toBeTruthy();
+    expect(notice.getByText(/^Add br-work to Cilium's devices/)).toBeTruthy();
+    expect(notice.getByText(/rollout restart deploy\/cilium-operator/)).toBeTruthy();
+    expect(notice.getByText(`k4all-operator: ${WAITS}`)).toBeTruthy();
+    fireEvent.click(notice.getByRole('button', { name: "I added it to Cilium's devices" }));
+    const dialog = within(
+      screen.getByRole('dialog', { name: 'Cilium names br-work among its devices?' })
+    );
+    expect(
+      dialog.getByText(/the devices of Cilium \(kube-system\/cilium-config\) name br-work/)
+    ).toBeTruthy();
+    expect(dialog.getByText(/restarted after that, on node-1 and node-2 too/)).toBeTruthy();
+    expect(dialog.getByText(/its agent on the node finds no device/)).toBeTruthy();
+    expect(api.declareCiliumDevice).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('button', { name: "It is among Cilium's devices" }));
+    await waitFor(() => expect(api.declareCiliumDevice).toHaveBeenCalledWith('br-work'));
+    await waitFor(() => expect(data.refresh).toHaveBeenCalled());
+    expect(snack.enqueueSnackbar).toHaveBeenCalledWith(
+      expect.stringMatching(/br-work: said\. k4all-operator checks it/),
+      expect.anything()
+    );
+  });
+
+  it('once declared, says so and offers nothing more', () => {
+    const fx = waitingLab();
+    fx.bridges.find(b => b.metadata.name === 'br-work')!.metadata.annotations = {
+      [CILIUM_DEVICE_ADDED_ANNOTATION]: CILIUM_DEVICE_ADDED_VALUE,
+    };
+    show(pageData(fx, { cni: 'cilium', rm: unmanaged() }), 'bridges');
+    const notice = within(screen.getByRole('region', { name: 'Bridge br-work waits for Cilium' }));
+    expect(notice.getByText(/You said that Cilium names br-work among its devices/)).toBeTruthy();
+    // What the operator still finds missing, as it words it.
+    expect(notice.getByText(`k4all-operator: ${WAITS}`)).toBeTruthy();
+    expect(notice.queryByRole('button', { name: "I added it to Cilium's devices" })).toBeNull();
+  });
+
+  it('a viewer sees the steps but cannot declare', () => {
+    show(pageData(waitingLab(), { cni: 'cilium', rm: unmanaged(), edit: false }), 'bridges');
+    expect(
+      (screen.getByRole('button', { name: "I added it to Cilium's devices" }) as HTMLButtonElement)
+        .disabled
+    ).toBe(true);
+  });
+
+  it('says in the review that the admin tells Cilium, not k4all, when it does not manage Cilium', async () => {
+    show(pageData(networkSingleNode(), { cni: 'cilium', rm: unmanaged() }), 'bridges');
+    fireEvent.click(screen.getByRole('button', { name: 'New bridge' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'New bridge' }));
+    fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'br-new' } });
+    fireEvent.click(dialog.getByRole('radio', { name: /The node's main interface/ }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Review' }));
+    await waitFor(() => expect(screen.getByText(CILIUM_UNMANAGED_LINE)).toBeTruthy());
+    expect(screen.queryByText(CILIUM_DEVICE_LINE)).toBeNull();
+  });
+
+  it('is not there when k4all manages Cilium, or with an operator that gives no reason', () => {
+    show(pageData(waitingLab(), { cni: 'cilium' }), 'bridges');
+    expect(screen.queryByRole('region', { name: /waits for Cilium/ })).toBeNull();
+    cleanup();
+    show(pageData(waitingLab(null), { cni: 'cilium', rm: unmanaged() }), 'bridges');
+    expect(screen.queryByRole('region', { name: /waits for Cilium/ })).toBeNull();
   });
 });
 
@@ -586,6 +867,68 @@ describe('bridges', () => {
     expect(data.getByText('9000')).toBeTruthy();
   });
 
+  it("says why each node waits, by the operator's reason: its icon, and the message as it is", () => {
+    const fx = networkLab();
+    const data = fx.bridges.find(b => b.metadata.name === 'br-data')!;
+    data.status = {
+      ...data.status,
+      phase: 'Applying',
+      nodes: [
+        { name: 'node-1', phase: 'Ready' },
+        {
+          name: 'node-2',
+          phase: 'Pending',
+          reason: 'NotReady',
+          message:
+            'the node is not ready: it gets its configuration once it is back; the rollout goes on without it',
+        },
+        // With a reason the words do not count: this node is leaving.
+        { name: 'node-3', phase: 'Applying', reason: 'OutsideSelector', message: 'being removed' },
+      ],
+    };
+    show(pageData(fx), 'bridges');
+    const row = rowOf(screen.getByRole('table', { name: 'Bridges' }), 'br-data');
+    const note = row.getByText(
+      'node-2: the node is not ready: it gets its configuration once it is back; the rollout goes on without it'
+    );
+    expect(within(note).getByRole('img', { name: 'node not ready' })).toBeTruthy();
+    expect(row.getByText(/Being removed from node-3: outside its nodes now/)).toBeTruthy();
+    // node-3 is not counted as a node to roll out to.
+    expect(row.queryByText(/now node-3/)).toBeNull();
+    // The topology says the same on node-2's box.
+    cleanup();
+    show(pageData(fx));
+    const n2 = within(screen.getByRole('region', { name: 'Node node-2' }));
+    expect(
+      n2.getByRole('button', { name: /^Bridge br-data on node-2, Pending · node not ready/ })
+    ).toBeTruthy();
+  });
+
+  it('shows a reason it does not know: the message as it is, with a neutral mark', () => {
+    const fx = networkLab();
+    const data = fx.bridges.find(b => b.metadata.name === 'br-data')!;
+    data.status = {
+      phase: 'Pending',
+      nodes: [
+        { name: 'node-1', phase: 'Ready' },
+        { name: 'node-2', phase: 'Pending', reason: 'WaitsForNews', message: 'waits for news' },
+        { name: 'node-3', phase: 'Failed', reason: 'BadNews', message: 'the news is bad' },
+      ],
+    };
+    show(pageData(fx), 'bridges');
+    const row = rowOf(screen.getByRole('table', { name: 'Bridges' }), 'br-data');
+    expect(
+      within(row.getByText('node-2: waits for news')).getByRole('img', { name: 'WaitsForNews' })
+    ).toBeTruthy();
+    expect(
+      within(row.getByText('node-3 failed: the news is bad')).getByRole('img', { name: 'BadNews' })
+    ).toBeTruthy();
+    cleanup();
+    show(pageData(fx));
+    const n2 = within(screen.getByRole('region', { name: 'Node node-2' }));
+    expect(n2.getByRole('button', { name: /^Bridge br-data on node-2, Pending[,.]/ })).toBeTruthy();
+  });
+
   it('offers free NICs first; the main interface comes with the risk line and, on Cilium, its device line', async () => {
     show(pageData(networkLab(), { cni: 'cilium' }), 'bridges');
     fireEvent.click(screen.getByRole('button', { name: 'New bridge' }));
@@ -637,20 +980,45 @@ describe('bridges', () => {
     expect(body.spec.uplink).toEqual({ defaultRoute: true });
   });
 
-  it('says the API address of a kube-vip control plane does not follow the main address', async () => {
+  /** New bridge on the main interface of the single-node lab, whose control plane has this HA. */
+  function mainInterfaceDialog(ha: { type: string; interface?: string }) {
     const data = pageData(networkSingleNode());
-    data.cc!.spec!.cluster = { ...data.cc!.spec!.cluster, ha: { type: 'kubevip' } };
+    data.cc!.spec!.cluster = { ...data.cc!.spec!.cluster, ha: { ...ha, apiControlEndpoint: '192.168.6.100' } };
     show(data, 'bridges');
     fireEvent.click(screen.getByRole('button', { name: 'New bridge' }));
     const dialog = within(screen.getByRole('dialog', { name: 'New bridge' }));
     fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'br-new' } });
     fireEvent.click(dialog.getByRole('radio', { name: /The node's main interface/ }));
+    return dialog;
+  }
+
+  it('says in the review that k4all moves the API address of a kube-vip control plane', async () => {
+    const dialog = mainInterfaceDialog({ type: 'kubevip', interface: 'auto' });
     fireEvent.click(dialog.getByRole('button', { name: 'Review' }));
     await waitFor(() => expect(screen.getByText("The cluster's API address")).toBeTruthy());
     expect(
-      screen.getByText(/k4all-1 is a control-plane node: kube-vip there announces/)
+      screen.getByText(/On k4all-1 \(control plane\) k4all moves the API address to the bridge/)
     ).toBeTruthy();
-    expect(screen.getByText(/sudo k4all-upgrade kube-vip-manifest --write/)).toBeTruthy();
+  });
+
+  it('blocks the main interface of a control plane whose API address cannot follow', () => {
+    for (const [ha, why] of [
+      [{ type: 'keepalived' }, /refuses the main interface of k4all-1 \(control plane\): keepalived/],
+      [{ type: 'kubevip', interface: 'ens18' }, /set cluster\.ha\.interface to auto/],
+    ] as const) {
+      const dialog = mainInterfaceDialog(ha);
+      expect(dialog.getByText(why)).toBeTruthy();
+      expect(dialog.getByText(/cannot follow: refused/)).toBeTruthy();
+      const review = dialog.getByRole('button', { name: 'Review' }) as HTMLButtonElement;
+      fireEvent.click(review);
+      expect(review.disabled).toBe(true);
+      expect(api.createNetworkObject).not.toHaveBeenCalled();
+      // The way forward: not the main interface.
+      fireEvent.click(dialog.getByRole('radio', { name: /No uplink/ }));
+      expect(dialog.queryByText(why)).toBeNull();
+      expect(review.disabled).toBe(false);
+      cleanup();
+    }
   });
 
   it('a bridge on free NICs is safe, and never mentions the CNI', async () => {
@@ -1008,6 +1376,55 @@ describe('tests', () => {
     expect(spec.probe.addresses).toBeUndefined();
   });
 
+  it('offers a test on a network only on the nodes its bridge is on', () => {
+    const fx = networkLab();
+    fx.bridges.find(b => b.metadata.name === 'br-data')!.spec!.nodeSelector = {
+      matchExpressions: [
+        { key: 'kubernetes.io/hostname', operator: 'In', values: ['node-1', 'node-3.lab'] },
+      ],
+    };
+    show(pageData(fx), 'networks');
+    fireEvent.click(screen.getByRole('button', { name: 'Test network storage' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Test that the nodes talk' }));
+    expect(dialog.getAllByRole('checkbox').map(c => c.closest('label')?.textContent)).toEqual([
+      'node-1',
+      'node-3',
+    ]);
+  });
+
+  it("refuses a probe address in use under its node: a node's own, a gateway, or one given twice", () => {
+    show(pageData(networkLab()), 'bridges');
+    fireEvent.click(screen.getByRole('button', { name: 'Test bridge br-data' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Test that the nodes talk' }));
+    const field = (node: string) =>
+      dialog.getByLabelText(`Temporary address of ${node}`) as HTMLInputElement;
+    const type = (node: string, value: string) =>
+      fireEvent.change(field(node), { target: { value } });
+    /** What is written under the node's own field. */
+    const under = (node: string) =>
+      document.getElementById(field(node).getAttribute('aria-describedby') ?? '')?.textContent;
+    const run = dialog.getByRole('button', { name: 'Run test' }) as HTMLButtonElement;
+    type('node-1', '192.168.1.12/24');
+    type('node-2', '192.168.1.1/24');
+    type('node-3', '10.0.50.3/24');
+    fireEvent.click(run);
+    expect(under('node-1')).toMatch(
+      /^node-1: 192\.168\.1\.12 is the address of node-2's interface br-mgmt/
+    );
+    expect(under('node-2')).toMatch(/^node-2: 192\.168\.1\.1 is the default gateway of node-1/);
+    expect(under('node-3')).toBeUndefined();
+    expect(run.disabled).toBe(true);
+    type('node-1', '10.0.50.1/24');
+    type('node-2', '10.0.50.1/24');
+    expect(under('node-1')).toBeUndefined();
+    expect(under('node-2')).toBe(
+      'node-2: 10.0.50.1 is given to node-1 too: give each node its own address.'
+    );
+    expect(api.createNetworkObject).not.toHaveBeenCalled();
+    type('node-2', '10.0.50.2/24');
+    expect(run.disabled).toBe(false);
+  });
+
   it('probes a VLAN on a bridge before anything is configured', async () => {
     api.createNetworkObject.mockResolvedValue({ metadata: { name: 'probe-x' } });
     show(pageData(networkLab()), 'bridges');
@@ -1049,8 +1466,11 @@ describe('firewall', () => {
         {
           name: 'node-3',
           phase: 'Pending',
+          reason: 'NotReady',
           message: 'the node is not ready: it gets its openings once it is back',
         },
+        { name: 'node-4', phase: 'Failed', reason: 'Refused', message: 'firewalld refused it' },
+        { name: 'node-5', phase: 'Pending', reason: 'SomethingNew', message: 'waits for news' },
       ],
     };
     show(pageData(fx), 'firewall');
@@ -1058,9 +1478,15 @@ describe('firewall', () => {
     expect(
       row.getByText('the network storage has no subnet yet; the nodes keep their current openings')
     ).toBeTruthy();
-    expect(
-      row.getByText('node-3: the node is not ready: it gets its openings once it is back')
-    ).toBeTruthy();
+    // Each node's message as it is, after the mark of its reason.
+    for (const [text, reason] of [
+      ['node-3: the node is not ready: it gets its openings once it is back', 'node not ready'],
+      ['node-4: firewalld refused it', 'refused by firewalld'],
+      ['node-5: waits for news', 'SomethingNew'],
+    ]) {
+      expect(within(row.getByText(text)).getByRole('img', { name: reason })).toBeTruthy();
+    }
+    expect(row.getByText('2/5 nodes')).toBeTruthy();
   });
 
   it('without firewalld: every port is open, said as a fact and not as an error', () => {

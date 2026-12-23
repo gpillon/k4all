@@ -7,6 +7,7 @@
 import type { NetworkPermissions } from '../../api/networkApi';
 import { operatorVersion } from '../../model/capabilities';
 import { buildInventory, NetworkSupport, networkSupport, NodeInventory } from '../../model/network';
+import { CiliumInfo, ciliumOf } from '../../model/networkCilium';
 import { isTestDone } from '../../model/networkTests';
 import {
   ClusterNetworkObject,
@@ -27,6 +28,8 @@ export interface NetworkPageData {
   cc: ClusterConfigObject | null;
   /** The CNI the cluster runs, for the header. */
   cni?: string;
+  /** Cilium, when it is the CNI: whether k4all manages it, and its namespace. */
+  cilium?: CiliumInfo;
   /** Node names, in name order. */
   nodes: string[];
   /** The nodes with their labels, in name order: what node selectors match. */
@@ -130,9 +133,11 @@ export function buildPageData(input: NetworkPageInput): NetworkPageData {
     }
   }
   const nodes = [...names].sort(natural);
+  const cni = input.cc?.status?.activeCNI || input.cc?.spec?.networking?.cni?.type;
   return {
     cc: input.cc,
-    cni: input.cc?.status?.activeCNI || input.cc?.spec?.networking?.cni?.type,
+    cni,
+    cilium: ciliumOf(cni, input.rm),
     nodes,
     nodeInfos: nodeInfosOf(input.nodes, nodes),
     nodeKinds,

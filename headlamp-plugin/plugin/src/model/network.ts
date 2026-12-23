@@ -22,7 +22,9 @@ import {
   NetworkConfirmation,
   NetworkNodeStatus,
   NmstateInterface,
+  NODE_REASONS,
   NodeNetworkStateObject,
+  NodeReason,
 } from './networkTypes';
 import { isEverySelector, NodeInfo, selectedNodes, whereText } from './nodeSelection';
 import { sha256Hex } from './sha256';
@@ -79,6 +81,15 @@ const CNI_INTERFACE = [
 
 export function isCniInterface(name: string): boolean {
   return CNI_INTERFACE.some(re => re.test(name));
+}
+
+/**
+ * An ethernet interface the node does not have, as the operator tells it:
+ * NetworkManager remembers the veth a pod had for a moment, and nmstate lists
+ * it without a MAC address.
+ */
+function isPhantom(i: NmstateInterface): boolean {
+  return i.type === 'ethernet' && i.state !== 'up' && !i['mac-address'];
 }
 
 function nodeNameOf(nc: NodeConfigObject): string {
@@ -153,7 +164,7 @@ export function inventoryFromNodeNetworkState(
 ): NodeInventory {
   const state = nns.status?.currentState ?? {};
   const raw = (state.interfaces ?? []).filter(
-    i => INVENTORY_TYPES.includes(i.type ?? '') && !isCniInterface(i.name)
+    i => INVENTORY_TYPES.includes(i.type ?? '') && !isCniInterface(i.name) && !isPhantom(i)
   );
   const defaults = (state.routes?.running ?? []).filter(
     r => r.destination === '0.0.0.0/0' || r.destination === '::/0'
@@ -198,7 +209,11 @@ export function inventoryFromNodeNetworkState(
     set('mtu', i.mtu);
     set('speedMbps', i.ethernet?.speed && i.ethernet.speed > 0 ? i.ethernet.speed : undefined);
     set('addresses', addresses);
-    set('dhcp', i.ipv4?.dhcp === true || i.ipv6?.dhcp === true ? true : undefined);
+    // As the operator does: a static IPv4 address stays static next to an automatic IPv6.
+    const dhcp = i.ipv4?.enabled
+      ? i.ipv4.dhcp === true
+      : addresses.length > 0 && (i.ipv6?.dhcp === true || i.ipv6?.autoconf === true);
+    set('dhcp', dhcp || undefined);
     set('controller', controller);
     set('ports', ports);
     set('bondMode', i.type === 'bond' ? i['link-aggregation']?.mode : undefined);
@@ -417,53 +432,187 @@ export function phaseView(phase: string | undefined, confirm?: ConfirmState): Ph
   }
 }
 
+// ---------------------------------------------------------------- reasons
+
+type NodeStatus = BridgeNodeStatus | NetworkNodeStatus;
+
+/**
+ * What the operator starts a node's message with when the node left the
+ * node selector (network_status.go, bridgeOn), read only when the status
+ * has no reason: an operator from before status.nodes[].reason.
+ */
+const OUTSIDE_SELECTOR_PREFIX = 'outside the nodeSelector';
+
+/**
+ * Why a node is where it is: the operator's reason. Without one (an older
+ * operator) the message is read for the one reason the page counts by, a
+ * node outside the node selector; nothing else is guessed from the words.
+ * A reason the page does not know is returned as it is.
+ */
+export function nodeReasonOf(n: NodeStatus): string | undefined {
+  if (n.reason) {
+    return n.reason;
+  }
+  return n.message?.startsWith(OUTSIDE_SELECTOR_PREFIX) ? NODE_REASONS.outsideSelector : undefined;
+}
+
+/** A node's reason as the page shows it: a few words and an icon. */
+export interface ReasonView {
+  /** "waits for Cilium": after the phase, "Pending · waits for Cilium". */
+  label: string;
+  icon: string;
+}
+
+export const REASON_VIEW: Record<NodeReason, ReasonView> = {
+  OutsideSelector: { label: 'outside its nodes', icon: 'mdi:arrow-right-bold-box-outline' },
+  NoAddress: { label: 'no address for the node', icon: 'mdi:ip-network-outline' },
+  Removing: { label: 'being removed', icon: 'mdi:delete-outline' },
+  Adopted: { label: 'there before k4all', icon: 'mdi:link-variant' },
+  Unreported: { label: 'not reported by nmstate', icon: 'mdi:help-circle-outline' },
+  NoNmstate: { label: 'nmstate is not installed', icon: 'mdi:package-variant-closed-remove' },
+  NotReady: { label: 'node not ready', icon: 'mdi:server-off' },
+  WaitsForCilium: { label: 'waits for Cilium', icon: 'mdi:timer-sand' },
+  RestartsCilium: { label: 'restarts the Cilium agent', icon: 'mdi:restart' },
+  CiliumNotReady: { label: 'Cilium agent did not come back', icon: 'mdi:restart-alert' },
+  WaitsForBridge: { label: 'waits for its bridge', icon: 'mdi:bridge' },
+  WaitsForTurn: { label: 'waits for its turn', icon: 'mdi:format-list-numbered' },
+  NodesBusy: { label: 'nodes busy', icon: 'mdi:progress-wrench' },
+  StoppedByFailure: { label: 'rollout stopped', icon: 'mdi:hand-back-left-outline' },
+  Applying: { label: 'being applied', icon: 'mdi:sync' },
+  ApplyFailed: { label: 'nmstate could not apply it', icon: 'mdi:alert-circle-outline' },
+  Lost: { label: 'node stopped answering', icon: 'mdi:lan-disconnect' },
+  Timeout: { label: 'nmstate did not finish', icon: 'mdi:clock-alert-outline' },
+  Unplannable: { label: 'cannot be made there', icon: 'mdi:close-circle-outline' },
+  KeepsCurrent: { label: 'keeps its configuration', icon: 'mdi:pause-circle-outline' },
+  NameTaken: { label: 'name taken', icon: 'mdi:tag-outline' },
+  Stuck: { label: 'cannot give the address back', icon: 'mdi:lock-outline' },
+  VIPRefused: { label: 'API address cannot follow', icon: 'mdi:close-circle-outline' },
+  MovesVIP: { label: 'moves the API address', icon: 'mdi:swap-horizontal' },
+  VIPNotMoved: { label: 'API address did not follow', icon: 'mdi:alert-octagon-outline' },
+};
+
+/** The view of a reason in a table of them; undefined for none or an unknown one. */
+export function reasonView(
+  reason: string | undefined,
+  views: Record<string, ReasonView> = REASON_VIEW
+): ReasonView | undefined {
+  return reason && Object.prototype.hasOwnProperty.call(views, reason) ? views[reason] : undefined;
+}
+
+/**
+ * What marks a message with its reason: the reason's view, or for a reason
+ * the page does not know (a newer operator) a neutral icon and the reason
+ * as it is written. Undefined without a reason.
+ */
+export function reasonLook(
+  reason: string | undefined,
+  views?: Record<string, ReasonView>
+): ReasonView | undefined {
+  return reason
+    ? reasonView(reason, views) ?? { label: reason, icon: 'mdi:information-outline' }
+    : undefined;
+}
+
+/** Why the object goes away from a node, after "Being removed from node-3: ". */
+const LEAVING_WHY = new Map<string | undefined, string>([
+  [NODE_REASONS.outsideSelector, 'outside its nodes now'],
+  [NODE_REASONS.noAddress, 'it has no address for the node now'],
+  [NODE_REASONS.removing, ''],
+]);
+
+/**
+ * A node the object is being removed from (Applying): it left the object's
+ * node selector, a network has no address for it any more, or the object is
+ * being deleted. Not a node of the rollout; Skipped, or gone from the
+ * status, once done. A removal that failed is a failure, not a node leaving.
+ */
+export function isLeaving(n: NodeStatus): boolean {
+  return n.phase === 'Applying' && LEAVING_WHY.has(nodeReasonOf(n));
+}
+
+/** "Being removed from node-3: outside its nodes now", one line per reason. */
+export function leavingLines(nodes: NodeStatus[] | undefined): string[] {
+  const leaving = (nodes ?? []).filter(isLeaving);
+  return [...LEAVING_WHY].flatMap(([reason, why]) => {
+    const names = leaving.filter(n => nodeReasonOf(n) === reason).map(n => n.name);
+    return names.length === 0
+      ? []
+      : [`Being removed from ${names.join(', ')}${why ? `: ${why}` : ''}`];
+  });
+}
+
+/**
+ * How a bridge or a network reads on one node: its phase (phaseView), and,
+ * while the node is not done, why, by the operator's reason: "Pending ·
+ * waits for Cilium", with the reason's icon. A node that is done, or a
+ * reason the page does not know, reads as its phase.
+ */
+export function nodePhaseView(
+  status: NodeStatus | undefined,
+  fallbackPhase: string | undefined,
+  confirm?: ConfirmState
+): PhaseView {
+  const view = phaseView(status?.phase ?? fallbackPhase, confirm);
+  const why = status ? reasonView(nodeReasonOf(status)) : undefined;
+  // "Applying · being applied" says nothing more.
+  if (!why || why === REASON_VIEW.Applying || !['pending', 'applying', 'failed', 'rolledBack'].includes(view.state)) {
+    return view;
+  }
+  return { ...view, label: `${view.label} · ${why.label}`, icon: why.icon };
+}
+
+// ---------------------------------------------------------------- rollout
+
+/** A node of a rollout, with its reason (absent when the operator gives none). */
+export interface RolloutNode {
+  node: string;
+  message?: string;
+  reason?: string;
+}
+
 export interface Rollout {
   /** Nodes the object concerns (Skipped ones, and the ones it is leaving, left out). */
   total: number;
   ready: number;
   applying: string[];
-  /** Nodes outside the node selector that the object is being removed from. */
+  /** Nodes the object is being removed from (isLeaving). */
   removing: string[];
+  /** The same, in lines that say why (leavingLines). */
+  removingLines: string[];
   /** Failed or rolled back, with nmstate's message. */
-  failed: { node: string; phase: string; message?: string }[];
+  failed: (RolloutNode & { phase: string })[];
   /**
    * Nodes not done yet that say why, as the operator words it (not ready,
-   * not reported by nmstate, waits for Cilium...): shown as they are.
+   * not reported by nmstate, waits for Cilium...): shown as they are, with
+   * the icon of their reason.
    */
-  notes: { node: string; message: string }[];
+  notes: (RolloutNode & { message: string })[];
   /** "2/3 nodes". */
   text: string;
-}
-
-/**
- * A node the object is being removed from, because it left the object's
- * node selector: Applying, and Skipped once done. The status has no field
- * for it, so this is the one place that reads it from the message, which
- * the operator starts with "outside the nodeSelector: "
- * (internal/controller/network_status.go, bridgeOn:
- * entry.Message = "outside the nodeSelector: " + entry.Message).
- */
-export function isLeaving(n: BridgeNodeStatus | NetworkNodeStatus): boolean {
-  return n.phase === 'Applying' && !!n.message?.startsWith('outside the nodeSelector');
 }
 
 const DONE_OR_FAILED = ['Ready', 'Adopted', 'Failed', 'RolledBack'];
 
 /** Where a rollout is, from the per-node statuses. */
-export function rolloutOf(nodes: (BridgeNodeStatus | NetworkNodeStatus)[] | undefined): Rollout {
+export function rolloutOf(nodes: NodeStatus[] | undefined): Rollout {
   const concerned = (nodes ?? []).filter(n => n.phase !== 'Skipped' && !isLeaving(n));
   const ready = concerned.filter(n => n.phase === 'Ready' || n.phase === 'Adopted').length;
+  const reason = (n: NodeStatus) => {
+    const r = nodeReasonOf(n);
+    return r ? { reason: r } : {};
+  };
   return {
     total: concerned.length,
     ready,
     applying: concerned.filter(n => n.phase === 'Applying').map(n => n.name),
     removing: (nodes ?? []).filter(isLeaving).map(n => n.name),
+    removingLines: leavingLines(nodes),
     failed: concerned
       .filter(n => n.phase === 'Failed' || n.phase === 'RolledBack')
-      .map(n => ({ node: n.name, phase: n.phase!, message: n.message })),
+      .map(n => ({ node: n.name, phase: n.phase!, message: n.message, ...reason(n) })),
     notes: concerned
       .filter(n => !DONE_OR_FAILED.includes(n.phase ?? '') && !!n.message)
-      .map(n => ({ node: n.name, message: n.message! })),
+      .map(n => ({ node: n.name, message: n.message!, ...reason(n) })),
     text: `${ready}/${concerned.length} node${concerned.length === 1 ? '' : 's'}`,
   };
 }
@@ -479,33 +628,43 @@ export interface PendingChange {
   /**
    * Waiting: on the nodes, confirm before the deadline or it is undone.
    * Applying: still rolling out; the timer has not started, and there is
-   * nothing to keep yet. Reverting: nobody kept it, and it is being undone
-   * on the nodes; nothing to answer.
+   * nothing to keep yet. Stopped: the rollout stands still before every node
+   * has the change, and at the deadline it is undone. Reverting: nobody kept
+   * it, or the object is being deleted, and it is being undone on the nodes;
+   * nothing to answer.
    */
-  state: 'Waiting' | 'Applying' | 'Reverting';
+  state: 'Waiting' | 'Applying' | 'Stopped' | 'Reverting';
   /** The generation to confirm. */
   generation?: number;
   deadline?: string;
-  /** ms left; only while Waiting. Never negative. */
+  /** ms left; only while Waiting or Stopped. Never negative. */
   remainingMs?: number;
   /** Applying, Reverting: where the rollout is, from the per-node statuses. */
   rollout?: Rollout;
   /** The object was never confirmed: undoing it deletes it. */
   neverConfirmed: boolean;
+  /**
+   * The object is being deleted before the operator undid the change
+   * ("Undo now" deletes an object never confirmed): no deadline passed.
+   */
+  deleted?: boolean;
+  /** Reverting: its rollout stopped, and did not go on in time. */
+  stopped?: boolean;
   message?: string;
   phase?: string;
 }
 
 type Confirmable = {
-  metadata: { generation?: number };
+  metadata: { generation?: number; deletionTimestamp?: string };
   status?: { confirmation?: NetworkConfirmation };
 };
 
-/** When the operator undoes the change unless it is kept: the deadline of a confirmation, as ms. */
+/** When the operator undoes the change unless it is kept or its rollout goes on: the deadline of a confirmation, as ms. */
 function deadlineOf(obj: Confirmable): number | null {
   const confirmation = obj.status?.confirmation;
   if (
     !confirmation ||
+    obj.metadata.deletionTimestamp ||
     confirmation.state !== 'Waiting' ||
     confirmation.generation !== obj.metadata.generation ||
     !confirmation.deadline
@@ -541,12 +700,12 @@ export function confirmStateOf(
  * The change of a bridge or a network waits for "Keep the change": the
  * operator's confirmation is about the object's current generation, waits,
  * and has a deadline. Without the deadline the change is still on its way
- * to the nodes (the operator sets it once the rollout has ended,
- * network_confirm.go): keeping it then would keep a change that may still
- * cut a node off.
+ * to the nodes (network_confirm.go): keeping it then would keep a change
+ * that may still cut a node off. With stoppedAt the deadline is of a
+ * rollout that stopped before every node had the change.
  */
 export function awaitsConfirmation(obj: Confirmable): boolean {
-  return deadlineOf(obj) !== null;
+  return deadlineOf(obj) !== null && !obj.status?.confirmation?.stoppedAt;
 }
 
 function pendingOf(
@@ -568,6 +727,7 @@ function pendingOf(
       state: 'Reverting',
       generation: confirmation.generation,
       rollout: rolloutOf(obj.status?.nodes),
+      stopped: !!confirmation.stoppedAt,
       message: confirmation.message,
     };
   }
@@ -575,16 +735,22 @@ function pendingOf(
   if (at !== null) {
     return {
       ...base,
-      state: 'Waiting',
+      state: confirmation!.stoppedAt ? 'Stopped' : 'Waiting',
       generation: confirmation!.generation,
       deadline: confirmation!.deadline,
       remainingMs: Math.max(0, at - now),
       message: confirmation!.message,
     };
   }
+  const timeout = obj.metadata.annotations?.[CONFIRM_TIMEOUT_ANNOTATION];
+  if (obj.metadata.deletionTimestamp) {
+    // Being taken back, if it was not kept; else a plain deletion.
+    return timeout
+      ? { ...base, state: 'Reverting', deleted: true, rollout: rolloutOf(obj.status?.nodes) }
+      : null;
+  }
   // The change is on its way to the nodes; its timer starts when it is there:
   // the operator waits without a deadline, or has not seen this generation yet.
-  const timeout = obj.metadata.annotations?.[CONFIRM_TIMEOUT_ANNOTATION];
   const current = confirmation !== undefined && confirmation.generation === obj.metadata.generation;
   if ((current && confirmation!.state === 'Waiting') || (timeout && !current)) {
     return {
@@ -592,9 +758,32 @@ function pendingOf(
       state: 'Applying',
       generation: obj.metadata.generation,
       rollout: rolloutOf(obj.status?.nodes),
+      // It stopped once: what happens if it does again.
+      ...(current && confirmation!.stoppedAt ? { message: confirmation!.message } : {}),
     };
   }
   return null;
+}
+
+/**
+ * What a rollout does with Cilium before a node's address moves onto a
+ * bridge: the nodes whose agent k4all restarts now, and what the others
+ * wait for, in the operator's words, the nodes with the same message
+ * together.
+ */
+export function ciliumProgress(rollout: Rollout): { restarting: string[]; waits: string[] } {
+  const waits = new Map<string, string[]>();
+  for (const n of rollout.notes) {
+    if (n.reason === NODE_REASONS.waitsForCilium) {
+      waits.set(n.message, [...(waits.get(n.message) ?? []), n.node]);
+    }
+  }
+  return {
+    restarting: rollout.notes
+      .filter(n => n.reason === NODE_REASONS.restartsCilium)
+      .map(n => n.node),
+    waits: [...waits].map(([message, nodes]) => `${nodes.join(', ')}: ${message}`),
+  };
 }
 
 /** The changes that wait for "Keep the change", the most urgent first. */
@@ -617,7 +806,9 @@ export function pendingChanges(
     }
   }
   const rank = (p: PendingChange) =>
-    p.state === 'Waiting' ? p.remainingMs ?? Number.MAX_SAFE_INTEGER - 1 : Number.MAX_SAFE_INTEGER;
+    p.state === 'Waiting' || p.state === 'Stopped'
+      ? p.remainingMs ?? Number.MAX_SAFE_INTEGER - 1
+      : Number.MAX_SAFE_INTEGER;
   return out.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 
