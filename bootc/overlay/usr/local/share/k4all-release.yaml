@@ -908,10 +908,12 @@ spec:
         # (applications), both behind their feature (k4all-operator v0.7.4).
         # k4all v2.7.7: Cloister 0.1.4 and Cellar 0.1.1: a page opened
         # while k4all installs them says so, and opens on its own when they
-        # are there (Headlamp gets the plugins before that).
+        # are there (Headlamp gets the plugins before that). The k4all addon
+        # 0.6.0: the Network page, for the node network of k4all-operator
+        # v0.7.5.
         initContainers:
           - name: k4all-plugin
-            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.5.0
+            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.6.0
             imagePullPolicy: IfNotPresent
             command:
               - sh
@@ -1338,7 +1340,7 @@ spec:
     # k4all-operator's version.
     k4all-metadata:
       type: manifest
-      version: "v0.7.4"   # same tag as k4all-operator
+      version: "v0.7.5"   # same tag as k4all-operator
       image: "ghcr.io/gpillon/k4all-metadata:{{ version }}"
       featureGate: virtMetadata
       dependsOn:
@@ -1614,7 +1616,23 @@ spec:
       # (k4all-operator#138). CRD changes are additive only:
       # features.cloister, features.galleria and networking.loadBalancer in
       # the ClusterConfig CRD.
-      version: "v0.7.4"
+      # v0.7.5 (k4all v2.7.7): the node network (k4all-operator#142), in four
+      # new CRDs: NetworkBridge (an OVS bridge on free NICs, a bond or the
+      # node's main interface), ClusterNetwork (a VLAN on a bridge, with node
+      # addresses or attachments for VMs and pods), NetworkTest and
+      # FirewallRule (firewalld ports opened to a network). One nmstate
+      # policy per node, one node at a time, workers first and the bootstrap
+      # node last; a change is confirmed or taken back. When a bridge takes a
+      # node's main interface, kube-vip's API address follows and Cilium,
+      # where k4all manages it, gets the bridge among its devices and its
+      # agent restarted; with keepalived, or an HA interface set by hand, it
+      # is refused on control planes. With none of these objects nothing
+      # changes on the nodes; the operator only reads: each node's interfaces
+      # from nmstate, and its firewall with a short privileged pod, at its
+      # start and every half hour, both into the NodeConfig status. CRD
+      # changes are additive only: the four kinds, and status.network and
+      # status.firewall of NodeConfig.
+      version: "v0.7.5"
       versionUrl: "https://api.github.com/repos/gpillon/k4all-operator/releases"
       source: "https://github.com/gpillon/k4all-operator/releases/download/{{ version }}/install.yaml"
       namespace: k4all-operator-system
