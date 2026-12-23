@@ -822,6 +822,20 @@ spec:
             issuerURL: ""
             scopes: ""
           pluginsDir: /headlamp/plugins
+          # Headlamp's own list of clusters, for the hosted clusters of
+          # Cloister that ask for it (spec.access.listInHeadlamp,
+          # docs/cloister.md): Cloister's controller keeps a kubeconfig
+          # without credentials in the ConfigMap cloister-clusters of this
+          # namespace (the volume and mount of that name below), and each
+          # entry leads to Cloister's gateway at this cluster's own API
+          # server. In a cluster, Headlamp reads a kubeconfig again when it
+          # changes only with watchPlugins. Without the ConfigMap (Cloister
+          # off, or older than the switch) the file is missing: Headlamp
+          # logs once that it found no kubeconfig and lists this cluster
+          # alone, then reads the file when it comes.
+          watchPlugins: true
+          extraArgs:
+            - -kubeconfig=/headlamp/cloister/config
         service:
           type: NodePort
           port: 4466
@@ -1075,6 +1089,13 @@ spec:
           - name: galleria-plugin
             emptyDir:
               sizeLimit: 16Mi
+          # Not a plugin: the hosted clusters Headlamp lists (config above).
+          # The whole ConfigMap as a directory: a single file (subPath) is
+          # never updated.
+          - name: cloister-clusters
+            configMap:
+              name: cloister-clusters
+              optional: true
         volumeMounts:
           - name: k4all-plugin
             mountPath: /headlamp/plugins/k4all-headlamp-plugin
@@ -1093,6 +1114,9 @@ spec:
             readOnly: true
           - name: galleria-plugin
             mountPath: /headlamp/plugins/galleria-headlamp-plugin
+            readOnly: true
+          - name: cloister-clusters
+            mountPath: /headlamp/cloister
             readOnly: true
       # traefik: its Middleware traefik/redirect-https exists by the time
       # the headlamp hook writes the dashboard route.
