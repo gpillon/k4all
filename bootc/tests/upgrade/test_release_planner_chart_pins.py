@@ -40,18 +40,19 @@ def edit_crd(case, change, render=NEW + "/manifests.yaml", name=CRD):
     path.write_text(yaml.safe_dump_all(docs).replace("'true'", "true").replace("'false'", "false"))
 
 
-def plan(case):
-    proc = run("chart-pins", "plan", "--old", case / "old.yaml", "--new", case / "new.yaml")
+def plan(case, *args):
+    proc = run("chart-pins", "plan", "--old", case / "old.yaml", "--new", case / "new.yaml",
+               *args)
     if proc.returncode == 0:
         (case / "plan.json").write_text(proc.stdout)
     return proc
 
 
-def check(case):
+def check(case, *args):
     # without the library the tests of the check skip, but never in CI
     if os.environ.get("CI") != "true":
         pytest.importorskip("referencing")
-    proc = plan(case)
+    proc = plan(case, *args)
     assert proc.returncode == 0, proc.stderr
     return run("chart-pins", "check", "--plan", case / "plan.json", "--facts", case / "facts")
 
@@ -524,6 +525,91 @@ def test_a_manifest_the_planner_cannot_read_is_red(raw, fields, said):
     proc = plan(raw)
     assert proc.returncode == 1
     assert "raw" in proc.stderr and said in proc.stderr and "Traceback" not in proc.stderr
+
+
+# --- an image that must be the chart's own (k4all#285) --------------------
+
+SIDECAR = "example.com/widgets"
+DIGESTS = ["@sha256:" + letter * 64 for letter in "abc"]
+OLD_IMAGE = SIDECAR + ":v1.4.0" + DIGESTS[0]
+NEW_IMAGE = SIDECAR + ":v1.4.1" + DIGESTS[1]
+
+
+def set_image(case, name, image):
+    """The image that k4all's values give to a container next to the chart's."""
+    edit_manifest(case, name, lambda c: c["widgets"]["values"].update(
+        initContainers=[{"name": "wait", "image": image}]))
+
+
+def render_images(case, render, *images):
+    """What the chart renders: a pod with these images."""
+    path = case / "facts" / render / "manifests.yaml"
+    path.write_text(path.read_text() + "---\n" + yaml.safe_dump({
+        "kind": "DaemonSet", "metadata": {"name": "widgets"},
+        "spec": {"template": {"spec": {"containers": [{"image": each} for each in images]}}}}))
+
+
+@pytest.fixture
+def sidecar(case):
+    """The widgets chart moves with the image of its own that k4all's values
+    name too, as the policy says."""
+    path = case / "repo" / "bootc" / "upgrade" / "bump-policy.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text(yaml.safe_dump({"components": {"widgets": {
+        "source": "helm:https://charts.example.com#widgets", "releases": "github:x/widgets",
+        "line": "chart", "pins": ["widgets.version"], "appPins": [SIDECAR]}}}))
+    set_image(case, "old.yaml", OLD_IMAGE)
+    set_image(case, "new.yaml", NEW_IMAGE)
+    return case
+
+
+def check_image(case):
+    return check(case, "--repo", case / "repo")
+
+
+def test_the_image_of_the_new_chart_is_green(sidecar):
+    render_images(sidecar, NEW, NEW_IMAGE, NEW_IMAGE)       # the chart's, k4all's
+    proc = check_image(sidecar)
+    assert red(proc) == []
+    assert NEW_IMAGE in proc.stdout
+
+
+@pytest.mark.parametrize("image", [
+    pytest.param(OLD_IMAGE, id="the old chart's"),
+    pytest.param(SIDECAR + ":v1.4.0" + DIGESTS[1], id="another tag"),
+    pytest.param(SIDECAR + ":v1.4.1" + DIGESTS[2], id="another digest"),
+    pytest.param(SIDECAR + ":v1.4.1", id="no digest"),
+])
+def test_an_image_that_is_not_the_charts_is_red(sidecar, image):
+    set_image(sidecar, "new.yaml", image)
+    render_images(sidecar, NEW, NEW_IMAGE, NEW_IMAGE, image)
+    [reason] = red(check_image(sidecar))
+    assert "widgets 1.4.1" in reason and image in reason and NEW_IMAGE in reason
+
+
+def test_a_chart_that_does_not_use_the_image_cannot_say_which_is_right(sidecar):
+    render_images(sidecar, NEW, NEW_IMAGE)                  # only k4all's
+    [reason] = red(check_image(sidecar))
+    assert "could not check" in reason and SIDECAR in reason
+
+
+@pytest.mark.parametrize("image, count", [
+    (NEW_IMAGE, 0), (SIDECAR + ":v1.4.1" + DIGESTS[2], 1), (SIDECAR + ":v1.4.2" + DIGESTS[1], 1)])
+def test_an_image_that_changes_without_its_chart_is_checked_too(sidecar, image, count):
+    shutil.copy(sidecar / "new.yaml", sidecar / "old.yaml")
+    set_image(sidecar, "new.yaml", image)
+    shutil.copytree(sidecar / "facts" / NEW, sidecar / "facts" / "widgets-old-1.4.1")
+    render_images(sidecar, NEW, NEW_IMAGE, image)
+    reasons = red(check_image(sidecar))
+    assert len(reasons) == count
+    assert all(image in reason and NEW_IMAGE in reason for reason in reasons)
+
+
+def test_a_policy_that_cannot_be_read_is_red(sidecar):
+    (sidecar / "repo" / "bootc" / "upgrade" / "bump-policy.yaml").write_text("a: [")
+    proc = plan(sidecar, "--repo", sidecar / "repo")
+    assert proc.returncode == 1
+    assert "bump-policy.yaml" in proc.stderr and "Traceback" not in proc.stderr
 
 
 # --- the workflow ---------------------------------------------------------

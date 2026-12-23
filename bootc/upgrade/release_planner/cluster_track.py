@@ -26,6 +26,14 @@ def choose(bump):
     return groups, reasons
 
 
+def held_back(bump):
+    """Why the newer versions of the cluster track's pins that are out of line
+    do not move. Not red here: the watch asks a human about them."""
+    return ["Does not move: %s %s → %s, out of line: %s"
+            % (update["name"], update["from"], update["to"], ", ".join(update["why"]))
+            for update in bump["outOfLine"] if update["track"] == "cluster"]
+
+
 def moves(groups):
     """Every place to edit."""
     return [pin for group in groups for update in group["updates"] for pin in update["pins"]]
