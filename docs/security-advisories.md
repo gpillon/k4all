@@ -2,9 +2,16 @@
 
 Every week the watch (`.github/workflows/release-watch.yaml`) compares
 what the Latest release ships with the public security advisories about it.
-A critical advisory that affects a shipped version turns the watch red and
-goes to its `ready-for-human` issue, with the fixed version and a link. The
-others that affect a shipped version are only listed in the run's summary.
+These turn the watch red and go to its `ready-for-human` issue, with the fixed
+version and a link:
+
+- a **critical** advisory that affects a shipped version;
+- for **crun, runc and CRI-O**, a **high** one too. A container escape is
+  usually rated high (CVE-2024-21626, "Leaky Vessels", was 8.6), and on
+  2026-12-22 neither runc nor crun had ever published a critical advisory.
+
+The others that affect a shipped version are only listed in the run's summary,
+and so is one that has an [acknowledgement](#acknowledgements).
 
 The watch only reports. Someone decides whether to cut a node patch.
 
@@ -18,13 +25,13 @@ the Latest release does not count: the nodes do not have it.
 crun is checked next to runc because it is the one CRI-O runs containers with.
 runc is in the image too, but CRI-O uses it only if an admin configures it.
 
-## The feeds, and what "critical" means
+## The feeds, and what is red
 
-| What | Feed | Critical |
+| What | Feed | Red |
 |---|---|---|
 | Kernel | [CISA's known exploited vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) of Linux, from CISA's [mirror on GitHub](https://github.com/cisagov/kev-data). The [CVE record](https://www.cve.org/) has the fixed version of each kernel line | every one that affects the shipped kernel |
 | Kernel | [Bodhi](https://bodhi.fedoraproject.org/), Fedora's security updates of the kernel for the image's Fedora major | severity `urgent`, the highest of Bodhi, and a build newer than the shipped one |
-| crun, runc, CRI-O | The security advisories of [containers/crun](https://github.com/containers/crun/security/advisories), [opencontainers/runc](https://github.com/opencontainers/runc/security/advisories) and [cri-o/cri-o](https://github.com/cri-o/cri-o/security/advisories) on GitHub | rated critical, or a CVSS score of 9.0 or more, or known to be exploited |
+| crun, runc, CRI-O | The security advisories of [containers/crun](https://github.com/containers/crun/security/advisories), [opencontainers/runc](https://github.com/opencontainers/runc/security/advisories) and [cri-o/cri-o](https://github.com/cri-o/cri-o/security/advisories) on GitHub | rated critical or high, or a CVSS score of 7.0 or more, or known to be exploited |
 | Kubernetes | The [official CVE feed](https://kubernetes.io/docs/reference/issues-security/official-cve-feed/). The CVE record has the product, the versions and the score | a CVSS score of 9.0 or more, or known to be exploited |
 
 "Known to be exploited" means that the CVE is in CISA's catalog.
@@ -34,11 +41,35 @@ that is critical and does not say which versions it affects. A feed, or a CVE
 record, that cannot be fetched or read is red with "could not check", and the
 other feeds are still checked.
 
+## Acknowledgements
+
+An advisory that a human judged not relevant for k4all gets an entry in
+`bootc/upgrade/acknowledgements.yaml`, through a pull request:
+
+```yaml
+acknowledgements:
+  - advisory: CVE-2024-21626
+    reason: why it does not matter for k4all
+    decidedBy: "#123"
+```
+
+`advisory` is the identifier the watch prints, or the `GHSA-...` of its link.
+`decidedBy` is a person or a pull request. All three fields are required: the
+tests of a pull request refuse a file with an entry that lacks one, and
+`release-planner.py acknowledgements` checks it by hand. If such a file gets
+to main anyway, the watch is red and no entry counts.
+
+An acknowledged advisory is listed in the summary with its reason, does not
+turn the watch red, and never starts a release. "Could not check" cannot be
+acknowledged.
+
+An entry that matches no advisory affecting the Latest release is reported in
+the summary as stale, and does not turn the watch red: usually a release has
+the fix, and the entry can go. When a feed could not be read, no entry is
+called stale.
+
 ## Limits
 
-- **A container escape in runc or crun is usually rated `high`** and so is
-  listed, not red. CVE-2024-21626 ("Leaky Vessels", 8.6) was one. On
-  2026-12-22 neither project had ever published an advisory rated critical.
 - **Few kernel vulnerabilities get a rating.** Fedora rated no kernel update
   of Fedora 43 and 44 `urgent`, and the NVD has no critical score for recent
   kernels. The catalog of exploited vulnerabilities is the signal that works,
@@ -53,8 +84,9 @@ other feeds are still checked.
 - An advisory on GitHub that affects only a minor line newer than the shipped
   one counts as affecting it: its ranges are free text, so only the fixed
   versions are read.
-- A critical advisory that someone judged harmless for k4all cannot be
-  acknowledged: it stays red until a release has the fix.
+- An acknowledgement counts until it is removed, also when the advisory later
+  gets a worse rating or becomes known to be exploited. The summary shows the
+  current rating next to the reason.
 - Versions are compared, not patches. When Fedora adds a fix to its package
   without moving to the fixed version, the advisory stays.
 - GitHub's reviewed advisory database and the NVD are not used: on 2026-12-22

@@ -8,7 +8,8 @@ upstream.json, written by watch-facts/upstream.sh.
 """
 
 from release_planner.commands import bump
-from release_planner.holds import HOLDS, HoldError, decision, load_holds
+from release_planner.entries import EntryError
+from release_planner.holds import HOLDS, decision, load_holds
 from release_planner.policy import POLICY, load_policy
 
 TITLE = "Component updates"
@@ -41,7 +42,7 @@ def _holds(facts):
     names = {entry.name for entry in load_policy(facts.repo_path(POLICY))}
     try:
         return load_holds(facts.repo_path(HOLDS), names), []
-    except HoldError as exc:
+    except EntryError as exc:
         return [], ["could not check the holds: %s" % exc]
 
 

@@ -9,7 +9,8 @@ watch, not this check, says that its update counts again.
 import os
 
 from release_planner import REPO, error
-from release_planner.holds import HOLDS, HoldError, load_holds
+from release_planner.entries import EntryError
+from release_planner.holds import HOLDS, load_holds
 from release_planner.policy import POLICY, PolicyError, load_policy
 
 HELP = "check the holds and list them"
@@ -24,7 +25,7 @@ def run(args):
     try:
         names = {entry.name for entry in load_policy(os.path.join(args.repo, POLICY))}
         holds = load_holds(os.path.join(args.repo, HOLDS), names)
-    except (PolicyError, HoldError) as exc:
+    except (PolicyError, EntryError) as exc:
         error(str(exc))
         return 1
     for hold in holds:

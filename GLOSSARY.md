@@ -307,6 +307,10 @@ _Avoid_: breaking update, major update, blocked update (a blocked release is som
 A recorded "not now" for an out-of-line update: the component, the version, a reason and an expiry date, reviewed in a pull request. While it lasts, the update and the later patches of its line do not turn the watch red. From its expiry date on, the update counts again. It is not a **HOLD**, which stops a hop.
 _Avoid_: ignore, skip, snooze, blocked update
 
+**Acknowledgement**:
+A recorded "this does not matter for k4all" for a security advisory that affects the Latest release: the advisory, a reason and who decided, reviewed in a pull request. The watch still lists the advisory, but it does not turn the watch red and never starts a release. It has no expiry date; it is **stale** once no such advisory affects the Latest release. It is not a **Hold**, which is about a component update and only says "not now".
+_Avoid_: ignore, waiver, exception, suppression, dismissal
+
 **Lab runner**:
 A VM that a lab owner lends to the release automation: a self-hosted GitHub runner with the label `k4all-lab`, which runs k4all nodes as VMs inside it, takes one job and is then reset from its template. It holds no credential that can publish.
 _Avoid_: lab (the place it runs in), self-hosted runner, lab node (a node is a k4all node)

@@ -1,0 +1,22 @@
+# The acknowledgements (k4all#230): security advisories that affect a version
+# the Latest release ships, and that a human judged not relevant for k4all.
+# The watch still lists them, with the reason, but they do not turn it red and
+# never start a release. docs/security-advisories.md says which advisories
+# are red without one.
+#
+#   acknowledgements:
+#     - advisory: CVE-2024-21626
+#       reason: only docker build is affected, and no node has it
+#       decidedBy: "#123"
+#
+#   advisory   its identifier, as the watch names it (CVE-..., FEDORA-...), or
+#              the GHSA-... of its link
+#   reason     why it does not matter for k4all
+#   decidedBy  the person or the pull request that decided. Quote a "#123": a
+#              bare # starts a comment.
+#
+# All three are required. "release-planner.py acknowledgements" checks this
+# file, and so do the tests of every pull request. An acknowledgement does not
+# expire. Once the Latest release has the fix, the watch calls it stale: remove
+# it then.
+acknowledgements: []

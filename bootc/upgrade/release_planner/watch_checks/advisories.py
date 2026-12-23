@@ -2,20 +2,25 @@
 """The security advisories of the kernel, the container runtimes, CRI-O and
 Kubernetes against the versions the Latest release ships.
 
-Red for a critical advisory that affects one of them; the others that affect
-one are only listed. docs/security-advisories.md says which feeds these are
-and what "critical" means for each. Facts: the advisories-*.json files of
+Red for a critical advisory that affects one of them, and for a high one of
+crun, runc or CRI-O; the others that affect one are only listed.
+docs/security-advisories.md says which feeds these are and what "critical"
+and "high" mean for each. An acknowledged one (release_planner/acknowledgements.py)
+is never red. Facts: the advisories-*.json files of
 watch-facts/advisories.sh. What cannot be told counts as affected, so that a
 gap in a feed never looks like "nothing to report".
 """
 
 import re
 
+from release_planner.acknowledgements import ACKNOWLEDGEMENTS, load_acknowledgements
+from release_planner.entries import EntryError
 from release_planner.facts import FactError
 
 TITLE = "Security advisories"
 
-CRITICAL_SCORE = 9.0        # CVSS: 9.0 to 10 is "critical"
+# worst first, with the lowest CVSS score of each
+RATINGS = (("critical", 9.0), ("high", 7.0), ("medium", 4.0), ("low", 0.0))
 INFINITE = float("inf")
 
 # (name, its advisories on GitHub, its package in the image)
@@ -44,14 +49,16 @@ CVE = re.compile(r"CVE-\d{4}-\d+")
 
 
 class Advisory:
-    """One advisory that affects a shipped version. note: why that is not
-    sure, if it is not."""
+    """One advisory that affects a shipped version. red: its rating needs a
+    human. note: why it is not sure that it affects it, if it is not. ids:
+    its identifiers, the first one for an acknowledgement (default: name)."""
 
-    def __init__(self, name, rating, link, critical=False, fixed=None, note=None):
+    def __init__(self, name, rating, link, red=False, fixed=None, note=None, ids=None):
         self.name = name
+        self.ids = ids or (name,)
         self.rating = rating
         self.link = link
-        self.critical = critical
+        self.red = red
         self.fixed = fixed
         self.note = note
 
@@ -87,20 +94,16 @@ def too_old(cve):
     return int(cve.split("-")[1]) < FIRST_YEAR
 
 
-def rate(cve, severity, scores, exploited):
-    """(rating, is it critical). An advisory with no rating may be critical,
+def rate(cve, severity, scores, exploited, red=("critical",)):
+    """(rating, is it red): the worse of the severity and the highest score.
+    ``red``: the ratings that are. An advisory with no rating may be critical,
     and one that is being exploited is, whatever its rating."""
     severity = str(severity or "").lower()
-    if severity not in ("low", "medium", "high", "critical"):
-        score = max(scores, default=None)
-        severity = "not rated" if score is None else (
-            "critical" if score >= CRITICAL_SCORE else
-            "high" if score >= 7 else "medium" if score >= 4 else "low")
-    if any(score >= CRITICAL_SCORE for score in scores):
-        severity = "critical"
+    rating = next((name for name, lowest in RATINGS
+                   if name == severity or any(score >= lowest for score in scores)), None)
     if cve in exploited:
-        return "%s, known to be exploited" % severity, True
-    return severity, severity in ("critical", "not rated")
+        return "%s, known to be exploited" % (rating or "not rated"), True
+    return rating or "not rated", rating is None or rating in red
 
 
 # Advisories of a GitHub repository
@@ -142,10 +145,11 @@ def github_advisories(facts, repository, shipped, exploited):
         name = cve.group(0) if cve else ghsa
         scores = [entry["score"] for entry in (advisory.get("cvss_severities") or {}).values()
                   if entry and entry["score"]]
-        rating, critical = rate(name, advisory["severity"], scores, exploited)
+        # a container escape is usually rated high
+        rating, red = rate(name, advisory["severity"], scores, exploited, ("critical", "high"))
         found.append(Advisory(
             name, rating, "https://github.com/%s/security/advisories/%s" % (repository, ghsa),
-            critical, fixed, None if fixed else "the advisory names no fixed version"))
+            red, fixed, None if fixed else "the advisory names no fixed version", (name, ghsa)))
     return found
 
 
@@ -237,22 +241,22 @@ def kubernetes_advisories(facts, shipped, exploited):
             continue
         record = record_of(records, cve)
         if record is None:
-            rating, critical = rate(cve, feed_rating(item["content_text"]), [], exploited)
-            found.append(Advisory(cve, rating, record_link(cve), critical,
+            rating, red = rate(cve, feed_rating(item["content_text"]), [], exploited)
+            found.append(Advisory(cve, rating, record_link(cve), red,
                                   note="no CVE record says which versions"))
             continue
         if record["cveMetadata"]["state"] == "REJECTED":
             continue
-        rating, critical = rate(cve, None, record_scores(record), exploited)
+        rating, red = rate(cve, None, record_scores(record), exploited)
         products = {(entry.get("product") or "").lower()
                     for entry in record["containers"]["cna"].get("affected") or []} - NOT_NAMED
         if products and not KUBERNETES & products:
-            if critical:
+            if red:
                 elsewhere.append("%s (%s)" % (cve, ", ".join(sorted(products))))
             continue
         affected, fixed = record_fix(record, KUBERNETES, shipped)
         if affected is not False:
-            found.append(Advisory(cve, rating, record_link(cve), critical, fixed,
+            found.append(Advisory(cve, rating, record_link(cve), red, fixed,
                                   "its record names no version" if affected is None else None))
     lines = ["critical or not rated in the Kubernetes CVE feed, but about projects that are not in the image: "
              + "; ".join(elsewhere)] if elsewhere else []
@@ -302,8 +306,8 @@ def fedora_kernel(facts, shipped):
         build = re.sub(r"[^\w.-]", "", builds[0])
         advisory = Advisory("Fedora's security update " + alias, severity,
                             "https://bodhi.fedoraproject.org/updates/" + alias,
-                            severity == "urgent", build)
-        if advisory.critical:
+                            severity == "urgent", build, ids=(alias,))
+        if advisory.red:
             urgent.append(advisory)
         else:
             others[build_key(build)] = advisory
@@ -325,6 +329,13 @@ def check(facts):
     shipped = facts.json("advisories-shipped.json")
     release, packages = shipped["release"], shipped["packages"]
     red, lines = [], []
+    acknowledged, used = {}, set()
+    try:
+        acknowledged = {entry.advisory: entry for entry in
+                        load_acknowledgements(facts.repo_path(ACKNOWLEDGEMENTS))}
+    except EntryError as exc:
+        red.append("could not check the acknowledgements: %s" % exc)
+    unread = []     # what could not be checked
 
     def report(name, pattern, feed, advisories, verb="is affected by"):
         """Adds what ``advisories(version-release)`` finds, or that it could
@@ -333,9 +344,11 @@ def check(facts):
             build = package(packages, pattern)
             found = advisories(build)
         except FactError as exc:
+            unread.append(name)
             red.append("could not check %s against %s: %s" % (name, feed, exc))
             return
         except (AttributeError, KeyError, TypeError, ValueError, IndexError):
+            unread.append(name)
             red.append("could not check %s against %s: it is not in the known format"
                        % (name, feed))
             return
@@ -348,7 +361,19 @@ def check(facts):
                 text += ", " + advisory.note
             if advisory.fixed:
                 text += ", fixed in " + advisory.fixed
-            (red if advisory.critical else lines).append("%s: %s" % (text, advisory.link))
+            text += ": " + advisory.link
+            matches = [acknowledged[key] for key in advisory.ids if key in acknowledged]
+            used.update(entry.advisory for entry in matches)
+            if matches:
+                lines.append("%s. Acknowledged by %s: %s" % (
+                    text, matches[0].decided_by, matches[0].reason))
+            elif advisory.red:
+                # the issue shows it alone, so it says what to do too
+                red.append("%s. Ship the fix, or, if it does not matter for k4all, acknowledge "
+                           "it in `%s`: `{advisory: %s, reason: ..., decidedBy: ...}`" % (
+                               text, ACKNOWLEDGEMENTS, advisory.ids[0]))
+            else:
+                lines.append(text)
         if not found:
             lines.append("%s %s (%s): nothing in %s" % (name, version, release, feed))
 
@@ -371,4 +396,9 @@ def check(facts):
         lines.extend(others)
         return found
     report("Kubernetes", r"kubelet", "the Kubernetes CVE feed", kubernetes)
+
+    if not unread:      # else its advisory may be in what was not read
+        lines += ["The acknowledgement of %s is stale: no such advisory affects %s. Remove it from `%s`"
+                  % (advisory, release, ACKNOWLEDGEMENTS)
+                  for advisory in acknowledged if advisory not in used]
     return red, lines

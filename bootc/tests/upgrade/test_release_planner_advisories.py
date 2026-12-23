@@ -13,18 +13,26 @@ import sys
 
 import pytest
 
+from conftest import REPO
 from planner import DATA, UPGRADE, run
 
 FIXTURES = os.path.join(DATA, "advisories")
+ACKNOWLEDGEMENTS = "bootc/upgrade/acknowledgements.yaml"
 
 CRIO = "https://github.com/cri-o/cri-o/security/advisories/"
 
 
 class World:
-    """The facts of a watch, which a test may change."""
+    """The facts of a watch, which a test may change, and a repository that
+    has no acknowledgements yet."""
 
-    def __init__(self, path):
+    def __init__(self, path, repo):
         self.path = path
+        self.repo = repo
+        (repo / ACKNOWLEDGEMENTS).parent.mkdir(parents=True)
+
+    def acknowledge(self, text):
+        (self.repo / ACKNOWLEDGEMENTS).write_text(text)
 
     def edit(self, name, change):
         path = self.path / ("advisories-%s.json" % name)
@@ -45,27 +53,60 @@ class World:
             sys.path.insert(0, UPGRADE)
         from release_planner.facts import Facts
         from release_planner.watch_checks import advisories
-        return advisories.check(Facts(str(self.path), datetime.date(2026, 12, 22), UPGRADE))
+        return advisories.check(Facts(str(self.path), datetime.date(2026, 12, 22), str(self.repo)))
 
 
 @pytest.fixture
 def world(tmp_path):
     shutil.copytree(FIXTURES, tmp_path / "facts")
-    return World(tmp_path / "facts")
+    return World(tmp_path / "facts", tmp_path / "repo")
 
 
 def about(texts, *words):
     return [text for text in texts if all(word in text for word in words)]
 
 
-def test_what_v2_7_6_ships_has_no_critical_advisory(world):
-    assert world.check()[0] == []
+def new_red(world):
+    """The red reasons, without the two that v2.7.6 has in the fixtures."""
+    return [reason for reason in world.check()[0]
+            if "CVE-2026-151720" not in reason and "CVE-2026-133553" not in reason]
+
+
+def test_the_high_advisories_of_the_container_runtime_v2_7_6_ships_are_red(world):
+    runc, crun = sorted(world.check()[0], reverse=True)
+    for word in ("runc 1.5.3", "v2.7.6", "high", "CVE-2026-151720", "fixed in 1.5.4",
+                 "https://github.com/opencontainers/runc/security/advisories/GHSA-xvf6-j2xc-68w3"):
+        assert word in runc
+    for word in ("crun 1.31", "high", "CVE-2026-133553", "fixed in 1.32"):
+        assert word in crun
+
+
+def test_a_high_advisory_of_cri_o_is_red(world):
+    world.ship("cri-o1.36", "1.36.8-1.fc45")
+    [reason] = about(world.check()[0], "CRI-O 1.36.8")
+    assert "CVE-2026-106096" in reason and "high" in reason and "fixed in 1.36.9" in reason
+
+
+def test_a_score_of_seven_is_high_whatever_the_rating(world):
+    def change(doc):
+        for advisory in doc:
+            advisory["severity"] = "medium"
+            advisory["cvss_severities"] = {"cvss_v3": {"score": 7.0}}
+    world.edit("runc", change)
+    [reason] = about(world.check()[0], "CVE-2026-151720")
+    assert "(high)" in reason
+
+
+def test_a_medium_advisory_of_the_container_runtime_is_listed_and_not_red(world):
+    world.ship("cri-o1.36", "1.36.5-1.fc45")
+    red, lines = world.check()
+    assert about(red, "CVE-2026-76061") == []
+    assert len(about(lines, "CRI-O 1.36.5", "CVE-2026-76061", "medium", "fixed in 1.36.6")) == 1
 
 
 def test_a_critical_advisory_of_the_shipped_version_is_red_with_a_link(world):
     world.ship("cri-o1.36", "1.36.5-1.fc45")
-    red, _ = world.check()
-    [reason] = red
+    [reason] = about(new_red(world), "CVE-2026-92574")
     for word in ("CRI-O 1.36.5", "v2.7.6", "critical", "CVE-2026-92574", "fixed in 1.36.6",
                  CRIO + "GHSA-pgj4-7h26-2r47"):
         assert word in reason
@@ -78,16 +119,6 @@ def test_an_advisory_fixed_in_the_shipped_version_is_not_reported(world):
     assert about(red + lines, "CVE-2026-92574") == []
 
 
-def test_an_advisory_that_is_not_critical_is_listed_and_not_red(world):
-    red, lines = world.check()
-    assert red == []
-    [line] = about(lines, "CVE-2026-151720")
-    for word in ("runc 1.5.3", "high", "fixed in 1.5.4",
-                 "https://github.com/opencontainers/runc/security/advisories/GHSA-xvf6-j2xc-68w3"):
-        assert word in line
-    assert len(about(lines, "crun 1.31", "CVE-2026-133553", "fixed in 1.32")) == 1
-
-
 def test_the_fix_of_another_minor_line_does_not_count(world):
     # fixed in 1.35.9 and 1.36.6: 1.36.0 is above the first and still affected
     world.ship("cri-o1.36", "1.36.0-1.fc45")
@@ -97,14 +128,14 @@ def test_the_fix_of_another_minor_line_does_not_count(world):
     assert len(about(world.check()[0], "CVE-2026-92574")) == 1
     # and one above every fix
     world.ship("cri-o1.36", "1.38.0-1.fc45")
-    assert world.check()[0] == []
+    assert new_red(world) == []
 
 
 def test_the_fix_of_another_package_in_the_advisory_does_not_count(world):
     # GHSA-cgrx-mc8f-2prm also names opencontainers/selinux, fixed in 1.13.0
-    assert about(world.check()[1], "runc 1.5.3", "CVE-2025-52881") == []
+    assert about(world.check()[0], "CVE-2025-52881") == []
     world.ship("runc", "1.3.2-1.fc45")
-    assert len(about(world.check()[1], "CVE-2025-52881", "fixed in 1.3.3")) == 1
+    assert len(about(world.check()[0], "CVE-2025-52881", "fixed in 1.3.3")) == 1
 
 
 def test_an_advisory_without_a_fix(world):
@@ -120,7 +151,7 @@ def test_a_critical_advisory_whose_versions_cannot_be_read_is_red(world):
             vulnerability.update(vulnerable_version_range="all", patched_versions="")
         doc[0]["severity"] = "critical"
     world.edit("cri-o", change)
-    assert len(world.check()[0]) == 1
+    assert len(about(new_red(world), "names no fixed version")) == 1
 
 
 def test_a_score_of_nine_is_critical_whatever_the_rating(world):
@@ -128,14 +159,14 @@ def test_a_score_of_nine_is_critical_whatever_the_rating(world):
         for advisory in doc:
             advisory["cvss_severities"] = {"cvss_v3": {"score": 9.0}}
     world.edit("runc", change)
-    assert len(about(world.check()[0], "CVE-2026-151720")) == 1
+    assert len(about(world.check()[0], "CVE-2026-151720", "(critical)")) == 1
 
 
 def test_a_known_exploited_vulnerability_is_critical_whatever_the_rating(world):
     world.edit("kev", lambda doc: doc["vulnerabilities"].append(
-        {"cveID": "CVE-2026-151720", "vendorProject": "Open Containers", "product": "runc"}))
-    [reason] = world.check()[0]
-    assert "CVE-2026-151720" in reason and "known to be exploited" in reason
+        {"cveID": "CVE-2026-124275", "vendorProject": "Kubernetes", "product": "Kubernetes"}))
+    [reason] = new_red(world)
+    assert "CVE-2026-124275" in reason and "known to be exploited" in reason
 
 
 def test_a_withdrawn_advisory_is_not_reported(world):
@@ -143,7 +174,8 @@ def test_a_withdrawn_advisory_is_not_reported(world):
         for advisory in doc:
             advisory["withdrawn_at"] = "2026-12-20T00:00:00Z"
     world.edit("runc", change)
-    assert about(world.check()[1], "CVE-2026-151720") == []
+    red, lines = world.check()
+    assert about(red + lines, "CVE-2026-151720") == []
 
 
 def test_old_cve_numbers_are_not_looked_at(world):
@@ -164,7 +196,7 @@ def test_a_recent_critical_advisory_whose_record_names_no_product_is_red(world):
         cna = doc["CVE-2026-153060"]["containers"]["cna"]
         cna["affected"] = [{"vendor": "n/a", "product": "n/a", "versions": []}]
     world.edit("records", change)
-    [reason] = world.check()[0]
+    [reason] = new_red(world)
     assert "CVE-2026-153060" in reason and "names no version" in reason
 
 
@@ -188,7 +220,7 @@ def test_a_range_up_to_and_including_a_version(world):
 
 def test_a_critical_advisory_about_another_kubernetes_project_is_not_red(world):
     red, lines = world.check()
-    assert red == []
+    assert about(red, "Kubernetes") == []
     # but the summary names it: a new name of a core component would show here
     assert len(about(lines, "CVE-2026-153060", "cluster-api-provider-azure")) == 1
 
@@ -200,7 +232,7 @@ def test_an_advisory_without_a_cve_record_goes_by_the_rating_of_the_feed(world):
         for item in doc["items"]:
             item["content_text"] = item["content_text"].replace("Medium (6.5)", "Critical (9.8)")
     world.edit("kubernetes", critical)
-    [reason] = world.check()[0]
+    [reason] = new_red(world)
     assert "CVE-2026-3865" in reason and "no CVE record" in reason
 
     def unrated(doc):
@@ -213,7 +245,7 @@ def test_an_advisory_without_a_cve_record_goes_by_the_rating_of_the_feed(world):
 
 def test_a_record_that_was_not_fetched_is_red(world):
     world.edit("records", lambda doc: doc.pop("CVE-2025-5187"))
-    [reason] = world.check()[0]
+    [reason] = new_red(world)
     assert reason.startswith("could not check") and "CVE-2025-5187" in reason
 
 
@@ -223,13 +255,12 @@ def test_a_record_that_was_not_fetched_is_red(world):
 def test_an_exploited_kernel_vulnerability_is_red_until_the_shipped_kernel_has_the_fix(world):
     # CVE-2026-53362 is fixed in 7.1.3 of the 7.1 line, and in every kernel from 7.2 on
     world.ship("kernel-core", "7.1.2-300.fc45")
-    red = world.check()[0]
-    [reason] = red
+    [reason] = new_red(world)
     for word in ("kernel 7.1.2", "CVE-2026-53362", "known to be exploited", "fixed in 7.1.3",
                  "https://www.cve.org/CVERecord?id=CVE-2026-53362"):
         assert word in reason
     world.ship("kernel-core", "7.1.3-300.fc45")
-    assert world.check()[0] == []
+    assert new_red(world) == []
 
 
 def test_an_exploited_kernel_vulnerability_with_an_unreadable_record_is_red(world):
@@ -237,7 +268,7 @@ def test_an_exploited_kernel_vulnerability_with_an_unreadable_record_is_red(worl
         doc["CVE-2026-53362"]["containers"]["cna"]["affected"] = [
             {"vendor": "n/a", "product": "n/a", "versions": [{"version": "n/a", "status": "affected"}]}]
     world.edit("records", change)
-    [reason] = world.check()[0]
+    [reason] = new_red(world)
     assert "CVE-2026-53362" in reason and "names no version" in reason
 
 
@@ -248,11 +279,11 @@ def test_fedora_rates_a_newer_kernel_urgent(world):
         for update in doc["updates"]:
             update["severity"] = "urgent"
     world.edit("bodhi-kernel", urgent)
-    [reason] = world.check()[0]     # not for 7.3.9 and older, which v2.7.6 has
+    [reason] = new_red(world)     # not for 7.3.9 and older, which v2.7.6 has
     assert "7.3.10-300.fc45" in reason and "urgent" in reason
     assert "https://bodhi.fedoraproject.org/updates/FEDORA-2026-90a71a0b18" in reason
     world.ship("kernel-core", "7.3.10-300.fc45")
-    assert world.check()[0] == []
+    assert new_red(world) == []
 
 
 # What cannot be checked
@@ -270,16 +301,15 @@ def test_a_feed_that_cannot_be_read_is_red_and_the_others_still_report(world, na
         path.unlink()
     else:
         path.write_text(content)
-    red, lines = world.check()
-    assert about(red, "could not check", what)
-    assert all(reason.startswith("could not check") for reason in red)
+    assert about(new_red(world), "could not check", what)
+    assert all(reason.startswith("could not check") for reason in new_red(world))
     other = "CVE-2026-133553" if name != "crun" else "CVE-2026-151720"
-    assert about(lines, other)
+    assert about(world.check()[0], other)
 
 
 def test_the_shipped_packages_cannot_be_read(world):
     world.edit("shipped", lambda doc: doc["packages"].pop("runc"))
-    [reason] = world.check()[0]
+    [reason] = new_red(world)
     assert reason.startswith("could not check") and "runc" in reason
     world.ship("runc", "unknown")
     assert len(about(world.check()[0], "could not check", "runc")) == 1
@@ -300,3 +330,109 @@ def test_text_of_the_feeds_cannot_notify_people_through_the_issue(world):
     world.edit("runc", change)
     red = world.check()[0]
     assert red and "@" not in "".join(red)
+
+
+# Acknowledgements
+
+
+VALID = {"advisory": "CVE-2026-151720", "reason": "CRI-O does not run runc here",
+         "decidedBy": "gpillon"}
+
+
+def as_yaml(**fields):
+    rows = ["%s: %s" % (key, value) for key, value in dict(VALID, **fields).items()
+            if value is not None]
+    return "acknowledgements:\n  - " + "\n    ".join(rows) + "\n"
+
+
+@pytest.mark.parametrize("identifier", ["CVE-2026-151720", "GHSA-xvf6-j2xc-68w3"])
+def test_an_acknowledged_advisory_is_listed_with_its_reason_and_not_red(world, identifier):
+    world.acknowledge(as_yaml(advisory=identifier))
+    red, lines = world.check()
+    assert about(red, "CVE-2026-151720") == []
+    assert len(about(red, "CVE-2026-133553")) == 1      # the other one still is
+    [line] = about(lines, "CVE-2026-151720")
+    for word in ("runc 1.5.3", "high", "fixed in 1.5.4", "CRI-O does not run runc here", "gpillon"):
+        assert word in line
+
+
+def test_an_update_of_fedora_is_acknowledged_by_its_alias(world):
+    world.edit("bodhi-kernel", lambda doc: [update.update(severity="urgent")
+                                            for update in doc["updates"]])
+    world.acknowledge(as_yaml(advisory="FEDORA-2026-90a71a0b18"))
+    red, lines = world.check()
+    assert about(red, "FEDORA-") == []
+    assert len(about(lines, "FEDORA-2026-90a71a0b18", "urgent", "Acknowledged by gpillon")) == 1
+
+
+def test_a_red_advisory_says_how_to_acknowledge_it(world):
+    [reason] = about(world.check()[0], "CVE-2026-151720")
+    assert ACKNOWLEDGEMENTS in reason and "advisory: CVE-2026-151720, reason:" in reason
+
+
+def test_an_acknowledgement_that_matches_nothing_is_reported_as_stale(world):
+    world.acknowledge(as_yaml())
+    assert about(world.check()[1], "stale") == []
+    world.ship("runc", "1.5.4-1.fc45")
+    red, lines = world.check()
+    assert len(about(red, "CVE-2026-133553")) == len(red) == 1
+    [line] = about(lines, "stale")
+    assert "CVE-2026-151720" in line and "v2.7.6" in line and ACKNOWLEDGEMENTS in line
+
+
+def test_no_acknowledgement_is_called_stale_when_a_feed_was_not_read(world):
+    world.acknowledge(as_yaml())
+    (world.path / "advisories-runc.json").unlink()
+    red, lines = world.check()
+    assert about(red, "could not check runc")
+    assert about(red + lines, "stale") == []
+
+
+def test_acknowledgements_that_cannot_be_read_are_red_and_none_counts(world):
+    world.acknowledge(as_yaml() + as_yaml(reason=None).split("\n", 1)[1])
+    red, _ = world.check()
+    [reason] = about(red, "could not check the acknowledgements")
+    assert "acknowledgement 2: no reason" in reason
+    assert len(about(red, "CVE-2026-151720")) == 1
+
+
+def check_file(world, text):
+    world.acknowledge(text)
+    return run("acknowledgements", "--repo", world.repo)
+
+
+@pytest.mark.parametrize("text", [
+    "acknowledgements: []\n", as_yaml(), as_yaml(decidedBy='"#290"'),
+    as_yaml(advisory="GHSA-xvf6-j2xc-68w3"), as_yaml(advisory="FEDORA-2026-90a71a0b18"),
+])
+def test_valid_acknowledgements(world, text):
+    proc = check_file(world, text)
+    assert proc.returncode == 0, proc.stderr
+    assert ("CRI-O does not run runc here" in proc.stdout) is ("reason" in text)
+
+
+@pytest.mark.parametrize("text, message", [
+    (as_yaml(reason=None), "no reason"),
+    (as_yaml(reason='" "'), "no reason"),
+    (as_yaml(decidedBy=None), "no decidedBy"),
+    (as_yaml(decidedBy="#290"), "no decidedBy"),        # a comment, for YAML
+    (as_yaml(advisory=None), "no advisory"),
+    (as_yaml(advisory="CVE-2026"), "CVE-2026"),
+    (as_yaml(advisory="runc"), "runc"),
+    (as_yaml(expires="2027-02-01"), "unknown field expires"),
+    ("acknowledgements:\n  - CVE-2026-151720\n", "mapping"),
+    ("acknowledgements:\n", "not a list"),
+    ("", "not a list"),
+    ("acknowledgements: [\n", "cannot read"),
+])
+def test_an_acknowledgement_that_is_not_complete_is_refused_and_says_why(world, text, message):
+    proc = check_file(world, text)
+    assert proc.returncode == 1 and proc.stdout == ""
+    assert "acknowledgements.yaml" in proc.stderr and message in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
+def test_the_acknowledgements_of_the_repository_are_valid():
+    assert os.path.exists(os.path.join(REPO, ACKNOWLEDGEMENTS))
+    proc = run("acknowledgements")
+    assert proc.returncode == 0, proc.stderr
