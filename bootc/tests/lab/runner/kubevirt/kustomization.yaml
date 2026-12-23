@@ -1,0 +1,16 @@
+# The lab's namespace and what the launcher needs in it:
+#   kubectl apply -k bootc/tests/lab/runner/kubevirt
+# ARC comes after it, with arc-runners.yaml (docs/lab-runner.md, "On
+# Kubernetes").
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: k4all-lab
+resources:
+  - namespace.yaml
+  - rbac.yaml
+  - networkpolicy.yaml
+configMapGenerator:
+  - name: k4all-lab-launcher
+    files: [launcher.sh, vm.yaml]
+generatorOptions:
+  disableNameSuffixHash: true       # arc-runners.yaml names it

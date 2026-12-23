@@ -1,0 +1,32 @@
+# The lab's scale set through Argo CD (docs/lab-runner.md, "On Kubernetes").
+# Before it: the namespace and the launcher (kubectl apply -k), the template,
+# the Secret of ARC's GitHub App, and argocd-controller.yaml, synced.
+#
+# No "automated": whoever can push to this repository could else run a pod
+# next to the App's Secret. An administrator of the cluster reads the
+# difference and syncs. Argo CD leaves alone what ARC makes itself (the
+# listener, the runners).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: k4all-lab-runners
+  namespace: argocd
+spec:
+  project: default
+  sources:
+    - repoURL: ghcr.io/actions/actions-runner-controller-charts  # OCI, without oci://
+      chart: gha-runner-scale-set
+      targetRevision: 0.15.1
+      helm:
+        releaseName: k4all-lab
+        valueFiles:
+          - $values/bootc/tests/lab/runner/kubevirt/arc-runners.yaml
+    - repoURL: https://github.com/gpillon/k4all
+      targetRevision: main
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: k4all-lab
+  syncPolicy:
+    syncOptions:
+      - ServerSideApply=true

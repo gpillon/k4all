@@ -1,0 +1,72 @@
+# The VM that becomes the template, and its disk. build-template.sh fills in
+# the @NAMES@ and creates both; do not apply this file yourself. Its size is
+# the size of the jobs' VMs (vm.yaml): install.sh checks it.
+apiVersion: cdi.kubevirt.io/v1beta1
+kind: DataVolume
+metadata:
+  name: "@VM@"
+  labels:
+    app.kubernetes.io/name: k4all-lab-template
+spec:
+  source:
+    http:
+      url: https://cloud-images.ubuntu.com/releases/noble/release/ubuntu-24.04-server-cloudimg-amd64.img
+      checksum: "sha256:@SHA256@"
+  storage:
+    storageClassName: topolvm-provisioner
+    accessModes: [ReadWriteOnce]
+    volumeMode: Block
+    resources:
+      requests:
+        storage: 400Gi
+---
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: "@VM@"
+  labels:
+    app.kubernetes.io/name: k4all-lab-template
+spec:
+  runStrategy: Once
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: k4all-lab-runner    # networkpolicy.yaml selects it
+    spec:
+      terminationGracePeriodSeconds: 0
+      evictionStrategy: None
+      domain:
+        cpu:
+          model: host-passthrough
+          cores: 12
+        memory:
+          guest: 48Gi
+        devices:
+          autoattachGraphicsDevice: false
+          logSerialConsole: true            # build-template.sh reads the result there
+          rng: {}
+          disks:
+            - name: root
+              disk: {bus: virtio}
+              bootOrder: 1
+            - name: cloudinit
+              disk: {bus: virtio}
+          interfaces:
+            - name: default
+              masquerade: {}
+              macAddress: "02:6b:34:6c:61:62"
+      networks:
+        - name: default
+          pod: {}
+      dnsPolicy: None
+      dnsConfig:
+        nameservers: [1.1.1.1, 8.8.8.8]
+        searches: [k4all-lab.invalid]
+      volumes:
+        - name: root
+          dataVolume:
+            name: "@VM@"
+        - name: cloudinit
+          cloudInitNoCloud:
+            secretRef:
+              name: "@VM@"

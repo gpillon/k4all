@@ -1,0 +1,23 @@
+# ARC's controller through Argo CD (docs/lab-runner.md, "On Kubernetes").
+# Sync it before argocd-runners.yaml: it brings the CRDs.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: k4all-lab-arc
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: ghcr.io/actions/actions-runner-controller-charts    # OCI, without oci://
+    chart: gha-runner-scale-set-controller
+    targetRevision: 0.15.1
+    helm:
+      releaseName: arc
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: k4all-lab-arc
+  # No "automated": see argocd-runners.yaml.
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true    # the CRDs are too large for a client-side apply

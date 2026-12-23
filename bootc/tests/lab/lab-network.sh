@@ -16,7 +16,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=network.env
 . "$HERE/network.env"
-RUN=/run/k4all-lab-network
+RUN="${LAB_RUN:-/run/k4all-lab-network}"
 CHAIN=K4ALL-LAB
 PRIVATE=(10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10)
 
@@ -51,6 +51,12 @@ sys.exit(any(ipaddress.ip_network(x, strict=False).subnet_of(ours) for x in foun
     }
 }
 
+uplink_mtu() {
+    local dev
+    dev=$(ip -j route get 1.1.1.1 | jq -r '.[0].dev')
+    ip -j link show dev "$dev" | jq '.[0].mtu'
+}
+
 down() {
     local name rest
     if [ -f "$RUN/dnsmasq.pid" ]; then kill "$(cat "$RUN/dnsmasq.pid")" 2>/dev/null || true; fi
@@ -67,7 +73,7 @@ down() {
 }
 
 up() {
-    local owner="${OWNER:-${SUDO_USER:-root}}" name mac ip net hosts=()
+    local owner="${OWNER:-${SUDO_USER:-root}}" name mac ip net side mss hosts=()
     down
     check_overlap
     mkdir -p "$RUN"
@@ -84,6 +90,13 @@ up() {
     iptables -N "$CHAIN"
     # Between the nodes, when bridged traffic passes iptables at all.
     iptables -A "$CHAIN" -i "$LAB_BRIDGE" -o "$LAB_BRIDGE" -j ACCEPT
+    # The lab may carry less than the 1500 of the bridge (a VM on a pod network,
+    # a VPN). Both ends of a connection then have to know.
+    mss=$(( $(uplink_mtu) - 40 ))
+    for side in -i -o; do
+        iptables -A "$CHAIN" "$side" "$LAB_BRIDGE" -p tcp --tcp-flags SYN,RST SYN \
+            -j TCPMSS --set-mss "$mss"
+    done
     for net in "${PRIVATE[@]}"; do
         iptables -A "$CHAIN" -i "$LAB_BRIDGE" -d "$net" -j DROP
     done

@@ -56,6 +56,8 @@
 # Tunables (env vars):
 #   DISK_SIZE       (default: 60G)
 #   MEM_MB          (default: 8192)
+#   DISK_CACHE      (default: QEMU's) the cache mode of the VM's disk. unsafe
+#                   ignores its flushes: faster, for a disk nobody keeps.
 #   SMP             (default: 4)
 #   SSH_PORT        (default: 2222)
 #   HTTP_PORT       (default: random 8000-8999 — only used with KS_FILE)
@@ -377,7 +379,7 @@ NIC="virtio-net-pci,netdev=net0${NET_MAC:+,mac=${NET_MAC}}"
 $QEMU_BIN \
     -name k4all-install -machine q35 $KVM_ARGS \
     -m "$MEM_MB" -smp "$SMP" \
-    -drive file="$DISK",if=none,format=qcow2,id=disk0 \
+    -drive file="$DISK",if=none,format=qcow2,id=disk0${DISK_CACHE:+,cache=${DISK_CACHE}} \
     -device virtio-blk-pci,drive=disk0,bootindex=1 \
     -cdrom "$QEMU_ISO" \
     -kernel "$VMLINUZ" -initrd "$INITRD" -append "$APPEND" \
@@ -453,7 +455,7 @@ info "Serial log: $BOOT_LOG"
 $QEMU_BIN \
     -name k4all-boot -machine q35 $KVM_ARGS \
     -m "$MEM_MB" -smp "$SMP" \
-    -drive file="$DISK",if=none,format=qcow2,id=disk0 \
+    -drive file="$DISK",if=none,format=qcow2,id=disk0${DISK_CACHE:+,cache=${DISK_CACHE}} \
     -device virtio-blk-pci,drive=disk0,bootindex=1 \
     "${BOOT_NET_ARGS[@]}" -device "$NIC" \
     -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-pci,rng=rng0 \

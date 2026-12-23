@@ -5,6 +5,10 @@ runners can hold. They run on a **lab runner**: one VM in your lab, which
 takes jobs of this repository. The k4all nodes are VMs inside that VM.
 Whichever lab is on takes the next job.
 
+There are two ways to lend one: a plain VM, which most of this page is about,
+or a Kubernetes cluster with KubeVirt, which makes a new VM for each job: see
+[On Kubernetes](#on-kubernetes).
+
 This page is for lab owners. The recipe is in
 [`bootc/tests/lab/runner`](../bootc/tests/lab/runner).
 
@@ -113,6 +117,148 @@ with GitHub. It is the only line to change; then make a new template.
 
 A lab owner who does not administer the repository cannot use `ephemeral`
 without a token from a maintainer for every job.
+
+The third value, `jit`, is for a lab [on Kubernetes](#on-kubernetes) only.
+
+## On Kubernetes
+
+For a cluster with KubeVirt, TopoLVM snapshots and nested virtualization.
+GitHub's Actions Runner Controller (ARC) registers a runner for each job. Its
+pod is only a [launcher](../bootc/tests/lab/runner/kubevirt/launcher.sh): it
+makes a disk from the template's snapshot and a VM on it, hands the VM the
+config for this one job, waits until the VM is off, and deletes both. Between
+jobs nothing runs but ARC. The recipe inside the VM is the same as above.
+
+**Only an administrator of the repository can lend a lab this way.** ARC keeps
+a GitHub credential on the cluster that may *administer* the repository. It
+cannot push or publish itself, but whoever steals it can add a deploy key or a
+collaborator, change the rulesets, or delete the repository. So:
+
+- it is a GitHub App of its own, installed on this repository only. Never use
+  the App of the release automation;
+- keep nothing else of value on the cluster, and give nobody else access to
+  it. A job is behind a VM, but one that breaks out of it reaches everything;
+- never give the credential to another lab owner. Without it, lend a plain VM
+  with `persistent`.
+
+### Set up the cluster
+
+You need `kubectl` as an administrator of the cluster, `helm`, and a checkout
+of this repository. The VMs are for `lab-3node`: 12 vCPU, 48 GiB and a thin
+disk of 400 GiB. For another size or storage class, change both
+[`vm.yaml`](../bootc/tests/lab/runner/kubevirt/vm.yaml) and
+[`template-vm.yaml`](../bootc/tests/lab/runner/kubevirt/template-vm.yaml).
+
+```bash
+cd bootc/tests/lab/runner
+kubectl apply -k kubevirt
+
+cp settings.env.example ~/settings.env
+editor ~/settings.env         # LAB_REGISTRATION=jit
+kubevirt/build-template.sh ~/settings.env
+rm ~/settings.env
+```
+
+`LAB_WORDS` can stay empty here: the VMs see no name and no address of your
+lab. `build-template.sh` takes about 10 minutes: a VM installs Ubuntu and the
+recipe, then its disk becomes the VolumeSnapshot `k4all-lab-template`.
+
+### Set up ARC
+
+1. Create the App: your account's Settings > Developer settings > GitHub Apps
+   > New GitHub App. No webhook. One repository permission, **Administration:
+   read and write** (GitHub adds *Metadata: read-only*). "Only on this
+   account". Install it on `gpillon/k4all` only. Note the App ID and, from the
+   address of the installation's page, the installation ID. Generate a private
+   key.
+2. Put the key on the cluster, then delete the downloaded file:
+
+   ```bash
+   kubectl -n k4all-lab create secret generic k4all-lab-arc-app \
+     --from-literal=github_app_id=APP_ID \
+     --from-literal=github_app_installation_id=INSTALLATION_ID \
+     --from-file=github_app_private_key=KEY.pem
+   ```
+3. Install ARC with Argo CD or with `helm`, see below. Look at
+   [`arc-runners.yaml`](../bootc/tests/lab/runner/kubevirt/arc-runners.yaml)
+   before: a later change of the labels does not reach GitHub, you would have
+   to delete the scale set and install it again.
+
+**With Argo CD** (k4all can install it). Two Applications,
+[`argocd-controller.yaml`](../bootc/tests/lab/runner/kubevirt/argocd-controller.yaml)
+and [`argocd-runners.yaml`](../bootc/tests/lab/runner/kubevirt/argocd-runners.yaml):
+
+```bash
+kubectl apply -f kubevirt/argocd-controller.yaml
+# Argo CD: Sync k4all-lab-arc, wait until it is Synced and Healthy
+kubectl apply -f kubevirt/argocd-runners.yaml
+# Argo CD: Sync k4all-lab-runners
+```
+
+- The order matters: the first brings the CRDs of the second. To remove ARC,
+  go the other way, and wait until the scale set is gone: its finalizers need
+  the controller.
+- Nothing syncs by itself, on purpose: the scale set's values come from
+  `arc-runners.yaml` on `main`, and a push to the repository must not start
+  something next to the App's key. Look at the difference, then sync.
+  A sync takes what is on `main` at that moment: refresh first.
+- The Secret, the namespace `k4all-lab` and the launcher are not in Argo CD.
+  After a change of `launcher.sh` or `vm.yaml`, run `kubectl apply -k` again.
+
+**With helm**, for a cluster without Argo CD:
+
+```bash
+CHARTS=oci://ghcr.io/actions/actions-runner-controller-charts
+helm install arc $CHARTS/gha-runner-scale-set-controller --version 0.15.1 \
+  --namespace k4all-lab-arc --create-namespace
+helm install k4all-lab $CHARTS/gha-runner-scale-set --version 0.15.1 \
+  --namespace k4all-lab -f kubevirt/arc-runners.yaml
+```
+
+A pod with `listener` in its name now runs in `k4all-lab-arc`: the lab is on.
+
+### Keep it going
+
+- **Build the template again at least every 55 days**, and when the recipe
+  changes: run `build-template.sh` again. ARC turns off the runner's own
+  updates, and GitHub refuses a runner 63 days after a newer version is out.
+  The launcher's log warns from day 55.
+- **Pause the lab** before you rebuild the template or upgrade the node, and
+  wait for a running job: a VM cannot move to another node. With Argo CD:
+
+  ```bash
+  kubectl -n argocd patch application k4all-lab-runners --type json -p \
+    '[{"op": "add", "path": "/spec/sources/0/helm/valuesObject", "value": {"maxRunners": 0}}]'
+  ```
+
+  and sync. To turn it on again, apply `argocd-runners.yaml` and sync. With
+  helm:
+
+  ```bash
+  helm upgrade k4all-lab $CHARTS/gha-runner-scale-set --version 0.15.1 \
+    --namespace k4all-lab -f kubevirt/arc-runners.yaml --set-json maxRunners=0
+  ```
+
+  The same command without `--set-json` turns it on again.
+- **One job at a time.** The next one waits.
+- **Watch it in Hangar**: the job's VM and its console are in the folder
+  `k4all-lab`, empty between jobs. If you stop the VM there, the job is lost
+  and the launcher cleans up; nothing starts the VM again.
+- **A lab that is broken looks like no lab** on GitHub when its VM does not
+  start. While the job waits, look at the launcher and at the VM's console:
+
+  ```bash
+  kubectl -n k4all-lab logs -l actions-ephemeral-runner=True
+  kubectl -n k4all-lab logs -l app.kubernetes.io/name=k4all-lab-runner -c guest-console-log
+  ```
+- **If the launcher's pod is killed** during a job, its VM and disk go away and
+  the job is lost. ARC may start one or two VMs that find no job. They
+  switch themselves off. GitHub shows the lost job as running for a while:
+  cancel the run and start it again.
+- **The network**: [`networkpolicy.yaml`](../bootc/tests/lab/runner/kubevirt/networkpolicy.yaml)
+  lets the VMs reach the internet and no private address. The network plugin
+  must enforce NetworkPolicies. If your router sends its public address back
+  inside, add that address to the list.
 
 ## What is redacted
 

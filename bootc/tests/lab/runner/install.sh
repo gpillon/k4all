@@ -42,6 +42,14 @@ install -m 0640 -o root -g runner "$SETTINGS" /etc/k4all-lab/settings.env
 install -d -m 0755 -o runner -g runner /var/lib/k4all-lab "$RUNNER_DIR"
 install -m 0755 "$HERE"/{register,run-one-job,job-started,job-completed,end-machine}.sh "$LIB/"
 
+if grep -qE "^LAB_REGISTRATION=[\"']?jit" /etc/k4all-lab/settings.env; then
+    echo "== the disk with the one-job config"
+    # KubeVirt makes it from ARC's Secret (kubevirt/vm.yaml). nofail: the
+    # template itself has no such disk.
+    sed -i '/^LABEL=k4all-jit /d' /etc/fstab
+    echo "LABEL=k4all-jit /run/k4all-lab-jit iso9660 ro,nofail,overriderockperm,uid=$(id -u runner),mode=0400,dmode=0500 0 0" >>/etc/fstab
+fi
+
 echo "== GitHub's runner"
 ASSET=$(curl -fsSL --retry 5 https://api.github.com/repos/actions/runner/releases/latest \
     | jq -r '.assets[] | select(.name | test("^actions-runner-linux-x64-[0-9.]+\\.tar\\.gz$"))
@@ -70,6 +78,7 @@ After=network-online.target
 User=runner
 ExecStart=$LIB/run-one-job.sh
 ExecStopPost=+/usr/bin/systemctl --no-block poweroff
+StandardOutput=journal+console
 
 [Install]
 WantedBy=multi-user.target
@@ -77,7 +86,7 @@ UNIT
 systemctl daemon-reload
 systemctl enable k4all-lab-runner.service       # not started: this VM becomes the template
 
-if grep -q '^LAB_REGISTRATION=persistent' /etc/k4all-lab/settings.env; then
+if grep -qE "^LAB_REGISTRATION=[\"']?persistent" /etc/k4all-lab/settings.env; then
     echo "== registration, kept in the template"
     "$LIB/register.sh"
 fi

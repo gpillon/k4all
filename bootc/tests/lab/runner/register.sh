@@ -13,11 +13,14 @@ RUNNER_DIR="${RUNNER_DIR:-/opt/actions-runner}"
 RUNNER_USER="${RUNNER_USER:-runner}"
 LAB_REPO_URL="${LAB_REPO_URL:-https://github.com/gpillon/k4all}"
 
-needs_token() { [ ! -e "$RUNNER_DIR/.runner" ] && [ ! -e "$LAB_STATE/used" ]; }
-if [ "${1:-}" = --needs-token ]; then needs_token; exit; fi
-needs_token || { echo "this VM is registered, or was not reset since its last job" >&2; exit 1; }
-
 setting() { sed -n "s/^$1=//p" "$LAB_ETC/settings.env" | tail -1 | tr -d "\"' "; }
+needs_token() {
+    [ ! -e "$RUNNER_DIR/.runner" ] && [ ! -e "$LAB_STATE/used" ] \
+        && [ "$(setting LAB_REGISTRATION)" != jit ]     # ARC registers it
+}
+if [ "${1:-}" = --needs-token ]; then needs_token; exit; fi
+needs_token || { echo "this VM is registered, was not reset since its last job, or is in jit mode" >&2; exit 1; }
+
 SIZE=$(setting LAB_SIZE)
 MODE=()
 case "$(setting LAB_REGISTRATION)" in

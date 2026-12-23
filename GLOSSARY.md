@@ -312,5 +312,5 @@ A recorded "this does not matter for k4all" for a security advisory that affects
 _Avoid_: ignore, waiver, exception, suppression, dismissal
 
 **Lab runner**:
-A VM that a lab owner lends to the release automation: a self-hosted GitHub runner with the label `k4all-lab`, which runs k4all nodes as VMs inside it, takes one job and is then reset from its template. It holds no credential that can publish.
+A VM that a lab owner lends to the release automation: a self-hosted GitHub runner with the label `k4all-lab`, which runs k4all nodes as VMs inside it, takes one job and is then reset from its template, or made anew for each job on a Kubernetes lab. It holds no credential that can publish.
 _Avoid_: lab (the place it runs in), self-hosted runner, lab node (a node is a k4all node)

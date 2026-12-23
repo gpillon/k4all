@@ -33,7 +33,7 @@ SETTINGS = "/etc/k4all-lab/settings.env"
 # Keys whose value is public (the size is a runner label), and their values.
 PUBLIC = {
     "LAB_SIZE": ("lab-3node", "lab-2node"),
-    "LAB_REGISTRATION": ("ephemeral", "persistent"),
+    "LAB_REGISTRATION": ("ephemeral", "persistent", "jit"),
 }
 VLAN_KEY = "LAB_VLAN"
 MIN_LENGTH = 4

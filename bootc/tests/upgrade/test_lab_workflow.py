@@ -123,6 +123,29 @@ def test_every_nested_node_has_its_own_address():
         assert len("lab-" + name) <= 15     # the kernel's limit
 
 
+@pytest.mark.parametrize("mtu", [1500, 1280])
+def test_the_nested_nodes_send_and_ask_for_no_more_than_the_lab_carries(tmp_path, mtu):
+    # The VM of a Kubernetes lab is behind a tunnel. The nodes' bridge has 1500,
+    # and an answer that is too large for the lab never arrives.
+    for name, text in {
+            "ip": 'case "$*" in\n"-j route get "*) echo \'[{"dst":"1.1.1.1","dev":"up0"}]\' ;;\n'
+                  '"-j link show dev up0") echo \'[{"ifname":"up0","mtu":%d}]\' ;;\n'
+                  '-j*) echo "[]" ;;\nesac\n' % mtu,
+            "iptables": 'echo "$*" >>"%s/rules"\n' % tmp_path,
+            "sysctl": "", "dnsmasq": ""}.items():
+        script(tmp_path / name, text)
+    subprocess.run([os.path.join(LAB, "lab-network.sh"), "up"], check=True, timeout=20,
+                   env=dict(os.environ, LAB_RUN=str(tmp_path / "run"),
+                            PATH="%s:%s" % (tmp_path, os.environ["PATH"])))
+    rules = (tmp_path / "rules").read_text().splitlines()
+    clamps = [i for i, rule in enumerate(rules) if "TCPMSS" in rule]
+    accepts = [i for i, rule in enumerate(rules)
+               if rule.endswith("ACCEPT") and "-i k4alllab0 -o k4alllab0" not in rule]
+    assert [re.search(r"-([io]) k4alllab0 .*--set-mss (\d+)", rules[i]).groups()
+            for i in clamps] == [("i", str(mtu - 40)), ("o", str(mtu - 40))]
+    assert max(clamps) < min(accepts)
+
+
 # ---------------------------------------------------------------------------
 # The recipe
 # ---------------------------------------------------------------------------
@@ -142,13 +165,13 @@ def vm(tmp_path):
     return tmp_path
 
 
-def in_vm(vm, name, *args, mode="ephemeral", stdin="", **env):
+def in_vm(vm, name, *args, mode="ephemeral", stdin="", timeout=30, **env):
     (vm / "etc" / "settings.env").write_text(
         "LAB_SIZE=lab-2node\nLAB_REGISTRATION=%s\n" % mode)
     user = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
     return subprocess.run(
         [os.path.join(RECIPE, name), *args], input=stdin, capture_output=True, text=True,
-        timeout=30, check=False,
+        timeout=timeout, check=False,
         env=dict(os.environ, LAB_ETC=str(vm / "etc"), LAB_STATE=str(vm / "state"),
                  RUNNER_DIR=str(vm / "runner"), RUNNER_USER=user, POLL="0.1", **env))
 
@@ -186,6 +209,39 @@ def test_a_persistent_runner_stops_after_its_first_job(vm):
     assert (vm / "run.log").read_text() == "stopped\n"
 
 
+def test_a_jit_runner_reads_its_one_job_config_from_the_attached_disk(vm):
+    script(vm / "runner" / "run.sh",
+           'echo "$ACTIONS_RUNNER_INPUT_JITCONFIG|$*" >>"%s/run.log"\n' % vm)
+    (vm / "jit").mkdir()
+    env = {"mode": "jit", "LAB_JIT": str(vm / "jit")}
+    # nobody registers this VM: without its disk it only waits
+    assert in_vm(vm, "register.sh", "--needs-token", **env).returncode != 0
+    proc = in_vm(vm, "run-one-job.sh", JIT_TIMEOUT="1", **env)
+    assert proc.returncode != 0 and "no config" in proc.stderr      # and the VM goes off
+    assert not (vm / "run.log").exists()
+    (vm / "jit" / "jitToken").write_text("SjFU")
+    proc = in_vm(vm, "run-one-job.sh", **env)
+    assert proc.returncode == 0, proc.stderr
+    # in the environment, on no command line and in no log
+    assert (vm / "run.log").read_text() == "SjFU|\n"
+    assert "SjFU" not in proc.stdout + proc.stderr
+    assert in_vm(vm, "run-one-job.sh", **env).returncode != 0      # one job
+    assert (vm / "run.log").read_text() == "SjFU|\n"
+
+
+@pytest.mark.parametrize("job", [True, False])
+def test_a_jit_vm_that_gets_no_job_goes_off(vm, job):
+    # ARC starts it for a job that waits: a VM without one is broken (no
+    # network, a runner that is too old), and holds the lab's only place.
+    (vm / "jit").mkdir()
+    (vm / "jit" / "jitToken").write_text("SjFU")
+    script(vm / "runner" / "run.sh", "%s\nsleep 3\necho ran >>'%s/run.log'\n"
+           % ("GITHUB_EVENT_NAME=schedule '%s/job-started.sh'" % RECIPE if job else "", vm))
+    proc = in_vm(vm, "run-one-job.sh", mode="jit", LAB_JIT=str(vm / "jit"), IDLE_TIMEOUT="1")
+    assert (proc.returncode == 0) is job
+    assert (vm / "run.log").exists() is job
+
+
 def start_job(vm, event, off="exit 0"):
     """Starts a copy of the hook, next to a stand-in for end-machine.sh: the
     real one would switch off the machine that runs the tests."""
@@ -195,7 +251,7 @@ def start_job(vm, event, off="exit 0"):
     script(hooks / "end-machine.sh", 'echo off >>"%s/off.log"\n%s\n' % (vm, off))
     # as the runner starts it
     return subprocess.Popen(["bash", "-e", hooks / "job-started.sh"], stdout=subprocess.DEVNULL,
-                            env=dict(os.environ, GITHUB_EVENT_NAME=event), start_new_session=True)
+                            env=dict(os.environ, GITHUB_EVENT_NAME=event, LAB_STATE=str(vm / "state")), start_new_session=True)
 
 
 @pytest.mark.parametrize("event", ["workflow_dispatch", "schedule"])
