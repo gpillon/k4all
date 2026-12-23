@@ -3,22 +3,35 @@
 # runner's user). Waits until the VM is registered (register.sh), takes one
 # job and ends; the service then powers the VM off, and the lab resets it
 # from its template (reset-loop.sh). A VM that was not reset takes no job.
+#
+# In jit mode nobody registers the VM: its one-job config is on a disk that
+# the launcher attached (kubevirt/launcher.sh), mounted at LAB_JIT.
 set -euo pipefail
 LAB_ETC="${LAB_ETC:-/etc/k4all-lab}"
 LAB_STATE="${LAB_STATE:-/var/lib/k4all-lab}"
 RUNNER_DIR="${RUNNER_DIR:-/opt/actions-runner}"
+LAB_JIT="${LAB_JIT:-/run/k4all-lab-jit}"
+
+mode() { grep -qE "^LAB_REGISTRATION=[\"']?$1" "$LAB_ETC/settings.env"; }
 
 if [ -e "$LAB_STATE/used" ]; then
     echo "this VM was not reset from its template since it last ran: no job" >&2
     exit 1
 fi
-until [ -e "$RUNNER_DIR/.runner" ]; do sleep "${POLL:-2}"; done
+READY="$RUNNER_DIR/.runner"
+if mode jit; then READY="$LAB_JIT/jitToken"; fi
+until [ -e "$READY" ]; do sleep "${POLL:-2}"; done
 touch "$LAB_STATE/used"
 sync "$LAB_STATE/used"
 
 cd "$RUNNER_DIR"
-if ! grep -q '^LAB_REGISTRATION=persistent' "$LAB_ETC/settings.env"; then
-    exec ./run.sh       # --ephemeral: GitHub gives it one job and it ends
+if mode jit; then
+    # The runner takes it from the environment; no command line has it.
+    ACTIONS_RUNNER_INPUT_JITCONFIG=$(cat "$READY")
+    export ACTIONS_RUNNER_INPUT_JITCONFIG
+fi
+if ! mode persistent; then
+    exec ./run.sh       # --ephemeral or JIT: GitHub gives it one job and it ends
 fi
 # A persistent runner would go on with the next job. Stop it after the first,
 # once its worker has reported the result. GitHub can still hand it a job in

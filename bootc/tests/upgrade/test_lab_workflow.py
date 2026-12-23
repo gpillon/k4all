@@ -142,13 +142,13 @@ def vm(tmp_path):
     return tmp_path
 
 
-def in_vm(vm, name, *args, mode="ephemeral", stdin="", **env):
+def in_vm(vm, name, *args, mode="ephemeral", stdin="", timeout=30, **env):
     (vm / "etc" / "settings.env").write_text(
         "LAB_SIZE=lab-2node\nLAB_REGISTRATION=%s\n" % mode)
     user = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
     return subprocess.run(
         [os.path.join(RECIPE, name), *args], input=stdin, capture_output=True, text=True,
-        timeout=30, check=False,
+        timeout=timeout, check=False,
         env=dict(os.environ, LAB_ETC=str(vm / "etc"), LAB_STATE=str(vm / "state"),
                  RUNNER_DIR=str(vm / "runner"), RUNNER_USER=user, POLL="0.1", **env))
 
@@ -184,6 +184,26 @@ def test_a_persistent_runner_stops_after_its_first_job(vm):
     script(vm / "runner" / "run.sh", '"$RUNNER_DIR/bin/Runner.Listener"\n')
     assert in_vm(vm, "run-one-job.sh", mode="persistent").returncode == 0
     assert (vm / "run.log").read_text() == "stopped\n"
+
+
+def test_a_jit_runner_reads_its_one_job_config_from_the_attached_disk(vm):
+    script(vm / "runner" / "run.sh",
+           'echo "$ACTIONS_RUNNER_INPUT_JITCONFIG|$*" >>"%s/run.log"\n' % vm)
+    (vm / "jit").mkdir()
+    env = {"mode": "jit", "LAB_JIT": str(vm / "jit")}
+    # nobody registers this VM: without its disk it only waits
+    assert in_vm(vm, "register.sh", "--needs-token", **env).returncode != 0
+    with pytest.raises(subprocess.TimeoutExpired):
+        in_vm(vm, "run-one-job.sh", timeout=1, **env)
+    assert not (vm / "run.log").exists()
+    (vm / "jit" / "jitToken").write_text("SjFU")
+    proc = in_vm(vm, "run-one-job.sh", **env)
+    assert proc.returncode == 0, proc.stderr
+    # in the environment, on no command line and in no log
+    assert (vm / "run.log").read_text() == "SjFU|\n"
+    assert "SjFU" not in proc.stdout + proc.stderr
+    assert in_vm(vm, "run-one-job.sh", **env).returncode != 0      # one job
+    assert (vm / "run.log").read_text() == "SjFU|\n"
 
 
 def start_job(vm, event, off="exit 0"):
