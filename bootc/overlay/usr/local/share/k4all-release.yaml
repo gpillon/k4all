@@ -62,7 +62,7 @@ spec:
       # v1.39.6; none of its chart changes is a value k4all sets.
       version: "1.20.5"
       upgradePath:
-        - version: "1.19.10"
+        - version: "1.19.11"
       repo: "quay.io/cilium/charts/cilium"
       namespace: kube-system
       # Gateway API CRDs must exist before the Cilium operator starts,
@@ -418,11 +418,11 @@ spec:
     # before, and the same bundled ceph-csi-operator chart, 1.1.0.
     rook-ceph:
       type: helm
-      version: "1.21.3"
+      version: "1.21.4"
       repo: "https://charts.rook.io/release"
       chart: rook-ceph
       namespace: rook-ceph
-      image: "quay.io/ceph/ceph:v20.2.4"
+      image: "quay.io/ceph/ceph:v20.2.5"
       values:
         resources:
           requests:
@@ -625,7 +625,7 @@ spec:
     # locations.
     velero:
       type: helm
-      version: "12.2.5"
+      version: "12.2.6"
       repo: "https://vmware-tanzu.github.io/helm-charts"
       chart: velero
       namespace: velero
@@ -1412,7 +1412,7 @@ spec:
       # notifications controller keeps its namespaced Role.
       # 10.19.1 (k4all v2.7.2): Argo CD 3.6.3 fixes four high advisories,
       # one of them an unauthenticated request that crashes the API server.
-      version: "10.19.1"
+      version: "10.20.12"
       repo: "https://argoproj.github.io/argo-helm"
       chart: argo-cd
       namespace: argocd
