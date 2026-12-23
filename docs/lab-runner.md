@@ -178,18 +178,40 @@ its disk becomes the VolumeSnapshot `k4all-lab-template`.
      --from-literal=github_app_installation_id=INSTALLATION_ID \
      --from-file=github_app_private_key=KEY.pem
    ```
-3. Install ARC, the controller first. Look at
+3. Install ARC with Argo CD or with `helm`, see below. Look at
    [`arc-runners.yaml`](../bootc/tests/lab/runner/kubevirt/arc-runners.yaml)
    before: a later change of the labels does not reach GitHub, you would have
-   to uninstall the second chart and install it again.
+   to delete the scale set and install it again.
 
-   ```bash
-   CHARTS=oci://ghcr.io/actions/actions-runner-controller-charts
-   helm install arc $CHARTS/gha-runner-scale-set-controller --version 0.15.1 \
-     --namespace k4all-lab-arc --create-namespace
-   helm install k4all-lab $CHARTS/gha-runner-scale-set --version 0.15.1 \
-     --namespace k4all-lab -f kubevirt/arc-runners.yaml
-   ```
+**With Argo CD** (k4all can install it). Two Applications,
+[`argocd-controller.yaml`](../bootc/tests/lab/runner/kubevirt/argocd-controller.yaml)
+and [`argocd-runners.yaml`](../bootc/tests/lab/runner/kubevirt/argocd-runners.yaml):
+
+```bash
+kubectl apply -f kubevirt/argocd-controller.yaml
+# Argo CD: Sync k4all-lab-arc, wait until it is Synced and Healthy
+kubectl apply -f kubevirt/argocd-runners.yaml
+# Argo CD: Sync k4all-lab-runners
+```
+
+- The order matters: the first brings the CRDs of the second. To remove ARC,
+  go the other way, and wait until the scale set is gone: its finalizers need
+  the controller.
+- Nothing syncs by itself, on purpose: the scale set's values come from
+  `arc-runners.yaml` on `main`, and a push to the repository must not start
+  something next to the App's key. Look at the difference, then sync.
+- The Secret, the namespace `k4all-lab` and the launcher are not in Argo CD.
+  After a change of `launcher.sh` or `vm.yaml`, run `kubectl apply -k` again.
+
+**With helm**, for a cluster without Argo CD:
+
+```bash
+CHARTS=oci://ghcr.io/actions/actions-runner-controller-charts
+helm install arc $CHARTS/gha-runner-scale-set-controller --version 0.15.1 \
+  --namespace k4all-lab-arc --create-namespace
+helm install k4all-lab $CHARTS/gha-runner-scale-set --version 0.15.1 \
+  --namespace k4all-lab -f kubevirt/arc-runners.yaml
+```
 
 A pod with `listener` in its name now runs in `k4all-lab-arc`: the lab is on.
 
@@ -200,7 +222,15 @@ A pod with `listener` in its name now runs in `k4all-lab-arc`: the lab is on.
   updates, and GitHub refuses a runner 63 days after a newer version is out.
   The launcher's log warns from day 55.
 - **Pause the lab** before you rebuild the template or upgrade the node, and
-  wait for a running job: a VM cannot move to another node.
+  wait for a running job: a VM cannot move to another node. With Argo CD:
+
+  ```bash
+  kubectl -n argocd patch application k4all-lab-runners --type json -p \
+    '[{"op": "add", "path": "/spec/sources/0/helm/valuesObject", "value": {"maxRunners": 0}}]'
+  ```
+
+  and sync. To turn it on again, apply `argocd-runners.yaml` and sync. With
+  helm:
 
   ```bash
   helm upgrade k4all-lab $CHARTS/gha-runner-scale-set --version 0.15.1 \
@@ -209,6 +239,9 @@ A pod with `listener` in its name now runs in `k4all-lab-arc`: the lab is on.
 
   The same command without `--set-json` turns it on again.
 - **One job at a time.** The next one waits.
+- **Watch it in Hangar**: the job's VM and its console are in the folder
+  `k4all-lab`, empty between jobs. If you stop the VM there, the job is lost
+  and the launcher cleans up; nothing starts the VM again.
 - **A lab that is broken looks like no lab** on GitHub when its VM does not
   start. While the job waits, look at the launcher and at the VM's console:
 

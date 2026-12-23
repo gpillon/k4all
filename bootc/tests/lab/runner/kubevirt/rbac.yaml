@@ -14,8 +14,11 @@ metadata:
   name: k4all-lab-launcher
 rules:
   - apiGroups: [kubevirt.io]
-    resources: [virtualmachineinstances]
+    resources: [virtualmachines]
     verbs: [create, get, delete]
+  - apiGroups: [kubevirt.io]
+    resources: [virtualmachineinstances]
+    verbs: [get]
   - apiGroups: [""]
     resources: [persistentvolumeclaims]
     verbs: [create, get, delete]

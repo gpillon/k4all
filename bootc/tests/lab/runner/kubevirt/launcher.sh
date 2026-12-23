@@ -25,12 +25,13 @@ MAX_DAYS=55     # GitHub refuses a runner 63 days after a newer one is out
 VM="$POD_NAME-${POD_UID:0:5}"
 
 say() { echo "$(date -u +%FT%TZ) $*"; }
-k() { kubectl --request-timeout=20s "$@"; }
+# Not --request-timeout: with it kubectl does not find the cluster of its pod.
+k() { timeout 20 kubectl "$@"; }
 cleanup() {
     trap '' TERM INT
     [ -z "${SLEEP:-}" ] || kill "$SLEEP" 2>/dev/null
     for _ in 1 2 3; do
-        k delete vmi,pvc "$VM" --ignore-not-found --wait=false && return
+        k delete vm,pvc "$VM" --ignore-not-found --wait=false && return
         sleep 2
     done
     say "could not delete $VM: the cluster does it when this pod is gone"
@@ -54,20 +55,34 @@ fi
 START=$SECONDS
 RAN=
 LAST=
+UID1=
+ended() { # HOW
+    say "VM: $1, after $((SECONDS - START)) s"
+    [ -z "$RAN" ] || end 0
+    say "FAIL: the VM ended before it ran"
+    end 1
+}
 while true; do
-    # An API that does not answer says nothing about the VM.
-    if STATE=$(k get vmi "$VM" --ignore-not-found -o 'jsonpath=vm/{.status.phase}'); then
-        [ "$STATE" = "$LAST" ] || say "VM: ${STATE:-gone}, after $((SECONDS - START)) s"
-        LAST=$STATE
-        case "$STATE" in
-            vm/Running) [ -n "$RAN" ] || RAN=$SECONDS ;;
-            vm/Succeeded|vm/Failed|"")
-                [ -z "$RAN" ] || end 0
-                # Succeeded: it ran between two looks.
-                [ "$STATE" != vm/Succeeded ] || end 0
-                say "FAIL: the VM ended before it ran"
-                end 1 ;;
+    # The VirtualMachine is started once. A person can still stop it, or
+    # delete its machine, and KubeVirt then makes a second one: that is an end
+    # too. An API that does not answer says nothing about the VM.
+    if STRATEGY=$(k get vm "$VM" --ignore-not-found -o 'jsonpath={.spec.runStrategy}') \
+            && STATE=$(k get vmi "$VM" --ignore-not-found -o 'jsonpath={.metadata.uid}/{.status.phase}'); then
+        [ "$STRATEGY" = Once ] || ended "stopped or deleted by somebody"
+        PHASE=${STATE#*/}
+        if [ -n "$STATE" ]; then
+            UID1=${UID1:-${STATE%%/*}}
+            [ "${STATE%%/*}" = "$UID1" ] || ended "started again by somebody"
+        elif [ -n "$UID1" ]; then
+            ended gone
+        fi
+        case "$PHASE" in
+            Running) [ -n "$RAN" ] || RAN=$SECONDS ;;
+            Succeeded) RAN=${RAN:-$SECONDS}; ended "$PHASE" ;;  # maybe it ran between two looks
+            Failed) ended "$PHASE" ;;
         esac
+        [ "$PHASE" = "$LAST" ] || say "VM: $PHASE, after $((SECONDS - START)) s"
+        LAST=$PHASE
     fi
     if [ -z "$RAN" ] && [ $((SECONDS - START)) -ge "$START_TIMEOUT" ]; then
         say "FAIL: the VM does not run after $START_TIMEOUT s"

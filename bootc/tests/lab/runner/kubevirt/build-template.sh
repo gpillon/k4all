@@ -32,7 +32,7 @@ SHA256=$(curl -fsSL --retry 5 "$IMAGES/SHA256SUMS" \
 WORK=$(mktemp -d)
 cleanup() {
     rm -rf "$WORK"
-    k delete vmi,datavolume,secret "$VM" --ignore-not-found --wait=false >/dev/null || true
+    k delete vm,datavolume,secret "$VM" --ignore-not-found --wait=false >/dev/null || true
 }
 trap cleanup EXIT
 
@@ -63,8 +63,8 @@ say "building $VM"
 START=$SECONDS
 LAST=
 while true; do
-    STATE=$(k get vmi "$VM" -o 'jsonpath={.status.phase}') || STATE="no answer"
-    [ "$STATE" = "$LAST" ] || say "VM: $STATE, after $((SECONDS - START)) s"
+    STATE=$(k get vmi "$VM" --ignore-not-found -o 'jsonpath={.status.phase}') || STATE="no answer"
+    [ "$STATE" = "$LAST" ] || say "VM: ${STATE:-not there yet}, after $((SECONDS - START)) s"
     LAST=$STATE
     case "$STATE" in Succeeded|Failed) break ;; esac
     [ $((SECONDS - START)) -lt "$TIMEOUT" ] || { say "FAIL: not done after $TIMEOUT s"; exit 1; }
@@ -78,7 +78,7 @@ if ! grep -q 'k4all-lab-template: exit 0' "$WORK/console"; then
 fi
 
 # The disk must be free before the snapshot.
-k delete vmi "$VM" --wait
+k delete vm "$VM" --wait
 k delete volumesnapshot "$TEMPLATE" --ignore-not-found --wait
 k create -f - <<EOF
 apiVersion: snapshot.storage.k8s.io/v1

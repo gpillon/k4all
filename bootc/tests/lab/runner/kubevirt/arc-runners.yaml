@@ -5,6 +5,12 @@ githubConfigUrl: https://github.com/gpillon/k4all
 # The Secret with the key of ARC's own GitHub App. You create it.
 githubConfigSecret: k4all-lab-arc-app
 
+# The controller of the docs. The chart can look it up, but not when Argo CD
+# renders it.
+controllerServiceAccount:
+  namespace: k4all-lab-arc
+  name: arc-gha-rs-controller
+
 # Public: it is a part of the runner's name in every log.
 runnerScaleSetName: k4all-lab
 # What the workflows ask for in runs-on. For a VM of 32 GiB (vm.yaml), take

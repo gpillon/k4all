@@ -20,10 +20,13 @@ UID = "1f0c5a9e-0000-4000-8000-000000000001"
 VM = POD + "-1f0c5"
 
 # A cluster of one namespace: objects are files, and the VM's phases come one
-# by one from $C/phases ("gone": somebody deleted the VM, "down": the API does
-# not answer). The last one stays.
+# by one from $C/phases. Not phases: "gone" (the machine was deleted), "again"
+# (KubeVirt started a second one), "down" (the API does not answer), and
+# "vm-Halted" and "vm-gone" (somebody stopped or deleted the VirtualMachine).
+# The last one stays.
 KUBECTL = r"""#!/bin/bash
-while [[ "$1" == --* ]]; do shift; done
+# With --request-timeout the real one forgets that it runs in a pod.
+[[ "$*" != *--request-timeout* ]] || { echo "localhost:8080 was refused" >&2; exit 1; }
 echo "$*" >>"$C/calls"
 case "$1 $2" in
 "create -f")
@@ -33,15 +36,23 @@ case "$1 $2" in
 "get volumesnapshot")
     [ -e "$C/template" ] || { echo "not found" >&2; exit 1; }
     cat "$C/template" ;;
+"get vm")
+    case "$(head -1 "$C/phases")" in
+        down) sed -i 1d "$C/phases"; echo "etcdserver: request timed out" >&2; exit 1 ;;
+        vm-gone) ;;
+        vm-*) echo Halted ;;
+        *) echo Once ;;
+    esac ;;
 "get vmi")
     PHASE=$(head -1 "$C/phases")
     [ "$(wc -l <"$C/phases")" = 1 ] || sed -i 1d "$C/phases"
     case "$PHASE" in
         down) echo "etcdserver: request timed out" >&2; exit 1 ;;
         gone) ;;
-        *) echo "vm/$PHASE" ;;
+        again) echo "uid-2/Scheduling" ;;
+        *) echo "uid-1/$PHASE" ;;
     esac ;;
-"delete vmi,pvc")
+"delete vm,pvc")
     [ "$3" = "$(cat "$C/name")" ] && rm -f "$C/vm" "$C/disk" ;;
 *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
@@ -78,14 +89,14 @@ def created(cluster):
 
 
 def test_a_job_gets_a_vm_with_a_new_disk_and_nothing_of_it_stays(cluster):
-    proc = launch(cluster, "", "Pending", "Scheduled", "Running", "Running", "Succeeded")
+    proc = launch(cluster, "gone", "", "Pending", "Scheduled", "Running", "Running", "Succeeded")
     out, _ = proc.communicate(timeout=20)
     assert proc.returncode == 0, out
     assert left(cluster) == []
     assert "SjFU" not in out + (cluster / "created.yaml").read_text()
     made = created(cluster)
-    assert set(made) == {"PersistentVolumeClaim", "VirtualMachineInstance"}
-    disk, vm = made["PersistentVolumeClaim"], made["VirtualMachineInstance"]
+    assert set(made) == {"PersistentVolumeClaim", "VirtualMachine"}
+    disk, vm = made["PersistentVolumeClaim"], made["VirtualMachine"]["spec"]["template"]
     assert disk["spec"]["dataSource"] == {
         "apiGroup": "snapshot.storage.k8s.io", "kind": "VolumeSnapshot",
         "name": "k4all-lab-template"}
@@ -115,7 +126,7 @@ def wait_for(path):
 
 @pytest.mark.parametrize("phase", ["Scheduling", "Running", "down"])
 def test_a_cancelled_job_ends_the_vm_at_once(cluster, phase):
-    proc = launch(cluster, phase, POLL="60")
+    proc = launch(cluster, phase, phase, POLL="60")
     wait_for(cluster / "vm")
     time.sleep(0.3)
     proc.send_signal(signal.SIGTERM)            # ARC deletes the pod
@@ -125,7 +136,7 @@ def test_a_cancelled_job_ends_the_vm_at_once(cluster, phase):
 
 
 @pytest.mark.parametrize("phases", [["Failed"], ["Scheduled", "Failed"], ["Pending", "gone"],
-                                    ["Scheduling"]])
+                                    ["Scheduling"], ["gone"], ["Pending", "vm-gone"]])
 def test_a_vm_that_never_ran_is_a_failure(cluster, phases):
     # ARC may try again: no job can have reached it
     proc = launch(cluster, *phases, START_TIMEOUT="1")
@@ -134,10 +145,11 @@ def test_a_vm_that_never_ran_is_a_failure(cluster, phases):
     assert "FAIL" in out and left(cluster) == []
 
 
-@pytest.mark.parametrize("end", ["Succeeded", "Failed", "gone"])
+@pytest.mark.parametrize("end", ["Succeeded", "Failed", "gone", "again", "vm-Halted", "vm-gone"])
 def test_a_vm_that_ran_is_never_started_again(cluster, end):
     # A refused job switches the VM off, maybe before ARC knows that it had a
-    # job. Any other exit code makes ARC start this launcher again.
+    # job. Any other exit code makes ARC start this launcher again. And a
+    # person can stop the VM, or start it once more, in Hangar.
     proc = launch(cluster, "Scheduled", "Running", end)
     out, _ = proc.communicate(timeout=20)
     assert proc.returncode == 0, out
@@ -193,6 +205,11 @@ def only(name, kind):
     return doc
 
 
+def machine(name):
+    """What KubeVirt makes the VirtualMachineInstance from."""
+    return only(name, "VirtualMachine")["spec"]["template"]
+
+
 def only_values():
     [values] = manifests("arc-runners.yaml")
     return values
@@ -226,14 +243,15 @@ def test_arc_starts_the_launcher_of_this_folder():
 def test_the_launcher_may_read_no_secret():
     granted = {resource: set(rule["verbs"]) for rule in only("rbac.yaml", "Role")["rules"]
                for resource in rule["resources"]}
-    assert granted == {"virtualmachineinstances": {"create", "get", "delete"},
+    assert granted == {"virtualmachines": {"create", "get", "delete"},
+                       "virtualmachineinstances": {"get"},
                        "persistentvolumeclaims": {"create", "get", "delete"},
                        "volumesnapshots": {"get"}}
 
 
 @pytest.mark.parametrize("name", VMS)
 def test_the_vms_are_behind_the_network_policy_and_get_no_token(name):
-    vm = only(name, "VirtualMachineInstance")
+    vm = machine(name)
     selector = only("networkpolicy.yaml", "NetworkPolicy")["spec"]["podSelector"]["matchLabels"]
     assert selector.items() <= vm["metadata"]["labels"].items()
     kinds = {key for volume in vm["spec"]["volumes"] for key in volume} - {"name"}
@@ -260,8 +278,16 @@ def test_the_vms_reach_the_internet_only(address, open_):
     assert reached is open_
 
 
+@pytest.mark.parametrize("name", VMS)
+def test_hangar_shows_the_vms_and_nothing_restarts_them(name):
+    # Hangar lists VirtualMachines, and a namespace without one by its label
+    assert only(name, "VirtualMachine")["spec"]["runStrategy"] == "Once"
+    labels = only("namespace.yaml", "Namespace")["metadata"]["labels"]
+    assert labels["hangar.magesgate.com/folder"] == "true"
+
+
 def test_the_vm_of_a_job_fits_its_template():
-    job, template = (only(name, "VirtualMachineInstance")["spec"] for name in VMS)
+    job, template = (machine(name)["spec"] for name in VMS)
     for key in ("cpu", "memory"):
         assert job["domain"][key] == template["domain"][key]
     # Ubuntu ties its network settings to the first boot's MAC
@@ -273,7 +299,7 @@ def test_the_vm_of_a_job_fits_its_template():
 
 def test_the_vm_mounts_the_disk_that_the_launcher_attaches():
     [label] = [volume["secret"]["volumeLabel"]
-               for volume in only("vm.yaml", "VirtualMachineInstance")["spec"]["volumes"]
+               for volume in machine("vm.yaml")["spec"]["volumes"]
                if "secret" in volume]
     with open(os.path.join(RECIPE, "install.sh"), encoding="utf-8") as fh:
         [(mounted, where)] = re.findall(r'echo "LABEL=(\S+) (\S+) iso9660 ', fh.read())
@@ -320,9 +346,9 @@ def build(tmp_path, console="", phase="Succeeded", mode="jit", **env):
 def test_a_template_replaces_the_one_before_when_it_is_installed(tmp_path):
     proc, log = build(tmp_path, "...\nk4all-lab-template: exit 0\n", LAB_REF="v2.8.0")
     assert proc.returncode == 0, proc.stderr
-    assert log == ["secret", "create DataVolume", "create VirtualMachineInstance", "delete vmi",
+    assert log == ["secret", "create DataVolume", "create VirtualMachine", "delete vm",
                    "delete volumesnapshot", "create VolumeSnapshot",
-                   "wait volumesnapshot/k4all-lab-template", "delete vmi,datavolume,secret"]
+                   "wait volumesnapshot/k4all-lab-template", "delete vm,datavolume,secret"]
     userdata = (tmp_path / "userdata").read_text()
     assert "'v2.8.0'" in userdata
     subprocess.run(["bash", "-n", tmp_path / "userdata"], check=True)
@@ -337,9 +363,67 @@ def test_a_failed_build_leaves_the_template_as_it_was(tmp_path, console, phase, 
     proc, log = build(tmp_path, console, phase, **env)
     assert proc.returncode != 0 and "FAIL" in proc.stdout
     assert "delete volumesnapshot" not in log
-    assert log[-1] == "delete vmi,datavolume,secret"
+    assert log[-1] == "delete vm,datavolume,secret"
 
 
 def test_a_template_of_another_registration_mode_is_refused(tmp_path):
     proc, log = build(tmp_path, mode="persistent")
     assert proc.returncode != 0 and "LAB_REGISTRATION=jit" in proc.stderr and log == []
+
+
+# ---------------------------------------------------------------------------
+# ARC through Argo CD
+# ---------------------------------------------------------------------------
+CHARTS = "ghcr.io/actions/actions-runner-controller-charts"
+
+
+def applications():
+    [controller] = manifests("argocd-controller.yaml")
+    [runners] = manifests("argocd-runners.yaml")
+    return controller, runners
+
+
+def test_argo_cd_installs_the_two_charts_of_the_docs():
+    with open(os.path.join(REPO, "docs", "lab-runner.md"), encoding="utf-8") as fh:
+        docs = fh.read()
+    installs = re.findall(r"helm install (\S+) \$CHARTS/(\S+) --version (\S+) \\\n\s+--namespace (\S+)",
+                          docs)
+    assert "CHARTS=oci://%s\n" % CHARTS in docs and len(installs) == 2
+    controller, runners = applications()
+    for app, chart in ((controller, controller["spec"]["source"]),
+                       (runners, runners["spec"]["sources"][0])):
+        assert app["kind"] == "Application" and app["metadata"]["namespace"] == "argocd"
+        assert chart["repoURL"] == CHARTS
+        assert (chart["helm"]["releaseName"], chart["chart"], chart["targetRevision"],
+                app["spec"]["destination"]["namespace"]) in installs
+        # a push to the repository changes nothing on the lab's cluster alone
+        assert "automated" not in app["spec"]["syncPolicy"]
+        # ARC's CRDs do not fit in the annotation of a client-side apply
+        assert "ServerSideApply=true" in app["spec"]["syncPolicy"]["syncOptions"]
+
+
+def test_the_scale_set_has_one_file_of_values():
+    [chart, values] = applications()[1]["spec"]["sources"]
+    assert values == {"repoURL": "https://github.com/gpillon/k4all", "targetRevision": "main",
+                      "ref": "values"}
+    [path] = chart["helm"]["valueFiles"]
+    assert os.path.samefile(path.replace("$values", REPO),
+                            os.path.join(KUBEVIRT, "arc-runners.yaml"))
+    assert set(chart["helm"]) == {"releaseName", "valueFiles"}
+
+
+def test_the_scale_set_names_its_controller():
+    # Argo CD renders the chart without the cluster: it cannot look it up
+    controller = applications()[0]["spec"]
+    assert only_values()["controllerServiceAccount"] == {
+        "namespace": controller["destination"]["namespace"],
+        "name": controller["source"]["helm"]["releaseName"] + "-gha-rs-controller"}
+
+
+def test_the_app_secret_is_named_and_never_kept_here():
+    name = only_values()["githubConfigSecret"]
+    with open(os.path.join(REPO, "docs", "lab-runner.md"), encoding="utf-8") as fh:
+        assert "create secret generic %s " % name in fh.read()
+    kinds = {doc["kind"] for path in os.listdir(KUBEVIRT) if path.endswith(".yaml")
+             for doc in manifests(path) if doc and "kind" in doc}
+    assert "Secret" not in kinds and "Application" in kinds
