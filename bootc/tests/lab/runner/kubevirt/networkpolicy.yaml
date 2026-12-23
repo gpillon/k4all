@@ -1,0 +1,29 @@
+# The runner VMs reach the internet and nothing else: not the cluster's API,
+# not the node, no other pod and no private address. Nothing reaches them.
+# The policy needs a network plugin that enforces it (Cilium does).
+#
+# If the lab's router sends its public address back inside (port forwards),
+# add that address to the list.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: k4all-lab-runner
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: k4all-lab-runner
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 0.0.0.0/8
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 198.18.0.0/15
+              - 224.0.0.0/3

@@ -1,0 +1,80 @@
+# The VM of one job, and its disk. launcher.sh fills in the @NAMES@ and
+# creates both; do not apply this file yourself.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: "@VM@"
+  labels:
+    app.kubernetes.io/name: k4all-lab-runner
+  ownerReferences:
+    - apiVersion: v1
+      kind: Pod
+      name: "@POD_NAME@"
+      uid: "@POD_UID@"
+spec:
+  # Thin, from the snapshot of the template: no copy. Not smaller than the
+  # template's disk (template-vm.yaml).
+  dataSource:
+    apiGroup: snapshot.storage.k8s.io
+    kind: VolumeSnapshot
+    name: "@TEMPLATE@"
+  storageClassName: topolvm-provisioner
+  accessModes: [ReadWriteOnce]
+  volumeMode: Block
+  resources:
+    requests:
+      storage: 400Gi
+---
+apiVersion: kubevirt.io/v1
+kind: VirtualMachineInstance
+metadata:
+  name: "@VM@"
+  labels:
+    app.kubernetes.io/name: k4all-lab-runner    # networkpolicy.yaml selects it
+  ownerReferences:
+    - apiVersion: v1
+      kind: Pod
+      name: "@POD_NAME@"
+      uid: "@POD_UID@"
+spec:
+  terminationGracePeriodSeconds: 0      # nothing in it is worth saving
+  evictionStrategy: None                # it cannot move to another node
+  domain:
+    cpu:
+      model: host-passthrough           # nested virtualization
+      cores: 12
+    memory:
+      guest: 48Gi
+    devices:
+      autoattachGraphicsDevice: false
+      rng: {}
+      disks:
+        - name: root
+          disk: {bus: virtio}
+          bootOrder: 1
+        - name: jit
+          disk: {bus: virtio}
+      interfaces:
+        - name: default
+          masquerade: {}
+          # The template's (template-vm.yaml): Ubuntu ties its network
+          # settings to it. Each VM is alone behind its pod, so they never meet.
+          macAddress: "02:6b:34:6c:61:62"
+  networks:
+    - name: default
+      pod: {}
+  # Not the cluster's DNS: the VM cannot reach it, and its names would be
+  # redacted from the logs of the nested nodes, which have the same ones. The
+  # search domain is there because KubeVirt puts cluster.local in an empty list.
+  dnsPolicy: None
+  dnsConfig:
+    nameservers: [1.1.1.1, 8.8.8.8]
+    searches: [k4all-lab.invalid]
+  volumes:
+    - name: root
+      persistentVolumeClaim:
+        claimName: "@VM@"
+    - name: jit
+      secret:
+        secretName: "@POD_NAME@"        # ARC's, for this job only
+        volumeLabel: k4all-jit          # install.sh mounts it by this label

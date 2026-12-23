@@ -1,0 +1,36 @@
+# What the launcher may do. It reads no Secret. But whoever may create a VM in
+# a namespace can attach any Secret of that namespace to it, also the one with
+# ARC's GitHub App: the launcher runs only the code of this folder, and a job
+# never gets this account's token.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: k4all-lab-launcher
+automountServiceAccountToken: false     # arc-runners.yaml mounts it
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: k4all-lab-launcher
+rules:
+  - apiGroups: [kubevirt.io]
+    resources: [virtualmachineinstances]
+    verbs: [create, get, delete]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [create, get, delete]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshots]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: k4all-lab-launcher
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: k4all-lab-launcher
+subjects:
+  - kind: ServiceAccount
+    name: k4all-lab-launcher

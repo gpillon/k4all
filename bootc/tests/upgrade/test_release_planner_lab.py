@@ -41,7 +41,7 @@ def test_a_green_lab_run_passes(tmp_path):
     proc, output = report(tmp_path, [job(name="latest"), job()], PASSED)
     assert proc.returncode == 0, proc.stderr
     assert output == "outcome=passed\n"
-    assert "v2.7.6" in proc.stdout
+    assert "smoke of v2.7.6, 15 minutes" in proc.stdout
 
 
 def test_a_failed_test_names_its_failures(tmp_path):

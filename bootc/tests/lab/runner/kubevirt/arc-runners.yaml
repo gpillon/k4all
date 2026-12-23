@@ -1,0 +1,52 @@
+# Values of ARC's chart gha-runner-scale-set (docs/lab-runner.md, "On
+# Kubernetes"). Set them right before the first install: ARC does not send
+# later changes of the labels to GitHub.
+githubConfigUrl: https://github.com/gpillon/k4all
+# The Secret with the key of ARC's own GitHub App. You create it.
+githubConfigSecret: k4all-lab-arc-app
+
+# Public: it is a part of the runner's name in every log.
+runnerScaleSetName: k4all-lab
+# What the workflows ask for in runs-on. For a VM of 32 GiB (vm.yaml), take
+# lab-3node out.
+scaleSetLabels: [self-hosted, k4all-lab, lab-3node, lab-2node]
+
+# One VM at a time: the next job waits. 0 pauses the lab.
+minRunners: 0
+maxRunners: 1
+
+template:
+  spec:
+    serviceAccountName: k4all-lab-launcher
+    automountServiceAccountToken: true
+    restartPolicy: Never
+    terminationGracePeriodSeconds: 90
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65534
+      seccompProfile: {type: RuntimeDefault}
+    containers:
+      - name: runner        # ARC looks for this name
+        # bash, kubectl and jq
+        image: docker.io/alpine/k8s:1.36.7@sha256:43858221294d9744b8782bd5f7b11da782e9f635d3a7e07738800f8482a5a757
+        command: [/launcher/launcher.sh]
+        env:
+          - name: POD_NAME
+            valueFrom: {fieldRef: {fieldPath: metadata.name}}
+          - name: POD_UID
+            valueFrom: {fieldRef: {fieldPath: metadata.uid}}
+          - name: HOME
+            value: /tmp     # kubectl's cache
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities: {drop: [ALL]}
+        resources:
+          requests: {cpu: 20m, memory: 64Mi}
+          limits: {memory: 256Mi}
+        volumeMounts:
+          - {name: launcher, mountPath: /launcher, readOnly: true}
+    volumes:
+      - name: launcher
+        configMap:
+          name: k4all-lab-launcher
+          defaultMode: 0555
