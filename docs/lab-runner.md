@@ -250,6 +250,10 @@ A pod with `listener` in its name now runs in `k4all-lab-arc`: the lab is on.
   kubectl -n k4all-lab logs -l actions-ephemeral-runner=True
   kubectl -n k4all-lab logs -l app.kubernetes.io/name=k4all-lab-runner -c guest-console-log
   ```
+- **If the launcher's pod is killed** during a job, its VM and disk go away and
+  the job is lost. ARC may start one or two VMs that find no job. They
+  switch themselves off. GitHub shows the lost job as running for a while:
+  cancel the run and start it again.
 - **The network**: [`networkpolicy.yaml`](../bootc/tests/lab/runner/kubevirt/networkpolicy.yaml)
   lets the VMs reach the internet and no private address. The network plugin
   must enforce NetworkPolicies. If your router sends its public address back
