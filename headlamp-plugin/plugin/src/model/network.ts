@@ -200,7 +200,11 @@ export function inventoryFromNodeNetworkState(
     set('mtu', i.mtu);
     set('speedMbps', i.ethernet?.speed && i.ethernet.speed > 0 ? i.ethernet.speed : undefined);
     set('addresses', addresses);
-    set('dhcp', i.ipv4?.dhcp === true || i.ipv6?.dhcp === true ? true : undefined);
+    // As the operator does: a static IPv4 address stays static next to an automatic IPv6.
+    const dhcp = i.ipv4?.enabled
+      ? i.ipv4.dhcp === true
+      : addresses.length > 0 && (i.ipv6?.dhcp === true || i.ipv6?.autoconf === true);
+    set('dhcp', dhcp || undefined);
     set('controller', controller);
     set('ports', ports);
     set('bondMode', i.type === 'bond' ? i['link-aggregation']?.mode : undefined);

@@ -103,6 +103,20 @@ describe('inventory', () => {
       }
     });
 
+    it('does not say DHCP of a static address next to an automatic IPv6', () => {
+      const nns = nodeNetworkState();
+      const port = nns.status!.currentState!.interfaces!.find(i => i.type === 'ovs-interface')!;
+      port.ipv4!.dhcp = false;
+      port.ipv6 = {
+        enabled: true,
+        dhcp: true,
+        autoconf: true,
+        address: [{ ip: 'fe80::1', 'prefix-length': 64 }],
+      };
+      const inv = inventoryFromNodeNetworkState(nns, ['192.168.6.200']);
+      expect(inv.interfaces.find(i => i.type === 'ovs-interface')!.dhcp).toBeUndefined();
+    });
+
     it('shapes interfaces like the operator does', () => {
       const inv = inventoryFromNodeNetworkState(nodeNetworkState(), ['192.168.6.200']);
       const ens18 = inv.interfaces.find(i => i.name === 'ens18')!;

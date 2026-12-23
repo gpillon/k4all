@@ -433,6 +433,7 @@ export interface FirewallRuleObject {
 export interface NmstateIP {
   enabled?: boolean;
   dhcp?: boolean;
+  autoconf?: boolean;
   address?: { ip: string; 'prefix-length': number }[];
 }
 
