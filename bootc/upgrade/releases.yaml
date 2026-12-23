@@ -616,3 +616,39 @@ releases:
       hop straight here: the sync then also brings what v2.7.3 to v2.7.6 bring
       (see their notes). CRI-O 1.36, Fedora 45 and the other components are
       unchanged.
+
+  - version: v2.7.8
+    kind: patch
+    # A node patch (ADR-0012): v2.7.7's release manifest in a new image whose
+    # upgrade tool has one more check in PREFLIGHT, for the hops that start
+    # from here: no hop into v2.8.0 or later while the node finds keepalived,
+    # which k4all drops in v2.8.0. That is work before the reboot (ADR-0004),
+    # so every later release names v2.7.8 or a newer one in its minFrom.
+    # The hop into v2.7.8 is the one into v2.7.7, so minFrom stays v2.7.2's
+    # and v2.7.2 nodes may skip v2.7.3 to v2.7.7. Kubernetes is 1.36.8 since
+    # v2.7.7: the hop runs kubeadm from v2.7.2 to v2.7.6, and not from
+    # v2.7.7.
+    minFrom: v2.7.2
+    kubernetes: "1.36.8"
+    crio: "1.36"
+    fedora: 45
+    # The sync is for the nodes that skip v2.7.7: from v2.7.2 to v2.7.6 it
+    # brings what v2.7.3 to v2.7.7 bring. From v2.7.7 it changes nothing.
+    syncManifest: true
+    notes: >-
+      v2.7.7 with one more check in the upgrade tool, for the hop into
+      v2.8.0. From v2.8.0 k4all does not support keepalived: a cluster whose
+      API address keepalived holds (ha.type keepalived) moves it to kube-vip
+      first, as https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip
+      says. On a node of v2.7.8 a hop into v2.8.0 or a later release does
+      not start while the node finds keepalived: in the ClusterConfig, in
+      its own /etc/k4all-config.yaml, or as a unit that is enabled or
+      running. Nothing changes on the node, k4all-upgrade status and the
+      Node's upgrade-message say why, and the hop starts by itself once
+      keepalived is gone. A cluster with kube-vip or without HA sees no
+      difference. The release manifest is v2.7.7's: from v2.7.7 the sync
+      changes nothing, the hop runs no kubeadm, and each node reboots into
+      the new image. k4all-operator v0.7.5, Kubernetes 1.36.8, CRI-O 1.36,
+      Fedora 45 and every component are unchanged. Nodes on v2.7.2 to v2.7.6
+      may hop straight here: the hop then runs kubeadm, and the sync brings
+      what v2.7.3 to v2.7.7 bring (see their notes).

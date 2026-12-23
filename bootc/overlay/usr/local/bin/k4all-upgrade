@@ -174,6 +174,9 @@ KUBE_VIP_MANIFEST = "/etc/kubernetes/manifests/kube-vip.yaml"
 K4ALL_CONFIG_FILE = "/etc/k4all-config.yaml"
 K4ALL_RELEASE_FILE = "/etc/k4all-release.yaml"
 KUBE_VIP_IMAGE = "ghcr.io/kube-vip/kube-vip"
+# From this stream on k4all has no keepalived: see Upgrader._no_keepalived.
+KEEPALIVED_GONE_IN = (2, 8)
+KEEPALIVED_GUIDE = "https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip"
 SUPER_ADMIN_KUBECONFIG = "/etc/kubernetes/super-admin.conf"
 OPERATOR_NAMESPACE = "k4all-operator-system"
 OPERATOR_DEPLOYMENT = "k4all-operator-controller-manager"
@@ -3461,12 +3464,14 @@ class Upgrader:
         self._check_thin_pools()
         role = self._role()
         kc = self._kubeconfig()
+        nodes = []
+        if kc and role in ("bootstrap", "control"):
+            nodes = self._wait_cluster_ready(kc)
+        # After the API answered: a control plane reads the ClusterConfig.
+        self._no_keepalived(hop)
         if not kc:
             host.log("no kubeconfig on this node: skipping cluster checks")
             return
-        nodes = []
-        if role in ("bootstrap", "control"):
-            nodes = self._wait_cluster_ready(kc)
         # The order of the nodes and the drain from outside are "not yet",
         # not a HOLD: they pass once another node has moved or someone has
         # drained this one.
@@ -3540,6 +3545,75 @@ class Upgrader:
         # more, a VM above all, before anything changes.
         if kc == ADMIN_KUBECONFIG and self._single_node():
             self._warn_long_grace(kc, hop)
+
+    def _no_keepalived(self, hop):
+        """k4all has no keepalived from v2.8.0: a hop into v2.8.0 or a later
+        release does not start while this node finds keepalived. Not a HOLD:
+        it is read again at every try, and the hop starts by itself once the
+        API address is on kube-vip. Hops inside 2.7 are never stopped."""
+        if stream_of(hop["to"]) < KEEPALIVED_GONE_IN:
+            return
+        found = self.keepalived_found()
+        if found:
+            raise NotYet("keepalived is not supported from k4all v%d.%d.0, and "
+                         "this cluster still has it: %s. Move the API address "
+                         "to kube-vip first: %s"
+                         % (KEEPALIVED_GONE_IN[0], KEEPALIVED_GONE_IN[1],
+                            "; ".join(found), KEEPALIVED_GUIDE))
+
+    def keepalived_found(self):
+        """Where this node finds keepalived, as texts; none when nowhere.
+
+        No node can ask who answers for the API address. So "keepalived
+        holds it" is what k4all set up, in every place this node can read:
+
+        - spec.cluster.ha.type of the ClusterConfig, which is the bootstrap
+          node's /etc/k4all-config.yaml as the installer wrote it. Only a
+          node with admin.conf reads it: a kubelet.conf may not.
+        - the same key in this node's own /etc/k4all-config.yaml, which
+          setup-k8s-ph3.sh read when it set keepalived up here. A control
+          plane that joined can say none there, and a worker has no HA of
+          its own: that is why the ClusterConfig is read too.
+        - the keepalived unit of this node, enabled or active. k4all turns
+          it on only where that key said keepalived, and it shows a
+          keepalived that the settings no longer name.
+
+        /etc/keepalived/keepalived.conf says nothing: the package ships one
+        on every node. A worker that names keepalived nowhere cannot know;
+        the bootstrap node and the control planes, which go first, can."""
+        host, found = self.host, []
+        configs = []
+        if self._kubeconfig() == ADMIN_KUBECONFIG:
+            got = kubectl(host, ADMIN_KUBECONFIG, ["get", "clusterconfigs", "-o",
+                                                   "json", KUBECTL_TIMEOUT],
+                          check=False)
+            if got.returncode == 0:
+                try:
+                    items = json.loads(got.stdout).get("items") or []
+                except (ValueError, AttributeError):
+                    items = []
+                configs += [(item, "the ClusterConfig") for item in items[:1]]
+        if host.exists(K4ALL_CONFIG_FILE):
+            try:
+                configs.append((load_yaml_file(host, K4ALL_CONFIG_FILE),
+                                K4ALL_CONFIG_FILE))
+            except Exception:  # pylint: disable=broad-except
+                pass
+        for config, where in configs:
+            try:
+                ha_type = config["spec"]["cluster"]["ha"]["type"]
+            except (KeyError, TypeError):
+                continue
+            if ha_type == "keepalived":
+                found.append("ha.type is keepalived in %s" % where)
+        states = [word for word, verb in (("enabled", "is-enabled"),
+                                          ("active", "is-active"))
+                  if (host.run(["systemctl", verb, "keepalived"], check=False,
+                               timeout=30).stdout or "").strip() == word]
+        if states:
+            found.append("the keepalived unit is %s on this node"
+                         % " and ".join(states))
+        return found
 
     def _check_thin_pools(self):
         """df sees the filesystem only. On a thin LV its pool can be almost

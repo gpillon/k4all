@@ -170,6 +170,9 @@ class FakeHost(ku.Host):
         self.extra_nodes = []       # more Node objects for `get nodes`
         self.kubelet_running = True
         self.k4all_config = None    # the ClusterConfig CR, None: none listed
+        # what the keepalived unit is here, of "enabled" and "active"; k4all
+        # turns it on only where the installer was told ha.type keepalived
+        self.keepalived_unit = ()
         # admin.conf goes through the API VIP: with this set, the API answers
         # only once kube-vip.yaml has its settings
         self.vip_needs_kube_vip = False
@@ -342,6 +345,12 @@ class FakeHost(ku.Host):
         if cmd == "kubelet":
             return Proc("Kubernetes v%s\n" % self.booted["kubernetes"])
         if cmd == "systemctl":
+            if argv[1:] in (["is-enabled", "keepalived"], ["is-active", "keepalived"]):
+                word = argv[1][3:]
+                if word in self.keepalived_unit:
+                    return Proc(word + "\n")
+                return Proc("disabled\n" if word == "enabled" else "inactive\n",
+                            returncode=1 if word == "enabled" else 3)
             if argv[1] == "is-active":
                 return Proc("active\n" if self.node_is_ready else "failed\n")
             if argv[1] == "reboot":
@@ -618,6 +627,12 @@ class FakeHost(ku.Host):
             self.cluster_config = yaml.safe_load(cm["data"]["ClusterConfiguration"])
             return Proc()
         if args[:2] == ["get", "clusterconfigs"]:
+            if kubeconfig.endswith("/kubelet.conf"):
+                # no role gives a kubelet the ClusterConfig
+                return Proc(returncode=1, stderr='clusterconfigs.k4all.magesgate.'
+                            'com is forbidden: User "system:node:%s" cannot list '
+                            'resource "clusterconfigs" in API group "k4all.'
+                            'magesgate.com" at the cluster scope' % self.node_name())
             items = [self.k4all_config] if self.k4all_config else []
             return Proc(json.dumps({"items": items}))
         if args[:2] == ["get", "releasemanifest"]:
