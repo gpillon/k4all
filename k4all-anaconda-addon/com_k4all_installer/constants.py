@@ -121,7 +121,7 @@ DEFAULT_CLUSTER_CONFIG = {
 ANY_KEY = "*"
 
 # ClusterConfig fields a kickstart body may set that new installs leave
-# out: every field of the CRD (k4all-operator v0.7.4) but those of
+# out: every field of the CRD (k4all-operator v0.7.5) but those of
 # REFUSED_AT_INSTALL, so a kickstart sets at install what the ClusterConfig
 # accepts. tests/test_clusterconfig_crd.py compares them with the CRD. The
 # values give their type ([""]: a list of strings; [{...}]: a list of
