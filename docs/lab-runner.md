@@ -237,8 +237,11 @@ at the check of the size:
   `--set-json 'scaleSetLabels=["self-hosted","k4all-lab","lab-2node"]'` to
   every install and upgrade.
 
-The VM's 48 GiB are not all the node needs: leave about 20 GiB for the cluster
-itself. Three nodes at once are also the heaviest load for its disk.
+The cluster needs memory of its own next to the VM. Measured on a node with 78
+GiB, 20 threads and one rotating volume, which used 7 GiB without a job: while
+three nodes were installed, at least 26 GiB stayed free, etcd waited 34 ms for
+a flush on average (1 ms when idle, 36 ms with two nodes), and it kept its
+leader.
 
 ARC does not send a later change of the labels to GitHub. While no job runs,
 delete the scale set and install it again:
