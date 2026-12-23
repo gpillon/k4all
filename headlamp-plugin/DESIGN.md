@@ -996,7 +996,7 @@ wrapped. In front of a message an icon stands for the node's
 `status.nodes[].reason`, the operator's enum: `NODE_REASONS` and
 `REASON_VIEW` for bridges and networks (`NetworkNodeReasons`, 23 values),
 `FIREWALL_REASONS` and `FIREWALL_REASON_VIEW` for firewall rules
-(`FirewallNodeReasons`, 12 values); a test pins both lists. A box of the
+(`FirewallNodeReasons`, 13 values); a test pins both lists. A box of the
 topology has the same after the phase ("Pending · waits for Cilium"). The
 page reads the reason, never the words, with one fallback for an operator
 that gives no reason: a message that starts with "outside the

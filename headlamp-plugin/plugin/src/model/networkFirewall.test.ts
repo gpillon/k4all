@@ -392,7 +392,7 @@ describe('summaries', () => {
   it("covers every reason of the operator's enum, and keeps each node's", () => {
     // FirewallNodeReasons, api/v1alpha1/firewall_types.go.
     const operator =
-      'OutsideSelector;NotReady;Unread;ReadFailed;NotEnforced;Applying;NotPermanent;WaitsForTurn;CheckFailed;Unchecked;Unsaved;Refused'.split(
+      'OutsideSelector;NotReady;Unread;ReadFailed;NotEnforced;Applying;NotPermanent;WaitsForTurn;CheckFailed;Unchecked;Unsaved;Busy;Refused'.split(
         ';'
       );
     expect(Object.values(FIREWALL_REASONS).sort()).toEqual([...operator].sort());

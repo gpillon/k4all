@@ -124,6 +124,8 @@ export const FIREWALL_REASONS = {
   unchecked: 'Unchecked',
   /** The running firewall has changes a reload would drop: nothing changed. */
   unsaved: 'Unsaved',
+  /** Another change ran on the node: this one did not start, or is not what was asked. */
+  busy: 'Busy',
   /** firewalld refused the change. */
   refused: 'Refused',
 } as const;

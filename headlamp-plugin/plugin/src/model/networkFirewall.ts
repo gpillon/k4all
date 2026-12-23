@@ -305,6 +305,7 @@ export const FIREWALL_REASON_VIEW: Record<FirewallReason, ReasonView> = {
   CheckFailed: { label: 'cut off from the API server, taken back', icon: 'mdi:lan-disconnect' },
   Unchecked: { label: 'API server not reached before it', icon: 'mdi:help-network-outline' },
   Unsaved: { label: 'unsaved firewall changes on the node', icon: 'mdi:alert-octagon-outline' },
+  Busy: { label: 'another change ran on the node', icon: 'mdi:timer-sand' },
   Refused: { label: 'refused by firewalld', icon: 'mdi:close-circle-outline' },
 };
 
