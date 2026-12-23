@@ -435,8 +435,9 @@ def test_settled_waits_for_components_and_pods(tmp_path, capsys):
 
 
 def test_settled_waits_until_no_pod_is_on_the_crio_bridge(tmp_path, capsys):
-    # On a slow machine calico-node does not exist yet when every other pod
-    # runs, and the handover (k4all-crio-bridge-handover.service) comes after.
+    # Every pod can run and be ready before the handover
+    # (k4all-crio-bridge-handover.service) moves the early ones. A slow lab
+    # showed it.
     d, _ = evidence(tmp_path)
     edit(d, "pods.json", lambda p: p["items"].append(pod("early", "10.85.0.4")))
     assert node_checks.main(["settled", str(d)]) == 1

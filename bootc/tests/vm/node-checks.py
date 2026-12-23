@@ -9,8 +9,9 @@
                    [--known-units FILE] [--gate-from-boot BOOT_ID]
 
 settled: exit 0 once the cluster in DIR (releasemanifest.json, pods.json)
-has settled: every component in a final state and every pod Running and
-ready, or Succeeded. Else exit 1 and say what it waits for.
+has settled: every component in a final state, every pod Running and ready,
+or Succeeded, and none that goes on with an address of CRI-O's bridge. Else
+exit 1 and say what it waits for.
 
 units: the failed units of `systemctl --failed --plain --no-legend` on
 stdin, as test-iso-install.sh sees them right after the install: print the
