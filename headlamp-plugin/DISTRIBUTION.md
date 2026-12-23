@@ -104,13 +104,13 @@ against the release file with the new chart version.
 | v2.7.4 | v0.7.2 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.3.2 |
 | v2.7.5 | v0.7.3 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.4.0 |
 | v2.7.6 | v0.7.4 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.5.0 |
-| v2.8.0 | v0.8.0 | 1.37 | 0.46.0 / v0.46.0 | 0.14.0 | 0.6.0 |
+| v2.7.7 | v0.7.5 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.6.0 |
 
 ## Changelog
 
 ### 0.6.0
 
-For k4all v2.8.0 (k4all-operator v0.8.0). The new page is gated on the
+For k4all v2.7.7 (k4all-operator v0.7.5). The new page is gated on the
 kinds being served, not on the operator's number; with an older operator
 it says what is missing and shows the topology read only.
 

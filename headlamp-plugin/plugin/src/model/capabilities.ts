@@ -100,13 +100,13 @@ export const CAPABILITY_SINCE = {
    */
   galleria: 'v0.7.4',
   /**
-   * The node network (k4all v2.8.0): NetworkBridge, ClusterNetwork,
+   * The node network (k4all v2.7.7): NetworkBridge, ClusterNetwork,
    * NetworkTest, FirewallRule and the inventories in NodeConfig
    * status.network and status.firewall. The Network page asks the API
    * server whether the kinds are served and uses this only to say when
    * they come.
    */
-  nodeNetwork: 'v0.8.0',
+  nodeNetwork: 'v0.7.5',
 } as const;
 
 export type CapabilityId = keyof typeof CAPABILITY_SINCE;
@@ -127,7 +127,7 @@ export const CAPABILITY_RELEASE: Partial<Record<CapabilityId, string>> = {
   lbControlPlane: 'v2.7.6',
   cloister: 'v2.7.6',
   galleria: 'v2.7.6',
-  nodeNetwork: 'v2.8.0',
+  nodeNetwork: 'v2.7.7',
 };
 
 export type Capabilities = Record<CapabilityId, boolean> & {

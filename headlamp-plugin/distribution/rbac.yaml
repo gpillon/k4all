@@ -37,7 +37,7 @@
 # these roles grants: it needs patch on cephclusters.ceph.rook.io (Cairn's
 # cairn-editor, or cluster-admin); without it the page shows the value only.
 #
-# The Network page of k4all v2.8.0 (k4all-operator v0.8.0) reads the
+# The Network page of k4all v2.7.7 (k4all-operator v0.7.5) reads the
 # NetworkBridges, ClusterNetworks, NetworkTests and FirewallRules, and what
 # is behind them: nmstate's NodeNetworkStates (the inventory, on clusters
 # whose operator does not write it yet), policies and enactments, and the
@@ -89,11 +89,11 @@ rules:
     resources: [namespaces]
     resourceNames: [kubevirt-manager]
     verbs: [get]
-  # The Network page (k4all v2.8.0).
+  # The Network page (k4all v2.7.7).
   - apiGroups: [k4all.magesgate.com]
     resources: [networkbridges, clusternetworks, networktests, firewallrules]
     verbs: [get, list, watch]
-  # The Network page (k4all v2.8.0): the objects behind bridges and networks.
+  # The Network page (k4all v2.7.7): the objects behind bridges and networks.
   - apiGroups: [nmstate.io]
     resources:
       - nodenetworkstates
@@ -156,13 +156,13 @@ rules:
     resources: [namespaces]
     resourceNames: [kubevirt-manager]
     verbs: [get]
-  # The Network page (k4all v2.8.0): bridges, networks, network tests
+  # The Network page (k4all v2.7.7): bridges, networks, network tests
   # and ports opened on the nodes. patch also covers "Keep the change" and
   # "Undo now"; delete also covers undoing an object that was never confirmed.
   - apiGroups: [k4all.magesgate.com]
     resources: [networkbridges, clusternetworks, networktests, firewallrules]
     verbs: [get, list, watch, create, patch, delete]
-  # The Network page (k4all v2.8.0): the objects behind bridges and networks.
+  # The Network page (k4all v2.7.7): the objects behind bridges and networks.
   - apiGroups: [nmstate.io]
     resources:
       - nodenetworkstates
