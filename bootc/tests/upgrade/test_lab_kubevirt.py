@@ -230,8 +230,8 @@ VMS = ("vm.yaml", "template-vm.yaml")
 def test_every_lab_job_finds_this_lab_and_one_at_a_time():
     values = only_values()
     with open(os.path.join(REPO, ".github", "workflows", "lab.yaml"), encoding="utf-8") as fh:
-        wants = yaml.safe_load(fh)["jobs"]["smoke"]["runs-on"]
-    assert set(wants) | {"lab-3node", "lab-2node"} == set(values["scaleSetLabels"])
+        sizes = yaml.safe_load(fh)[True]["workflow_dispatch"]["inputs"]["size"]["options"]
+    assert {"self-hosted", "k4all-lab", *sizes} == set(values["scaleSetLabels"])
     assert (values["minRunners"], values["maxRunners"]) == (0, 1)
 
 

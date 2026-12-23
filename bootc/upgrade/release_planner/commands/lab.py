@@ -54,19 +54,35 @@ def read_result(path):
     return result
 
 
+def minutes(result, key):
+    return round((result.get(key) or 0) / 60)
+
+
+def install_time(result):
+    if result["install_seconds"] is None:
+        return "The nodes were never all Ready"
+    return ("%s nodes (%s) installed, joined and Ready in %d minutes, after %d minutes of "
+            "downloads" % (result.get("nodes"), result.get("size"),
+                           minutes(result, "install_seconds"),
+                           minutes(result, "download_seconds")))
+
+
 def decide(jobs, name, result):
     """(outcome, red reasons, other lines)"""
     job = next((job for job in jobs if job["name"] == name), None)
     if job is None or job.get("conclusion") == "skipped":
         return "error", ["The lab job never queued: a job before it failed"], []
     if not job.get("runner_name"):
-        return "no-lab", ["No lab took the job (it waited %s): no lab was on. This says "
+        size = [label for label in job.get("labels") or [] if label.startswith("lab-")]
+        return "no-lab", ["No lab took the job (it waited %s): no lab%s was on. This says "
                           "nothing about the release; run it again when a lab is on"
-                          % hours(job)], []
+                          % (hours(job), " that offers " + size[0] if size else "")], []
     lines = []
     if result:
         lines.append("%s of %s, %s minutes" % (result.get("scenario"), result.get("version"),
-                                               round((result.get("seconds") or 0) / 60)))
+                                               minutes(result, "seconds")))
+        if "install_seconds" in result:
+            lines.append(install_time(result))
     conclusion = job.get("conclusion")
     if result and result["passed"] and conclusion == "success":
         return "passed", [], ["The test passed"] + lines

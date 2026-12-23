@@ -70,6 +70,9 @@
 #   KS_FILE         (default: none — use the ISO's own embedded kickstart)
 #   VNC_DISPLAY     (default: none — set e.g. ":1" to enable a VNC display)
 #   NO_AUTO_REBOOT  (default: false — see above)
+#   NODE_ROLE       (default: bootstrap) worker: the ISO is the worker's. Its node
+#                    has no cluster to check: instead of phases D and E the
+#                    test waits until its first boot is over and it can join one
 #   KEEP_VM_RUNNING (default: false — after all checks, leave the installed VM
 #                    running until Ctrl-C or shutdown from inside the guest)
 #   INSTALL_TIMEOUT (default: 2400  seconds — Anaconda install)
@@ -105,6 +108,7 @@ ISO="${1:-${ISO:-${BOOTC_DIR}/output/k4all-bootstrap.iso}}"
 DISK_SIZE="${DISK_SIZE:-60G}"
 MEM_MB="${MEM_MB:-8192}"
 SMP="${SMP:-4}"
+NODE_ROLE="${NODE_ROLE:-bootstrap}"
 NET_TAP="${NET_TAP:-}"
 if [ -n "$NET_TAP" ]; then
     : "${NET_MAC:?NET_TAP needs NET_MAC}" "${SSH_HOST:?NET_TAP needs SSH_HOST}"
@@ -415,7 +419,6 @@ while [ $elapsed -lt "$INSTALL_TIMEOUT" ]; do
     sleep 10
     elapsed=$((elapsed + 10))
 done
-QEMU_PID=""
 
 if ! $INSTALL_OK; then
     fail "Install did not finish within ${INSTALL_TIMEOUT}s — killing QEMU"
@@ -423,6 +426,7 @@ if ! $INSTALL_OK; then
     tail -40 "$INSTALL_LOG" 2>/dev/null | sed 's/^/    /'
     exit 1
 fi
+QEMU_PID=""
 ok "Anaconda install finished (QEMU exited on kickstart reboot)"
 
 # Anaconda also reboots after a fatal non-interactive error.  A bare qcow2
@@ -526,6 +530,31 @@ else
     STORAGE_OK=false
 fi
 
+# Each sets VERIFIED. Never call them in a condition: that turns set -e off.
+VERIFIED=false
+
+# A worker is ready to join once its setup has rebooted it for the last time
+# (setup-k8s-ph3.sh) and CRI-O runs again.
+verify_worker() {
+    local elapsed=0
+    phase "PHASE D: FIRST BOOT OF A WORKER (timeout ${CLUSTER_TIMEOUT}s)"
+    while [ "$elapsed" -lt "$CLUSTER_TIMEOUT" ]; do
+        if SSH 'sudo test -e /opt/k4all/setup-ph3.done \
+                && [ "$(sudo stat -c %Y /opt/k4all/setup-ph3.done)" -lt "$(awk "/^btime/ { print \$2 }" /proc/stat)" ] \
+                && systemctl is-active --quiet crio' 2>/dev/null; then
+            ok "The first boot is over: the node can join a cluster"
+            VERIFIED=true
+            return 0
+        fi
+        sleep 10
+        elapsed=$((elapsed + 10))
+    done
+    fail "The first boot was not over within ${CLUSTER_TIMEOUT}s"
+    SSH "systemctl list-units --no-pager 'fck8s-*'; sudo ls -l /opt/k4all" | sed 's/^/    /' || true
+}
+
+# shellcheck disable=SC2317 # called as verify_$NODE_ROLE
+verify_bootstrap() {
 phase "PHASE D: CLUSTER VERIFICATION (timeout ${CLUSTER_TIMEOUT}s)"
 
 elapsed=0
@@ -612,7 +641,11 @@ else
 fi
 
 echo ""
-if $NODE_READY && $STORAGE_OK && $OPERATOR_OK && $SYSTEMD_OK; then
+if $NODE_READY && $OPERATOR_OK && $SYSTEMD_OK; then VERIFIED=true; fi
+}
+
+"verify_$NODE_ROLE"
+if $VERIFIED && $STORAGE_OK; then
     echo -e "${GREEN}ISO install + cluster bring-up: PASS${NC}"
     RESULT=0
 else

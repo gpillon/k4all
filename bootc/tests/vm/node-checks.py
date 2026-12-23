@@ -7,6 +7,7 @@
     node-checks.py check DIR --version V [--start S] [--graph G]
                    [--graph-url URL] [--digest D] [--allow FILE]
                    [--known-units FILE] [--gate-from-boot BOOT_ID]
+                   [--nodes N]
 
 settled: exit 0 once the cluster in DIR (releasemanifest.json, pods.json)
 has settled: every component in a final state, every pod Running and ready,
@@ -22,6 +23,7 @@ check: every check, each printed with PASS, WARN or FAIL and what it saw;
 exit 1 when one fails. --start S: the node hopped from S (the hop job).
 --graph G: the test graph (the Kubernetes version of the release); its
 URL: the node's graphUrl must be it.
+--nodes N: the cluster has N nodes, no fewer and no more.
 --gate-from-boot: only the AVC denials of this boot and the later ones fail
 the check (the boots of the release under test, after a hop); the others
 are printed.
@@ -251,11 +253,13 @@ def graph_entry(graph_path, version):
     return None
 
 
-def check_node(rep, d, version, graph_path):
+def check_node(rep, d, version, graph_path, count=0):
     nodes = (read_json(os.path.join(d, "nodes.json")) or {}).get("items") or []
     if not nodes:
         rep.fail("node", "no nodes")
         return
+    if count and len(nodes) != count:
+        rep.fail("node", "%d nodes in the cluster, expected %d" % (len(nodes), count))
     entry = graph_entry(graph_path, version)
     want_k8s = (entry or {}).get("kubernetes")
     for node in nodes:
@@ -529,7 +533,7 @@ def cmd_check(args):
     d, rep = args.dir, Report()
     check_status(rep, d, args.version, args.start)
     check_config(rep, d, args.graph_url)
-    check_node(rep, d, args.version, args.graph)
+    check_node(rep, d, args.version, args.graph, args.nodes)
     check_components(rep, d, args.version)
     check_manifest(rep, d, args.version)
     check_pods(rep, d)
@@ -558,6 +562,7 @@ def main(argv=None):
     p.add_argument("--allow", default="")
     p.add_argument("--known-units", default="")
     p.add_argument("--gate-from-boot", default="")
+    p.add_argument("--nodes", type=int, default=0)
     args = parser.parse_args(argv)
     if args.command == "units":
         return cmd_units(args)

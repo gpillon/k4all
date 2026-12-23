@@ -4,6 +4,7 @@ the runner recipe of bootc/tests/lab/runner."""
 import contextlib
 import glob
 import ipaddress
+import json
 import os
 import re
 import shutil
@@ -68,10 +69,42 @@ def test_such_a_workflow_is_found(on, job):
 def test_the_lab_job_holds_no_credentials():
     workflow = yaml.safe_load(WORKFLOWS["lab.yaml"])
     assert workflow["permissions"] == {"contents": "read"}
-    job = workflow["jobs"]["smoke"]
+    job = workflow["jobs"]["scenario"]
     assert "k4all-lab" in job["runs-on"]
     assert not {"environment", "permissions", "secrets"} & set(job)
     assert "secrets." not in WORKFLOWS["lab.yaml"]
+
+
+def runs_on(scenario, size):
+    """The labels of the lab job: GitHub's expression, evaluated by hand."""
+    text = yaml.safe_load(WORKFLOWS["lab.yaml"])["jobs"]["scenario"]["runs-on"]
+    smoke, sized = re.fullmatch(
+        r"\$\{\{ fromJSON\(inputs\.scenario == 'smoke' && '([^']+)' "
+        r"\|\| format\('([^']+)', inputs\.size\)\) \}\}", text).groups()
+    return json.loads(smoke if scenario == "smoke" else sized.replace("{0}", size))
+
+
+def test_only_an_install_asks_for_a_size():
+    inputs = yaml.safe_load(WORKFLOWS["lab.yaml"])[True]["workflow_dispatch"]["inputs"]
+    assert inputs["scenario"]["default"] == "smoke"
+    assert runs_on("smoke", "lab-3node") == ["self-hosted", "k4all-lab"]
+    for size in inputs["size"]["options"]:
+        assert runs_on("install", size) == ["self-hosted", "k4all-lab", size]
+        # the preflight knows it too
+        proc = subprocess.run([os.path.join(LAB, "lab-preflight.sh"), size],
+                              capture_output=True, text=True, check=False)
+        assert proc.returncode != 2, proc.stderr
+    for scenario in inputs["scenario"]["options"]:
+        assert os.access(os.path.join(LAB, "lab-%s.sh" % scenario), os.X_OK)
+
+
+def test_an_install_ends_before_github_ends_the_job():
+    # a job that runs into its limit uploads nothing
+    with open(os.path.join(LAB, "lab-install.sh"), encoding="utf-8") as fh:
+        limits = re.findall(r"\b(?:UP|CHECK|LOGS)_TIMEOUT:-(\d+)", fh.read())
+    job = yaml.safe_load(WORKFLOWS["lab.yaml"])["jobs"]["scenario"]
+    assert len(limits) == 3
+    assert sum(map(int, limits)) / 60 + 30 <= job["timeout-minutes"]
 
 
 def test_the_planner_says_what_a_release_is():
@@ -82,7 +115,7 @@ def test_the_planner_says_what_a_release_is():
 
 
 def test_nothing_is_uploaded_unless_it_was_redacted():
-    steps = yaml.safe_load(WORKFLOWS["lab.yaml"])["jobs"]["smoke"]["steps"]
+    steps = yaml.safe_load(WORKFLOWS["lab.yaml"])["jobs"]["scenario"]["steps"]
     uploads = [i for i, step in enumerate(steps) if "upload" in step.get("uses", "")]
     redact = [i for i, step in enumerate(steps) if step.get("id") == "redact"]
     assert len(uploads) == len(redact) == 1 and redact[0] < uploads[0]
