@@ -142,12 +142,9 @@ spec:
     # ReleaseManifest sync keeps that entry on clusters that have it.
     traefik:
       type: helm
-      # Traefik v3.7.20 (chart 42.4.3, k4all v2.7.2: GHSA-3rh5-223h-cpwr and
-      # two medium advisories; 42.4.2 drops helm.sh/chart from the pod
-      # labels, so the pods restart once; the same CRDs as 42.4.0). The
-      # Helm index k4all installs from is consistent; the git tag v42.4.3
-      # carries 42.4.2's Chart.yaml (traefik-helm-chart#2130). k4all's own
-      # routes (Headlamp, Argo CD) use the traefik class. Its Ingress-NGINX
+      # Chart 42 with Traefik 3.7, from the Helm index: a git tag of the
+      # chart can carry another version's Chart.yaml. k4all's own routes
+      # (Headlamp, Argo CD) use the traefik class. Its Ingress-NGINX
       # provider still serves users' Ingresses of class "nginx" with their
       # nginx.ingress.kubernetes.io annotations (ssl-passthrough included),
       # until they move to traefik.
@@ -155,6 +152,11 @@ spec:
       # default class from ClusterConfig spec.ingress.traefik (or
       # spec.ingress.nginx on clusters installed before v2.4.0, until the
       # operator moves it).
+      # 42.4.3 (k4all v2.7.2): Traefik v3.7.20 fixes GHSA-3rh5-223h-cpwr and
+      # two medium advisories; 42.4.2 drops helm.sh/chart from the pod
+      # labels, so the pods restart once; the same CRDs as 42.4.0. The Helm
+      # index is consistent; the git tag v42.4.3 carries 42.4.2's Chart.yaml
+      # (traefik-helm-chart#2130).
       version: "42.4.3"
       repo: "https://traefik.github.io/charts"
       chart: traefik
@@ -327,15 +329,16 @@ spec:
     # nfs (the operator of k4all v2.7.2), and with velero (the operator of
     # k4all v2.7.5): Velero's backups start from CSI snapshots.
     # CRDs and RBAC are upstream's files at the tag. The Deployment is
-    # inline: a tag's setup file runs an older image (v8.7.0's and v8.7.1's
-    # run v8.6.0), so bump its image together with version.
+    # inline: a tag's setup file can run an older image, so bump its image
+    # together with version. One replica (it only reconciles snapshot
+    # objects, nothing waits on it), --v=2 instead of upstream's chatty 5;
+    # no host path, so no SELinux exception. With virt and rook both off it
+    # is removed only once no VolumeSnapshot is left (they could not be
+    # deleted without it), and the CRDs stay, with every VolumeSnapshotClass
+    # and VolumeSnapshotContent.
     # v8.7.1 (k4all v2.7.2): a Go rebuild for two CVEs, nothing functional;
-    # the CRDs and RBAC files are v8.7.0's. One replica (it
-    # only reconciles snapshot objects, nothing waits on it), --v=2 instead
-    # of upstream's chatty 5; no host path, so no SELinux exception. With
-    # virt and rook both off it is removed only once no VolumeSnapshot is
-    # left (they could not be deleted without it), and the CRDs stay, with
-    # every VolumeSnapshotClass and VolumeSnapshotContent.
+    # the CRDs and RBAC files are v8.7.0's. The setup files of both tags run
+    # the image v8.6.0.
     snapshot-controller:
       type: manifest
       version: "v8.7.1"
@@ -407,9 +410,12 @@ spec:
     # untouched, hands Rook's metrics to a Prometheus Operator on request
     # (features.rook.monitoring), and puts the OSDs on the devices
     # features.rook.storage.nodes names (#120, #122).
+    # On a bump, check the CRDs and their storage versions, and which
+    # ceph-csi-operator chart it bundles: ceph-csi-drivers below is that
+    # project's chart too.
     # 1.21.3 (k4all v2.7.2): security hardening and the optional
-    # osdUpdateFailureDomain; the same 21 CRDs and storage versions; it
-    # still bundles the ceph-csi-operator chart 1.1.0.
+    # osdUpdateFailureDomain; the same 21 CRDs and storage versions as
+    # before, and the same bundled ceph-csi-operator chart, 1.1.0.
     rook-ceph:
       type: helm
       version: "1.21.3"
@@ -624,15 +630,16 @@ spec:
       chart: velero
       namespace: velero
       values:
-        # Chart 12.2.5 deploys Velero 1.18.2, tested on Kubernetes 1.33-1.35
-        # only. Chart 13.0.0, for Velero 1.19, is not released yet (open
-        # pull request vmware-tanzu/helm-charts#761: only Chart.yaml, the
-        # CRDs and values change), so this runs 1.19.0 on chart 12.2.5. The
-        # chart's crds/ are 1.18's, but its upgradeCRDs Job applies the CRDs
-        # of the image it runs (velero install --crds-only --apply). k4all
-        # v2.7.5 ships chart 12.2.5 with Velero 1.19.0, as tested; chart
-        # 13.0.0 waits for a later patch. The repository is here too, so
+        # Chart 12 deploys Velero 1.18, tested on Kubernetes 1.33-1.35 only,
+        # so the image is pinned ahead of it: this runs Velero 1.19 on chart
+        # 12. The chart's crds/ are 1.18's, but its upgradeCRDs Job applies
+        # the CRDs of the image it runs (velero install --crds-only --apply).
+        # Chart 13 is the one for Velero 1.19 (pull request
+        # vmware-tanzu/helm-charts#761: only Chart.yaml, the CRDs and values
+        # change); it waits for a later patch. The repository is here too, so
         # the release checks read the whole image, not only a tag.
+        # k4all v2.7.5: chart 12.2.5 (its own Velero is 1.18.2) with Velero
+        # 1.19.0, as tested; chart 13.0.0 was not released yet.
         image:
           repository: docker.io/velero/velero
           tag: v1.19.0
@@ -653,11 +660,14 @@ spec:
         # 44 and 34 MB compressed, and the copy's page cache counts against
         # the limit.
         # quay.io/kubevirt/kubevirt-velero-plugin is published for amd64
-        # only (v0.9.1, built against Velero 1.18 and KubeVirt 1.7; tested
-        # with Velero 1.19.0 and KubeVirt 1.9.1 on amd64, a VM backed up and
-        # restored): with virt on, the operator runs Velero's server on amd64
+        # only: with virt on, the operator runs Velero's server on amd64
         # nodes, or leaves the plugin out on a cluster with no amd64 node
-        # (AMD64_ONLY in bootc/upgrade/release-checks.py).
+        # (AMD64_ONLY in bootc/upgrade/release-checks.py). It can be built
+        # against older minors of Velero and KubeVirt than the ones here, so
+        # what counts is the test, a VM backed up and restored.
+        # v0.9.1 (k4all v2.7.5): built against Velero 1.18 and KubeVirt 1.7;
+        # tested with Velero 1.19.0 and KubeVirt 1.9.1 on amd64, a VM backed
+        # up and restored.
         initContainers:
           - name: velero-plugin-for-aws
             image: docker.io/velero/velero-plugin-for-aws:v1.15.0
@@ -1395,12 +1405,13 @@ spec:
     # --- GitOps ---
     argocd:
       type: helm
-      # Argo CD v3.6.3, tested on Kubernetes 1.34-1.37. Was "" (latest chart at install).
-      # 10.19.1 (k4all v2.7.2): Argo CD 3.6.3 fixes four high advisories,
-      # one of them an unauthenticated request that crashes the API server.
-      # From 10.19.0 the notifications ClusterRole is opt-in
+      # Chart 10 with Argo CD 3.6, tested on Kubernetes 1.34-1.37. Was ""
+      # (latest chart at install).
+      # From chart 10.19 the notifications ClusterRole is opt-in
       # (notifications.clusterRoleRules.enabled, not set here): the
       # notifications controller keeps its namespaced Role.
+      # 10.19.1 (k4all v2.7.2): Argo CD 3.6.3 fixes four high advisories,
+      # one of them an unauthenticated request that crashes the API server.
       version: "10.19.1"
       repo: "https://argoproj.github.io/argo-helm"
       chart: argo-cd
