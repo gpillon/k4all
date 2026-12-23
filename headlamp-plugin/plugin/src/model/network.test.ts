@@ -30,6 +30,7 @@ import {
   pendingChanges,
   phaseView,
   REASON_VIEW,
+  reasonLook,
   reasonView,
   rolloutOf,
   shortInterfaceName,
@@ -249,11 +250,56 @@ describe('reasons', () => {
     expect(nodeReasonOf({ name: 'a', reason: 'SomethingNew' })).toBe('SomethingNew');
     expect(reasonView('SomethingNew')).toBeUndefined();
     expect(reasonView('toString')).toBeUndefined();
-    // Every known reason has words and an icon.
-    for (const reason of Object.values(NODE_REASONS)) {
-      expect(REASON_VIEW[reason].label).toBeTruthy();
-      expect(REASON_VIEW[reason].icon).toMatch(/^mdi:/);
+    // It still marks its message: a neutral icon, and the reason as written.
+    expect(reasonLook('SomethingNew')).toEqual({
+      label: 'SomethingNew',
+      icon: 'mdi:information-outline',
+    });
+    expect(reasonLook(undefined)).toBeUndefined();
+  });
+
+  it("covers every reason of the operator's enum", () => {
+    // NetworkNodeReasons, api/v1alpha1/network_types.go.
+    const operator =
+      'OutsideSelector;NoAddress;Removing;Adopted;Unreported;NoNmstate;NotReady;WaitsForCilium;WaitsForBridge;WaitsForTurn;NodesBusy;StoppedByFailure;Applying;ApplyFailed;Lost;Timeout;Unplannable;KeepsCurrent;NameTaken;Stuck'.split(
+        ';'
+      );
+    expect(Object.values(NODE_REASONS).sort()).toEqual([...operator].sort());
+    for (const reason of operator) {
+      expect(reasonLook(reason)?.label, reason).toBeTruthy();
+      expect(reasonLook(reason)?.icon, reason).toMatch(/^mdi:/);
+      expect(reasonLook(reason)?.icon, reason).not.toBe('mdi:information-outline');
     }
+  });
+
+  it('tells a removal by its reason: left the nodes, lost its address, or deleted', () => {
+    const r = rolloutOf([
+      { name: 'node-1', phase: 'Ready' },
+      { name: 'node-2', phase: 'Applying', reason: 'OutsideSelector', message: 'x' },
+      { name: 'node-3', phase: 'Applying', reason: 'NoAddress', message: 'x' },
+      { name: 'node-4', phase: 'Applying', reason: 'Applying' },
+      { name: 'node-5', phase: 'Skipped', reason: 'NoAddress', message: 'x' },
+      { name: 'node-6', phase: 'Failed', reason: 'Stuck', message: 'x' },
+      { name: 'node-7', phase: 'Applying', reason: 'toString' },
+    ]);
+    expect(r).toMatchObject({
+      total: 4,
+      ready: 1,
+      applying: ['node-4', 'node-7'],
+      removing: ['node-2', 'node-3'],
+      removingLines: [
+        'Being removed from node-2: outside its nodes now',
+        'Being removed from node-3: it has no address for the node now',
+      ],
+    });
+    expect(r.failed.map(f => f.node)).toEqual(['node-6']);
+    // Deleted: every node left in the status is one it goes away from.
+    expect(
+      rolloutOf([
+        { name: 'node-1', phase: 'Applying', reason: 'Removing', message: 'being removed' },
+        { name: 'node-2', phase: 'Applying', reason: 'Removing', message: 'being removed' },
+      ])
+    ).toMatchObject({ total: 0, removingLines: ['Being removed from node-1, node-2'] });
   });
 
   it('counts a node leaving by its reason, whatever the message says', () => {
@@ -314,6 +360,10 @@ describe('reasons', () => {
     // Done: the reason does not matter.
     expect(nodePhaseView({ name: 'n', phase: 'Ready', reason: 'NotReady' }, undefined)).toEqual(
       phaseView('Ready')
+    );
+    // Being applied says no more than Applying.
+    expect(nodePhaseView({ name: 'n', phase: 'Applying', reason: 'Applying' }, undefined)).toEqual(
+      phaseView('Applying')
     );
     // Unknown reason, or none: the phase alone.
     expect(nodePhaseView({ name: 'n', phase: 'Pending', reason: 'New' }, undefined)).toEqual(

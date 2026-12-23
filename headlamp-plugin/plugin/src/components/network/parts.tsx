@@ -20,7 +20,7 @@ import {
   useTheme,
 } from '@mui/material';
 import React from 'react';
-import { PhaseView, reasonView, Rollout } from '../../model/network';
+import { PhaseView, reasonLook, ReasonView, Rollout } from '../../model/network';
 import { toYaml } from '../../model/textDiff';
 import { toneColor, TonePill } from '../common/ui';
 
@@ -50,11 +50,12 @@ export function PhasePill(props: { view: PhaseView; title?: string }) {
 }
 
 /**
- * The icon of a node's reason (REASON_VIEW), named for screen readers and
- * on hover; nothing for no reason or one the page does not know.
+ * The icon of a node's reason, named for screen readers and on hover:
+ * from REASON_VIEW, or views for another kind's reasons. Neutral for a
+ * reason the page does not know, nothing without a reason.
  */
-export function ReasonMark(props: { reason?: string }) {
-  const view = reasonView(props.reason);
+export function ReasonMark(props: { reason?: string; views?: Record<string, ReasonView> }) {
+  const view = reasonLook(props.reason, props.views);
   if (!view) {
     return null;
   }
@@ -87,11 +88,11 @@ export function RolloutNote(props: { rollout: Rollout; message?: string }) {
           {rollout.ready} of {rollout.total} nodes done · now {rollout.applying.join(', ')}
         </Typography>
       )}
-      {rollout.removing.length > 0 && (
-        <Typography variant="caption" color="text.secondary">
-          Being removed from {rollout.removing.join(', ')}: outside its nodes now
+      {rollout.removingLines.map(line => (
+        <Typography key={line} variant="caption" color="text.secondary">
+          {line}
         </Typography>
-      )}
+      ))}
       {rollout.notes.map(n => (
         <Typography
           key={n.node}

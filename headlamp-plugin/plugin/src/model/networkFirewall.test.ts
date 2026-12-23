@@ -9,6 +9,7 @@ import { buildNetworkPatch } from './networkConfirm';
 import {
   describeFirewallChange,
   FIREWALL_PRESETS,
+  FIREWALL_REASON_VIEW,
   firewallFormOf,
   firewallPhaseView,
   firewallRows,
@@ -22,6 +23,7 @@ import {
   validateFirewallForm,
   withSourceMode,
 } from './networkFirewall';
+import { FIREWALL_REASONS } from './networkTypes';
 import { nodeInfosOf } from './nodeSelection';
 import { applyOps } from './patch';
 import { hasErrors } from './validation';
@@ -385,6 +387,38 @@ describe('summaries', () => {
     expect(rows[0].failed).toEqual([]);
     expect(firewallPhaseView('Failed').tone).toBe('error');
     expect(firewallPhaseView(undefined).label).toBe('Pending');
+  });
+
+  it("covers every reason of the operator's enum, and keeps each node's", () => {
+    // FirewallNodeReasons, api/v1alpha1/firewall_types.go.
+    const operator =
+      'OutsideSelector;NotReady;Unread;ReadFailed;NotEnforced;Applying;NotPermanent;WaitsForTurn;CheckFailed;Unchecked;Unsaved;Refused'.split(
+        ';'
+      );
+    expect(Object.values(FIREWALL_REASONS).sort()).toEqual([...operator].sort());
+    expect(Object.keys(FIREWALL_REASON_VIEW).sort()).toEqual([...operator].sort());
+    const [row] = firewallRows(
+      [
+        {
+          metadata: { name: 'x' },
+          spec: { ports: [{ port: 1 }] },
+          status: {
+            nodes: [
+              { name: 'a', phase: 'Skipped', reason: 'OutsideSelector' },
+              { name: 'b', phase: 'Failed', reason: 'Refused', message: 'refused' },
+              { name: 'c', phase: 'Pending', reason: 'NotReady', message: 'not ready' },
+              { name: 'd', phase: 'Pending', message: 'an older operator' },
+            ],
+          },
+        },
+      ],
+      []
+    );
+    expect(row.failed).toEqual([{ node: 'b', reason: 'Refused', message: 'refused' }]);
+    expect(row.notes).toEqual([
+      { node: 'c', reason: 'NotReady', message: 'not ready' },
+      { node: 'd', message: 'an older operator' },
+    ]);
   });
 
   it('counts mixed nodes and keeps failures', () => {

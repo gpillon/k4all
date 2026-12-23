@@ -743,6 +743,31 @@ describe('bridges', () => {
     ).toBeTruthy();
   });
 
+  it('shows a reason it does not know: the message as it is, with a neutral mark', () => {
+    const fx = networkLab();
+    const data = fx.bridges.find(b => b.metadata.name === 'br-data')!;
+    data.status = {
+      phase: 'Pending',
+      nodes: [
+        { name: 'node-1', phase: 'Ready' },
+        { name: 'node-2', phase: 'Pending', reason: 'WaitsForNews', message: 'waits for news' },
+        { name: 'node-3', phase: 'Failed', reason: 'BadNews', message: 'the news is bad' },
+      ],
+    };
+    show(pageData(fx), 'bridges');
+    const row = rowOf(screen.getByRole('table', { name: 'Bridges' }), 'br-data');
+    expect(
+      within(row.getByText('node-2: waits for news')).getByRole('img', { name: 'WaitsForNews' })
+    ).toBeTruthy();
+    expect(
+      within(row.getByText('node-3 failed: the news is bad')).getByRole('img', { name: 'BadNews' })
+    ).toBeTruthy();
+    cleanup();
+    show(pageData(fx));
+    const n2 = within(screen.getByRole('region', { name: 'Node node-2' }));
+    expect(n2.getByRole('button', { name: /^Bridge br-data on node-2, Pending[,.]/ })).toBeTruthy();
+  });
+
   it('offers free NICs first; the main interface comes with the risk line and, on Cilium, its device line', async () => {
     show(pageData(networkLab(), { cni: 'cilium' }), 'bridges');
     fireEvent.click(screen.getByRole('button', { name: 'New bridge' }));

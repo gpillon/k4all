@@ -452,27 +452,75 @@ export interface ReasonView {
 
 export const REASON_VIEW: Record<NodeReason, ReasonView> = {
   OutsideSelector: { label: 'outside its nodes', icon: 'mdi:arrow-right-bold-box-outline' },
-  NotReady: { label: 'node not ready', icon: 'mdi:server-off' },
+  NoAddress: { label: 'no address for the node', icon: 'mdi:ip-network-outline' },
+  Removing: { label: 'being removed', icon: 'mdi:delete-outline' },
+  Adopted: { label: 'there before k4all', icon: 'mdi:link-variant' },
   Unreported: { label: 'not reported by nmstate', icon: 'mdi:help-circle-outline' },
+  NoNmstate: { label: 'nmstate is not installed', icon: 'mdi:package-variant-closed-remove' },
+  NotReady: { label: 'node not ready', icon: 'mdi:server-off' },
   WaitsForCilium: { label: 'waits for Cilium', icon: 'mdi:timer-sand' },
-  KeepsCurrent: { label: 'keeps its configuration', icon: 'mdi:pause-circle-outline' },
+  WaitsForBridge: { label: 'waits for its bridge', icon: 'mdi:bridge' },
+  WaitsForTurn: { label: 'waits for its turn', icon: 'mdi:format-list-numbered' },
+  NodesBusy: { label: 'nodes busy', icon: 'mdi:progress-wrench' },
+  StoppedByFailure: { label: 'rollout stopped', icon: 'mdi:hand-back-left-outline' },
+  Applying: { label: 'being applied', icon: 'mdi:sync' },
+  ApplyFailed: { label: 'nmstate could not apply it', icon: 'mdi:alert-circle-outline' },
+  Lost: { label: 'node stopped answering', icon: 'mdi:lan-disconnect' },
   Timeout: { label: 'nmstate did not finish', icon: 'mdi:clock-alert-outline' },
+  Unplannable: { label: 'cannot be made there', icon: 'mdi:close-circle-outline' },
+  KeepsCurrent: { label: 'keeps its configuration', icon: 'mdi:pause-circle-outline' },
+  NameTaken: { label: 'name taken', icon: 'mdi:tag-outline' },
+  Stuck: { label: 'cannot give the address back', icon: 'mdi:lock-outline' },
 };
 
-/** The view of a reason the page knows; undefined for none or an unknown one. */
-export function reasonView(reason: string | undefined): ReasonView | undefined {
-  return reason && Object.prototype.hasOwnProperty.call(REASON_VIEW, reason)
-    ? REASON_VIEW[reason as NodeReason]
-    : undefined;
+/** The view of a reason in a table of them; undefined for none or an unknown one. */
+export function reasonView(
+  reason: string | undefined,
+  views: Record<string, ReasonView> = REASON_VIEW
+): ReasonView | undefined {
+  return reason && Object.prototype.hasOwnProperty.call(views, reason) ? views[reason] : undefined;
 }
 
 /**
- * A node the object is being removed from, because it left the object's
- * node selector: Applying with the reason OutsideSelector, and Skipped once
- * done. A removal that failed is a failure, not a node leaving.
+ * What marks a message with its reason: the reason's view, or for a reason
+ * the page does not know (a newer operator) a neutral icon and the reason
+ * as it is written. Undefined without a reason.
+ */
+export function reasonLook(
+  reason: string | undefined,
+  views?: Record<string, ReasonView>
+): ReasonView | undefined {
+  return reason
+    ? reasonView(reason, views) ?? { label: reason, icon: 'mdi:information-outline' }
+    : undefined;
+}
+
+/** Why the object goes away from a node, after "Being removed from node-3: ". */
+const LEAVING_WHY = new Map<string | undefined, string>([
+  [NODE_REASONS.outsideSelector, 'outside its nodes now'],
+  [NODE_REASONS.noAddress, 'it has no address for the node now'],
+  [NODE_REASONS.removing, ''],
+]);
+
+/**
+ * A node the object is being removed from (Applying): it left the object's
+ * node selector, a network has no address for it any more, or the object is
+ * being deleted. Not a node of the rollout; Skipped, or gone from the
+ * status, once done. A removal that failed is a failure, not a node leaving.
  */
 export function isLeaving(n: NodeStatus): boolean {
-  return n.phase === 'Applying' && nodeReasonOf(n) === NODE_REASONS.outsideSelector;
+  return n.phase === 'Applying' && LEAVING_WHY.has(nodeReasonOf(n));
+}
+
+/** "Being removed from node-3: outside its nodes now", one line per reason. */
+export function leavingLines(nodes: NodeStatus[] | undefined): string[] {
+  const leaving = (nodes ?? []).filter(isLeaving);
+  return [...LEAVING_WHY].flatMap(([reason, why]) => {
+    const names = leaving.filter(n => nodeReasonOf(n) === reason).map(n => n.name);
+    return names.length === 0
+      ? []
+      : [`Being removed from ${names.join(', ')}${why ? `: ${why}` : ''}`];
+  });
 }
 
 /**
@@ -488,7 +536,8 @@ export function nodePhaseView(
 ): PhaseView {
   const view = phaseView(status?.phase ?? fallbackPhase, confirm);
   const why = status ? reasonView(nodeReasonOf(status)) : undefined;
-  if (!why || !['pending', 'applying', 'failed', 'rolledBack'].includes(view.state)) {
+  // "Applying · being applied" says nothing more.
+  if (!why || why === REASON_VIEW.Applying || !['pending', 'applying', 'failed', 'rolledBack'].includes(view.state)) {
     return view;
   }
   return { ...view, label: `${view.label} · ${why.label}`, icon: why.icon };
@@ -508,8 +557,10 @@ export interface Rollout {
   total: number;
   ready: number;
   applying: string[];
-  /** Nodes outside the node selector that the object is being removed from. */
+  /** Nodes the object is being removed from (isLeaving). */
   removing: string[];
+  /** The same, in lines that say why (leavingLines). */
+  removingLines: string[];
   /** Failed or rolled back, with nmstate's message. */
   failed: (RolloutNode & { phase: string })[];
   /**
@@ -537,6 +588,7 @@ export function rolloutOf(nodes: NodeStatus[] | undefined): Rollout {
     ready,
     applying: concerned.filter(n => n.phase === 'Applying').map(n => n.name),
     removing: (nodes ?? []).filter(isLeaving).map(n => n.name),
+    removingLines: leavingLines(nodes),
     failed: concerned
       .filter(n => n.phase === 'Failed' || n.phase === 'RolledBack')
       .map(n => ({ node: n.name, phase: n.phase!, message: n.message, ...reason(n) })),
