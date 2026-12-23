@@ -73,6 +73,7 @@ The 2.x upgrade path:
 | v2.7.5 | node patch with a ReleaseManifest sync, from v2.7.2 (`minFrom`, so v2.7.3 and v2.7.4 can be skipped): Fedora's package updates; k4all-operator v0.7.3: Velero backups behind `features.velero` (off by default), with Cellar 0.1.0, its console in Headlamp ([velero.md](velero.md)); with Virtualization on, Velero's server runs on amd64 nodes, since KubeVirt's Velero plugin is amd64 only; TopoLVM's VolumeSnapshotClass `topolvm-provisioner-snapshot` once the snapshot API is served (#134); the ClusterConfig status publishes the ingress IP, domain and IngressClass (k4all-operator#129); Cairn 0.3.0 names an exposed object store `s3-<store>.<ingress domain>`; the k4all addon 0.4.0 with the Backups page |
 | v2.7.6 | node patch with a ReleaseManifest sync, from v2.7.2 (`minFrom`, so v2.7.3 to v2.7.5 can be skipped): Fedora's package updates; k4all-operator v0.7.4: hosted clusters with Cloister 0.1.3 behind `features.cloister` (off by default, [cloister.md](cloister.md)), the Galleria application store 0.1.1 behind `features.galleria` (off by default), MetalLB announcing from control-plane nodes on clusters of control planes only (`networking.loadBalancer.announceFromControlPlane`, [networking.md](networking.md)), CDI's upload proxy published through Traefik (k4all-operator#138); Hangar 0.3.1; the k4all addon 0.5.0 with the Cloister, Galleria and MetalLB settings |
 | v2.7.7 | node patch with a ReleaseManifest sync, from v2.7.2 (`minFrom`, so v2.7.3 to v2.7.6 can be skipped): Kubernetes 1.36.8, so the hop runs kubeadm (CVE-2026-126533, CVE-2026-124275); Fedora's package updates, with crun and runc fixed (CVE-2026-133553, CVE-2026-151720); the QEMU guest agent on nodes that are VMs, without the calls that run commands or touch files (#274); no 5-minute wait for Cilium after a sync that leaves it as it was (#273); Rook 1.21.4 with Ceph v20.2.5, Argo CD 3.6.7 (two critical advisories fixed, GHSA-32j2-vqvw-hj3m and GHSA-43vj-mr2c-f2gw), Velero's chart 12.2.6, Cellar 0.1.1, Cloister 0.1.5 with its hosted clusters in Headlamp's list ([cloister.md](cloister.md)); k4all-operator v0.7.5 and the k4all addon 0.6.0 with the Network page: bridges, VLAN networks, connectivity tests and firewall openings on the nodes ([headlamp-plugin.md](headlamp-plugin.md#network-v277), #282); a control plane that joins gets the cluster's HA settings in its `/etc/k4all-config.yaml` |
+| v2.7.8 | node patch with a ReleaseManifest sync, from v2.7.2 (`minFrom`, so v2.7.3 to v2.7.7 can be skipped): v2.7.7's release manifest and versions, unchanged; the preflight of a hop into v2.8.0 or later waits while the node finds keepalived, which k4all does not support from v2.8.0 ([keepalived](#keepalived-not-supported-from-v280)); every later release takes nodes from v2.7.8 on |
 | v2.7.x | patches: the cluster components made ready for Kubernetes 1.37, one at a time |
 | v2.8.0 | Kubernetes 1.37 and CRI-O 1.37 |
 
@@ -797,6 +798,47 @@ What it writes:
 kube-vip holds the API VIP and the LoadBalancer Services of class
 `kube-vip.io/kube-vip-class` (`lb_class_only`); MetalLB takes the Services
 without a class, so no address has two announcers.
+
+### keepalived: not supported from v2.8.0
+
+From v2.8.0 k4all has no keepalived: `spec.cluster.ha.type` is `none` or
+`kubevip`. A cluster whose API address keepalived holds moves it to kube-vip
+before its hop into v2.8.0:
+<https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip> has the steps.
+They can be done on any 2.7 release.
+
+From v2.7.8 the preflight of a hop into v2.8.0 or a later release looks for
+keepalived, and the hop does not start while the node finds it:
+
+| Where | Read by |
+|---|---|
+| `spec.cluster.ha.type: keepalived` in the ClusterConfig | the bootstrap node and the control planes (it needs `admin.conf`) |
+| the same key in the node's own `/etc/k4all-config.yaml` | every node |
+| the `keepalived` unit, enabled or active (`systemctl is-enabled keepalived`, `systemctl is-active keepalived`) | every node |
+
+`/etc/keepalived/keepalived.conf` is not read: the package ships one on every
+node. Hops inside 2.7 are never stopped.
+
+This is not a HOLD, and it needs no `clear-hold`. Nothing is downloaded and
+nothing on the node changes. The reason, with what was found and the link, is
+in `k4all-upgrade status` (`Waiting:`) and in the Node's `upgrade-message`
+(`waiting: …`), next to `upgrade-phase: PREFLIGHT`. The node looks again at
+every try, as for a hop that waits for another node (see
+[Hops from the command line](#hops-from-the-command-line)): `k4all-upgrade run`
+says why and exits with 3, the timer tries again inside the window, the agent
+every minute. Once the ClusterConfig and the node's file no longer say
+`keepalived` and the unit is disabled and stopped, the hop starts by itself.
+
+- In a ClusterUpgrade the bootstrap node goes first, and the operator has
+  cordoned and drained it before its agent looks. It waits in PREFLIGHT, still
+  cordoned, and no other node starts. The Upgrades page says that the node is
+  upgrading (`PREFLIGHT`); the reason is on the Node, and on its page in
+  Headlamp. Once the API address is on kube-vip the upgrade goes on.
+- A worker cannot read the ClusterConfig, and keepalived never ran on it: a
+  worker whose own file does not say `keepalived` is not stopped by itself.
+  The bootstrap node and the control planes are, and they go first: a
+  ClusterUpgrade stops at the bootstrap node, and by hand you move them
+  before the workers, as always.
 
 ## Operator-driven upgrades (from v2.4.0)
 
