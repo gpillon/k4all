@@ -61,7 +61,7 @@ same Cloister release, and turn the machines on in Cloister's settings
 
 ```bash
 kubectl apply --server-side -f \
-  https://github.com/kalik1/cloister/releases/download/v0.1.4/cloister-boot.yaml
+  https://github.com/kalik1/cloister/releases/download/v0.1.5/cloister-boot.yaml
 ```
 
 k4all does not update or remove what that file makes: apply the file of the
@@ -86,6 +86,34 @@ controller and holds the drain (see
 Nobody has one until you bind it. The admin token can do everything.
 [Cloister's page on access](https://github.com/kalik1/cloister/blob/main/docs/access.md)
 has the details, and how to give rights on one hosted cluster only.
+
+## A hosted cluster in Headlamp's own list
+
+Cloister's pages show what runs in a hosted cluster. Headlamp can also have
+the cluster in its own list of clusters, next to this one (`main`), with
+every page it has: turn on **List it in Headlamp** for the cluster, in
+**People** when you make or edit it or in its **Access** tab
+(`spec.access.listInHeadlamp`). It needs Cloister 0.1.5 or newer, which
+k4all v2.7.7 installs.
+
+Headlamp gets no credential for it. Cloister writes the list, a kubeconfig
+without credentials, to the ConfigMap `cloister-clusters` of the namespace
+`headlamp`, which k4all has Headlamp read; each cluster in it leads to
+Cloister's gateway at this cluster's own API server. So:
+
+- open the cluster in Headlamp and sign in with the token you use for
+  `main`, once for each hosted cluster. Until then Headlamp's home page says
+  "Insufficient permissions" beside it;
+- you do in it what your role here allows: `cloister-viewer` and
+  `cloister-operator` look, `cloister-admin` works as administrator;
+- everybody who can open Headlamp sees the names of the listed clusters.
+
+The cluster shows up within a minute, without a restart of Headlamp. A hosted
+cluster named `main` cannot be listed.
+
+If `componentOverrides.headlamp` sets `config.extraArgs`, your list takes the
+place of k4all's, as with Helm: keep `-kubeconfig=/headlamp/cloister/config`
+in it.
 
 ## What k4all owns, and what Cloister owns
 

@@ -838,6 +838,20 @@ spec:
             issuerURL: ""
             scopes: ""
           pluginsDir: /headlamp/plugins
+          # Headlamp's own list of clusters, for the hosted clusters of
+          # Cloister that ask for it (spec.access.listInHeadlamp,
+          # docs/cloister.md): Cloister's controller keeps a kubeconfig
+          # without credentials in the ConfigMap cloister-clusters of this
+          # namespace (the volume and mount of that name below), and each
+          # entry leads to Cloister's gateway at this cluster's own API
+          # server. In a cluster, Headlamp reads a kubeconfig again when it
+          # changes only with watchPlugins. Without the ConfigMap (Cloister
+          # off, or older than the switch) the file is missing: Headlamp
+          # logs once that it found no kubeconfig and lists this cluster
+          # alone, then reads the file when it comes.
+          watchPlugins: true
+          extraArgs:
+            - -kubeconfig=/headlamp/cloister/config
         service:
           type: NodePort
           port: 4466
@@ -908,9 +922,12 @@ spec:
         # (applications), both behind their feature (k4all-operator v0.7.4).
         # k4all v2.7.7: Cloister 0.1.4 and Cellar 0.1.1: a page opened
         # while k4all installs them says so, and opens on its own when they
-        # are there (Headlamp gets the plugins before that). The k4all addon
-        # 0.6.0: the Network page, for the node network of k4all-operator
-        # v0.7.5.
+        # are there (Headlamp gets the plugins before that). Cloister 0.1.5:
+        # a hosted cluster can be in Headlamp's own list (config.extraArgs
+        # above), and where Cilium enforces the policies the nodes of a
+        # hosted cluster reach the node ports of their own API server. The
+        # k4all addon 0.6.0: the Network page, for the node network of
+        # k4all-operator v0.7.5.
         initContainers:
           - name: k4all-plugin
             image: ghcr.io/gpillon/k4all-headlamp-plugin:0.6.0
@@ -1021,7 +1038,7 @@ spec:
               - name: cellar-plugin
                 mountPath: /cellar-plugin
           - name: cloister-plugin
-            image: ghcr.io/kalik1/cloister-headlamp-plugin:0.1.4
+            image: ghcr.io/kalik1/cloister-headlamp-plugin:0.1.5
             imagePullPolicy: IfNotPresent
             command:
               - sh
@@ -1093,6 +1110,13 @@ spec:
           - name: galleria-plugin
             emptyDir:
               sizeLimit: 16Mi
+          # Not a plugin: the hosted clusters Headlamp lists (config above).
+          # The whole ConfigMap as a directory: a single file (subPath) is
+          # never updated.
+          - name: cloister-clusters
+            configMap:
+              name: cloister-clusters
+              optional: true
         volumeMounts:
           - name: k4all-plugin
             mountPath: /headlamp/plugins/k4all-headlamp-plugin
@@ -1111,6 +1135,9 @@ spec:
             readOnly: true
           - name: galleria-plugin
             mountPath: /headlamp/plugins/galleria-headlamp-plugin
+            readOnly: true
+          - name: cloister-clusters
+            mountPath: /headlamp/cloister
             readOnly: true
       # traefik: its Middleware traefik/redirect-https exists by the time
       # the headlamp hook writes the dashboard route.
@@ -1384,7 +1411,7 @@ spec:
     # exists, and keeps the CRDs of both files (ADR-0015).
     cloister-engine:
       type: manifest
-      version: "v0.1.4"   # same tag as cloister
+      version: "v0.1.5"   # same tag as cloister
       source: "https://github.com/kalik1/cloister/releases/download/{{ version }}/cloister-engine.yaml"
       featureGate: cloister
       dependsOn:
@@ -1403,7 +1430,7 @@ spec:
     # machines is not in the file.
     cloister:
       type: manifest
-      version: "v0.1.4"
+      version: "v0.1.5"
       source: "https://github.com/kalik1/cloister/releases/download/{{ version }}/cloister-cluster.yaml"
       featureGate: cloister
       dependsOn:
@@ -1628,8 +1655,9 @@ spec:
       # agent restarted; with keepalived, or an HA interface set by hand, it
       # is refused on control planes. With none of these objects nothing
       # changes on the nodes; the operator only reads: each node's interfaces
-      # from nmstate, and its firewall with a short privileged pod, at its
-      # start and every half hour, both into the NodeConfig status. CRD
+      # from nmstate, and its firewall with a short privileged pod, once at
+      # its start and every half hour only while a FirewallRule exists, both
+      # into the NodeConfig status. Such a pod never holds a drain. CRD
       # changes are additive only: the four kinds, and status.network and
       # status.firewall of NodeConfig.
       version: "v0.7.5"

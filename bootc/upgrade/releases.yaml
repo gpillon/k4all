@@ -584,7 +584,7 @@ releases:
     kubernetes: "1.36.8"
     crio: "1.36"
     fedora: 45
-    # The sync brings Cloister 0.1.4, Cellar 0.1.1, Rook 1.21.4 with Ceph
+    # The sync brings Cloister 0.1.5, Cellar 0.1.1, Rook 1.21.4 with Ceph
     # v20.2.5, Argo CD 3.6.7, Velero's chart 12.2.6, k4all-operator and
     # k4all-metadata v0.7.5 and the k4all addon 0.6.0. From v2.7.2 it brings
     # what v2.7.3 to v2.7.6 bring too.
@@ -606,8 +606,10 @@ releases:
       bridges, VLAN networks, connectivity tests and firewall openings, from
       the Network page of the k4all addon 0.6.0; no node's network changes
       until an administrator makes one of these objects. It also brings
-      Cloister 0.1.4 and Cellar 0.1.1, whose pages open on their own once
-      k4all has installed them, Rook 1.21.4 with Ceph v20.2.5 (Ceph's daemons
+      Cloister 0.1.5 and Cellar 0.1.1, whose pages open on their own once
+      k4all has installed them; Cloister's hosted clusters can be listed in
+      Headlamp, and their nodes become Ready where Cilium enforces the
+      network policies. It brings Rook 1.21.4 with Ceph v20.2.5 (Ceph's daemons
       restart), Argo CD 3.6.7, which fixes two critical advisories (a Git
       repository could run commands in its repo-server), and Velero's chart
       12.2.6, where they run. Headlamp restarts. Nodes on v2.7.2 to v2.7.5 may

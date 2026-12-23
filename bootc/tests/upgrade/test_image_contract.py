@@ -793,6 +793,30 @@ def test_headlamp_carries_the_pinned_console_plugins():
                    for m in values.get("volumeMounts") or []), mount
 
 
+def test_headlamp_reads_the_hosted_clusters_cloister_lists():
+    # Cloister keeps a kubeconfig without credentials in the ConfigMap
+    # cloister-clusters of Headlamp's namespace (spec.access.listInHeadlamp
+    # of a hosted cluster). Headlamp reads it as a second kubeconfig, and
+    # again when it changes: that needs watchPlugins in a cluster, and the
+    # ConfigMap mounted as a directory (a subPath file is never updated).
+    # optional: the pod starts without Cloister.
+    component = release_components()["headlamp"]
+    values = component["values"]
+    assert component["namespace"] == "headlamp", \
+        "Cloister's chart writes the list to the namespace headlamp"
+    volume = [v for v in values["volumes"] if v.get("name") == "cloister-clusters"]
+    assert volume == [{"name": "cloister-clusters", "configMap": {
+        "name": "cloister-clusters", "optional": True}}], volume
+    mount = [m for m in values["volumeMounts"] if m.get("name") == "cloister-clusters"]
+    assert len(mount) == 1 and mount[0].get("readOnly") is True, mount
+    assert "subPath" not in mount[0], "a subPath mount is never updated"
+    path = mount[0]["mountPath"].rstrip("/")
+    assert not path.startswith(values["config"]["pluginsDir"].rstrip("/")), \
+        "Headlamp would take the list for a plugin"
+    assert "-kubeconfig=%s/config" % path in values["config"]["extraArgs"]
+    assert values["config"]["watchPlugins"] is True
+
+
 def test_the_hangar_plugin_volume_has_room_for_its_remote_desktop_client():
     # Hangar 0.3.0's plugin folder holds IronRDP's web client (about 5 MB)
     # and unpacks to about 7 MiB; the next IronRDP builds grow it. An
