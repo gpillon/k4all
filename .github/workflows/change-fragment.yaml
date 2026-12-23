@@ -1,0 +1,40 @@
+name: Change fragment
+
+# Does this pull request have the change fragment it needs, and does the
+# fragment match the diff? The format and the rules are in CONTRIBUTING.md,
+# the check in the release planner (bootc/upgrade/release-planner.py
+# fragment). The verdict is in the run's summary, and a problem is also a
+# warning on the pull request's checks.
+#
+# Report only (k4all#244): --report makes a problem a warning and the job
+# passes. No path filter: a filtered workflow reports nothing on the other
+# pull requests, and a required check that does not run blocks the merge.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  change-fragment:
+    name: change-fragment
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the pull request, merged into its base
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2   # the merge commit and its parents
+
+      - name: Check the change fragment
+        # The merge commit's first parent is the base branch, so this is the
+        # diff that the pull request brings to it.
+        env:
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -o pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          git diff --name-only --no-renames -z HEAD^1 HEAD |
+            python3 bootc/upgrade/release-planner.py fragment --pull-request "$NUMBER" --report |
+            tee -a "$GITHUB_STEP_SUMMARY"

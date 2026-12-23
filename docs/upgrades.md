@@ -95,6 +95,10 @@ The release commit adds the release's notes as
 `docs/release-notes/<version>.md` (see the README there): the release job
 publishes them as the end of the GitHub release body.
 
+Once a week the watch of the release automation checks what the Latest release ships against
+the security advisories, and turns red for a critical one: see
+[security-advisories.md](security-advisories.md).
+
 A minor syncs the ReleaseManifest only when the sync is what makes it a
 minor. The decision and the check are in
 [ADR-0010](adr/0010-releases-come-from-main-in-version-order.md).

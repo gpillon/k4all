@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The modules of release-planner.py, and what they share."""
+
+import importlib
+import os
+import pkgutil
+import sys
+
+UPGRADE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO = os.path.dirname(os.path.dirname(UPGRADE_DIR))
+
+# The tracks of the release automation (GLOSSARY.md), and their names.
+TRACKS = {
+    "watch": "watch",
+    "cluster": "cluster track",
+    "node": "node track",
+}
+
+
+def modules_of(package):
+    """[(name, module)] of a package's modules, by name: adding a file to
+    the package registers it."""
+    return [(info.name, importlib.import_module("%s.%s" % (package.__name__, info.name)))
+            for info in pkgutil.iter_modules(package.__path__)]
+
+
+def one_line(text):
+    """``text`` without line breaks: a reason, or an annotation, is one line,
+    whatever an upstream text or a file name in it contains."""
+    return " ".join(text.split())
+
+
+def error(message):
+    """An error line; a GitHub Actions annotation under Actions."""
+    prefix = "::error::" if os.environ.get("GITHUB_ACTIONS") == "true" else "error: "
+    print(prefix + one_line(message), file=sys.stderr)
+
+
+def warning(title, message):
+    """A warning line; a GitHub Actions annotation under Actions."""
+    prefix = ("::warning title=%s::" % title if os.environ.get("GITHUB_ACTIONS") == "true"
+              else "warning: ")
+    print(prefix + one_line(message), file=sys.stderr)

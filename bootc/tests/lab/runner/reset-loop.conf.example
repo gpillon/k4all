@@ -1,0 +1,20 @@
+# shellcheck shell=bash disable=SC2034
+# For reset-loop.sh, on the lab's side. Keep it private: it names your lab.
+# VM: the runner VM; "template": the snapshot taken with the VM off.
+
+# libvirt
+VM_OFF='virsh domstate VM | grep -q "shut off"'
+VM_RESET='virsh snapshot-revert VM template'
+VM_START='virsh start VM'
+
+# Proxmox VE (VM: its number)
+#VM_OFF='qm status VM | grep -q stopped'
+#VM_RESET='qm rollback VM template'
+#VM_START='qm start VM'
+
+# A user of the VM with passwordless sudo and your public key.
+VM_SSH='ssh -o BatchMode=yes -o ConnectTimeout=5 USER@ADDRESS sudo'
+
+# Ephemeral mode. It needs an account that administers the repository; the
+# credential stays on this side and never enters the VM.
+TOKEN_COMMAND='gh api -X POST repos/gpillon/k4all/actions/runners/registration-token --jq .token'

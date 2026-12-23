@@ -1,0 +1,28 @@
+apiVersion: k4all.magesgate.com/v1alpha1
+kind: ReleaseManifest
+spec:
+  components:
+    widgets:
+      type: helm
+      version: "1.4.0"   # a comment
+      repo: "https://charts.example.com"
+      chart: widgets
+      namespace: widgets-system
+      upgradePath:
+        - version: "1.3.7"
+      helmArgs:
+        - "--set crds.enabled=true"
+      values:
+        deployment:
+          kind: DaemonSet
+        cache:
+          enabled: false
+        limits: null
+    plain:
+      type: helm-oci
+      version: "0.9.1"
+      repo: "registry.example.com/charts/plain"
+    raw:
+      type: manifest
+      version: "v1.0.0"
+      source: "https://example.com/{{ version }}/raw.yaml"

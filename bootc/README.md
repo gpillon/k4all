@@ -33,6 +33,7 @@ bootc/
 │   └── k4all-bridge.sh     # Move v2.0–v2.2.3 nodes to the v2.2.4 bridge
 ├── upgrade/                # Upgrade graph source (releases.yaml) and generator
 ├── tests/upgrade/          # k4all-upgrade, graph and image contract tests
+├── tests/lab/              # Lab runner recipe and lab tests (docs/lab-runner.md)
 └── README.md
 ```
 

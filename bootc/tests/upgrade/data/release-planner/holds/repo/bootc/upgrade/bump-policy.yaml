@@ -1,0 +1,13 @@
+components:
+  kubevirt:
+    source: github:kubevirt/kubevirt
+    pins: [kubevirt.version]
+  kube-vip:
+    source: github:kube-vip/kube-vip
+    line: none
+    pins: [kube-vip.version]
+  argocd:
+    source: helm:https://argoproj.github.io/argo-helm#argo-cd
+    notes: https://example.org/argo-cd-{version}
+    line: chart
+    pins: [argocd.version]

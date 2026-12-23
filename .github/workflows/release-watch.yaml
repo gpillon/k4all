@@ -1,0 +1,60 @@
+name: Watch
+
+# The watch of the release automation (k4all#230): once a week it looks for
+# what needs a human before a release can go on, and it changes nothing in
+# the repository. A red run means: read the run's summary, or the one open
+# ready-for-human issue of the watch, which the next green run closes.
+#
+# The rules are in the release planner (bootc/upgrade/release-planner.py
+# watch), not here: a new check adds a script to bootc/upgrade/watch-facts/
+# and a module to bootc/upgrade/release_planner/watch_checks/, and no line
+# to this file.
+
+on:
+  schedule:
+    - cron: "43 5 * * 0"   # Sundays, 05:43 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  actions: read    # when the cluster track last ran
+
+concurrency:
+  group: release-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: watch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # with the tags: facts about the latest release
+
+      - name: Fetch the facts
+        # A fetch that fails leaves its file out, and the planner turns the
+        # gap into a red reason: it must not stop the other checks.
+        run: |
+          mkdir facts
+          for script in bootc/upgrade/watch-facts/*.sh; do
+            echo "== ${script}"
+            bash "${script}" facts || echo "::warning::${script} failed"
+          done
+
+      - name: Watch
+        run: |
+          set -o pipefail
+          python3 bootc/upgrade/release-planner.py watch --today "$(date -u +%F)" \
+            --facts facts --verdict verdict.json | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Open, update or close the issue of the watch
+        # Also when the watch is red, or left no verdict. Only main speaks
+        # for the track: a run of another branch never touches the issue.
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        run: bash bootc/upgrade/track-issue.sh watch verdict.json

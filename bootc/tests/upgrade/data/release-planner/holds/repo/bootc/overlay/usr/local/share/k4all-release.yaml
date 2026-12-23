@@ -1,0 +1,8 @@
+spec:
+  components:
+    kubevirt:
+      version: v1.9.1
+    kube-vip:
+      version: v1.3.1
+    argocd:
+      version: 10.19.1

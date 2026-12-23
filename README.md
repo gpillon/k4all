@@ -167,7 +167,8 @@ make -C bootc test-iso-install ISO=...   # full install test in QEMU/KVM
 The GitHub workflow builds the images on every push, and builds the ISOs and
 the release on tags. See [bootc/README.md](bootc/README.md) for the image
 layout and [k4all-anaconda-addon/README.md](k4all-anaconda-addon/README.md) for
-the installer addon.
+the installer addon. The multi-node tests of a release run in a lab that someone
+lends: [docs/lab-runner.md](docs/lab-runner.md).
 
 ## Development
 

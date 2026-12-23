@@ -1,0 +1,28 @@
+{
+ "items": [
+  {
+   "id": "CVE-2026-153060",
+   "content_text": "A security issue was discovered in Cluster API Provider Azure (CAPZ) where the namespace field of `AzureClusterIdentity.spec.clientSecret` was not validated against the identity's own namespace. On management clusters where non-cluster-admin users can create or update `AzureClusterIdentity` objects, a tenant can reference a serv"
+  },
+  {
+   "id": "CVE-2026-124275",
+   "content_text": "A security issue was discovered in Kubernetes where an authenticated user who can create or update a CustomResourceDefinition, and read its custom resources, may be able to execute arbitrary code as the kube-apiserver process.\n\nThis issue has been rated **High** ([CVSS:3.1/AV:N/AC:H/PR:H/UI:N/S:C/C:H/I:H/A:H](https://www.first.o"
+  },
+  {
+   "id": "CVE-2026-76654",
+   "content_text": "CVSS Rating: [CVSS:3.1/AV:N/AC:H/PR:H/UI:N/S:C/C:H/I:N/A:N](https://www.first.org/cvss/calculator/3.1#CVSS:3.1/AV:N/AC:H/PR:H/UI:N/S:C/C:H/I:N/A:N) - Medium (5.8)\n\nAn NTLM coercion vulnerability exists on Windows nodes when the subPath supplied in a pod's volumeMounts is set to a symbolic link that points to an attacker-controll"
+  },
+  {
+   "id": "CVE-2026-3865",
+   "content_text": "**CVSS Rating:**  \n[CVSS:3.1/AV:N/AC:L/PR:H/UI:N/S:U/C:N/I:H/A:H](https://www.first.org/cvss/calculator/3-1#CVSS:3.1/AV:N/AC:L/PR:H/UI:N/S:U/C:N/I:H/A:H) \u2014 **Medium (6.5)**\n\nA vulnerability was discovered in the Kubernetes CSI Driver for SMB where the subDir parameter in volume identifiers was insufficiently validated. Attackers"
+  },
+  {
+   "id": "CVE-2025-5187",
+   "content_text": "CVSS Rating: [CVSS:3.1/AV:N/AC:L/PR:H/UI:N/S:U/C:H/I:H/A:L](https://www.first.org/cvss/calculator/3-1#CVSS:3.1/AV:N/AC:L/PR:H/UI:N/S:U/C:H/I:H/A:L) - Medium (6.7)\n\nA vulnerability exists in the NodeRestriction admission controller where node users can delete their corresponding node object by patching themselves with an OwnerRef"
+  },
+  {
+   "id": "CVE-2023-2728",
+   "content_text": "### CVE-2023-2727: Bypassing policies imposed by the ImagePolicyWebhook admission plugin\r\nCVSS Rating: [CVSS:3.1/AV:N/AC:L/PR:H/UI:N/S:U/C:H/I:H/A:N](https://www.first.org/cvss/calculator/3.1#CVSS:3.1/AV:N/AC:L/PR:H/UI:N/S:U/C:H/I:H/A:N)\r\n\r\nA security issue was discovered in Kubernetes where users may be able to launch container"
+  }
+ ]
+}

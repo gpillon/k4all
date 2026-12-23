@@ -17,6 +17,9 @@
 #          minFrom >= X.Y.0, so it never crosses a minor. A patch may sync
 #          its ReleaseManifest (a component patch, a new operator); a later
 #          patch whose minFrom lets it skip that one syncs too.
+#   A release that changes the upgrade tool's work before the reboot cannot
+#   be skipped: every later release has a minFrom that names it or a newer
+#   one (ADR-0012, bootc/tests/upgrade/test_pre_reboot.py).
 #
 # Streams (docs/adr/0010-releases-come-from-main-in-version-order.md):
 #   releases are cut from main in version order. Once X.(Y+1).0 ships, the

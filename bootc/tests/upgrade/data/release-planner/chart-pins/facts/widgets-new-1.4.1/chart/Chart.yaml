@@ -1,0 +1,8 @@
+name: widgets
+version: 1.4.1
+dependencies:
+  - name: store
+    version: 2.0.0
+  - name: cache
+    version: 3.0.0
+    condition: cache.enabled

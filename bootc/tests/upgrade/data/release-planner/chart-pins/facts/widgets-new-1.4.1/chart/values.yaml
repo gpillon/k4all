@@ -1,0 +1,6 @@
+image: {repository: example.com/widgets, tag: v1.4.1}
+deployment: {kind: Deployment, replicas: 1}
+limits: {cpu: 1}
+crds: {enabled: false}
+cache: {enabled: true}
+store: {size: 1Gi}

@@ -1,0 +1,80 @@
+[
+ {
+  "ghsa_id": "GHSA-pr58-cg48-f76c",
+  "cve_id": "CVE-2026-133553",
+  "severity": "high",
+  "withdrawn_at": null,
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:C/C:H/I:H/A:H",
+    "score": 7.8
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": null
+   }
+  },
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "other",
+     "name": "crun"
+    },
+    "vulnerable_version_range": ">= 0.9, < 1.32",
+    "patched_versions": "1.32"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-2mxx-58qc-p466",
+  "cve_id": "CVE-2026-115520",
+  "severity": "high",
+  "withdrawn_at": null,
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:L/AC:L/PR:L/UI:R/S:C/C:H/I:H/A:N",
+    "score": 7.9
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": null
+   }
+  },
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "other",
+     "name": "crun"
+    },
+    "vulnerable_version_range": ">= 1.22, < 1.31",
+    "patched_versions": "1.31"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-5j66-q287-fhqw",
+  "cve_id": "CVE-2026-88265",
+  "severity": "medium",
+  "withdrawn_at": null,
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": null,
+    "score": null
+   },
+   "cvss_v4": {
+    "vector_string": "CVSS:4.0/AV:L/AC:L/AT:P/PR:N/UI:A/VC:N/VI:N/VA:N/SC:L/SI:H/SA:N",
+    "score": 4.3
+   }
+  },
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": "containers/crun"
+    },
+    "vulnerable_version_range": "0.12.2 <= VERSION <= 1.29.1",
+    "patched_versions": ""
+   }
+  ]
+ }
+]

@@ -1,0 +1,343 @@
+"""release-planner.py classify and classify-since: what main would ship, per
+track, from the changes, their fragments and the pre-reboot detector."""
+
+import json
+import os
+
+import pytest
+
+from conftest import REPO
+from planner import run
+from test_release_checks import checks as release_checks
+
+MANIFEST = "bootc/overlay/usr/local/share/k4all-release.yaml"
+HOST = "bootc/Containerfile"
+TOOL = "bootc/overlay/usr/local/bin/k4all-upgrade"
+AREAS = "bootc/upgrade/change-areas.yaml"
+BOT = "k4all-release-bot[bot]"
+
+
+@pytest.fixture(autouse=True)
+def outside_actions(monkeypatch):
+    """The planner writes annotations under Actions: the same text in CI."""
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+
+
+def change(number, *paths, author="gpillon", commit="c" * 40):
+    return {"commit": commit, "pullRequest": number,
+            "author": author if number else None, "paths": list(paths)}
+
+
+def fragment(release_class, pre_reboot=False):
+    return "class: %s\npreReboot: %s\n" % (release_class, str(pre_reboot).lower())
+
+
+class Main:
+    """A main with ``changes`` since v2.7.6 and ``fragments`` {number: text}.
+    With ``patched`` a cluster patch, v2.7.7, shipped before the changes
+    ``patched``: they are the only ones since the Latest release."""
+
+    def __init__(self, root, changes, fragments, detector=(), patched=None):
+        self.repo, self.facts = root / "repo", root / "facts"
+        folder = self.repo / "bootc" / "upgrade" / "changes"
+        folder.mkdir(parents=True)
+        self.facts.mkdir()
+        with open(os.path.join(REPO, AREAS), encoding="utf-8") as fh:
+            (self.repo / AREAS).write_text(fh.read())
+        for number, text in fragments.items():
+            (folder / ("%d.yaml" % number)).write_text(text)
+        for track in ("cluster", "node"):
+            self.write("classify-%s.json" % track, {"since": "v2.7.6", "changes": changes})
+        self.write("classify-pre-reboot.json",
+                   {"since": "v2.7.6", "changed": bool(detector), "changes": list(detector)})
+        if patched is not None:
+            self.write("classify-cluster.json", {"since": "v2.7.7", "changes": patched})
+
+    def write(self, name, doc):
+        (self.facts / name).write_text(json.dumps(doc))
+
+    def classify(self, track):
+        """(process, the JSON it printed, the verdict it left)."""
+        verdict = self.facts / "verdict.json"
+        proc = run("classify", "--track", track, "--today", "2026-12-22", "--facts", self.facts,
+                   "--repo", self.repo, "--verdict", verdict)
+        doc = json.loads(proc.stdout)
+        assert proc.returncode == (1 if doc["red"] else 0), proc.stderr
+        left = json.loads(verdict.read_text())
+        assert (left["track"], left["red"]) == (track, doc["red"])
+        return doc
+
+    def watch(self):
+        return run("watch", "--today", "2026-12-22", "--facts", self.facts,
+                   "--repo", self.repo, "--verdict", self.facts / "watch.json")
+
+
+@pytest.fixture
+def main(tmp_path):
+    return lambda changes, fragments=None, **more: Main(tmp_path, changes, fragments or {}, **more)
+
+
+# --- the two tracks -----------------------------------------------------------
+def test_a_host_change_with_no_fragment_stops_the_node_track_only(main):
+    repo = main([change(290, HOST)])
+    node, cluster = repo.classify("node"), repo.classify("cluster")
+    [reason] = node["red"]
+    assert "#290" in reason and "changes/290.yaml" in reason
+    assert node["included"] == []
+    assert cluster["red"] == []
+    assert cluster["class"] is None and cluster["later"] == [290]
+
+
+def test_a_manifest_change_of_class_cluster_ships_with_the_cluster_track(main):
+    repo = main([change(290, MANIFEST, "docs/cloister.md")], {290: fragment("cluster")})
+    cluster, node = repo.classify("cluster"), repo.classify("node")
+    assert cluster == {"track": "cluster", "since": "v2.7.6", "class": "cluster",
+                       "preReboot": False, "preRebootWhy": [], "included": [290],
+                       "later": [], "red": []}
+    # a node that skipped the cluster patches gets it with the node patch
+    assert node["included"] == [290] and node["class"] == "node" and node["red"] == []
+
+
+@pytest.mark.parametrize("paths", [[MANIFEST], [MANIFEST, HOST]])
+def test_an_unclassified_manifest_change_stops_both_tracks(main, paths):
+    repo = main([change(290, *paths)])
+    for track in ("cluster", "node"):
+        doc = repo.classify(track)
+        [reason] = doc["red"]
+        assert "#290" in reason and doc["included"] == []
+
+
+def test_a_manifest_change_of_a_later_class_is_for_later(main):
+    repo = main([change(290, MANIFEST), change(291, MANIFEST, HOST), change(292, MANIFEST)],
+                {290: fragment("node"), 291: fragment("minor"), 292: fragment("cluster")})
+    cluster = repo.classify("cluster")
+    assert cluster["included"] == [292] and cluster["later"] == [290, 291]
+    assert cluster["red"] == [] and cluster["class"] == "cluster"
+
+
+def test_a_change_that_a_cluster_patch_left_out_is_not_forgotten(main):
+    # v2.7.7 shipped #292 and left #290 out, which main's manifest still has
+    new = [change(293, MANIFEST)]
+    repo = main([change(290, MANIFEST), change(291, HOST), change(292, MANIFEST)] + new,
+                {290: fragment("node"), 291: fragment("node"), 292: fragment("cluster"),
+                 293: fragment("cluster")}, patched=new)
+    cluster = repo.classify("cluster")
+    assert cluster["since"] == "v2.7.7" and cluster["red"] == []
+    assert cluster["included"] == [293] and cluster["later"] == [290, 291]
+
+
+@pytest.mark.parametrize("paths, red", [([MANIFEST], 1), ([HOST], 0)])
+def test_an_unclassified_change_from_before_a_cluster_patch_still_stops_the_next(main, paths, red):
+    # nobody said whether v2.7.7 could ship it
+    cluster = main([change(290, *paths)], patched=[]).classify("cluster")
+    assert len(cluster["red"]) == red and all("#290" in reason for reason in cluster["red"])
+    assert cluster["included"] == []
+
+
+def test_one_minor_change_makes_the_release_a_minor(main):
+    repo = main([change(290, HOST), change(291, HOST), change(292, MANIFEST)],
+                {290: fragment("node"), 291: fragment("minor"), 292: fragment("cluster")})
+    node = repo.classify("node")
+    assert node["class"] == "minor" and node["included"] == [290, 291, 292]
+    assert node["red"] == []
+
+
+def test_a_change_that_no_release_class_depends_on_is_left_out(main):
+    repo = main([change(272, "docs/cloister.md"), change(None, "bootc/upgrade/releases.yaml")])
+    node, cluster = repo.classify("node"), repo.classify("cluster")
+    assert (node["included"], node["red"], node["class"]) == ([], [], "node")
+    assert (cluster["included"], cluster["red"], cluster["class"]) == ([], [], None)
+
+
+# --- bot bumps ----------------------------------------------------------------
+def test_a_bump_of_the_release_bot_ships_without_a_fragment(main):
+    repo = main([change(290, MANIFEST, author=BOT)])
+    assert repo.classify("cluster")["included"] == [290]
+    assert repo.classify("node")["included"] == [290]
+
+
+def test_another_bot_or_a_host_change_of_the_release_bot_needs_a_fragment(main):
+    repo = main([change(290, MANIFEST, author="dependabot[bot]"),
+                 change(291, MANIFEST, HOST, author=BOT)])
+    for track in ("cluster", "node"):
+        assert len(repo.classify(track)["red"]) == 2
+
+
+def test_the_fragment_of_a_bot_bump_counts(main):
+    repo = main([change(290, MANIFEST, author=BOT)], {290: fragment("node")})
+    cluster = repo.classify("cluster")
+    assert cluster["included"] == [] and cluster["later"] == [290]
+
+
+# --- fragments that say the wrong thing ---------------------------------------
+@pytest.mark.parametrize("paths, text, cluster_red", [
+    ([HOST], fragment("cluster"), 0),               # a host change never blocks it
+    ([HOST, MANIFEST], fragment("cluster"), 1),
+    ([MANIFEST], fragment("cluster", True), 1),
+    ([MANIFEST], "class: patch\n", 1),
+    ([HOST], "class: patch\n", 0),
+])
+def test_a_wrong_fragment_is_red_and_names_the_pull_request(main, paths, text, cluster_red):
+    repo = main([change(290, *paths)], {290: text})
+    [reason] = repo.classify("node")["red"]
+    assert "#290" in reason
+    cluster = repo.classify("cluster")
+    assert len(cluster["red"]) == cluster_red and cluster["included"] == []
+
+
+def test_a_direct_commit_to_the_host_is_red_and_named(main):
+    repo = main([change(None, HOST, commit="abcdef1234" + "0" * 30)])
+    [reason] = repo.classify("node")["red"]
+    assert "abcdef1" in reason
+    assert repo.classify("cluster")["red"] == []
+
+
+def test_a_pull_request_merged_as_several_commits_is_one_change(main):
+    # rebased: apart, the first commit would contradict `preReboot: true`
+    repo = main([change(290, MANIFEST), change(290, TOOL)], {290: fragment("node", True)})
+    node = repo.classify("node")
+    assert node["included"] == [290] and node["red"] == []
+
+
+# --- the work before the reboot -----------------------------------------------
+def test_a_change_before_the_reboot_needs_a_new_min_from_after_the_node_patch(main):
+    repo = main([change(290, TOOL)], {290: fragment("node")},
+                detector=["Upgrader.drain changed"])
+    node = repo.classify("node")
+    # the detector wins over a fragment that says false, and it is no failure
+    assert node["preReboot"] is True and node["red"] == []
+    assert node["preRebootWhy"] == ["Upgrader.drain changed"]
+    # ADR-0012: the entries after this node patch name it, not its own
+    text = repo.watch().stdout
+    assert "this node patch keeps its `minFrom`" in text
+    assert "every release after it needs a `minFrom` that names it or a newer one" in text
+    # a cluster patch ships no tool
+    assert repo.classify("cluster")["preReboot"] is False
+
+
+def test_a_fragment_alone_can_say_that_the_work_before_the_reboot_changed(main):
+    node = main([change(290, TOOL)], {290: fragment("node", True)}).classify("node")
+    assert node["preReboot"] is True and "#290" in node["preRebootWhy"][0]
+
+
+def test_without_such_a_change_min_from_stays(main):
+    repo = main([change(290, HOST)], {290: fragment("node")})
+    assert repo.classify("node")["preReboot"] is False
+    assert "every release after it" not in repo.watch().stdout
+
+
+# --- facts that are missing or wrong ------------------------------------------
+@pytest.mark.parametrize("name, tracks", [
+    ("classify-cluster.json", ["cluster"]),
+    # the cluster track reads there what the cluster patches left out
+    ("classify-node.json", ["cluster", "node"]),
+    ("classify-pre-reboot.json", ["node"]),
+])
+@pytest.mark.parametrize("doc", [None, [], {}, {"since": "v2.7.6"},
+                                 {"since": "v2.7.6", "changes": [{}], "changed": "no"}])
+def test_a_fact_that_cannot_be_read_is_red_never_nothing_to_ship(main, name, tracks, doc):
+    repo = main([])
+    if doc is None:
+        (repo.facts / name).unlink()
+    else:
+        repo.write(name, doc)
+    for track in ("cluster", "node"):
+        result = repo.classify(track)
+        assert bool(result["red"]) == (track in tracks)
+        assert all("could not check" in reason for reason in result["red"])
+    if name == "classify-pre-reboot.json":
+        assert repo.classify("node")["preReboot"] is None
+
+
+def test_a_detector_run_since_another_release_does_not_count(main):
+    repo = main([])
+    repo.write("classify-pre-reboot.json", {"since": "v2.7.5", "changed": False, "changes": []})
+    [reason] = repo.classify("node")["red"]
+    assert "could not check" in reason and "v2.7.5" in reason
+
+
+# --- the watch ----------------------------------------------------------------
+def test_the_watch_shows_both_tracks_and_does_not_turn_red_for_them(main):
+    repo = main([change(290, MANIFEST), change(291, HOST), change(292, HOST),
+                 change(293, MANIFEST)],
+                {290: fragment("cluster"), 291: fragment("node", True)})
+    text = repo.watch().stdout.split("## What main would ship\n")[1].split("\n## ")[0]
+    assert "**Cluster track**, since v2.7.6: class `cluster`, `preReboot: false`" in text
+    assert "**Node track**, since v2.7.6: class `node`, `preReboot: true`" in text
+    assert "Cluster track, included: #290\n" in text
+    assert "Node track, included: #290, #291\n" in text
+    assert "Cluster track, **RED**: #293" in text
+    assert "Node track, **RED**: #292" in text
+    red = json.loads((repo.facts / "watch.json").read_text())["red"]
+    assert not any("#29" in reason for reason in red)
+
+
+def test_the_day_is_an_argument_as_in_the_other_commands(tmp_path):
+    proc = run("classify", "--track", "node", "--facts", tmp_path)
+    assert proc.returncode == 2 and "--today" in proc.stderr
+
+
+def test_the_watch_shows_what_it_could_not_check_and_is_not_red_for_it(tmp_path):
+    run("watch", "--today", "2026-12-22", "--facts", tmp_path, "--repo", tmp_path,
+        "--verdict", tmp_path / "watch.json")
+    [section] = [section for section in
+                 json.loads((tmp_path / "watch.json").read_text())["sections"]
+                 if section["title"] == "What main would ship"]
+    assert section["red"] == []
+    assert sum("could not check" in line for line in section["lines"]) >= 2
+
+
+# --- since which release ------------------------------------------------------
+RELEASES = """
+releases:
+  - {version: v2.8.0, kind: minor}
+  - {version: v2.8.1, kind: patch}
+  - {version: v2.8.9, kind: patch}
+  - {version: v2.8.10, kind: patch}
+  - {version: v2.8.12, kind: patch, blocked: true}
+  - {version: v2.8.15, kind: patch}
+"""
+
+
+@pytest.mark.parametrize("latest, node", [
+    ("v2.8.10", "v2.8.10"),
+    ("v2.8.11", "v2.8.10"),     # a cluster patch is no entry of `releases`
+    ("v2.8.13", "v2.8.10"),     # a blocked node patch was never taken
+    ("v2.8.15", "v2.8.15"),
+])
+def test_each_track_starts_at_its_own_last_release(tmp_path, latest, node):
+    path = tmp_path / "bootc" / "upgrade" / "releases.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text(RELEASES)
+    proc = run("classify-since", "--latest", latest, "--repo", tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == {"cluster": latest, "node": node}
+
+
+@pytest.mark.parametrize("latest", ["", "headlamp-plugin-v0.5.0", "v2.8.1-rc.1", "v2.7.9"])
+def test_a_latest_release_that_makes_no_sense_is_an_error(tmp_path, latest):
+    path = tmp_path / "bootc" / "upgrade" / "releases.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text(RELEASES)
+    proc = run("classify-since", "--latest", latest, "--repo", tmp_path)
+    assert proc.returncode == 1 and proc.stdout == ""
+
+
+# --- which tags are releases --------------------------------------------------
+@pytest.mark.parametrize("tag", [
+    "v2.8.9", "v2.8.10", "v2.10.0", "v2.8.0-rc1", "v2.8.0-rc.1", "2.8.10", "v2.8", "v2.8.10.1",
+    "headlamp-plugin-v0.5.0", "v2.8.10+x", " v2.8.10", ""])
+def test_the_planner_and_the_release_workflow_agree_on_what_a_release_is(tool, tag):
+    proc = run("latest", "--tag", tag)
+    release = release_checks.is_latest(tag, [], tool.parse_version)
+    assert (proc.returncode, proc.stdout) == ((0, tag + "\n") if release else (1, ""))
+    assert release or repr(tag) in proc.stderr
+
+
+def test_releases_are_in_the_order_of_the_upgrade_tool(tmp_path, tool):
+    versions = ["v2.10.0", "v2.9.9", "v2.8.10", "v2.8.9"]
+    path = tmp_path / "bootc" / "upgrade" / "releases.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"releases": [{"version": v} for v in versions]}))
+    proc = run("classify-since", "--latest", "v2.11.0", "--repo", tmp_path)
+    assert json.loads(proc.stdout)["node"] == max(versions, key=tool.parse_version)

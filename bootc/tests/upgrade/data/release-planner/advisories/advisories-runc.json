@@ -1,0 +1,104 @@
+[
+ {
+  "ghsa_id": "GHSA-xvf6-j2xc-68w3",
+  "cve_id": "CVE-2026-151720",
+  "severity": "high",
+  "withdrawn_at": null,
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": null,
+    "score": null
+   },
+   "cvss_v4": {
+    "vector_string": "CVSS:4.0/AV:L/AC:L/AT:P/PR:L/UI:A/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H",
+    "score": 7.3
+   }
+  },
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "github.com/opencontainers/runc"
+    },
+    "vulnerable_version_range": ">= 1.0.0-rc3, <= 1.4.4",
+    "patched_versions": "1.4.5"
+   },
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "github.com/opencontainers/runc"
+    },
+    "vulnerable_version_range": ">= 1.5.0-rc.1, <= 1.5.3",
+    "patched_versions": "1.5.4"
+   },
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "github.com/opencontainers/runc"
+    },
+    "vulnerable_version_range": ">= 1.6.0-rc.1, <= 1.6.0",
+    "patched_versions": "1.6.1"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-cgrx-mc8f-2prm",
+  "cve_id": "CVE-2025-52881",
+  "severity": "high",
+  "withdrawn_at": null,
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": null,
+    "score": null
+   },
+   "cvss_v4": {
+    "vector_string": "CVSS:4.0/AV:L/AC:L/AT:P/PR:L/UI:A/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H",
+    "score": 7.3
+   }
+  },
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "github.com/opencontainers/runc"
+    },
+    "vulnerable_version_range": "<=1.2.7, <=1.3.2, <=1.4.0-rc.2",
+    "patched_versions": "1.2.8, 1.3.3, 1.4.0-rc.3"
+   },
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "github.com/opencontainers/selinux"
+    },
+    "vulnerable_version_range": "<=1.12.0",
+    "patched_versions": "1.13.0"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-xr7r-f8xq-vfvv",
+  "cve_id": "CVE-2024-21626",
+  "severity": "high",
+  "withdrawn_at": null,
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:C/C:H/I:H/A:H",
+    "score": 8.6
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": null
+   }
+  },
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "go",
+     "name": "github.com/opencontainers/runc"
+    },
+    "vulnerable_version_range": ">=v1.0.0-rc93,<=1.1.11",
+    "patched_versions": "1.1.12"
+   }
+  ]
+ }
+]

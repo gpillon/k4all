@@ -1,0 +1,105 @@
+"""fetch-changes.py: what came to main since a release, from git and from
+GitHub's answers, whose rows here have the fields of real ones."""
+
+import importlib.machinery
+import importlib.util
+import os
+import subprocess
+
+import pytest
+
+from planner import UPGRADE
+
+SCRIPT = os.path.join(UPGRADE, "fetch-changes.py")
+
+
+def load():
+    loader = importlib.machinery.SourceFileLoader("fetch_changes", SCRIPT)
+    spec = importlib.util.spec_from_loader("fetch_changes", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    """A repository with v1.0.0 and then a merge, a squash and a direct commit."""
+    for name in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv("GIT_%s_NAME" % name, "t")
+        monkeypatch.setenv("GIT_%s_EMAIL" % name, "t@example.com")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+
+    def git(*args):
+        return subprocess.run(("git", "-C", str(tmp_path)) + args, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def commit(name):
+        (tmp_path / name).write_text(name)
+        git("add", "--", name)
+        git("commit", "-q", "-m", "change " + name)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q", "-b", "main")
+    commit("old")
+    git("tag", "v1.0.0")
+    git("checkout", "-q", "-b", "topic")
+    commit("a\nb")
+    git("mv", "old", "new")
+    git("commit", "-q", "-m", "move")
+    git("checkout", "-q", "main")
+    git("merge", "-q", "--no-ff", "-m", "Merge pull request #7", "topic")
+    commits = {"merge": git("rev-parse", "HEAD"), "squash": commit("squashed"),
+               "direct": commit("direct")}
+    git("checkout", "-q", "--orphan", "other")
+    git("commit", "-q", "-m", "elsewhere")
+    git("tag", "v9.0.0")
+    git("checkout", "-q", "main")
+    return str(tmp_path), commits
+
+
+def pull(number, merge_commit, login="gpillon", merged="2026-12-19T01:59:20Z", base="main"):
+    return {"number": number, "user": {"login": login}, "merged_at": merged,
+            "base": {"ref": base}, "merge_commit_sha": merge_commit}
+
+
+def test_every_change_with_its_pull_request_and_paths(repo):
+    path, commits = repo
+    answers = {
+        commits["merge"]: [pull(7, commits["merge"])],
+        # it also is on the branch of an open pull request, and of another one
+        commits["squash"]: [pull(9, None, merged=None), pull(6, "f" * 40),
+                            pull(8, commits["squash"], login="k4all-release-bot[bot]")],
+        # an open pull request to main has it: that is not how it came to main
+        commits["direct"]: [pull(9, None, merged=None),
+                            pull(5, commits["direct"], base="feat/x")],
+    }
+    doc = load().fetch(path, "v1.0.0", answers.__getitem__)
+    assert doc["since"] == "v1.0.0"
+    assert doc["changes"] == [
+        # both sides of a move, and a name with a newline
+        {"commit": commits["merge"], "pullRequest": 7, "author": "gpillon",
+         "paths": ["a\nb", "new", "old"]},
+        {"commit": commits["squash"], "pullRequest": 8, "author": "k4all-release-bot[bot]",
+         "paths": ["squashed"]},
+        {"commit": commits["direct"], "pullRequest": None, "author": None,
+         "paths": ["direct"]},
+    ]
+
+
+def test_a_commit_of_a_rebased_pull_request_finds_it(repo):
+    # GitHub names only the last commit as merge_commit_sha
+    path, _ = repo
+    doc = load().fetch(path, "v1.0.0", lambda commit: [pull(8, "f" * 40)])
+    assert {change["pullRequest"] for change in doc["changes"]} == {8}
+
+
+@pytest.mark.parametrize("tag", ["v3.0.0", "v9.0.0"])
+def test_a_release_that_is_not_in_the_history_is_an_error(repo, tag):
+    with pytest.raises(subprocess.CalledProcessError):
+        load().fetch(repo[0], tag, lambda commit: [])
+
+
+def test_nothing_since_the_release_is_an_empty_list(repo):
+    path, _ = repo
+    subprocess.run(["git", "-C", path, "tag", "v1.0.1"], check=True)
+    assert load().fetch(path, "v1.0.1", None) == {"since": "v1.0.1", "changes": []}

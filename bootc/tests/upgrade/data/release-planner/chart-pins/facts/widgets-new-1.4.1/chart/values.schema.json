@@ -1,0 +1,21 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["image", "deployment"],
+  "properties": {
+    "image": {"type": "object", "required": ["repository", "tag"]},
+    "deployment": {"$ref": "#/definitions/deployment"},
+    "limits": {"type": "object", "required": ["cpu"]},
+    "crds": {"type": "object", "properties": {"enabled": {"type": "boolean"}}}
+  },
+  "definitions": {
+    "deployment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["Deployment", "DaemonSet"]},
+        "replicas": {"type": "integer"}
+      }
+    }
+  }
+}

@@ -587,13 +587,8 @@ def test_topolvm_controller_rolls_out_on_a_single_node():
     assert rolling["maxSurge"] == 0 and rolling["maxUnavailable"] == 1
 
 
-# image.reference of each pinned TopoLVM chart (`helm show values
-# topolvm/topolvm --version <chart>`): wait-for-lvmd runs the chart's own
-# image, already on every node. A chart bump adds its line here.
-TOPOLVM_CHART_IMAGES = {
-    "17.3.1": "ghcr.io/topolvm/topolvm-with-sidecar:0.42.1"
-              "@sha256:00acceab51f358ea88abd74bd0968f78764e9aa94146590e9bc5ead30243c45a",
-}
+# wait-for-lvmd runs the chart's own image, already on every node.
+TOPOLVM_IMAGE = "ghcr.io/topolvm/topolvm-with-sidecar"
 LVMD_SOCKET = "/run/topolvm/lvmd.sock"
 
 
@@ -620,10 +615,12 @@ def test_topolvm_node_waits_for_lvmd():
     assert values["node"].get("lvmdSocket", LVMD_SOCKET) == LVMD_SOCKET
     assert values["lvmd"].get("socketName", LVMD_SOCKET) == LVMD_SOCKET
     wait = wait_for_lvmd(values)
-    assert topolvm["version"] in TOPOLVM_CHART_IMAGES, (
-        "TopoLVM chart %s: add its image.reference to TOPOLVM_CHART_IMAGES "
-        "and give it to wait-for-lvmd" % topolvm["version"])
-    assert wait["image"] == TOPOLVM_CHART_IMAGES[topolvm["version"]]
+    # By tag and digest. That they are the pinned chart's needs the chart: the
+    # check `chart-pins` compares them, for the images that the policy names.
+    assert re.fullmatch(re.escape(TOPOLVM_IMAGE) + r":\d+\.\d+\.\d+@sha256:[0-9a-f]{64}",
+                        wait["image"])
+    policy = yaml.safe_load(read(BOOTC, "upgrade", "bump-policy.yaml"))["components"]["topolvm"]
+    assert policy["pins"] == ["topolvm.version"] and policy["appPins"] == [TOPOLVM_IMAGE]
     assert wait["command"][:2] == ["/bin/sh", "-c"]
     # The chart's volume for lvmd's socket directory, read-only.
     assert wait["volumeMounts"] == [{"name": "lvmd-socket-dir",

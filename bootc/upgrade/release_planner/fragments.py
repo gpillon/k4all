@@ -1,0 +1,94 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Change fragments, and which files need one.
+
+The fragment of pull request N is bootc/upgrade/changes/N.yaml; its format is
+in CONTRIBUTING.md. The path rules are in bootc/upgrade/change-areas.yaml.
+"""
+
+import collections
+import os
+import re
+
+CHANGES = "bootc/upgrade/changes"
+AREAS_FILE = "bootc/upgrade/change-areas.yaml"
+AREAS = {"manifest": "the release manifest", "host": "the host"}
+CLASSES = ("cluster", "node", "minor")
+
+# release_class: one of CLASSES. pre_reboot: a bool.
+Fragment = collections.namedtuple("Fragment", "release_class pre_reboot")
+
+
+class FragmentError(Exception):
+    """A fragment is there, and is not one."""
+
+
+def path_of(number):
+    return "%s/%d.yaml" % (CHANGES, number)
+
+
+def number_of(path):
+    """The pull request whose fragment ``path`` is, or None."""
+    found = re.fullmatch(re.escape(CHANGES) + r"/([1-9][0-9]*)\.yaml", path)
+    return int(found.group(1)) if found else None
+
+
+def load(repo, number):
+    """The Fragment of pull request ``number`` in the tree ``repo``, or None
+    when it has none."""
+    import yaml
+    path = path_of(number)
+    try:
+        with open(os.path.join(repo, path), encoding="utf-8") as fh:
+            doc = yaml.safe_load(fh)
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        raise FragmentError("`%s` is not a readable YAML file" % path) from None
+    if not isinstance(doc, dict) or set(doc) != {"class", "preReboot"}:
+        raise FragmentError("`%s` must have the keys `class` and `preReboot`, and no other"
+                            % path)
+    if doc["class"] not in CLASSES:
+        raise FragmentError("`class` in `%s` must be one of %s" % (path, ", ".join(CLASSES)))
+    if not isinstance(doc["preReboot"], bool):
+        raise FragmentError("`preReboot` in `%s` must be true or false" % path)
+    return Fragment(doc["class"], doc["preReboot"])
+
+
+def _rules(repo):
+    import yaml
+    with open(os.path.join(repo, AREAS_FILE), encoding="utf-8") as fh:
+        return yaml.safe_load(fh)
+
+
+def _matches(path, rules):
+    return any(path.startswith(rule) if rule.endswith("/") else path == rule for rule in rules)
+
+
+def touches_kind(repo, paths):
+    """Whether ``paths`` have something that the kind e2e tests."""
+    rules = _rules(repo)
+    return any(_matches(path, rules["manifest"] + rules["kindE2e"]) for path in paths)
+
+
+def touched(repo, paths):
+    """{area: [paths]} for the areas of AREAS that ``paths`` touch, by the
+    path rules of the tree ``repo``."""
+    rules, found = _rules(repo), {}
+    for path in paths:
+        for area in AREAS:
+            if _matches(path, rules[area]):
+                found.setdefault(area, []).append(path)
+                break
+    return found
+
+
+def contradictions(fragment, areas):
+    """What ``fragment`` says that ``areas``, from touched(), excludes."""
+    problems = []
+    if fragment.release_class == "cluster" and "host" in areas:
+        problems.append("`class: cluster`, but the diff touches the host, which a cluster "
+                        "patch cannot ship: use `node` or `minor`, or split the pull request")
+    if fragment.pre_reboot and "host" not in areas:
+        problems.append("`preReboot: true`, but the diff does not touch the host, so it "
+                        "cannot change the work before the reboot")
+    return problems
