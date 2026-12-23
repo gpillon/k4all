@@ -394,6 +394,38 @@ describe('keep the change or it is undone', () => {
     expect(screen.queryByRole('timer')).toBeNull();
   });
 
+  it('says a bridge nobody confirmed is being removed, on which nodes it failed, on every tab', () => {
+    const fx = networkLab();
+    fx.bridges.push({
+      metadata: { name: 'br-new', generation: 1 },
+      spec: { uplink: { interfaces: ['eno4'] } },
+      status: {
+        phase: 'Failed',
+        nodes: [
+          { name: 'node-1', phase: 'Applying', reason: 'Removing', message: 'being removed' },
+          { name: 'node-2', phase: 'Failed', reason: 'Stuck', message: 'cannot be removed' },
+        ],
+        confirmation: {
+          generation: 1,
+          state: 'Reverting',
+          message: 'the bridge was not confirmed within 2m0s: it is being deleted',
+        },
+      },
+    });
+    for (const tab of ['topology', 'bridges', 'firewall'] as const) {
+      show(pageData(fx), tab);
+      expect(screen.getByText('Bridge br-new: it is being removed')).toBeTruthy();
+      expect(screen.getByText(/k4all-operator removes it from the nodes/)).toBeTruthy();
+      expect(screen.getByText(/not confirmed within 2m0s: it is being deleted/)).toBeTruthy();
+      expect(screen.getByText('Failed on node-2')).toBeTruthy();
+      cleanup();
+    }
+    show(pageData(fx), 'bridges');
+    const row = rowOf(screen.getByRole('table', { name: 'Bridges' }), 'br-new');
+    expect(row.getByText('Being removed from node-1')).toBeTruthy();
+    expect(row.getByText('node-2 failed: cannot be removed')).toBeTruthy();
+  });
+
   it('says a change is on its way before the timer starts', () => {
     const fx = networkLab();
     const storage = fx.networks.find(n => n.metadata.name === 'storage')!;
@@ -1215,6 +1247,55 @@ describe('tests', () => {
     expect(spec.probe.addresses).toBeUndefined();
   });
 
+  it('offers a test on a network only on the nodes its bridge is on', () => {
+    const fx = networkLab();
+    fx.bridges.find(b => b.metadata.name === 'br-data')!.spec!.nodeSelector = {
+      matchExpressions: [
+        { key: 'kubernetes.io/hostname', operator: 'In', values: ['node-1', 'node-3.lab'] },
+      ],
+    };
+    show(pageData(fx), 'networks');
+    fireEvent.click(screen.getByRole('button', { name: 'Test network storage' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Test that the nodes talk' }));
+    expect(dialog.getAllByRole('checkbox').map(c => c.closest('label')?.textContent)).toEqual([
+      'node-1',
+      'node-3',
+    ]);
+  });
+
+  it("refuses a probe address in use under its node: a node's own, a gateway, or one given twice", () => {
+    show(pageData(networkLab()), 'bridges');
+    fireEvent.click(screen.getByRole('button', { name: 'Test bridge br-data' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Test that the nodes talk' }));
+    const field = (node: string) =>
+      dialog.getByLabelText(`Temporary address of ${node}`) as HTMLInputElement;
+    const type = (node: string, value: string) =>
+      fireEvent.change(field(node), { target: { value } });
+    /** What is written under the node's own field. */
+    const under = (node: string) =>
+      document.getElementById(field(node).getAttribute('aria-describedby') ?? '')?.textContent;
+    const run = dialog.getByRole('button', { name: 'Run test' }) as HTMLButtonElement;
+    type('node-1', '192.168.1.12/24');
+    type('node-2', '192.168.1.1/24');
+    type('node-3', '10.0.50.3/24');
+    fireEvent.click(run);
+    expect(under('node-1')).toMatch(
+      /^node-1: 192\.168\.1\.12 is the address of node-2's interface br-mgmt/
+    );
+    expect(under('node-2')).toMatch(/^node-2: 192\.168\.1\.1 is the default gateway of node-1/);
+    expect(under('node-3')).toBeUndefined();
+    expect(run.disabled).toBe(true);
+    type('node-1', '10.0.50.1/24');
+    type('node-2', '10.0.50.1/24');
+    expect(under('node-1')).toBeUndefined();
+    expect(under('node-2')).toBe(
+      'node-2: 10.0.50.1 is given to node-1 too: give each node its own address.'
+    );
+    expect(api.createNetworkObject).not.toHaveBeenCalled();
+    type('node-2', '10.0.50.2/24');
+    expect(run.disabled).toBe(false);
+  });
+
   it('probes a VLAN on a bridge before anything is configured', async () => {
     api.createNetworkObject.mockResolvedValue({ metadata: { name: 'probe-x' } });
     show(pageData(networkLab()), 'bridges');
@@ -1256,8 +1337,11 @@ describe('firewall', () => {
         {
           name: 'node-3',
           phase: 'Pending',
+          reason: 'NotReady',
           message: 'the node is not ready: it gets its openings once it is back',
         },
+        { name: 'node-4', phase: 'Failed', reason: 'Refused', message: 'firewalld refused it' },
+        { name: 'node-5', phase: 'Pending', reason: 'SomethingNew', message: 'waits for news' },
       ],
     };
     show(pageData(fx), 'firewall');
@@ -1265,9 +1349,15 @@ describe('firewall', () => {
     expect(
       row.getByText('the network storage has no subnet yet; the nodes keep their current openings')
     ).toBeTruthy();
-    expect(
-      row.getByText('node-3: the node is not ready: it gets its openings once it is back')
-    ).toBeTruthy();
+    // Each node's message as it is, after the mark of its reason.
+    for (const [text, reason] of [
+      ['node-3: the node is not ready: it gets its openings once it is back', 'node not ready'],
+      ['node-4: firewalld refused it', 'refused by firewalld'],
+      ['node-5: waits for news', 'SomethingNew'],
+    ]) {
+      expect(within(row.getByText(text)).getByRole('img', { name: reason })).toBeTruthy();
+    }
+    expect(row.getByText('2/5 nodes')).toBeTruthy();
   });
 
   it('without firewalld: every port is open, said as a fact and not as an error', () => {
