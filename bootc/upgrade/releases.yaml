@@ -572,3 +572,40 @@ releases:
       to v2.7.5 bring (see their notes). Kubernetes 1.36.7, CRI-O 1.36,
       Fedora 45 and the other components are unchanged, and the hop runs no
       kubeadm.
+
+  - version: v2.7.7
+    kind: patch
+    # A node patch (ADR-0012): a new image whose upgrade tool does the same
+    # work before the reboot as v2.7.6's (the wait for Cilium of #273 comes
+    # after it), so minFrom stays v2.7.2's and v2.7.2 nodes may skip v2.7.3
+    # to v2.7.6. Kubernetes goes from 1.36.7 to 1.36.8, so every hop into
+    # v2.7.7 runs kubeadm before its reboot, as the hops into v2.7.2 did.
+    minFrom: v2.7.2
+    kubernetes: "1.36.8"
+    crio: "1.36"
+    fedora: 45
+    # The sync brings Cloister 0.1.4, Cellar 0.1.1, Rook 1.21.4 with Ceph
+    # v20.2.5, Argo CD 3.6.6 and Velero's chart 12.2.6; k4all-operator and
+    # k4all-metadata stay v0.7.4 and the k4all addon 0.5.0. From v2.7.2 it
+    # brings what v2.7.3 to v2.7.6 bring too.
+    syncManifest: true
+    notes: >-
+      Kubernetes 1.36.8 and Fedora's package updates, for security fixes.
+      Kubernetes 1.36.8 fixes CVE-2026-126533 (the garbage collector's
+      token, which can read every Secret) and CVE-2026-124275 (code
+      execution in the API server through a CRD), both high; crun and runc
+      fix CVE-2026-133553 and CVE-2026-151720. The hop runs kubeadm before
+      the reboot: each control plane restarts its static pods once. Nodes
+      that are VMs get the QEMU guest agent, which cannot run commands on
+      the node (#274): where the hypervisor's agent option is on, its
+      backups freeze the node's filesystems, etcd's included. The bootstrap
+      node no longer waits 5 minutes for Cilium after a sync that brings a
+      new k4all-operator and leaves Cilium as it was (#273). The manifest
+      sync brings Cloister 0.1.4 and Cellar 0.1.1, whose pages open on their
+      own once k4all has installed them, Rook 1.21.4 with Ceph v20.2.5
+      (Ceph's daemons restart), Argo CD 3.6.6 and Velero's chart 12.2.6,
+      where they run. Headlamp restarts. It keeps k4all-operator v0.7.4 and
+      the k4all addon 0.5.0. Nodes on v2.7.2 to v2.7.5 may hop straight
+      here: the sync then also brings what v2.7.3 to v2.7.6 bring (see
+      their notes). CRI-O 1.36, Fedora 45 and the other components are
+      unchanged.

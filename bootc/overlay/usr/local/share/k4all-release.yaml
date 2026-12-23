@@ -416,6 +416,10 @@ spec:
     # 1.21.3 (k4all v2.7.2): security hardening and the optional
     # osdUpdateFailureDomain; the same 21 CRDs and storage versions as
     # before, and the same bundled ceph-csi-operator chart, 1.1.0.
+    # 1.21.4 (k4all v2.7.7): four high advisories, among them the OSD
+    # keyrings that every OSD start left readable by everyone on the node;
+    # the same 21 CRDs, with new fields, and the same bundled chart. With it
+    # Ceph v20.2.5.
     rook-ceph:
       type: helm
       version: "1.21.4"
@@ -640,6 +644,8 @@ spec:
         # the release checks read the whole image, not only a tag.
         # k4all v2.7.5: chart 12.2.5 (its own Velero is 1.18.2) with Velero
         # 1.19.0, as tested; chart 13.0.0 was not released yet.
+        # k4all v2.7.7: chart 12.2.6, the same templates and values as 12.2.5
+        # (its README says that the chart moves to velero-io/helm-chart).
         image:
           repository: docker.io/velero/velero
           tag: v1.19.0
@@ -1412,6 +1418,9 @@ spec:
       # notifications controller keeps its namespaced Role.
       # 10.19.1 (k4all v2.7.2): Argo CD 3.6.3 fixes four high advisories,
       # one of them an unauthenticated request that crashes the API server.
+      # 10.20.12 (k4all v2.7.7): Argo CD 3.6.6, whose Helm 4.3.3 refuses a
+      # $ref to another file or URL in a chart's values.schema.json; from
+      # 3.6.4 a diff leaves out what resource.selectors filters out.
       version: "10.20.12"
       repo: "https://argoproj.github.io/argo-helm"
       chart: argo-cd
