@@ -986,6 +986,10 @@ confirmed spec (or removing an object never confirmed): the banner says
 "the change is being undone" with the operator's message, which names the
 nodes not there yet, and offers no button; the tables and the topology
 say "Being undone", except on a node that has it back, until `Reverted`.
+A bridge or network that is being deleted with its change not kept ("Undo
+now" on an object never confirmed) shows "it is being removed: the change
+is being taken back", also while its confirmation still says `Waiting`,
+and offers no button either.
 The page writes only the confirm timeouts it offers (1, 2, 5, 10 min:
 Go durations inside the operator's 30s–30m), as the operator fails a
 change whose timeout is no duration; that message shows as the object's.

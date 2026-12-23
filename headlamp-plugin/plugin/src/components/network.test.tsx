@@ -426,6 +426,43 @@ describe('keep the change or it is undone', () => {
     expect(row.getByText('node-2 failed: cannot be removed')).toBeTruthy();
   });
 
+  it('says a new bridge that is undone is being removed, and offers nothing', () => {
+    // "Undo now" deletes an object nobody confirmed. The deletion makes a new
+    // generation; the operator's confirmation is still the one of before.
+    const nodes = [
+      { name: 'node-1', phase: 'Applying', reason: 'Removing', message: 'being removed' },
+      { name: 'node-2', phase: 'Ready' },
+    ];
+    const waiting = { generation: 1, state: 'Waiting' };
+    for (const [generation, confirmation] of [
+      [2, waiting],
+      [1, waiting],
+      [1, { ...waiting, deadline: new Date(NOW + 60_000).toISOString() }],
+      [1, undefined],
+    ] as const) {
+      const bridge = {
+        metadata: {
+          name: 'br-new',
+          generation,
+          deletionTimestamp: new Date(NOW).toISOString(),
+          annotations: { [CONFIRM_TIMEOUT_ANNOTATION]: '2m' },
+        },
+        spec: { uplink: { defaultRoute: true } },
+        status: { phase: 'Applying', nodes, confirmation },
+      };
+      render(
+        <ConfirmBanner bridges={[bridge]} networks={[]} canEdit onDone={() => undefined} now={NOW} />
+      );
+      expect(screen.getByText('Bridge br-new: it is being removed')).toBeTruthy();
+      expect(screen.getByText(/The change is being taken back/)).toBeTruthy();
+      expect(screen.queryByText(/Nobody kept it/)).toBeNull();
+      expect(screen.queryByText(/going to the nodes/)).toBeNull();
+      expect(screen.queryByRole('button')).toBeNull();
+      expect(screen.queryByRole('timer')).toBeNull();
+      cleanup();
+    }
+  });
+
   it('says a change is on its way before the timer starts', () => {
     const fx = networkLab();
     const storage = fx.networks.find(n => n.metadata.name === 'storage')!;

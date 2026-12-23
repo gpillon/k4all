@@ -626,8 +626,8 @@ export interface PendingChange {
   /**
    * Waiting: on the nodes, confirm before the deadline or it is undone.
    * Applying: still rolling out; the timer has not started, and there is
-   * nothing to keep yet. Reverting: nobody kept it, and it is being undone
-   * on the nodes; nothing to answer.
+   * nothing to keep yet. Reverting: nobody kept it, or the object is being
+   * deleted, and it is being undone on the nodes; nothing to answer.
    */
   state: 'Waiting' | 'Applying' | 'Reverting';
   /** The generation to confirm. */
@@ -639,12 +639,17 @@ export interface PendingChange {
   rollout?: Rollout;
   /** The object was never confirmed: undoing it deletes it. */
   neverConfirmed: boolean;
+  /**
+   * The object is being deleted before the operator undid the change
+   * ("Undo now" deletes an object never confirmed): no deadline passed.
+   */
+  deleted?: boolean;
   message?: string;
   phase?: string;
 }
 
 type Confirmable = {
-  metadata: { generation?: number };
+  metadata: { generation?: number; deletionTimestamp?: string };
   status?: { confirmation?: NetworkConfirmation };
 };
 
@@ -653,6 +658,7 @@ function deadlineOf(obj: Confirmable): number | null {
   const confirmation = obj.status?.confirmation;
   if (
     !confirmation ||
+    obj.metadata.deletionTimestamp ||
     confirmation.state !== 'Waiting' ||
     confirmation.generation !== obj.metadata.generation ||
     !confirmation.deadline
@@ -729,9 +735,15 @@ function pendingOf(
       message: confirmation!.message,
     };
   }
+  const timeout = obj.metadata.annotations?.[CONFIRM_TIMEOUT_ANNOTATION];
+  if (obj.metadata.deletionTimestamp) {
+    // Being taken back, if it was not kept; else a plain deletion.
+    return timeout
+      ? { ...base, state: 'Reverting', deleted: true, rollout: rolloutOf(obj.status?.nodes) }
+      : null;
+  }
   // The change is on its way to the nodes; its timer starts when it is there:
   // the operator waits without a deadline, or has not seen this generation yet.
-  const timeout = obj.metadata.annotations?.[CONFIRM_TIMEOUT_ANNOTATION];
   const current = confirmation !== undefined && confirmation.generation === obj.metadata.generation;
   if ((current && confirmation!.state === 'Waiting') || (timeout && !current)) {
     return {

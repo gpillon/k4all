@@ -158,14 +158,15 @@ function ChangeBanner(props: { change: PendingChange; canEdit: boolean; onDone: 
 }
 
 /**
- * A change nobody kept, being undone on the nodes: in progress, nothing to
- * answer. The operator's message says what was undone and which nodes do
+ * A change nobody kept, or one that "Undo now" takes back by deleting its
+ * object, being undone on the nodes: in progress, nothing to answer. The operator's message says what was undone and which nodes do
  * not have the configuration of before yet.
  */
 function RevertingBanner(props: { change: PendingChange }) {
   const { change } = props;
   const subject = `${change.what} ${change.name}`;
   const rollout = change.rollout;
+  const removed = change.neverConfirmed || change.deleted;
   return (
     <Alert
       severity="info"
@@ -173,11 +174,11 @@ function RevertingBanner(props: { change: PendingChange }) {
       sx={{ alignItems: 'center', '& .MuiAlert-message': { flex: 1, minWidth: 0 } }}
     >
       <AlertTitle sx={{ mb: 0.25 }}>
-        {subject}: {change.neverConfirmed ? 'it is being removed' : 'the change is being undone'}
+        {subject}: {removed ? 'it is being removed' : 'the change is being undone'}
       </AlertTitle>
       <Typography variant="body2">
-        Nobody kept it in time.{' '}
-        {change.neverConfirmed
+        {change.deleted ? 'The change is being taken back.' : 'Nobody kept it in time.'}{' '}
+        {removed
           ? 'k4all-operator removes it from the nodes, one at a time.'
           : 'k4all-operator puts the last confirmed settings back on the nodes, one at a time.'}
       </Typography>
