@@ -3,11 +3,13 @@ name: Chart pins
 # For each Helm chart and each component of type manifest in the release
 # manifest (bootc/overlay/usr/local/share/k4all-release.yaml) whose version a
 # pull request changes (k4all#239, k4all#284): the chart is pulled and
-# rendered, or the sources are fetched, at the old and the new pin. Red when a CRD changes in a way that is not additive (the update
-# is then a minor and goes to a human), or when the new chart's values schema
-# refuses k4all's values. The rules, and what they do not cover, are in the
-# release planner (bootc/upgrade/release-planner.py chart-pins --help), not
-# here.
+# rendered, or the sources are fetched, at the old and the new pin. Red when a
+# CRD changes in a way that is not additive (the update is then a minor and
+# goes to a human), when the new chart's values schema refuses k4all's values,
+# or when an image that k4all's values take from the chart (TopoLVM's, also
+# when it changes alone) is not the chart's own by tag and digest (k4all#285).
+# The rules, and what they do not cover, are in the release planner
+# (bootc/upgrade/release-planner.py chart-pins --help), not here.
 #
 # On every pull request, with no path filter: the job reports success when no
 # such pin changed, so that it can be a required check of main. The branch
@@ -57,7 +59,7 @@ jobs:
         if: steps.plan.outputs.charts != '0'
         run: bash bootc/upgrade/chart-facts.sh facts/plan.json facts || echo "::warning::a chart or a manifest is missing"
 
-      - name: Check the CRDs and the values
+      - name: Check the CRDs, the values and the images
         run: |
           set -o pipefail
           python3 bootc/upgrade/release-planner.py chart-pins check \

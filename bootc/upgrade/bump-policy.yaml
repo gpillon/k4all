@@ -52,7 +52,8 @@
 #                                     cluster track
 #   appPins    with line: chart, the images that have the version of the
 #              chart's application: they move with the chart, when its
-#              application does.
+#              application does. The check chart-pins wants the tag and the
+#              digest that the pinned chart itself uses.
 #
 # notBumped: the pins for which no update is looked for, each with its reason.
 # A pin that is in neither list fails the tests.
@@ -120,9 +121,6 @@ components:
     releases: github:topolvm/topolvm
     tagPrefix: topolvm-chart-
     line: chart
-    byHand: >-
-      the image of the new chart in TOPOLVM_CHART_IMAGES of
-      bootc/tests/upgrade/test_image_contract.py
     pins: [topolvm.version]
     appPins: [ghcr.io/topolvm/topolvm-with-sidecar]
 

@@ -2,11 +2,11 @@
 """Whether the changed Helm charts and manifests of the release manifest may
 ship by themselves (k4all#239, k4all#284).
 
-  plan   --old MANIFEST --new MANIFEST
+  plan   --old MANIFEST --new MANIFEST [--repo DIR]
          prints, as JSON, the pins that changed (component version or
-         upgrade path step, repository, chart, sources) and the charts to pull
-         and render and the sources to fetch: bootc/upgrade/chart-facts.sh
-         does it.
+         upgrade path step, repository, chart, sources, an image of `appPins`)
+         and the charts to pull and render and the sources to fetch:
+         bootc/upgrade/chart-facts.sh does it.
   check  --plan PLAN --facts DIR
          prints the verdict as Markdown. DIR/<render id>/ has chart/, the
          unpacked chart, and manifests.yaml, what Helm renders with k4all's
@@ -19,6 +19,9 @@ Red, for each changed pin:
   a new required field; an enum on a field that had none; another type or
   scope. The update is then a minor and goes to a human;
 - the new chart's values schema, or a subchart's, refuses k4all's values;
+- k4all's values name an image of the chart itself (`appPins` in the bump
+  policy: TopoLVM's), and its tag or digest is not the one that the chart
+  renders; or the chart does not use that image at all: "could not check";
 - a chart or a source was not fetched, or cannot be read; a source has no
   {{ version }}, so the old file cannot be told from the new one; a patch of
   the release manifest changes a CRD: "could not check".
@@ -41,13 +44,15 @@ Not checked:
              updates them itself, from its own image.
 """
 
+import collections
 import json
 import os
 
+from release_planner import REPO
 from release_planner import chart_pins_crds as crds
 from release_planner import chart_pins_values as chart_values
 from release_planner import chart_pins_plan as pins
-from release_planner import error, verdict
+from release_planner import error, policy, verdict
 
 HELP = "check the CRDs and the values schema of changed charts and manifests"
 
@@ -57,6 +62,8 @@ def add_arguments(parser):
     plan = modes.add_parser("plan", help="which charts and sources to fetch")
     plan.add_argument("--old", required=True, metavar="MANIFEST")
     plan.add_argument("--new", required=True, metavar="MANIFEST")
+    plan.add_argument("--repo", default=REPO, metavar="DIR",
+                      help="the repository with the bump policy (default: this one)")
     check = modes.add_parser("check", help="the verdict on what was fetched")
     check.add_argument("--plan", required=True)
     check.add_argument("--facts", required=True, metavar="DIR")
@@ -169,6 +176,38 @@ def _check_values(facts, new):
     return [], ["the values schema takes k4all's values"]
 
 
+def _image(repository, use):
+    tag, digest = use
+    return "%s:%s%s" % (repository, tag, "@" + digest if digest else "")
+
+
+def _check_app_images(facts, new):
+    """(red, lines): whether the images that k4all's values take from the
+    chart are the ones of this chart, by tag and digest."""
+    name = "%s %s" % (new["component"], new["version"])
+    red, lines = [], []
+    for repository in new.get("appImages", []):
+        ours = collections.Counter(policy.image_uses(new["values"], repository))
+        try:
+            rendered = _chart_objects(facts, new)
+        except ValueError as exc:
+            red.append("could not check the image %s of %s: %s" % (repository, name, exc))
+            continue
+        # the render has the chart's own uses and those of k4all's values
+        charts = set(collections.Counter(policy.image_uses(rendered, repository)) - ours)
+        if ours and not charts:
+            red.append("could not check the image %s of %s: the chart does not use it"
+                       % (repository, name))
+        elif ours and set(ours) != charts:
+            red.append("%s uses %s, and k4all's values have %s" % (name, *(
+                ", ".join(_image(repository, use) for use in sorted(uses, key=str))
+                for uses in (charts, ours))))
+        elif ours:
+            lines.append("k4all's values have the chart's own image %s"
+                         % _image(repository, *charts))
+    return red, lines
+
+
 def sections_of(plan, facts):
     """[(title, red reasons, lines)], one for each change of ``plan``."""
     renders = {render["id"]: render for render in plan["renders"]}
@@ -179,7 +218,7 @@ def sections_of(plan, facts):
                              new["version"])
         checks = [_check_crds(facts, old, new)]
         if "chart" in new:
-            checks.append(_check_values(facts, new))
+            checks += [_check_values(facts, new), _check_app_images(facts, new)]
         sections.append((title, [each for red, _ in checks for each in red],
                          [each for _, lines in checks for each in lines]))
     return sections or [("Chart pins", [], ["No chart or manifest version changed."])]
@@ -188,8 +227,11 @@ def sections_of(plan, facts):
 def run(args):
     if args.mode == "plan":
         try:
-            print(json.dumps(pins.plan(_pins(args.old), _pins(args.new)), indent=2))
-        except pins.PlanError as exc:
+            app_images = {pin.removesuffix(".version"): entry.app_pins
+                          for entry in policy.load_policy(os.path.join(args.repo, policy.POLICY))
+                          for pin in entry.pins if entry.app_pins}
+            print(json.dumps(pins.plan(_pins(args.old), _pins(args.new), app_images), indent=2))
+        except (pins.PlanError, policy.PolicyError) as exc:
             error(str(exc))
             return 1
         return 0

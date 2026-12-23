@@ -62,7 +62,8 @@ class Track(Upstream):
 
     def decide(self):
         """(bump.json, the new manifest or None, red reasons, the report)."""
-        plan = run("chart-pins", "plan", "--old", self.repo / MANIFEST, "--new", self.candidate())
+        plan = run("chart-pins", "plan", "--old", self.repo / MANIFEST, "--new", self.candidate(),
+                   "--repo", self.repo)
         assert plan.returncode == 0, plan.stderr
         (self.path / "charts" / "plan.json").write_text(plan.stdout)
         for render in json.loads(plan.stdout)["renders"]:
@@ -152,6 +153,10 @@ def test_out_of_line_young_and_node_image_updates_do_not_move(track):
     bump, manifest, red, text = track.decide()
     assert (bump["title"], manifest, red) == (None, None, [])
     assert "No pin moves" in text
+    # the run says why; the node track's updates are not its business
+    assert "cilium 1.20.5 → 1.21.0, out of line: component minor" in text
+    assert "kube-vip v1.3.1 → v1.3.2, out of line: the policy leaves" in text
+    assert "kubernetes" not in text
 
 
 def test_the_body_has_each_component_from_to_and_a_link(track):
@@ -244,6 +249,70 @@ def test_a_manifest_with_a_crd_that_is_not_additive_is_left_to_a_human(track):
     assert [move["to"] for move in bump["moves"]] == ["10.20.12"]
     (track.path / "charts" / "hangar-node-agent-new-v0.3.1" / "source-0.yaml").unlink()
     assert "could not check" in track.decide()[2][0]
+
+
+SIDECAR = "ghcr.io/topolvm/topolvm-with-sidecar"
+TOPOLVM = "helm:https://topolvm.github.io/topolvm#topolvm"
+
+
+def digest(letter):
+    return "sha256:" + letter * 64
+
+
+@pytest.fixture
+def topolvm(track):
+    """TopoLVM as the real policy and manifest have it, with a new chart whose
+    application, tag and digest are new too."""
+    with open(os.path.join(REPO, POLICY), encoding="utf-8") as fh:
+        real = yaml.safe_load(fh)["components"]["topolvm"]
+    doc = yaml.safe_load((track.repo / POLICY).read_text())
+    doc["components"]["topolvm"] = real
+    (track.repo / POLICY).write_text(yaml.safe_dump(doc))
+    track.edit(MANIFEST, "    hangar:\n", """\
+    topolvm:
+      type: helm
+      version: "17.3.0"
+      repo: "https://topolvm.github.io/topolvm"
+      chart: topolvm
+      values:
+        node:
+          initContainers:
+            - image: %s:0.42.0@%s
+    hangar:
+""" % (SIDECAR, digest("a")))
+    for chart, app, letter in (("17.3.0", "0.42.0", "a"), ("17.3.1", "0.42.1", "b")):
+        track.add(TOPOLVM, chart, OLD, appVersion=app)
+        track.release("topolvm/topolvm", "topolvm-chart-v" + chart, OLD)
+        track.add("oci:" + SIDECAR, app, OLD, digest=digest(letter))
+    track.decide()
+    return track
+
+
+def render_topolvm(track, charts):
+    """What the new chart renders: its own image, and k4all's."""
+    images = [charts, "%s:0.42.1@%s" % (SIDECAR, digest("b"))]
+    (track.path / "charts" / "topolvm-new-17.3.1" / "manifests.yaml").write_text(yaml.safe_dump(
+        {"kind": "DaemonSet", "spec": {"containers": [{"image": each} for each in images]}}))
+
+
+def test_topolvm_moves_with_the_tag_and_the_digest_of_its_image(topolvm):
+    render_topolvm(topolvm, "%s:0.42.1@%s" % (SIDECAR, digest("b")))
+    bump, manifest, red, _ = topolvm.decide()
+    assert red == []
+    assert changed((topolvm.repo / MANIFEST).read_text(), manifest) == [
+        ('version: "17.3.0"', 'version: "17.3.1"'),
+        ("- image: %s:0.42.0@%s" % (SIDECAR, digest("a")),
+         "- image: %s:0.42.1@%s" % (SIDECAR, digest("b")))]
+    assert bump["title"] == "chore(pins): topolvm 17.3.1"
+
+
+def test_topolvm_stays_when_the_registry_has_another_digest_than_the_chart(topolvm):
+    render_topolvm(topolvm, "%s:0.42.1@%s" % (SIDECAR, digest("c")))
+    topolvm.argocd("10.20.12", "v3.6.6", OLD)
+    bump, manifest, [reason], _ = topolvm.decide()
+    assert "topolvm 17.3.0 → 17.3.1 is left to a human" in reason
+    assert digest("b") in reason and digest("c") in reason and reason in bump["body"]
+    assert '"17.3.0"' in manifest and "10.20.12" in manifest
 
 
 def test_a_chart_that_was_not_fetched_does_not_move(track):

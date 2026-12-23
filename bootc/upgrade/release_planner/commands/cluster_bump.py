@@ -142,6 +142,7 @@ def _decide(facts, output, run_url):
         lines += ["%(pin)s: %(from)s → %(to)s" % move for move in doc["moves"]]
     else:
         lines.insert(0, "No pin moves.")
+    lines += cluster_track.held_back(updates)
     _write(os.path.join(output, "bump.json"), json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
     return red, lines
 

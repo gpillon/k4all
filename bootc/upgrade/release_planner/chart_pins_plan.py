@@ -7,6 +7,8 @@ import copy
 import json
 import re
 
+from release_planner.policy import image_uses
+
 VERSION = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)([-+][0-9A-Za-z.+-]+)?$")
 SET_KEY = re.compile(r"^[^\s.,=\[\]{}\\]+(\.[^\s.,=\[\]{}\\]+)*$")
 
@@ -153,13 +155,23 @@ def _replaced(step, old):
     return max(line or below, key=_numbers) if line or below else min(old, key=_numbers)
 
 
-def plan(old, new):
+def _app_images(pin, repositories):
+    """{repository: what k4all's values have of it} for a chart's own images."""
+    values = getattr(pin, "values", None)
+    return {repository: set(image_uses(values, repository)) for repository in repositories}
+
+
+def plan(old, new, app_images):
     """The changed pins between two component_pins(), and the charts to pull
-    and render and the sources to fetch to check them:
+    and render and the sources to fetch to check them. ``app_images``:
+    {component: the image repositories that its values take from the chart}; a
+    change of such an image is a changed pin too.
 
       changes  [{component, old, new}]  render ids; old is null for a
                                         component that was not in the manifest
-      renders  [{id, component, namespace, repo, chart, version, values}] or
+      renders  [{id, component, namespace, repo, chart, version, values}],
+               with appImages, those repositories, where the values must have
+               the chart's own image, or
                [{id, component, sources, urls, version, inlineManifests,
                  patchedCrds}]
     """
@@ -175,10 +187,14 @@ def plan(old, new):
         known = [pin[:3] for pin in before]
         for i, pin in enumerate(pins):
             # the component's own version against its own, a step against all
-            if pin[:3] in (known if i else known[:1]):
+            images = [] if i or not hasattr(pin, "values") else app_images.get(name, [])
+            if pin[:3] in (known if i else known[:1]) and (
+                    not images or _app_images(pin, images) == _app_images(before[0], images)):
                 continue
             was = None
             if before:
                 was = render("old", name, _replaced(pin, before) if i else before[0])
             changes.append({"component": name, "old": was, "new": render("new", name, pin)})
+            if images:
+                renders[changes[-1]["new"]]["appImages"] = list(images)
     return {"changes": changes, "renders": json.loads(json.dumps(list(renders.values())))}
