@@ -854,7 +854,7 @@ describe('bridges', () => {
   /** New bridge on the main interface of the single-node lab, whose control plane has this HA. */
   function mainInterfaceDialog(ha: { type: string; interface?: string }) {
     const data = pageData(networkSingleNode());
-    data.cc!.spec!.cluster = { ...data.cc!.spec!.cluster, ha };
+    data.cc!.spec!.cluster = { ...data.cc!.spec!.cluster, ha: { ...ha, apiControlEndpoint: '192.168.6.100' } };
     show(data, 'bridges');
     fireEvent.click(screen.getByRole('button', { name: 'New bridge' }));
     const dialog = within(screen.getByRole('dialog', { name: 'New bridge' }));

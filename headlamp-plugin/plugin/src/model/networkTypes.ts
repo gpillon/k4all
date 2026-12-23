@@ -94,6 +94,12 @@ export const NODE_REASONS = {
   nameTaken: 'NameTaken',
   /** The bridge carries the node's addresses and has no single uplink to give them back to. */
   stuck: 'Stuck',
+  /** The API address of this control plane cannot follow the main address: nothing changed there. */
+  vipRefused: 'VIPRefused',
+  /** The main address moves, and the API address with it. */
+  movesVIP: 'MovesVIP',
+  /** The main address moved, and the API address did not follow in time. */
+  vipNotMoved: 'VIPNotMoved',
 } as const;
 export type NodeReason = (typeof NODE_REASONS)[keyof typeof NODE_REASONS];
 

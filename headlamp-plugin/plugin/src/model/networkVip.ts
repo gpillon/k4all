@@ -19,6 +19,8 @@ export interface HaConfig {
   type?: string;
   /** The VIP's interface; empty or auto: the one of the default route. */
   interface?: string;
+  /** The API address itself; the host writes no kube-vip without one. */
+  apiControlEndpoint?: string;
 }
 
 export type VipOutcome =
@@ -53,11 +55,14 @@ export function vipOutcome(
         instead: `${FREE_NICS}, or put it on worker nodes only.`,
       };
     case 'kubevip':
+      if (!ha.apiControlEndpoint) {
+        return { kind: 'none' };
+      }
       return byHand
         ? {
             kind: 'refused',
             why: `kube-vip holds the API address on ${ha.interface}, set by hand (cluster.ha.interface in the ClusterConfig), and k4all does not change that`,
-            instead: `${FREE_NICS}, or set cluster.ha.interface to auto in the ClusterConfig first: k4all then moves the API address with the main address.`,
+            instead: `${FREE_NICS}, or first set cluster.ha.interface to auto, in the ClusterConfig and in /etc/k4all-config.yaml on each control plane: k4all then moves the API address with the main address.`,
           }
         : { kind: 'moves' };
     default:
@@ -135,8 +140,9 @@ export interface VipNotice {
  * What happens to the API address on the control planes a change moves the
  * main address of, by name. Onto a bridge, a refused node is an error of
  * the form (vipRefusal) and never gets here. Off a bridge (it is deleted or
- * leaves the node) nothing is refused: where k4all cannot move the API
- * address, the notice says what to check.
+ * leaves the node) the form refuses nothing: where k4all cannot move the
+ * API address, the operator gives the main address back only to the
+ * interface that has the API address already, and the notice says so.
  */
 export function vipNotices(
   risk: Risk,
@@ -169,9 +175,7 @@ export function vipNotices(
     const nodes = left.map(x => x.node);
     out.push({
       severity: 'warning',
-      text: `On ${planes(nodes)} the main address goes back to the NIC, and the API address may not follow: ${why}. If it is on the bridge, have its interface changed to the NIC on ${
-        nodes.length === 1 ? 'that node' : 'each of them'
-      } right after the change.`,
+      text: `On ${planes(nodes)} the main address goes back to the NIC only if the API address is on that NIC already: ${why}. Otherwise k4all-operator leaves the node as it is, and says there what to change.`,
     });
   }
   return out;

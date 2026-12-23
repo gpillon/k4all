@@ -471,6 +471,9 @@ export const REASON_VIEW: Record<NodeReason, ReasonView> = {
   KeepsCurrent: { label: 'keeps its configuration', icon: 'mdi:pause-circle-outline' },
   NameTaken: { label: 'name taken', icon: 'mdi:tag-outline' },
   Stuck: { label: 'cannot give the address back', icon: 'mdi:lock-outline' },
+  VIPRefused: { label: 'API address cannot follow', icon: 'mdi:close-circle-outline' },
+  MovesVIP: { label: 'moves the API address', icon: 'mdi:swap-horizontal' },
+  VIPNotMoved: { label: 'API address did not follow', icon: 'mdi:alert-octagon-outline' },
 };
 
 /** The view of a reason in a table of them; undefined for none or an unknown one. */
