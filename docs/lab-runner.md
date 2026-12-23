@@ -201,6 +201,7 @@ kubectl apply -f kubevirt/argocd-runners.yaml
 - Nothing syncs by itself, on purpose: the scale set's values come from
   `arc-runners.yaml` on `main`, and a push to the repository must not start
   something next to the App's key. Look at the difference, then sync.
+  A sync takes what is on `main` at that moment: refresh first.
 - The Secret, the namespace `k4all-lab` and the launcher are not in Argo CD.
   After a change of `launcher.sh` or `vm.yaml`, run `kubectl apply -k` again.
 

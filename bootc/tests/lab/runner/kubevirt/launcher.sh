@@ -9,9 +9,9 @@
 # Secret as a disk; this script never reads it. Both objects belong to this
 # pod: when the launcher is killed, the cluster removes them with the pod.
 #
-# Exit 0 when the VM ran or may have run, however it ended: the result goes from it
-# to GitHub. Another code makes ARC start the launcher again, so it means that
-# no job can have started.
+# Exit 0 when the VM ran or may have run, however it ended: the job's result
+# goes from the VM to GitHub. Another code makes ARC start the launcher again,
+# so it means that no job can have started.
 #
 # POD_NAME and POD_UID come from the pod (arc-runners.yaml).
 set -uo pipefail
