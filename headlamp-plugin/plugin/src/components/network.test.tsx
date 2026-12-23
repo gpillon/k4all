@@ -22,8 +22,15 @@ import {
   releaseManifestV270,
 } from '../model/fixtures';
 import { buildNetworkPatch, newNetworkObject } from '../model/networkConfirm';
-import { CILIUM_DEVICE_LINE, RISK_LINE, SAFE_LINE } from '../model/networkRisk';
 import {
+  CILIUM_DEVICE_LINE,
+  CILIUM_UNMANAGED_LINE,
+  RISK_LINE,
+  SAFE_LINE,
+} from '../model/networkRisk';
+import {
+  CILIUM_DEVICE_ADDED_ANNOTATION,
+  CILIUM_DEVICE_ADDED_VALUE,
   CONFIRM_TIMEOUT_ANNOTATION,
   NETWORK_API_VERSION,
   NETWORK_KIND,
@@ -31,7 +38,7 @@ import {
   NodeNetworkStateObject,
 } from '../model/networkTypes';
 import { applyOps } from '../model/patch';
-import { ClusterConfigObject } from '../model/types';
+import { ClusterConfigObject, ReleaseManifestObject } from '../model/types';
 import { AdvancedView } from './network/AdvancedTab';
 import { ConfirmBanner } from './network/ConfirmBanner';
 import { NetworkPageView, NetworkTabId } from './network/NetworkPage';
@@ -46,6 +53,7 @@ const api = vi.hoisted(() => ({
   confirmNetworkChange: vi.fn(),
   undoNetworkChange: vi.fn(),
   sendNetworkChange: vi.fn(),
+  declareCiliumDevice: vi.fn(),
 }));
 const snack = vi.hoisted(() => ({ enqueueSnackbar: vi.fn() }));
 
@@ -96,13 +104,14 @@ function pageData(
     served?: boolean;
     nns?: NodeNetworkStateObject[];
     nmstate?: boolean;
+    rm?: ReleaseManifestObject;
   } = {}
 ): NetworkPageData {
   const served = opts.served ?? true;
   const edit = opts.edit ?? true;
   return buildPageData({
     cc: clusterConfig(opts.cni ?? 'calico', opts.ovsCni ?? true),
-    rm: releaseManifestV270(),
+    rm: opts.rm ?? releaseManifestV270(),
     nodes: fx.nodes,
     nodeConfigs: fx.nodeConfigs,
     bridges: served ? fx.bridges : null,
@@ -185,6 +194,7 @@ beforeEach(() => {
   api.deleteNetworkObject.mockResolvedValue({});
   api.confirmNetworkChange.mockResolvedValue({});
   api.undoNetworkChange.mockResolvedValue('restored');
+  api.declareCiliumDevice.mockResolvedValue({});
 });
 
 describe('topology', () => {
@@ -419,6 +429,103 @@ describe('keep the change or it is undone', () => {
     fireEvent.click(undo);
     expect(api.undoNetworkChange).toHaveBeenCalledWith('clusternetworks', 'workloads');
     await waitFor(() => expect(snack.enqueueSnackbar).toHaveBeenCalled());
+  });
+});
+
+describe('a bridge that waits for a Cilium k4all does not manage', () => {
+  const WAITS =
+    "waits for Cilium: kube-system/cilium-config has no k4all.magesgate.com/config-hash, so k4all cannot tell whether the agents run a configuration that names the bridge (k4all does not manage Cilium here): the bridge does not take the node's addresses";
+
+  /** The lab with br-work on the main interface, waiting for Cilium on node-1 and node-2. */
+  function waitingLab(reason: string | null = 'WaitsForCilium'): NetworkFixture {
+    const fx = networkLab();
+    fx.bridges.push({
+      metadata: { name: 'br-work', generation: 1 },
+      spec: { uplink: { defaultRoute: true } },
+      status: {
+        phase: 'Pending',
+        nodes: ['node-1', 'node-2'].map(name => ({
+          name,
+          phase: 'Pending',
+          carriesNodeAddress: true,
+          ...(reason ? { reason } : {}),
+          message: WAITS,
+        })),
+      },
+    });
+    return fx;
+  }
+
+  function unmanaged(): ReleaseManifestObject {
+    const rm = releaseManifestV270();
+    rm.spec!.components!.cilium.management = 'Unmanaged';
+    return rm;
+  }
+
+  it('says what to do, and declares it with the annotation after a confirmation', async () => {
+    const data = pageData(waitingLab(), { cni: 'cilium', rm: unmanaged() });
+    show(data, 'bridges');
+    const notice = within(screen.getByRole('region', { name: 'Bridge br-work waits for Cilium' }));
+    expect(notice.getByText('Bridge br-work waits for Cilium on node-1 and node-2')).toBeTruthy();
+    expect(notice.getByText(/k4all does not manage Cilium on this cluster/)).toBeTruthy();
+    expect(notice.getByText(/^Add br-work to Cilium's devices/)).toBeTruthy();
+    expect(notice.getByText(/rollout restart deploy\/cilium-operator/)).toBeTruthy();
+    expect(notice.getByText(`k4all-operator: ${WAITS}`)).toBeTruthy();
+    fireEvent.click(notice.getByRole('button', { name: "I added it to Cilium's devices" }));
+    const dialog = within(
+      screen.getByRole('dialog', { name: 'Cilium names br-work among its devices?' })
+    );
+    expect(
+      dialog.getByText(/the devices of Cilium \(kube-system\/cilium-config\) name br-work/)
+    ).toBeTruthy();
+    expect(dialog.getByText(/restarted after that, on node-1 and node-2 too/)).toBeTruthy();
+    expect(dialog.getByText(/its agent on the node finds no device/)).toBeTruthy();
+    expect(api.declareCiliumDevice).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('button', { name: "It is among Cilium's devices" }));
+    await waitFor(() => expect(api.declareCiliumDevice).toHaveBeenCalledWith('br-work'));
+    await waitFor(() => expect(data.refresh).toHaveBeenCalled());
+    expect(snack.enqueueSnackbar).toHaveBeenCalledWith(
+      expect.stringMatching(/br-work: k4all-operator moves/),
+      expect.anything()
+    );
+  });
+
+  it('once declared, says so and offers nothing more', () => {
+    const fx = waitingLab();
+    fx.bridges.find(b => b.metadata.name === 'br-work')!.metadata.annotations = {
+      [CILIUM_DEVICE_ADDED_ANNOTATION]: CILIUM_DEVICE_ADDED_VALUE,
+    };
+    show(pageData(fx, { cni: 'cilium', rm: unmanaged() }), 'bridges');
+    const notice = within(screen.getByRole('region', { name: 'Bridge br-work waits for Cilium' }));
+    expect(notice.getByText(/You said that Cilium names br-work among its devices/)).toBeTruthy();
+    expect(notice.queryByRole('button', { name: "I added it to Cilium's devices" })).toBeNull();
+  });
+
+  it('a viewer sees the steps but cannot declare', () => {
+    show(pageData(waitingLab(), { cni: 'cilium', rm: unmanaged(), edit: false }), 'bridges');
+    expect(
+      (screen.getByRole('button', { name: "I added it to Cilium's devices" }) as HTMLButtonElement)
+        .disabled
+    ).toBe(true);
+  });
+
+  it('says in the review that the admin tells Cilium, not k4all, when it does not manage Cilium', async () => {
+    show(pageData(networkSingleNode(), { cni: 'cilium', rm: unmanaged() }), 'bridges');
+    fireEvent.click(screen.getByRole('button', { name: 'New bridge' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'New bridge' }));
+    fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'br-new' } });
+    fireEvent.click(dialog.getByRole('radio', { name: /The node's main interface/ }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Review' }));
+    await waitFor(() => expect(screen.getByText(CILIUM_UNMANAGED_LINE)).toBeTruthy());
+    expect(screen.queryByText(CILIUM_DEVICE_LINE)).toBeNull();
+  });
+
+  it('is not there when k4all manages Cilium, or with an operator that gives no reason', () => {
+    show(pageData(waitingLab(), { cni: 'cilium' }), 'bridges');
+    expect(screen.queryByRole('region', { name: /waits for Cilium/ })).toBeNull();
+    cleanup();
+    show(pageData(waitingLab(null), { cni: 'cilium', rm: unmanaged() }), 'bridges');
+    expect(screen.queryByRole('region', { name: /waits for Cilium/ })).toBeNull();
   });
 });
 

@@ -162,7 +162,7 @@ export function BridgeDialog(props: {
       title: `${editing ? 'Change' : 'Create'} bridge ${form.name}`,
       items: describeBridgeChange(form.name, bridge?.spec, spec, risk, { nodes, plan }),
       risk,
-      cilium: data.cni === 'cilium',
+      cilium: !data.cilium ? undefined : data.cilium.managed === false ? 'unmanaged' : 'managed',
       vip: vipLine(risk, data.cc?.spec?.cluster?.ha, data.nodeKinds),
       warnings: issues.filter(i => i.severity === 'warning'),
       nodes: plan,

@@ -330,7 +330,6 @@ export function networkRisk(
   };
 }
 
-/** The review's line for a Cilium cluster when a node's address moves onto a bridge. */
 /**
  * The review's line when the main address moves onto a bridge under
  * Cilium: the operator has cilium-config name the bridge, and moves a
@@ -339,6 +338,14 @@ export function networkRisk(
  */
 export const CILIUM_DEVICE_LINE =
   "Cilium is told to use the bridge as its device, and its agents restart once. A node's address moves onto the bridge only after its Cilium agent has restarted: until then the bridge waits there (Pending).";
+
+/**
+ * The same line where k4all does not manage Cilium: nobody tells Cilium,
+ * so the bridge waits until the admin does it and says so on the page
+ * (networkCilium.ts).
+ */
+export const CILIUM_UNMANAGED_LINE =
+  "k4all does not manage Cilium on this cluster, so it cannot add the bridge to Cilium's devices. The bridge waits on each node (Pending), the node keeping its address, until you add it there, restart the Cilium agents, and say so on this page: it then shows how.";
 
 /**
  * The review's line for the control planes whose main address moves while

@@ -68,6 +68,16 @@ export const NODE_REASONS = {
 } as const;
 export type NodeReason = (typeof NODE_REASONS)[keyof typeof NODE_REASONS];
 
+/**
+ * On a NetworkBridge, written by the admin from the page: "Cilium names
+ * this bridge among its devices, and its agents restarted since". For a
+ * Cilium that k4all does not manage, where the operator cannot tell; it
+ * then lets the bridge take the nodes' address.
+ */
+export const CILIUM_DEVICE_ADDED_ANNOTATION = 'network.k4all.magesgate.com/cilium-device-added';
+/** The value the page writes in CILIUM_DEVICE_ADDED_ANNOTATION. */
+export const CILIUM_DEVICE_ADDED_VALUE = 'true';
+
 export type NetworkPhase =
   | 'Pending'
   | 'Applying'

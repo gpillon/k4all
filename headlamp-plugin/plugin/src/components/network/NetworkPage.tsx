@@ -33,6 +33,7 @@ import { K4allGate, ReadOnlyNotice } from '../common/states';
 import { Mono, PageHeader } from '../common/ui';
 import { AdvancedTab } from './AdvancedTab';
 import { BridgeDialog } from './BridgeDialog';
+import { CiliumNotice } from './CiliumNotice';
 import { ConfirmBanner } from './ConfirmBanner';
 import { DeleteDialog, DeleteRequest } from './DeleteDialog';
 import { FirewallDialog } from './FirewallDialog';
@@ -203,6 +204,7 @@ export function NetworkPageView(props: {
           now={props.now}
         />
       )}
+      {data.support.manage && <CiliumNotice data={data} />}
       <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 3 }}>
         <Tabs
           value={tab}

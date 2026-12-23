@@ -4,6 +4,8 @@
  */
 
 import {
+  CILIUM_DEVICE_ADDED_ANNOTATION,
+  CILIUM_DEVICE_ADDED_VALUE,
   CONFIRM_TIMEOUT_ANNOTATION,
   CONFIRMED_GENERATION_ANNOTATION,
   LAST_CONFIRMED_SPEC_ANNOTATION,
@@ -102,6 +104,15 @@ export function newNetworkObject<S>(
  */
 export function confirmPatch(generation: number): Record<string, unknown> {
   return annotationMergePatch(CONFIRMED_GENERATION_ANNOTATION, String(generation));
+}
+
+/**
+ * "I added it to Cilium's devices": the admin's word on a bridge that
+ * waits for a Cilium k4all does not manage, in a merge patch on that one
+ * annotation, like Keep the change.
+ */
+export function ciliumDevicePatch(): Record<string, unknown> {
+  return annotationMergePatch(CILIUM_DEVICE_ADDED_ANNOTATION, CILIUM_DEVICE_ADDED_VALUE);
 }
 
 export type UndoPlan =

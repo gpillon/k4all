@@ -46,7 +46,13 @@ import {
   isConfirmTimeout,
   newNetworkObject,
 } from '../../model/networkConfirm';
-import { BridgeNodeStep, CILIUM_DEVICE_LINE, PROTECTIONS, Risk } from '../../model/networkRisk';
+import {
+  BridgeNodeStep,
+  CILIUM_DEVICE_LINE,
+  CILIUM_UNMANAGED_LINE,
+  PROTECTIONS,
+  Risk,
+} from '../../model/networkRisk';
 import { NETWORK_API_VERSION, NETWORK_KIND, NetworkResource } from '../../model/networkTypes';
 import { Issue } from '../../model/validation';
 import { ChangeList } from '../review/ReviewDialog';
@@ -74,8 +80,8 @@ export interface ChangeRequest {
   items: ChangeItem[];
   /** Bridges and networks: how risky, and the confirm option. Absent: no confirm option. */
   risk?: Risk;
-  /** The cluster's CNI is Cilium. */
-  cilium?: boolean;
+  /** The cluster's CNI is Cilium, and whether k4all manages it. */
+  cilium?: 'managed' | 'unmanaged';
   /** The control planes whose API address does not follow the main address (vipLine). */
   vip?: string;
   warnings?: Issue[];
@@ -209,7 +215,7 @@ export function useNetworkSave(onSaved?: (request: ChangeRequest) => void): Netw
  * The risk line, the Cilium line when the node address moves, the API
  * address of the control planes, and the three protections.
  */
-export function SafetyNotes(props: { risk: Risk; cilium?: boolean; vip?: string }) {
+export function SafetyNotes(props: { risk: Risk; cilium?: ChangeRequest['cilium']; vip?: string }) {
   const { risk } = props;
   return (
     <Stack spacing={1.5}>
@@ -225,7 +231,7 @@ export function SafetyNotes(props: { risk: Risk; cilium?: boolean; vip?: string 
         )}
         {props.cilium && risk.movesNodeAddress && (
           <Typography variant="body2" sx={{ mt: 0.5 }}>
-            {CILIUM_DEVICE_LINE}
+            {props.cilium === 'unmanaged' ? CILIUM_UNMANAGED_LINE : CILIUM_DEVICE_LINE}
           </Typography>
         )}
       </Alert>
