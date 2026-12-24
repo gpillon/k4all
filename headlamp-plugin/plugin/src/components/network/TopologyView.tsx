@@ -455,7 +455,10 @@ export function ElementDetails(props: {
               </Button>
             ) : (
               <Typography variant="body2" color="text.secondary">
-                k4all did not make this bridge and does not change it. Networks can still go on it.
+                {isInstalledMainBridge(e.name)
+                  ? 'The installation made this bridge: it cannot be changed or removed in this version.'
+                  : 'k4all did not make this bridge and does not change it.'}{' '}
+                Networks can still go on it.
               </Typography>
             )}
             <Button

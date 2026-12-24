@@ -8,8 +8,10 @@
 
 import { Capabilities } from './capabilities';
 import { ChangeContext } from './changes';
+import { setIn } from './objects';
 import {
   ClusterConfigObject,
+  ClusterConfigSpec,
   CNISwitchStatus,
   Condition,
   CONDITION_CNI_SWITCH,
@@ -149,14 +151,35 @@ export function secondaryNetworksRefusal(
  */
 export function secondaryNetworksOn(cc: ClusterConfigObject | null | undefined): boolean {
   return (
-    cc?.spec?.features?.ovsCni?.enabled === true ||
-    !!cc?.status?.conditions?.some(
-      c =>
-        c.type === CONDITION_SECONDARY_NETWORKS &&
-        c.status === 'False' &&
-        c.reason === REASON_REFUSED
-    )
+    cc?.spec?.features?.ovsCni?.enabled === true || isRefusing(cc, CONDITION_SECONDARY_NETWORKS)
   );
+}
+
+/** The condition stands, of whatever generation: another edit does not carry the refused one out. */
+function isRefusing(cc: ClusterConfigObject | null | undefined, type: string): boolean {
+  return !!cc?.status?.conditions?.some(
+    c => c.type === type && c.status === 'False' && c.reason === REASON_REFUSED
+  );
+}
+
+/**
+ * The spec as the cluster has it: with secondary networks on, the CNI that
+ * runs and the main bridge of the installation where the operator refuses
+ * their change. To show what runs; an edit starts from the spec itself.
+ */
+export function specAsRuns(cc: ClusterConfigObject | null | undefined): ClusterConfigSpec {
+  let spec = cc?.spec ?? {};
+  if (secondaryNetworksOn(cc)) {
+    spec = setIn(spec, ['features', 'ovsCni', 'enabled'], true);
+  }
+  const active = cc?.status?.activeCNI;
+  if (isRefusing(cc, CONDITION_CNI_SWITCH) && isCNI(active)) {
+    spec = setIn(spec, ['networking', 'cni', 'type'], active);
+  }
+  const bridge = installedWithMainBridge(cc);
+  return bridge === (spec.features?.ovsBridge?.enabled === true)
+    ? spec
+    : setIn(spec, ['features', 'ovsBridge', 'enabled'], bridge);
 }
 
 /** What the review says about these fields, from the cluster's state. */

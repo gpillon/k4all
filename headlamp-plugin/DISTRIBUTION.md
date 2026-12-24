@@ -118,7 +118,8 @@ against the release file with the new chart version.
 ### 0.7.0
 
 For k4all v2.8.0 (k4all-operator v0.8.0). With an older operator the pages
-work as in 0.6.0, but for the delete of a bridge (below).
+work as in 0.6.0, but for the warning on OVS secondary networks, the main
+bridge and the delete of a bridge (below).
 
 - **Cluster patches** on the Upgrades page: releases that change only the
   cluster's components are marked "cluster patch, no reboot". The review says

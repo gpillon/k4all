@@ -20,7 +20,13 @@ import React from 'react';
 import { useHistory } from 'react-router-dom';
 import { useK4allData, useNow } from '../../api/hooks';
 import { Capabilities, capabilities } from '../../model/capabilities';
-import { activeCNI, activeCNILabel, secondaryNetworksOn } from '../../model/cni';
+import {
+  activeCNI,
+  activeCNILabel,
+  installedWithMainBridge,
+  secondaryNetworksOn,
+  specAsRuns,
+} from '../../model/cni';
 import {
   buildRows,
   ComponentRow,
@@ -204,7 +210,7 @@ export function FeaturesPanel(props: { cc: ClusterConfigObject; caps: Capabiliti
       <FeatureLine
         icon="mdi:bridge"
         label="OVS bridge"
-        enabled={!!spec.features?.ovsBridge?.enabled}
+        enabled={installedWithMainBridge(props.cc)}
         note="set at installation"
       />
     </Panel>
@@ -432,7 +438,7 @@ function OverviewContent({ data, now }: { data: ReturnType<typeof useK4allData>;
   const history = useHistory();
   const cc = data.cc!;
   const rm = data.rm!;
-  const rows = React.useMemo(() => buildRows(rm, cc.spec ?? {}), [rm, cc]);
+  const rows = React.useMemo(() => buildRows(rm, specAsRuns(cc)), [rm, cc]);
   const health = clusterHealth({ rm, cc, rows, nodes: data.nodes, now });
   const nodes = nodeRows(data.nodes, data.nodeConfigs);
   const version = releaseVersion(rm);

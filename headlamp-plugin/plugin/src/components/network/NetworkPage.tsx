@@ -143,7 +143,10 @@ export function NetworkPageView(props: {
       const adopted = (b?.status?.nodes ?? []).filter(n => n.phase === 'Adopted');
       const takenOver = adopted.filter(n => n.reason === NODE_REASONS.waitsForTakeOver);
       const stays = adopted.filter(n => n.reason !== NODE_REASONS.waitsForTakeOver);
-      const installed = isInstalledMainBridge(name, b);
+      // The bridge stays on every node: the delete only takes the object away.
+      const installed =
+        isInstalledMainBridge(name, b) &&
+        (b?.status?.nodes ?? []).every(n => n.phase === 'Skipped' || stays.includes(n));
       const risk =
         b && !installed ? bridgeRisk(b, null, data.inventory, data.nodeInfos) : undefined;
       const names = (nodes: { name: string }[]) => nodes.map(n => n.name).join(', ');
@@ -187,7 +190,7 @@ export function NetworkPageView(props: {
             ...(stays.length
               ? [
                   `On ${names(stays)} the bridge was there before k4all managed it (Adopted). ` +
-                    'k4all-operator removes only what it made or took over: there the bridge stays.',
+                    'k4all-operator removes only what it made: there the bridge stays.',
                 ]
               : []),
           ],

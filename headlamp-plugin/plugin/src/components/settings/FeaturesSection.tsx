@@ -209,7 +209,9 @@ export function FeatureCard(props: FeatureCardProps) {
   const waits = groupNotices(notices.filter(n => n.kind !== 'refused'));
 
   let status: React.ReactNode;
-  if (enabled !== wasEnabled) {
+  if (refusal && enabled) {
+    status = <TonePill tone="info" label="Stays installed" />;
+  } else if (enabled !== wasEnabled) {
     status = (
       <TonePill
         tone="info"

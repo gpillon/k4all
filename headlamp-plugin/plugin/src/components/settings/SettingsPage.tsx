@@ -5,6 +5,7 @@ import { useHistory, useLocation } from 'react-router-dom';
 import { K4allData, useK4allData } from '../../api/hooks';
 import { useWaitingNetworkLists } from '../../api/networkApi';
 import { ChangeItem } from '../../model/changes';
+import { specAsRuns } from '../../model/cni';
 import { activeIngress } from '../../model/settings';
 import { hasErrors, Issue, validateSettings } from '../../model/validation';
 import { K4allGate, ReadOnlyNotice } from '../common/states';
@@ -162,7 +163,7 @@ function SettingsEditor({ data }: { data: K4allData }) {
         <NetworkingSection {...sectionProps} nodeConfigs={data.nodeConfigs} />
       )}
       {tab === 'upgrades' && <UpgradesSection {...sectionProps} />}
-      {tab === 'install' && <InstallTimeSection spec={base} />}
+      {tab === 'install' && <InstallTimeSection spec={specAsRuns(data.cc)} />}
 
       <UnsavedBar editor={editor} blocking={blocking} />
 

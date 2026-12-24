@@ -1553,6 +1553,18 @@ describe('bridges', () => {
       expect(screen.queryByText(/loses its main address/)).toBeNull();
     });
 
+    it('has no Edit as long as one node has the bridge of the installation', () => {
+      const fx = taken();
+      const nodes = fx.bridges.find(x => x.metadata.name === 'ovs-bridge')!.status!.nodes!;
+      Object.assign(nodes[0], { phase: 'Adopted', reason: 'Adopted' });
+      show(pageData(fx), 'bridges');
+      expect(screen.queryByRole('button', { name: 'Edit bridge ovs-bridge' })).toBeNull();
+      // the delete says both: removed where k4all made it, and where it stays
+      openDelete();
+      expect(screen.getByText(/removes the bridge from/)).toBeTruthy();
+      expect(screen.getByText(/there the bridge stays/)).toBeTruthy();
+    });
+
     it('is not offered next to a bridge that carries the main address already', () => {
       // br-mgmt has it in the lab
       show(pageData(networkLab()), 'bridges');

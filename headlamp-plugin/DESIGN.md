@@ -302,6 +302,8 @@ Every row carries an apply badge: **Live** (the operator applies it),
   `status.features.ovsCniReady` is true. With an older operator it can, and
   the card and the review say that no new pod starts then. The Overview and
   the Network page read `secondaryNetworksOn`: on while the refusal stands.
+  What shows the state of the cluster (the Overview, the Components pages, the
+  Install-time tab) reads `specAsRuns`: the spec without the refused changes.
 - **Ingress**: the release's ingress controller, from the ReleaseManifest
   (`traefik` active → Traefik; else `ingress-nginx` active → ingress-nginx):
   dedicated IP (validated) and default IngressClass, and a computed
@@ -1215,6 +1217,7 @@ release's spec version) in one table, `src/model/capabilities.ts`:
 | `upgradeReadiness` | v0.7.0 (k4all v2.7.2) | the readiness report, live blockers, records, Check again, approvals, Put back now, `confirmDisruptions`, Settings → Upgrades, the rollout's blockers and approvals (3.11) |
 | `bridgeInUse` | v0.8.0 (k4all v2.8.0) | a list of a bridge's users that the user may not read does not stop a delete: the operator holds it itself (3.12) |
 | `nodeNetwork` | v0.7.5 (k4all v2.7.7) | words why the Network page cannot manage bridges and networks; the page itself is gated on the kinds being served (3.12) |
+| `ovsCniOffGuard` | v0.8.0 (k4all v2.8.0) | the switch of OVS secondary networks cannot be turned off once Multus is installed, and the warning of an older operator goes (4.1) |
 | `clusterPatches` | v0.8.0 (k4all v2.8.0) | the sentence on cluster patches in "How upgrades run"; everything else about them follows the fields of the ClusterUpgrade (3.2) |
 | `virtUninstallGuard` | v0.5.7 (k4all v2.6.6) | turning Virtualization off is reviewed as "uninstalls once nothing runs on them" (the operator keeps KubeVirt and kubevirt-manager while VMs exist, CDI while DataVolumes or PVCs made by CDI exist); older operators are reviewed as deleting KubeVirt and CDI from under running VMs |
 
@@ -1622,7 +1625,8 @@ tagged, if possible).
    conflict.
 3. **The CNI is read-only unless the operator shows the switch**
    (`status.cniSwitch`), never by its version (4.1). **The bridge on the main
-   interface has one place**, the Network page; Settings only links there.
+   interface** has no control in Settings: the Network page changes one that
+   k4all made, and nothing changes the one of the installation.
 4. **Proxy is read-only**: the cluster resource does not reach the nodes.
 5. **No ReleaseManifest value/version editing**; overrides go to
    `componentOverrides` so they survive upgrades. Values editor only for Helm

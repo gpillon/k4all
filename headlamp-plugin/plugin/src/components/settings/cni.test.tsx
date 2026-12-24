@@ -19,12 +19,15 @@ import {
   parseSwitchApproval,
   secondaryNetworksOn,
   secondaryNetworksRefusal,
+  specAsRuns,
   switchStage,
 } from '../../model/cni';
+import { buildRows } from '../../model/components';
 import { defaultClusterConfig, releaseManifest } from '../../model/fixtures';
 import { setIn } from '../../model/objects';
 import { ClusterConfigObject, CNISwitchStatus, Finding } from '../../model/types';
 import { FeaturesSection } from './FeaturesSection';
+import { InstallTimeSection } from './InstallTimeSection';
 import { NetworkingSection } from './NetworkingSection';
 
 const history = vi.hoisted(() => ({ push: vi.fn() }));
@@ -230,6 +233,15 @@ describe('the main bridge in Settings', () => {
     expect(cniChangeContext(p.cc, V080).mainBridgePutBack).toBe(true);
   });
 
+  it('sets the flag back to false on a cluster installed without the bridge', () => {
+    const p = props(refuse(withFlag(true), 'MainBridge', 'This install has no main bridge.'));
+    p.cc.metadata.annotations = { 'k4all.magesgate.com/ovs-bridge-installed': 'false' };
+    render(<FeaturesSection {...p} />);
+    expect(screen.getByText('This install has no main bridge.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Set it back to false' }));
+    expect(p.update.mock.calls[0][0](p.draft).features.ovsBridge.enabled).toBe(false);
+  });
+
   it('does not read a refusal of an older generation', () => {
     // the flag is right again: the button would now do the wrong thing
     const cc = refuse(withFlag(true), 'MainBridge', BRIDGE_REFUSED);
@@ -303,6 +315,7 @@ describe('secondary networks', () => {
     expect(draft.features.ovsCni.enabled).toBe(true);
     rerender(<FeaturesSection {...p} draft={draft} />);
     expect(screen.queryByRole('button', { name: 'Turn it back on' })).toBeNull();
+    expect(screen.getByText('Stays installed')).toBeTruthy();
     // nothing is installed by it
     expect(change(p.cc, true)).toMatchObject({
       severity: 'info',
@@ -344,6 +357,52 @@ describe('secondary networks', () => {
       consequence: expect.stringMatching(/no new pod starts.*v0\.8\.0 \(k4all v2\.8\.0\)/),
     });
     expect(change(cc, false).consequence).toMatch(/^k4all-operator refuses this/);
+  });
+});
+
+describe('what the cluster has while a change is refused', () => {
+  const rows = (cc: ClusterConfigObject) => {
+    const all = buildRows(releaseManifest(), specAsRuns(cc));
+    return (name: string) => all.find(r => r.name === name)!.activation;
+  };
+
+  it('keeps Multus and OVS CNI on in the components', () => {
+    const cc = cluster('calico', 'calico');
+    cc.spec = setIn(cc.spec!, ['features', 'ovsCni', 'enabled'], false);
+    expect(rows(cc)('multus-cni').reason).toMatch(/is off/);
+    refuse(cc, 'SecondaryNetworks', 'no');
+    for (const name of ['multus-cni', 'ovs-cni']) {
+      expect(rows(cc)(name)).toMatchObject({ active: true });
+      expect(rows(cc)(name).reason).toBeUndefined();
+    }
+    // the spec itself is not touched: an edit starts from it
+    expect(cc.spec!.features!.ovsCni!.enabled).toBe(false);
+  });
+
+  it('keeps the CNI that runs in the components', () => {
+    const cc = refuse(cluster('cilium', 'calico'), 'CNISwitch', REFUSED);
+    expect(rows(cc)('calico').active).toBe(true);
+    expect(rows(cc)('cilium').active).toBe(false);
+    // parts of both: nothing better than the spec
+    expect(
+      specAsRuns(refuse(cluster('cilium', 'mixed'), 'CNISwitch', '')).networking!.cni!.type
+    ).toBe('cilium');
+    // no refusal: a first install, or a switch in work
+    expect(specAsRuns(cluster('cilium', 'calico')).networking!.cni!.type).toBe('cilium');
+  });
+
+  it('shows the main bridge as it was installed, in the Install-time tab', () => {
+    for (const installed of [true, false]) {
+      const cc = cluster('calico', 'calico');
+      cc.metadata.annotations = { 'k4all.magesgate.com/ovs-bridge-installed': String(installed) };
+      cc.spec = setIn(cc.spec!, ['features', 'ovsBridge', 'enabled'], !installed);
+      const view = render(<InstallTimeSection spec={specAsRuns(cc)} />);
+      const row = screen
+        .getByText('Bridge on the main interface at install')
+        .closest('.MuiStack-root')!.parentElement!.parentElement!;
+      expect(row.textContent).toMatch(installed ? /on$|true$|yes$/i : /off$|false$|no$/i);
+      view.unmount();
+    }
   });
 });
 

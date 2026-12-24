@@ -43,10 +43,23 @@ function off(refused: boolean) {
 }
 
 /** The line of the feature: its label, its note and its state. */
-function line() {
-  const row = screen.getByText('OVS secondary networks').closest('.MuiStack-root')!;
+function line(label = 'OVS secondary networks') {
+  const row = screen.getByText(label).closest('.MuiStack-root')!;
   return within(row.parentElement as HTMLElement);
 }
+
+describe('the OVS bridge on the Overview', () => {
+  it('is what the installation made, not a refused edit', () => {
+    for (const installed of [true, false]) {
+      const cc = off(false);
+      cc.metadata.annotations = { 'k4all.magesgate.com/ovs-bridge-installed': String(installed) };
+      cc.spec = setIn(cc.spec!, ['features', 'ovsBridge', 'enabled'], !installed);
+      const view = render(<FeaturesPanel cc={cc} caps={capabilitiesOf('v0.8.0')} />);
+      expect(line('OVS bridge').getByText(installed ? 'On' : 'Off')).toBeTruthy();
+      view.unmount();
+    }
+  });
+});
 
 describe('secondary networks on the Overview', () => {
   it('are on while the operator refuses to turn them off', () => {
