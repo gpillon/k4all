@@ -67,7 +67,7 @@ class Node:
         env = dict(os.environ, PATH="%s:%s" % (self.bin, os.environ["PATH"]),
                    K4ALL_CONSOLE=str(self.root / "console"))
         return subprocess.run(["bash", str(path)], env=env, capture_output=True,
-                              text=True, check=False)
+                              text=True, timeout=30, check=False)
 
     def files(self):
         """What is on the node, without the test's own files."""
