@@ -148,9 +148,10 @@ _Feel free to contribute by opening an issue_ :)
 ## Multi-node
 
 Install the bootstrap node first. Then install control-plane or worker nodes
-from their ISOs. To join by hand, run `generate_join.sh` on the bootstrap
-node; it prints a base64 code to use with `join_cluster.sh`. Multi-node is
-less tested than single-node.
+from their ISOs. To join by hand, run `generate_join.sh` on a control plane
+(the bootstrap node or any other); it prints a base64 code to use with
+`join_cluster.sh` on the new node. Multi-node is less tested than
+single-node.
 
 ## Building
 
