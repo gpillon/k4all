@@ -112,6 +112,34 @@ together, and KubeVirt freezes the guest's filesystems around the snapshot
 volumes: back them up with snapshots (`SnapshotAndCopy` or `Snapshot`), not
 with file copy.
 
+### Restoring a stopped VM, or a volume that nothing uses
+
+`topolvm-provisioner` gives a volume its node only when a pod uses it. With
+`SnapshotAndCopy`, Velero waits for that pod before it writes the data back.
+The pod of a running VM uses its disks, so they are restored by themselves.
+The disk of a VM that was stopped at the backup, and a volume that no pod
+uses, wait: the restore stays in `WaitingForPluginOperations`, and Velero's
+node agent logs `Waiting for target PVC to be consumed`.
+
+While it waits, the node agent that took that disk does no other work. Other
+volumes of the same restore whose data goes to that node wait too, also the
+disk of a running VM. Which node agent takes a disk is chance.
+
+To go on, start the stopped VM while the restore runs, and give a volume
+that nothing uses a pod that mounts it. The restore then ends by itself, and
+you can stop the VM again. Backups are not affected, and a restore from a
+`Snapshot` only backup does not wait.
+
+Do not use **Ignore delayed binding** (`restorePVC.ignoreDelayBinding`, in
+Cellar's node agent settings) for this on TopoLVM. Velero then chooses a
+node for each disk on its own, and the disks of one VM can land on different
+nodes: the restore says Completed with no error, and the VM cannot start
+(`didn't match PersistentVolume's node affinity`). With one disk per VM it
+works.
+
+This is Velero's behaviour with a storage class that binds at first use. It
+is the same in k4all v2.7.5 to v2.8.0.
+
 KubeVirt's plugin image is published for amd64 only. Velero loads it only
 with Virtualization on; then k4all-operator v0.7.3 and later run Velero's
 server on amd64 nodes, and on a cluster with no amd64 node leave the plugin
