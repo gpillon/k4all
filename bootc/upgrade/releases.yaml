@@ -681,3 +681,26 @@ releases:
       Fedora 45 and every component are unchanged. Nodes on v2.7.2 to v2.7.6
       may hop straight here: the hop then runs kubeadm, and the sync brings
       what v2.7.3 to v2.7.7 bring (see their notes).
+
+  - version: v2.8.0
+    kind: minor
+    # v2.7.8's tool has the check that starts no hop into v2.8.0 while the
+    # node finds keepalived (ADR-0017): work before the reboot (ADR-0004).
+    minFrom: v2.7.8
+    kubernetes: "1.36.8"
+    crio: "1.36"
+    fedora: 45
+    syncManifest: true
+    notes: >-
+      A minor release: no node can skip it, and it accepts nodes on v2.7.8
+      only. Before the upgrade, a cluster whose API address keepalived holds
+      moves it to kube-vip, as
+      https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip says: until
+      then the hop does not start and nothing changes on the node. If you
+      turned on the KubeVirt feature gate MigrationStallDetection, turn it off
+      first. If you set dataVolumeTTLSeconds in the CDI object, remove it
+      first. It comes with KubeVirt v1.10.0, CDI v1.67.0, k4all-operator
+      v0.8.0-rc.3. From this release on, a later release can update only the
+      cluster's components, with no drain and no reboot (a cluster patch).
+      Each node removes the container images that nothing uses, some days
+      after a hop. Kubernetes 1.36.8, CRI-O 1.36 and Fedora 45 are unchanged.
