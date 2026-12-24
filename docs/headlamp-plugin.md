@@ -513,8 +513,8 @@ in the topology.
    When an edit takes the bridge off a node, its networks leave that node
    too, and the review warns which node addresses it loses.
 
-Bridges k4all did not make (the one of *OVS bridge on every node* in
-Settings → Features, or one made by hand) are listed as **Adopted**. The
+Bridges k4all did not make (the one of the installation on the main
+interface, or one made by hand) are listed as **Adopted**. The
 page does not change them, but networks can go on them.
 
 ### Make a network
@@ -696,9 +696,30 @@ v0.7.0 (k4all v2.7.2), the Backups page k4all-operator v0.7.3 (k4all
 v2.7.5), and the Cloister and Galleria switches and MetalLB's
 announcements from control-plane nodes k4all-operator v0.7.4 (k4all
 v2.7.6), and the Network page k4all-operator v0.7.5 (k4all v2.7.7).
-Switching the CNI (Calico, Cilium) and turning the OVS
-bridge on or off are read-only, marked "coming with k4all-operator v0.8.0".
-Once the cluster runs that operator, the same rows become editable.
+
+## The CNI and the bridge on the main interface
+
+**Settings → Networking** shows the CNI that runs. With k4all-operator
+v0.8.0 (k4all v2.8.0) this is what the operator finds in the cluster, not
+what the ClusterConfig asks for.
+
+The CNI is chosen at installation. When someone changes
+`networking.cni.type` on a running cluster, k4all-operator refuses the
+change and removes nothing. The page shows the reason, and **Put the type
+back** changes the setting back; review and apply it as any other change.
+
+An operator that can switch the CNI says so in the ClusterConfig
+(`status.cniSwitch`). Only then the page has a control for it. A switch
+stops the whole cluster: every node is cleaned and rebooted, every pod gets
+a new address, and NetworkPolicy, Ingress and this console do not work until
+it is done. Virtual machines that still run shut down with their node: better shut
+them down yourself first. Nothing stops before you read the report and
+approve it.
+
+The bridge on the nodes' main interface is on the **Network** page.
+`features.ovsBridge.enabled` only says what the installation starts with. A
+later change is refused, and **Settings → Features** shows it with a button
+that sets the field back.
 
 ## Applications: Galleria
 
