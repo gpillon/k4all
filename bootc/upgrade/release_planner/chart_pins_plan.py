@@ -143,8 +143,13 @@ def component_pins(text):
     return pins
 
 
+def numbers(version):
+    """The three numbers of a pinned version (VERSION)."""
+    return tuple(int(part) for part in VERSION.match(version).groups()[:3])
+
+
 def _numbers(pin):
-    return tuple(int(part) for part in VERSION.match(pin.version).groups()[:3])
+    return numbers(pin.version)
 
 
 def _replaced(step, old):

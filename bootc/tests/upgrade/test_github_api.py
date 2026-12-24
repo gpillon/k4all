@@ -244,6 +244,23 @@ def test_a_fact_that_the_limit_kept_away_says_so(tmp_path, gh, monkeypatch, scri
     assert lines and all("rate limit" in line for line in lines), text
 
 
+def test_a_fact_of_an_earlier_run_does_not_outlive_a_failed_fetch(tmp_path, gh, monkeypatch):
+    # an old answer would say that a cluster patch may be cut
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    gh([404, {}, "{}"])
+    out = tmp_path / "facts"
+    out.mkdir()
+    for name in ("cluster", "node", "pre-reboot"):
+        (out / ("classify-%s.json" % name)).write_text('{"since": "v2.7.6", "changes": []}')
+    (out / "holds.json").write_text("{}")
+    proc = subprocess.run(["bash", os.path.join(UPGRADE, "watch-facts", "classify.sh"), out],
+                          capture_output=True, text=True, check=False, timeout=60)
+    assert proc.returncode == 1
+    assert [path.name for path in out.iterdir()] == ["holds.json"]
+    assert run("classify", "--track", "cluster", "--today", "2026-12-22",
+               "--facts", out).returncode == 1
+
+
 def test_fetch_changes_says_rate_limit(clock, gh, monkeypatch, tmp_path, capsys):
     gh(FAR)
     fetch_changes = load_changes()

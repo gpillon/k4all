@@ -62,7 +62,11 @@ class Main:
         proc = run("classify", "--track", track, "--today", "2026-12-22", "--facts", self.facts,
                    "--repo", self.repo, "--verdict", verdict)
         doc = json.loads(proc.stdout)
-        assert proc.returncode == (1 if doc["red"] else 0), proc.stderr
+        waits = track == "cluster" and doc["waitsFor"]
+        assert proc.returncode == (1 if doc["red"] else 3 if waits else 0), proc.stderr
+        if track == "cluster":
+            assert doc["mayCut"] == (proc.returncode == 0)
+            assert proc.stderr.count("error: no cluster patch may be cut: #") == len(waits)
         left = json.loads(verdict.read_text())
         assert (left["track"], left["red"]) == (track, doc["red"])
         return doc
@@ -93,7 +97,7 @@ def test_a_manifest_change_of_class_cluster_ships_with_the_cluster_track(main):
     cluster, node = repo.classify("cluster"), repo.classify("node")
     assert cluster == {"track": "cluster", "since": "v2.7.6", "class": "cluster",
                        "preReboot": False, "preRebootWhy": [], "included": [290],
-                       "later": [], "red": []}
+                       "later": [], "waitsFor": [], "mayCut": True, "red": []}
     # a node that skipped the cluster patches gets it with the node patch
     assert node["included"] == [290] and node["class"] == "node" and node["red"] == []
 
@@ -115,8 +119,8 @@ def test_a_manifest_change_of_a_later_class_is_for_later(main):
     assert cluster["red"] == [] and cluster["class"] == "cluster"
 
 
-def test_a_change_that_a_cluster_patch_left_out_is_not_forgotten(main):
-    # v2.7.7 shipped #292 and left #290 out, which main's manifest still has
+def test_a_later_class_from_before_a_cluster_patch_is_not_forgotten(main):
+    # v2.7.7 shipped #292; no node patch has shipped #290 and #291
     new = [change(293, MANIFEST)]
     repo = main([change(290, MANIFEST), change(291, HOST), change(292, MANIFEST)] + new,
                 {290: fragment("node"), 291: fragment("node"), 292: fragment("cluster"),
@@ -132,6 +136,71 @@ def test_an_unclassified_change_from_before_a_cluster_patch_still_stops_the_next
     cluster = main([change(290, *paths)], patched=[]).classify("cluster")
     assert len(cluster["red"]) == red and all("#290" in reason for reason in cluster["red"])
     assert cluster["included"] == []
+
+
+# --- may the cluster track cut (R-11 of k4all#300) ----------------------------
+@pytest.mark.parametrize("paths", [[MANIFEST], [MANIFEST, HOST]])
+@pytest.mark.parametrize("release_class, ships_with", [
+    ("node", "the next node patch"), ("minor", "the next minor")])
+def test_a_waiting_manifest_change_of_a_later_class_stops_the_cluster_track(
+        main, paths, release_class, ships_with):
+    # a cluster patch ships main's whole manifest, so #290 would go out with #292
+    repo = main([change(290, *paths), change(292, MANIFEST)],
+                {290: fragment(release_class), 292: fragment("cluster")})
+    cluster = repo.classify("cluster")
+    assert cluster["mayCut"] is False and cluster["red"] == []
+    [held] = cluster["waitsFor"]
+    assert (held["pullRequest"], held["class"]) == (290, release_class)
+    assert "#290" in held["reason"] and "ships with %s" % ships_with in held["reason"]
+
+
+@pytest.mark.parametrize("release_class", ["node", "minor"])
+def test_a_waiting_host_change_does_not_stop_the_cluster_track(main, release_class):
+    # story 44 of k4all#230
+    repo = main([change(290, HOST), change(292, MANIFEST)],
+                {290: fragment(release_class), 292: fragment("cluster")})
+    cluster = repo.classify("cluster")
+    assert cluster["mayCut"] is True and cluster["waitsFor"] == []
+    assert cluster["later"] == [290] and cluster["included"] == [292]
+
+
+def test_a_change_from_before_the_last_cluster_patch_still_stops_the_next(main):
+    # for example its fragment was corrected after v2.7.7 went out
+    new = [change(293, MANIFEST)]
+    repo = main([change(290, MANIFEST)] + new,
+                {290: fragment("node"), 293: fragment("cluster")}, patched=new)
+    assert [held["pullRequest"] for held in repo.classify("cluster")["waitsFor"]] == [290]
+
+
+def test_a_node_patch_that_shipped_the_change_frees_the_cluster_track(main):
+    # the facts start at that node patch; the fragment may still be in the tree
+    repo = main([change(292, MANIFEST)], {290: fragment("node"), 292: fragment("cluster")})
+    cluster = repo.classify("cluster")
+    assert cluster["mayCut"] is True and cluster["waitsFor"] == []
+
+
+def test_an_unclassified_manifest_change_is_red_and_not_waiting(main):
+    repo = main([change(290, MANIFEST), change(291, MANIFEST), change(292, MANIFEST)],
+                {291: "class: patch\n", 292: fragment("cluster")})
+    cluster = repo.classify("cluster")
+    assert len(cluster["red"]) == 2
+    assert cluster["mayCut"] is False and cluster["waitsFor"] == []
+
+
+def test_with_nothing_to_ship_nothing_forbids_a_cut(main):
+    # a rerun of the release job on a published tag has no change either
+    cluster = main([change(290, HOST)], {290: fragment("node")}).classify("cluster")
+    assert cluster["mayCut"] is True and cluster["class"] is None
+
+
+def test_the_watch_says_what_the_cluster_track_waits_for_and_is_not_red(main):
+    repo = main([change(290, MANIFEST), change(292, MANIFEST)],
+                {290: fragment("node"), 292: fragment("cluster")})
+    text = repo.watch().stdout
+    [line] = [line for line in text.splitlines() if "waits" in line]
+    assert "Cluster track" in line and "#290" in line and "next node patch" in line
+    red = json.loads((repo.facts / "watch.json").read_text())["red"]
+    assert not any("#290" in reason for reason in red)
 
 
 def test_one_minor_change_makes_the_release_a_minor(main):
@@ -169,6 +238,19 @@ def test_the_fragment_of_a_bot_bump_counts(main):
     assert cluster["included"] == [] and cluster["later"] == [290]
 
 
+@pytest.mark.parametrize("patched", [None, []])
+def test_a_bot_bump_whose_fragment_was_deleted_is_not_of_class_cluster(main, patched):
+    # Somebody made it `class: node`. The release commit of the node patch
+    # deleted that, and the node patch is not Latest yet, or was blocked.
+    path = "bootc/upgrade/changes/290.yaml"
+    repo = main([change(290, MANIFEST, path, author=BOT), change(295, path, "docs/x.md")],
+                patched=patched)
+    cluster = repo.classify("cluster")
+    assert cluster["mayCut"] is False and cluster["included"] == []
+    [reason] = cluster["red"]
+    assert "#290" in reason and path in reason and "deleted" in reason
+
+
 # --- fragments that say the wrong thing ---------------------------------------
 @pytest.mark.parametrize("paths, text, cluster_red", [
     ([HOST], fragment("cluster"), 0),               # a host change never blocks it
@@ -183,6 +265,14 @@ def test_a_wrong_fragment_is_red_and_names_the_pull_request(main, paths, text, c
     assert "#290" in reason
     cluster = repo.classify("cluster")
     assert len(cluster["red"]) == cluster_red and cluster["included"] == []
+
+
+def test_a_waiting_change_with_a_wrong_fragment_is_red_too(main):
+    # 3 says that nobody has to repair anything
+    cluster = main([change(290, MANIFEST)], {290: fragment("node", True)}).classify("cluster")
+    [reason] = cluster["red"]
+    assert "#290" in reason and "preReboot" in reason
+    assert [held["pullRequest"] for held in cluster["waitsFor"]] == [290]
 
 
 def test_a_direct_commit_to_the_host_is_red_and_named(main):
@@ -229,7 +319,7 @@ def test_without_such_a_change_min_from_stays(main):
 # --- facts that are missing or wrong ------------------------------------------
 @pytest.mark.parametrize("name, tracks", [
     ("classify-cluster.json", ["cluster"]),
-    # the cluster track reads there what the cluster patches left out
+    # the cluster track reads there what still waits for a node patch
     ("classify-node.json", ["cluster", "node"]),
     ("classify-pre-reboot.json", ["node"]),
 ])
@@ -296,6 +386,9 @@ releases:
   - {version: v2.8.10, kind: patch}
   - {version: v2.8.12, kind: patch, blocked: true}
   - {version: v2.8.15, kind: patch}
+clusterPatches:
+  - {version: v2.8.11, imageRelease: v2.8.10}
+  - {version: v2.8.13, imageRelease: v2.8.10}
 """
 
 

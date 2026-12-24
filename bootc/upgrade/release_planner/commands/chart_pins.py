@@ -12,12 +12,18 @@ ship by themselves (k4all#239, k4all#284).
          unpacked chart, and manifests.yaml, what Helm renders with k4all's
          values, CRDs included. For a component of type manifest it has
          source-<n>.yaml, its sources in their order.
+         [--repo DIR --base DIR --pull-request N]
+         counts the acceptances: the tree of pull request N (default: this
+         repository), and a directory with bootc/upgrade/ of its base branch.
+         Without --base and --pull-request no acceptance counts.
 
 Red, for each changed pin:
 - a CRD changes in a way that is not additive: the CRD, a version, a field or
   an enum value removed; a version no longer served; another storage version;
   a new required field; an enum on a field that had none; another type or
-  scope. The update is then a minor and goes to a human;
+  scope. The update is then a minor and goes to a human. In a minor,
+  bootc/upgrade/acceptances.yaml can accept exactly these changes: the red
+  check prints the entry to add, and CONTRIBUTING.md says how it works;
 - the new chart's values schema, or a subchart's, refuses k4all's values;
 - k4all's values name an image of the chart itself (`appPins` in the bump
   policy: TopoLVM's), and its tag or digest is not the one that the chart
@@ -29,6 +35,15 @@ Red, for each changed pin:
 A component with no CRD, or a chart with no schema, passes with a note, and so
 does a release manifest with no changed pin. The CRDs of inlineManifests are
 compared like those of the sources.
+
+Red too, with --base and --pull-request (release_planner/acceptances.py):
+- an acceptance in a pull request whose change fragment does not say
+  `class: minor`; one that lists a change the move does not make; one that is
+  new or changed here without its move;
+- one whose release is out, is listed by this pull request, or is not the one
+  that this pull request lists; one removed before its release.
+Only CRD changes can be accepted, never another red reason. The cluster track
+accepts nothing.
 
 Not checked:
 - the values the operator's hooks add on a cluster: not in the manifest;
@@ -48,11 +63,12 @@ import collections
 import json
 import os
 
-from release_planner import REPO
+from release_planner import REPO, acceptances
 from release_planner import chart_pins_crds as crds
 from release_planner import chart_pins_values as chart_values
 from release_planner import chart_pins_plan as pins
 from release_planner import error, policy, verdict
+from release_planner.entries import EntryError
 
 HELP = "check the CRDs and the values schema of changed charts and manifests"
 
@@ -67,6 +83,10 @@ def add_arguments(parser):
     check = modes.add_parser("check", help="the verdict on what was fetched")
     check.add_argument("--plan", required=True)
     check.add_argument("--facts", required=True, metavar="DIR")
+    check.add_argument("--repo", default=REPO, metavar="DIR",
+                       help="the tree of the pull request (default: this one)")
+    check.add_argument("--base", metavar="DIR", help="bootc/upgrade/ of its base branch")
+    check.add_argument("--pull-request", type=int, metavar="N")
 
 
 def _pins(path):
@@ -134,8 +154,13 @@ def _refuse_blind(render):
         raise ValueError("a patch changes the CRD %s, and patches are not applied here" % name)
 
 
-def _check_crds(facts, old, new):
-    """(red, lines) of the CRDs between two renders; ``old`` may be None."""
+def _accept_nothing(component, version, changes):
+    return changes, [], []
+
+
+def _check_crds(facts, old, new, accept):
+    """(red, lines) of the CRDs between two renders; ``old`` may be None.
+    ``accept``: Acceptances.accept, or _accept_nothing."""
     sides = []
     for render in [new] if old is None else [old, new]:
         try:
@@ -145,21 +170,25 @@ def _check_crds(facts, old, new):
         except ValueError as exc:
             return ["could not check the CRDs of %s %s: %s"
                     % (render["component"], render["version"], exc)], []
-    if old is None:
-        return [], ["new to the release manifest, with %d CRDs: nothing to compare"
-                    % len(sides[0])]
-    before, after = sides
-    if not before and not after:
-        return [], ["no CRD in %s" % ("its manifests" if "urls" in new
-                                      else "what the chart renders")]
-    title = "%s %s -> %s" % (new["component"], old["version"], new["version"])
+    # with nothing to compare, an acceptance lists changes that are not there
+    before, after = sides if old else ({}, sides[0])
+    title = "%s %s" % (new["component"],
+                       "%s -> %s" % (old["version"], new["version"]) if old else new["version"])
     try:
-        red = ["%s: %s" % (title, what) for what in crds.compare(before, after)]
+        changes = crds.compare(before, after)
     except ValueError as exc:
         return ["could not check the CRDs of %s: %s" % (title, exc)], []
-    lines = ["%d CRDs compared" % len(before)]
-    lines += ["new CRD %s" % name for name in sorted(set(after) - set(before))]
-    return red, lines
+    left, red, accepted = accept(new["component"], new["version"], changes)
+    red = ["%s: %s" % (title, what) for what in left] + red
+    if old is None:
+        lines = ["new to the release manifest, with %d CRDs: nothing to compare" % len(after)]
+    elif not before and not after:
+        lines = ["no CRD in %s" % ("its manifests" if "urls" in new
+                                   else "what the chart renders")]
+    else:
+        lines = ["%d CRDs compared" % len(before)]
+        lines += ["new CRD %s" % name for name in sorted(set(after) - set(before))]
+    return red, lines + accepted
 
 
 def _check_values(facts, new):
@@ -208,20 +237,41 @@ def _check_app_images(facts, new):
     return red, lines
 
 
-def sections_of(plan, facts):
-    """[(title, red reasons, lines)], one for each change of ``plan``."""
+def sections_of(plan, facts, accept=_accept_nothing):
+    """[(title, red reasons, lines)], one for each change of ``plan``. The
+    cluster track gives no ``accept``: it ships no accepted change by itself."""
     renders = {render["id"]: render for render in plan["renders"]}
     sections = []
     for change in plan["changes"]:
         old, new = renders.get(change["old"]), renders[change["new"]]
         title = "%s %s%s" % (new["component"], old["version"] + " -> " if old else "",
                              new["version"])
-        checks = [_check_crds(facts, old, new)]
+        checks = [_check_crds(facts, old, new, accept)]
         if "chart" in new:
             checks += [_check_values(facts, new), _check_app_images(facts, new)]
         sections.append((title, [each for red, _ in checks for each in red],
                          [each for _, lines in checks for each in lines]))
     return sections or [("Chart pins", [], ["No chart or manifest version changed."])]
+
+
+def _with_acceptances(plan, args):
+    """(sections, the text with the entries to add) of a pull request."""
+    title = "Acceptances"
+    renders = {render["id"]: render for render in plan["renders"]}
+    moved = [(renders[change["new"]]["component"], renders[change["new"]]["version"])
+             for change in plan["changes"]]
+    try:
+        pinned = {name: [pin.version for pin in each] for name, each in
+                  _pins(os.path.join(args.repo, policy.MANIFEST)).items()}
+        accepted = acceptances.Acceptances(args.repo, args.base, args.pull_request, moved, pinned)
+    except (EntryError, pins.PlanError) as exc:
+        return sections_of(plan, args.facts) + [
+            (title, ["could not check the acceptances: %s" % exc], [])], ""
+    sections = sections_of(plan, args.facts, accepted.accept)
+    red, lines = accepted.others()
+    if red or lines:
+        sections.append((title, red, lines))
+    return sections, accepted.to_add()
 
 
 def run(args):
@@ -235,9 +285,17 @@ def run(args):
             error(str(exc))
             return 1
         return 0
+    if (args.base is None) != (args.pull_request is None):
+        error("--base and --pull-request go together")
+        return 2
     with open(args.plan, encoding="utf-8") as fh:
-        sections = sections_of(json.load(fh), args.facts)
-    print(verdict.markdown(sections))
+        plan = json.load(fh)
+    to_add = ""
+    if args.base is None:
+        sections = sections_of(plan, args.facts)
+    else:
+        sections, to_add = _with_acceptances(plan, args)
+    print(verdict.markdown(sections) + to_add)
     red = [reason for _, reasons, _ in sections for reason in reasons]
     for reason in red:
         error(reason)

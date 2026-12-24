@@ -14,6 +14,7 @@ import tempfile
 from unittest.mock import MagicMock, patch
 
 import pytest
+from pykickstart.errors import KickstartParseError
 
 try:
     import yaml
@@ -78,7 +79,7 @@ def test_valid_settings_are_accepted(body):
      "Unknown ClusterConfig field(s) below networking.loadBalancer: pool"),
 ])
 def test_a_setting_the_crd_refuses_is_refused_at_install(body, message):
-    with pytest.raises(ValueError) as err:
+    with pytest.raises(KickstartParseError) as err:
         finalize(body)
     assert message in str(err.value)
 

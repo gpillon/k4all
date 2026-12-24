@@ -4,6 +4,7 @@
 
 """This module defines the parts needed for handling Kickstart data in the service."""
 
+import argparse
 import json
 import logging
 import copy
@@ -13,6 +14,7 @@ try:
 except ImportError:
     yaml = None
 
+from pykickstart.errors import KickstartParseError
 from pykickstart.options import KSOptionParser
 
 from pyanaconda.core.kickstart import VERSION, KickstartSpecification
@@ -20,13 +22,36 @@ from pyanaconda.core.kickstart.addon import AddonData
 
 from com_k4all_installer.constants import (
     VALID_ROLES, VALID_CNI_TYPES, VALID_HA_TYPES,
-    VALID_EMULATION_VALUES, ANY_KEY, REFUSED_AT_INSTALL,
+    VALID_EMULATION_VALUES, ANY_KEY, REFUSED_AT_INSTALL, KEEPALIVED_GONE,
     DEFAULT_CLUSTER_CONFIG, DEFAULT_INSTALL_CONFIG,
     JOINING_ROLES, node_cluster_config, cluster_config_schema,
 )
 from com_k4all_installer.cluster_config import check_crd_rules
 
 log = logging.getLogger(__name__)
+
+# Options gone from k4all v2.8.0 and what replaces them. Traefik replaced
+# ingress-nginx in v2.4.0; these were aliases since.
+REMOVED_OPTIONS = {
+    "--ingress-nginx": "--ingress-traefik",
+    "--no-ingress-nginx": "--no-ingress-traefik",
+    "--ingress-nginx-ip": "--ingress-traefik-ip",
+}
+
+
+def _ha_type(value):
+    """--ha: keepalived gets its own message, not "invalid choice"."""
+    if value == "keepalived":
+        raise argparse.ArgumentTypeError(KEEPALIVED_GONE)
+    return value
+
+
+def _ingress_default(value):
+    """--ingress-default: nginx was an alias of traefik."""
+    if value == "nginx":
+        raise argparse.ArgumentTypeError(
+            "nginx is not accepted from k4all v2.8.0: use traefik")
+    return value
 
 
 class K4AllData(AddonData):
@@ -48,6 +73,7 @@ class K4AllData(AddonData):
         self.cluster_config = copy.deepcopy(DEFAULT_CLUSTER_CONFIG)
         self.install_config = copy.deepcopy(DEFAULT_INSTALL_CONFIG)
         self._body_lines = []
+        self._line_number = None
 
     # ------------------------------------------------------------------
     # Backward compat: keep .config as an alias for .cluster_config
@@ -62,6 +88,14 @@ class K4AllData(AddonData):
 
     def handle_header(self, args, line_number=None):
         """Parse arguments from the %addon line."""
+        self._line_number = line_number
+        for arg in args:
+            option = arg.split("=", 1)[0]
+            if option in REMOVED_OPTIONS:
+                raise KickstartParseError(
+                    f"{option} is not accepted from k4all v2.8.0: use "
+                    f"{REMOVED_OPTIONS[option]}", lineno=line_number)
+
         op = KSOptionParser(
             prog="%addon com_k4all_installer",
             version=VERSION,
@@ -72,7 +106,7 @@ class K4AllData(AddonData):
                          dest="role", version=VERSION, help="")
         op.add_argument("--cni", choices=VALID_CNI_TYPES, default="calico",
                          dest="cni", version=VERSION, help="")
-        op.add_argument("--ha", choices=VALID_HA_TYPES, default="none",
+        op.add_argument("--ha", type=_ha_type, choices=VALID_HA_TYPES, default="none",
                          dest="ha", version=VERSION, help="")
         op.add_argument("--virt", action="store_true", default=False,
                          dest="virt", version=VERSION, help="")
@@ -92,18 +126,16 @@ class K4AllData(AddonData):
                          dest="pod_network", version=VERSION, help="")
         op.add_argument("--service-network", default="10.96.0.0/16",
                          dest="service_network", version=VERSION, help="")
-        # Traefik replaced ingress-nginx in v2.4.0. The --*ingress-nginx*
-        # options and --ingress-default=nginx are kept as aliases, so older
-        # kickstarts keep working.
-        op.add_argument("--ingress-traefik", "--ingress-nginx", action="store_true",
+        op.add_argument("--ingress-traefik", action="store_true",
                          default=True, dest="ingress_traefik", version=VERSION, help="")
-        op.add_argument("--no-ingress-traefik", "--no-ingress-nginx", action="store_true",
+        op.add_argument("--no-ingress-traefik", action="store_true",
                          default=False, dest="no_ingress_traefik", version=VERSION, help="")
         op.add_argument("--ingress-cilium", action="store_true", default=False,
                          dest="ingress_cilium", version=VERSION, help="")
-        op.add_argument("--ingress-default", choices=["traefik", "nginx", "cilium"],
+        op.add_argument("--ingress-default", type=_ingress_default,
+                         choices=["traefik", "cilium"],
                          default="traefik", dest="ingress_default", version=VERSION, help="")
-        op.add_argument("--ingress-traefik-ip", "--ingress-nginx-ip", default="",
+        op.add_argument("--ingress-traefik-ip", default="",
                          dest="ingress_traefik_ip", version=VERSION, help="")
         op.add_argument("--ingress-cilium-ip", default="",
                          dest="ingress_cilium_ip", version=VERSION, help="")
@@ -130,7 +162,7 @@ class K4AllData(AddonData):
 
         # Ingress
         cfg["ingress"]["traefik"]["isDefault"] = (
-            ns.ingress_default in ("traefik", "nginx") and not ns.no_ingress_traefik)
+            ns.ingress_default == "traefik" and not ns.no_ingress_traefik)
         cfg["ingress"]["traefik"]["dedicatedIP"] = ns.ingress_traefik_ip
         cfg["ingress"]["cilium"]["dedicatedIP"] = ns.ingress_cilium_ip
 
@@ -148,7 +180,19 @@ class K4AllData(AddonData):
         self._body_lines.append(line)
 
     def finalize(self):
-        """Parse, merge, normalize, and validate the ClusterConfig body."""
+        """Parse, merge, normalize, and validate the ClusterConfig body.
+
+        A refused value is a KickstartParseError with the line of the
+        %addon section: Anaconda shows it on its kickstart error screen,
+        and reports any other exception as a crash (#269).
+        """
+        try:
+            self._finalize()
+        except ValueError as e:
+            raise KickstartParseError(str(e), lineno=self._line_number) from e
+
+    def _finalize(self):
+        """finalize; ValueError at the first refused value."""
         if self._body_lines:
             body_text = "".join(self._body_lines)
             user_config = None
@@ -185,6 +229,8 @@ class K4AllData(AddonData):
             raise ValueError(f"Invalid ClusterConfig CNI type: {cni_type}")
 
         ha_type = self.cluster_config["cluster"]["ha"]["type"]
+        if ha_type == "keepalived":
+            raise ValueError(f"ClusterConfig cluster.ha.type: {KEEPALIVED_GONE}")
         if ha_type not in VALID_HA_TYPES:
             raise ValueError(f"Invalid ClusterConfig HA type: {ha_type}")
 
@@ -228,7 +274,8 @@ class K4AllData(AddonData):
                     f"ClusterConfig field {dotted} cannot be set at install: "
                     + REFUSED_AT_INSTALL[dotted])
 
-        unknown = sorted(set(config) - set(schema))
+        # str: a YAML key may be a number, a boolean or null.
+        unknown = sorted(str(key) for key in set(config) - set(schema))
         if unknown:
             dotted = ".".join(path) or "spec"
             raise ValueError(

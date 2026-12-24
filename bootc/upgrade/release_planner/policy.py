@@ -1,27 +1,37 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The bump policy (bootc/upgrade/bump-policy.yaml, which documents its
-format) and the pins it names: in the release manifest, and in the build
-arguments of the node image."""
+format) and the pins it names: in the release manifest, in the build
+arguments of the node image, and in its package repositories."""
 
 import collections
+import os
 import re
 
 POLICY = "bootc/upgrade/bump-policy.yaml"
 MANIFEST = "bootc/overlay/usr/local/share/k4all-release.yaml"
 CONTAINERFILE = "bootc/Containerfile"
+PACKAGE_REPOS = "bootc/overlay/etc/yum.repos.d/"
 
 LINES = ("major.minor", "chart", "none")
 SOURCE = re.compile(r"^(helm:https://[^#\s]+#\S+|oci:[^\s:]+|github:[^/\s]+/[^/\s]+)$")
 FIELDS = {"source", "releases", "tagPrefix", "notes", "line", "group", "lab", "nodeImage", "pins",
-          "appPins", "variants", "final", "byHand"}
+          "appPins", "minorPins", "variants", "final", "byHand"}
 # How the policy names a build argument of the Containerfile.
 ARG = "ARG "
 BUILD_ARG = re.compile(r"^ARG[ \t]+(\w+)=(\S+)", re.M)
+# The minor that a build argument ends with (1.36, cri-o1.36), and the stream
+# in a URL of a package repository (.../stable:/v1.36/rpm/).
+ARG_MINOR = re.compile(r"(?<![\d.])(\d+\.\d+)$")
+STREAM = re.compile(r"/(v(\d+\.\d+))(?=/)")
+# A setting of a .repo file with the lines that continue it, which are indented.
+# A comment starts its line with # or ;.
+SETTING = re.compile(r"^(\w+)[ \t]*=(.*(?:\n(?:[ \t]+.*|[#;].*))*)", re.M)
+REPO_COMMENT = re.compile(r"^[ \t]*[#;].*", re.M)
 
 # One entry of the policy, with every default filled in.
 Entry = collections.namedtuple(
     "Entry", "name source releases tag_prefix notes line group lab node_image pins"
-    " app_pins variants final track by_hand")
+    " app_pins minor_pins variants final track by_hand")
 
 
 class PolicyError(Exception):
@@ -78,6 +88,11 @@ def _entry(name, fields):
     need(_is_texts(app_pins) and all("/" in pin for pin in app_pins),
          "appPins is not a list of image repositories")
     need(not app_pins or line == "chart", "appPins without line: chart")
+    minor_pins = fields.get("minorPins", [])
+    need(_is_texts(minor_pins), "minorPins is not a list of pins")
+    for pin in minor_pins:
+        need(pin.startswith(ARG) or (pin.startswith(PACKAGE_REPOS) and pin.endswith(".repo")),
+             "minorPins: %s is not ARG NAME or a .repo file in %s" % (pin, PACKAGE_REPOS))
     variants = fields.get("variants", [])
     need(_is_texts(variants), "variants is not a list of tag suffixes")
     need(not variants or source.startswith("oci:"), "variants without an oci source")
@@ -88,8 +103,8 @@ def _entry(name, fields):
         need(False, "final is not a regular expression")
     return Entry(name, source, releases, fields.get("tagPrefix", ""), fields.get("notes"), line,
                  fields.get("group", name), fields.get("lab", False),
-                 fields.get("nodeImage", False), tuple(pins), tuple(app_pins), tuple(variants),
-                 final, "node" if args else "cluster",
+                 fields.get("nodeImage", False), tuple(pins), tuple(app_pins), tuple(minor_pins),
+                 tuple(variants), final, "node" if args else "cluster",
                  " ".join(fields.get("byHand", "").split()) or None)
 
 
@@ -127,15 +142,29 @@ def load_not_bumped(path):
 
 def load_pinned(repo_path):
     """Everything the policy's pins can name, for read_pins: the components
-    of the release manifest, and the build arguments of the Containerfile as
-    {"ARG NAME": value}. ``repo_path`` gives a file of the repository."""
+    of the release manifest, the build arguments of the Containerfile as
+    {"ARG NAME": value}, and the package repositories as {path: text}.
+    ``repo_path`` gives a file of the repository."""
     path = repo_path(CONTAINERFILE)
     try:
         with open(path, encoding="utf-8") as fh:
             args = build_args(fh.read())
     except OSError as exc:
         raise PolicyError("cannot read %s: %s" % (path, exc)) from None
-    return dict(load_components(repo_path(MANIFEST)), **args)
+    return dict(load_components(repo_path(MANIFEST)), **args, **_package_repos(repo_path))
+
+
+def _package_repos(repo_path):
+    """{path: text} of the .repo files; a tree without them has none."""
+    texts, directory = {}, repo_path(PACKAGE_REPOS)
+    try:
+        for name in sorted(os.listdir(directory)) if os.path.isdir(directory) else []:
+            if name.endswith(".repo"):
+                with open(os.path.join(directory, name), encoding="utf-8") as fh:
+                    texts[PACKAGE_REPOS + name] = fh.read()
+    except OSError as exc:
+        raise PolicyError("cannot read %s: %s" % (directory, exc)) from None
+    return texts
 
 
 def build_args(containerfile):
@@ -207,6 +236,21 @@ def read_places(components, pin):
         return {(pin,) + read_pin(components, pin)}
     except PinError:
         return set()
+
+
+def read_minors(components, pin):
+    """{(place, text, minor or None)} of a pin of ``minorPins``: a build
+    argument, or each URL of a package repository that names a stream. No
+    place is an empty set."""
+    text = components.get(pin)
+    if text is None:
+        return set()
+    if pin.startswith(ARG):
+        minor = ARG_MINOR.search(text)
+        return {(pin, text, minor and minor.group(1))}
+    return {("%s %s" % (pin, key), stream, minor)
+            for key, value in SETTING.findall(text)
+            for stream, minor in STREAM.findall(REPO_COMMENT.sub("", value))}
 
 
 def read_pins(components, entry):

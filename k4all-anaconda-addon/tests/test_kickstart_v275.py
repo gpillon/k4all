@@ -13,6 +13,7 @@ import tempfile
 from unittest.mock import MagicMock, patch
 
 import pytest
+from pykickstart.errors import KickstartParseError
 
 from com_k4all_installer.cluster_config import go_duration_seconds
 
@@ -152,7 +153,7 @@ def test_valid_velero_settings_are_accepted(fields):
     ({"schedule": "@daily"}, "Unknown ClusterConfig field(s) below features.velero: schedule"),
 ])
 def test_a_velero_setting_the_crd_refuses_is_refused_at_install(fields, message):
-    with pytest.raises(ValueError) as err:
+    with pytest.raises(KickstartParseError) as err:
         finalize(with_velero(**fields))
     assert message in str(err.value)
 

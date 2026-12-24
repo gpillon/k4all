@@ -42,6 +42,14 @@ release. Otherwise it is `false`.
 A pull request that fits two classes takes the later one in the table. To get
 the release manifest part out sooner, split the pull request.
 
+A cluster patch ships the whole release manifest of `main`. So while a `node`
+or `minor` change that touches the release manifest waits on `main`, no cluster
+patch is cut: the next release is the node patch or the minor that ships it. A
+`node` or `minor` change that touches only the host stops nothing.
+`release-planner.py classify --track cluster` names the pull requests that the
+cluster track waits for, and the weekly watch shows them. One more reason to
+split a pull request that changes both.
+
 The `change-fragment` check says what is missing or does not match the diff:
 `class: cluster` with a host change, or `preReboot: true` without one. For now
 it only warns.
@@ -53,17 +61,72 @@ Do not delete fragments. The release commit of a node patch or a minor release
 deletes those of the changes it ships; a cluster patch keeps them, because the
 next node patch still reads them.
 
+## CRD changes in a minor
+
+The `chart-pins` check is red when a new version of a component changes a CRD
+in a way that is not additive, for example when it removes a field. No patch
+may ship that. A minor may, when somebody looked at each change and wrote it
+down in [`bootc/upgrade/acceptances.yaml`](bootc/upgrade/acceptances.yaml).
+
+In the pull request that moves the version:
+
+1. Give it a change fragment with `class: minor`. With another class, or
+   without a fragment, the entry is refused.
+2. Copy the entry that the red check prints in its summary into
+   `acceptances.yaml`. It lists every such change of the move.
+3. Look at each change: who uses the field, and what happens to objects that
+   have it. Then write `reason` and `decidedBy`. The reason goes into the
+   release notes, so write it for the people who run k4all.
+
+The check is green only when the entry lists exactly the changes that the move
+makes. It accepts CRD changes only: a value that the chart refuses, or a chart
+that could not be fetched, stays red.
+
+After the merge the entry waits on `main`. Do not remove it, and do not change
+its list: only the wording and the release can still change. If the move is
+taken back, the entry goes with it.
+
+The release commit of the minor, the one that adds it to `releases.yaml`:
+
+1. runs `python3 bootc/upgrade/release-planner.py acceptances --notes vX.Y.0`
+   and puts the output into `docs/release-notes/vX.Y.0.md`. When people have to
+   do something before the upgrade, it also says so in the `notes` of the
+   release in `releases.yaml`, which the Upgrades page shows;
+2. removes the entries. The check is red while one is left, there and on every
+   later pull request.
+
+Add the minor to `releases.yaml` last, when every such move is merged: the
+check takes the newest release in that file as released, so after that no move
+can be accepted for it.
+
+A patch release cannot be listed on `main` while an entry waits, because `main`
+has the change. If one is really needed, build it from the tag of the patch
+before it, with the fix picked from `main`, as an exit patch is
+([ADR-0010](docs/adr/0010-releases-come-from-main-in-version-order.md)); the
+release commit of the minor then lists both. To cut it from `main`, revert the
+move and its entry first.
+
+Move the version in a pull request of its own, before the release commit. A
+release commit that moves it itself needs the entry to pass, so the next pull
+request has to remove it.
+
 ## Coupled pins
 
 Some versions are written in more than one place, or belong together: KubeVirt
 and virtctl, a console and its Headlamp plugin image, TopoLVM's chart and its
-image. [`bootc/upgrade/bump-policy.yaml`](bootc/upgrade/bump-policy.yaml) says
+image, the Kubernetes minor with CRI-O and the package repository. [`bootc/upgrade/bump-policy.yaml`](bootc/upgrade/bump-policy.yaml) says
 which. Move them in the same pull request.
 
 The `coupled-pins` check fails when a version moved in one place only, and names
 the places that did not move. It warns, and passes, when the diff cannot tell
 whether the other part had to move, for example Cilium without cilium-cli:
 check that there is nothing newer to take.
+
+A new Kubernetes minor (`KUBERNETES_VERSION` in `bootc/Containerfile`) needs the
+same minor in `CRIO_PACKAGE` and `CRIO_MINOR` there, and in every URL of
+`bootc/overlay/etc/yum.repos.d/kubernetes.repo`. A Kubernetes patch moves alone.
+Both also need their entry in `bootc/upgrade/releases.yaml`: the unit tests
+check that, not `coupled-pins`.
 
 The cluster track's bot moves versions in the release manifest, never the
 comments. So a comment quotes an exact version that its component pins only in

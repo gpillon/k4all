@@ -19,6 +19,9 @@
 #   VM_CANDIDATE_DIGEST  its image's multi-arch index digest (sha256:...)
 #   VM_START             hop: the release the node is installed from
 #   VM_GRAPH             the test graph (vm-graph.py graph)
+#   VM_NODES             (default 1) the nodes the cluster must have
+#   CLUSTER_SSH_HOST     (default SSH_HOST) the control plane, when this node is
+#                        a worker (the lab's clusters)
 #   EVIDENCE_DIR         where the evidence goes
 #   GRAPH_PORT           (default 8099) the graph server's port on this host
 #   HOP_TIMEOUT          (default 5400 s) from `k4all-upgrade run` to COMMIT
@@ -40,6 +43,7 @@ GRAPH_URL="http://${GUEST_HOST_IP}:${GRAPH_PORT}/upgrade-graph.json"
 mkdir -p "$EVIDENCE_DIR"
 
 vm() { "$HERE/vm-ssh.sh" "$@"; }
+cluster() { SSH_HOST="${CLUSTER_SSH_HOST:-${SSH_HOST:-127.0.0.1}}" "$HERE/vm-ssh.sh" "$@"; }
 KC="sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl"
 say() { echo "$(date -u +%T) $*"; }
 FAILED=0
@@ -185,8 +189,8 @@ wait_settled() {
     tmp=$(mktemp -d)
     deadline=$(( $(date +%s) + SETTLE_TIMEOUT ))
     while [ "$(date +%s)" -lt "$deadline" ]; do
-        vm "$KC" get releasemanifest k4all -o json >"$tmp/releasemanifest.json" 2>/dev/null || true
-        vm "$KC" get pods -A -o json >"$tmp/pods.json" 2>/dev/null || true
+        cluster "$KC" get releasemanifest k4all -o json >"$tmp/releasemanifest.json" 2>/dev/null || true
+        cluster "$KC" get pods -A -o json >"$tmp/pods.json" 2>/dev/null || true
         if msg=$(python3 "$HERE/node-checks.py" settled "$tmp"); then
             say "settled: every component final, every pod ready"
             rm -rf "$tmp"
@@ -215,7 +219,7 @@ fi
 say "collecting the evidence in $EVIDENCE_DIR"
 "$HERE/collect.sh" "$EVIDENCE_DIR" >/dev/null || failure "collect.sh failed"
 
-CHECK_ARGS=(--version "$VM_CANDIDATE" --graph "$VM_GRAPH" --graph-url "$GRAPH_URL"
+CHECK_ARGS=(--version "$VM_CANDIDATE" --nodes "${VM_NODES:-1}" --graph "$VM_GRAPH" --graph-url "$GRAPH_URL"
             --allow "$HERE/avc-allow.txt" --known-units "$HERE/known-failed-units.txt")
 if [ "$VM_JOB" = hop ]; then
     # Only the boots from the last hop's reboot on run the candidate.

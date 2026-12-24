@@ -8,9 +8,9 @@ A patch that needed the work of the patch before it raised its `minFrom`
 skipped. From now on a patch is one of two kinds, and the line between a
 patch and a minor is sharper:
 
-- A **cluster patch** keeps the OS image of the release before it and
-  changes only the ReleaseManifest: the operator, the k4all addon and the
-  components. The cluster reaches it with a manifest sync alone: no drain, no
+- A **cluster patch** keeps the OS image of its image release, the newest node
+  patch or minor before it that is not blocked, and changes only the
+  ReleaseManifest: the operator, the k4all addon and the components. The cluster reaches it with a manifest sync alone: no drain, no
   reboot. A cluster patch can always be skipped. The operator runs its
   migrations in order from its own list
   ([ADR-0010](0010-releases-come-from-main-in-version-order.md)), and
@@ -65,8 +65,10 @@ there can be as many as needed.
 
 ## Consequences
 
-- Until the cluster patch ships, every patch is a node patch. Its spec must
-  settle:
+- Until the cluster patch ships, in v2.8.0, every patch is a node patch. This
+  record left the points below to its spec.
+  [ADR-0016](0016-a-cluster-patch-is-a-pinned-manifest-the-sync-node-applies.md)
+  settles them (amended on 2026-12-24):
   - how the manifest reaches the cluster without a new image;
   - what a node's committed release says afterwards;
   - how the upgrade tools already on nodes read a graph entry without a new

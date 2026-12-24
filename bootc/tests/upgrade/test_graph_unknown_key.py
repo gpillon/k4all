@@ -3,6 +3,12 @@
 
 Each test gives a reader the repo's own graph with and without a
 `clusterPatches` list (ADR-0012), and compares the two answers.
+
+From v2.8.0 build-graph.py and release-checks.py know that list (k4all#300):
+they publish it and check it, and refuse one that breaks its rules. For
+them the same answer is asked twice: with a list they do not know, and, for
+`releases`, with a `clusterPatches` list that keeps the rules. The shipped
+upgrade tools are in test_shipped_tools.py.
 """
 
 import json
@@ -38,7 +44,22 @@ def with_key(graph):
     return dict(graph, clusterPatches=CLUSTER_PATCHES)
 
 
-def both(tmp_path, name, graph):
+def with_unknown_key(graph):
+    """A list that no reader knows, with the entries of CLUSTER_PATCHES."""
+    return dict(graph, somethingNew=CLUSTER_PATCHES)
+
+
+def with_floor(graph):
+    """``graph`` with a v2.8.0 when it has none: a cluster patch is built on
+    v2.8.0 or a later release."""
+    if ku.parse_version(LAST) >= ku.parse_version("v2.8.0"):
+        return graph
+    last = graph["releases"][-1]
+    return dict(graph, releases=graph["releases"] + [
+        dict(last, version="v2.8.0", kind="minor", minFrom=LAST, notes="next")])
+
+
+def both(tmp_path, name, graph, with_key=with_key):
     """The files of ``graph`` without and with the key: DIR/{plain,key}/name."""
     paths = []
     for directory, doc in (("plain", graph), ("key", with_key(graph))):
@@ -59,29 +80,71 @@ def test_the_rules_of_the_graph_see_the_same_releases():
     assert ku.validate_graph(key) == ku.validate_graph(plain) == []
 
 
-def test_build_graph_publishes_the_same_releases(tmp_path):
-    digests = [arg for rel in GRAPH["releases"]
+def build_graph(path, graph):
+    digests = [arg for rel in graph["releases"]
                for arg in ("--digest", "%s=%s" % (rel["version"], DIGEST))]
-    plain, key = [
-        subprocess.run([sys.executable, BUILD_GRAPH, str(path), "--require-digests"] + digests,
-                       capture_output=True, text=True, check=False)
-        for path in both(tmp_path, "releases.yaml", GRAPH)]
+    return subprocess.run(
+        [sys.executable, BUILD_GRAPH, str(path), "--require-digests"] + digests,
+        capture_output=True, text=True, check=False)
+
+
+def test_build_graph_publishes_the_same_graph_with_a_list_it_does_not_know(tmp_path):
+    plain, key = [build_graph(path, GRAPH) for path in both(
+        tmp_path, "releases.yaml", GRAPH, with_unknown_key)]
     assert plain.returncode == 0, plain.stderr
-    # `releases` only: whether the key is published is not decided here
+    assert answer(key) == answer(plain)
+    assert "somethingNew" not in json.loads(key.stdout)
+
+
+def test_build_graph_publishes_the_same_releases_with_cluster_patches(tmp_path):
+    # the list keeps its rules here: test_cluster_patches.py has the others
+    graph = with_floor(GRAPH)
+    floor = graph["releases"][-1]["version"]
+    patches = [{"version": next_patch(floor), "imageRelease": floor, "notes": "n"}]
+    plain, key = [build_graph(path, graph) for path in both(
+        tmp_path, "releases.yaml", graph, lambda doc: dict(doc, clusterPatches=patches))]
+    assert plain.returncode == 0, plain.stderr
     assert (key.returncode, key.stderr) == (0, plain.stderr)
     assert json.loads(key.stdout)["releases"] == json.loads(plain.stdout)["releases"]
+    assert json.loads(plain.stdout)["clusterPatches"] == []
+    assert [p["version"] for p in json.loads(key.stdout)["clusterPatches"]] == [
+        next_patch(floor)]
 
 
-def test_the_registry_check_counts_the_same_releases(tmp_path):
-    published = published_graph(GRAPH)
+def registry_check(tmp_path, graph, with_key, plain=lambda doc: doc):
+    """release-checks.py graph on ``graph`` as published, without and with
+    the key, against a registry that has every release."""
+    published = plain(published_graph(graph))
     env = fake_docker(tmp_path, {
         "%s:%s" % (published["image"], rel["version"]): index(rel["indexDigest"])
         for rel in published["releases"]})
-    plain, key = [release_checks("graph", str(path), env=env)
-                  for path in both(tmp_path, "upgrade-graph.json", published)]
+    return [release_checks("graph", str(path), env=env)
+            for path in both(tmp_path, "upgrade-graph.json", published, with_key)]
+
+
+def test_the_registry_check_counts_the_same_releases(tmp_path):
+    plain, key = registry_check(tmp_path, GRAPH, with_unknown_key)
     assert plain.returncode == 0, plain.stderr
     assert "(%d releases)" % len(GRAPH["releases"]) in key.stdout
     assert (key.returncode, key.stdout.replace("/key/", "/plain/"), key.stderr) == answer(plain)
+
+
+def test_the_registry_check_counts_the_same_releases_with_cluster_patches(tmp_path):
+    # a blocked one: it has no manifest to read (test_release_checks.py has
+    # the ones that do)
+    graph = with_floor(GRAPH)
+    floor = graph["releases"][-1]["version"]
+    patches = [{"version": next_patch(floor), "imageRelease": floor, "blocked": True}]
+    # from the floor on build-graph.py always writes the list: the graph
+    # without a cluster patch has an empty one
+    plain, key = registry_check(tmp_path, graph,
+                                lambda doc: dict(doc, clusterPatches=patches),
+                                plain=lambda doc: dict(doc, clusterPatches=[]))
+    assert plain.returncode == 0, plain.stderr
+    assert "(%d releases)" % len(graph["releases"]) in key.stdout
+    assert key.returncode == 0, key.stderr
+    assert key.stdout.replace("/key/", "/plain/").startswith(plain.stdout)
+    assert "(1 cluster patches)" in key.stdout
 
 
 @pytest.mark.parametrize("latest", [LAST, CLUSTER_PATCH])

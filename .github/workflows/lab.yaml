@@ -2,9 +2,13 @@ name: Lab
 
 # The tests that need more than a hosted runner has: k4all nodes as nested
 # VMs on a lab runner, a VM that a lab owner lends (docs/lab-runner.md).
-# Whichever lab is on takes the job. Today: the smoke scenario, one node
-# installed from the Latest release's ISO and checked with the VM test's node
-# checks.
+# Whichever lab is on takes the job. The scenarios:
+#
+#   smoke    one node from the bootstrap ISO, with the VM test's node checks.
+#            Any lab takes it
+#   install  one control plane and two workers (size lab-3node) or one
+#            (lab-2node) from the release's ISOs; they join, and the node
+#            checks run on every node. Only a lab that offers the size
 #
 # By dispatch only, never for a pull request: code of a fork must not run in
 # a lab. The lab job has no secret and no environment, and only reads the
@@ -13,21 +17,40 @@ name: Lab
 # A lab's settings stay on its runner: the lab job masks and redacts them
 # (bootc/tests/lab/lab-redact.py) and uploads nothing when it cannot. The
 # report job, on a hosted runner, reads the artifact and says what happened:
-# passed, failed, no-lab (nobody took the job; GitHub drops it after 24
-# hours) or error (release-planner.py lab).
+# passed, failed, no-lab (nobody took the job, or no lab offers its size;
+# GitHub drops it after 24 hours) or error (release-planner.py lab).
 
 on:
   workflow_dispatch:
+    inputs:
+      scenario:
+        description: What to test
+        type: choice
+        options: [smoke, install]
+        default: smoke
+      version:
+        description: The release whose ISOs are installed, vX.Y.Z (empty = the Latest)
+        default: ""
+      size:
+        description: Install, how many nodes. Without a lab of that size the job waits 24 hours and ends as "no lab"
+        type: choice
+        options: [lab-2node, lab-3node]
+        default: lab-2node
+      fault:
+        description: Install, break it on purpose to see it red. no-join = the last worker never joins
+        type: choice
+        options: [none, no-join]
+        default: none
 
 permissions:
   contents: read
 
 jobs:
   release:
-    name: Latest release
+    name: Release
     runs-on: ubuntu-24.04
     outputs:
-      version: ${{ steps.latest.outputs.version }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -36,6 +59,7 @@ jobs:
 
       - name: Which release is the Latest
         id: latest
+        if: ${{ !inputs.version }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -44,13 +68,34 @@ jobs:
           VERSION="$(python3 bootc/upgrade/release-planner.py latest --tag "$TAG")"
           echo "version=${VERSION}" | tee -a "$GITHUB_OUTPUT"
 
-  smoke:
-    name: smoke
+      - name: The release has the ISOs   # better red here than in a lab
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version || steps.latest.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh release view --repo "$GITHUB_REPOSITORY" --json tagName,assets -- "$VERSION" > release.json
+          TAG="$(jq -r .tagName release.json)"
+          for kind in bootstrap worker; do
+            jq -e --arg iso "k4all-${kind}-${TAG}-x86_64.iso.zst" \
+              'any(.assets[]; .name | startswith($iso))' release.json > /dev/null \
+              || { echo "::error::the release has no ${kind} ISO for x86_64"; exit 1; }
+          done
+          echo "version=${TAG}" | tee -a "$GITHUB_OUTPUT"
+
+  scenario:
+    name: ${{ inputs.scenario }}
     needs: release
-    runs-on: [self-hosted, k4all-lab]
-    timeout-minutes: 150
+    # The size is a label: only a lab that offers it takes the job.
+    runs-on: ${{ fromJSON(inputs.scenario == 'smoke' && '["self-hosted", "k4all-lab"]' || format('["self-hosted", "k4all-lab", "{0}"]', inputs.size)) }}
+    # Above the limits of lab-install.sh: a job that ends here uploads nothing.
+    timeout-minutes: 300
     env:
       LAB: bootc/tests/lab
+      SCENARIO: ${{ inputs.scenario }}
+      SIZE: ${{ inputs.size }}
+      VERSION: ${{ needs.release.outputs.version }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -66,20 +111,23 @@ jobs:
       - name: The runner and its private bridge
         run: |
           set -euo pipefail
-          { "$LAB/lab-preflight.sh" smoke && sudo "$LAB/lab-network.sh" up; } 2>&1 \
+          [ "$SCENARIO" = smoke ] && NEEDS=smoke || NEEDS=$SIZE
+          { "$LAB/lab-preflight.sh" "$NEEDS" && sudo "$LAB/lab-network.sh" up; } 2>&1 \
             | "$LAB/lab-redact.py" filter --words "$RUNNER_TEMP/words"
 
-      - name: Install one node and check it
+      - name: Install and check
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.release.outputs.version }}
+          LAB_FAULT: ${{ inputs.fault }}
         run: |
           set -euo pipefail
+          export WORK_DIR="$RUNNER_TEMP/work"
+          ARGS=("$VERSION")
+          [ "$SCENARIO" = smoke ] || ARGS+=("$SIZE")
           {
             curl -fsSL --retry 5 -o "$RUNNER_TEMP/graph.json" \
               "https://github.com/${GITHUB_REPOSITORY}/releases/download/${VERSION}/upgrade-graph.json" &&
-            WORK_DIR="$RUNNER_TEMP/work" \
-              "$LAB/lab-smoke.sh" "$VERSION" "$RUNNER_TEMP/graph.json" "$RUNNER_TEMP/out"
+              "$LAB/lab-$SCENARIO.sh" "${ARGS[@]}" "$RUNNER_TEMP/graph.json" "$RUNNER_TEMP/out"
           } 2>&1 | "$LAB/lab-redact.py" filter --words "$RUNNER_TEMP/words"
 
       - name: Redact the results
@@ -92,14 +140,14 @@ jobs:
         if: ${{ !cancelled() && steps.redact.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: lab-smoke
+          name: lab-${{ inputs.scenario }}
           path: ${{ runner.temp }}/out/
           retention-days: 14
           overwrite: true
 
   report:
     name: report
-    needs: [release, smoke]
+    needs: [release, scenario]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     permissions:
@@ -115,16 +163,17 @@ jobs:
         continue-on-error: true   # none when no lab took the job
         uses: actions/download-artifact@v4
         with:
-          name: lab-smoke
+          name: lab-${{ inputs.scenario }}
           path: result
 
       - name: What happened
         id: report
         env:
           GH_TOKEN: ${{ github.token }}
+          SCENARIO: ${{ inputs.scenario }}
         run: |
           set -o pipefail
           gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs" \
             > jobs.json || true
-          python3 bootc/upgrade/release-planner.py lab --jobs jobs.json --job smoke \
+          python3 bootc/upgrade/release-planner.py lab --jobs jobs.json --job "$SCENARIO" \
             --result result/result.json --output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"

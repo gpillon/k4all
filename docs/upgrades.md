@@ -95,7 +95,10 @@ v2.Y stream is frozen. The only release it can still get is an exit patch:
 
 The release commit adds the release's notes as
 `docs/release-notes/<version>.md` (see the README there): the release job
-publishes them as the end of the GitHub release body.
+publishes them as the end of the GitHub release body. The release commit of a
+minor also puts the CRD changes accepted for it into those notes and removes
+their entries: see "CRD changes in a minor" in
+[CONTRIBUTING.md](../CONTRIBUTING.md).
 
 Once a week the watch of the release automation checks what the Latest release ships against
 the security advisories, and turns red for a critical one: see
@@ -196,6 +199,8 @@ a thin pool's attributes start with `t`, a thin LV's with `V`.
 A value that is not a number above 0 and at most 100 stops every command until
 it is fixed. Hops that start from v2.7.2 run the check; the hop into v2.7.2
 runs the preflight of the release it starts from.
+
+For the room itself, see [Disk space and old images](#disk-space-and-old-images).
 
 bootc ships its own `bootc-fetch-apply-updates.timer`, which runs
 `bootc upgrade --apply`. That command would reboot a node into a new
@@ -314,6 +319,102 @@ sudo k4all-upgrade sync-manifest
 When the manifest reached the cluster some other way, `sudo k4all-upgrade
 clear-hold --sync-done` forgets the sync instead.
 
+## Disk space and old images
+
+The OS deployments, the container images, etcd and Rook's mon
+(`/var/lib/rook`) share the root filesystem. Two kinds of images live there:
+
+- **the OS images**, in the ostree repository (`/sysroot/ostree`). bootc keeps
+  the booted deployment, the one a rollback boots and a staged one, and removes
+  older ones by itself;
+- **the container images**, in CRI-O's store (`/var/lib/containers`). Every hop
+  pulls those of the new components and leaves the old ones. The kubelet removes
+  unused ones only when the filesystem is 85 % used. Ceph warns from 70 %
+  (`MON_DISK_LOW`), and that warning holds the next ClusterUpgrade
+  (`CephNotHealthy`).
+
+From v2.8.0 every node cleans up **once after each hop**.
+`k4all-image-prune.timer` starts `k4all-image-prune` every day around noon. It
+is idle until a hop has finished on the node (`k4all-upgrade` records it in
+`/var/lib/k4all/upgrade/state.json`). Then each daily run is one look at what is
+used. After 3 looks on 3 days in a row it makes one pass, and it is idle again
+until the next hop has finished. A node that never hops loses no image. A day
+without a look (the node was off) and a look that could not tell what is used
+start the 3 days again. A hop that finishes during them does too.
+
+The pass removes the images that all 3 looks found unused, and only while the
+filesystem is at least 60 % used. With less than that it removes nothing, and
+that was the pass. It keeps:
+
+- the image of every container, stopped ones too, and of every pod of the node,
+  also a pod that has not started yet;
+- the images of the static pods, and the images a release ships in
+  `/usr/local/share/k4all-images`: those of the booted OS deployment and of the
+  one a rollback boots;
+- the images CRI-O pins, and `localhost/` images.
+
+**Every removal assumes that the image can be pulled again.** Know these cases:
+
+- "Unused" means that none of the 3 looks, one a day, saw a pod or a container
+  with the image. A use between two looks is not seen: a Job whose pod is deleted
+  as soon as it ends, a workload scaled to zero, a stopped VM's containerDisk.
+  Their images can go, and are pulled again at the next use. So is the image of a
+  workload that moves to this node later.
+- An image you loaded by hand (`podman load`) under a registry's name looks like
+  any other. If that registry does not have it, name it `localhost/...`, or pin it
+  in CRI-O (`pinned_images` in a file of `/etc/crio/crio.conf.d/`).
+- A cluster without a registry in reach should turn the timer off:
+  `sudo systemctl disable --now k4all-image-prune.timer`. That stays so after a hop.
+
+It removes nothing while the API does not answer, while the node is not Ready or
+is cordoned, and while a hop is past its preflight. When CRI-O cannot read an
+image name in a pod (a typo), it says so in a `WARNING` and keeps every image with
+the same last name. See what it did, and what a run would do today:
+
+```bash
+journalctl -u k4all-image-prune.service
+sudo k4all-image-prune --dry-run         # the timer's run
+sudo k4all-image-prune --now --dry-run   # everything nothing uses now
+```
+
+### Free space now
+
+For example between two hops on the same day, while all workloads run:
+
+```bash
+sudo k4all-image-prune --now   # every image nothing uses now, however full the disk is
+```
+
+It keeps what the pass keeps, but does not wait for 3 looks. When it cannot tell
+what is used it prints `REFUSED` with the reason, on a cordoned node or in a hop on
+HOLD past its preflight for example, and exits 1. Then solve that first: uncordon
+the node, or finish the hop (see [HOLD](#when-something-goes-wrong-hold)). If the
+hop itself needs the space, remove single images that you know with
+`sudo crictl rmi <image>`.
+
+Before v2.8.0, so also before the hop into it, use `sudo crictl rmi --prune`
+on each node. It removes every image no container has, also one that a pod
+still waits to start with, so run it when all pods are Running. `df -h /var`
+shows the result.
+
+### A look every day, without a hop
+
+`--always` does not wait for a hop: it looks every day for ever, and removes an
+image as soon as 3 looks in a row found it unused, while the filesystem is at
+least 60 % used. It helps on a node where other things than hops leave images. It
+costs pulls: on a node that is always above 60 %, for its data for example, every
+image without a pod at noon goes after 3 days, again and again.
+
+```bash
+sudo systemctl edit k4all-image-prune.service
+# [Service]
+# ExecStart=
+# ExecStart=/usr/local/bin/k4all-image-prune --always
+```
+
+`--days` and `--used-percent` change the 3 days and the 60 % there, with
+`--always` or without it.
+
 ## Multi-node clusters
 
 From v2.4.0 a [ClusterUpgrade](#operator-driven-upgrades-from-v240) is the way
@@ -370,6 +471,10 @@ workers, one at a time. What `k4all-upgrade` refuses, and what is up to you:
   up to you.
 - Nothing checks that the nodes go one at a time, nor that the previous node
   is Ready again.
+
+When the bootstrap node is gone for good, the other control planes cannot
+take its place on their own: see
+[When the bootstrap node is lost](#when-the-bootstrap-node-is-lost).
 
 Every hop reboots the node, so every hop needs a drain. Control planes drain
 themselves with the admin kubeconfig and uncordon after the reboot. A worker
@@ -639,6 +744,124 @@ down until that node is back, also through the VIP. In the lab that was 35 to
 80 seconds per reboot. Workloads keep running, but nothing can change them
 meanwhile. Use one control plane or three.
 
+### When the bootstrap node is lost
+
+The bootstrap node is the control plane that created the cluster. In an
+upgrade it has jobs that no other node does: it goes first, it runs `kubeadm
+upgrade apply`, and it runs the manifest sync at the end of its hop. This
+section is for a cluster with three or more control planes whose bootstrap
+node is gone for good: a dead machine, a lost disk. A node that is only off
+comes back: wait for it.
+
+It assumes that the API endpoint still answers: a VIP (kube-vip), or a custom
+endpoint that reaches the other control planes. When the endpoint is the
+bootstrap node's own name (`apiEndPointUseHostName`,
+[networking.md](networking.md)), every kubeconfig names the lost node, and
+this section does not cover it.
+
+What keeps working: etcd has two of its three members and keeps its quorum,
+so the API and the workloads go on. `generate_join.sh` is on every control
+plane, so nodes can still join. Every control plane takes its own etcd
+snapshot in a hop.
+
+What stops, and when:
+
+| When | What happens |
+|---|---|
+| While the lost Node object exists | A ClusterUpgrade stands still with `waiting for <node> to be Ready`. A hop from the command line waits 5 minutes (`apiserverReadyTimeoutMinutes`) and stops with `nodes not Ready: <node>`. Without a dedicated ingress IP, the ingress IP stays the lost node's address, where nothing answers |
+| After the Node is deleted, a hop that keeps the Kubernetes version | The hop goes through on every node, and **no node runs the manifest sync**. The nodes run the new release and the cluster keeps the old components and the old operator. Nothing warns: the tool writes `no bootstrap Node found` in its log, and a ClusterUpgrade ends Succeeded |
+| After the Node is deleted, a hop that changes Kubernetes | Every control plane waits with `the cluster is at <version>; run the upgrade on the bootstrap node first`, and every worker with `the apiserver is at <version>; upgrade the control plane to <version> first`. Nothing changes on any node |
+| After the Node is deleted, without a dedicated ingress IP | The ingress IP moves to the first control plane by name. The ingress domain `<ip>.nip.io` changes with it, and so does every route name |
+
+The way out is to make another control plane the bootstrap node, by hand.
+
+**1. Delete the Node and its etcd member.** From a control plane:
+
+```bash
+kubectl get nodes -o custom-columns='NODE:.metadata.name,TYPE:.metadata.annotations.k4all\.magesgate\.com/node-type'
+kubectl delete node <lost-node>
+kubectl -n kube-system get pods -l component=etcd
+kubectl -n kube-system exec <etcd-pod> -- etcdctl \
+  --cacert /etc/kubernetes/pki/etcd/ca.crt --cert /etc/kubernetes/pki/etcd/peer.crt \
+  --key /etc/kubernetes/pki/etcd/peer.key member list
+kubectl -n kube-system exec <etcd-pod> -- etcdctl \
+  --cacert /etc/kubernetes/pki/etcd/ca.crt --cert /etc/kubernetes/pki/etcd/peer.crt \
+  --key /etc/kubernetes/pki/etcd/peer.key member remove <member-id>
+```
+
+The first command shows which Node has the type `bootstrap`. `<etcd-pod>` is
+the etcd pod of a control plane that runs; `<member-id>` is the first column
+of the lost node's line in `member list`. After it, `kubectl get nodes` no
+longer lists the lost node, and `member list` shows one line for each control
+plane that is left, all `started`. Remove the member also when no upgrade is
+near: with one member dead, etcd cannot lose another.
+
+A machine that comes back after this step must not start as it is: its etcd
+member is gone. Install it again and join it as a new control plane.
+
+**2. Choose the control plane that takes over.** Without a dedicated ingress
+IP, the ingress IP follows the bootstrap node. After step 1 it is already on
+the first control plane by name: take that node, and it does not move again.
+
+```bash
+kubectl get clusterconfig k4all-cluster-config -o jsonpath='{.status.ingress.ip}{"\n"}'
+kubectl get nodes -o wide
+```
+
+**3. Write the node type.** On the chosen node:
+
+```bash
+cat /etc/node-type                     # control
+ls /opt/k4all/k8s-setup-init.done      # must exist
+echo bootstrap | sudo tee /etc/node-type
+```
+
+The file `k8s-setup-init.done` is what keeps the bootstrap node's first-boot
+step, `kubeadm init`, from ever running on this node. Every control plane
+that joined has it; if it is missing, stop here.
+
+`k4all-upgrade` reads the file each time it runs, so the node goes first and
+runs `kubeadm upgrade apply` and the manifest sync from now on. Within about a
+minute the node says so in the cluster, and the operator's upgrade order and
+the ingress IP follow that annotation:
+
+```bash
+kubectl get node <node> -o jsonpath='{.metadata.annotations.k4all\.magesgate\.com/node-type}{"\n"}'   # bootstrap
+```
+
+Change nothing else. The node keeps its name `kube-control-…`, which is
+harmless. Do not enable the bootstrap node's units by hand:
+`fck8s-operator-deploy.service` would apply this node's own
+`/etc/k4all-config.yaml` as the ClusterConfig. A k4all backup carries the
+node type, so a backup of this node taken before the change still restores it
+as a control plane.
+
+**4. If a hop went through without its sync.** Compare the cluster's release
+with the nodes':
+
+```bash
+kubectl get releasemanifest k4all -o jsonpath='{.spec.osImage.imageTag}{"\n"}'
+kubectl get nodes -o custom-columns='NODE:.metadata.name,RELEASE:.metadata.annotations.k4all\.magesgate\.com/release'
+```
+
+When every node reports one release and the first command prints an older
+one, the manifest sync of that release did not run (every 2.7 release syncs
+its manifest). Run it on a control plane that runs that release, the new
+bootstrap node or another one:
+
+```bash
+sudo k4all-upgrade sync-manifest
+```
+
+It applies the ReleaseManifest of the release the node runs: the operator
+first, then every component, and it waits for them. So do not run it on a
+node that is behind the others. When it ends, the first command prints the
+nodes' release.
+
+**5. The next hop** starts on the new bootstrap node, as on any cluster: see
+[Hops from the command line](#hops-from-the-command-line), or start a
+ClusterUpgrade.
+
 ### kube-vip on HA clusters
 
 On HA clusters with kube-vip, `/etc/kubernetes/manifests/kube-vip.yaml` belongs
@@ -839,6 +1062,64 @@ every minute. Once the ClusterConfig and the node's file no longer say
   The bootstrap node and the control planes are, and they go first: a
   ClusterUpgrade stops at the bootstrap node, and by hand you move them
   before the workers, as always.
+
+What v2.8.0 does with what is left of keepalived:
+
+- **The package is not in the image.** `/etc/keepalived/keepalived.conf` stays
+  on a node where the install changed it (bootc keeps the changed files of
+  `/etc`), and goes with the package where nobody did. Nothing reads it: you
+  can delete it. A `keepalived.service` still enabled in `/etc/systemd/system`
+  points at a unit that is gone: systemd skips it, and nothing holds the API
+  address on that node but kube-vip.
+- **A new install refuses it.** The installer does not offer keepalived, a
+  kickstart with `--ha=keepalived` or `cluster.ha.type: keepalived` stops with
+  a kickstart error, and a node whose `/etc/k4all-config.yaml` says it stops
+  at its first boot, before `kubeadm init`, and says why at the login prompt
+  (the log: `journalctl -u fck8s-k8s-setup-ph3`).
+- **A backup of a cluster with keepalived is not restored.** When the node
+  config in the backup says `ha.type: keepalived`, the installer does not
+  offer its restore, and the first boot restores nothing, makes no new
+  cluster and says why at the login prompt. Restore it with the
+  k4all v2.7.8 ISO, move the API address to kube-vip there and make a new
+  backup. A `keepalived.conf` in the backup does not count: a cluster moved to
+  kube-vip restores as usual, without that file. To install a new cluster
+  instead, delete the archive in `/var/opt/k4all/restore` and reboot.
+
+### A restore that fails (from v2.8.0)
+
+A restore that fails for any reason stops the first boot: the bootstrap node
+does not make a new cluster, and a control plane or a worker does not join by
+itself. The reason and what to do are at the console's login prompt, at SSH
+logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
+`journalctl -u fck8s-restore`.
+
+- The restore runs again at every boot until it succeeds. Fix the cause and
+  reboot, or install the node again.
+- Delete the archive and reboot only when the message says "Nothing was
+  restored", as for a refused backup: the node is then a new install. After a
+  restore that stopped halfway the node has the backup's config, hostname and
+  certificates, and without the archive it would make a new cluster with them.
+
+**Before the hop into v2.8.0**, look for a node that was set up although its
+restore failed, which releases before v2.8.0 allowed. Its restore still runs,
+and fails, at every boot:
+
+```bash
+systemctl is-failed fck8s-restore
+```
+
+Where a node in the cluster says `failed`, tell it that there is nothing to
+restore:
+
+```bash
+touch /opt/k4all/restore.done
+```
+
+Otherwise, from v2.8.0, the units that need the restore fail with it at every
+boot; on the bootstrap node the one that refreshes the dashboard's routes is
+among them. Do not only move the archive out of `/var/opt/k4all/restore`: the
+next boot would then restore the newest of the node's own backups in
+`/var/opt/k4all/backups`, over the running node.
 
 ## Operator-driven upgrades (from v2.4.0)
 
@@ -2069,8 +2350,9 @@ pull.
   moves it in the ClusterConfig during the v2.4.0 sync. Until then Traefik
   follows `spec.ingress.nginx`.
 - Kickstart: `--ingress-traefik-ip`, `--no-ingress-traefik` and
-  `--ingress-default=traefik|cilium`. The old `--ingress-nginx*` options are
-  still accepted.
+  `--ingress-default=traefik|cilium`. From v2.8.0 the old
+  `--ingress-nginx*` options and `--ingress-default=nginx` are refused, with
+  the option to use instead.
 - From v2.6.0 the release manifest no longer lists `ingress-nginx`. Every
   cluster has passed v2.4.0, a mandatory stop, which uninstalled it; the
   cluster's ReleaseManifest keeps its `management: Removed` entry.

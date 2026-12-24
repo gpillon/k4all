@@ -529,7 +529,7 @@ export const FIELDS = {
     label: 'Control plane HA',
     group: 'cluster',
     mode: 'install',
-    help: 'How the control plane virtual IP is held: kube-vip, keepalived, or none.',
+    help: 'How the control plane virtual IP is held: kube-vip, or none.',
     why: 'The virtual IP is the control plane endpoint, fixed when the cluster was created.',
     fallback: 'none',
   },

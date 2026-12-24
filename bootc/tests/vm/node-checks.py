@@ -7,6 +7,7 @@
     node-checks.py check DIR --version V [--start S] [--graph G]
                    [--graph-url URL] [--digest D] [--allow FILE]
                    [--known-units FILE] [--gate-from-boot BOOT_ID]
+                   [--nodes N]
 
 settled: exit 0 once the cluster in DIR (releasemanifest.json, pods.json)
 has settled: every component in a final state, every pod Running and ready,
@@ -22,6 +23,7 @@ check: every check, each printed with PASS, WARN or FAIL and what it saw;
 exit 1 when one fails. --start S: the node hopped from S (the hop job).
 --graph G: the test graph (the Kubernetes version of the release); its
 URL: the node's graphUrl must be it.
+--nodes N: the cluster has N nodes, no fewer and no more.
 --gate-from-boot: only the AVC denials of this boot and the later ones fail
 the check (the boots of the release under test, after a hop); the others
 are printed.
@@ -251,11 +253,13 @@ def graph_entry(graph_path, version):
     return None
 
 
-def check_node(rep, d, version, graph_path):
+def check_node(rep, d, version, graph_path, count=0):
     nodes = (read_json(os.path.join(d, "nodes.json")) or {}).get("items") or []
     if not nodes:
         rep.fail("node", "no nodes")
         return
+    if count and len(nodes) != count:
+        rep.fail("node", "%d nodes in the cluster, expected %d" % (len(nodes), count))
     entry = graph_entry(graph_path, version)
     want_k8s = (entry or {}).get("kubernetes")
     for node in nodes:
@@ -525,17 +529,82 @@ def check_image(rep, d, version, digest):
         rep.ok("image", "booted %s" % ref)
 
 
+def image_forms(ref):
+    """The names CRI-O may list the image under that a pod calls ``ref``."""
+    ref = str(ref or "").strip().strip("\"'")
+    name, _, digest = ref.partition("@")
+    host, slash, rest = name.partition("/")
+    if not slash or not ("." in host or ":" in host or host == "localhost"):
+        host, rest = "docker.io", name
+    if host == "docker.io" and "/" not in rest:
+        rest = "library/" + rest
+    if digest:
+        full = "%s/%s@%s" % (host, rest.partition(":")[0], digest)
+    else:
+        full = "%s/%s%s" % (host, rest, "" if ":" in rest else ":latest")
+    return {ref, full}
+
+
+def images_in_use(d):
+    """What the pods of the node and the static pods of its deployments name."""
+    pods = (read_json(os.path.join(d, "pods.json")) or {}).get("items") or []
+    nodes = (read_json(os.path.join(d, "nodes.json")) or {}).get("items") or []
+    if len(nodes) > 1:
+        user = (read(os.path.join(d, "node-user.txt"), "") or "").strip()
+        pods = [p for p in pods if user.endswith(":" + str((p.get("spec") or {}).get("nodeName")))]
+    refs = set()
+    for pod in pods:
+        spec, status = pod.get("spec") or {}, pod.get("status") or {}
+        for kind in ("initContainers", "containers", "ephemeralContainers"):
+            refs.update(c.get("image") for c in spec.get(kind) or [])
+        for kind in ("initContainerStatuses", "containerStatuses", "ephemeralContainerStatuses"):
+            for c in status.get(kind) or []:
+                refs.update((c.get("image"), c.get("imageID")))
+    refs.update(re.findall(r"image:[ \t]*(\S+)", read(os.path.join(d, "static-images.txt"), "") or ""))
+    return set().union(*(image_forms(r) for r in refs if r)) if refs else set()
+
+
+def check_image_prune(rep, d, version):
+    """k4all-image-prune against the real crictl, CRI-O and kubelet.conf
+    (v2.8.0): the timer is on, its service runs, and what it would remove is
+    nothing that a pod or a static pod names."""
+    if (parse_version(version) or (9,)) < parse_version("v2.8.0-0"):
+        return
+    problems = []
+    timer = (read(os.path.join(d, "image-prune-timer.txt"), "") or "").strip()
+    if timer != "enabled":
+        problems.append("the timer is %s" % (timer or "unknown"))
+    unit = read(os.path.join(d, "image-prune-unit.txt"), "") or ""
+    if "Result=success" not in unit or "ExecMainStatus=0" not in unit \
+            or not re.search(r"^(idle: |\d+ images, )", unit, re.M):
+        problems.append("its service: %s" % (" | ".join(unit.split("\n"))[:300] or "no output"))
+    text = read(os.path.join(d, "image-prune.txt"), "") or ""
+    if not re.search(r"^\d+ images, \d+ unused, ", text, re.M):
+        problems.append("no count of the images: %s" % (text.strip()[:300] or "no output"))
+    used = images_in_use(d)
+    if not used:
+        problems.append("no image in pods.json to compare with")
+    for names, image_id in re.findall(r"^would remove (.*) \[(\S+)\] \(", text, re.M):
+        if used & ({image_id} | set(names.split(", "))):
+            problems.append("it would remove %s, which a pod names" % names)
+    if problems:
+        rep.fail("image-prune", "; ".join(problems))
+    else:
+        rep.ok("image-prune", next(x for x in text.splitlines() if " unused, " in x))
+
+
 def cmd_check(args):
     d, rep = args.dir, Report()
     check_status(rep, d, args.version, args.start)
     check_config(rep, d, args.graph_url)
-    check_node(rep, d, args.version, args.graph)
+    check_node(rep, d, args.version, args.graph, args.nodes)
     check_components(rep, d, args.version)
     check_manifest(rep, d, args.version)
     check_pods(rep, d)
     check_avc(rep, d, args.allow, args.gate_from_boot, args.version)
     check_units(rep, d, args.known_units, args.version)
     check_image(rep, d, args.version, args.digest)
+    check_image_prune(rep, d, args.version)
     print("%s: %d check(s) failed" % ("FAIL" if rep.failed else "PASS", rep.failed))
     return 1 if rep.failed else 0
 
@@ -558,6 +627,7 @@ def main(argv=None):
     p.add_argument("--allow", default="")
     p.add_argument("--known-units", default="")
     p.add_argument("--gate-from-boot", default="")
+    p.add_argument("--nodes", type=int, default=0)
     args = parser.parse_args(argv)
     if args.command == "units":
         return cmd_units(args)

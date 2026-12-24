@@ -4,7 +4,7 @@
  */
 
 import { Risk, RISK_LINE } from './networkRisk';
-import { vipNotices, vipOutcome, vipRefusal } from './networkVip';
+import { KEEPALIVED_GUIDE_URL, vipNotices, vipOutcome, vipRefusal } from './networkVip';
 
 const KUBEVIP = { type: 'kubevip', apiControlEndpoint: '192.168.1.100' };
 const kinds = { 'node-1': 'bootstrap', 'node-2': 'control', 'node-3': 'worker' };
@@ -44,7 +44,7 @@ describe('vipOutcome', () => {
     }
   });
 
-  it('is refused with an interface set by hand, or keepalived, and says the way forward', () => {
+  it('is refused with an interface set by hand, and says the way forward', () => {
     expect(
       vipOutcome({ ...KUBEVIP, interface: 'ens18' }, 'control', 'defaultRoute')
     ).toMatchObject({
@@ -52,14 +52,13 @@ describe('vipOutcome', () => {
       why: expect.stringContaining('on ens18, set by hand'),
       instead: expect.stringMatching(/^Use free NICs .* first set cluster\.ha\.interface to auto/),
     });
+  });
+
+  it('is unsupported while the ClusterConfig says keepalived', () => {
     for (const iface of [undefined, 'auto', 'ens18']) {
       expect(
         vipOutcome({ type: 'keepalived', interface: iface }, 'control', 'defaultRoute')
-      ).toMatchObject({
-        kind: 'refused',
-        why: expect.stringContaining('keepalived'),
-        instead: expect.stringMatching(/^Use free NICs .* worker nodes only\.$/),
-      });
+      ).toEqual({ kind: 'unsupported' });
     }
   });
 });
@@ -69,7 +68,7 @@ describe('in the form', () => {
     const r = vipRefusal(risk(['node-1', 'node-2', 'node-3']), { type: 'keepalived' }, kinds)!;
     expect(r.issue).toMatchObject({ field: 'uplink', severity: 'error' });
     expect(r.issue.message).toBe(
-      'k4all-operator refuses the main interface of node-1 and node-2 (control planes): keepalived holds the API address on an interface written once, at installation, and k4all cannot move it. Use free NICs for the bridge instead, or put it on worker nodes only.'
+      'k4all refuses the main interface of node-1 and node-2 (control planes): keepalived is not supported from k4all v2.8.0, and the ClusterConfig still says it (cluster.ha.type). Move the API address to kube-vip first: https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip'
     );
     expect(Object.keys(r.rows)).toEqual(['node-1', 'node-2']);
   });
@@ -100,13 +99,22 @@ describe('in the review', () => {
   });
 
   it('warns when the main address leaves a bridge and k4all cannot move the API address', () => {
-    const [n, ...more] = vipNotices(risk([], ['node-1']), { type: 'keepalived' }, kinds);
+    const byHand = { ...KUBEVIP, interface: 'ens18' };
+    const [n, ...more] = vipNotices(risk([], ['node-1']), byHand, kinds);
     expect(more).toEqual([]);
     expect(n.severity).toBe('warning');
     expect(n.text).toMatch(
-      /^On node-1 \(control plane\) .* only if the API address is on that NIC already: keepalived/
+      /^On node-1 \(control plane\) .* only if the API address is on that NIC already: kube-vip holds the API address on ens18/
     );
     expect(n.text).toMatch(/leaves the node as it is, and says there what to change\.$/);
+  });
+
+  it('warns with the guide when a keepalived cluster takes a bridge away', () => {
+    const [n, ...more] = vipNotices(risk([], ['node-1']), { type: 'keepalived' }, kinds);
+    expect(more).toEqual([]);
+    expect(n.severity).toBe('warning');
+    expect(n.text).toMatch(/^On node-1 \(control plane\) the API address may be lost: keepalived/);
+    expect(n.text).toContain(KEEPALIVED_GUIDE_URL);
   });
 
   it('says nothing without a VIP, on workers, or when no main address moves', () => {

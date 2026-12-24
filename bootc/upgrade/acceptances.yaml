@@ -1,0 +1,30 @@
+# The acceptances (k4all#230): CRD changes that are not additive, and that a
+# human accepted for the next minor release. The check chart-pins is red on
+# such a change (a field, a version or an enum value removed, a field required
+# now, ...), because no patch may ship it. A minor may, with an entry here, in
+# the pull request that moves the pin:
+#
+#   acceptances:
+#     - component: widgets
+#       version: v1.5.0
+#       release: v2.9.0
+#       crdChanges:
+#         - 'widgets.example.com v1 .spec.color: the field is removed'
+#       reason: no release of widgets read the field since v1.2.0
+#       decidedBy: "#123"
+#
+#   component   its name in the release manifest
+#   version     the version it moves to (or the upgrade path step), as pinned
+#   release     the minor that ships it, vX.Y.0
+#   crdChanges  every such change of the move, as the check prints it: the CRD,
+#               the version, the field and what happens to it
+#   reason      why k4all can ship it. Users read it in the release notes.
+#   decidedBy   the person or the pull request that decided. Quote a "#123": a
+#               bare # starts a comment.
+#
+# All six are required. The red check prints the entry, ready to paste.
+# "release-planner.py acceptances" checks this file, and so do the tests of
+# every pull request. An entry counts only when the pull request's change
+# fragment says "class: minor". It stays here until the release commit of its
+# minor, which removes it: see CONTRIBUTING.md.
+acceptances: []

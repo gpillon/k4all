@@ -1,10 +1,11 @@
 #!/bin/bash
-# fetch-iso.sh release TAG OUT_DIR    the bootstrap ISO of a published release
-# fetch-iso.sh dir DIR OUT_DIR        the bootstrap ISO in DIR (the artifact
+# fetch-iso.sh release TAG OUT_DIR    the ISO of a published release
+# fetch-iso.sh dir DIR OUT_DIR        the ISO in DIR (the artifact
 #                                     isos-bootstrap-amd64 of build.yaml)
 #
+# ISO_KIND: which one, bootstrap (default), control or worker.
 # Both hold it as build.yaml's build-iso writes it:
-# k4all-bootstrap-<version>-x86_64.iso.zst, or its parts .zst.part-aa, -ab...
+# k4all-<kind>-<version>-x86_64.iso.zst, or its parts .zst.part-aa, -ab...
 # when it is above 2000 MiB. The ISO is decompressed into OUT_DIR, the parts
 # are deleted, and the ISO's path is the last line of the output.
 # release needs gh (GH_TOKEN) and GITHUB_REPOSITORY (default gpillon/k4all).
@@ -13,15 +14,16 @@ MODE=${1:?release or dir}
 SRC=${2:?}
 OUT=${3:?}
 REPO="${GITHUB_REPOSITORY:-gpillon/k4all}"
+KIND="${ISO_KIND:-bootstrap}"
 mkdir -p "$OUT"
 
 case "$MODE" in
     release)
         DL="$OUT/download"
         mkdir -p "$DL"
-        echo "downloading the bootstrap ISO of $SRC from $REPO" >&2
+        echo "downloading the $KIND ISO of $SRC from $REPO" >&2
         gh release download "$SRC" --repo "$REPO" --dir "$DL" --clobber \
-            --pattern "k4all-bootstrap-${SRC}-x86_64.iso.zst*" >&2
+            --pattern "k4all-${KIND}-${SRC}-x86_64.iso.zst*" >&2
         SRC_DIR="$DL"
         ;;
     dir)
@@ -33,8 +35,8 @@ case "$MODE" in
         ;;
 esac
 
-mapfile -t PARTS < <(find "$SRC_DIR" -maxdepth 1 -name 'k4all-bootstrap-*-x86_64.iso.zst*' | sort)
-[ "${#PARTS[@]}" -gt 0 ] || { echo "no k4all-bootstrap-*-x86_64.iso.zst* in $SRC_DIR" >&2; exit 1; }
+mapfile -t PARTS < <(find "$SRC_DIR" -maxdepth 1 -name "k4all-${KIND}-*-x86_64.iso.zst*" | sort)
+[ "${#PARTS[@]}" -gt 0 ] || { echo "no k4all-${KIND}-*-x86_64.iso.zst* in $SRC_DIR" >&2; exit 1; }
 NAME=$(basename "${PARTS[0]}")
 NAME=${NAME%%.zst*}
 ISO="$OUT/$NAME"

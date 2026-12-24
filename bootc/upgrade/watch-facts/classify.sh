@@ -22,6 +22,8 @@ keep() {
 }
 
 facts="$(cd "$1" && pwd)" && cd "${upgrade}" || exit 1
+# an answer of an earlier run says nothing about this commit
+rm -f "${facts}"/classify-{cluster,node,pre-reboot}.json{,.part,.rate-limit}
 note="${facts}/classify-cluster.json.rate-limit"
 if ! latest="$(RATE_LIMIT_NOTE="${note}" python3 github_api.py 'repos/{owner}/{repo}/releases/latest' |
     jq -er .tag_name)"; then

@@ -35,7 +35,7 @@ COPY overlay/etc/yum.repos.d/kubernetes.repo /etc/yum.repos.d/kubernetes.repo
 # PACKAGES
 # ============================================================================
 # Install all required packages in a single layer for efficiency
-# Kubernetes components, CRI-O, networking, LVM, firewall, HA, tools
+# Kubernetes components, CRI-O, networking, LVM, firewall, tools
 # No etcd package (Fedora 45 has none): k4all-backup.sh and k4all-restore.sh
 # run etcdctl/etcdutl from the control plane's etcd image through podman.
 
@@ -49,7 +49,6 @@ RUN dnf install -y \
     jq \
     firewalld \
     cri-tools \
-    keepalived \
     openssl bash-completion tar gzip curl wget git python3 \
     qemu-guest-agent \
     && dnf clean all \
@@ -184,7 +183,9 @@ RUN systemctl enable fck8s-first-boot.service && \
     systemctl enable k4all-login-info.service && \
     # Moves a new bootstrap node's pods off CRI-O's bridge (k4all-utils);
     # at boot only while that is not done.
-    systemctl enable k4all-crio-bridge-handover.service
+    systemctl enable k4all-crio-bridge-handover.service && \
+    # Removes the container images a hop leaves behind, some days after it (#220).
+    systemctl enable k4all-image-prune.timer
 
 # Upgrades: k4all-upgrade walks release hops (kubeadm first, then reboot).
 # bootc's own timer runs `bootc upgrade --apply`, which would reboot into a

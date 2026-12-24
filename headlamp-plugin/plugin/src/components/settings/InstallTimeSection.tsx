@@ -6,6 +6,7 @@ import { formatValue } from '../../model/changes';
 import { applyModeOf, FieldId, FieldInfo, FIELDS } from '../../model/fields';
 import { getIn } from '../../model/objects';
 import { ClusterConfigSpec } from '../../model/types';
+import { KeepalivedNotice } from '../common/states';
 import { ApplyBadge, CapabilityChip, Panel } from '../common/ui';
 
 const GROUPS: { title: string; icon: string; fields: FieldId[] }[] = [
@@ -93,6 +94,7 @@ export function InstallTimeSection(props: { spec: ClusterConfigSpec; caps: Capab
           for the reason.
         </Typography>
       </Stack>
+      <KeepalivedNotice ha={props.spec.cluster?.ha} />
       <Grid container spacing={2}>
         {GROUPS.map(group => (
           <Grid item xs={12} md={6} key={group.title}>

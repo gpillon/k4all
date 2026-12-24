@@ -22,6 +22,12 @@ if [ -f "/opt/k4all/setup-ph3.done" ]; then
 fi
 
 source /usr/local/bin/k4all-utils
+# keepalived would leave the API address without a holder: stop here, and
+# kubeadm init (fck8s-k8s-setup-init requires this unit) does not run.
+refuse_keepalived "/etc/k4all-config.yaml" \
+  "Set spec.cluster.ha.type in /etc/k4all-config.yaml to kubevip or none and reboot, or install this node again."
+clear_first_boot_error
+
 # The node's address goes into the certificates and the HA settings below
 # (control-plane-utils reads it when sourced): a boot without network waits
 # for it here, and kubeadm init or join after this step with it.
@@ -34,15 +40,7 @@ function setup_k8s_for_vip()  {
   
   #get EP from the config file
   haEndpoint=$(get_ha_ep_ip)
-  interface=$(yq e '.spec.cluster.ha.interface' "$K4ALL_CONFIG_FILE")
 
-  if [ "$interface" == "auto" ]; then
-    NET_DEV=$(ip route show default | awk '/default/ {print $5}')
-    vip_interface=$NET_DEV
-  else
-    vip_interface=$interface
-  fi
-  
   # Add the current and new LB IP to certSANs if they do not exist
   add_ip_if_not_exists "$CURRENT_IP"
   add_ip_if_not_exists "$haEndpoint"
@@ -79,45 +77,11 @@ function setup_for_kubevip() {
   fi
 }
 
-function setup_for_keepalived() {
-  setup_k8s_for_vip
-
-  # Set keepalived state based on /etc/node-type
-  if [ "$(cat /etc/node-type)" == "bootstrap" ]; then
-    keepalived_state="MASTER"
-  else
-    keepalived_state="BACKUP"
-  fi
-
-  apiControlEndpointSubnetSize=$(yq e '.spec.cluster.ha.apiControlEndpointSubnetSize' "$K4ALL_CONFIG_FILE")
-
-  echo "vrrp_instance VI_1 {
-  state $keepalived_state
-  interface $vip_interface
-  virtual_router_id 56
-  priority 255
-  advert_int 1
-  authentication {
-    auth_type PASS
-    auth_pass k4all-ultra-secret
-  }
-  virtual_ipaddress {
-    $haEndpoint/$apiControlEndpointSubnetSize
-  }
-}
-" > /etc/keepalived/keepalived.conf
-
-  systemctl enable --now keepalived
-    
-}
-
 HA_TYPE=$(yq e '.spec.cluster.ha.type' "$K4ALL_CONFIG_FILE")
 CUSTOM_EP=$(yq e '.spec.cluster.customApiEndPoint // ""' "$K4ALL_CONFIG_FILE")
 API_HOSTNAME=$(yq e '.spec.cluster.apiEndPointUseHostName' "$K4ALL_CONFIG_FILE")
 
-if [ "$HA_TYPE" = "keepalived" ]; then
-  setup_for_keepalived
-elif [ "$HA_TYPE" = "kubevip" ]; then
+if [ "$HA_TYPE" = "kubevip" ]; then
   setup_for_kubevip
 elif [ -n "$CUSTOM_EP" ] && [ "$CUSTOM_EP" != "null" ]; then
   set_control_plane_endpoint "$CUSTOM_EP"

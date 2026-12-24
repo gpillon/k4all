@@ -309,6 +309,20 @@ def test_a_chart_with_a_crd_that_is_not_additive_is_left_to_a_human(track):
     assert [move["to"] for move in bump["moves"]] == ["v0.3.1", "v0.3.1", "0.3.1"]
 
 
+def test_an_acceptance_moves_nothing_by_itself(track):
+    # it is for the pull request of a human, in a minor
+    track.argocd("10.20.12", "v3.6.6", OLD)
+    track.decide()
+    (track.path / "charts" / "argocd-old-10.19.1" / "manifests.yaml").write_text(CRD)
+    (track.repo / "bootc/upgrade/acceptances.yaml").write_text(yaml.safe_dump({"acceptances": [{
+        "component": "argocd", "version": "10.20.12", "release": "v2.8.0",
+        "crdChanges": ["apps.example.org: the CRD is removed"],
+        "reason": "x", "decidedBy": "x"}]}))
+    _, manifest, red, _ = track.decide()
+    assert manifest is None
+    assert "apps.example.org: the CRD is removed" in red[0]
+
+
 def test_a_manifest_with_a_crd_that_is_not_additive_is_left_to_a_human(track):
     track.edit(MANIFEST, 'version: "v0.3.0"   # same tag as hangar\n',
                'version: "v0.3.0"   # same tag as hangar\n'
