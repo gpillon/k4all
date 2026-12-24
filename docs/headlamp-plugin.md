@@ -654,7 +654,7 @@ v0.8.0) keeps the bridge, and the page says what holds it. The delete then
 waits. It cannot be taken back: the bridge goes by itself as soon as nothing
 uses it. Do not take the finalizer off the object by hand: the bridge is then
 removed at once, under what uses it. Neither the page nor the operator can see
-a plain pod whose attachment was deleted while it ran.
+a pod whose attachment was deleted while it ran, the pod of a VM included.
 
 Before you delete a network, delete the VMs and pods that are attached to it,
 or take them off the network. An operator that holds the delete of a network
