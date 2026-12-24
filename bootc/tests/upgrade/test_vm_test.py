@@ -449,3 +449,19 @@ def test_settled_waits_until_no_pod_is_on_the_crio_bridge(tmp_path, capsys):
     edit(d, "pods.json", lambda p: p["items"].append(pod("early", "10.85.0.4")))
     assert node_checks.main(["settled", str(d)]) == 1
     assert "10.85.0.4" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("version, text, label", [
+    ("v2.7.8", None, ""),       # has no k4all-image-prune
+    ("v2.8.0-rc.1", "90 images, 3 unused, 3 of them on 1 days in a row\n", "PASS"),
+    ("v2.8.0", "skipped, nothing removed: crictl: rc 1\n", "FAIL"),
+    ("v2.8.0", None, "FAIL"),
+])
+def test_image_prune_is_checked_from_v280(tmp_path, capsys, version, text, label):
+    if text:
+        (tmp_path / "image-prune.txt").write_text(text)
+    rep = node_checks.Report()
+    node_checks.check_image_prune(rep, str(tmp_path), version)
+    out = capsys.readouterr().out
+    assert rep.failed == (1 if label == "FAIL" else 0)
+    assert ("image-prune" in out and label in out) if label else out == ""

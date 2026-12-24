@@ -529,6 +529,19 @@ def check_image(rep, d, version, digest):
         rep.ok("image", "booted %s" % ref)
 
 
+def check_image_prune(rep, d, version):
+    """k4all-image-prune reads the real crictl and kubelet.conf (v2.8.0)."""
+    if (parse_version(version) or (9,)) < parse_version("v2.8.0-0"):
+        return
+    text = read(os.path.join(d, "image-prune.txt"), "") or ""
+    match = re.match(r"\d+ images, \d+ unused, ", text)
+    if match:
+        rep.ok("image-prune", text.splitlines()[0])
+    else:
+        rep.fail("image-prune", "no count of the images: %s"
+                 % (text.strip()[:300] or "no output"))
+
+
 def cmd_check(args):
     d, rep = args.dir, Report()
     check_status(rep, d, args.version, args.start)
@@ -540,6 +553,7 @@ def cmd_check(args):
     check_avc(rep, d, args.allow, args.gate_from_boot, args.version)
     check_units(rep, d, args.known_units, args.version)
     check_image(rep, d, args.version, args.digest)
+    check_image_prune(rep, d, args.version)
     print("%s: %d check(s) failed" % ("FAIL" if rep.failed else "PASS", rep.failed))
     return 1 if rep.failed else 0
 

@@ -37,6 +37,7 @@ grab bootc-status.json sudo bootc status --json
 grab selinux.txt getenforce
 grab failed-units.txt sudo systemctl --failed --no-legend --plain
 grab os-release.txt cat /etc/os-release
+grab image-prune.txt sudo /usr/local/bin/k4all-image-prune --dry-run --days 1 --used-percent 0
 
 grab_cluster releasemanifest.json get releasemanifest k4all -o json
 grab_cluster clusterconfig.json get clusterconfig k4all-cluster-config -o json
