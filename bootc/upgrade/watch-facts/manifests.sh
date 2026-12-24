@@ -11,6 +11,8 @@ facts="$(cd "$1" && pwd)" && cd "$(dirname "$0")/.." || exit 1
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
 status=0
+# an answer of an earlier run says nothing about the release of now
+rm -f "${facts}"/manifests.json{,.rate-limit}
 
 # fetch FILE URL [OPTION...]
 fetch() {

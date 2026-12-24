@@ -122,9 +122,7 @@ def last_sync(doc):
     which is nothing else (k4all#300). A blocked one syncs nowhere."""
     syncs = [(rel.key, rel.version, rel.notes) for rel in ku.load_graph(doc)
              if rel.sync_manifest and not rel.blocked]
-    notes = {entry.get("version"): entry.get("notes", "")
-             for entry in doc.get("clusterPatches") or []}
-    syncs += [(patch.key, patch.version, notes[patch.version])
+    syncs += [(patch.key, patch.version, patch.notes)
               for patch in cluster_patches.read(doc)[0] if not patch.blocked]
     return max(syncs)[1:]
 

@@ -9,6 +9,7 @@ import subprocess
 import pytest
 import yaml
 
+from conftest import ku, release
 from planner import run
 from release_planner import cluster_patches
 
@@ -31,9 +32,11 @@ def patch(version, image_release="v2.8.0", published=True, **fields):
 # blocked, so v2.8.4 is one of v2.8.0 too; v2.8.6 is the newest of all.
 def graph(published=True):
     return {
-        "releases": [{"version": "v2.8.0", "kind": "minor"},
-                     {"version": "v2.8.3", "kind": "patch", "blocked": True},
-                     {"version": "v2.8.5", "kind": "patch"}],
+        "releases": [
+            release("v2.8.0", "minor", "v2.7.8", "1.36.8", "1.36", 45, syncManifest=True),
+            release("v2.8.3", "patch", "v2.8.0", "1.36.8", "1.36", 45, syncManifest=True,
+                    blocked=True),
+            release("v2.8.5", "patch", "v2.8.0", "1.36.8", "1.36", 45, syncManifest=True)],
         "clusterPatches": [
             patch("v2.8.6", "v2.8.5", published),
             patch("v2.8.1", published=published, gates={"lab": "passed"}, minFrom="v2.0.0"),
@@ -62,25 +65,31 @@ def test_a_graph_without_the_list_has_none(doc):
     assert cluster_patches.read(doc, published=True) == ([], [])
 
 
-@pytest.mark.parametrize("entry, why", [
-    ("v2.8.7", "not a mapping"),
-    (patch(None), "no version"),
-    (patch("next"), "no version"),
-    (patch("v2.8.7", None), "no imageRelease"),
-    (patch("v2.8.7", "v2.8.9"), "v2.8.9 is not in releases"),
-    (patch("v2.8.3-rc.1", "v2.8.5"), "v2.8.5 is not older"),
-    (patch("v2.8.5"), "also in releases"),
-    (patch("v2.8.1"), "twice"),
-    (patch("v2.8.7", manifest=None), "no manifest"),
-    (patch("v2.8.7", manifestSha256=None), "no manifestSha256"),
-    (patch("v2.8.7", manifestSha256="sha256:" + SHA), "no manifestSha256"),
-])
-def test_an_entry_that_cannot_be_used_is_left_out_with_a_reason(entry, why):
+@pytest.mark.parametrize("published", [True, False])
+def test_the_fixture_keeps_the_rules_of_a_cluster_patch(published):
+    doc = graph(published)
+    assert ku.validate_cluster_patches(ku.load_graph(doc), cluster_patches.read(doc)[0]) == []
+
+
+BROKEN = [
+    "v2.8.7", patch(None), patch("next"), patch("v2.8.7", None), patch("v2.8.7", "v2.8.9"),
+    patch("v2.8.3-rc.1", "v2.8.5"), patch("v2.8.5"), patch("v2.8.1"),
+    patch("v2.8.7", manifest=None), patch("v2.8.7", manifestSha256="sha256:" + SHA)]
+
+
+@pytest.mark.parametrize("published", [True, False])
+@pytest.mark.parametrize("entry", BROKEN)
+def test_the_planner_reads_an_entry_as_a_node_does(entry, published):
+    # the reader gives the tool no more than the versions of `releases`
     doc = graph()
     doc["clusterPatches"].append(entry)
-    patches, [problem] = cluster_patches.read(doc, published=True)
-    assert why in problem
-    assert len(patches) == 4
+    warnings = []
+    node = ku.load_cluster_patches(doc, ku.load_graph(doc), warn=warnings.append,
+                                   need_manifest=published)
+    patches, problems = cluster_patches.read(doc, published)
+    assert ([p.to_dict() for p in patches], problems) == ([p.to_dict() for p in node], warnings)
+    if published:
+        assert len(patches) == 4 and len(problems) == 1
 
 
 def test_a_list_of_another_kind_is_a_reason_too():
@@ -154,8 +163,9 @@ def test_a_release_without_isos_is_its_image_release_and_a_sync(tmp_path, releas
 
 
 def test_a_graph_from_before_the_cluster_patches_works(tmp_path):
-    proc = install(tmp_path, "v2.8.5", {"releases": [{"version": "v2.8.5"}]})
-    assert proc.stdout == "install=v2.8.5\nsync=\n"
+    proc = install(tmp_path, "v2.7.8", {"releases": [{"version": "v2.7.8"}]},
+                   [github("v2.7.8", *isos("v2.7.8"))])
+    assert proc.stdout == "install=v2.7.8\nsync=\n"
 
 
 @pytest.mark.parametrize("release, change, why", [

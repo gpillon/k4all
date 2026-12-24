@@ -36,7 +36,6 @@ def check(facts):
     try:
         release, graph, assets = doc["release"], doc["graph"], dict(doc["assets"])
         patches, problems = cluster_patches.read(graph, published=True)
-        graph["releases"]
     except (AttributeError, KeyError, TypeError, ValueError):
         raise FactError("manifests.json is not in the format of manifests.sh") from None
     red = ["the graph of %s has an entry that no node can use: %s" % (release, problem)

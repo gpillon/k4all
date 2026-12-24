@@ -14,6 +14,7 @@ import pytest
 from planner import UPGRADE, run
 from release_planner.facts import FactError, Facts
 from release_planner.watch_checks import manifests
+from test_release_checks import checks
 from test_release_planner_cluster_patches import SHA, graph, patch, url
 
 OTHER = "cd" * 32
@@ -66,6 +67,31 @@ def test_the_asset_of_a_blocked_one_does_not_matter(check, assets, fields):
            "clusterPatches": [patch("v2.8.1", blocked=True, **fields)]}
     red, [line] = check(doc, assets)
     assert red == [] and "v2.8.1 is blocked" in line
+
+
+@pytest.mark.parametrize("change", [
+    {}, {"v2.8.1": b"other"}, {"v2.8.4": None}, {"v2.8.1": b"other", "v2.8.6": None}])
+def test_the_watch_and_the_release_job_agree(check, change):
+    # release-checks.py graph compares the same assets before a graph is published
+    files = {"v2.8.1": b"1", "v2.8.4": b"4", "v2.8.6": b"6"}
+    doc = graph()
+    for entry in doc["clusterPatches"]:
+        if entry["version"] in files:
+            entry["manifestSha256"] = hashlib.sha256(files[entry["version"]]).hexdigest()
+    files.update(change)
+
+    def read(address):
+        [data] = [data for version, data in files.items() if url(version) == address]
+        if data is None:
+            raise LookupError("HTTP 404")
+        return data
+
+    job = checks.cluster_patch_errors(doc, checks.load_tool(), read=read)
+    red, _ = check(doc, {url(version): data and hashlib.sha256(data).hexdigest()
+                         for version, data in files.items()})
+    assert len(red) == len(job) == len(change)
+    for version, reason, error in zip(sorted(change), red, job):
+        assert version in reason and version in error
 
 
 @pytest.mark.parametrize("missing", ["manifest", "manifestSha256"])
@@ -152,12 +178,14 @@ def test_an_asset_with_no_answer_is_left_out_of_the_facts(fetch, answer):
 
 @pytest.mark.parametrize("answer", [404, 0, "not JSON"])
 def test_without_the_graph_there_is_no_fact(fetch, answer):
+    fetch({GRAPH_URL: json.dumps(graph())})     # the facts of an earlier run
     proc, facts = fetch({GRAPH_URL: answer})
     assert proc.returncode == 1 and facts is None
 
 
 def test_a_graph_without_cluster_patches_needs_no_asset(fetch):
-    proc, facts = fetch({GRAPH_URL: json.dumps({"releases": [{"version": "v2.8.6"}]})})
+    proc, facts = fetch({GRAPH_URL: json.dumps({"releases": [{"version": "v2.8.6"}],
+                                                "clusterPatches": []})})
     assert proc.returncode == 0, proc.stderr
     assert facts["assets"] == {}
 
