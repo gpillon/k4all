@@ -1,19 +1,23 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Whether a change moves coupled pins together (k4all#240).
 
-Compares two trees: --old, before the change (only the release manifest and
-the Containerfile are read), and --repo, after it. What is coupled is in the
-bump policy of --repo (bootc/upgrade/bump-policy.yaml). No network.
+Compares two trees: --old, before the change (only the release manifest, the
+Containerfile and the package repositories are read), and --repo, after it.
+What is coupled is in the bump policy of --repo
+(bootc/upgrade/bump-policy.yaml). No network.
 
     mkdir old
     git archive BASE bootc/Containerfile \\
-        bootc/overlay/usr/local/share/k4all-release.yaml | tar -x -C old
+        bootc/overlay/usr/local/share/k4all-release.yaml \\
+        bootc/overlay/etc/yum.repos.d | tar -x -C old
     release-planner.py coupled-pins --old old
 
 Prints the verdict in Markdown. Red, exit 1, when the change leaves:
   - the `pins` of one entry, or the uses of one image, with different
     versions. A copy in the Containerfile counts when an ARG has the whole
     image, REPOSITORY:TAG;
+  - a place of `minorPins` without the minor of the entry's version (CRI-O and
+    the package repository, for Kubernetes). A patch may move alone;
   - an image of `appPins` moved while its chart did not;
   - a tag moved while the digest next to it did not;
   - or when a file cannot be read: "could not check".
