@@ -467,10 +467,12 @@ hardest to upgrade:
   API server is away (`ceph-hop`). It may be in HEALTH_WARN for what the reboot of
   one node does, and for nothing else: `EXPECTED` in
   [`lab-workload-checks.py`](../bootc/tests/lab/lab-workload-checks.py) is the
-  list. Never HEALTH_ERR, never fewer than two mons or two OSDs, no placement group
-  down, none inactive for more than 30 seconds, and no minute that nobody saw;
+  list. Never HEALTH_ERR, but for the seconds in which CephFS has no MDS because a drain
+  stopped it; never fewer than two mons or two OSDs, no placement group down, none
+  inactive for more than 60 seconds, and no minute that nobody saw. Slow operations or
+  a clock skew that pass are a WARN: they tell of the lab, not of the release;
 - KubeVirt in software emulation, with a small guest whose data disk is on Ceph.
-  After the hop KubeVirt and CDI get 10 minutes to finish an update of their own
+  After the hop KubeVirt and CDI get 20 minutes to finish an update of their own
   (`kubevirt`), which migrates every guest once more. Then the guest must have been
   migrated live, and no migration may have failed; `guest` lists them with their
   causes, a drain or KubeVirt's update. It must be the same

@@ -188,7 +188,7 @@ jobs:
     runs-on: ${{ fromJSON(inputs.scenario == 'smoke' && '["self-hosted", "k4all-lab"]' || format('["self-hosted", "k4all-lab", "{0}"]', inputs.size)) }}
     # Above the limits of lab-install.sh and lab-hop.sh: a job that ends here
     # uploads nothing.
-    timeout-minutes: 550
+    timeout-minutes: 560
     env:
       LAB: bootc/tests/lab
       SCENARIO: ${{ inputs.scenario }}

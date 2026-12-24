@@ -34,7 +34,8 @@ have moved, not started again:
   - it read back from its disk on Ceph all that it wrote.
 
 ceph-hop: Ceph from T until now, in samples.jsonl: what a reboot of one node does
-to it (EXPECTED, PASSING) and nothing else, and no time that nobody saw.
+to it (EXPECTED, PASSING) and nothing else, and no time that nobody saw. That it was
+slow (SLOW) is a WARN.
 memory: the free memory of the machine that runs the nodes, from T until now.
 
 sample: one round of lab-sampler.sh. ANSWERS has what each node said to
@@ -67,9 +68,18 @@ EXPECTED = HISTORY | {
     "FS_DEGRADED", "MDS_INSUFFICIENT_STANDBY",  # the same for the MDS of CephFS
 }
 # Only in passing: placement groups agree anew each time an OSD goes or comes, and
-# a new mgr knows none of them at first. No I/O of theirs is served meanwhile.
-PASSING = {"PG_AVAILABILITY"}
-PASSING_LIMIT = 30      # seconds
+# a new mgr knows none of them at first; and an MDS that a drain stops leaves CephFS
+# with none until the mons' next tick, 5 s at most, which is even HEALTH_ERR.
+# What the mons show of the placement groups is the mgr's last word: when it left
+# with the node, for 30 s (mon_mgr_beacon_grace) and the 20 s that the next one waits
+# for the OSDs. The guest tells how long I/O really stood still.
+PASSING = {"PG_AVAILABILITY", "MDS_ALL_DOWN", "FS_WITH_FAILED_MDS"}
+PASSING_LIMIT = 60      # seconds
+# Says how fast the nodes' machine is, or that a node's clock was off after its boot,
+# and not that something was lost: a WARN here. One that stays keeps Ceph from
+# HEALTH_OK, and the check "ceph" is red.
+SLOW = {"SLOW_OPS", "MON_CLOCK_SKEW", "OSD_SLOW_PING_TIME_BACK", "OSD_SLOW_PING_TIME_FRONT",
+        "MDS_SLOW_METADATA_IO", "MDS_SLOW_REQUEST"}
 # A state of a placement group that is never right, whatever else it says.
 BROKEN_PG = {"down", "incomplete", "inconsistent", "failed_repair", "snaptrim_error",
              "recovery_unfound", "backfill_unfound", "recovery_toofull", "backfill_toofull"}
@@ -82,7 +92,7 @@ UNSEEN = 60
 PACE, SILENCE = 10, 45
 MEMORY_UNSEEN, MEMORY_LOW = 120, 2048   # seconds, MB
 CONSOLE_RE = re.compile(r"^(\S+) std\w+ \w .*?k4all-lab-guest boot=([0-9a-f-]{36}) up=(\d+) "
-                        r"n=(\d+) bad=(\d+) disk=(\w+)", re.M)
+                        r"n=(\d+) bad=(\d+) disk=(ok|failed)\b", re.M)
 
 
 def load(directory, name):
@@ -405,8 +415,9 @@ def ceph_faults(ceph, nodes):
         # The noout flag for all OSDs is as good as Rook's for one host.
         names = {name for name in checks
                  if not (name == "OSDMAP_FLAGS" and checks[name] == "noout flag(s) set")}
-        unknown = sorted(names - EXPECTED - PASSING)
-        if ceph["health"] != "HEALTH_WARN" or not checks:
+        unknown = sorted(names - EXPECTED - PASSING - SLOW)
+        failover = "MDS_ALL_DOWN" in names and not unknown
+        if ceph["health"] != "HEALTH_WARN" and not failover or not checks:
             wrong.append("%s (%s)" % (ceph["health"], ", ".join(sorted(checks)) or "no reason given"))
         elif unknown:
             wrong.append(", ".join("%s (%s)" % (name, checks[name]) for name in unknown))
@@ -434,7 +445,7 @@ def judge_ceph_hop(samples, nodes, since, until):
     rows = [(at, ceph) for at, ceph in rows if since <= at <= until]
     if not rows:
         return NEVER, "FAIL", "nobody saw Ceph during the hop"
-    problems, seen, not_active = {}, {}, []
+    problems, seen, slow, not_active = {}, {}, {}, []
     dark, start = unseen([at for at, _ in rows], since, until)
     if dark > UNSEEN:
         problems["no mon answered for %d s from %s" % (dark, clock(start))] = ""
@@ -446,16 +457,19 @@ def judge_ceph_hop(samples, nodes, since, until):
         lasted = seconds(at, rows[index + 1][0] if index + 1 < len(rows) else until)
         for name in ceph["checks"]:
             seen[name] = seen.get(name, 0) + lasted
+            if name in SLOW:
+                slow.setdefault("%s (%s)" % (name, ceph["checks"][name]), " at " + clock(at))
         not_active = not_active + [at] if passing else []
         if passing and seconds(not_active[0], at) > PASSING_LIMIT:
             problems.setdefault("%s for more than %d s" % (passing[0], PASSING_LIMIT),
                                 " from " + clock(not_active[0]))
     if problems:
         return NEVER, "FAIL", "; ".join(text + at for text, at in problems.items())
-    return 0, "PASS", ("%d looks, %d s apart at most: never less than %d mons and %d OSDs of %d; %s"
-                       % (len(rows), dark, min(ceph["mons"] for _, ceph in rows),
-                          min(ceph["up"] for _, ceph in rows), nodes,
-                          ", ".join("%s %d s" % item for item in sorted(seen.items())) or "no warning"))
+    return 0, "WARN" if slow else "PASS", (
+        "%s%d looks, %d s apart at most: never less than %d mons and %d OSDs of %d; %s"
+        % ("".join(text + at + "; " for text, at in slow.items()), len(rows), dark,
+           min(ceph["mons"] for _, ceph in rows), min(ceph["up"] for _, ceph in rows), nodes,
+           ", ".join("%s %d s" % item for item in sorted(seen.items())) or "no warning"))
 
 
 def cmd_ceph_hop(args):
