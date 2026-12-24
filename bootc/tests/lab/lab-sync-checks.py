@@ -4,21 +4,28 @@
 what lab-cluster-sync.sh saved. A cluster patch is a release with a new release
 manifest and no OS image (docs/upgrades.md).
 
-    lab-sync-checks.py plan GRAPH PATCH [--from START] -o OUT.json [--hop-graph FILE]
+    lab-sync-checks.py plan GRAPH PATCH [--from START] [--via WAY] -o OUT.json
+                       [--hop-graph FILE]
     lab-sync-checks.py manifest FILE GRAPH PATCH
     lab-sync-checks.py can-start DIR --patch P --image R --nodes N
                        --graph-url URL
     lab-sync-checks.py sync-state PATCH < state.json
+    lab-sync-checks.py operator-state DIR --patch P
     lab-sync-checks.py node DIR --patch P --image R --nodes N --graph GRAPH
                        --graph-url URL --graph-reads COUNT [--sync-node]
                        --manifest FILE [--allow FILE] [--known-units FILE]
+                       [--via WAY]
     lab-sync-checks.py cluster DIR --patch P --image R --nodes N --manifest FILE
     lab-sync-checks.py result OUT --graph GRAPH --patch P --start S
-                       [--seconds N] [--hop]
+                       [--seconds N] [--hop] [--via WAY]
+
+WAY is who asks for the sync: command (default), operator or timer
+(lab-cluster-sync.sh).
 
 plan: refuse what the lab cannot test: PATCH is in clusterPatches of GRAPH, not
 blocked, with an https manifest and its sha256, and START (default: its image
-release) is that image release or reaches it by hops. OUT.json is GRAPH without
+release) is that image release or reaches it by hops. Nor does it plan the timer's
+sync of a prerelease: the tool takes one only by its name. OUT.json is GRAPH without
 what is newer than PATCH, so nothing else is ahead of the nodes. The hop graph
 ends at the image release and has no cluster patch: else a node that has hopped
 would have the cluster patch ahead, and the hop's checks want nothing ahead.
@@ -54,7 +61,10 @@ import sys
 import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-GOING, HELD, NONE = 10, 12, 13
+GOING, WAITS, HELD, NONE, REFUSED = 10, 11, 12, 13, 14
+# Who asks for a sync: the mode that k4all-upgrade notes for it, and its name here.
+WAYS = {"command": ("run", "k4all-upgrade run"), "operator": ("operator", "the operator's request"),
+        "timer": ("auto", "the node's own timer")}
 PREFIX = "k4all.magesgate.com/"
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 # What the node checks read. A command that failed leaves NAME.err (collect.sh).
@@ -142,7 +152,7 @@ def patch_entry(tool, graph, patch):
     return version, found[0]
 
 
-def make_plan(graph, patch, start):
+def make_plan(graph, patch, start, via="command"):
     """(the plan, the graph of the sync, the graph of the hop or None)"""
     vg = load("vm_graph", "..", "vm", "vm-graph.py")
     tool = vg.load_tool()
@@ -168,7 +178,11 @@ def make_plan(graph, patch, start):
     problems += tool.validate_graph(releases) + tool.validate_cluster_patches(releases, patches)
     if problems:
         raise ValueError("the graph is invalid: %s" % "; ".join(problems))
-    image = next(p for p in patches if p.version == version).image_release
+    chosen = next(p for p in patches if p.version == version)
+    if via == "timer" and chosen.prerelease:
+        raise ValueError("%s is a prerelease: k4all-upgrade takes it only by its name (run --to, or the "
+                         "operator's targetRelease), so no timer ever syncs it" % version)
+    image = chosen.image_release
     start = tool.normalize_version(start) if start else image
     if start == image:
         hop_graph, hops = None, []
@@ -187,7 +201,7 @@ def make_plan(graph, patch, start):
 def cmd_plan(args):
     with open(args.graph, encoding="utf-8") as fh:
         graph = json.load(fh)
-    plan, out, hop_graph = make_plan(graph, args.patch, args.start)
+    plan, out, hop_graph = make_plan(graph, args.patch, args.start, args.via)
     for path, doc in ((args.output, out), (args.hop_graph, hop_graph)):
         if path and doc:
             with open(path, "w", encoding="utf-8") as fh:
@@ -273,6 +287,31 @@ def cmd_sync_state(args):
         code, text = sync_state(json.load(sys.stdin), args.patch)
     except ValueError:
         code, text = GOING, "state.json cannot be read"
+    print(text)
+    return code
+
+
+def cmd_operator_state(args):
+    """The operator's own word on targetRelease PATCH, by clusterupgrade.json. 0: it
+    is over; 10: it goes on; 11: it waits, and why; 12: it failed; 14: the tool
+    refuses the manifest, at each try."""
+    meta, spec, status = uc.upgrade(args.dir)
+    if not nc.same_version(spec.get("targetRelease"), args.patch) \
+            or status.get("observedGeneration") != meta.get("generation"):
+        print("the operator has not seen the target yet")
+        return GOING
+    text = "%s: %s" % (status.get("phase"), status.get("message") or "")
+    if status.get("phase") == "Failed":
+        code = HELD
+    elif status.get("phase") == "Succeeded" and nc.same_version(status.get("currentRelease"), args.patch):
+        code = 0
+    elif ": not applied" in text:
+        code = REFUSED
+    elif uc.condition(status, "Blocked").get("status") == "True":
+        blocked = uc.condition(status, "Blocked")
+        code, text = WAITS, "%s: %s" % (blocked.get("reason"), blocked.get("message"))
+    else:
+        code = GOING
     print(text)
     return code
 
@@ -385,13 +424,29 @@ def check_no_sync_open(rep, d, sync_node):
     verdict(rep, "sync-status", problems, "no HOLD, no sync in progress")
 
 
-def check_asked(rep, d):
-    """The sync is the one of `k4all-upgrade run`: neither the node's timer nor
-    the operator did it before the scenario asked."""
+def check_asked(rep, d, via):
+    """The sync is the one that the scenario asked for: no other way did it before."""
     mode = (facts(d, "state.json").get("clusterSync") or {}).get("mode")
-    verdict(rep, "sync-asked", [] if mode == "run" else
-            ["the sync was started by another than k4all-upgrade run: mode %s" % (mode or "unknown")],
-            "k4all-upgrade run started the sync, as the scenario asked")
+    wanted, who = WAYS[via]
+    verdict(rep, "sync-asked", [] if mode == wanted else
+            ["the sync was started by another than %s: mode %s" % (who, mode or "unknown")],
+            "%s started the sync, as the scenario asked" % who)
+
+
+def check_config(rep, d, graph_url, via):
+    """nc.check_config, whose mode is manual. Before the timer's sync the lab wrote
+    mode auto."""
+    if via != "timer":
+        nc.check_config(rep, d, graph_url)
+        return
+    try:
+        config = yaml.safe_load(text_of(d, "upgrade-config.yaml")) or {}
+        found = (config.get("mode"), config.get("graphUrl"))
+    except (yaml.YAMLError, AttributeError):
+        found = ("unreadable", None)
+    verdict(rep, "upgrade-config", [] if found == ("auto", graph_url) else
+            ["mode %s, graphUrl %s, not mode auto with the test graph %s" % (found + (graph_url,))],
+            "mode auto, graphUrl %s" % graph_url)
 
 
 def cmd_node(args):
@@ -401,11 +456,11 @@ def cmd_node(args):
     nc.check_status(rep, d, args.image, "", args.patch if args.sync_node else "")
     if args.sync_node:
         nc.check_sync(rep, d, args.patch)
-        check_asked(rep, d)
+        check_asked(rep, d, args.via)
     else:
         check_same_boot(rep, d)
     check_no_sync_open(rep, d, args.sync_node)
-    nc.check_config(rep, d, args.graph_url)
+    check_config(rep, d, args.graph_url, args.via)
     verdict(rep, "graph", [] if args.graph_reads > 0 else ["the node did not read the lab's graph"],
             "the node read the lab's graph after the sync")
     if not entry.get("kubernetes"):
@@ -586,7 +641,7 @@ def cmd_result(args):
         plan, _, _ = make_plan(json.load(fh), args.patch, args.start)
     hop = facts(os.path.join(args.out, "hop"), "result.json") if args.hop else None
     result.update(start=plan["start"], image=plan["image"], digest=plan["digest"],
-                  manifest_sha256=plan["sha256"], sync_seconds=args.seconds, hop=hop)
+                  manifest_sha256=plan["sha256"], via=args.via, sync_seconds=args.seconds, hop=hop)
     if not result["passed"] and hop:
         # its checks are in its own directory
         listed = [text for text in hop.get("failures") or [] if text not in result["failures"]
@@ -616,6 +671,7 @@ def main(argv=None):
     p = command("can-start", cmd_can_start, "dir")
     p.add_argument("--graph-url", required=True)
     command("sync-state", cmd_sync_state, "patch")
+    command("operator-state", cmd_operator_state, "dir")
     p = command("node", cmd_node, "dir")
     for name in ("graph", "graph-url"):
         p.add_argument("--" + name, required=True)
@@ -634,8 +690,10 @@ def main(argv=None):
     p.add_argument("--start", required=True)
     p.add_argument("--seconds", type=int)
     p.add_argument("--hop", action="store_true")
-    for name in ("can-start", "node", "cluster", "result"):
+    for name in ("can-start", "operator-state", "node", "cluster", "result"):
         sub.choices[name].add_argument("--patch", required=True)
+    for name in ("plan", "node", "result"):
+        sub.choices[name].add_argument("--via", choices=tuple(WAYS), default="command")
     args = parser.parse_args(argv)
     if args.command not in ("plan", "manifest"):
         return args.run(args)

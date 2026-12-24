@@ -1,8 +1,9 @@
 #!/bin/bash
 # lab-sync.sh VERSION SIZE GRAPH OUT: the sync scenario of the lab workflow.
 # Installs a cluster of SIZE (lab-3node, lab-2node) from the ISOs of START, and
-# syncs it to the cluster patch VERSION with `k4all-upgrade run` on the control
-# plane: a new release manifest, no new image, no reboot. When START is not the
+# syncs it to the cluster patch VERSION: a new release manifest, no new image, no
+# reboot. LAB_VIA is who asks for the sync: command (default: `k4all-upgrade run` on
+# the control plane), operator or timer (lab-cluster-sync.sh). When START is not the
 # image release of VERSION, the hop scenario's steps take the cluster there
 # first, with all their checks. lab-cluster.sh, lab-cluster-upgrade.sh and
 # lab-cluster-sync.sh do the work.
@@ -17,8 +18,10 @@
 #   start            the release the nodes were installed from
 #   image, digest    the image release, which the nodes keep, and its index digest
 #   manifest_sha256  of the cluster patch, as the graph served to the nodes says
-#   sync_seconds     from the first `k4all-upgrade run` until the cluster patch is
-#                    synced; null when it was not
+#   via              who asked for the sync: command, operator or timer
+#   sync_seconds     from the first `k4all-upgrade run`, or from targetRelease, or
+#                    from the first look that sees the timer's sync, until the
+#                    cluster patch is synced; null when it was not
 #   hop              the hop's result.json; null when there was none
 #
 # LAB_FAULT, to see it red: wrong-sha256 = the graph has another sha256 of the
@@ -32,6 +35,9 @@ VERSION=${1:?} SIZE=${2:?} GRAPH=${3:?} OUT=${4:?}
 SCENARIO_TIMEOUT="${SCENARIO_TIMEOUT:-23400}" LOGS_TIMEOUT="${LOGS_TIMEOUT:-1800}"
 UP_TIMEOUT="${UP_TIMEOUT:-9000}" UPGRADE_TIMEOUT="${UPGRADE_TIMEOUT:-9600}"
 CHECK_TIMEOUT="${CHECK_TIMEOUT:-3600}" CLUSTER_CHECK_TIMEOUT="${CLUSTER_CHECK_TIMEOUT:-600}"
+export LAB_VIA="${LAB_VIA:-command}"
+# The timer has 35 minutes to start by itself.
+[ "$LAB_VIA" != timer ] || SYNC_STEP_TIMEOUT="${SYNC_STEP_TIMEOUT:-11700}"
 SYNC_STEP_TIMEOUT="${SYNC_STEP_TIMEOUT:-9600}" SYNC_CHECK_TIMEOUT="${SYNC_CHECK_TIMEOUT:-4800}"
 export CLUSTER_DIR="${WORK_DIR:-$OUT.work}"
 mkdir -p "$OUT" "$CLUSTER_DIR"
@@ -94,7 +100,7 @@ done
 
 "$HERE/lab-result.py" "$OUT" "$CLUSTER_DIR" --scenario sync --version "$VERSION" \
     --size "$SIZE" --fault "${LAB_FAULT:-none}" --exit-code "$RC" --seconds "$SECONDS"
-ARGS=(--graph "$FACTS/sync-graph.json" --patch "$VERSION" --start "$START")
+ARGS=(--graph "$FACTS/sync-graph.json" --patch "$VERSION" --start "$START" --via "$LAB_VIA")
 [ "$START" = "$IMAGE" ] || ARGS+=(--hop)
 TOOK=$(awk '$1 == "sync" { print $2 }' "$CLUSTER_DIR/times" 2>/dev/null || true)
 [ -z "$TOOK" ] || ARGS+=(--seconds "$TOOK")

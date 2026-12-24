@@ -563,8 +563,7 @@ says which node read the graph, and when.
 ## The sync scenario
 
 `sync` tests a cluster patch: a release with a new release manifest and no OS
-image, so no node reboots. It does what a person does on the control plane:
-`k4all-upgrade run --yes --to VERSION`. `version` is the cluster patch, `start`
+image, so no node reboots. `version` is the cluster patch, `start`
 the release to install (empty: the image release of the cluster patch), and
 `graph` the https URL of an upgrade graph that lists the cluster patch (empty:
 the `upgrade-graph.json` of the cluster patch's own release):
@@ -572,6 +571,21 @@ the `upgrade-graph.json` of the cluster patch's own release):
 ```bash
 gh workflow run lab.yaml -f scenario=sync -f size=lab-3node -f version=v2.8.1 -f start=v2.8.0
 ```
+
+The input `via` is who asks for the sync. The control plane's `k4all-upgrade` does it
+each time:
+
+| `via` | How it is asked | Started, and done | Red |
+|---|---|---|---|
+| `command` (default) | what a person does on the control plane: `k4all-upgrade run --yes --to VERSION` | the tool runs in the foreground; done with exit code 0 and `state.json` | a HOLD, a refusal, or not over after 115 minutes |
+| `operator` | `spec.targetRelease` of the ClusterUpgrade, as in Headlamp | done when the operator says `Succeeded` with `currentRelease` VERSION and `state.json` says the same | the operator says `Failed`; a refusal; not started after 15 minutes, with what holds it; a HOLD of the tool that the operator does not report within 5 minutes; not over after 115 minutes |
+| `timer` | nobody asks: every node gets `mode: auto` and a window that is always open | `k4all-upgrade.timer` starts it: every 15 minutes, up to 2 late. The limit is 35 minutes, two passes; then 115 minutes to end | as above; the timer is not active, or it did not fire after the lab set `mode: auto` |
+
+With `timer` the lab never starts the timer's unit: `systemctl start
+k4all-upgrade.service` would do the same work at once, and would not show that the
+timer does it. Its time counts from the first look (every 10 seconds) that sees the
+sync; the line `sync` says how long the timer took. A prerelease (v2.8.1-rc.1) is
+refused with `timer`, before a lab is used: the tool takes one only by its name.
 
 1. a GitHub runner reads the graph and refuses what the lab cannot test: a
    version that is not a cluster patch or is blocked, a start release that does
@@ -582,8 +596,8 @@ gh workflow run lab.yaml -f scenario=sync -f size=lab-3node -f version=v2.8.1 -f
    cluster there. Then the image release needs no ISO, only its digest in the
    graph. A red check of the hop makes the run red, and the sync still runs; a hop that
    did not end stops the test;
-3. it notes the boot, the booted image and the time of every node, runs the
-   tool, and waits for its end. While the tool says that it cannot start yet, it
+3. it notes the boot, the booted image and the time of every node, asks for the
+   sync, and waits for its end. With `command`, while the tool says that it cannot start yet, it
    is run again. A manifest that the tool refuses ends the test. The exit code
    and the tool's `state.json` must agree;
 4. it checks every node and the cluster.
@@ -596,7 +610,9 @@ gh workflow run lab.yaml -f scenario=sync -f size=lab-3node -f version=v2.8.1 -f
 | `cluster-release` | the ReleaseManifest and `k4all-upgrade status` name the cluster patch |
 | `cluster-sync` (control plane) | the tool's state: this sync is done and applied |
 | `sync-status` (each node) | no sync in progress and no HOLD |
-| `sync-asked` | on the control plane, `k4all-upgrade run` started the sync: not the node's timer, not the operator |
+| `sync-asked` | on the control plane, the way of `via` started the sync, and no other: by the `mode` in the tool's state |
+| `sync-readiness` (`operator`, `timer`) | the operator checked the cluster for this cluster patch before the sync. A WARN when no such report was seen |
+| `sync-timer` (`timer`) | when the timer fired |
 | `manifest`, `component`, `components` | the version and the `image` of every component in the cluster's manifest, and the version that the operator installed, are those of the cluster patch's manifest |
 | `avc` (each node) | no SELinux denial since the sync started that the allow-list does not have. A label that the policy does not know is a WARN, `selinux-label` |
 | `evidence` | every fact that the checks read was read |
@@ -627,7 +643,7 @@ after the install and the hop, about 45 minutes; from the ISO of the image relea
 it comes right after the install.
 
 A prerelease cluster patch (v2.8.1-rc.1, the rehearsal of one) is synced only by
-its name. The scenario always names the cluster patch, so it needs no other input.
+its name. With `command` and `operator` the scenario names the cluster patch, so it needs no other input.
 
 The artifact `lab-sync` has what `lab-hop` has. `evidence/cluster/run.txt` has
 every answer of the tool, `evidence/NAME/*-before*` the facts from before the

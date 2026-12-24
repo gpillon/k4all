@@ -52,6 +52,7 @@ def add_arguments(parser):
     parser.add_argument("--version", required=True, help="the release under test")
     parser.add_argument("--size", required=True, help="lab-2node or lab-3node; smoke has none")
     parser.add_argument("--workloads", required=True, help="none or ceph-vm; only a hop has them")
+    parser.add_argument("--via", default="command", help="who asks for a sync: command, operator or timer")
     parser.add_argument("--fault", required=True, help="what was broken on purpose, or none")
     parser.add_argument("--output", metavar="FILE", help="add outcome=... to this file")
 
@@ -112,11 +113,16 @@ def workloads(result):
     return lines
 
 
+WAYS = {"command": "by k4all-upgrade run", "operator": "through the ClusterUpgrade",
+        "timer": "by the node's own timer"}
+
+
 def sync_time(result):
     if result["sync_seconds"] is None:
         return "The sync to %s did not end" % result.get("version")
-    return "%s synced on image release %s in %d minutes" % (
-        result.get("version"), result.get("image"), minutes(result, "sync_seconds"))
+    return "%s synced on image release %s in %d minutes, %s" % (
+        result.get("version"), result.get("image"), minutes(result, "sync_seconds"),
+        WAYS.get(result.get("via"), "nobody knows how"))
 
 
 def sync_components(result):
@@ -204,6 +210,8 @@ def run(args):
                  "fault": args.fault,
                  "size": "" if args.scenario == "smoke" else args.size,
                  "workloads": args.workloads if args.scenario == "hop" else ""}
+        if args.scenario == "sync":
+            asked["via"] = args.via
         try:
             with open(args.jobs, encoding="utf-8") as fh:
                 jobs = json.load(fh)["jobs"]

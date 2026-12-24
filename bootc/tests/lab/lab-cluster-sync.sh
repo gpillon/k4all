@@ -5,11 +5,25 @@
 # lab-cluster-sync.sh check PATCH IMAGE OUT    what the sync left, on every node
 #                                              and in the cluster
 #
-# For a cluster that lab-cluster.sh made (CLUSTER_DIR). sync does what the person
-# at the sync node does: `k4all-upgrade run --yes --to PATCH`, on the control
-# plane. The tool's exit code says how it ended (0 synced, 3 it cannot start yet
-# and nothing changed: again in a while), and its state.json must say the same.
-# A connection that breaks is no end: then the state file alone says it.
+# For a cluster that lab-cluster.sh made (CLUSTER_DIR). LAB_VIA is who asks for
+# the sync; the tool of the control plane does it each time:
+#
+#   command   (default) the person at the sync node: `k4all-upgrade run --yes --to
+#             PATCH`. The tool's exit code says how it ended (0 synced, 3 it cannot
+#             start yet and nothing changed: again in a while), and its state.json
+#             must say the same. A connection that breaks is no end: then the state
+#             file alone says it
+#   operator  spec.targetRelease of the ClusterUpgrade, as a person does in Headlamp.
+#             The operator checks the cluster and asks the node. The end is the
+#             operator's own (Succeeded, currentRelease), and the tool's state must
+#             say the same
+#   timer     nobody: every node gets mode auto and a window that is always open,
+#             and the lab waits for k4all-upgrade.timer (every 15 minutes, up to 2
+#             late). It never starts the unit: that would test the unit, not the timer
+#
+# By operator and timer the sync must have started ASKED_TIMEOUT seconds after it was
+# asked for; until then a wait is told and is no end. A HOLD, or a manifest that the
+# tool refuses, ends it.
 #
 # CLUSTER_DIR/sync/k4all-release.yaml is the manifest of PATCH. OUT/evidence/NAME
 # gets what the checks read (collect.sh, and *-before* and sync-start.txt from
@@ -30,6 +44,14 @@ GRAPH_URL="http://$LAB_HOST_IP:$GRAPH_PORT/upgrade-graph.json"
 OPERATOR_URL="$GRAPH_URL?sync"
 START_TIMEOUT="${START_TIMEOUT:-1800}"      # seconds, until the cluster is ready for it
 SYNC_TIMEOUT="${SYNC_TIMEOUT:-6900}"        # above the tool's own two waits of 45 minutes
+VIA="${LAB_VIA:-command}"
+case "$VIA" in      # the operator looks every 30 s, the agent every minute
+    timer) ASKED_TIMEOUT="${ASKED_TIMEOUT:-2100}" ;;    # two passes of the timer
+    *) ASKED_TIMEOUT="${ASKED_TIMEOUT:-900}" ;;
+esac
+REPORT_TIMEOUT="${REPORT_TIMEOUT:-300}"     # for the operator to say what the tool says
+CHECKED_TIMEOUT="${CHECKED_TIMEOUT:-120}"   # for the operator's check before the timer
+TIMER_WINDOW='window: {days: [Mon, Tue, Wed, Thu, Fri, Sat, Sun], start: "00:00", durationMinutes: 1440}'
 SETTLE_TIMEOUT="${SETTLE_TIMEOUT:-1800}"
 COLLECT_TIMEOUT="${COLLECT_TIMEOUT:-600}"
 POLL="${POLL:-10}"
@@ -169,8 +191,127 @@ sync_ends() {
     done
 }
 
+# started: the sync has begun, by sync-state.json: from then on it is waited for.
+started() { jq -e '.clusterSync.phase // "" | . == "SYNC" or . == "DONE"' "$FACTS/sync-state.json" >/dev/null 2>&1; }
+
+# keep_check: the operator's report about PATCH, when clusterupgrade.json has it.
+keep_check() {
+    [ ! -e "$FACTS/readiness-sync.json" ] || return 0
+    jq -e --arg p "$PATCH" '.status.readiness.release == $p' "$FACTS/clusterupgrade.json" >/dev/null 2>&1 || return 1
+    cp "$FACTS/clusterupgrade.json" "$FACTS/readiness-sync.json"
+}
+say_check() {
+    if [ -e "$FACTS/readiness-sync.json" ]; then
+        verdict PASS sync-readiness "the operator checked the cluster for $PATCH before the sync: $(
+            jq -r '.status.readiness | "\(.checkedAt), \(.summary.blocks // 0) blockers"' "$FACTS/readiness-sync.json")"
+    else
+        verdict WARN sync-readiness "no check of the operator for $PATCH was seen before the sync"
+    fi
+}
+
+# too_late BEGAN: WHY, when the sync has not started in time.
+too_late() {
+    [ $((SECONDS - $1)) -ge "$ASKED_TIMEOUT" ] || return 1
+    WHY="has not started ${ASKED_TIMEOUT}s after it was asked: $WHY"
+}
+
+# operator_ends: ask the operator, and wait until it says that the sync is over.
+operator_ends() {
+    local asked=$SECONDS began="" held="" odd=0 rc state said text shown=""
+    rm -f "${FACTS:?}/readiness-sync.json"
+    say "targetRelease $PATCH"
+    kc "patch clusterupgrade k4all --type merge -p '{\"spec\": {\"targetRelease\": \"$PATCH\"}}'" >/dev/null \
+        || { WHY="the API server refused targetRelease $PATCH"; return 1; }
+    while :; do
+        rc=10 said="the cluster does not answer"
+        if save clusterupgrade get clusterupgrade k4all; then
+            rc=0; said=$(checks operator-state "$FACTS" --patch "$PATCH") || rc=$?
+            keep_check || true
+        fi
+        state=0; text=$(sync_state) || state=$?
+        [ "$said" = "$shown" ] || say "$said"
+        shown=$said WHY=$said
+        # The operator's message may be cut; the tool's state is not.
+        [[ $text != *": not applied"* ]] || { rc=14; said=$text; }
+        ! started || began=${began:-$SECONDS}
+        case "$rc" in
+            0)  [ "$state" != 0 ] || return 0
+                WHY="the operator says Succeeded, and the tool's state says: $text"
+                # The control plane may not have answered: not at the first look.
+                odd=$((odd + 1)); [ "$odd" -lt 3 ] || return 1 ;;
+            12) return 1 ;;
+            14) WHY="refused: $said"; return 1 ;;
+            *)  if [ "$state" = 12 ]; then
+                    held=${held:-$SECONDS}
+                    WHY="the tool says $text, and the operator does not say so: $said"
+                    [ $((SECONDS - held)) -lt "$REPORT_TIMEOUT" ] || return 1
+                elif [ "$state" != 0 ] && [ -z "$began" ] && too_late "$asked"; then
+                    return 1
+                fi ;;
+        esac
+        [ $((SECONDS - asked)) -lt "$SYNC_TIMEOUT" ] || { WHY="not over after ${SYNC_TIMEOUT}s: $WHY"; return 1; }
+        sleep "$POLL"
+    done
+}
+
+timer_shows() { # the timer of the control plane, as systemd says it, in timer.txt
+    on control "systemctl show k4all-upgrade.timer --timestamp=unix -p ActiveState -p LastTriggerUSec" \
+        </dev/null >"$FACTS/timer.txt" 2>/dev/null || true
+    TIMER_ACTIVE=$(sed -n 's/^ActiveState=//p' "$FACTS/timer.txt")
+    TIMER_FIRED=$(sed -n 's/^LastTriggerUSec=@\([0-9]*\).*/\1/p' "$FACTS/timer.txt")
+}
+
+# timer_ends: mode auto on every node, and wait for the control plane's timer.
+timer_ends() {
+    local asked=$SECONDS began="" name since state text shown="" checked
+    timer_shows
+    [ "$TIMER_ACTIVE" = active ] \
+        || { WHY="k4all-upgrade.timer is ${TIMER_ACTIVE:-unknown} on the control plane"; return 1; }
+    # The timer's pass reads the operator's last check: one for PATCH, and not only
+    # when the periodic one is due.
+    rm -f "${FACTS:?}/readiness-sync.json"
+    kc annotate clusterupgrade k4all --overwrite k4all.magesgate.com/check-readiness=now >/dev/null || true
+    checked=$SECONDS
+    until { save clusterupgrade get clusterupgrade k4all && keep_check; } \
+            || [ $((SECONDS - checked)) -ge "$CHECKED_TIMEOUT" ]; do sleep "$POLL"; done
+    since=$(on control date -u +%s </dev/null) || { WHY="the control plane does not say the time"; return 1; }
+    for name in $(nodes); do
+        printf 'mode: auto\ngraphUrl: %s\n%s\n' "$GRAPH_URL" "$TIMER_WINDOW" \
+            | on "$name" "sudo tee /etc/k4all-upgrade.yaml >/dev/null" \
+            || { WHY="$name: cannot write /etc/k4all-upgrade.yaml"; return 1; }
+    done
+    asked=$SECONDS
+    say "every node is in mode auto: waiting for the timer of the control plane"
+    while :; do
+        state=0; text=$(sync_state) || state=$?
+        [ "$text" = "$shown" ] || say "$text"
+        shown=$text WHY=$text
+        if [ -z "$began" ] && started; then
+            began=$SECONDS START=$SECONDS WAITED=$((SECONDS - asked))
+            timer_shows
+        fi
+        case "$state" in
+            0) break ;;
+            12) return 1 ;;
+        esac
+        [[ $text != *": not applied"* ]] || { WHY="refused: $text"; return 1; }
+        if [ -z "$began" ]; then
+            ! too_late "$asked" || return 1
+        elif [ $((SECONDS - began)) -ge "$SYNC_TIMEOUT" ]; then
+            WHY="not over after ${SYNC_TIMEOUT}s: $WHY"; return 1
+        fi
+        sleep "$POLL"
+    done
+    if [ -z "$TIMER_FIRED" ] || [ "$TIMER_FIRED" -lt "$since" ]; then
+        WHY="$PATCH is synced, and who started it is not known: k4all-upgrade.timer $([ -z "$TIMER_FIRED" ] \
+            && echo "does not say when it fired" || echo "fired last $((since - TIMER_FIRED)) s before the lab asked")"
+        return 1
+    fi
+    verdict PASS sync-timer "k4all-upgrade.timer fired $((TIMER_FIRED - since)) s after the lab set mode auto; nobody started its unit"
+}
+
 sync() {
-    local start rc=0
+    local rc=0 how
     until_done "$START_TIMEOUT" can_start || rc=$?
     if [ "$rc" != 0 ]; then
         verdict FAIL can-start "$LAST"
@@ -178,10 +319,16 @@ sync() {
     fi
     before || return 1
     verdict PASS start "$(nodes | wc -l) nodes and the cluster, each on $IMAGE"
-    start=$SECONDS WHY="it never started"
-    sync_ends || { verdict FAIL sync "$WHY"; return 1; }
-    echo "sync $((SECONDS - start))" >>"$CLUSTER_DIR/times"
-    verdict PASS sync "$IMAGE -> $PATCH by k4all-upgrade run on the control plane in $((SECONDS - start)) s"
+    START=$SECONDS WAITED=0 WHY="it never started"
+    case "$VIA" in
+        command) how="by k4all-upgrade run on the control plane"; sync_ends || rc=1 ;;
+        operator) how="through the ClusterUpgrade, which says Succeeded,"; operator_ends || rc=1; say_check ;;
+        timer) how="by the node's own timer (mode auto)"; timer_ends || rc=1; say_check ;;
+    esac
+    [ "$rc" = 0 ] || { verdict FAIL sync "$WHY"; return 1; }
+    echo "sync $((SECONDS - START))" >>"$CLUSTER_DIR/times"
+    [ "$VIA" != timer ] || how+=", seen $WAITED s after it was asked,"
+    verdict PASS sync "$IMAGE -> $PATCH $how in $((SECONDS - START)) s"
 }
 
 graph_reads() { # ADDRESS: its requests that got the graph, without the operator's
@@ -227,7 +374,7 @@ check() {
             --graph "$CLUSTER_DIR/graph/www/upgrade-graph.json" --graph-url "$GRAPH_URL" \
             --graph-reads "$(cat "$dir/graph-reads.txt")" --allow "$HERE/../vm/avc-allow.txt" \
             --manifest "$CLUSTER_DIR/sync/k4all-release.yaml" \
-            --known-units "$HERE/../vm/known-failed-units.txt" "${args[@]}" 2>&1 \
+            --known-units "$HERE/../vm/known-failed-units.txt" --via "$VIA" "${args[@]}" 2>&1 \
             | tee "$dir/checks.txt" || rc=1
         # A check that raised printed no verdict.
         grep -qE '^(PASS|FAIL): ' "$dir/checks.txt" \

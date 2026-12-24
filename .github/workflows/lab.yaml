@@ -59,6 +59,11 @@ on:
         type: choice
         options: [none, ceph-vm]
         default: none
+      via:
+        description: Sync, who asks for it. command = k4all-upgrade run on the control plane; operator = targetRelease of the ClusterUpgrade; timer = the node's own timer in mode auto, up to 35 minutes more (never a prerelease, which the tool takes only by its name)
+        type: choice
+        options: [command, operator, timer]
+        default: command
       fresh:
         description: Hop, install the start release also when the lab has golden disks of it
         type: boolean
@@ -92,7 +97,8 @@ jobs:
           SIZE: ${{ inputs.size }}
           WORKLOADS: ${{ inputs.workloads }}
           FAULT: ${{ inputs.fault }}
-        run: bootc/tests/lab/lab-inputs.sh "$SCENARIO" "$SIZE" "$WORKLOADS" "$FAULT"
+          VIA: ${{ inputs.via }}
+        run: bootc/tests/lab/lab-inputs.sh "$SCENARIO" "$SIZE" "$WORKLOADS" "$FAULT" "$VIA"
 
       - name: Which release is the Latest
         id: latest
@@ -114,6 +120,7 @@ jobs:
           START: ${{ inputs.start }}
           GRAPH_URL: ${{ inputs.graph }}
           FAULT: ${{ inputs.fault }}
+          LAB_VIA: ${{ inputs.via }}
           RELEASES: https://github.com/${{ github.repository }}/releases
           IMAGE: ghcr.io/${{ github.repository }}-bootc
         run: |
@@ -244,6 +251,7 @@ jobs:
           LAB_FAULT: ${{ inputs.fault }}
           LAB_WORKLOADS: ${{ inputs.workloads }}
           LAB_FRESH: ${{ inputs.fresh }}
+          LAB_VIA: ${{ inputs.via }}
         run: |
           set -euo pipefail
           export WORK_DIR="$RUNNER_TEMP/work"
@@ -299,12 +307,13 @@ jobs:
           VERSION: ${{ needs.release.outputs.version }}
           HOPS: ${{ needs.release.outputs.hops }}   # empty when that job failed
           FAULT: ${{ inputs.fault }}
+          VIA: ${{ inputs.via }}
         run: |
           set -o pipefail
           gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs" \
             > jobs.json || true
           ARGS=(--scenario "$SCENARIO" --version "$VERSION" --size "$SIZE"
-                --workloads "$WORKLOADS" --fault "$FAULT")
+                --workloads "$WORKLOADS" --fault "$FAULT" --via "$VIA")
           while read -r name start; do
             ARGS+=(--job "$name" --start "$start" --result "result/lab-$name/result.json")
           done < <(jq -r '.[] | "\(.name) \(.start)"' <<<"$HOPS" | grep . || echo "$SCENARIO")
