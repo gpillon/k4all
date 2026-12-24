@@ -373,11 +373,15 @@ export const CONDITION_POD_NETWORK_OVERLAP = 'PodNetworkOverlap';
 /**
  * A change of the spec that k4all-operator (v0.8.0) does not carry out, each
  * False with reason Refused while the spec asks for it: the CNI
- * (networking.cni.type) and the bridge on the main interface
- * (features.ovsBridge.enabled).
+ * (networking.cni.type), the bridge on the main interface
+ * (features.ovsBridge.enabled), and turning secondary networks off
+ * (features.ovsCni.enabled).
  */
 export const CONDITION_CNI_SWITCH = 'CNISwitch';
 export const CONDITION_MAIN_BRIDGE = 'MainBridge';
+/** On the ClusterConfig, from operator v0.8.0: features.ovsBridge.enabled as it was installed. */
+export const OVS_BRIDGE_INSTALLED_ANNOTATION = 'k4all.magesgate.com/ovs-bridge-installed';
+export const CONDITION_SECONDARY_NETWORKS = 'SecondaryNetworks';
 export const REASON_REFUSED = 'Refused';
 export const CONDITION_KUBEVIRT_SETTINGS = 'KubeVirtSettings';
 export const CONDITION_NODE_SETTINGS_ROLLOUT = 'NodeSettingsRollout';

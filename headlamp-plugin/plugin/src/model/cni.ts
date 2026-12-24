@@ -2,19 +2,23 @@
  * The CNI of a running cluster, as k4all-operator v0.8.0 reports it: what
  * runs (status.activeCNI), a change it refuses (condition CNISwitch), and,
  * on an operator that has it, the cold switch (status.cniSwitch) with its
- * approval. And the refusal of features.ovsBridge.enabled (condition
- * MainBridge), which has the same form.
+ * approval. And two refusals of the same form: features.ovsBridge.enabled
+ * (condition MainBridge) and features.ovsCni.enabled (SecondaryNetworks).
  */
 
 import { Capabilities } from './capabilities';
 import { ChangeContext } from './changes';
+import { setIn } from './objects';
 import {
   ClusterConfigObject,
+  ClusterConfigSpec,
   CNISwitchStatus,
   Condition,
   CONDITION_CNI_SWITCH,
   CONDITION_MAIN_BRIDGE,
+  CONDITION_SECONDARY_NETWORKS,
   Finding,
+  OVS_BRIDGE_INSTALLED_ANNOTATION,
   REASON_REFUSED,
 } from './types';
 
@@ -111,7 +115,74 @@ export function mainBridgeRefusal(
   };
 }
 
-/** What the review says about these two fields, from the cluster's state. */
+/**
+ * The installation made the main bridge: the operator's note, or, with an
+ * operator that writes none, the field.
+ */
+export function installedWithMainBridge(cc: ClusterConfigObject | null | undefined): boolean {
+  const note = cc?.metadata.annotations?.[OVS_BRIDGE_INSTALLED_ANNOTATION];
+  return note ? note === 'true' : cc?.spec?.features?.ovsBridge?.enabled === true;
+}
+
+/**
+ * Turning features.ovsCni off, which the operator refuses on a running
+ * cluster: Multus stays installed until the field is true again.
+ */
+export function secondaryNetworksRefusal(
+  cc: ClusterConfigObject | null | undefined
+): Refusal<boolean> | null {
+  const c = refusedCondition(cc, CONDITION_SECONDARY_NETWORKS);
+  if (!c || cc?.spec?.features?.ovsCni?.enabled === true) {
+    return null;
+  }
+  return {
+    message:
+      c.message ||
+      'Secondary networks cannot be turned off on a running cluster yet. Multus stays installed. ' +
+        'Turn the switch back on.',
+    putBack: true,
+  };
+}
+
+/**
+ * Secondary networks as the cluster has them: on in the spec, or kept by the
+ * operator, which refused to turn them off. status.features.ovsCniReady does
+ * not tell: it stays true after an operator before v0.8.0 removed Multus.
+ */
+export function secondaryNetworksOn(cc: ClusterConfigObject | null | undefined): boolean {
+  return (
+    cc?.spec?.features?.ovsCni?.enabled === true || isRefusing(cc, CONDITION_SECONDARY_NETWORKS)
+  );
+}
+
+/** The condition stands, of whatever generation: another edit does not carry the refused one out. */
+function isRefusing(cc: ClusterConfigObject | null | undefined, type: string): boolean {
+  return !!cc?.status?.conditions?.some(
+    c => c.type === type && c.status === 'False' && c.reason === REASON_REFUSED
+  );
+}
+
+/**
+ * The spec as the cluster has it: with secondary networks on, the CNI that
+ * runs and the main bridge of the installation where the operator refuses
+ * their change. To show what runs; an edit starts from the spec itself.
+ */
+export function specAsRuns(cc: ClusterConfigObject | null | undefined): ClusterConfigSpec {
+  let spec = cc?.spec ?? {};
+  if (secondaryNetworksOn(cc)) {
+    spec = setIn(spec, ['features', 'ovsCni', 'enabled'], true);
+  }
+  const active = cc?.status?.activeCNI;
+  if (isRefusing(cc, CONDITION_CNI_SWITCH) && isCNI(active)) {
+    spec = setIn(spec, ['networking', 'cni', 'type'], active);
+  }
+  const bridge = installedWithMainBridge(cc);
+  return bridge === (spec.features?.ovsBridge?.enabled === true)
+    ? spec
+    : setIn(spec, ['features', 'ovsBridge', 'enabled'], bridge);
+}
+
+/** What the review says about these fields, from the cluster's state. */
 export function cniChangeContext(
   cc: ClusterConfigObject | null | undefined,
   caps: Capabilities
@@ -120,6 +191,7 @@ export function cniChangeContext(
     activeCNI: activeCNI(cc, caps),
     cniSwitch: canAskForSwitch(cc?.status?.cniSwitch),
     mainBridgePutBack: mainBridgeRefusal(cc)?.putBack,
+    ovsCniPutBack: secondaryNetworksRefusal(cc)?.putBack,
   };
 }
 

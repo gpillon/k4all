@@ -24,6 +24,7 @@ import { useHistory, useParams } from 'react-router-dom';
 import { KUBEVIRT_MANAGER_KEPT, useKubevirtManagerKept } from '../../api/clusterObjects';
 import { K4allData, useK4allData, usePermissions } from '../../api/hooks';
 import { forceResync } from '../../api/k4allApi';
+import { specAsRuns } from '../../model/cni';
 import {
   acceptsValues,
   buildRows,
@@ -161,7 +162,7 @@ function UpgradePath({ row }: { row: ComponentRow }) {
 function ComponentDetail({ name, data }: { name: string; data: K4allData }) {
   const rm = data.rm as ReleaseManifestObject;
   const cc = data.cc!;
-  const rows = React.useMemo(() => buildRows(rm, cc.spec ?? {}), [rm, cc]);
+  const rows = React.useMemo(() => buildRows(rm, specAsRuns(cc)), [rm, cc]);
   const row = rows.find(r => r.name === name);
   const perms = usePermissions();
   const history = useHistory();
@@ -418,7 +419,7 @@ function ComponentDetail({ name, data }: { name: string; data: K4allData }) {
         onClose={() => setManagementOpen(false)}
         rm={rm}
         row={row}
-        config={cc.spec ?? {}}
+        config={specAsRuns(cc)}
       />
       <ReviewDialog flow={flow} title={`Apply overrides of ${row.name}`} />
     </>

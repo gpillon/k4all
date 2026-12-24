@@ -3,7 +3,9 @@ import { Badge, Box, Chip, Stack, Tab, Tabs } from '@mui/material';
 import React from 'react';
 import { useHistory, useLocation } from 'react-router-dom';
 import { K4allData, useK4allData } from '../../api/hooks';
+import { useWaitingNetworkLists } from '../../api/networkApi';
 import { ChangeItem } from '../../model/changes';
+import { specAsRuns } from '../../model/cni';
 import { activeIngress } from '../../model/settings';
 import { hasErrors, Issue, validateSettings } from '../../model/validation';
 import { K4allGate, ReadOnlyNotice } from '../common/states';
@@ -39,6 +41,11 @@ export function SettingsPage() {
       <K4allGate data={data}>{data.cc && <SettingsEditor data={data} />}</K4allGate>
     </Box>
   );
+}
+
+/** The features, with the NetworkBridges: read only while the tab is open. */
+function FeaturesTab(props: Omit<React.ComponentProps<typeof FeaturesSection>, 'bridges'>) {
+  return <FeaturesSection {...props} bridges={useWaitingNetworkLists().bridges} />;
 }
 
 function SettingsEditor({ data }: { data: K4allData }) {
@@ -140,7 +147,7 @@ function SettingsEditor({ data }: { data: K4allData }) {
       </Box>
 
       {tab === 'features' && (
-        <FeaturesSection
+        <FeaturesTab
           {...sectionProps}
           components={components}
           statuses={data.rm?.status?.components}
@@ -156,7 +163,7 @@ function SettingsEditor({ data }: { data: K4allData }) {
         <NetworkingSection {...sectionProps} nodeConfigs={data.nodeConfigs} />
       )}
       {tab === 'upgrades' && <UpgradesSection {...sectionProps} />}
-      {tab === 'install' && <InstallTimeSection spec={base} />}
+      {tab === 'install' && <InstallTimeSection spec={specAsRuns(data.cc)} />}
 
       <UnsavedBar editor={editor} blocking={blocking} />
 

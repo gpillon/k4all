@@ -20,6 +20,7 @@ import { useSnackbar } from 'notistack';
 import React from 'react';
 import { K4allData, useK4allData, usePermissions } from '../../api/hooks';
 import { forceResync } from '../../api/k4allApi';
+import { specAsRuns } from '../../model/cni';
 import {
   buildRows,
   ComponentRow,
@@ -56,7 +57,7 @@ export function ComponentsPage() {
 
 function ComponentsContent({ data }: { data: K4allData }) {
   const rm = data.rm!;
-  const allRows = React.useMemo(() => buildRows(rm, data.cc?.spec ?? {}), [rm, data.cc]);
+  const allRows = React.useMemo(() => buildRows(rm, specAsRuns(data.cc)), [rm, data.cc]);
   const summary = summarize(allRows);
   const [filter, setFilter] = React.useState<Filter>('all');
   const [showRemoved, setShowRemoved] = React.useState(false);

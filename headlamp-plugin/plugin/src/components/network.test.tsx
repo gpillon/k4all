@@ -108,12 +108,13 @@ function pageData(
     nns?: NodeNetworkStateObject[];
     nmstate?: boolean;
     rm?: ReleaseManifestObject;
+    cc?: ClusterConfigObject;
   } = {}
 ): NetworkPageData {
   const served = opts.served ?? true;
   const edit = opts.edit ?? true;
   return buildPageData({
-    cc: clusterConfig(opts.cni ?? 'calico', opts.ovsCni ?? true),
+    cc: opts.cc ?? clusterConfig(opts.cni ?? 'calico', opts.ovsCni ?? true),
     rm: opts.rm ?? releaseManifestV270(),
     nodes: fx.nodes,
     nodeConfigs: fx.nodeConfigs,
@@ -1529,6 +1530,41 @@ describe('bridges', () => {
       expect(body.spec).toEqual({ uplink: { defaultRoute: true } });
     });
 
+    it('of the installation cannot be changed: no Edit, nothing to add, and the delete leaves it', () => {
+      const fx = taken();
+      // no NetworkBridge describes it
+      const none = show(
+        pageData({ ...fx, bridges: fx.bridges.filter(x => x.metadata.name !== 'ovs-bridge') }),
+        'bridges'
+      );
+      expect(screen.getByText(/made by the installation: it cannot be changed/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Edit bridge ovs-bridge' })).toBeNull();
+      expect(screen.queryByRole('button', { name: /Add the bridge/ })).toBeNull();
+      none.unmount();
+      // one made by hand is only Adopted
+      const byHand = fx.bridges.find(x => x.metadata.name === 'ovs-bridge')!;
+      byHand.status!.nodes!.forEach(n => Object.assign(n, { phase: 'Adopted', reason: 'Adopted' }));
+      show(pageData(fx), 'bridges');
+      expect(screen.getByText(/made by the installation: it cannot be changed/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Edit bridge ovs-bridge' })).toBeNull();
+      openDelete();
+      expect(screen.getByText(/there the bridge stays/)).toBeTruthy();
+      expect(screen.queryByText(/removes the bridge from/)).toBeNull();
+      expect(screen.queryByText(/loses its main address/)).toBeNull();
+    });
+
+    it('has no Edit as long as one node has the bridge of the installation', () => {
+      const fx = taken();
+      const nodes = fx.bridges.find(x => x.metadata.name === 'ovs-bridge')!.status!.nodes!;
+      Object.assign(nodes[0], { phase: 'Adopted', reason: 'Adopted' });
+      show(pageData(fx), 'bridges');
+      expect(screen.queryByRole('button', { name: 'Edit bridge ovs-bridge' })).toBeNull();
+      // the delete says both: removed where k4all made it, and where it stays
+      openDelete();
+      expect(screen.getByText(/removes the bridge from/)).toBeTruthy();
+      expect(screen.getByText(/there the bridge stays/)).toBeTruthy();
+    });
+
     it('is not offered next to a bridge that carries the main address already', () => {
       // br-mgmt has it in the lab
       show(pageData(networkLab()), 'bridges');
@@ -1536,6 +1572,13 @@ describe('bridges', () => {
         screen.queryByRole('button', { name: 'Add the bridge on the main interface' })
       ).toBeNull();
     });
+  });
+
+  it('takes secondary networks as on while the operator refuses to turn them off', () => {
+    const cc = clusterConfig('calico', false);
+    expect(pageData(networkLab(), { cc }).attachmentsAvailable).toBe(false);
+    cc.status!.conditions = [{ type: 'SecondaryNetworks', status: 'False', reason: 'Refused' }];
+    expect(pageData(networkLab(), { cc }).attachmentsAvailable).toBe(true);
   });
 
   it('does not delete a bridge that carries networks', () => {

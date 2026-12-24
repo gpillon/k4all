@@ -662,6 +662,21 @@ Nothing is cordoned. In managed mode the operator's request is
 `upgrade-target: <cluster patch>` on that Node, and the node answers
 `upgrade-done: <cluster patch>` once the components have settled.
 
+A prerelease (`v2.8.1-rc.1`) is the rehearsal of a cluster patch. No
+cluster takes one by itself: the timer and `run` with no `--to` skip it,
+`plan` does not show it, and it is never "the newest". It is synced only
+where it is asked for by name: `run --to v2.8.1-rc.1`, or a ClusterUpgrade
+whose target is that version. A cluster on a prerelease gets the release
+itself (`v2.8.1`) like any other cluster patch, and the next prerelease
+only by name. That holds while the upgrade graph still lists the
+prerelease the cluster runs: without its entry every cluster patch waits,
+also one asked for by name ("the cluster runs v2.8.1-rc.1, a release the
+upgrade graph does not list"). So a rehearsal's entry stays in its graph,
+blocked or not, until no cluster runs it. A prerelease may be built on a prerelease image
+(`v2.8.1-rc.1` on nodes of `v2.8.0-rc.2`): that is how a cluster patch is
+rehearsed before the release it follows. A cluster patch that is no
+prerelease is never built on one.
+
 ### Why a cluster patch waits
 
 A sync starts only when all of this holds. Until then it waits: nothing
@@ -675,20 +690,45 @@ Cluster:   v2.8.0; cluster patch v2.8.1 waits: node worker-2 reports v2.7.8, eve
 - **Every node runs the image release** and is Ready. One node that is
   behind, off, or has not reported yet holds cluster patches for the whole
   cluster.
-- **Nothing else large is in work.** No node is in an upgrade hop (also
-  while it only downloads its image), none is taking new node settings, no
-  bridge or network of the Network page is being rolled out or waits to be
-  confirmed, and no change of the CNI is in work.
+- **Nothing else large is in work.** No node is in an upgrade hop that has
+  started (also while it only downloads its image) or that is on HOLD, none
+  is asked for a hop by the k4all-operator, none is taking new node
+  settings, no bridge or network of the Network page is being rolled out or
+  waits to be confirmed, and no change of the CNI is in work. A hop that
+  only waits before its start (`upgrade-phase: PREFLIGHT`) holds nothing:
+  it has changed nothing, and it may itself wait for the sync node.
 - **The cluster is healthy enough.** The API server answers, and the
   k4all-operator's readiness check has nothing that blocks (Ceph not
   healthy, say).
+- **The k4all-operator applies components.** While a CNI is half removed,
+  or two CNIs are present, it leaves every component as it is
+  (ReleaseManifest `Ready` False, reason `ComponentsHeld`). A sync would
+  never end then. The wait shows the operator's own message.
 - **No sync is owed and no plan is open** on the sync node (see HOLD below).
-- **The manifest can be fetched** and passes its checks.
+- **The manifest can be fetched** and passes its checks. A redirect that
+  leaves https is not followed, and a file larger than 4 MiB is not read.
 - **The upgrade graph lists the cluster's release.** A cluster that runs a
   release the graph does not know is left alone.
 
+A bridge or network that was rolled out past a node (the node is not
+Ready, or does not report its network) waits for that node, and no timer
+ends that wait. The message names the object and the node, and the two ways
+out: bring the node back, or remove the Node object of a node that is gone
+for good.
+
+When the timer's sync waits, `status` also says when the reason was seen
+and what looks again, because the timer looks only inside its window:
+
+```text
+Waiting:   cluster patch v2.8.1, seen 2027-01-16 02:00; the timer tries again inside the window, or now: `k4all-upgrade resume`
+```
+
 An upgrade hop waits in the same way, in its PREFLIGHT, while a change of
-the CNI or a rollout of the node network is in work.
+the CNI or a rollout of the node network is in work. A rollout that passed
+by the very node of the hop does not hold that hop. A hop that syncs the
+ReleaseManifest also waits there while the k4all-operator holds the
+components: before the reboot, where nothing has started, and not after
+it, where the sync would wait 45 minutes and end in a HOLD.
 
 ### A cluster patch sync on HOLD
 
@@ -701,6 +741,17 @@ and the Node shows `upgrade-phase: HOLD`.
 sudo k4all-upgrade resume                 # try again
 sudo k4all-upgrade clear-hold --abandon   # or forget the sync
 ```
+
+When the k4all-operator asks for the cluster patch (managed mode),
+`clear-hold --abandon` also takes its request off the Node, as it does for a
+hop: the Node shows `upgrade-phase: ABANDONED`, and the sync is not started
+again until the operator asks again.
+
+In mode auto the timer does not know about the abandon: at its next pass
+inside the window it takes the same cluster patch again, and the same hop
+after an abandoned hop. To keep it away, set `mode: manual` in
+`/etc/k4all-upgrade.yaml` before the abandon, or wait for a graph that
+blocks that release.
 
 `resume` reads the upgrade graph first. When the manifest was already
 written, the cluster is on the cluster patch, and `resume` only waits for
@@ -730,7 +781,11 @@ manifest was written.
 
 A hop that pauses the k4all-operator on another node while the sync waits
 for the components is not a failure. The sync goes on waiting, and that
-time does not count toward `componentsTimeoutMinutes`.
+time does not count toward `componentsTimeoutMinutes`. This wait ends only
+when that hop does. The Node of the sync node says so in `upgrade-message`,
+and `status` shows it: `cluster patch v2.8.1 is being synced, and waits:
+the hop of node worker-2 pauses the k4all-operator, ...`. When that hop is
+on HOLD, fix it there.
 
 No sync moves the cluster's release back. `k4all-upgrade sync-manifest`, and
 the sync of a hop back into the image release after a `bootc rollback` by
@@ -759,6 +814,42 @@ If the HOLD says `the node rebooted but is still on` the old release, read
 sudo k4all-upgrade clear-hold
 sudo k4all-upgrade resume
 ```
+
+`status` also says since when, and in which phase:
+
+```text
+HOLD:      another deployment is already staged (quay.io/someone/else:1); remove it before upgrading
+Since:     2026-12-19T00:21:10 (PREFLIGHT); the agent looks again every minute while upgrade-target asks for it
+```
+
+A HOLD of PREFLIGHT is looked at again (from v2.8.0). The preflight of a
+hop refused it before anything started: nothing was downloaded, drained or
+changed. So the hop needs no `clear-hold`. Whoever owns the plan runs the
+preflight again, and the hop starts once the cause is gone:
+
+- the timer, inside the window, for its own plan;
+- the agent, every minute, while the k4all-operator's `upgrade-target`
+  still asks for that hop. When the target is gone the plan is closed, and
+  another target takes its place. A graph that cannot be fetched for a
+  while changes nothing: the plan and its HOLD stay as they are. The agent
+  also takes over a plan of the timer or of `run` that is on HOLD in
+  PREFLIGHT when an `upgrade-target` arrives, as it takes over one that
+  waits: the plan is the operator's from then on, with no entry in the
+  history for the one it replaced;
+- `sudo k4all-upgrade resume`, for a plan of `run`, and at any time for the
+  other two, under the same rules.
+
+When the cause is gone and the preflight then meets a wait (another node
+has to go first, a CNI switch is in work), the HOLD ends and the hop waits:
+the Node and `status` show what it waits for now, not the old cause. Two
+cases keep the HOLD: bootc is busy, so nothing could be checked; and a HOLD
+for the drain this node runs itself (a budget that allows no disruption, a
+pod with no controller), which the preflight checks after its waits.
+
+Every other HOLD stays until `clear-hold`: a HOLD in a later phase, where
+something was done, and a plan that no path reaches any more, which needs
+your decision. Before v2.8.0 no HOLD was looked at again: a HOLD of
+PREFLIGHT whose cause was gone still stopped the next hop.
 
 To give up the remaining hops instead, run
 `sudo k4all-upgrade clear-hold --abandon`. A HOLD after the reboot keeps
@@ -922,6 +1013,83 @@ then the workers, each one Ready again before the next.
   ```
 
 ### Hops from the command line
+
+A hop started with `sudo k4all-upgrade run` over SSH must not depend on
+that session. From v2.8.0 it does not: when the terminal goes away, the hop
+goes on, and its lines go to the journal (`journalctl -t k4all-upgrade`).
+`sudo k4all-upgrade status` from a new session shows where it is.
+
+The work of a hop before its reboot is done by the tool of the release the
+node leaves (ADR-0004). So for a hop that starts on a release before v2.8.0,
+the hop into v2.8.0 included, the old tool runs, and it dies with its
+session. There, start the hop as a unit of its own:
+
+```bash
+sudo systemd-run --unit k4all-upgrade-run --collect /usr/local/bin/k4all-upgrade run --yes
+journalctl -fu k4all-upgrade-run    # Ctrl-C ends the reading, not the hop
+```
+
+After the reboot the hop never depends on a session: `k4all-upgrade-resume`
+goes on at boot.
+
+#### A hop that was stopped in the middle
+
+A tool that is stopped (its session with an old tool, a kill, a machine out
+of memory) writes no HOLD: the hop stays in the phase it was in, and
+nothing goes on with it. From v2.8.0 `status` says so:
+
+```text
+Upgrade:   target v2.8.1, phase DRAIN
+Hop:       v2.8.0 -> v2.8.1 (patch)
+Stopped:   the upgrade is not running: no k4all-upgrade works on this hop. `sudo k4all-upgrade resume` continues it
+```
+
+It is the last line of `status`, and it says what goes on with the hop:
+
+- **Before the reboot** (the line above): `sudo k4all-upgrade resume`.
+- **In the phase REBOOT, when the reboot did not come:** the line adds
+  `it REBOOTS the node into v2.8.1. It stops the pods first and does not
+  drain again`. That is what `resume` does there, also on a node whose
+  kubelet you started again and that you uncordoned. To give the hop up
+  instead: `sudo systemctl reboot`, then
+  `sudo k4all-upgrade clear-hold --abandon`.
+  When the release the node runs cannot be read (the line `Release:` says
+  `unknown`), the line says that instead: `resume` cannot tell whether the
+  reboot came, and ends in a HOLD with that error. Fix it first.
+- **After the reboot:** `Stopped:   no k4all-upgrade works on this hop now.
+  The unit k4all-upgrade-resume goes on with it after the reboot: ...`. On
+  a healthy hop this line shows for the first moments after the boot, until
+  that unit starts: wait for it. Do not run `resume` by hand then: the unit
+  would wait for it and give up. If the unit has ended,
+  `sudo systemctl start k4all-upgrade-resume` starts it again.
+
+`sudo k4all-upgrade resume` goes on from that phase. The steps before the
+reboot are made to be run again:
+
+| The tool stopped | What is left | `resume` |
+|---|---|---|
+| in PREFLIGHT or BACKUP | Nothing changed | Runs the step again |
+| in STAGE, while it downloads | A download that was cut | Downloads the image and goes on |
+| in PRE_REBOOT | The k4all-operator is paused. On a release with a new Kubernetes, kubeadm ran or was cut | Runs the step again. A `kubeadm upgrade apply` that ended is not run twice |
+| in DRAIN | The node is cordoned, some pods are evicted | Drains again, then reboots |
+| in REBOOT, before the reboot came (about a minute, while the pods are stopped) | The kubelet is stopped, pods are stopped, the node is NotReady. The downloaded image is still there | Runs the reboot step again: it stops the pods and **reboots the node** into the new release, with no new drain and no new cordon, and the hop ends as usual. The unit `k4all-upgrade-resume`, started by hand in that state, does the same |
+| in REBOOT, and the node was then rebooted by hand | The node runs the old release, healthy. The downloaded image is gone: it was only downloaded, and only the hop's own reboot applies it | A HOLD that says so. `clear-hold && resume` downloads the image again and goes on; `clear-hold --abandon` gives the hop up |
+| after the reboot | The node runs the new release | `k4all-upgrade-resume` goes on at boot. If that one was stopped too, `resume` |
+
+The tool knows whether the reboot came from the kernel's boot id, which it
+saves with the phase REBOOT, and from the release the node runs: a node on
+the new release has rebooted.
+
+**A hop that starts on v2.7.8 or older**, the hop into v2.8.0 included,
+runs the old tool before its reboot. That tool does not know whether the
+reboot came, and says nothing when it is stopped: see
+[The session was lost during a hop](#the-session-was-lost-during-a-hop).
+One step of that way out is the new tool's. When the downloaded image was
+applied by hand and the node boots v2.8.0 or later with the old tool's
+`HOLD: the node rebooted but is still on <old release>` in its state,
+`k4all-upgrade-resume` sees at boot that the node runs the new release,
+lifts that HOLD, and goes on with the checks after the reboot.
+`sudo k4all-upgrade resume` does the same. No other HOLD is lifted.
 
 Upgrade the bootstrap node first, then the other control planes, then the
 workers, one at a time. What `k4all-upgrade` refuses, and what is up to you:
@@ -1568,7 +1736,11 @@ else from `/etc/k4all-config.yaml`, and the kube-vip version from
 plane that joins gets the cluster's HA settings in that file (`--save-ha`,
 from v2.7.7): the installer asks for them on the bootstrap node only. On a
 node that joined before, `sudo k4all-upgrade kube-vip-manifest --write
---save-ha` does the same. The
+--save-ha` does the same. On v2.7.7 and v2.7.8 this wrote nothing on a node
+installed from an ISO: it logged "its spec.cluster.ha is not as k4all writes
+it", because the installer writes that file with every key in quotes. From
+v2.8.0 it reads such a file, and a control plane whose file still says
+`ha.type: none` gets the settings at its next hop, after the reboot. The
 generator ships with `k4all-upgrade` from v2.2.4, but the release manifests
 of v2.2.4 and v2.3.0 say kube-vip `latest`: there it writes nothing and says
 so (`upgrade-message` during a hop), until v2.4.0 pins kube-vip. `--version
@@ -1604,6 +1776,44 @@ What it writes:
 kube-vip holds the API VIP and the LoadBalancer Services of class
 `kube-vip.io/kube-vip-class` (`lb_class_only`); MetalLB takes the Services
 without a class, so no address has two announcers.
+
+### The API address fixed on the bootstrap node's bridge
+
+On a cluster with kube-vip whose bootstrap node has a static address, that
+node also holds the API address as a fixed address of its bridge
+(`features.ovsBridge`). While the node is up and its API server is not (a
+restart, an upgrade, a fault), the API address answers only part of the time,
+even though the other control planes work. In one measure on v2.7.8 the API
+server of that node was stopped for 60 seconds, and the API address did not
+answer for 35 of them. After the hop to v2.8.0 this is limited to some seconds
+at each boot of that node. From k4all-operator v0.8.0 a new install does not
+get this fixed address. An upgrade does not remove it.
+
+Nodes that got their address by DHCP do not have it. To see it, on the
+bootstrap node:
+
+```bash
+nmcli -g ipv4.addresses con show ovs-bridge-if
+```
+
+Two addresses, the node's and the API address: the node has it. The policy
+`ovs-bridge-<bootstrap node>` then has the API address in its list too.
+
+To remove it, on a control plane, best before the upgrade to v2.8.0. Put in the
+name of the bootstrap node (once) and the API address (twice):
+
+```bash
+P=ovs-bridge-<bootstrap node>
+i=$(kubectl get nncp $P -o json | jq '[.spec.desiredState.interfaces|to_entries[]|select(.value.name=="ovs-bridge" and .value.type=="ovs-interface")|.key][0]')
+j=$(kubectl get nncp $P -o json | jq --arg v <API address> --argjson i "$i" '[.spec.desiredState.interfaces[$i].ipv4.address|to_entries[]|select(.value.ip==$v)|.key][0]')
+kubectl patch nncp $P --type=json -p '[{"op":"test","path":"/spec/desiredState/interfaces/'$i'/ipv4/address/'$j'/ip","value":"<API address>"},{"op":"remove","path":"/spec/desiredState/interfaces/'$i'/ipv4/address/'$j'"}]'
+```
+
+The patch first tests that the item it removes is the API address. If it is
+not, the patch fails and changes nothing. Then look with `nmcli` again: one
+address. If the bootstrap node holds the API address at that moment, the
+address is away for about a second. The change stays after a restart of the
+operator and after a reboot.
 
 ### keepalived: not supported from v2.8.0
 
