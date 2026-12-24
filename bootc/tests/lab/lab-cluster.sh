@@ -13,6 +13,8 @@
 #                                    it hopped from there (lab-cluster-upgrade.sh)
 # lab-cluster.sh ssh NAME CMD...     run CMD on a node
 # lab-cluster.sh logs OUT            save each node's logs, whatever works
+# lab-cluster.sh stop                shut the nodes down cleanly: their disks can
+#                                    be started again
 # lab-cluster.sh down                switch the nodes and the graph server off
 #
 # The nodes are nested VMs on the private bridge (lab-network.sh up, before).
@@ -25,6 +27,10 @@
 # test-iso-install.sh that keeps its VM: its pid is in NAME/pid, and NAME/up
 # appears when it can be used. "graph" is the graph server's directory. A hop
 # leaves the boot of each node before it in NAME/boot-before.
+#
+# USE_GOLDEN=true: up starts from golden disks when the lab has the right ones
+# (lab-golden.sh), and installs else. LAB_WORKLOADS=ceph-vm: each node gets a
+# second, blank disk and more memory, for lab-workloads.sh (default none).
 #
 # The published ISOs have no way to give a worker its cluster. So the join is
 # the README's, over SSH: generate_join.sh here, join_cluster.sh there.
@@ -40,7 +46,10 @@ TESTS="$(dirname "$HERE")"
 
 # Each node. The runner's own system and the cache of the nodes' disks have
 # the rest of the documented sizes.
-export MEM_MB="${NODE_MEM_MB:-12288}" SMP="${NODE_CPUS:-4}" DISK_SIZE="${NODE_DISK:-100G}"
+WORKLOADS="${LAB_WORKLOADS:-none}"
+MEM_DEFAULT=12288
+[ "$WORKLOADS" = none ] || MEM_DEFAULT=13312    # three fit in 48 GiB, just
+export MEM_MB="${NODE_MEM_MB:-$MEM_DEFAULT}" SMP="${NODE_CPUS:-4}" DISK_SIZE="${NODE_DISK:-100G}"
 JOIN_TIMEOUT="${JOIN_TIMEOUT:-600}"     # seconds, for the command on one worker
 READY_TIMEOUT="${READY_TIMEOUT:-900}"   # from the last join to all Ready
 POLL="${POLL:-10}"
@@ -64,19 +73,78 @@ fetch() { # VERSION KIND: the ISO is then CLUSTER_DIR/iso/KIND.iso
         && [ -n "$iso" ] && ln -sf "$iso" "$CLUSTER_DIR/iso/$2.iso"
 }
 
-start_install() { # NAME ISO_KIND
-    local dir="$CLUSTER_DIR/$1" tap mac ip
+start_node() { # NAME ROLE COMMAND...
+    local name=$1 role=$2 dir="$CLUSTER_DIR/$1" tap mac ip data=""; shift 2
     mkdir -p "$dir"
-    read -r tap mac ip < <("$HERE/lab-network.sh" node "$1")
+    : >"$dir/up"
+    read -r tap mac ip < <("$HERE/lab-network.sh" node "$name")
+    [ "$WORKLOADS" = none ] || data="$dir/data.qcow2"
     # A session of its own: it goes on when this script ends.
     # shellcheck disable=SC2016 # its shell expands these
-    NODE_ROLE=$2 NET_TAP=$tap NET_MAC=$mac SSH_HOST=$ip SSH_PORT=22 \
+    NODE_ROLE=$role NET_TAP=$tap NET_MAC=$mac SSH_HOST=$ip SSH_PORT=22 DATA_DISK=$data \
         GUEST_HOST_IP=$LAB_HOST_IP WORK_DIR=$dir KEEP_WORK_DIR=true KEEP_VM_RUNNING=true \
         AFTER_INSTALL='echo "$INSTALL_RESULT" >"$WORK_DIR/up"' \
-        setsid "$TESTS/test-iso-install.sh" "$CLUSTER_DIR/iso/$2.iso" \
-        >"$dir/node.log" 2>&1 </dev/null &
+        setsid "$@" >"$dir/node.log" 2>&1 </dev/null &
     echo $! >"$dir/pid"
+}
+
+start_install() { # NAME ISO_KIND
+    if [ "$WORKLOADS" != none ]; then
+        mkdir -p "$CLUSTER_DIR/$1"
+        qemu-img create -q -f qcow2 "$CLUSTER_DIR/$1/data.qcow2" "${DATA_DISK_SIZE:-30G}"
+    fi
+    start_node "$1" "$2" "$TESTS/test-iso-install.sh" "$CLUSTER_DIR/iso/$2.iso"
     say "$1: installing"
+}
+
+boots() { # NAME BOOT_ID BOOT_TIME of each node
+    local name
+    for name in $(nodes); do
+        # shellcheck disable=SC2016 # the node's shell expands it
+        on "$name" 'echo "$(hostname) $(cat /proc/sys/kernel/random/boot_id)" \
+            "$(sed -n "s/^btime //p" /proc/stat)"' || return 1
+    done
+}
+
+# The nodes run, and what the API says of them is from now.
+wait_booted() {
+    local text="" last="" dir="$CLUSTER_DIR/boot" deadline=$((SECONDS + READY_TIMEOUT))
+    mkdir -p "$dir"
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        if boots >"$dir/boots.txt" 2>/dev/null \
+                && on control "$KC get nodes -o json" >"$dir/nodes.json" 2>/dev/null \
+                && on control "$KC get pods -A -o json" >"$dir/pods.json" 2>/dev/null; then
+            text=$("$HERE/lab-golden.py" booted "$dir") && return 0
+        else
+            text="a node or the API server does not answer"
+        fi
+        [ "$text" = "$last" ] || say "$text"
+        last=$text
+        sleep "$POLL"
+    done
+    failure "the golden disks: not up within ${READY_TIMEOUT}s: $text"
+    return 1
+}
+
+from_golden() { # VERSION SIZE: exit 1 when it takes an install
+    local name start=$SECONDS
+    "$HERE/lab-golden.sh" use "$1/$2/$WORKLOADS" || return 1
+    for name in $(nodes); do start_node "$name" golden "$HERE/lab-node.sh"; done
+    if wait_installed && wait_booted; then
+        # Pods that the shutdown ended stay as Failed, and nothing settles then.
+        on control "$KC delete pods -A --field-selector status.phase=Failed" || true
+        echo "boot $((SECONDS - start))" >>"$CLUSTER_DIR/times"
+        say "$(nodes | wc -l) nodes of $1 run from golden disks after $((SECONDS - start)) s"
+        return 0
+    fi
+    # Bad disks say nothing about a release.
+    say "the golden disks do not start: a fresh install"
+    jq --arg why "they did not start: $(paste -sd ';' "$CLUSTER_DIR/failures")" \
+        '.used = false | .reason = $why' "$CLUSTER_DIR/golden.json" >"$CLUSTER_DIR/golden.json.new"
+    mv "$CLUSTER_DIR/golden.json.new" "$CLUSTER_DIR/golden.json"
+    down
+    : >"$CLUSTER_DIR/failures"
+    return 1
 }
 
 wait_installed() {
@@ -85,7 +153,7 @@ wait_installed() {
     while [ -n "$waiting" ]; do
         for name in $waiting; do
             if [ -s "$CLUSTER_DIR/$name/up" ]; then
-                if [ "$(cat "$CLUSTER_DIR/$name/up")" = 0 ]; then say "$name: installed"
+                if [ "$(cat "$CLUSTER_DIR/$name/up")" = 0 ]; then say "$name: is on"
                 else failure "$name: its checks after the install failed"; bad=1; fi
             elif ! alive "$name"; then
                 failure "$name: the install or the first boot failed"; bad=1
@@ -150,6 +218,10 @@ up() { # VERSION SIZE
     : >"$CLUSTER_DIR/times"
     : >"$CLUSTER_DIR/failures"
     tr ' ' '\n' <<<"$names" >"$CLUSTER_DIR/nodes"
+    # A node that must not join cannot come from a cluster it is in.
+    if [ "${USE_GOLDEN:-}" = true ] && [ "${LAB_FAULT:-}" != no-join ] && from_golden "$1" "$2"; then
+        return 0
+    fi
 
     start=$SECONDS
     for kind in $kinds; do fetch "$1" "$kind" & pids+=($!); done
@@ -246,6 +318,18 @@ logs() { # OUT
     done
 }
 
+stop() {
+    local name bad=0
+    # The control plane last: the others' kubelets talk to it.
+    for name in $(nodes | tac); do
+        say "$name: shutting down"
+        on "$name" sudo systemctl poweroff || true      # the connection drops
+        for _ in $(seq "${STOP_TIMEOUT:-600}"); do alive "$name" || break; sleep 1; done
+        if alive "$name"; then failure "$name: still on after ${STOP_TIMEOUT:-600}s"; bad=1; fi
+    done
+    return "$bad"
+}
+
 down() {
     local name pid
     for name in $(nodes 2>/dev/null) graph; do
@@ -260,8 +344,8 @@ down() {
 COMMAND="${1:-}"
 [ $# = 0 ] || shift
 case "$COMMAND $#" in
-    "up 2" | "serve 1" | "check 3" | "check 4" | "logs 1" | "down 0") "$COMMAND" "$@" ;;
+    "up 2" | "serve 1" | "check 3" | "check 4" | "logs 1" | "stop 0" | "down 0") "$COMMAND" "$@" ;;
     "ssh 0" | "ssh 1") echo "ssh NAME CMD..." >&2; exit 2 ;;
     ssh\ *) on "$@" ;;
-    *) sed -n '2,22p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
+    *) sed -n '2,24p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
 esac

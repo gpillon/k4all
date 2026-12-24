@@ -1,0 +1,75 @@
+# The guest of the lab's cluster (lab-workloads.sh guest): small enough for
+# software emulation inside a nested node. A drain must migrate it live. Its
+# disk "data" is on Ceph, which both nodes of a migration open at once.
+# @EVICTION@ and @RUN@: LiveMigrate and Always; LAB_FAULT=lost-vmi sets None and
+# Once, so that a drain shuts it down and nothing starts it again.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: k4all-lab-guest
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data
+  namespace: k4all-lab-guest
+spec:
+  storageClassName: ceph-rbd
+  accessModes: [ReadWriteMany]
+  volumeMode: Block
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: guest
+  namespace: k4all-lab-guest
+spec:
+  runStrategy: "@RUN@"
+  template:
+    spec:
+      evictionStrategy: "@EVICTION@"
+      terminationGracePeriodSeconds: 30
+      domain:
+        cpu:
+          cores: 1
+        memory:
+          guest: 128Mi
+        devices:
+          logSerialConsole: true        # the guest's own words: see below
+          disks:
+            - name: root
+              disk: {bus: virtio}
+            - name: data                # /dev/vdb
+              disk: {bus: virtio}
+            - name: cloudinit
+              disk: {bus: virtio}
+          interfaces:
+            - name: default
+              masquerade: {}
+      networks:
+        - name: default
+          pod: {}
+      volumes:
+        - name: root
+          containerDisk:
+            # v1.9.1
+            image: quay.io/kubevirt/cirros-container-disk-demo@sha256:ebdb8d8b9b480f6ee7664ed3fdde8428767664f507d98f94090edeff04d7ebf2
+        - name: data
+          persistentVolumeClaim:
+            claimName: data
+        - name: cloudinit
+          cloudInitNoCloud:
+            # A boot id changes at each boot and not in a migration.
+            userData: |
+              #!/bin/sh
+              while true; do
+                read -r boot </proc/sys/kernel/random/boot_id
+                read -r up rest </proc/uptime
+                disk=failed
+                echo "$up" | dd of=/dev/vdb bs=512 2>/dev/null && sync && disk=ok
+                echo "k4all-lab-guest boot=$boot up=${up%.*} disk=$disk" >/dev/ttyS0
+                sleep 10
+              done &

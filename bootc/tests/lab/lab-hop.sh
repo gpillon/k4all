@@ -11,9 +11,19 @@
 # So the candidate needs no GitHub release. OUT is as lab-install.sh leaves it,
 # with evidence/cluster next to the nodes.
 #
+# LAB_WORKLOADS=ceph-vm (lab-3node only): the cluster also has Rook/Ceph on its
+# nodes' second disks, and a guest that the drains must migrate live
+# (lab-workloads.sh). Default none.
+#
+# When the lab has golden disks of START with this size and these workloads, the
+# cluster starts from them and nothing is installed (lab-golden.sh).
+# LAB_FRESH=true installs all the same.
+#
 # LAB_FAULT, to see it red: stuck-pdb = a budget on a worker that never lets its
 # only pod go; the scenario must stop before the hop. failed-unit = a service on
 # a worker that fails at each boot; the hop must end, and a node check fail.
+# ceph-unhealthy, lost-vmi: in lab-workloads.sh; the hop must end, and its check
+# of Ceph or of the guest fail.
 #
 # Every step has its limit, and all together stay under the job's.
 set -euo pipefail
@@ -21,7 +31,12 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VERSION=${1:?} SIZE=${2:?} GRAPH=${3:?} OUT=${4:?}
 UP_TIMEOUT="${UP_TIMEOUT:-9000}" UPGRADE_TIMEOUT="${UPGRADE_TIMEOUT:-9600}"
 CHECK_TIMEOUT="${CHECK_TIMEOUT:-3600}" CLUSTER_CHECK_TIMEOUT="${CLUSTER_CHECK_TIMEOUT:-600}"
+WORKLOADS_TIMEOUT="${WORKLOADS_TIMEOUT:-3300}" GUEST_START_TIMEOUT="${GUEST_START_TIMEOUT:-900}"
+WORKLOADS_CHECK_TIMEOUT="${WORKLOADS_CHECK_TIMEOUT:-1800}"
 LOGS_TIMEOUT="${LOGS_TIMEOUT:-1800}"
+export LAB_WORKLOADS="${LAB_WORKLOADS:-none}" USE_GOLDEN=true
+[ "${LAB_FRESH:-}" != true ] || USE_GOLDEN=
+"$HERE/lab-inputs.sh" hop "$SIZE" "$LAB_WORKLOADS" "${LAB_FAULT:-none}"
 export CLUSTER_DIR="${WORK_DIR:-$OUT.work}"
 mkdir -p "$OUT" "$CLUSTER_DIR"
 SECONDS=0
@@ -62,9 +77,12 @@ UNIT
 RC=0
 if limited "$UP_TIMEOUT" cluster up "$START" "$SIZE" \
         && limited 300 cluster serve "$GRAPH" \
+        && limited "$WORKLOADS_TIMEOUT" workloads setup "$OUT" \
+        && limited "$GUEST_START_TIMEOUT" workloads guest "$OUT" \
         && break_it \
         && limited "$UPGRADE_TIMEOUT" cluster-upgrade hop "$VERSION" "$OUT"; then
     limited "$CHECK_TIMEOUT" cluster check "$VERSION" "$GRAPH" "$OUT" "$START" || RC=1
+    limited "$WORKLOADS_CHECK_TIMEOUT" workloads check "$OUT" || RC=1
     limited "$CLUSTER_CHECK_TIMEOUT" cluster-upgrade check "$VERSION" "$OUT" || RC=1
 else
     RC=1
@@ -72,6 +90,6 @@ fi
 limited "$LOGS_TIMEOUT" cluster logs "$OUT" || true
 
 "$HERE/lab-result.py" "$OUT" "$CLUSTER_DIR" --scenario hop --version "$VERSION" \
-    --size "$SIZE" --exit-code "$RC" --seconds "$SECONDS" \
+    --size "$SIZE" --workloads "$LAB_WORKLOADS" --exit-code "$RC" --seconds "$SECONDS" \
     --start "$START" --graph "$GRAPH" --path "$(jq -r '.path | join(" ")' <<<"$PLAN")"
 exit "$RC"

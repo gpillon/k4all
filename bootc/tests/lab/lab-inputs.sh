@@ -1,0 +1,21 @@
+#!/bin/bash
+# lab-inputs.sh SCENARIO SIZE WORKLOADS FAULT: do these inputs of the lab
+# workflow fit together? Exit 1 and why not: before a lab waits or works for
+# nothing.
+set -euo pipefail
+SCENARIO=${1:?} SIZE=${2:?} WORKLOADS=${3:?} FAULT=${4:?}
+no() { echo "$*" >&2; exit 1; }
+case "$WORKLOADS" in
+    none) ;;
+    ceph-vm)
+        [ "$SCENARIO" = hop ] || no "workloads are for the scenario hop"
+        # With two, Ceph has one monitor: it stops while that node reboots.
+        [ "$SIZE" = lab-3node ] || no "workloads need lab-3node: Ceph wants three nodes" ;;
+    *) no "no such workloads: $WORKLOADS" ;;
+esac
+case "$FAULT" in
+    none | no-join) ;;
+    stuck-pdb | failed-unit) [ "$SCENARIO" = hop ] || no "$FAULT is for the scenario hop" ;;
+    ceph-unhealthy | lost-vmi) [ "$WORKLOADS" = ceph-vm ] || no "$FAULT needs the workloads ceph-vm" ;;
+    *) no "no such fault: $FAULT" ;;
+esac
