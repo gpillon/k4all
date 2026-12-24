@@ -104,6 +104,8 @@ POD_IMAGES = {
 }
 # What a cordon, and a pod that is thrown out, leave in the cluster's events.
 DRAIN_EVENTS = ("NodeNotSchedulable", "Evicted", "TaintManagerEviction")
+# and what a pod says of itself, in its condition DisruptionTarget
+EVICTIONS = ("EvictionByEvictionAPI", "DeletionByTaintManager", "TerminationByKubelet")
 EVENTS_LIVE = 3600      # seconds: the API server's --event-ttl
 
 
@@ -660,11 +662,25 @@ def restarts(pod):
     return sum(c.get("restartCount") or 0 for c in (pod.get("status") or {}).get("containerStatuses") or [])
 
 
+def evicted(d, name):
+    """The pods that say they were evicted: {(namespace, name, uid): why}"""
+    found = {}
+    for pod in uc.items(d, name):
+        meta, status = pod["metadata"], pod.get("status") or {}
+        why = [c["reason"] for c in status.get("conditions") or []
+               if c.get("type") == "DisruptionTarget" and c.get("status") == "True" and c.get("reason") in EVICTIONS]
+        if status.get("reason") == "Evicted" or why:
+            found[(meta.get("namespace"), meta["name"], meta.get("uid"))] = why[0] if why else "Evicted"
+    return found
+
+
 def check_no_drain(rep, d, before, cluster, since):
-    """A sync drains nothing: no node was cordoned and no pod evicted since it
-    started, by the cluster's events; and the pods of what the cluster patch does not
-    change are the ones from before it, with the restarts they had. An eviction that
-    somebody asks the API for leaves no event: only the pod that is gone shows it."""
+    """A sync drains nothing. Red is only what a drain leaves: a node that is cordoned,
+    a cordon or an eviction in the events since the sync started, a pod that says it was
+    evicted. An eviction that somebody asks the API for leaves no event, and its pod is
+    soon gone. So a pod that the cluster patch does not change and that was replaced or
+    restarted is told, a WARN: it may do so by itself, or a new operator rolls it, and
+    lab runs must first show what is normal."""
     def alive(name):
         return {(p["metadata"].get("namespace"), p["metadata"]["name"], p["metadata"].get("uid")): p
                 for p in uc.items(d, name) if (p.get("status") or {}).get("phase") not in ("Succeeded", "Failed")
@@ -685,6 +701,11 @@ def check_no_drain(rep, d, before, cluster, since):
         if event.get("reason") in DRAIN_EVENTS and (when is None or when >= since):
             problems.append("%s of %s: %s" % (event["reason"], (event.get("involvedObject") or {}).get("name"),
                                               event.get("message")))
+    problems += ["%s is cordoned" % node["metadata"]["name"] for node in uc.items(d, "nodes.json")
+                 if (node.get("spec") or {}).get("unschedulable")]
+    earlier = evicted(d, "pods-before.json")
+    problems += ["%s was evicted: %s" % ("/".join(map(str, key[:2])), why)
+                 for key, why in sorted(evicted(d, "pods.json").items(), key=str) if key not in earlier]
     was, now = components(before), components(cluster)
     changed = {name for name in set(was) | set(now) if was.get(name) != now.get(name)}
     spaces = {(now.get(name) or was.get(name) or {}).get("namespace") for name in changed} - {None, "kube-system"}
@@ -699,23 +720,26 @@ def check_no_drain(rep, d, before, cluster, since):
             if not owners and not may:
                 notes.append("%s was replaced, and is of no component that is known here" % where)
             elif not may:
-                problems.append("%s, which the cluster patch does not change: %s was replaced" % (name, where))
+                notes.append("%s, which the cluster patch does not change: %s was replaced" % (name, where))
             continue
         again = restarts(new[key]) - restarts(pod)
         same += not again
         if again and not owners and not may:
             notes.append("%s restarted %d times, and is of no component that is known here" % (where, again))
         elif again and not may:
-            problems.append("%s, which the cluster patch does not change: %s restarted %d times" % (name, where, again))
+            notes.append("%s, which the cluster patch does not change: %s restarted %d times" % (name, where, again))
         elif again:
             replaced[name + " (restarted)"] = replaced.get(name + " (restarted)", 0) + 1
-    text = "the events show no cordon and no eviction; %d of %d pods are the same, with the same restarts; " \
-        "replaced: %s" % (
+    text = "%d of %d pods are the same, with the same restarts; replaced: %s" % (
         same, len(old), ", ".join("%s %d" % row for row in sorted(replaced.items())) or "none")
-    if notes and not problems:
+    if problems:
+        verdict(rep, "no-drain", problems + [text] + notes, "")
+        return
+    text = "the events show no cordon and no eviction; " + text
+    if notes:
         rep.warn("no-drain", "; ".join([text] + notes))
     else:
-        verdict(rep, "no-drain", problems, text)
+        verdict(rep, "no-drain", [], text)
 
 
 def check_operator(rep, d, patch, image):

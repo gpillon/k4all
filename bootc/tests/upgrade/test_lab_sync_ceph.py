@@ -280,6 +280,19 @@ def test_a_sync_that_the_blocker_does_not_hold_is_red_by_another_name(world, via
     assert not any("held, as it must be" in f for f in failures)
 
 
+@pytest.mark.parametrize("via", ["command", "operator", "timer"])
+@pytest.mark.parametrize("now", [live(NEW), {}])
+def test_a_sync_held_in_words_only_is_red(world, via, now):  # noqa: F811
+    # whoever holds it says so, and the cluster has the cluster patch's manifest, or none to read
+    write(ceph_world(world), {"operator-says": "unseen held", "answers": "blocked", "timer-says": "none blocked\n",
+                              "later.json": now})
+    ssh = world / "tests" / "vm" / "vm-ssh.sh"
+    ssh.write_text(ssh.read_text().replace('touch "$C/osd-down"', 'touch "$C/osd-down"; cp "$C/later.json" "$C/image.json"'))
+    assert ceph_sync(world, LAB_VIA=via, LAB_FAULT="hold", HOLD_WATCH="1").returncode == 1
+    [failure] = cluster.result(world)["failures"]
+    assert failure.startswith("cluster: FAIL held ") and "the cluster does not say that it runs v2.8.0" in failure
+
+
 def test_without_the_operator_s_verdict_nothing_is_asked(world):  # noqa: F811
     # Ceph never warns: the lab broke nothing
     ssh = ceph_world(world) / "tests" / "vm" / "vm-ssh.sh"

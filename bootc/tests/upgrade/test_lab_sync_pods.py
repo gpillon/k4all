@@ -50,6 +50,14 @@ def test_what_was_replaced_is_counted_by_component(tmp_path):
 OPERATOR = "ghcr.io/gpillon/k4all-operator:v0.8.0"
 
 
+def gone(status=None, reason=None):
+    found = pod("p", "example.org/odd:1")
+    found["status"].update(status or {})
+    if reason:
+        found["status"]["conditions"] = [{"type": "DisruptionTarget", "status": "True", "reason": reason}]
+    return found
+
+
 @pytest.mark.parametrize("change,text", [
     (put("events.json", events((5, "NodeNotSchedulable", "Node", "w"))), "NodeNotSchedulable of w"),
     (put("events.json", events((5, "Evicted", "Pod", "p"))), "Evicted of p"),
@@ -57,24 +65,39 @@ OPERATOR = "ghcr.io/gpillon/k4all-operator:v0.8.0"
     (put("events.json", {"items": events((5, "Pulled", "Pod", "p"))["items"] + [
         {"reason": "NodeNotSchedulable", "involvedObject": {"name": "w"}, "message": "m"}]}), "NodeNotSchedulable of w"),
     (put("events.json", events((5, "TaintManagerEviction", "Pod", "p"))), "TaintManagerEviction of p"),
+    # the kubelet leaves the pod that it evicted, the API marks the one that ends
+    (both(gone(status={"phase": "Failed", "reason": "Evicted"}), before=[]), "x/p was evicted: Evicted"),
+    (both(gone(reason="EvictionByEvictionAPI"), before=[gone()]), "x/p was evicted: EvictionByEvictionAPI"),
+    (both(gone(reason="DeletionByTaintManager"), before=[gone()]), "x/p was evicted: DeletionByTaintManager"),
+    (lambda facts: facts["nodes.json"]["items"][1].update(spec={"unschedulable": True}), "w is cordoned"),
+])
+def test_what_a_drain_would_leave_is_red(tmp_path, change, text):
+    proc = judged(tmp_path, change)
+    assert proc.returncode == 1 and results(proc)["no-drain"] == "FAIL", proc.stdout
+    assert text in lines(proc, "no-drain")[0] and "pods are the same" in lines(proc, "no-drain")[0]
+
+
+CALICO, ETCD = "quay.io/calico/node:v3.33.1", "registry.k8s.io/etcd:3.6.8-0"
+
+
+@pytest.mark.parametrize("change,text", [
     (both(pod("t", "docker.io/traefik:v3.9.0", "new", "traefik"), before=[pod("t", "docker.io/traefik:v3.9.0", "old", "traefik")]),
-     None),      # traefik's namespace is not in this manifest: see below
-    (both(pod("calico-node", "quay.io/calico/node:v3.33.1", "new"), before=[pod("calico-node", "quay.io/calico/node:v3.33.1", "old")]),
+     "traefik/t was replaced, and is of no component that is known here"),   # its namespace is not in this manifest
+    (both(pod("calico-node", CALICO, "new"), before=[pod("calico-node", CALICO, "old")]),
      "calico, which the cluster patch does not change: x/calico-node was replaced"),
     (both(before=[pod("gone", OPERATOR)]), "k4all-operator, which the cluster patch does not change: x/gone was replaced"),
     (both(pod("s", OPERATOR, restarts=3), before=[pod("s", OPERATOR, restarts=1)]),
      "k4all-operator, which the cluster patch does not change: x/s restarted 2 times"),
-    (both(pod("etcd-b", "registry.k8s.io/etcd:3.6.8-0", restarts=1, owner="Node"),
-          before=[pod("etcd-b", "registry.k8s.io/etcd:3.6.8-0", owner="Node")]),
+    (both(pod("etcd-b", ETCD, restarts=1, owner="Node"), before=[pod("etcd-b", ETCD, owner="Node")]),
      "kubernetes, which the cluster patch does not change: x/etcd-b restarted 1 times"),
 ])
-def test_what_a_drain_would_leave_is_red(tmp_path, change, text):
+def test_a_pod_that_should_have_been_left_alone_is_told_and_is_no_drain(tmp_path, change, text):
+    # a pod may restart by itself, and a new operator may roll what it runs: red
+    # once clean lab runs have shown what is normal
     proc = judged(tmp_path, change)
-    if text is None:
-        assert results(proc)["no-drain"] == "WARN" and "of no component that is known here" in proc.stdout
-        return
-    assert proc.returncode == 1 and results(proc)["no-drain"] == "FAIL", proc.stdout
-    assert text in lines(proc, "no-drain")[0]
+    assert proc.returncode == 0, proc.stdout
+    [said] = lines(proc, "no-drain")
+    assert said.startswith("WARN") and text in said and re.search(r"3 of [45] pods are the same", said), said
 
 
 @pytest.mark.parametrize("change", [
@@ -82,6 +105,8 @@ def test_what_a_drain_would_leave_is_red(tmp_path, change, text):
     both(pod("job", OPERATOR, "new", owner="Job", phase="Succeeded"), before=[pod("job", OPERATOR, "old", owner="Job")]),
     both(pod("c2", "quay.io/jetstack/cert-manager-webhook:v1.22.0", restarts=1),
          before=[pod("c2", "quay.io/jetstack/cert-manager-webhook:v1.22.0")]),
+    # evicted before the sync, as after a hop
+    both(gone(status={"phase": "Failed", "reason": "Evicted"})),
 ])
 def test_what_is_no_drain_is_not_red(tmp_path, change):
     proc = judged(tmp_path, change)
@@ -109,6 +134,7 @@ def test_a_pod_whose_image_is_not_known_is_its_namespace_s(tmp_path):
                  before=[pod("t", "docker.io/traefik:v3.9.0", "old", "traefik")])
     proc = judged(tmp_path, moved, namespaces(traefik={"namespace": "traefik"}))
     assert "traefik, which the cluster patch does not change: traefik/t was replaced" in lines(proc, "no-drain")[0]
+    assert results(proc)["no-drain"] == "WARN"
     # beside a component that changed: Rook makes the pods of others too
     proc = judged(tmp_path, moved, namespaces(traefik={"namespace": "traefik"}, cert_manager={"namespace": "traefik"}))
     assert results(proc)["no-drain"] == "PASS", proc.stdout

@@ -572,6 +572,25 @@ the `upgrade-graph.json` of the cluster patch's own release):
 gh workflow run lab.yaml -f scenario=sync -f size=lab-3node -f version=v2.8.1 -f start=v2.8.0
 ```
 
+A cluster patch can be tested before it has a GitHub release: put its manifest and a graph
+on a branch, and give the graph's raw.githubusercontent.com URL. No check looks for a
+release or an image of that name. Five conditions:
+
+- always pass `graph`: without it the job Release looks for the release's own graph, and
+  fails;
+- the manifest is the cluster patch's own, stamped with its version
+  (`bootc/upgrade/release-path.py stamp`). One that changes no component passes, and says
+  little;
+- it pins the kube-vip version of the image release (v1.3.3 for v2.8.0), or the node
+  refuses it;
+- add the entry in `clusterPatches` by hand to the published graph: `version`, `imageRelease`,
+  `manifest` (the https URL) and `manifestSha256`, of the stamped file;
+- after a new push wait 5 minutes: raw.githubusercontent.com caches, and an old file does not
+  have the new sha256.
+
+The control plane fetches the manifest from that URL itself. The lab's firewall lets it, but
+that is untested: no lab has fetched a manifest from raw.githubusercontent.com yet.
+
 The input `via` is who asks for the sync. The control plane's `k4all-upgrade` does it
 each time:
 
@@ -609,7 +628,7 @@ refused with `timer`, before a lab is used: the tool takes one only by its name.
 | `release`, `node` | every node still runs the image release |
 | `cluster-release` | the ReleaseManifest and `k4all-upgrade status` name the cluster patch |
 | `operator-release` | the ClusterUpgrade says `currentRelease` = the cluster patch and `nodeRelease` = the image release |
-| `no-drain` | since the sync started no node was cordoned and no pod evicted, by the events of the cluster; and every pod of a component that the cluster patch does not change is the same pod with the same restarts. It says how many were replaced, by component. A WARN: events older than an hour are gone; a pod of no component that is known was replaced or restarted |
+| `no-drain` | no trace of a drain since the sync started: no cordon and no eviction in the events of the cluster, no node cordoned at the end, no pod that says it was evicted. It says how many pods are unchanged, and how many were replaced, by component. A WARN, with the pod, its component and what happened: a pod of a component that the cluster patch does not change, or of none that is known, was replaced or restarted. A WARN too: the sync is over an hour old, and its first events are gone |
 | `images` | always a WARN: the images that no check compared, by name |
 | `cluster-sync` (control plane) | the tool's state: this sync is done and applied |
 | `sync-status` (each node) | no sync in progress and no HOLD |
@@ -652,9 +671,12 @@ What the checks do not see:
   [`lab-sync-checks.py`](../bootc/tests/lab/lab-sync-checks.py)). The line of any
   other component says so. The Helm values and the digests of the images are not
   compared;
-- an eviction that somebody asks the API for leaves no event: `no-drain` sees it only
-  as a pod that is gone. Beside a component that changed, in the same namespace, a
-  replaced pod is no failure: Rook, for one, makes the pods of other components;
+- an eviction that somebody asks the API for leaves no event: `no-drain` sees it mostly
+  as a pod that was replaced, which is only a WARN. A pod may restart by itself, and a new
+  operator may roll the pods of others. After three clean lab runs (a proposal) have shown
+  what is normal, a pod that the cluster patch does not change can turn it red.
+  Beside a component that changed, in the same namespace, a replaced pod is
+  not even a WARN: Rook, for one, makes the pods of other components;
 - a node installed from an ISO has the tag and the digest of one architecture,
   not the graph's index digest: there the image is known by its tag.
 
@@ -674,10 +696,15 @@ is a PASS when the sync is held for Ceph and the cluster still runs the image re
 minutes later, and `sync` is then red, as with every fault. When `held` is red the blocker
 did not hold the sync, or something else did.
 
-The operator checks for a new release every 30 minutes, and for a prerelease never by
-itself: only when `targetRelease` names it. With `command` and `timer`, `hold` therefore
-sets `targetRelease` together with `paused: true` and asks for a check: a paused operator
-reports, writes its verdict on the sync node, and asks no node.
+The fault never starts the OSD again: the cluster stays broken until the job deletes its
+VMs. So `hold` is only for a cluster that is thrown away.
+
+`via: operator` is the normal way: `targetRelease` names the cluster patch, and the operator
+checks before it asks the node. With `command` and `timer` nobody asks the operator, which
+checks for a new release every 30 minutes, and for a prerelease never by itself. There `hold`
+uses a workaround, which no user needs: it sets `targetRelease` together with
+`paused: true` and asks for a check. A paused operator reports, writes its verdict on the
+sync node, and asks no node. Both stay set.
 
 A prerelease cluster patch (v2.8.1-rc.1, the rehearsal of one) is synced only by
 its name. With `command` and `operator` the scenario names the cluster patch, so it needs no other input.
