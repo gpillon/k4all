@@ -1028,8 +1028,9 @@ def release_body(version, repository, notes_dir, is_version,
 
 
 # Jobs of vm-test.yaml, as the API names them in a run of build.yaml: the
-# calling job, then the job.
-VM_JOB_PREFIX = "vm-test / "
+# calling job, then the job. A cluster patch is tested by the job that
+# calls it as vm-sync (its one job, "sync from <image release>").
+VM_JOB_PREFIX = ("vm-test / ", "vm-sync / ")
 VM_GRAPH_JOB = "test graph"     # what the VM tests start from, not a test
 
 
@@ -1038,9 +1039,10 @@ def vm_summary(jobs):
     rows = []
     ran = passed = 0
     for job in jobs:
-        if not job["name"].startswith(VM_JOB_PREFIX):
+        prefix = [p for p in VM_JOB_PREFIX if job["name"].startswith(p)]
+        if not prefix:
             continue
-        name = job["name"][len(VM_JOB_PREFIX):]
+        name = job["name"][len(prefix[0]):]
         conclusion = job.get("conclusion") or "not finished"
         success = conclusion == "success"
         if name == VM_GRAPH_JOB:
