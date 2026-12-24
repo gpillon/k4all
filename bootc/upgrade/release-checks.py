@@ -367,7 +367,7 @@ ARCHES = ("amd64", "arm64")
 # why: a single image passes, an index needs linux/amd64. Each one's limit
 # on arm64 nodes is in the docs.
 AMD64_ONLY = {
-    # Velero's KubeVirt plugin (v0.9.1: one amd64 image). Velero loads it
+    # Velero's KubeVirt plugin (v0.10.0: one amd64 image). Velero loads it
     # only with Virtualization on; then the operator (v0.7.3 on) runs
     # Velero's server on amd64 nodes, and on a cluster with no amd64 node
     # leaves the plugin out (no VM backups there).

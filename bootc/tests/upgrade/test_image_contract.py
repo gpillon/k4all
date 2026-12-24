@@ -929,6 +929,17 @@ def test_hangar_replaces_kubevirt_manager():
         assert "kubevirt-manager" not in comp.get("dependsOn", []), name
 
 
+def test_kubevirt_and_cdi_pass_through_every_minor():
+    """KubeVirt goes one minor at a time and never back; virtctl is its tag."""
+    components = release_components()
+    for name in ("kubevirt", "cdi"):
+        comp = components[name]
+        minors = [int(version.split(".")[1]) for version in
+                  [step["version"] for step in comp["upgradePath"]] + [comp["version"]]]
+        assert minors == list(range(minors[0], minors[-1] + 1)), name
+    assert components["virtctl"]["version"] == components["kubevirt"]["version"]
+
+
 def test_metadata_service_comes_with_the_operator():
     # k4all-metadata is the operator's own component: its image is built
     # and tagged with the operator's release, so a bump of one is a bump of
