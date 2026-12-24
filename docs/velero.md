@@ -127,7 +127,14 @@ disk of a running VM. Which node agent takes a disk is chance.
 
 To go on, start the stopped VM while the restore runs, and give a volume
 that nothing uses a pod that mounts it. The restore then ends by itself, and
-you can stop the VM again. Backups are not affected, and a restore from a
+you can stop the VM again.
+
+Velero waits 30 minutes. Then the restore ends `PartiallyFailed`, without
+the data of the volumes that nothing used (`error to wait target PVC
+consumed`), and only then the volumes that waited behind them are written.
+Starting the VM after that does not help: its disk is empty and its claim
+stays Pending. Delete what that restore made and restore again; the backup
+is not harmed. Backups are not affected, and a restore from a
 `Snapshot` only backup does not wait.
 
 Do not use **Ignore delayed binding** (`restorePVC.ignoreDelayBinding`, in
