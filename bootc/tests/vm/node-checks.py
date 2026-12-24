@@ -6,7 +6,7 @@
     node-checks.py units FILE --version V < failed-units
     node-checks.py check DIR --version V [--start S] [--graph G]
                    [--graph-url URL] [--digest D] [--allow FILE]
-                   [--known-units FILE] [--gate-from-boot BOOT_ID]
+                   [--known-units FILE] [--boot-before BOOT_ID]
                    [--nodes N]
 
 settled: exit 0 once the cluster in DIR (releasemanifest.json, pods.json)
@@ -24,9 +24,10 @@ exit 1 when one fails. --start S: the node hopped from S (the hop job).
 --graph G: the test graph (the Kubernetes version of the release); its
 URL: the node's graphUrl must be it.
 --nodes N: the cluster has N nodes, no fewer and no more.
---gate-from-boot: only the AVC denials of this boot and the later ones fail
-the check (the boots of the release under test, after a hop); the others
-are printed.
+--boot-before: with --start, the boot the node ran before its first hop. Since
+then it must have booted once per hop of its history from S to V, no more: one
+more is a crash, or a reboot nobody asked for. Only the AVC denials of the
+candidate's first boot and the later ones fail the check; the others are printed.
 --allow: the AVC denials accepted; --known-units: the failed units only
 reported (WARN), each with its reason in the file. A line "before vX.Y.Z:
 REGEX" of either file applies only when --version is older than vX.Y.Z.
@@ -450,23 +451,60 @@ def parse_avc(text):
     return boots
 
 
+def hops_done(d, start, version):
+    """The releases the node went through, [start, ..., version], from its own
+    history; None when that does not go from the one to the other."""
+    state = (read_json(os.path.join(d, "status.json")) or {}).get("state") or {}
+    path = [start]
+    for hop in state.get("history") or []:
+        if hop.get("result") != "ok":
+            continue
+        if not same_version(hop.get("from"), path[-1]):
+            return None
+        path.append(hop.get("to"))
+    return path if len(path) > 1 and same_version(path[-1], version) else None
+
+
+def check_boots(rep, d, start, version, before):
+    """One boot per hop since BEFORE. Returns the candidate's first boot, or
+    "" when it cannot be told: then every boot is gated."""
+    ids = [b[1] for b in parse_avc(read(os.path.join(d, "avc.txt"), ""))]
+    # boot_id of /proc is a UUID with dashes; journalctl lists it without.
+    before = before.strip().replace("-", "").lower()
+    path = hops_done(d, start, version)
+    if path is None:
+        rep.fail("boots", "the node's history has no hops from %s to %s" % (start, version))
+        return ""
+    if before not in ids:
+        rep.fail("boots", "the boot before the hop (%s) is not in the journal"
+                 % (before or "unknown"))
+        return ""
+    since, hops = ids[ids.index(before) + 1:], len(path) - 1
+    text = "%d hop%s (%s), %d boot%s since %s: %s" % (
+        hops, "s"[:hops != 1], " -> ".join(path), len(since), "s"[:len(since) != 1],
+        before[:12], ", ".join(x[:12] for x in since) or "none")
+    if len(since) == hops:
+        rep.ok("boots", text)
+    else:
+        rep.fail("boots", text + ": a hop has one boot, no more and no less")
+    return since[hops - 1] if len(since) >= hops else ""
+
+
 def check_avc(rep, d, allow_path, gate_from, version=""):
     mode = (read(os.path.join(d, "selinux.txt"), "") or "").strip()
     if mode == "Enforcing":
         rep.ok("selinux", "Enforcing")
     else:
         rep.fail("selinux", "getenforce: %s" % (mode or "no answer"))
+    lost = read(os.path.join(d, "avc.txt.err"))
+    if lost is not None:
+        rep.fail("avc", "the audit records could not be read: %s" % "; ".join(lost.split("\n")).strip("; "))
     boots = parse_avc(read(os.path.join(d, "avc.txt"), ""))
     if not boots:
         rep.fail("avc", "no boot in avc.txt")
         return
     rules = load_allow(allow_path, version) if allow_path else []
-    # boot_id of /proc is a UUID with dashes; journalctl lists it without.
-    gate_from = gate_from.replace("-", "").lower()
-    ids = [b[1] for b in boots]
-    first_gated = ids.index(gate_from) if gate_from in ids else 0
-    if gate_from and gate_from not in ids:
-        rep.warn("avc", "boot %s is not in the journal: every boot is gated" % gate_from)
+    first_gated = [b[1] for b in boots].index(gate_from) if gate_from else 0
     for pos, (index, boot_id, count, denials) in enumerate(boots):
         gated = pos >= first_gated
         allowed = [x for x in denials if any(r.search(x) for r in rules)]
@@ -605,7 +643,9 @@ def cmd_check(args):
     check_components(rep, d, args.version)
     check_manifest(rep, d, args.version)
     check_pods(rep, d)
-    check_avc(rep, d, args.allow, args.gate_from_boot, args.version)
+    gate_from = check_boots(rep, d, args.start, args.version, args.boot_before) \
+        if args.start else ""
+    check_avc(rep, d, args.allow, gate_from, args.version)
     check_units(rep, d, args.known_units, args.version)
     check_image(rep, d, args.version, args.digest)
     check_image_prune(rep, d, args.version)
@@ -630,7 +670,7 @@ def main(argv=None):
     p.add_argument("--digest", default="")
     p.add_argument("--allow", default="")
     p.add_argument("--known-units", default="")
-    p.add_argument("--gate-from-boot", default="")
+    p.add_argument("--boot-before", default="")
     p.add_argument("--nodes", type=int, default=0)
     args = parser.parse_args(argv)
     if args.command == "units":

@@ -308,7 +308,7 @@ def test_a_hopped_node_has_read_the_graph_itself_and_has_rebooted(tmp_path, read
             ("collect.sh", "true")):
         (tmp_path / name).write_text("#!/bin/bash\n%s\n" % text)
         (tmp_path / name).chmod(0o755)
-    (tmp_path / "node-checks.py").write_text("")
+    (tmp_path / "node-checks.py").write_text("import sys; print(sys.argv)")
     (tmp_path / "graph.json").write_text("{}")
     proc = subprocess.run(
         [tmp_path / "after-install.sh"], capture_output=True, text=True, check=False, timeout=HANG,
@@ -318,6 +318,7 @@ def test_a_hopped_node_has_read_the_graph_itself_and_has_rebooted(tmp_path, read
                  EVIDENCE_DIR=str(tmp_path / "e")))
     assert proc.returncode == result, proc.stdout + proc.stderr
     assert (tmp_path / "e" / "boot-before-hop.txt").read_text() == "boot-0\n"
+    assert "'--start', 'v2.7.6'" in proc.stdout and "'--boot-before', 'boot-0'" in proc.stdout
     assert (tmp_path / "e" / "boot-candidate.txt").read_text() == boot + "\n"
 
 
@@ -473,6 +474,23 @@ def test_the_journal_in_the_evidence_has_no_join_token(tmp_path):
         journal = fh.read()
     assert "Using token: ***" in journal and "--token ***" in journal
     assert "0123456789abcdef" not in journal
+
+
+@pytest.mark.parametrize("answer,want,lost", [
+    ("echo 'audit: avc:  denied  { x }'; echo other", "## boot 0 %s audit-lines=2\naudit: avc:  denied  { x }\n", False),
+    ("echo other", "## boot 0 %s audit-lines=1\n", False),
+    ("echo 'audit: avc:  denied  { x }'; exit 255", None, True),      # the connection broke
+])
+def test_a_failed_read_of_the_denials_is_kept(tmp_path, answer, want, lost):
+    shutil.copy(os.path.join(TESTS, "vm", "collect.sh"), tmp_path)
+    fake = tmp_path / "vm-ssh.sh"
+    fake.write_text('#!/bin/bash\ncase "$*" in *list-boots*) echo " 0 %s Thu" ;; *TRANSPORT=audit*) %s ;; esac\n'
+                    % (32 * "a", answer))
+    fake.chmod(0o755)
+    subprocess.run([tmp_path / "collect.sh", tmp_path / "e"], check=True, stdout=subprocess.DEVNULL)
+    if want:
+        assert (tmp_path / "e" / "avc.txt").read_text() == want % (32 * "a")
+    assert (tmp_path / "e" / "avc.txt.err").exists() is lost
 
 
 @pytest.mark.parametrize("kind", [None, "worker"])

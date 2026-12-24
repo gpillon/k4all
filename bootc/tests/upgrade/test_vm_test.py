@@ -283,7 +283,7 @@ def evidence(tmp_path, version="v2.7.3", hop=False):
     (d / "failed-units.txt").write_text("")
     (d / "avc.txt").write_text(
         "## boot -1 %s audit-lines=120\n%s\n## boot 0 %s audit-lines=80\n%s\n"
-        % ("1" * 32, AVC_OTHER, "2" * 32, AVC_ALLOWED))
+        % ("1" * 32, AVC_OTHER if hop else AVC_ALLOWED, "2" * 32, AVC_ALLOWED))
     graph = tmp_path / "graph.json"
     graph.write_text(json.dumps({"releases": [
         {"version": version, "kubernetes": "1.36.7"}]}))
@@ -298,17 +298,86 @@ def run_check(d, graph, *extra):
                              "--graph-url", GRAPH_URL,
                              "--allow", os.path.join(VM, "avc-allow.txt"),
                              "--known-units", os.path.join(VM, "known-failed-units.txt"),
-                             "--gate-from-boot", "2" * 32, *extra])
+                             *extra])
 
 
-def test_the_gate_takes_the_boot_id_of_proc(tmp_path, capsys):
+def run_hop_check(d, graph, before="1" * 32, start="v2.7.2"):
+    return run_check(d, graph, "--start", start, "--digest", DIGEST, "--boot-before", before)
+
+
+def boots(*rows):
+    """avc.txt of these boots, (digit of the id, denials), the last one runs."""
+    return "".join("## boot %d %s audit-lines=9\n%s" % (
+        n - len(rows) + 1, digit * 32, "".join(x + "\n" for x in denials))
+        for n, (digit, denials) in enumerate(rows))
+
+
+def test_the_boot_before_the_hop_is_the_boot_id_of_proc(tmp_path, capsys):
     """/proc/sys/kernel/random/boot_id has dashes, journalctl none."""
+    d, graph = evidence(tmp_path, hop=True)
+    assert run_hop_check(d, graph, "11111111-1111-1111-1111-111111111111\n") == 0
+    assert "PASS boots              1 hop (v2.7.2 -> v2.7.3), 1 boot since %s: %s" % (
+        "1" * 12, "2" * 12) in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("rows,want", [
+    # a crash after the hop; what the candidate's first boot denied counts
+    ([("1", []), ("2", [AVC_OTHER]), ("3", [])], ["FAIL boots", "3" * 12, "FAIL avc"]),
+    ([("1", []), ("2", []), ("3", [])], ["FAIL boots", "2 boots", "3" * 12]),
+    ([("0", []), ("1", [])], ["FAIL boots", "0 boots"]),
+    # nothing to count from
+    ([("2", []), ("3", [])], ["FAIL boots", "not in the journal"]),
+])
+def test_a_hop_has_one_boot(tmp_path, capsys, rows, want):
+    d, graph = evidence(tmp_path, hop=True)
+    (d / "avc.txt").write_text(boots(*rows))
+    assert run_hop_check(d, graph) == 1
+    out = capsys.readouterr().out
+    assert [x for x in want if x not in out] == [], out
+
+
+def test_a_hop_without_the_boot_before_it_fails(tmp_path, capsys):
+    d, graph = evidence(tmp_path, hop=True)
+    assert run_hop_check(d, graph, "") == 1
+    assert "FAIL boots" in capsys.readouterr().out
+
+
+TWO_HOPS = [{"from": "v2.7.1", "to": "v2.7.2", "result": "ok"},
+            {"from": "v2.7.2", "to": "v2.7.3", "result": "replanned"},
+            {"from": "v2.7.2", "to": "v2.7.3", "result": "ok"}]
+
+
+@pytest.mark.parametrize("rows,result", [
+    # the release between is not the candidate: its denials only warn
+    ([("1", []), ("2", [AVC_OTHER]), ("3", [])], 0),
+    ([("1", []), ("2", []), ("3", [AVC_OTHER])], 1),
+    ([("1", []), ("2", [])], 1),
+    ([("1", []), ("2", []), ("3", []), ("4", [])], 1),
+])
+def test_a_path_has_one_boot_per_hop(tmp_path, capsys, rows, result):
+    d, graph = evidence(tmp_path, hop=True)
+    edit(d, "status.json", lambda s: s["state"].update(history=TWO_HOPS))
+    (d / "avc.txt").write_text(boots(*rows))
+    assert run_hop_check(d, graph, start="v2.7.1") == result, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("start,history", [
+    ("v2.7.2", []),
+    ("v2.7.0", TWO_HOPS),                   # it did not start there
+    ("v2.7.1", [TWO_HOPS[0], dict(TWO_HOPS[2], **{"from": "v2.7.0"})]),
+])
+def test_the_hops_go_from_the_start_to_the_candidate(tmp_path, capsys, start, history):
+    d, graph = evidence(tmp_path, hop=True)
+    edit(d, "status.json", lambda s: s["state"].update(history=history))
+    assert run_hop_check(d, graph, start=start) == 1
+    assert "FAIL boots" in capsys.readouterr().out
+
+
+def test_denials_that_could_not_be_read_fail(tmp_path, capsys):
     d, graph = evidence(tmp_path)
-    assert node_checks.main(["check", str(d), "--version", "v2.7.3", "--graph", str(graph),
-                             "--graph-url", GRAPH_URL,
-                             "--allow", os.path.join(VM, "avc-allow.txt"),
-                             "--gate-from-boot", "22222222-2222-2222-2222-222222222222"]) == 0, \
-        capsys.readouterr().out
+    (d / "avc.txt.err").write_text("boot 0: exit 255\n")
+    assert run_check(d, graph) == 1
+    assert "FAIL avc" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("units,result,label", [
@@ -343,8 +412,7 @@ def test_a_known_failure_fixed_in_a_release_fails_from_that_release(tmp_path, ca
     assert node_checks.main(["check", str(d), "--version", "v2.7.4", "--graph", str(graph),
                              "--graph-url", GRAPH_URL,
                              "--allow", os.path.join(VM, "avc-allow.txt"),
-                             "--known-units", os.path.join(VM, "known-failed-units.txt"),
-                             "--gate-from-boot", "2" * 32]) == 1
+                             "--known-units", os.path.join(VM, "known-failed-units.txt")]) == 1
     assert "FAIL systemd" in capsys.readouterr().out
 
 
@@ -393,8 +461,7 @@ def test_checks_pass_on_a_healthy_node(tmp_path, capsys):
 
 def test_checks_pass_after_a_hop(tmp_path, capsys):
     d, graph = evidence(tmp_path, hop=True)
-    assert run_check(d, graph, "--start", "v2.7.2", "--digest", DIGEST) == 0, \
-        capsys.readouterr().out
+    assert run_hop_check(d, graph) == 0, capsys.readouterr().out
 
 
 @pytest.mark.parametrize("count,result", [("1", 0), ("3", 1)])
@@ -406,6 +473,7 @@ def test_checks_count_the_nodes_of_the_cluster(tmp_path, capsys, count, result):
 
 def test_avc_of_a_gated_boot_fails(tmp_path, capsys):
     d, graph = evidence(tmp_path)
+    (d / "avc.txt").write_text(boots(("1", [AVC_OTHER]), ("2", [])))
     assert node_checks.main(["check", str(d), "--version", "v2.7.3", "--graph",
                              str(graph), "--allow",
                              os.path.join(VM, "avc-allow.txt")]) == 1
