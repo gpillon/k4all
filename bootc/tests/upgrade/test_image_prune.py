@@ -409,6 +409,22 @@ def test_pinned_and_local_images_stay(node):
     assert node.ids() == {i["id"] for i in keep}
 
 
+@pytest.mark.parametrize("names", [
+    # as CRI-O lists what the operator pins with a tag and a digest
+    {"repoTags": [], "repoDigests": ["docker.io/library/busybox@sha256:47e8",
+                                     "docker.io/library/busybox@sha256:ab3c"]},
+    {"repoTags": ["docker.io/library/busybox:1.37-musl"]},
+])
+@pytest.mark.parametrize("args", [["--now"], ["--always", "--days", "1"]])
+def test_the_operators_runner_image_stays_between_its_pods(node, names, args):
+    runner = dict(image("docker.io/library/busybox:1"), **names)
+    others = [image("docker.io/library/busybox-extra:1"), image("quay.io/library/busybox:1")]
+    others[1]["id"] = "id-other-registry"
+    node.set(images=[runner, OLD, NEW] + others)
+    node.run(*args)
+    assert node.ids() == {runner["id"], NEW["id"]}
+
+
 def containerfile_archives():
     """(the image as the Containerfile names it, its archive), for each image
     of its list: the names are the Containerfile's own."""
