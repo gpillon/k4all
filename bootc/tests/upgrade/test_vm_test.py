@@ -644,3 +644,86 @@ def test_image_prune_check_reads_the_pods_of_its_own_node(tmp_path):
     files = {"pods__json": json.dumps(pods), "nodes__json": json.dumps({"items": [{}, {}]})}
     assert prune_check(tmp_path, node_user__txt="system:node:n1", **files) == 0
     assert prune_check(tmp_path, node_user__txt="system:node:n2", **files) == 1
+
+
+# --- k4all-cni-switch check, from v2.8.0 (k4all#311) --------------------------
+
+CNI_CHECK = {"version": 1, "cni": ["calico"], "leftovers": [],
+             "bootID": "5b0f3a52-9d0c-4d1e-8a35-0c8f5d3a1e11", "firewalld": "off",
+             "switch": {"id": "", "from": "", "cleaned": False, "rebooted": False}}
+
+
+def cni_evidence(tmp_path, release="v2.8.0", result=CNI_CHECK, **change):
+    """A healthy node on ``release`` with what `k4all-cni-switch check`
+    printed there (collect.sh: cni-switch.txt)."""
+    d, graph = evidence(tmp_path, version=release)
+    manifest = copy.deepcopy(IMAGE_MANIFEST)
+    manifest["spec"]["osImage"]["imageTag"] = release
+    (d / "image-release.yaml").write_text(yaml.safe_dump(manifest))
+    edit(d, "clusterconfig.json",
+         lambda cc: cc.update(spec={"networking": {"cni": {"type": "calico"}}}))
+    # what the other check from v2.8.0 reads (the image prune)
+    for name, text in PRUNE.items():
+        if not name.endswith(".json"):
+            (d / name).write_text(text)
+    edit(d, "pods.json", lambda p: p["items"][0]["spec"].update(
+        nodeName="node", containers=[{"image": "quay.io/x/new:v2"}]))
+    if result is not None:
+        (d / "cni-switch.txt").write_text(
+            "K4ALL-RESULT %s\n" % json.dumps(dict(result, **change)))
+    return d, graph
+
+
+def run_check_of(d, graph, version):
+    return node_checks.main(["check", str(d), "--version", version, "--graph", str(graph),
+                             "--graph-url", GRAPH_URL,
+                             "--allow", os.path.join(VM, "avc-allow.txt"),
+                             "--known-units", os.path.join(VM, "known-failed-units.txt"),
+                             "--gate-from-boot", "2" * 32])
+
+
+@pytest.mark.parametrize("version", ["v2.8.0", "v2.8.0-rc.1", "v2.9.0"])
+def test_a_fresh_node_runs_its_cni_and_has_nothing_of_another(tmp_path, capsys, version):
+    d, graph = cni_evidence(tmp_path, release=version)
+    out = (run_check_of(d, graph, version), capsys.readouterr().out)
+    assert out[0] == 0 and "PASS cni-switch" in out[1], out[1]
+
+
+@pytest.mark.parametrize("change,word", [
+    ({"leftovers": ["/opt/cni/bin/cilium-cni"]}, "/opt/cni/bin/cilium-cni"),
+    ({"cni": ["cilium"]}, "the ClusterConfig says calico"),
+    ({"cni": ["calico", "cilium"]}, "calico and cilium"),
+    ({"cni": []}, "no CNI"),
+    ({"switch": {"id": "1a2b3c4d", "from": "calico", "cleaned": True,
+                 "rebooted": True}}, "1a2b3c4d"),
+    ({"version": 2}, "no result of version 1"),
+    ({"error": "NotRoot", "message": "must run as root"}, "NotRoot"),
+])
+def test_the_cni_switch_check_fails(tmp_path, capsys, change, word):
+    d, graph = cni_evidence(tmp_path, **change)
+    assert run_check_of(d, graph, "v2.8.0") == 1
+    out = capsys.readouterr().out
+    assert "FAIL cni-switch" in out and word in out
+
+
+def test_a_v2_8_0_node_without_the_tool_fails(tmp_path, capsys):
+    d, graph = cni_evidence(tmp_path, result=None)
+    (d / "cni-switch.txt").write_text("")
+    (d / "cni-switch.txt.err").write_text("sudo: k4all-cni-switch: command not found\nexit 1\n")
+    assert run_check_of(d, graph, "v2.8.0") == 1
+    out = capsys.readouterr().out
+    assert "FAIL cni-switch" in out and "command not found" in out
+
+
+@pytest.mark.parametrize("version", ["v2.7.8", "v2.7.3"])
+def test_older_releases_have_no_cni_switch_check(tmp_path, capsys, version):
+    """The tool is in the image from v2.8.0: a hop's start or an older
+    release under test is not asked for it."""
+    d, graph = cni_evidence(tmp_path, release=version, result=None)
+    out = (run_check_of(d, graph, version), capsys.readouterr().out)
+    assert out[0] == 0 and "cni-switch" not in out[1], out[1]
+
+
+def test_collect_saves_the_cni_switch_check():
+    with open(os.path.join(VM, "collect.sh"), encoding="utf-8") as fh:
+        assert "grab cni-switch.txt sudo k4all-cni-switch check\n" in fh.read()

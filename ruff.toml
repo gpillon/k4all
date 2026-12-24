@@ -3,7 +3,8 @@
 
 # These have no .py extension.
 extend-include = ["bootc/overlay/usr/local/bin/k4all-upgrade",
-                  "bootc/overlay/usr/local/bin/k4all-image-prune"]
+                  "bootc/overlay/usr/local/bin/k4all-image-prune",
+                  "bootc/overlay/usr/local/bin/k4all-cni-switch"]
 
 [lint]
 select = ["F"]

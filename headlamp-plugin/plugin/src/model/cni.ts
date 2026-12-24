@@ -1,0 +1,245 @@
+/*
+ * The CNI of a running cluster, as k4all-operator v0.8.0 reports it: what
+ * runs (status.activeCNI), a change it refuses (condition CNISwitch), and,
+ * on an operator that has it, the cold switch (status.cniSwitch) with its
+ * approval. And the refusal of features.ovsBridge.enabled (condition
+ * MainBridge), which has the same form.
+ */
+
+import { Capabilities } from './capabilities';
+import { ChangeContext } from './changes';
+import {
+  ClusterConfigObject,
+  CNISwitchStatus,
+  Condition,
+  CONDITION_CNI_SWITCH,
+  CONDITION_MAIN_BRIDGE,
+  Finding,
+  REASON_REFUSED,
+} from './types';
+
+/** The CNIs k4all installs. */
+export const CNI_TYPES = ['calico', 'cilium'] as const;
+
+function isCNI(value: string | undefined): value is (typeof CNI_TYPES)[number] {
+  return (CNI_TYPES as readonly string[]).includes(value ?? '');
+}
+
+/**
+ * status.activeCNI, when it is what runs. An operator before v0.8.0 copies
+ * the spec there, so it says nothing about the cluster.
+ */
+export function activeCNI(
+  cc: ClusterConfigObject | null | undefined,
+  caps: Capabilities
+): string | undefined {
+  return caps.activeCNI ? cc?.status?.activeCNI || undefined : undefined;
+}
+
+/** The CNI whose options apply: the one that runs, else the spec's. */
+export function effectiveCNI(
+  cc: ClusterConfigObject | null | undefined,
+  caps: Capabilities
+): string | undefined {
+  const active = activeCNI(cc, caps);
+  return isCNI(active) ? active : cc?.spec?.networking?.cni?.type;
+}
+
+/** status.activeCNI in words. */
+export function activeCNILabel(active: string): string {
+  switch (active) {
+    case 'none':
+      return 'none yet';
+    case 'mixed':
+      return 'parts of calico and of cilium';
+    default:
+      return active;
+  }
+}
+
+/** A condition of an older generation may be about another edit: it counts for nothing. */
+function refusedCondition(cc: ClusterConfigObject | null | undefined, type: string) {
+  const generation = cc?.metadata.generation;
+  return cc?.status?.conditions?.find(
+    (c: Condition) =>
+      c.type === type &&
+      c.status === 'False' &&
+      c.reason === REASON_REFUSED &&
+      (generation === undefined ||
+        c.observedGeneration === undefined ||
+        c.observedGeneration >= generation)
+  );
+}
+
+export interface Refusal<T> {
+  message: string;
+  /** The value of the field that ends the refusal; absent when no value does. */
+  putBack?: T;
+}
+
+/**
+ * The change of the CNI that the operator refuses; null when there is none,
+ * or when the type is what runs.
+ */
+export function cniRefusal(cc: ClusterConfigObject | null | undefined): Refusal<string> | null {
+  const c = refusedCondition(cc, CONDITION_CNI_SWITCH);
+  if (!c) {
+    return null;
+  }
+  const active = cc?.status?.activeCNI;
+  const putBack = isCNI(active) ? active : undefined;
+  if (putBack && cc?.spec?.networking?.cni?.type === putBack) {
+    return null;
+  }
+  return { message: c.message || 'k4all-operator does not change the CNI.', putBack };
+}
+
+/**
+ * The edit of features.ovsBridge.enabled that the operator refuses. The
+ * field has two values, so the one that is refused gives the other.
+ */
+export function mainBridgeRefusal(
+  cc: ClusterConfigObject | null | undefined
+): Refusal<boolean> | null {
+  const c = refusedCondition(cc, CONDITION_MAIN_BRIDGE);
+  if (!c) {
+    return null;
+  }
+  return {
+    message: c.message || 'features.ovsBridge.enabled only says what the install started with.',
+    putBack: cc?.spec?.features?.ovsBridge?.enabled !== true,
+  };
+}
+
+/** What the review says about these two fields, from the cluster's state. */
+export function cniChangeContext(
+  cc: ClusterConfigObject | null | undefined,
+  caps: Capabilities
+): ChangeContext {
+  return {
+    activeCNI: activeCNI(cc, caps),
+    cniSwitch: canAskForSwitch(cc?.status?.cniSwitch),
+    mainBridgePutBack: mainBridgeRefusal(cc)?.putBack,
+  };
+}
+
+// ---------------------------------------------------------------- The switch
+
+export type SwitchStage = 'idle' | 'refused' | 'approval' | 'work' | 'done';
+
+/**
+ * An operator that has the switch always writes the view, with the phase
+ * Idle while no switch is asked for. A phase this addon does not know counts
+ * as in work: nothing is offered.
+ */
+export function switchStage(phase: string | undefined): SwitchStage {
+  switch (phase) {
+    case undefined:
+    case '':
+    case 'Idle':
+      return 'idle';
+    case 'Refused':
+      return 'refused';
+    case 'WaitingForApproval':
+      return 'approval';
+    case 'Done':
+      return 'done';
+    default:
+      return 'work';
+  }
+}
+
+export function switchPhaseLabel(s: CNISwitchStatus): string {
+  switch (s.phase) {
+    case 'Refused':
+      return 'Refused';
+    case 'WaitingForApproval':
+      return 'Waits for your approval';
+    case 'Preparing':
+      return 'Preparing: nothing has stopped yet';
+    case 'RemovingOld':
+      return `Removing ${s.from ?? 'the old CNI'}`;
+    case 'CleaningNodes':
+      return 'Cleaning and rebooting the nodes';
+    case 'InstallingNew':
+      return `Installing ${s.to ?? 'the new CNI'}`;
+    case 'Finishing':
+      return 'Finishing';
+    case 'Done':
+      return 'Done';
+    default:
+      return s.phase || 'Unknown';
+  }
+}
+
+/** The operator has the switch (its view is there) and none is in work. */
+export function canAskForSwitch(s: CNISwitchStatus | undefined): boolean {
+  return !!s && switchStage(s.phase) !== 'work';
+}
+
+/** Before anything is removed the type alone takes the switch back. */
+export function canPutBack(s: CNISwitchStatus): boolean {
+  return (
+    isCNI(s.from) &&
+    (s.phase === 'Refused' || s.phase === 'WaitingForApproval' || s.phase === 'Preparing')
+  );
+}
+
+export function findingsOf(s: CNISwitchStatus, severity: string): Finding[] {
+  return (s.findings ?? []).filter(f => f.severity === severity);
+}
+
+/** The kinds an approval has to name: every Disrupts of the report, once each. */
+export function kindsToAccept(s: CNISwitchStatus): string[] {
+  return [...new Set(findingsOf(s, 'Disrupts').map(f => f.kind))].sort();
+}
+
+export interface SwitchApproval {
+  to: string;
+  accept: string[];
+}
+
+/** The value of the annotation cni-switch-approved; null when it is not one. */
+export function parseSwitchApproval(value: string | undefined): SwitchApproval | null {
+  if (!value) {
+    return null;
+  }
+  try {
+    const v = JSON.parse(value);
+    return typeof v?.to === 'string'
+      ? { to: v.to, accept: Array.isArray(v.accept) ? v.accept.map(String) : [] }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The approval covers the switch the report is about, and all it lists. */
+export function approvalCovers(a: SwitchApproval | null, s: CNISwitchStatus): boolean {
+  return !!a && a.to === s.to && kindsToAccept(s).every(k => a.accept.includes(k));
+}
+
+/**
+ * Why this approval cannot be written on cc, or null: the switch it was
+ * given for must still be the one asked for, and its report must list
+ * nothing the admin has not accepted.
+ */
+export function approvalProblem(cc: ClusterConfigObject, a: SwitchApproval): string | null {
+  const s = cc.status?.cniSwitch;
+  if (!s || s.to !== a.to || cc.spec?.networking?.cni?.type !== a.to) {
+    return `The cluster no longer asks for a switch to ${a.to}.`;
+  }
+  if (s.phase !== 'WaitingForApproval') {
+    return 'The switch no longer waits for an approval.';
+  }
+  if (findingsOf(s, 'Blocks').length > 0 || !approvalCovers(a, s)) {
+    return 'The report changed. Read it again before you approve.';
+  }
+  return null;
+}
+
+/** How long the switch took, in whole minutes; undefined without both times. */
+export function switchMinutes(s: CNISwitchStatus): number | undefined {
+  const ms = Date.parse(s.finishedAt ?? '') - Date.parse(s.startedAt ?? '');
+  return Number.isNaN(ms) || ms < 0 ? undefined : Math.max(1, Math.round(ms / 60000));
+}

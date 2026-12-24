@@ -1,0 +1,728 @@
+#!/usr/bin/env python3
+# K4All: the per-node step of a cold CNI switch
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The per-node step of a cold CNI switch (k4all#311).
+
+A cold switch stops the cluster, removes the old CNI from the API, then
+cleans and reboots every node, one at a time, and only then installs the
+new CNI. This is what runs on each node. The k4all-operator starts it
+there as root, on a node that may have no pod network. An admin runs it by
+hand only on a node that was away during a switch and still has the old
+CNI's files (docs/networking.md).
+
+    k4all-cni-switch check
+    k4all-cni-switch clean --from calico|cilium --id ID [--lend-bridge]
+    k4all-cni-switch reboot --id ID
+    k4all-cni-switch done --id ID
+
+Every verb prints one line, "K4ALL-RESULT " and a JSON object with
+"version": 1, and exits 0. A verb that refuses prints the same line with
+"error" (one word) and "message" (why, and what to do) and exits 1; a
+wrong command line exits 2. What it did goes to stderr.
+
+check   changes nothing. The CNIs whose configuration is in
+        /etc/cni/net.d, what a CNI that is not there left behind, this
+        boot's id, and the switch this node is in.
+clean   removes the old CNI from the node: its configuration and Multus's
+        generated copy of it, its binaries and its state, and its ports
+        and interfaces in firewalld (the tables of k4all-utils, the ones
+        k4all-cni-firewalld opens). It never touches the other CNI, the
+        OVS bridge, Multus's own files, kube-vip or CRI-O's bridge. It
+        does not reboot: interfaces, iptables rules, ipsets and BPF maps
+        go with the reboot. It writes /var/lib/k4all/cni-switch.json.
+        Safe to run again: a second run that finds nothing keeps the file
+        as it is; one that removes something asks for a new reboot.
+        It refuses while the old CNI's agent still runs on the node (the
+        CNI is removed from the cluster first), when another CNI than
+        --from is the only one there, and while k4all-upgrade is in work.
+        --lend-bridge also lends CRI-O's bridge, as a new bootstrap node
+        does: only for a cluster of one node, and only on a node that has
+        the admin kubeconfig, where the handover takes the bridge back.
+reboot  only after a clean with the same id. When the node has booted
+        since that clean it does nothing and says "rebooted": true. Else
+        systemd reboots the node 10 seconds later, so that the result can
+        be read.
+done    removes /var/lib/k4all/cni-switch.json.
+"""
+
+import argparse
+import datetime
+import fnmatch
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+RESULT_MARKER = "K4ALL-RESULT "
+RESULT_VERSION = 1
+
+STATE_FILE = "/var/lib/k4all/cni-switch.json"
+BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id"
+# k4all-upgrade's state (read only): a hop, or a cluster patch sync, in
+# work on this node.
+UPGRADE_STATE_FILE = "/var/lib/k4all/upgrade/state.json"
+UPGRADE_DONE = "DONE"
+UPGRADE_NOT_STARTED = ("IDLE", "PREFLIGHT")
+UPGRADE_SYNC = "SYNC"
+
+# The host's own tables of each CNI's firewalld ports and interfaces, and
+# lend_crio_bridge_cni: read from there, never copied here.
+UTILS = "/usr/local/bin/k4all-utils"
+CNI_NET_DIR = "/etc/cni/net.d"
+# CRI-O's example networks, which the image keeps out of /etc/cni/net.d and
+# a new bootstrap node borrows (k4all-utils). Never a cluster's CNI.
+CNI_SHARE = "/usr/local/share/k4all-cni"
+CRIO_BRIDGE_CNI = "100-crio-bridge.conflist"
+CRIO_BRIDGE_MARKER = "/var/lib/k4all/crio-bridge-lent"
+# It moves the pods off the bridge once the cluster's CNI is there. With
+# the marker it starts at every boot, and only where the admin kubeconfig is.
+HANDOVER_UNIT = "k4all-crio-bridge-handover.service"
+ADMIN_KUBECONFIG = "/etc/kubernetes/admin.conf"
+CRIO_SOCKET = "unix:///run/crio/crio.sock"
+SYS_NET = "/sys/class/net"
+
+# What each CNI k4all installs leaves on a node (k4all#311, section 6, from
+# the lab's list). "type": its plugin in a CNI configuration; "net_d": its
+# other files in /etc/cni/net.d (shell patterns); "paths": its binaries and
+# its state; "agent": the label of its pod on every node, the one that
+# writes the configuration.
+CNIS = {
+    "calico": {
+        "type": "calico",
+        "net_d": ("calico-kubeconfig",),
+        "paths": ("/opt/cni/bin/calico", "/opt/cni/bin/calico-ipam",
+                  "/var/lib/calico", "/var/log/calico"),
+        "agent": "k8s-app=calico-node",
+    },
+    "cilium": {
+        "type": "cilium-cni",
+        # With cni-exclusive Cilium renames every other configuration.
+        "net_d": ("*.cilium_bak",),
+        "paths": ("/opt/cni/bin/cilium-cni", "/var/opt/k4all/bin/cilium"),
+        "agent": "k8s-app=cilium",
+    },
+}
+# CNIs that `check` names and that this tool never cleans.
+OTHER_CNI_TYPES = {"flannel": "flannel"}
+# Multus writes its configuration from the cluster's CNI when its pod
+# starts, and does not look again: a copy that names the old CNI goes, so
+# that Multus writes it again from the new one. multus.d is Multus's own.
+MULTUS_GENERATED = "00-multus.conf*"
+MULTUS_TYPES = ("multus", "multus-shim")
+# The kernel's own devices: there whenever their module is loaded, and
+# never deleted. In Calico's table because Calico uses the IP in IP one.
+KERNEL_DEVICES = ("tunl0",)
+
+REBOOT_UNIT = "k4all-cni-switch-reboot"
+REBOOT_DELAY_SECONDS = 10
+
+TABLES_SCRIPT = (
+    'source "$1" || exit 1; '
+    'cni_firewalld_ports "$2" || exit 1; echo ==; '
+    'cni_firewalld_interfaces "$2" || exit 1')
+LEND_SCRIPT = 'source "$1" || exit 1; lend_crio_bridge_cni'
+
+
+class Refusal(Exception):
+    """The verb does not do its work: a result with "error", not a
+    traceback. ``reason`` is one word, for programs; ``message`` says why
+    and what to do."""
+
+    def __init__(self, reason, message, exit_code=1):
+        super().__init__(message)
+        self.reason = reason
+        self.message = message
+        self.exit_code = exit_code
+
+
+class Host:
+    """Everything that touches the machine goes through this class, so the
+    tests can replace it."""
+
+    def __init__(self, root="/"):
+        self.root = root
+
+    # --- files -----------------------------------------------------------
+    def path(self, p):
+        if self.root in ("", "/"):
+            return p
+        return os.path.join(self.root, p.lstrip("/"))
+
+    def exists(self, p):
+        """True also for a link that points nowhere."""
+        return os.path.lexists(self.path(p))
+
+    def read(self, p):
+        with open(self.path(p), encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+
+    def listdir(self, p):
+        try:
+            return sorted(os.listdir(self.path(p)))
+        except OSError:
+            return []
+
+    def is_dir(self, p):
+        full = self.path(p)
+        return os.path.isdir(full) and not os.path.islink(full)
+
+    def write(self, p, text, mode=0o644):
+        """Write a file atomically: a temporary file, fsync, rename, fsync
+        of the directory."""
+        full = self.path(p)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        tmp = full + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, full)
+        dirfd = os.open(os.path.dirname(full), os.O_RDONLY)
+        try:
+            os.fsync(dirfd)
+        finally:
+            os.close(dirfd)
+
+    def remove(self, p):
+        """Remove a file, a link (never what it points to) or a directory
+        with what it holds."""
+        full = self.path(p)
+        if os.path.isdir(full) and not os.path.islink(full):
+            shutil.rmtree(full)
+        else:
+            os.remove(full)
+
+    # --- processes -------------------------------------------------------
+    def run(self, argv, env=None, timeout=120):
+        """Run a command. One that cannot start or does not end is a failed
+        command (rc 127, 124), never an exception."""
+        full_env = dict(os.environ, **env) if env else None
+        try:
+            return subprocess.run(argv, capture_output=True, text=True,
+                                  timeout=timeout, env=full_env, check=False)
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(
+                argv, 124, stdout="", stderr="timed out after %s s" % timeout)
+        except OSError as exc:
+            return subprocess.CompletedProcess(argv, 127, stdout="",
+                                               stderr=str(exc))
+
+    def euid(self):
+        return os.geteuid()
+
+    def utcnow(self):
+        return datetime.datetime.now(datetime.timezone.utc)
+
+    def log(self, text):
+        print("k4all-cni-switch: %s" % text, file=sys.stderr, flush=True)
+
+
+def said(proc):
+    """What a failed command said, on one line."""
+    text = " ".join((proc.stderr or proc.stdout or "").split())
+    return text[-300:] or "exit %d" % proc.returncode
+
+
+# =========================================================================
+# The node: its boot, the switch it is in, k4all-upgrade
+# =========================================================================
+def boot_id(host):
+    """This boot's id, as the kubelet reports it in the Node's
+    status.nodeInfo.bootID."""
+    try:
+        return host.read(BOOT_ID_FILE).strip()
+    except OSError:
+        return ""
+
+
+def load_state(host):
+    """What `clean` wrote on this node, None without it. A file that
+    cannot be read counts as none: `clean` writes it again."""
+    if not host.exists(STATE_FILE):
+        return None
+    try:
+        state = json.loads(host.read(STATE_FILE))
+    except (OSError, ValueError) as exc:
+        host.log("%s cannot be read (%s): taken as no clean" % (STATE_FILE, exc))
+        return None
+    if not isinstance(state, dict) or not state.get("id"):
+        host.log("%s names no switch: taken as no clean" % STATE_FILE)
+        return None
+    return state
+
+
+def rebooted_since(host, state):
+    """The node booted after the clean of ``state``."""
+    now = boot_id(host)
+    return bool(now and state.get("bootID") and state["bootID"] != now)
+
+
+def upgrade_in_work(host):
+    """Why this node is not to be cleaned or rebooted now, as
+    k4all-upgrade's state file says it, "" when nothing is in work: a hop
+    that started and is not done (also one on hold), or a cluster patch
+    sync that is being applied. A hop that has not started (IDLE between
+    two hops, or PREFLIGHT without a hold: nothing on the node changed for
+    it yet) does not count: it waits for the CNI switch itself, and the
+    two would wait for each other."""
+    if not host.exists(UPGRADE_STATE_FILE):
+        return ""
+    try:
+        state = json.loads(host.read(UPGRADE_STATE_FILE))
+        if not isinstance(state, dict):
+            raise ValueError("not an object")
+    except (OSError, ValueError) as exc:
+        return ("%s cannot be read (%s): cannot tell whether an upgrade is "
+                "in work on this node" % (UPGRADE_STATE_FILE, exc))
+    phase = state.get("phase")
+    active = phase not in (None, UPGRADE_DONE) \
+        and bool(state.get("hop") or state.get("pending"))
+    parked = not state.get("hold") and phase in UPGRADE_NOT_STARTED
+    if active and not parked:
+        hop = state.get("hop") or {}
+        return ("a hop of k4all-upgrade is in work on this node (to %s, %s): "
+                "let it end, see `k4all-upgrade status`"
+                % (hop.get("to") or state.get("target") or "?",
+                   "on hold" if state.get("hold") else "phase %s" % phase))
+    sync = state.get("clusterSync")
+    if isinstance(sync, dict) and sync.get("release") \
+            and sync.get("phase") == UPGRADE_SYNC:
+        return ("a cluster patch sync of k4all-upgrade is in work on this node "
+                "(%s): let it end, see `k4all-upgrade status`" % sync["release"])
+    return ""
+
+
+# =========================================================================
+# What a CNI has on the node
+# =========================================================================
+def has_type(text, plugin_type):
+    """A CNI configuration names this plugin (as running_cnis of
+    k4all-utils reads it)."""
+    return re.search(r'"type"\s*:\s*"%s"' % re.escape(plugin_type), text) is not None
+
+
+def is_multus_config(name, text):
+    """Multus's own configuration (is_multus_cni_config of k4all-utils):
+    not a network, it hands each pod to the network it delegates to."""
+    if name in ("00-multus.conf", "00-multus.conflist"):
+        return True
+    try:
+        conf = json.loads(text)
+        first = (conf.get("plugins") or [conf])[0]
+        return first.get("type") in MULTUS_TYPES
+    except (ValueError, AttributeError, IndexError, TypeError):
+        return False
+
+
+def cni_configs(host):
+    """{cni: [file names]}: the configurations in /etc/cni/net.d of each CNI
+    this tool knows. Multus's copy and CRI-O's lent networks do not count."""
+    found = {}
+    types = dict({name: spec["type"] for name, spec in CNIS.items()},
+                 **OTHER_CNI_TYPES)
+    for name in host.listdir(CNI_NET_DIR):
+        if not name.endswith((".conf", ".conflist")):
+            continue
+        if host.exists(os.path.join(CNI_SHARE, name)):
+            continue
+        try:
+            text = host.read(os.path.join(CNI_NET_DIR, name))
+        except OSError:
+            continue
+        if is_multus_config(name, text):
+            continue
+        for cni, plugin_type in types.items():
+            if has_type(text, plugin_type):
+                found.setdefault(cni, []).append(name)
+    return found
+
+
+def found_cnis(configs):
+    return [cni for cni in list(CNIS) + list(OTHER_CNI_TYPES) if cni in configs]
+
+
+def cni_files(host, cni, configs):
+    """The paths ``cni`` has on this node, the ones `clean` removes: its
+    configurations, Multus's generated copy that names it, its other files
+    in /etc/cni/net.d, its binaries and its state."""
+    spec = CNIS[cni]
+    names = list(configs.get(cni, []))
+    for name in host.listdir(CNI_NET_DIR):
+        if name in names or host.is_dir(os.path.join(CNI_NET_DIR, name)):
+            continue
+        if any(fnmatch.fnmatchcase(name, pattern) for pattern in spec["net_d"]):
+            names.append(name)
+        elif fnmatch.fnmatchcase(name, MULTUS_GENERATED):
+            try:
+                if has_type(host.read(os.path.join(CNI_NET_DIR, name)), spec["type"]):
+                    names.append(name)
+            except OSError:
+                pass
+    paths = [os.path.join(CNI_NET_DIR, name) for name in sorted(names)]
+    return paths + [p for p in spec["paths"] if host.exists(p)]
+
+
+def agent_running(host, cni):
+    """True when the CNI's pod runs on this node, as CRI-O says. Refuses
+    when CRI-O does not answer: then nobody can tell."""
+    proc = host.run(["crictl", "--runtime-endpoint", CRIO_SOCKET, "--timeout=30s",
+                     "pods", "--state", "ready", "--label", CNIS[cni]["agent"],
+                     "-q"], timeout=60)
+    if proc.returncode != 0:
+        raise Refusal("PodsUnknown",
+                      "cannot list this node's pods (crictl pods: %s): cannot "
+                      "tell whether %s still runs here. Check CRI-O "
+                      "(systemctl status crio), then run it again"
+                      % (said(proc), cni))
+    return bool(proc.stdout.split())
+
+
+# =========================================================================
+# firewalld
+# =========================================================================
+def firewalld_active(host):
+    """firewalld runs. Off, masked or not installed: nothing to close."""
+    return host.run(["systemctl", "is-active", "--quiet",
+                     "firewalld"]).returncode == 0
+
+
+def firewalld_tables(host, cni):
+    """(ports, interfaces) of ``cni`` in firewalld's syntax, from
+    k4all-utils: the tables k4all-cni-firewalld opens."""
+    proc = host.run(["bash", "-c", TABLES_SCRIPT, "bash", host.path(UTILS), cni])
+    ports, sep, interfaces = proc.stdout.partition("==")
+    if proc.returncode != 0 or not sep:
+        raise Refusal("Failed", "cannot read the firewalld ports and interfaces "
+                      "of %s from %s: %s" % (cni, UTILS, said(proc)))
+    return ports.split(), interfaces.split()
+
+
+def firewall_cmd(host, args):
+    proc = host.run(["firewall-cmd"] + args)
+    if proc.returncode != 0:
+        raise Refusal("Failed", "firewall-cmd %s failed: %s. Nothing else was "
+                      "changed after it; run it again once firewalld answers"
+                      % (" ".join(args), said(proc)))
+    return proc.stdout
+
+
+def firewalld_open(host, ports, interfaces):
+    """[(store options, kind, value)]: which of these ports and interfaces
+    are in firewalld's default zone, where k4all-cni-firewalld puts them, in
+    the permanent configuration and in the running firewall. Read from
+    firewalld's lists: a port that is only inside a range an admin opened is
+    not k4all's entry, and stays."""
+    zone = firewall_cmd(host, ["--get-default-zone"]).strip()
+    entries = []
+    for store in (["--permanent"], []):
+        where = store + ["--zone=" + zone]
+        listed = firewall_cmd(host, where + ["--list-ports"]).split()
+        entries += [(where, "port", port) for port in ports if port in listed]
+        listed = firewall_cmd(host, where + ["--list-interfaces"]).split()
+        entries += [(where, "interface", iface)
+                    for iface in interfaces if iface in listed]
+    return entries
+
+
+def firewalld_names(entries):
+    """The entries as `check` and `clean` name them, each once."""
+    names = []
+    for _, kind, value in entries:
+        name = "firewalld-%s:%s" % (kind, value)
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def cni_tables(host, cni, keep_for):
+    """(ports, interfaces) of ``cni`` without what a CNI of ``keep_for``
+    (one that is on the node and stays) also needs."""
+    ports, interfaces = firewalld_tables(host, cni)
+    for other in keep_for:
+        other_ports, other_interfaces = firewalld_tables(host, other)
+        ports = [p for p in ports if p not in other_ports]
+        interfaces = [i for i in interfaces if i not in other_interfaces]
+    return ports, interfaces
+
+
+def close_firewalld(host, ports, interfaces):
+    """Close these ports and take these interfaces out of the default zone,
+    in the permanent configuration and in the running firewall, without a
+    reload. Returns what it closed."""
+    entries = firewalld_open(host, ports, interfaces)
+    for options, kind, value in entries:
+        firewall_cmd(host, options + ["--remove-%s=%s" % (kind, value)])
+        host.log("firewalld: %s %s closed%s"
+                 % (kind, value, " (permanent)" if "--permanent" in options else ""))
+    return firewalld_names(entries)
+
+
+def left_interfaces(host, interfaces):
+    """The devices on this node that match a CNI's interface table (a final
+    + matches any suffix). The reboot removes them."""
+    found = []
+    for name in host.listdir(SYS_NET):
+        if name in KERNEL_DEVICES:
+            continue
+        for pattern in interfaces:
+            if name == pattern or (pattern.endswith("+")
+                                   and name.startswith(pattern[:-1])):
+                found.append("interface:" + name)
+                break
+    return found
+
+
+# =========================================================================
+# The verbs
+# =========================================================================
+def checked_id(args):
+    value = args.id or ""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", value):
+        raise Refusal("BadID", "--id is missing or is not an id (letters, "
+                      "digits, . _ -; 64 at most): give the id of the switch")
+    return value
+
+
+def cmd_check(host, args):
+    configs = cni_configs(host)
+    found = found_cnis(configs)
+    firewalld = firewalld_active(host)
+    leftovers = []
+    for cni in CNIS:
+        if cni in found:
+            continue
+        leftovers += cni_files(host, cni, configs)
+        ports, interfaces = cni_tables(host, cni, found)
+        leftovers += left_interfaces(host, interfaces)
+        if firewalld:
+            leftovers += firewalld_names(firewalld_open(host, ports, interfaces))
+    state = load_state(host)
+    return {
+        "cni": found,
+        "leftovers": leftovers,
+        "bootID": boot_id(host),
+        "firewalld": "on" if firewalld else "off",
+        "switch": {
+            "id": state["id"] if state else "",
+            "from": state.get("from", "") if state else "",
+            "cleaned": bool(state),
+            "rebooted": bool(state) and rebooted_since(host, state),
+        },
+    }
+
+
+def cmd_clean(host, args):
+    cni = args.cni_from
+    if cni not in CNIS:
+        raise Refusal("Usage", "clean needs --from %s" % "|".join(CNIS), 2)
+    switch_id = checked_id(args)
+    busy = upgrade_in_work(host)
+    if busy:
+        raise Refusal("UpgradeInWork", busy)
+    state = load_state(host)
+    if state and state["id"] == switch_id and state.get("from") != cni:
+        raise Refusal("WrongID", "the switch %s on this node is the one from %s, "
+                      "not from %s (%s)"
+                      % (switch_id, state.get("from"), cni, STATE_FILE))
+    again = bool(state) and state["id"] == switch_id
+    configs = cni_configs(host)
+    found = found_cnis(configs)
+    if found and cni not in found and not again:
+        # Not for a clean that is run again: by then the new CNI may be
+        # there, and the run only finds nothing to remove.
+        raise Refusal("WrongCNI", "this node has the CNI configuration of %s, "
+                      "not of %s (%s): nothing was removed. --from is the CNI "
+                      "the cluster leaves" % (" and ".join(found), cni, CNI_NET_DIR))
+    if agent_running(host, cni):
+        raise Refusal("CNIRunning", "%s still runs on this node (a pod with the "
+                      "label %s): nothing was removed. Remove the CNI from the "
+                      "cluster first; its pod would write its configuration "
+                      "again" % (cni, CNIS[cni]["agent"]))
+    if args.lend_bridge and not host.exists(ADMIN_KUBECONFIG):
+        raise Refusal("BridgeRefused", "--lend-bridge is for a node with the "
+                      "admin kubeconfig (%s): only there "
+                      "k4all-crio-bridge-handover.service takes CRI-O's bridge "
+                      "back. Nothing was removed" % ADMIN_KUBECONFIG)
+    firewalld = firewalld_active(host)
+    if firewalld:
+        # before anything is removed: a host without the tables stops here
+        ports, interfaces = cni_tables(host, cni, [c for c in found if c != cni])
+
+    removed = []
+    for path in cni_files(host, cni, configs):
+        host.remove(path)
+        host.log("removed %s" % path)
+        removed.append(path)
+    if firewalld:
+        removed += close_firewalld(host, ports, interfaces)
+    result = {"id": switch_id, "from": cni, "cleaned": True, "removed": removed,
+              "firewalld": "closed" if firewalld else "off"}
+    if args.lend_bridge:
+        result["bridge"] = lend_bridge(host)
+
+    if not again or removed:
+        # A run that removed something, also a second one: what the old CNI
+        # set up in the kernel since may be there, so the node reboots
+        # after this clean.
+        state = {"id": switch_id, "from": cni, "bootID": boot_id(host),
+                 "cleanedAt": host.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")}
+        host.write(STATE_FILE, json.dumps(state, indent=2, sort_keys=True) + "\n")
+    result["bootID"] = state.get("bootID", "")
+    result["rebooted"] = rebooted_since(host, state)
+    return result
+
+
+def lend_bridge(host):
+    """Lend CRI-O's bridge as a new bootstrap node does (lend_crio_bridge_cni
+    of k4all-utils: the config and the marker of the handover), and start
+    the handover, which waits for the new CNI; a reboot starts it again.
+    "lent", or "kept" when a CNI's configuration is there and the bridge is
+    not needed."""
+    env = {"CNI_NET_DIR": host.path(CNI_NET_DIR),
+           "K4ALL_CNI_SHARE": host.path(CNI_SHARE),
+           "K4ALL_CNI_MARKER": host.path(CRIO_BRIDGE_MARKER)}
+    proc = host.run(["bash", "-c", LEND_SCRIPT, "bash", host.path(UTILS)], env=env)
+    if proc.returncode != 0:
+        raise Refusal("Failed", "cannot lend CRI-O's bridge "
+                      "(lend_crio_bridge_cni of %s): %s" % (UTILS, said(proc)))
+    if not (host.exists(os.path.join(CNI_NET_DIR, CRIO_BRIDGE_CNI))
+            and host.exists(CRIO_BRIDGE_MARKER)):
+        return "kept"
+    host.log("lent CRI-O's bridge (%s)" % CRIO_BRIDGE_CNI)
+    proc = host.run(["systemctl", "start", "--no-block", HANDOVER_UNIT])
+    if proc.returncode != 0:
+        raise Refusal("Failed", "CRI-O's bridge is lent, and %s cannot be "
+                      "started (%s): nothing would take the bridge back. Run "
+                      "it again" % (HANDOVER_UNIT, said(proc)))
+    return "lent"
+
+
+def cleaned_state(host, switch_id, verb):
+    """The state of the clean with this id, or the refusal."""
+    state = load_state(host)
+    if not state:
+        raise Refusal("NotCleaned", "no clean was done on this node (%s is not "
+                      "there): %s only follows `clean --id %s`"
+                      % (STATE_FILE, verb, switch_id))
+    if state["id"] != switch_id:
+        raise Refusal("WrongID", "this node was cleaned for the switch %s, not "
+                      "%s (%s): nothing was done" % (state["id"], switch_id,
+                                                     STATE_FILE))
+    return state
+
+
+def cmd_reboot(host, args):
+    switch_id = checked_id(args)
+    state = cleaned_state(host, switch_id, "reboot")
+    result = {"id": switch_id, "rebooting": False, "rebooted": True,
+              "bootID": boot_id(host)}
+    if rebooted_since(host, state):
+        host.log("the node booted since the clean: nothing to do")
+        return result
+    busy = upgrade_in_work(host)
+    if busy:
+        raise Refusal("UpgradeInWork", busy)
+    result.update({"rebooting": True, "rebooted": False})
+    if host.run(["systemctl", "is-active", "--quiet",
+                 REBOOT_UNIT + ".timer"]).returncode == 0:
+        host.log("the reboot is already asked for")
+        return result
+    proc = host.run(["systemd-run", "--collect", "--quiet",
+                     "--unit", REBOOT_UNIT,
+                     "--description", "K4All - reboot of a CNI switch (%s)" % switch_id,
+                     "--on-active=%d" % REBOOT_DELAY_SECONDS,
+                     "--timer-property=AccuracySec=100ms",
+                     "systemctl", "reboot"])
+    if proc.returncode != 0:
+        raise Refusal("Failed", "cannot ask systemd for the reboot "
+                      "(systemd-run: %s)" % said(proc))
+    host.log("the node reboots in %d s" % REBOOT_DELAY_SECONDS)
+    return result
+
+
+def cmd_done(host, args):
+    switch_id = checked_id(args)
+    if host.exists(STATE_FILE):
+        state = load_state(host)
+        if state and state["id"] != switch_id:
+            raise Refusal("WrongID", "this node was cleaned for the switch %s, "
+                          "not %s (%s): the file stays"
+                          % (state["id"], switch_id, STATE_FILE))
+        host.remove(STATE_FILE)
+        host.log("removed %s" % STATE_FILE)
+    return {"id": switch_id, "done": True}
+
+
+# =========================================================================
+# CLI
+# =========================================================================
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise Refusal("Usage", "%s (see k4all-cni-switch --help)" % message, 2)
+
+
+def build_parser():
+    parser = Parser(
+        prog="k4all-cni-switch",
+        description="The per-node step of a cold CNI switch. The "
+        "k4all-operator runs it; see docs/networking.md for when to run it "
+        "by hand.")
+    parser.add_argument("--root", default="/", help=argparse.SUPPRESS)
+    sub = parser.add_subparsers(dest="command", required=True,
+                                parser_class=Parser)
+    sub.add_parser("check", help="say which CNI is on this node and what "
+                   "another one left behind; changes nothing")
+    p = sub.add_parser("clean", help="remove the old CNI from this node "
+                       "(no reboot)")
+    p.add_argument("--from", dest="cni_from", metavar="|".join(CNIS),
+                   help="the CNI the cluster leaves")
+    p.add_argument("--id", help="the id of the switch")
+    p.add_argument("--lend-bridge", action="store_true",
+                   help="also lend CRI-O's bridge until the new CNI is there "
+                   "(a cluster of one node, on a node with the admin kubeconfig)")
+    p = sub.add_parser("reboot", help="reboot the node once after its clean")
+    p.add_argument("--id", help="the id of the switch")
+    p = sub.add_parser("done", help="forget the switch on this node")
+    p.add_argument("--id", help="the id of the switch")
+    return parser
+
+
+def print_result(result):
+    body = {"version": RESULT_VERSION}
+    body.update(result)
+    print(RESULT_MARKER + json.dumps(body, separators=(",", ":")), flush=True)
+
+
+def main(argv=None, host=None):
+    switch_id = ""
+    try:
+        args = build_parser().parse_args(argv)
+        host = host or Host(args.root)
+        switch_id = getattr(args, "id", None) or ""
+        if host.euid() != 0:
+            raise Refusal("NotRoot", "k4all-cni-switch must run as root "
+                          "(sudo k4all-cni-switch %s)" % args.command)
+        handlers = {"check": cmd_check, "clean": cmd_clean,
+                    "reboot": cmd_reboot, "done": cmd_done}
+        print_result(handlers[args.command](host, args))
+        return 0
+    except Refusal as refusal:
+        result = {"error": refusal.reason, "message": refusal.message}
+        exit_code = refusal.exit_code
+    except Exception as exc:  # pylint: disable=broad-except
+        # Never a traceback: whoever runs this reads one line.
+        result = {"error": "Failed",
+                  "message": "%s: %s" % (type(exc).__name__, exc)}
+        exit_code = 1
+    if switch_id:
+        result["id"] = switch_id
+    print("k4all-cni-switch: %s" % result["message"], file=sys.stderr, flush=True)
+    print_result(result)
+    return exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -20,6 +20,7 @@ import {
   CircularProgress,
   Grid,
   Stack,
+  Tooltip,
   Typography,
 } from '@mui/material';
 import React from 'react';
@@ -48,7 +49,9 @@ import {
   drainBehaviour,
   estimate,
   findUpgradeCondition,
+  isClusterOnly,
   PLAN_FAILURE,
+  releasePlan,
   upgradeOrder,
   UpgradeView,
   upgradeView,
@@ -194,6 +197,18 @@ export const BLOCKED_TITLE: Record<string, string> = {
   CephNotHealthy: 'Ceph is not healthy: no node is drained',
 };
 
+/** What a Blocked condition says at the cluster step, where no node drains. */
+function clusterStepBlockedTitle(release: string, reason: string | undefined): string {
+  switch (reason) {
+    case 'RestoreFailed':
+      return BLOCKED_TITLE.RestoreFailed;
+    case 'WaitingForApproval':
+      return `The cluster patch ${release} waits for your answer`;
+    default:
+      return `The cluster patch ${release} waits`;
+  }
+}
+
 function StageBanner(props: {
   cu: ClusterUpgradeObject;
   view: UpgradeView;
@@ -211,7 +226,9 @@ function StageBanner(props: {
           icon={<Icon icon="mdi:hand-back-left-outline" />}
         >
           <AlertTitle>
-            {BLOCKED_TITLE[blocked.reason ?? ''] ?? `Blocked: ${blocked.reason ?? 'waiting'}`}
+            {view.clusterStep
+              ? clusterStepBlockedTitle(view.clusterStep, blocked.reason)
+              : BLOCKED_TITLE[blocked.reason ?? ''] ?? `Blocked: ${blocked.reason ?? 'waiting'}`}
           </AlertTitle>
           {blocked.message}
         </Alert>
@@ -271,13 +288,17 @@ function StageBanner(props: {
           }
         >
           <AlertTitle>Paused</AlertTitle>
-          No node starts its hop until you resume.
+          {view.clusterStep
+            ? 'The cluster patch does not start until you resume.'
+            : 'No node starts its hop until you resume.'}
         </Alert>
       )}
       {view.stage === 'succeeded' && (
         <Alert severity="success">
           <AlertTitle>Upgrade complete</AlertTitle>
-          Every node runs {view.current ?? view.target}
+          {view.nodeRelease
+            ? `The cluster runs ${view.current}, every node the image of ${view.nodeRelease}`
+            : `Every node runs ${view.current ?? view.target}`}
           {view.succeededAt ? ` (since ${Utils.timeAgo(view.succeededAt)} ago).` : '.'}
           {view.available.length > 0 && ' A newer release is already available below.'}
         </Alert>
@@ -317,6 +338,8 @@ function HowPanel(props: {
   data: K4allData;
   canPatch: boolean;
   readiness: boolean;
+  /** The operator knows cluster patches (v0.8.0). */
+  clusterPatches: boolean;
   onEdit: () => void;
 }) {
   const { cu } = props;
@@ -387,13 +410,23 @@ function HowPanel(props: {
           k4all-operator plans the hops on the graph: every minor release is a stop, and a stream's
           latest patch comes before the next minor. Each node reboots once per hop; the operator
           pauses component changes while a node is mid-hop.
+          {props.clusterPatches &&
+            " A cluster patch changes only the cluster's components: one control plane applies it, and no node is drained or rebooted."}
         </Typography>
       </Stack>
     </Panel>
   );
 }
 
-function UpgradesContent(props: {
+/** Why the nodes' release is not the cluster's: nothing is behind. */
+export function nodesKeepImage(view: UpgradeView): string {
+  return (
+    `The cluster runs ${view.current}, a cluster patch: it changed only the cluster's components. ` +
+    `The nodes keep the image of ${view.nodeRelease} and are not behind.`
+  );
+}
+
+export function UpgradesContent(props: {
   cu: ClusterUpgradeObject;
   data: K4allData;
   flow: UpgradeFlow;
@@ -418,7 +451,13 @@ function UpgradesContent(props: {
   // upgrade, and spec.targetRelease is the last one's.
   const running = view.active ? target : undefined;
   const rView = report
-    ? readinessView(report, { release: running, headlampNode: headlamp.node })
+    ? readinessView(report, {
+        release: running,
+        headlampNode: headlamp.node,
+        // Once the hops are done, or with none: no node drains any more.
+        clusterOnly:
+          !!view.clusterStep || (!running && isClusterOnly(releasePlan(cu, report.release ?? ''))),
+      })
     : null;
   const records = readiness ? cu.status?.remediations ?? [] : [];
   // Answers are written at once while an upgrade runs; before, in the start review.
@@ -434,6 +473,14 @@ function UpgradesContent(props: {
           <>
             {view.current && (
               <Chip icon={<Icon icon="mdi:tag" />} label={`k4all ${view.current}`} />
+            )}
+            {view.nodeRelease && (
+              <Tooltip title={nodesKeepImage(view)}>
+                <Chip
+                  icon={<Icon icon="mdi:server-outline" />}
+                  label={`nodes: image of ${view.nodeRelease}`}
+                />
+              </Tooltip>
             )}
             {kubelets.length > 0 && (
               <Chip
@@ -502,7 +549,7 @@ function UpgradesContent(props: {
                   : undefined
               }
               hint={
-                !view.active && rView && canPatch
+                !view.active && rView && !rView.clusterOnly && canPatch
                   ? 'You choose the fixes in the first step of the review, when you start the upgrade.'
                   : undefined
               }
@@ -524,12 +571,18 @@ function UpgradesContent(props: {
             data={data}
             canPatch={canPatch}
             readiness={readiness}
+            clusterPatches={capabilities(data.rm).clusterPatches}
             onEdit={() => setSettingsOpen(true)}
           />
         </Grid>
         {!view.active && (
           <Grid item xs={12}>
             <Panel title="Nodes" icon="mdi:server-outline" dense>
+              {view.nodeRelease && (
+                <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                  {nodesKeepImage(view)}
+                </Typography>
+              )}
               <UpgradeNodesTable cu={cu} nodes={data.nodes} now={props.now} />
             </Panel>
           </Grid>

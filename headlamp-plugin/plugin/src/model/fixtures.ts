@@ -19,6 +19,7 @@ import {
   CephClusterLike,
   ClusterConfigObject,
   ClusterUpgradeObject,
+  ClusterUpgradeStatus,
   Finding,
   KubeVirtLike,
   NFSClass,
@@ -507,6 +508,113 @@ export function clusterUpgradeInProgress(): ClusterUpgradeObject {
       { type: 'Succeeded', status: 'False', reason: 'Progressing' },
       { type: 'Failed', status: 'False', reason: 'Progressing' },
     ],
+  };
+  return cu;
+}
+
+// ------------------------------------------ Cluster patches (operator v0.8.0)
+
+const V280: ReleaseInfo = {
+  version: 'v2.8.0',
+  kind: 'minor',
+  minFrom: 'v2.7.8',
+  kubernetes: '1.36.4',
+  crio: '1.36',
+  fedora: 45,
+};
+
+/** A cluster patch of v2.8.0, as the operator lists it (gpillon/k4all#300). */
+export function clusterPatchInfo(version: string, path = [version]): ReleaseInfo {
+  return {
+    version,
+    kind: 'patch',
+    clusterPatch: true,
+    kubernetes: '1.36.4',
+    crio: '1.36',
+    fedora: 45,
+    notes: `operator for ${version}`,
+    path,
+  };
+}
+
+/**
+ * A cluster of three nodes on v2.8.0 that synced the cluster patch v2.8.1,
+ * with v2.8.2 (a cluster patch) and v2.8.3 (a node patch) ahead.
+ */
+export function clusterUpgradeOnClusterPatch(): ClusterUpgradeObject {
+  const cu = clusterUpgrade();
+  cu.status = {
+    ...cu.status,
+    currentRelease: 'v2.8.1',
+    nodeRelease: 'v2.8.0',
+    currentReleaseInfo: { ...clusterPatchInfo('v2.8.1'), path: undefined },
+    availableReleases: [
+      clusterPatchInfo('v2.8.2'),
+      { ...V280, version: 'v2.8.3', kind: 'patch', minFrom: 'v2.8.0', path: ['v2.8.3'] },
+    ],
+    nodes: cu.status!.nodes!.map(n => ({ ...n, release: 'v2.8.0' })),
+  };
+  return cu;
+}
+
+/** Nodes on v2.7.8, with the cluster patch v2.8.1 two steps ahead: a hop, then the cluster step. */
+export function clusterUpgradeToClusterPatch(): ClusterUpgradeObject {
+  const cu = clusterUpgrade();
+  cu.status = {
+    ...cu.status,
+    currentRelease: 'v2.7.8',
+    nodeRelease: 'v2.7.8',
+    currentReleaseInfo: { ...V280, version: 'v2.7.8', kind: 'patch' },
+    availableReleases: [
+      { ...V280, path: ['v2.8.0'] },
+      clusterPatchInfo('v2.8.1', ['v2.8.0', 'v2.8.1']),
+    ],
+    nodes: cu.status!.nodes!.map(n => ({ ...n, release: 'v2.7.8' })),
+  };
+  return cu;
+}
+
+/**
+ * The same upgrade at its cluster step: every node hopped to v2.8.0. The
+ * bootstrap node says nothing yet, so the step waits; node sets what it says.
+ */
+export function clusterUpgradeAtClusterStep(
+  sync: Partial<NonNullable<ClusterUpgradeStatus['nodes']>[number]> = {},
+  message = ''
+): ClusterUpgradeObject {
+  const cu = clusterUpgradeToClusterPatch();
+  cu.metadata.generation = 2;
+  cu.spec = { targetRelease: 'v2.8.1', drain: { timeoutMinutes: 30 } };
+  cu.status = {
+    ...cu.status,
+    phase: 'Progressing',
+    message,
+    observedGeneration: 2,
+    currentRelease: 'v2.8.0',
+    nodeRelease: 'v2.8.0',
+    currentHop: 'v2.8.1',
+    path: [
+      {
+        release: 'v2.8.0',
+        kind: 'minor',
+        phase: 'Done',
+        startedAt: '2026-11-17T09:00:00Z',
+        completedAt: '2026-11-17T09:40:00Z',
+      },
+      {
+        release: 'v2.8.1',
+        kind: 'patch',
+        clusterPatch: true,
+        phase: 'InProgress',
+        startedAt: '2026-11-17T09:41:00Z',
+      },
+    ],
+    availableReleases: [clusterPatchInfo('v2.8.1')],
+    nodes: cu.status!.nodes!.map(n => ({
+      ...n,
+      release: 'v2.8.0',
+      ...(n.role === 'bootstrap' ? sync : {}),
+    })),
   };
   return cu;
 }
