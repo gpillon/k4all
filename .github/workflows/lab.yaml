@@ -13,6 +13,9 @@ name: Lab
 #            the candidate through the operator's ClusterUpgrade, and the checks
 #            on every node and the cluster. The candidate may be a release, or
 #            an image that has none yet: see the input graph
+#   sync     the same cluster, then the sync of a cluster patch: a release with
+#            a new manifest and no image, so no node reboots. When the start
+#            release is not its image release, the hop's steps come first
 #
 # By dispatch only, never for a pull request: code of a fork must not run in
 # a lab. The lab job has no secret and no environment, and only reads the
@@ -30,26 +33,26 @@ on:
       scenario:
         description: What to test
         type: choice
-        options: [smoke, install, hop]
+        options: [smoke, install, hop, sync]
         default: smoke
       version:
-        description: The release under test, vX.Y.Z; for a hop, the candidate (empty = the Latest)
+        description: The release under test, vX.Y.Z; for a hop, the candidate; for a sync, the cluster patch, always needed (empty = the Latest)
         default: ""
       start:
-        description: Hop, the release to install and hop from (empty = the newest before the candidate)
+        description: Hop, the release to install and hop from (empty = the newest before the candidate). Sync, the release to install (empty = the image release of the cluster patch, else it hops there first)
         default: ""
       graph:
-        description: Hop, the URL of an upgrade graph that has the candidate (empty = the candidate release's own, or without a release the published one plus the image with the candidate's tag)
+        description: Hop, the URL of an upgrade graph that has the candidate (empty = the candidate release's own, or without a release the published one plus the image with the candidate's tag). Sync, of one that lists the cluster patch (empty = the cluster patch's own release)
         default: ""
       size:
-        description: Install and hop, how many nodes. Without a lab of that size the job waits 24 hours and ends as "no lab"
+        description: Install, hop and sync, how many nodes. Without a lab of that size the job waits 24 hours and ends as "no lab"
         type: choice
         options: [lab-2node, lab-3node]
         default: lab-2node
       fault:
-        description: Break it on purpose to see it red. Install and hop, no-join = the last worker never joins. Hop, stuck-pdb = a budget that never lets a pod go; failed-unit = a service that fails at boot
+        description: Break it on purpose to see it red. Install, hop and sync, no-join = the last worker never joins. Hop, stuck-pdb = a budget that never lets a pod go; failed-unit = a service that fails at boot. Sync, wrong-sha256 = the graph has another sha256 of the manifest
         type: choice
-        options: [none, no-join, stuck-pdb, failed-unit]
+        options: [none, no-join, stuck-pdb, failed-unit, wrong-sha256]
         default: none
 
 permissions:
@@ -84,6 +87,7 @@ jobs:
         env:
           SCENARIO: ${{ inputs.scenario }}
           VERSION: ${{ inputs.version || steps.latest.outputs.version }}
+          VERSION_ASKED: ${{ inputs.version }}
           START: ${{ inputs.start }}
           GRAPH_URL: ${{ inputs.graph }}
           FAULT: ${{ inputs.fault }}
@@ -92,13 +96,17 @@ jobs:
         run: |
           set -euo pipefail
           case "$SCENARIO $FAULT" in
-            *" none" | "install no-join" | hop\ *) ;;
+            *" none" | "install no-join" | "hop no-join" | "hop stuck-pdb" | "hop failed-unit" | "sync no-join" \
+              | "sync wrong-sha256") ;;
             *) echo "::error::the scenario ${SCENARIO} has no fault ${FAULT}"; exit 1 ;;
           esac
+          if [ "$SCENARIO" = sync ] && [ -z "$VERSION_ASKED" ]; then
+            echo "::error::a sync needs the version of a cluster patch"; exit 1
+          fi
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
           mkdir graph
           get() { curl -fsSL --proto '=https' --retry 5 -o graph/found.json "$1"; }
-          if [ "$SCENARIO" = hop ] && [ -n "$GRAPH_URL" ]; then
+          if [[ $SCENARIO = hop || $SCENARIO = sync ]] && [ -n "$GRAPH_URL" ]; then
             get "$GRAPH_URL"
           elif get "${RELEASES}/download/${VERSION}/upgrade-graph.json"; then
             echo "the graph of the release ${VERSION}"
@@ -113,6 +121,15 @@ jobs:
               bootc/upgrade/releases.yaml "$VERSION" "$DIGEST" -o graph/found.json
           else
             echo "::error::the release has no upgrade graph"; exit 1
+          fi
+          if [ "$SCENARIO" = sync ]; then
+            # As it is too: lab-sync.sh makes the graphs of the hop and the sync.
+            PLAN="$(bootc/tests/lab/lab-sync-graph.sh graph/found.json "$VERSION" "$START" "$RUNNER_TEMP/sync")"
+            echo "$PLAN"
+            mv graph/found.json graph/upgrade-graph.json
+            { echo "version=$(jq -r .version <<<"$PLAN")"
+              echo "start=$(jq -r .start <<<"$PLAN")"; } | tee -a "$GITHUB_OUTPUT"
+            exit 0
           fi
           if [ "$SCENARIO" != hop ]; then
             # As it is: the graphs up to v2.6.0 have no digest, which upto wants.
@@ -129,7 +146,7 @@ jobs:
       - name: The release to install has the ISOs
         env:
           GH_TOKEN: ${{ github.token }}
-          INSTALLS: ${{ inputs.scenario == 'hop' && steps.graph.outputs.start || steps.graph.outputs.version }}
+          INSTALLS: ${{ steps.graph.outputs.start || steps.graph.outputs.version }}
         run: |
           set -euo pipefail
           gh release view --repo "$GITHUB_REPOSITORY" --json tagName,assets -- "$INSTALLS" > release.json
@@ -152,7 +169,7 @@ jobs:
     needs: release
     # The size is a label: only a lab that offers it takes the job.
     runs-on: ${{ fromJSON(inputs.scenario == 'smoke' && '["self-hosted", "k4all-lab"]' || format('["self-hosted", "k4all-lab", "{0}"]', inputs.size)) }}
-    # Above the limits of lab-install.sh and lab-hop.sh: a job that ends here
+    # Above the limits of lab-install.sh, lab-hop.sh and lab-sync.sh: a job that ends here
     # uploads nothing.
     timeout-minutes: 450
     env:
@@ -160,7 +177,7 @@ jobs:
       SCENARIO: ${{ inputs.scenario }}
       SIZE: ${{ inputs.size }}
       VERSION: ${{ needs.release.outputs.version }}
-      START: ${{ needs.release.outputs.start }}   # hop only
+      START: ${{ needs.release.outputs.start }}   # hop and sync only
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
