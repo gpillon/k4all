@@ -227,6 +227,7 @@ def test_the_scripts_of_one_job_share_the_wait(clock, gh, monkeypatch, tmp_path)
     ("last-runs.sh", ["last-runs-watch.json", "last-runs-cluster.json"], "last run"),
     ("classify.sh", ["classify-cluster.json", "classify-node.json", "classify-pre-reboot.json"],
      "would ship"),
+    ("manifests.sh", ["manifests.json"], "manifests"),
 ])
 def test_a_fact_that_the_limit_kept_away_says_so(tmp_path, gh, monkeypatch, script, facts, check):
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))

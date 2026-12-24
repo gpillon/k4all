@@ -97,7 +97,7 @@ def test_each_track_starts_at_the_same_release(tmp_path, latest):
 @pytest.mark.parametrize("candidate, code", [
     ("", 0),
     (LAST, 0),              # an entry of `releases` that is not a tag yet
-    (CLUSTER_PATCH, 1),     # not a tag, and no entry of `releases`
+    (next_patch(CLUSTER_PATCHES[-1]["version"]), 1),    # not a tag, and no entry
 ])
 def test_the_kind_e2e_tests_the_same_manifests(tmp_path, candidate, code):
     published = tmp_path / "published.json"
