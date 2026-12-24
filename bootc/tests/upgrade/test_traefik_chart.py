@@ -123,7 +123,12 @@ def test_the_gateway_provider_stays_off(render):
 
 
 def test_the_redirect_to_https_is_there(render):
-    middleware = render(HOST_PORTS)[("Middleware", "redirect-https")]
+    objects = render(HOST_PORTS)
+    # an Ingress names it across providers (...@kubernetescrd): from Traefik
+    # 3.8.1 an empty crossProviderNamespaces refuses every such name
+    args = container_of(objects)["args"]
+    assert not [a for a in args if "crossprovidernamespaces" in a.lower()]
+    middleware = objects[("Middleware", "redirect-https")]
     assert middleware["metadata"]["namespace"] == "traefik"
     assert middleware["spec"] == {"redirectScheme": {"scheme": "https", "permanent": True}}
 

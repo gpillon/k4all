@@ -162,11 +162,9 @@ spec:
       # image, the labels and where Traefik may read pods (its own
       # namespace, no longer the cluster). Its CRDs only gain optional
       # fields, which a cluster installed earlier does not get: Helm leaves
-      # a chart's CRDs alone at an upgrade. An Ingress of class "nginx"
-      # behaves more like ingress-nginx: auth-tls-secret covers every path
-      # of its host, and the "default" TLSOption no longer applies to its
-      # host. Traefik logs a warning about post-quantum key exchange at each
-      # configuration update: it is not an error. The pods restart once.
+      # a chart's CRDs alone at an upgrade. Traefik logs a warning about
+      # post-quantum key exchange at each configuration update: it is not an
+      # error. The pods restart once.
       version: "43.3.1"
       repo: "https://traefik.github.io/charts"
       chart: traefik
