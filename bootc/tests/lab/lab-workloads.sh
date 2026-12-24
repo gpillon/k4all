@@ -1,0 +1,136 @@
+#!/bin/bash
+# lab-workloads.sh setup OUT    turn Rook/Ceph and KubeVirt (in emulation) on in
+#                               the lab's cluster, and wait until both are healthy
+# lab-workloads.sh guest OUT    start the guest that the hop must migrate
+# lab-workloads.sh check OUT    after the hop: Ceph is healthy and always
+#                               served, KubeVirt has finished its own update, the
+#                               guest was migrated and runs
+# lab-workloads.sh fault OUT    LAB_FAULT=ceph-unhealthy: stop one OSD and look
+#                               at Ceph once more. Else nothing
+#
+# For a cluster that lab-cluster.sh made with LAB_WORKLOADS=ceph-vm: each node has
+# a blank disk, which Rook takes. With another LAB_WORKLOADS this does nothing.
+# k4all sets both up, as it does for a person: by the ClusterConfig.
+#
+# OUT/evidence/cluster gets the facts and checks.txt; lab-workload-checks.py
+# judges them, with what lab-sampler.sh, which must run, writes there from the start
+# of the guest on: its console, and Ceph during the hop. Exit 0 when all is well.
+#
+# LAB_FAULT, to see it red. ceph-unhealthy: only after all other checks of the
+# hop, because the operator, too, reports an OSD that is down and its budget:
+# so exactly one line of checks.txt is red, "ceph". lost-vmi: the guest is one
+# that a drain shuts down, and exactly "guest" is red.
+# shellcheck disable=SC2154 # LAST_TEXT: from cluster-facts.sh, until_done sets it
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+: "${CLUSTER_DIR:?}"
+[ $# = 2 ] || { sed -n '2,10p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+[ "${LAB_WORKLOADS:-none}" = ceph-vm ] || exit 0
+SETUP_TIMEOUT="${SETUP_TIMEOUT:-3000}"      # seconds
+GUEST_TIMEOUT="${GUEST_TIMEOUT:-400}"       # until it runs, or was migrated
+KUBEVIRT_TIMEOUT="${KUBEVIRT_TIMEOUT:-1200}" # to finish its own update after the hop
+CEPH_TIMEOUT="${CEPH_TIMEOUT:-600}"         # to recover from the last reboot
+POLL="${POLL:-10}"
+FACTS="$2/evidence/cluster"
+NODES=$(wc -l <"$CLUSTER_DIR/nodes")
+GUEST="-n k4all-lab-guest"
+mkdir -p "$FACTS"
+# shellcheck source=cluster-facts.sh
+. "$HERE/cluster-facts.sh"
+checks() { "$HERE/lab-workload-checks.py" "$@"; }
+
+# conclude SECONDS COMMAND: wait for COMMAND. Its last line is a check.
+conclude() {
+    local rc=0
+    until_done "$@" || rc=$?
+    [ "$rc" != 124 ] || say "still so after $1 s"
+    tail -1 <<<"$LAST_TEXT" >>"$FACTS/checks.txt"
+    [ "$rc" = 0 ]       # not 124: that would be a limit of lab-hop.sh
+}
+
+ceph_facts() {
+    save cephcluster -n rook-ceph get cephcluster rook-ceph \
+        && save osds -n rook-ceph get deployments -l app=rook-ceph-osd
+}
+setup_state() {
+    { ceph_facts && save kubevirt -n kubevirt get kubevirt kubevirt \
+        && save releasemanifest get releasemanifest k4all && save pods get pods -A; } \
+        || { echo "Rook or KubeVirt is not there yet"; return 10; }
+    checks setup "$FACTS" --nodes "$NODES" --since "$SINCE" || return
+    "$HERE/../vm/node-checks.py" settled "$FACTS" || return 10
+}
+ceph_state() {
+    # Nothing old, as in guest_facts.
+    rm -f "$FACTS/cephcluster.json" "$FACTS/osds.json"
+    ceph_facts || true
+    checks ceph "$FACTS" --nodes "$NODES" --since "$SINCE"
+}
+guest_facts() {
+    # Nothing old: a guest that is gone must not be seen in the last answer.
+    rm -f "$FACTS/vmis.json" "$FACTS/vmims.json"
+    # shellcheck disable=SC2086 # GUEST is an option and its value
+    { save vmis $GUEST get vmi && save vmims $GUEST get vmim; } || true
+}
+kubevirt_state() {
+    rm -f "$FACTS/kubevirt.json" "$FACTS/cdi.json"
+    { save kubevirt -n kubevirt get kubevirt kubevirt && save cdi get cdi cdi; } || true
+    checks kubevirt "$FACTS"
+}
+guest_ready() { guest_facts; checks guest-ready "$FACTS"; }
+guest_state() { guest_facts; checks guest "$FACTS"; }
+
+setup() {
+    local start=$SECONDS
+    kc "patch clusterconfig k4all-cluster-config --type merge -p" \
+        "'{\"spec\": {\"features\": {\"rook\": {\"enabled\": true}, \"virt\": {\"enabled\": true, \"emulation\": \"true\"}}}}'"
+    until_done "$SETUP_TIMEOUT" setup_state || {
+        echo "Ceph or KubeVirt is not ready: $(tail -1 <<<"$LAST_TEXT")" >>"$CLUSTER_DIR/failures"
+        return 1
+    }
+    echo "workloads $((SECONDS - start))" >>"$CLUSTER_DIR/times"
+}
+
+guest() {
+    local eviction=LiveMigrate run=Always
+    [ "${LAB_FAULT:-}" != lost-vmi ] || { eviction=None run=Once; }
+    sed -e "s/@EVICTION@/$eviction/" -e "s/@RUN@/$run/" "$HERE/workload-guest.yaml" \
+        | kc "apply -f -"
+    touch "$CLUSTER_DIR/sample-workloads"
+    conclude "$GUEST_TIMEOUT" guest_ready || return 1
+    jq '.items[0]' "$FACTS/vmis.json" >"$FACTS/guest-before.json"
+    cp "$FACTS/console.log" "$FACTS/console-before.txt"
+    # Both are healthy and watched, and nothing is drained yet.
+    date -u +%FT%TZ >"$CLUSTER_DIR/watched-since"
+}
+
+check() {
+    local rc=0 name
+    WATCHED=$(cat "$CLUSTER_DIR/watched-since")
+    while read -r name; do
+        echo "## $name"
+        on "$name" "free -m; df -h /var" </dev/null || true
+    done <"$CLUSTER_DIR/nodes" >"$FACTS/memory.txt"
+    SINCE=$(on control date -u +%FT%TZ)
+    conclude "$CEPH_TIMEOUT" ceph_state || rc=1
+    # A release may move KubeVirt itself, which then migrates every guest once more.
+    conclude "$KUBEVIRT_TIMEOUT" kubevirt_state || rc=1
+    conclude "$GUEST_TIMEOUT" guest_state || rc=1
+    # Last: from before the first drain until Ceph has recovered from the last one.
+    checks ceph-hop "$FACTS" --nodes "$NODES" --since "$WATCHED" | tee -a "$FACTS/checks.txt" || rc=1
+    return "$rc"
+}
+
+fault() {
+    [ "${LAB_FAULT:-}" = ceph-unhealthy ] || return 0
+    say "one OSD stops, on purpose (LAB_FAULT)"
+    kc "-n rook-ceph scale deployment rook-ceph-osd-0 --replicas=0"
+    sleep "${FAULT_SETTLE:-120}"    # until Ceph calls it down
+    SINCE=$(on control date -u +%FT%TZ)
+    conclude "$CEPH_TIMEOUT" ceph_state
+}
+
+case "$1" in
+    setup) SINCE=$(on control date -u +%FT%TZ); setup ;;
+    guest | check | fault) "$1" ;;
+    *) sed -n '2,10p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
+esac

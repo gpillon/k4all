@@ -100,14 +100,24 @@ export function ciliumWaits(
   return out.sort((x, y) => natural(x.bridge, y.bridge));
 }
 
-/** The command that restarts cilium-operator, then the agents (CiliumRestartCommand). */
+/**
+ * The steps that restart cilium-operator, then the agents: k4all-operator's
+ * CiliumRestartCommand. The text is here and only here; docs/upgrades.md
+ * quotes it. cilium-operator comes first: agents on a new configuration wait
+ * for the CRDs that it registers, and one pod of it is enough. Its pods are
+ * deleted, not rolled out: on a cluster of one node the second replica is
+ * always Pending, so a rollout never stops the old pod and never ends.
+ */
+const CILIUM_RESTART = [
+  'delete pods -l io.cilium/app=operator --timeout=2m',
+  'wait --for=condition=Available deploy/cilium-operator --timeout=5m',
+  'rollout restart ds/cilium',
+  'rollout status ds/cilium --timeout=30m',
+];
+
+/** The command that restarts cilium-operator, then the agents, in one line to copy. */
 export function ciliumRestartCommand(namespace: string): string {
-  return (
-    `kubectl -n ${namespace} rollout restart deploy/cilium-operator && ` +
-    `kubectl -n ${namespace} rollout status deploy/cilium-operator && ` +
-    `kubectl -n ${namespace} rollout restart ds/cilium && ` +
-    `kubectl -n ${namespace} rollout status ds/cilium`
-  );
+  return CILIUM_RESTART.map(step => `kubectl -n ${namespace} ${step}`).join(' && ');
 }
 
 /** One step of what the admin does, with a command to copy when there is one. */

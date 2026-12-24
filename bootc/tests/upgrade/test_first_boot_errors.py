@@ -321,6 +321,48 @@ def test_after_the_clean_up_the_join_is_the_admins(control):
     assert state(control) is None and control.stopped() is None
 
 
+WAITS = "kubeadm can wait up to five minutes without a word"
+
+
+def role_joins(control, role):
+    """The real join_cluster.sh of ROLE, with a worker's kubelet that is off."""
+    control.install(os.path.join(BIN, "overrides", role, "join_cluster.sh"),
+                    "var/opt/k4all/bin/join_cluster.sh").chmod(0o755)
+    fake(control.bin, "systemctl", "exit 3")
+
+
+@pytest.mark.parametrize("role", ["control", "worker"])
+def test_a_join_that_changed_nothing_says_what_to_do(control, role):
+    # Seen in the lab: an expired token, 300 s of silence, then no advice.
+    role_joins(control, role)
+    kubeadm_join(control, 1)
+    fake(control.bin, "kubeadm", 'echo "KUBEADM RUNS"; exit 1')
+    proc = by_hand(control)
+    assert proc.returncode == 1
+    assert 0 <= proc.stdout.index(WAITS) < proc.stdout.index("KUBEADM RUNS"), \
+        "said before the wait, not after it"
+    said = proc.stderr.replace(str(control.root), "")
+    said = said[said.index("ERROR: the join failed before it changed anything"):]
+    assert "If the join command has expired (a control plane's after 2 hours, " \
+           "a worker's after a day)" in said, "a condition: the cause is not guessed"
+    make = said.index("sudo /var/opt/k4all/bin/generate_join.sh %s\n" % role)
+    assert make < said.index("sudo /var/opt/k4all/bin/join_cluster.sh '<the new one>'")
+    assert "does not need to be installed again" in said
+    assert state(control) is None and control.stopped() is None
+
+
+@pytest.mark.parametrize("role,rc,files", [
+    ("control", 1, ["pki/ca.crt"]), ("worker", 1, ["pki/ca.crt"]),
+    ("worker", 1, ["bootstrap-kubelet.conf"]), ("worker", 0, []),
+])
+def test_a_join_that_changed_something_is_not_called_unchanged(control, role, rc, files):
+    role_joins(control, role)
+    kubeadm_join(control, rc, files)
+    proc = by_hand(control)
+    assert proc.returncode == 1
+    assert "changed nothing" not in proc.stderr and "before it changed" not in proc.stderr
+
+
 def test_a_control_plane_in_the_cluster_is_never_told_to_reset(control):
     (control.root / "etc/kubernetes/kubelet.conf").touch()
     proc = by_hand(control)

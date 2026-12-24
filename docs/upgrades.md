@@ -1936,9 +1936,23 @@ The steps before it say the same way that they do not go on:
   goes on by itself.
 - The automatic join of a worker or a control plane failed
   (`fck8s-auto-join`). It is tried again by itself, except on a control plane
-  whose join stopped halfway (below).
+  whose join stopped halfway (below). This join exists only where
+  `/etc/k4all-config.json` carries `autoJoin` (k4all 1.x installs). On a 2.x
+  install the join is run with `join_cluster.sh`, by hand or by the tool that
+  installs the node.
 
 A message goes away when its step succeeds.
+
+#### A join that fails before it changes anything
+
+`join_cluster.sh` says so, with what to do, on a control plane and on a
+worker. A usual cause is a join command that has expired: a control plane's
+after 2 hours, a worker's after a day. With an expired token kubeadm waits
+five minutes without a word after `[preflight] Running pre-flight checks`,
+then fails. Make a new command on a control plane, with
+`sudo /var/opt/k4all/bin/generate_join.sh control` (or `worker`), and run
+`sudo /var/opt/k4all/bin/join_cluster.sh '<the new one>'` on the node. That
+join changed nothing on the node, so it does not need to be installed again.
 
 #### A control plane whose join stopped halfway
 
@@ -2904,10 +2918,9 @@ reached by rollback. The next hop's image keeps the kernel arguments.
     10/20 can be dropped. Never drop `l2announcements.enabled` while
     Services use L2-announced IPs: the agents stop announcing them at their
     next restart.
-  - The agents read the new `cilium-config` when they start. Restart them
-    once (`kubectl -n kube-system rollout restart ds/cilium
-    deploy/cilium-operator`), so a missing value shows now and not at the
-    next reboot.
+  - The agents read the new `cilium-config` when they start. Restart
+    cilium-operator and then the agents once, with the command of the next
+    point, so a missing value shows now and not at the next reboot.
   - The same hold applies to every Helm component whose release was last
     written outside k4all-operator.
   - From v2.7.2 (k4all-operator v0.7.0) the message names the ClusterConfig
@@ -2920,12 +2933,32 @@ reached by rollback. The next hop's image keeps the kernel arguments.
   with the message `waiting: N of M Cilium agents run the configuration from
   before <time>; …` and the command that restarts them, and `cilium-config`
   gets the Event `CiliumConfigChanged`. The command restarts cilium-operator
-  first, waits for it, then the agents (k4all-operator#97):
+  first, waits for one pod of it, then the agents (k4all-operator#97). Use this form,
+  also where an operator before v0.8.0 prints another one:
 
   ```bash
-  kubectl -n kube-system rollout restart deploy/cilium-operator && \
-    kubectl -n kube-system rollout status deploy/cilium-operator && \
-    kubectl -n kube-system rollout restart ds/cilium
+  kubectl -n kube-system delete pods -l io.cilium/app=operator --timeout=2m && \
+    kubectl -n kube-system wait --for=condition=Available deploy/cilium-operator --timeout=5m && \
+    kubectl -n kube-system rollout restart ds/cilium && \
+    kubectl -n kube-system rollout status ds/cilium --timeout=30m
+  ```
+
+  The second command waits for at least one pod of cilium-operator, not for
+  all: on a cluster of one node, one of its two pods is always Pending.
+
+  The older form restarts cilium-operator with `rollout restart` and waits
+  with `rollout status`. On a cluster of one node that rollout never ends,
+  because the old pod is never stopped. After ten minutes the command stops
+  with `error: deployment "cilium-operator" exceeded its progress deadline`,
+  and nothing has restarted: not cilium-operator, not the agents, not Multus.
+  If you ran it, run the command above: it is also the repair, and it clears
+  the Pending pods that the older form left.
+  Where `features.ovsCni` was turned on since the agents started, restart
+  Multus after them:
+
+  ```bash
+  kubectl -n kube-system rollout restart ds/kube-multus-ds && \
+    kubectl -n kube-system rollout status ds/kube-multus-ds --timeout=10m
   ```
 
   Restarting only the agents is not enough after a setting cilium-operator
@@ -3267,4 +3300,5 @@ pull.
     to get the old way back: the two then rewrite the Services again.
   - The pods of cilium-operator are replaced once.
   - Where Cilium is `Unmanaged`, set `defaultLBServiceIPAM: none` yourself and
-    restart cilium-operator.
+    restart cilium-operator
+    (`kubectl -n kube-system delete pods -l io.cilium/app=operator`).

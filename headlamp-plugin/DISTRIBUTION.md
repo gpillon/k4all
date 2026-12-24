@@ -111,9 +111,18 @@ against the release file with the new chart version.
 | v2.7.5 | v0.7.3 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.4.0 |
 | v2.7.6 | v0.7.4 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.5.0 |
 | v2.7.7 | v0.7.5 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.6.0 |
-| v2.8.0 | v0.8.0 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.7.0 |
+| v2.8.0 | v0.8.0 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.7.1 |
 
 ## Changelog
+
+### 0.7.1
+
+For k4all v2.8.0 (k4all-operator v0.8.0), in place of 0.7.0.
+
+- The Network page's command that restarts a Cilium k4all does not manage
+  ends on a cluster of one node too. It waited ten minutes for a rollout of
+  cilium-operator that cannot end there, and then did not restart the agents.
+  The new command is also the repair for someone who ran the old one.
 
 ### 0.7.0
 
