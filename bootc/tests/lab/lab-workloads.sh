@@ -52,6 +52,8 @@ setup_state() {
     "$HERE/../vm/node-checks.py" settled "$FACTS" || return 10
 }
 ceph_state() {
+    # Nothing old, as in guest_facts.
+    rm -f "$FACTS/cephcluster.json" "$FACTS/osds.json"
     ceph_facts || true
     checks ceph "$FACTS" --nodes "$NODES" --since "$SINCE"
 }

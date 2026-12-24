@@ -200,6 +200,17 @@ def test_every_choice_of_the_workflow_is_known_to_the_scripts():
             subprocess.run([os.path.join(LAB, "lab-inputs.sh"), *args], check=True)
 
 
+def test_every_input_of_a_hop_reaches_the_scripts():
+    # one that is lost gives a green hop without what was asked for
+    jobs = yaml.safe_load(WORKFLOWS["lab.yaml"])["jobs"]
+    [run] = [step for step in jobs["scenario"]["steps"] if step["name"] == "Install and check"]
+    assert {name: run["env"][name] for name in run["env"] if name != "GH_TOKEN"} == {
+        "LAB_" + name.upper(): "${{ inputs.%s }}" % name for name in ("fault", "workloads", "fresh")}
+    [fit] = [step for step in jobs["release"]["steps"] if "lab-inputs.sh" in step.get("run", "")]
+    assert fit["env"] == {name.upper(): "${{ inputs.%s }}" % name
+                          for name in ("scenario", "size", "workloads", "fault")}
+
+
 @pytest.mark.parametrize("args", [
     {"assets": {LATEST: "v2.7.6"}, "scenario": "install"},              # no release to install
     {"assets": {OWN: "v2.7.7"}, "url": OTHER},                          # a mistyped URL

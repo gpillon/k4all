@@ -56,7 +56,11 @@ use() { # SET
         mkdir -p "$CLUSTER_DIR/$name"
         for disk in "$dir/$name".*.qcow2; do
             qemu-img create -q -f qcow2 -F qcow2 -b "$disk" \
-                "$CLUSTER_DIR/$name/$(basename "${disk#"$dir/$name."}")" || return 2
+                "$CLUSTER_DIR/$name/$(basename "${disk#"$dir/$name."}")" || {
+                jq -c '.used = false | .reason = "no copy of them could be made"' "$found" >"$found.new"
+                mv "$found.new" "$found"
+                return 1
+            }
         done
     done <"$CLUSTER_DIR/nodes"
     say "golden disks of $1, built $(jq -r .built "$found")"

@@ -8,6 +8,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${NET_TAP:?}" "${NET_MAC:?}" "${SSH_HOST:?}" "${WORK_DIR:?}" "${MEM_MB:?}" "${SMP:?}"
 drive() { echo "file=$1,if=none,format=qcow2,id=$2${DISK_CACHE:+,cache=$DISK_CACHE}"; }
+# Last of the devices: QEMU gives PCI slots in order, and the network card must
+# keep the one that the installer saw (enp0s3).
 DATA=()
 # shellcheck disable=SC2054 # qemu option lists use commas
 [ -z "${DATA_DISK:-}" ] || DATA=(-drive "$(drive "$DATA_DISK" data0)" -device virtio-blk-pci,drive=data0)
@@ -15,10 +17,10 @@ DATA=()
 qemu-system-x86_64 \
     -name k4all-boot -machine q35 -accel kvm -cpu host -m "$MEM_MB" -smp "$SMP" \
     -drive "$(drive "$WORK_DIR/disk.qcow2" disk0)" -device virtio-blk-pci,drive=disk0,bootindex=1 \
-    "${DATA[@]}" \
     -netdev "tap,id=net0,ifname=$NET_TAP,script=no,downscript=no" \
     -device "virtio-net-pci,netdev=net0,mac=$NET_MAC" \
     -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-pci,rng=rng0 \
+    "${DATA[@]}" \
     -serial "file:$WORK_DIR/boot-serial.log" -display none &
 QEMU=$!
 END=$((SECONDS + ${BOOT_TIMEOUT:-900}))

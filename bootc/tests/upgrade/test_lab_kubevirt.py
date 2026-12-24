@@ -436,7 +436,7 @@ GOLDEN = [os.path.join(KUBEVIRT, "build-golden.sh"), "v2.7.7/lab-3node/ceph-vm",
 @pytest.mark.parametrize("before", [False, True])
 def test_golden_disks_replace_the_ones_before_when_all_are_there(tmp_path, before):
     if before:
-        (tmp_path / "golden").write_text("k4all-lab-golden")
+        (tmp_path / "golden").write_text("k4all-lab-golden/true")
     proc, log = build(tmp_path, "k4all-lab-golden: exit 0\n", command=GOLDEN, LAB_REF="v2.8.0")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     log = [re.sub(r"k4all-lab-golden-\d{14}", "BUILD", line).replace('"', "") for line in log]
@@ -455,6 +455,20 @@ def test_golden_disks_stay_when_one_set_could_not_be_made(tmp_path):
     proc, log = build(tmp_path, "k4all-lab-golden: exit 1\n", command=GOLDEN)
     assert proc.returncode != 0 and "FAIL" in proc.stdout
     assert "delete volumesnapshot k4all-lab-golden" not in log
+
+
+def test_golden_disks_that_are_not_ready_do_not_hold_the_lab(tmp_path):
+    # a disk from such a snapshot never comes, and the VM waits for it for hours
+    (tmp_path / "golden").write_text("k4all-lab-golden/false")
+    proc, log = build(tmp_path, command=GOLDEN)
+    assert proc.returncode != 0 and "not ready" in proc.stderr
+    assert not [line for line in log if line.startswith("create")]
+
+
+def test_nothing_else_uses_apt_while_golden_disks_are_built(tmp_path):
+    build(tmp_path, command=GOLDEN)
+    userdata = (tmp_path / "userdata").read_text()
+    assert userdata.index("systemctl disable --now apt-daily.timer") < userdata.index("apt-get update")
 
 
 def test_a_golden_set_is_named_in_full(tmp_path):

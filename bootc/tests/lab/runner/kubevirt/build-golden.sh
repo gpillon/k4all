@@ -24,6 +24,11 @@ for SET in "$@"; do
     [[ "$SET" =~ ^v[0-9]+\.[0-9]+\.[0-9]+/lab-[23]node/(none|ceph-vm)$ ]] \
         || { echo "not RELEASE/SIZE/WORKLOADS: $SET" >&2; exit 1; }
 done
+# Its name, and whether it is ready: from one that is not, no disk ever comes.
+OLD=$(k get volumesnapshot "$GOLDEN" --ignore-not-found -o 'jsonpath={.metadata.name}/{.status.readyToUse}')
+[ -z "$OLD" ] || [ "${OLD#*/}" = true ] \
+    || { echo "the snapshot $GOLDEN is not ready: look at it, or delete it" >&2; exit 1; }
+OLD=${OLD%/*}
 SHA256=$(ubuntu_sha256)
 
 WORK=$(mktemp -d)
@@ -40,6 +45,8 @@ build() {
     set -euo pipefail
     export HOME=/root CLUSTER_DIR=/root/cluster LAB_GOLDEN=/golden
     cd /root
+    # As install.sh: they hold apt's lock at a first boot.
+    systemctl disable --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades 2>/dev/null || true
     apt-get update -q
     git init -q k4all
     git -C k4all fetch -q --depth 1 https://github.com/gpillon/k4all '$LAB_REF'
@@ -86,7 +93,6 @@ YAML
     name: $2
 YAML
 }
-OLD=$(k get volumesnapshot "$GOLDEN" --ignore-not-found -o 'jsonpath={.metadata.name}')
 WITHOUT='/# golden-old$/d'
 [ -z "$OLD" ] || WITHOUT=
 {

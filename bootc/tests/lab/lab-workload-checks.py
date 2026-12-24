@@ -11,7 +11,7 @@ saved in DIR: kubectl's own answers.
 setup: exit 0 once Ceph is healthy and KubeVirt is deployed, in emulation.
 ceph: Ceph is healthy, with an OSD on each of N nodes, by what Rook saw after T
 (cephcluster.json, osds.json). As the operator's readiness check, it accepts a
-HEALTH_WARN that only says that something crashed: a WARN here.
+HEALTH_WARN that only says that something crashed or was slow before: a WARN here.
 
 guest-ready: the guest runs, can migrate, and its console speaks.
 guest: after the hop. guest-before.json and console-before.txt are from before,
@@ -35,7 +35,9 @@ import re
 import sys
 
 LATER, NEVER = 10, 1
-CRASHES = {"RECENT_CRASH", "RECENT_MGR_MODULE_CRASH"}
+# What the operator's gate lets go on 3 nodes: cephHealthAllowlist in its
+# internal/readiness/rules/ceph.yaml. All of it is history.
+HISTORY = {"RECENT_CRASH", "RECENT_MGR_MODULE_CRASH", "BLUESTORE_SLOW_OP_ALERT"}
 BY_DRAIN = "kubevirt.io/evacuationMigration"
 CONSOLE_RE = re.compile(r"k4all-lab-guest boot=([0-9a-f-]{36}) up=(\d+) disk=(\w+)")
 
@@ -78,23 +80,23 @@ def ceph_problems(cluster, osds, nodes, since):
     if status.get("phase") != "Ready":
         problems.append("the CephCluster is %s: %s" % (status.get("phase"), status.get("message")))
     health = ceph.get("health")
-    only_crashes = health == "HEALTH_WARN" and checks and set(checks) <= CRASHES
-    if health != "HEALTH_OK" and not only_crashes:
+    only_history = health == "HEALTH_WARN" and checks and set(checks) <= HISTORY
+    if health != "HEALTH_OK" and not only_history:
         problems.append("%s: %s" % (health, "; ".join(said) or "no reason given"))
     up = sum(1 for osd in osds.get("items") or [] if (osd.get("status") or {}).get("availableReplicas"))
     if up != nodes:
         problems.append("%d OSDs run, not %d" % (up, nodes))
-    return problems, said if only_crashes else []
+    return problems, said if only_history else []
 
 
 def cmd_ceph(args):
-    problems, crashes = ceph_problems(load(args.dir, "cephcluster.json"), load(args.dir, "osds.json"),
+    problems, history = ceph_problems(load(args.dir, "cephcluster.json"), load(args.dir, "osds.json"),
                                       args.nodes, args.since)
     if problems:
         line("FAIL", "ceph", "; ".join(problems))
         return LATER
-    line("WARN" if crashes else "PASS", "ceph",
-         "%s%d OSDs" % ("; ".join(crashes) + ", else healthy, " if crashes else "HEALTH_OK, ", args.nodes))
+    line("WARN" if history else "PASS", "ceph",
+         "%s%d OSDs" % ("; ".join(history) + ", else healthy, " if history else "HEALTH_OK, ", args.nodes))
     return 0
 
 
@@ -175,7 +177,9 @@ def judge_guest(before, words_before, vmis, vmims, words):
                                "VirtualMachineInstance than before the hop (now %s)" % phase)
     if phase in ("Succeeded", "Failed"):
         return NEVER, "FAIL", "the guest is lost: it was shut down (%s)" % phase
-    if words and words_before and words[0] != words_before[0]:
+    if not words_before:
+        return NEVER, "FAIL", "no boot of the guest is known from before the hop"
+    if words and words[0] != words_before[0]:
         return NEVER, "FAIL", "the guest has booted again since before the hop"
     done, active = moves(vmims, vmi["metadata"]["name"])
     problems = []

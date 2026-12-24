@@ -48,6 +48,9 @@ def osds(up=3, down=0):
 @pytest.mark.parametrize("cluster,disks,want", [
     (ceph(), osds(), ""),
     (ceph("HEALTH_WARN", ["RECENT_CRASH"]), osds(), ""),
+    # on slow disks, for a day after: the operator lets a drain go
+    (ceph("HEALTH_WARN", ["BLUESTORE_SLOW_OP_ALERT"]), osds(), ""),
+    (ceph("HEALTH_WARN", ["SLOW_OPS"]), osds(), "HEALTH_WARN: SLOW_OPS (why)"),
     (ceph("HEALTH_WARN", ["OSD_DOWN", "RECENT_CRASH"]), osds(), "HEALTH_WARN: OSD_DOWN (why)"),
     # k4all's gate accepts it on a small cluster only
     (ceph("HEALTH_WARN", ["POOL_NO_REDUNDANCY"]), osds(), "POOL_NO_REDUNDANCY"),
@@ -115,6 +118,12 @@ def test_a_migrated_guest_is_told_from_one_that_was_started_again(now, moved, sa
         vmi(), WORKLOADS.last_words(console()), {} if now is None else {"items": now},
         {} if moved is None else {"items": moved}, WORKLOADS.last_words(said))
     assert got == code and want in text and level == ("FAIL" if code else "PASS")
+
+
+def test_a_guest_whose_boot_before_the_hop_is_unknown_is_not_green():
+    code, level, text = WORKLOADS.judge_guest(
+        vmi(), None, {"items": [vmi()]}, {"items": [vmim()]}, WORKLOADS.last_words(console()))
+    assert (code, level) == (NEVER, "FAIL") and "before the hop" in text
 
 
 def test_the_guest_is_on_ceph_and_moves_in_a_drain():
@@ -326,6 +335,24 @@ def test_an_unhealthy_ceph_and_a_lost_guest_are_red_after_the_hop(world, fault, 
     assert {"hop": "PASS", "readiness-after": "PASS", "pdb": "PASS"}.items() <= cluster_checks(got).items()
 
 
+def test_osds_that_cannot_be_read_after_the_hop_are_not_those_from_before(world):
+    ssh = world / "tests" / "vm" / "vm-ssh.sh"
+    ssh.write_text(ssh.read_text().replace(
+        '*"get deployments"*) cat', '*"get deployments"*) [ ! -e "$C/hopped" ] || exit 1; cat'))
+    assert ceph_hop(world).returncode == 1
+    [failure] = result(world)["failures"]
+    assert failure.startswith("cluster: FAIL ceph ") and "0 OSDs run, not 3" in failure
+
+
+def test_ceph_as_rook_saw_it_before_the_hop_ended_is_no_proof(world):
+    ssh = world / "tests" / "vm" / "vm-ssh.sh"
+    ssh.write_text(ssh.read_text().replace(
+        '*"date -u"*) ', '*"date -u"*) [ ! -e "$C/hopped" ] || { echo 2026-12-24T02:00:00Z; exit; }; '))
+    assert ceph_hop(world).returncode == 1
+    [failure] = result(world)["failures"]
+    assert failure.startswith("cluster: FAIL ceph ") and "has not looked at Ceph since" in failure
+
+
 def test_ceph_that_never_comes_up_ends_before_the_hop(world):
     (world / "ceph").write_text(json.dumps(ceph("HEALTH_ERR", ["MON_DOWN"])))
     assert ceph_hop(world, SETUP_TIMEOUT="1").returncode == 1
@@ -364,6 +391,40 @@ def test_golden_disks_that_do_not_start_are_no_failure_of_the_release(world):
     got = result(world)
     assert got["golden"]["used"] is False and "did not start" in got["golden"]["reason"]
     assert got["install_seconds"] is not None and got["boot_seconds"] is None and got["failures"] == []
+
+
+def test_golden_disks_that_cannot_be_copied_are_not_reported_as_used(world):
+    golden_set(world)
+    tool = world / "bin" / "qemu-img"
+    tool.write_text(tool.read_text().replace(
+        "#!/bin/bash\n", '#!/bin/bash\ncase "$*" in *" -b "*) exit 1 ;; esac\n'))
+    proc = ceph_hop(world)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    got = result(world)
+    assert got["golden"]["used"] is False and "no copy" in got["golden"]["reason"]
+    assert len(calls(world, "install")) == 3
+
+
+def test_the_second_disk_does_not_move_the_network_card(world):
+    # QEMU gives PCI slots in this order, and the installer, which knows the
+    # card by its slot (enp0s3), saw no second disk
+    golden_set(world)
+    assert ceph_hop(world).returncode == 0
+    for vm in calls(world, "qemu"):
+        assert vm.index("virtio-net-pci") < vm.index("virtio-rng-pci") < vm.index("drive=data0")
+    with open(os.path.join(REPO, "bootc", "tests", "test-iso-install.sh"), encoding="utf-8") as fh:
+        boot = fh.read().split("-name k4all-boot")[1]
+    assert boot.index('"$NIC"') < boot.index("virtio-rng-pci") < boot.index('"${DATA_ARGS[@]}"')
+
+
+def test_golden_disks_whose_api_only_remembers_are_not_used(world):
+    golden_set(world)
+    ssh = world / "tests" / "vm" / "vm-ssh.sh"
+    ssh.write_text(ssh.read_text().replace('{"bootID": "boot-now"}', '{"bootID": "boot-old"}'))
+    ceph_hop(world)
+    got = result(world)
+    assert got["golden"]["used"] is False
+    assert "has not reported since the start" in got["golden"]["reason"]
 
 
 @pytest.mark.parametrize("env", [{"LAB_FRESH": "true"}, {"LAB_FAULT": "no-join"}])
@@ -422,6 +483,12 @@ def test_a_set_that_was_not_built_is_never_used(world):
     key = GOLDEN.make_key(SET, ASSETS.splitlines())
     assert "half-written" in GOLDEN.refusal(str(world / "golden-new" / SET), SET, key, time.time())
     assert alive(world) == []
+
+
+def test_a_set_whose_ceph_is_not_healthy_is_never_used(world):
+    (world / "ceph").write_text(json.dumps(ceph("HEALTH_ERR", ["MON_DOWN"])))
+    assert make(world, SET, SETUP_TIMEOUT="1").returncode == 1
+    assert not (world / "golden-new" / SET / "golden.json").exists()
 
 
 @pytest.mark.parametrize("args,fits", [

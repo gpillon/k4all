@@ -454,6 +454,8 @@ fi
 # ---------------------------------------------------------------------------
 phase "PHASE B: BOOT INSTALLED SYSTEM (timeout ${BOOT_TIMEOUT}s to SSH)"
 
+# Last of the devices: QEMU gives PCI slots in order, and the network card must
+# keep the one that the installer saw (enp0s3).
 DATA_ARGS=()
 # shellcheck disable=SC2054 # qemu option lists use commas
 [ -z "${DATA_DISK:-}" ] || DATA_ARGS=(
@@ -469,9 +471,9 @@ $QEMU_BIN \
     -m "$MEM_MB" -smp "$SMP" \
     -drive file="$DISK",if=none,format=qcow2,id=disk0${DISK_CACHE:+,cache=${DISK_CACHE}} \
     -device virtio-blk-pci,drive=disk0,bootindex=1 \
-    "${DATA_ARGS[@]}" \
     "${BOOT_NET_ARGS[@]}" -device "$NIC" \
     -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-pci,rng=rng0 \
+    "${DATA_ARGS[@]}" \
     -serial file:"$BOOT_LOG" \
     "${VNC_ARGS[@]}" -display none \
     &
