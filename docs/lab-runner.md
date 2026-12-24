@@ -677,6 +677,9 @@ What the checks do not see:
   what is normal, a pod that the cluster patch does not change can turn it red.
   Beside a component that changed, in the same namespace, a replaced pod is
   not even a WARN: Rook, for one, makes the pods of other components;
+- nobody watches the nodes during the sync: `no-drain` knows a cordon only by its event, or
+  when it is still there at the end. One that ended before the kubelet reported it (every
+  10 seconds) is not seen;
 - a node installed from an ISO has the tag and the digest of one architecture,
   not the graph's index digest: there the image is known by its tag.
 

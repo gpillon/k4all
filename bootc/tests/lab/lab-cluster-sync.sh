@@ -96,6 +96,15 @@ until_done() {
     done
 }
 
+save_last() { # as save, three tries: one lost answer is no failure of the cluster
+    local try
+    for try in 1 2 3; do
+        ! save "$@" || return 0
+        [ "$try" = 3 ] || sleep "$POLL"
+    done
+    return 1
+}
+
 serve() { # GRAPH
     [ -e "$CLUSTER_DIR/graph/pid" ] || { "$HERE/lab-cluster.sh" serve "$1"; return; }
     # The hop's server: every node reads it already.
@@ -451,14 +460,14 @@ check() {
             "$HERE/../vm/collect.sh" "$dir" >/dev/null || say "$name: not all of its evidence"
         echo $(($(graph_reads "$ip") - reads)) >"$dir/graph-reads.txt"
     done
-    # Nothing old: what cannot be read now is a failure.
-    save releasemanifest get releasemanifest k4all || true
-    save clusterconfig get clusterconfig k4all-cluster-config || true
-    save nodes get nodes || true
-    save pods get pods -A || true
-    save pdbs get poddisruptionbudgets -A || true
-    save events get events -A || true
-    save clusterupgrade get clusterupgrade k4all || true
+    # Nothing old: what cannot be read now is a failure, after three tries.
+    save_last releasemanifest get releasemanifest k4all || true
+    save_last clusterconfig get clusterconfig k4all-cluster-config || true
+    save_last nodes get nodes || true
+    save_last pods get pods -A || true
+    save_last pdbs get poddisruptionbudgets -A || true
+    save_last events get events -A || true
+    save_last clusterupgrade get clusterupgrade k4all || true
     checks cluster "$FACTS" --patch "$PATCH" --image "$IMAGE" --nodes "$(nodes | wc -l)" \
         --manifest "$CLUSTER_DIR/sync/k4all-release.yaml" --since "$(cat "$OUT/evidence/control/sync-start.txt")" \
         >"$FACTS/.checks" 2>&1 || rc=1

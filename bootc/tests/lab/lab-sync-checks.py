@@ -709,7 +709,7 @@ def check_no_drain(rep, d, before, cluster, since):
     was, now = components(before), components(cluster)
     changed = {name for name in set(was) | set(now) if was.get(name) != now.get(name)}
     spaces = {(now.get(name) or was.get(name) or {}).get("namespace") for name in changed} - {None, "kube-system"}
-    replaced, same = {}, 0
+    replaced, same, away = {}, 0, False
     for key, pod in sorted(old.items(), key=str):
         owners, where = owner_of(pod, dict(was, **now)), "/".join(key[:2])
         name = " or ".join(owners)
@@ -717,6 +717,7 @@ def check_no_drain(rep, d, before, cluster, since):
         may = changed & set(owners) or key[0] in spaces
         if key not in new:
             replaced[name or "unknown"] = replaced.get(name or "unknown", 0) + 1
+            away = away or not may
             if not owners and not may:
                 notes.append("%s was replaced, and is of no component that is known here" % where)
             elif not may:
@@ -730,6 +731,8 @@ def check_no_drain(rep, d, before, cluster, since):
             notes.append("%s, which the cluster patch does not change: %s restarted %d times" % (name, where, again))
         elif again:
             replaced[name + " (restarted)"] = replaced.get(name + " (restarted)", 0) + 1
+    if away:
+        notes.append("an eviction by the API leaves no event: a pod that was replaced may have been drained")
     text = "%d of %d pods are the same, with the same restarts; replaced: %s" % (
         same, len(old), ", ".join("%s %d" % row for row in sorted(replaced.items())) or "none")
     if problems:

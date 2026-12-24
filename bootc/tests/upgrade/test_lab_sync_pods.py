@@ -98,6 +98,8 @@ def test_a_pod_that_should_have_been_left_alone_is_told_and_is_no_drain(tmp_path
     assert proc.returncode == 0, proc.stdout
     [said] = lines(proc, "no-drain")
     assert said.startswith("WARN") and text in said and re.search(r"3 of [45] pods are the same", said), said
+    # a drain whose events were lost looks like this too: the line says so
+    assert ("an eviction by the API leaves no event" in said) is ("was replaced" in text), said
 
 
 @pytest.mark.parametrize("change", [
@@ -105,6 +107,8 @@ def test_a_pod_that_should_have_been_left_alone_is_told_and_is_no_drain(tmp_path
     both(pod("job", OPERATOR, "new", owner="Job", phase="Succeeded"), before=[pod("job", OPERATOR, "old", owner="Job")]),
     both(pod("c2", "quay.io/jetstack/cert-manager-webhook:v1.22.0", restarts=1),
          before=[pod("c2", "quay.io/jetstack/cert-manager-webhook:v1.22.0")]),
+    lambda facts: facts["pods.json"]["items"][0]["status"].update(
+        conditions=[{"type": "DisruptionTarget", "status": "False", "reason": "EvictionByEvictionAPI"}]),
     # evicted before the sync, as after a hop
     both(gone(status={"phase": "Failed", "reason": "Evicted"})),
 ])

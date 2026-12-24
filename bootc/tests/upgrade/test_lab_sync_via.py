@@ -106,6 +106,19 @@ def test_an_operator_that_did_not_check_the_cluster_is_a_warning(world, via):  #
     assert line(world, "sync-readiness")[0]["result"] == "WARN"
 
 
+@pytest.mark.parametrize("what", ["pods -A", "events -A", "clusterupgrade"])
+def test_one_lost_answer_after_the_sync_is_no_failure(world, what):  # noqa: F811
+    # only once the checks have begun: collect.sh runs after the settling and the readiness
+    collect = world / "tests" / "vm" / "collect.sh"
+    collect.write_text(collect.read_text() + 'touch "$C/collected"\n')
+    ssh = world / "tests" / "vm" / "vm-ssh.sh"
+    ssh.write_text(ssh.read_text().replace("#!/bin/bash\n", """#!/bin/bash
+if [[ "$*" = *"get %s"* ]] && [ -e "$C/collected" ] && [ ! -e "$C/lost" ]; then touch "$C/lost"; exit 255; fi
+""" % what, 1))
+    proc = asked(world, "command")
+    assert (world / "lost").exists() and proc.returncode == 0, cluster.result(world)["failures"]
+
+
 def test_a_step_that_waits_and_then_starts_is_no_failure(world):  # noqa: F811
     (world / "operator-says").write_text("blocked blocked asked syncing done")
     proc = asked(world, "operator")
