@@ -1,0 +1,13 @@
+#!/bin/bash
+# QEMU, as test-iso-install.sh finds it in a lab (lab-cluster.sh puts this
+# directory first in its PATH): the VM of an install also gets a monitor, at
+# WORK_DIR/monitor.sock, to press a key on the keyboard of a VM that stands still. All the
+# rest is QEMU's own: LAB_QEMU. A longer path than a socket may have would keep
+# QEMU from starting: then there is no monitor.
+: "${WORK_DIR:?}"
+MONITOR=()
+case " $* " in
+    *" -name k4all-install "*)
+        [ "${#WORK_DIR}" -gt 90 ] || MONITOR=(-monitor "unix:$WORK_DIR/monitor.sock,server=on,wait=off") ;;
+esac
+exec "${LAB_QEMU:?}" "$@" "${MONITOR[@]}"

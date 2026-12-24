@@ -157,6 +157,9 @@ def decide(jobs, name, result, asked):
                                                minutes(result, "seconds")))
         if "install_seconds" in result:
             lines.append(install_time(result))
+            # Also when the run is green.
+            lines += ["Not a clean install: %s" % line
+                      for line in result.get("install_stalls") or []]
         if (result.get("golden") or {}).get("reason"):
             lines.append("No golden disks: %s" % result["golden"]["reason"])
         if "hop_seconds" in result:

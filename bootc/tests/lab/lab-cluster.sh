@@ -22,7 +22,8 @@
 # may be called under `timeout`: the nodes do not end with it.
 #
 # CLUSTER_DIR, needed, is the state: "nodes" (the names, the control plane
-# first), "times" (WHAT SECONDS), "failures" (one a line), and a directory per
+# first), "times" (WHAT SECONDS), "failures" (one a line), "stalls" (the installs
+# that stood still, one line for each thing done about it), and a directory per
 # node with its disk, disk.qcow2, and its logs. A node is a
 # test-iso-install.sh that keeps its VM: its pid is in NAME/pid, and NAME/up
 # appears when it can be used. "graph" is the graph server's directory. A hop
@@ -53,6 +54,14 @@ export MEM_MB="${NODE_MEM_MB:-$MEM_DEFAULT}" SMP="${NODE_CPUS:-4}" DISK_SIZE="${
 JOIN_TIMEOUT="${JOIN_TIMEOUT:-600}"     # seconds, for the command on one worker
 READY_TIMEOUT="${READY_TIMEOUT:-900}"   # from the last join to all Ready
 POLL="${POLL:-10}"
+# An installer's console that ends at "Starting ... Switch Root..." for this long
+# stands still for ever (2 of 116 installs until 2026-12-24). A good install has no
+# such pause: from that line until the last reboot 113 of them took 70 to 312 s, and
+# at least 70 s of that is work, which leaves no more than 242 s.
+STALL_SECONDS="${STALL_SECONDS:-300}"
+NUDGE_SECONDS="${NUDGE_SECONDS:-60}"    # then one key is pressed, and it has this long to go on
+STALL_RETRIES=1                         # then its install starts again, this often
+KILL_SECONDS=5      # a VM that hangs may need this long to be gone after kill -9
 GRAPH_BIND="${GRAPH_BIND:-$LAB_HOST_IP}" GRAPH_PORT="${GRAPH_PORT:-8099}"
 KC="sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl"
 
@@ -89,12 +98,16 @@ start_node() { # NAME ROLE COMMAND...
     echo $! >"$dir/pid"
 }
 
-start_install() { # NAME ISO_KIND
+start_install() { # NAME
+    local kind=worker qemu env=()
+    [ "$1" != control ] || kind=bootstrap
+    # With a monitor, for nudge. Without one the install is the same.
+    ! qemu=$(command -v qemu-system-x86_64) || env=("LAB_QEMU=$qemu" "PATH=$HERE/qemu:$PATH")
     if [ "$WORKLOADS" != none ]; then
         mkdir -p "$CLUSTER_DIR/$1"
         qemu-img create -q -f qcow2 "$CLUSTER_DIR/$1/data.qcow2" "${DATA_DISK_SIZE:-30G}"
     fi
-    start_node "$1" "$2" "$TESTS/test-iso-install.sh" "$CLUSTER_DIR/iso/$2.iso"
+    start_node "$1" "$kind" env "${env[@]}" "$TESTS/test-iso-install.sh" "$CLUSTER_DIR/iso/$kind.iso"
     say "$1: installing"
 }
 
@@ -148,8 +161,75 @@ from_golden() { # VERSION SIZE: exit 1 when it takes an install
     return 1
 }
 
+stall() { say "WARN $*"; echo "$*" >>"$CLUSTER_DIR/stalls"; }
+
+# The console of an install ends with the start of Switch Root. After it comes at
+# most the question for the terminal's size (27 bytes, in a good install too) and an
+# echo of the key. An installer that goes on writes some 200 bytes at once.
+at_switch_root() { # NAME
+    local end
+    end=$(tail -c 300 "$CLUSTER_DIR/$1/install-serial.log" 2>/dev/null | tr -d '\r\n\0') || return 1
+    [[ $end == *"Switch Root..."* ]] || return 1
+    end=${end##*"Switch Root..."}
+    [ "${#end}" -lt 60 ]
+}
+
+# Press one key on the VM's keyboard: that woke the one stalled install where a person
+# had a keyboard. The serial port takes no input. The installer's last console= is
+# tty0, so the key may reach it: not proven. What the CPUs do is read first: it may
+# tell the cause.
+nudge() { # NAME
+    "$HERE/lab-monitor.py" "$CLUSTER_DIR/$1/monitor.sock" "info registers -a" "sendkey ret" \
+        >"$CLUSTER_DIR/$1/monitor.log" 2>&1
+}
+
+# Exit 0 when the install stands still and a key does not help. SINCE and NUDGED,
+# of wait_installed: when each node's console came to that line, and got the key.
+stalled() { # NAME
+    if ! at_switch_root "$1"; then
+        [ -z "${NUDGED[$1]:-}" ] || stall "$1: the install went on after the key"
+        unset "SINCE[$1]" "NUDGED[$1]"
+        return 1
+    fi
+    : "${SINCE[$1]:=$SECONDS}"
+    [ $((SECONDS - SINCE[$1])) -ge "$STALL_SECONDS" ] || return 1
+    if [ -z "${NUDGED[$1]:-}" ]; then
+        NUDGED[$1]=$SECONDS
+        if nudge "$1"; then
+            stall "$1: the install stands still at Switch Root for ${STALL_SECONDS}s: one key pressed on the VM's keyboard"
+            return 1
+        fi
+        stall "$1: the install stands still at Switch Root for ${STALL_SECONDS}s: no key could be pressed on the VM's keyboard"
+        return 0
+    fi
+    [ $((SECONDS - NUDGED[$1])) -ge "$NUDGE_SECONDS" ]
+}
+
+install_again() { # NAME: exit 1, with the failure, when it cannot be
+    local dir="$CLUSTER_DIR/$1" try log
+    try=$(($(find "$dir" -name 'node-stalled-*.log' | wc -l) + 1))
+    if ! switch_off "$1"; then
+        # It holds the node's network device and its disk.
+        failure "$1: the VM that stands still at Switch Root cannot be ended:" \
+            "process $(cat "$dir/pid") or a child of it is there ${KILL_SECONDS}s after kill -9"
+        return 1
+    fi
+    if [ "$try" -gt "$STALL_RETRIES" ]; then
+        failure "$1: the install stands still at Switch Root again, after $STALL_RETRIES new start"
+        return 1
+    fi
+    for log in node install-serial monitor; do
+        mv "$dir/$log.log" "$dir/$log-stalled-$try.log" 2>/dev/null || true
+    done
+    rm -f "$dir/disk.qcow2" "$dir/monitor.sock"
+    stall "$1: the install is started again on a new disk ($try of $STALL_RETRIES)"
+    start_install "$1"
+    unset "SINCE[$1]" "NUDGED[$1]"
+}
+
 wait_installed() {
     local name waiting bad=0
+    local -A SINCE=() NUDGED=()
     waiting=$(nodes)
     while [ -n "$waiting" ]; do
         for name in $waiting; do
@@ -158,6 +238,9 @@ wait_installed() {
                 else failure "$name: its checks after the install failed"; bad=1; fi
             elif ! alive "$name"; then
                 failure "$name: the install or the first boot failed"; bad=1
+            elif stalled "$name"; then
+                ! install_again "$name" || continue
+                bad=1
             else
                 continue
             fi
@@ -218,6 +301,7 @@ up() { # VERSION SIZE
     mkdir -p "$CLUSTER_DIR"
     : >"$CLUSTER_DIR/times"
     : >"$CLUSTER_DIR/failures"
+    : >"$CLUSTER_DIR/stalls"
     tr ' ' '\n' <<<"$names" >"$CLUSTER_DIR/nodes"
     # A node that must not join cannot come from a cluster it is in.
     if [ "${USE_GOLDEN:-}" = true ] && [ "${LAB_FAULT:-}" != no-join ] && from_golden "$1" "$2"; then
@@ -236,8 +320,7 @@ up() { # VERSION SIZE
 
     start=$SECONDS
     for name in $names; do
-        if [ "$name" = control ]; then start_install "$name" bootstrap
-        else start_install "$name" worker; fi
+        start_install "$name"
     done
     wait_installed || return 1
     for name in ${names#control }; do
@@ -335,15 +418,20 @@ stop() {
     return "$bad"
 }
 
+switch_off() { # NAME: exit 1 when it is not gone
+    local pid
+    pid=$(cat "$CLUSTER_DIR/$1/pid" 2>/dev/null) || return 0
+    # The session: test-iso-install.sh and its QEMU.
+    kill -- "-$pid" 2>/dev/null || true
+    for _ in $(seq 50); do kill -0 -- "-$pid" 2>/dev/null || return 0; sleep 0.2; done
+    kill -9 -- "-$pid" 2>/dev/null || true
+    for _ in $(seq $((KILL_SECONDS * 5))); do kill -0 -- "-$pid" 2>/dev/null || return 0; sleep 0.2; done
+    return 1
+}
+
 down() {
-    local name pid
-    for name in $(nodes 2>/dev/null) graph; do
-        pid=$(cat "$CLUSTER_DIR/$name/pid" 2>/dev/null) || continue
-        # The session: test-iso-install.sh and its QEMU.
-        kill -- "-$pid" 2>/dev/null || true
-        for _ in $(seq 50); do kill -0 -- "-$pid" 2>/dev/null || break; sleep 0.2; done
-        kill -9 -- "-$pid" 2>/dev/null || true
-    done
+    local name
+    for name in $(nodes 2>/dev/null) graph; do switch_off "$name" || true; done
 }
 
 COMMAND="${1:-}"
