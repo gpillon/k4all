@@ -113,6 +113,7 @@ NO_QUORUM_LIMIT = 60    # seconds, for each node and hop: 180 for one hop of 3 n
 # time, and the sum has no limit. What counts is the time from the first look that saw it
 # to the last one: it was surely that long, and up to two looks (26 to 52 s) longer.
 DEGRADED_WARN, DEGRADED_LIMIT = 60, 180     # seconds
+TOLD = 10               # looks in an election that the line names, with no limit on them
 # Says how fast the nodes' machine is, or that a node's clock was off after its boot,
 # and not that something was lost: a WARN here. One that stays keeps Ceph from
 # HEALTH_OK, and the check "ceph" is red.
@@ -633,6 +634,20 @@ def quorum_views(ceph):
                      for who, count, names in views)
 
 
+def in_election(row):
+    """What the mons' own answers of one look say of an election, or "". A mon that is
+    only away does not answer, and the others agree on their quorum."""
+    mons, states = row.get("mons") or {}, {}
+    for name in sorted(mons):
+        if mons[name].get("state") in ("electing", "probing", "synchronizing"):
+            states.setdefault(mons[name]["state"], []).append(name)
+    if states:
+        return ", ".join("%s %s" % (", ".join(names), state) for state, names in states.items())
+    if len({frozenset(mon["quorum"]) for mon in mons.values()}) > 1:
+        return ", ".join("%s in %s" % (name, ",".join(mons[name]["quorum"]) or "none") for name in sorted(mons))
+    return ""
+
+
 def judge_ceph_hop(samples, nodes, since, until, hops=1, sync=False):
     """(exit code, level, text). SYNC: for ceph-sync, which has no limit for FS_DEGRADED."""
     samples = [row for row in samples if since <= when(row.get("at")) <= until]
@@ -656,6 +671,11 @@ def judge_ceph_hop(samples, nodes, since, until, hops=1, sync=False):
         told.append("%d times without a quorum, %d s in all" % (len(lost), total))
     told += ["at %s the quorum was, by %s" % (clock(at), quorum_views(ceph))
              for at, ceph in rows if quorum_views(ceph)]
+    elections = ["%s (%s)" % (clock(when(row["at"])), in_election(row)) for row in samples if in_election(row)]
+    if elections:
+        told.append("%d look%s while the mons elected or one joined: %s" % (
+            len(elections), "s"[:len(elections) - 1], ", ".join(elections[:TOLD])
+            + (", and %d more" % (len(elections) - TOLD) if elections[TOLD:] else "")))
     degraded = degraded_spells(samples, until)
     if degraded:
         least, most, first = max(degraded)

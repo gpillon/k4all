@@ -532,7 +532,9 @@ hardest to upgrade:
   as in "for 28 to 54 s". A look is 12 to 15 seconds
   after the last one, so a shorter state may not be seen: a green `ceph-hop` does not
   say that there was none. Each mon is asked for its own state too, so one that is
-  outside the quorum is not taken for a lost quorum. Slow operations or a clock skew
+  outside the quorum is not taken for a lost quorum. The line names the looks in which a
+  mon was electing or joining, or the mons did not agree on their quorum; they have no
+  limit. Slow operations or a clock skew
   that pass are a WARN: they tell of the lab, not of the release;
 - KubeVirt in software emulation, with a small guest whose data disk is on Ceph.
   After the hop KubeVirt and CDI get 20 minutes to finish an update of their own
