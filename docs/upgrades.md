@@ -1812,7 +1812,7 @@ kubectl patch nncp $P --type=json -p '[{"op":"test","path":"/spec/desiredState/i
 The patch first tests that the item it removes is the API address. If it is
 not, the patch fails and changes nothing. Then look with `nmcli` again: one
 address. If the bootstrap node holds the API address at that moment, the
-address is away for about a second. The change stays after a restart of the
+address is away for a few seconds (1 to 3 in lab runs). The change stays after a restart of the
 operator and after a reboot.
 
 ### keepalived: not supported from v2.8.0
