@@ -87,6 +87,17 @@ The release commit of the minor, the one that adds it to `releases.yaml`:
 2. removes the entries. The check is red while one is left, there and on every
    later pull request.
 
+Add the minor to `releases.yaml` last, when every such move is merged: the
+check takes the newest release in that file as released, so after that no move
+can be accepted for it.
+
+A patch release cannot be listed on `main` while an entry waits, because `main`
+has the change. If one is really needed, build it from the tag of the patch
+before it, with the fix picked from `main`, as an exit patch is
+([ADR-0010](docs/adr/0010-releases-come-from-main-in-version-order.md)); the
+release commit of the minor then lists both. To cut it from `main`, revert the
+move and its entry first.
+
 Move the version in a pull request of its own, before the release commit. A
 release commit that moves it itself needs the entry to pass, so the next pull
 request has to remove it.
