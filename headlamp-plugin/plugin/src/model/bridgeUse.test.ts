@@ -69,6 +69,23 @@ describe('the attachments of a bridge', () => {
       'v1.multus-cni.io/default-network': 'other/main',
     });
     expect(podAttachments(byDefault)).toEqual(['other/main', 'vms/lan']);
+    // white space around each part does not count
+    expect(podAttachments(pod('p', ' lan @net1 , other / wan@eth1'))).toEqual([
+      'vms/lan',
+      'other/wan',
+    ]);
+    // in place of the pod network: a bare name is also looked for in Multus's namespace
+    const instead = (value: string) => ({
+      metadata: {
+        namespace: 'vms',
+        name: 'p',
+        annotations: { 'v1.multus-cni.io/default-network': value },
+      },
+    });
+    expect(podAttachments(instead('main'))).toEqual(['vms/main', 'kube-system/main']);
+    expect(podAttachments(instead('[{"name":"main","namespace":"other"}]'))).toEqual([
+      'other/main',
+    ]);
     expect(machineAttachments(vm('v', 'lan'))).toEqual(['vms/lan']);
   });
 });
@@ -121,7 +138,7 @@ describe('bridgeUse', () => {
 
 describe('a pod whose attachment was deleted', () => {
   const asks = (field: 'containers' | 'initContainers', kind: 'requests' | 'limits') => ({
-    ...pod('virt-launcher-db', 'deleted'),
+    ...pod('left-over', 'deleted'),
     spec: {
       [field]: [{}, { resources: { [kind]: { 'ovs-cni.network.kubevirt.io/ovs-bridge': '1' } } }],
     },
@@ -129,9 +146,7 @@ describe('a pod whose attachment was deleted', () => {
   it('is on the bridge whose resource it asks for', () => {
     const none = { networks: [], attachments: [], machines: [] };
     for (const p of [asks('containers', 'requests'), asks('initContainers', 'limits')]) {
-      expect(bridgeUse('ovs-bridge', { ...none, pods: [p] }).pods).toEqual([
-        'vms/virt-launcher-db',
-      ]);
+      expect(bridgeUse('ovs-bridge', { ...none, pods: [p] }).pods).toEqual(['vms/left-over']);
       expect(isInUse(bridgeUse('br-data', { ...none, pods: [p] }))).toBe(false);
     }
     const ended = { ...asks('containers', 'requests'), status: { phase: 'Failed' } };
