@@ -308,6 +308,24 @@ def test_a_fragment_inside_that_was_deleted_later_is_red(main):
     assert "#295" in reason and carried(290) in reason and "deleted" in reason
 
 
+@pytest.mark.parametrize("paths", [[MANIFEST], [HOST]])
+def test_a_deleted_fragment_inside_a_node_pull_request_is_red(main, paths):
+    # it may have said `class: minor`, and a minor may not go out as a node patch
+    repo = main([change(295, *paths, carried(290), carried(295)),
+                 change(299, HOST, carried(290), carried(295), carried(299)),
+                 change(300, carried(295))],
+                {295: fragment("node"), 299: fragment("node")})
+    [reason] = repo.classify("node")["red"]
+    assert "#295" in reason and carried(290) in reason and "deleted" in reason
+
+
+def test_a_deleted_fragment_inside_a_minor_one_changes_nothing(main):
+    repo = main([change(295, HOST, carried(290), carried(295)), change(300, carried(290))],
+                {295: fragment("minor")})
+    node = repo.classify("node")
+    assert node["red"] == [] and node["class"] == "minor"
+
+
 def test_a_fragment_of_a_listed_change_speaks_for_that_change_only(main):
     # #295 corrected the fragment of #290, which came to main by itself
     repo = main([change(290, MANIFEST), change(295, MANIFEST, carried(290), carried(295))],

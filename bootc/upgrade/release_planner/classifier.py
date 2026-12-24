@@ -119,17 +119,18 @@ def _with_inside(repo, change, every, fragment, areas):
     """(Fragment, the number inside that its class is from or None, red
     reasons) of ``change``, whose own is ``fragment``: the latest class among
     it and what came inside wins. ``class: cluster`` is then wrong for a change
-    of the release manifest. It may be wrong too when a fragment was deleted
-    later, which may have said another class."""
+    of the release manifest. Any class but the latest may be wrong too when a
+    fragment was deleted later, which may have said a later one."""
     name, release_class, source = change[0], fragment.release_class, None
     found, problems, deleted = _inside(repo, change, every)
     for inner, other in found.items():
         if fragments.CLASSES.index(other.release_class) > fragments.CLASSES.index(release_class):
             release_class, source = other.release_class, inner
-    if fragment.release_class == "cluster" and "manifest" in areas:
-        problems += ["it is of class cluster, but the fragment `%s` in its diff was "
-                     "deleted later: put it back in a new pull request" % path
+    if areas and release_class != fragments.CLASSES[-1]:
+        problems += ["it is of class %s, but the fragment `%s` in its diff was deleted "
+                     "later: put it back in a new pull request" % (release_class, path)
                      for path in deleted]
+    if fragment.release_class == "cluster" and "manifest" in areas:
         problems += [
             "it is of class cluster, but its diff has the fragment of #%d, which says "
             "`class: %s`: in a new pull request, give %s that class, or correct the "
