@@ -131,7 +131,13 @@ spec:
       # The version is the one the host writes.
       management: Unmanaged
       # Not v1.3.0: upstream asks not to install it.
-      version: "v1.3.1"
+      # v1.3.3 (k4all v2.8.0): a node that loses the lease gives up the API
+      # address first and removes its node label after, so an API server that
+      # does not answer no longer keeps the address on that node. The new
+      # control-plane health check is off unless its address is set, and
+      # k4all's pod does not set it: the pod changes only its image, once
+      # per control plane, after the reboot of the hop.
+      version: "v1.3.3"
       image: "ghcr.io/kube-vip/kube-vip:{{ version }}"
       namespace: kube-system
       custom: {}
