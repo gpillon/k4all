@@ -363,6 +363,7 @@ def check_avc(rep, d, allow, image):
     rep.detail(since)
     if len(denials) > len(since):
         rep.warn("avc", "%d denials before the sync, not on the allow-list" % (len(denials) - len(since)))
+    nc.check_labels(rep, d, rules)
 
 
 def check_no_sync_open(rep, d, sync_node):

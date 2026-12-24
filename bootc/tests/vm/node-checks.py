@@ -68,7 +68,12 @@ SKIPPED_MESSAGE = "disabled by ClusterConfig feature gate"
 # Conditions that say something is wrong while True.
 BAD_CONDITIONS = ("DowngradeRefused", "ValuesDropRefused", "MigrationsAhead",
                   "PodNetworkOverlap")
-AVC_RE = re.compile(r"avc: +denied|invalid_context=")   # what collect.sh keeps
+AVC_RE = re.compile(r"avc: +denied")
+# The record of a label that the policy does not know.
+LABEL_RE = re.compile(r'invalid_context="?([^"\s]+)')
+# False: such a label is a WARN on every boot. Make it True (a FAIL) once v2.8.0 is
+# tagged and no run of a healthy node has shown the WARN.
+UNKNOWN_LABEL_FAILS = False
 # The per-node step of a CNI switch is in every image from v2.8.0
 # (k4all#311); its result is one line that starts with the marker.
 CNI_SWITCH_FROM = (2, 8, 0)
@@ -569,14 +574,14 @@ def load_allow(path, version=""):
     return rules
 
 
-def parse_avc(text):
+def parse_avc(text, what=AVC_RE):
     """[(boot index, boot id, audit lines, [denials])] of avc.txt."""
     boots = []
     for line in (text or "").splitlines():
         match = re.match(r"^## boot (\S+) (\S+) audit-lines=(\d+)", line)
         if match:
             boots.append((match.group(1), match.group(2), int(match.group(3)), []))
-        elif boots and AVC_RE.search(line):
+        elif boots and what.search(line):
             boots[-1][3].append(line)
     return boots
 
@@ -651,6 +656,19 @@ def check_avc(rep, d, allow_path, gate_from, version=""):
         else:
             rep.ok("avc", text)
         rep.detail(denials)
+    check_labels(rep, d, rules)
+
+
+def check_labels(rep, d, rules):
+    """The labels that something used and the policy does not know, but for the ones
+    on the allow-list. Says nothing when there are none."""
+    for index, boot_id, _, rows in parse_avc(read(os.path.join(d, "avc.txt"), ""), LABEL_RE):
+        rows = [x for x in rows if not any(r.search(x) for r in rules)]
+        if rows:
+            (rep.fail if UNKNOWN_LABEL_FAILS else rep.warn)(
+                "selinux-label", "boot %s (%s): %d records of labels that the policy does not know: %s"
+                % (index, boot_id[:12], len(rows), ", ".join(sorted({LABEL_RE.search(x).group(1) for x in rows}))))
+            rep.detail(rows)
 
 
 def check_units(rep, d, known_path, version=""):

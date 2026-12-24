@@ -339,6 +339,14 @@ def test_a_denial_before_the_sync_is_shown_and_not_counted(tmp_path):
     assert proc.returncode == 0 and results(proc)["avc"] == "WARN"
 
 
+def test_a_label_the_policy_does_not_know_is_a_warning_as_after_a_hop(tmp_path):
+    facts = node_facts()
+    facts["avc.txt"] += '2026-12-24T02:00:01+00:00 h audit: SELINUX_ERR op=setxattr invalid_context="a:b:x_t:s0"\n'
+    proc = check_node(tmp_path, facts)
+    assert proc.returncode == 0 and results(proc)["avc"] == "PASS"
+    assert results(proc)["selinux-label"] == "WARN" and "not know: a:b:x_t:s0" in proc.stdout
+
+
 @pytest.mark.parametrize("ref,fine", [
     (":v2.8.0-amd64", True), (":v2.8.0", True), (":v2.7.8-amd64", False), ("@sha256:" + 64 * "7", False)])
 def test_the_image_of_an_iso_is_known_by_its_tag(tmp_path, ref, fine):

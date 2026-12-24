@@ -534,10 +534,12 @@ def test_allow_list(line, allowed):
     assert any(r.search(line) for r in rules) is allowed
 
 
+def unknown(line, label="k4all_missing_t"):
+    return line.replace("invalid_bootcinstall_testlabel_t", label)
+
+
 @pytest.mark.parametrize("change,result", [
     (lambda line: line, "PASS"),
-    # The denial alone does not say which type: this record does.
-    (lambda line: line.replace("invalid_bootcinstall_testlabel_t", "k4all_missing_t"), "WARN"),
     (lambda line: line.replace("unconfined_service_t", "container_t"), "WARN"),
     (lambda line: line.replace("mac_admin", "sys_admin"), "WARN"),
 ])
@@ -545,17 +547,28 @@ def test_only_bootc_s_own_probe_is_no_warning(tmp_path, capsys, change, result):
     d, graph = evidence(tmp_path, hop=True)
     (d / "avc.txt").write_text(boots(("1", [change(x) for x in BOOTC_PROBE]), ("2", [])))
     assert run_hop_check(d, graph) == 0
-    [row] = [x for x in capsys.readouterr().out.splitlines() if "avc " in x and "boot -1" in x]
-    assert row.startswith(result + " avc")
-
-
-def test_an_unknown_type_on_a_gated_boot_fails(tmp_path, capsys):
-    d, graph = evidence(tmp_path, hop=True)
-    (d / "avc.txt").write_text(boots(("1", []), ("2", [
-        x.replace("invalid_bootcinstall_testlabel_t", "k4all_missing_t") for x in BOOTC_PROBE])))
-    assert run_hop_check(d, graph) == 1
     out = capsys.readouterr().out
-    assert "FAIL avc" in out and "k4all_missing_t" in out
+    [row] = [x for x in out.splitlines() if "avc " in x and "boot -1" in x]
+    assert row.startswith(result + " avc")
+    assert "2 denials" in row and "selinux-label" not in out
+
+
+@pytest.mark.parametrize("fails,result", [(False, "WARN"), (True, "FAIL")])
+@pytest.mark.parametrize("boot", ["-1", "0"])       # before the candidate, and gated
+def test_a_label_the_policy_does_not_know_is_shown(tmp_path, capsys, monkeypatch, fails, result, boot):
+    monkeypatch.setattr(node_checks, "UNKNOWN_LABEL_FAILS", fails)
+    d, graph = evidence(tmp_path, hop=True)
+    rows = [*BOOTC_PROBE, unknown(BOOTC_PROBE[1]), unknown(BOOTC_PROBE[3]), unknown(BOOTC_PROBE[1], "other_t")]
+    (d / "avc.txt").write_text(boots(("1", rows if boot == "-1" else []), ("2", rows if boot == "0" else [])))
+    assert run_hop_check(d, graph) == int(fails)
+    out = capsys.readouterr().out
+    [row] = [x for x in out.splitlines() if "selinux-label" in x]
+    assert row.startswith(result + " selinux-label ") and "boot %s (" % boot in row
+    assert "3 records" in row
+    assert "system_u:object_r:k4all_missing_t:s0, system_u:object_r:other_t:s0" in row
+    assert "testlabel" not in row and rows[4] in out
+    # they are no denials: a gated boot fails for those only
+    assert not [x for x in out.splitlines() if x.startswith("FAIL avc")]
 
 
 def test_avc_check_needs_audit_records(tmp_path, capsys):
