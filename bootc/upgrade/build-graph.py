@@ -49,6 +49,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -92,6 +93,9 @@ MANIFEST_ASSET = "k4all-release.yaml"
 KUBE_VIP_COMPONENT = "kube-vip"
 
 
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
 def manifest_url(repository, version):
     """Where the release job attaches a cluster patch's manifest."""
     return "https://github.com/%s/releases/download/%s/%s" % (
@@ -117,11 +121,48 @@ def manifest_at_tag(version):
     return proc.stdout if proc.returncode == 0 else None
 
 
+def dig(doc, *keys):
+    """``doc[k1][k2]...``; None where a level is not a mapping."""
+    for key in keys:
+        doc = doc.get(key) if isinstance(doc, dict) else None
+    return doc
+
+
 def kube_vip_pin(manifest):
     """What the host writes kube-vip from: its version and its image."""
-    comp = (((manifest or {}).get("spec") or {}).get("components") or {}).get(
-        KUBE_VIP_COMPONENT) or {}
-    return comp.get("version"), comp.get("image")
+    comp = dig(manifest, "spec", "components", KUBE_VIP_COMPONENT)
+    return dig(comp, "version"), dig(comp, "image")
+
+
+def pairs(items, flag):
+    """({name: value}, errors) of the ``NAME=VALUE`` arguments of ``flag``."""
+    out, errors = {}, []
+    for item in items:
+        name, eq, value = item.partition("=")
+        if not (name and eq and value):
+            errors.append("%s %s: write it as VERSION=FILE" % (flag, item))
+        else:
+            out[name] = value
+    return out, errors
+
+
+def previous_patches(path, tool):
+    """({version: entry}, errors): the cluster patches the graph of the
+    release before published. They are not asked again of releases.yaml: a
+    published cluster patch stays in the graph."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError) as exc:
+        return {}, ["--previous-graph %s: cannot read it: %s" % (path, exc)]
+    entries = doc.get("clusterPatches") if isinstance(doc, dict) else None
+    out = {}
+    for entry in entries if isinstance(entries, list) else []:
+        try:
+            out[tool.normalize_version(entry["version"])] = entry
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue        # release-checks.py refused it when it was built
+    return out, []
 
 
 def manifest_errors(patch, manifest, image_manifest):
@@ -132,7 +173,7 @@ def manifest_errors(patch, manifest, image_manifest):
         return ["cluster patch %s: its manifest is not a ReleaseManifest"
                 % patch.version]
     errors = []
-    tag = ((manifest.get("spec") or {}).get("osImage") or {}).get("imageTag")
+    tag = dig(manifest, "spec", "osImage", "imageTag")
     if tag != patch.version:
         errors.append("cluster patch %s: its manifest is stamped %r "
                       "(spec.osImage.imageTag), not %s: a node would refuse it"
@@ -152,20 +193,53 @@ def manifest_errors(patch, manifest, image_manifest):
     return errors
 
 
+def published_entry_problem(tool, patch, before, repository):
+    """Why the entry ``before``, which the graph of the release before
+    published for ``patch``, cannot be carried over; None when it can, or
+    when there is none."""
+    if not before:
+        return None
+    try:
+        image = tool.normalize_version(before.get("imageRelease"))
+    except (ValueError, TypeError, AttributeError):
+        image = before.get("imageRelease")
+    if image != patch.image_release:
+        # Its manifest was built, pin-checked and tested on that release.
+        return ("the graph of the release before published it on %s, "
+                "releases.yaml says %s. A published cluster patch keeps its "
+                "image release: when that release is blocked, give the "
+                "cluster patch blocked: true"
+                % (image, patch.image_release))
+    url, sha256 = before.get("manifest"), before.get("manifestSha256")
+    if url is None and sha256 is None:
+        return None         # published blocked, with no manifest
+    if not isinstance(sha256, str) or not SHA256_RE.match(sha256):
+        return ("the graph of the release before gives it the manifestSha256 "
+                "%r, which is not 64 hex digits" % (sha256,))
+    if url != manifest_url(repository, patch.version):
+        return ("the graph of the release before gives it the manifest %r, "
+                "not its release's own asset %s"
+                % (url, manifest_url(repository, patch.version)))
+    return None
+
+
 def published_patches(tool, patches, releases, args):
     """(entries of clusterPatches to publish, errors)."""
-    files = dict(item.split("=", 1) for item in args.manifest)
+    files, errors = pairs(args.manifest, "--manifest")
     files = {tool.normalize_version(v): path for v, path in files.items()}
     listed = {p.version for p in patches} | {r.version for r in releases}
-    errors = ["--manifest %s: no such release in the graph" % version
-              for version in sorted(set(files) - listed)]
+    errors += ["--manifest %s: no such release in the graph" % version
+               for version in sorted(set(files) - listed)]
     previous = {}
     if args.previous_graph:
-        with open(args.previous_graph, encoding="utf-8") as fh:
-            doc = json.load(fh)
-        for entry in (doc.get("clusterPatches") or []) if isinstance(doc, dict) else []:
-            if isinstance(entry, dict) and entry.get("version"):
-                previous[str(entry["version"])] = entry
+        previous, problems = previous_patches(args.previous_graph, tool)
+        errors += problems
+    # Also when the key is gone from releases.yaml, or is empty.
+    errors += ["cluster patch %s: the graph of the release before published "
+               "it and releases.yaml does not list it. A published cluster "
+               "patch stays in the graph: to withdraw it, give it "
+               "blocked: true" % version
+               for version in sorted(set(previous) - {p.version for p in patches})]
     out = []
     for patch in patches:
         entry = patch.to_dict()
@@ -173,6 +247,10 @@ def published_patches(tool, patches, releases, args):
         entry.pop("manifestSha256", None)
         manifest = sha256 = None
         before = previous.get(patch.version) or {}
+        problem = published_entry_problem(tool, patch, before, args.repository)
+        if problem:
+            errors.append("cluster patch %s: %s" % (patch.version, problem))
+            before = {}
         if patch.version in files:
             with open(files[patch.version], "rb") as fh:
                 raw = fh.read()

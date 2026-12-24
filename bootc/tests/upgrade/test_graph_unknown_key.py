@@ -111,10 +111,10 @@ def test_build_graph_publishes_the_same_releases_with_cluster_patches(tmp_path):
         next_patch(floor)]
 
 
-def registry_check(tmp_path, graph, with_key):
+def registry_check(tmp_path, graph, with_key, plain=lambda doc: doc):
     """release-checks.py graph on ``graph`` as published, without and with
     the key, against a registry that has every release."""
-    published = published_graph(graph)
+    published = plain(published_graph(graph))
     env = fake_docker(tmp_path, {
         "%s:%s" % (published["image"], rel["version"]): index(rel["indexDigest"])
         for rel in published["releases"]})
@@ -135,8 +135,11 @@ def test_the_registry_check_counts_the_same_releases_with_cluster_patches(tmp_pa
     graph = with_floor(GRAPH)
     floor = graph["releases"][-1]["version"]
     patches = [{"version": next_patch(floor), "imageRelease": floor, "blocked": True}]
+    # from the floor on build-graph.py always writes the list: the graph
+    # without a cluster patch has an empty one
     plain, key = registry_check(tmp_path, graph,
-                                lambda doc: dict(doc, clusterPatches=patches))
+                                lambda doc: dict(doc, clusterPatches=patches),
+                                plain=lambda doc: dict(doc, clusterPatches=[]))
     assert plain.returncode == 0, plain.stderr
     assert "(%d releases)" % len(graph["releases"]) in key.stdout
     assert key.returncode == 0, key.stderr

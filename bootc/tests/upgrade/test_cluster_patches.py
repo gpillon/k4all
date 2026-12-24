@@ -277,10 +277,26 @@ def test_a_blocked_release_is_no_image_release():
     releases = RELEASES[:2] + [dict(RELEASES[2], blocked=True)]
     # v2.8.3 is blocked: a cluster patch after it is built on v2.8.0
     assert rule_errors([patch("v2.8.4", "v2.8.0")], releases) == []
-    errors = rule_errors([patch("v2.8.4", "v2.8.3")], releases)
-    assert len(errors) == 1 and "must be v2.8.0" in errors[0]
-    # a cluster patch that went out on v2.8.3 before the block is blocked too
+    # a cluster patch that went out on v2.8.3 before the block is blocked
+    # with it. The message does not ask to move it to v2.8.0: its manifest
+    # was built and tested on v2.8.3.
+    assert rule_errors([patch("v2.8.4", "v2.8.3")], releases) == [
+        "cluster patch v2.8.4: its image release v2.8.3 is blocked. A cluster "
+        "patch keeps its image release and is blocked with it: give it "
+        "blocked: true"]
     assert rule_errors([patch("v2.8.4", "v2.8.3", blocked=True)], releases) == []
+
+
+@pytest.mark.parametrize("entry, releases, message", [
+    (patch("v2.7.9", "v2.7.8", blocked=True), RELEASES[:1], "is older than v2.8.0"),
+    (patch("v2.9.1", "v2.8.3", blocked=True), RELEASES, "is in another stream"),
+])
+def test_a_blocked_cluster_patch_keeps_the_floor_and_the_stream(entry, releases,
+                                                                message):
+    """Blocked, it is excused from one rule only: its image release may be
+    a release that is blocked now."""
+    errors = rule_errors([entry], releases)
+    assert len(errors) == 1 and message in errors[0], errors
 
 
 def test_the_image_release_is_v2_8_0_or_later():

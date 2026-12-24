@@ -630,10 +630,11 @@ def validate_cluster_patches(releases, patches):
 
     Its image release is the newest release before it that is not blocked,
     in its own X.Y stream, and CLUSTER_PATCH_FLOOR or later. No minFrom
-    names a cluster patch: it is always skippable. A blocked cluster patch
-    is offered to nobody, so only the last rule is asked of it. When a
-    release is blocked after a cluster patch was built on it, that cluster
-    patch is blocked with it."""
+    names a cluster patch: it is always skippable. When a release is
+    blocked after a cluster patch was built on it, that cluster patch is
+    blocked with it: it keeps its image release, so "the newest release
+    that is not blocked" is not asked of a blocked cluster patch. The floor
+    and the stream are."""
     errors = []
     floor = parse_version(CLUSTER_PATCH_FLOOR)
     by_key = {patch.key: patch for patch in patches}
@@ -642,9 +643,8 @@ def validate_cluster_patches(releases, patches):
             errors.append("%s: minFrom %s is a cluster patch; a cluster patch "
                           "is always skippable, name a release with an image"
                           % (rel.version, rel.min_from))
+    by_release = {rel.key: rel for rel in releases}
     for patch in patches:
-        if patch.blocked:
-            continue
         if patch.image_release_key < floor:
             errors.append("cluster patch %s: its image release %s is older "
                           "than %s, the first release whose upgrade tool "
@@ -655,6 +655,17 @@ def validate_cluster_patches(releases, patches):
             errors.append("cluster patch %s: its image release %s is in "
                           "another stream"
                           % (patch.version, patch.image_release))
+        if patch.blocked:
+            continue
+        image = by_release.get(patch.image_release_key)
+        if image is not None and image.blocked:
+            # not "its image release must be <an older one>": its manifest
+            # was built and tested on this one
+            errors.append("cluster patch %s: its image release %s is "
+                          "blocked. A cluster patch keeps its image release "
+                          "and is blocked with it: give it blocked: true"
+                          % (patch.version, patch.image_release))
+            continue
         before = [r for r in releases if not r.blocked and r.key < patch.key]
         newest = max(before, key=lambda r: r.key) if before else None
         if newest is None or newest.key != patch.image_release_key:

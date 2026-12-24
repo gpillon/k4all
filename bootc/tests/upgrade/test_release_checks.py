@@ -262,6 +262,41 @@ def test_a_graph_from_before_cluster_patches_has_nothing_to_check():
     assert patch_errors([]) == []
 
 
+@pytest.mark.parametrize("change", [
+    lambda doc: doc.pop("clusterPatches"),
+    lambda doc: doc.update(clusterPatches=None),
+])
+def test_a_graph_with_v2_8_0_has_the_list(change):
+    """build-graph.py writes it from v2.8.0 on, also when it is empty: a
+    graph that lost it would pass as one with nothing to check."""
+    doc = cluster_graph([])
+    change(doc)
+    errors = checks.cluster_patch_errors(doc, checks.load_tool(), read=assets({}))
+    assert errors == ["the graph lists v2.8.0 or a later release and has no "
+                      "clusterPatches list: build-graph.py always writes it"]
+
+
+@pytest.mark.parametrize("url", ["file:///etc/hostname", "ftp://example.invalid/x",
+                                 "/etc/hostname"])
+def test_a_manifest_that_is_no_http_url_is_not_read(url):
+    read = assets({url: MANIFEST})
+    errors = patch_errors([cluster_patch(manifest=url)], read=read)
+    assert errors == ["cluster patch v2.8.1: its manifest %s is not an http(s) "
+                      "URL" % url]
+    assert read.asked == []
+
+
+def test_a_manifest_argument_without_a_file_is_an_error_not_a_traceback(tmp_path):
+    path = tmp_path / "upgrade-graph.json"
+    path.write_text(json.dumps(cluster_graph([])))
+    env = fake_docker(tmp_path, {IMAGE + ":v2.8.0": index("sha256:aaa"),
+                                 IMAGE + ":v2.8.3": index("sha256:bbb")})
+    for argument in ("v2.8.1", "v2.8.1="):
+        proc = run("graph", str(path), "--manifest", argument, env=env)
+        assert proc.returncode == 1 and "Traceback" not in proc.stderr
+        assert "--manifest: write each one as VERSION=FILE" in proc.stderr
+
+
 def test_a_cluster_patch_with_the_sha256_of_its_published_manifest_passes():
     read = assets({MANIFEST_URL: MANIFEST})
     assert patch_errors([cluster_patch()], read=read) == []

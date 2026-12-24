@@ -246,14 +246,23 @@ def cluster_patch_errors(doc, tool, files=None, read=None):
     read as a node reads them. ``files`` maps a version to its manifest on
     disk, for the release being built; any other manifest is read with
     ``read(url)``, which returns its bytes or raises LookupError."""
-    if not isinstance(doc, dict) or doc.get("clusterPatches") is None:
-        return []           # a graph from before v2.8.0
+    if not isinstance(doc, dict):
+        return []
     files = files or {}
     errors = []
     try:
         releases = tool.load_graph(doc)
     except (ValueError, TypeError, AttributeError) as exc:
         return ["cannot read the releases: %s" % exc]
+    if doc.get("clusterPatches") is None:
+        # A graph from before v2.8.0 has no such key. From v2.8.0 on
+        # build-graph.py always writes the list, also when it is empty.
+        floor = tool.parse_version(tool.CLUSTER_PATCH_FLOOR)
+        if any(rel.key >= floor for rel in releases):
+            return ["the graph lists %s or a later release and has no "
+                    "clusterPatches list: build-graph.py always writes it"
+                    % tool.CLUSTER_PATCH_FLOOR]
+        return []
     patches = tool.load_cluster_patches(
         doc, releases, need_manifest=True,
         warn=lambda message: errors.append(
@@ -276,6 +285,10 @@ def cluster_patch_errors(doc, tool, files=None, read=None):
                 continue
         else:
             where = patch.manifest
+            if not where.startswith(("https://", "http://")):
+                errors.append("cluster patch %s: its manifest %s is not an "
+                              "http(s) URL" % (patch.version, where))
+                continue
             try:
                 data = read(where)
             except LookupError as exc:
@@ -1132,8 +1145,15 @@ def main(argv=None, lookup=None):
         problems = graph_errors(doc)
         if not problems:
             tool = load_tool()
-            files = {tool.normalize_version(version): path for version, path
-                     in (item.split("=", 1) for item in args.manifest)}
+            try:
+                files = {tool.normalize_version(version): path
+                         for version, _, path in (item.partition("=")
+                                                  for item in args.manifest)}
+                if not all(files.values()):
+                    raise ValueError("no file")
+            except ValueError:
+                error("--manifest: write each one as VERSION=FILE")
+                return 1
             problems = cluster_patch_errors(doc, tool, files,
                                             (lookup or Network()).read)
         for problem in problems:
