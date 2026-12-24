@@ -439,6 +439,18 @@ def test_a_stalled_vm_that_cannot_be_ended_is_red_and_named(lab):
                 os.killpg(pid, signal.SIGKILL)
 
 
+def test_vms_that_do_not_end_leave_a_green_run_green(lab):
+    # the runner's own VM is thrown away after the job
+    (lab / "unkillable").touch()
+    try:
+        proc = install(lab)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert result(lab)["passed"] is True
+    finally:
+        for pid in [*lab.glob("vm-*"), *lab.glob("*/graph/pid")]:
+            os.killpg(int(pid.read_text()), signal.SIGKILL)
+
+
 def test_an_install_that_stands_still_again_is_red_and_named(lab):
     stall(lab, WORKER1, 5)
     proc = stalling(lab)
