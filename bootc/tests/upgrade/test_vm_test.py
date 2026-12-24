@@ -734,6 +734,10 @@ def sync_evidence(tmp_path):
     for name in ("image-prune-timer.txt", "image-prune-unit.txt", "image-prune.txt",
                  "static-images.txt"):
         (d / name).write_text(PRUNE[name])
+    # and k4all-cni-switch: a sync switches no CNI
+    edit(d, "clusterconfig.json",
+         lambda cc: cc.update(spec={"networking": {"cni": {"type": "calico"}}}))
+    (d / "cni-switch.txt").write_text("K4ALL-RESULT %s\n" % json.dumps(CNI_CHECK))
     return d, graph, manifest
 
 
