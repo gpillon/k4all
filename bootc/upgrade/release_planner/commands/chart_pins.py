@@ -37,8 +37,10 @@ does a release manifest with no changed pin. The CRDs of inlineManifests are
 compared like those of the sources.
 
 Red too, with --base and --pull-request (release_planner/acceptances.py):
-- an acceptance in a pull request whose change fragment does not say
-  `class: minor`; one that lists a change the move does not make; one that is
+- an acceptance in a pull request that is not of a minor: its change fragment
+  does not say `class: minor`, or, when it adds a release to releases.yaml,
+  that is not the next minor after the base's newest release, with
+  `kind: minor`; one that lists a change the move does not make; one that is
   new or changed here without its move;
 - one whose release is out, is listed by this pull request, or is not the one
   that this pull request lists; one removed before its release.

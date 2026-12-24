@@ -87,7 +87,8 @@ down in [`bootc/upgrade/acceptances.yaml`](bootc/upgrade/acceptances.yaml).
 In the pull request that moves the version:
 
 1. Give it a change fragment with `class: minor`. With another class, or
-   without a fragment, the entry is refused.
+   without a fragment, the entry is refused. Only the pull request that adds
+   the minor to `releases.yaml` needs none (see below).
 2. Copy the entry that the red check prints in its summary into
    `acceptances.yaml`. It lists every such change of the move.
 3. Look at each change: who uses the field, and what happens to objects that
@@ -102,14 +103,15 @@ After the merge the entry waits on `main`. Do not remove it, and do not change
 its list: only the wording and the release can still change. If the move is
 taken back, the entry goes with it.
 
-The release commit of the minor, the one that adds it to `releases.yaml`:
+The release commit of the minor, the one that adds it to `releases.yaml`, does
+this for the entries that wait on `main`:
 
 1. runs `python3 bootc/upgrade/release-planner.py acceptances --notes vX.Y.0`
    and puts the output into `docs/release-notes/vX.Y.0.md`. When people have to
    do something before the upgrade, it also says so in the `notes` of the
    release in `releases.yaml`, which the Upgrades page shows;
-2. removes the entries. The check is red while one is left, there and on every
-   later pull request.
+2. removes those entries. The check is red while one is left, there and on
+   every later pull request.
 
 Add the minor to `releases.yaml` last, when every such move is merged: the
 check takes the newest release in that file as released, so after that no move
@@ -122,9 +124,26 @@ before it, with the fix picked from `main`, as an exit patch is
 release commit of the minor then lists both. To cut it from `main`, revert the
 move and its entry first.
 
-Move the version in a pull request of its own, before the release commit. A
-release commit that moves it itself needs the entry to pass, so the next pull
-request has to remove it.
+Move the version in a pull request of its own, before the release, when you
+can. The version of k4all-operator cannot move before it: a unit test wants
+the release that brings it in `releases.yaml`. When the release pull request
+moves a version itself, with the release commit or a branch that it collects,
+do this, in this order:
+
+1. In the release pull request, add the minor to `releases.yaml` with
+   `kind: minor`. It must be the next one: after v2.8.x that is v2.9.0 or
+   v3.0.0. That makes it the pull request of a minor, so the entries count
+   without a change fragment of its own number.
+2. In the same pull request, add an entry for each such move, as above, with
+   `release:` set to that minor. An entry for another release is red.
+3. Put the output of `acceptances --notes vX.Y.0` into its release notes, while
+   the file still has the entries.
+4. Remove the entries that were on `main` before, and keep the ones of the
+   moves that this pull request makes: without them the check is red.
+   `chart-pins` is now green. Merge it.
+5. Right after that, open a pull request that only sets `acceptances: []`. It
+   is green, and every other pull request is red until it is merged.
+6. Then tag the release.
 
 ## Coupled pins
 
