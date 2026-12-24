@@ -82,6 +82,14 @@ LABEL_DRAINING = "k4all.magesgate.com/draining"
 ANNOTATION_NS_TARGET = "k4all.magesgate.com/node-settings-target"
 ANNOTATION_NS_APPLIED = "k4all.magesgate.com/node-settings-applied"
 ANNOTATION_NS_MESSAGE = "k4all.magesgate.com/node-settings-message"
+# The operator's own, while a node takes new node settings (read only).
+ANNOTATION_NS_STEP = "k4all.magesgate.com/node-settings-step"
+# A change of the cluster's CNI is in work while any Node carries this
+# annotation with a value (the k4all-operator writes it on every Node). An
+# upgrade hop and a cluster patch sync wait for it. Only its presence is
+# read, never its value.
+ANNOTATION_CNI_SWITCH = "k4all.magesgate.com/cni-switch"
+LABEL_CONTROL_PLANE = "node-role.kubernetes.io/control-plane"
 # On kube-system/kubelet-config: the operator's JSON record of the settings
 # (hash, the kubelet fields it wrote, hugepages, iommu).
 NODE_SETTINGS_ANNOTATION = "k4all.magesgate.com/node-settings"
@@ -2358,8 +2366,11 @@ def save_state(host, state):
 
 
 def new_state(target, mode, path, current, image, previous=None):
-    """A new plan. The history of the previous state goes on in it."""
-    return {
+    """A new plan. The history of the previous state goes on in it, and
+    the cluster patch it synced. A clusterSync that is not done does not:
+    one that waits is chosen again after the hops, and one on hold is
+    superseded by the hop, whose release's sync carries its pins."""
+    state = {
         "schema": 1,
         "agent": {"version": TOOL_VERSION, "capabilities": CAPABILITIES},
         "mode": mode,
@@ -2373,6 +2384,10 @@ def new_state(target, mode, path, current, image, previous=None):
         "hold": None,
         "history": list((previous or {}).get("history") or []),
     }
+    synced = cluster_sync_of(previous)
+    if synced and synced.get("phase") == CLUSTER_SYNC_DONE:
+        state["clusterSync"] = synced
+    return state
 
 
 def start_next_hop(state):
@@ -2465,7 +2480,7 @@ def abandoned_message(abandoned):
 
 
 def node_report(state, role=None, release=None, problem=None, target=None,
-                x86_64_level=None):
+                x86_64_level=None, waiting=None, cluster_done=None):
     """The annotations k4all-upgrade owns on its Node for ``state``.
 
     None removes an annotation. ``release`` defaults to the last committed
@@ -2473,8 +2488,18 @@ def node_report(state, role=None, release=None, problem=None, target=None,
     is the upgrade-target on the Node now (None when absent);
     ``x86_64_level`` is node_x86_64_level's answer (the agent's only: None
     leaves the annotation alone, "" removes it).
+
+    A cluster patch sync (clusterSync) shows as upgrade-phase SYNC while
+    its manifest is synced and HOLD when that failed. While it waits it
+    sets no phase, only upgrade-message: nothing has started, and whoever
+    reads upgrade-phase as "busy" must not wait for a sync that waits for
+    them. ``waiting`` is the same for a request the agent cannot take yet.
+    ``cluster_done`` is the cluster patch that the agent found the cluster
+    at or past: the answer to an upgrade-target that names it. The release
+    annotation never names a cluster patch.
     """
     state = state or {}
+    sync = cluster_sync_open(state)
     want = {ANNOTATION_PHASE: None, ANNOTATION_MESSAGE: None,
             ANNOTATION_REASON: None}
     release = release or state.get("current")
@@ -2504,6 +2529,12 @@ def node_report(state, role=None, release=None, problem=None, target=None,
         want[ANNOTATION_PHASE] = PHASE_HOLD
         want[ANNOTATION_MESSAGE] = short_message(problem)
         want[ANNOTATION_REASON] = REASON_TARGET_REJECTED
+    elif sync and sync.get("hold"):
+        want[ANNOTATION_PHASE] = PHASE_HOLD
+        want[ANNOTATION_MESSAGE] = short_message(
+            "cluster patch %s: %s" % (sync["release"], sync["hold"].get("reason")))
+    elif sync and sync.get("phase") == CLUSTER_SYNC_SYNC:
+        want[ANNOTATION_PHASE] = CLUSTER_SYNC_SYNC
     elif state.get("abandoned"):
         want[ANNOTATION_PHASE] = PHASE_ABANDONED
         want[ANNOTATION_MESSAGE] = abandoned_message(state["abandoned"])
@@ -2513,6 +2544,11 @@ def node_report(state, role=None, release=None, problem=None, target=None,
         want[ANNOTATION_MESSAGE] = short_message(
             pending if not want[ANNOTATION_MESSAGE]
             else "%s; %s" % (pending, want[ANNOTATION_MESSAGE]))
+    if not waiting and sync and sync.get("waiting") and not sync.get("hold") \
+            and sync.get("phase") == CLUSTER_SYNC_PREFLIGHT:
+        waiting = "cluster patch %s waits: %s" % (sync["release"], sync["waiting"])
+    if waiting and not want[ANNOTATION_PHASE] and not want[ANNOTATION_MESSAGE]:
+        want[ANNOTATION_MESSAGE] = short_message("waiting: %s" % waiting)
     # upgrade-done answers the upgrade-target on the Node: it names the
     # target once the node has committed it (in the same patch as release),
     # and goes away with the target. A different target leaves it alone.
@@ -2521,6 +2557,15 @@ def node_report(state, role=None, release=None, problem=None, target=None,
     elif release and not state.get("hop") and same_target(target, release):
         # a release whose manifest sync is missing is not done
         want[ANNOTATION_DONE] = None if state.get("syncPending") else release
+    elif not state.get("hop"):
+        # A target that is a cluster patch is done when the cluster is on
+        # it: this node synced it, or the agent found the cluster there.
+        synced = cluster_sync_of(state)
+        if synced and synced.get("phase") == CLUSTER_SYNC_DONE \
+                and same_target(target, synced["release"]):
+            want[ANNOTATION_DONE] = synced["release"]
+        elif cluster_done and same_target(target, cluster_done):
+            want[ANNOTATION_DONE] = cluster_done
     return want
 
 
@@ -2613,6 +2658,338 @@ def replan(releases, state, allow):
     except NoPathError:
         path = plan_path(releases, current)
     return auto_allowed(path, current, allow)
+
+
+# =========================================================================
+# Cluster patch sync (k4all#300)
+# =========================================================================
+# A cluster patch is a release with no OS image: its ReleaseManifest is
+# fetched and synced by one node, the sync node, with no drain and no
+# reboot. state.json keeps it in "clusterSync", next to "syncPending".
+# "current", "target", "hop" and "pending" never name a cluster patch: older
+# tools read them after a rollback by hand (ADR-0004), and for them a
+# release is an image.
+CLUSTER_SYNC_PREFLIGHT = "PREFLIGHT"    # chosen; it waits, nothing changed
+CLUSTER_SYNC_SYNC = "SYNC"              # the manifest is being synced
+CLUSTER_SYNC_DONE = "DONE"
+# The fetched manifest. Never over the image's file nor /etc/k4all-release.yaml:
+# the node reads its own release from those, and that stays the image release.
+CLUSTER_PATCH_MANIFEST = STATE_DIR + "/cluster-patch/k4all-release.yaml"
+CLUSTER_PATCH_FETCH_TIMEOUT = 60
+# The node network objects of the k4all-operator, which a hop and a sync
+# wait for while they change nodes.
+NETWORK_KINDS = (("NetworkBridge", "networkbridges.k4all.magesgate.com"),
+                 ("ClusterNetwork", "clusternetworks.k4all.magesgate.com"))
+NO_RESOURCE_TYPE = "the server doesn't have a resource type"
+
+
+class ManifestOlder(UpgradeError):
+    """The guard of every sync: this manifest would move the cluster's
+    release back. It is not applied."""
+
+
+def _annotations_of(node):
+    return ((node or {}).get("metadata") or {}).get("annotations") or {}
+
+
+def _name_of(node):
+    return str(((node or {}).get("metadata") or {}).get("name") or "")
+
+
+def node_here(node):
+    """Ready, and not being deleted."""
+    return node_ready(node) and not ((node or {}).get("metadata") or {}).get(
+        "deletionTimestamp")
+
+
+def is_control_plane(node):
+    """A control plane: its node-type is bootstrap or control, or it has
+    kubeadm's label. Each is enough (as the k4all-operator's
+    resolveNodeType): a Node that registered again lost its labels."""
+    if _annotations_of(node).get(ANNOTATION_NODE_TYPE) in ("bootstrap", "control"):
+        return True
+    labels = ((node or {}).get("metadata") or {}).get("labels") or {}
+    return LABEL_CONTROL_PLANE in labels
+
+
+def sync_node(nodes):
+    """(name, None): the sync node, the one node that syncs a cluster patch.
+    (None, why) when there is none now: a wait, never a HOLD.
+
+    The whole rule, the same as the k4all-operator's syncNode, from the
+    Node list alone. The candidates are the Nodes whose node-type is
+    bootstrap; when there is none, every control plane. The sync node is
+    the first Ready candidate by name. A bootstrap Node that exists and is
+    not Ready is not passed by: delete the Node of a machine that will not
+    come back. Nothing else of a cluster patch may depend on which node
+    created the cluster."""
+    nodes = [n for n in nodes or [] if _name_of(n)]
+    candidates = [n for n in nodes
+                  if _annotations_of(n).get(ANNOTATION_NODE_TYPE) == "bootstrap"]
+    what = "bootstrap node"
+    if not candidates:
+        candidates = [n for n in nodes if is_control_plane(n)]
+        what = "control plane"
+    if not candidates:
+        return None, "no Node of the cluster is a control plane"
+    ready = sorted(_name_of(n) for n in candidates if node_here(n))
+    if ready:
+        return ready[0], None
+    return None, "no %s is Ready (%s)" % (
+        what, ", ".join(sorted(_name_of(n) for n in candidates)))
+
+
+def cluster_release_of(manifest):
+    """The cluster's release: spec.osImage.imageTag of a ReleaseManifest,
+    "" when it has none."""
+    tag = (((manifest or {}).get("spec") or {}).get("osImage") or {}).get(
+        "imageTag")
+    tag = str(tag or "").strip()
+    return normalize_version(tag) if is_version(tag) else tag
+
+
+def sync_moves_back(cluster, new):
+    """(the cluster's release, the manifest's) when a sync of ``new`` would
+    move the cluster's release back, else None. Two releases that are not
+    both versions (a development build) are not compared."""
+    have, want = cluster_release_of(cluster), cluster_release_of(new)
+    if is_version(have) and is_version(want) \
+            and parse_version(want) < parse_version(have):
+        return have, want
+    return None
+
+
+def find_cluster_patch(graph, version):
+    """The entry of ``version`` in the graph's cluster patches, blocked or
+    not; None when it is not one."""
+    if not is_version(str(version or "")):
+        return None
+    key = parse_version(version)
+    for patch in getattr(graph, "cluster_patches", None) or []:
+        if patch.key == key:
+            return patch
+    return None
+
+
+def graph_lists(graph, version):
+    """Whether the graph lists ``version``, as a release or as a cluster
+    patch, blocked or not."""
+    if not is_version(str(version or "")):
+        return False
+    key = parse_version(version)
+    return any(parse_version(r.version) == key for r in graph) \
+        or find_cluster_patch(graph, version) is not None
+
+
+def unlisted_cluster_release(cluster_release):
+    return ("the cluster runs %s, a release the upgrade graph does not list"
+            % (cluster_release or "no release"))
+
+
+def choose_cluster_patch(graph, node_release, cluster_release):
+    """(patch, why) for a cluster whose nodes run ``node_release`` and whose
+    ReleaseManifest is ``cluster_release``'s. patch: the newest cluster
+    patch of that image release that is not blocked and is newer than the
+    cluster's release; None when nothing is ahead. why: None, or why the
+    patch cannot be chosen yet, which is a wait: the graph does not list the
+    cluster's release, so the tool cannot tell where the cluster stands."""
+    patches = getattr(graph, "cluster_patches", None) or []
+    if not is_version(str(node_release or "")):
+        return None, None
+    image_key = parse_version(node_release)
+    mine = [p for p in patches
+            if not p.blocked and p.image_release_key == image_key]
+    if not mine:
+        return None, None
+    if not graph_lists(graph, cluster_release):
+        return max(mine, key=lambda p: p.key), \
+            unlisted_cluster_release(cluster_release)
+    return next_cluster_patch(patches, node_release, cluster_release), None
+
+
+def nodes_not_on(nodes, release):
+    """Why not every node runs ``release`` (precondition 1 of a cluster
+    patch sync), None when they all report it and are Ready."""
+    key = parse_version(release)
+    nodes = sorted(nodes or [], key=_name_of)
+    for node in nodes:
+        reported = _annotations_of(node).get(ANNOTATION_RELEASE)
+        if not reported:
+            return ("node %s has not reported its release yet, every node "
+                    "must run %s" % (_name_of(node), release))
+        if not is_version(reported) or parse_version(reported) != key:
+            return ("node %s reports %s, every node must run %s"
+                    % (_name_of(node), reported, release))
+    away = [_name_of(n) for n in nodes if not node_here(n)]
+    if away:
+        return "nodes not Ready: %s" % ", ".join(away)
+    return None
+
+
+def cni_switch_in_work(nodes):
+    """Why a hop and a cluster patch sync wait for a change of the cluster's
+    CNI, None when none is in work. One is in work while any Node carries
+    the cni-switch annotation with a value. The value is the operator's own
+    and is never read here."""
+    for node in sorted(nodes or [], key=_name_of):
+        if _annotations_of(node).get(ANNOTATION_CNI_SWITCH):
+            return "a CNI switch is in work (node %s)" % _name_of(node)
+    return None
+
+
+def upgrade_in_work(nodes, me=None, own_target=None):
+    """Why a cluster patch sync waits for an upgrade or a change of node
+    settings (k4all#300, "One large thing at a time"), None when the Nodes
+    show none. Every Node is read.
+
+    ``me``, ``own_target``: the upgrade-target of this node's own Node does
+    not count when it names the cluster patch being synced (it is the
+    request itself), nor does its own upgrade-phase: what this node does is
+    in its state file."""
+    for node in sorted(nodes or [], key=_name_of):
+        name, ann = _name_of(node), _annotations_of(node)
+        if ann.get(ANNOTATION_IN_PROGRESS):
+            return "node %s runs the hop %s" % (name, ann[ANNOTATION_IN_PROGRESS])
+        if ann.get(ANNOTATION_CORDONED):
+            return "node %s is in its upgrade hop" % name
+        target = str(ann.get(ANNOTATION_TARGET) or "").strip()
+        if target and not (name == me and own_target
+                           and same_target(target, own_target)):
+            return "node %s is asked for %s" % (name, target)
+        phase = ann.get(ANNOTATION_PHASE)
+        if phase and phase != PHASE_ABANDONED and name != me:
+            return "node %s is in an upgrade (phase %s)" % (name, phase)
+        wanted = ann.get(ANNOTATION_NS_TARGET)
+        if ANNOTATION_NS_STEP in ann or (
+                wanted and wanted != ann.get(ANNOTATION_NS_APPLIED)):
+            return "node %s is taking new node settings" % name
+    return None
+
+
+def network_holds(kind, obj):
+    """Why a NetworkBridge or a ClusterNetwork holds a hop and a cluster
+    patch sync, None when it does not. Read from its status: ``phase``,
+    ``confirmation.state``, and of each entry of ``nodes`` its ``phase`` and
+    ``reason``.
+
+    It holds while it is Applying, while its confirmation is Waiting or
+    Reverting, and while it is Pending with a node that already has the
+    change (an entry that is Ready). It does not hold while it is Pending
+    and every node that waits has the reason NodesBusy: that object waits
+    for the upgrade itself, and the two would wait for each other."""
+    status = (obj or {}).get("status") or {}
+    what = "%s %s" % (kind, _name_of(obj))
+    phase = status.get("phase")
+    if phase == "Applying":
+        return "%s is being applied" % what
+    confirmation = (status.get("confirmation") or {}).get("state")
+    if confirmation == "Waiting":
+        return "%s waits to be confirmed" % what
+    if confirmation == "Reverting":
+        return "%s is being reverted" % what
+    if phase != "Pending":
+        return None
+    entries = [n for n in status.get("nodes") or [] if isinstance(n, dict)]
+    waiting = [n for n in entries if n.get("phase") == "Pending"]
+    if waiting and all(n.get("reason") == "NodesBusy" for n in waiting):
+        return None
+    changed = sorted(str(n.get("name")) for n in entries
+                     if n.get("phase") == "Ready")
+    if changed:
+        return "%s is being rolled out (it is on %s, not yet on every node)" % (
+            what, ", ".join(changed))
+    return None
+
+
+def cluster_sync_of(state):
+    """The clusterSync of a state file, None when it has none."""
+    sync = (state or {}).get("clusterSync")
+    return sync if isinstance(sync, dict) and sync.get("release") else None
+
+
+def cluster_sync_open(state):
+    """The clusterSync that is not done (it waits, runs or is on hold)."""
+    sync = cluster_sync_of(state)
+    return sync if sync and sync.get("phase") != CLUSTER_SYNC_DONE else None
+
+
+def cluster_sync_running(state):
+    """The clusterSync whose manifest sync started and neither ended nor
+    went to HOLD: it runs now, in the process that holds the lock, or it
+    was interrupted. While there is one no hop starts on this node."""
+    sync = cluster_sync_open(state)
+    if sync and sync.get("phase") == CLUSTER_SYNC_SYNC and not sync.get("hold"):
+        return sync
+    return None
+
+
+def cluster_sync_held(state):
+    sync = cluster_sync_open(state)
+    return sync if sync and sync.get("hold") else None
+
+
+def cluster_sync_message(sync):
+    return ("the sync of cluster patch %s has started on this node and has "
+            "not ended. `k4all-upgrade resume` goes on with it"
+            % sync["release"])
+
+
+def refuse_while_cluster_sync(state):
+    """No hop while a cluster patch sync runs on this node. A held one does
+    not stop a hop: the newer release's sync carries its pins."""
+    sync = cluster_sync_running(state)
+    if sync:
+        raise UpgradeError(cluster_sync_message(sync))
+
+
+def new_cluster_sync(patch, cluster_release, mode, now):
+    return {"release": patch.version, "imageRelease": patch.image_release,
+            "from": cluster_release or None, "mode": mode,
+            "phase": CLUSTER_SYNC_PREFLIGHT, "applied": False, "waiting": None,
+            "hold": None, "at": now}
+
+
+def cluster_patch_manifest_problem(doc, version, kube_vip):
+    """Why a fetched file is not the manifest of cluster patch ``version``
+    for this node, None when it is. ``kube_vip``: the version this node's
+    release pins ("" when unknown: not compared)."""
+    if not isinstance(doc, dict) or doc.get("kind") != "ReleaseManifest":
+        return "is not a ReleaseManifest"
+    stamped = cluster_release_of(doc)
+    if not is_version(stamped) or parse_version(stamped) != parse_version(version):
+        return "is stamped %s, not %s" % (stamped or "with no release", version)
+    pinned = str((((doc.get("spec") or {}).get("components") or {}).get(
+        KUBE_VIP_COMPONENT) or {}).get("version") or "")
+    if kube_vip and pinned != kube_vip:
+        return ("pins kube-vip %s, this node's release pins %s: a cluster "
+                "patch never moves it" % (pinned or "at no version", kube_vip))
+    return None
+
+
+def cluster_line(state, node_release, cluster_release, syncer=None, me=None):
+    """The Cluster: line of `status`: the cluster's release, the cluster
+    patch this node waits to sync or syncs, and who syncs when it is another
+    node. None when there is nothing to say."""
+    sync = cluster_sync_of(state)
+    if not cluster_release and not cluster_sync_open(state):
+        return None
+    text = cluster_release or "unknown"
+    if sync and sync.get("phase") == CLUSTER_SYNC_DONE \
+            and same_target(sync["release"], cluster_release):
+        text += " (cluster patch, synced %s)" % str(sync.get("at") or "")[:10]
+    elif is_version(cluster_release) and is_version(str(node_release or "")) \
+            and parse_version(cluster_release) > parse_version(node_release):
+        text += " (cluster patch)"
+    sync = cluster_sync_open(state)
+    if sync and sync.get("hold"):
+        text += "; cluster patch %s is on hold" % sync["release"]
+    elif sync and sync.get("phase") == CLUSTER_SYNC_SYNC:
+        text += "; cluster patch %s is being synced" % sync["release"]
+    elif sync and sync.get("waiting"):
+        text += "; cluster patch %s waits: %s" % (sync["release"], sync["waiting"])
+    elif syncer and me and syncer != me:
+        text += "; node %s syncs cluster patches" % syncer
+    return "Cluster:   %s" % text
 
 
 # =========================================================================
@@ -3656,6 +4033,12 @@ class Upgrader:
         if not kc:
             host.log("no kubeconfig on this node: skipping cluster checks")
             return
+        # One large change of the cluster at a time (k4all#300): a CNI
+        # switch, or a change of the node network that is in work, goes
+        # first. Not a HOLD: it ends by itself.
+        other = self._other_change_in_work(kc, nodes)
+        if other:
+            raise NotYet(other)
         # The order of the nodes and the drain from outside are "not yet",
         # not a HOLD: they pass once another node has moved or someone has
         # drained this one.
@@ -5024,10 +5407,14 @@ class Upgrader:
         self._cilium_api_endpoint()
         self.resume_operator_or_fail(hop)
         if hop.get("syncManifest") and self._role() == "bootstrap":
-            before = self._cilium_config(kc)
-            before_rm = self._release_manifest(kc)
-            refused = self.sync_manifest(state) or []
-            self._cilium_after_sync(before, before_rm)
+            try:
+                refused = self._sync_with_cilium(
+                    kc, lambda: self.sync_manifest(state)) or []
+            except ManifestOlder as exc:
+                # A hop back into a release whose cluster patch the cluster
+                # runs (after a rollback by hand): the cluster keeps it.
+                host.log("ReleaseManifest sync skipped: %s" % exc)
+                refused = []
             # Shown in upgrade-message during the hop, kept in the history
             # and by `status` after it: the hop must not hide them. A sync
             # that runs again (after a HOLD) does not repeat them.
@@ -5035,6 +5422,341 @@ class Upgrader:
             warnings += [w for w in refused if w not in warnings]
             if warnings:
                 hop["syncWarnings"] = warnings
+
+    # --- cluster patch sync (k4all#300) -----------------------------------
+    def cluster_release(self, kc=None):
+        """(release, None): the cluster's release, "" when its
+        ReleaseManifest names none; (None, why) when it cannot be read."""
+        rm = self._release_manifest(kc or self._kubeconfig())
+        if rm is None:
+            return None, "cannot read the cluster's ReleaseManifest"
+        return cluster_release_of(rm), None
+
+    def cluster_sync_node(self):
+        """sync_node() of the cluster's Nodes, as this node lists them."""
+        nodes = self._cluster_nodes()
+        if nodes is None:
+            return None, "cannot list the nodes"
+        return sync_node(nodes)
+
+    def _network_in_work(self, kc):
+        """(why, None): the node network object that holds a hop and a sync
+        now, None when none does; (None, error) when they cannot be read.
+        A cluster whose operator has no node network has none."""
+        for kind, resource in NETWORK_KINDS:
+            got = kubectl(self.host, kc, ["get", resource, "-o", "json",
+                                          KUBECTL_TIMEOUT], check=False)
+            if got.returncode != 0:
+                error = (got.stderr or got.stdout or "").strip()
+                if NO_RESOURCE_TYPE in error:
+                    continue
+                return None, "cannot read the %ss: %s" % (
+                    kind, error[-300:] or "kubectl rc=%d" % got.returncode)
+            try:
+                items = json.loads(got.stdout).get("items") or []
+            except ValueError as exc:
+                return None, "cannot read the %ss: %s" % (kind, exc)
+            for obj in sorted(items, key=_name_of):
+                why = network_holds(kind, obj)
+                if why:
+                    return why, None
+        return None, None
+
+    def _other_change_in_work(self, kc, nodes):
+        """Why a hop or a cluster patch sync waits for another large change
+        of the cluster: a CNI switch, or a change of the node network.
+        None when neither is in work.
+
+        ``nodes``: the Nodes this node listed. A kubelet.conf reads its own
+        Node only, where the operator writes the CNI switch too (it marks
+        every Node), and no node network object."""
+        if not nodes:
+            node, _ = self.read_node()
+            nodes = [node] if node else []
+        why = cni_switch_in_work(nodes)
+        if why or kc != ADMIN_KUBECONFIG:
+            return why
+        why, error = self._network_in_work(kc)
+        return why or error
+
+    def cluster_sync_waits(self, state, patch, mode):
+        """Why the sync of ``patch`` cannot start now, None when it can: the
+        preconditions of k4all#300. Each one is a wait, also the checks that
+        end a hop's PREFLIGHT in HOLD. Nothing is changed."""
+        host, release = self.host, patch.image_release
+        kc = self._kubeconfig()
+        # No sync is owed, by this node's own state.
+        pending = (state or {}).get("syncPending")
+        if pending:
+            return sync_pending_message(pending)
+        if _active(state):
+            if state.get("hold"):
+                return ("an upgrade hop is on hold on this node: %s"
+                        % state["hold"].get("reason"))
+            return ("an upgrade is open on this node (target %s, phase %s)"
+                    % (state.get("target"), state.get("phase")))
+        try:
+            booted = current_version(host, timeout=BOOTC_STATUS_QUICK)
+        except UpgradeError as exc:
+            return "cannot tell the release this node boots: %s" % exc
+        if not same_target(booted, release):
+            return ("this node boots %s, cluster patch %s is for nodes on %s"
+                    % (booted, patch.version, release))
+        problem, nodes = self._cluster_not_ready(kc)
+        if problem:
+            return problem
+        if not nodes:
+            return "cannot list the nodes"
+        me = self._node_name()
+        why = nodes_not_on(nodes, release) \
+            or upgrade_in_work(nodes, me, patch.version) \
+            or self._other_change_in_work(kc, nodes)
+        if why:
+            return why
+        if mode == "operator":
+            # The k4all-operator checked before it asked.
+            return None
+        mine = [n for n in nodes if _name_of(n) == me]
+        verdict = drain_readiness(mine[0], host.utcnow(), [patch.version]) \
+            if mine else {"state": "missing"}
+        if verdict["state"] == "fresh" and verdict["blocks"] > 0:
+            return ("the k4all-operator found %s (checked %s, for %s): %s"
+                    % (_things(verdict["blocks"], "that stops the sync",
+                               "that stop the sync"),
+                       verdict["at"], verdict["release"], _blocks_named(verdict)))
+        return None
+
+    def fetch_cluster_patch(self, patch):
+        """The manifest of ``patch``, fetched into the tool's state
+        directory and checked: its sha256 is the graph's, it is a
+        ReleaseManifest stamped with the cluster patch, and its kube-vip
+        pin is this node's. NotYet when it cannot be fetched or fails a
+        check: nothing was applied, and the next pass tries again."""
+        host = self.host
+        what = "the manifest of cluster patch %s" % patch.version
+        if not patch.manifest or not patch.manifest_sha256:
+            raise NotYet("the upgrade graph has no manifest for cluster patch "
+                         "%s" % patch.version)
+        try:
+            data = host.fetch(patch.manifest, CLUSTER_PATCH_FETCH_TIMEOUT)
+        except Exception as exc:  # pylint: disable=broad-except
+            raise NotYet("cannot fetch %s (%s): %s"
+                         % (what, patch.manifest, exc)) from None
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != patch.manifest_sha256.lower():
+            raise NotYet("%s (%s) has the sha256 %s, the upgrade graph says "
+                         "%s: not applied" % (what, patch.manifest, digest,
+                                              patch.manifest_sha256))
+        try:
+            text = data.decode("utf-8")
+            host.write(CLUSTER_PATCH_MANIFEST, text, mode=0o600)
+            doc = load_yaml_text(host, text)
+        except Exception as exc:  # pylint: disable=broad-except
+            raise NotYet("cannot read %s: %s" % (what, exc)) from None
+        problem = cluster_patch_manifest_problem(doc, patch.version,
+                                                 self._kube_vip_version()[0])
+        if problem:
+            raise NotYet("%s %s: not applied" % (what, problem))
+        return doc
+
+    def _cluster_sync_waiting(self, state, patch, mode, why, cluster):
+        """Record that the sync of ``patch`` waits, and say so on the Node.
+        A pass that finds the same wait again writes nothing."""
+        host = self.host
+        sync = cluster_sync_of(state)
+        if sync and sync.get("phase") == CLUSTER_SYNC_PREFLIGHT \
+                and not sync.get("hold") and sync.get("waiting") == why \
+                and same_target(sync["release"], patch.version) \
+                and sync.get("mode") == mode:
+            return state
+        state = self._with_cluster_sync(state, patch, mode, cluster)
+        state["clusterSync"]["waiting"] = why
+        self._save(state)
+        host.log("cluster patch %s waits: %s%s; nothing changed"
+                 % (patch.version, why, how_it_goes_on({"mode": mode})))
+        return state
+
+    def _with_cluster_sync(self, state, patch, mode, cluster):
+        """``state`` with a new clusterSync for ``patch``: it replaces one
+        that waited, and one on hold, which is superseded. On a node that
+        never upgraded the state file starts here, with no plan in it."""
+        host = self.host
+        now = host.now().isoformat(timespec="seconds")
+        if state is None:
+            booted = current_version(host, timeout=BOOTC_STATUS_QUICK)
+            state = new_state(None, mode, [], booted, self.cfg["image"])
+            state["phase"] = "DONE"
+        held = cluster_sync_held(state)
+        if held and not same_target(held["release"], patch.version):
+            state["history"].append({
+                "from": held.get("from"), "to": held["release"],
+                "result": "superseded",
+                "reason": "cluster patch %s; it was on hold: %s"
+                          % (patch.version, held["hold"].get("reason")),
+                "at": now})
+            host.log("the sync of cluster patch %s, on hold, is superseded by "
+                     "%s" % (held["release"], patch.version))
+        state["clusterSync"] = new_cluster_sync(patch, cluster, mode, now)
+        return state
+
+    def drop_cluster_sync(self, state, result, reason=None):
+        """Forget the clusterSync that is not done. One that had started is
+        kept in the history."""
+        host = self.host
+        sync = cluster_sync_open(state)
+        if not sync:
+            return
+        state.pop("clusterSync")
+        if sync.get("hold") or sync.get("phase") == CLUSTER_SYNC_SYNC:
+            entry = {"from": sync.get("from"), "to": sync["release"],
+                     "result": result,
+                     "at": host.now().isoformat(timespec="seconds")}
+            if reason:
+                entry["reason"] = reason
+            state["history"].append(entry)
+            host.log("the sync of cluster patch %s is %s%s"
+                     % (sync["release"], result,
+                        ": %s" % reason if reason else ""))
+        self._save(state)
+
+    def try_cluster_sync(self, state, patch, mode, why=None, keep_wait=True):
+        """One try at the sync of cluster patch ``patch``, the steps of
+        k4all#300: the preconditions, clusterSync in state.json, the fetch
+        and the checks of the file, the guard, the sync, the report.
+
+        Returns (state, outcome). "waiting": something must pass first and
+        nothing changed; with ``keep_wait`` the reason is kept in
+        clusterSync and shown on the Node, else the state is untouched and
+        the reason is logged (`run`). "done": the cluster runs the patch.
+        "hold": the sync failed after it started; never a rollback."""
+        host = self.host
+        kc = self._kubeconfig()
+        cluster, unread = self.cluster_release(kc)
+        why = why or unread
+        if not why and is_version(cluster) \
+                and parse_version(cluster) >= patch.key:
+            # The cluster got there otherwise, or went past it.
+            host.log("the cluster already runs %s: cluster patch %s is not "
+                     "synced" % (cluster, patch.version))
+            if cluster_sync_open(state):
+                self.drop_cluster_sync(state, "superseded",
+                                       "the cluster runs %s" % cluster)
+            return state, "done"
+        why = why or self.cluster_sync_waits(state, patch, mode)
+        doc = None
+        if not why:
+            try:
+                doc = self.fetch_cluster_patch(patch)
+            except NotYet as exc:
+                why = str(exc)
+        if why:
+            if keep_wait:
+                state = self._cluster_sync_waiting(state, patch, mode, why,
+                                                   cluster)
+            else:
+                host.log("cluster patch %s cannot be synced yet: %s"
+                         % (patch.version, why))
+            return state, "waiting"
+        state = self._with_cluster_sync(state, patch, mode, cluster)
+        return self._run_cluster_sync(state, doc)
+
+    def _run_cluster_sync(self, state, doc):
+        """The sync itself, and what follows it. ``doc``: the checked
+        manifest; None when the manifest is written already (applied), and
+        only its components are waited for again. From here a failure is a
+        HOLD of the cluster sync: nothing is rolled back (ADR-0005)."""
+        host, sync = self.host, state["clusterSync"]
+        kc = self._kubeconfig()
+        sync.update({"phase": CLUSTER_SYNC_SYNC, "waiting": None, "hold": None,
+                     "at": host.now().isoformat(timespec="seconds")})
+        self._save(state)       # upgrade-phase: SYNC on the Node
+        host.log("cluster patch %s: syncing its ReleaseManifest (no drain, no "
+                 "reboot)" % sync["release"])
+
+        def applied():
+            sync["applied"] = True
+            save_state(host, state)
+        try:
+            if sync.get("applied"):
+                refused = self._wait_components(kc, state, pause_waits=True)
+            else:
+                refused = self._sync_with_cilium(kc, lambda: self.sync_manifest(
+                    state, manifest=doc, applied=applied))
+        except ManifestOlder as exc:
+            self.drop_cluster_sync(state, "superseded", str(exc))
+            return state, "done"
+        except UpgradeError as exc:
+            sync["hold"] = {"reason": str(exc), "phase": CLUSTER_SYNC_SYNC,
+                            "at": host.now().isoformat(timespec="seconds")}
+            self._save(state)
+            host.log("HOLD: cluster patch %s: %s" % (sync["release"], exc))
+            host.log("Nothing is rolled back. Fix the cause, then run: "
+                     "k4all-upgrade resume")
+            return state, "hold"
+        now = host.now().isoformat(timespec="seconds")
+        sync.update({"phase": CLUSTER_SYNC_DONE, "at": now})
+        sync.pop("failedComponents", None)
+        entry = {"from": sync.get("from"), "to": sync["release"],
+                 "result": "synced", "at": now}
+        if refused:
+            entry["warning"] = "; ".join(refused)
+        state["history"].append(entry)
+        self._save(state)
+        host.log("the cluster is now on %s (cluster patch; this node stays on "
+                 "%s)" % (sync["release"], sync["imageRelease"]))
+        return state, "done"
+
+    def resume_cluster_sync(self, state):
+        """Go on with the clusterSync of ``state`` that is not done: one that
+        waits, one that was interrupted, one on hold. The graph is read
+        first. A cluster patch that is blocked now, or no longer listed, is
+        dropped when its manifest was not written; when it was, the cluster
+        is on it and only its components are waited for again."""
+        host, sync = self.host, cluster_sync_open(state)
+        if sync.get("applied"):
+            return self._run_cluster_sync(state, None)
+        graph = self.graph_loader()
+        if not getattr(graph, "published", False):
+            host.log("cluster patch %s: the upgrade graph cannot be fetched; "
+                     "nothing changed" % sync["release"])
+            return state, "hold" if sync.get("hold") else "waiting"
+        patch = find_cluster_patch(graph, sync["release"])
+        if patch is None or patch.blocked:
+            reason = "the upgrade graph %s" % (
+                "blocks it now" if patch else "no longer lists it")
+            host.log("cluster patch %s is not synced: %s"
+                     % (sync["release"], reason))
+            self.drop_cluster_sync(state, "dropped", reason)
+            return state, "dropped"
+        return self.try_cluster_sync(state, patch, sync.get("mode") or "run")
+
+    def after_plan(self, state):
+        """`run` planned a cluster patch after its hops: the plan is over
+        and the node boots the image release, so the sync has its try."""
+        sync = cluster_sync_open(state)
+        if sync and sync.get("mode") == "run" and not sync.get("hold") \
+                and sync.get("phase") == CLUSTER_SYNC_PREFLIGHT \
+                and same_target(sync.get("imageRelease"), state.get("current")):
+            self.resume_cluster_sync(state)
+
+    def _paused_by(self):
+        """The Node whose pause gate holds the k4all-operator now; None when
+        none does, or when the Nodes cannot be read."""
+        for node in sorted(self._cluster_nodes() or [], key=_name_of):
+            if _annotations_of(node).get(ANNOTATION_IN_PROGRESS):
+                return _name_of(node)
+        return None
+
+    def _sync_with_cilium(self, kc, sync):
+        """What every sync does around the manifest for Cilium (#273): read
+        its config before, and after the sync wait until the new operator
+        has checked Cilium, then restart this node's agent and Multus when
+        the config changed. Best effort, never a HOLD."""
+        before = self._cilium_config(kc)
+        before_rm = self._release_manifest(kc)
+        result = sync()
+        self._cilium_after_sync(before, before_rm)
+        return result
 
     # --- COMMIT ----------------------------------------------------------
     def commit(self, state):
@@ -5206,8 +5928,9 @@ class Upgrader:
                     hook(self, role)
 
     # --- manifest sync ---------------------------------------------------
-    def sync_manifest(self, state=None):
-        """Apply this image's ReleaseManifest to the cluster in two steps.
+    def sync_manifest(self, state=None, manifest=None, applied=None):
+        """Apply this image's ReleaseManifest to the cluster in two steps,
+        or ``manifest``, the fetched one of a cluster patch.
 
         1. Only the k4all-operator component, when it changes, so that the
            new operator (and its CRDs) is running before it sees the rest:
@@ -5223,13 +5946,23 @@ class Upgrader:
         Failed are kept while the sync waits (`status` shows them); None
         for `k4all-upgrade sync-manifest`. Returns the uninstalls the
         operator refuses (``_wait_components``).
+
+        The guard of every sync: a manifest older than the cluster's
+        release is not applied (ManifestOlder), so nothing moves the
+        cluster back from a cluster patch to its image release.
+
+        For a cluster patch (``manifest``) the image cache is not loaded
+        and the pause gate is not touched: no hop runs here. ``applied`` is
+        called once step 2 has written the manifest. The time another
+        node's hop pauses the operator does not count toward the waits.
         """
+        patch = manifest is not None
         host = self.host
         kc = self._kubeconfig()
         if kc != ADMIN_KUBECONFIG:
             raise UpgradeError("the ReleaseManifest sync needs the admin "
                                "kubeconfig (bootstrap node)")
-        new = load_yaml_file(host, IMAGE_RELEASE_MANIFEST)
+        new = manifest if patch else load_yaml_file(host, IMAGE_RELEASE_MANIFEST)
         # --ignore-not-found: no ReleaseManifest is rc 0 with nothing printed.
         # Any other answer is an error, not "there is none": a sync from the
         # new manifest alone would drop custom, Unmanaged and cluster-only
@@ -5243,14 +5976,21 @@ class Upgrader:
             cluster = json.loads(got.stdout) if got.stdout.strip() else {}
         except ValueError as exc:
             raise UpgradeError("cannot read the ReleaseManifest: %s" % exc)
+        back = sync_moves_back(cluster, new)
+        if back:
+            raise ManifestOlder("the cluster runs %s and this manifest is "
+                                "%s's, an older release: it is not applied"
+                                % back)
         # Before the operator may reconcile (pause annotation still on).
         self._hand_over_kube_vip(kc, cluster)
         merged = merge_release_manifest(cluster, new)
-        # Component images ship in this image: a component the sync replaces
-        # (ingress-nginx -> Traefik) then starts without waiting on a pull.
-        self._load_images(IMAGE_CACHE_DIR)
-        # The operator only reconciles once the pause annotation is gone.
-        self.annotate(None)
+        if not patch:
+            # Component images ship in this image: a component the sync
+            # replaces (ingress-nginx -> Traefik) then starts without waiting
+            # on a pull.
+            self._load_images(IMAGE_CACHE_DIR)
+            # The operator only reconciles once the pause annotation is gone.
+            self.annotate(None)
         operator_step = operator_only_manifest(cluster, merged)
         operator = ((merged.get("spec") or {}).get("components") or {}).get(
             OPERATOR_COMPONENT) or {}
@@ -5267,12 +6007,16 @@ class Upgrader:
         elif want:
             host.log("ReleaseManifest sync 1/2: k4all-operator %s already in "
                      "the manifest" % want)
+        # For a hop the waits are as they were.
+        waits = {"pause_waits": True} if patch else {}
         if want:
-            self._wait_operator(kc, want)
+            self._wait_operator(kc, want, **waits)
             self._replaced_generation = generation_of(self._release_manifest(kc))
         host.log("ReleaseManifest sync 2/2: components")
         self._apply(kc, merged)
-        return self._wait_components(kc, state)
+        if applied:
+            applied()
+        return self._wait_components(kc, state, **waits)
 
     def _hand_over_kube_vip(self, kc, cluster):
         """kube-vip's static-pod manifest belongs to the host: set the
@@ -5325,8 +6069,20 @@ class Upgrader:
         return self.host.now() + datetime.timedelta(
             minutes=int(self.cfg["componentsTimeoutMinutes"]))
 
-    def _wait_operator(self, kc, want):
+    def _operator_paused(self, told):
+        """The Node whose hop pauses the k4all-operator now, logged when it
+        changes (``told``: the one last logged). A pause is a wait for a
+        cluster patch sync: its time does not count toward a timeout."""
+        paused = self._paused_by()
+        if paused and paused != told:
+            self.host.log("the hop of node %s pauses the k4all-operator: the "
+                          "sync waits for it, and this time does not count"
+                          % paused)
+        return paused
+
+    def _wait_operator(self, kc, want, pause_waits=False):
         host, deadline = self.host, self._deadline()
+        paused = None
         while True:
             cr = kubectl_json(host, kc, ["get", "releasemanifest",
                                          RELEASE_MANIFEST_NAME])
@@ -5347,7 +6103,11 @@ class Upgrader:
                 if rollout.returncode == 0 and st.get("appliedHash") \
                         and self._operator_image_is(kc, want):
                     return
-            if host.now() >= deadline:
+            if pause_waits:
+                paused = self._operator_paused(paused)
+            if paused:
+                deadline += datetime.timedelta(seconds=30)
+            elif host.now() >= deadline:
                 detail = (": %s" % st.get("message")) if st.get("message") else ""
                 raise UpgradeError("k4all-operator %s not running after %s "
                                    "minutes (state %s)%s"
@@ -5380,7 +6140,7 @@ class Upgrader:
             return _plain(last.rsplit(":", 1)[1]) == _plain(want)
         return True
 
-    def _wait_components(self, kc, state=None):
+    def _wait_components(self, kc, state=None, pause_waits=False):
         """Wait until the components settle; the uninstalls the operator
         refuses, as "<component>: uninstall refused: <reason>".
 
@@ -5390,6 +6150,7 @@ class Upgrader:
         hop's "failedComponents" while it stays Failed (#131)."""
         host, deadline = self.host, self._deadline()
         logged = set()
+        paused = None
         while True:
             cr = kubectl_json(host, kc, ["get", "releasemanifest",
                                          RELEASE_MANIFEST_NAME])
@@ -5410,12 +6171,16 @@ class Upgrader:
                 for line in refused:
                     host.log("WARNING: %s" % line)
                 return refused
+            if pause_waits:
+                paused = self._operator_paused(paused)
+            if paused:
+                deadline += datetime.timedelta(seconds=30)
             # Failed components are retried by the operator; give up only at
             # the deadline.
-            if host.now() >= deadline and failed:
+            elif host.now() >= deadline and failed:
                 raise UpgradeError("components failed after the sync: %s"
                                    % ", ".join(failed))
-            if host.now() >= deadline:
+            elif host.now() >= deadline:
                 raise UpgradeError("components still reconciling after %s "
                                    "minutes: %s"
                                    % (self.cfg["componentsTimeoutMinutes"],
@@ -5423,9 +6188,11 @@ class Upgrader:
             host.sleep(30)
 
     def _keep_failed_components(self, state, messages):
-        """Keep in the hop what is Failed now, for `status` (another
-        process): saved when it changes."""
+        """Keep in the hop, or in the cluster patch sync, what is Failed
+        now, for `status` (another process): saved when it changes."""
         hop = (state or {}).get("hop")
+        if hop is None:
+            hop = cluster_sync_running(state)
         if hop is None:
             return
         if (hop.get("failedComponents") or {}) == messages:
@@ -5461,6 +6228,7 @@ class Upgrader:
                     state["phase"] = "DONE"
                     self._save(state)
                     host.log("upgrade finished: %s" % state["current"])
+                    self.after_plan(state)
                     return state
                 if state["mode"] == "auto" and not self._auto_may_continue(state):
                     self._save(state)
@@ -5959,6 +6727,22 @@ def status_readiness(upgrader, releases=None, after=None):
     return verdict
 
 
+def status_cluster(upgrader, state):
+    """What `status` knows of the cluster, on a node with the admin
+    kubeconfig whose API answers: {"release": the cluster's release,
+    "syncNode": the node that syncs cluster patches, None when there is
+    none now}. None on any other node. The graph is not read here."""
+    try:
+        if upgrader._kubeconfig() != ADMIN_KUBECONFIG:
+            return None
+    except UpgradeError:
+        return None
+    release, _ = upgrader.cluster_release()
+    if release is None:
+        return None
+    return {"release": release, "syncNode": upgrader.cluster_sync_node()[0]}
+
+
 def cmd_status(host, cfg, args, upgrader):
     state = load_state(host)
     try:
@@ -5974,10 +6758,18 @@ def cmd_status(host, cfg, args, upgrader):
     stopped = first_boot_error(host)
     if stopped:
         info["firstBootError"] = stopped
+    cluster = status_cluster(upgrader, state)
+    if cluster is not None:
+        info["cluster"] = cluster
     if args.json:
         print(json.dumps(info, indent=2))
         return 0
     print("Release:   %s" % version)
+    line = cluster_line(state, version, (cluster or {}).get("release"),
+                        (cluster or {}).get("syncNode"),
+                        upgrader._node_name() if cluster else None)
+    if line:
+        print(line)
     if stopped:
         # check-endpoint's error, in this boot (#175)
         lines = stopped.splitlines()
@@ -5988,6 +6780,14 @@ def cmd_status(host, cfg, args, upgrader):
           % (cfg["mode"], cfg["autoAllow"], ",".join(cfg["window"]["days"]),
              cfg["window"]["start"], cfg["window"]["durationMinutes"]))
     _print_upgrade(state, version)
+    sync = cluster_sync_open(state)
+    failed = (sync or {}).get("failedComponents") or {}
+    for name in sorted(failed):
+        print("Failed:    %s: %s" % (name, failed[name] or "no message"))
+    if sync and sync.get("hold"):
+        print("HOLD:      cluster patch %s: %s. Nothing is rolled back; "
+              "`k4all-upgrade resume` tries again"
+              % (sync["release"], sync["hold"].get("reason")))
     for line in readiness_lines(readiness, version) if readiness else []:
         print(line)
     return 0
@@ -5995,7 +6795,11 @@ def cmd_status(host, cfg, args, upgrader):
 
 def _print_upgrade(state, version):
     """The lines of `status` about the plan in ``state``."""
-    if not state:
+    if not state or (not _active(state) and not state.get("target")
+                     and not state.get("syncPending")
+                     and not state.get("abandoned")):
+        # no plan yet; a node that only synced a cluster patch has a state
+        # file with no plan in it
         print("Upgrade:   none")
         return
     if not _active(state):
@@ -6041,19 +6845,103 @@ def _print_upgrade(state, version):
 
 
 def _plan(host, cfg, args, upgrader):
+    """(current, path, graph, patch): the hops from the release the node
+    runs. ``patch``: the cluster patch `--to` names, None when it names a
+    node release or none; its hops are the ones to its image release."""
     current = normalize_version(args.from_version) if args.from_version \
         else current_version(host)
     releases = upgrader.graph_loader()
     errors = validate_graph(releases)
     if errors:
         raise UpgradeError("the upgrade graph is invalid: %s" % "; ".join(errors))
-    return current, plan_path(releases, current, args.to)
+    patch = find_cluster_patch(releases, args.to)
+    if patch is None:
+        return current, plan_path(releases, current, args.to), releases, None
+    if patch.blocked:
+        raise UpgradeError("cluster patch %s is blocked" % patch.version)
+    path = [] if same_target(current, patch.image_release) \
+        else plan_path(releases, current, patch.image_release)
+    return current, path, releases, patch
+
+
+def cluster_step(upgrader, graph, current, path, wanted=None, follow=True):
+    """(step, cluster): the cluster patch that follows the hops of ``path``,
+    and the cluster's release (None where it cannot be read). step is None
+    when nothing is ahead, or on a node that cannot tell (no admin
+    kubeconfig, or only the graph in its image, which has no manifest).
+
+    Hops come first: with hops in ``path`` the cluster patch is the one of
+    the release they end at. ``wanted``: the one `--to` names. The step
+    says who syncs: "here" on the sync node, else "syncNode", the node that
+    does, or "noSyncNode", why none can now. "why": what must pass before
+    the patch can be chosen. ``follow`` False: `--to` names a node release,
+    so the plan is its hops and no cluster patch follows."""
+    try:
+        admin = upgrader._kubeconfig() == ADMIN_KUBECONFIG
+    except UpgradeError:
+        admin = False
+    cluster = upgrader.cluster_release()[0] if admin else None
+    if not getattr(graph, "published", False):
+        if wanted:
+            raise UpgradeError("the upgrade graph cannot be fetched, and the "
+                               "graph in this image has no manifest for "
+                               "cluster patch %s" % wanted.version)
+        return None, cluster
+    if not admin or cluster is None:
+        if wanted:
+            raise UpgradeError("%s is a cluster patch: %s" % (
+                wanted.version, "cannot read the cluster's ReleaseManifest"
+                if admin else "a control plane syncs it, and this node has no "
+                "admin kubeconfig"))
+        return None, cluster
+    if not follow:
+        return None, cluster
+    final = path[-1].version if path else current
+    base = final if path else cluster
+    why = None
+    if wanted:
+        if is_version(base) and parse_version(base) >= wanted.key:
+            return None, cluster
+        patch = wanted
+        if not graph_lists(graph, base):
+            why = unlisted_cluster_release(base)
+    else:
+        patch, why = choose_cluster_patch(graph, final, base)
+    if patch is None:
+        return None, cluster
+    syncer, no_syncer = upgrader.cluster_sync_node()
+    return {"patch": patch, "from": base or "unknown", "why": why,
+            "syncNode": syncer, "noSyncNode": no_syncer,
+            "here": syncer is not None and syncer == upgrader._node_name()}, \
+        cluster
+
+
+def latest_line(current, cluster):
+    """What `plan` and `run` say when nothing is ahead. The cluster's
+    release is named when it is a cluster patch of the node's."""
+    line = "%s is already the latest reachable release" % current
+    if is_version(str(cluster or "")) and is_version(current) \
+            and parse_version(cluster) > parse_version(current):
+        line += "; the cluster runs %s" % cluster
+    return line
+
+
+def cluster_step_line(step):
+    line = "%s -> %s  [cluster patch] manifest sync, no reboot" % (
+        step["from"], step["patch"].version)
+    if step["here"]:
+        return line
+    if step["syncNode"]:
+        return "%s: node %s syncs it" % (line, step["syncNode"])
+    return "%s: no node can sync it now (%s)" % (line, step["noSyncNode"])
 
 
 def cmd_plan(host, cfg, args, upgrader):
-    current, path = _plan(host, cfg, args, upgrader)
-    if not path:
-        print("%s is already the latest reachable release" % current)
+    current, path, graph, wanted = _plan(host, cfg, args, upgrader)
+    step, cluster = cluster_step(upgrader, graph, current, path, wanted,
+                                 follow=bool(wanted) or args.to == "latest")
+    if not path and not step:
+        print(latest_line(current, cluster))
         return 0
     cur = current
     for rel in path:
@@ -6061,13 +6949,26 @@ def cmd_plan(host, cfg, args, upgrader):
               % (cur, rel.version, hop_kind(cur, rel.version), rel.kubernetes,
                  rel.crio, rel.fedora))
         cur = rel.version
+    if step:
+        print(cluster_step_line(step))
+        if step["why"]:
+            print("Not yet:   %s" % step["why"])
     pending = (load_state(host) or {}).get("syncPending")
     if pending:
         print("Not yet:   %s" % sync_pending_message(pending))
-    readiness = status_readiness(upgrader, [r.version for r in path])
+    readiness = status_readiness(upgrader, [r.version for r in path] + (
+        [step["patch"].version] if step else []))
     for line in readiness_lines(readiness) if readiness else []:
         print(line)
     return 0
+
+
+def hop_supersedes(host, state, to):
+    """Say that a hop starts although a cluster patch sync is on hold."""
+    held = cluster_sync_held(state)
+    if held:
+        host.log("the sync of cluster patch %s, on hold, is superseded by the "
+                 "hop to %s, whose sync carries its pins" % (held["release"], to))
 
 
 def cmd_run(host, cfg, args, upgrader):
@@ -6076,20 +6977,53 @@ def cmd_run(host, cfg, args, upgrader):
         raise UpgradeError("an upgrade is already in progress (phase %s); use "
                            "`k4all-upgrade resume` or `clear-hold`" % state["phase"])
     refuse_while_sync_pending(state)
-    current, path = _plan(host, cfg, args, upgrader)
-    if not path:
-        host.log("%s is already the latest reachable release" % current)
+    refuse_while_cluster_sync(state)
+    current, path, graph, wanted = _plan(host, cfg, args, upgrader)
+    step, cluster = cluster_step(upgrader, graph, current, path, wanted,
+                                 follow=bool(wanted) or args.to == "latest")
+    if step and not step["here"]:
+        # Only the sync node syncs. The hops of this node, if any, run.
+        who = "node %s syncs it" % step["syncNode"] if step["syncNode"] \
+            else "no node can sync it now (%s)" % step["noSyncNode"]
+        if wanted and not path:
+            raise UpgradeError("cluster patch %s is not synced by this node: "
+                               "%s" % (wanted.version, who))
+        host.log("cluster patch %s: %s" % (step["patch"].version, who))
+        step = None
+    if not path and not step:
+        host.log(latest_line(current, cluster))
         return 0
-    host.log("plan: %s -> %s" % (current, " -> ".join(r.version for r in path)))
+    names = [r.version for r in path]
+    if step:
+        names.append("%s (cluster patch)" % step["patch"].version)
+    host.log("plan: %s -> %s" % (current, " -> ".join(names)))
     if not args.yes:
         if not sys.stdin.isatty():
-            raise UpgradeError("refusing to reboot without --yes")
+            raise UpgradeError("refusing to reboot without --yes" if path else
+                               "refusing to sync without --yes")
         answer = input("The node will reboot %d time(s). Continue? [y/N] "
-                       % len(path))
+                       % len(path) if path else
+                       "The cluster's components are updated, with no reboot. "
+                       "Continue? [y/N] ")
         if answer.strip().lower() not in ("y", "yes"):
             return 1
+    if not path:
+        state, outcome = upgrader.try_cluster_sync(
+            state, step["patch"], "run", why=step["why"], keep_wait=False)
+        if outcome == "waiting":
+            host.log("the sync cannot start yet; nothing changed: start it "
+                     "again with `k4all-upgrade run` once it can")
+            return 3
+        return 1 if outcome == "hold" else 0
     previous = state
+    hop_supersedes(host, previous, path[-1].version)
     state = new_state(args.to, "run", path, current, cfg["image"], previous)
+    if step:
+        # After the hops: drive gives the sync its try when the plan is over.
+        state["clusterSync"] = new_cluster_sync(
+            step["patch"], None, "run", host.now().isoformat(timespec="seconds"))
+        state["clusterSync"]["waiting"] = (
+            "the hops to %s come first" % path[-1].version)
     save_state(host, state)
     upgrader.drive(state, checked=True)
     if state.get("waiting") and state.get("phase") == "PREFLIGHT":
@@ -6121,20 +7055,92 @@ def cmd_auto(host, cfg, args, upgrader):
                 return 0
             upgrader.drive(state)
         return 0
+    running = cluster_sync_running(state)
+    if running:
+        # A sync that started and was interrupted goes on, window or not.
+        # One that `run` or the k4all-operator started is theirs.
+        if running.get("mode") == "auto":
+            upgrader.resume_cluster_sync(state)
+        return 0
     if not in_window(host.now(), cfg["window"]):
         return 0
     if (state or {}).get("syncPending"):
         host.log("auto: no new plan: %s"
                  % sync_pending_message(state["syncPending"]))
         return 0
-    current, path = _plan(host, cfg, args, upgrader)
+    current, path, graph, _ = _plan(host, cfg, args, upgrader)
     path = auto_allowed(path, current, cfg["autoAllow"])
     if not path:
-        return 0
+        # Hops come first. With none that the timer may run, the cluster
+        # patch of the release this node runs: autoAllow patch covers it.
+        return auto_cluster_patch(host, upgrader, state, current, graph)
+    hop_supersedes(host, state, path[-1].version)
     state = new_state(None, "auto", path, current, cfg["image"], state)
     save_state(host, state)
     upgrader.drive(state, checked=True)
     return 0
+
+
+def auto_cluster_patch(host, upgrader, state, current, graph):
+    """The timer's pass for a cluster patch, inside the window: on the sync
+    node, sync the newest one of the release this node runs, or keep why it
+    waits. A sync on hold stays on hold, unless a newer cluster patch
+    supersedes it or the graph took it back."""
+    try:
+        admin = upgrader._kubeconfig() == ADMIN_KUBECONFIG
+    except UpgradeError:
+        admin = False
+    if not admin or not getattr(graph, "published", False):
+        return 0
+    held = cluster_sync_held(state)
+    if held and not held.get("applied"):
+        listed = find_cluster_patch(graph, held["release"])
+        if listed is None or listed.blocked:
+            # It never needs a person on every cluster.
+            upgrader.drop_cluster_sync(
+                state, "dropped", "the upgrade graph %s"
+                % ("blocks it now" if listed else "no longer lists it"))
+            held = None
+    cluster, why = upgrader.cluster_release()
+    if cluster is None:
+        host.log("auto: no cluster patch is looked for: %s" % why)
+        return 0
+    patch, why = choose_cluster_patch(graph, current, cluster)
+    waits = cluster_sync_open(state)
+    if waits and (waits.get("hold") or waits.get("mode") != "auto"):
+        waits = None
+    if patch is None:
+        if waits:
+            upgrader.drop_cluster_sync(state, "dropped")
+        return 0
+    if held and same_target(held["release"], patch.version):
+        return 0
+    syncer, no_syncer = upgrader.cluster_sync_node()
+    if syncer != upgrader._node_name():
+        if waits:
+            upgrader.drop_cluster_sync(state, "dropped")
+        if syncer is None:
+            host.log("auto: cluster patch %s waits: %s"
+                     % (patch.version, no_syncer))
+        return 0
+    upgrader.try_cluster_sync(state, patch, "auto", why=why)
+    return 0
+
+
+def resume_cluster_sync(host, args, upgrader, state):
+    """`resume` for a cluster patch sync, when no plan is open. By hand it
+    tries again a sync that waits, was interrupted or is on hold. At boot it
+    starts nothing: the timer or the agent goes on with their own."""
+    sync = cluster_sync_open(state)
+    if not sync:
+        return 0
+    if args.boot:
+        if sync.get("hold"):
+            host.log("cluster patch %s is on hold: %s"
+                     % (sync["release"], sync["hold"].get("reason")))
+        return 0
+    _, outcome = upgrader.resume_cluster_sync(state)
+    return 1 if outcome == "hold" else 0
 
 
 def cmd_resume(host, cfg, args, upgrader):
@@ -6155,7 +7161,7 @@ def cmd_resume(host, cfg, args, upgrader):
         heal_kubelet_cri_endpoint(host)
     state = load_state(host)
     if not _active(state):
-        return 0
+        return resume_cluster_sync(host, args, upgrader, state)
     if state.get("hold"):
         host.log("on hold: %s" % state["hold"]["reason"])
         return 0
@@ -6211,6 +7217,21 @@ def cmd_clear_hold(host, cfg, args, upgrader):
             upgrader.report(state)
         if not args.abandon:
             return 0
+    sync = cluster_sync_open(state)
+    if sync and not _active(state):
+        # The HOLD of a cluster patch sync. Cleared, the sync goes on as an
+        # interrupted one does (the timer, the agent or `resume`);
+        # abandoned, it is forgotten: the cluster stays as it is.
+        if args.abandon:
+            upgrader.drop_cluster_sync(state, "abandoned")
+            if cluster_sync_open(state):       # it only waited
+                state.pop("clusterSync")
+                save_state(host, state)
+        elif sync.get("hold"):
+            sync["hold"] = None
+            save_state(host, state)
+        upgrader.report(state)
+        return 0
     if args.abandon:
         by_operator = operator_driven(state) and _active(state)
         target = (state.get("hop") or {}).get("to") or state.get("target")
@@ -6312,6 +7333,50 @@ def _close_stale_plan(host, state, why):
         save_state(host, state)
 
 
+def agent_cluster_target(upgrader, graph, current, target):
+    """How the agent answers an upgrade-target that may be a cluster patch,
+    as (answer, value):
+    - ("hop", None): not a cluster patch; the rules of a hop answer, also
+      for a target that a published graph does not list (a rejection);
+    - ("done", version): the cluster is on it, or past it;
+    - ("wait", why): it cannot be told or taken yet, and that passes;
+    - ("sync", patch): this node syncs it.
+    UpgradeError: a target this node rejects (TargetRejected).
+
+    The k4all-operator chooses the sync node. The agent takes the request on
+    any node that has the admin kubeconfig, and never computes the rule."""
+    patch = find_cluster_patch(graph, target)
+    published = getattr(graph, "published", False)
+    if patch is None:
+        if published or graph_lists(graph, target):
+            return "hop", None
+        # A target is unknown only against a published graph.
+        return "wait", ("the upgrade graph cannot be fetched, and the graph "
+                        "in this image does not list %s" % target)
+    if upgrader._kubeconfig() != ADMIN_KUBECONFIG:
+        raise UpgradeError("%s is a cluster patch: a control plane syncs it, "
+                           "and this node has no admin kubeconfig"
+                           % patch.version)
+    cluster, why = upgrader.cluster_release()
+    if cluster is None:
+        return "wait", why
+    if is_version(cluster) and parse_version(cluster) >= patch.key:
+        return "done", patch.version
+    if patch.blocked:
+        raise UpgradeError("cluster patch %s is blocked" % patch.version)
+    if not same_target(current, patch.image_release):
+        raise UpgradeError("cluster patch %s is for nodes on %s, this node "
+                           "runs %s" % (patch.version, patch.image_release,
+                                        current))
+    if not published or not patch.manifest:
+        return "wait", ("the upgrade graph cannot be fetched, and the graph "
+                        "in this image has no manifest for cluster patch %s"
+                        % patch.version)
+    if not graph_lists(graph, cluster):
+        return "wait", unlisted_cluster_release(cluster)
+    return "sync", patch
+
+
 def cmd_agent(host, cfg, args, upgrader):
     """One pass of k4all-upgrade-agent.timer.
 
@@ -6346,24 +7411,61 @@ def cmd_agent(host, cfg, args, upgrader):
         else:
             abandoned["targetRemoved"] = True       # a newer request
             save_state(host, state)
-    problem = done = None
+    problem = done = waiting = cluster_done = None
     if (raw is None or not str(raw).strip()) and operator_driven(state) \
             and _parked(state):
         # The operator gave the hop up (ClusterUpgrade cancelled) while it
         # waited: forget it, so that nothing starts it later.
         _close_stale_plan(host, state, "target removed")
+    asked = cluster_sync_open(state)
+    if asked and asked.get("mode") == "operator" and not asked.get("hold") \
+            and asked.get("phase") == CLUSTER_SYNC_PREFLIGHT \
+            and not same_target(raw, asked["release"]):
+        # The operator no longer asks for the cluster patch that waited.
+        state.pop("clusterSync")
+        save_state(host, state)
     if raw is not None and str(raw).strip() and _agent_may_start(state):
         try:
             target = parse_target(raw)
-            # Not even upgrade-done for the release the node boots: the
-            # operator would take its hop as finished.
-            refuse_while_sync_pending(state)
+            running = cluster_sync_running(state)
+            if running and running.get("mode") == "operator" \
+                    and same_target(target, running["release"]):
+                # its sync was interrupted: it goes on
+                _, outcome = upgrader.resume_cluster_sync(state)
+                return 1 if outcome == "hold" else 0
             current = current_version(host, timeout=BOOTC_STATUS_QUICK)
-            if parse_version(target) == parse_version(current):
-                done = target
-            else:
-                rel = check_single_hop(upgrader.graph_loader(), current, target)
-                return _agent_start_hop(host, cfg, upgrader, state, current, rel)
+            answer, value = "hop", None
+            graph = None
+            held = cluster_sync_held(state)
+            if held and same_target(target, held["release"]):
+                # Its sync is on hold on this node: the state says so below,
+                # and `resume` tries again. Not upgrade-done, also when the
+                # manifest is written: its components have not settled.
+                answer = "held"
+            elif parse_version(target) != parse_version(current):
+                graph = upgrader.graph_loader()
+                answer, value = agent_cluster_target(upgrader, graph, current,
+                                                     target)
+            if answer == "hop":
+                # Not even upgrade-done for the release the node boots: the
+                # operator would take its hop as finished.
+                refuse_while_sync_pending(state)
+                refuse_while_cluster_sync(state)
+                if graph is None:
+                    done = target
+                else:
+                    rel = check_single_hop(graph, current, target)
+                    return _agent_start_hop(host, cfg, upgrader, state,
+                                            current, rel)
+            elif answer == "done":
+                done = cluster_done = value
+            elif answer == "wait":
+                waiting = "cluster patch %s waits: %s" % (target, value) \
+                    if find_cluster_patch(graph, target) else value
+            elif answer == "sync":
+                _close_stale_plan(host, state, "superseded")
+                _, outcome = upgrader.try_cluster_sync(state, value, "operator")
+                return 1 if outcome == "hold" else 0
         except (ValueError, UpgradeError, NoPathError) as exc:
             problem = str(exc)
             if not problem.startswith("upgrade-target"):
@@ -6373,11 +7475,14 @@ def cmd_agent(host, cfg, args, upgrader):
             state.pop("abandoned")
             save_state(host, state)
     want = node_report(state, role, _release_now(host, state), problem=problem,
-                       target=raw, x86_64_level=node_x86_64_level(host))
+                       target=raw, x86_64_level=node_x86_64_level(host),
+                       waiting=waiting, cluster_done=cluster_done)
     changes = annotation_changes(observed, want)
     if changes:
         if problem and observed.get(ANNOTATION_MESSAGE) != want[ANNOTATION_MESSAGE]:
             host.log("agent: HOLD: %s" % problem)
+        if waiting and observed.get(ANNOTATION_MESSAGE) != want[ANNOTATION_MESSAGE]:
+            host.log("agent: waiting: %s" % waiting)
         if done and observed.get(ANNOTATION_DONE) != done:
             host.log("agent: already on %s: upgrade-done" % done)
         upgrader.patch_annotations(changes)
@@ -6386,6 +7491,7 @@ def cmd_agent(host, cfg, args, upgrader):
 
 
 def _agent_start_hop(host, cfg, upgrader, old, current, rel):
+    hop_supersedes(host, old, rel.version)
     state = new_state(rel.version, "operator", [rel], current, cfg["image"], old)
     host.log("agent: the k4all-operator asks for %s -> %s" % (current, rel.version))
     save_state(host, state)
@@ -6428,7 +7534,12 @@ def cmd_kube_vip_manifest(host, cfg, args, upgrader):
 
 
 def cmd_sync_manifest(host, cfg, args, upgrader):
-    upgrader.sync_manifest()
+    try:
+        upgrader.sync_manifest()
+    except ManifestOlder as exc:
+        # The guard: the cluster is past this image's release. A sync an
+        # abandoned hop left behind is then no longer owed.
+        host.log("nothing to sync: %s" % exc)
     state = load_state(host)
     if state and state.pop("syncPending", None):
         save_state(host, state)
