@@ -42,6 +42,8 @@ STOPS = (
     # after the reboot: the tool of the new release
     "Upgrader.post_boot", "Upgrader.sync", "Upgrader.commit",
     "Upgrader.rollback", "cmd_resume", "cmd_sync_manifest",
+    # the sync of a cluster patch: no hop, no reboot (k4all#300)
+    "Upgrader._run_cluster_sync",
     # the node's settings, which the agent applies between hops
     "node_settings_pass",
     # they start no hop
