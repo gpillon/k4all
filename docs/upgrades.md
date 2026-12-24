@@ -298,15 +298,70 @@ over.
 
 The step that uploads the assets of a release can stall: for v2.7.8 it
 uploaded 11 of 18 assets in two minutes and then hung. The steps that write
-to a GitHub release have a timeout, 30 minutes for a release with ISOs, so
-the job fails instead of waiting for hours.
+to a GitHub release have a timeout, so the job fails instead of waiting for
+hours: 30 minutes, and 60 for the second upload of the ISOs to a published
+release.
 
-What to do: re-run the failed jobs of the run. Nothing was published: the
-release is a draft until every asset is there. The re-run first deletes from
-the draft the assets that did not finish uploading (GitHub keeps them in the
-state `starter`, and refuses a new upload with the same name), then uploads
-everything again. `bootc/upgrade/clear-stale-assets.sh <version>` is that
-first step, and it can be run by hand. It never touches a published release.
+What to do depends on what was created:
+
+- **A final release, and every cluster patch.** Nothing was published: the
+  release is a draft until every asset is there. Re-run the failed jobs of
+  the run. The re-run first deletes from the draft the assets that did not
+  finish uploading (GitHub keeps them in the state `starter`, and refuses a
+  new upload with the same name), then uploads everything again.
+  `bootc/upgrade/clear-stale-assets.sh <version>` is that first step, and it
+  can be run by hand. It never touches a published release.
+- **A prerelease with an image** (`vX.Y.Z-rc.N` on the image path). The
+  release action publishes a prerelease as soon as it creates it, so the
+  prerelease is there with the assets that finished. A re-run finds a
+  published release: it builds no graph and no bridge, clears nothing, and
+  only uploads the ISOs again, with an hour for that step. An asset left in
+  the state `starter` still holds its name. The clean way out is to delete
+  the prerelease and keep its tag, then re-run the failed jobs: the job
+  then builds and uploads everything.
+
+  ```bash
+  gh release delete vX.Y.Z-rc.N --yes      # no --cleanup-tag: the tag stays
+  ```
+
+  No cluster reads a prerelease by default: it is never Latest.
+
+### Before the v2.8.0 tag
+
+v2.8.0 is the first release that this build cuts with two paths, and no run
+has used the workflow before the merge. Run these first, the cheapest first:
+
+1. On the release commit, on your machine, one minute:
+
+   ```bash
+   python3 bootc/upgrade/release-path.py decide v2.8.0
+   VERSION=v2.8.0 bootc/upgrade/release-graph.sh /dev/shm/g.json
+   ```
+
+   The first must print `path=image`. The second must end with "each of the
+   0 cluster patches of the graph before is there". This is the check that
+   `release-pins` runs on the tag.
+2. The build that the merge to main starts by itself. It is the first proof
+   that GitHub accepts the workflow. In the `version` job, the step "Which
+   path this build takes" prints `path=image`. `build-image` (twice) and
+   `push-manifest` are green. `cluster-patch`, `vm-sync`,
+   `release-cluster-patch`, `build-iso` and `release` are skipped. A second
+   merge cancels this run: let one run finish.
+3. The rehearsal build of v2.8.0, with `test/v2.8.0` on the merged main:
+   `gh workflow run build.yaml --ref test/v2.8.0 -f version=v2.8.0 -f build_iso=true`.
+   `fresh` and the hops are green, and `vm-summary` is written. It does not
+   run the steps that only a tag runs.
+4. The rehearsal of a cluster patch, as above (`v2.8.1-rc.1` on
+   `test/v2.8.1`). It runs `release-graph.sh`, `bridge-script.sh` and
+   `clear-stale-assets.sh` on a runner for the first time. Look at "Build
+   upgrade graph and bridge script" in `cluster-patch`, at "Clear what a
+   stalled upload left in the draft" (it says the release has no draft), and
+   at the prerelease: three assets, not Latest. Then remove the rehearsal
+   and run `leftovers`.
+5. Two steps stay unproven until the real tag, because only a tag of the
+   image path runs them: the check of the graph in `release-pins`, and the
+   graph step of `release`. Steps 1 and 4 prove their scripts. At the real
+   tag, look at `release-pins` in the first two minutes.
 
 ## Automatic or on command
 
