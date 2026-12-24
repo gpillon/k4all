@@ -674,14 +674,21 @@ the bridge loses it, also under the VMs and pods attached there.
 ### The bridge on the main interface
 
 The **main bridge**, `ovs-bridge`, is on the nodes' main interface and
-carries their main address. From k4all v2.8.0 it is a bridge like the
-others on this page. Before, it was listed as Adopted, read only.
+carries their main address.
+
+**The main bridge that the installation made cannot be edited or removed yet.**
+It is listed as Adopted, read only; networks can go on it. A NetworkBridge
+`ovs-bridge` that you make by hand for it is only shown as `Adopted`, and an
+edit of it changes nothing on the nodes.
+
+On a cluster installed without the main bridge you can add it here, and it is
+then a bridge like the others:
 
 - **Delete** gives the main address back to the NIC, one node at a time.
   Each node loses the address for a moment. You type the name of the bridge
   to confirm. VMs and pods can then no longer attach to the nodes' own
   network.
-- **Add the bridge on the main interface** brings it back, with the
+- **Add the bridge on the main interface** makes it, with the
   confirmation timer. The button is there when no bridge is on the main
   interface.
 - On a cluster with kube-vip, the API address can be away for up to about 25
@@ -776,10 +783,21 @@ it is done. Virtual machines that still run shut down with their node: better sh
 them down yourself first. Nothing stops before you read the report and
 approve it.
 
-The bridge on the nodes' main interface is on the **Network** page.
-`features.ovsBridge.enabled` only says what the installation starts with. A
-later change is refused, and **Settings → Features** shows it with a button
-that sets the field back.
+`features.ovsBridge.enabled` only says what the installation starts with: with
+or without the bridge on the nodes' main interface. A later change is refused,
+and **Settings → Features** shows it with a button that sets the field back.
+The main bridge of an installation cannot be changed or removed in this
+version: see
+[The bridge on the main interface](#the-bridge-on-the-main-interface).
+
+*OVS secondary networks* cannot be turned off on a running cluster yet. With
+k4all-operator v0.8.0 the switch stays on once Multus is installed. When
+someone sets `features.ovsCni.enabled` to `false` in another way, the operator
+refuses the change and Multus stays installed: the card shows the reason, and
+**Turn it back on** sets the field back. Until then the Overview and the
+Network page show secondary networks as on, because they are. With an older
+operator, do not turn it off: see
+[Turned off: no new pod starts](networking.md#turned-off-no-new-pod-starts).
 
 ## Applications: Galleria
 

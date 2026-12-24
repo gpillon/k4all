@@ -1004,6 +1004,46 @@ def test_failed_kubeadm_apply_holds_and_resumes_the_operator(make_host):
     assert host.operator_scale_history == [0, 1, 0]
 
 
+@pytest.mark.parametrize("where, free, key, least", [
+    ("/sysroot", 1.26, "minFreeSysrootGiB", 3),
+    ("/var", 0.0, "minFreeVarGiB", 2),
+])
+def test_a_hop_without_room_says_what_it_found_and_what_to_do(
+        make_host, where, free, key, least):
+    host = make_host(version="v2.3.0", kubernetes="1.35.10")
+    write_graph(host, STREAM_23)
+    host.free_gib = lambda p: free if p == where else 50.0
+    assert run_cli(host, "run", "--to", "v2.3.1", "--yes") == 1
+    hold = state(host)["hold"]
+    assert hold["phase"] == "PREFLIGHT"
+    assert hold["reason"] == (
+        "less than %d GiB free on %s: %.1f GiB are free, and a hop needs %d "
+        "(%s in /etc/k4all-upgrade.yaml). Free space there first: the "
+        "container images that no pod uses are the usual cause (see "
+        "docs/upgrades.md, Disk space and old images)"
+        % (least, where, int(free * 10) / 10.0, least, key))    # rounded down
+    assert not commands(host, ["bootc", "switch"]), "nothing was downloaded"
+
+
+def test_the_room_that_was_found_is_rounded_down():
+    """2.96 GiB read "less than 3 GiB free: 3.0 GiB are free, and a hop
+    needs 3"."""
+    said = ku.low_disk_message("/sysroot", 2.96, 3, "minFreeSysrootGiB")
+    assert said.startswith("less than 3 GiB free on /sysroot: 2.9 GiB are free, "
+                           "and a hop needs 3 ")
+    assert ": 0.0 GiB are free" in ku.low_disk_message("/var", 0.04, 3, "x")
+    assert ": 2.5 GiB are free" in ku.low_disk_message("/var", 2.5, 3, "x")
+
+
+def test_a_hop_with_just_enough_room_starts(make_host):
+    host = make_host(version="v2.3.0", kubernetes="1.35.10")
+    write_graph(host, STREAM_23)
+    host.free_gib = lambda p: {"/sysroot": 3.0, "/var": 2.0}[p]
+    assert run_cli(host, "run", "--to", "v2.3.1", "--yes") == 0
+    assert not state(host).get("hold")
+    assert commands(host, ["bootc", "switch"])
+
+
 def test_foreign_staged_deployment_blocks_the_hop(make_host):
     host = make_host(version="v2.3.0", kubernetes="1.35.10")
     write_graph(host, STREAM_23)

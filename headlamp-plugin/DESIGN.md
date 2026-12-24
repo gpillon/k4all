@@ -87,7 +87,7 @@ Non-goals (and why):
 - **Install-time settings** (pod/service networks, API endpoint, HA,
   firewalld, proxy): shown read-only, see 4. The CNI is one of them, except
   on an operator that has the switch (4.1). The bridge on the main interface
-  is on the Network page only.
+  is on the Network page, read only when the installation made it.
 - **What a console owns**: Ceph day-2 (OSDs, pools, mon/mgr counts) is
   Cairn's, gates k4all does not list and the other KubeVirt settings are
   Hangar's. The pages show them and link there.
@@ -290,10 +290,20 @@ Every row carries an apply badge: **Live** (the operator applies it),
   installed operator, and "Removal refused" with the operator's reason for
   each component whose status message starts with `uninstall refused: `,
   and "Waiting" for `waiting: `. Below the cards, one line
-  links to the Network page for the bridge on the main interface. When
+  about the bridge on the main interface, by its NetworkBridge: a link to
+  the Network page where k4all made it; "shown there, cannot be changed" where
+  it is Adopted; no link where there is none and the installation made the
+  bridge. When
   someone changed `features.ovsBridge.enabled`, the condition `MainBridge`
   (False, `Refused`) shows its message there, with a button that sets the
-  field back in the draft.
+  field back in the draft. The card of OVS secondary networks does the same
+  for `features.ovsCni.enabled` (condition `SecondaryNetworks`), and from
+  operator v0.8.0 its switch cannot be turned off while
+  `status.features.ovsCniReady` is true. With an older operator it can, and
+  the card and the review say that no new pod starts then. The Overview and
+  the Network page read `secondaryNetworksOn`: on while the refusal stands.
+  What shows the state of the cluster (the Overview, the Components pages, the
+  Install-time tab) reads `specAsRuns`: the spec without the refused changes.
 - **Ingress**: the release's ingress controller, from the ReleaseManifest
   (`traefik` active → Traefik; else `ingress-nginx` active → ingress-nginx):
   dedicated IP (validated) and default IngressClass, and a computed
@@ -899,14 +909,14 @@ recommended path never involves it: a bridge on free NICs.
   node), or not touched. Bridges no NetworkBridge describes are listed as
   **Adopted**, read only; networks can go on them.
 
-  **The main bridge** is the NetworkBridge named `ovs-bridge`, on the nodes'
-  main interface. k4all-operator v0.8.0 makes it once and takes the bridge
-  of the installation over; the page only follows the object. With the
-  object, it is a bridge as any other: its state, Edit, Delete. Without it
-  (an older operator) the bridge on the nodes is Adopted, read only.
-  **Add the bridge on the main interface** opens the dialog with the name
-  and the uplink fixed. It is offered when no bridge has, or asks for, the
-  main interface of a node.
+  **The main bridge** is `ovs-bridge`, on the nodes' main interface. The one
+  that the installation made is Adopted, with no Edit
+  (`isInstalledMainBridge`): k4all-operator does not change or remove it. A
+  NetworkBridge made by hand for it is Adopted too, and its Delete says that
+  the bridge stays. On a cluster installed without it, **Add the bridge on
+  the main interface** opens the dialog with the name and the uplink fixed,
+  and the bridge is then one as any other. It is offered when no bridge has,
+  or asks for, the main interface of a node.
 
   **Delete** first reads what uses the bridge (`readBridgeUse`,
   `src/model/bridgeUse.ts`), by the operator's own rules: networks on it,
@@ -926,8 +936,9 @@ recommended path never involves it: a bridge on free NICs.
   names, and is told that a leftover pod is not seen.
   Lists that do not answer in 30 seconds are said to be unknown, with "Look
   again"; nothing is sent. An Adopted node with the reason
-  `WaitsForTakeOver` has the bridge of the installation, which k4all takes
-  over first; on one with `Adopted` the bridge stays.
+  `WaitsForTakeOver` (no operator writes it today) has the bridge of the
+  installation, which k4all takes over first; on one with `Adopted` the
+  bridge stays.
 - **Interfaces**: the inventory as a table, filtered by node, type, "free
   NICs only".
 - **Tests**: run a NetworkTest on a network (its gateway is a target
@@ -1137,11 +1148,11 @@ on the field with k4all-operator v0.4.0.
 | Virtualization switch | `features.virt.enabled` | edit | operator feature gate: installs/uninstalls kubevirt, cdi, virtctl, hangar, hangar-node-agent (Hangar, the VM console, from k4all v2.7.0; kubevirt-manager before) |
 | Software emulation | `features.virt.emulation` (`auto`/`true`/`false`) | edit | operator virt hook patches KubeVirt `useEmulation` |
 | Argo CD switch | `features.argocd.enabled` | edit | operator feature gate: argocd chart |
-| OVS secondary networks | `features.ovsCni.enabled` | edit | operator feature gate: multus-cni, ovs-cni |
-| Bridge on the main interface at install | `features.ovsBridge.enabled` | read-only; set back when refused | what the install starts with. From operator v0.8.0 a later change is refused (condition `MainBridge`); the bridge is on the Network page |
+| OVS secondary networks | `features.ovsCni.enabled` | edit; from operator v0.8.0 not off once installed, and set back when refused | operator feature gate: multus-cni, ovs-cni. Off on a running cluster is refused (condition `SecondaryNetworks`) |
+| Bridge on the main interface at install | `features.ovsBridge.enabled` | read-only; set back when refused | what the install starts with. From operator v0.8.0 a later change is refused (condition `MainBridge`) |
 | CNI | `networking.cni.type` | read-only; put back when refused; edit where `status.cniSwitch` is | chosen at install. From operator v0.8.0 a change is refused (condition `CNISwitch`), or asks for a cold switch where the operator has it |
 | CNI switch approval | ClusterConfig annotation `k4all.magesgate.com/cni-switch-approved` | write at once, merge patch guarded by resourceVersion | JSON `{"to", "accept"}`; the operator starts the switch, and removes the annotation when it ends |
-| (status) | ClusterConfig `status.{activeCNI,cniSwitch}`, conditions `CNISwitch`, `MainBridge` | read | what runs, the refusals, the switch's report and progress |
+| (status) | ClusterConfig `status.{activeCNI,cniSwitch}`, conditions `CNISwitch`, `MainBridge`, `SecondaryNetworks` | read | what runs, the refusals, the switch's report and progress |
 | Ingress dedicated IP (ingress-nginx) | `ingress.nginx.dedicatedIP` | edit (ingress-nginx releases) | ingress-nginx hook: LoadBalancer on that IP; MetalLB pool |
 | Default IngressClass (ingress-nginx) | `ingress.nginx.isDefault` (always written) | edit (ingress-nginx releases) | ingress-nginx hook: `ingressClassResource.default`, host ports vs LoadBalancer |
 | Traefik dedicated IP | `ingress.traefik.dedicatedIP` | edit (Traefik releases) | Traefik hook: LoadBalancer Service on that IP; MetalLB pool (`DedicatedIPs`, v0.4.0) |
@@ -1206,6 +1217,7 @@ release's spec version) in one table, `src/model/capabilities.ts`:
 | `upgradeReadiness` | v0.7.0 (k4all v2.7.2) | the readiness report, live blockers, records, Check again, approvals, Put back now, `confirmDisruptions`, Settings → Upgrades, the rollout's blockers and approvals (3.11) |
 | `bridgeInUse` | v0.8.0 (k4all v2.8.0) | a list of a bridge's users that the user may not read does not stop a delete: the operator holds it itself (3.12) |
 | `nodeNetwork` | v0.7.5 (k4all v2.7.7) | words why the Network page cannot manage bridges and networks; the page itself is gated on the kinds being served (3.12) |
+| `ovsCniOffGuard` | v0.8.0 (k4all v2.8.0) | the switch of OVS secondary networks cannot be turned off once Multus is installed, and the warning of an older operator goes (4.1) |
 | `clusterPatches` | v0.8.0 (k4all v2.8.0) | the sentence on cluster patches in "How upgrades run"; everything else about them follows the fields of the ClusterUpgrade (3.2) |
 | `virtUninstallGuard` | v0.5.7 (k4all v2.6.6) | turning Virtualization off is reviewed as "uninstalls once nothing runs on them" (the operator keeps KubeVirt and kubevirt-manager while VMs exist, CDI while DataVolumes or PVCs made by CDI exist); older operators are reviewed as deleting KubeVirt and CDI from under running VMs |
 
@@ -1613,7 +1625,8 @@ tagged, if possible).
    conflict.
 3. **The CNI is read-only unless the operator shows the switch**
    (`status.cniSwitch`), never by its version (4.1). **The bridge on the main
-   interface has one place**, the Network page; Settings only links there.
+   interface** has no control in Settings: the Network page changes one that
+   k4all made, and nothing changes the one of the installation.
 4. **Proxy is read-only**: the cluster resource does not reach the nodes.
 5. **No ReleaseManifest value/version editing**; overrides go to
    `componentOverrides` so they survive upgrades. Values editor only for Helm

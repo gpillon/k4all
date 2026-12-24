@@ -8,6 +8,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import React from 'react';
 import { vi } from 'vitest';
 import { capabilitiesOf } from '../../model/capabilities';
+import { describeChanges } from '../../model/changes';
 import {
   activeCNI,
   approvalProblem,
@@ -16,12 +17,17 @@ import {
   cniRefusal,
   mainBridgeRefusal,
   parseSwitchApproval,
+  secondaryNetworksOn,
+  secondaryNetworksRefusal,
+  specAsRuns,
   switchStage,
 } from '../../model/cni';
+import { buildRows } from '../../model/components';
 import { defaultClusterConfig, releaseManifest } from '../../model/fixtures';
 import { setIn } from '../../model/objects';
 import { ClusterConfigObject, CNISwitchStatus, Finding } from '../../model/types';
 import { FeaturesSection } from './FeaturesSection';
+import { InstallTimeSection } from './InstallTimeSection';
 import { NetworkingSection } from './NetworkingSection';
 
 const history = vi.hoisted(() => ({ push: vi.fn() }));
@@ -40,8 +46,8 @@ const V080 = capabilitiesOf('v0.8.0');
 const V075 = capabilitiesOf('v0.7.5');
 const REFUSED = 'spec.networking.cni.type asks for cilium, and the cluster runs calico.';
 const BRIDGE_REFUSED =
-  'features.ovsBridge.enabled only says what the install started with. Change the bridge on the ' +
-  'main interface on the Network page. Set the field back to true.';
+  'features.ovsBridge.enabled only says what the install started with. The main bridge of this ' +
+  'install cannot be changed or removed in this version. Set the field back to true.';
 
 /** A cluster that runs active and asks for type. */
 function cluster(type: string, active: string, view?: CNISwitchStatus): ClusterConfigObject {
@@ -179,12 +185,43 @@ describe('the main bridge in Settings', () => {
     return cc;
   };
 
-  it('is one line that links to the Network page', () => {
-    render(<FeaturesSection {...props(withFlag(true))} />);
+  /** A NetworkBridge ovs-bridge whose nodes are in this phase. */
+  const bridges = (phase: string) => [
+    { metadata: { name: 'ovs-bridge' }, status: { nodes: [{ name: 'cp-1', phase }] } },
+  ];
+
+  it('is a link to the Network page where k4all made it', () => {
+    render(<FeaturesSection {...props(withFlag(true))} bridges={bridges('Ready')} />);
     expect(screen.queryByRole('checkbox', { name: /bridge/i })).toBeNull();
+    expect(screen.getByText(/with every other bridge/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Network page' }));
     expect(Router.createRouteURL).toHaveBeenCalledWith('k4all-network');
     expect(history.push).toHaveBeenCalledWith('/route/k4all-network');
+  });
+
+  it('is only shown on the Network page where a NetworkBridge found it (Adopted)', () => {
+    render(<FeaturesSection {...props(withFlag(true))} bridges={bridges('Adopted')} />);
+    expect(screen.getByText(/is shown on the[^]*cannot be changed or removed/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Network page' })).toBeTruthy();
+    expect(screen.queryByText(/with every other bridge/)).toBeNull();
+  });
+
+  it('of the installation has no link, by the note of the operator before the field', () => {
+    const noted = (on: boolean, note: string) => {
+      const cc = withFlag(on);
+      cc.metadata.annotations = { 'k4all.magesgate.com/ovs-bridge-installed': note };
+      return cc;
+    };
+    for (const cc of [withFlag(true), noted(false, 'true')]) {
+      const view = render(<FeaturesSection {...props(cc)} />);
+      expect(screen.getByText(/installation made .* cannot be changed or removed/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Network page' })).toBeNull();
+      view.unmount();
+    }
+    // installed without it: nothing to say of it
+    render(<FeaturesSection {...props(noted(true, 'false'))} />);
+    expect(screen.queryByText(/installation made/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Network page' })).toBeTruthy();
   });
 
   it('shows the refusal of a changed flag and sets it back', () => {
@@ -196,11 +233,176 @@ describe('the main bridge in Settings', () => {
     expect(cniChangeContext(p.cc, V080).mainBridgePutBack).toBe(true);
   });
 
+  it('sets the flag back to false on a cluster installed without the bridge', () => {
+    const p = props(refuse(withFlag(true), 'MainBridge', 'This install has no main bridge.'));
+    p.cc.metadata.annotations = { 'k4all.magesgate.com/ovs-bridge-installed': 'false' };
+    render(<FeaturesSection {...p} />);
+    expect(screen.getByText('This install has no main bridge.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Set it back to false' }));
+    expect(p.update.mock.calls[0][0](p.draft).features.ovsBridge.enabled).toBe(false);
+  });
+
   it('does not read a refusal of an older generation', () => {
     // the flag is right again: the button would now do the wrong thing
     const cc = refuse(withFlag(true), 'MainBridge', BRIDGE_REFUSED);
     cc.metadata.generation = 8;
     expect(mainBridgeRefusal(cc)).toBeNull();
+  });
+});
+
+describe('secondary networks', () => {
+  const OFF_REFUSED =
+    'features.ovsCni.enabled cannot be turned off on a running cluster yet: Multus is installed. ' +
+    'Set the field back to true.';
+  /** features.ovsCni.enabled is on, and the operator says whether Multus is installed. */
+  const withNetworks = (on: boolean, ready: boolean) => {
+    const cc = cluster('calico', 'calico');
+    cc.spec = setIn(cc.spec!, ['features', 'ovsCni', 'enabled'], on);
+    cc.status!.features = { ...cc.status!.features, ovsCniReady: ready };
+    return cc;
+  };
+  const toggle = () =>
+    screen.getByRole('checkbox', { name: 'OVS secondary networks' }) as HTMLInputElement;
+  const change = (cc: ClusterConfigObject, to: boolean, caps = V080) =>
+    describeChanges(
+      cc.spec!,
+      setIn(cc.spec!, ['features', 'ovsCni', 'enabled'], to),
+      releaseManifest().spec!.components!,
+      caps,
+      cniChangeContext(cc, caps)
+    )[0];
+
+  it('cannot be turned off once Multus is installed', () => {
+    render(<FeaturesSection {...props(withNetworks(true, true))} />);
+    expect(toggle().checked).toBe(true);
+    expect(toggle().disabled).toBe(true);
+    expect(screen.getByText(/It cannot be turned off on a running cluster yet/)).toBeTruthy();
+  });
+
+  it('can be turned off while Multus is not installed yet, and the text says when it is refused', () => {
+    const p = props(withNetworks(true, false));
+    const { rerender } = render(<FeaturesSection {...p} />);
+    expect(toggle().disabled).toBe(false);
+    fireEvent.click(toggle());
+    const draft = p.update.mock.calls[0][0](p.draft);
+    expect(draft.features.ovsCni.enabled).toBe(false);
+    // Multus came meanwhile: the draft can still be put right
+    const now = props(withNetworks(true, true));
+    rerender(<FeaturesSection {...now} draft={draft} />);
+    expect(toggle().disabled).toBe(false);
+    expect(screen.getByText(/k4all-operator refuses this once Multus is installed/)).toBeTruthy();
+  });
+
+  it('can be turned on, and off again before it is applied, whatever the old status says', () => {
+    const p = props(withNetworks(false, true));
+    const { rerender } = render(<FeaturesSection {...p} />);
+    expect(toggle().disabled).toBe(false);
+    expect(screen.queryByText(/Turning off refused/)).toBeNull();
+    fireEvent.click(toggle());
+    rerender(<FeaturesSection {...p} draft={p.update.mock.calls[0][0](p.draft)} />);
+    expect(toggle().checked).toBe(true);
+    expect(toggle().disabled).toBe(false);
+  });
+
+  it('shows the refusal and turns the switch back on', () => {
+    const p = props(refuse(withNetworks(false, true), 'SecondaryNetworks', OFF_REFUSED));
+    const { rerender } = render(<FeaturesSection {...p} />);
+    expect(screen.getByText(OFF_REFUSED)).toBeTruthy();
+    expect(screen.getByText('Removal refused')).toBeTruthy();
+    expect(screen.getByText('Turning off refused: set it back to on')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Turn it back on' }));
+    const draft = p.update.mock.calls[0][0](p.draft);
+    expect(draft.features.ovsCni.enabled).toBe(true);
+    rerender(<FeaturesSection {...p} draft={draft} />);
+    expect(screen.queryByRole('button', { name: 'Turn it back on' })).toBeNull();
+    expect(screen.getByText('Stays installed')).toBeTruthy();
+    // nothing is installed by it
+    expect(change(p.cc, true)).toMatchObject({
+      severity: 'info',
+      consequence: expect.stringMatching(/^Multus was never removed/),
+    });
+  });
+
+  it('are on while the operator refuses to turn them off, and not by an old status', () => {
+    expect(secondaryNetworksOn(withNetworks(true, false))).toBe(true);
+    // an operator before v0.8.0 removed Multus and left ovsCniReady
+    expect(secondaryNetworksOn(withNetworks(false, true))).toBe(false);
+    const refused = refuse(withNetworks(false, true), 'SecondaryNetworks', OFF_REFUSED);
+    expect(secondaryNetworksOn(refused)).toBe(true);
+    // another edit does not remove Multus
+    refused.metadata.generation = 8;
+    expect(secondaryNetworksOn(refused)).toBe(true);
+  });
+
+  it('has no refusal once the field is true, nor from an older edit', () => {
+    const on = refuse(withNetworks(true, true), 'SecondaryNetworks', OFF_REFUSED);
+    expect(secondaryNetworksRefusal(on)).toBeNull();
+    const off = refuse(withNetworks(false, true), 'SecondaryNetworks', OFF_REFUSED);
+    expect(secondaryNetworksRefusal(off)).toEqual({ message: OFF_REFUSED, putBack: true });
+    off.metadata.generation = 8;
+    expect(secondaryNetworksRefusal(off)).toBeNull();
+  });
+
+  it('keeps the switch with an operator before v0.8.0, and warns that no new pod starts', () => {
+    const cc = withNetworks(true, true);
+    const p = props(cc, V075);
+    const { rerender } = render(<FeaturesSection {...p} />);
+    expect(toggle().disabled).toBe(false);
+    expect(screen.queryByText(/no new pod starts/)).toBeNull();
+    fireEvent.click(toggle());
+    rerender(<FeaturesSection {...p} draft={p.update.mock.calls[0][0](p.draft)} />);
+    expect(screen.getByText(/stays on every node, and then no new pod starts/)).toBeTruthy();
+    expect(change(cc, false, V075)).toMatchObject({
+      severity: 'danger',
+      consequence: expect.stringMatching(/no new pod starts.*v0\.8\.0 \(k4all v2\.8\.0\)/),
+    });
+    expect(change(cc, false).consequence).toMatch(/^k4all-operator refuses this/);
+  });
+});
+
+describe('what the cluster has while a change is refused', () => {
+  const rows = (cc: ClusterConfigObject) => {
+    const all = buildRows(releaseManifest(), specAsRuns(cc));
+    return (name: string) => all.find(r => r.name === name)!.activation;
+  };
+
+  it('keeps Multus and OVS CNI on in the components', () => {
+    const cc = cluster('calico', 'calico');
+    cc.spec = setIn(cc.spec!, ['features', 'ovsCni', 'enabled'], false);
+    expect(rows(cc)('multus-cni').reason).toMatch(/is off/);
+    refuse(cc, 'SecondaryNetworks', 'no');
+    for (const name of ['multus-cni', 'ovs-cni']) {
+      expect(rows(cc)(name)).toMatchObject({ active: true });
+      expect(rows(cc)(name).reason).toBeUndefined();
+    }
+    // the spec itself is not touched: an edit starts from it
+    expect(cc.spec!.features!.ovsCni!.enabled).toBe(false);
+  });
+
+  it('keeps the CNI that runs in the components', () => {
+    const cc = refuse(cluster('cilium', 'calico'), 'CNISwitch', REFUSED);
+    expect(rows(cc)('calico').active).toBe(true);
+    expect(rows(cc)('cilium').active).toBe(false);
+    // parts of both: nothing better than the spec
+    expect(
+      specAsRuns(refuse(cluster('cilium', 'mixed'), 'CNISwitch', '')).networking!.cni!.type
+    ).toBe('cilium');
+    // no refusal: a first install, or a switch in work
+    expect(specAsRuns(cluster('cilium', 'calico')).networking!.cni!.type).toBe('cilium');
+  });
+
+  it('shows the main bridge as it was installed, in the Install-time tab', () => {
+    for (const installed of [true, false]) {
+      const cc = cluster('calico', 'calico');
+      cc.metadata.annotations = { 'k4all.magesgate.com/ovs-bridge-installed': String(installed) };
+      cc.spec = setIn(cc.spec!, ['features', 'ovsBridge', 'enabled'], !installed);
+      const view = render(<InstallTimeSection spec={specAsRuns(cc)} />);
+      const row = screen
+        .getByText('Bridge on the main interface at install')
+        .closest('.MuiStack-root')!.parentElement!.parentElement!;
+      expect(row.textContent).toMatch(installed ? /on$|true$|yes$/i : /off$|false$|no$/i);
+      view.unmount();
+    }
   });
 });
 

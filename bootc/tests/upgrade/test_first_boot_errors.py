@@ -285,6 +285,9 @@ def test_a_half_join_is_not_done_and_not_tried_again(control, after):
     assert "stopped halfway" in said and "/etc/kubernetes/pki" in said
     member, reset = said.index("remove this node's etcd member"), said.index(RESET)
     assert member < reset, "reset first can wipe a member that still votes"
+    # without sudo the script prints an error and a join command that must
+    # not be used; without its path it is not found
+    assert "then sudo /var/opt/k4all/bin/generate_join.sh control\n" in said
 
     # the next boot: /run is empty, the state is not
     for path in (control.root / "run").rglob("*"):
