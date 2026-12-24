@@ -11,11 +11,22 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import time
 
 import pytest
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 TOOL = os.path.join(REPO, "bootc", "overlay", "usr", "local", "bin", "k4all-upgrade")
+# Seconds. Only so that a script that hangs ends the test: no test may need it.
+HANG = 300
+
+
+def wait_until(condition):
+    """Wait for what another process does, however slow the machine is."""
+    end = time.monotonic() + HANG
+    while not condition():
+        assert time.monotonic() < end, "it never happened"
+        time.sleep(0.02)
 
 
 def _load_tool():
