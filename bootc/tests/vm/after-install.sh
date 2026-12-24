@@ -72,6 +72,7 @@ cluster() { SSH_HOST="${CLUSTER_SSH_HOST:-${SSH_HOST:-127.0.0.1}}" "$HERE/vm-ssh
 KC="sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl"
 say() { echo "$(date -u +%T) $*"; }
 FAILED=0
+LOST=""     # why a red run says nothing about the release
 failure() { echo "✗ $*"; FAILED=1; }
 
 # The status field FIELD of `k4all-upgrade status --json` ("" when unknown).
@@ -218,7 +219,15 @@ run_hop() {
         sleep 20
     done
     if [ "$last" != COMMITTED ]; then
-        failure "no COMMIT within ${HOP_TIMEOUT}s"
+        # 255 is ssh's own: the tool ended with its session, and nobody is
+        # left to reboot the node.
+        if [ "$rc" = 255 ] && [[ $last == phase=REBOOT\ * ]] \
+                && [ "$(vm cat /proc/sys/kernel/random/boot_id || true)" = "$boot0" ]; then
+            LOST="the session was lost before the reboot (ssh exit 255, phase REBOOT, still boot $boot0)"
+            failure "$LOST"
+        else
+            failure "no COMMIT within ${HOP_TIMEOUT}s"
+        fi
         vm sudo k4all-upgrade status || true
         return 1
     fi
@@ -391,4 +400,6 @@ echo ""
 echo "━━━ CHECKS (${VM_JOB}${VM_START:+ from $VM_START} to $VM_CANDIDATE) ━━━"
 python3 "$HERE/node-checks.py" check "$EVIDENCE_DIR" "${CHECK_ARGS[@]}" \
     | tee "$EVIDENCE_DIR/checks.txt" || FAILED=1
+[ -z "$LOST" ] || echo "✗ $LOST: this says nothing about $VM_CANDIDATE, run it again" \
+    | tee -a "$EVIDENCE_DIR/checks.txt"
 exit "$FAILED"

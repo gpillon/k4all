@@ -1101,6 +1101,42 @@ def test_the_sync_job_installs_the_iso_of_the_image_release():
     assert "matrix.start" in install["env"]["INSTALLED_RELEASE"]
 
 
+# --- run_hop when the SSH session of the hop ends -------------------------------
+@pytest.mark.parametrize("ssh, boot, phase, lost", [
+    (255, "boot-0", "REBOOT", True),
+    (1, "boot-0", "REBOOT", False),         # the tool said it itself
+    (255, "boot-1", "REBOOT", False),       # it did reboot
+    (255, "", "REBOOT", False),             # it does not answer
+    (255, "boot-0", "STAGE", False),
+])
+def test_a_session_lost_before_the_reboot_is_not_a_failed_hop(tmp_path, ssh, boot, phase, lost):
+    # The tool of a dead session never reboots the node: it stays in REBOOT.
+    with open(os.path.join(VM, "after-install.sh"), encoding="utf-8") as fh:
+        script = fh.read()
+    state = {"phase": phase, "current": "v2.7.7", "pending": [],
+             "hop": {"from": "v2.7.7", "to": "v2.7.8"}}
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    (tmp_path / "ticks").touch()
+    harness = "\n".join([
+        "set -euo pipefail", "FAILED=0", "LOST=", "HOP_TIMEOUT=3", 'T="$EVIDENCE_DIR"',
+        'sleep() { echo >>"$T/ticks"; }', 'date() { wc -l <"$T/ticks"; }',
+        'status_field() { echo v2.7.7; }', "point_at_test_graph() { :; }",
+        'plan_with_test_graph() { echo "v2.7.7 -> v2.7.8  [patch]" >"$T/$1"; }',
+        'vm() { case "$*" in', '*boot_id*) if [ -e "$T/ran" ]; then echo "%s"; else echo boot-0; fi ;;' % boot,
+        '*state.json*) cat "$T/state.json" ;;', '*" run "*) touch "$T/ran"; return %d ;;' % ssh,
+        "esac; }",
+        *(shell_function(script, name) for name in ("say", "failure", "hop_state", "run_hop")),
+        'rc=0; run_hop || rc=$?; echo "LOST=$LOST"; exit "$rc"', ""])
+    proc = subprocess.run(
+        ["bash", "-c", harness], capture_output=True, text=True, check=False,
+        env=dict(os.environ, EVIDENCE_DIR=str(tmp_path), VM_START="v2.7.7", VM_CANDIDATE="v2.7.8"))
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    words = "the session was lost before the reboot"
+    assert (words in proc.stdout) is lost
+    assert ("no COMMIT within 3s" in proc.stdout) is not lost
+    assert ("LOST=" + words in proc.stdout) is lost
+
+
 # --- run_sync against a node that answers as the tool does -----------------------
 # A stand-in for the node of the sync test: what `vm ...` gives in
 # after-install.sh. K4ALL_TAKES says which tool the node has:
