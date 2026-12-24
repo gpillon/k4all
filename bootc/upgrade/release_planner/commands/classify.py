@@ -27,12 +27,15 @@ Prints one JSON object:
                   this tree. false when red and when it waits, so true exactly
                   when the exit code is 0; with nothing to ship `class` is null
   red             the red reasons: a change nobody classified, a fragment that
-                  is not valid or contradicts the diff, a missing fact
+                  is not valid or contradicts the diff, a `class: cluster` pull
+                  request with one of a later class inside, a missing fact
 
 Exit 1 when there is a red reason; then `class` and `included` leave out what
 is red. Exit 3 when nothing is red and the cluster track waits: no cluster
 patch may be cut, and nobody has to repair anything. Exit 0 otherwise, also
-when there is nothing to ship. The facts are the classify-*.json files that watch-facts/classify.sh
+when there is nothing to ship. A caller must use the exit code: the verdict of
+`--verdict FILE` is red for red reasons only, so when the track waits it looks
+green. The facts are the classify-*.json files that watch-facts/classify.sh
 leaves in a directory; the fragments come from the tree.
 
 With `--track cluster` this is the one check before a cluster patch is cut: the
