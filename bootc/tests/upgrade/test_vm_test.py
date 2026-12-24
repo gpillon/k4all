@@ -579,6 +579,7 @@ DENIED, LABELS = BOOTC_PROBE[::2], BOOTC_PROBE[1::2]
     ([DENIED[0], LABELS[1]], None),                 # the journal keeps some records twice
     ([*DENIED, *map(unknown, LABELS)], "a label that is not on it"),
     ([*BOOTC_PROBE, unknown(LABELS[0])], "a label that is not on it"),
+    ([*BOOTC_PROBE, unknown(LABELS[0], "").replace("system_u:object_r::s0", "")], "a label that is not on it"),
     (DENIED, "no record names the label"),
 ])
 @pytest.mark.parametrize("boot", ["-1", "0"])

@@ -69,8 +69,8 @@ SKIPPED_MESSAGE = "disabled by ClusterConfig feature gate"
 BAD_CONDITIONS = ("DowngradeRefused", "ValuesDropRefused", "MigrationsAhead",
                   "PodNetworkOverlap")
 AVC_RE = re.compile(r"avc: +denied")
-# The record of a label that the policy does not know.
-LABEL_RE = re.compile(r'invalid_context="?([^"\s]+)')
+# The record of a label that the policy does not know (it can be empty).
+LABEL_RE = re.compile(r'invalid_context="?([^"\s]*)')
 # False: such a label is a WARN on every boot. Make it True (a FAIL) once v2.8.0 is
 # tagged and no run of a healthy node has shown the WARN.
 UNKNOWN_LABEL_FAILS = False
@@ -680,7 +680,7 @@ def check_labels(rep, d, rules):
         if rows:
             (rep.fail if UNKNOWN_LABEL_FAILS else rep.warn)(
                 "selinux-label", "boot %s (%s): %d records of labels that the policy does not know: %s"
-                % (index, boot_id[:12], len(rows), ", ".join(sorted({LABEL_RE.search(x).group(1) for x in rows}))))
+                % (index, boot_id[:12], len(rows), ", ".join(sorted({LABEL_RE.search(x).group(1) or '""' for x in rows}))))
             rep.detail(rows)
 
 
