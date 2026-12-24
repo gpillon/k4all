@@ -502,8 +502,27 @@ AVC_HOSTNAMED = ('2026-12-09T01:16:37+00:00 kube-bootstrap-x audit[2475]: AVC av
                  'dev="tmpfs" ino=777 scontext=system_u:system_r:systemd_hostnamed_t:s0 '
                  'tcontext=system_u:object_r:init_var_run_t:s0 tclass=file permissive=0')
 
+# bootc's SELinux probe on a node that k4all-upgrade's agent upgrades: the four
+# records of one of its chcon, from the lab's hop to v2.8.0 (run 51521223874).
+_PROBE = "2026-12-24T06:28:10+00:00 kube-bootstrap-x "
+_MAC_ADMIN = ('avc:  denied  { mac_admin } for  pid=19686 comm="chcon" capability=33  '
+              'scontext=system_u:system_r:unconfined_service_t:s0 '
+              'tcontext=system_u:system_r:unconfined_service_t:s0 tclass=capability2 permissive=0')
+_BAD_LABEL = 'op=setxattr invalid_context="system_u:object_r:invalid_bootcinstall_testlabel_t:s0"'
+BOOTC_PROBE = [_PROBE + "audit[19686]: AVC " + _MAC_ADMIN,
+               _PROBE + "audit: SELINUX_ERR " + _BAD_LABEL,
+               _PROBE + "kernel: audit: type=1400 audit(1798093690.041:5102): " + _MAC_ADMIN,
+               _PROBE + "kernel: audit: type=1401 audit(1798093690.041:5102): " + _BAD_LABEL]
+
 
 @pytest.mark.parametrize("line,allowed", [
+    *((line, True) for line in BOOTC_PROBE),
+    (BOOTC_PROBE[0].replace("{ mac_admin }", "{ mac_override }"), False),
+    (BOOTC_PROBE[0].replace("scontext=system_u:system_r:unconfined_service_t",
+                            "scontext=system_u:system_r:container_t"), False),
+    (BOOTC_PROBE[0].replace('comm="chcon"', 'comm="cp"'), False),
+    (BOOTC_PROBE[1].replace("invalid_bootcinstall_testlabel_t", "k4all_missing_t"), False),
+    (BOOTC_PROBE[1].replace("op=setxattr", "op=security_compute_sid"), False),
     (AVC_ALLOWED, True),
     (AVC_ALLOWED.replace("qemu-kvm", "qemu-img"), True),
     (AVC_HOSTNAMED, True),
@@ -513,6 +532,30 @@ AVC_HOSTNAMED = ('2026-12-09T01:16:37+00:00 kube-bootstrap-x audit[2475]: AVC av
 def test_allow_list(line, allowed):
     rules = node_checks.load_allow(os.path.join(VM, "avc-allow.txt"))
     assert any(r.search(line) for r in rules) is allowed
+
+
+@pytest.mark.parametrize("change,result", [
+    (lambda line: line, "PASS"),
+    # The denial alone does not say which type: this record does.
+    (lambda line: line.replace("invalid_bootcinstall_testlabel_t", "k4all_missing_t"), "WARN"),
+    (lambda line: line.replace("unconfined_service_t", "container_t"), "WARN"),
+    (lambda line: line.replace("mac_admin", "sys_admin"), "WARN"),
+])
+def test_only_bootc_s_own_probe_is_no_warning(tmp_path, capsys, change, result):
+    d, graph = evidence(tmp_path, hop=True)
+    (d / "avc.txt").write_text(boots(("1", [change(x) for x in BOOTC_PROBE]), ("2", [])))
+    assert run_hop_check(d, graph) == 0
+    [row] = [x for x in capsys.readouterr().out.splitlines() if "avc " in x and "boot -1" in x]
+    assert row.startswith(result + " avc")
+
+
+def test_an_unknown_type_on_a_gated_boot_fails(tmp_path, capsys):
+    d, graph = evidence(tmp_path, hop=True)
+    (d / "avc.txt").write_text(boots(("1", []), ("2", [
+        x.replace("invalid_bootcinstall_testlabel_t", "k4all_missing_t") for x in BOOTC_PROBE])))
+    assert run_hop_check(d, graph) == 1
+    out = capsys.readouterr().out
+    assert "FAIL avc" in out and "k4all_missing_t" in out
 
 
 def test_avc_check_needs_audit_records(tmp_path, capsys):

@@ -68,7 +68,7 @@ SKIPPED_MESSAGE = "disabled by ClusterConfig feature gate"
 # Conditions that say something is wrong while True.
 BAD_CONDITIONS = ("DowngradeRefused", "ValuesDropRefused", "MigrationsAhead",
                   "PodNetworkOverlap")
-AVC_RE = re.compile(r"avc: +denied")
+AVC_RE = re.compile(r"avc: +denied|invalid_context=")   # what collect.sh keeps
 # The per-node step of a CNI switch is in every image from v2.8.0
 # (k4all#311); its result is one line that starts with the marker.
 CNI_SWITCH_FROM = (2, 8, 0)
