@@ -358,6 +358,22 @@ def test_a_phase_in_work_is_the_one_of_a_hop_or_a_sync_that_started(tmp_path, ph
     assert results(check_cluster(tmp_path, facts))["nodes"] == ("PASS" if fine else "FAIL")
 
 
+@pytest.mark.parametrize("url,release,stamped,want", [
+    (GRAPH_URL, IMAGE, OLD, 0),
+    ("https://example.invalid/before.json", IMAGE, OLD, "has not read the graph"),
+    (GRAPH_URL, START, OLD, "b runs v2.7.8, not v2.8.0"),
+    # synced before the scenario asked: said, and not taken for its own sync
+    (GRAPH_URL, IMAGE, NEW, "the cluster runs v2.8.1, not v2.8.0")])
+def test_the_sync_waits_for_the_graph_and_the_image_release(tmp_path, url, release, stamped, want):
+    proc = tool("can-start", write(tmp_path / "c", {
+        "nodes.json": nodes(release), "releasemanifest.json": live(stamped),
+        "clusterupgrade.json": {"status": {"graphUrl": url, "conditions": [
+            {"type": "GraphAvailable", "status": "True"}]}}}),
+        "--image", IMAGE, "--nodes", 2, "--graph-url", GRAPH_URL)
+    assert proc.returncode == (want and 10), proc.stdout + proc.stderr
+    assert not want or want in proc.stdout
+
+
 # ---------------------------------------------------------------------------
 # The plan
 # ---------------------------------------------------------------------------
