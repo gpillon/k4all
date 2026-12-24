@@ -1036,20 +1036,20 @@ def test_r11_runs_for_a_cut_and_not_for_a_rehearsal_or_a_published_release():
     assert "pip install --user pyyaml" in step(job, "Where the cluster patch is cut from")["run"]
 
 
-def r11_run(tmp_path, classify_exit=None, facts_exit=0):
-    """Run the script of the R-11 step in a checkout that has the planner's
-    command ending with ``classify_exit``, or has none of it (None)."""
+def r11_run(tmp_path, classify_exit, facts_exit=0):
+    """Run the script of the R-11 step in a checkout whose planner command
+    ends with ``classify_exit``."""
     upgrade = tmp_path / "bootc" / "upgrade"
     (upgrade / "watch-facts").mkdir(parents=True)
-    if classify_exit is not None:
-        (upgrade / "watch-facts" / "classify.sh").write_text(
-            'echo "facts in $1"; touch "$1/fact"; exit %d\n' % facts_exit)
-        (upgrade / "release-planner.py").write_text(
-            "import os, sys\n"
-            "assert sys.argv[1:4] == ['classify', '--track', 'cluster'], sys.argv\n"
-            "assert sys.argv[4] == '--today' and len(sys.argv[5]) == 10, sys.argv\n"
-            "assert sys.argv[6] == '--facts' and os.path.isdir(sys.argv[7]), sys.argv\n"
-            "sys.exit(%d)\n" % classify_exit)
+    (upgrade / "watch-facts" / "classify.sh").write_text(
+        'echo "facts in $1"; touch "$1/fact"; exit %d\n' % facts_exit)
+    (upgrade / "release-planner.py").write_text(
+        "import os, sys\n"
+        "assert sys.argv[1:4] == ['classify', '--track', 'cluster'], sys.argv\n"
+        "assert sys.argv[4] == '--today' and len(sys.argv[5]) == 10, sys.argv\n"
+        "assert sys.argv[6] == '--facts' and os.path.isdir(sys.argv[7]), sys.argv\n"
+        "assert len(sys.argv) == 8, sys.argv\n"
+        "sys.exit(%d)\n" % classify_exit)
     env = dict(os.environ, RUNNER_TEMP=str(tmp_path))
     script = step(workflow()["jobs"]["cluster-patch"], R11)["run"]
     return subprocess.run(["bash", "-c", script], cwd=str(tmp_path), env=env,
@@ -1062,12 +1062,30 @@ def test_r11_passes_only_when_the_planner_says_a_cluster_patch_may_be_cut(tmp_pa
     assert "::error::" not in result.stdout
 
 
-@pytest.mark.parametrize("classify_exit", [3, 1, 2, 70])
-def test_r11_stops_the_cut_on_every_other_answer(tmp_path, classify_exit):
+@pytest.mark.parametrize("classify_exit, message, never", [
+    # it waits: the one answer that names the next release
+    (3, "::error::R-11: no cluster patch is cut now. A change of the release manifest",
+     "Repair"),
+    # red, or a fact is missing: something to repair, not a release to cut
+    (1, "::error::R-11 could not be answered: release-planner.py classify --track cluster "
+        "is red or a fact is missing", "node patch"),
+    (2, "::error::R-11 could not be asked: release-planner.py classify refused its arguments",
+     "node patch"),
+    (70, "::error::R-11 could not be answered: release-planner.py classify --track cluster "
+         "ended with 70", "node patch"),
+])
+def test_r11_stops_the_cut_on_every_other_answer_and_says_which(
+        tmp_path, classify_exit, message, never):
     result = r11_run(tmp_path, classify_exit=classify_exit)
     assert result.returncode == 1
-    assert "::error::R-11: no cluster patch is cut now" in result.stdout
-    assert "ended with %d" % classify_exit in result.stdout
+    assert message in result.stdout
+    assert never not in result.stdout
+    assert result.stdout.count("::error::") == 1
+
+
+def test_only_the_answer_that_waits_names_the_next_release(tmp_path):
+    waits = r11_run(tmp_path, classify_exit=3).stdout
+    assert "the next release must be a node patch or the minor" in waits
 
 
 def test_r11_does_not_trust_facts_that_failed_but_asks_the_planner(tmp_path):
@@ -1077,11 +1095,19 @@ def test_r11_does_not_trust_facts_that_failed_but_asks_the_planner(tmp_path):
     assert r11_run(tmp_path / "ok", classify_exit=0, facts_exit=1).returncode == 0
 
 
-def test_r11_is_closed_while_the_planner_s_command_is_not_in_the_commit(tmp_path):
-    result = r11_run(tmp_path)
-    assert result.returncode == 1
-    assert "::error::R-11 cannot be checked" in result.stdout
-    assert "only a rehearsal of a cluster patch" in result.stdout
+def test_r11_goes_by_the_exit_code_and_the_command_is_in_the_repository():
+    # The --verdict file of classify carries only "red": on exit 3 it reads
+    # as green. The step never asks for it.
+    script = step(workflow()["jobs"]["cluster-patch"], R11)["run"]
+    assert "--verdict" not in script and "|| rc=$?" in script
+    assert 'case "$rc" in' in script
+    assert os.path.isfile(os.path.join(UPGRADE, "watch-facts", "classify.sh"))
+    planner = subprocess.run(
+        [sys.executable, os.path.join(UPGRADE, "release-planner.py"), "classify", "--help"],
+        capture_output=True, text=True, check=False)
+    assert planner.returncode == 0
+    for word in ("--track", "--today", "--facts", "waitsFor"):
+        assert word in planner.stdout, word
 
 
 def test_the_manifest_is_stamped_without_yq_and_pinned_in_the_graph():

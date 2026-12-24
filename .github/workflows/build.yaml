@@ -708,12 +708,12 @@ jobs:
         # A cluster patch ships the whole release manifest of main. So none
         # is cut while a change of the manifest whose fragment says `class:
         # node` or `class: minor` waits on main (k4all#300, R-11). The check
-        # is the release planner's (its R-25), not this workflow's: classify
-        # exits 0 when a cluster patch may be cut, 3 when it waits, 1 when
-        # something is red or a fact is missing (so `|| true` on the facts
-        # hides nothing), 2 on a usage error. Everything but 0 stops the cut.
-        # Until the planner's command is in this commit the step is closed:
-        # a cluster patch that is not a rehearsal cannot be cut.
+        # is the release planner's (its R-25), not this workflow's. The step
+        # goes by the exit code of classify, never by its --verdict file,
+        # which carries only "red": 0 a cluster patch may be cut, 3 it
+        # waits, 1 something is red or a fact is missing (so `|| true` on
+        # the facts hides nothing), 2 a usage error. Everything but 0 stops
+        # the cut.
         # Not for a rehearsal, whose manifest is its test/ branch's, and not
         # for a rerun of a published release.
         if: steps.cut.outputs.rehearsal != 'true' && steps.published.outputs.published != 'true'
@@ -721,20 +721,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [ ! -f bootc/upgrade/watch-facts/classify.sh ]; then
-            echo "::error::R-11 cannot be checked: bootc/upgrade/watch-facts/classify.sh is not in this commit. Without it only a rehearsal of a cluster patch (a version with a suffix on a test/ branch) can be cut."
-            exit 1
-          fi
           FACTS="${RUNNER_TEMP:-.}/r11-facts"
           mkdir -p "$FACTS"
           bash bootc/upgrade/watch-facts/classify.sh "$FACTS" || true
           rc=0
           python3 bootc/upgrade/release-planner.py classify --track cluster \
             --today "$(date -u +%F)" --facts "$FACTS" || rc=$?
-          if [ "$rc" != 0 ]; then
-            echo "::error::R-11: no cluster patch is cut now (release-planner.py classify --track cluster ended with ${rc}: 3 = a node or minor change of the release manifest waits on main, 1 = red or a fact is missing, 2 = usage). The next release is a node patch or the minor."
-            exit 1
-          fi
+          case "$rc" in
+            0) ;;
+            3) echo "::error::R-11: no cluster patch is cut now. A change of the release manifest whose fragment says class: node or class: minor waits on main (waitsFor, above): the next release must be a node patch or the minor."
+               exit 1 ;;
+            1) echo "::error::R-11 could not be answered: release-planner.py classify --track cluster is red or a fact is missing (see its output above). Repair that, then re-run this job. No cluster patch is cut until it answers."
+               exit 1 ;;
+            2) echo "::error::R-11 could not be asked: release-planner.py classify refused its arguments (exit 2, a usage error). This step of build.yaml and the planner's command do not match."
+               exit 1 ;;
+            *) echo "::error::R-11 could not be answered: release-planner.py classify --track cluster ended with ${rc}, which is none of its exit codes. No cluster patch is cut."
+               exit 1 ;;
+          esac
 
       - name: Stamp the release manifest
         # A line edit, not yq: a rerun writes the same bytes, and the

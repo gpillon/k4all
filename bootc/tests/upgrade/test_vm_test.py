@@ -730,6 +730,10 @@ def sync_evidence(tmp_path):
         "v2.8.0 is already the latest reachable release; the cluster runs v2.8.1\n")
     (d / "boot-before-sync.txt").write_text(BOOT + "\n")
     (d / "boot-after-sync.txt").write_text(BOOT + "\n")
+    # v2.8.0 has k4all-image-prune: its check runs on the image release
+    for name in ("image-prune-timer.txt", "image-prune-unit.txt", "image-prune.txt",
+                 "static-images.txt"):
+        (d / name).write_text(PRUNE[name])
     return d, graph, manifest
 
 

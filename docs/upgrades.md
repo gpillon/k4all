@@ -162,9 +162,9 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
      GitHub release;
    - no change of the release manifest whose fragment says `class: node` or
      `class: minor` waits on main. The release planner answers this
-     (`release-planner.py classify --track cluster`). While that command is
-     not in the commit of the tag, this step fails and no cluster patch can
-     be cut;
+     (`release-planner.py classify --track cluster`). When one waits, the
+     next release must be a node patch or the minor. When the planner is
+     red or a fact is missing, repair that and re-run the job;
    - every older cluster patch of the graph before (the Latest release's)
      is still in the new graph, with the same `imageRelease`, `manifest` and
      `manifestSha256`.
