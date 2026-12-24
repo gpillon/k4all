@@ -1536,7 +1536,13 @@ def test_every_step_that_writes_a_release_has_a_timeout(name, count):
     steps = uploads(workflow()["jobs"][name])
     assert len(steps) == count
     for part in steps:
-        assert 0 < part.get("timeout-minutes", 0) <= 30, part.get("name")
+        # The second upload of the ISOs has an hour: gh sends five files at
+        # a time, and no tag run has timed it.
+        most = 60 if part.get("name") == "Upload the ISOs again to the published release" else 30
+        assert 0 < part.get("timeout-minutes", 0) <= most, part.get("name")
+    if name == "release":
+        again = step(workflow()["jobs"][name], "Upload the ISOs again to the published release")
+        assert again["timeout-minutes"] == 60
 
 
 @pytest.mark.parametrize("name, create", [

@@ -618,8 +618,11 @@ jobs:
 
       - name: Upload the ISOs again to the published release
         # isos/ holds only the ISOs here: no graph and no bridge were built.
+        # 60 minutes: gh sends five files at a time, not all at once as the
+        # release action does, and no tag run has ever timed this step. The
+        # workflow of a tag cannot be changed once the tag is cut.
         if: steps.published.outputs.published == 'true'
-        timeout-minutes: 30
+        timeout-minutes: 60
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.version.outputs.version }}
