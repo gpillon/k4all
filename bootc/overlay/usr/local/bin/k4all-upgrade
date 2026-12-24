@@ -4185,8 +4185,9 @@ class Upgrader:
         self.report(state)
 
     def drop_abandoned_target(self, state, node=None):
-        """Remove upgrade-target while it still names the abandoned hop, then
-        record that it is gone: a target written after that is the
+        """Remove upgrade-target while it still names the abandoned hop or
+        cluster patch, and say ABANDONED on the Node in that same patch;
+        then record that it is gone: a target written after that is the
         operator's retry, a new request."""
         abandoned = state.get("abandoned") or {}
         if not abandoned or abandoned.get("targetRemoved"):
@@ -4200,9 +4201,15 @@ class Upgrader:
         meta = node.get("metadata") or {}
         value = (meta.get("annotations") or {}).get(ANNOTATION_TARGET)
         if value is not None and same_target(value, abandoned.get("target")):
-            # resourceVersion: never remove a target rewritten meanwhile
-            if not self.patch_annotations({ANNOTATION_TARGET: None},
-                                          meta.get("resourceVersion")):
+            # resourceVersion: never remove a target rewritten meanwhile.
+            # ABANDONED goes in the same patch: the k4all-operator reads a
+            # target that is gone as "done" unless the Node says ABANDONED,
+            # so there must be no moment, and no crash, between the two.
+            if not self.patch_annotations(
+                    {ANNOTATION_TARGET: None, ANNOTATION_DONE: None,
+                     ANNOTATION_PHASE: PHASE_ABANDONED,
+                     ANNOTATION_MESSAGE: abandoned_message(abandoned)},
+                    meta.get("resourceVersion")):
                 return False
         abandoned["targetRemoved"] = True
         save_state(self.host, state)

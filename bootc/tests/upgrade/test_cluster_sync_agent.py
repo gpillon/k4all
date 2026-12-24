@@ -591,6 +591,23 @@ def test_an_abandoned_sync_of_the_operator_stays_abandoned(managed, applied):
     assert cluster_release(host) == (C if applied else R)
 
 
+@pytest.mark.parametrize("api_down", [False, True])
+def test_the_request_and_abandoned_change_in_one_patch(managed, api_down):
+    """The k4all-operator reads a target that is gone, with no ABANDONED on
+    the Node, as a cluster step that ended well, also when the manifest
+    already names the cluster patch. The two are one patch."""
+    host = held_for_the_operator(managed, applied=True)
+    host.apiserver_up = not api_down
+    assert run_cli(host, "clear-hold", "--abandon") == 0
+    host.apiserver_up = True
+    if api_down:
+        assert agent(host) == 0
+    removal, = [p for p in host.patches if TARGET in p and p[TARGET] is None]
+    assert removal[PHASE] == "ABANDONED"
+    assert removal[MESSAGE].startswith(ABANDONED)
+    assert removal.get(DONE, None) is None and DONE not in host.annotations
+
+
 def test_the_operator_asks_again_after_an_abandon(managed):
     """A target written after the removal is a new request."""
     host = held_for_the_operator(managed, applied=False)
