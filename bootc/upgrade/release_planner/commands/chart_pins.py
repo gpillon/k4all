@@ -37,9 +37,10 @@ does a release manifest with no changed pin. The CRDs of inlineManifests are
 compared like those of the sources.
 
 Red too, with --base and --pull-request (release_planner/acceptances.py):
-- an acceptance in a pull request whose change fragment does not say
-  `class: minor`; one that lists a change the move does not make; one that is
-  new or changed here without its move;
+- an acceptance in a pull request that is not of a minor: its change fragment
+  does not say `class: minor`, and it does not add a vX.Y.0 with `kind: minor`
+  to releases.yaml; one that lists a change the move does not make; one that
+  is new or changed here without its move;
 - one whose release is out, is listed by this pull request, or is not the one
   that this pull request lists; one removed before its release.
 Only CRD changes can be accepted, never another red reason. The cluster track
