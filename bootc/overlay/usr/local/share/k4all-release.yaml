@@ -1495,6 +1495,9 @@ spec:
         - cilium
       # The tagged manifest still uses the floating :snapshot image. Patches are
       # not templated: bump the image tag together with version.
+      # Upstream's memory limit, 50Mi, is too low: the container was killed at
+      # its start (it copies the Multus binary to the host each time). The
+      # request stays upstream's.
       patches:
         - target:
             apiVersion: apps/v1
@@ -1502,7 +1505,7 @@ spec:
             name: kube-multus-ds
             namespace: kube-system
           type: strategic
-          patch: '{"spec":{"template":{"spec":{"initContainers":[{"name":"install-multus-binary","image":"ghcr.io/k8snetworkplumbingwg/multus-cni:v4.3.2"}],"containers":[{"name":"kube-multus","image":"ghcr.io/k8snetworkplumbingwg/multus-cni:v4.3.2"}]}}}}'
+          patch: '{"spec":{"template":{"spec":{"initContainers":[{"name":"install-multus-binary","image":"ghcr.io/k8snetworkplumbingwg/multus-cni:v4.3.2"}],"containers":[{"name":"kube-multus","image":"ghcr.io/k8snetworkplumbingwg/multus-cni:v4.3.2","resources":{"limits":{"memory":"200Mi"}}}]}}}}'
       custom: {}
 
     ovs-cni:
