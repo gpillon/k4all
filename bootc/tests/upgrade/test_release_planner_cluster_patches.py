@@ -189,3 +189,82 @@ def test_what_cannot_be_installed_is_refused(tmp_path, release, change, why):
     proc = install(tmp_path, release, **change)
     assert proc.returncode == 1 and proc.stdout == ""
     assert why in proc.stderr and "Traceback" not in proc.stderr
+
+
+# --- input that is not a graph --------------------------------------------------
+GRAPH_ROWS = [
+    ('{"releases": [', "line 1"),       # cut short
+    ("", ""),
+    ("null", "it is empty"),
+    ("[]", "it is a list, not a mapping"),
+    ('"text"', "it is a text, not a mapping"),
+    ("{}", "`releases` is not a list"),
+    ('{"releases": {"version": "v2.8.0"}}', "`releases` is not a list"),
+    ('{"releases": ["v2.8.0"]}', "entry 1 of `releases` has no version"),
+    ('{"releases": [{"version": "v2.8.0"}, {}]}', "entry 2 of `releases` has no version"),
+    ('{"releases": [{"version": "next"}]}', "not a release version: 'next'"),
+]
+ROWS = [("[", "line 1"), ("", ""), ("null", "it is empty"),
+        ('{"message": "Not Found"}', "it is a mapping, not a list")]
+
+
+def refused(proc, path, why):
+    """One line that names the file, and no answer."""
+    [line] = proc.stderr.splitlines()
+    assert line.startswith("error: cannot read %s: " % path) and why in line
+    assert (proc.returncode, proc.stdout) == (1, "")
+
+
+@pytest.fixture
+def files(tmp_path):
+    """(the graph, the releases) of an `install-and-sync` that works."""
+    (tmp_path / "graph").write_text(json.dumps(graph()))
+    (tmp_path / "releases").write_text(json.dumps(PUBLISHED))
+    return tmp_path / "graph", tmp_path / "releases"
+
+
+@pytest.mark.parametrize("name, text, why", [("graph", *row) for row in GRAPH_ROWS] + [
+    ("releases", *row) for row in ROWS + [
+        ("[{}]", "not the releases of GitHub's API"),
+        ("[null]", "not the releases of GitHub's API"),
+        ('[{"tag_name": "v2.8.0", "draft": false, "assets": null}]',
+         "not the releases of GitHub's API")]])
+def test_install_and_sync_names_the_file_it_cannot_read(files, name, text, why):
+    path = files[0].with_name(name)
+    path.write_text(text)
+    refused(run("install-and-sync", "--release", "v2.8.0", "--graph", files[0],
+                "--releases", files[1]), path, why)
+
+
+@pytest.mark.parametrize("text, why", GRAPH_ROWS)
+def test_manifest_urls_names_the_file_it_cannot_read(files, text, why):
+    files[0].write_text(text)
+    refused(run("manifest-urls", "--graph", files[0]), files[0], why)
+
+
+@pytest.mark.parametrize("command", [["pre-reboot", "--since"], ["classify-since", "--latest"]])
+@pytest.mark.parametrize("text, why", GRAPH_ROWS + [("releases: [\n", "line 2")])
+def test_a_reader_of_the_repo_names_the_releases_it_cannot_read(repo, command, text, why):
+    path = repo / cluster_patches.RELEASES
+    path.write_text(text)
+    refused(run(*command, "v2.8.0", "--repo", repo), path, why)
+
+
+@pytest.mark.parametrize("name, text, why", [("graph", *row) for row in GRAPH_ROWS] + [
+    ("releases", *row) for row in ROWS + [("[{}]", "not the output of `gh release list`"),
+                                          ("[null]", "not the output of `gh release list`")]])
+def test_kind_manifests_names_the_file_it_cannot_read(files, name, text, why):
+    files[1].write_text(json.dumps([{"tagName": "v2.8.0", "isDraft": False,
+                                     "isPrerelease": False}]))
+    path = files[0].with_name(name)
+    path.write_text(text)
+    refused(run("kind-manifests", "--graph", files[0], "--releases", files[1]), path, why)
+
+
+@pytest.mark.parametrize("make, why", [
+    (lambda path: path.unlink(), "No such file"),
+    (lambda path: path.write_bytes(b"\xff\xfe{"), "decode"),
+])
+def test_a_graph_that_is_missing_or_no_text_is_named_too(files, make, why):
+    make(files[0])
+    refused(run("manifest-urls", "--graph", files[0]), files[0], why)
