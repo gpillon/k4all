@@ -976,19 +976,52 @@ What v2.8.0 does with what is left of keepalived:
 - **A new install refuses it.** The installer does not offer keepalived, a
   kickstart with `--ha=keepalived` or `cluster.ha.type: keepalived` stops with
   a kickstart error, and a node whose `/etc/k4all-config.yaml` says it stops
-  at its first boot, before `kubeadm init`
-  (`journalctl -u fck8s-k8s-setup-ph3`).
+  at its first boot, before `kubeadm init`, and says why at the login prompt
+  (the log: `journalctl -u fck8s-k8s-setup-ph3`).
 - **A backup of a cluster with keepalived is not restored.** When the node
   config in the backup says `ha.type: keepalived`, the installer does not
   offer its restore, and the first boot restores nothing, makes no new
-  cluster and says why (`journalctl -u fck8s-restore`). Restore it with the
+  cluster and says why at the login prompt. Restore it with the
   k4all v2.7.8 ISO, move the API address to kube-vip there and make a new
   backup. A `keepalived.conf` in the backup does not count: a cluster moved to
   kube-vip restores as usual, without that file. To install a new cluster
   instead, delete the archive in `/var/opt/k4all/restore` and reboot.
 
-From v2.8.0 a restore that fails for any reason stops the first boot in the
-same way, before it makes a new cluster.
+### A restore that fails (from v2.8.0)
+
+A restore that fails for any reason stops the first boot: the bootstrap node
+does not make a new cluster, and a control plane or a worker does not join by
+itself. The reason and what to do are at the console's login prompt, at SSH
+logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
+`journalctl -u fck8s-restore`.
+
+- The restore runs again at every boot until it succeeds. Fix the cause and
+  reboot, or install the node again.
+- Delete the archive and reboot only when the message says "Nothing was
+  restored", as for a refused backup: the node is then a new install. After a
+  restore that stopped halfway the node has the backup's config, hostname and
+  certificates, and without the archive it would make a new cluster with them.
+
+**Before the hop into v2.8.0**, look for a node that was set up although its
+restore failed, which releases before v2.8.0 allowed. Its restore still runs,
+and fails, at every boot:
+
+```bash
+systemctl is-failed fck8s-restore
+```
+
+Where a node in the cluster says `failed`, tell it that there is nothing to
+restore:
+
+```bash
+touch /opt/k4all/restore.done
+```
+
+Otherwise, from v2.8.0, the units that need the restore fail with it at every
+boot; on the bootstrap node the one that refreshes the dashboard's routes is
+among them. Do not only move the archive out of `/var/opt/k4all/restore`: the
+next boot would then restore the newest of the node's own backups in
+`/var/opt/k4all/backups`, over the running node.
 
 ## Operator-driven upgrades (from v2.4.0)
 
