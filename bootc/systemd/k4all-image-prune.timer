@@ -1,0 +1,11 @@
+[Unit]
+Description=K4All - Look for unused container images once a day
+
+# Not Persistent: a run right after a boot would find the pods still starting.
+[Timer]
+OnCalendar=*-*-* 12:00
+RandomizedDelaySec=1h
+Persistent=false
+
+[Install]
+WantedBy=timers.target

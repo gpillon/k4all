@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+# K4All unused container images
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Remove container images that nothing on this node has used for days (#220).
+
+Every hop pulls the images of the new components and leaves the old ones in
+CRI-O's store, on the root filesystem. The kubelet collects images only
+above 85 % used, and Ceph warns from 70 % (MON_DISK_LOW), which holds the
+next upgrade. k4all-image-prune.timer runs this once a day.
+
+An image goes only when the filesystem is at least --used-percent full, and
+the runs of --days days in a row found the image unused. The images unused
+for longest go first, until the filesystem is below that percentage. An
+image counts as used when
+
+- CRI-O pins it (the pause image), or a container has it, running or not;
+- a pod of this node names it, also one whose containers do not exist yet;
+- a static pod names it, in /etc/kubernetes/manifests of any OS deployment:
+  a rollback boots the old deployment's /etc;
+- the booted release ships it (/usr/local/share/k4all-images);
+- it was built here (localhost/...): no registry has it.
+
+A run that cannot tell what is used removes nothing and counts nothing: the
+API does not answer, the node is not Ready or is cordoned (its workloads are
+elsewhere and come back), or a hop is past its preflight. Days are counted
+in runs, not by the clock, so a node that was off for a week starts again
+where it was.
+"""
+
+import argparse
+import datetime
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+
+# K4ALL_ROOT: the tests run the script against a fake root.
+ROOT = os.environ.get("K4ALL_ROOT", "")
+LEDGER = ROOT + "/var/lib/k4all/image-prune.json"
+UPGRADE_STATE = ROOT + "/var/lib/k4all/upgrade/state.json"
+IMAGE_CACHE_DIR = ROOT + "/usr/local/share/k4all-images"
+STORE = ROOT + "/var/lib/containers"
+MANIFESTS = (ROOT + "/etc/kubernetes/manifests/*.yaml",
+             ROOT + "/sysroot/ostree/deploy/*/deploy/*/etc/kubernetes/manifests/*.yaml")
+# A kubelet may read its own Node and list its own pods, on every role.
+KUBECTL = ["kubectl", "--kubeconfig", ROOT + "/etc/kubernetes/kubelet.conf",
+           "--request-timeout=20s"]
+CRICTL = ["crictl", "--runtime-endpoint", "unix:///run/crio/crio.sock",
+          "--timeout", "120s"]
+NODE_USER = "system:node:"
+# The phases of k4all-upgrade in which a hop has not touched the images yet.
+# A HOLD of the preflight, for want of space above all, is one of them.
+QUIET_PHASES = (None, "IDLE", "DONE", "PREFLIGHT")
+_IMAGE_LINE = re.compile(
+    r"""^[\s-]*(?:image|reference):\s*["']?([^\s"'#]+)""", re.M)
+
+
+class Skip(Exception):
+    """This run cannot tell what is used: nothing is removed or counted."""
+
+
+def run(argv):
+    try:
+        return subprocess.run(argv, capture_output=True, text=True,
+                              timeout=300, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Skip("%s: %s" % (argv[0], exc)) from exc
+
+
+def error_of(got):
+    return (got.stderr or got.stdout or "").strip()[-300:] or "rc %d" % got.returncode
+
+
+def run_json(argv):
+    got = run(argv)
+    if got.returncode != 0:
+        raise Skip("%s: %s" % (argv[0], error_of(got)))
+    try:
+        return json.loads(got.stdout)
+    except ValueError as exc:
+        raise Skip("%s printed no JSON: %s" % (argv[0], exc)) from exc
+
+
+def check_hop():
+    try:
+        with open(UPGRADE_STATE, encoding="utf-8") as fh:
+            phase = json.load(fh).get("phase")
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as exc:
+        raise Skip("cannot read %s: %s" % (UPGRADE_STATE, exc)) from exc
+    if phase not in QUIET_PHASES:
+        raise Skip("a hop is in its phase %s" % phase)
+
+
+def pod_images():
+    """The images the pods of this node name; Skip unless the node is Ready
+    and schedulable."""
+    who = run_json(KUBECTL + ["auth", "whoami", "-o", "json"])
+    user = ((who.get("status") or {}).get("userInfo") or {}).get("username") or ""
+    if not user.startswith(NODE_USER):
+        raise Skip("kubelet.conf is of %r, not of a node" % user)
+    name = user[len(NODE_USER):]
+    node = run_json(KUBECTL + ["get", "node", name, "-o", "json"])
+    if (node.get("spec") or {}).get("unschedulable"):
+        raise Skip("the node is cordoned")
+    if not any(c.get("type") == "Ready" and c.get("status") == "True"
+               for c in (node.get("status") or {}).get("conditions") or []):
+        raise Skip("the node is not Ready")
+    pods = run_json(KUBECTL + ["get", "pods", "-A", "--field-selector",
+                               "spec.nodeName=" + name, "-o", "json"])
+    refs = set()
+    for pod in pods.get("items") or []:
+        spec = pod.get("spec") or {}
+        for kind in ("initContainers", "containers", "ephemeralContainers"):
+            refs.update(c.get("image") for c in spec.get(kind) or [])
+        refs.update((v.get("image") or {}).get("reference")
+                    for v in spec.get("volumes") or [])
+    return refs
+
+
+def container_images():
+    refs = set()
+    for c in run_json(CRICTL + ["ps", "-a", "-o", "json"]).get("containers") or []:
+        refs.update(((c.get("image") or {}).get("image"), c.get("imageRef"),
+                     c.get("imageId")))
+    return refs
+
+
+def static_pod_images():
+    refs = set()
+    for pattern in MANIFESTS:
+        for path in glob.glob(pattern):
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    refs.update(_IMAGE_LINE.findall(fh.read()))
+            except (OSError, UnicodeDecodeError) as exc:
+                raise Skip("cannot read %s: %s" % (path, exc)) from exc
+    return refs
+
+
+def names(image):
+    return (image.get("repoTags") or []) + (image.get("repoDigests") or [])
+
+
+def resolve(refs, images):
+    """The IDs of the images that refs name. CRI-O resolves what is not
+    literally a name it lists: a short name, a tag with a digest."""
+    known = {i["id"]: i["id"] for i in images}
+    for image in images:
+        known.update((n, image["id"]) for n in names(image))
+    ids = set()
+    for ref in sorted(r for r in refs if r):
+        if ref in known:
+            ids.add(known[ref])
+            continue
+        got = run(CRICTL + ["inspecti", "-o", "json", ref])
+        if got.returncode == 0:
+            try:
+                ids.add(json.loads(got.stdout)["status"]["id"])
+            except (ValueError, KeyError, TypeError) as exc:
+                raise Skip("crictl inspecti %s: %r" % (ref, exc)) from exc
+        elif "no such image" not in (got.stderr or ""):
+            raise Skip("crictl inspecti %s: %s" % (ref, error_of(got)))
+    return ids
+
+
+def kept(image, shipped):
+    """An image that stays although nothing uses it now."""
+    if image.get("pinned"):
+        return True
+    # The Containerfile names each archive after its image, as here.
+    return any(n.startswith("localhost/") or
+               re.sub(r"[/:@]", "_", n) + ".tar" in shipped for n in names(image))
+
+
+def used_percent():
+    """As Ceph counts it: 100 minus the part that is available."""
+    st = os.statvfs(STORE)
+    return 100 - 100.0 * st.f_bavail / st.f_blocks
+
+
+def load_ledger():
+    try:
+        with open(LEDGER, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return {k: (int(v["days"]), str(v["last"])) for k, v in data.items()}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {}   # the count starts again: later, never sooner
+
+
+def save_ledger(ledger):
+    os.makedirs(os.path.dirname(LEDGER), exist_ok=True)
+    tmp = LEDGER + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({k: {"days": d, "last": last} for k, (d, last) in ledger.items()},
+                  fh, indent=1, sort_keys=True)
+    os.replace(tmp, LEDGER)
+
+
+def count(ledger, unused, today):
+    """The ledger after this run: a day counts once, however many runs."""
+    new = {}
+    for image_id in unused:
+        days, last = ledger.get(image_id, (0, ""))
+        new[image_id] = (days, last) if last == today else (days + 1, today)
+    return new
+
+
+def prune(args):
+    check_hop()
+    refs = pod_images() | static_pod_images()
+    images = run_json(CRICTL + ["images", "-o", "json"]).get("images") or []
+    # After the list of images: a container made meanwhile is seen.
+    used = resolve(refs | container_images(), images)
+    shipped = set(os.listdir(IMAGE_CACHE_DIR)) if os.path.isdir(IMAGE_CACHE_DIR) else set()
+    unused = {i["id"]: i for i in images
+              if i["id"] not in used and not kept(i, shipped)}
+    # The node's own date: the timer's noon is never near its midnight.
+    today = datetime.date.today().isoformat()
+    ledger = count(load_ledger(), unused, today)
+    if not args.dry_run:
+        save_ledger(ledger)
+    due = sorted((i for i in unused if ledger[i][0] >= args.days),
+                 key=lambda i: (-ledger[i][0], i))
+    before = used_percent()
+    print("%d images, %d unused, %d of them on %d days in a row or more; the "
+          "filesystem is %.0f %% used, images go from %g %%"
+          % (len(images), len(unused), len(due), args.days, before,
+             args.used_percent))
+    removed = 0
+    for image_id in due:
+        if used_percent() < args.used_percent:
+            break
+        image = unused[image_id]
+        what = "%s (%.0f MiB)" % ((names(image) or [image_id])[0],
+                                  int(image.get("size") or 0) / 1024.0 ** 2)
+        if args.dry_run:
+            print("would remove %s" % what)
+            continue
+        check_hop()     # one may have started since
+        # By ID: every name goes. CRI-O refuses an image that a container uses.
+        got = run(CRICTL + ["rmi", image_id])
+        if got.returncode != 0:
+            print("cannot remove %s: %s" % (what, error_of(got)))
+            continue
+        removed += 1
+        print("removed %s" % what)
+    if removed:
+        print("removed %d images: the filesystem was %.0f %% used, now %.0f %%"
+              % (removed, before, used_percent()))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Remove container images that nothing on this node has "
+                    "used for days.")
+    parser.add_argument("--days", type=int, default=3,
+                        help="days in a row an image must be found unused (default 3); "
+                             "1: also one found unused only now")
+    parser.add_argument("--used-percent", type=float, default=60,
+                        help="remove only while the filesystem is at least this "
+                             "full (default 60)")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="say what would go; change nothing")
+    args = parser.parse_args(argv)
+    try:
+        prune(args)
+    except Skip as exc:
+        # Not a failure of the unit: the next run tries again.
+        print("skipped, nothing removed: %s" % exc)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
