@@ -430,6 +430,15 @@ def test_an_install_that_fails_for_another_reason_is_not_started_again(lab):
     assert result(lab)["install_stalls"] == []
 
 
+def test_the_limits_of_a_stalled_install_are_on_purpose():
+    # Too short, and a slow lab installs a good node twice. The reasons are beside them.
+    with open(os.path.join(TESTS, "lab", "lab-cluster.sh"), encoding="utf-8") as fh:
+        text = fh.read()
+    for limit in ('STALL_SECONDS="${STALL_SECONDS:-300}"', 'NUDGE_SECONDS="${NUDGE_SECONDS:-60}"',
+                  "STALL_RETRIES=1 "):
+        assert "\n" + limit in text
+
+
 @pytest.mark.parametrize("name,directory,monitor", [
     ("k4all-install", "w", True), ("k4all-boot", "w", False),
     ("k4all-install", "w" * 120, False)])       # QEMU would not start with such a path
