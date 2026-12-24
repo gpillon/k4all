@@ -3639,12 +3639,12 @@ class Upgrader:
         if parse_version(booted) != parse_version(hop["from"]):
             raise UpgradeError("node runs %s, the hop starts from %s"
                                % (booted, hop["from"]))
-        if host.free_gib("/sysroot") < float(self.cfg["minFreeSysrootGiB"]):
-            raise UpgradeError("less than %s GiB free on /sysroot"
-                               % self.cfg["minFreeSysrootGiB"])
-        if host.free_gib("/var") < float(self.cfg["minFreeVarGiB"]):
-            raise UpgradeError("less than %s GiB free on /var"
-                               % self.cfg["minFreeVarGiB"])
+        for where, key in (("/sysroot", "minFreeSysrootGiB"),
+                           ("/var", "minFreeVarGiB")):
+            free = host.free_gib(where)
+            if free < float(self.cfg[key]):
+                raise UpgradeError(low_disk_message(where, free, self.cfg[key],
+                                                    key))
         self._check_thin_pools()
         role = self._role()
         kc = self._kubeconfig()
@@ -4412,12 +4412,30 @@ class Upgrader:
             hop["kubeVipWarning"] = warning
         else:
             hop.pop("kubeVipWarning", None)
+        if wait and not warning:
+            self._save_ha_in_hop()
         if changed and wait:
             # kubelet restarts kube-vip and the VIP may move: the next steps
             # need the API again. /readyz is enough here.
             self._wait_cluster_ready(self._kubeconfig(), nodes=False)
 
     # --- kube-vip --------------------------------------------------------
+    def _save_ha_in_hop(self):
+        """After the reboot, with the API back: a control plane that joined
+        keeps the cluster's HA settings in its own file. Its join saves
+        them, but up to v2.7.8 that wrote nothing into a file the installer
+        had written from an ISO (quoted keys), and a node that joined before
+        v2.7.7 never had them. Never a HOLD: save_ha_config logs what it
+        cannot do."""
+        try:
+            if self._role() != "control":
+                return
+            with Lock(self.host, LOCK_WAIT, name="kube-vip.lock"):
+                self.save_ha_config()
+        except (UpgradeError, OSError, ValueError) as exc:
+            self.host.log("WARNING: %s does not get the cluster's HA "
+                          "settings: %s" % (K4ALL_CONFIG_FILE, exc))
+
     def kube_vip_ha(self):
         """The HA settings (spec.cluster.ha): from the ClusterConfig when
         there is one and the API answers, else from /etc/k4all-config.yaml,
@@ -5650,35 +5668,54 @@ def kubeadm_doc_to_v1beta4(doc):
     return doc, True
 
 
+DISK_DOCS = "docs/upgrades.md, Disk space and old images"
+
+
+def low_disk_message(where, free, least, key):
+    """PREFLIGHT's refusal of a hop for lack of room: what the hop needs,
+    what was found, and where to read what to do."""
+    return ("less than %s GiB free on %s: %.1f GiB are free, and a hop needs "
+            "%s (%s in %s). Free space there first: the container images "
+            "that no pod uses are the usual cause (see %s)"
+            % (least, where, free, least, key, CONFIG_FILE, DISK_DOCS))
+
+
 def with_ha_settings(text, want):
     """The text of k4all-config.yaml with the settings ``want`` in its
-    spec.cluster.ha. The caller checks what it reads as."""
+    spec.cluster.ha. The caller checks what it reads as.
+
+    A key may be quoted: the installer has no PyYAML inside Anaconda and
+    writes every key as JSON does (`"spec":`, `"ha":`). The file keeps its
+    style: where it quotes `ha`, the keys written here are quoted too."""
     lines, out, path, left = text.splitlines(), [], [], dict(want)
     ha = ["spec", "cluster", "ha"]
     indent = None
+    quote = ""
 
     def rest():
-        out.extend("%s%s: %s" % (indent, key, json.dumps(value))
+        out.extend("%s%s%s%s: %s" % (indent, quote, key, quote, json.dumps(value))
                    for key, value in left.items())
         left.clear()
 
     for line in lines:
-        m = re.match(r"( *)([A-Za-z][A-Za-z0-9]*):(.*)$", line)
+        m = re.match(r"""( *)(["']?)([A-Za-z][A-Za-z0-9]*)\2:(.*)$""", line)
         if m:
             depth = len(m.group(1))
-            path = [p for p in path if p[0] < depth] + [(depth, m.group(2))]
+            path = [p for p in path if p[0] < depth] + [(depth, m.group(3))]
             names = [name for _, name in path]
             if indent is not None and names[:3] != ha:
                 rest()
                 indent = None
             if names == ha:
-                line = m.group(1) + "ha:"   # not "ha: {}"
+                quote = m.group(2)
+                line = "%s%sha%s:" % (m.group(1), quote, quote)   # not "ha: {}"
                 indent = m.group(1) + "  "
             elif names[:3] == ha and len(names) == 4:
                 indent = m.group(1)
                 if names[3] in left:
-                    line = "%s%s: %s" % (indent, names[3],
-                                         json.dumps(left.pop(names[3])))
+                    line = "%s%s%s%s: %s" % (indent, m.group(2), names[3],
+                                             m.group(2),
+                                             json.dumps(left.pop(names[3])))
         out.append(line)
     if indent is not None:
         rest()

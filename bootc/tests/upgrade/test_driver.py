@@ -1004,6 +1004,36 @@ def test_failed_kubeadm_apply_holds_and_resumes_the_operator(make_host):
     assert host.operator_scale_history == [0, 1, 0]
 
 
+@pytest.mark.parametrize("where, free, key, least", [
+    ("/sysroot", 1.26, "minFreeSysrootGiB", 3),
+    ("/var", 0.0, "minFreeVarGiB", 2),
+])
+def test_a_hop_without_room_says_what_it_found_and_what_to_do(
+        make_host, where, free, key, least):
+    host = make_host(version="v2.3.0", kubernetes="1.35.10")
+    write_graph(host, STREAM_23)
+    host.free_gib = lambda p: free if p == where else 50.0
+    assert run_cli(host, "run", "--to", "v2.3.1", "--yes") == 1
+    hold = state(host)["hold"]
+    assert hold["phase"] == "PREFLIGHT"
+    assert hold["reason"] == (
+        "less than %d GiB free on %s: %.1f GiB are free, and a hop needs %d "
+        "(%s in /etc/k4all-upgrade.yaml). Free space there first: the "
+        "container images that no pod uses are the usual cause (see "
+        "docs/upgrades.md, Disk space and old images)"
+        % (least, where, free, least, key))
+    assert not commands(host, ["bootc", "switch"]), "nothing was downloaded"
+
+
+def test_a_hop_with_just_enough_room_starts(make_host):
+    host = make_host(version="v2.3.0", kubernetes="1.35.10")
+    write_graph(host, STREAM_23)
+    host.free_gib = lambda p: {"/sysroot": 3.0, "/var": 2.0}[p]
+    assert run_cli(host, "run", "--to", "v2.3.1", "--yes") == 0
+    assert not state(host).get("hold")
+    assert commands(host, ["bootc", "switch"])
+
+
 def test_foreign_staged_deployment_blocks_the_hop(make_host):
     host = make_host(version="v2.3.0", kubernetes="1.35.10")
     write_graph(host, STREAM_23)

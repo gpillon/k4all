@@ -985,7 +985,11 @@ else from `/etc/k4all-config.yaml`, and the kube-vip version from
 plane that joins gets the cluster's HA settings in that file (`--save-ha`,
 from v2.7.7): the installer asks for them on the bootstrap node only. On a
 node that joined before, `sudo k4all-upgrade kube-vip-manifest --write
---save-ha` does the same. The
+--save-ha` does the same. On v2.7.7 and v2.7.8 this wrote nothing on a node
+installed from an ISO: it logged "its spec.cluster.ha is not as k4all writes
+it", because the installer writes that file with every key in quotes. From
+v2.8.0 it reads such a file, and a control plane whose file still says
+`ha.type: none` gets the settings at its next hop, after the reboot. The
 generator ships with `k4all-upgrade` from v2.2.4, but the release manifests
 of v2.2.4 and v2.3.0 say kube-vip `latest`: there it writes nothing and says
 so (`upgrade-message` during a hop), until v2.4.0 pins kube-vip. `--version
