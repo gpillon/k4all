@@ -310,6 +310,17 @@ class FakeHost(ku.Host):
             raise AssertionError("unknown image %s" % ref)
         return version, meta
 
+    def boot_id(self):
+        """As the kernel's: another one after every reboot."""
+        return "boot-%d" % self.reboots
+
+    def plain_reboot(self):
+        """A reboot that the hop did not make: the node boots what it ran,
+        and bootc drops an image that was only downloaded."""
+        self.reboots += 1
+        self.kubelet_running = True
+        self.staged = None
+
     def reboot_now(self):
         """What happens when bootc applies the staged deployment."""
         self.reboots += 1

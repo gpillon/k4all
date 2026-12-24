@@ -30,6 +30,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -142,6 +143,7 @@ KUBEADM_API_SERVER_PORT = 6443
 # Seconds between two preflight checks of /readyz and of the nodes.
 READY_POLL_SECONDS = 10
 # Lock waits (seconds): resume must not lose the hop to a short agent pass.
+BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id"
 LOCK_WAIT = 30
 RESUME_LOCK_WAIT = 600
 # Before a reboot each pod gets its own terminationGracePeriodSeconds to
@@ -1054,6 +1056,14 @@ class Host:
     def exists(self, p):
         return os.path.exists(self.path(p))
 
+    def boot_id(self):
+        """The kernel's id of this boot, None when it cannot be read. It
+        changes at every boot and at nothing else."""
+        try:
+            return self.read(BOOT_ID_FILE).strip() or None
+        except OSError:
+            return None
+
     def read(self, p):
         with open(self.path(p), encoding="utf-8") as fh:
             return fh.read()
@@ -1190,7 +1200,46 @@ class Host:
             return False
 
     def log(self, message):
-        print("[k4all-upgrade] %s" % message, flush=True)
+        """One line to the terminal or the unit's journal. A terminal that
+        went away (the SSH session of a `run` by hand) must not stop a hop
+        between two of its steps: from then on the lines go to the journal
+        (`journalctl -t k4all-upgrade`)."""
+        line = "[k4all-upgrade] %s" % message
+        if not getattr(self, "_no_stdout", False):
+            try:
+                print(line, flush=True)
+                return
+            except OSError:
+                self._no_stdout = True
+        try:
+            import syslog  # pylint: disable=import-outside-toplevel
+            syslog.openlog("k4all-upgrade")
+            syslog.syslog(line)
+        except Exception:  # pylint: disable=broad-except
+            pass
+
+
+# The commands a person starts by hand that may be in the middle of a hop.
+OUTLIVES_ITS_TERMINAL = ("run", "resume", "sync-manifest")
+
+
+def outlive_the_terminal():
+    """A hop started from a terminal goes on when the terminal goes away.
+
+    When an SSH session drops, the kernel sends SIGHUP to what runs in it,
+    and Python's answer is to die at once: no HOLD, no line. Before the
+    reboot that can leave kubeadm half way, or the node drained with
+    kubelet stopped, until somebody runs `resume`. Ignored, the signal
+    stops nothing: the commands the tool starts inherit that, their output
+    comes through pipes, and Host.log goes on in the journal. Ctrl-C still
+    stops the tool. The timer's and the agent's units have no terminal, and
+    nothing changes for them."""
+    try:
+        if any(stream is not None and stream.isatty()
+               for stream in (sys.stdin, sys.stdout, sys.stderr)):
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    except (OSError, ValueError, AttributeError):
+        pass
 
 
 def load_yaml_text(host, text):
@@ -3155,7 +3204,12 @@ def desired_kube_vip(existing, ha, interface, version, kubeconfig):
     the kubeconfig of its role and, when the interface is auto, today's
     interface. Anything else (none, the operator's Pod with the image alone)
     is replaced by the full manifest."""
-    version = version or want_tag(existing) or "v1.3.1"
+    # No version is made up here. kube_vip_manifest gives the one the
+    # node's release manifest pins, or --version, and leaves the file alone
+    # (a warning) when there is none.
+    version = version or want_tag(existing)
+    if not version:
+        raise UpgradeError("no kube-vip version to write")
     address = str(ha.get("apiControlEndpoint") or "")
     if not is_k4all_kube_vip(existing):
         return kube_vip_pod(address, interface, version, kubeconfig)
@@ -4081,12 +4135,12 @@ class Upgrader:
         if parse_version(booted) != parse_version(hop["from"]):
             raise UpgradeError("node runs %s, the hop starts from %s"
                                % (booted, hop["from"]))
-        if host.free_gib("/sysroot") < float(self.cfg["minFreeSysrootGiB"]):
-            raise UpgradeError("less than %s GiB free on /sysroot"
-                               % self.cfg["minFreeSysrootGiB"])
-        if host.free_gib("/var") < float(self.cfg["minFreeVarGiB"]):
-            raise UpgradeError("less than %s GiB free on /var"
-                               % self.cfg["minFreeVarGiB"])
+        for where, key in (("/sysroot", "minFreeSysrootGiB"),
+                           ("/var", "minFreeVarGiB")):
+            free = host.free_gib(where)
+            if free < float(self.cfg[key]):
+                raise UpgradeError(low_disk_message(where, free, self.cfg[key],
+                                                    key))
         self._check_thin_pools()
         role = self._role()
         kc = self._kubeconfig()
@@ -4625,9 +4679,31 @@ class Upgrader:
         hop["drained"] = True
 
     # --- REBOOT ----------------------------------------------------------
+    def reboot_did_not_happen(self, state):
+        """True when the hop is at REBOOT and the node is still in the boot
+        in which that phase was saved, on the release the hop leaves: the
+        reboot never came. False when it booted since, and when that cannot
+        be told (a state file of an older tool has no boot id: then REBOOT
+        means "rebooted", as it did).
+
+        The boot id alone is not enough: where it does not change over a
+        reboot (a soft reboot keeps the kernel) the node runs the new
+        release, and each `resume` would reboot it again."""
+        hop = state.get("hop") or {}
+        if not same_boot(self.host, hop):
+            return False
+        try:
+            return same_target(current_version(self.host), hop["from"])
+        except (UpgradeError, ValueError, KeyError):
+            return False        # post_boot reads it, and says what is wrong
+
     def reboot(self, state):
         host = self.host
         state["phase"] = "REBOOT"
+        # The phase is saved before the pods are stopped, which takes up to
+        # minutes: a tool that dies in between leaves REBOOT with no reboot.
+        # The boot the phase was saved in tells the two apart afterwards.
+        state["hop"]["rebootFromBoot"] = host.boot_id()
         self._save(state)
         host.log("rebooting into %s" % state["hop"]["to"])
         self.stop_pods()
@@ -4821,8 +4897,22 @@ class Upgrader:
         host, hop = self.host, state["hop"]
         booted = current_version(host)
         if parse_version(booted) == parse_version(hop["from"]):
-            raise UpgradeError("the node rebooted but is still on %s"
-                               % hop["from"])
+            if not hop.get("rebootFromBoot"):
+                # a state file of a tool before v2.8.0: as it always was
+                raise UpgradeError(STILL_ON_THE_OLD_RELEASE + hop["from"])
+            # It did reboot, and not into the new image. The image was
+            # downloaded with --download-only: only the hop's own reboot
+            # applies it, and any other reboot drops it. A retry must stage
+            # it again, and repeats the steps before the reboot, which are
+            # made to be repeated.
+            state["phase"] = "STAGE"
+            raise UpgradeError(
+                STILL_ON_THE_OLD_RELEASE + "%s: that reboot did not "
+                "apply the image of %s (a reboot that the hop did not make "
+                "drops the downloaded image). To try the hop again, which "
+                "downloads the image again: `k4all-upgrade clear-hold && "
+                "k4all-upgrade resume`. To give it up: `k4all-upgrade "
+                "clear-hold --abandon`" % (hop["from"], hop["to"]))
         if parse_version(booted) != parse_version(hop["to"]):
             raise UpgradeError("node booted %s instead of %s"
                                % (booted, hop["to"]))
@@ -4860,12 +4950,30 @@ class Upgrader:
             hop["kubeVipWarning"] = warning
         else:
             hop.pop("kubeVipWarning", None)
+        if wait and not warning:
+            self._save_ha_in_hop()
         if changed and wait:
             # kubelet restarts kube-vip and the VIP may move: the next steps
             # need the API again. /readyz is enough here.
             self._wait_cluster_ready(self._kubeconfig(), nodes=False)
 
     # --- kube-vip --------------------------------------------------------
+    def _save_ha_in_hop(self):
+        """After the reboot, with the API back: a control plane that joined
+        keeps the cluster's HA settings in its own file. Its join saves
+        them, but up to v2.7.8 that wrote nothing into a file the installer
+        had written from an ISO (quoted keys), and a node that joined before
+        v2.7.7 never had them. Never a HOLD: save_ha_config logs what it
+        cannot do."""
+        try:
+            if self._role() != "control":
+                return
+            with Lock(self.host, LOCK_WAIT, name="kube-vip.lock"):
+                self.save_ha_config()
+        except (UpgradeError, OSError, ValueError) as exc:
+            self.host.log("WARNING: %s does not get the cluster's HA "
+                          "settings: %s" % (K4ALL_CONFIG_FILE, exc))
+
     def kube_vip_ha(self):
         """The HA settings (spec.cluster.ha): from the ClusterConfig when
         there is one and the API answers, else from /etc/k4all-config.yaml,
@@ -6370,6 +6478,15 @@ class Upgrader:
                     return state
                 if phase == "COMMIT":
                     self.commit(state)
+                elif phase == "REBOOT" and self.reboot_did_not_happen(state):
+                    host.log("the node has not rebooted since this hop "
+                             "reached REBOOT: the tool was stopped before "
+                             "its reboot (a terminal that went away, a "
+                             "kill). The reboot step runs again: the pods "
+                             "are stopped and the node REBOOTS now, with "
+                             "no new drain")
+                    self.reboot(state)
+                    return state
                 elif phase == "DRAIN":
                     self.drain(state)
                     self.reboot(state)
@@ -6531,35 +6648,56 @@ def kubeadm_doc_to_v1beta4(doc):
     return doc, True
 
 
+DISK_DOCS = "docs/upgrades.md, Disk space and old images"
+
+
+def low_disk_message(where, free, least, key):
+    """PREFLIGHT's refusal of a hop for lack of room: what the hop needs,
+    what was found, and where to read what to do."""
+    # Rounded down: 2.96 GiB must not read "3.0 GiB are free, needs 3".
+    return ("less than %s GiB free on %s: %.1f GiB are free, and a hop needs "
+            "%s (%s in %s). Free space there first: the container images "
+            "that no pod uses are the usual cause (see %s)"
+            % (least, where, int(free * 10) / 10.0, least, key,
+               CONFIG_FILE, DISK_DOCS))
+
+
 def with_ha_settings(text, want):
     """The text of k4all-config.yaml with the settings ``want`` in its
-    spec.cluster.ha. The caller checks what it reads as."""
+    spec.cluster.ha. The caller checks what it reads as.
+
+    A key may be quoted: the installer has no PyYAML inside Anaconda and
+    writes every key as JSON does (`"spec":`, `"ha":`). The file keeps its
+    style: where it quotes `ha`, the keys written here are quoted too."""
     lines, out, path, left = text.splitlines(), [], [], dict(want)
     ha = ["spec", "cluster", "ha"]
     indent = None
+    quote = ""
 
     def rest():
-        out.extend("%s%s: %s" % (indent, key, json.dumps(value))
+        out.extend("%s%s%s%s: %s" % (indent, quote, key, quote, json.dumps(value))
                    for key, value in left.items())
         left.clear()
 
     for line in lines:
-        m = re.match(r"( *)([A-Za-z][A-Za-z0-9]*):(.*)$", line)
+        m = re.match(r"""( *)(["']?)([A-Za-z][A-Za-z0-9]*)\2:(.*)$""", line)
         if m:
             depth = len(m.group(1))
-            path = [p for p in path if p[0] < depth] + [(depth, m.group(2))]
+            path = [p for p in path if p[0] < depth] + [(depth, m.group(3))]
             names = [name for _, name in path]
             if indent is not None and names[:3] != ha:
                 rest()
                 indent = None
             if names == ha:
-                line = m.group(1) + "ha:"   # not "ha: {}"
+                quote = m.group(2)
+                line = "%s%sha%s:" % (m.group(1), quote, quote)   # not "ha: {}"
                 indent = m.group(1) + "  "
             elif names[:3] == ha and len(names) == 4:
                 indent = m.group(1)
                 if names[3] in left:
-                    line = "%s%s: %s" % (indent, names[3],
-                                         json.dumps(left.pop(names[3])))
+                    line = "%s%s%s%s: %s" % (indent, m.group(2), names[3],
+                                             m.group(2),
+                                             json.dumps(left.pop(names[3])))
         out.append(line)
     if indent is not None:
         rest()
@@ -6789,6 +6927,80 @@ class Lock:
         self.fh.close()
 
 
+# The phases of a hop in which a k4all-upgrade is at work, or the node is
+# on its way through the hop's reboot. A hop found there with no tool
+# running goes on only with `resume`. Not IDLE and PREFLIGHT: the timer and
+# the agent start those again.
+NEEDS_A_RUNNING_TOOL = ("BACKUP", "STAGE", "PRE_REBOOT", "DRAIN", "REBOOT",
+                        "SYNC", "COMMIT")
+
+
+def tool_running(host):
+    """True when a k4all-upgrade holds the node's lock now, False when none
+    does, None when that cannot be told (`status` without root cannot open
+    the lock). `status` itself takes no lock."""
+    try:
+        handle = open(host.path(STATE_DIR + "/lock"), encoding="utf-8")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    with handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError:
+            return None
+        fcntl.flock(handle, fcntl.LOCK_UN)
+    return False
+
+
+def same_boot(host, hop):
+    """Whether the node is still in the boot in which the hop saved its
+    phase REBOOT. False when no boot id was saved (an older tool)."""
+    saved = (hop or {}).get("rebootFromBoot")
+    return bool(saved) and saved == host.boot_id()
+
+
+STOPPED_LINE = ("Stopped:   the upgrade is not running: no k4all-upgrade "
+                "works on this hop. `sudo k4all-upgrade resume` continues it")
+
+
+def hop_stopped_line(host, state, booted=None):
+    """The last line of `status` for a hop that nothing works on, None for
+    every other state. The phase alone looks the same while the tool works
+    and after it died (its terminal went away, a kill): a hop that nothing
+    continues must say so. ``booted``: the release the node runs.
+
+    Three cases, by what `resume` would do:
+    - before the phase REBOOT: it runs the step again;
+    - at REBOOT, in the boot that saved the phase and on the old release:
+      it REBOOTS the node, and that must be said before somebody types it
+      on a node that was put back to work by hand;
+    - past the reboot: that is the work of the unit k4all-upgrade-resume.
+      Between the boot and that unit's start nothing holds the lock on a
+      healthy hop, so the line points to the unit: starting a unit that is
+      still to start waits for it, where a `resume` by hand would take the
+      lock away from it."""
+    if not _active(state) or state.get("hold") or state.get("waiting") \
+            or state.get("phase") not in NEEDS_A_RUNNING_TOOL \
+            or tool_running(host) is not False:
+        return None
+    phase, hop = state.get("phase"), state.get("hop") or {}
+    if phase not in ("REBOOT", "SYNC", "COMMIT"):
+        return STOPPED_LINE
+    on_the_new = is_version(str(booted or "")) and hop.get("to") \
+        and same_target(booted, hop["to"])
+    if phase == "REBOOT" and same_boot(host, hop) and not on_the_new:
+        return (STOPPED_LINE + ": it REBOOTS the node into %s. It stops the "
+                "pods first and does not drain again" % hop.get("to"))
+    return ("Stopped:   no k4all-upgrade works on this hop now. The unit "
+            "k4all-upgrade-resume goes on with it after the reboot: "
+            "`sudo systemctl start k4all-upgrade-resume` starts it, or waits "
+            "for it when it is still to start")
+
+
 def uncommitted_release_line(state, booted):
     """The status line for a node that boots another release than the one
     it committed, after its plan is over; None when they are the same.
@@ -6905,6 +7117,9 @@ def cmd_status(host, cfg, args, upgrader):
         print("HOLD:      %s" % cluster_sync_hold_line(sync))
     for line in readiness_lines(readiness, version) if readiness else []:
         print(line)
+    not_running = hop_stopped_line(host, state, version)
+    if not_running:
+        print(not_running)
     return 0
 
 
@@ -7314,6 +7529,39 @@ def resume_cluster_sync(host, args, upgrader, state):
     return 1 if outcome == "hold" else 0
 
 
+STILL_ON_THE_OLD_RELEASE = "the node rebooted but is still on "
+
+
+def reboot_hold_is_over(host, state):
+    """True, with the HOLD lifted, when the hop is on HOLD at REBOOT for
+    "the node rebooted but is still on <the old release>" and the node now
+    boots the hop's new release: the reason is plainly gone.
+
+    How a node gets there: the tool of a release before v2.8.0 was stopped
+    just before its reboot, its `resume` wrote that HOLD (wrongly: the node
+    had not rebooted), and the admin applied the downloaded image by hand
+    (`bootc upgrade --from-downloaded --apply`). The node then boots the
+    new release with the HOLD of the old tool in its state file, and the
+    checks after the reboot are still to run. No other HOLD is touched."""
+    state = state or {}
+    hold, hop = state.get("hold") or {}, state.get("hop") or {}
+    if state.get("phase") != "REBOOT" or hold.get("phase") != "REBOOT" \
+            or not str(hold.get("reason", "")).startswith(STILL_ON_THE_OLD_RELEASE):
+        return False
+    try:
+        booted = current_version(host)
+        if parse_version(booted) != parse_version(hop["to"]):
+            return False
+    except (UpgradeError, ValueError, KeyError):
+        return False
+    host.log("the node now runs %s, so the HOLD is over (it was: %s): the "
+             "hop goes on with its checks after the reboot"
+             % (booted, hold.get("reason")))
+    state["hold"] = None
+    save_state(host, state)
+    return True
+
+
 def cmd_resume(host, cfg, args, upgrader):
     """Continue a hop past its reboot; at boot (--boot) nothing else.
 
@@ -7331,6 +7579,7 @@ def cmd_resume(host, cfg, args, upgrader):
     if args.boot:
         heal_kubelet_cri_endpoint(host)
     state = load_state(host)
+    reboot_hold_is_over(host, state)    # the one HOLD that ends by itself
     if not _active(state):
         return resume_cluster_sync(host, args, upgrader, state)
     if state.get("hold"):
@@ -8237,6 +8486,8 @@ def main(argv=None, host=None):
                 host.log("agent: another k4all-upgrade is running; skipped")
                 return 0
         wait = RESUME_LOCK_WAIT if args.command == "resume" else LOCK_WAIT
+        if args.command in OUTLIVES_ITS_TERMINAL:
+            outlive_the_terminal()
         try:
             with Lock(host, wait):
                 return handlers[args.command](host, cfg, args, upgrader)
