@@ -5,6 +5,8 @@
     vm-graph.py graph PUBLISHED.json RELEASES.yaml CANDIDATE INDEX_DIGEST
                 [--from VERSION ...] -o OUT.json
     vm-graph.py starts PUBLISHED.json RELEASES.yaml CANDIDATE
+    vm-graph.py sync GRAPH.json PATCH IMAGE_RELEASE MANIFEST.yaml
+                [--manifest-url URL] [-o OUT.json]
 
 graph: the test graph = the published graph, the one every node reads
 (the upgrade-graph.json of the Latest release), plus the candidate's entry
@@ -18,9 +20,20 @@ starts: the start releases of the hop jobs, as a JSON list: the newest
 published release before the candidate, and the candidate's minFrom
 (ADR-0012). One release when they are the same; a minFrom that has no
 entry in the published graph (no k4all-upgrade, no ISO) is left out.
+
+sync: the graph of the sync job (k4all#300): GRAPH is the graph that lists
+the cluster patch PATCH, as the release job built it or as its GitHub
+release carries it, and MANIFEST is the manifest of PATCH. It fails unless a
+cluster on IMAGE_RELEASE that reads GRAPH syncs PATCH with MANIFEST: PATCH
+is listed, is not blocked and keeps the image of IMAGE_RELEASE; its
+manifestSha256 is MANIFEST's and MANIFEST is stamped PATCH; PATCH is the
+cluster patch k4all-upgrade chooses; and no hop is ahead of the node, which
+would come first. With --manifest-url the graph is written with that URL as
+the manifest of PATCH, same sha256: the URL the runner serves MANIFEST at.
 """
 
 import argparse
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -125,6 +138,63 @@ def start_releases(tool, published, releases_yaml, candidate):
     return sorted(starts, key=tool.parse_version)
 
 
+def sync_graph(tool, graph, patch, image_release, manifest_bytes,
+               manifest_url=None):
+    """The graph of the sync job (a dict). Raises ValueError unless a
+    cluster on ``image_release`` that reads it syncs ``patch`` with the
+    manifest ``manifest_bytes``."""
+    patch = tool.normalize_version(patch)
+    image_release = tool.normalize_version(image_release)
+    releases = tool.load_graph(graph)
+    errors = tool.validate_graph(releases)
+    problems = []
+    patches = tool.load_cluster_patches(graph, releases, warn=problems.append,
+                                        need_manifest=True)
+    errors += problems + tool.validate_cluster_patches(releases, patches)
+    if errors:
+        raise ValueError("the graph is invalid: %s" % "; ".join(errors))
+    entry = next((p for p in patches if p.version == patch), None)
+    if entry is None:
+        raise ValueError("the graph lists no cluster patch %s" % patch)
+    if entry.blocked:
+        raise ValueError("%s is blocked in the graph" % patch)
+    if entry.image_release != image_release:
+        raise ValueError("%s keeps the image of %s, not of %s"
+                         % (patch, entry.image_release, image_release))
+    found = hashlib.sha256(manifest_bytes).hexdigest()
+    if found != entry.manifest_sha256:
+        raise ValueError("manifestSha256 of %s is %s, the manifest has %s"
+                         % (patch, entry.manifest_sha256, found))
+    manifest = yaml.safe_load(manifest_bytes.decode("utf-8")) or {}
+    tag = ((manifest.get("spec") or {}).get("osImage") or {}).get("imageTag")
+    if manifest.get("kind") != "ReleaseManifest" or tag != patch:
+        raise ValueError("the manifest is not the ReleaseManifest of %s "
+                         "(kind %s, spec.osImage.imageTag %s)"
+                         % (patch, manifest.get("kind"), tag))
+    chosen = tool.next_cluster_patch(patches, image_release, image_release)
+    if chosen is None or chosen.version != patch:
+        raise ValueError("a cluster on %s would sync %s, not %s"
+                         % (image_release, chosen.version if chosen else "nothing", patch))
+    # Hops come first: with a hop ahead the node would take it, and the sync
+    # of that release would carry its pins.
+    try:
+        ahead = tool.plan_path(releases, image_release, None)
+    except tool.NoPathError as exc:
+        raise ValueError("no plan from %s: %s" % (image_release, exc)) from exc
+    if ahead:
+        raise ValueError("a node on %s has a hop ahead (%s): it would hop, "
+                         "not sync %s" % (image_release,
+                                          " -> ".join(r.version for r in ahead), patch))
+    out = dict(graph)
+    if manifest_url:
+        out["clusterPatches"] = [
+            dict(e, manifest=manifest_url)
+            if isinstance(e, dict) and e.get("version")
+            and tool.normalize_version(str(e["version"])) == patch else e
+            for e in graph.get("clusterPatches") or []]
+    return out
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -139,9 +209,18 @@ def main(argv=None):
     p.add_argument("published")
     p.add_argument("releases")
     p.add_argument("candidate")
+    p = sub.add_parser("sync")
+    p.add_argument("graph")
+    p.add_argument("patch")
+    p.add_argument("image_release")
+    p.add_argument("manifest")
+    p.add_argument("--manifest-url", default="")
+    p.add_argument("-o", "--output", default="")
     args = parser.parse_args(argv)
 
     tool = load_tool()
+    if args.command == "sync":
+        return cmd_sync(tool, args)
     published = load_json(args.published)
     releases_yaml = load_yaml(args.releases)
     try:
@@ -162,6 +241,27 @@ def main(argv=None):
     else:
         with open(args.output, "w", encoding="utf-8") as fh:
             fh.write(doc)
+    return 0
+
+
+def cmd_sync(tool, args):
+    try:
+        with open(args.manifest, "rb") as fh:
+            manifest = fh.read()
+        graph = sync_graph(tool, load_json(args.graph), args.patch,
+                           args.image_release, manifest, args.manifest_url)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        print("vm-graph: %s" % exc, file=sys.stderr)
+        return 1
+    print("sync: a cluster on %s syncs %s" % (args.image_release, args.patch),
+          file=sys.stderr)
+    if args.output:
+        doc = json.dumps(graph, indent=2) + "\n"
+        if args.output == "-":
+            sys.stdout.write(doc)
+        else:
+            with open(args.output, "w", encoding="utf-8") as fh:
+                fh.write(doc)
     return 0
 
 

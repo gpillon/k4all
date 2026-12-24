@@ -10,8 +10,18 @@ name: VM test
 # - lineage from S (lineage_from, old releases, weekly or on dispatch): the
 #   same, from a release whose plan climbs the whole ladder, one hop and
 #   one reboot per release, to the candidate: a node born before files the
-#   candidate expects (#185).
-# Then both check the node (bootc/tests/vm/node-checks.py): every
+#   candidate expects (#185);
+# - sync from R (sync_from, for a cluster patch, k4all#300): R's bootstrap
+#   ISO, R being the image release of the cluster patch under test, then
+#   the sync of the cluster patch: the node reads the graph that lists it and
+#   the manifest that graph pins. The only job of its run: a cluster patch
+#   has no ISO of its own and no node hops to it. The node must not reboot
+#   and must not be cordoned; the ReleaseManifest's imageTag is the cluster
+#   patch, the components are at its manifest's versions, and the node still
+#   runs R. The graph and the manifest come from the release job that built
+#   them (the artifact cluster-patch, served to the guest), or from the
+#   cluster patch's own GitHub release, by tag URL (sync_assets).
+# Then all check the node (bootc/tests/vm/node-checks.py): every
 # ReleaseManifest component Installed at the version of the image's manifest
 # (or Skipped, Unmanaged, Removed as it says), no pod on CRI-O's bridge, no
 # AVC denial outside bootc/tests/vm/avc-allow.txt, `k4all-upgrade status`
@@ -63,6 +73,18 @@ on:
         description: 'Old start releases that climb the whole ladder to the candidate, a JSON list (["v2.6.7"]); [] for none'
         type: string
         default: "[]"
+      sync_from:
+        description: "Sync test only: the image release (vX.Y.Z) of the cluster patch candidate_version. Its ISO is installed (iso_source; iso_release empty: sync_from), then the cluster syncs the cluster patch. No fresh install, no hop"
+        type: string
+        default: ""
+      sync_assets:
+        description: "Sync test: where the graph and the manifest come from: artifact (the artifact cluster-patch of build.yaml) or release (the GitHub release candidate_version, by tag URL)"
+        type: string
+        default: artifact
+      sync_run_id:
+        description: "sync_assets artifact: the build.yaml run that uploaded the artifact cluster-patch; empty: this run"
+        type: string
+        default: ""
   workflow_dispatch:
     inputs:
       candidate_version:
@@ -98,6 +120,19 @@ on:
         description: 'Old start releases that climb the whole ladder to the candidate, a JSON list (["v2.6.7"]); [] for none'
         type: string
         default: "[]"
+      sync_from:
+        description: "Sync test only: the image release (vX.Y.Z) of the cluster patch candidate_version. Its ISO is installed (iso_source; iso_release empty: sync_from), then the cluster syncs the cluster patch. No fresh install, no hop"
+        type: string
+        default: ""
+      sync_assets:
+        description: "Sync test: where the graph and the manifest come from: artifact (the artifact cluster-patch of build.yaml) or release (the GitHub release candidate_version, by tag URL)"
+        type: choice
+        options: [artifact, release]
+        default: release
+      sync_run_id:
+        description: "sync_assets artifact: the build.yaml run that uploaded the artifact cluster-patch; empty: this run"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -107,14 +142,74 @@ jobs:
     name: test graph
     runs-on: ubuntu-24.04
     outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
+      matrix: ${{ steps.plan.outputs.matrix || steps.sync.outputs.matrix }}
       digest: ${{ steps.plan.outputs.digest }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
 
+      - name: Download the cluster patch's assets (this run)
+        if: inputs.sync_from != '' && inputs.sync_assets == 'artifact' && inputs.sync_run_id == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: cluster-patch
+          path: cluster-patch
+
+      - name: Download the cluster patch's assets (run ${{ inputs.sync_run_id }})
+        if: inputs.sync_from != '' && inputs.sync_assets == 'artifact' && inputs.sync_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: cluster-patch
+          path: cluster-patch
+          run-id: ${{ inputs.sync_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: The graph and the manifest of the sync
+        # A sync test has one job. The graph is the one that lists the
+        # cluster patch, with the manifest it pins: vm-graph.py refuses a
+        # pair that a cluster on the image release would not sync.
+        id: sync
+        if: inputs.sync_from != ''
+        env:
+          CANDIDATE: ${{ inputs.candidate_version }}
+          SYNC_FROM: ${{ inputs.sync_from }}
+          SYNC_ASSETS: ${{ inputs.sync_assets }}
+          ISO_SOURCE: ${{ inputs.iso_source }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          for version in "$CANDIDATE" "$SYNC_FROM"; do
+            case "$version" in
+              v[0-9]*.[0-9]*.[0-9]*) ;;
+              *) echo "::error::candidate_version and sync_from must be vX.Y.Z, got '${version}'"; exit 1 ;;
+            esac
+          done
+          case "$ISO_SOURCE" in
+            artifact|release) ;;
+            *) echo "::error::iso_source must be artifact or release, got '${ISO_SOURCE}'"; exit 1 ;;
+          esac
+          mkdir -p vm-test
+          case "$SYNC_ASSETS" in
+            artifact)
+              cp cluster-patch/upgrade-graph.json cluster-patch/k4all-release.yaml vm-test/ ;;
+            release)
+              BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${CANDIDATE}"
+              curl -fsSL --retry 5 -o vm-test/upgrade-graph.json "${BASE}/upgrade-graph.json"
+              curl -fsSL --retry 5 -o vm-test/k4all-release.yaml "${BASE}/k4all-release.yaml" ;;
+            *) echo "::error::sync_assets must be artifact or release, got '${SYNC_ASSETS}'"; exit 1 ;;
+          esac
+          python3 bootc/tests/vm/vm-graph.py sync vm-test/upgrade-graph.json \
+            "$CANDIDATE" "$SYNC_FROM" vm-test/k4all-release.yaml
+          jq -c '.clusterPatches[]' vm-test/upgrade-graph.json
+          sha256sum vm-test/k4all-release.yaml
+          MATRIX=$(jq -cn --arg from "$SYNC_FROM" \
+            '[{job: "sync", start: $from, id: "sync-\($from)", name: "sync from \($from)", hopTimeout: 3600}]')
+          echo "matrix=${MATRIX}" | tee -a "$GITHUB_OUTPUT"
+
       - name: The test graph and the start releases
         id: plan
+        # Not for a sync test: a cluster patch has no image and no hop.
+        if: inputs.sync_from == ''
         env:
           CANDIDATE: ${{ inputs.candidate_version }}
           DIGEST: ${{ inputs.candidate_digest }}
@@ -229,14 +324,14 @@ jobs:
           path: ${{ env.VM_DIR }}/graph
 
       - name: Download the candidate's ISO (this run)
-        if: matrix.job == 'fresh' && inputs.iso_source == 'artifact' && inputs.iso_run_id == ''
+        if: (matrix.job == 'fresh' || matrix.job == 'sync') && inputs.iso_source == 'artifact' && inputs.iso_run_id == ''
         uses: actions/download-artifact@v4
         with:
           name: ${{ inputs.iso_artifact }}
           path: ${{ env.VM_DIR }}/iso-artifact
 
       - name: Download the candidate's ISO (run ${{ inputs.iso_run_id }})
-        if: matrix.job == 'fresh' && inputs.iso_source == 'artifact' && inputs.iso_run_id != ''
+        if: (matrix.job == 'fresh' || matrix.job == 'sync') && inputs.iso_source == 'artifact' && inputs.iso_run_id != ''
         uses: actions/download-artifact@v4
         with:
           name: ${{ inputs.iso_artifact }}
@@ -252,14 +347,26 @@ jobs:
           START: ${{ matrix.start }}
           ISO_SOURCE: ${{ inputs.iso_source }}
           RELEASE: ${{ inputs.iso_release || inputs.candidate_version }}
+          # sync: the image release's ISO; a cluster patch has none
+          SYNC_RELEASE: ${{ inputs.iso_release || inputs.sync_from }}
         run: |
           set -euo pipefail
           if [ "$JOB" = hop ]; then
             ISO=$(bootc/tests/vm/fetch-iso.sh release "$START" "$VM_DIR/iso" | tail -1)
           elif [ "$ISO_SOURCE" = artifact ]; then
             ISO=$(bootc/tests/vm/fetch-iso.sh dir "$VM_DIR/iso-artifact" "$VM_DIR/iso" | tail -1)
+          elif [ "$JOB" = sync ]; then
+            ISO=$(bootc/tests/vm/fetch-iso.sh release "$SYNC_RELEASE" "$VM_DIR/iso" | tail -1)
           else
             ISO=$(bootc/tests/vm/fetch-iso.sh release "$RELEASE" "$VM_DIR/iso" | tail -1)
+          fi
+          if [ "$JOB" = sync ]; then
+            # An artifact says which run built it, not for which version:
+            # the name of the ISO does.
+            case "$(basename "$ISO")" in
+              "k4all-bootstrap-${SYNC_RELEASE}-x86_64.iso") ;;
+              *) echo "::error::the ISO to install is $(basename "$ISO"), not the bootstrap ISO of ${SYNC_RELEASE}, the image release of the cluster patch"; exit 1 ;;
+            esac
           fi
           echo "iso=${ISO}" >> "$GITHUB_OUTPUT"
           df -h /
@@ -284,6 +391,9 @@ jobs:
           VM_CANDIDATE: ${{ inputs.candidate_version }}
           VM_CANDIDATE_DIGEST: ${{ needs.plan.outputs.digest }}
           VM_GRAPH: ${{ env.VM_DIR }}/graph/upgrade-graph.json
+          # sync: the manifest the graph pins, and where both come from
+          VM_SYNC_MANIFEST: ${{ env.VM_DIR }}/graph/k4all-release.yaml
+          VM_SYNC_ASSETS: ${{ inputs.sync_assets }}
           EVIDENCE_DIR: ${{ env.VM_DIR }}/work/evidence
         run: |
           mkdir -p "$WORK_DIR"
