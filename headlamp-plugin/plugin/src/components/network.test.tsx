@@ -1001,6 +1001,25 @@ describe('bridges', () => {
     ).toBeTruthy();
   });
 
+  it('says that keepalived is not supported, with the guide, and only then', () => {
+    const data = pageData(networkSingleNode());
+    const withHa = (type: string) => ({
+      ...data,
+      cc: {
+        ...data.cc!,
+        spec: { ...data.cc!.spec!, cluster: { ...data.cc!.spec!.cluster, ha: { type } } },
+      },
+    });
+    show(withHa('keepalived'), 'bridges');
+    expect(screen.getByText('keepalived is not supported from k4all v2.8.0')).toBeTruthy();
+    expect(
+      screen.getByRole('link', { name: 'Keepalived to kube-vip' }).getAttribute('href')
+    ).toBe('https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip');
+    cleanup();
+    show(withHa('kubevip'), 'bridges');
+    expect(screen.queryByText(/keepalived/)).toBeNull();
+  });
+
   it('blocks the main interface of a control plane whose API address cannot follow', () => {
     for (const [ha, why] of [
       [{ type: 'keepalived' }, /refuses the main interface of k4all-1 \(control plane\): keepalived/],

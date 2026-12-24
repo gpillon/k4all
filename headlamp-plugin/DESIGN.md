@@ -315,10 +315,10 @@ images.kubevirt-manager.io, namespace kubevirt-manager: kept, removed or
 unknown), since the operator only logs it (D25). Needs attention lists failed,
 busy and upgrading components, and Unmanaged ones the cluster uses, unless the
 release keeps them Unmanaged by design. kube-vip, which the release sets to
-Unmanaged (k4all#190), is Off with "Not used: control plane HA is none" (or
-keepalived). With HA kube-vip it is Unmanaged with an info pill, and its notes
-and page say why: each control plane writes its static pod, at install and at
-each hop (docs/upgrades.md). Neither is listed under Needs attention. A
+Unmanaged (k4all#190), is Off with "Not used: control plane HA is none". With
+HA kube-vip it is Unmanaged with an info pill, and its notes and page say why:
+each control plane writes its static pod, at install and at each hop
+(docs/upgrades.md). Neither is listed under Needs attention. A
 sortable, searchable table
 (Headlamp's `Table`): component (with icons for "has overrides" and "re-apply
 requested"), category, state pill (with the operator message as tooltip),
@@ -940,7 +940,7 @@ spec, the payload), plus:
   | `type: none`, or `kubevip` without `apiControlEndpoint` | nothing |
   | `kubevip`, `interface` empty or `auto` | k4all moves the API address to the bridge, one control plane at a time (a line of the review) |
   | `kubevip` with an `interface` set by hand | refused: free NICs, or `auto` first |
-  | `keepalived` | refused: free NICs, or worker nodes only |
+  | `keepalived` | not supported from k4all v2.8.0: refused, with the link to the guide |
 
   A refusal is an error of the form, under the uplink, and marks the nodes'
   rows in the map, so it never gets to a review. Only nodes whose main
@@ -1092,7 +1092,7 @@ on the field with k4all-operator v0.4.0.
 | firewalld | `networking.firewalld.enabled` | read-only | node scripts at install |
 | Pod / service network | `cluster.podNetwork`, `cluster.serviceNetwork` | read-only | kubeadm init; Calico Installation at first install |
 | API endpoint | `cluster.apiEndPointUseHostName`, `cluster.customApiEndPoint` | read-only | kubeadm certificates and kubeconfigs |
-| HA | `cluster.ha.type`, `.apiControlEndpoint`, `.apiControlEndpointSubnetSize`, `.interface` | read-only | install-time VIP (keepalived/kube-vip); `type` also selects the kube-vip component and the ingress loadBalancerClass |
+| HA | `cluster.ha.type`, `.apiControlEndpoint`, `.apiControlEndpointSubnetSize`, `.interface` | read-only | install-time VIP (kube-vip); `type` also selects the kube-vip component and the ingress loadBalancerClass |
 | Proxy | `proxy.httpProxy`, `.httpsProxy`, `.noProxy` | read-only | `setup-proxy.sh`, once per node at install, from `/etc/k4all-config.yaml`; not used in-cluster (H-3) |
 | Overrides of component X | `componentOverrides.X.values`, `componentOverrides.X.helmArgs` | edit (Helm components) | operator deep-merges values over the release values, then applies helmArgs with Helm's `--set` parser |
 | Management | ReleaseManifest `spec.components.X.management` | edit | operator: Managed / Unmanaged / Removed (uninstall) |
