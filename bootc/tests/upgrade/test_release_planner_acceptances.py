@@ -1,0 +1,450 @@
+"""The reviewed way of a CRD change that is not additive into a minor:
+bootc/upgrade/acceptances.yaml in release-planner.py chart-pins check, and
+release-planner.py acceptances."""
+
+import os
+import re
+import shutil
+import textwrap
+
+import pytest
+import yaml
+
+from conftest import REPO
+from planner import run
+from test_release_planner_chart_pins import (  # noqa: F401 (case is a fixture)
+    CRD, NEW, NOT_ADDITIVE, case, edit_crd, edit_manifest, plan, red, spec_of)
+
+FILE = "bootc/upgrade/acceptances.yaml"
+RELEASES = "bootc/upgrade/releases.yaml"
+MANIFEST = "bootc/overlay/usr/local/share/k4all-release.yaml"
+COLOR = CRD + " v1 .spec.color: the field is removed"
+NOTE = CRD + " v1 .spec.note: the field is required now"
+ENTRY = {"component": "widgets", "version": "1.4.1", "release": "v2.8.0",
+         "crdChanges": [COLOR], "reason": "nothing reads the color", "decidedBy": "#300"}
+
+
+class PullRequest:
+    """Pull request 300: the fixtures of chart-pins, where widgets moves from
+    1.4.0 to 1.4.1, with the tree of the pull request in repo/ and the files
+    of its base in base/. The Latest release is v2.7.8."""
+
+    def __init__(self, path):
+        self.case, self.repo, self.base = path, path / "repo", path / "base"
+        for tree in (self.repo, self.base):
+            (tree / "bootc" / "upgrade" / "changes").mkdir(parents=True)
+            self.releases(tree, "v2.7.7", "v2.7.8")
+            self.entries(tree)
+        (self.repo / MANIFEST).parent.mkdir(parents=True)
+        self.fragment("minor")
+
+    def releases(self, tree, *versions, cluster_patches=()):
+        doc = {"releases": [{"version": version} for version in versions]}
+        if cluster_patches:
+            doc["clusterPatches"] = [{"version": version} for version in cluster_patches]
+        (tree / RELEASES).write_text(yaml.safe_dump(doc))
+
+    def entries(self, tree, *entries):
+        (tree / FILE).write_text(yaml.safe_dump({"acceptances": list(entries)}))
+
+    def fragment(self, release_class):
+        path = self.repo / "bootc/upgrade/changes/300.yaml"
+        path.unlink(missing_ok=True)
+        if release_class:
+            path.write_text("class: %s\npreReboot: false\n" % release_class)
+
+    def drop_color(self):
+        edit_crd(self.case, lambda crd: spec_of(crd)["properties"].pop("color"))
+
+    def merged(self, *entries):
+        """widgets moved in an earlier pull request, with ``entries``; this
+        one moves no pin."""
+        shutil.copy(self.case / "new.yaml", self.case / "old.yaml")
+        for tree in (self.repo, self.base):
+            self.entries(tree, *entries)
+        self.fragment(None)
+
+    def check(self):
+        if os.environ.get("CI") != "true":
+            pytest.importorskip("referencing")
+        shutil.copy(self.case / "new.yaml", self.repo / MANIFEST)
+        proc = plan(self.case)
+        assert proc.returncode == 0, proc.stderr
+        return run("chart-pins", "check", "--plan", self.case / "plan.json",
+                   "--facts", self.case / "facts", "--repo", self.repo,
+                   "--base", self.base, "--pull-request", 300)
+
+
+@pytest.fixture
+def pr(case):  # noqa: F811
+    return PullRequest(case)
+
+
+# --- the pull request that moves the pin ----------------------------------
+
+
+def test_an_accepted_change_is_green_in_a_minor_and_still_listed(pr):
+    pr.drop_color()
+    pr.entries(pr.repo, ENTRY)
+    proc = pr.check()
+    assert red(proc) == []
+    [line] = [line for line in proc.stdout.splitlines() if COLOR in line]
+    for text in ("v2.8.0", "#300", "nothing reads the color"):
+        assert text in line
+
+
+def test_without_an_entry_it_is_red(pr):
+    pr.drop_color()
+    [reason] = red(pr.check())
+    assert COLOR in reason
+
+
+@pytest.mark.parametrize("release_class", ["node", "cluster", None])
+def test_in_a_patch_the_entry_is_refused(pr, release_class):
+    pr.drop_color()
+    pr.entries(pr.repo, ENTRY)
+    pr.fragment(release_class)
+    reasons = red(pr.check())
+    assert any(COLOR in reason for reason in reasons)
+    [why] = [reason for reason in reasons if "only in a minor" in reason]
+    assert "bootc/upgrade/changes/300.yaml" in why and (release_class or "no change fragment") in why
+
+
+def test_the_fragment_of_another_pull_request_does_not_make_it_a_minor(pr):
+    pr.drop_color()
+    pr.entries(pr.repo, ENTRY)
+    pr.fragment("node")
+    (pr.repo / "bootc/upgrade/changes/299.yaml").write_text("class: minor\npreReboot: false\n")
+    assert any("only in a minor" in reason for reason in red(pr.check()))
+
+
+def test_a_fragment_that_cannot_be_read_accepts_nothing(pr):
+    pr.drop_color()
+    pr.entries(pr.repo, ENTRY)
+    pr.fragment("[")
+    assert any("only in a minor" in reason for reason in red(pr.check()))
+
+
+def test_a_change_that_is_not_listed_stays_red(pr):
+    pr.drop_color()
+    edit_crd(pr.case, lambda crd: spec_of(crd)["required"].append("note"))
+    pr.entries(pr.repo, ENTRY)
+    [reason] = red(pr.check())
+    assert NOTE in reason
+
+
+def test_a_listed_change_that_the_move_does_not_make_is_red(pr):
+    pr.drop_color()
+    pr.entries(pr.repo, dict(ENTRY, crdChanges=[COLOR, NOTE]))
+    [reason] = red(pr.check())
+    assert NOTE in reason and "does not make" in reason
+
+
+def test_an_entry_for_a_move_without_such_changes_is_red(pr):
+    pr.entries(pr.repo, ENTRY)
+    [reason] = red(pr.check())
+    assert COLOR in reason and "does not make" in reason
+
+
+@pytest.mark.parametrize("fields", [{"version": "1.4.2"}, {"component": "plain"}])
+def test_an_entry_for_another_move_accepts_nothing(pr, fields):
+    pr.drop_color()
+    pr.entries(pr.repo, dict(ENTRY, **fields))
+    reasons = red(pr.check())
+    assert any(COLOR in reason for reason in reasons)
+    assert any("does not move" in reason for reason in reasons)
+
+
+def test_an_entry_covers_the_crds_only(pr):
+    pr.drop_color()
+    pr.entries(pr.repo, ENTRY)
+    edit_manifest(pr.case, "new.yaml",
+                  lambda c: c["widgets"]["values"]["deployment"].update(kind="StatefulSet"))
+    [reason] = red(pr.check())
+    assert "refuses k4all's value" in reason
+
+
+def test_what_could_not_be_checked_cannot_be_accepted(pr):
+    pr.entries(pr.repo, ENTRY)
+    (pr.case / "facts" / NEW / "manifests.yaml").unlink()
+    assert any("could not check the CRDs" in reason for reason in red(pr.check()))
+
+
+# --- what red says to add ---------------------------------------------------
+
+
+def paste(pr, proc):
+    """The entry red printed, with the two texts a human writes."""
+    [block] = re.findall(r"```yaml\n(.*?)```", proc.stdout, re.DOTALL)
+    assert yaml.safe_load("acceptances:\n" + block)["acceptances"][0]["reason"] == "WHY"
+    (pr.repo / FILE).write_text("acceptances:\n" + block)
+
+
+@NOT_ADDITIVE
+def test_the_printed_entry_makes_it_green(pr, change, said):
+    edit_crd(pr.case, change)
+    proc = pr.check()
+    assert red(proc)
+    paste(pr, proc)
+    assert red(pr.check()) != [], "WHY and WHO are for a human to replace"
+    path = pr.repo / FILE
+    path.write_text(path.read_text().replace("WHY", "nobody uses it").replace("WHO", "'#300'"))
+    assert red(pr.check()) == []
+
+
+def test_the_printed_entry_goes_below_the_ones_of_the_file(pr):
+    # indented as the format in the file's header, or YAML refuses the two
+    pr.merged(ENTRY)
+    text = "acceptances:\n" + textwrap.indent(yaml.safe_dump([ENTRY], sort_keys=False), "  ")
+    edit_manifest(pr.case, "new.yaml", lambda c: c["widgets"].update(version="1.4.2"))
+    for new in ("widgets-old-1.4.1", "widgets-new-1.4.2"):
+        shutil.copytree(pr.case / "facts" / NEW, pr.case / "facts" / new)
+    crds = pr.case / "facts/widgets-new-1.4.2/manifests.yaml"
+    crds.write_text(crds.read_text().replace("color:", "colour:"))
+    pr.fragment("minor")
+    [block] = re.findall(r"```yaml\n(.*?)```", pr.check().stdout, re.DOTALL)
+    (pr.repo / FILE).write_text(
+        text + block.replace("WHY", "nobody uses it").replace("WHO", "'#300'"))
+    assert red(pr.check()) == []
+
+
+def test_the_printed_entry_keeps_what_was_decided(pr):
+    pr.drop_color()
+    edit_crd(pr.case, lambda crd: spec_of(crd)["required"].append("note"))
+    pr.entries(pr.repo, dict(ENTRY, crdChanges=[COLOR, "x v1 .gone: the field is removed"]))
+    [block] = re.findall(r"```yaml\n(.*?)```", pr.check().stdout, re.DOTALL)
+    assert yaml.safe_load(block) == [dict(ENTRY, crdChanges=[NOTE, COLOR])]
+
+
+def test_a_green_check_prints_no_entry(pr):
+    assert "```" not in pr.check().stdout
+
+
+# --- between the merge and the release ----------------------------------------
+
+
+def test_an_entry_waits_for_its_release_without_being_red(pr):
+    pr.merged(ENTRY)
+    proc = pr.check()
+    assert red(proc) == []
+    assert "widgets 1.4.1" in proc.stdout and "waits for v2.8.0" in proc.stdout
+
+
+def test_a_later_patch_of_the_component_leaves_the_entry_waiting(pr):
+    # as the cluster track's bot moves it, with no fragment
+    pr.merged(ENTRY)
+    edit_manifest(pr.case, "new.yaml", lambda c: c["widgets"].update(version="1.4.2"))
+    for new, old in (("widgets-old-1.4.1", NEW), ("widgets-new-1.4.2", NEW)):
+        shutil.copytree(pr.case / "facts" / old, pr.case / "facts" / new)
+    assert red(pr.check()) == []
+
+
+def test_the_reason_can_still_be_reworded(pr):
+    pr.merged(ENTRY)
+    pr.entries(pr.repo, dict(ENTRY, reason="better words"))
+    assert red(pr.check()) == []
+
+
+@pytest.mark.parametrize("fields", [{"crdChanges": [COLOR, NOTE]}, {"version": "1.4.0"}])
+def test_what_was_accepted_cannot_change_without_its_move(pr, fields):
+    pr.merged(ENTRY)
+    pr.entries(pr.repo, dict(ENTRY, **fields))
+    assert any("does not move" in reason for reason in red(pr.check()))
+
+
+def test_an_entry_removed_before_its_release_is_red(pr):
+    pr.merged(ENTRY)
+    pr.entries(pr.repo)
+    [reason] = red(pr.check())
+    assert "widgets 1.4.1" in reason and "v2.8.0" in reason
+
+
+def test_a_move_that_is_taken_back_takes_its_entry_along(pr):
+    pr.merged(ENTRY)
+    edit_manifest(pr.case, "new.yaml", lambda c: c["widgets"].update(
+        version="1.4.0", upgradePath=[]))
+    for new in ("widgets-old-1.4.1", "widgets-new-1.4.0"):
+        shutil.copytree(pr.case / "facts" / NEW, pr.case / "facts" / new)
+    [reason] = red(pr.check())
+    assert "widgets 1.4.1" in reason and "no longer" in reason
+    pr.entries(pr.repo)
+    assert red(pr.check()) == []
+
+
+# --- the release ----------------------------------------------------------------
+
+
+def test_the_release_commit_removes_the_entry(pr):
+    pr.merged(ENTRY)
+    pr.releases(pr.repo, "v2.7.7", "v2.7.8", "v2.8.0")
+    [reason] = red(pr.check())
+    assert "remove" in reason and "--notes v2.8.0" in reason
+    pr.entries(pr.repo)
+    assert red(pr.check()) == []
+
+
+def test_an_entry_left_after_its_release_is_red(pr):
+    pr.merged(ENTRY)
+    for tree in (pr.repo, pr.base):
+        pr.releases(tree, "v2.7.8", "v2.8.0")
+    [reason] = red(pr.check())
+    assert "widgets 1.4.1" in reason and "remove" in reason
+
+
+@pytest.mark.parametrize("release", ["v2.7.9", "v2.9.0"])
+def test_another_release_cannot_ship_it(pr, release):
+    pr.merged(ENTRY)
+    pr.releases(pr.repo, "v2.7.7", "v2.7.8", release)
+    [reason] = red(pr.check())
+    assert release in reason and "v2.8.0" in reason
+
+
+def test_a_cluster_patch_cannot_ship_it_either(pr):
+    # releases.yaml has them in a list of their own (ADR-0012)
+    pr.merged(ENTRY)
+    pr.releases(pr.repo, "v2.7.7", "v2.7.8", cluster_patches=["v2.7.9"])
+    [reason] = red(pr.check())
+    assert "v2.7.9" in reason and "v2.8.0" in reason
+
+
+def test_a_patch_from_another_branch_is_listed_with_the_minor(pr):
+    # an exit patch (ADR-0010)
+    pr.merged(ENTRY)
+    pr.releases(pr.repo, "v2.7.7", "v2.7.8", "v2.7.9", "v2.8.0")
+    pr.entries(pr.repo)
+    assert red(pr.check()) == []
+
+
+def test_a_release_that_moves_the_pin_itself_carries_its_entry(pr):
+    pr.drop_color()
+    pr.entries(pr.repo, ENTRY)
+    pr.releases(pr.repo, "v2.7.7", "v2.7.8", "v2.8.0")
+    assert red(pr.check()) == []
+
+
+@pytest.mark.parametrize("new, base", [
+    (["v2.7.8", "v2.7.9"], ["v2.7.8"]), (["v2.8.0"], ["v2.8.0"])])
+def test_a_move_cannot_name_a_release_that_does_not_ship_it(pr, new, base):
+    pr.drop_color()
+    pr.entries(pr.repo, ENTRY)
+    pr.releases(pr.repo, *new)
+    pr.releases(pr.base, *base)
+    assert any(COLOR in reason for reason in red(pr.check()))
+
+
+def test_a_minor_that_main_already_lists_takes_no_new_entry(pr):
+    pr.drop_color()
+    pr.entries(pr.repo, ENTRY)
+    for tree in (pr.repo, pr.base):
+        pr.releases(tree, "v2.7.8", "v2.8.0")
+    [why] = [reason for reason in red(pr.check()) if "does not count" in reason]
+    assert "releases.yaml" in why and "already lists v2.8.0" in why
+
+
+# --- facts that are missing -------------------------------------------------------
+
+
+def test_an_invalid_file_is_red_and_accepts_nothing(pr):
+    pr.drop_color()
+    pr.entries(pr.repo, dict(ENTRY, reason=""))
+    reasons = red(pr.check())
+    assert any(COLOR in reason for reason in reasons)
+    assert any("could not check the acceptances" in reason for reason in reasons)
+
+
+@pytest.mark.parametrize("lost", ["repo/" + RELEASES, "base/" + RELEASES])
+def test_a_missing_release_list_is_red(pr, lost):
+    (pr.case / lost).unlink()
+    [reason] = red(pr.check())
+    assert "could not check the acceptances" in reason
+
+
+def test_a_base_without_the_file_has_no_entry(pr):
+    (pr.base / FILE).unlink()
+    pr.drop_color()
+    pr.entries(pr.repo, ENTRY)
+    assert red(pr.check()) == []
+
+
+def test_half_of_the_facts_is_refused(pr):
+    plan(pr.case)
+    proc = run("chart-pins", "check", "--plan", pr.case / "plan.json", "--facts",
+               pr.case / "facts", "--base", pr.base)
+    assert proc.returncode == 2 and "--pull-request" in proc.stderr
+
+
+# --- release-planner.py acceptances -------------------------------------------------
+
+
+def command(pr, *args):
+    return run("acceptances", "--repo", pr.repo, *args)
+
+
+def test_the_entries_are_listed(pr):
+    pr.entries(pr.repo, ENTRY)
+    proc = command(pr)
+    assert proc.returncode == 0, proc.stderr
+    for text in ("widgets 1.4.1", "v2.8.0", COLOR, "#300"):
+        assert text in proc.stdout
+
+
+@pytest.mark.parametrize("fields, message", [
+    ({"component": ""}, "component"), ({"version": "1.4"}, "1.4"),
+    ({"release": "v2.8.1"}, "v2.8.1"), ({"release": "2.8.0"}, "2.8.0"),
+    ({"release": "v2.8.0-rc.1"}, "v2.8.0-rc.1"),
+    ({"crdChanges": []}, "crdChanges"), ({"crdChanges": COLOR}, "crdChanges"),
+    ({"crdChanges": [{"crd": CRD}]}, "crdChanges"), ({"crdChanges": [" "]}, "crdChanges"),
+    ({"reason": " "}, "reason"), ({"reason": "WHY"}, "WHY"), ({"decidedBy": "WHO"}, "WHO"),
+    ({"decidedBy": None}, "decidedBy"), ({"expires": "2027-01-01"}, "expires"),
+])
+def test_an_entry_that_is_not_complete_fails_and_says_why(pr, fields, message):
+    entry = {key: value for key, value in dict(ENTRY, **fields).items() if value is not None}
+    pr.entries(pr.repo, entry)
+    proc = command(pr)
+    assert proc.returncode == 1 and proc.stdout == ""
+    assert "acceptances.yaml" in proc.stderr and message in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
+def test_two_entries_for_one_move_are_refused(pr):
+    pr.entries(pr.repo, ENTRY, dict(ENTRY, crdChanges=[NOTE]))
+    proc = command(pr)
+    assert proc.returncode == 1 and "widgets 1.4.1" in proc.stderr
+
+
+def test_the_notes_say_what_changes_and_why(pr):
+    pr.entries(pr.repo, ENTRY)
+    proc = command(pr, "--notes", "v2.8.0")
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.startswith("### ")
+    for text in ("widgets 1.4.1", COLOR, "nothing reads the color"):
+        assert text in proc.stdout
+    assert "#300" not in proc.stdout
+
+
+def test_the_notes_of_a_release_without_entries_are_empty(pr):
+    proc = command(pr, "--notes", "v2.8.0")
+    assert proc.returncode == 0 and proc.stdout == ""
+
+
+def test_the_notes_of_another_release_are_refused(pr):
+    pr.entries(pr.repo, ENTRY)
+    proc = command(pr, "--notes", "v2.9.0")
+    assert proc.returncode == 1 and proc.stdout == "" and "v2.8.0" in proc.stderr
+
+
+def test_the_acceptances_of_the_repository_are_valid():
+    assert os.path.exists(os.path.join(REPO, FILE))
+    proc = run("acceptances")
+    assert proc.returncode == 0, proc.stderr
+
+
+# --- the workflow -----------------------------------------------------------------
+
+
+def test_the_workflow_gives_the_check_its_facts():
+    with open(os.path.join(REPO, ".github/workflows/chart-pins.yaml"), encoding="utf-8") as fh:
+        steps = yaml.safe_load(fh)["jobs"]["chart-pins"]["steps"]
+    [step] = [step for step in steps if "chart-pins check" in step.get("run", "")]
+    assert step["env"] == {"NUMBER": "${{ github.event.pull_request.number }}"}
+    assert '--pull-request "$NUMBER"' in step["run"] and "--base " in step["run"]

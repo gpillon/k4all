@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The files where people record decisions for the watch: holds.yaml and
-acknowledgements.yaml. Each is one list of mappings, and every field of an
-entry is a required text."""
+"""The files where people record decisions: holds.yaml and
+acknowledgements.yaml for the watch, acceptances.yaml for `chart-pins`. Each is
+one list of mappings, and every field of an entry is a required text, or a
+required list of texts."""
 
 import os
 
@@ -10,9 +11,14 @@ class EntryError(Exception):
     """The file cannot be used at all: none of its entries counts."""
 
 
-def load_entries(path, fields, entry):
+def _is_text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def load_entries(path, fields, entry, lists=()):
     """[entry(fields of one, need)] of the file at ``path``, whose one key is
-    its name. need(condition, message) refuses the file. No file is no entry.
+    its name. ``lists``: the fields that are a list of texts.
+    need(condition, message) refuses the file. No file is no entry.
     EntryError."""
     import yaml
     filename = os.path.basename(path)
@@ -38,6 +44,11 @@ def load_entries(path, fields, entry):
         unknown = sorted(set(row) - set(fields))
         need(not unknown, "unknown field %s" % ", ".join(unknown))
         for field in fields:
-            need(isinstance(row.get(field), str) and row[field].strip(), "no %s" % field)
+            value = row.get(field)
+            if field in lists:
+                need(isinstance(value, list) and value and all(map(_is_text, value)),
+                     "%s is not a list of texts" % field)
+            else:
+                need(_is_text(value), "no %s" % field)
         return entry(row, need)
     return [load(number, row) for number, row in enumerate(rows, 1)]
