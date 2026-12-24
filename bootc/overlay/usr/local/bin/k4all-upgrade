@@ -7283,11 +7283,18 @@ def hop_stopped_line(host, state, booted=None):
     phase, hop = state.get("phase"), state.get("hop") or {}
     if phase not in ("REBOOT", "SYNC", "COMMIT"):
         return STOPPED_LINE
-    on_the_new = is_version(str(booted or "")) and hop.get("to") \
-        and same_target(booted, hop["to"])
-    if phase == "REBOOT" and same_boot(host, hop) and not on_the_new:
-        return (STOPPED_LINE + ": it REBOOTS the node into %s. It stops the "
-                "pods first and does not drain again" % hop.get("to"))
+    if phase == "REBOOT" and same_boot(host, hop):
+        # As Upgrader.reboot_did_not_happen decides it: `resume` reboots
+        # only a node that it can see on the release the hop leaves.
+        if not is_version(str(booted or "")):
+            return ("Stopped:   the upgrade is not running: no k4all-upgrade "
+                    "works on this hop. The release this node runs cannot "
+                    "be read (the line Release: above), so `sudo "
+                    "k4all-upgrade resume` cannot tell whether the reboot "
+                    "came: it ends in a HOLD with that error. Fix that first")
+        if hop.get("from") and same_target(booted, hop["from"]):
+            return (STOPPED_LINE + ": it REBOOTS the node into %s. It stops "
+                    "the pods first and does not drain again" % hop.get("to"))
     return ("Stopped:   no k4all-upgrade works on this hop now. The unit "
             "k4all-upgrade-resume goes on with it after the reboot: "
             "`sudo systemctl start k4all-upgrade-resume` starts it, or waits "

@@ -605,7 +605,9 @@ def test_the_request_and_abandoned_change_in_one_patch(managed, api_down):
     removal, = [p for p in host.patches if TARGET in p and p[TARGET] is None]
     assert removal[PHASE] == "ABANDONED"
     assert removal[MESSAGE].startswith(ABANDONED)
-    assert removal.get(DONE, None) is None and DONE not in host.annotations
+    # an upgrade-done left on the Node must not stand next to ABANDONED
+    assert DONE in removal and removal[DONE] is None
+    assert DONE not in host.annotations
 
 
 def test_the_operator_asks_again_after_an_abandon(managed):

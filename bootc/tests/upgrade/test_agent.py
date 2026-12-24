@@ -736,6 +736,7 @@ def test_the_target_never_goes_without_abandoned_on_the_node(node, api_down):
     removal, = [p for p in host.patches if TARGET in p and p[TARGET] is None]
     assert removal[PHASE] == "ABANDONED"
     assert "v2.4.0->v2.5.0 abandoned" in removal[MESSAGE]
+    assert DONE in removal and removal[DONE] is None
     for patch in host.patches[:host.patches.index(removal)]:
         assert patch.get(PHASE) != "ABANDONED" or TARGET not in patch
 
