@@ -23,8 +23,10 @@ group:
                     null when they never were, or when nothing was installed
   checks            [{node, name, result, text}]: node is control, worker1,
                     worker2 or cluster; result is PASS, WARN or FAIL. The hop
-                    has the cluster check "memory", and with workloads "ceph",
-                    "ceph-hop" (Ceph during the hop), "kubevirt" and "guest"
+                    has the cluster checks "memory", "drain-blocked" and
+                    "approval-wait" (one for each time), and with workloads
+                    "ceph", "ceph-hop" (Ceph during the hop), "kubevirt" and
+                    "guest"
 
   a hop only:
   start             the release the nodes were installed from

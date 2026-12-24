@@ -440,7 +440,13 @@ there is one hop, as without `both`.
    readiness report, with a trial eviction of every pod. A finding that blocks
    ends the test here, because the hop would never end;
 4. it sets `spec.targetRelease` and waits until the ClusterUpgrade has Succeeded.
-   A node that is in HOLD, or that waits 15 minutes for an approval, ends the test;
+   A node that is in HOLD, or that waits 15 minutes for an approval or a blocked
+   drain, ends the test. Each time a drain was blocked is a line `drain-blocked` in
+   the checks and in the report, with the reason and how long; a hop without one says
+   `none seen`. A look without an answer from the API server ends the line and says so,
+   and the 15 minutes start again. A short one is
+   normal: a budget lets the pods of a node go one by one. A wait for an approval is
+   a line `approval-wait`;
 5. it runs the node checks on every node: the release, the digest of the image,
    one boot per hop and no other (the check `boots`), and what a fresh install has to pass. Then the
    cluster: a second readiness report, every node Ready and not cordoned, and no
@@ -538,7 +544,7 @@ gh workflow run lab.yaml -f scenario=sync -f size=lab-3node -f version=v2.8.1 -f
 | `sync-status` (each node) | no sync in progress and no HOLD |
 | `sync-asked` | on the control plane, `k4all-upgrade run` started the sync: not the node's timer, not the operator |
 | `manifest`, `component`, `components` | the version and the `image` of every component in the cluster's manifest, and the version that the operator installed, are those of the cluster patch's manifest |
-| `avc` (each node) | no SELinux denial since the sync started that the allow-list does not have |
+| `avc` (each node) | no SELinux denial since the sync started that the allow-list does not have. A label that the policy does not know is a WARN, `selinux-label` |
 | `evidence` | every fact that the checks read was read |
 
 `cluster-sync`, `no-reboot`, `boots` and `manifest` are the checks of the VM test's sync job
