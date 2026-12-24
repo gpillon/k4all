@@ -703,12 +703,14 @@ def check_no_drain(rep, d, before, cluster, since):
             continue
         again = restarts(new[key]) - restarts(pod)
         same += not again
-        if again and not may:
-            problems.append("%s, which the cluster patch does not change: %s restarted %d times"
-                            % (name or "a pod of no known component", where, again))
+        if again and not owners and not may:
+            notes.append("%s restarted %d times, and is of no component that is known here" % (where, again))
+        elif again and not may:
+            problems.append("%s, which the cluster patch does not change: %s restarted %d times" % (name, where, again))
         elif again:
             replaced[name + " (restarted)"] = replaced.get(name + " (restarted)", 0) + 1
-    text = "no node was cordoned, no pod evicted; %d of %d pods are the same, with the same restarts; replaced: %s" % (
+    text = "the events show no cordon and no eviction; %d of %d pods are the same, with the same restarts; " \
+        "replaced: %s" % (
         same, len(old), ", ".join("%s %d" % row for row in sorted(replaced.items())) or "none")
     if notes and not problems:
         rep.warn("no-drain", "; ".join([text] + notes))

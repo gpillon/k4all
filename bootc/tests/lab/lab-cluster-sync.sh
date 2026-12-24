@@ -323,10 +323,14 @@ timer_ends() {
     verdict PASS sync-timer "k4all-upgrade.timer fired $((TIMER_FIRED - since)) s after the lab set mode auto; nobody started its unit"
 }
 
-ceph_warns() {
+# osd_is_down: not any warning. With an old one in Ceph's history (RECENT_CRASH,
+# BLUESTORE_SLOW_OP_ALERT) the operator lets a sync go.
+osd_is_down() {
     save cephcluster -n rook-ceph get cephcluster rook-ceph || { echo "the cluster does not answer"; return 10; }
-    jq -r '.status.ceph | if .health == "HEALTH_OK" then "Ceph is still HEALTH_OK" else "Ceph says \(.health)" end' "$FACTS/cephcluster.json"
-    jq -e '.status.ceph.health != "HEALTH_OK"' "$FACTS/cephcluster.json" >/dev/null || return 10
+    jq -r '.status.ceph | (.details // {} | keys) as $why | if any($why[]; . == "OSD_DOWN") then "Ceph says \(.health): an OSD is down"
+        elif .health == "HEALTH_OK" then "Ceph is still HEALTH_OK"
+        else "no OSD is down yet: \(.health) (\($why | join(", ")))" end' "$FACTS/cephcluster.json"
+    jq -e '.status.ceph.details // {} | has("OSD_DOWN")' "$FACTS/cephcluster.json" >/dev/null || return 10
 }
 
 # operator_found: the operator's check for PATCH has a blocker. It checks for a
@@ -362,7 +366,7 @@ hold_ends() {
     say "one OSD stops, on purpose (LAB_FAULT)"
     kc "-n rook-ceph scale deployment rook-ceph-osd-0 --replicas=0" >/dev/null \
         || { WHY="the OSD could not be stopped"; return 1; }
-    until_done "$HEALTH_TIMEOUT" ceph_warns || { WHY="$LAST, and nothing is there to hold a sync"; return 1; }
+    until_done "$HEALTH_TIMEOUT" osd_is_down || { WHY="$LAST, and nothing is there to hold a sync"; return 1; }
     if [ "$VIA" = operator ]; then
         kc "patch clusterupgrade k4all --type merge -p '{\"spec\": {\"targetRelease\": \"$PATCH\"}}'" >/dev/null \
             || { WHY="the API server refused targetRelease $PATCH"; return 1; }

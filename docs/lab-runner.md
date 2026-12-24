@@ -609,7 +609,7 @@ refused with `timer`, before a lab is used: the tool takes one only by its name.
 | `release`, `node` | every node still runs the image release |
 | `cluster-release` | the ReleaseManifest and `k4all-upgrade status` name the cluster patch |
 | `operator-release` | the ClusterUpgrade says `currentRelease` = the cluster patch and `nodeRelease` = the image release |
-| `no-drain` | since the sync started no node was cordoned and no pod evicted, by the events of the cluster; and every pod of a component that the cluster patch does not change is the same pod with the same restarts. It says how many were replaced, by component. A WARN: events older than an hour are gone; a pod of no component that is known was replaced |
+| `no-drain` | since the sync started no node was cordoned and no pod evicted, by the events of the cluster; and every pod of a component that the cluster patch does not change is the same pod with the same restarts. It says how many were replaced, by component. A WARN: events older than an hour are gone; a pod of no component that is known was replaced or restarted |
 | `images` | always a WARN: the images that no check compared, by name |
 | `cluster-sync` (control plane) | the tool's state: this sync is done and applied |
 | `sync-status` (each node) | no sync in progress and no HOLD |

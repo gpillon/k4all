@@ -43,7 +43,7 @@ def judged(tmp_path, *changes):
 # ---------------------------------------------------------------------------
 def test_what_was_replaced_is_counted_by_component(tmp_path):
     [said] = lines(judged(tmp_path), "no-drain")
-    assert said.startswith("PASS") and "no node was cordoned, no pod evicted" in said
+    assert said.startswith("PASS") and "the events show no cordon and no eviction" in said
     assert "3 of 4 pods are the same, with the same restarts; replaced: cert-manager 1" in said
 
 
@@ -83,6 +83,13 @@ def test_what_a_drain_would_leave_is_red(tmp_path, change, text):
 def test_what_is_no_drain_is_not_red(tmp_path, change):
     proc = judged(tmp_path, change)
     assert results(proc)["no-drain"] == "PASS", proc.stdout
+
+
+def test_a_restart_of_a_pod_that_nobody_knows_is_told_and_not_red(tmp_path):
+    # like the same pod replaced: nobody can say that the cluster patch does not change it
+    proc = judged(tmp_path, both(pod("odd", "example.org/odd:1", restarts=1), before=[pod("odd", "example.org/odd:1")]))
+    [said] = lines(proc, "no-drain")
+    assert said.startswith("WARN") and "x/odd restarted 1 times, and is of no component that is known here" in said
 
 
 def namespaces(**components):
