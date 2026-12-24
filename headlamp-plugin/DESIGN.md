@@ -267,7 +267,10 @@ operator that does not send the field is shown as before.
 - **Progress**: at the cluster step a box names the node that syncs and its
   state: Waiting with the reason (the `Blocked` condition, else
   `status.message`; once the node is asked, its own `upgrade-message`),
-  Syncing, On hold, or Refused (`TargetRejected`). A wait is not a failure.
+  Syncing, On hold, Refused (`TargetRejected`), or Stopped (the upgrade is
+  Failed with no HOLD, for example `Abandoned`: Retry asks again). A wait is
+  not a failure. The box says that the step starts by itself only when it
+  does: not while it waits for an answer, nor after a failed restore.
   The nodes table has no upgrade, drain or hop columns then. The step counts
   as one in the progress bar, not one per node.
 
@@ -1217,7 +1220,10 @@ that the operator creates (v0.4.0+).
   `currentRelease`), a cluster patch alone from `currentRelease`.
 - **Cluster step**: `clusterStep` reads the step from the first entry of
   `status.path` that is not Done. The node is the one with that
-  `upgrade-target`, else the bootstrap node; its phase, message and reason
+  `upgrade-target`, else the entry of `status.nodes` that is in work or
+  failed, or carries the wait or the findings, else the bootstrap node (a
+  control plane syncs where no node is bootstrap). A step of a Failed
+  upgrade is never a wait. The node's phase, message and reason
   come from `status.nodes`, else from the Node's annotations.
 - **What a hop changes**: Kubernetes, Fedora and CRI-O of each step against
   the previous one, starting from `status.currentReleaseInfo`.

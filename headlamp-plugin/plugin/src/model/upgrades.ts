@@ -529,21 +529,43 @@ export function activeClusterPatch(
 
 export interface ClusterStep {
   release: string;
-  /** The node that runs the sync: the one that was asked, else the bootstrap node. */
+  /** The node that runs the sync, when it is known: a control plane where no node is bootstrap. */
   node?: string;
   /**
-   * waiting: nothing changed yet, it starts by itself; syncing; held: the
-   * sync stopped (HOLD); rejected: the node refused the request.
+   * waiting: nothing changed yet; syncing; held: the sync stopped (HOLD);
+   * rejected: the node refused the request; stopped: the upgrade failed at
+   * the step with no HOLD, and only Retry goes on.
    */
-  state: 'waiting' | 'syncing' | 'held' | 'rejected';
+  state: 'waiting' | 'syncing' | 'held' | 'rejected' | 'stopped';
+  /**
+   * What a waiting step needs from the admin before it starts: an answer to
+   * a finding, or a fix that is put back. Without it the step starts by itself.
+   */
+  needs?: 'answer' | 'restore';
   /** Why it waits, or what the node says. */
   message?: string;
 }
 
 /**
+ * The entry of status.nodes for the node that syncs: the one in work or
+ * failed, else the one that carries the step's phase, wait or findings. Its
+ * role does not tell: a control plane syncs where no node is bootstrap.
+ */
+function syncEntry(cu: ClusterUpgradeObject): NodeUpgradeStatus | undefined {
+  const nodes = cu.status?.nodes ?? [];
+  return (
+    nodes.find(n => n.phase === 'Upgrading' || n.phase === 'Failed') ??
+    nodes.find(n => n.hostPhase === 'SYNC' || n.hostPhase === 'HOLD') ??
+    nodes.find(n => n.reason === 'WaitingForApproval' || !!n.blockers?.length) ??
+    nodes.find(n => n.role === 'bootstrap')
+  );
+}
+
+/**
  * The cluster step under way, from the node that syncs: upgrade-phase,
  * upgrade-message and upgrade-reason, as status.nodes has them, else from
- * the Node itself. Anything but SYNC and HOLD is a wait.
+ * the Node itself. Anything but SYNC and HOLD is a wait, unless the upgrade
+ * failed: k4all-operator never reports a wait as Failed.
  */
 export function clusterStep(cu: ClusterUpgradeObject, nodes: NodeLike[] = []): ClusterStep | null {
   const release = activeClusterPatch(cu);
@@ -555,19 +577,27 @@ export function clusterStep(cu: ClusterUpgradeObject, nodes: NodeLike[] = []): C
   const statusNodes = cu.status?.nodes ?? [];
   const name =
     asked?.metadata.name ??
-    statusNodes.find(n => n.role === 'bootstrap')?.name ??
+    syncEntry(cu)?.name ??
     nodes.find(n => annotations(n)[NODE_TYPE_ANNOTATION] === 'bootstrap')?.metadata.name;
   const st = statusNodes.find(n => n.name === name);
   const own = annotations(nodes.find(n => n.metadata.name === name));
   const phase = st?.hostPhase || own[NODE_UPGRADE_PHASE_ANNOTATION];
   const reason = st?.reason || own[NODE_UPGRADE_REASON_ANNOTATION];
   const said = st?.message || own[NODE_UPGRADE_MESSAGE_ANNOTATION] || undefined;
-  if (phase === 'HOLD') {
+  if (phase === 'HOLD' && reason !== 'Abandoned') {
     return {
       release,
       node: name,
       state: reason === 'TargetRejected' ? 'rejected' : 'held',
       message: said,
+    };
+  }
+  if (cu.status?.phase === 'Failed') {
+    return {
+      release,
+      node: name,
+      state: 'stopped',
+      message: st?.message || cu.status.message || said,
     };
   }
   if (phase === 'SYNC') {
@@ -576,12 +606,20 @@ export function clusterStep(cu: ClusterUpgradeObject, nodes: NodeLike[] = []): C
   const blocked = findUpgradeCondition(cu, CONDITION_BLOCKED);
   const operatorSays =
     (blocked?.status === 'True' ? blocked.message : undefined) || cu.status?.message || undefined;
+  const because = (r: string) =>
+    (blocked?.status === 'True' && blocked.reason === r) || statusNodes.some(n => n.reason === r);
+  const needs = because('RestoreFailed')
+    ? 'restore'
+    : because('WaitingForApproval')
+    ? 'answer'
+    : undefined;
   return {
     release,
     node: name,
     state: 'waiting',
     // Once asked, the node knows best why it does not start.
     message: asked ? said ?? operatorSays : operatorSays ?? said,
+    ...(needs ? { needs } : {}),
   };
 }
 
@@ -645,9 +683,12 @@ export function upgradeView(cu: ClusterUpgradeObject): UpgradeView {
         return make('stopping', 'warning', 'Stopping', true);
       }
       if (!spec.paused) {
-        return step?.state === 'waiting'
-          ? make('progressing', 'warning', 'Cluster patch waits')
-          : make('progressing', 'info', 'Upgrading', true);
+        if (step?.state === 'waiting') {
+          return step.needs === 'restore'
+            ? make('progressing', 'error', 'Needs attention')
+            : make('progressing', 'warning', 'Cluster patch waits');
+        }
+        return make('progressing', 'info', 'Upgrading', true);
       }
       // Paused with a node still mid-hop: it finishes first. Without one
       // (e.g. the graph cannot be read), nothing moves: paused.
@@ -1031,11 +1072,12 @@ export function nodeGuidance(node: NodeUpgradeStatus, spec: ClusterUpgradeSpec):
 
 /**
  * What to do about a cluster step that stopped: a held sync, a refused
- * request, and a fix of an earlier hop that could not be put back. A wait
- * needs nothing: it goes on by itself.
+ * request, a failed step, and a fix of an earlier hop that could not be put
+ * back. A wait needs nothing here: it goes on by itself, or its findings are
+ * listed with their answers.
  */
 export function clusterStepGuidance(cu: ClusterUpgradeObject, step: ClusterStep): Guidance[] {
-  const node = step.node ?? 'the bootstrap node';
+  const node = step.node ?? 'the node that syncs';
   const onNode = `on ${node}`;
   const quoted = step.message ? ` k4all-upgrade says: "${step.message}"` : '';
   const out: Guidance[] = [];
@@ -1068,6 +1110,27 @@ export function clusterStepGuidance(cu: ClusterUpgradeObject, step: ClusterStep)
       commands: [{ command: 'sudo k4all-upgrade plan', where: onNode }],
       retry: false,
     });
+  }
+  const own = (cu.status?.nodes ?? []).find(n => n.name === step.node);
+  if (step.state === 'stopped' && own?.reason === 'Abandoned') {
+    out.push({
+      node,
+      severity: 'error',
+      title: `The cluster patch ${step.release} was given up on ${node}`,
+      text:
+        `The request was removed from the node before the sync was done.${
+          own.message ? ` k4all-operator says: "${own.message}"` : ''
+        } ` +
+        'No node was drained or rebooted, and nothing is rolled back: some components may already be the new ones. ' +
+        'Retry asks for the cluster patch again.',
+      commands: [{ command: 'sudo k4all-upgrade status', where: onNode }],
+      retry: true,
+    });
+  } else if (step.state === 'stopped' && own && own.reason !== 'RestoreFailed') {
+    const g = nodeGuidance(own, cu.spec ?? {});
+    if (g) {
+      out.push(g);
+    }
   }
   for (const n of cu.status?.nodes ?? []) {
     const g = n.reason === 'RestoreFailed' ? nodeGuidance(n, cu.spec ?? {}) : null;
@@ -1198,7 +1261,7 @@ export function describeUpgradeChanges(
       to: after.targetRelease || 'none',
       severity: after.targetRelease && !clusterOnly ? 'danger' : 'warning',
       consequence: clusterOnly
-        ? "k4all-operator asks the bootstrap node to apply this release's manifest. The operator and the components update; no node drains or reboots."
+        ? "k4all-operator asks one control plane to apply this release's manifest. The operator and the components update; no node drains or reboots."
         : after.targetRelease
         ? `k4all-operator starts moving the nodes to this release, one node at a time. Every node reboots once per hop.${
             endsWithClusterPatch ? ' The cluster patch at the end reboots none.' : ''

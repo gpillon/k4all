@@ -287,9 +287,14 @@ export function useUpgradeFlow(cu: ClusterUpgradeObject | null): UpgradeFlow {
     setBusy('retry');
     try {
       await retryClusterUpgrade();
-      enqueueSnackbar(done ?? 'Retry requested: k4all-operator tries the failed nodes again.', {
-        variant: 'success',
-      });
+      const clusterPatch = latestCu.current && activeClusterPatch(latestCu.current);
+      enqueueSnackbar(
+        done ??
+          `Retry requested: k4all-operator tries ${
+            clusterPatch ? 'what failed' : 'the failed nodes'
+          } again.`,
+        { variant: 'success' }
+      );
       return true;
     } catch (err) {
       const classified = classifyError(err);
@@ -343,6 +348,16 @@ export function useUpgradeFlow(cu: ClusterUpgradeObject | null): UpgradeFlow {
     }
     const approval = toApproval(answer, { release }) as RemediationApproval;
     const what = `${remediationTitle(answer.remediation)} for ${refText(answer.target)}`;
+    const clusterPatch = latestCu.current && activeClusterPatch(latestCu.current);
+    if (clusterPatch) {
+      return write(
+        'approve',
+        () => addClusterUpgradeApproval(approval),
+        answer.decision === 'Accept'
+          ? `Accepted: the cluster patch ${clusterPatch} no longer waits for this (${what}).`
+          : `Approved: ${what}. k4all-operator applies it before the cluster patch.`
+      );
+    }
     return write(
       'approve',
       () => addClusterUpgradeApproval(approval),

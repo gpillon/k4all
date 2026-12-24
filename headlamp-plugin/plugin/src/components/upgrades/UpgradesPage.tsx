@@ -197,6 +197,18 @@ export const BLOCKED_TITLE: Record<string, string> = {
   CephNotHealthy: 'Ceph is not healthy: no node is drained',
 };
 
+/** What a Blocked condition says at the cluster step, where no node drains. */
+function clusterStepBlockedTitle(release: string, reason: string | undefined): string {
+  switch (reason) {
+    case 'RestoreFailed':
+      return BLOCKED_TITLE.RestoreFailed;
+    case 'WaitingForApproval':
+      return `The cluster patch ${release} waits for your answer`;
+    default:
+      return `The cluster patch ${release} waits`;
+  }
+}
+
 function StageBanner(props: {
   cu: ClusterUpgradeObject;
   view: UpgradeView;
@@ -215,7 +227,7 @@ function StageBanner(props: {
         >
           <AlertTitle>
             {view.clusterStep
-              ? `The cluster patch ${view.clusterStep} waits`
+              ? clusterStepBlockedTitle(view.clusterStep, blocked.reason)
               : BLOCKED_TITLE[blocked.reason ?? ''] ?? `Blocked: ${blocked.reason ?? 'waiting'}`}
           </AlertTitle>
           {blocked.message}
@@ -399,7 +411,7 @@ function HowPanel(props: {
           latest patch comes before the next minor. Each node reboots once per hop; the operator
           pauses component changes while a node is mid-hop.
           {props.clusterPatches &&
-            " A cluster patch changes only the cluster's components: the bootstrap node applies it, and no node is drained or rebooted."}
+            " A cluster patch changes only the cluster's components: one control plane applies it, and no node is drained or rebooted."}
         </Typography>
       </Stack>
     </Panel>

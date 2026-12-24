@@ -763,6 +763,46 @@ describe('cluster patches (operator v0.8.0)', () => {
     expect(screen.queryByText('cp-1 refused the hop')).toBeNull();
   });
 
+  it('says that a failed step stopped, with its reason and a Retry that asks again', () => {
+    const cu = clusterUpgradeAtClusterStep({
+      phase: 'Failed',
+      reason: 'Abandoned',
+      message: 'the request was removed',
+    });
+    cu.status!.phase = 'Failed';
+    panel(cu);
+    const box = screen.getByRole('region', { name: 'Cluster patch v2.8.1' });
+    expect(within(box).getByText('Stopped')).toBeTruthy();
+    expect(within(box).getByText('the request was removed')).toBeTruthy();
+    expect(screen.queryByText(/Nothing changed yet|starts by itself|^Waiting/)).toBeNull();
+    expect(screen.getByText('The cluster patch v2.8.1 was given up on cp-1')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Retry' }).length).toBeGreaterThan(0);
+  });
+
+  it('starts after the answer when it waits for one', () => {
+    panel(
+      clusterUpgradeAtClusterStep({
+        reason: 'WaitingForApproval',
+        blockers: [
+          {
+            severity: 'Disrupts',
+            kind: 'CephNoRedundancy',
+            object: {
+              group: 'ceph.rook.io',
+              kind: 'CephBlockPool',
+              namespace: 'rook-ceph',
+              name: 'rbd',
+            },
+          },
+        ],
+      })
+    );
+    const box = screen.getByRole('region', { name: 'Cluster patch v2.8.1' });
+    expect(within(box).getByText(/it starts after your answer/)).toBeTruthy();
+    expect(within(box).queryByText(/by itself/)).toBeNull();
+    expect(screen.getByRole('region', { name: 'What holds cp-1' })).toBeTruthy();
+  });
+
   it('says on Stop that there is no rollback', () => {
     panel(clusterUpgradeAtClusterStep({ hostPhase: 'SYNC' }));
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
@@ -787,6 +827,21 @@ describe('cluster patches (operator v0.8.0)', () => {
       screen.getByText(/The cluster runs v2.8.1, every node the image of v2.8.0/)
     ).toBeTruthy();
     expect(screen.queryByText(/Every node runs v2.8.1/)).toBeNull();
+  });
+
+  it('titles a fix that could not be put back as an error, and an answer as one', () => {
+    const blocked = (reason: string) => {
+      const cu = clusterUpgradeAtClusterStep();
+      cu.status!.conditions!.push({ type: 'Blocked', status: 'True', reason, message: 'why' });
+      return cu;
+    };
+    const { unmount } = page(blocked('RestoreFailed'));
+    expect(screen.getByText('Putting back a fix failed')).toBeTruthy();
+    expect(screen.queryByText(/The cluster patch v2.8.1 waits/)).toBeNull();
+    expect(screen.queryByText(/starts by itself/)).toBeNull();
+    unmount();
+    page(blocked('WaitingForApproval'));
+    expect(screen.getByText('The cluster patch v2.8.1 waits for your answer')).toBeTruthy();
   });
 
   it('titles a wait of the cluster patch in the banner', () => {

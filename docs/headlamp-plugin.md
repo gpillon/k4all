@@ -105,18 +105,21 @@ for a break.
 
 From v2.8.0 a release can be a **cluster patch**: it changes only the
 components of the cluster (k4all-operator, this addon and others) and has no
-new OS image. The list marks it "cluster patch, no reboot". The bootstrap node
-applies it; no node is drained or rebooted, and there is no rollback.
+new OS image. The list marks it "cluster patch, no reboot". One control
+plane applies it (the bootstrap node, where there is one); no node is drained or rebooted, and there is no rollback.
 
 - The path to a cluster patch can start with hops. The review says which
   releases reboot the nodes, and that the last step does not.
 - A cluster patch waits while a node is not Ready or another large change is
   in work. The page shows "Waiting" with the reason, and it starts by itself.
+  When it waits for an answer to a finding, the page lists the finding with
+  **Accept**, and it starts after the answer.
 - After it the cluster and its nodes run two releases, for example the cluster
   v2.8.1 and the nodes the image of v2.8.0. This is normal: the nodes are not
   behind.
 - If the sync fails it goes on hold. The page shows the commands to run on the
-  bootstrap node.
+  node that syncs. If the request was taken off the node before the sync was
+  done, the page shows "Stopped", and **Retry** asks for it again.
 
 ### Draining
 

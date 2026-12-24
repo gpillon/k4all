@@ -18,6 +18,7 @@ import {
 } from '../../api/k4allApi';
 import {
   clusterUpgrade,
+  clusterUpgradeAtClusterStep,
   clusterUpgradeBlocked,
   clusterUpgradeInProgress,
   clusterUpgradeWithReadiness,
@@ -228,6 +229,34 @@ describe('useUpgradeFlow', () => {
     expect(snackbar).toHaveBeenLastCalledWith(expect.stringMatching(/^Approved: /), {
       variant: 'success',
     });
+  });
+
+  it('an answer at the cluster step speaks of the cluster patch, not of a drain', async () => {
+    const hook = renderHook(() => useUpgradeFlow(clusterUpgradeAtClusterStep()));
+    const target = {
+      group: 'ceph.rook.io',
+      kind: 'CephBlockPool',
+      namespace: 'rook-ceph',
+      name: 'rbd',
+    };
+    await act(async () => {
+      await hook.result.current.approve({
+        remediation: 'acknowledge',
+        target,
+        decision: 'Accept',
+        node: 'cp-1',
+      });
+    });
+    expect(vi.mocked(addClusterUpgradeApproval)).toHaveBeenLastCalledWith({
+      remediation: 'acknowledge',
+      target,
+      decision: 'Accept',
+      node: 'cp-1',
+      release: 'v2.8.1',
+    });
+    const said = snackbar.mock.calls[snackbar.mock.calls.length - 1][0];
+    expect(said).toMatch(/^Accepted: the cluster patch v2.8.1 no longer waits for this/);
+    expect(said).not.toMatch(/drain/);
   });
 
   it('another fix instead of a failed one: for the target release, with the failed fix and node', async () => {

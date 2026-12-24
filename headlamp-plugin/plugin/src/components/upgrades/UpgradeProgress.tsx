@@ -198,7 +198,27 @@ const STEP_STATE: Record<ClusterStep['state'], { label: string; tone: Tone; busy
   syncing: { label: 'Syncing', tone: 'info', busy: true },
   held: { label: 'On hold', tone: 'warning' },
   rejected: { label: 'Refused', tone: 'warning' },
+  stopped: { label: 'Stopped', tone: 'error' },
 };
+
+/** Whether the step changed something, and what it starts after. */
+function stepOutlook(step: ClusterStep, paused?: boolean): string {
+  if (step.state === 'stopped') {
+    return 'What it already changed stays. ';
+  }
+  if (step.state !== 'waiting') {
+    return '';
+  }
+  if (step.needs === 'restore') {
+    return 'Nothing changed yet; it does not start until the failed fix is put back. ';
+  }
+  if (step.needs === 'answer') {
+    return `Nothing changed yet; it starts after your answer${paused ? ' and Resume' : ''}. `;
+  }
+  return paused
+    ? 'Nothing changed yet; it starts after you resume. '
+    : 'Nothing changed yet; it starts by itself. ';
+}
 
 /** The cluster step: the sync on one node, or why it waits. Nothing per node. */
 export function ClusterStepBox(props: { step: ClusterStep; paused?: boolean }) {
@@ -214,7 +234,11 @@ export function ClusterStepBox(props: { step: ClusterStep; paused?: boolean }) {
         <Typography sx={{ fontWeight: 600 }}>
           Cluster patch <Mono>{step.release}</Mono>
         </Typography>
-        <TonePill tone={state.tone} busy={state.busy} label={state.label} />
+        <TonePill
+          tone={step.needs === 'restore' ? 'error' : state.tone}
+          busy={state.busy}
+          label={state.label}
+        />
         {step.node && (
           <Typography variant="body2" color="text.secondary">
             on <Mono>{step.node}</Mono>
@@ -229,14 +253,10 @@ export function ClusterStepBox(props: { step: ClusterStep; paused?: boolean }) {
           : step.state === 'syncing'
           ? step.message ||
             'Applying the release manifest to the cluster and waiting for the components.'
-          : step.message}
+          : step.message || (step.state === 'stopped' ? 'It stopped before it was done.' : '')}
       </Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-        {step.state !== 'waiting'
-          ? ''
-          : props.paused
-          ? 'Nothing changed yet; it starts after you resume. '
-          : 'Nothing changed yet; it starts by itself. '}
+        {stepOutlook(step, props.paused)}
         No node is drained or rebooted for it.
       </Typography>
     </Box>

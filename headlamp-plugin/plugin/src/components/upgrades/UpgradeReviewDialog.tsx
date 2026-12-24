@@ -189,9 +189,9 @@ function ClusterPatchSection() {
     <Section icon="mdi:package-variant-closed" title="What happens">
       <Stack spacing={0.75}>
         <Typography variant="body2">
-          The bootstrap node applies the manifest of this release: k4all-operator first, then the
-          other components. It starts when every node is Ready and no other large change is in work,
-          and waits until then.
+          One control plane (the bootstrap node, where there is one) applies the manifest of this
+          release: k4all-operator first, then the other components. It starts when every node is
+          Ready and no other large change is in work, and waits until then.
         </Typography>
         <Typography variant="body2" color="text.secondary">
           The pods of the components that change restart, so this page can go away for a moment.

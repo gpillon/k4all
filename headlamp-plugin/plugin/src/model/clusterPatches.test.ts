@@ -18,7 +18,7 @@ import {
   node,
 } from './fixtures';
 import { findingAdvice, readinessView } from './readiness';
-import { ClusterUpgradeObject, Finding, ReadinessReport } from './types';
+import { ClusterUpgradeObject, Finding, NodeUpgradeStatus, ReadinessReport } from './types';
 import {
   activeClusterPatch,
   clusterStep,
@@ -222,6 +222,66 @@ describe('clusterStep', () => {
     const [g] = clusterStepGuidance(cu, clusterStep(cu)!);
     expect(g).toMatchObject({ node: 'w-1', retry: true });
     expect(g.text).toMatch(/the cluster patch does not start/);
+  });
+
+  it('is stopped, not a wait, when the upgrade failed with no hold', () => {
+    const abandoned = {
+      phase: 'Failed',
+      reason: 'Abandoned',
+      message: 'the request was removed',
+    } as const;
+    for (const hostPhase of [undefined, 'SYNC', 'HOLD']) {
+      const cu = clusterUpgradeAtClusterStep({ ...abandoned, hostPhase }, 'cp-1: Abandoned');
+      cu.status!.phase = 'Failed';
+      const step = clusterStep(cu)!;
+      expect(step).toEqual({
+        release: 'v2.8.1',
+        node: 'cp-1',
+        state: 'stopped',
+        message: 'the request was removed',
+      });
+      const guidance = clusterStepGuidance(cu, step);
+      expect(guidance).toHaveLength(1);
+      expect(guidance[0]).toMatchObject({ node: 'cp-1', severity: 'error', retry: true });
+      expect(guidance[0].text).toMatch(/some components may already be the new ones/);
+      expect(guidance[0].text).not.toMatch(/drains the node again/);
+      expect(upgradeView(cu).stage).toBe('failed');
+    }
+    // a reason with no text of its own keeps the node's guidance
+    const other = clusterUpgradeAtClusterStep({ phase: 'Failed', message: 'it broke' });
+    other.status!.phase = 'Failed';
+    expect(clusterStepGuidance(other, clusterStep(other)!)[0].title).toBe('cp-1 failed');
+  });
+
+  it('finds the node that syncs by its entry, with no node of role bootstrap', () => {
+    const at = (sync: Partial<NodeUpgradeStatus>) => {
+      const cu = clusterUpgradeAtClusterStep();
+      cu.status!.nodes = cu.status!.nodes!.map(n => ({
+        ...n,
+        role: n.role === 'bootstrap' ? 'control' : n.role,
+        ...(n.name === 'cp-2' ? sync : {}),
+      }));
+      return cu;
+    };
+    const syncing = at({ phase: 'Upgrading', hostPhase: 'SYNC' });
+    expect(clusterStep(syncing)).toMatchObject({ node: 'cp-2', state: 'syncing' });
+    expect(upgradeView(syncing)).toMatchObject({ label: 'Upgrading', busy: true });
+    expect(clusterStep(at({ phase: 'Failed', hostPhase: 'HOLD' }))).toMatchObject({
+      node: 'cp-2',
+      state: 'held',
+    });
+    expect(clusterStep(at({ blockers: [cephNotHealthyFinding()] }))!.node).toBe('cp-2');
+    expect(clusterStep(at({}))!.node).toBeUndefined();
+  });
+
+  it('says what it needs before it starts', () => {
+    const answer = clusterUpgradeAtClusterStep({ reason: 'WaitingForApproval' });
+    expect(clusterStep(answer)).toMatchObject({ state: 'waiting', needs: 'answer' });
+    expect(upgradeView(answer).label).toBe('Cluster patch waits');
+    const restore = clusterUpgradeAtClusterStep();
+    restore.status!.nodes![2].reason = 'RestoreFailed';
+    expect(clusterStep(restore)).toMatchObject({ node: 'cp-1', needs: 'restore' });
+    expect(upgradeView(restore)).toMatchObject({ tone: 'error', label: 'Needs attention' });
   });
 
   it('counts as one step: nodes that hopped are not done with it', () => {
