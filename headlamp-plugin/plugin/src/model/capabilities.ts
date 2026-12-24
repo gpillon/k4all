@@ -104,6 +104,14 @@ export const CAPABILITY_SINCE = {
    * they come.
    */
   nodeNetwork: 'v0.7.5',
+  /**
+   * Cluster patches (k4all v2.8.0, gpillon/k4all#300): releases that change
+   * the cluster's components with no new OS image. ClusterUpgrade
+   * status.nodeRelease, clusterPatch on a release and on a hop, and
+   * status.currentRelease as the cluster's release. The page reads the
+   * fields themselves; the gate is for what it says before there is one.
+   */
+  clusterPatches: 'v0.8.0',
 } as const;
 
 export type CapabilityId = keyof typeof CAPABILITY_SINCE;
@@ -126,6 +134,7 @@ export const CAPABILITY_RELEASE: Partial<Record<CapabilityId, string>> = {
   cloister: 'v2.7.6',
   galleria: 'v2.7.6',
   nodeNetwork: 'v2.7.7',
+  clusterPatches: 'v2.8.0',
 };
 
 export type Capabilities = Record<CapabilityId, boolean> & {

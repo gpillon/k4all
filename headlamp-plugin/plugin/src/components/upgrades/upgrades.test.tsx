@@ -11,21 +11,33 @@ import { MemoryRouter } from 'react-router-dom';
 import { vi } from 'vitest';
 import { K4allData } from '../../api/hooks';
 import {
+  cephNotHealthyFinding,
   clusterConfigNginx,
   clusterUpgrade,
+  clusterUpgradeAtClusterStep,
   clusterUpgradeInProgress,
+  clusterUpgradeOnClusterPatch,
   clusterUpgradeStopping,
+  clusterUpgradeToClusterPatch,
+  cnpgFinding,
   node,
   releaseManifest,
   releaseManifestNginx,
+  releaseManifestV272,
 } from '../../model/fixtures';
 import { ClusterUpgradeObject, NodeLike } from '../../model/types';
-import { describeUpgradeChanges, desiredSpec, intentOps, upgradeView } from '../../model/upgrades';
+import {
+  describeUpgradeChanges,
+  desiredSpec,
+  intentOps,
+  releasePlan,
+  upgradeView,
+} from '../../model/upgrades';
 import { ReleaseList } from './ReleaseList';
 import { UpgradeNodesTable, UpgradeProgressPanel } from './UpgradeProgress';
 import { UpgradeReviewDialog } from './UpgradeReviewDialog';
 import { UpgradeSummary } from './UpgradesCard';
-import { ClusterUpgradeUnavailable } from './UpgradesPage';
+import { ClusterUpgradeUnavailable, UpgradesContent } from './UpgradesPage';
 import { ReviewIntent, UpgradeFlow } from './useUpgradeFlow';
 
 vi.mock('@iconify/react', () => ({ Icon: () => null }));
@@ -34,6 +46,10 @@ vi.mock('@kinvolk/headlamp-plugin/lib/CommonComponents', () => ({
 }));
 vi.mock('@kinvolk/headlamp-plugin/lib', () => ({
   Router: { createRouteURL: (name: string) => `/c/main/${name}` },
+  Utils: { timeAgo: () => '5m' },
+}));
+vi.mock('../../api/clusterObjects', () => ({
+  useHeadlampNode: () => ({ node: undefined, denied: false }),
 }));
 // The data hooks and API need Headlamp's runtime; these tests pass data in directly.
 vi.mock('../../api/hooks', () => ({
@@ -98,7 +114,11 @@ function reviewPhase(cu: ClusterUpgradeObject, intent: ReviewIntent): UpgradeFlo
       desired,
       ops: intentOps(cu, intent),
       result: { ...cu, spec: desired },
-      items: describeUpgradeChanges(cu.spec ?? {}, desired),
+      items: describeUpgradeChanges(
+        cu.spec ?? {},
+        desired,
+        intent.kind === 'start' ? releasePlan(cu, intent.target) : undefined
+      ),
     },
   };
 }
@@ -597,5 +617,265 @@ describe('UpgradeSummary (Overview card)', () => {
     );
     expect(screen.getByText(/v2.4.1 → v2.6.0 · hop 2 of 3 · 1 of 3 nodes done/)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Follow the upgrade' })).toBeTruthy();
+  });
+});
+
+describe('cluster patches (operator v0.8.0)', () => {
+  const now = Date.parse('2026-11-17T10:06:00Z');
+  const CHIP = 'cluster patch, no reboot';
+
+  function page(cu: ClusterUpgradeObject, operator = 'v0.8.0-rc.1') {
+    const rm = releaseManifestV272();
+    rm.status!.components!['k4all-operator'].installedVersion = operator;
+    const data = { cc: null, rm, nodeConfigs: [], nodes: nodes() } as unknown as K4allData;
+    return render(
+      <MemoryRouter>
+        <UpgradesContent
+          cu={cu}
+          data={data}
+          flow={flowStub({ kind: 'idle' })}
+          canPatch
+          checking={false}
+          now={now}
+        />
+      </MemoryRouter>
+    );
+  }
+
+  function panel(cu: ClusterUpgradeObject, k8s = nodes()) {
+    return render(
+      <UpgradeProgressPanel
+        cu={cu}
+        view={upgradeView(cu)}
+        nodes={k8s}
+        flow={flowStub({ kind: 'idle' })}
+        canPatch
+        now={now}
+        readiness
+      />
+    );
+  }
+
+  it('marks a cluster patch in the list, and a node patch as before', () => {
+    const cu = clusterUpgradeOnClusterPatch();
+    render(<ReleaseList cu={cu} view={upgradeView(cu)} canPatch onChoose={vi.fn()} />);
+    expect(screen.getAllByText(CHIP)).toHaveLength(1);
+    expect(screen.getAllByText('patch')).toHaveLength(1);
+    expect(
+      screen.getByText("Only the cluster's components change: no node drains or reboots.")
+    ).toBeTruthy();
+    expect(screen.getByText('One hop: every node reboots once.')).toBeTruthy();
+  });
+
+  it('says in the list which part of a longer path reboots nodes', () => {
+    const cu = clusterUpgradeToClusterPatch();
+    render(<ReleaseList cu={cu} view={upgradeView(cu)} canPatch onChoose={vi.fn()} />);
+    expect(
+      screen.getByText(/2 steps: v2.8.0 → v2.8.1\. .*the last step is a cluster patch/)
+    ).toBeTruthy();
+  });
+
+  it('reviews a cluster patch alone without order, drain or node findings', () => {
+    const cu = clusterUpgradeOnClusterPatch();
+    const report = {
+      release: 'v2.8.3',
+      hops: 1,
+      cluster: [cephNotHealthyFinding()],
+      nodes: [{ name: 'cp-1', findings: [cnpgFinding()] }],
+    };
+    const flow = flowStub(reviewPhase(cu, { kind: 'start', target: 'v2.8.2' }));
+    render(
+      <UpgradeReviewDialog flow={flow} nodes={nodes()} nodeConfigs={[]} readiness report={report} />
+    );
+    expect(screen.getAllByText(CHIP).length).toBeGreaterThan(0);
+    expect(screen.getByText(/the cluster patch waits until it is/)).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Readiness of cp-1' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Approve all safe fixes' })).toBeNull();
+    expect(screen.queryByText('Node order')).toBeNull();
+    expect(screen.queryByText('Drain')).toBeNull();
+    expect(screen.queryByText('Reboots and downtime')).toBeNull();
+    expect(screen.queryByLabelText('Drain timeout in minutes')).toBeNull();
+    expect(screen.queryByText(/[Ee]very node reboots/)).toBeNull();
+    const start = screen.getByRole('button', { name: 'Start upgrade' }) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox', { name: /no rollback/ }));
+    fireEvent.click(start);
+    expect(flow.apply).toHaveBeenCalled();
+  });
+
+  it('reviews hops and a cluster patch: which reboot, and that the last does not', () => {
+    const cu = clusterUpgradeToClusterPatch();
+    const flow = flowStub(reviewPhase(cu, { kind: 'start', target: 'v2.8.1' }));
+    render(<UpgradeReviewDialog flow={flow} nodes={nodes()} nodeConfigs={[]} />);
+    expect(screen.getByText('in 1 hop and a cluster patch')).toBeTruthy();
+    expect(
+      screen.getByText(/The nodes reboot for v2.8.0\. The last step, v2.8.1, .*no reboot/)
+    ).toBeTruthy();
+    const steps = within(screen.getByRole('list', { name: 'Planned hops' })).getAllByRole(
+      'listitem'
+    );
+    expect(steps[0].textContent).toContain('3 reboots, one node at a time');
+    expect(steps[1].textContent).toContain('no node drains or reboots');
+    expect(screen.getByText('3 reboots')).toBeTruthy(); // of one hop, not two
+    expect(screen.getByText('Node order')).toBeTruthy();
+  });
+
+  it('shows a wait as a wait, with its reason and no state per node', () => {
+    panel(clusterUpgradeAtClusterStep({}, 'a CNI switch is in work (node w-1)'));
+    const box = screen.getByRole('region', { name: 'Cluster patch v2.8.1' });
+    expect(within(box).getByText('Waiting')).toBeTruthy();
+    expect(within(box).getByText('Waiting: a CNI switch is in work (node w-1)')).toBeTruthy();
+    expect(screen.getAllByText(/a CNI switch is in work/)).toHaveLength(1);
+    const heads = within(screen.getByRole('table', { name: 'Upgrade nodes' }))
+      .getAllByRole('columnheader')
+      .map(h => h.textContent);
+    expect(heads).toEqual(['#', 'Node', 'Role', 'Release', 'Node status']);
+    expect(screen.queryByText(/nodes done in this hop/)).toBeNull();
+    expect(screen.getByText('step 2 of 2: v2.8.1')).toBeTruthy();
+  });
+
+  it("shows the sync from the node's own annotations", () => {
+    const k8s = nodes();
+    k8s[0].metadata.annotations = {
+      ...k8s[0].metadata.annotations,
+      'k4all.magesgate.com/upgrade-target': 'v2.8.1',
+      'k4all.magesgate.com/upgrade-phase': 'SYNC',
+      'k4all.magesgate.com/upgrade-message': 'waiting for headlamp',
+    };
+    panel(clusterUpgradeAtClusterStep(), k8s);
+    const box = screen.getByRole('region', { name: 'Cluster patch v2.8.1' });
+    expect(within(box).getByText('Syncing')).toBeTruthy();
+    expect(within(box).getByText('waiting for headlamp')).toBeTruthy();
+    expect(within(box).getByText('cp-1')).toBeTruthy();
+  });
+
+  it('guides through a held sync and a refused request, once each', () => {
+    const { unmount } = panel(
+      clusterUpgradeAtClusterStep({ phase: 'Failed', hostPhase: 'HOLD', reason: 'HostHold' })
+    );
+    expect(screen.getByText('The sync of v2.8.1 is on hold')).toBeTruthy();
+    expect(screen.queryByText('cp-1 is on hold')).toBeNull();
+    unmount();
+    panel(
+      clusterUpgradeAtClusterStep({ phase: 'Failed', hostPhase: 'HOLD', reason: 'TargetRejected' })
+    );
+    expect(screen.getByText('cp-1 refused the cluster patch v2.8.1')).toBeTruthy();
+    expect(screen.queryByText('cp-1 refused the hop')).toBeNull();
+  });
+
+  it('says that a failed step stopped, with its reason and a Retry that asks again', () => {
+    const cu = clusterUpgradeAtClusterStep({
+      phase: 'Failed',
+      reason: 'Abandoned',
+      message: 'the request was removed',
+    });
+    cu.status!.phase = 'Failed';
+    panel(cu);
+    const box = screen.getByRole('region', { name: 'Cluster patch v2.8.1' });
+    expect(within(box).getByText('Stopped')).toBeTruthy();
+    expect(within(box).getByText('the request was removed')).toBeTruthy();
+    expect(screen.queryByText(/Nothing changed yet|starts by itself|^Waiting/)).toBeNull();
+    expect(screen.getByText('The cluster patch v2.8.1 was given up on cp-1')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Retry' }).length).toBeGreaterThan(0);
+  });
+
+  it('starts after the answer when it waits for one', () => {
+    panel(
+      clusterUpgradeAtClusterStep({
+        reason: 'WaitingForApproval',
+        blockers: [
+          {
+            severity: 'Disrupts',
+            kind: 'CephNoRedundancy',
+            object: {
+              group: 'ceph.rook.io',
+              kind: 'CephBlockPool',
+              namespace: 'rook-ceph',
+              name: 'rbd',
+            },
+          },
+        ],
+      })
+    );
+    const box = screen.getByRole('region', { name: 'Cluster patch v2.8.1' });
+    expect(within(box).getByText(/it starts after your answer/)).toBeTruthy();
+    expect(within(box).queryByText(/by itself/)).toBeNull();
+    expect(screen.getByRole('region', { name: 'What holds cp-1' })).toBeTruthy();
+  });
+
+  it('says on Stop that there is no rollback', () => {
+    panel(clusterUpgradeAtClusterStep({ hostPhase: 'SYNC' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(screen.getByText(/what v2.8.1 has already changed stays/)).toBeTruthy();
+    expect(screen.queryByText(/two releases side by side/)).toBeNull();
+  });
+
+  it("shows the cluster's release next to the nodes', and nothing as behind", () => {
+    page(clusterUpgradeOnClusterPatch());
+    expect(screen.getByText('k4all v2.8.1')).toBeTruthy();
+    expect(screen.getByText('nodes: image of v2.8.0')).toBeTruthy();
+    expect(screen.getByText(/keep the image of v2.8.0 and are not behind/)).toBeTruthy();
+    expect(screen.getByText(/A cluster patch changes only/)).toBeTruthy();
+  });
+
+  it('says what runs where once the cluster patch is done', () => {
+    const cu = clusterUpgradeOnClusterPatch();
+    cu.spec = { targetRelease: 'v2.8.1' };
+    cu.status!.phase = 'Succeeded';
+    page(cu);
+    expect(
+      screen.getByText(/The cluster runs v2.8.1, every node the image of v2.8.0/)
+    ).toBeTruthy();
+    expect(screen.queryByText(/Every node runs v2.8.1/)).toBeNull();
+  });
+
+  it('titles a fix that could not be put back as an error, and an answer as one', () => {
+    const blocked = (reason: string) => {
+      const cu = clusterUpgradeAtClusterStep();
+      cu.status!.conditions!.push({ type: 'Blocked', status: 'True', reason, message: 'why' });
+      return cu;
+    };
+    const { unmount } = page(blocked('RestoreFailed'));
+    expect(screen.getByText('Putting back a fix failed')).toBeTruthy();
+    expect(screen.queryByText(/The cluster patch v2.8.1 waits/)).toBeNull();
+    expect(screen.queryByText(/starts by itself/)).toBeNull();
+    unmount();
+    page(blocked('WaitingForApproval'));
+    expect(screen.getByText('The cluster patch v2.8.1 waits for your answer')).toBeTruthy();
+  });
+
+  it('titles a wait of the cluster patch in the banner', () => {
+    const cu = clusterUpgradeAtClusterStep();
+    cu.status!.conditions!.push({
+      type: 'Blocked',
+      status: 'True',
+      reason: 'CephNotHealthy',
+      message: 'HEALTH_WARN',
+    });
+    page(cu);
+    expect(screen.getByText('The cluster patch v2.8.1 waits')).toBeTruthy();
+    expect(screen.queryByText(/Ceph is not healthy: no node is drained/)).toBeNull();
+  });
+
+  it('is as before with an operator that does not send the fields (v0.7.5)', () => {
+    const { unmount } = page(clusterUpgrade(), 'v0.7.5');
+    expect(screen.getByText('k4all v2.4.0')).toBeTruthy();
+    expect(screen.queryByText(/nodes: image of/)).toBeNull();
+    expect(screen.queryByText(/cluster patch/i)).toBeNull();
+    unmount();
+    page(clusterUpgradeInProgress(), 'v0.7.5');
+    expect(screen.getByText('hop 2 of 3: v2.5.0')).toBeTruthy();
+    expect(screen.getByText('44% of the node hops')).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Latest hop' })).toBeTruthy();
+    expect(screen.queryByText(/cluster patch/i)).toBeNull();
+  });
+
+  it('tells the Overview what the cluster and the nodes run', () => {
+    render(
+      <MemoryRouter>
+        <UpgradeSummary cu={clusterUpgradeOnClusterPatch()} />
+      </MemoryRouter>
+    );
+    expect(screen.getByText(/runs k4all v2.8.1 on nodes with the image of v2.8.0/)).toBeTruthy();
   });
 });

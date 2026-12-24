@@ -1070,3 +1070,24 @@ describe('a fix that waits while something else holds its node', () => {
     expect(waitingFixes(cu, 'cp-2')).toEqual([]);
   });
 });
+
+describe('the Capacity finding (gpillon/k4all#226)', () => {
+  const capacity = (kind: string, name: string): Finding => ({
+    severity: 'Disrupts',
+    kind: 'Capacity',
+    object: { kind, name, ...(kind === 'VirtualMachine' ? { namespace: 'lab' } : {}) },
+  });
+
+  it('says a preempted VM stays down until room frees on its own node', () => {
+    const text = findingAdvice(capacity('VirtualMachine', 'gpu-01'), 'cp-1').advice!;
+    expect(text).toMatch(/stays down until room frees on its own node/);
+    expect(text).toMatch(/free the room by hand/);
+    expect(text).not.toMatch(/Pending until the node is back/);
+  });
+
+  it('keeps the text about the room on the other nodes for the node', () => {
+    const text = findingAdvice(capacity('Node', 'w-1'), 'cp-1').advice!;
+    expect(text).toMatch(/some pods stay Pending until the node is back/);
+    expect(text).toMatch(/preempted on another node stays Pending longer/);
+  });
+});

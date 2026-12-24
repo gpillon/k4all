@@ -246,6 +246,34 @@ every 5) and no hop is running.
 - **Nodes** panel when no upgrade runs: the same table, with each node's
   release.
 
+**Cluster patches** (k4all v2.8.0, operator v0.8.0, gpillon/k4all#300): a
+release that changes the cluster's components and has no OS image. The
+operator marks it with `clusterPatch: true` (its `kind` stays `patch`). An
+operator that does not send the field is shown as before.
+
+- **List**: the chip "cluster patch, no reboot" in place of "patch", and
+  what the path does: nothing to the nodes, or "2 steps: … the last step is a
+  cluster patch and reboots none".
+- **Review**: when the path ends with a cluster patch, the dialog says which
+  releases reboot the nodes and that the last step does not; the reboots
+  count the hops only. For a cluster patch alone there is no node order, no
+  drain and no reboot section. Of the readiness report only the findings
+  about the whole cluster are shown, with a wording for a sync, and no answer
+  is written for a node's findings. The acknowledgement is about the
+  components and that there is no rollback.
+- **Two releases**: `currentRelease` is the cluster's, `nodeRelease` the
+  nodes'. When they differ the header has a second chip, "nodes: image of
+  v2.8.0", and the Nodes panel says that the nodes are not behind.
+- **Progress**: at the cluster step a box names the node that syncs and its
+  state: Waiting with the reason (the `Blocked` condition, else
+  `status.message`; once the node is asked, its own `upgrade-message`),
+  Syncing, On hold, Refused (`TargetRejected`), or Stopped (the upgrade is
+  Failed with no HOLD, for example `Abandoned`: Retry asks again). A wait is
+  not a failure. The box says that the step starts by itself only when it
+  does: not while it waits for an answer, nor after a failed restore.
+  The nodes table has no upgrade, drain or hop columns then. The step counts
+  as one in the progress bar, not one per node.
+
 ### 3.3 Settings
 
 Tabs with a badge counting pending changes per tab; an unsaved-changes bar
@@ -1148,6 +1176,7 @@ release's spec version) in one table, `src/model/capabilities.ts`:
 | `nfs` | v0.7.0 (k4all v2.7.2) | NFS storage, the NFS servers and Probe now, the default StorageClass on the Storage page (3.10); NFS in the Overview |
 | `upgradeReadiness` | v0.7.0 (k4all v2.7.2) | the readiness report, live blockers, records, Check again, approvals, Put back now, `confirmDisruptions`, Settings → Upgrades, the rollout's blockers and approvals (3.11) |
 | `nodeNetwork` | v0.7.5 (k4all v2.7.7) | words why the Network page cannot manage bridges and networks; the page itself is gated on the kinds being served (3.12) |
+| `clusterPatches` | v0.8.0 (k4all v2.8.0) | the sentence on cluster patches in "How upgrades run"; everything else about them follows the fields of the ClusterUpgrade (3.2) |
 | `virtUninstallGuard` | v0.5.7 (k4all v2.6.6) | turning Virtualization off is reviewed as "uninstalls once nothing runs on them" (the operator keeps KubeVirt and kubevirt-manager while VMs exist, CDI while DataVolumes or PVCs made by CDI exist); older operators are reviewed as deleting KubeVirt and CDI from under running VMs |
 
 An unknown or unparsable version has no optional capability.
@@ -1197,7 +1226,7 @@ that the operator creates (v0.4.0+).
 | Pre-approve, Apply fix, Accept (v0.7.0) | `spec.approvals[]` (`remediation`, `target`, `node`, `decision`, `release`) | write (start review; one append at once) | operator applies or goes on, for that release only |
 | Check again (v0.7.0) | annotation `k4all.magesgate.com/check-readiness` (timestamp) | write (merge patch) | operator checks every node with dry runs and removes it |
 | Put back now (v0.7.0) | annotation `k4all.magesgate.com/restore` (record id) | write (merge patch) | operator restores the record now and removes it |
-| (status) | `phase`, `message`, `currentRelease`, `currentReleaseInfo`, `currentHop`, `path[]` (with `startedAt`/`completedAt`), `availableReleases[]` (with `minFrom`, `crio`, `path`), `nodes[]` (with `reason`, `hostPhase`, `startedAt`/`completedAt`, from v0.7.0 `blockers`), `graphUrl`, `observedGeneration`, `conditions` (`GraphAvailable`, `Progressing`, `Succeeded`, `Failed`, from v0.7.0 `Blocked`, `RulesInvalid`), from v0.7.0 `readiness`, `remediations` | read | all of 3.2, 3.11 |
+| (status) | `phase`, `message`, `currentRelease`, from v0.8.0 `nodeRelease` and `clusterPatch` (in `path[]` and `availableReleases[]`), `currentReleaseInfo`, `currentHop`, `path[]` (with `startedAt`/`completedAt`), `availableReleases[]` (with `minFrom`, `crio`, `path`), `nodes[]` (with `reason`, `hostPhase`, `startedAt`/`completedAt`, from v0.7.0 `blockers`), `graphUrl`, `observedGeneration`, `conditions` (`GraphAvailable`, `Progressing`, `Succeeded`, `Failed`, from v0.7.0 `Blocked`, `RulesInvalid`), from v0.7.0 `readiness`, `remediations` | read | all of 3.2, 3.11 |
 
 ### 4.3 Upgrade logic in the plugin (`src/model/upgrades.ts`)
 
@@ -1206,7 +1235,15 @@ that the operator creates (v0.4.0+).
   the planner the nodes use (never skip a minor, a release line's latest
   patch first, no blocked release); an empty path means there is no way and
   the target cannot be chosen. Each hop's details come from its own
-  `availableReleases` entry.
+  `availableReleases` entry. A hop starts from `nodeRelease` (else
+  `currentRelease`), a cluster patch alone from `currentRelease`.
+- **Cluster step**: `clusterStep` reads the step from the first entry of
+  `status.path` that is not Done. The node is the one with that
+  `upgrade-target`, else the entry of `status.nodes` that is in work or
+  failed, or carries the wait or the findings, else the bootstrap node (a
+  control plane syncs where no node is bootstrap). A step of a Failed
+  upgrade is never a wait. The node's phase, message and reason
+  come from `status.nodes`, else from the Node's annotations.
 - **What a hop changes**: Kubernetes, Fedora and CRI-O of each step against
   the previous one, starting from `status.currentReleaseInfo`.
 - **Node order**: `status.nodes` sorted bootstrap, control, worker (stable);

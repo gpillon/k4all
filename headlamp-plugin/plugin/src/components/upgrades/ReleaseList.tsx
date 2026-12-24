@@ -20,6 +20,9 @@ import { ClusterUpgradeObject, ReleaseInfo } from '../../model/types';
 import {
   HopChange,
   hopChanges,
+  isClusterOnly,
+  nodeHops,
+  Plan,
   ReleaseFacts,
   releasePlan,
   sortedReleases,
@@ -77,12 +80,26 @@ function releaseChanges(facts: ReleaseFacts, rel: ReleaseInfo): HopChange[] {
   return out;
 }
 
+/** The way to a release in a sentence: its hops, and what reboots. */
+function wayText(plan: Plan): string {
+  const via = plan.hops.map(h => h.release.version).join(' → ');
+  if (isClusterOnly(plan)) {
+    return "Only the cluster's components change: no node drains or reboots.";
+  }
+  const hops = nodeHops(plan).length;
+  if (hops < plan.hops.length) {
+    return `${plan.hops.length} steps: ${via}. Every node reboots once per hop (${hops}); the last step is a cluster patch and reboots none.`;
+  }
+  return hops === 1
+    ? 'One hop: every node reboots once.'
+    : `${hops} hops: ${via}. Every node reboots once per hop.`;
+}
+
 function ReleaseRow(props: {
   rel: ReleaseInfo;
   latest: boolean;
   target: boolean;
-  via: string[];
-  error?: string;
+  plan: Plan;
   actionLabel: string;
   canPatch: boolean;
   onChoose: () => void;
@@ -113,7 +130,7 @@ function ReleaseRow(props: {
             <Typography sx={{ fontFamily: 'monospace', fontWeight: 700, fontSize: '1.05rem' }}>
               {rel.version}
             </Typography>
-            <KindChip kind={rel.kind} />
+            <KindChip kind={rel.kind} clusterPatch={rel.clusterPatch} />
             {props.latest && (
               <Chip size="small" color="success" label="latest" sx={{ height: 20 }} />
             )}
@@ -131,13 +148,7 @@ function ReleaseRow(props: {
             <HopChanges changes={changes} />
           </Box>
           <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.75 }}>
-            {props.error
-              ? props.error
-              : props.via.length === 1
-              ? 'One hop: every node reboots once.'
-              : `${props.via.length} hops: ${props.via.join(
-                  ' → '
-                )}. Every node reboots once per hop.`}
+            {props.plan.error ?? wayText(props.plan)}
           </Typography>
           {rel.notes && (
             <Box sx={{ mt: 0.75 }}>
@@ -153,7 +164,7 @@ function ReleaseRow(props: {
               <Button
                 variant={props.latest ? 'contained' : 'outlined'}
                 startIcon={<Icon icon="mdi:arrow-up-bold-circle-outline" />}
-                disabled={!props.canPatch || !!props.error}
+                disabled={!props.canPatch || !!props.plan.error}
                 onClick={props.onChoose}
               >
                 {props.actionLabel} {rel.version}
@@ -222,8 +233,7 @@ export function ReleaseList(props: {
                 rel={rel}
                 latest={rel.version === view.latest?.version}
                 target={view.active && rel.version === view.target}
-                via={plan.hops.map(h => h.release.version)}
-                error={plan.error}
+                plan={plan}
                 actionLabel={view.active && view.target ? 'Change target to' : 'Upgrade to'}
                 canPatch={props.canPatch}
                 onChoose={() => props.onChoose(rel.version)}

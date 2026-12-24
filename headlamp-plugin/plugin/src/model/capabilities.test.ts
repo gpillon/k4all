@@ -123,6 +123,17 @@ describe('operator capabilities', () => {
     );
   });
 
+  it('knows cluster patches from v0.8.0, release candidates included (k4all v2.8.0)', () => {
+    expect(capabilitiesOf('v0.7.5').clusterPatches).toBe(false);
+    expect(capabilitiesOf('v0.7.6-rc.1').clusterPatches).toBe(false);
+    expect(capabilitiesOf('v0.8.0-rc.1').clusterPatches).toBe(true);
+    expect(capabilitiesOf('v0.8.0').clusterPatches).toBe(true);
+    expect(capabilitiesOf(null).clusterPatches).toBe(false);
+    expect(capabilityNote('clusterPatches')).toBe(
+      'coming with k4all-operator v0.8.0 (k4all v2.8.0)'
+    );
+  });
+
   it('names the operator (and k4all release) that brings a capability', () => {
     expect(capabilityNote('clusterUpgrade')).toBe(
       'coming with k4all-operator v0.4.0 (k4all v2.4.0)'
