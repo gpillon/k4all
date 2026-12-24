@@ -74,8 +74,9 @@ The 2.x upgrade path:
 | v2.7.6 | node patch with a ReleaseManifest sync, from v2.7.2 (`minFrom`, so v2.7.3 to v2.7.5 can be skipped): Fedora's package updates; k4all-operator v0.7.4: hosted clusters with Cloister 0.1.3 behind `features.cloister` (off by default, [cloister.md](cloister.md)), the Galleria application store 0.1.1 behind `features.galleria` (off by default), MetalLB announcing from control-plane nodes on clusters of control planes only (`networking.loadBalancer.announceFromControlPlane`, [networking.md](networking.md)), CDI's upload proxy published through Traefik (k4all-operator#138); Hangar 0.3.1; the k4all addon 0.5.0 with the Cloister, Galleria and MetalLB settings |
 | v2.7.7 | node patch with a ReleaseManifest sync, from v2.7.2 (`minFrom`, so v2.7.3 to v2.7.6 can be skipped): Kubernetes 1.36.8, so the hop runs kubeadm (CVE-2026-126533, CVE-2026-124275); Fedora's package updates, with crun and runc fixed (CVE-2026-133553, CVE-2026-151720); the QEMU guest agent on nodes that are VMs, without the calls that run commands or touch files (#274); no 5-minute wait for Cilium after a sync that leaves it as it was (#273); Rook 1.21.4 with Ceph v20.2.5, Argo CD 3.6.7 (two critical advisories fixed, GHSA-32j2-vqvw-hj3m and GHSA-43vj-mr2c-f2gw), Velero's chart 12.2.6, Cellar 0.1.1, Cloister 0.1.5 with its hosted clusters in Headlamp's list ([cloister.md](cloister.md)); k4all-operator v0.7.5 and the k4all addon 0.6.0 with the Network page: bridges, VLAN networks, connectivity tests and firewall openings on the nodes ([headlamp-plugin.md](headlamp-plugin.md#network-v277), #282); a control plane that joins gets the cluster's HA settings in its `/etc/k4all-config.yaml` |
 | v2.7.8 | node patch with a ReleaseManifest sync, from v2.7.2 (`minFrom`, so v2.7.3 to v2.7.7 can be skipped): v2.7.7's release manifest and versions, unchanged; the preflight of a hop into v2.8.0 or later waits while the node finds keepalived, which k4all does not support from v2.8.0 ([keepalived](#keepalived-not-supported-from-v280)); every later release takes nodes from v2.7.8 on |
-| v2.7.x | patches: the cluster components made ready for Kubernetes 1.37, one at a time |
-| v2.8.0 | Kubernetes 1.37 and CRI-O 1.37 |
+| v2.8.0 (next) | minor, from v2.7.8 (`minFrom`); Kubernetes stays on 1.36: keepalived is gone ([keepalived](#keepalived-not-supported-from-v280)); KubeVirt 1.10, CDI 1.67 and Traefik 3.8; k4all-operator v0.8.0, which refuses a change of the CNI on a running cluster; the first release that later cluster patches can build on (new component versions with no OS image and no reboot, [ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md)) |
+| v2.8.1 (planned) | the first cluster patch: the components that need no minor, which are Cilium, Rook with Ceph, cert-manager, Headlamp and metrics-server |
+| v2.9.0 (planned) | Kubernetes 1.37 and CRI-O 1.37, once Cilium and TopoLVM support 1.37 |
 
 Declarative `kubeadm init` and `join` (unattended join) come when they are
 ready; no release is planned for them.
@@ -758,24 +759,36 @@ node is gone for good: a dead machine, a lost disk. A node that is only off
 comes back: wait for it.
 
 It assumes that the API endpoint still answers: a VIP (kube-vip), or a custom
-endpoint that reaches the other control planes. When the endpoint is the
-bootstrap node's own name (`apiEndPointUseHostName`,
-[networking.md](networking.md)), every kubeconfig names the lost node, and
-this section does not cover it.
+endpoint that reaches the other control planes. When the lost node held the
+VIP, the API is away for 16 to 21 seconds, until another control plane takes
+it. When the endpoint is the bootstrap node's own name
+(`apiEndPointUseHostName`, [networking.md](networking.md)), every kubeconfig
+names the lost node, and this section does not cover it.
 
 What keeps working: etcd has two of its three members and keeps its quorum,
-so the API and the workloads go on. `generate_join.sh` is on every control
-plane, so nodes can still join. Every control plane takes its own etcd
-snapshot in a hop.
+so the API and the workloads go on. Every control plane can make a join
+command, so nodes can still join. The script is not in sudo's path, so give
+the full path. Without sudo it cannot read `admin.conf`: it shows an error and
+prints a join command all the same. Do not use that one.
+
+```bash
+sudo /var/opt/k4all/bin/generate_join.sh control
+```
+
+Every control plane takes its own etcd snapshot in a hop.
+
+For about 6 minutes after the loss, the pods of the lost node still show
+`Running`. Then they start on other nodes. The k4all-operator can be one of
+them, and so can TopoLVM's controller, CoreDNS and cert-manager.
 
 What stops, and when:
 
 | When | What happens |
 |---|---|
-| While the lost Node object exists | A ClusterUpgrade stands still with `waiting for <node> to be Ready`. A hop from the command line waits 5 minutes (`apiserverReadyTimeoutMinutes`) and stops with `nodes not Ready: <node>`. Without a dedicated ingress IP, the ingress IP stays the lost node's address, where nothing answers |
+| While the lost Node object exists | A ClusterUpgrade stands still with `waiting for <node> to be Ready`. When the k4all-operator ran on the lost node, it first shows `Idle` with no message for about 6 minutes, until the operator runs on another node. A hop from the command line waits 5 minutes (`apiserverReadyTimeoutMinutes`) and stops with `nodes not Ready: <node>`. Without a dedicated ingress IP, the ingress IP stays the lost node's address, where nothing answers |
 | After the Node is deleted, a hop that keeps the Kubernetes version | The hop goes through on every node, and **no node runs the manifest sync**. The nodes run the new release and the cluster keeps the old components and the old operator. Nothing warns: the tool writes `no bootstrap Node found` in its log, and a ClusterUpgrade ends Succeeded |
 | After the Node is deleted, a hop that changes Kubernetes | Every control plane waits with `the cluster is at <version>; run the upgrade on the bootstrap node first`, and every worker with `the apiserver is at <version>; upgrade the control plane to <version> first`. Nothing changes on any node |
-| After the Node is deleted, without a dedicated ingress IP | The ingress IP moves to the first control plane by name. The ingress domain `<ip>.nip.io` changes with it, and so does every route name |
+| After the Node is deleted, without a dedicated ingress IP | The ingress IP moves to the first control plane by name. The ingress domain `<ip>.nip.io` changes with it, and so do the names of k4all's own routes. Your own Ingresses keep the old `<ip>.nip.io` name, where nothing answers: change them by hand |
 
 The way out is to make another control plane the bootstrap node, by hand.
 
@@ -793,19 +806,28 @@ kubectl -n kube-system exec <etcd-pod> -- etcdctl \
   --key /etc/kubernetes/pki/etcd/peer.key member remove <member-id>
 ```
 
-The first command shows which Node has the type `bootstrap`. `<etcd-pod>` is
-the etcd pod of a control plane that runs; `<member-id>` is the first column
-of the lost node's line in `member list`. After it, `kubectl get nodes` no
-longer lists the lost node, and `member list` shows one line for each control
-plane that is left, all `started`. Remove the member also when no upgrade is
-near: with one member dead, etcd cannot lose another.
+The first command shows which Node has the type `bootstrap`. In the first
+minutes after the loss, `kubectl delete node` prints `deleted` and then waits
+for about 5 minutes: the Node has the finalizer `topolvm.io/node`, and
+TopoLVM's controller has to start on another node first. Do not interrupt it.
+
+`<etcd-pod>` is the etcd pod of a control plane that runs; `<member-id>` is
+the first column of the lost node's line in `member list`. After it,
+`kubectl get nodes` no longer lists the lost node, and `member list` shows one
+line for each control plane that is left, all `started`. Remove the member
+also when no upgrade is near: with one member dead, etcd cannot lose another.
+
+Two control planes have no member to spare. When one of them reboots, etcd has
+no quorum and the API is away: 50 to 56 seconds for each control plane in a
+hop. Join a third control plane soon.
 
 A machine that comes back after this step must not start as it is: its etcd
 member is gone. Install it again and join it as a new control plane.
 
 **2. Choose the control plane that takes over.** Without a dedicated ingress
-IP, the ingress IP follows the bootstrap node. After step 1 it is already on
-the first control plane by name: take that node, and it does not move again.
+IP, the ingress IP follows the bootstrap node. Within half a minute after
+step 1 it is on the first control plane by name: take that node, and it does
+not move again.
 
 ```bash
 kubectl get clusterconfig k4all-cluster-config -o jsonpath='{.status.ingress.ip}{"\n"}'
