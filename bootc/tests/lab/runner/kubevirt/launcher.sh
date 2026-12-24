@@ -24,7 +24,14 @@ VM_YAML="${VM_YAML:-/launcher/vm.yaml}"
 TEMPLATE="${LAB_TEMPLATE:-k4all-lab-template}"
 GOLDEN_YAML="${GOLDEN_YAML:-/launcher/golden-disk.yaml}"
 START_TIMEOUT="${START_TIMEOUT:-1200}"      # seconds until the VM runs
-GOLDEN_TIMEOUT="${GOLDEN_TIMEOUT:-180}"     # the same with golden disks; it takes about 11
+# The same with golden disks. A VM takes about 11 s. One that comes all the same
+# may be much slower, on a busy node or when KubeVirt's image is pulled first, and
+# to give it up costs an install of 25 minutes. Every job waits this long for a
+# snapshot that is no good.
+GOLDEN_TIMEOUT="${GOLDEN_TIMEOUT:-180}"
+# Until that VM is gone. It never ran and gets no time to shut down: more than
+# this is a disk or a node that hangs, and a person must look.
+GONE_TIMEOUT="${GONE_TIMEOUT:-120}"
 RUN_TIMEOUT="${RUN_TIMEOUT:-36000}"         # more than any job's timeout-minutes
 MAX_DAYS=55     # GitHub refuses a runner 63 days after a newer one is out
 # The uid: ARC starts a second pod under the same name when the first failed.
@@ -33,7 +40,15 @@ VM="$POD_NAME-${POD_UID:0:5}"
 say() { echo "$(date -u +%FT%TZ) $*"; }
 # Not --request-timeout: with it kubectl does not find the cluster of its pod.
 k() { timeout 20 kubectl "$@"; }
-drop() { k delete vm,pvc "$VM" ${COPY:+"$COPY"} --ignore-not-found --wait=false; }
+drop() { k delete vm,pvc "$VM" ${COPY:+"$COPY"} --ignore-not-found --wait=false "$@"; }
+# What is still there. To delete again what goes already changes nothing, names
+# it, and needs no right to read disks.
+remains() { drop -o name && k get vmi "$VM" --ignore-not-found -o name; }
+pause() {
+    sleep "${POLL:-5}" &    # in the background: a signal ends the wait
+    SLEEP=$!
+    wait "$SLEEP"
+}
 cleanup() {
     trap '' TERM INT
     [ -z "${SLEEP:-}" ] || kill "$SLEEP" 2>/dev/null
@@ -82,11 +97,22 @@ create() {
     START=$SECONDS      # the API's time is not the VM's
     return "$rc"
 }
-# Only for a VM that never ran: two with the same config lose the job. Its
-# successor has another name, because the first may take a while to go.
+# Only for a VM that never ran: two with the same config lose the job. And only
+# when it is gone: a lab has no memory for two, and each job would leave disks.
 without_golden() { # WHY
+    local since rest
     say "WARNING: $1, with a copy of the golden disks $GOLDEN: another VM, without them"
     drop || { say "FAIL: could not delete the first VM"; end 1; }
+    since=$SECONDS
+    until rest=$(remains) && [ -z "$rest" ]; do
+        if [ $((SECONDS - since)) -ge "$GONE_TIMEOUT" ]; then
+            rest=${rest//$'\n'/, }
+            say "FAIL: no second VM: after $GONE_TIMEOUT s there is still ${rest:-no answer about the first}"
+            end 1
+        fi
+        pause
+    done
+    say "the first VM and its disks are gone, after $((SECONDS - since)) s"
     VM="$VM-b" COPY='' NOTE=golden-no-copy
     create || { say "FAIL: could not create the VM"; end 1; }
 }
@@ -126,6 +152,8 @@ while true; do
                 [ -n "$COPY" ] && [ -z "$RAN$UNSEEN" ] || ended "$PHASE"
                 without_golden "the VM failed before it ran"
                 continue ;;
+            # Its node does not report: it may run, with a job.
+            Unknown) [ -z "$COPY" ] || RAN=${RAN:-$SECONDS} ;;
         esac
         UNSEEN=
         [ "$PHASE" = "$LAST" ] || say "VM: $PHASE, after $((SECONDS - START)) s"
@@ -143,7 +171,5 @@ while true; do
         say "FAIL: the VM still runs after $RUN_TIMEOUT s"
         end 0
     fi
-    sleep "${POLL:-5}" &    # in the background: a signal ends the wait
-    SLEEP=$!
-    wait "$SLEEP"
+    pause
 done

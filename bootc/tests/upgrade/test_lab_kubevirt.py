@@ -25,7 +25,9 @@ VM = POD + "-1f0c5"
 # (KubeVirt started a second one), "down" (the API does not answer), and
 # "vm-Halted" and "vm-gone" (somebody stopped or deleted the VirtualMachine).
 # The last one stays. $C/objects has what was created and not deleted. A VM with
-# golden disks stays in the phase of $C/golden-phase, when there is one.
+# golden disks stays in the phase of $C/golden-phase, when there is one. What
+# matches $C/stays is still there after a delete, Terminating, and goes with the
+# one after $C/rounds more.
 KUBECTL = r"""#!/bin/bash
 # With --request-timeout the real one forgets that it runs in a pod.
 [[ "$*" != *--request-timeout* ]] || { echo "localhost:8080 was refused" >&2; exit 1; }
@@ -35,7 +37,8 @@ case "$1 $2" in
     cat >"$C/created.yaml"
     cat "$C/created.yaml" >>"$C/all-created.yaml"
     grep -q -- '-golden"$' "$C/created.yaml" && touch "$C/with-golden" || rm -f "$C/with-golden"
-    awk '/^  name:/ { gsub("\"", ""); print $2 }' "$C/created.yaml" >>"$C/objects"
+    awk '/^kind:/ { kind = tolower($2) } /^  name:/ { gsub("\"", ""); print kind "/" $2 }' \
+        "$C/created.yaml" >>"$C/objects"
     [ ! -e "$C/slow-create" ] || { sleep 3; echo 3 >"$C/seconds"; }
     [ ! -e "$C/refuse" ] || { echo "admission webhook denied it" >&2; exit 1; }
     [ ! -e "$C/refuse-golden" ] || [ ! -e "$C/with-golden" ] || { echo "exceeded quota" >&2; exit 1; }
@@ -61,6 +64,10 @@ case "$1 $2" in
         *) echo Once ;;
     esac ;;
 "get vmi")
+    if [[ "$*" = *"-o name" ]]; then
+        [ ! -e "$C/vmi-stays" ] || echo "virtualmachineinstance.kubevirt.io/$3"
+        exit 0
+    fi
     if [ -e "$C/golden-phase" ] && [ -e "$C/with-golden" ]; then
         PHASE=$(head -1 "$C/golden-phase")
         [ "$(wc -l <"$C/golden-phase")" = 1 ] || sed -i 1d "$C/golden-phase"
@@ -78,7 +85,15 @@ case "$1 $2" in
     esac ;;
 "delete vm,pvc")
     [ ! -e "$C/no-delete" ] || { echo "etcdserver: request timed out" >&2; exit 1; }
-    for name in "${@:3}"; do sed -i "/^$name\$/d" "$C/objects"; done
+    ROUNDS=$(cat "$C/rounds" 2>/dev/null)
+    [ ! -e "$C/rounds" ] || echo $((ROUNDS - 1)) >"$C/rounds"
+    [ "${ROUNDS:-0}" -gt 0 ] && STAYS=$(cat "$C/stays") || STAYS='^$'
+    for name in "${@:3}"; do
+        case "$name" in -*) continue ;; esac
+        grep "/$name\$" "$C/objects"
+        { grep -v "/$name\$" "$C/objects"; grep "/$name\$" "$C/objects" | grep -E "$STAYS"; } >"$C/objects.new"
+        mv "$C/objects.new" "$C/objects"
+    done
     [ "$3" = "$(cat "$C/name")" ] && rm -f "$C/vm" "$C/disk"
     echo "$4" >"$C/deleted" ;;
 *) echo "unexpected: $*" >&2; exit 1 ;;
@@ -91,6 +106,7 @@ esac
 CLOCK = r"""
 [ "${0##*/}" = launcher.sh ] || return 0
 unset SECONDS; echo 0 >"$C/seconds"
+set -o functrace        # its functions read the time too
 trap 'read -r SECONDS <"$C/seconds"' DEBUG
 sleep() {
     [ "$BASHPID" != $$ ] || { command sleep "$@"; return; }
@@ -266,9 +282,64 @@ def test_a_job_runs_without_golden_disks_when_their_copy_does_not_come(cluster, 
     # both disks of the first go, and before the second comes
     calls = (cluster / "calls").read_text().splitlines()
     acts = [call.split(" --")[0] for call in calls if call.startswith(("create", "delete"))]
+    # the second delete asks whether the first is done
+    assert acts.pop(2) == acts[1]
     assert acts == ["create -f -", "delete vm,pvc %s %s-golden" % (VM, VM), "create -f -",
                     "delete vm,pvc %s-b" % VM]
     assert (cluster / "objects").read_text() == ""
+
+
+@pytest.mark.parametrize("stays", ["virtualmachine/", "claim/.*-golden$", "."])
+def test_the_second_vm_waits_until_the_first_and_its_disks_are_gone(cluster, stays):
+    (cluster / "golden").write_text(NEW + " true\n")
+    (cluster / "refuse-golden").touch()
+    (cluster / "stays").write_text(stays)
+    (cluster / "rounds").write_text("3")
+    out, _ = (proc := launch(cluster, "Running", "Succeeded")).communicate(timeout=HANG)
+    assert proc.returncode == 0, out
+    assert len(vms(cluster)) == 2 and (cluster / "objects").read_text() == ""
+    acts = [call.split()[0] for call in (cluster / "calls").read_text().splitlines()
+            if call.startswith(("create", "delete"))]
+    assert acts == ["create", *5 * ["delete"], "create", "delete"]
+
+
+@pytest.mark.parametrize("stays,names", [
+    ("virtualmachine/", ["virtualmachine/" + VM]), ("claim/.*-golden$", ["persistentvolumeclaim/%s-golden" % VM]),
+    (".", ["virtualmachine/" + VM, "persistentvolumeclaim/" + VM, "persistentvolumeclaim/%s-golden" % VM]),
+    ("vmi", ["virtualmachineinstance.kubevirt.io/" + VM])])
+def test_no_second_vm_next_to_what_stays_of_the_first(cluster, stays, names):
+    # two do not fit in the memory of a lab, and each job would leave volumes
+    (cluster / "golden").write_text(NEW + " true\n")
+    (cluster / "golden-phase").write_text("Scheduling\n")
+    if stays == "vmi":
+        (cluster / "vmi-stays").touch()
+    else:
+        (cluster / "stays").write_text(stays)
+        (cluster / "rounds").write_text("1000000")
+    proc = launch(cluster, "Running", "Succeeded", GOLDEN_TIMEOUT="1", GONE_TIMEOUT="2")
+    out, _ = proc.communicate(timeout=HANG)
+    assert proc.returncode == 1 and len(vms(cluster)) == 1, out
+    [fail] = [line for line in out.splitlines() if "FAIL" in line]
+    assert "after 2 s" in fail and set(re.findall(r"[a-z.]+/[^ ,]+", fail)) == set(names)
+
+
+def test_a_cancelled_job_does_not_wait_for_the_first_vm_to_go(cluster):
+    (cluster / "golden").write_text(NEW + " true\n")
+    (cluster / "refuse-golden").touch()
+    (cluster / "vmi-stays").touch()
+    proc = launch(cluster, "Running", POLL="%d" % (2 * HANG))
+    wait_until(lambda: waits(proc.pid))
+    proc.send_signal(signal.SIGTERM)
+    out, _ = proc.communicate(timeout=HANG)
+    assert proc.returncode == 143 and len(vms(cluster)) == 1, out
+
+
+def test_the_limits_of_golden_disks_are_on_purpose():
+    # Too short, and a good copy on a busy node is thrown away; too long, and a
+    # bad snapshot holds every job. The reasons are beside them.
+    with open(os.path.join(KUBEVIRT, "launcher.sh"), encoding="utf-8") as fh:
+        limits = dict(re.findall(r'^(\w+)="\$\{\w+:-(\d+)\}"', fh.read(), re.M))
+    assert (limits["GOLDEN_TIMEOUT"], limits["GONE_TIMEOUT"], limits["START_TIMEOUT"]) == ("180", "120", "1200")
 
 
 def test_a_slow_copy_of_the_golden_disks_is_used(cluster):
@@ -286,6 +357,16 @@ def test_a_vm_with_golden_disks_that_may_have_run_gets_no_successor(cluster, pha
     proc = launch(cluster, *phases, GOLDEN_TIMEOUT="2", START_TIMEOUT="4")
     out, _ = proc.communicate(timeout=HANG)
     assert proc.returncode == 0 and len(vms(cluster)) == 1, out
+
+
+def test_a_vm_whose_state_is_unknown_may_hold_a_job(cluster):
+    # its node does not report. Long after both limits it is still there
+    (cluster / "golden").write_text(NEW + " true\n")
+    proc = launch(cluster, "Scheduling", *["Unknown"] * 150, "Failed", GOLDEN_TIMEOUT="2", START_TIMEOUT="4")
+    out, _ = proc.communicate(timeout=HANG)
+    assert proc.returncode == 0 and len(vms(cluster)) == 1, out
+    assert (cluster / "phases").read_text().strip() == "Failed"
+    assert (cluster / "calls").read_text().count("delete ") == 1
 
 
 def test_an_api_that_answers_again_shows_that_the_copy_never_came(cluster):

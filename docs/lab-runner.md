@@ -283,10 +283,13 @@ kubevirt/build-golden.sh v2.7.7/lab-3node/ceph-vm v2.7.2/lab-3node/ceph-vm
   against what TopoLVM hands out (the pool times its `overprovision-ratio`).
 - No job depends on it. When the VM does not run within 180 s (`GOLDEN_TIMEOUT` in
   [`launcher.sh`](../bootc/tests/lab/runner/kubevirt/launcher.sh); it takes about
-  11), the launcher deletes it with its disks and makes one without golden disks.
-  A hop then installs, and its log and its result say why. Each job loses these
-  3 minutes until you repair or delete the snapshot: look for `WARNING` in the
-  launcher's log.
+  11), the launcher deletes it, waits until it and its disks are gone, and makes
+  one without golden disks. A hop then installs, and its log and its result say
+  why. Each job loses these 3 minutes until you repair or delete the snapshot:
+  look for `WARNING` in the launcher's log.
+- When the first VM is not gone after 120 s, there is no second one: the launcher
+  ends with `FAIL` and the names of what is still there. ARC may start it again,
+  so [pause the lab](#keep-it-going) and look at those objects.
 - To take golden disks out of use without deleting them:
   `kubectl -n k4all-lab label volumesnapshot NAME app.kubernetes.io/name-`.
 - `build-golden.sh` deletes the snapshots before it only when the new one is
