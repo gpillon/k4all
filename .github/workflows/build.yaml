@@ -868,6 +868,16 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       IMAGE_RELEASE: ${{ needs.version.outputs.image_release }}
     steps:
+      - name: The tag of this run is the version
+        # A release is published only by the run of its own tag. A dispatch
+        # on a tag ref with another version would make the release action
+        # create that version's tag on the default branch.
+        run: |
+          if [ "$GITHUB_REF_TYPE" != tag ] || [ "$GITHUB_REF_NAME" != "$VERSION" ]; then
+            echo "::error::this run is on the ${GITHUB_REF_TYPE} ${GITHUB_REF_NAME} and builds ${VERSION}: the release of a cluster patch is published only by the run of its own tag. Push the tag ${VERSION}."
+            exit 1
+          fi
+
       - name: Check out the repository
         uses: actions/checkout@v4
 
@@ -942,7 +952,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
-          gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
+          # --verify-tag checks nothing without --tag: with both, gh stops
+          # when the tag is not in the repository.
+          gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --tag "$VERSION" --verify-tag \
             --draft=false --prerelease="$PRERELEASE" --latest=false
 
       - name: Is this the highest release?

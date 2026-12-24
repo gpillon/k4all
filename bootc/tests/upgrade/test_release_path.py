@@ -1260,11 +1260,39 @@ def test_make_it_latest_is_the_last_step_of_the_release_of_a_cluster_patch():
     publish = steps[-3]
     assert publish["name"] == "Publish the release, not as Latest"
     assert "--draft=false" in publish["run"] and "--latest=false" in publish["run"]
-    assert '--prerelease="$PRERELEASE"' in publish["run"] and "--verify-tag" in publish["run"]
+    assert '--prerelease="$PRERELEASE"' in publish["run"]
+    # gh checks the tag only when --tag is given with --verify-tag
+    command = " ".join(line.strip().rstrip("\\").strip() for line in publish["run"].splitlines()
+                       if not line.strip().startswith("#"))
+    assert ('gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --tag "$VERSION" '
+            "--verify-tag --draft=false") in command
     for part in steps[:-1]:
         text = (part.get("run") or "").replace("--latest=false", "")
         assert "--latest" not in text, part.get("name")
         assert (part.get("with") or {}).get("make_latest") in (None, False), part.get("name")
+
+
+@pytest.mark.parametrize("ref_type, ref_name, version, code", [
+    ("tag", "v2.8.1", "v2.8.1", 0),
+    ("tag", "v2.8.1-rc.1", "v2.8.1-rc.1", 0),
+    ("tag", "v2.8.0", "v2.8.1", 1),         # a dispatch on a tag, another version
+    ("branch", "main", "v2.8.1", 1),
+    ("branch", "v2.8.1", "v2.8.1", 1),      # a branch named as the version
+])
+def test_only_the_run_of_its_own_tag_publishes_a_cluster_patch(
+        ref_type, ref_name, version, code):
+    # A dispatch on a tag ref with the version of a cluster patch that has
+    # no tag: the release action would make the draft, and GitHub the tag on
+    # the default branch when it is published.
+    first = workflow()["jobs"]["release-cluster-patch"]["steps"][0]
+    assert first["name"] == "The tag of this run is the version" and "if" not in first
+    env = dict(os.environ, GITHUB_REF_TYPE=ref_type, GITHUB_REF_NAME=ref_name,
+               VERSION=version)
+    result = subprocess.run(["bash", "-c", first["run"]], env=env, capture_output=True,
+                            text=True, check=False)
+    assert result.returncode == code, result.stdout
+    if code:
+        assert "is published only by the run of its own tag" in result.stdout
 
 
 def test_a_published_manifest_is_never_uploaded_again():

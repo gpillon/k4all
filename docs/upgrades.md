@@ -179,6 +179,11 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
    that last step no node reads the new graph: nodes read the graph of the
    Latest release.
 
+Only the run that the push of the tag starts publishes the release. A
+dispatch of the workflow with the version of a cluster patch stops in the
+first step of `release-cluster-patch`, before anything is created, and the
+step that publishes asks GitHub for the tag (`--tag` with `--verify-tag`).
+
 A published `k4all-release.yaml` is never uploaded again, by the job or by
 hand: its sha256 is in the graph, and in the graph of every later release. A
 rerun of the job for a published release changes no asset. It only runs
