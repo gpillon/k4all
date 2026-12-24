@@ -19,6 +19,7 @@ import {
 import { useSnackbar } from 'notistack';
 import React from 'react';
 import { setManagement } from '../../api/k4allApi';
+import { capabilities } from '../../model/capabilities';
 import { ComponentRow, removalBlockers, removalRefusal } from '../../model/components';
 import { classifyError } from '../../model/errors';
 import { ClusterConfigSpec, ComponentManagement, ReleaseManifestObject } from '../../model/types';
@@ -62,7 +63,7 @@ export function ManagementDialog(props: {
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const { enqueueSnackbar } = useSnackbar();
-  const blockers = removalBlockers(row, props.config);
+  const blockers = removalBlockers(row, props.config, capabilities(props.rm));
   // Removed already, and refused by k4all-operator (gpillon/k4all-operator#104).
   const refusal = removalRefusal(row);
 

@@ -73,8 +73,6 @@ function componentsOf(
 const FEATURE_OFF: Record<string, string> = {
   argocd:
     'Argo CD stops syncing. Applications it deployed keep running but are no longer reconciled.',
-  ovsCni:
-    'Pods and VMs attached to OVS secondary networks lose those interfaces when they restart.',
   rook:
     'k4all-operator keeps them installed while a CephCluster exists, and the Storage page says so: ' +
     'delete what lives on Ceph and the CephCluster first (Cairn). k4all never wipes disks: before ' +
@@ -117,6 +115,15 @@ const FEATURE_ON: Partial<Record<Feature, string>> = {
 export function featureOffConsequence(feature: Feature, list: string, caps?: Capabilities): string {
   if (feature === 'galleria') {
     return FEATURE_OFF.galleria;
+  }
+  if (feature === 'ovsCni') {
+    return caps?.ovsCniOffGuard
+      ? 'k4all-operator refuses this once Multus is installed: secondary networks cannot be turned ' +
+          'off on a running cluster yet. Multus stays installed, and this switch says so.'
+      : `Do not do this on a running cluster. It uninstalls ${list}, but Multus's CNI ` +
+          'configuration stays on every node, and then no new pod starts. k4all-operator ' +
+          `${CAPABILITY_SINCE.ovsCniOffGuard} (k4all ${CAPABILITY_RELEASE.ovsCniOffGuard}) and ` +
+          'later refuse it.';
   }
   if (feature !== 'virt') {
     return `Uninstalls ${list}. ${FEATURE_OFF[feature]}`;
@@ -196,6 +203,8 @@ export interface ChangeContext {
   cniSwitch?: boolean;
   /** features.ovsBridge.enabled as the operator asks to set it back (condition MainBridge). */
   mainBridgePutBack?: boolean;
+  /** true: the operator refused to turn features.ovsCni off (condition SecondaryNetworks). */
+  ovsCniPutBack?: boolean;
 }
 
 /** The two install fields whose change the cluster's state explains (model/cni.ts). */
@@ -261,7 +270,12 @@ export function describeChanges(
     const before = base.features?.[feature]?.enabled === true;
     const after = draft.features?.[feature]?.enabled === true;
     if (before !== after) {
-      add(featureChange(feature, label, after, components, base, draft, caps));
+      const item = featureChange(feature, label, after, components, base, draft, caps);
+      add(
+        feature === 'ovsCni' && after && ctx.ovsCniPutBack
+          ? { ...item, consequence: 'Multus was never removed: the field says so again.' }
+          : item
+      );
     }
   }
 

@@ -1,3 +1,4 @@
+import { capabilitiesOf } from './capabilities';
 import {
   buildRows,
   componentActivation,
@@ -570,6 +571,18 @@ describe('removalBlockers', () => {
     expect(removalBlockers(v270.find(r => r.name === 'rook-ceph')!, calico())).toEqual([
       'Turn off Rook/Ceph storage in Settings > Storage instead.',
     ]);
+  });
+
+  it('never points Multus and OVS CNI to their switch: turned off, no new pod starts', () => {
+    const on = setIn(calico(), ['features', 'ovsCni', 'enabled'], true);
+    const all = buildRows(releaseManifest(), on);
+    for (const name of ['multus-cni', 'ovs-cni']) {
+      const row = all.find(r => r.name === name)!;
+      const of = (version: string) => removalBlockers(row, on, capabilitiesOf(version)).join(' ');
+      expect(of('v0.8.0-rc.2')).toMatch(/cannot be removed on a running cluster in this version/);
+      expect(of('v0.7.5')).toMatch(/Do not turn OVS secondary networks off in Settings either/);
+      expect(of('v0.8.0') + of('v0.7.5')).not.toMatch(/instead/);
+    }
   });
 
   it('allows removing a leaf component', () => {
