@@ -13,7 +13,7 @@ import os
 import pytest
 import yaml
 
-from conftest import REPO, ku, release, run_cli, write_graph
+from conftest import REPO, TOOL, ku, release, run_cli, write_graph
 
 BIN = os.path.join(REPO, "bootc", "overlay", "usr", "local", "bin")
 PH3 = os.path.join(BIN, "overrides", "bootstrap-control", "setup-k8s-ph3.sh")
@@ -704,6 +704,22 @@ def test_a_file_the_hop_cannot_fill_does_not_stop_the_hop(control_plane):
     assert state["current"] == "v2.4.0" and not state.get("hold")
     assert host.read("/etc/k4all-config.yaml") == "spec: [unclosed\n"
     assert [m for m in host.logs if "does not get the cluster's HA settings" in m]
+
+
+def test_no_kube_vip_version_is_made_up():
+    """The pod once fell back to v1.3.1, a version of its own next to the
+    release manifest's. Nothing reached it: kube_vip_manifest warns and
+    leaves the file alone when the manifest pins none."""
+    ha = cluster_config()["spec"]["cluster"]["ha"]
+    with pytest.raises(ku.UpgradeError, match="no kube-vip version to write"):
+        ku.desired_kube_vip(None, ha, "ens18", "", ku.ADMIN_KUBECONFIG)
+    with open(TOOL, encoding="utf-8") as fh:
+        assert '"v1.3.' not in fh.read()
+    # a manifest that is there keeps its version when none is given
+    existing = ku.kube_vip_pod("198.51.100.200", "ens18", "v1.3.3",
+                               ku.ADMIN_KUBECONFIG)
+    pod = ku.desired_kube_vip(existing, ha, "ens18", "", ku.ADMIN_KUBECONFIG)
+    assert pod["spec"]["containers"][0]["image"].endswith(":v1.3.3")
 
 
 def test_a_file_without_an_ha_section_gets_one():

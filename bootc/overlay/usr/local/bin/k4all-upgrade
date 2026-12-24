@@ -30,6 +30,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -1156,7 +1157,46 @@ class Host:
             return False
 
     def log(self, message):
-        print("[k4all-upgrade] %s" % message, flush=True)
+        """One line to the terminal or the unit's journal. A terminal that
+        went away (the SSH session of a `run` by hand) must not stop a hop
+        between two of its steps: from then on the lines go to the journal
+        (`journalctl -t k4all-upgrade`)."""
+        line = "[k4all-upgrade] %s" % message
+        if not getattr(self, "_no_stdout", False):
+            try:
+                print(line, flush=True)
+                return
+            except OSError:
+                self._no_stdout = True
+        try:
+            import syslog  # pylint: disable=import-outside-toplevel
+            syslog.openlog("k4all-upgrade")
+            syslog.syslog(line)
+        except Exception:  # pylint: disable=broad-except
+            pass
+
+
+# The commands a person starts by hand that may be in the middle of a hop.
+OUTLIVES_ITS_TERMINAL = ("run", "resume", "sync-manifest")
+
+
+def outlive_the_terminal():
+    """A hop started from a terminal goes on when the terminal goes away.
+
+    When an SSH session drops, the kernel sends SIGHUP to what runs in it,
+    and Python's answer is to die at once: no HOLD, no line. Before the
+    reboot that can leave kubeadm half way, or the node drained with
+    kubelet stopped, until somebody runs `resume`. Ignored, the signal
+    stops nothing: the commands the tool starts inherit that, their output
+    comes through pipes, and Host.log goes on in the journal. Ctrl-C still
+    stops the tool. The timer's and the agent's units have no terminal, and
+    nothing changes for them."""
+    try:
+        if any(stream is not None and stream.isatty()
+               for stream in (sys.stdin, sys.stdout, sys.stderr)):
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    except (OSError, ValueError, AttributeError):
+        pass
 
 
 def load_yaml_text(host, text):
@@ -2713,7 +2753,12 @@ def desired_kube_vip(existing, ha, interface, version, kubeconfig):
     the kubeconfig of its role and, when the interface is auto, today's
     interface. Anything else (none, the operator's Pod with the image alone)
     is replaced by the full manifest."""
-    version = version or want_tag(existing) or "v1.3.1"
+    # No version is made up here. kube_vip_manifest gives the one the
+    # node's release manifest pins, or --version, and leaves the file alone
+    # (a warning) when there is none.
+    version = version or want_tag(existing)
+    if not version:
+        raise UpgradeError("no kube-vip version to write")
     address = str(ha.get("apiControlEndpoint") or "")
     if not is_k4all_kube_vip(existing):
         return kube_vip_pod(address, interface, version, kubeconfig)
@@ -6956,6 +7001,8 @@ def main(argv=None, host=None):
                 host.log("agent: another k4all-upgrade is running; skipped")
                 return 0
         wait = RESUME_LOCK_WAIT if args.command == "resume" else LOCK_WAIT
+        if args.command in OUTLIVES_ITS_TERMINAL:
+            outlive_the_terminal()
         try:
             with Lock(host, wait):
                 return handlers[args.command](host, cfg, args, upgrader)

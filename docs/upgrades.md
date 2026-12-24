@@ -453,6 +453,26 @@ then the workers, each one Ready again before the next.
 
 ### Hops from the command line
 
+A hop started with `sudo k4all-upgrade run` over SSH must not depend on
+that session. From v2.8.0 it does not: when the terminal goes away, the hop
+goes on, and its lines go to the journal (`journalctl -t k4all-upgrade`).
+`sudo k4all-upgrade status` from a new session shows where it is.
+
+The work of a hop before its reboot is done by the tool of the release the
+node leaves (ADR-0004). So for a hop that starts on a release before v2.8.0,
+the hop into v2.8.0 included, the old tool runs, and it dies with its
+session: before the reboot that can leave the node drained, with the
+k4all-operator paused, until you run `sudo k4all-upgrade resume`. There,
+start the hop as a unit of its own:
+
+```bash
+sudo systemd-run --unit k4all-upgrade-run --collect /usr/local/bin/k4all-upgrade run --yes
+journalctl -fu k4all-upgrade-run    # Ctrl-C ends the reading, not the hop
+```
+
+After the reboot the hop never depends on a session: `k4all-upgrade-resume`
+goes on at boot.
+
 Upgrade the bootstrap node first, then the other control planes, then the
 workers, one at a time. What `k4all-upgrade` refuses, and what is up to you:
 
