@@ -3,7 +3,8 @@
 # a Kubernetes cluster (docs/lab-runner.md, "On Kubernetes"). It runs no job
 # itself: it makes a disk from the template's snapshot and a VM on it
 # (vm.yaml), gives the VM the one-job config, waits until the VM is off and
-# deletes both.
+# deletes both. When the lab has golden disks (build-golden.sh), the VM gets its
+# own copy of them as a second disk.
 #
 # ARC keeps the config in a Secret with the name of this pod. The VM gets that
 # Secret as a disk; this script never reads it. Both objects belong to this
@@ -18,8 +19,9 @@ set -uo pipefail
 : "${POD_NAME:?}" "${POD_UID:?}"
 VM_YAML="${VM_YAML:-/launcher/vm.yaml}"
 TEMPLATE="${LAB_TEMPLATE:-k4all-lab-template}"
+GOLDEN_YAML="${GOLDEN_YAML:-/launcher/golden-disk.yaml}"
 START_TIMEOUT="${START_TIMEOUT:-1200}"      # seconds until the VM runs
-RUN_TIMEOUT="${RUN_TIMEOUT:-28800}"         # more than any job's timeout-minutes
+RUN_TIMEOUT="${RUN_TIMEOUT:-36000}"         # more than any job's timeout-minutes
 MAX_DAYS=55     # GitHub refuses a runner 63 days after a newer one is out
 # The uid: ARC starts a second pod under the same name when the first failed.
 VM="$POD_NAME-${POD_UID:0:5}"
@@ -31,7 +33,7 @@ cleanup() {
     trap '' TERM INT
     [ -z "${SLEEP:-}" ] || kill "$SLEEP" 2>/dev/null
     for _ in 1 2 3; do
-        k delete vm,pvc "$VM" --ignore-not-found --wait=false && return
+        k delete vm,pvc "$VM" ${COPY:+"$COPY"} --ignore-not-found --wait=false && return
         sleep 2
     done
     say "could not delete $VM: the cluster does it when this pod is gone"
@@ -46,8 +48,19 @@ say "template $TEMPLATE, $DAYS days old"
 [ "$DAYS" -lt "$MAX_DAYS" ] \
     || say "WARNING: build it again now: GitHub refuses a runner that is too old, and jobs then wait for nothing"
 
-if ! sed -e "s|@VM@|$VM|g" -e "s|@POD_NAME@|$POD_NAME|g" -e "s|@POD_UID@|$POD_UID|g" \
-        -e "s|@TEMPLATE@|$TEMPLATE|g" "$VM_YAML" | k create -f -; then
+# The newest that is ready: from one that is not, no disk ever comes. A job can
+# do without: it then installs.
+GOLDEN='' COPY='' WITHOUT='/# golden$/d'
+while read -r name ready; do
+    if [ "$ready" = true ] && [[ "$name" > "$GOLDEN" ]]; then GOLDEN=$name; fi
+done < <(k get volumesnapshot -l app.kubernetes.io/name=k4all-lab-golden \
+    -o 'jsonpath={range .items[*]}{.metadata.name} {.status.readyToUse}{"\n"}{end}')
+[ -z "$GOLDEN" ] || COPY="$VM-golden" WITHOUT=''
+say "golden disks: ${GOLDEN:-none}"
+
+if ! { sed -e "$WITHOUT" "$VM_YAML"; [ -z "$COPY" ] || { echo ---; cat "$GOLDEN_YAML"; }; } \
+        | sed -e "s|@VM@|$VM|g" -e "s|@POD_NAME@|$POD_NAME|g" -e "s|@POD_UID@|$POD_UID|g" \
+            -e "s|@TEMPLATE@|$TEMPLATE|g" -e "s|@GOLDEN@|$GOLDEN|g" | k create -f -; then
     say "FAIL: could not create the VM"
     end 1
 fi

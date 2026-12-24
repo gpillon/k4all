@@ -58,6 +58,8 @@
 #   MEM_MB          (default: 8192)
 #   DISK_CACHE      (default: QEMU's) the cache mode of the VM's disk. unsafe
 #                   ignores its flushes: faster, for a disk nobody keeps.
+#   DATA_DISK       (default: none) a qcow2 file: a second disk of the installed
+#                    system. The installer does not see it
 #   SMP             (default: 4)
 #   SSH_PORT        (default: 2222)
 #   HTTP_PORT       (default: random 8000-8999 — only used with KS_FILE)
@@ -452,6 +454,14 @@ fi
 # ---------------------------------------------------------------------------
 phase "PHASE B: BOOT INSTALLED SYSTEM (timeout ${BOOT_TIMEOUT}s to SSH)"
 
+# Last of the devices: QEMU gives PCI slots in order, and the network card must
+# keep the one that the installer saw (enp0s3).
+DATA_ARGS=()
+# shellcheck disable=SC2054 # qemu option lists use commas
+[ -z "${DATA_DISK:-}" ] || DATA_ARGS=(
+    -drive "file=${DATA_DISK},if=none,format=qcow2,id=data0${DISK_CACHE:+,cache=${DISK_CACHE}}"
+    -device virtio-blk-pci,drive=data0)
+
 BOOT_LOG="$WORK_DIR/boot-serial.log"
 info "Serial log: $BOOT_LOG"
 
@@ -463,6 +473,7 @@ $QEMU_BIN \
     -device virtio-blk-pci,drive=disk0,bootindex=1 \
     "${BOOT_NET_ARGS[@]}" -device "$NIC" \
     -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-pci,rng=rng0 \
+    "${DATA_ARGS[@]}" \
     -serial file:"$BOOT_LOG" \
     "${VNC_ARGS[@]}" -display none \
     &

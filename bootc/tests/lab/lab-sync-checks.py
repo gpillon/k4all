@@ -342,7 +342,8 @@ def check_avc(rep, d, allow, image):
     mode = text_of(d, "selinux.txt")
     verdict(rep, "selinux", [] if mode == "Enforcing" else ["getenforce: %s" % (mode or "no answer")],
             "Enforcing")
-    problems, boots = [], nc.parse_avc(nc.read(os.path.join(d, "avc.txt")))
+    records = nc.read(os.path.join(d, "avc.txt"))
+    problems, boots, labels = [], nc.parse_avc(records), nc.parse_avc(records, nc.LABEL_RE)
     if os.path.exists(os.path.join(d, "avc.txt.err")):
         problems.append("the audit records could not be read")
     if not boots or not boots[-1][2]:
@@ -353,7 +354,8 @@ def check_avc(rep, d, allow, image):
         problems.append("nobody knows when the sync started")
         start = 0
     rules = nc.load_allow(allow, image) if allow else []
-    denials = [row for boot in boots for row in boot[3] if not any(r.search(row) for r in rules)]
+    denials = [row for boot, named in zip(boots, labels) for row in boot[3]
+               if row not in nc.allowed_denials(boot[3], named[3], rules)[0]]
     # A row without a time counts as one of the sync.
     since = [row for row in denials if (denied_at(row) or start) >= start]
     if since:
@@ -363,6 +365,7 @@ def check_avc(rep, d, allow, image):
     rep.detail(since)
     if len(denials) > len(since):
         rep.warn("avc", "%d denials before the sync, not on the allow-list" % (len(denials) - len(since)))
+    nc.check_labels(rep, d, rules)
 
 
 def check_no_sync_open(rep, d, sync_node):

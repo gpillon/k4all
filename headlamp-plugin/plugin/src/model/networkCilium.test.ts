@@ -114,9 +114,20 @@ describe('the steps', () => {
       expect.stringMatching(/^Then say so here, with "I added it to Cilium's devices"/),
     ]);
     expect(steps[2].command).toBe(ciliumRestartCommand('cilium'));
-    expect(ciliumRestartCommand('cilium')).toBe(
-      'kubectl -n cilium rollout restart deploy/cilium-operator && kubectl -n cilium rollout status deploy/cilium-operator && kubectl -n cilium rollout restart ds/cilium && kubectl -n cilium rollout status ds/cilium'
-    );
+    // Not the words, which are k4all-operator's: what they must do.
+    const restart = ciliumRestartCommand('cilium').split(' && ');
+    expect(restart.every(c => c.startsWith('kubectl -n cilium '))).toBe(true);
+    // a rollout of cilium-operator never ends on a cluster of one node
+    expect(restart.join('\n')).not.toMatch(/rollout (restart|status) \S*cilium-operator/);
+    // every wait has an end
+    for (const c of restart.filter(x => / (wait|rollout status) /.test(x))) {
+      expect(c).toMatch(/ --timeout=\d+m$/);
+    }
+    // cilium-operator is back before an agent restarts
+    const at = (what: RegExp) => restart.findIndex(c => what.test(c));
+    expect(at(/io\.cilium\/app=operator/)).toBe(0);
+    expect(at(/Available deploy\/cilium-operator/)).toBeGreaterThan(0);
+    expect(at(/rollout restart ds\/cilium$/)).toBeGreaterThan(at(/Available/));
     expect(steps[3].command).toBe(
       "kubectl -n cilium get configmap cilium-config -o jsonpath='{.data.devices}'"
     );

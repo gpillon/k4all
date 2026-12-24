@@ -115,8 +115,17 @@ elif "get clusterupgrade" in args:
         elif broken("held"):
             status["conditions"] = [{"type": "Blocked", "status": "True", "reason": "DrainBlocked",
                                      "message": "a budget"}]
+        elif broken("sequential") and status["polls"] in (3, 4, 5):
+            # the last with another message: the same budget still holds it
+            status["conditions"] = [{"type": "Blocked", "status": "True",
+                                     "reason": "WaitingForApproval" if broken("approval") else "DrainBlocked"}]
+            status["nodes"] = [{"name": "b", "blockers": [
+                {"severity": "Blocks", "kind": "EvictionRefused", "message": "needs 1 healthy pods, poll %d" % status["polls"],
+                 "object": {"kind": "PodDisruptionBudget", "namespace": "x", "name": "two"}}]}]
         elif status["polls"] > 3 and not broken("slow"):
             open(os.path.join(C, "hopped"), "w").write("boot-1")
+            if broken("sequential"):
+                status["conditions"] = []
             status.update(phase="Succeeded", currentRelease="v2.7.7", message="", nodes=[
                 {"name": n, "role": "worker", "phase": "Done", "release": "v2.7.7",
                  "startedAt": "2026-12-24T01:00:00Z", "completedAt": "2026-12-24T01:05:00Z"}
@@ -395,11 +404,53 @@ def test_a_cluster_hops_to_the_candidate_through_the_operator(lab):
     assert all(isinstance(got[key], int) for key in
                ("seconds", "download_seconds", "install_seconds", "hop_seconds"))
     assert [(c["name"], c["result"]) for c in got["checks"] if c["node"] == "cluster"] == [
-        (name, "PASS") for name in ("start", "readiness-before", "hop", "readiness-after",
-                                    "cluster-upgrade", "nodes", "pdb")]
+        (name, "PASS") for name in ("start", "readiness-before", "drain-blocked", "hop", "readiness-after",
+                                    "cluster-upgrade", "nodes", "pdb", "memory")]
     # who read the graph, and when: a node check counts on it
     assert "GET /upgrade-graph.json" in (lab / "out" / "graph-server.log").read_text()
     assert alive(lab) == []
+
+
+def drain_blocked(lab):
+    return [c for c in result(lab)["checks"] if c["name"] == "drain-blocked"]
+
+
+def test_a_hop_without_a_blocked_drain_says_so(lab):
+    assert hop(lab).returncode == 0
+    assert drain_blocked(lab) == [{"node": "cluster", "name": "drain-blocked", "result": "PASS",
+                                   "text": "none seen, with a look every 1 s"}]
+
+
+def test_a_drain_that_a_budget_held_for_a_while_is_in_the_result(lab):
+    (lab / "sequential").touch()
+    proc = hop(lab)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert drain_blocked(lab) == [{
+        "node": "cluster", "name": "drain-blocked", "result": "PASS",
+        "text": "3 s (+/- 1 s, limit 900 s) DrainBlocked: b: EvictionRefused x/two: needs 1 healthy pods, poll 3"}]
+
+
+def test_a_wait_for_an_approval_is_not_a_blocked_drain(lab):
+    for name in ("sequential", "approval"):
+        (lab / name).touch()
+    assert hop(lab).returncode == 0
+    rows = {c["name"]: (c["result"], c["text"]) for c in result(lab)["checks"]}
+    assert rows["drain-blocked"] == ("PASS", "none seen, with a look every 1 s")
+    assert rows["approval-wait"] == ("PASS", "3 s (+/- 1 s, limit 900 s) WaitingForApproval: "
+                                             "b: EvictionRefused x/two: needs 1 healthy pods, poll 3")
+
+
+@pytest.mark.parametrize("env,seconds", [({"BLOCKED_LIMIT": "3"}, "3"), ({"HOP_TIMEOUT": "4"}, "2")])
+def test_a_drain_still_blocked_at_the_end_is_in_the_result_and_adds_no_failure(lab, env, seconds):
+    (lab / "held").touch()
+    assert hop(lab, **env).returncode == 1
+    # The API server did not answer at the second look: nobody knows, a new spell.
+    [before, row] = drain_blocked(lab)
+    assert (before["result"], row["result"]) == ("PASS", "WARN")
+    assert "then no answer from the API server, DrainBlocked: a budget" in before["text"]
+    assert re.fullmatch(seconds + r" s \(.*\), still so at the end of the hop, DrainBlocked: a budget", row["text"])
+    [failure] = result(lab)["failures"]
+    assert failure.startswith("cluster: FAIL hop ")
 
 
 @pytest.mark.parametrize("broken,env,want", [
@@ -501,6 +552,8 @@ def test_the_journal_in_the_evidence_has_no_join_token(tmp_path):
 
 @pytest.mark.parametrize("answer,want,lost", [
     ("echo 'audit: avc:  denied  { x }'; echo other", "## boot 0 %s audit-lines=2\naudit: avc:  denied  { x }\n", False),
+    ("echo 'audit: op=setxattr invalid_context=\"x\"'; echo other",
+     "## boot 0 %s audit-lines=2\naudit: op=setxattr invalid_context=\"x\"\n", False),
     ("echo other", "## boot 0 %s audit-lines=1\n", False),
     ("echo 'audit: avc:  denied  { x }'; exit 255", None, True),      # the connection broke
 ])
