@@ -8,6 +8,12 @@ what its change fragment says. Only one kind of change needs no fragment: a
 bump of the release bot that touches the release manifest and not the host is
 of class cluster.
 
+A cluster patch ships main's whole release manifest: there is no filtered one
+(k4all#300, R-11). So a manifest change of class node or minor that no node
+patch or minor has shipped yet stops the cluster track. A change of the host
+alone does not: a cluster patch has no image to ship it with (k4all#230, story
+44). The line between the two is the area `manifest` of change-areas.yaml.
+
 Facts, written by watch-facts/classify.sh: classify-<track>.json (the output
 of fetch-changes.py) and classify-pre-reboot.json (the output of
 `release-planner.py pre-reboot`, since the last node patch or minor).
@@ -22,6 +28,8 @@ TRACKS = ("cluster", "node")
 # The login GitHub gives the App of the release automation. It is read from
 # the pull request: the author of a commit can be made up.
 RELEASE_BOT = "k4all-release-bot[bot]"
+# What ships a change of a class that a cluster patch cannot ship.
+SHIPS_WITH = {"node": "the next node patch", "minor": "the next minor"}
 
 
 def last_releases(latest, releases):
@@ -93,13 +101,22 @@ def _class_of(repo, name, number, author, areas):
     return None, None
 
 
+def _held_by(number, release_class):
+    """Why no cluster patch is cut while pull request ``number`` waits."""
+    return {"pullRequest": number, "class": release_class,
+            "reason": "#%d is `class: %s` and changes the release manifest, which a cluster "
+                      "patch ships whole: it ships with %s"
+                      % (number, release_class, SHIPS_WITH[release_class])}
+
+
 def classify(track, facts):
     """The verdict for ``track``; `classify --help` documents its fields."""
     result = {"track": track, "since": None, "class": None, "preReboot": None,
               "preRebootWhy": [], "included": [], "later": [], "red": []}
+    if track == "cluster":
+        result.update(waitsFor=[], mayCut=False)
     # Older than the Latest release, newer than the last OS image: a cluster
-    # patch shipped those of class cluster and left out the others, which main's
-    # manifest still has.
+    # patch shipped those of class cluster. One of a later class still waits.
     before = []
     try:
         since, changes = _changes(facts.json("classify-%s.json" % track))
@@ -124,6 +141,7 @@ def classify(track, facts):
         later = track == "cluster" and fragment and fragment.release_class != "cluster"
         if later:
             result["later"].append(number)
+            result["waitsFor"].append(_held_by(number, fragment.release_class))
         elif problem:
             result["red"].append(problem)
         elif fragment and change not in before:
@@ -137,6 +155,8 @@ def classify(track, facts):
     if track == "cluster":
         result["class"] = "cluster" if classes else None
         result["preReboot"] = False         # it ships no upgrade tool
+        result["waitsFor"].sort(key=lambda held: held["pullRequest"])
+        result["mayCut"] = not result["waitsFor"] and not result["red"]
         return result
     # with no change at all, a node patch still brings Fedora's updates
     result["class"] = "minor" if "minor" in classes else "node"
@@ -165,6 +185,8 @@ def lines(result):
         if numbers:
             out.append("%s, %s: %s" % (name, title,
                                        ", ".join("#%d" % number for number in numbers)))
+    out += ["%s waits, nothing is cut: %s" % (name, held["reason"])
+            for held in result.get("waitsFor", [])]
     if result["class"] == "minor":
         out.append("%s: this is a minor release and no node patch, so a human publishes it"
                    % name)
