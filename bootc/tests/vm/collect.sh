@@ -41,6 +41,8 @@ grab image-prune-timer.txt systemctl is-enabled k4all-image-prune.timer
 grab image-prune-unit.txt "sudo systemctl start k4all-image-prune.service; systemctl show -p Result -p ExecMainStatus k4all-image-prune.service; sudo journalctl -q --no-pager -o cat -u k4all-image-prune.service"
 grab failed-units.txt sudo systemctl --failed --no-legend --plain
 grab os-release.txt cat /etc/os-release
+# From v2.8.0 (older images do not have it: cni-switch.txt.err says so).
+grab cni-switch.txt sudo k4all-cni-switch check
 
 grab_cluster releasemanifest.json get releasemanifest k4all -o json
 grab_cluster clusterconfig.json get clusterconfig k4all-cluster-config -o json

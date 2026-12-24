@@ -504,7 +504,11 @@ that was the pass. It keeps:
 - the images of the static pods, and the images a release ships in
   `/usr/local/share/k4all-images`: those of the booted OS deployment and of the
   one a rollback boots;
-- the images CRI-O pins, and `localhost/` images.
+- the images CRI-O pins, and `localhost/` images;
+- every `docker.io/library/busybox` image. The k4all-operator starts short-lived
+  pods with it on a node (the firewall after a boot, a move of the API address, a
+  CNI switch), also when the node reaches no registry. An operator that runs with
+  another `--node-runner-image` needs that image pinned, as below.
 
 **Every removal assumes that the image can be pulled again.** Know these cases:
 
@@ -1228,7 +1232,9 @@ What v2.8.0 does with what is left of keepalived:
   kickstart with `--ha=keepalived` or `cluster.ha.type: keepalived` stops with
   a kickstart error, and a node whose `/etc/k4all-config.yaml` says it stops
   at its first boot, before `kubeadm init`, and says why at the login prompt
-  (the log: `journalctl -u fck8s-k8s-setup-ph3`).
+  (the log: `journalctl -u fck8s-k8s-setup-ph3`). A file that gets it after
+  that step is refused by the one that creates the ClusterConfig
+  (`fck8s-operator-deploy`).
 - **A backup of a cluster with keepalived is not restored.** When the node
   config in the backup says `ha.type: keepalived`, the installer does not
   offer its restore, and the first boot restores nothing, makes no new
@@ -1273,6 +1279,29 @@ boot; on the bootstrap node the one that refreshes the dashboard's routes is
 among them. Do not only move the archive out of `/var/opt/k4all/restore`: the
 next boot would then restore the newest of the node's own backups in
 `/var/opt/k4all/backups`, over the running node.
+
+### The operator is not set up (from v2.8.0)
+
+The last step of the bootstrap node's first boot, `fck8s-operator-deploy`,
+installs the k4all-operator and creates the ClusterConfig and the
+ReleaseManifest from the node's files. When it fails, for example because the
+API server refuses a value of `/etc/k4all-config.yaml`, the node has a cluster
+in which nothing is installed. The reason, in the API server's words, is at
+the login prompt, at SSH logins and in `k4all-upgrade status`. Fix the cause
+and run `systemctl restart fck8s-operator-deploy`; a reboot tries again too.
+
+The steps before it say the same way that they do not go on:
+
+- `kubeadm init` (`fck8s-k8s-setup-init`) failed. It is tried again every 30
+  seconds, at most ten times in ten minutes, and at every boot. A try that stopped halfway leaves
+  files that the next one refuses; the message has the command to start over.
+- No node is Ready and schedulable after 10 minutes
+  (`fck8s-node-ready-and-schedulable`). The step waits on, and the first boot
+  goes on by itself.
+- A worker's automatic join failed (`fck8s-auto-join`). It is tried again by
+  itself.
+
+A message goes away when its step succeeds.
 
 ## Operator-driven upgrades (from v2.4.0)
 

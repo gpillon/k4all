@@ -184,26 +184,50 @@ export function leafChanges(base: unknown, draft: unknown, path: Path = []): Pat
   return [path];
 }
 
-/**
- * Install-time fields that a newer operator can change live (fields.ts
- * liveWith): what the change does to a running cluster. They can only reach
- * the review when the installed operator has the capability.
- */
-const LIVE_DANGER: Record<string, string> = {
-  'networking.cni.type':
-    'k4all-operator migrates the pod network to the other CNI, node by node. Every pod loses its ' +
-    'network until it is restarted, and NetworkPolicies written for one CNI may not apply to the other.',
-  'features.ovsBridge.enabled':
-    'k4all-operator moves each node address between its interface and the ovs-bridge bridge. ' +
-    'Each node loses connectivity for a few seconds; VMs and pods on OVS networks need the bridge.',
-};
-
 /** Cluster state the change texts can use when the page has it. */
 export interface ChangeContext {
   /** What each kubelet field had before k4all wrote it (kube-system/kubelet-config's record). */
   kubeletPrior?: KubeletPrior | null;
   /** status.features.nfs.classes: the volumes of an NFS class that is removed. */
   nfsStatuses?: NFSClassStatus[];
+  /** status.activeCNI, when the operator reports what runs. */
+  activeCNI?: string;
+  /** The operator has the CNI switch, and none is in work. */
+  cniSwitch?: boolean;
+  /** features.ovsBridge.enabled as the operator asks to set it back (condition MainBridge). */
+  mainBridgePutBack?: boolean;
+}
+
+/** The two install fields whose change the cluster's state explains (model/cni.ts). */
+function installFieldEffect(
+  key: string,
+  after: unknown,
+  ctx: ChangeContext
+): Pick<ChangeItem, 'severity' | 'consequence'> | undefined {
+  if (key === 'networking.cni.type') {
+    if (after !== undefined && after === ctx.activeCNI) {
+      return {
+        severity: 'info',
+        consequence: `The cluster runs ${after}: this takes the request for the other CNI back.`,
+      };
+    }
+    if (ctx.cniSwitch) {
+      return {
+        severity: 'warning',
+        consequence:
+          'This asks k4all-operator for a switch, and stops nothing by itself. The operator answers ' +
+          'with a report here in Settings. The switch stops the whole cluster, and starts only when ' +
+          'you approve it.',
+      };
+    }
+  }
+  if (key === 'features.ovsBridge.enabled' && after === ctx.mainBridgePutBack) {
+    return {
+      severity: 'info',
+      consequence: 'The field says again what the cluster has. Nothing changes on the nodes.',
+    };
+  }
+  return undefined;
 }
 
 export function describeChanges(
@@ -355,7 +379,7 @@ export function describeChanges(
     let effect =
       path[0] === 'nodes' && path[1] !== 'rollout' && nodeAction
         ? NODE_ACTION_EFFECT[nodeAction]
-        : FIELD_EFFECT[fieldKey]?.(after);
+        : FIELD_EFFECT[fieldKey]?.(after) ?? installFieldEffect(fieldKey, after, ctx);
     // A cleared kubelet field gets back what kubelet-config had before k4all.
     const cleared =
       effect && path[0] === 'nodes' && path[1] === 'kubelet' && after === undefined
@@ -379,23 +403,16 @@ export function describeChanges(
       label: info?.label ?? leaf,
       from: fmt(before),
       to: fmt(after),
-      severity:
-        (info && info.mode !== 'live') || LIVE_DANGER[fieldKey]
-          ? 'danger'
-          : isCilium
-          ? 'warning'
-          : 'info',
-      consequence:
-        LIVE_DANGER[fieldKey] ??
-        (isCilium
-          ? 'Cilium is upgraded with the new options: its agents restart one node at a time, with a short network interruption on each.'
-          : leaf === 'ingress.cilium.dedicatedIP'
-          ? 'The MetalLB address pool is updated.'
-          : leaf === 'features.virt.emulation'
-          ? 'KubeVirt is reconfigured; running VMs keep their mode until they restart.'
-          : info?.mode === 'install' || info?.mode === 'node'
-          ? info.why
-          : undefined),
+      severity: info && info.mode !== 'live' ? 'danger' : isCilium ? 'warning' : 'info',
+      consequence: isCilium
+        ? 'Cilium is upgraded with the new options: its agents restart one node at a time, with a short network interruption on each.'
+        : leaf === 'ingress.cilium.dedicatedIP'
+        ? 'The MetalLB address pool is updated.'
+        : leaf === 'features.virt.emulation'
+        ? 'KubeVirt is reconfigured; running VMs keep their mode until they restart.'
+        : info?.mode === 'install' || info?.mode === 'node'
+        ? info.why
+        : undefined,
     });
   }
   return items;

@@ -124,3 +124,76 @@ MetalLB answers ARP for the address; the router of the network must then
 use that answer. A router that only trusts addresses it gave by DHCP (on
 MikroTik, an interface with `arp=reply-only`) needs a static ARP entry for
 each address of MetalLB's pools, or ARP turned back on.
+
+## The CNI on a node: `k4all-cni-switch` (from v2.8.0)
+
+The CNI is chosen at install. To change it on a running cluster is a cold
+CNI switch ([#311](https://github.com/gpillon/k4all/issues/311)): the
+cluster stops, the old CNI is removed from the cluster, every node is
+cleaned and rebooted, one at a time, and only then the new CNI is
+installed. A k4all-operator that has the switch carries it out. One that has
+not refuses a change of `spec.networking.cni.type` and removes nothing.
+
+`/usr/local/bin/k4all-cni-switch` is the step on each node, in every image
+from v2.8.0. **It is the operator's tool.** The operator runs it as root on
+the node, also on a node with no pod network. Each verb prints one line,
+`K4ALL-RESULT` and a JSON object with `"version": 1`, and exits 0. A verb
+that refuses prints the same line with `"error"` (one word) and `"message"`
+(why, and what to do), and exits 1.
+
+| Verb | What it does |
+|---|---|
+| `check` | Changes nothing. `cni`: the CNIs whose configuration is in `/etc/cni/net.d`. `leftovers`: what a CNI that is not there left on the node. `switch`: the switch the node is in, whether it was cleaned and whether it booted since |
+| `clean --from calico\|cilium --id ID` | Removes the old CNI from the node (below) and notes it in `/var/lib/k4all/cni-switch.json`. No reboot. Safe to run again |
+| `reboot --id ID` | Only after a clean with the same id. Reboots the node 10 seconds later. On a node that booted since its clean it does nothing and says `"rebooted": true` |
+| `done --id ID` | Removes `/var/lib/k4all/cni-switch.json` |
+
+What `clean` removes, and nothing else:
+
+| | Calico | Cilium |
+|---|---|---|
+| In `/etc/cni/net.d` | its configuration (`10-calico.conflist`), `calico-kubeconfig` | its configuration (`05-cilium.conflist`), the files it renamed to `*.cilium_bak` |
+| Multus | the generated `00-multus.conf*` that names the old CNI: Multus writes it again from the new one | the same |
+| Binaries and state | `/opt/cni/bin/calico`, `/opt/cni/bin/calico-ipam`, `/var/lib/calico`, `/var/log/calico` | `/opt/cni/bin/cilium-cni`, `/var/opt/k4all/bin/cilium` (the CLI, which is only on the node where the operator installed it) |
+| firewalld, when it runs | the CNI's ports and interfaces that `k4all-cni-firewalld` opened, from the same tables, in the running firewall and in the permanent configuration, without a reload | the same |
+
+It never touches the other CNI, the bridge `ovs-bridge`, Multus's own files
+(`multus.d`), kube-vip, or CRI-O's bridge. A port inside a range you opened,
+and an interface you put in another zone, stay. The reboot removes the
+rest: the CNI's interfaces, its iptables rules, ipsets and BPF maps. Until
+then `check` lists the interfaces as `interface:<name>`.
+
+`clean` and `reboot` refuse, and change nothing:
+
+| `error` | When |
+|---|---|
+| `CNIRunning` | The old CNI's pod still runs on the node (`calico-node`, or Cilium's agent). It would write its configuration again. The CNI is removed from the cluster first |
+| `WrongCNI` | The node has another CNI's configuration and none of `--from` |
+| `UpgradeInWork` | A hop of `k4all-upgrade` that started, or one on hold, or a cluster patch sync, is in work on the node. A hop that has not started does not count: it waits for the switch |
+| `NotCleaned`, `WrongID` | `reboot` or `done` without a clean, or with the id of another switch |
+| `PodsUnknown` | CRI-O does not answer, so nobody can tell whether the old CNI runs |
+| `BadID`, `NotRoot`, `Usage`, `Failed` | A missing id, not root, a wrong command line, a command of the host that failed |
+
+### When to run it by hand
+
+Do not run it on a cluster that works: without its CNI's files a node
+starts no pod.
+
+Run it by hand on a node that was away while the cluster changed its CNI
+and that comes back, for example a node whose Node object was deleted
+during a switch that stood still. It still has the old CNI's files, and
+Cilium's configuration would stay first. `check` on that node names the old
+CNI in `cni`, or lists its files in `leftovers`. Then:
+
+```bash
+sudo k4all-cni-switch clean --from calico --id manual   # the CNI the cluster left
+sudo k4all-cni-switch reboot --id manual                # reboots 10 s later
+# after the boot
+sudo k4all-cni-switch check     # "cni" names only the cluster's CNI, "leftovers" is empty
+sudo k4all-cni-switch done --id manual
+```
+
+`clean --lend-bridge` also lends CRI-O's bridge, as a new bootstrap node
+does until its CNI is installed. The operator's switch does not use it: on
+the bridge no NetworkPolicy holds, and every node has the same subnet. It is
+there for a cluster of one node, on a node that has the admin kubeconfig.
