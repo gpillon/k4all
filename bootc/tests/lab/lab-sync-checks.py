@@ -18,7 +18,7 @@ manifest and no OS image (docs/upgrades.md).
     lab-sync-checks.py cluster DIR --patch P --image R --nodes N --manifest FILE
                        --since T
     lab-sync-checks.py result OUT --graph GRAPH --patch P --start S
-                       [--seconds N] [--hop] [--via WAY]
+                       [--seconds N] [--hop] [--via WAY] [--workloads W]
 
 WAY is who asks for the sync: command (default), operator or timer
 (lab-cluster-sync.sh).
@@ -778,7 +778,7 @@ def cmd_result(args):
         plan, _, _ = make_plan(json.load(fh), args.patch, args.start)
     hop = facts(os.path.join(args.out, "hop"), "result.json") if args.hop else None
     result.update(start=plan["start"], image=plan["image"], digest=plan["digest"],
-                  manifest_sha256=plan["sha256"], via=args.via, sync_seconds=args.seconds, hop=hop)
+                  manifest_sha256=plan["sha256"], via=args.via, workloads=args.workloads, sync_seconds=args.seconds, hop=hop)
     if not result["passed"] and hop:
         # its checks are in its own directory
         listed = [text for text in hop.get("failures") or [] if text not in result["failures"]
@@ -828,6 +828,7 @@ def main(argv=None):
     p.add_argument("--start", required=True)
     p.add_argument("--seconds", type=int)
     p.add_argument("--hop", action="store_true")
+    p.add_argument("--workloads", default="none")
     for name in ("can-start", "operator-state", "node", "cluster", "result"):
         sub.choices[name].add_argument("--patch", required=True)
     for name in ("plan", "node", "result"):

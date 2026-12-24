@@ -5,6 +5,9 @@
 # lab-workloads.sh check OUT    after the hop: Ceph is healthy and always
 #                               served, KubeVirt has finished its own update, the
 #                               guest was migrated and runs
+# lab-workloads.sh check-sync OUT   after the sync of a cluster patch: Rook has moved
+#                               every daemon, Ceph is healthy, the guest never stopped.
+#                               What Ceph did meanwhile is told: a WARN, never red
 # lab-workloads.sh fault OUT    LAB_FAULT=ceph-unhealthy: stop one OSD and look
 #                               at Ceph once more. Else nothing
 # lab-workloads.sh logs OUT     the logs of Ceph's mons and MDS and of Rook's
@@ -24,14 +27,16 @@
 # that a drain shuts down, and exactly "guest" is red.
 # shellcheck disable=SC2154 # LAST_TEXT: from cluster-facts.sh, until_done sets it
 set -euo pipefail
+SYNC=""
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${CLUSTER_DIR:?}"
-[ $# = 2 ] || { sed -n '2,12p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+[ $# = 2 ] || { sed -n '2,15p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 [ "${LAB_WORKLOADS:-none}" = ceph-vm ] || exit 0
 SETUP_TIMEOUT="${SETUP_TIMEOUT:-3000}"      # seconds
 GUEST_TIMEOUT="${GUEST_TIMEOUT:-400}"       # until it runs, or was migrated
 KUBEVIRT_TIMEOUT="${KUBEVIRT_TIMEOUT:-1200}" # to finish its own update after the hop
 CEPH_TIMEOUT="${CEPH_TIMEOUT:-600}"         # to recover from the last reboot
+ROLLOUT_TIMEOUT="${ROLLOUT_TIMEOUT:-1800}"  # for Rook to restart every daemon after a sync
 POLL="${POLL:-10}"
 FACTS="$2/evidence/cluster"
 NODES=$(wc -l <"$CLUSTER_DIR/nodes")
@@ -76,10 +81,16 @@ guest_facts() {
 kubevirt_state() {
     rm -f "$FACTS/kubevirt.json" "$FACTS/cdi.json"
     { save kubevirt -n kubevirt get kubevirt kubevirt && save cdi get cdi cdi; } || true
-    checks kubevirt "$FACTS"
+    checks kubevirt "$FACTS" ${SYNC:+--sync}
+}
+rollout_state() {
+    rm -f "$FACTS/daemons.json" "$FACTS/releasemanifest.json"
+    ceph_facts && save daemons -n rook-ceph get deployments -l rook_cluster=rook-ceph \
+        && save releasemanifest get releasemanifest k4all || true
+    checks ceph-rollout "$FACTS"
 }
 guest_ready() { guest_facts; checks guest-ready "$FACTS"; }
-guest_state() { guest_facts; checks guest "$FACTS"; }
+guest_state() { guest_facts; checks guest "$FACTS" ${SYNC:+--sync}; }
 
 setup() {
     local start=$SECONDS
@@ -105,13 +116,18 @@ guest() {
     date -u +%FT%TZ >"$CLUSTER_DIR/watched-since"
 }
 
-check() {
-    local rc=0 name
-    WATCHED=$(cat "$CLUSTER_DIR/watched-since")
+memory_of_nodes() {
+    local name
     while read -r name; do
         echo "## $name"
         on "$name" "free -m; df -h /var" </dev/null || true
     done <"$CLUSTER_DIR/nodes" >"$FACTS/memory.txt"
+}
+
+check() {
+    local rc=0
+    WATCHED=$(cat "$CLUSTER_DIR/watched-since")
+    memory_of_nodes
     SINCE=$(on control date -u +%FT%TZ)
     conclude "$CEPH_TIMEOUT" ceph_state || rc=1
     # A release may move KubeVirt itself, which then migrates every guest once more.
@@ -120,6 +136,23 @@ check() {
     # Last: from before the first drain until Ceph has recovered from the last one.
     checks ceph-hop "$FACTS" --nodes "$NODES" --since "$WATCHED" \
         --hops "${LAB_HOPS:-1}" | tee -a "$FACTS/checks.txt" || rc=1
+    return "$rc"
+}
+
+# After a sync no node was away. Red is only what is surely wrong: Ceph is not healthy
+# at the end, or the guest stopped or lost what it wrote. The rest has no evidence of
+# a good run yet, and is a WARN.
+check_sync() {
+    local rc=0
+    SYNC=yes
+    memory_of_nodes
+    conclude "$ROLLOUT_TIMEOUT" rollout_state || true
+    SINCE=$(on control date -u +%FT%TZ)
+    conclude "$CEPH_TIMEOUT" ceph_state || rc=1
+    conclude "$KUBEVIRT_TIMEOUT" kubevirt_state || true
+    conclude "$GUEST_TIMEOUT" guest_state || [ "$(tail -1 <<<"$LAST_TEXT" | cut -d' ' -f1)" != FAIL ] || rc=1
+    checks ceph-sync "$FACTS" --nodes "$NODES" --since "$(cat "$CLUSTER_DIR/watched-since")" \
+        | tee -a "$FACTS/checks.txt" || true
     return "$rc"
 }
 
@@ -145,5 +178,6 @@ logs() {
 case "$1" in
     setup) SINCE=$(on control date -u +%FT%TZ); setup ;;
     guest | check | fault | logs) "$1" ;;
-    *) sed -n '2,12p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
+    check-sync) check_sync ;;
+    *) sed -n '2,15p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
 esac

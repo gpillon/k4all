@@ -18,11 +18,17 @@
 #   start            the release the nodes were installed from
 #   image, digest    the image release, which the nodes keep, and its index digest
 #   manifest_sha256  of the cluster patch, as the graph served to the nodes says
+#   workloads        none | ceph-vm
 #   via              who asked for the sync: command, operator or timer
 #   sync_seconds     from the first `k4all-upgrade run`, or from targetRelease, or
 #                    from the first look that sees the timer's sync, until the
 #                    cluster patch is synced; null when it was not
 #   hop              the hop's result.json; null when there was none
+#
+# LAB_WORKLOADS=ceph-vm (lab-3node only): before the sync, and after a hop, the
+# cluster gets Rook/Ceph and a guest on it (lab-workloads.sh), which the sync must not
+# hurt. From then on lab-sampler.sh writes down Ceph, the guest's console and this
+# machine's free memory. Default none: then none of this runs.
 #
 # LAB_FAULT, to see it red: wrong-sha256 = the graph has another sha256 of the
 # manifest; the tool must refuse it.
@@ -35,7 +41,10 @@ VERSION=${1:?} SIZE=${2:?} GRAPH=${3:?} OUT=${4:?}
 SCENARIO_TIMEOUT="${SCENARIO_TIMEOUT:-23400}" LOGS_TIMEOUT="${LOGS_TIMEOUT:-1800}"
 UP_TIMEOUT="${UP_TIMEOUT:-9000}" UPGRADE_TIMEOUT="${UPGRADE_TIMEOUT:-9600}"
 CHECK_TIMEOUT="${CHECK_TIMEOUT:-3600}" CLUSTER_CHECK_TIMEOUT="${CLUSTER_CHECK_TIMEOUT:-600}"
-export LAB_VIA="${LAB_VIA:-command}"
+WORKLOADS_TIMEOUT="${WORKLOADS_TIMEOUT:-3300}" GUEST_START_TIMEOUT="${GUEST_START_TIMEOUT:-600}"
+WORKLOADS_CHECK_TIMEOUT="${WORKLOADS_CHECK_TIMEOUT:-4500}"
+export LAB_VIA="${LAB_VIA:-command}" LAB_WORKLOADS="${LAB_WORKLOADS:-none}"
+"$HERE/lab-inputs.sh" sync "$SIZE" "$LAB_WORKLOADS" "${LAB_FAULT:-none}" "$LAB_VIA"
 # The timer has 35 minutes to start by itself.
 [ "$LAB_VIA" != timer ] || SYNC_STEP_TIMEOUT="${SYNC_STEP_TIMEOUT:-11700}"
 SYNC_STEP_TIMEOUT="${SYNC_STEP_TIMEOUT:-9600}" SYNC_CHECK_TIMEOUT="${SYNC_CHECK_TIMEOUT:-4800}"
@@ -81,26 +90,44 @@ hop() { # the hop scenario's steps after the install; its result in OUT/hop
     return "$ended"
 }
 
+workloads() { # Ceph and the guest, on the image release
+    [ "$LAB_WORKLOADS" != none ] || return 0
+    BEGAN=$(date -u +%FT%TZ)
+    "$HERE/lab-sampler.sh" "$OUT" >"$CLUSTER_DIR/sampler.log" 2>&1 </dev/null &
+    SAMPLER=$!
+    trap 'kill "$SAMPLER" 2>/dev/null || true; "$HERE/lab-cluster.sh" down' EXIT
+    within "$WORKLOADS_TIMEOUT" workloads setup "$OUT" \
+        && within "$GUEST_START_TIMEOUT" workloads guest "$OUT"
+}
+
 # A hop that ended with a red check does not stop the sync: the run is red, and
 # still says what the sync does.
-RC=0 HOP_RC=0
+RC=0 HOP_RC=0 BEGAN=""
 if within "$UP_TIMEOUT" cluster up "$START" "$SIZE" \
         && { [ "$START" = "$IMAGE" ] || hop; } \
         && within 300 cluster-sync serve "$FACTS/sync-graph.json" \
+        && workloads \
         && within "$SYNC_STEP_TIMEOUT" cluster-sync sync "$VERSION" "$IMAGE" "$OUT"; then
+    # Ceph first: until Rook is done with it, the operator's report has a blocker.
+    [ "$LAB_WORKLOADS" = none ] || within "$WORKLOADS_CHECK_TIMEOUT" workloads check-sync "$OUT" || RC=1
     within "$SYNC_CHECK_TIMEOUT" cluster-sync check "$VERSION" "$IMAGE" "$OUT" || RC=1
 else
     RC=1
 fi
 [ "$HOP_RC" = 0 ] || RC=1
 limited "$LOGS_TIMEOUT" cluster logs "$OUT" || true
+if [ -n "$BEGAN" ]; then
+    limited 300 workloads logs "$OUT" || true
+    "$HERE/lab-workload-checks.py" memory "$OUT/evidence/cluster" --since "$BEGAN" \
+        | tee -a "$OUT/evidence/cluster/checks.txt" || RC=1
+fi
 for name in sync-graph.json hop-graph.json k4all-release.yaml; do
     [ ! -e "$FACTS/$name" ] || cp "$FACTS/$name" "$OUT/"
 done
 
 "$HERE/lab-result.py" "$OUT" "$CLUSTER_DIR" --scenario sync --version "$VERSION" \
     --size "$SIZE" --fault "${LAB_FAULT:-none}" --exit-code "$RC" --seconds "$SECONDS"
-ARGS=(--graph "$FACTS/sync-graph.json" --patch "$VERSION" --start "$START" --via "$LAB_VIA")
+ARGS=(--graph "$FACTS/sync-graph.json" --patch "$VERSION" --start "$START" --via "$LAB_VIA" --workloads "$LAB_WORKLOADS")
 [ "$START" = "$IMAGE" ] || ARGS+=(--hop)
 TOOK=$(awk '$1 == "sync" { print $2 }' "$CLUSTER_DIR/times" 2>/dev/null || true)
 [ -z "$TOOK" ] || ARGS+=(--seconds "$TOOK")

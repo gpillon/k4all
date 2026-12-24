@@ -1,0 +1,249 @@
+"""Ceph and a guest during the lab's sync of a cluster patch (LAB_WORKLOADS),
+offline: the verdicts on facts as kubectl gives them, and the real scripts on the
+stand-ins of test_lab_sync.py and test_lab_workloads.py. No lab has run this yet:
+only what is surely wrong is red, and the limits are WARNs."""
+
+import copy
+import datetime
+import hashlib
+import json
+
+import pytest
+import yaml
+
+import test_lab_cluster as cluster
+import test_lab_sync as base
+import test_lab_workloads as hop
+from test_lab_sync import (CONTROL, IMAGE, PATCH, START, WORKER1, WORKER2, lab, live, manifest,  # noqa: F401
+                           runs, world, write)
+from test_lab_workloads import (BOOT, LATER, NEVER, NOW, OTHER_BOOT, REBOOT, WORKLOADS, ceph, console, fresh_console,
+                                look, osds, rollout, samples, vmi, vmim)
+
+CHANGED = {"rook-ceph": "1.21.5", "cert-manager": "v1.22.0"}
+
+
+def with_rook(version, rook, image, **more):
+    doc = manifest(version, **dict({"rook-ceph": rook}, **more))
+    doc["spec"]["components"]["rook-ceph"].update(image="quay.io/ceph/ceph:" + image, namespace="rook-ceph")
+    return doc
+
+
+OLD = with_rook(IMAGE, "1.21.4", "v20.2.5")
+NEW = with_rook(PATCH, "1.21.5", "v20.2.6", **{"cert-manager": "v1.22.0"})
+SAME = with_rook(PATCH, "1.21.4", "v20.2.5", **{"cert-manager": "v1.22.0"})
+
+
+# ---------------------------------------------------------------------------
+# The guest
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("now,moved,said,code,level,want", [
+    ([vmi()], [], console(), 0, "PASS", "never moved and never stopped; up for 310 s, wrote and read back 31 times"),
+    ([vmi()], [vmim(None)], console(), 0, "PASS", "KubeVirt's update"),
+    # nothing drains in a sync
+    ([vmi()], [vmim()], console(), 0, "WARN", "a drain"),
+    ([vmi()], [vmim("")], console(), 0, "WARN", "cause unknown"),
+    ([vmi()], [vmim(None, phase="Failed")], console(), 0, "WARN", "a migration failed"),
+    ([vmi()], [vmim(None, phase="Running")], console(), LATER, "WARN", "has not ended"),
+    # how long Ceph may hold a write in a sync is not known yet
+    ([vmi()], [], console(times=[300, 290, 200, *range(190, -1, -10)]), 0, "WARN", "silent for 90 s"),
+    # and these are red
+    ([], [], "", NEVER, "FAIL", "lost: it has no VirtualMachineInstance"),
+    ([vmi(phase="Succeeded")], [], "", NEVER, "FAIL", "it was shut down"),
+    ([vmi(uid="u2")], [], console(OTHER_BOOT), NEVER, "FAIL", "started again"),
+    ([vmi()], [], console() + console(OTHER_BOOT, times=[0]), NEVER, "FAIL", "has booted again"),
+    ([vmi()], [], console(disk="failed", bad=1), NEVER, "FAIL", "did not read back"),
+    ([vmi()], [], console(times=range(300, 45, -10)), LATER, "FAIL", "says nothing on its console"),
+    ([vmi(phase="Paused")], [], console(), LATER, "FAIL", "the guest is Paused"),
+])
+def test_the_guest_of_a_sync_need_not_move_and_must_not_stop(now, moved, said, code, level, want):
+    got = WORKLOADS.judge_guest(vmi(), WORKLOADS.newest(WORKLOADS.spoken(console())), {"items": now},
+                                {"items": moved}, WORKLOADS.spoken(said), NOW, sync=True)
+    assert got[:2] == (code, level) and want in got[2], got
+    assert BOOT not in got[2]
+
+
+# ---------------------------------------------------------------------------
+# Ceph during the sync
+# ---------------------------------------------------------------------------
+def judged(looks, changed=True):
+    since = NOW - datetime.timedelta(seconds=10 * max(0, len(looks) - 1))
+    return WORKLOADS.judge_ceph_sync(samples(looks), 3, since, NOW, changed)
+
+
+ONE_AWAY = look("HEALTH_WARN", mons=2, MON_DOWN="1/3 mons down, quorum a,b")
+
+
+@pytest.mark.parametrize("looks,changed,level,want", [
+    ([look()] * 3, True, "PASS", "no warning"),
+    ([look()] * 3, False, "PASS", "no warning"),
+    ([look()] + [ONE_AWAY] * 4 + [look()], True, "PASS", "MON_DOWN 40 s"),
+    # Rook moves on to the next one when the last is back
+    (([ONE_AWAY] * 20 + [look()]) * 3, True, "PASS", "MON_DOWN"),
+    ([look()] + [ONE_AWAY] * 32 + [look()], True, "WARN", "MON_DOWN for more than 300 s from"),
+    ([look()] + [REBOOT] * 32 + [look()], True, "WARN", "OSD_DOWN for more than 300 s from"),
+    ([look(), look("HEALTH_WARN", mons=1, MON_DOWN="x"), look()], True, "WARN", "1 of 3 mons in quorum"),
+    ([look(), look("HEALTH_ERR", PG_DAMAGED="x"), look()], True, "WARN", "HEALTH_ERR (PG_DAMAGED)"),
+    ([], True, "WARN", "nobody saw Ceph"),
+    # nothing touches Ceph then, and no node goes away
+    ([look()] + [ONE_AWAY] * 2 + [look()], False, "WARN", "the cluster patch does not change Rook or Ceph, and: MON_DOWN"),
+])
+def test_what_ceph_does_in_a_sync_is_told_and_never_red(looks, changed, level, want):
+    code, got, text = judged(looks, changed)
+    assert (code, got) == (0, level) and want in text, text
+    assert "the limits are untested" in text
+
+
+@pytest.mark.parametrize("rook,ceph_version,status,want", [
+    ("v1.21.5", "20.2.6-0", "20.2.6-0", ""),
+    ("v1.21.5", "20.2.5-0", "20.2.5-0", "osd-0 has Ceph 20.2.5-0"),
+    ("v1.21.4", "20.2.6-0", "20.2.6-0", "osd-0 has Rook v1.21.4"),
+    ("v1.21.5", "20.2.6-0", "20.2.5-0", "the CephCluster says 20.2.5-0"),
+    (None, None, "20.2.6-0", "no daemon"),
+])
+def test_rook_has_moved_every_daemon(rook, ceph_version, status, want):
+    labels = {"ceph-version": ceph_version, "rook-version": rook} if rook else {}
+    daemons = {"items": [{"metadata": {"name": "osd-0", "labels": labels}, "status": {"availableReplicas": 1}}]}
+    found = {"status": {"version": {"version": status}}}
+    problems, _ = WORKLOADS.rollout_of_ceph(found, daemons, NEW)
+    assert (want in "; ".join(problems)) if want else problems == [], problems
+
+
+# ---------------------------------------------------------------------------
+# The scenario
+# ---------------------------------------------------------------------------
+def daemons(rook="v1.21.5", version="20.2.6-0"):
+    return {"items": [{"metadata": {"name": name, "labels": {"ceph-version": version, "rook-version": rook}},
+                       "status": {"availableReplicas": 1}} for name in ("mon-a", "osd-0", "osd-1", "osd-2")]}
+
+
+def rook_pods(rook, version, uid):
+    return [{"metadata": {"namespace": "rook-ceph", "name": name, "uid": uid + name},
+             "spec": {"nodeName": "b", "containers": [{"image": image}]},
+             "status": {"phase": "Running", "podIP": "10.100.0.9", "containerStatuses": [{"ready": True, "image": image}]}}
+            for name, image in (("operator", "docker.io/rook/ceph:v" + rook), ("osd-0", "quay.io/ceph/ceph:v" + version))]
+
+
+def ceph_world(world, new=NEW):  # noqa: F811
+    """The cluster of test_lab_sync.py with a third node, Rook and a guest."""
+    data = yaml.safe_dump(new).encode()
+    three = {"items": base.nodes()["items"] + [json.loads(json.dumps(base.nodes()["items"][0]).replace('"b"', '"x"'))]}
+    moved = new is NEW
+    after, before = base.pods(), base.pods("v1.21.3")
+    before["items"] += rook_pods("1.21.4", "20.2.5", "old")
+    after["items"] += rook_pods("1.21.5", "20.2.6", "new") if moved else rook_pods("1.21.4", "20.2.5", "old")
+    write(world, {"graph.json": base.graph(manifestSha256=hashlib.sha256(data).hexdigest()),
+                  "image.json": live(OLD), "synced.json": live(new), "pods.json": after, "pods-before.json": before})
+    (world / "manifest").write_bytes(data)
+    for ip in (CONTROL, WORKER1, WORKER2):
+        write(world / ("facts-" + ip), {"nodes.json": three, "releasemanifest.json": live(new),
+                                        "image-release.yaml": yaml.safe_dump(OLD), "pods.json": after})
+    ssh = world / "tests" / "vm" / "vm-ssh.sh"
+    ssh.rename(ssh.with_name("vm-ssh.real"))
+    text = hop.SSH.replace('"$C/hopped"', '"$C/synced"').replace(
+        '*"date -u"*)', '*"date -u +%s"*) exec "$(dirname "$0")/vm-ssh.real" "$@" ;;\n*"date -u"*)').replace(
+        '*"get deployments"*)', '*"get deployments -l rook_cluster"*) cat "$C/daemons" ;;\n*"get deployments"*)')
+    # these are the sync's own
+    text = "\n".join(row for row in text.splitlines() if not row.startswith(('*"get pods -A', '*"get nodes -o', "*boot_id*btime")))
+    start = text.index("*boot_id*)")
+    ssh.write_text(text[:start] + text[text.index(";;", start) + 2:])
+    ssh.chmod(0o755)
+    operator = world / "operator"
+    operator.write_text(operator.read_text().replace('names = ["b", "w"]', 'names = ["b", "w", "x"]'))
+    (world / "bin" / "qemu-img").write_text('#!/bin/bash\necho "qemu-img $*" >>"$C/calls"\n')
+    (world / "bin" / "qemu-img").chmod(0o755)
+    write(world, {"ceph": dict(ceph(), status=dict(ceph()["status"], version={"version": "20.2.6-0" if moved else "20.2.5-0"})),
+                  "ceph-warn": ceph("HEALTH_WARN", ["OSD_DOWN"]), "osds": osds(),
+                  "daemons": daemons() if moved else daemons("v1.21.4", "20.2.5-0"),
+                  "vmis": {"items": [vmi()]}, "vmis-lost": {"items": []}, "vmims": {"items": []},
+                  "kubevirt": rollout("v1.10.0"), "kubevirt-after": rollout("v1.10.0"), "cdi": rollout("v1.67.0", "CDI"),
+                  "console": fresh_console(), "look": look(), "look-after": look()})
+    return world
+
+
+def ceph_sync(world, start="", **env):  # noqa: F811
+    if start == START:
+        (world / "older").touch()
+    return cluster.scenario(world, "sync", PATCH, "lab-3node", START=start, **dict({
+        "LAB_WORKLOADS": "ceph-vm", "SETUP_TIMEOUT": "20", "GUEST_TIMEOUT": "2", "READINESS_TIMEOUT": "20",
+        "CEPH_TIMEOUT": "2", "ROLLOUT_TIMEOUT": "2", "KUBEVIRT_TIMEOUT": "2", "FAULT_SETTLE": "0"}, **env))
+
+
+def said(world):  # noqa: F811
+    return {c["name"]: c for c in cluster.result(world)["checks"] if c["node"] == "cluster"}
+
+
+def test_a_sync_with_ceph_and_a_guest(world):  # noqa: F811
+    proc = ceph_sync(ceph_world(world))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    got, checks = cluster.result(world), said(world)
+    assert (got["workloads"], got["passed"], got["failures"]) == ("ceph-vm", True, [])
+    assert {name: checks[name]["result"] for name in ("guest-before", "ceph-rollout", "ceph", "kubevirt", "guest",
+                                                      "ceph-sync", "memory", "no-drain")} == dict.fromkeys(
+        ("guest-before", "ceph-rollout", "ceph", "kubevirt", "guest", "ceph-sync", "memory", "no-drain"), "PASS")
+    assert "rook-ceph 2" in checks["no-drain"]["text"] and "never moved" in checks["guest"]["text"]
+    assert len([c for c in cluster.calls(world, "qemu-img") if c.endswith("data.qcow2 30G")]) == 3
+    assert (world / "out" / "evidence" / "cluster" / "samples.jsonl").stat().st_size
+    assert cluster.alive(world) == []
+
+
+def test_ceph_comes_after_the_hop_and_before_the_sync(world):  # noqa: F811
+    proc = ceph_sync(ceph_world(world), START)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    order = [next(w for w in ("targetRelease", "patch clusterconfig", "k4all-upgrade run") if w in c)
+             for c in cluster.calls(world, "ssh")
+             if any(w in c for w in ("targetRelease", "patch clusterconfig", "k4all-upgrade run"))]
+    assert order == ["targetRelease", "patch clusterconfig", "k4all-upgrade run"]
+
+
+@pytest.mark.parametrize("broken,red,want", [
+    ({"look-after": look("HEALTH_ERR", PG_DAMAGED="x")}, None, "HEALTH_ERR (PG_DAMAGED)"),
+    ({"daemons": daemons(version="20.2.5-0")}, None, "Ceph 20.2.5-0"),
+    ({"kubevirt-after": rollout(observed="v1.9.1", Progressing="True")}, None, "KubeVirt"),
+    ({"vmis": {"items": [vmi(uid="u2")]}}, "guest", "started again"),
+])
+def test_only_a_lost_guest_or_a_sick_ceph_is_red(world, broken, red, want):  # noqa: F811
+    ceph_world(world)
+    if red:     # another guest than before, once the cluster patch is there
+        write(world, {"vmis-lost": broken["vmis"]})
+        ssh = world / "tests" / "vm" / "vm-ssh.sh"
+        ssh.write_text(ssh.read_text().replace('grep -q "evictionStrategy: \\"None\\"" "$C/applied" && ', ""))
+    else:
+        write(world, broken)
+    proc = ceph_sync(world)
+    got = cluster.result(world)
+    assert (proc.returncode == 1) is bool(red), got["failures"]
+    assert any(want in c["text"] and c["result"] == ("FAIL" if red else "WARN") for c in got["checks"]), got["checks"]
+    assert [f.split()[2] for f in got["failures"]] == ([red] if red else [])
+
+
+def test_a_ceph_that_is_not_healthy_at_the_end_is_red(world):  # noqa: F811
+    ssh = ceph_world(world) / "tests" / "vm" / "vm-ssh.sh"
+    ssh.write_text(ssh.read_text().replace('[ -e "$C/osd-down" ]', '[ -e "$C/synced" ]'))
+    assert ceph_sync(world).returncode == 1
+    failures = cluster.result(world)["failures"]
+    assert any(f.startswith("cluster: FAIL ceph ") and "OSD_DOWN" in f for f in failures), failures
+
+
+def test_a_cluster_patch_that_leaves_ceph_alone(world):  # noqa: F811
+    write(ceph_world(world, SAME), {"look-after": ONE_AWAY})
+    proc = ceph_sync(world)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert said(world)["ceph-sync"]["result"] == "WARN"
+    assert "does not change Rook or Ceph" in said(world)["ceph-sync"]["text"]
+
+
+def test_a_ceph_that_never_comes_up_ends_before_the_sync(world):  # noqa: F811
+    write(ceph_world(world), {"ceph": copy.deepcopy(ceph("HEALTH_WARN", ["OSD_DOWN"]))})
+    assert ceph_sync(world, SETUP_TIMEOUT="2").returncode == 1
+    assert runs(world) == []
+    assert any("Ceph or KubeVirt is not ready" in f for f in cluster.result(world)["failures"])
+
+
+def test_the_report_has_ceph_and_the_guest_of_a_sync(tmp_path):
+    result = {"scenario": "sync", "version": PATCH, "start": START, "image": IMAGE, "fault": "none", "via": "command",
+              "size": "lab-2node", "nodes": 3, "passed": True, "seconds": 60, "failures": [], "download_seconds": 60,
+              "install_seconds": 600, "sync_seconds": 300, "workloads": "ceph-vm", "checks": [
+                  {"node": "cluster", "name": "ceph-sync", "result": "WARN", "text": "the limits are untested"}]}
+    assert base.report_of(tmp_path, result).returncode == 1      # none was asked for
+    proc = base.report_of(tmp_path, result, workloads="ceph-vm")
+    assert proc.returncode == 0 and "ceph-sync: WARN the limits are untested" in proc.stdout, proc.stdout

@@ -51,7 +51,7 @@ def add_arguments(parser):
     parser.add_argument("--scenario", required=True, help="smoke, install, hop or sync")
     parser.add_argument("--version", required=True, help="the release under test")
     parser.add_argument("--size", required=True, help="lab-2node or lab-3node; smoke has none")
-    parser.add_argument("--workloads", required=True, help="none or ceph-vm; only a hop has them")
+    parser.add_argument("--workloads", required=True, help="none or ceph-vm; for a hop and a sync")
     parser.add_argument("--via", default="command", help="who asks for a sync: command, operator or timer")
     parser.add_argument("--fault", required=True, help="what was broken on purpose, or none")
     parser.add_argument("--output", metavar="FILE", help="add outcome=... to this file")
@@ -109,7 +109,8 @@ def workloads(result):
     lines = ["%s: %s %s" % (check["name"], check["result"], check["text"])
              for check in result.get("checks") or []
              if check.get("node") == "cluster"
-             and check.get("name") in ("memory", "ceph", "ceph-hop", "kubevirt", "guest")]
+             and check.get("name") in ("memory", "ceph", "ceph-hop", "ceph-rollout", "ceph-sync", "kubevirt",
+                                      "guest")]
     return lines
 
 
@@ -214,7 +215,7 @@ def run(args):
         asked = {"scenario": args.scenario, "version": args.version, "start": start,
                  "fault": args.fault,
                  "size": "" if args.scenario == "smoke" else args.size,
-                 "workloads": args.workloads if args.scenario == "hop" else ""}
+                 "workloads": args.workloads if args.scenario in ("hop", "sync") else ""}
         if args.scenario == "sync":
             asked["via"] = args.via
         try:

@@ -624,12 +624,29 @@ refused with `timer`, before a lab is used: the tool takes one only by its name.
 ([`node-checks.py`](../bootc/tests/vm/node-checks.py)). And the checks that a hop ends with too: `readiness-after`, `pods`, `systemd`,
 `nodes`, `pdb` and so on.
 
+With `workloads` = `ceph-vm` (and `lab-3node`) the cluster gets Rook/Ceph and the guest
+of the hop scenario before the sync, on the image release: after the hop, if there is
+one. In a sync no node goes away. When the cluster patch changes Rook or Ceph, Rook restarts
+the mons, mgr, MDS and OSDs one by one; else nothing may touch Ceph. No lab has shown
+this yet, so only what is surely wrong is red:
+
+| Check | Red | WARN |
+|---|---|---|
+| `ceph` | not HEALTH_OK, or an OSD missing, 10 minutes after Rook is done | an old crash or slow operation in its history |
+| `guest` | another guest or another boot than before the sync, shut down, a round of its disk that failed, or silent at the end | silent for more than 45 s in between; a migration that failed or is not KubeVirt's own update |
+| `ceph-rollout` | never | a daemon without the Rook and Ceph versions of the cluster patch after 30 minutes. `component` is then red for its image |
+| `kubevirt` | never | KubeVirt or CDI has not finished its own update after 20 minutes |
+| `ceph-sync` | never | what `ceph-hop` would make red; a mon or an OSD away for more than 300 s at a time; any warning of Ceph when the cluster patch does not change Rook or Ceph |
+
+The limits of `ceph-sync` are proposals: the first good runs must show what is normal,
+and then they can turn red.
+
 What the checks do not see:
 
 - a component that the cluster does not have is a WARN, and `NOT TESTED` in the
   report of the run, also when it is green: "not installed, not
-  compared". A lab cluster has Calico and no Rook: a new Cilium, Rook or Ceph is
-  not tested here;
+  compared". A lab cluster has Calico, and Rook only with `workloads` = `ceph-vm`: a new
+  Cilium is not tested here;
 - the images of the pods are compared only for components whose image tag is
   their version (`IMAGES` in
   [`lab-sync-checks.py`](../bootc/tests/lab/lab-sync-checks.py)). The line of any

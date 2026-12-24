@@ -953,15 +953,15 @@ def report(tmp_path, start=START, via="command", **fields):
     return report_of(tmp_path, dict({
         "scenario": "sync", "version": PATCH, "start": START, "image": IMAGE, "fault": "none", "via": "command",
         "size": "lab-2node", "nodes": 2, "passed": True, "seconds": 6000, "failures": [],
-        "download_seconds": 60, "install_seconds": 600, "sync_seconds": 300}, **fields), start, via)
+        "download_seconds": 60, "install_seconds": 600, "sync_seconds": 300, "workloads": "none"}, **fields), start, via)
 
 
-def report_of(tmp_path, result, start=START, via="command"):
+def report_of(tmp_path, result, start=START, via="command", workloads="none"):
     write(tmp_path, {"result.json": result, "jobs.json": {"jobs": [
         {"name": "sync", "conclusion": "success" if result["passed"] else "failure", "runner_name": "x"}]}})
     return planner("lab", "--jobs", tmp_path / "jobs.json", "--scenario", "sync", "--job", "sync", "--result",
                    tmp_path / "result.json", "--version", PATCH, "--start", start, "--fault", "none",
-                   "--size", "lab-2node", "--workloads", "none", "--via", via)
+                   "--size", "lab-2node", "--workloads", workloads, "--via", via)
 
 
 def test_the_report_says_what_was_synced(tmp_path):

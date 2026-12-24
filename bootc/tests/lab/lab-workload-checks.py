@@ -7,7 +7,9 @@ lab-workloads.sh (kubectl's own answers) and lab-sampler.sh saved in DIR.
     lab-workload-checks.py ceph DIR --nodes N --since T
     lab-workload-checks.py guest-ready DIR
     lab-workload-checks.py kubevirt DIR
-    lab-workload-checks.py guest DIR
+    lab-workload-checks.py guest DIR [--sync]
+    lab-workload-checks.py ceph-rollout DIR
+    lab-workload-checks.py ceph-sync DIR --nodes N --since T
     lab-workload-checks.py ceph-hop DIR --nodes N --since T [--hops N]
     lab-workload-checks.py memory DIR --since T
     lab-workload-checks.py sample DIR ANSWERS
@@ -39,6 +41,12 @@ to it (EXPECTED, PASSING) and nothing else, and no time that nobody saw. That it
 slow (SLOW) is a WARN. Mons without a quorum pass as an election, for as long as
 PASSING, and are told in the line. A quorum of too few mons is red at once. What passes has a limit
 for all of the hop too, or of the N hops of a path.
+After the sync of a cluster patch no node was away. guest --sync wants the same guest,
+which need not have moved; a silence before its last lines, and any migration that is not
+KubeVirt's own update, are WARNs. kubevirt --sync warns too. ceph-rollout: Rook has
+restarted every daemon with the versions of the ReleaseManifest; exit 10 and a WARN until
+then. ceph-sync: ceph-hop's limits, and RESTART_LIMIT, for the time of the sync, all
+of them untested: a WARN, never red.
 memory: the free memory of the machine that runs the nodes, from T until now.
 
 sample: one round of lab-sampler.sh. ANSWERS has what each node said to
@@ -113,6 +121,12 @@ UNSEEN = 60
 # took 3; and an OSD that dies without a word holds a write for 20, until the others
 # miss it (osd_heartbeat_grace). The rest is margin, for slow disks.
 PACE, SILENCE = 10, 45
+# In the sync of a cluster patch no node goes away. When it changes Rook or Ceph, Rook
+# restarts mons, mgr, MDS and OSDs one by one, each when Ceph says ok-to-stop; else
+# nothing may touch Ceph at all. PROPOSED and untested: how long one daemon of a kind
+# may be away. No lab has shown a good one, so ceph-sync is never red.
+RESTART_LIMIT = 300     # seconds
+UNTESTED = " (the limits are untested: no verdict)"
 MEMORY_UNSEEN, MEMORY_LOW = 120, 2048   # seconds, MB
 CONSOLE_RE = re.compile(r"^(\S+) std\w+ \w .*?k4all-lab-guest boot=([0-9a-f-]{36}) up=(\d+) "
                         r"n=(\d+) bad=(\d+) disk=(ok|failed)\b", re.M)
@@ -310,12 +324,13 @@ def judge_kubevirt(kubevirt, cdi):
 
 def cmd_kubevirt(args):
     code, level, text = judge_kubevirt(load(args.dir, "kubevirt.json"), load(args.dir, "cdi.json"))
-    line(level, "kubevirt", text)
+    line("WARN" if args.sync and level == "FAIL" else level, "kubevirt", text)
     return code
 
 
-def judge_guest(before, words_before, vmis, vmims, said, until):
-    """(exit code, level, text). SAID: spoken(), all of it."""
+def judge_guest(before, words_before, vmis, vmims, said, until, sync=False):
+    """(exit code, level, text). SAID: spoken(), all of it. SYNC: after the sync of a
+    cluster patch, which drains no node: the guest need not move."""
     if "items" not in vmis:
         return LATER, "FAIL", "the guest could not be read"
     vmi = the_guest(vmis)
@@ -339,11 +354,13 @@ def judge_guest(before, words_before, vmis, vmims, said, until):
                                % (bad, said[-1]["n"]))
     quiet = silences(said, until) if said else []
     longest, start = max(quiet, default=(0, None))
-    if quiet and longest > SILENCE and quiet[-1][0] != longest:
+    if not sync and quiet and longest > SILENCE and quiet[-1][0] != longest:
         return NEVER, "FAIL", "the guest stood still: silent for %d s from %s" % (longest, clock(start))
     moved = moves(vmims, vmi["metadata"]["name"])
     failed = [move["text"] for move in moved if move["phase"] == "Failed"]
     problems = []
+    if sync:
+        return judge_guest_sync(phase, moved, failed, said, quiet, longest, "items" in vmims)
     if phase != "Running":
         problems.append("the guest is %s" % phase)
     if any(move["phase"] not in ("Succeeded", "Failed") for move in moved):
@@ -371,11 +388,31 @@ def judge_guest(before, words_before, vmis, vmims, said, until):
                           said[-1]["n"] - len({line["n"] for line in said})))
 
 
+def judge_guest_sync(phase, moved, failed, said, quiet, longest, known):
+    """The end of judge_guest for a sync: the same guest, the same boot, no bad round."""
+    if phase != "Running" or not said or quiet[-1][0] > SILENCE:
+        return LATER, "FAIL", "the guest is %s" % phase if phase != "Running" else \
+            "the guest says nothing on its console: it does not run"
+    if any(move["phase"] not in ("Succeeded", "Failed") for move in moved):
+        return LATER, "WARN", "a migration has not ended"
+    notes = [] if known else ["the migrations could not be read"]
+    if failed:
+        notes.append("a migration failed: %s" % ", ".join(failed))
+    if any(move["cause"] != "update" for move in moved):
+        notes.append("something else than KubeVirt's update moved it")
+    if longest > SILENCE:
+        notes.append("it stood still for a while")
+    good = [move["text"] for move in moved if move["phase"] == "Succeeded"]
+    text = "%s and never stopped; up for %s s, wrote and read back %d times, silent for %d s at most" % (
+        "migrated live (%s)" % ", ".join(good) if good else "never moved", said[-1]["up"], said[-1]["n"], longest)
+    return 0, "WARN" if notes else "PASS", "; ".join(notes + [text])
+
+
 def cmd_guest(args):
     code, level, text = judge_guest(
         load(args.dir, "guest-before.json"), newest(spoken(load(args.dir, "console-before.txt"))),
         load(args.dir, "vmis.json"), load(args.dir, "vmims.json"),
-        spoken(load(args.dir, "console.log")), now())
+        spoken(load(args.dir, "console.log")), now(), args.sync)
     line(level, "guest", text)
     return code
 
@@ -640,6 +677,69 @@ def cmd_ceph_hop(args):
     return code
 
 
+def judge_ceph_sync(samples, nodes, since, until, changed):
+    """(0, PASS or WARN, text). CHANGED: the cluster patch changes Rook or Ceph."""
+    _, level, text = judge_ceph_hop(samples, nodes, since, until)
+    level, notes = "WARN" if level == "FAIL" else level, []
+    rows = [(when(row["at"]), row["ceph"]) for row in samples if row.get("ceph") and since <= when(row["at"]) <= until]
+    for name in ("MON_DOWN", "OSD_DOWN"):
+        notes += ["%s for more than %d s from %s" % (name, RESTART_LIMIT, clock(first))
+                  for first, last, _, _ in spells([(at, name in ceph["checks"]) for at, ceph in rows], until)
+                  if seconds(first, last) > RESTART_LIMIT]
+    warned = sorted({name for _, ceph in rows for name in ceph["checks"]} - HISTORY)
+    if not changed and warned:
+        notes.append("the cluster patch does not change Rook or Ceph, and: %s" % ", ".join(warned))
+    return 0, "WARN" if notes else level, "; ".join(notes + [text]).replace("during the hop", "during the sync") + UNTESTED
+
+
+def rook_pins(manifest):
+    """(Rook's version, Ceph's) of a ReleaseManifest, without the v"""
+    comp = ((manifest.get("spec") or {}).get("components") or {}).get("rook-ceph") or {}
+    return str(comp.get("version") or "").lstrip("v"), str(comp.get("image") or "").partition("@")[0].rpartition(":")[2].lstrip("v")
+
+
+def cmd_ceph_sync(args):
+    changed = rook_pins(load(args.dir, "releasemanifest-before.json")) != rook_pins(load(args.dir, "releasemanifest.json"))
+    code, level, text = judge_ceph_sync(load_samples(args.dir), args.nodes, when(args.since), now(), changed)
+    line(level, "ceph-sync", text)
+    return code
+
+
+def rollout_of_ceph(cluster, daemons, manifest):
+    """(why Rook has not moved every daemon to the manifest's versions, how many it
+    has). Rook writes both versions on the Deployment of each daemon."""
+    rook, ceph = rook_pins(manifest)
+    problems, count = [], 0
+    for item in daemons.get("items") or []:
+        labels, name = item["metadata"].get("labels") or {}, item["metadata"]["name"]
+        if "ceph-version" not in labels:
+            continue
+        count += 1
+        if labels["ceph-version"].partition("-")[0] != ceph:
+            problems.append("%s has Ceph %s" % (name, labels["ceph-version"]))
+        if str(labels.get("rook-version")).lstrip("v") != rook:
+            problems.append("%s has Rook %s" % (name, labels.get("rook-version")))
+        if not (item.get("status") or {}).get("availableReplicas"):
+            problems.append("%s does not run" % name)
+    if not count:
+        problems.append("no daemon of Ceph could be read")
+    found = ((cluster.get("status") or {}).get("version") or {}).get("version")
+    if str(found).partition("-")[0] != ceph:
+        problems.append("the CephCluster says %s" % found)
+    return problems, count
+
+
+def cmd_ceph_rollout(args):
+    manifest = load(args.dir, "releasemanifest.json")
+    problems, count = rollout_of_ceph(load(args.dir, "cephcluster.json"), load(args.dir, "daemons.json"), manifest)
+    text = "Rook %s and Ceph %s" % rook_pins(manifest)
+    if problems:
+        line("WARN", "ceph-rollout", "not every daemon has %s: %s" % (text, "; ".join(problems)))
+        return LATER
+    line("PASS", "ceph-rollout", "%d daemons have %s" % (count, text))
+    return 0
+
+
 def judge_memory(samples, since, until):
     """(exit code, level, text)"""
     rows = [(row["memory_mb"], when(row.get("at"))) for row in samples if row.get("memory_mb")]
@@ -665,13 +765,16 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     for name, run in (("setup", cmd_setup), ("ceph", cmd_ceph), ("guest-ready", cmd_guest_ready),
                       ("kubevirt", cmd_kubevirt), ("guest", cmd_guest), ("ceph-hop", cmd_ceph_hop), ("memory", cmd_memory),
+                      ("ceph-rollout", cmd_ceph_rollout), ("ceph-sync", cmd_ceph_sync),
                       ("sample", cmd_sample)):
         p = sub.add_parser(name)
         p.set_defaults(run=run)
         p.add_argument("dir")
-        if name in ("setup", "ceph", "ceph-hop"):
+        if name in ("guest", "kubevirt"):
+            p.add_argument("--sync", action="store_true")
+        if name in ("setup", "ceph", "ceph-hop", "ceph-sync"):
             p.add_argument("--nodes", type=int, required=True)
-        if name not in ("guest-ready", "kubevirt", "guest", "sample"):
+        if name not in ("guest-ready", "kubevirt", "guest", "ceph-rollout", "sample"):
             p.add_argument("--since", required=True)
         if name == "ceph-hop":
             p.add_argument("--hops", type=int, default=1)

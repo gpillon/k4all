@@ -55,7 +55,7 @@ on:
         options: [lab-2node, lab-3node]
         default: lab-2node
       workloads:
-        description: Hop (not yet a sync) with lab-3node, ceph-vm = Rook/Ceph on virtual disks and a small guest that the hop must migrate live
+        description: Hop and sync with lab-3node, ceph-vm = Rook/Ceph on virtual disks and a small guest that the hop must migrate live and the sync must leave running
         type: choice
         options: [none, ceph-vm]
         default: none

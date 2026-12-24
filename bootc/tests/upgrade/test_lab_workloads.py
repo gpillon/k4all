@@ -1093,7 +1093,8 @@ def test_a_set_whose_ceph_is_not_healthy_is_never_used(world):
     ("install lab-3node ceph-vm none", False), ("hop lab-3node none ceph-unhealthy", False),
     ("install lab-3node none failed-unit", False), ("hop lab-3node none other", False),
     ("sync lab-2node none none", True), ("sync lab-2node none wrong-sha256", True), ("sync lab-3node none no-join", True),
-    ("sync lab-3node none stuck-pdb", False), ("sync lab-3node ceph-vm none", False),
+    ("sync lab-3node none stuck-pdb", False), ("sync lab-3node ceph-vm none", True), ("sync lab-2node ceph-vm none", False),
+    ("sync lab-3node ceph-vm ceph-unhealthy", False), ("sync lab-3node ceph-vm lost-vmi", False),
     ("hop lab-3node none wrong-sha256", False), ("smoke lab-2node none wrong-sha256", False),
 ])
 def test_inputs_that_do_not_fit_are_red_before_a_lab_works(args, fits):

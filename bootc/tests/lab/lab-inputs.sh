@@ -8,7 +8,7 @@ no() { echo "$*" >&2; exit 1; }
 case "$WORKLOADS" in
     none) ;;
     ceph-vm)
-        [ "$SCENARIO" = hop ] || no "workloads are for the scenario hop: $SCENARIO cannot have them yet"
+        [ "$SCENARIO" = hop ] || [ "$SCENARIO" = sync ] || no "workloads are for the scenarios hop and sync, not $SCENARIO"
         # With two, Ceph has one monitor: it stops while that node reboots.
         [ "$SIZE" = lab-3node ] || no "workloads need lab-3node: Ceph wants three nodes" ;;
     *) no "no such workloads: $WORKLOADS" ;;
@@ -23,6 +23,6 @@ case "$FAULT" in
     no-join) [ "$SCENARIO" != smoke ] || no "$FAULT is not for the scenario smoke" ;;
     stuck-pdb | failed-unit) [ "$SCENARIO" = hop ] || no "$FAULT is for the scenario hop" ;;
     wrong-sha256) [ "$SCENARIO" = sync ] || no "$FAULT is for the scenario sync" ;;
-    ceph-unhealthy | lost-vmi) [ "$WORKLOADS" = ceph-vm ] || no "$FAULT needs the workloads ceph-vm" ;;
+    ceph-unhealthy | lost-vmi) [ "$SCENARIO $WORKLOADS" = "hop ceph-vm" ] || no "$FAULT is for the scenario hop with the workloads ceph-vm" ;;
     *) no "no such fault: $FAULT" ;;
 esac
