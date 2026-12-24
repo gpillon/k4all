@@ -183,7 +183,9 @@ RUN systemctl enable fck8s-first-boot.service && \
     systemctl enable k4all-login-info.service && \
     # Moves a new bootstrap node's pods off CRI-O's bridge (k4all-utils);
     # at boot only while that is not done.
-    systemctl enable k4all-crio-bridge-handover.service
+    systemctl enable k4all-crio-bridge-handover.service && \
+    # Removes the container images a hop leaves behind, some days after it (#220).
+    systemctl enable k4all-image-prune.timer
 
 # Upgrades: k4all-upgrade walks release hops (kubeadm first, then reboot).
 # bootc's own timer runs `bootc upgrade --apply`, which would reboot into a

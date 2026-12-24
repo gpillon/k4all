@@ -200,6 +200,8 @@ A value that is not a number above 0 and at most 100 stops every command until
 it is fixed. Hops that start from v2.7.2 run the check; the hop into v2.7.2
 runs the preflight of the release it starts from.
 
+For the room itself, see [Disk space and old images](#disk-space-and-old-images).
+
 bootc ships its own `bootc-fetch-apply-updates.timer`, which runs
 `bootc upgrade --apply`. That command would reboot a node into a new
 Kubernetes minor without running kubeadm first, so k4all masks the timer.
@@ -316,6 +318,102 @@ sudo k4all-upgrade sync-manifest
 
 When the manifest reached the cluster some other way, `sudo k4all-upgrade
 clear-hold --sync-done` forgets the sync instead.
+
+## Disk space and old images
+
+The OS deployments, the container images, etcd and Rook's mon
+(`/var/lib/rook`) share the root filesystem. Two kinds of images live there:
+
+- **the OS images**, in the ostree repository (`/sysroot/ostree`). bootc keeps
+  the booted deployment, the one a rollback boots and a staged one, and removes
+  older ones by itself;
+- **the container images**, in CRI-O's store (`/var/lib/containers`). Every hop
+  pulls those of the new components and leaves the old ones. The kubelet removes
+  unused ones only when the filesystem is 85 % used. Ceph warns from 70 %
+  (`MON_DISK_LOW`), and that warning holds the next ClusterUpgrade
+  (`CephNotHealthy`).
+
+From v2.8.0 every node cleans up **once after each hop**.
+`k4all-image-prune.timer` starts `k4all-image-prune` every day around noon. It
+is idle until a hop has finished on the node (`k4all-upgrade` records it in
+`/var/lib/k4all/upgrade/state.json`). Then each daily run is one look at what is
+used. After 3 looks on 3 days in a row it makes one pass, and it is idle again
+until the next hop has finished. A node that never hops loses no image. A day
+without a look (the node was off) and a look that could not tell what is used
+start the 3 days again. A hop that finishes during them does too.
+
+The pass removes the images that all 3 looks found unused, and only while the
+filesystem is at least 60 % used. With less than that it removes nothing, and
+that was the pass. It keeps:
+
+- the image of every container, stopped ones too, and of every pod of the node,
+  also a pod that has not started yet;
+- the images of the static pods, and the images a release ships in
+  `/usr/local/share/k4all-images`: those of the booted OS deployment and of the
+  one a rollback boots;
+- the images CRI-O pins, and `localhost/` images.
+
+**Every removal assumes that the image can be pulled again.** Know these cases:
+
+- "Unused" means that none of the 3 looks, one a day, saw a pod or a container
+  with the image. A use between two looks is not seen: a Job whose pod is deleted
+  as soon as it ends, a workload scaled to zero, a stopped VM's containerDisk.
+  Their images can go, and are pulled again at the next use. So is the image of a
+  workload that moves to this node later.
+- An image you loaded by hand (`podman load`) under a registry's name looks like
+  any other. If that registry does not have it, name it `localhost/...`, or pin it
+  in CRI-O (`pinned_images` in a file of `/etc/crio/crio.conf.d/`).
+- A cluster without a registry in reach should turn the timer off:
+  `sudo systemctl disable --now k4all-image-prune.timer`. That stays so after a hop.
+
+It removes nothing while the API does not answer, while the node is not Ready or
+is cordoned, and while a hop is past its preflight. When CRI-O cannot read an
+image name in a pod (a typo), it says so in a `WARNING` and keeps every image with
+the same last name. See what it did, and what a run would do today:
+
+```bash
+journalctl -u k4all-image-prune.service
+sudo k4all-image-prune --dry-run         # the timer's run
+sudo k4all-image-prune --now --dry-run   # everything nothing uses now
+```
+
+### Free space now
+
+For example between two hops on the same day, while all workloads run:
+
+```bash
+sudo k4all-image-prune --now   # every image nothing uses now, however full the disk is
+```
+
+It keeps what the pass keeps, but does not wait for 3 looks. When it cannot tell
+what is used it prints `REFUSED` with the reason, on a cordoned node or in a hop on
+HOLD past its preflight for example, and exits 1. Then solve that first: uncordon
+the node, or finish the hop (see [HOLD](#when-something-goes-wrong-hold)). If the
+hop itself needs the space, remove single images that you know with
+`sudo crictl rmi <image>`.
+
+Before v2.8.0, so also before the hop into it, use `sudo crictl rmi --prune`
+on each node. It removes every image no container has, also one that a pod
+still waits to start with, so run it when all pods are Running. `df -h /var`
+shows the result.
+
+### A look every day, without a hop
+
+`--always` does not wait for a hop: it looks every day for ever, and removes an
+image as soon as 3 looks in a row found it unused, while the filesystem is at
+least 60 % used. It helps on a node where other things than hops leave images. It
+costs pulls: on a node that is always above 60 %, for its data for example, every
+image without a pod at noon goes after 3 days, again and again.
+
+```bash
+sudo systemctl edit k4all-image-prune.service
+# [Service]
+# ExecStart=
+# ExecStart=/usr/local/bin/k4all-image-prune --always
+```
+
+`--days` and `--used-percent` change the 3 days and the 60 % there, with
+`--always` or without it.
 
 ## Multi-node clusters
 

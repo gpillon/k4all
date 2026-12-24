@@ -1,0 +1,11 @@
+[Unit]
+Description=K4All - Look at the container images once a day (idle unless a hop has finished)
+
+# Not Persistent: a run right after a boot would find the pods still starting.
+[Timer]
+OnCalendar=*-*-* 12:00
+RandomizedDelaySec=1h
+Persistent=false
+
+[Install]
+WantedBy=timers.target
