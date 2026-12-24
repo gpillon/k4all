@@ -139,7 +139,7 @@ def test_a_cluster_patch_is_a_release_with_a_manifest(tmp_path, candidate, expec
 
 
 @pytest.mark.parametrize("candidate, why", [
-    ("v2.8.4", "v2.8.4 is a blocked cluster patch"),
+    ("v2.8.4", "cluster patch v2.8.4 is blocked"),
     ("v2.8.6", "neither a tag nor an entry of releases.yaml"),     # no reader can use it
 ])
 def test_a_cluster_patch_that_nobody_would_get_is_no_candidate(tmp_path, candidate, why):

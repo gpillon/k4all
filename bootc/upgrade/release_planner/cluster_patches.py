@@ -5,6 +5,10 @@ to `releases` (k4all#300, ADR-0016), as k4all-upgrade reads them on a node.
 An entry of releases.yaml has no manifest yet: build-graph.py adds it to the
 published upgrade-graph.json. The rules between the entries are in
 validate_cluster_patches of the tool; build-graph.py applies them.
+
+Whether a cluster may take one is patch.withdrawn(), the tool's answer: why not
+(it is blocked, or its image release is), or None. patch.blocked is only what
+its own entry says.
 """
 
 import os
@@ -21,12 +25,28 @@ def read(doc, published=False):
     left out). ``doc``: releases.yaml or, with ``published``,
     upgrade-graph.json."""
     tool, problems = versions.tool(), []
-    # the tool only looks at the key of a release
-    releases = [types.SimpleNamespace(key=tool.parse_version(entry["version"]))
+    # all that the tool looks at in a release
+    releases = [types.SimpleNamespace(key=tool.parse_version(entry["version"]),
+                                      blocked=bool(entry.get("blocked", False)))
                 for entry in doc["releases"]]
     patches = tool.load_cluster_patches(doc, releases, warn=problems.append,
                                         need_manifest=published)
+    if not hasattr(tool.ClusterPatch, "withdrawn"):
+        _add_withdrawn(patches, releases)
     return patches, problems
+
+
+def _add_withdrawn(patches, releases):
+    """What the tool's reader does itself from #323 on; remove this then."""
+    blocked = {release.key for release in releases if release.blocked}
+    for patch in patches:
+        why = None
+        if patch.blocked:
+            why = "cluster patch %s is blocked" % patch.version
+        elif patch.image_release_key in blocked:
+            why = ("cluster patch %s is blocked with its image release %s"
+                   % (patch.version, patch.image_release))
+        patch.withdrawn = lambda why=why: why
 
 
 def load(path, published=False):

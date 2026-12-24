@@ -29,7 +29,8 @@ def add_arguments(parser):
 
 
 def select(releases, listed, tags, candidate=None):
-    """(from, to). listed: {version of releases.yaml: can it be a candidate}.
+    """(from, to). listed: {version of releases.yaml: why it cannot be a
+    candidate, or None}.
     ValueError when there is no answer."""
     published = [release["tagName"] for release in releases
                  if not release["isDraft"] and not release["isPrerelease"]
@@ -44,8 +45,8 @@ def select(releases, listed, tags, candidate=None):
             to = candidate
         elif candidate not in listed:
             raise ValueError("%s is neither a tag nor an entry of releases.yaml" % candidate)
-        elif not listed[candidate]:
-            raise ValueError("%s is a blocked cluster patch in releases.yaml" % candidate)
+        elif listed[candidate]:
+            raise ValueError("%s in releases.yaml" % listed[candidate])
     if not published:
         raise ValueError("no published release%s"
                          % (" before %s" % candidate if candidate else ""))
@@ -56,8 +57,8 @@ def run(args):
     try:
         releases = read_file(args.releases, list)
         graph = cluster_patches.load(args.graph)
-        listed = {release["version"]: True for release in graph["releases"]}
-        listed.update({patch.version: not patch.blocked
+        listed = {release["version"]: None for release in graph["releases"]}
+        listed.update({patch.version: patch.withdrawn()
                        for patch in cluster_patches.read(graph)[0]})
         tags = set(sys.stdin.read().split())
         try:
