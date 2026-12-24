@@ -64,6 +64,7 @@ spec:
               bootOrder: 1
             - name: jit
               disk: {bus: virtio}
+              serial: "@NOTE@"      # why the VM has no golden disks  # golden-note
             # The golden disks. launcher.sh leaves this out when the lab has none.
             - {name: golden, serial: golden, disk: {bus: virtio}}   # golden
           interfaces:

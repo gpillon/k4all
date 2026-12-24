@@ -4,7 +4,10 @@
 # itself: it makes a disk from the template's snapshot and a VM on it
 # (vm.yaml), gives the VM the one-job config, waits until the VM is off and
 # deletes both. When the lab has golden disks (build-golden.sh), the VM gets its
-# own copy of them as a second disk.
+# own copy of them as a second disk, whatever its job is: nothing here knows
+# that. No job needs them, so when their copy does not come, the launcher makes
+# another VM without them. The job reads why from the serial of a disk
+# (lab-golden.sh).
 #
 # ARC keeps the config in a Secret with the name of this pod. The VM gets that
 # Secret as a disk; this script never reads it. Both objects belong to this
@@ -21,6 +24,7 @@ VM_YAML="${VM_YAML:-/launcher/vm.yaml}"
 TEMPLATE="${LAB_TEMPLATE:-k4all-lab-template}"
 GOLDEN_YAML="${GOLDEN_YAML:-/launcher/golden-disk.yaml}"
 START_TIMEOUT="${START_TIMEOUT:-1200}"      # seconds until the VM runs
+GOLDEN_TIMEOUT="${GOLDEN_TIMEOUT:-180}"     # the same with golden disks; it takes about 11
 RUN_TIMEOUT="${RUN_TIMEOUT:-36000}"         # more than any job's timeout-minutes
 MAX_DAYS=55     # GitHub refuses a runner 63 days after a newer one is out
 # The uid: ARC starts a second pod under the same name when the first failed.
@@ -29,11 +33,12 @@ VM="$POD_NAME-${POD_UID:0:5}"
 say() { echo "$(date -u +%FT%TZ) $*"; }
 # Not --request-timeout: with it kubectl does not find the cluster of its pod.
 k() { timeout 20 kubectl "$@"; }
+drop() { k delete vm,pvc "$VM" ${COPY:+"$COPY"} --ignore-not-found --wait=false; }
 cleanup() {
     trap '' TERM INT
     [ -z "${SLEEP:-}" ] || kill "$SLEEP" 2>/dev/null
     for _ in 1 2 3; do
-        k delete vm,pvc "$VM" ${COPY:+"$COPY"} --ignore-not-found --wait=false && return
+        drop && return
         sleep 2
     done
     say "could not delete $VM: the cluster does it when this pod is gone"
@@ -48,28 +53,45 @@ say "template $TEMPLATE, $DAYS days old"
 [ "$DAYS" -lt "$MAX_DAYS" ] \
     || say "WARNING: build it again now: GitHub refuses a runner that is too old, and jobs then wait for nothing"
 
-# The newest that is ready: from one that is not, no disk ever comes. A job can
-# do without: it then installs.
-GOLDEN='' COPY='' WITHOUT='/# golden$/d'
+# The newest that is ready and stays: from another one, no disk ever comes. A job
+# can do without: it then installs.
+GOLDEN='' COPY='' NOTE=''
 while read -r name ready; do
-    if [ "$ready" = true ] && [[ "$name" > "$GOLDEN" ]]; then GOLDEN=$name; fi
+    [ -n "$name" ] || continue
+    NOTE=golden-not-ready
+    [ "$ready" = true ] && [[ "$name" > "$GOLDEN" ]] || continue
+    DELETED=$(k get volumesnapshot "$name" -o 'jsonpath={.metadata.deletionTimestamp}' </dev/null) \
+        && [ -z "$DELETED" ] && GOLDEN=$name
 done < <(k get volumesnapshot -l app.kubernetes.io/name=k4all-lab-golden \
     -o 'jsonpath={range .items[*]}{.metadata.name} {.status.readyToUse}{"\n"}{end}')
-[ -z "$GOLDEN" ] || COPY="$VM-golden" WITHOUT=''
+[ -z "$GOLDEN" ] || COPY="$VM-golden" NOTE=''
 say "golden disks: ${GOLDEN:-none}"
+[ -z "$NOTE" ] || say "WARNING: the lab has golden disks, but none that is ready and stays"
 
-if ! { sed -e "$WITHOUT" "$VM_YAML"; [ -z "$COPY" ] || { echo ---; cat "$GOLDEN_YAML"; }; } \
+create() {
+    START=$SECONDS
+    RAN=
+    UNSEEN=     # no answer since the last look at a VM that did not run yet
+    LAST=
+    UID1=
+    { sed -e "${COPY:+#}/# golden$/d" -e "${NOTE:+#}/# golden-note$/d" "$VM_YAML"
+      [ -z "$COPY" ] || { echo ---; cat "$GOLDEN_YAML"; }; } \
         | sed -e "s|@VM@|$VM|g" -e "s|@POD_NAME@|$POD_NAME|g" -e "s|@POD_UID@|$POD_UID|g" \
-            -e "s|@TEMPLATE@|$TEMPLATE|g" -e "s|@GOLDEN@|$GOLDEN|g" | k create -f -; then
-    say "FAIL: could not create the VM"
-    end 1
+            -e "s|@TEMPLATE@|$TEMPLATE|g" -e "s|@GOLDEN@|$GOLDEN|g" -e "s|@NOTE@|$NOTE|g" | k create -f -
+}
+# Only for a VM that never ran: two with the same config lose the job. Its
+# successor has another name, because the first may take a while to go.
+without_golden() { # WHY
+    say "WARNING: $1, with a copy of the golden disks $GOLDEN: another VM, without them"
+    drop || { say "FAIL: could not delete the first VM"; end 1; }
+    VM="$VM-b" COPY='' NOTE=golden-no-copy
+    create || { say "FAIL: could not create the VM"; end 1; }
+}
+if ! create; then
+    [ -n "$COPY" ] || { say "FAIL: could not create the VM"; end 1; }
+    without_golden "the cluster refused the VM"
 fi
 
-START=$SECONDS
-RAN=
-UNSEEN=     # no answer since the last look at a VM that did not run yet
-LAST=
-UID1=
 ended() { # HOW
     say "VM: $1, after $((SECONDS - START)) s"
     [ -z "$RAN" ] || end 0
@@ -97,7 +119,10 @@ while true; do
         case "$PHASE" in
             Running) [ -n "$RAN" ] || RAN=$SECONDS ;;
             Succeeded) RAN=${RAN:-$SECONDS}; ended "$PHASE" ;;  # maybe it ran between two looks
-            Failed) ended "$PHASE" ;;
+            Failed)
+                [ -n "$COPY" ] && [ -z "$RAN$UNSEEN" ] || ended "$PHASE"
+                without_golden "the VM failed before it ran"
+                continue ;;
         esac
         UNSEEN=
         [ "$PHASE" = "$LAST" ] || say "VM: $PHASE, after $((SECONDS - START)) s"
@@ -105,7 +130,11 @@ while true; do
     else
         UNSEEN=yes
     fi
-    if [ -z "$RAN" ] && [ $((SECONDS - START)) -ge "$START_TIMEOUT" ]; then
+    # The class makes a disk only for a VM that waits for it, so there is no
+    # sooner look at the copy. No answer: the VM may run by now.
+    if [ -n "$COPY" ] && [ -z "$RAN$UNSEEN" ] && [ $((SECONDS - START)) -ge "$GOLDEN_TIMEOUT" ]; then
+        without_golden "the VM does not run after $GOLDEN_TIMEOUT s"
+    elif [ -z "$RAN" ] && [ $((SECONDS - START)) -ge "$START_TIMEOUT" ]; then
         never_ran "the VM does not run after $START_TIMEOUT s"
     elif [ -n "$RAN" ] && [ $((SECONDS - RAN)) -ge "$RUN_TIMEOUT" ]; then
         say "FAIL: the VM still runs after $RUN_TIMEOUT s"
