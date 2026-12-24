@@ -16,6 +16,19 @@ tied to a release. What a hop does depends on data: the upgrade graph
 (`syncManifest`, `minFrom`, the Kubernetes version), the image's release
 manifest and the Kubernetes minor the hop enters.
 
+## Cluster patches
+
+Amended on 2026-12-24, for [ADR-0016](0016-a-cluster-patch-is-a-pinned-manifest-the-sync-node-applies.md).
+
+- The graph has a second list, `clusterPatches`, next to `releases`. Every
+  published tool reads only `releases`, so its answers do not change.
+- The state file has one more key, `clusterSync`: the sync of a cluster patch,
+  running, waiting, held or done. Older tools ignore it. The keys they do read
+  never name a cluster patch, because for them a release is an image.
+- A cluster patch has no reboot, so one tool does all its work: the one of
+  the image release. A fix to that work reaches cluster patches only with a
+  later node release.
+
 ## Consequences
 
 - A published tool cannot be fixed for the work before the reboot. It does

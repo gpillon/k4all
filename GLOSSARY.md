@@ -24,12 +24,28 @@ A later release inside a stream: a cluster patch or a node patch. A patch never 
 _Avoid_: hotfix, point release
 
 **Cluster patch**:
-A patch release that keeps the OS image of the release before it and changes only the ReleaseManifest. The cluster reaches it with a manifest sync alone, with no hop.
+A patch release that keeps the OS image of its image release and changes only the ReleaseManifest. The cluster reaches it with a manifest sync alone, with no hop.
 _Avoid_: operator-only release, no-reboot release
+
+**Rehearsal cluster patch**:
+A cluster patch made only to prove the mechanism before a release: a prerelease with a real component move, which test clusters read from its own upgrade graph. It is never the Latest release, and it is removed before the release it rehearses for is tagged.
+_Avoid_: test patch, dry run
 
 **Node patch**:
 A patch release with a new OS image, which each node reaches with a hop.
 _Avoid_: OS patch, image patch
+
+**Node release**:
+A release with an OS image, which nodes reach with a hop: a node patch or a minor release. In a ClusterUpgrade, `status.nodeRelease` is the oldest one among the nodes.
+_Avoid_: image release (that is a node release as a cluster patch names it), OS release
+
+**Image release**:
+The node release whose OS image a cluster patch keeps: the newest one before it that is not blocked. Every node must run it before the cluster patch is synced.
+_Avoid_: base release, parent release
+
+**Cluster's release**:
+The release whose ReleaseManifest the cluster last synced: a node release or a cluster patch. It can be newer than the committed release of every node.
+_Avoid_: cluster version, current release
 
 **Frozen stream**:
 A stream whose next minor release has shipped. It gets no more releases, except an exit patch.
@@ -52,7 +68,7 @@ The release that nodes too old for the upgrade tool reach with a one-off script.
 _Avoid_: "bridge" alone (also the OVS bridge, and CRI-O's bridge network)
 
 **Upgrade graph**:
-The published list of every release with what reaching it takes: the oldest release that can hop to it, its kind, and whether it is blocked. The nodes and the operator plan from the same graph.
+The published list of every release with what reaching it takes: for a node release, the oldest release that can hop to it, its kind, and whether it is blocked; for a cluster patch, its image release, its manifest, and whether it is blocked. The nodes and the operator plan from the same graph.
 _Avoid_: release graph, release list
 
 **Blocked release**:
@@ -82,7 +98,7 @@ One node moving from its committed release to the next release on its path, with
 _Avoid_: step, jump, "upgrade" for a single hop
 
 **Path**:
-The hops, in order, from a release to a target release, as the planner draws them from the upgrade graph.
+The hops, in order, from a release to a target release, as the planner draws them from the upgrade graph. When the target is a cluster patch, a cluster step ends it.
 _Avoid_: route, ladder (the ladder is the whole line)
 
 **Target release**:
@@ -94,7 +110,7 @@ The path a node has set out on, kept on the node until its last hop commits or i
 _Avoid_: job, schedule, "mode" for who started it
 
 **Committed release**:
-The release a node last finished a hop to, or was installed with. During a hop it stays the release the hop started from, even after the reboot.
+The release a node last finished a hop to, or was installed with. During a hop it stays the release the hop started from, even after the reboot. It is never a cluster patch: that is the cluster's release.
 _Avoid_: current release, running release
 
 **Upgrade mode**:
@@ -106,11 +122,11 @@ The weekly span in which a node in auto mode starts hops on its own: patches onl
 _Avoid_: schedule, update window
 
 **Waiting**:
-A hop that cannot start yet, because a node that goes first is behind or the node is not drained yet, and that starts by itself once it can. It is not a HOLD.
+A hop that cannot start yet, because a node that goes first is behind or the node is not drained yet, and that starts by itself once it can. The sync of a cluster patch waits in the same way, while a node is behind or another large change is in work. It is not a HOLD.
 _Avoid_: blocked (a blocked release is something else), stuck
 
 **HOLD**:
-A hop stopped for a person: nothing more happens until someone clears it, then resumes or abandons the plan. It is not a **Hold**, which is a decision about a component update.
+A hop stopped for a person: nothing more happens until someone clears it, then resumes or abandons the plan. The sync of a cluster patch can be in HOLD too, but a newer cluster patch or a hop takes over from it by itself. It is not a **Hold**, which is a decision about a component update.
 _Avoid_: failed, stuck, paused
 
 **Abandon**:
@@ -144,7 +160,7 @@ The intermediate versions a component must pass through, one per reconcile, on i
 _Avoid_: "path" alone (a path goes through releases), stepping
 
 **Manifest sync**:
-Applying a release's ReleaseManifest to the cluster: the operator alone first, then the whole manifest. For a node patch or a minor, the bootstrap node does it before its hop to that release commits.
+Applying a release's ReleaseManifest to the cluster: the operator alone first, then the whole manifest. For a node patch or a minor, the bootstrap node does it before its hop to that release commits; for a cluster patch, the sync node does it, with no hop.
 _Avoid_: "sync" alone, resync (the operator re-applying a component)
 
 **Operator migration**:
@@ -156,12 +172,16 @@ The cluster's settings: features, networking, ingress, HA, and overrides of comp
 _Avoid_: cluster spec, k4all config
 
 **ClusterUpgrade**:
-The one cluster-wide request to bring every node to a target release. The operator walks the path one hop at a time, and each hop one node at a time.
+The one cluster-wide request to bring every node to a target release. The operator walks the path one hop at a time, and each hop one node at a time; a cluster step, if there is one, comes last.
 _Avoid_: rolling upgrade, cluster update
 
 **Hop request**:
-The operator asking one node for one hop, by naming that hop's release. The node accepts only the hop its own planner would take next.
+The operator asking one node for one hop, by naming that hop's release. The node accepts only the hop its own planner would take next. A cluster patch is asked for with the same annotation, on the sync node only, and is not a hop.
 _Avoid_: "target" (the target release is where the whole upgrade ends)
+
+**Cluster step**:
+The last part of a ClusterUpgrade whose target release is a cluster patch: once every node runs the image release, the operator asks the sync node for the manifest sync. No node is cordoned, drained or rebooted.
+_Avoid_: cluster hop, "step" alone (a rollout step is one node's)
 
 **Operator-driven hop**:
 A hop a node runs because of a hop request: in any upgrade mode, outside the maintenance window, minors included, with the drain done by the operator.
@@ -176,8 +196,16 @@ A node's k4all role, fixed at install: bootstrap (the control plane that created
 _Avoid_: role (Kubernetes' control-plane role covers both bootstrap and control), node kind
 
 **Bootstrap node**:
-The control plane that created the cluster. It goes first in every hop, and it is the only node that runs the manifest sync.
+The control plane that created the cluster. It goes first in every hop, runs the manifest sync of a hop, and is the sync node while its Node exists.
 _Avoid_: master, first node, primary
+
+**Sync node**:
+The one node that syncs a cluster patch: the bootstrap node or, when no Node is annotated as one, the first Ready control plane by name. A bootstrap node that is not Ready is not passed by: the sync waits.
+_Avoid_: bootstrap node (for the part it plays in a cluster patch), leader (nothing is elected)
+
+**Cold CNI switch**:
+Changing the CNI of a running cluster, in either direction, with a stop of the whole cluster: the old CNI is removed, every node is cleaned and rebooted, then the new CNI is installed. The two never run together. It is "in work" from the first change until its end.
+_Avoid_: CNI migration, live or hot switch (that would keep the cluster running, and k4all has none)
 
 **Ingress IP**:
 The address the ingress controller answers on: its dedicated IP, or else the own address of one control-plane node, the bootstrap node first.
@@ -216,7 +244,7 @@ The interface a node reaches the cluster through: the one its default route and 
 _Avoid_: management NIC, primary interface, uplink (an uplink is a bridge's)
 
 **Main address**:
-The address a node reaches the cluster with: Kubernetes' InternalIP, on the main interface. A bridge whose uplink is the main interface takes it over, and the node keeps it; the Network page draws it as "Main address" wherever it is.
+The address a node reaches the cluster with: Kubernetes' InternalIP, on the main interface. A bridge whose uplink is the main interface holds it then, and the node keeps it; the Network page draws it as "Main address" wherever it is.
 _Avoid_: management IP, host IP
 
 **Free NIC**:
@@ -228,8 +256,16 @@ An Open vSwitch bridge that k4all makes on the nodes its node selector picks (ev
 _Avoid_: vswitch, virtual switch (fine to explain it, not as its name); "bridge" alone outside the Network page (also the bridge release)
 
 **Adopted** (bridge):
-An OVS bridge a node had before a network bridge of the same name took it over: k4all leaves it as it is, its uplink stays its own, and cluster networks can go on it; the network bridge's phase on that node is Adopted. The Network page also lists as Adopted, read only, the OVS bridges no network bridge describes, such as the one of Settings → Features (`features.ovsBridge`).
+An OVS bridge a node had before a network bridge of the same name was made: k4all leaves it as it is, its uplink stays its own, and cluster networks can go on it; the network bridge's phase on that node is Adopted. The Network page also lists as Adopted, read only, the OVS bridges no network bridge describes, such as the main bridge of a default install before its take-over.
 _Avoid_: unmanaged (that is a component's management), foreign bridge
+
+**Main bridge**:
+The OVS bridge whose uplink is a node's main interface, so that it holds the main address. A default install makes it, with the name `ovs-bridge`. The Network page is its one place of configuration; `features.ovsBridge` says only whether the install starts with it.
+_Avoid_: legacy bridge, default bridge, management bridge
+
+**Take-over**:
+The one time a cluster's network machinery becomes the owner of a main bridge that `features.ovsBridge` made. The bridge and the main address stay where they are. From then on a network bridge describes it, and it is no longer Adopted.
+_Avoid_: adoption (an Adopted bridge is left as it is), migration, import
 
 **Uplink**:
 What connects a network bridge to the physical network on a node: one free NIC, a bond of two or more, or the node's main interface. The same NICs on every node unless the bridge sets them per node; a bridge without one is internal to each node.
