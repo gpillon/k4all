@@ -537,3 +537,124 @@ def test_a_rejected_target_shows_before_a_held_sync():
                   problem="upgrade-target v9.9.9: not in the upgrade graph")
     assert held[REASON] == "TargetRejected"
     assert held[MESSAGE].startswith("upgrade-target v9.9.9")
+
+
+# --- clear-hold --abandon of a sync the operator asked for ---------------------------
+ABANDONED = ("the sync of cluster patch v2.8.1 abandoned with `k4all-upgrade "
+             "clear-hold --abandon`; it was on hold: ")
+
+
+def work_done(host):
+    """What the tool wrote to the cluster's ReleaseManifest so far."""
+    return len(host.applied_manifests), len(host.rm_patches)
+
+
+def held_for_the_operator(managed, applied):
+    """The operator's sync on HOLD: before the manifest was written (the new
+    operator never came up), or after it (the components never settled)."""
+    host = managed()
+    if applied:
+        host.components_after_sync = "Upgrading"
+    else:
+        host.operator_adopts = False
+    assert agent(host) == 1
+    sync = sync_of(host)
+    assert sync["hold"] and sync["applied"] is applied
+    assert host.annotations[PHASE] == "HOLD"
+    host.operator_adopts = True         # what stopped it is fixed or passing
+    host.components_after_sync = "Installed"
+    host._refresh_status()
+    return host
+
+
+@pytest.mark.parametrize("applied", [False, True])
+def test_an_abandoned_sync_of_the_operator_stays_abandoned(managed, applied):
+    """The target stayed on the Node, so a minute later the agent started
+    the sync again: it applied the cluster patch the admin had just told
+    the node to forget, or, when the manifest was written already, answered
+    upgrade-done for a sync whose components had failed."""
+    host = held_for_the_operator(managed, applied)
+    work = work_done(host)
+    assert run_cli(host, "clear-hold", "--abandon") == 0
+    assert TARGET not in host.annotations, "the request is taken off the Node"
+    st = state(host)
+    assert "clusterSync" not in st
+    assert st["abandoned"]["target"] == C and st["abandoned"]["targetRemoved"]
+    assert st["history"][-1]["result"] == "abandoned"
+    assert host.annotations[PHASE] == "ABANDONED"
+    assert host.annotations[MESSAGE].startswith(ABANDONED)
+    for _ in range(3):
+        assert agent(host) == 0
+        assert sync_of(host) is None and DONE not in host.annotations
+        assert work_done(host) == work
+        assert host.annotations[PHASE] == "ABANDONED"
+    assert cluster_release(host) == (C if applied else R)
+
+
+def test_the_operator_asks_again_after_an_abandon(managed):
+    """A target written after the removal is a new request."""
+    host = held_for_the_operator(managed, applied=False)
+    run_cli(host, "clear-hold", "--abandon")
+    agent(host)
+    host.annotations[TARGET] = C
+    assert agent(host) == 0
+    assert cluster_release(host) == C and sync_of(host)["phase"] == "DONE"
+    assert "abandoned" not in state(host)
+    assert PHASE not in host.annotations
+    assert agent(host) == 0
+    assert host.annotations[DONE] == C
+
+
+def test_a_target_that_cannot_be_removed_now_is_removed_by_the_agent(managed):
+    """The API does not answer when the admin abandons: the agent's next
+    pass removes the target, and still does not sync."""
+    host = held_for_the_operator(managed, applied=False)
+    host.apiserver_up = False
+    assert run_cli(host, "clear-hold", "--abandon") == 0
+    assert host.annotations[TARGET] == C
+    assert state(host)["abandoned"]["targetRemoved"] is False
+    host.apiserver_up = True
+    work = work_done(host)
+    assert agent(host) == 0
+    assert TARGET not in host.annotations
+    assert state(host)["abandoned"]["targetRemoved"] is True
+    assert sync_of(host) is None and work_done(host) == work
+
+
+def test_a_sync_of_run_that_the_operator_asks_for_too_is_abandoned_the_same(managed):
+    host = managed()
+    host.operator_adopts = False
+    assert run_cli(host, "run", "--yes", "--to", C) == 1
+    assert sync_of(host)["mode"] == "run" and sync_of(host)["hold"]
+    host.operator_adopts = True
+    host._refresh_status()
+    work = work_done(host)
+    assert run_cli(host, "clear-hold", "--abandon") == 0
+    assert TARGET not in host.annotations
+    assert agent(host) == 0
+    assert sync_of(host) is None and work_done(host) == work
+
+
+def test_a_waiting_sync_of_the_operator_is_abandoned_the_same(managed):
+    host = managed()
+    host.extra_nodes = [other("worker-2", "v2.7.8")]
+    waiting(host)
+    assert sync_of(host)["phase"] == "PREFLIGHT"
+    assert run_cli(host, "clear-hold", "--abandon") == 0
+    assert TARGET not in host.annotations and sync_of(host) is None
+    assert state(host)["history"] == [], "it never started"
+    assert agent(host) == 0
+    assert sync_of(host) is None
+
+
+def test_a_sync_nobody_asked_the_node_for_leaves_no_abandoned_mark(cluster):  # noqa: F811
+    """The timer's sync, on HOLD: as before. Nothing is on the Node to take
+    off, and the timer takes the cluster patch again in its window."""
+    host = cluster()
+    host.operator_adopts = False
+    run_cli(host, "auto")
+    assert sync_of(host)["hold"]
+    assert run_cli(host, "clear-hold", "--abandon") == 0
+    st = state(host)
+    assert "abandoned" not in st and "clusterSync" not in st
+    assert PHASE not in host.annotations

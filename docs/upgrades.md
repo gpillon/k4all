@@ -710,6 +710,11 @@ sudo k4all-upgrade resume                 # try again
 sudo k4all-upgrade clear-hold --abandon   # or forget the sync
 ```
 
+When the k4all-operator asks for the cluster patch (managed mode),
+`clear-hold --abandon` also takes its request off the Node, as it does for a
+hop: the Node shows `upgrade-phase: ABANDONED`, and the sync is not started
+again until the operator asks again.
+
 `resume` reads the upgrade graph first. When the manifest was already
 written, the cluster is on the cluster patch, and `resume` only waits for
 its components again. The tool reads the cluster's release to know that: a

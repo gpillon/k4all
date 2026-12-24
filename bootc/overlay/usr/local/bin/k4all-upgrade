@@ -2604,8 +2604,12 @@ def refuse_while_sync_pending(state):
 
 
 def abandoned_message(abandoned):
-    text = "hop %s->%s abandoned with `k4all-upgrade clear-hold --abandon`" % (
-        abandoned.get("from") or "?", abandoned.get("target") or "?")
+    if abandoned.get("clusterPatch"):
+        text = ("the sync of cluster patch %s abandoned with `k4all-upgrade "
+                "clear-hold --abandon`" % (abandoned.get("target") or "?"))
+    else:
+        text = "hop %s->%s abandoned with `k4all-upgrade clear-hold --abandon`" % (
+            abandoned.get("from") or "?", abandoned.get("target") or "?")
     if abandoned.get("reason"):
         text += "; it was on hold: %s" % abandoned["reason"]
     return short_message(text)
@@ -5874,6 +5878,10 @@ class Upgrader:
                 "at": now})
             host.log("the sync of cluster patch %s, on hold, is superseded by "
                      "%s" % (held["release"], patch.version))
+        if (state.get("abandoned") or {}).get("targetRemoved"):
+            # A new request, or a sync by hand: the abandoned one is over.
+            # While its target is still to be removed it stays.
+            state.pop("abandoned")
         state["clusterSync"] = new_cluster_sync(patch, cluster, mode, now)
         return state
 
@@ -7613,6 +7621,22 @@ def _may_retry_parked(host, cfg, upgrader, state):
     return True
 
 
+def sync_asked_by_operator(upgrader, sync):
+    """True when the Node's upgrade-target asks for the cluster patch of
+    ``sync`` now: the k4all-operator's request, whoever started the sync.
+    When the Node cannot be read, a sync that the operator started counts
+    as asked for: the agent sorts it out at its next pass."""
+    try:
+        node, _ = upgrader.read_node()
+    except UpgradeError:
+        node = None
+    if node is None:
+        return sync.get("mode") == "operator"
+    target = _annotations_of(node).get(ANNOTATION_TARGET)
+    return bool(target and str(target).strip()
+                and same_target(target, sync["release"]))
+
+
 def cmd_clear_hold(host, cfg, args, upgrader):
     state = load_state(host)
     if not state:
@@ -7632,10 +7656,25 @@ def cmd_clear_hold(host, cfg, args, upgrader):
         # interrupted one does (the timer, the agent or `resume`);
         # abandoned, it is forgotten: the cluster stays as it is.
         if args.abandon:
+            asked = sync_asked_by_operator(upgrader, sync)
             upgrader.drop_cluster_sync(state, "abandoned")
             if cluster_sync_open(state):       # it only waited
                 state.pop("clusterSync")
-                save_state(host, state)
+            if asked:
+                # As for a hop: the request is taken off the Node, and the
+                # agent takes none for this cluster patch until the
+                # operator writes one again. Without this the agent started
+                # the sync again a minute later, or answered upgrade-done
+                # for a sync whose components had failed.
+                state["abandoned"] = {
+                    "from": sync.get("from"), "target": sync["release"],
+                    "clusterPatch": True,
+                    "reason": (sync.get("hold") or {}).get("reason"),
+                    "at": host.now().isoformat(timespec="seconds"),
+                    "targetRemoved": False}
+            save_state(host, state)
+            if asked:
+                upgrader.drop_abandoned_target(state)
         elif sync.get("hold"):
             sync["hold"] = None
             save_state(host, state)
