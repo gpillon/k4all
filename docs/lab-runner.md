@@ -478,7 +478,10 @@ hardest to upgrade:
   stopped it; never a quorum of fewer than two mons, never fewer than two OSDs, no
   placement group down, none inactive for more than 60 seconds, and no minute that
   nobody saw. Mons that elect a leader have no quorum: that passes for 60 seconds, and
-  the line says when it was. Each mon is asked for its own state too, so one that is
+  the line says when it was. For a whole hop there is a limit too: two elections and
+  40 seconds without a quorum for each node, and 60 seconds of what passes else. A
+  look is 12 to 15 seconds after the last one, so a shorter state may not be seen: a
+  green `ceph-hop` does not say that there was none. Each mon is asked for its own state too, so one that is
   outside the quorum is not taken for a lost quorum. Slow operations or
   a clock skew that pass are a WARN: they tell of the lab, not of the release;
 - KubeVirt in software emulation, with a small guest whose data disk is on Ceph.

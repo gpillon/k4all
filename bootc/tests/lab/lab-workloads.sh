@@ -118,7 +118,8 @@ check() {
     conclude "$KUBEVIRT_TIMEOUT" kubevirt_state || rc=1
     conclude "$GUEST_TIMEOUT" guest_state || rc=1
     # Last: from before the first drain until Ceph has recovered from the last one.
-    checks ceph-hop "$FACTS" --nodes "$NODES" --since "$WATCHED" | tee -a "$FACTS/checks.txt" || rc=1
+    checks ceph-hop "$FACTS" --nodes "$NODES" --since "$WATCHED" \
+        --hops "${LAB_HOPS:-1}" | tee -a "$FACTS/checks.txt" || rc=1
     return "$rc"
 }
 

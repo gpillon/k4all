@@ -267,6 +267,18 @@ PEERING = look("HEALTH_WARN", pgs=["peering", "stale+active+clean"], PG_AVAILABI
     ([look()] + [NO_QUORUM] * 7 + [look()], ""),
     ([look()] + [NO_QUORUM] * 8 + [look()], "the mons had no quorum for more than 60 s from "),
     ([look()] + [NO_QUORUM] * 4 + [None] * 2 + [NO_QUORUM] * 2, "the mons had no quorum for more than 60 s from "),
+    # nobody saw that it was over
+    ([look()] + [NO_QUORUM] * 5 + [None] * 4 + [look()], "the mons had no quorum for more than 60 s from "),
+    ([look()] + [NO_QUORUM] * 2 + [None] * 4 + [look()], ""),
+    ([look()] + [PEERING] * 5 + [None] * 4 + [look()], "PG_AVAILABILITY for more than 60 s from "),
+    # each of them is short, and it does not end
+    (([NO_QUORUM] * 3 + [look()]) * 7, "the mons had no quorum for 210 s in all, more than 120"),
+    ([look()] + [NO_QUORUM, look()] * 6, ""),
+    ([look()] + [NO_QUORUM, look()] * 7, "the mons lost their quorum 7 times, more than the 6 elections of a hop"),
+    ([look()] + ([PEERING] * 3 + [look()]) * 6, ""),
+    ([look()] + ([PEERING] * 3 + [look()] + [REPLAY] * 3 + [look()]) * 4,
+     "MDS_ESTIMATED_REPLAY_TIME, PG_AVAILABILITY came and went: 240 s in all, more than 180"),
+    ([look()] + [FAILOVER, look()] * 19, "MDS_ALL_DOWN came and went: 190 s in all"),
     # an MDS that takes over tells how long it may replay, for a moment
     ([look()] + [REPLAY] * 7 + [look()], ""),
     ([look()] + [REPLAY] * 8 + [look()], "MDS_ESTIMATED_REPLAY_TIME for more than 60 s from "),
@@ -372,6 +384,22 @@ def test_only_when_every_mon_that_answers_is_outside_there_is_no_quorum(tmp_path
     rows = [dict(row, at=at(10)[:19] + "Z"), samples([look()])[0]]
     _, _, text = WORKLOADS.judge_ceph_hop([samples([look()] * 3)[0]] + rows, 3, NOW - datetime.timedelta(seconds=20), NOW)
     assert "no quorum of the mons at " in text and "for 20 s at most" in text
+
+
+def test_a_path_of_two_hops_has_the_elections_of_two():
+    looks = samples([look()] + [NO_QUORUM, look()] * 7)
+    args = looks, 3, NOW - datetime.timedelta(seconds=140), NOW
+    assert WORKLOADS.judge_ceph_hop(*args)[1] == "FAIL"
+    assert WORKLOADS.judge_ceph_hop(*args, hops=2)[1] == "PASS"
+
+
+def test_how_often_each_mon_told_its_state_and_the_elections_are_told_on_red_too():
+    own = {"a": {"quorum": ["a", "b"]}, "b": {"quorum": ["a", "b"]}}
+    rows = samples([look(), look(), NO_QUORUM, look("HEALTH_ERR", PG_DAMAGED="x")])
+    rows[0]["mons"], rows[1]["mons"] = own, {"a": own["a"]}
+    code, _, text = WORKLOADS.judge_ceph_hop(rows, 3, NOW - datetime.timedelta(seconds=30), NOW)
+    assert code == NEVER and "HEALTH_ERR (PG_DAMAGED) at " in text and "no quorum of the mons at " in text
+    assert "of 4 looks the mons told their own state: a at 2, b at 1, c at none" in text
 
 
 def test_a_sampler_that_stopped_during_the_hop_is_red():

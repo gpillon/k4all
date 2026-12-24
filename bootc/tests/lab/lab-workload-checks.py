@@ -8,7 +8,7 @@ lab-workloads.sh (kubectl's own answers) and lab-sampler.sh saved in DIR.
     lab-workload-checks.py guest-ready DIR
     lab-workload-checks.py kubevirt DIR
     lab-workload-checks.py guest DIR
-    lab-workload-checks.py ceph-hop DIR --nodes N --since T
+    lab-workload-checks.py ceph-hop DIR --nodes N --since T [--hops N]
     lab-workload-checks.py memory DIR --since T
     lab-workload-checks.py sample DIR ANSWERS
 
@@ -37,7 +37,8 @@ have moved, not started again:
 ceph-hop: Ceph from T until now, in samples.jsonl: what a reboot of one node does
 to it (EXPECTED, PASSING) and nothing else, and no time that nobody saw. That it was
 slow (SLOW) is a WARN. Mons without a quorum pass as an election, for as long as
-PASSING, and are told in the line. A quorum of too few mons is red at once.
+PASSING, and are told in the line. A quorum of too few mons is red at once. What passes has a limit
+for all of the hop too, or of the N hops of a path.
 memory: the free memory of the machine that runs the nodes, from T until now.
 
 sample: one round of lab-sampler.sh. ANSWERS has what each node said to
@@ -84,6 +85,14 @@ EXPECTED = HISTORY | {
 # clock is over 30 s, and that of a standby-replay runs since it began to follow.
 PASSING = {"PG_AVAILABILITY", "MDS_ALL_DOWN", "FS_WITH_FAILED_MDS", "MDS_ESTIMATED_REPLAY_TIME"}
 PASSING_LIMIT = 60      # seconds
+# In a hop each node goes once and comes back once. So all the passing states of a hop
+# together may take the limit once for each node; what comes and goes for longer is no
+# reboot. The states of EXPECTED have no limit: they last as long as the node is away,
+# and the check "ceph" wants them gone at the end.
+# The mons elect a leader when one goes and when it is back: twice for each node. An
+# election takes up to 20 s: 10 until the others miss the lease (mon_lease_ack_timeout),
+# 5 for the votes (mon_election_timeout), and some for slow disks.
+ELECTIONS, ELECTION = 2, 20     # for each node and hop; seconds each, in all of them
 # Says how fast the nodes' machine is, or that a node's clock was off after its boot,
 # and not that something was lost: a WARN here. One that stays keeps Ceph from
 # HEALTH_OK, and the check "ceph" is red.
@@ -479,23 +488,44 @@ def ceph_faults(ceph, nodes):
     return wrong, passing
 
 
-def elections(samples, until):
-    """[(first look, last look, seconds at most)] of the times without a quorum. A
-    look without any answer does not end one, and is none: `unseen` counts it."""
+def spells(looks, until):
+    """[(first bad look, last look before a good one, the good look, seconds at most)]
+    of LOOKS, [(at, bad)]. BAD None is a look without an answer: it starts no spell,
+    and it goes on with one, because nobody saw that it was over."""
     found, first, last, before = [], None, None, None
-    for row in samples:
-        at, ceph = when(row["at"]), row.get("ceph")
-        if not ceph and not row.get("mons"):
-            continue
-        if ceph["mons"] if ceph else any(mon["quorum"] for mon in row["mons"].values()):
-            if first:
-                found.append((first, last, seconds(before or first, at)))
-            first, before = None, at
-        else:
+    for at, bad in looks:
+        if bad or bad is None and first:
             first, last = first or at, at
+        elif bad is not None:
+            if first:
+                found.append((first, last, at, seconds(before or first, at)))
+            first, before = None, at
     if first:
-        found.append((first, last, seconds(before or first, until)))
+        found.append((first, last, until, seconds(before or first, until)))
     return found
+
+
+def no_quorum(row):
+    """True, False, or None when no mon answered."""
+    if row.get("ceph"):
+        return not row["ceph"]["mons"]
+    return not any(mon["quorum"] for mon in row["mons"].values()) if row.get("mons") else None
+
+
+def own_words(samples, nodes):
+    """How often each mon told its own state."""
+    names, counts = set(), {}
+    for row in samples:
+        ceph = row.get("ceph") or {}
+        names.update(ceph.get("quorum") or [], health_quorum(ceph.get("checks") or {}) or [])
+        for name in row.get("mons") or {}:
+            counts[name] = counts.get(name, 0) + 1
+    if not counts:
+        return "no mon told its own state"
+    said = ["%s at %s" % (name, counts.get(name) or "none") for name in sorted(names | set(counts))]
+    if len(said) < nodes:
+        said.append("%d more at none" % (nodes - len(said)))
+    return "of %d looks the mons told their own state: %s" % (len(samples), ", ".join(said))
 
 
 def quorum_views(ceph):
@@ -512,29 +542,41 @@ def quorum_views(ceph):
                      for who, count, names in views)
 
 
-def judge_ceph_hop(samples, nodes, since, until):
+def judge_ceph_hop(samples, nodes, since, until, hops=1):
     """(exit code, level, text)"""
     samples = [row for row in samples if since <= when(row.get("at")) <= until]
     rows = [(when(row["at"]), row["ceph"]) for row in samples if row.get("ceph")]
     if not rows:
         return NEVER, "FAIL", "nobody saw Ceph during the hop"
-    problems, seen, slow, not_active = {}, {}, {}, []
+    problems, seen, slow = {}, {}, {}
     dark, start = unseen([at for at, _ in rows], since, until)
     if dark > UNSEEN:
         problems["no mon answered for %d s from %s" % (dark, clock(start))] = ""
-    told = []
-    for first, last, most in elections(samples, until):
+    told, lost = [], spells([(when(row["at"]), no_quorum(row)) for row in samples], until)
+    for first, last, _, most in lost:
         if seconds(first, last) > PASSING_LIMIT:
-            problems["the mons had no quorum for more than %d s" % PASSING_LIMIT] = " from " + clock(first)
+            problems.setdefault("the mons had no quorum for more than %d s" % PASSING_LIMIT, " from " + clock(first))
         told.append("no quorum of the mons at %s, for %d s at most" % (
             clock(first) if first == last else "%s to %s" % (clock(first), clock(last)), most))
+    total, limit = sum(seconds(first, good) for first, _, good, _ in lost), nodes * hops * ELECTIONS
+    if len(lost) > limit:
+        problems["the mons lost their quorum %d times, more than the %d elections of a hop" % (len(lost), limit)] = ""
+    if total > limit * ELECTION:
+        problems["the mons had no quorum for %d s in all, more than %d" % (total, limit * ELECTION)] = ""
     told += ["at %s the quorum was, by %s" % (clock(at), quorum_views(ceph))
              for at, ceph in rows if quorum_views(ceph)]
-    if not any(row.get("mons") for row in samples):
-        told.append("no mon told its own state")
+    told.append(own_words(samples, nodes))
+    looks = [(when(row["at"]), ceph_faults(row["ceph"], nodes)[1] if row.get("ceph") else None) for row in samples]
+    flaps, names = spells(looks, until), dict(looks)
+    for first, last, _, _ in flaps:
+        if seconds(first, last) > PASSING_LIMIT:
+            problems.setdefault("%s for more than %d s" % (names[first][0], PASSING_LIMIT), " from " + clock(first))
+    total = sum(seconds(first, good) for first, _, good, _ in flaps)
+    if total > PASSING_LIMIT * nodes * hops:
+        problems["%s came and went: %d s in all, more than %d" % (
+            ", ".join(sorted({names[first][0] for first, _, _, _ in flaps})), total, PASSING_LIMIT * nodes * hops)] = ""
     for index, (at, ceph) in enumerate(rows):
-        wrong, passing = ceph_faults(ceph, nodes)
-        for text in wrong:
+        for text in ceph_faults(ceph, nodes)[0]:
             problems.setdefault(text, " at " + clock(at))
         # Until the next look: so long it was so at most.
         lasted = seconds(at, rows[index + 1][0] if index + 1 < len(rows) else until)
@@ -542,22 +584,18 @@ def judge_ceph_hop(samples, nodes, since, until):
             seen[name] = seen.get(name, 0) + lasted
             if name in SLOW:
                 slow.setdefault("%s (%s)" % (name, ceph["checks"][name]), " at " + clock(at))
-        not_active = not_active + [at] if passing else []
-        if passing and seconds(not_active[0], at) > PASSING_LIMIT:
-            problems.setdefault("%s for more than %d s" % (passing[0], PASSING_LIMIT),
-                                " from " + clock(not_active[0]))
     if problems:
-        return NEVER, "FAIL", "; ".join(text + at for text, at in problems.items())
+        return NEVER, "FAIL", "; ".join([text + at for text, at in problems.items()] + told)
     return 0, "WARN" if slow else "PASS", (
         "%s%d looks, %d s apart at most: %snever less than %d mons and %d OSDs of %d; %s"
         % ("".join([text + at + "; " for text, at in slow.items()] + [text + "; " for text in told]),
-           len(rows), dark, "else " if elections(samples, until) else "",
+           len(rows), dark, "else " if lost else "",
            min((ceph["mons"] for _, ceph in rows if ceph["mons"]), default=0), min(ceph["up"] for _, ceph in rows), nodes,
            ", ".join("%s %d s" % item for item in sorted(seen.items())) or "no warning"))
 
 
 def cmd_ceph_hop(args):
-    code, level, text = judge_ceph_hop(load_samples(args.dir), args.nodes, when(args.since), now())
+    code, level, text = judge_ceph_hop(load_samples(args.dir), args.nodes, when(args.since), now(), args.hops)
     line(level, "ceph-hop", text)
     return code
 
@@ -595,6 +633,8 @@ def main(argv=None):
             p.add_argument("--nodes", type=int, required=True)
         if name not in ("guest-ready", "kubevirt", "guest", "sample"):
             p.add_argument("--since", required=True)
+        if name == "ceph-hop":
+            p.add_argument("--hops", type=int, default=1)
         if name == "sample":
             p.add_argument("answers")
     args = parser.parse_args(argv)
