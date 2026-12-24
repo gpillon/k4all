@@ -181,6 +181,8 @@ def test_a_sync_with_ceph_and_a_guest(world):  # noqa: F811
     assert {name: checks[name]["result"] for name in ("guest-before", "ceph-rollout", "ceph", "kubevirt", "guest",
                                                       "ceph-sync", "memory", "no-drain")} == dict.fromkeys(
         ("guest-before", "ceph-rollout", "ceph", "kubevirt", "guest", "ceph-sync", "memory", "no-drain"), "PASS")
+    assert checks["ceph-settled"]["result"] == "PASS"
+    assert re.search(r"healthy \d+ s after the sync was over", checks["ceph-settled"]["text"])
     assert "rook-ceph 2" in checks["no-drain"]["text"] and "never moved" in checks["guest"]["text"]
     assert len([c for c in cluster.calls(world, "qemu-img") if c.endswith("data.qcow2 30G")]) == 3
     assert (world / "out" / "evidence" / "cluster" / "samples.jsonl").stat().st_size
@@ -213,6 +215,7 @@ def test_only_a_lost_guest_or_a_sick_ceph_is_red(world, broken, red, want):  # n
     proc = ceph_sync(world)
     got = cluster.result(world)
     assert (proc.returncode == 1) is bool(red), got["failures"]
+    assert ("daemons" in broken) is (said(world)["ceph-settled"]["result"] == "WARN")
     assert any(want in c["text"] and c["result"] == ("FAIL" if red else "WARN") for c in got["checks"]), got["checks"]
     assert [f.split()[2] for f in got["failures"]] == ([red] if red else [])
 

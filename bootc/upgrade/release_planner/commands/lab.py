@@ -110,8 +110,8 @@ def workloads(result):
     lines = ["%s: %s %s" % (check["name"], check["result"], check["text"])
              for check in result.get("checks") or []
              if check.get("node") == "cluster"
-             and check.get("name") in ("memory", "ceph", "ceph-hop", "ceph-rollout", "ceph-sync", "kubevirt",
-                                      "guest")]
+             and check.get("name") in ("memory", "ceph", "ceph-hop", "ceph-rollout", "ceph-settled", "ceph-sync",
+                                      "kubevirt", "guest")]
     return lines
 
 

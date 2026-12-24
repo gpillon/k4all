@@ -160,12 +160,18 @@ check_hop() {
 # at the end, or the guest stopped or lost what it wrote. The rest has no evidence of
 # a good run yet, and is a WARN.
 check_sync() {
-    local rc=0
+    local rc=0 settled=yes
     SYNC=yes
     memory_of_nodes
-    conclude "$ROLLOUT_TIMEOUT" rollout_state || true
+    conclude "$ROLLOUT_TIMEOUT" rollout_state || settled=""
     SINCE=$(on control date -u +%FT%TZ)
-    conclude "$CEPH_TIMEOUT" ceph_state || rc=1
+    conclude "$CEPH_TIMEOUT" ceph_state || { rc=1; settled=""; }
+    # This script starts when the sync is over, which does not wait for the daemons.
+    if [ -n "$settled" ]; then
+        verdict PASS ceph-settled "every daemon moved and Ceph healthy $SECONDS s after the sync was over (+/- $POLL s)"
+    else
+        verdict WARN ceph-settled "not every daemon moved and Ceph healthy $SECONDS s after the sync was over"
+    fi
     conclude "$KUBEVIRT_TIMEOUT" kubevirt_state || true
     conclude "$GUEST_TIMEOUT" guest_state || [ "$(tail -1 <<<"$LAST_TEXT" | cut -d' ' -f1)" != FAIL ] || rc=1
     checks ceph-sync "$FACTS" --nodes "$NODES" --since "$(cat "$CLUSTER_DIR/watched-since")" \

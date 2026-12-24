@@ -723,7 +723,10 @@ mkdir -p "$1"; cp "$C/facts-$SSH_HOST"/* "$1/"
 """
 CURL = r"""#!/bin/bash
 case "${@: -1}" in https://*) ;; *) exec /usr/bin/curl "$@" ;; esac
-while [ "$1" != -o ]; do shift; done
+# Only the manifest is fetched into a file. Anything else is no call of this world.
+url=${@: -1}
+while [ $# -gt 0 ] && [ "$1" != -o ]; do shift; done
+[ $# -gt 1 ] || { echo "the stand-in for curl does not know $url" >&2; exit 22; }
 cp "$C/manifest" "$2"
 """
 
@@ -762,6 +765,12 @@ def sync(world, start="", **env):
 
 def runs(world):
     return [c for c in cluster.calls(world, "ssh") if "k4all-upgrade run" in c]
+
+
+def test_an_unknown_call_of_curl_ends_at_once(world):
+    proc = subprocess.run([world / "bin" / "curl", "-fsSL", "https://api.github.com/x"], capture_output=True,
+                          text=True, check=False, timeout=30, env=dict(os.environ, C=str(world)))
+    assert proc.returncode == 22 and "does not know https://api.github.com/x" in proc.stderr
 
 
 def test_a_cluster_is_synced_on_its_image_release(world):

@@ -12,6 +12,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import time
 import urllib.request
 
 import pytest
@@ -227,8 +228,38 @@ def free_port():
         return str(sock.getsockname()[1])
 
 
+def children(lab):
+    """The processes that a test of this world started, however deep: each has its $C."""
+    found = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open("/proc/%s/environ" % pid, "rb") as fh:
+                if b"C=%s" % str(lab).encode() in fh.read().split(b"\0"):
+                    found.append(int(pid))
+        except OSError:
+            pass        # it has ended, or is not ours
+    return found
+
+
+def end_children(lab):
+    """A test that runs into its limit ends only the script, not what that started."""
+    end = time.monotonic() + 10
+    while (pids := children(lab)) and time.monotonic() < end:
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        time.sleep(0.02)
+
+
 @pytest.fixture
 def lab(tmp_path):
+    yield make_lab(tmp_path)
+    end_children(tmp_path)
+
+
+def make_lab(tmp_path):
     tests = tmp_path / "tests"
     (tests / "vm").mkdir(parents=True)
     shutil.copytree(os.path.join(TESTS, "lab"), tests / "lab")
@@ -246,6 +277,9 @@ def lab(tmp_path):
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin" / "timeout").write_text(TIMEOUT)
     (tmp_path / "bin" / "timeout").chmod(0o755)
+    # Which ISOs has the release? No test asks GitHub.
+    (tmp_path / "bin" / "gh").write_text("#!/bin/bash\nexit 1\n")
+    (tmp_path / "bin" / "gh").chmod(0o755)
     (tmp_path / "graph.json").write_text(json.dumps(GRAPH))
     (tmp_path / "join").write_text(JOIN + " \n")
     for name in ("joined", "calls", "vms"):
@@ -254,7 +288,7 @@ def lab(tmp_path):
 
 
 def scenario(lab, name, version, size, **env):
-    env = dict({"START_TIMEOUT": "20", "READINESS_TIMEOUT": "4"}, **env)
+    env = dict({"START_TIMEOUT": "20", "READINESS_TIMEOUT": "4", "GH_TOKEN": "t"}, **env)
     return subprocess.run(
         [lab / "tests" / "lab" / ("lab-%s.sh" % name), version, size, lab / "graph.json",
          lab / "out"],
@@ -283,6 +317,15 @@ def calls(lab, what):
 
 def alive(lab):
     return [pid for pid in (lab / "vms").read_text().split() if os.path.exists("/proc/%s/exe" % pid)]
+
+
+def test_nothing_that_a_test_started_outlives_it(tmp_path):
+    # as a script does that `timeout` started: a session of its own, and no end
+    subprocess.run(["bash", "-c", "setsid sh -c 'while :; do :; done' >/dev/null 2>&1 &"], check=True,
+                   env=dict(os.environ, C=str(tmp_path)))
+    wait_until(lambda: children(tmp_path))
+    end_children(tmp_path)
+    assert children(tmp_path) == []
 
 
 @pytest.mark.parametrize("size,workers", [("lab-3node", [WORKER1, WORKER2]),

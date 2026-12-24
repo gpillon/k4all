@@ -687,6 +687,7 @@ this yet, so only what is surely wrong is red:
 | `ceph` | not HEALTH_OK, or an OSD missing, 10 minutes after Rook is done | an old crash or slow operation in its history |
 | `guest` | another guest or another boot than before the sync, shut down, a round of its disk that failed, or silent at the end | silent for more than 45 s in between; a migration that failed or is not KubeVirt's own update |
 | `ceph-rollout` | never | a daemon without the Rook and Ceph versions of the cluster patch after 30 minutes. `component` is then red for its image |
+| `ceph-settled` | never | how long after the end of the sync every daemon had moved and Ceph was healthy: the sync may be over before Rook is done with the daemons. A WARN when `ceph-rollout` or `ceph` did not get there |
 | `kubevirt` | never | KubeVirt or CDI has not finished its own update after 20 minutes |
 | `ceph-sync` | never | what `ceph-hop` would make red; a mon or an OSD away for more than 300 s at a time; any warning of Ceph when the cluster patch does not change Rook or Ceph |
 
