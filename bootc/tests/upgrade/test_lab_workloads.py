@@ -274,7 +274,12 @@ PEERING = look("HEALTH_WARN", pgs=["peering", "stale+active+clean"], PG_AVAILABI
     # each of them is short, and it does not end
     (([NO_QUORUM] * 3 + [look()]) * 7, "the mons had no quorum for 210 s in all, more than 120"),
     ([look()] + [NO_QUORUM, look()] * 6, ""),
-    ([look()] + [NO_QUORUM, look()] * 7, "the mons lost their quorum 7 times, more than the 6 elections of a hop"),
+    # 11 elections of 5 s, as a good hop had them, are no reason to be red; their time is
+    (([NO_QUORUM] + [look()] * 2) * 11, ""),
+    ([look()] + [NO_QUORUM, look()] * 13, "the mons had no quorum for 130 s in all, more than 120"),
+    # Rook replaces a mon: for a while Ceph has four, and one of them may be missing
+    ([look(), dict(look("HEALTH_WARN", MON_DOWN="1/4 mons down, quorum a,b,c"), monmap={"num_mons": 4}), look()], ""),
+    ([look(), dict(look("HEALTH_WARN", mons=2, MON_DOWN="x"), monmap={"num_mons": 4}), look()], "2 of 4 mons in quorum"),
     ([look()] + ([PEERING] * 3 + [look()]) * 6, ""),
     ([look()] + ([PEERING] * 3 + [look()] + [REPLAY] * 3 + [look()]) * 4,
      "MDS_ESTIMATED_REPLAY_TIME, PG_AVAILABILITY came and went: 240 s in all, more than 180"),
@@ -309,10 +314,10 @@ def test_the_ceph_of_the_hop_is_summed_up_with_how_long_each_warning_lasted():
     assert "MON_DOWN 100 s" in text
 
 
-def real_samples(first, last):
-    """Of run 51549327130 of the lab, v2.7.8 to v2.8.0, whose samples did not have
-    what each mon says of itself."""
-    with open(os.path.join(REPO, "bootc", "tests", "upgrade", "data", "lab-ceph-samples-51549327130.jsonl"),
+def real_samples(first, last, run=51549327130):
+    """Of two hops of the lab from v2.7.8 to v2.8.0. The samples of 51549327130 do not
+    have what each mon says of itself; those of 51590146096 are not all here."""
+    with open(os.path.join(REPO, "bootc", "tests", "upgrade", "data", "lab-ceph-samples-%d.jsonl" % run),
               encoding="utf-8") as fh:
         rows = [json.loads(text) for text in fh]
     rows = [row for row in rows if first <= row["at"][11:19] <= last]
@@ -331,6 +336,28 @@ def test_the_replay_of_an_mds_that_a_real_hop_had_passes_and_is_told():
     code, level, text = WORKLOADS.judge_ceph_hop(*real_samples("09:46:00", "09:46:55"))
     assert (code, level) == (0, "PASS") and "MDS_ESTIMATED_REPLAY_TIME 14 s" in text, text
     assert "no quorum" not in text
+
+
+def test_a_mon_that_rook_replaced_in_a_real_hop_is_a_warning():
+    code, level, text = WORKLOADS.judge_ceph_hop(*real_samples("13:58:00", "14:12:00", 51590146096))
+    assert (code, level) == (0, "WARN"), text
+    assert text.startswith("Rook replaced mon b by d (d first seen at 14:11:34, b last seen at 13:58:50); ")
+    assert "b at 2 (gone since 13:58:50), " in text and "d at 3," not in text and "never less than 2 mons" in text
+    # before it there was only a mon that is away
+    _, level, text = WORKLOADS.judge_ceph_hop(*real_samples("13:58:00", "14:11:00", 51590146096))
+    assert level == "PASS" and "Rook" not in text
+
+
+def test_the_longest_time_that_a_mon_was_away_is_told():
+    own = {name: {"quorum": ["a", "b", "c"]} for name in "abc"}
+    rows = samples([look()] * 12)
+    for index, row in enumerate(rows):
+        row["mons"] = {name: said for name, said in own.items()
+                       if name == "a" or name == "b" and index not in (2, 5, 6, 7) or name == "c" and index < 9}
+    text = WORKLOADS.judge_ceph_hop(rows, 3, NOW - datetime.timedelta(seconds=110), NOW)[2]
+    clock = WORKLOADS.clock
+    assert "a at 12, b at 8 (away for 40 s at most, from %s), c at 9 (away for 30 s at most, from %s)" % (
+        clock(NOW - datetime.timedelta(seconds=70)), clock(NOW - datetime.timedelta(seconds=30))) in text
 
 
 def mon_status(name, quorum, state="peon", epoch=34):
@@ -360,7 +387,7 @@ def test_a_mon_outside_the_quorum_that_answers_is_no_loss_of_the_quorum(tmp_path
                   worker1=(None, mon_status("b", "bc", "leader")), worker2=(None, mon_status("c", "bc")))
     assert (row["ceph"]["mons"], row["ceph"]["quorum"], row["ceph"]["status_quorum"]) == (2, ["b", "c"], [])
     assert (row["ceph"]["health_quorum"], row["ceph"]["asked_on"]) == (["b", "c"], "control")
-    assert row["mons"]["a"] == {"state": "probing", "epoch": 33, "quorum": [], "node": "control"}
+    assert row["mons"]["a"] == {"map": 3, "state": "probing", "epoch": 33, "quorum": [], "node": "control"}
     code, level, text = judged(row)
     assert (code, level) == (0, "PASS") and "no quorum" not in text and "no mon told" not in text
     assert "by ceph status none, its health b,c, the mons themselves b,c" in text
@@ -386,9 +413,9 @@ def test_only_when_every_mon_that_answers_is_outside_there_is_no_quorum(tmp_path
     assert "no quorum of the mons at " in text and "for 20 s at most" in text
 
 
-def test_a_path_of_two_hops_has_the_elections_of_two():
-    looks = samples([look()] + [NO_QUORUM, look()] * 7)
-    args = looks, 3, NOW - datetime.timedelta(seconds=140), NOW
+def test_a_path_of_two_hops_has_the_time_of_two():
+    looks = samples([look()] + [NO_QUORUM, look()] * 13)
+    args = looks, 3, NOW - datetime.timedelta(seconds=260), NOW
     assert WORKLOADS.judge_ceph_hop(*args)[1] == "FAIL"
     assert WORKLOADS.judge_ceph_hop(*args, hops=2)[1] == "PASS"
 
@@ -399,7 +426,8 @@ def test_how_often_each_mon_told_its_state_and_the_elections_are_told_on_red_too
     rows[0]["mons"], rows[1]["mons"] = own, {"a": own["a"]}
     code, _, text = WORKLOADS.judge_ceph_hop(rows, 3, NOW - datetime.timedelta(seconds=30), NOW)
     assert code == NEVER and "HEALTH_ERR (PG_DAMAGED) at " in text and "no quorum of the mons at " in text
-    assert "of 4 looks the mons told their own state: a at 2, b at 1, c at none" in text
+    assert "of 4 looks the mons told their own state: a at 2 (away " in text
+    assert ", b at 1 (away for 30 s at most, from " in text and text.endswith("), c at none")
 
 
 def test_a_sampler_that_stopped_during_the_hop_is_red():
@@ -686,7 +714,7 @@ def test_a_hop_with_ceph_and_a_guest(world):
     # the logs of the mons and MDS, of each node that answers
     logs = world / "out" / "evidence" / "cluster" / "ceph-logs"
     assert sum(gzip.open(path).read().startswith(b"log of ") for path in logs.iterdir()) == 2
-    assert "not all logs of its mon and MDS" in proc.stdout
+    assert "not all of its Ceph logs" in proc.stdout
 
 
 def test_a_blocked_drain_is_one_line_of_a_hop_with_ceph_and_a_guest(world):
@@ -795,7 +823,7 @@ def test_a_node_is_asked_for_the_console_and_its_mon(tmp_path, hangs):
     [row] = WORKLOADS.load_samples(str(tmp_path))
     assert row["ceph"]["mons"] == 2
     assert row["mons"] == ({} if hangs else {
-        "c": {"state": "peon", "epoch": 34, "quorum": ["b", "c"], "node": "n"}})
+        "c": {"map": 3, "state": "peon", "epoch": 34, "quorum": ["b", "c"], "node": "n"}})
     assert len(WORKLOADS.spoken((tmp_path / "console.log").read_text())) == 31
 
 
@@ -808,7 +836,7 @@ def test_the_log_of_a_mon_or_an_mds_outlives_its_pod(tmp_path):
     assert run() == ""                                  # no Ceph yet
     pods = tmp_path / "pods"
     for pod, container in (("rook-ceph-mon-a-x_u1", "mon"), ("rook-ceph-mds-cephfs-b-x_u2", "mds"),
-                           ("rook-ceph-mgr-a-x_u3", "mgr")):
+                           ("rook-ceph-operator-x_u4", "rook-ceph-operator"), ("rook-ceph-mgr-a-x_u3", "mgr")):
         (pods / ("rook-ceph_" + pod) / container).mkdir(parents=True)
         (pods / ("rook-ceph_" + pod) / container / "0.log").write_text("first of %s\n" % container)
     assert run() == run() == ""
@@ -818,6 +846,7 @@ def test_the_log_of_a_mon_or_an_mds_outlives_its_pod(tmp_path):
     kept = run("collect")
     assert kept.count("## rook-ceph-mds-cephfs-b-x.") == kept.count("## rook-ceph-mon-a-x.") == 1
     assert "first of mds\nlast of mds\n" in kept and "first of mon\n" in kept and "mgr" not in kept
+    assert "first of rook-ceph-operator\n" in kept
 
 
 def test_the_operator_is_not_asked_about_an_osd_that_was_stopped_on_purpose(world):
