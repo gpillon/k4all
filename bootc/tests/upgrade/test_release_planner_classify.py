@@ -267,6 +267,14 @@ def test_a_wrong_fragment_is_red_and_names_the_pull_request(main, paths, text, c
     assert len(cluster["red"]) == cluster_red and cluster["included"] == []
 
 
+def test_a_waiting_change_with_a_wrong_fragment_is_red_too(main):
+    # 3 says that nobody has to repair anything
+    cluster = main([change(290, MANIFEST)], {290: fragment("node", True)}).classify("cluster")
+    [reason] = cluster["red"]
+    assert "#290" in reason and "preReboot" in reason
+    assert [held["pullRequest"] for held in cluster["waitsFor"]] == [290]
+
+
 def test_a_direct_commit_to_the_host_is_red_and_named(main):
     repo = main([change(None, HOST, commit="abcdef1234" + "0" * 30)])
     [reason] = repo.classify("node")["red"]

@@ -150,9 +150,9 @@ def classify(track, facts):
         if later:
             result["later"].append(number)
             result["waitsFor"].append(_held_by(number, fragment.release_class))
-        elif problem:
+        if problem:
             result["red"].append(problem)
-        elif fragment and change not in before:
+        elif not later and fragment and change not in before:
             result["included"].append(number)
             classes.add(fragment.release_class)
         if track == "node" and fragment and fragment.pre_reboot:
