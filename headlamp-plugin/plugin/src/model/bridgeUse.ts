@@ -7,11 +7,12 @@
  *   - a NetworkAttachmentDefinition k4all did not make that names it, as its
  *     bridge, as the master of a macvlan, ipvlan or vlan, or by its resource;
  *   - a VirtualMachine whose spec names an attachment on it, running or not;
- *   - a pod attached through one, or that asks for the bridge's resource (the
- *     pod of a running VM is both).
+ *   - a pod attached through one (the pod of a running VM is one), or that
+ *     asks for the bridge's resource.
  *
  * Not seen, by the operator neither: a pod whose attachment was deleted while
- * it ran and that does not ask for the resource.
+ * it ran and that does not ask for the resource. The pod of a VM does not ask
+ * for it.
  *
  * Removing the bridge under them leaves their interface dead, and it does
  * not come back with the bridge.
@@ -33,6 +34,8 @@ import { ObjectMeta } from './types';
 export const POD_NETWORKS_ANNOTATION = 'k8s.v1.cni.cncf.io/networks';
 /** On a pod: the attachment it has in place of the cluster's pod network. */
 export const POD_DEFAULT_NETWORK_ANNOTATION = 'v1.multus-cni.io/default-network';
+/** Multus's own namespace: where it looks for a default network without a namespace. */
+const MULTUS_NAMESPACE = 'kube-system';
 /** On an attachment: the resource it needs; ovs-cni's is this prefix and the bridge. */
 export const ATTACHMENT_RESOURCE_ANNOTATION = 'k8s.v1.cni.cncf.io/resourceName';
 const OVS_CNI_RESOURCE = 'ovs-cni.network.kubevirt.io/';
@@ -106,36 +109,57 @@ export function attachmentBridges(nad: AttachmentDefinitionObject): string[] {
   return [...out];
 }
 
-/** "name", "namespace/name", either with "@interface": as namespace/name; '' for nothing. */
+/**
+ * "name", "namespace/name", either with "@interface": as namespace/name; ''
+ * for nothing. White space around each part does not count, as for Multus.
+ */
 function attachmentRef(ref: unknown, namespace: string): string {
-  const name = typeof ref === 'string' ? ref.trim().split('@')[0] : '';
-  return !name || name.includes('/') ? name : `${namespace}/${name}`;
+  const raw = typeof ref === 'string' ? ref.split('@')[0] : '';
+  const slash = raw.indexOf('/');
+  const name = raw.slice(slash + 1).trim();
+  return name && `${slash < 0 ? namespace : raw.slice(0, slash).trim()}/${name}`;
+}
+
+/** The attachments an annotation names: a JSON list, or names with commas. */
+function namedAttachments(annotation: string | undefined, namespace: string): string[] {
+  const raw = annotation?.trim() ?? '';
+  if (!raw.startsWith('[')) {
+    return raw
+      .split(',')
+      .map(r => attachmentRef(r, namespace))
+      .filter(Boolean);
+  }
+  try {
+    return (JSON.parse(raw) as { name?: string; namespace?: string }[])
+      .map(n => attachmentRef(n?.name, n?.namespace || namespace))
+      .filter(Boolean);
+  } catch {
+    return []; // not JSON: it names nothing
+  }
 }
 
 /**
- * The attachments a pod asked for: its annotation is a JSON list, or names
- * with commas; and the one in place of the pod network.
+ * The attachments a pod asked for, and the one in place of the pod network. A
+ * name without a namespace is in the pod's own. For the one in place of the
+ * pod network Multus looks in its own namespace instead: both count, as for
+ * the operator, which can only find more.
  */
 export function podAttachments(pod: PodLike): string[] {
-  const raw = pod.metadata.annotations?.[POD_NETWORKS_ANNOTATION]?.trim() ?? '';
   const own = pod.metadata.namespace ?? '';
-  const refs = [attachmentRef(pod.metadata.annotations?.[POD_DEFAULT_NETWORK_ANNOTATION], own)];
-  if (!raw.startsWith('[')) {
-    refs.push(...raw.split(',').map(r => attachmentRef(r, own)));
-  } else {
-    try {
-      const list = JSON.parse(raw) as { name?: string; namespace?: string }[];
-      refs.push(...list.map(n => attachmentRef(n?.name, n?.namespace || own)));
-    } catch {
-      // not JSON: it names nothing
-    }
-  }
-  return refs.filter(Boolean);
+  const instead = pod.metadata.annotations?.[POD_DEFAULT_NETWORK_ANNOTATION];
+  return [
+    ...new Set([
+      ...namedAttachments(instead, own),
+      ...namedAttachments(instead, MULTUS_NAMESPACE),
+      ...namedAttachments(pod.metadata.annotations?.[POD_NETWORKS_ANNOTATION], own),
+    ]),
+  ];
 }
 
 /**
- * The pod asks for the bridge's ovs-cni resource. KubeVirt writes it on the
- * pod of a VM, and it stays there when the attachment is deleted.
+ * The pod asks for the bridge's ovs-cni resource, which stays on it when the
+ * attachment is deleted. Few pods do: KubeVirt does not write it on the pod of
+ * a VM (seen on v1.9.1), so a VM is found by its attachment only.
  */
 export function asksForBridge(pod: PodLike, bridge: string): boolean {
   const resource = OVS_CNI_RESOURCE + bridge;
