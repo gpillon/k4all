@@ -95,7 +95,10 @@ v2.Y stream is frozen. The only release it can still get is an exit patch:
 
 The release commit adds the release's notes as
 `docs/release-notes/<version>.md` (see the README there): the release job
-publishes them as the end of the GitHub release body.
+publishes them as the end of the GitHub release body. The release commit of a
+minor also puts the CRD changes accepted for it into those notes and removes
+their entries: see "CRD changes in a minor" in
+[CONTRIBUTING.md](../CONTRIBUTING.md).
 
 Once a week the watch of the release automation checks what the Latest release ships against
 the security advisories, and turns red for a critical one: see

@@ -311,6 +311,10 @@ _Avoid_: ignore, skip, snooze, blocked update
 A recorded "this does not matter for k4all" for a security advisory that affects the Latest release: the advisory, a reason and who decided, reviewed in a pull request. The watch still lists the advisory, but it does not turn the watch red and never starts a release. It has no expiry date; it is **stale** once no such advisory affects the Latest release. It is not a **Hold**, which is about a component update and only says "not now".
 _Avoid_: ignore, waiver, exception, suppression, dismissal
 
+**Acceptance**:
+A recorded "this may ship in the next minor release" for the CRD changes of one component update that are not additive: the component, the version, the minor release, each change, a reason and who decided, reviewed in the pull request that moves the version. It never counts in a patch, and the release commit of its minor removes it. It is not an **Acknowledgement**, which is about a security advisory, nor a **Hold**, which keeps an update out.
+_Avoid_: waiver, exception, override, allowlist
+
 **Lab runner**:
 A VM that a lab owner lends to the release automation: a self-hosted GitHub runner with the label `k4all-lab`, which runs k4all nodes as VMs inside it, takes one job and is then reset from its template, or made anew for each job on a Kubernetes lab. It holds no credential that can publish.
 _Avoid_: lab (the place it runs in), self-hosted runner, lab node (a node is a k4all node)

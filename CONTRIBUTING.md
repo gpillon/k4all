@@ -53,6 +53,44 @@ Do not delete fragments. The release commit of a node patch or a minor release
 deletes those of the changes it ships; a cluster patch keeps them, because the
 next node patch still reads them.
 
+## CRD changes in a minor
+
+The `chart-pins` check is red when a new version of a component changes a CRD
+in a way that is not additive, for example when it removes a field. No patch
+may ship that. A minor may, when somebody looked at each change and wrote it
+down in [`bootc/upgrade/acceptances.yaml`](bootc/upgrade/acceptances.yaml).
+
+In the pull request that moves the version:
+
+1. Give it a change fragment with `class: minor`. With another class, or
+   without a fragment, the entry is refused.
+2. Copy the entry that the red check prints in its summary into
+   `acceptances.yaml`. It lists every such change of the move.
+3. Look at each change: who uses the field, and what happens to objects that
+   have it. Then write `reason` and `decidedBy`. The reason goes into the
+   release notes, so write it for the people who run k4all.
+
+The check is green only when the entry lists exactly the changes that the move
+makes. It accepts CRD changes only: a value that the chart refuses, or a chart
+that could not be fetched, stays red.
+
+After the merge the entry waits on `main`. Do not remove it, and do not change
+its list: only the wording and the release can still change. If the move is
+taken back, the entry goes with it.
+
+The release commit of the minor, the one that adds it to `releases.yaml`:
+
+1. runs `python3 bootc/upgrade/release-planner.py acceptances --notes vX.Y.0`
+   and puts the output into `docs/release-notes/vX.Y.0.md`. When people have to
+   do something before the upgrade, it also says so in the `notes` of the
+   release in `releases.yaml`, which the Upgrades page shows;
+2. removes the entries. The check is red while one is left, there and on every
+   later pull request.
+
+Move the version in a pull request of its own, before the release commit. A
+release commit that moves it itself needs the entry to pass, so the next pull
+request has to remove it.
+
 ## Coupled pins
 
 Some versions are written in more than one place, or belong together: KubeVirt

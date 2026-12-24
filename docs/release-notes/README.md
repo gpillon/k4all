@@ -6,6 +6,10 @@ the release body as `bootc/upgrade/release-body.md` (image, ISOs, how to
 update) followed by this file (`release-checks.py body`), so the release
 appears with its notes. Add the file in the release commit, before the tag.
 
+For a minor release, `release-planner.py acceptances --notes <tag>` prints the
+section on the CRD changes that were accepted for it (see "CRD changes in a
+minor" in [CONTRIBUTING.md](../../CONTRIBUTING.md)).
+
 Without a file the release is published without notes, and the job warns.
 A file whose name is not a release of `bootc/upgrade/releases.yaml` fails the
 checks. A published release keeps its body: to change it later, use
