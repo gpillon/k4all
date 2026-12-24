@@ -1936,9 +1936,23 @@ The steps before it say the same way that they do not go on:
   goes on by itself.
 - The automatic join of a worker or a control plane failed
   (`fck8s-auto-join`). It is tried again by itself, except on a control plane
-  whose join stopped halfway (below).
+  whose join stopped halfway (below). This join exists only where
+  `/etc/k4all-config.json` carries `autoJoin` (k4all 1.x installs). On a 2.x
+  install the join is run with `join_cluster.sh`, by hand or by the tool that
+  installs the node.
 
 A message goes away when its step succeeds.
+
+#### A join that fails before it changes anything
+
+`join_cluster.sh` says so, with what to do, on a control plane and on a
+worker. A usual cause is a join command that has expired: a control plane's
+after 2 hours, a worker's after a day. With an expired token kubeadm waits
+five minutes without a word after `[preflight] Running pre-flight checks`,
+then fails. Make a new command on a control plane, with
+`sudo /var/opt/k4all/bin/generate_join.sh control` (or `worker`), and run
+`sudo /var/opt/k4all/bin/join_cluster.sh '<the new one>'` on the node. That
+join changed nothing on the node, so it does not need to be installed again.
 
 #### A control plane whose join stopped halfway
 

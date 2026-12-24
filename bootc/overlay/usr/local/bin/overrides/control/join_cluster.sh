@@ -50,6 +50,7 @@ fi
 # Run the join command
 echo started > "$CONTROL_JOIN_STATE"
 JOINED=false
+say_join_starts
 if sudo bash -c "$JOIN_COMMAND" && [ -f /etc/kubernetes/kubelet.conf ]; then
     JOINED=true
 fi
@@ -63,7 +64,7 @@ if [ "$JOINED" != true ]; then
         rm -f "$CONTROL_JOIN_STATE"
         # The clean-up after a half join: the next one is still the admin's.
         [ "$LAST_JOIN" != half ] || echo half > "$CONTROL_JOIN_STATE"
-        echo "ERROR: the join failed before it changed anything: see kubeadm's error above." >&2
+        say_join_changed_nothing control
     fi
     exit 1
 fi

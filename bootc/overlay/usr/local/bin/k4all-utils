@@ -71,6 +71,22 @@ control_join_is_half() {
     esac
 }
 
+# What join_cluster.sh says of kubeadm's join, on a control plane and on a
+# worker. Before it: kubeadm waits five minutes for a token that the cluster
+# does not know, and says nothing meanwhile.
+say_join_starts() {
+    echo "Joining the cluster. If the join command is no longer valid, kubeadm can wait up to five minutes without a word before it fails."
+}
+
+# After a join that failed and left nothing. ROLE: control or worker. It does
+# not say that the command has expired: kubeadm's own error is above.
+say_join_changed_nothing() {
+    echo "ERROR: the join failed before it changed anything: see kubeadm's error above.
+If the join command has expired (a control plane's after 2 hours, a worker's after a day), make a new one on a control plane of the cluster: sudo /var/opt/k4all/bin/generate_join.sh $1
+Then run here: sudo /var/opt/k4all/bin/join_cluster.sh '<the new one>'
+This join changed nothing on this node: it does not need to be installed again." >&2
+}
+
 # One join at a time on a control plane, whoever starts it: join_cluster.sh
 # holds this lock from its start to its end, and auto-join.sh takes it to read
 # the state and the files, which mean nothing in the middle of a join. It ends
