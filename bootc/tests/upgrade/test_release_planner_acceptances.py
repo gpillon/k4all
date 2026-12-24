@@ -5,6 +5,7 @@ release-planner.py acceptances."""
 import os
 import re
 import shutil
+import textwrap
 
 import pytest
 import yaml
@@ -37,9 +38,11 @@ class PullRequest:
         (self.repo / MANIFEST).parent.mkdir(parents=True)
         self.fragment("minor")
 
-    def releases(self, tree, *versions):
-        (tree / RELEASES).write_text(yaml.safe_dump(
-            {"releases": [{"version": version} for version in versions]}))
+    def releases(self, tree, *versions, cluster_patches=()):
+        doc = {"releases": [{"version": version} for version in versions]}
+        if cluster_patches:
+            doc["clusterPatches"] = [{"version": version} for version in cluster_patches]
+        (tree / RELEASES).write_text(yaml.safe_dump(doc))
 
     def entries(self, tree, *entries):
         (tree / FILE).write_text(yaml.safe_dump({"acceptances": list(entries)}))
@@ -105,6 +108,14 @@ def test_in_a_patch_the_entry_is_refused(pr, release_class):
     assert any(COLOR in reason for reason in reasons)
     [why] = [reason for reason in reasons if "only in a minor" in reason]
     assert "bootc/upgrade/changes/300.yaml" in why and (release_class or "no change fragment") in why
+
+
+def test_the_fragment_of_another_pull_request_does_not_make_it_a_minor(pr):
+    pr.drop_color()
+    pr.entries(pr.repo, ENTRY)
+    pr.fragment("node")
+    (pr.repo / "bootc/upgrade/changes/299.yaml").write_text("class: minor\npreReboot: false\n")
+    assert any("only in a minor" in reason for reason in red(pr.check()))
 
 
 def test_a_fragment_that_cannot_be_read_accepts_nothing(pr):
@@ -178,6 +189,22 @@ def test_the_printed_entry_makes_it_green(pr, change, said):
     assert red(pr.check()) != [], "WHY and WHO are for a human to replace"
     path = pr.repo / FILE
     path.write_text(path.read_text().replace("WHY", "nobody uses it").replace("WHO", "'#300'"))
+    assert red(pr.check()) == []
+
+
+def test_the_printed_entry_goes_below_the_ones_of_the_file(pr):
+    # indented as the format in the file's header, or YAML refuses the two
+    pr.merged(ENTRY)
+    text = "acceptances:\n" + textwrap.indent(yaml.safe_dump([ENTRY], sort_keys=False), "  ")
+    edit_manifest(pr.case, "new.yaml", lambda c: c["widgets"].update(version="1.4.2"))
+    for new in ("widgets-old-1.4.1", "widgets-new-1.4.2"):
+        shutil.copytree(pr.case / "facts" / NEW, pr.case / "facts" / new)
+    crds = pr.case / "facts/widgets-new-1.4.2/manifests.yaml"
+    crds.write_text(crds.read_text().replace("color:", "colour:"))
+    pr.fragment("minor")
+    [block] = re.findall(r"```yaml\n(.*?)```", pr.check().stdout, re.DOTALL)
+    (pr.repo / FILE).write_text(
+        text + block.replace("WHY", "nobody uses it").replace("WHO", "'#300'"))
     assert red(pr.check()) == []
 
 
@@ -272,6 +299,22 @@ def test_another_release_cannot_ship_it(pr, release):
     assert release in reason and "v2.8.0" in reason
 
 
+def test_a_cluster_patch_cannot_ship_it_either(pr):
+    # releases.yaml has them in a list of their own (ADR-0012)
+    pr.merged(ENTRY)
+    pr.releases(pr.repo, "v2.7.7", "v2.7.8", cluster_patches=["v2.7.9"])
+    [reason] = red(pr.check())
+    assert "v2.7.9" in reason and "v2.8.0" in reason
+
+
+def test_a_patch_from_another_branch_is_listed_with_the_minor(pr):
+    # an exit patch (ADR-0010)
+    pr.merged(ENTRY)
+    pr.releases(pr.repo, "v2.7.7", "v2.7.8", "v2.7.9", "v2.8.0")
+    pr.entries(pr.repo)
+    assert red(pr.check()) == []
+
+
 def test_a_release_that_moves_the_pin_itself_carries_its_entry(pr):
     pr.drop_color()
     pr.entries(pr.repo, ENTRY)
@@ -287,6 +330,15 @@ def test_a_move_cannot_name_a_release_that_does_not_ship_it(pr, new, base):
     pr.releases(pr.repo, *new)
     pr.releases(pr.base, *base)
     assert any(COLOR in reason for reason in red(pr.check()))
+
+
+def test_a_minor_that_main_already_lists_takes_no_new_entry(pr):
+    pr.drop_color()
+    pr.entries(pr.repo, ENTRY)
+    for tree in (pr.repo, pr.base):
+        pr.releases(tree, "v2.7.8", "v2.8.0")
+    [why] = [reason for reason in red(pr.check()) if "does not count" in reason]
+    assert "releases.yaml" in why and "already lists v2.8.0" in why
 
 
 # --- facts that are missing -------------------------------------------------------

@@ -11,6 +11,7 @@ the base branch: an entry it has too was checked when it came."""
 import collections
 import os
 import re
+import textwrap
 
 from release_planner import fragments
 from release_planner.chart_pins_plan import VERSION, numbers
@@ -70,12 +71,15 @@ def notes(entries):
 
 
 def _newest_release(tree):
-    """The newest final release of releases.yaml in ``tree``. EntryError."""
+    """The newest final release of releases.yaml in ``tree``, cluster patches
+    included: they have a list of their own (ADR-0012). EntryError."""
     import yaml
     path = os.path.join(tree, RELEASES)
     try:
         with open(path, encoding="utf-8") as fh:
-            tags = [entry["version"] for entry in yaml.safe_load(fh)["releases"]]
+            doc = yaml.safe_load(fh)
+        tags = [entry["version"] for entry in
+                doc["releases"] + (doc.get("clusterPatches") or [])]
         return max((tag for tag in tags if release_key(tag)), key=release_key)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as exc:
         raise EntryError("cannot read the releases of %s: %s"
@@ -128,7 +132,8 @@ class Acceptances:
         if self._not_minor:
             return "it counts only in a minor, and " + self._not_minor
         if release_key(entry.release) <= release_key(self._released):
-            return "%s is older than, or is, the released %s" % (entry.release, self._released)
+            return ("%s of the base branch already lists %s, so %s cannot ship it any more"
+                    % (RELEASES, self._released, entry.release))
         if self._listed and self._listed != entry.release:
             return "this pull request releases %s, not %s" % (self._listed, entry.release)
         return None
@@ -167,10 +172,12 @@ class Acceptances:
         import yaml
         if not self._to_add:
             return ""
-        rows = yaml.safe_dump(self._to_add, sort_keys=False, width=float("inf"))
+        rows = textwrap.indent(
+            yaml.safe_dump(self._to_add, sort_keys=False, width=float("inf")), "  ")
         return ("\nA patch cannot ship these CRD changes. For a minor release, give this pull "
                 "request a change fragment with `class: minor` and put this under `acceptances:` "
-                "in `%s` (CONTRIBUTING.md):\n\n```yaml\n%s```\n" % (ACCEPTANCES, rows))
+                "in `%s`, in place of `[]` or of the entry for the same move "
+                "(CONTRIBUTING.md):\n\n```yaml\n%s```\n" % (ACCEPTANCES, rows))
 
     def _is_pinned(self, entry):
         """Whether the manifest still has the accepted move, or a later one."""
