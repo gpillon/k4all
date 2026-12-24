@@ -845,6 +845,15 @@ def test_headlamp_reads_the_hosted_clusters_cloister_lists():
     assert values["config"]["watchPlugins"] is True
 
 
+def test_multus_has_memory_for_its_start():
+    # With upstream's 50Mi its container was OOM-killed at its start.
+    patch, = release_components()["multus-cni"]["patches"]
+    container, = yaml.safe_load(patch["patch"])["spec"]["template"]["spec"]["containers"]
+    assert container["name"] == "kube-multus"
+    limit = re.fullmatch(r"(\d+)Mi", container["resources"]["limits"]["memory"])
+    assert limit and int(limit.group(1)) >= 200
+
+
 def test_the_hangar_plugin_volume_has_room_for_its_remote_desktop_client():
     # Hangar 0.3.0's plugin folder holds IronRDP's web client (about 5 MB)
     # and unpacks to about 7 MiB; the next IronRDP builds grow it. An
@@ -927,6 +936,17 @@ def test_hangar_replaces_kubevirt_manager():
         assert field not in kvm, field
     for name, comp in components.items():
         assert "kubevirt-manager" not in comp.get("dependsOn", []), name
+
+
+def test_kubevirt_and_cdi_pass_through_every_minor():
+    """KubeVirt goes one minor at a time and never back; virtctl is its tag."""
+    components = release_components()
+    for name in ("kubevirt", "cdi"):
+        comp = components[name]
+        minors = [int(version.split(".")[1]) for version in
+                  [step["version"] for step in comp["upgradePath"]] + [comp["version"]]]
+        assert minors == list(range(minors[0], minors[-1] + 1)), name
+    assert components["virtctl"]["version"] == components["kubevirt"]["version"]
 
 
 def test_metadata_service_comes_with_the_operator():
