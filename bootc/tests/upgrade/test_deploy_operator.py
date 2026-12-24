@@ -149,7 +149,9 @@ def test_only_the_unit_of_the_bootstrap_node_runs_the_script():
             if enabled in cases[role]] == ["bootstrap"]
     runs = set()
     for top in ("overlay", "systemd"):
-        for root, _, files in os.walk(os.path.join(REPO, "bootc", top)):
+        for root, dirs, files in os.walk(os.path.join(REPO, "bootc", top)):
+            # the other tests import the upgrade tool, and Python caches it
+            dirs[:] = [d for d in dirs if d != "__pycache__"]
             for name in files:
                 with open(os.path.join(root, name), encoding="utf-8",
                           errors="replace") as fh:
