@@ -475,8 +475,14 @@ hardest to upgrade:
   one node does, and for nothing else: `EXPECTED` in
   [`lab-workload-checks.py`](../bootc/tests/lab/lab-workload-checks.py) is the
   list. Never HEALTH_ERR, but for the seconds in which CephFS has no MDS because a drain
-  stopped it; never fewer than two mons or two OSDs, no placement group down, none
-  inactive for more than 60 seconds, and no minute that nobody saw. Slow operations or
+  stopped it; never a quorum of fewer than two mons, never fewer than two OSDs, no
+  placement group down, none inactive for more than 60 seconds, and no minute that
+  nobody saw. Mons that elect a leader have no quorum: that passes for 60 seconds, and
+  the line says when it was. For a whole hop there is a limit too: two elections and
+  40 seconds without a quorum for each node, and 60 seconds of what passes else. A
+  look is 12 to 15 seconds after the last one, so a shorter state may not be seen: a
+  green `ceph-hop` does not say that there was none. Each mon is asked for its own state too, so one that is
+  outside the quorum is not taken for a lost quorum. Slow operations or
   a clock skew that pass are a WARN: they tell of the lab, not of the release;
 - KubeVirt in software emulation, with a small guest whose data disk is on Ceph.
   After the hop KubeVirt and CDI get 20 minutes to finish an update of their own
@@ -490,7 +496,10 @@ hardest to upgrade:
 
 Every hop also tells the least free memory of the machine that runs the nodes
 (`memory`; a warning under 2 GiB). `evidence/cluster/samples.jsonl` has every
-sample, and `console.log` all that the guest wrote.
+sample, and `console.log` all that the guest wrote. `ceph-logs/` has the logs of the
+mons and the MDS of each node, also of the pods that a drain deleted.
+
+In the job's log, `waiting: ceph: ...` is a try that is made again, and no verdict.
 
 To see it red, use `fault`: `stuck-pdb` must end before the hop, `failed-unit`
 after it, in the node checks of one worker. A scenario refuses a fault that it

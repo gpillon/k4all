@@ -22,16 +22,21 @@ save() {
     fi
 }
 
+# not_yet: the verdict of a try that is made again, in words that are no verdict.
+not_yet() { sed -E 's/^FAIL +([^ ]+) +/waiting: \1: /; s/^(PASS|WARN) +([^ ]+) +/so far: \2: /'; }
+
 # until_done SECONDS COMMAND: run COMMAND until it exits with something else than
-# 10 (it goes on), and say what changed. Exit 124 at the end of the time. What it
-# said last is in LAST_TEXT.
+# 10 (it goes on), and say what changed, as not_yet while it goes on. Exit 124 at the
+# end of the time. What it said last is in LAST_TEXT.
 LAST_TEXT=""
 until_done() {
-    local deadline=$((SECONDS + $1)) rc text last=""; shift
+    local deadline=$((SECONDS + $1)) rc text shown last=""; shift
     while [ "$SECONDS" -lt "$deadline" ]; do
         rc=0; text=$("$@") || rc=$?
-        [ -z "$text" ] || [ "$text" = "$last" ] || say "$text"
-        last=$text LAST_TEXT=$text
+        shown=$text LAST_TEXT=$text
+        [ "$rc" != 10 ] || shown=$(not_yet <<<"$text")
+        [ -z "$shown" ] || [ "$shown" = "$last" ] || say "$shown"
+        last=$shown
         [ "$rc" = 10 ] || return "$rc"
         sleep "$POLL"
     done
