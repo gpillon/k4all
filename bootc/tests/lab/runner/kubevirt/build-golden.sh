@@ -1,9 +1,13 @@
 #!/bin/bash
 # build-golden.sh SET...: makes the golden disks of a lab on Kubernetes
 # (docs/lab-runner.md, "Golden disks"): the clusters that hops start from. A VM of
-# the size of a job installs them with lab-golden.sh on a new disk, and a
-# snapshot of that disk replaces the one before. Run it with the lab paused: its
+# the size of a job installs them with lab-golden.sh on a new disk, and that disk
+# becomes a VolumeSnapshot with a name of its own. Run it with the lab paused: its
 # VM takes the place of a job's.
+#
+# Jobs use the newest golden snapshot that is ready (launcher.sh). The ones before
+# are deleted only once the new one is, so an interruption at any point leaves
+# one that jobs can use. What a kill -9 leaves behind: see the docs.
 #
 # SET...: all the sets the lab shall have, as v2.7.7/lab-3node/ceph-vm. The good
 # ones it has already are copied; those you do not name are gone afterwards.
@@ -12,7 +16,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ $# -gt 0 ] || { echo "usage: build-golden.sh RELEASE/SIZE/WORKLOADS..." >&2; exit 1; }
-GOLDEN="${LAB_GOLDEN_SNAPSHOT:-k4all-lab-golden}"
+GOLDEN=k4all-lab-golden       # the label of the snapshots, and how their names start
 LAB_REF="${LAB_REF:-main}"
 TIMEOUT="${TIMEOUT:-28800}"
 VM="$GOLDEN-$(date -u +%Y%m%d%H%M%S)"
@@ -24,20 +28,25 @@ for SET in "$@"; do
     [[ "$SET" =~ ^v[0-9]+\.[0-9]+\.[0-9]+/lab-[23]node/(none|ceph-vm)$ ]] \
         || { echo "not RELEASE/SIZE/WORKLOADS: $SET" >&2; exit 1; }
 done
-# Its name, and whether it is ready: from one that is not, no disk ever comes.
-OLD=$(k get volumesnapshot "$GOLDEN" --ignore-not-found -o 'jsonpath={.metadata.name}/{.status.readyToUse}')
-[ -z "$OLD" ] || [ "${OLD#*/}" = true ] \
-    || { echo "the snapshot $GOLDEN is not ready: look at it, or delete it" >&2; exit 1; }
-OLD=${OLD%/*}
+# The newest that is ready: from one that is not, no disk ever comes.
+OLD="" BEFORE=()
+SNAPSHOTS=$(k get volumesnapshot -l "app.kubernetes.io/name=$GOLDEN" \
+    -o 'jsonpath={range .items[*]}{.metadata.name} {.status.readyToUse}{"\n"}{end}')
+while read -r NAME READY; do
+    [ -n "$NAME" ] || continue
+    BEFORE+=("$NAME")
+    if [ "$READY" = true ] && [[ "$NAME" > "$OLD" ]]; then OLD=$NAME; fi
+done <<<"$SNAPSHOTS"
 SHA256=$(ubuntu_sha256)
 
 WORK=$(mktemp -d)
 cleanup() {
     rm -r "$WORK"
-    k delete vm,datavolume,pvc,volumesnapshot,secret "$VM" "$VM-golden" "$VM-old" \
+    k delete vm,datavolume,pvc,secret "$VM" "$VM-golden" "$VM-old" \
         --ignore-not-found --wait=false >/dev/null || true
 }
 trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 cat >"$WORK/userdata" <<EOF
 #!/bin/bash
@@ -107,5 +116,10 @@ if ! wait_build k4all-lab-golden "$WORK/console"; then
     say "FAIL: not all of these sets; the golden disks stay as they were"
     exit 1
 fi
-replace_snapshot "$GOLDEN" "$VM-golden"
-say "golden disks $GOLDEN are ready, after $((SECONDS - START)) s"
+# The disk must be free before the snapshot.
+if ! { k delete vm "$VM" --wait && snapshot "$VM" "$VM-golden" "$GOLDEN"; }; then
+    say "FAIL: no snapshot of the disk that is ready; ${OLD:-no golden disks} as before"
+    exit 1
+fi
+say "golden disks $VM are ready, after $((SECONDS - START)) s"
+[ ${#BEFORE[@]} = 0 ] || k delete volumesnapshot "${BEFORE[@]}" --ignore-not-found

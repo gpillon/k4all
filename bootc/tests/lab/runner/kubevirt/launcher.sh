@@ -20,7 +20,6 @@ set -uo pipefail
 VM_YAML="${VM_YAML:-/launcher/vm.yaml}"
 TEMPLATE="${LAB_TEMPLATE:-k4all-lab-template}"
 GOLDEN_YAML="${GOLDEN_YAML:-/launcher/golden-disk.yaml}"
-GOLDEN="${LAB_GOLDEN_SNAPSHOT:-k4all-lab-golden}"
 START_TIMEOUT="${START_TIMEOUT:-1200}"      # seconds until the VM runs
 RUN_TIMEOUT="${RUN_TIMEOUT:-36000}"         # more than any job's timeout-minutes
 MAX_DAYS=55     # GitHub refuses a runner 63 days after a newer one is out
@@ -49,14 +48,15 @@ say "template $TEMPLATE, $DAYS days old"
 [ "$DAYS" -lt "$MAX_DAYS" ] \
     || say "WARNING: build it again now: GitHub refuses a runner that is too old, and jobs then wait for nothing"
 
-# A job can do without: it then installs.
-COPY=
-WITHOUT='/# golden$/d'
-if [ "$(k get volumesnapshot "$GOLDEN" --ignore-not-found -o 'jsonpath={.status.readyToUse}')" = true ]; then
-    COPY="$VM-golden"
-    WITHOUT=
-fi
-say "golden disks: ${COPY:-none}"
+# The newest that is ready: from one that is not, no disk ever comes. A job can
+# do without: it then installs.
+GOLDEN='' COPY='' WITHOUT='/# golden$/d'
+while read -r name ready; do
+    if [ "$ready" = true ] && [[ "$name" > "$GOLDEN" ]]; then GOLDEN=$name; fi
+done < <(k get volumesnapshot -l app.kubernetes.io/name=k4all-lab-golden \
+    -o 'jsonpath={range .items[*]}{.metadata.name} {.status.readyToUse}{"\n"}{end}')
+[ -z "$GOLDEN" ] || COPY="$VM-golden" WITHOUT=''
+say "golden disks: ${GOLDEN:-none}"
 
 if ! { sed -e "$WITHOUT" "$VM_YAML"; [ -z "$COPY" ] || { echo ---; cat "$GOLDEN_YAML"; }; } \
         | sed -e "s|@VM@|$VM|g" -e "s|@POD_NAME@|$POD_NAME|g" -e "s|@POD_UID@|$POD_UID|g" \

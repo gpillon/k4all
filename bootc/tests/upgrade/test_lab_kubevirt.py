@@ -35,7 +35,10 @@ case "$1 $2" in
     [ ! -e "$C/refuse" ] || { echo "admission webhook denied it" >&2; exit 1; }
     touch "$C/vm" "$C/disk" ;;
 "get volumesnapshot")
-    [ "$3" != k4all-lab-golden ] || { cat "$C/golden" 2>/dev/null; exit 0; }
+    if [ "$3 $4" = "-l app.kubernetes.io/name=k4all-lab-golden" ]; then
+        [ ! -e "$C/no-list" ] || { echo "Forbidden" >&2; exit 1; }
+        cat "$C/golden" 2>/dev/null; exit 0
+    fi
     [ -e "$C/template" ] || { echo "not found" >&2; exit 1; }
     cat "$C/template" ;;
 "get vm")
@@ -127,9 +130,15 @@ def test_a_job_gets_a_vm_with_a_new_disk_and_nothing_of_it_stays(cluster):
 
 
 def test_a_job_gets_its_own_copy_of_the_golden_disks(cluster):
-    # not ready: the VM would wait for it for ever
-    for ready, disks in (("false", 1), ("true", 2)):
-        (cluster / "golden").write_text(ready)
+    # not ready: the VM would wait for it for ever. No answer: the rights of an
+    # older `kubectl apply -k`
+    old, new, half = ("k4all-lab-golden-2026122%d000000" % day for day in (1, 2, 3))
+    for golden, disks in (("", 1), (half + " false\n", 1), (half + " \n", 1), (None, 1),
+                          ("%s true\n%s true\n%s false\n" % (old, new, half), 2)):
+        (cluster / "golden").write_text(old + " true\n" if golden is None else golden)
+        (cluster / "no-list").unlink(missing_ok=True)
+        if golden is None:
+            (cluster / "no-list").touch()
         proc = launch(cluster, "Running", "Succeeded")
         out, _ = proc.communicate(timeout=20)
         assert proc.returncode == 0, out
@@ -145,7 +154,7 @@ def test_a_job_gets_its_own_copy_of_the_golden_disks(cluster):
             == {volume["name"] for volume in vm["spec"]["template"]["spec"]["volumes"]}
     copy = claims[1]
     assert copy["metadata"]["ownerReferences"][0]["uid"] == UID
-    assert copy["spec"]["dataSource"]["name"] == "k4all-lab-golden"
+    assert copy["spec"]["dataSource"]["name"] == new
     assert (cluster / "deleted").read_text() == VM + "-golden\n"
 
 
@@ -301,7 +310,7 @@ def test_the_launcher_may_read_no_secret():
     assert granted == {"virtualmachines": {"create", "get", "delete"},
                        "virtualmachineinstances": {"get"},
                        "persistentvolumeclaims": {"create", "delete"},
-                       "volumesnapshots": {"get"}}
+                       "volumesnapshots": {"get", "list"}}
 
 
 @pytest.mark.parametrize("name", VMS)
@@ -371,14 +380,15 @@ BUILD_KUBECTL = r"""#!/bin/bash
 shift 2
 case "$1 $2" in
 "create secret") cp "${5#--from-file=userdata=}" "$C/userdata"; echo "secret" >>"$C/log" ;;
-"create -f") cat >"$C/doc"; grep -E '^(kind|  name):' "$C/doc" | paste - - | awk '{ print "create", $2, $4 }' >>"$C/log" ;;
+"create -f") cat >"$C/doc"; cat "$C/doc" >>"$C/docs"; grep -E '^(kind|  name):' "$C/doc" | paste - - | awk '{ print "create", $2, $4 }' >>"$C/log" ;;
 "get vmi") echo "$PHASE" ;;
 "get volumesnapshot") [ ! -e "$C/golden" ] || cat "$C/golden" ;;
 "logs -l") cat "$C/console" ;;
 "wait "*)
     echo "$1 $2" >>"$C/log"
+    [ ! -e "$C/interrupt" ] || { kill -s "$(cat "$C/interrupt")" $PPID; sleep 1; }
     [ ! -e "$C/no-snapshot" ] || { echo "timed out waiting" >&2; exit 1; } ;;
-"delete "*) echo "$1 $2 $3" >>"$C/log" ;;
+"delete "*) echo "$*" >>"$C/all"; echo "$1 $2 $3" >>"$C/log" ;;
 *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 """
@@ -449,22 +459,35 @@ def test_a_template_of_another_registration_mode_is_refused(tmp_path):
     assert proc.returncode != 0 and "LAB_REGISTRATION=jit" in proc.stderr and log == []
 
 
+def golden_steps(log):
+    return [re.sub(r"k4all-lab-golden-2026(?!122[012]0)\d{10}|k4all-lab-golden-20(?!26)\d{12}", "BUILD", line)
+            .replace('"', "") for line in log]
+
+
 GOLDEN = [os.path.join(KUBEVIRT, "build-golden.sh"), "v2.7.7/lab-3node/ceph-vm", "v2.7.2/lab-3node/ceph-vm"]
 
 
 @pytest.mark.parametrize("before", [False, True])
 def test_golden_disks_replace_the_ones_before_when_all_are_there(tmp_path, before):
     if before:
-        (tmp_path / "golden").write_text("k4all-lab-golden/true")
+        # an older one and one that never got ready stay from builds that were killed
+        (tmp_path / "golden").write_text("".join("k4all-lab-golden-%s\n" % text for text in (
+            "20261220000000 true", "20261221000000 true", "20261222000000 ")))
     proc, log = build(tmp_path, "k4all-lab-golden: exit 0\n", command=GOLDEN, LAB_REF="v2.8.0")
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    log = [re.sub(r"k4all-lab-golden-\d{14}", "BUILD", line).replace('"', "") for line in log]
-    assert log == [
+    if before:
+        assert "name: k4all-lab-golden-20261221000000" in (tmp_path / "docs").read_text()
+    old = "k4all-lab-golden-20261220000000"
+    assert golden_steps(log) == [
         "secret", "create DataVolume BUILD", "create VirtualMachine BUILD",
         "create PersistentVolumeClaim BUILD-golden"] + before * ["create PersistentVolumeClaim BUILD-old"] + [
         "delete vm BUILD", "create VolumeSnapshot BUILD", "wait volumesnapshot/BUILD",
-        "delete volumesnapshot k4all-lab-golden", "create VolumeSnapshot k4all-lab-golden",
-        "wait volumesnapshot/k4all-lab-golden", "delete vm,datavolume,pvc,volumesnapshot,secret BUILD"]
+        ] + before * ["delete volumesnapshot " + old] + ["delete vm,datavolume,pvc,secret BUILD"]
+    # all of them, and the new one is not among them
+    deleted = [line for line in (tmp_path / "all").read_text().splitlines()
+               if line.startswith("delete volumesnapshot")]
+    assert [re.findall(r"golden-(\d+)", line) for line in deleted] == before * [
+        ["20261220000000", "20261221000000", "20261222000000"]]
     userdata = (tmp_path / "userdata").read_text()
     subprocess.run(["bash", "-n", tmp_path / "userdata"], check=True)
     assert "lab-golden.sh make %s %s\n" % tuple(GOLDEN[1:]) in userdata and "'v2.8.0'" in userdata
@@ -473,15 +496,32 @@ def test_golden_disks_replace_the_ones_before_when_all_are_there(tmp_path, befor
 def test_golden_disks_stay_when_one_set_could_not_be_made(tmp_path):
     proc, log = build(tmp_path, "k4all-lab-golden: exit 1\n", command=GOLDEN)
     assert proc.returncode != 0 and "FAIL" in proc.stdout
-    assert "delete volumesnapshot k4all-lab-golden" not in log
+    assert not [line for line in log if "volumesnapshot" in line.lower()]
+
+
+@pytest.mark.parametrize("how", ["no-snapshot", "INT", "TERM", "KILL"])
+def test_an_interrupted_build_leaves_golden_disks_that_jobs_can_use(tmp_path, how):
+    # stopped while the new snapshot is not ready yet: nothing deletes the one
+    # before, nor the new one, which may still get ready
+    (tmp_path / "golden").write_text("k4all-lab-golden-20261221000000 true\n")
+    if how == "no-snapshot":
+        (tmp_path / how).touch()
+    else:
+        (tmp_path / "interrupt").write_text(how)
+    proc, log = build(tmp_path, "k4all-lab-golden: exit 0\n", command=GOLDEN)
+    assert proc.returncode != 0
+    assert "create VolumeSnapshot BUILD" in golden_steps(log)
+    assert not [line for line in log if line.startswith("delete") and "volumesnapshot" in line]
+    # what a kill -9 leaves is in docs/lab-runner.md
+    assert (golden_steps(log)[-1] == "delete vm,datavolume,pvc,secret BUILD") is (how != "KILL")
 
 
 def test_golden_disks_that_are_not_ready_do_not_hold_the_lab(tmp_path):
     # a disk from such a snapshot never comes, and the VM waits for it for hours
-    (tmp_path / "golden").write_text("k4all-lab-golden/false")
-    proc, log = build(tmp_path, command=GOLDEN)
-    assert proc.returncode != 0 and "not ready" in proc.stderr
-    assert not [line for line in log if line.startswith("create")]
+    (tmp_path / "golden").write_text("k4all-lab-golden-20261221000000 false\n")
+    proc, log = build(tmp_path, "k4all-lab-golden: exit 0\n", command=GOLDEN)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not [line for line in log if line.endswith('-old"') or line.endswith("-old")]
 
 
 def test_nothing_else_uses_apt_while_golden_disks_are_built(tmp_path):

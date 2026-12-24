@@ -48,15 +48,3 @@ spec:
 YAML
     k wait "volumesnapshot/$1" --for=jsonpath='{.status.readyToUse}'=true --timeout=600s
 }
-
-# replace_snapshot NAME PVC: the VM's disk PVC becomes the snapshot NAME. The
-# disk must be free before. A snapshot has no other name later, so a first one,
-# named after the VM, shows that the cluster can make it.
-replace_snapshot() {
-    if ! { k delete vm "$VM" --wait && snapshot "$VM" "$2" "$1"; }; then
-        say "FAIL: no snapshot of the disk; $1 stays as it was"
-        return 1
-    fi
-    k delete volumesnapshot "$1" --ignore-not-found --wait && snapshot "$1" "$2" "$1" \
-        || { say "FAIL: $1 is not there or not ready: run this again"; return 1; }
-}

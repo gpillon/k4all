@@ -61,5 +61,12 @@ if ! wait_build k4all-lab-template "$WORK/console"; then
     say "FAIL: the recipe did not install; the template stays as it was"
     exit 1
 fi
-replace_snapshot "$TEMPLATE" "$VM"
+# The disk must be free before the snapshot. A snapshot has no other name
+# later, so a first one shows that the cluster can make it.
+if ! { k delete vm "$VM" --wait && snapshot "$VM" "$VM" "$TEMPLATE"; }; then
+    say "FAIL: no snapshot of the disk; the template stays as it was"
+    exit 1
+fi
+k delete volumesnapshot "$TEMPLATE" --ignore-not-found --wait
+snapshot "$TEMPLATE" "$VM" "$TEMPLATE"
 say "template $TEMPLATE is ready, after $((SECONDS - START)) s"
