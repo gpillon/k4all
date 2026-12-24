@@ -451,17 +451,70 @@ def test_settled_waits_until_no_pod_is_on_the_crio_bridge(tmp_path, capsys):
     assert "10.85.0.4" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("version, text, label", [
-    ("v2.7.8", None, ""),       # has no k4all-image-prune
-    ("v2.8.0-rc.1", "90 images, 3 unused, 3 of them on 1 days in a row\n", "PASS"),
-    ("v2.8.0", "skipped, nothing removed: crictl: rc 1\n", "FAIL"),
-    ("v2.8.0", None, "FAIL"),
-])
-def test_image_prune_is_checked_from_v280(tmp_path, capsys, version, text, label):
-    if text:
-        (tmp_path / "image-prune.txt").write_text(text)
+PRUNE = {
+    "image-prune-timer.txt": "enabled\n",
+    "image-prune-unit.txt": "Result=success\nExecMainStatus=0\n"
+                            "idle: no hop has finished on this node\n",
+    "image-prune.txt": "90 images, 1 unused, 1 of them due (asked for now); ...\n"
+                       "would remove quay.io/x/old:v1, quay.io/x/old@sha256:aa "
+                       "[0ld1d] (12 MiB)\n",
+    "static-images.txt": "    image: registry.k8s.io/etcd:3.7.0-0\n",
+    "pods.json": json.dumps({"items": [{
+        "spec": {"nodeName": "n1", "containers": [{"image": "quay.io/x/new:v2"}]}}]}),
+    "nodes.json": json.dumps({"items": [{}]}),
+}
+
+
+def prune_check(tmp_path, version="v2.8.0", **changes):
+    files = dict(PRUNE, **{k.replace("__", ".").replace("_", "-"): v
+                           for k, v in changes.items()})
+    for name, text in files.items():
+        if text is not None:
+            (tmp_path / name).write_text(text)
     rep = node_checks.Report()
     node_checks.check_image_prune(rep, str(tmp_path), version)
-    out = capsys.readouterr().out
-    assert rep.failed == (1 if label == "FAIL" else 0)
-    assert ("image-prune" in out and label in out) if label else out == ""
+    return rep.failed
+
+
+def test_image_prune_is_checked_from_v280(tmp_path):
+    empty = dict.fromkeys(("image_prune_timer__txt", "image_prune_unit__txt",
+                           "image_prune__txt"))
+    assert prune_check(tmp_path, "v2.7.8", **empty) == 0    # does not have it
+    assert prune_check(tmp_path, "v2.8.0-rc.1", **empty) == 1
+    assert prune_check(tmp_path, "v2.8.0-rc.1") == 0
+
+
+@pytest.mark.parametrize("changes", [
+    {"image_prune_timer__txt": "disabled\n"},
+    {"image_prune_unit__txt": "Result=exit-code\nExecMainStatus=1\n"},
+    {"image_prune_unit__txt": "Result=success\nExecMainStatus=0\n"
+                              "skipped, nothing removed: crictl: rc 1\n"},
+    {"image_prune__txt": "REFUSED, nothing removed: crictl: rc 1\n"},
+    {"pods__json": None},
+])
+def test_image_prune_check_fails_when_it_does_not_run(tmp_path, changes):
+    assert prune_check(tmp_path, **dict({"static_images__txt": None}, **changes)) == 1
+
+
+@pytest.mark.parametrize("line, pod", [
+    ("quay.io/x/new:v2 [1d]", {}),
+    ("quay.io/x/new:v2, quay.io/x/new@sha256:bb [1d]", {}),
+    ("registry.k8s.io/etcd:3.7.0-0 [1d]", {}),
+    ("docker.io/library/nginx:latest [1d]", {"spec": {"containers": [{"image": "nginx"}]}}),
+    ("docker.io/x/y@sha256:cc [1d]", {"spec": {"initContainers": [{"image": "x/y:1@sha256:cc"}]}}),
+    ("no name [abc123]", {"status": {"containerStatuses": [{"imageID": "abc123"}]}}),
+])
+def test_image_prune_check_fails_on_an_image_a_pod_names(tmp_path, line, pod):
+    text = "9 images, 1 unused, ...\nwould remove %s (1 MiB)\n" % line
+    pods = json.loads(PRUNE["pods.json"])
+    pods["items"].append(pod)
+    assert prune_check(tmp_path, image_prune__txt=text, pods__json=json.dumps(pods)) == 1
+
+
+def test_image_prune_check_reads_the_pods_of_its_own_node(tmp_path):
+    pods = json.loads(PRUNE["pods.json"])
+    pods["items"].append({"spec": {"nodeName": "n2",
+                                   "containers": [{"image": "quay.io/x/old:v1"}]}})
+    files = {"pods__json": json.dumps(pods), "nodes__json": json.dumps({"items": [{}, {}]})}
+    assert prune_check(tmp_path, node_user__txt="system:node:n1", **files) == 0
+    assert prune_check(tmp_path, node_user__txt="system:node:n2", **files) == 1
