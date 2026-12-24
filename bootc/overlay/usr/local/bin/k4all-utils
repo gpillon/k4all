@@ -8,21 +8,53 @@ KUBECONFIG=/etc/kubernetes/admin.conf
 # (KEEPALIVED_GONE of com_k4all_installer/constants.py).
 KEEPALIVED_GONE="keepalived is not supported from k4all v2.8.0: use kube-vip (ha.type kubevip) or no HA (none). To move a cluster from keepalived to kube-vip: https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip"
 
-# refuse_keepalived WHERE [CONFIG]: returns 1, with the error in the journal
-# and on the console, when the node config CONFIG (default: this node's; the
-# YAML, or the JSON of k4all 1.x) has the HA type keepalived. WHERE says
-# whose config it is.
+# A first boot that stops says why where the user looks, in the files and the
+# words of the upgrade tool's check of the API endpoint
+# (report_first_boot_error of k4all-upgrade, #175): `k4all-upgrade status`,
+# SSH logins (the motd) and the console's login prompt. Here the prompt's file
+# is in /run too: all of them go at the next boot, which tries again. A line
+# on /dev/console would not stay: the getty clears the screen when it starts.
+FIRST_BOOT_ERROR_FILE="/run/k4all/first-boot-error"
+FIRST_BOOT_MOTD="/run/motd.d/k4all-first-boot"
+FIRST_BOOT_ISSUE="/run/issue.d/50_k4all_first_boot_stopped.issue"
+
+# report_first_boot_error MESSAGE: writes those files. The journal is the
+# caller's. It never fails: the caller is stopping on an error of its own.
+report_first_boot_error() {
+    local banner="k4all: the first boot of this node is stopped:"$'\n'"$1"
+    mkdir -p "${FIRST_BOOT_ERROR_FILE%/*}" "${FIRST_BOOT_MOTD%/*}" "${FIRST_BOOT_ISSUE%/*}" || true
+    printf '%s\n' "$1" > "$FIRST_BOOT_ERROR_FILE" || true
+    printf '\n%s\n\n' "$banner" > "$FIRST_BOOT_MOTD" || true
+    # agetty expands backslash escapes in issue files
+    printf '%s\n\n' "${banner//\\/\\\\}" > "$FIRST_BOOT_ISSUE" || true
+    # /run/motd.d has a label of its own, which a directory made here does not
+    # get by itself
+    restorecon -R "${FIRST_BOOT_MOTD%/*}" "${FIRST_BOOT_ISSUE%/*}" >/dev/null 2>&1 || true
+    agetty --reload >/dev/null 2>&1 || true
+}
+
+# clear_first_boot_error: the step passed, when it is run again in one boot.
+clear_first_boot_error() {
+    [ -e "$FIRST_BOOT_ISSUE" ] || return 0
+    rm -f "$FIRST_BOOT_ERROR_FILE" "$FIRST_BOOT_MOTD" "$FIRST_BOOT_ISSUE" || true
+    agetty --reload >/dev/null 2>&1 || true
+}
+
+# refuse_keepalived WHERE TODO [CONFIG]: returns 1, with the error in the
+# journal and at the login prompt, when the node config CONFIG (default: this
+# node's; the YAML, or the JSON of k4all 1.x) has the HA type keepalived.
+# WHERE says whose config it is, TODO what to do about it.
 refuse_keepalived() {
-    local where="$1" config="${2:-$K4ALL_CONFIG_FILE}" ha_type="" message
+    local where="$1" todo="$2" config="${3:-$K4ALL_CONFIG_FILE}" ha_type="" message
     [ -f "$config" ] || return 0
     case "$config" in
         *.json) ha_type=$(jq -r '.cluster.ha.type // ""' "$config" 2>/dev/null) || true ;;
         *) ha_type=$(yq e '.spec.cluster.ha.type // ""' "$config" 2>/dev/null) || true ;;
     esac
     [ "$ha_type" = "keepalived" ] || return 0
-    message="ERROR: $where has ha.type keepalived. $KEEPALIVED_GONE"
-    echo "$message" >&2
-    { echo "$message" > "${K4ALL_CONSOLE:-/dev/console}"; } 2>/dev/null || true
+    message="$where has ha.type keepalived. $KEEPALIVED_GONE"$'\n'"$todo"
+    echo "ERROR: $message" >&2
+    report_first_boot_error "$message"
     return 1
 }
 
