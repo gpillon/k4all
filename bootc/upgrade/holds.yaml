@@ -20,4 +20,63 @@
 # the tests of every pull request. A hold only keeps the watch quiet: with or
 # without it, an out-of-line update never ships by itself. Remove a hold when
 # the pin has moved.
-holds: []
+holds:
+  - component: kubernetes
+    version: 1.37.4
+    reason: >-
+      waits for Cilium 1.21 and a TopoLVM that lists 1.37 (Cilium 1.20 and
+      TopoLVM 0.43 stop at 1.36); planned for v2.9.0. Remove it when the pin
+      moves
+    expires: 2027-02-28
+  - component: kubernetes
+    version: 1.38.0
+    reason: >-
+      1.37 comes first, one minor at a time. Look again when v2.9.0 is out
+      on 1.37
+    expires: 2027-04-30
+  - component: helm
+    version: v4.0.5
+    reason: >-
+      the k4all-operator embeds the Helm 3 SDK, and the node reads the same
+      releases. Look again when the operator moves to the Helm 4 SDK, or
+      when Helm 3 gets no more security fixes
+    expires: 2027-06-30
+  - component: helm
+    version: v4.1.4
+    reason: >-
+      the k4all-operator embeds the Helm 3 SDK, and the node reads the same
+      releases. Look again when the operator moves to the Helm 4 SDK, or
+      when Helm 3 gets no more security fixes
+    expires: 2027-06-30
+  - component: helm
+    version: v4.2.4
+    reason: >-
+      the k4all-operator embeds the Helm 3 SDK, and the node reads the same
+      releases. Look again when the operator moves to the Helm 4 SDK, or
+      when Helm 3 gets no more security fixes
+    expires: 2027-06-30
+  - component: helm
+    version: v4.3.3
+    reason: >-
+      the k4all-operator embeds the Helm 3 SDK, and the node reads the same
+      releases. Look again when the operator moves to the Helm 4 SDK, or
+      when Helm 3 gets no more security fixes
+    expires: 2027-06-30
+  - component: ceph
+    version: v21.2.2
+    reason: >-
+      a new major of Ceph never goes back, and nobody ran it on a k4all
+      cluster. Rook 1.21 supports it already, so that is not what it waits
+      for. Look again for the minor after v2.8.0, with a test on real disks
+    expires: 2027-03-31
+  - component: gateway-api
+    version: v1.7.1
+    reason: >-
+      Cilium 1.20 pins 1.6. Look again with Cilium 1.21
+    expires: 2027-03-31
+  - component: topolvm
+    version: 17.4.0
+    reason: >-
+      not part of v2.8.0 or of the cluster patch v2.8.1; planned for a later
+      cluster patch. Remove it when that patch moves the pin
+    expires: 2027-02-15

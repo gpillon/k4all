@@ -131,7 +131,13 @@ spec:
       # The version is the one the host writes.
       management: Unmanaged
       # Not v1.3.0: upstream asks not to install it.
-      version: "v1.3.1"
+      # v1.3.3 (k4all v2.8.0): a node that loses the lease gives up the API
+      # address first and removes its node label after, so an API server that
+      # does not answer no longer keeps the address on that node. The new
+      # control-plane health check is off unless its address is set, and
+      # k4all's pod does not set it: the pod changes only its image, once
+      # per control plane, after the reboot of the hop.
+      version: "v1.3.3"
       image: "ghcr.io/kube-vip/kube-vip:{{ version }}"
       namespace: kube-system
       custom: {}
@@ -950,9 +956,13 @@ spec:
         # hosted cluster reach the node ports of their own API server. The
         # k4all addon 0.6.0: the Network page, for the node network of
         # k4all-operator v0.7.5.
+        # k4all v2.8.0: the k4all addon 0.7.1 (cluster patches on the
+        # Upgrades page, the CNI that runs and its switch where the operator
+        # has it, the bridge on the main interface on the Network page only,
+        # no delete of a bridge in use).
         initContainers:
           - name: k4all-plugin
-            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.6.0
+            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.7.1
             imagePullPolicy: IfNotPresent
             command:
               - sh
@@ -1524,6 +1534,9 @@ spec:
         - cilium
       # The tagged manifest still uses the floating :snapshot image. Patches are
       # not templated: bump the image tag together with version.
+      # Upstream's memory limit, 50Mi, is too low: the container was killed at
+      # its start (it copies the Multus binary to the host each time). The
+      # request stays upstream's.
       patches:
         - target:
             apiVersion: apps/v1
@@ -1531,7 +1544,7 @@ spec:
             name: kube-multus-ds
             namespace: kube-system
           type: strategic
-          patch: '{"spec":{"template":{"spec":{"initContainers":[{"name":"install-multus-binary","image":"ghcr.io/k8snetworkplumbingwg/multus-cni:v4.3.2"}],"containers":[{"name":"kube-multus","image":"ghcr.io/k8snetworkplumbingwg/multus-cni:v4.3.2"}]}}}}'
+          patch: '{"spec":{"template":{"spec":{"initContainers":[{"name":"install-multus-binary","image":"ghcr.io/k8snetworkplumbingwg/multus-cni:v4.3.2"}],"containers":[{"name":"kube-multus","image":"ghcr.io/k8snetworkplumbingwg/multus-cni:v4.3.2","resources":{"limits":{"memory":"200Mi"}}}]}}}}'
       custom: {}
 
     ovs-cni:

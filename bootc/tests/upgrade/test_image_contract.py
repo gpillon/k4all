@@ -845,6 +845,15 @@ def test_headlamp_reads_the_hosted_clusters_cloister_lists():
     assert values["config"]["watchPlugins"] is True
 
 
+def test_multus_has_memory_for_its_start():
+    # With upstream's 50Mi its container was OOM-killed at its start.
+    patch, = release_components()["multus-cni"]["patches"]
+    container, = yaml.safe_load(patch["patch"])["spec"]["template"]["spec"]["containers"]
+    assert container["name"] == "kube-multus"
+    limit = re.fullmatch(r"(\d+)Mi", container["resources"]["limits"]["memory"])
+    assert limit and int(limit.group(1)) >= 200
+
+
 def test_the_hangar_plugin_volume_has_room_for_its_remote_desktop_client():
     # Hangar 0.3.0's plugin folder holds IronRDP's web client (about 5 MB)
     # and unpacks to about 7 MiB; the next IronRDP builds grow it. An
