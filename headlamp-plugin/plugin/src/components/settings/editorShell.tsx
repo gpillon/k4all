@@ -12,6 +12,7 @@ import React from 'react';
 import { K4allData, Permissions, usePermissions } from '../../api/hooks';
 import { Capabilities, capabilities } from '../../model/capabilities';
 import { ChangeContext, ChangeItem, describeChanges } from '../../model/changes';
+import { cniChangeContext } from '../../model/cni';
 import {
   EditorAction,
   editorReducer,
@@ -47,7 +48,7 @@ export interface SettingsEditor {
 }
 
 /** One edit session on the ClusterConfig of data, following the watch while clean. */
-export function useSettingsEditor(data: K4allData, changeCtx?: ChangeContext): SettingsEditor {
+export function useSettingsEditor(data: K4allData, pageCtx?: ChangeContext): SettingsEditor {
   const perms = usePermissions();
   const [state, dispatch] = React.useReducer(editorReducer, initialEditorState);
   const cc = data.cc;
@@ -58,6 +59,7 @@ export function useSettingsEditor(data: K4allData, changeCtx?: ChangeContext): S
   }, [cc?.metadata.resourceVersion]);
   const components = data.rm?.spec?.components ?? {};
   const caps = capabilities(data.rm);
+  const changeCtx = { ...cniChangeContext(state.latest ?? state.base, caps), ...pageCtx };
   const flow = useSaveFlow(state, dispatch, components, caps, changeCtx);
   const base = state.base?.spec ?? {};
   const dirty = isDirty(state);

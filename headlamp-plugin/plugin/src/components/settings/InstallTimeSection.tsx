@@ -1,12 +1,12 @@
 import { Icon } from '@iconify/react';
 import { Box, Grid, Stack, Tooltip, Typography } from '@mui/material';
 import React from 'react';
-import { Capabilities } from '../../model/capabilities';
 import { formatValue } from '../../model/changes';
-import { applyModeOf, FieldId, FieldInfo, FIELDS } from '../../model/fields';
+import { FieldId, FieldInfo, FIELDS } from '../../model/fields';
 import { getIn } from '../../model/objects';
 import { ClusterConfigSpec } from '../../model/types';
-import { ApplyBadge, CapabilityChip, Panel } from '../common/ui';
+import { KeepalivedNotice } from '../common/states';
+import { ApplyBadge, Panel } from '../common/ui';
 
 const GROUPS: { title: string; icon: string; fields: FieldId[] }[] = [
   {
@@ -27,9 +27,8 @@ const GROUPS: { title: string; icon: string; fields: FieldId[] }[] = [
   },
 ];
 
-function LockedRow(props: { id: FieldId; spec: ClusterConfigSpec; caps: Capabilities }) {
+function LockedRow(props: { id: FieldId; spec: ClusterConfigSpec }) {
   const info: FieldInfo = FIELDS[props.id];
-  const live = applyModeOf(info, props.caps) === 'live';
   const value = getIn(props.spec, info.path);
   const fallback = info.fallback;
   return (
@@ -56,16 +55,6 @@ function LockedRow(props: { id: FieldId; spec: ClusterConfigSpec; caps: Capabili
             </Box>
           </Tooltip>
         </Stack>
-        {info.liveWith && !live && (
-          <Box sx={{ mt: 0.5 }}>
-            <CapabilityChip id={info.liveWith} />
-          </Box>
-        )}
-        {live && (
-          <Typography variant="caption" color="text.secondary">
-            Editable in the {info.group === 'features' ? 'Features' : 'Networking'} tab.
-          </Typography>
-        )}
       </Box>
       <Typography
         variant="body2"
@@ -82,7 +71,7 @@ function LockedRow(props: { id: FieldId; spec: ClusterConfigSpec; caps: Capabili
   );
 }
 
-export function InstallTimeSection(props: { spec: ClusterConfigSpec; caps: Capabilities }) {
+export function InstallTimeSection(props: { spec: ClusterConfigSpec }) {
   return (
     <Stack spacing={2}>
       <Stack direction="row" spacing={1} alignItems="center" sx={{ color: 'text.secondary' }}>
@@ -93,6 +82,7 @@ export function InstallTimeSection(props: { spec: ClusterConfigSpec; caps: Capab
           for the reason.
         </Typography>
       </Stack>
+      <KeepalivedNotice ha={props.spec.cluster?.ha} />
       <Grid container spacing={2}>
         {GROUPS.map(group => (
           <Grid item xs={12} md={6} key={group.title}>
@@ -103,7 +93,7 @@ export function InstallTimeSection(props: { spec: ClusterConfigSpec; caps: Capab
               dense
             >
               {group.fields.map(id => (
-                <LockedRow key={id} id={id} spec={props.spec} caps={props.caps} />
+                <LockedRow key={id} id={id} spec={props.spec} />
               ))}
             </Panel>
           </Grid>

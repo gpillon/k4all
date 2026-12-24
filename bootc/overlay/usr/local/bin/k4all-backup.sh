@@ -348,11 +348,6 @@ if command -v nmcli >/dev/null 2>&1; then
     log "  + network/active-connections.txt"
 fi
 
-if [ -f /etc/keepalived/keepalived.conf ]; then
-    cp -f /etc/keepalived/keepalived.conf "$WORK_DIR/network/"
-    log "  + /etc/keepalived/keepalived.conf"
-fi
-
 # ============================================================================
 # Node customizations
 # ============================================================================

@@ -39,6 +39,35 @@
 #   syncManifest  apply this image's ReleaseManifest to the cluster after
 #                 the hop (bootstrap node)
 #   blocked       true withdraws a release: k4all-upgrade never picks it
+#
+# Cluster patches (ADR-0012, k4all#300): releases with no OS image. A cluster
+# patch has a version, notes and a ReleaseManifest, which the release job
+# attaches to its GitHub release as k4all-release.yaml. The cluster syncs
+# that file; no node drains or reboots. The upgrade tools up to v2.7.8 do
+# not read this list. The rules are enforced by build-graph.py:
+#   A version is in `releases` or here, never in both: cluster patches and
+#   node patches share the patch numbers of their X.Y stream.
+#   imageRelease is the newest release of `releases` before the cluster
+#   patch that is not blocked, v2.8.0 or later.
+#   No minFrom names a cluster patch: it is always skippable, and it has no
+#   minFrom of its own.
+#   Its manifest keeps the kube-vip pin of its image release.
+#   When a release of `releases` is blocked, the cluster patches built on it
+#   are blocked with it.
+#
+# Fields:
+#   version       release tag
+#   imageRelease  the release of `releases` whose OS image the nodes keep
+#   blocked       true withdraws it: no cluster that has not synced it will
+#   notes         what it changes
+# build-graph.py adds `manifest`, the URL of its k4all-release.yaml, and
+# `manifestSha256` to upgrade-graph.json. The copy in the image has neither,
+# so a node needs the published graph to sync a cluster patch.
+#
+# This list stays above `releases`: a release commit adds its entry at the
+# end of the file.
+clusterPatches: []
+
 releases:
   - version: v2.2.4
     kind: patch

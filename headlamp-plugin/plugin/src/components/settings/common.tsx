@@ -3,7 +3,7 @@ import React from 'react';
 import { Capabilities } from '../../model/capabilities';
 import { getIn, jsonEqual, Path } from '../../model/objects';
 import { Draft } from '../../model/settings';
-import { ClusterConfigStatus } from '../../model/types';
+import { ClusterConfigObject, ClusterConfigStatus } from '../../model/types';
 import { Issue } from '../../model/validation';
 
 export interface SectionProps {
@@ -13,6 +13,8 @@ export interface SectionProps {
   disabled: boolean;
   issues: Issue[];
   status?: ClusterConfigStatus;
+  /** The latest ClusterConfig seen: what the operator says of the spec it has. */
+  cc?: ClusterConfigObject | null;
   /** What the installed k4all-operator supports. */
   caps: Capabilities;
 }

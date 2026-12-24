@@ -14,7 +14,8 @@ case "$WORKLOADS" in
     *) no "no such workloads: $WORKLOADS" ;;
 esac
 case "$FAULT" in
-    none | no-join) ;;
+    none) ;;
+    no-join) [ "$SCENARIO" != smoke ] || no "$FAULT is not for the scenario smoke" ;;
     stuck-pdb | failed-unit) [ "$SCENARIO" = hop ] || no "$FAULT is for the scenario hop" ;;
     ceph-unhealthy | lost-vmi) [ "$WORKLOADS" = ceph-vm ] || no "$FAULT needs the workloads ceph-vm" ;;
     *) no "no such fault: $FAULT" ;;

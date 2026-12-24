@@ -6,7 +6,18 @@ A change is one that came to main since the track's last release: the commits
 of one merged pull request, or a commit that came without one. Its class is
 what its change fragment says. Only one kind of change needs no fragment: a
 bump of the release bot that touches the release manifest and not the host is
-of class cluster.
+of class cluster. Not when it had a fragment and that was deleted: the
+fragment may have said another class.
+
+GitHub names only the pull request that was merged into main. Those merged into
+its branch before that show up as their fragments in its diff: one of a later
+class makes `class: cluster` wrong for the whole.
+
+A cluster patch ships main's whole release manifest: there is no filtered one
+(k4all#300, R-11). So a manifest change of class node or minor that no node
+patch or minor has shipped yet stops the cluster track. A change of the host
+alone does not: a cluster patch has no image to ship it with (k4all#230, story
+44). The line between the two is the area `manifest` of change-areas.yaml.
 
 Facts, written by watch-facts/classify.sh: classify-<track>.json (the output
 of fetch-changes.py) and classify-pre-reboot.json (the output of
@@ -22,6 +33,8 @@ TRACKS = ("cluster", "node")
 # The login GitHub gives the App of the release automation. It is read from
 # the pull request: the author of a commit can be made up.
 RELEASE_BOT = "k4all-release-bot[bot]"
+# What ships a change of a class that a cluster patch cannot ship.
+SHIPS_WITH = {"node": "the next node patch", "minor": "the next minor"}
 
 
 def last_releases(latest, releases):
@@ -72,8 +85,39 @@ def _pre_reboot(facts, since):
     return doc["changes"]
 
 
-def _class_of(repo, name, number, author, areas):
-    """(Fragment or None, red reason or None) of one change."""
+def _later_inside(repo, change, every):
+    """Why ``change`` is not of class cluster, as texts: the fragments in its
+    diff of pull requests that are not in ``every`` themselves. One that
+    ``change`` deleted says nothing; one that a later change deleted may have
+    said another class. The tree is read, so a later pull request can correct
+    a fragment."""
+    name, number, _, paths = change
+    listed = {other for _, other, _, _ in every}
+    after = {path for *_, more in every[every.index(change) + 1:] for path in more}
+    problems = []
+    for path in sorted(set(paths)):
+        inner = fragments.number_of(path)
+        if inner is None or inner == number or inner in listed:
+            continue
+        try:
+            fragment = fragments.load(repo, inner)
+        except fragments.FragmentError as exc:
+            problems.append(str(exc))
+            continue
+        if fragment is None and path in after:
+            problems.append("it is of class cluster, but the fragment `%s` in its diff was "
+                            "deleted later: put it back in a new pull request" % path)
+        elif fragment and fragment.release_class != "cluster":
+            problems.append(
+                "it is of class cluster, but its diff has the fragment of #%d, which says "
+                "`class: %s`: in a new pull request, give %s that class, or correct the "
+                "fragment of #%d if it is wrong" % (inner, fragment.release_class, name, inner))
+    return problems
+
+
+def _class_of(repo, change, areas, every):
+    """(Fragment or None, red reason or None) of one change of ``every``."""
+    name, number, author, _ = change
     if number is None:
         return None, ("%s touches %s and came without a pull request, so nobody "
                       "classified it" % (name, described(areas))) if areas else None
@@ -83,9 +127,18 @@ def _class_of(repo, name, number, author, areas):
         return None, "%s: %s" % (name, exc)
     if fragment:
         problems = fragments.contradictions(fragment, areas)
+        if fragment.release_class == "cluster" and "manifest" in areas:
+            problems += _later_inside(repo, change, every)
         return fragment, "%s: %s" % (name, "; ".join(problems)) if problems else None
     if author == RELEASE_BOT and set(areas) == {"manifest"}:
-        return fragments.Fragment("cluster", False), None
+        path = fragments.path_of(number)
+        if any(path in paths for *_, paths in every):
+            return None, ("%s touches %s, and its change fragment `%s` was deleted: put it "
+                          "back in a new pull request, unless the release that deleted it is "
+                          "about to be the Latest one" % (name, described(areas), path))
+        problems = _later_inside(repo, change, every)
+        return (fragments.Fragment("cluster", False),
+                "%s: %s" % (name, "; ".join(problems)) if problems else None)
     if areas:
         return None, ("%s has no change fragment, and touches %s: add `%s` in a new pull "
                       "request (see CONTRIBUTING.md)"
@@ -93,13 +146,22 @@ def _class_of(repo, name, number, author, areas):
     return None, None
 
 
+def _held_by(number, release_class):
+    """Why no cluster patch is cut while pull request ``number`` waits."""
+    return {"pullRequest": number, "class": release_class,
+            "reason": "#%d is `class: %s` and changes the release manifest, which a cluster "
+                      "patch ships whole: it ships with %s"
+                      % (number, release_class, SHIPS_WITH[release_class])}
+
+
 def classify(track, facts):
     """The verdict for ``track``; `classify --help` documents its fields."""
     result = {"track": track, "since": None, "class": None, "preReboot": None,
               "preRebootWhy": [], "included": [], "later": [], "red": []}
+    if track == "cluster":
+        result.update(waitsFor=[], mayCut=False)
     # Older than the Latest release, newer than the last OS image: a cluster
-    # patch shipped those of class cluster and left out the others, which main's
-    # manifest still has.
+    # patch shipped those of class cluster. One of a later class still waits.
     before = []
     try:
         since, changes = _changes(facts.json("classify-%s.json" % track))
@@ -113,20 +175,22 @@ def classify(track, facts):
     result["since"] = since
 
     classes = set()
-    for change in before + changes:
-        name, number, author, paths = change
+    every = before + changes
+    for change in every:
+        name, number, _, paths = change
         areas = fragments.touched(facts.repo, paths)
         if track == "cluster" and "manifest" not in areas:
             if "host" in areas and number:
                 result["later"].append(number)
             continue
-        fragment, problem = _class_of(facts.repo, name, number, author, areas)
+        fragment, problem = _class_of(facts.repo, change, areas, every)
         later = track == "cluster" and fragment and fragment.release_class != "cluster"
         if later:
             result["later"].append(number)
-        elif problem:
+            result["waitsFor"].append(_held_by(number, fragment.release_class))
+        if problem:
             result["red"].append(problem)
-        elif fragment and change not in before:
+        elif not later and fragment and change not in before:
             result["included"].append(number)
             classes.add(fragment.release_class)
         if track == "node" and fragment and fragment.pre_reboot:
@@ -137,6 +201,8 @@ def classify(track, facts):
     if track == "cluster":
         result["class"] = "cluster" if classes else None
         result["preReboot"] = False         # it ships no upgrade tool
+        result["waitsFor"].sort(key=lambda held: held["pullRequest"])
+        result["mayCut"] = not result["waitsFor"] and not result["red"]
         return result
     # with no change at all, a node patch still brings Fedora's updates
     result["class"] = "minor" if "minor" in classes else "node"
@@ -165,6 +231,8 @@ def lines(result):
         if numbers:
             out.append("%s, %s: %s" % (name, title,
                                        ", ".join("#%d" % number for number in numbers)))
+    out += ["%s waits, nothing is cut: %s" % (name, held["reason"])
+            for held in result.get("waitsFor", [])]
     if result["class"] == "minor":
         out.append("%s: this is a minor release and no node patch, so a human publishes it"
                    % name)

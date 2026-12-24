@@ -35,8 +35,14 @@ grab image-release.yaml cat /usr/local/share/k4all-release.yaml
 grab etc-release.yaml sudo cat /etc/k4all-release.yaml
 grab bootc-status.json sudo bootc status --json
 grab selinux.txt getenforce
+# k4all-image-prune (v2.8.0): the unit as the timer starts it (it is idle, or
+# takes its first look: nothing goes on the first day). Before the failed units.
+grab image-prune-timer.txt systemctl is-enabled k4all-image-prune.timer
+grab image-prune-unit.txt "sudo systemctl start k4all-image-prune.service; systemctl show -p Result -p ExecMainStatus k4all-image-prune.service; sudo journalctl -q --no-pager -o cat -u k4all-image-prune.service"
 grab failed-units.txt sudo systemctl --failed --no-legend --plain
 grab os-release.txt cat /etc/os-release
+# From v2.8.0 (older images do not have it: cni-switch.txt.err says so).
+grab cni-switch.txt sudo k4all-cni-switch check
 
 grab_cluster releasemanifest.json get releasemanifest k4all -o json
 grab_cluster clusterconfig.json get clusterconfig k4all-cluster-config -o json
@@ -47,6 +53,11 @@ grab_cluster nodes.json get nodes -o json
 grab_cluster nodes.txt get nodes -o wide
 grab_cluster version.json version -o json
 grab_cluster pods.json get pods -A -o json
+# What it would remove at once, in a unit's environment (PATH, no HOME, its
+# SELinux domain), next to what the pods and the static pods name.
+grab image-prune.txt sudo systemd-run --quiet --wait --pipe /usr/local/bin/k4all-image-prune --now --dry-run
+grab static-images.txt "sudo sh -c 'grep -rhs image: /etc/kubernetes/manifests /sysroot/ostree/deploy/*/deploy/*/etc/kubernetes/manifests'"
+grab node-user.txt sudo kubectl --kubeconfig /etc/kubernetes/kubelet.conf auth whoami -o "jsonpath={.status.userInfo.username}"
 grab_cluster pods.txt get pods -A -o wide
 grab_cluster events.txt get events -A --sort-by=.lastTimestamp
 
@@ -55,13 +66,16 @@ grab_cluster events.txt get events -A --sort-by=.lastTimestamp
 # nodes run no auditd: journald keeps the audit records (no ausearch).
 grab boots.txt journalctl --list-boots --no-pager
 : >"$OUT/avc.txt"
+rm -f "$OUT/avc.txt.err"
 for boot in $(awk '$2 ~ /^[0-9a-f]{32}$/ { print $2 }' "$OUT/boots.txt"); do
     index=$(awk -v b="$boot" '$2 == b { print $1 }' "$OUT/boots.txt")
-    count=$(vm sudo journalctl -b "$boot" -q --no-pager -o cat _TRANSPORT=audit _TRANSPORT=kernel 2>/dev/null | wc -l)
-    echo "## boot $index $boot audit-lines=$count" >>"$OUT/avc.txt"
-    vm sudo journalctl -b "$boot" -q --no-pager -o short-iso _TRANSPORT=audit _TRANSPORT=kernel 2>/dev/null \
-        | grep -E 'avc: +denied' >>"$OUT/avc.txt" || true
+    # A read that broke off looks like a boot with no denial.
+    vm sudo journalctl -b "$boot" -q --no-pager -o short-iso _TRANSPORT=audit _TRANSPORT=kernel \
+        >"$OUT/.records" 2>/dev/null || echo "boot $index $boot: exit $?" >>"$OUT/avc.txt.err"
+    echo "## boot $index $boot audit-lines=$(wc -l <"$OUT/.records")" >>"$OUT/avc.txt"
+    grep -E 'avc: +denied' "$OUT/.records" >>"$OUT/avc.txt" || true
 done
+rm -f "$OUT/.records"
 
 grab upgrade-journal.txt sudo journalctl --no-pager -o short-iso -u 'k4all-upgrade*'
 # The whole journal of every boot, compressed (first boot, the hop). The

@@ -12,7 +12,7 @@ import time
 import pytest
 import yaml
 
-from conftest import REPO
+from conftest import HANG, REPO, wait_until
 
 RECIPE = os.path.join(REPO, "bootc", "tests", "lab", "runner")
 KUBEVIRT = os.path.join(RECIPE, "kubevirt")
@@ -61,6 +61,20 @@ case "$1 $2" in
 esac
 """
 
+# The launcher's limits are in seconds of $SECONDS. Here each of its waits is one
+# second, however slow the machine is. It sleeps in the background, so the time
+# goes through a file.
+CLOCK = r"""
+[ "${0##*/}" = launcher.sh ] || return 0
+unset SECONDS; echo 0 >"$C/seconds"
+trap 'read -r SECONDS <"$C/seconds"' DEBUG
+sleep() {
+    [ "$BASHPID" != $$ ] || { command sleep "$@"; return; }
+    echo $((SECONDS + 1)) >"$C/seconds"
+    exec sleep "$@"
+}
+"""
+
 
 @pytest.fixture
 def cluster(tmp_path):
@@ -68,6 +82,7 @@ def cluster(tmp_path):
     (tmp_path / "bin" / "kubectl").write_text(KUBECTL)
     (tmp_path / "bin" / "kubectl").chmod(0o755)
     (tmp_path / "name").write_text(VM)
+    (tmp_path / "clock").write_text(CLOCK)
     (tmp_path / "template").write_text(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     return tmp_path
 
@@ -77,7 +92,8 @@ def launch(cluster, *phases, **env):
     return subprocess.Popen(
         [os.path.join(KUBEVIRT, "launcher.sh")], text=True,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
-        env=dict(os.environ, C=str(cluster), PATH="%s:%s" % (cluster / "bin", os.environ["PATH"]),
+        env=dict(os.environ, C=str(cluster), BASH_ENV=str(cluster / "clock"),
+                 PATH="%s:%s" % (cluster / "bin", os.environ["PATH"]),
                  POD_NAME=POD, POD_UID=UID, VM_YAML=os.path.join(KUBEVIRT, "vm.yaml"),
                  GOLDEN_YAML=os.path.join(KUBEVIRT, "golden-disk.yaml"),
                  ACTIONS_RUNNER_INPUT_JITCONFIG="SjFU", **dict({"POLL": "0.05"}, **env)))
@@ -94,7 +110,7 @@ def created(cluster):
 
 def test_a_job_gets_a_vm_with_a_new_disk_and_nothing_of_it_stays(cluster):
     proc = launch(cluster, "gone", "", "Pending", "Scheduled", "Running", "Running", "Succeeded")
-    out, _ = proc.communicate(timeout=20)
+    out, _ = proc.communicate(timeout=HANG)
     assert proc.returncode == 0, out
     assert left(cluster) == []
     assert "SjFU" not in out + (cluster / "created.yaml").read_text()
@@ -135,7 +151,7 @@ def test_a_job_gets_its_own_copy_of_the_golden_disks(cluster):
 
 def test_the_cluster_removes_the_vm_and_the_disk_of_a_launcher_that_was_killed(cluster):
     proc = launch(cluster, "Running")
-    wait_for(cluster / "vm")
+    wait_until((cluster / "vm").exists)
     os.killpg(proc.pid, signal.SIGKILL)
     proc.wait()
     assert left(cluster) == ["disk", "vm"]      # it could do nothing itself
@@ -144,20 +160,21 @@ def test_the_cluster_removes_the_vm_and_the_disk_of_a_launcher_that_was_killed(c
             {"apiVersion": "v1", "kind": "Pod", "name": POD, "uid": UID}]
 
 
-def wait_for(path):
-    end = time.time() + 10
-    while not path.exists():
-        assert time.time() < end, "no %s" % path.name
-        time.sleep(0.02)
+def waits(pid):
+    """Whether the launcher waits for its sleep. bash runs a trap that comes
+    just before `wait` only after it."""
+    children = subprocess.run(["ps", "-o", "comm=", "--ppid", str(pid)], capture_output=True,
+                              text=True, check=False).stdout.split()
+    with open("/proc/%d/stat" % pid, encoding="utf-8") as fh:
+        return children == ["sleep"] and fh.read().rsplit(")", 1)[1].split()[0] == "S"
 
 
 @pytest.mark.parametrize("phase", ["Scheduling", "Running", "down"])
 def test_a_cancelled_job_ends_the_vm_at_once(cluster, phase):
-    proc = launch(cluster, phase, phase, POLL="60")
-    wait_for(cluster / "vm")
-    time.sleep(0.3)
+    proc = launch(cluster, phase, phase, POLL="%d" % (2 * HANG))
+    wait_until(lambda: waits(proc.pid))
     proc.send_signal(signal.SIGTERM)            # ARC deletes the pod
-    out, _ = proc.communicate(timeout=10)
+    out, _ = proc.communicate(timeout=HANG)       # at once: long before the next look
     assert proc.returncode != 0
     assert left(cluster) == [], out
 
@@ -166,8 +183,8 @@ def test_a_cancelled_job_ends_the_vm_at_once(cluster, phase):
                                     ["Scheduling"], ["gone"], ["Pending", "vm-gone"]])
 def test_a_vm_that_never_ran_is_a_failure(cluster, phases):
     # ARC may try again: no job can have reached it
-    proc = launch(cluster, *phases, START_TIMEOUT="1")
-    out, _ = proc.communicate(timeout=20)
+    proc = launch(cluster, *phases, START_TIMEOUT="5")
+    out, _ = proc.communicate(timeout=HANG)
     assert proc.returncode != 0
     assert "FAIL" in out and left(cluster) == []
 
@@ -178,7 +195,7 @@ def test_a_vm_that_ran_is_never_started_again(cluster, end):
     # job. Any other exit code makes ARC start this launcher again. And a
     # person can stop the VM, or start it once more, in Hangar.
     proc = launch(cluster, "Scheduled", "Running", end)
-    out, _ = proc.communicate(timeout=20)
+    out, _ = proc.communicate(timeout=HANG)
     assert proc.returncode == 0, out
     assert left(cluster) == []
     assert (cluster / "calls").read_text().count("create -f") == 1
@@ -186,35 +203,37 @@ def test_a_vm_that_ran_is_never_started_again(cluster, end):
 
 def test_a_vm_that_never_ends_is_ended(cluster):
     proc = launch(cluster, "Running", RUN_TIMEOUT="1")
-    out, _ = proc.communicate(timeout=20)
+    out, _ = proc.communicate(timeout=HANG)
     assert proc.returncode == 0
     assert "FAIL" in out and left(cluster) == []
 
 
 def test_an_api_that_does_not_answer_ends_no_job(cluster):
     proc = launch(cluster, "Running", "down", "down", "Running", "Succeeded")
-    out, _ = proc.communicate(timeout=20)
+    out, _ = proc.communicate(timeout=HANG)
     assert proc.returncode == 0, out
     assert (cluster / "phases").read_text().strip() == "Succeeded"
 
 
-@pytest.mark.parametrize("phases", [["Scheduling", "down", "Failed"], ["Scheduling", "down", "gone"],
-                                    ["Scheduling"] + ["down"] * 100])
-def test_a_vm_that_may_have_run_unseen_is_never_started_again(cluster, phases):
-    proc = launch(cluster, *phases, START_TIMEOUT="1")
-    out, _ = proc.communicate(timeout=20)
+@pytest.mark.parametrize("phases,why", [
+    (["Scheduling", "down", "Failed"], "ended before it ran"),
+    (["Scheduling", "down", "gone"], "ended before it ran"),
+    (["Scheduling"] + ["down"] * 100, "does not run after 5 s")])
+def test_a_vm_that_may_have_run_unseen_is_never_started_again(cluster, phases, why):
+    proc = launch(cluster, *phases, START_TIMEOUT="5")
+    out, _ = proc.communicate(timeout=HANG)
     assert proc.returncode == 0, out
-    assert "FAIL" in out and left(cluster) == []
+    assert "FAIL: the VM " + why in out and left(cluster) == []
 
 
 def test_no_vm_without_a_template_and_half_a_vm_is_removed(cluster):
     (cluster / "refuse").touch()
     (cluster / "disk").touch()                  # the first of the two objects was made
-    out, _ = (proc := launch(cluster, "Running")).communicate(timeout=20)
+    out, _ = (proc := launch(cluster, "Running")).communicate(timeout=HANG)
     assert proc.returncode != 0 and "admission webhook" in out and left(cluster) == []
     (cluster / "template").unlink()
     (cluster / "created.yaml").unlink()
-    out, _ = (proc := launch(cluster, "Running")).communicate(timeout=20)
+    out, _ = (proc := launch(cluster, "Running")).communicate(timeout=HANG)
     assert proc.returncode != 0 and "k4all-lab-template" in out
     assert not (cluster / "created.yaml").exists()
 
@@ -223,7 +242,7 @@ def test_no_vm_without_a_template_and_half_a_vm_is_removed(cluster):
 def test_the_launcher_says_when_the_template_gets_too_old(cluster, days, old):
     (cluster / "template").write_text(
         time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400 - 60)))
-    out, _ = (proc := launch(cluster, "Running", "Succeeded")).communicate(timeout=20)
+    out, _ = (proc := launch(cluster, "Running", "Succeeded")).communicate(timeout=HANG)
     assert proc.returncode == 0
     assert ("build it again" in out) is old
 
@@ -377,7 +396,7 @@ def build(tmp_path, console="", phase="Succeeded", mode="jit", command=(), **env
         "LAB_SIZE=lab-3node\nLAB_REGISTRATION=%s\nLAB_WORDS=hypervisor7\n" % mode)
     proc = subprocess.run(
         command or [os.path.join(KUBEVIRT, "build-template.sh"), tmp_path / "settings.env"],
-        capture_output=True, text=True, timeout=30, check=False,
+        capture_output=True, text=True, timeout=HANG, check=False,
         env=dict(os.environ, C=str(tmp_path), PHASE=phase, POLL="0.05",
                  PATH="%s:%s" % (tmp_path / "bin", os.environ["PATH"]), **env))
     return proc, (tmp_path / "log").read_text().splitlines()

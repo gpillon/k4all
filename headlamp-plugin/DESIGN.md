@@ -26,9 +26,8 @@ k4all tasks are done through guided screens instead of editing
   order, the drain and the downtime, then follow the hops node by node,
   pause, resume, stop, retry, with guidance when a node gets stuck.
 - **Settings**: features, ingress, Cilium options as forms with validation.
-  Install-time fields are shown read-only with the reason; those a newer
-  operator can change live (CNI, OVS bridge) turn into controls by
-  themselves once the cluster runs that operator.
+  Install-time fields are shown read-only with the reason. The CNI that
+  runs is shown as the operator reports it, with a change it refuses.
 - **Components**: the ReleaseManifest components with state, versions and
   upgrade paths; per component: Helm value overrides (stored in the
   ClusterConfig, so they survive upgrades), management policy, re-apply.
@@ -86,8 +85,9 @@ Non-goals (and why):
   `management: Unmanaged`, so such edits would silently vanish at the next
   upgrade. Customization goes to `componentOverrides` instead.
 - **Install-time settings** (pod/service networks, API endpoint, HA,
-  firewalld, proxy): shown read-only, see 4. CNI and OVS bridge are
-  read-only until k4all-operator v0.8.0 (4.1).
+  firewalld, proxy): shown read-only, see 4. The CNI is one of them, except
+  on an operator that has the switch (4.1). The bridge on the main interface
+  is on the Network page only.
 - **What a console owns**: Ceph day-2 (OSDs, pools, mon/mgr counts) is
   Cairn's, gates k4all does not list and the other KubeVirt settings are
   Hangar's. The pages show them and link there.
@@ -246,6 +246,34 @@ every 5) and no hop is running.
 - **Nodes** panel when no upgrade runs: the same table, with each node's
   release.
 
+**Cluster patches** (k4all v2.8.0, operator v0.8.0, gpillon/k4all#300): a
+release that changes the cluster's components and has no OS image. The
+operator marks it with `clusterPatch: true` (its `kind` stays `patch`). An
+operator that does not send the field is shown as before.
+
+- **List**: the chip "cluster patch, no reboot" in place of "patch", and
+  what the path does: nothing to the nodes, or "2 steps: … the last step is a
+  cluster patch and reboots none".
+- **Review**: when the path ends with a cluster patch, the dialog says which
+  releases reboot the nodes and that the last step does not; the reboots
+  count the hops only. For a cluster patch alone there is no node order, no
+  drain and no reboot section. Of the readiness report only the findings
+  about the whole cluster are shown, with a wording for a sync, and no answer
+  is written for a node's findings. The acknowledgement is about the
+  components and that there is no rollback.
+- **Two releases**: `currentRelease` is the cluster's, `nodeRelease` the
+  nodes'. When they differ the header has a second chip, "nodes: image of
+  v2.8.0", and the Nodes panel says that the nodes are not behind.
+- **Progress**: at the cluster step a box names the node that syncs and its
+  state: Waiting with the reason (the `Blocked` condition, else
+  `status.message`; once the node is asked, its own `upgrade-message`),
+  Syncing, On hold, Refused (`TargetRejected`), or Stopped (the upgrade is
+  Failed with no HOLD, for example `Abandoned`: Retry asks again). A wait is
+  not a failure. The box says that the step starts by itself only when it
+  does: not while it waits for an answer, nor after a failed restore.
+  The nodes table has no upgrade, drain or hop columns then. The step counts
+  as one in the progress bar, not one per node.
+
 ### 3.3 Settings
 
 Tabs with a badge counting pending changes per tab; an unsaved-changes bar
@@ -261,9 +289,11 @@ Every row carries an apply badge: **Live** (the operator applies it),
   Virtualization the emulation select, what turning it off does with the
   installed operator, and "Removal refused" with the operator's reason for
   each component whose status message starts with `uninstall refused: `,
-  and "Waiting" for `waiting: `. The OVS bridge card is dashed and
-  locked with "Coming with k4all-operator v0.8.0"; with that operator it
-  gets a switch (4.1).
+  and "Waiting" for `waiting: `. Below the cards, one line
+  links to the Network page for the bridge on the main interface. When
+  someone changed `features.ovsBridge.enabled`, the condition `MainBridge`
+  (False, `Refused`) shows its message there, with a button that sets the
+  field back in the draft.
 - **Ingress**: the release's ingress controller, from the ReleaseManifest
   (`traefik` active → Traefik; else `ingress-nginx` active → ingress-nginx):
   dedicated IP (validated) and default IngressClass, and a computed
@@ -287,13 +317,16 @@ Every row carries an apply badge: **Live** (the operator applies it),
   manage it; "Switch to traefik" opens a review (5.8) and applies at once,
   outside the settings draft. The Overview's Ingress card counts them, with
   a link here.
-- **Networking**: a CNI panel (read-only with "Coming with k4all-operator
-  v0.8.0", a select with that operator), then on Cilium clusters switches for
+- **Networking**: a CNI panel with what runs (`status.activeCNI`, from
+  operator v0.8.0; an older one copies the spec there, so the type is shown
+  as before). The condition `CNISwitch` (False, `Refused`) shows its message
+  and "Put the type back to ...", which changes the draft; the review calls
+  that change harmless. The message of an older generation is not shown. With `status.cniSwitch` in the cluster, the switch
+  (4.1). Then, on clusters that run Cilium, switches for
   L2 announcements, Hubble, Gateway API and a chip input for devices, with
   suggestions from the interfaces the nodes report (NodeConfig status).
 - **Install-time**: four read-only panels (cluster network, API endpoint,
-  control plane HA, nodes) with a help tooltip giving the reason for each;
-  CNI and OVS bridge carry the capability note.
+  control plane HA, nodes) with a help tooltip giving the reason for each.
 - Above the tabs (plugin 0.2.0): cards linking the three v2.7.0 pages (with
   the capability chip on older operators), and the `PodNetworkOverlap`
   banner: True (warning, the operator's message: what overlaps and what to
@@ -315,10 +348,10 @@ images.kubevirt-manager.io, namespace kubevirt-manager: kept, removed or
 unknown), since the operator only logs it (D25). Needs attention lists failed,
 busy and upgrading components, and Unmanaged ones the cluster uses, unless the
 release keeps them Unmanaged by design. kube-vip, which the release sets to
-Unmanaged (k4all#190), is Off with "Not used: control plane HA is none" (or
-keepalived). With HA kube-vip it is Unmanaged with an info pill, and its notes
-and page say why: each control plane writes its static pod, at install and at
-each hop (docs/upgrades.md). Neither is listed under Needs attention. A
+Unmanaged (k4all#190), is Off with "Not used: control plane HA is none". With
+HA kube-vip it is Unmanaged with an info pill, and its notes and page say why:
+each control plane writes its static pod, at install and at each hop
+(docs/upgrades.md). Neither is listed under Needs attention. A
 sortable, searchable table
 (Headlamp's `Table`): component (with icons for "has overrides" and "re-apply
 requested"), category, state pill (with the operator message as tooltip),
@@ -940,7 +973,7 @@ spec, the payload), plus:
   | `type: none`, or `kubevip` without `apiControlEndpoint` | nothing |
   | `kubevip`, `interface` empty or `auto` | k4all moves the API address to the bridge, one control plane at a time (a line of the review) |
   | `kubevip` with an `interface` set by hand | refused: free NICs, or `auto` first |
-  | `keepalived` | refused: free NICs, or worker nodes only |
+  | `keepalived` | not supported from k4all v2.8.0: refused, with the link to the guide |
 
   A refusal is an error of the form, under the uplink, and marks the nodes'
   rows in the map, so it never gets to a review. Only nodes whose main
@@ -1076,8 +1109,10 @@ on the field with k4all-operator v0.4.0.
 | Software emulation | `features.virt.emulation` (`auto`/`true`/`false`) | edit | operator virt hook patches KubeVirt `useEmulation` |
 | Argo CD switch | `features.argocd.enabled` | edit | operator feature gate: argocd chart |
 | OVS secondary networks | `features.ovsCni.enabled` | edit | operator feature gate: multus-cni, ovs-cni |
-| OVS bridge | `features.ovsBridge.enabled` | read-only; edit with operator ≥ v0.8.0 | today: NodeConfig controller creates per-node NNCPs when on, never removes them; Cilium hook adds `ovs-bridge` to devices |
-| CNI | `networking.cni.type` | read-only; edit with operator ≥ v0.8.0 | today: switching would re-create every pod network; kubeadm/firewall set up at install |
+| Bridge on the main interface at install | `features.ovsBridge.enabled` | read-only; set back when refused | what the install starts with. From operator v0.8.0 a later change is refused (condition `MainBridge`); the bridge is on the Network page |
+| CNI | `networking.cni.type` | read-only; put back when refused; edit where `status.cniSwitch` is | chosen at install. From operator v0.8.0 a change is refused (condition `CNISwitch`), or asks for a cold switch where the operator has it |
+| CNI switch approval | ClusterConfig annotation `k4all.magesgate.com/cni-switch-approved` | write at once, merge patch guarded by resourceVersion | JSON `{"to", "accept"}`; the operator starts the switch, and removes the annotation when it ends |
+| (status) | ClusterConfig `status.{activeCNI,cniSwitch}`, conditions `CNISwitch`, `MainBridge` | read | what runs, the refusals, the switch's report and progress |
 | Ingress dedicated IP (ingress-nginx) | `ingress.nginx.dedicatedIP` | edit (ingress-nginx releases) | ingress-nginx hook: LoadBalancer on that IP; MetalLB pool |
 | Default IngressClass (ingress-nginx) | `ingress.nginx.isDefault` (always written) | edit (ingress-nginx releases) | ingress-nginx hook: `ingressClassResource.default`, host ports vs LoadBalancer |
 | Traefik dedicated IP | `ingress.traefik.dedicatedIP` | edit (Traefik releases) | Traefik hook: LoadBalancer Service on that IP; MetalLB pool (`DedicatedIPs`, v0.4.0) |
@@ -1092,7 +1127,7 @@ on the field with k4all-operator v0.4.0.
 | firewalld | `networking.firewalld.enabled` | read-only | node scripts at install |
 | Pod / service network | `cluster.podNetwork`, `cluster.serviceNetwork` | read-only | kubeadm init; Calico Installation at first install |
 | API endpoint | `cluster.apiEndPointUseHostName`, `cluster.customApiEndPoint` | read-only | kubeadm certificates and kubeconfigs |
-| HA | `cluster.ha.type`, `.apiControlEndpoint`, `.apiControlEndpointSubnetSize`, `.interface` | read-only | install-time VIP (keepalived/kube-vip); `type` also selects the kube-vip component and the ingress loadBalancerClass |
+| HA | `cluster.ha.type`, `.apiControlEndpoint`, `.apiControlEndpointSubnetSize`, `.interface` | read-only | install-time VIP (kube-vip); `type` also selects the kube-vip component and the ingress loadBalancerClass |
 | Proxy | `proxy.httpProxy`, `.httpsProxy`, `.noProxy` | read-only | `setup-proxy.sh`, once per node at install, from `/etc/k4all-config.yaml`; not used in-cluster (H-3) |
 | Overrides of component X | `componentOverrides.X.values`, `componentOverrides.X.helmArgs` | edit (Helm components) | operator deep-merges values over the release values, then applies helmArgs with Helm's `--set` parser |
 | Management | ReleaseManifest `spec.components.X.management` | edit | operator: Managed / Unmanaged / Removed (uninstall) |
@@ -1132,8 +1167,7 @@ release's spec version) in one table, `src/model/capabilities.ts`:
 | Capability | Since | Effect in the plugin |
 |---|---|---|
 | `clusterUpgrade` | v0.4.0 (k4all v2.4.0) | explains a missing ClusterUpgrade API (the API itself is detected by discovery) |
-| `cniSwitch` | v0.8.0 | CNI select in Networking, change reviewed as dangerous |
-| `ovsBridgeToggle` | v0.8.0 | OVS bridge switch in Features, change reviewed as dangerous |
+| `activeCNI` | v0.8.0 (k4all v2.8.0) | `status.activeCNI` is shown as what runs (before, a copy of the spec) |
 | `virtSettings` | v0.6.0 (k4all v2.7.0) | gates, VM state, node agent, metadata on the Virtualization page |
 | `nodeSettings` | v0.6.0 (k4all v2.7.0) | the Node settings page and its Pause / Resume |
 | `rookStorage` | v0.6.0 (k4all v2.7.0) | the Storage page; Rook in the Overview |
@@ -1142,20 +1176,34 @@ release's spec version) in one table, `src/model/capabilities.ts`:
 | `nfs` | v0.7.0 (k4all v2.7.2) | NFS storage, the NFS servers and Probe now, the default StorageClass on the Storage page (3.10); NFS in the Overview |
 | `upgradeReadiness` | v0.7.0 (k4all v2.7.2) | the readiness report, live blockers, records, Check again, approvals, Put back now, `confirmDisruptions`, Settings → Upgrades, the rollout's blockers and approvals (3.11) |
 | `nodeNetwork` | v0.7.5 (k4all v2.7.7) | words why the Network page cannot manage bridges and networks; the page itself is gated on the kinds being served (3.12) |
+| `clusterPatches` | v0.8.0 (k4all v2.8.0) | the sentence on cluster patches in "How upgrades run"; everything else about them follows the fields of the ClusterUpgrade (3.2) |
 | `virtUninstallGuard` | v0.5.7 (k4all v2.6.6) | turning Virtualization off is reviewed as "uninstalls once nothing runs on them" (the operator keeps KubeVirt and kubevirt-manager while VMs exist, CDI while DataVolumes or PVCs made by CDI exist); older operators are reviewed as deleting KubeVirt and CDI from under running VMs |
 
-An unknown or unparsable version has no optional capability. Fields that
-turn live carry `liveWith: <capability>` in `fields.ts`; the controls and
-the review texts for them already exist. Enabling them for real therefore
-needs no plugin change, only that operator v0.8.0 implements the switch on
-these same fields (`networking.cni.type`, `features.ovsBridge.enabled`);
-if it chooses other fields or a different flow, the paths in `fields.ts`
-and the consequence texts in `changes.ts` (`LIVE_DANGER`) are the places to
-adjust, before the plugin version pinned with v0.8.0 is released. (Plugin
-0.1.1 gated them on v0.5.0; v0.5.0, which k4all v2.4.0 pins, does not have
-them, so 0.1.2 gated them on v0.6.0; the k4all v2.7.0 spec moved the CNI
-switch and the OVS bridge removal to v0.7.0, so 0.2.0 gates them there; the
-k4all v2.7.2 decisions moved them to v0.8.0, so 0.3.0 gates them there.)
+An unknown or unparsable version has no optional capability.
+
+**The CNI switch has no version here.** Its gate and the one of the OVS
+bridge stood at v0.8.0 and opened by the number alone, while that operator
+refuses both changes (plugins up to 0.6.0 still open them; the operator
+answers with the refusal). A switch is cold: the whole cluster stops, every
+node is cleaned and rebooted, every pod gets a new address. So the plugin
+offers it only where the operator writes its view, `status.cniSwitch`
+(`src/model/cni.ts`):
+
+- `Idle` (or no phase): no switch is asked for. The operator always writes
+  this, so the first switch can be asked for. The type is a select, and
+  there is no panel.
+- `Refused`, `WaitingForApproval`, `Done`: the type is a select. A change
+  asks for a report and stops nothing. The panel lists the findings: what
+  blocks, what is disrupted, and what is good to know.
+- `WaitingForApproval` with nothing that blocks: "Approve the switch" lists
+  what stops, with one box per kind of severity Disrupts. The write reads
+  the ClusterConfig again first: an approval for another type, or for a
+  report with a kind the admin has not accepted, is not sent.
+- `Preparing` to `Finishing`, and any phase the plugin does not know: the
+  select is closed; the panel shows the phase, the message and each node's
+  step, `stalled` with its reason, and the command to follow the switch when
+  this console has stopped.
+
 The v2.7.0 settings are in CRD fields older operators do not have: with
 them the pages are read-only (and `fieldValidation=Strict` would refuse the
 fields anyway).
@@ -1178,7 +1226,7 @@ that the operator creates (v0.4.0+).
 | Pre-approve, Apply fix, Accept (v0.7.0) | `spec.approvals[]` (`remediation`, `target`, `node`, `decision`, `release`) | write (start review; one append at once) | operator applies or goes on, for that release only |
 | Check again (v0.7.0) | annotation `k4all.magesgate.com/check-readiness` (timestamp) | write (merge patch) | operator checks every node with dry runs and removes it |
 | Put back now (v0.7.0) | annotation `k4all.magesgate.com/restore` (record id) | write (merge patch) | operator restores the record now and removes it |
-| (status) | `phase`, `message`, `currentRelease`, `currentReleaseInfo`, `currentHop`, `path[]` (with `startedAt`/`completedAt`), `availableReleases[]` (with `minFrom`, `crio`, `path`), `nodes[]` (with `reason`, `hostPhase`, `startedAt`/`completedAt`, from v0.7.0 `blockers`), `graphUrl`, `observedGeneration`, `conditions` (`GraphAvailable`, `Progressing`, `Succeeded`, `Failed`, from v0.7.0 `Blocked`, `RulesInvalid`), from v0.7.0 `readiness`, `remediations` | read | all of 3.2, 3.11 |
+| (status) | `phase`, `message`, `currentRelease`, from v0.8.0 `nodeRelease` and `clusterPatch` (in `path[]` and `availableReleases[]`), `currentReleaseInfo`, `currentHop`, `path[]` (with `startedAt`/`completedAt`), `availableReleases[]` (with `minFrom`, `crio`, `path`), `nodes[]` (with `reason`, `hostPhase`, `startedAt`/`completedAt`, from v0.7.0 `blockers`), `graphUrl`, `observedGeneration`, `conditions` (`GraphAvailable`, `Progressing`, `Succeeded`, `Failed`, from v0.7.0 `Blocked`, `RulesInvalid`), from v0.7.0 `readiness`, `remediations` | read | all of 3.2, 3.11 |
 
 ### 4.3 Upgrade logic in the plugin (`src/model/upgrades.ts`)
 
@@ -1187,7 +1235,15 @@ that the operator creates (v0.4.0+).
   the planner the nodes use (never skip a minor, a release line's latest
   patch first, no blocked release); an empty path means there is no way and
   the target cannot be chosen. Each hop's details come from its own
-  `availableReleases` entry.
+  `availableReleases` entry. A hop starts from `nodeRelease` (else
+  `currentRelease`), a cluster patch alone from `currentRelease`.
+- **Cluster step**: `clusterStep` reads the step from the first entry of
+  `status.path` that is not Done. The node is the one with that
+  `upgrade-target`, else the entry of `status.nodes` that is in work or
+  failed, or carries the wait or the findings, else the bootstrap node (a
+  control plane syncs where no node is bootstrap). A step of a Failed
+  upgrade is never a wait. The node's phase, message and reason
+  come from `status.nodes`, else from the Node's annotations.
 - **What a hop changes**: Kubernetes, Fedora and CRI-O of each step against
   the previous one, starting from `status.currentReleaseInfo`.
 - **Node order**: `status.nodes` sorted bootstrap, control, worker (stable);
@@ -1305,8 +1361,7 @@ admission and returns the object it would store. The review dialog shows:
 5. a unified YAML diff of `spec`, current vs dry-run result, with folded context;
 6. the JSON Patch itself (collapsed).
 
-Danger items (turning a feature off, a CNI or OVS bridge change, starting an
-upgrade) need an "I understand" checkbox before the apply button is enabled.
+Danger items (turning a feature off, starting an upgrade) need an "I understand" checkbox before the apply button is enabled.
 Apply sends the same patch without `dryRun`.
 
 ### 5.3 Concurrency and conflicts
@@ -1503,7 +1558,7 @@ tagged, if possible).
 | **O-4** | CRD (kubebuilder markers) | `format: ipv4/ipv6` (or CEL) on dedicated IPs; CEL `self == oldSelf` with a message on install-time fields (networks, API endpoint, `ha.*`), not on fields a migration rewrites | the plugin already treats them as read-only; server messages would show up in the dry run |
 | **O-5** | operator status | Set `status.features.ovsBridgeReady` (declared, never written); per-component `observedGeneration` or a ReleaseManifest `status.observedGeneration` | Overview could show a sync in progress |
 | **O-6** | operator `cilium_hook.go` | Enable Cilium's ingress controller when `ingress.cilium.dedicatedIP` is set; today the IP only reaches the MetalLB pool | the field is labelled "added to the MetalLB address pool" |
-| **O-7** | operator v0.8.0 | CNI switch and OVS bridge on/off on the existing fields `networking.cni.type` and `features.ovsBridge.enabled` (the plugin's controls turn on by version, 4.1), with progress in status | read-only with "coming with k4all-operator v0.8.0" |
+| **O-7** | operator v0.8.0 | The cold CNI switch on `networking.cni.type`, with `status.cniSwitch`. An operator that has the switch always writes the view, with the phase `Idle` when no switch is asked for; one that only refuses the change writes none | the refusal is shown; the switch's controls wait for `status.cniSwitch` (4.1) |
 | **O-8** | operator v0.6.0 (RookHook) | The seeded `ceph-rbd` StorageProfile lists RWX Block only. KubeVirt 1.9 creates VM state (EFI/TPM) volumes in Filesystem mode and, without a Filesystem entry, asks for RWX Filesystem, which RBD cannot provide: `vmStateStorageClass: ceph-rbd` would leave such VMs Pending. A Filesystem ReadWriteOnce entry in the seeded profile fixes it (KubeVirt then copies the state on migration) | the VM state row warns |
 | **O-10** | operator (ClusterUpgrade API) | A machine-readable reason for a node whose drain is blocked before the cordon (`nodes[].reason`, e.g. `DrainBlocked`, with the kind: budget or pods without a controller). Today the node stays Pending with only `drain.BlockedMessage` as its message; the enum change is an API change | the plugin reads the shared drain's phrases (4.3) |
 | ~~O-9~~ | operator v0.6.0 | Activation rules of v0.6.0 (`engine.FeatureEnabled`, `shouldInstall`), mirrored in `components.ts`: gate `rook` = `features.rook.enabled`; gate `snapshots` (snapshot-controller) = virt or Rook; gate `virtMetadata` (k4all-metadata) = virt and `features.virt.metadata.enabled`; `hangar-node-agent` left out by name when `features.virt.hangar.nodeAgent` is `false`. **Done** (operator feat/270-remainders, feat/270-metadata) | the Components page and the feature cards show these states |
@@ -1526,9 +1581,9 @@ tagged, if possible).
 2. **Precondition on `metadata.generation`, not `resourceVersion`**: status
    writes bump resourceVersion every reconcile and would make every save a
    conflict.
-3. **CNI type and OVS bridge are read-only** until operator v0.8.0 (user
-   decision: editable from the plugin once the operator supports it), gated
-   by the installed operator version (4.1).
+3. **The CNI is read-only unless the operator shows the switch**
+   (`status.cniSwitch`), never by its version (4.1). **The bridge on the main
+   interface has one place**, the Network page; Settings only links there.
 4. **Proxy is read-only**: the cluster resource does not reach the nodes.
 5. **No ReleaseManifest value/version editing**; overrides go to
    `componentOverrides` so they survive upgrades. Values editor only for Helm
@@ -1836,7 +1891,6 @@ panel below the app bar, and a one-node test result.
 
 - An app-bar indicator while an upgrade runs (needs a cheap watch).
 - Overrides editor with Monaco and the chart's values schema for completion.
-- CNI switch and OVS bridge once operator v0.8.0 ships (4.1).
 - Network page: watches instead of polls if the lists grow; a rebase on
   conflict; a diagram of the switches from LLDP across nodes; creating a
   ClusterNetwork straight from a successful probe.

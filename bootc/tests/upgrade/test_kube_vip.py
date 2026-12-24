@@ -493,7 +493,7 @@ def test_ph3_writes_kube_vip_on_the_bootstrap_node_only():
     with open(PH3, encoding="utf-8") as fh:
         text = fh.read()
     block = text[text.index("function setup_for_kubevip"):
-                 text.index("function setup_for_keepalived")]
+                 text.index("HA_TYPE=$(yq")]
     assert '[ "$(cat /etc/node-type)" = "bootstrap" ]' in block
     assert "k4all-upgrade kube-vip-manifest --write --before-init" in block
     assert "kind: Pod" not in block, "no second copy of the manifest"

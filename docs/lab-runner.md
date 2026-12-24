@@ -265,7 +265,7 @@ one job writes must not decide the result of another. Name all the sets your lab
 shall have, each as RELEASE/SIZE/WORKLOADS:
 
 ```bash
-kubectl apply -k kubevirt       # once: the launcher that hands them out
+kubectl apply -k kubevirt       # before the first time: the launcher that hands them out, and its rights
 kubevirt/build-golden.sh v2.7.7/lab-3node/ceph-vm v2.7.2/lab-3node/ceph-vm
 ```
 
@@ -273,8 +273,24 @@ kubevirt/build-golden.sh v2.7.7/lab-3node/ceph-vm v2.7.2/lab-3node/ceph-vm
   after each release: it copies the sets that are still good, installs the
   others, and drops those you do not name.
 - [Pause the lab](#keep-it-going) before: it starts a VM of the size of a job.
-- They become the VolumeSnapshot `k4all-lab-golden`. Each job gets a thin copy of
-  its own as a second disk, and its nodes write to copies of those.
+- They become a VolumeSnapshot `k4all-lab-golden-TIME`. Each job gets a thin copy
+  of the newest one that is ready, as a second disk, and its nodes write to copies
+  of those.
+- `build-golden.sh` deletes the snapshots before it only when the new one is
+  ready. Stop it at any time, and either the old one or the new one is there for
+  the jobs.
+- Stopped with Ctrl-C it removes its VM and disks. After a `kill -9`, or when the
+  node goes down, they stay, and the VM keeps the memory of a job. Remove them:
+
+  ```bash
+  kubectl -n k4all-lab get vm,pvc,secret,volumesnapshot | grep k4all-lab-golden
+  BUILD=k4all-lab-golden-TIME     # the name of the VM or the disks above
+  kubectl -n k4all-lab delete vm,datavolume,pvc,secret "$BUILD" "$BUILD-golden" "$BUILD-old" --ignore-not-found
+  ```
+
+  A snapshot that is not ready, or an older one next to a newer one that is, can
+  go too: `kubectl -n k4all-lab delete volumesnapshot NAME`. Jobs do not use it,
+  and the next build that ends well removes it.
 - A set is refused, and the job installs, when it is half-written, when a file has
   another size, when the release's ISOs have other digests, when it was made by an
   older format of the scripts (`FORMAT` in
@@ -425,7 +441,7 @@ there is one hop, as without `both`.
 4. it sets `spec.targetRelease` and waits until the ClusterUpgrade has Succeeded.
    A node that is in HOLD, or that waits 15 minutes for an approval, ends the test;
 5. it runs the node checks on every node: the release, the digest of the image,
-   a boot since the hop started, and what a fresh install has to pass. Then the
+   one boot per hop and no other (the check `boots`), and what a fresh install has to pass. Then the
    cluster: a second readiness report, every node Ready and not cordoned, and no
    PodDisruptionBudget that would hold the next drain.
 
@@ -434,9 +450,12 @@ the tag, and a graph with the image's digest:
 
 - `graph` empty: the published graph, plus the candidate's entry in
   `releases.yaml` of the branch you start the workflow from, plus the digest
-  that the tag has now. Start it from the candidate's branch (`--ref`);
+  that the tag has now. Start it from the candidate's branch (`--ref`). A
+  download of the release's own graph that fails is treated as "no release" too:
+  the log of the job Release says which graph it took;
 - `graph` = the https URL of a graph that has the candidate, for example the
-  asset `upgrade-graph.json` of a prerelease.
+  asset `upgrade-graph.json` of a prerelease. Never put a token in the URL: the
+  public log prints it.
 
 **With `workloads=ceph-vm`** (`lab-3node` only) the cluster also has what is
 hardest to upgrade:
@@ -451,8 +470,14 @@ hardest to upgrade:
   shut down and started again is red.
 
 To see it red, use `fault`: `stuck-pdb` must end before the hop, `failed-unit`
-after it, in the node checks of one worker. With `ceph-vm`, `ceph-unhealthy` stops
-an OSD after the hop, and `lost-vmi` starts a guest that a drain shuts down.
+after it, in the node checks of one worker. A scenario refuses a fault that it
+does not have. With `ceph-vm` there are two more, and each must turn exactly one
+check red:
+
+- `ceph-unhealthy`: after all checks of the hop, one OSD stops, and Ceph is
+  looked at once more. `ceph` passes the first time and fails the second;
+- `lost-vmi`: the hop starts with a guest that a drain shuts down. Only `guest`
+  fails.
 
 The artifact `lab-hop` has what `lab-install` has, and `evidence/cluster` with
 the ClusterUpgrade, the readiness reports and the budgets. `graph-server.log`
@@ -473,4 +498,5 @@ The **report** job of the workflow runs on a GitHub runner and tells apart:
 - **no-lab**: no lab took the job, or none that offers its size. GitHub drops a job after 24 hours in the
   queue. It says nothing about the release;
 - **error**: a lab took the job and left no clear answer, for example because
-  it was switched off.
+  it was switched off, or `result.json` is not of the scenario, version, start and
+  fault that were asked for.

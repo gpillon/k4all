@@ -109,10 +109,15 @@ jobs:
           VERSION: ${{ inputs.version || steps.latest.outputs.version }}
           START: ${{ inputs.start }}
           GRAPH_URL: ${{ inputs.graph }}
+          FAULT: ${{ inputs.fault }}
           RELEASES: https://github.com/${{ github.repository }}/releases
           IMAGE: ghcr.io/${{ github.repository }}-bootc
         run: |
           set -euo pipefail
+          case "$SCENARIO $FAULT" in
+            *" none" | "install no-join" | hop\ *) ;;
+            *) echo "::error::the scenario ${SCENARIO} has no fault ${FAULT}"; exit 1 ;;
+          esac
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
           mkdir graph
           get() { curl -fsSL --proto '=https' --retry 5 -o graph/found.json "$1"; }
@@ -132,11 +137,17 @@ jobs:
           else
             echo "::error::the release has no upgrade graph"; exit 1
           fi
-          [ "$SCENARIO" = hop ] || START=""
+          if [ "$SCENARIO" != hop ]; then
+            # As it is: the graphs up to v2.6.0 have no digest, which upto wants.
+            mv graph/found.json graph/upgrade-graph.json
+            { echo "version=${VERSION}"
+              echo "hops=$(jq -nc --arg name "$SCENARIO" '[{name: $name, start: ""}]')"; } \
+              | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
           PLAN="$(python3 bootc/tests/vm/vm-graph.py upto graph/found.json "$VERSION" \
             -o graph/upgrade-graph.json)"
-          HOPS="$(jq -nc --arg name "$SCENARIO" '[{name: $name, start: ""}]')"
-          [ "$SCENARIO" != hop ] || HOPS="$(python3 bootc/tests/vm/vm-graph.py hops \
+          HOPS="$(python3 bootc/tests/vm/vm-graph.py hops \
             graph/found.json "$VERSION" --from "$START")"
           { echo "version=$(jq -r '.path[-1]' <<<"$PLAN")"
             echo "hops=$(jq -c . <<<"$HOPS")"; } | tee -a "$GITHUB_OUTPUT"
@@ -265,13 +276,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SCENARIO: ${{ inputs.scenario }}
+          SIZE: ${{ inputs.size }}
+          WORKLOADS: ${{ inputs.workloads }}
+          VERSION: ${{ needs.release.outputs.version }}
           HOPS: ${{ needs.release.outputs.hops }}   # empty when that job failed
+          FAULT: ${{ inputs.fault }}
         run: |
           set -o pipefail
           gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs" \
             > jobs.json || true
-          ARGS=()
-          for name in $(jq -r '.[].name' <<<"$HOPS" | grep . || echo "$SCENARIO"); do
-            ARGS+=(--job "$name" --result "result/lab-$name/result.json")
-          done
+          ARGS=(--scenario "$SCENARIO" --version "$VERSION" --size "$SIZE"
+                --workloads "$WORKLOADS" --fault "$FAULT")
+          while read -r name start; do
+            ARGS+=(--job "$name" --start "$start" --result "result/lab-$name/result.json")
+          done < <(jq -r '.[] | "\(.name) \(.start)"' <<<"$HOPS" | grep . || echo "$SCENARIO")
           python3 bootc/upgrade/release-planner.py lab --jobs jobs.json "${ARGS[@]}" --output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -189,6 +189,19 @@ def test_graph_upto_ends_at_the_candidate(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["path"] == ["v2.7.2", "v2.7.7"]
 
 
+def test_graph_upto_writes_each_version_with_its_v(tmp_path, capsys):
+    # The lab finds the candidate's digest by its name, and a check without a
+    # digest compares no image.
+    published = published_graph(releases_yaml())
+    for entry in published["releases"]:
+        entry["version"] = entry["version"].lstrip("v")
+    pub, out = tmp_path / "published.json", tmp_path / "graph.json"
+    pub.write_text(json.dumps(published))
+    assert vm_graph.main(["upto", str(pub), "2.7.6", "-o", str(out)]) == 0
+    assert json.loads(capsys.readouterr().out)["path"] == ["v2.7.6"]
+    assert json.loads(out.read_text())["releases"][-1]["version"] == "v2.7.6"
+
+
 @pytest.mark.parametrize("candidate,start,change,error", [
     ("v9.9.9", "", lambda entry: None, "v9.9.9 is not in the graph"),
     ("v2.7.6", "", lambda entry: entry.pop("indexDigest"), "not an index digest"),
@@ -285,7 +298,7 @@ def evidence(tmp_path, version="v2.7.3", hop=False):
     (d / "failed-units.txt").write_text("")
     (d / "avc.txt").write_text(
         "## boot -1 %s audit-lines=120\n%s\n## boot 0 %s audit-lines=80\n%s\n"
-        % ("1" * 32, AVC_OTHER, "2" * 32, AVC_ALLOWED))
+        % ("1" * 32, AVC_OTHER if hop else AVC_ALLOWED, "2" * 32, AVC_ALLOWED))
     graph = tmp_path / "graph.json"
     graph.write_text(json.dumps({"releases": [
         {"version": version, "kubernetes": "1.36.7"}]}))
@@ -300,17 +313,115 @@ def run_check(d, graph, *extra):
                              "--graph-url", GRAPH_URL,
                              "--allow", os.path.join(VM, "avc-allow.txt"),
                              "--known-units", os.path.join(VM, "known-failed-units.txt"),
-                             "--gate-from-boot", "2" * 32, *extra])
+                             *extra])
 
 
-def test_the_gate_takes_the_boot_id_of_proc(tmp_path, capsys):
+def run_hop_check(d, graph, before="1" * 32, start="v2.7.2"):
+    return run_check(d, graph, "--start", start, "--digest", DIGEST, "--boot-before", before)
+
+
+def boots(*rows):
+    """avc.txt of these boots, (digit of the id, denials), the last one runs."""
+    return "".join("## boot %d %s audit-lines=9\n%s" % (
+        n - len(rows) + 1, digit * 32, "".join(x + "\n" for x in denials))
+        for n, (digit, denials) in enumerate(rows))
+
+
+def test_the_boot_before_the_hop_is_the_boot_id_of_proc(tmp_path, capsys):
     """/proc/sys/kernel/random/boot_id has dashes, journalctl none."""
+    d, graph = evidence(tmp_path, hop=True)
+    assert run_hop_check(d, graph, "11111111-1111-1111-1111-111111111111\n") == 0
+    assert "PASS boots              1 hop (v2.7.2 -> v2.7.3), 1 boot since %s: %s" % (
+        "1" * 12, "2" * 12) in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("rows,want", [
+    # a crash after the hop; what the candidate's first boot denied counts
+    ([("1", []), ("2", [AVC_OTHER]), ("3", [])], ["FAIL boots", "3" * 12, "FAIL avc"]),
+    ([("1", []), ("2", []), ("3", [])], ["FAIL boots", "2 boots", "3" * 12]),
+    ([("0", []), ("1", [])], ["FAIL boots", "0 boots"]),
+    # nothing to count from
+    ([("2", []), ("3", [])], ["FAIL boots", "not in the journal"]),
+])
+def test_a_hop_has_one_boot(tmp_path, capsys, rows, want):
+    d, graph = evidence(tmp_path, hop=True)
+    (d / "avc.txt").write_text(boots(*rows))
+    assert run_hop_check(d, graph) == 1
+    out = capsys.readouterr().out
+    assert [x for x in want if x not in out] == [], out
+
+
+def test_a_hop_without_the_boot_before_it_fails(tmp_path, capsys):
+    d, graph = evidence(tmp_path, hop=True)
+    assert run_hop_check(d, graph, "") == 1
+    assert "FAIL boots" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("before,rows,want", [
+    ("2", [("1", []), ("2", [])], "PASS boots              no hop, 0 boots since " + "2" * 12),
+    ("1", [("1", []), ("2", [])], "FAIL boots              no hop, 1 boot since " + "1" * 12),
+    ("9", [("1", []), ("2", [])], "FAIL boots"),
+    ("", [("1", []), ("2", [])], "FAIL boots"),
+])
+def test_an_install_has_no_boot_after_its_own(tmp_path, capsys, before, rows, want):
     d, graph = evidence(tmp_path)
-    assert node_checks.main(["check", str(d), "--version", "v2.7.3", "--graph", str(graph),
-                             "--graph-url", GRAPH_URL,
-                             "--allow", os.path.join(VM, "avc-allow.txt"),
-                             "--gate-from-boot", "22222222-2222-2222-2222-222222222222"]) == 0, \
-        capsys.readouterr().out
+    (d / "avc.txt").write_text(boots(*rows))
+    assert run_check(d, graph, "--boot-before", before * 32) == int(want.startswith("FAIL"))
+    assert want in capsys.readouterr().out
+
+
+TWO_HOPS = [{"from": "v2.7.1", "to": "v2.7.2", "result": "ok"},
+            {"from": "v2.7.2", "to": "v2.7.3", "result": "replanned"},
+            {"from": "v2.7.2", "to": "v2.7.3", "result": "ok"}]
+
+
+@pytest.mark.parametrize("rows,result", [
+    # the release between is not the candidate: its denials only warn
+    ([("1", []), ("2", [AVC_OTHER]), ("3", [])], 0),
+    ([("1", []), ("2", []), ("3", [AVC_OTHER])], 1),
+    ([("1", []), ("2", [])], 1),
+    ([("1", []), ("2", []), ("3", []), ("4", [])], 1),
+])
+def test_a_path_has_one_boot_per_hop(tmp_path, capsys, rows, result):
+    d, graph = evidence(tmp_path, hop=True)
+    edit(d, "status.json", lambda s: s["state"].update(history=TWO_HOPS))
+    (d / "avc.txt").write_text(boots(*rows))
+    assert run_hop_check(d, graph, start="v2.7.1") == result, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("start,history,rows", [
+    # the two hops of one lab run, each from golden disks: the boot of the
+    # install, the cold start, and then one boot per hop
+    ("v2.7.2", TWO_HOPS[2:], [("0", []), ("1", []), ("2", [])]),
+    ("v2.7.1", TWO_HOPS, [("0", []), ("1", []), ("2", []), ("3", [])]),
+])
+def test_each_hop_from_golden_disks_is_counted_from_its_cold_start(tmp_path, capsys, start, history, rows):
+    d, graph = evidence(tmp_path, hop=True)
+    edit(d, "status.json", lambda s: s["state"].update(history=history))
+    (d / "avc.txt").write_text(boots(*rows))
+    assert run_hop_check(d, graph, before="1" * 32, start=start) == 0, capsys.readouterr().out
+    assert run_hop_check(d, graph, before="0" * 32, start=start) == 1
+    (d / "avc.txt").write_text(boots(*rows, ("4", [])))         # a crash after it
+    assert run_hop_check(d, graph, before="1" * 32, start=start) == 1
+
+
+@pytest.mark.parametrize("start,history", [
+    ("v2.7.2", []),
+    ("v2.7.0", TWO_HOPS),                   # it did not start there
+    ("v2.7.1", [TWO_HOPS[0], dict(TWO_HOPS[2], **{"from": "v2.7.0"})]),
+])
+def test_the_hops_go_from_the_start_to_the_candidate(tmp_path, capsys, start, history):
+    d, graph = evidence(tmp_path, hop=True)
+    edit(d, "status.json", lambda s: s["state"].update(history=history))
+    assert run_hop_check(d, graph, start=start) == 1
+    assert "FAIL boots" in capsys.readouterr().out
+
+
+def test_denials_that_could_not_be_read_fail(tmp_path, capsys):
+    d, graph = evidence(tmp_path)
+    (d / "avc.txt.err").write_text("boot 0: exit 255\n")
+    assert run_check(d, graph) == 1
+    assert "FAIL avc" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("units,result,label", [
@@ -326,6 +437,17 @@ def test_known_failed_units_only_warn(tmp_path, capsys, units, result, label):
     assert label in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("lost", [
+    lambda d: (d / "failed-units.txt").unlink(),
+    lambda d: (d / "failed-units.txt.err").write_text("exit 255\n"),   # collect.sh: ssh failed
+])
+def test_failed_units_that_could_not_be_read_fail(tmp_path, capsys, lost):
+    d, graph = evidence(tmp_path)
+    lost(d)
+    assert run_check(d, graph) == 1
+    assert "FAIL systemd" in capsys.readouterr().out
+
+
 def test_a_known_failure_fixed_in_a_release_fails_from_that_release(tmp_path, capsys):
     """#212 is fixed in v2.7.4: its failed units are known only before it."""
     d, graph = evidence(tmp_path, version="v2.7.4")
@@ -334,8 +456,7 @@ def test_a_known_failure_fixed_in_a_release_fails_from_that_release(tmp_path, ca
     assert node_checks.main(["check", str(d), "--version", "v2.7.4", "--graph", str(graph),
                              "--graph-url", GRAPH_URL,
                              "--allow", os.path.join(VM, "avc-allow.txt"),
-                             "--known-units", os.path.join(VM, "known-failed-units.txt"),
-                             "--gate-from-boot", "2" * 32]) == 1
+                             "--known-units", os.path.join(VM, "known-failed-units.txt")]) == 1
     assert "FAIL systemd" in capsys.readouterr().out
 
 
@@ -384,8 +505,7 @@ def test_checks_pass_on_a_healthy_node(tmp_path, capsys):
 
 def test_checks_pass_after_a_hop(tmp_path, capsys):
     d, graph = evidence(tmp_path, hop=True)
-    assert run_check(d, graph, "--start", "v2.7.2", "--digest", DIGEST) == 0, \
-        capsys.readouterr().out
+    assert run_hop_check(d, graph) == 0, capsys.readouterr().out
 
 
 @pytest.mark.parametrize("count,result", [("1", 0), ("3", 1)])
@@ -397,6 +517,7 @@ def test_checks_count_the_nodes_of_the_cluster(tmp_path, capsys, count, result):
 
 def test_avc_of_a_gated_boot_fails(tmp_path, capsys):
     d, graph = evidence(tmp_path)
+    (d / "avc.txt").write_text(boots(("1", [AVC_OTHER]), ("2", [])))
     assert node_checks.main(["check", str(d), "--version", "v2.7.3", "--graph",
                              str(graph), "--allow",
                              os.path.join(VM, "avc-allow.txt")]) == 1
@@ -498,3 +619,155 @@ def test_settled_waits_until_no_pod_is_on_the_crio_bridge(tmp_path, capsys):
     edit(d, "pods.json", lambda p: p["items"].append(pod("early", "10.85.0.4")))
     assert node_checks.main(["settled", str(d)]) == 1
     assert "10.85.0.4" in capsys.readouterr().out
+
+
+PRUNE = {
+    "image-prune-timer.txt": "enabled\n",
+    "image-prune-unit.txt": "Result=success\nExecMainStatus=0\n"
+                            "idle: no hop has finished on this node\n",
+    "image-prune.txt": "90 images, 1 unused, 1 of them due (asked for now); ...\n"
+                       "would remove quay.io/x/old:v1, quay.io/x/old@sha256:aa "
+                       "[0ld1d] (12 MiB)\n",
+    "static-images.txt": "    image: registry.k8s.io/etcd:3.7.0-0\n",
+    "pods.json": json.dumps({"items": [{
+        "spec": {"nodeName": "n1", "containers": [{"image": "quay.io/x/new:v2"}]}}]}),
+    "nodes.json": json.dumps({"items": [{}]}),
+}
+
+
+def prune_check(tmp_path, version="v2.8.0", **changes):
+    files = dict(PRUNE, **{k.replace("__", ".").replace("_", "-"): v
+                           for k, v in changes.items()})
+    for name, text in files.items():
+        if text is not None:
+            (tmp_path / name).write_text(text)
+    rep = node_checks.Report()
+    node_checks.check_image_prune(rep, str(tmp_path), version)
+    return rep.failed
+
+
+def test_image_prune_is_checked_from_v280(tmp_path):
+    empty = dict.fromkeys(("image_prune_timer__txt", "image_prune_unit__txt",
+                           "image_prune__txt"))
+    assert prune_check(tmp_path, "v2.7.8", **empty) == 0    # does not have it
+    assert prune_check(tmp_path, "v2.8.0-rc.1", **empty) == 1
+    assert prune_check(tmp_path, "v2.8.0-rc.1") == 0
+
+
+@pytest.mark.parametrize("changes", [
+    {"image_prune_timer__txt": "disabled\n"},
+    {"image_prune_unit__txt": "Result=exit-code\nExecMainStatus=1\n"},
+    {"image_prune_unit__txt": "Result=success\nExecMainStatus=0\n"
+                              "skipped, nothing removed: crictl: rc 1\n"},
+    {"image_prune__txt": "REFUSED, nothing removed: crictl: rc 1\n"},
+    {"pods__json": None},
+])
+def test_image_prune_check_fails_when_it_does_not_run(tmp_path, changes):
+    assert prune_check(tmp_path, **dict({"static_images__txt": None}, **changes)) == 1
+
+
+@pytest.mark.parametrize("line, pod", [
+    ("quay.io/x/new:v2 [1d]", {}),
+    ("quay.io/x/new:v2, quay.io/x/new@sha256:bb [1d]", {}),
+    ("registry.k8s.io/etcd:3.7.0-0 [1d]", {}),
+    ("docker.io/library/nginx:latest [1d]", {"spec": {"containers": [{"image": "nginx"}]}}),
+    ("docker.io/x/y@sha256:cc [1d]", {"spec": {"initContainers": [{"image": "x/y:1@sha256:cc"}]}}),
+    ("no name [abc123]", {"status": {"containerStatuses": [{"imageID": "abc123"}]}}),
+])
+def test_image_prune_check_fails_on_an_image_a_pod_names(tmp_path, line, pod):
+    text = "9 images, 1 unused, ...\nwould remove %s (1 MiB)\n" % line
+    pods = json.loads(PRUNE["pods.json"])
+    pods["items"].append(pod)
+    assert prune_check(tmp_path, image_prune__txt=text, pods__json=json.dumps(pods)) == 1
+
+
+def test_image_prune_check_reads_the_pods_of_its_own_node(tmp_path):
+    pods = json.loads(PRUNE["pods.json"])
+    pods["items"].append({"spec": {"nodeName": "n2",
+                                   "containers": [{"image": "quay.io/x/old:v1"}]}})
+    files = {"pods__json": json.dumps(pods), "nodes__json": json.dumps({"items": [{}, {}]})}
+    assert prune_check(tmp_path, node_user__txt="system:node:n1", **files) == 0
+    assert prune_check(tmp_path, node_user__txt="system:node:n2", **files) == 1
+
+
+# --- k4all-cni-switch check, from v2.8.0 (k4all#311) --------------------------
+
+CNI_CHECK = {"version": 1, "cni": ["calico"], "leftovers": [],
+             "bootID": "5b0f3a52-9d0c-4d1e-8a35-0c8f5d3a1e11", "firewalld": "off",
+             "switch": {"id": "", "from": "", "cleaned": False, "rebooted": False}}
+
+
+def cni_evidence(tmp_path, release="v2.8.0", result=CNI_CHECK, **change):
+    """A healthy node on ``release`` with what `k4all-cni-switch check`
+    printed there (collect.sh: cni-switch.txt)."""
+    d, graph = evidence(tmp_path, version=release)
+    manifest = copy.deepcopy(IMAGE_MANIFEST)
+    manifest["spec"]["osImage"]["imageTag"] = release
+    (d / "image-release.yaml").write_text(yaml.safe_dump(manifest))
+    edit(d, "clusterconfig.json",
+         lambda cc: cc.update(spec={"networking": {"cni": {"type": "calico"}}}))
+    # what the other check from v2.8.0 reads (the image prune)
+    for name, text in PRUNE.items():
+        if not name.endswith(".json"):
+            (d / name).write_text(text)
+    edit(d, "pods.json", lambda p: p["items"][0]["spec"].update(
+        nodeName="node", containers=[{"image": "quay.io/x/new:v2"}]))
+    if result is not None:
+        (d / "cni-switch.txt").write_text(
+            "K4ALL-RESULT %s\n" % json.dumps(dict(result, **change)))
+    return d, graph
+
+
+def run_check_of(d, graph, version):
+    return node_checks.main(["check", str(d), "--version", version, "--graph", str(graph),
+                             "--graph-url", GRAPH_URL,
+                             "--allow", os.path.join(VM, "avc-allow.txt"),
+                             "--known-units", os.path.join(VM, "known-failed-units.txt"),
+                             "--boot-before", "2" * 32])
+
+
+@pytest.mark.parametrize("version", ["v2.8.0", "v2.8.0-rc.1", "v2.9.0"])
+def test_a_fresh_node_runs_its_cni_and_has_nothing_of_another(tmp_path, capsys, version):
+    d, graph = cni_evidence(tmp_path, release=version)
+    out = (run_check_of(d, graph, version), capsys.readouterr().out)
+    assert out[0] == 0 and "PASS cni-switch" in out[1], out[1]
+
+
+@pytest.mark.parametrize("change,word", [
+    ({"leftovers": ["/opt/cni/bin/cilium-cni"]}, "/opt/cni/bin/cilium-cni"),
+    ({"cni": ["cilium"]}, "the ClusterConfig says calico"),
+    ({"cni": ["calico", "cilium"]}, "calico and cilium"),
+    ({"cni": []}, "no CNI"),
+    ({"switch": {"id": "1a2b3c4d", "from": "calico", "cleaned": True,
+                 "rebooted": True}}, "1a2b3c4d"),
+    ({"version": 2}, "no result of version 1"),
+    ({"error": "NotRoot", "message": "must run as root"}, "NotRoot"),
+])
+def test_the_cni_switch_check_fails(tmp_path, capsys, change, word):
+    d, graph = cni_evidence(tmp_path, **change)
+    assert run_check_of(d, graph, "v2.8.0") == 1
+    out = capsys.readouterr().out
+    assert "FAIL cni-switch" in out and word in out
+
+
+def test_a_v2_8_0_node_without_the_tool_fails(tmp_path, capsys):
+    d, graph = cni_evidence(tmp_path, result=None)
+    (d / "cni-switch.txt").write_text("")
+    (d / "cni-switch.txt.err").write_text("sudo: k4all-cni-switch: command not found\nexit 1\n")
+    assert run_check_of(d, graph, "v2.8.0") == 1
+    out = capsys.readouterr().out
+    assert "FAIL cni-switch" in out and "command not found" in out
+
+
+@pytest.mark.parametrize("version", ["v2.7.8", "v2.7.3"])
+def test_older_releases_have_no_cni_switch_check(tmp_path, capsys, version):
+    """The tool is in the image from v2.8.0: a hop's start or an older
+    release under test is not asked for it."""
+    d, graph = cni_evidence(tmp_path, release=version, result=None)
+    out = (run_check_of(d, graph, version), capsys.readouterr().out)
+    assert out[0] == 0 and "cni-switch" not in out[1], out[1]
+
+
+def test_collect_saves_the_cni_switch_check():
+    with open(os.path.join(VM, "collect.sh"), encoding="utf-8") as fh:
+        assert "grab cni-switch.txt sudo k4all-cni-switch check\n" in fh.read()

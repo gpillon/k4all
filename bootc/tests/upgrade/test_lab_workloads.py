@@ -12,9 +12,9 @@ import time
 import pytest
 import yaml
 
-from conftest import REPO
-from test_lab_cluster import (CONTROL, WORKER1, WORKER2, alive, calls, hop, install,  # noqa: F401
-                              lab, result)
+from conftest import HANG, REPO
+from test_lab_cluster import (CONTROL, WORKER1, WORKER2, alive, calls, free_port, hop,  # noqa: F401
+                              install, lab, result)
 
 LAB = os.path.join(REPO, "bootc", "tests", "lab")
 SINCE = "2026-12-24T01:00:00Z"
@@ -234,7 +234,10 @@ def test_what_the_api_remembers_is_no_proof_that_a_cluster_runs(facts, want):
 SSH = r"""#!/bin/bash
 case "$*" in
 true) [ ! -e "$C/golden-broken" ] ;;
-*btime*) case "$SSH_HOST" in *.11) n=b ;; *.21) n=w ;; *) n=x ;; esac; echo "$n boot-now 1000" ;;
+*boot_id*btime* | *btime*) case "$SSH_HOST" in *.11) n=b ;; *.21) n=w ;; *) n=x ;; esac; echo "$n boot-now 1000" ;;
+*boot_id*)      # the boot that a hop is counted from
+    if [ ! -e "$C/hopped" ] && grep -q "^qemu " "$C/calls"; then echo boot-cold
+    else exec "$(dirname "$0")/vm-ssh.real" "$@"; fi ;;
 *"systemctl poweroff"*)
     echo "ssh $SSH_HOST $*" >>"$C/calls"
     touch "$C/off-$SSH_HOST"; exit 255 ;;
@@ -260,7 +263,7 @@ TOOLS = {
     "qemu-img": 'echo "qemu-img $*" >>"$C/calls"\nfor a; do case "$a" in "$C"/*work*.qcow2|*golden-new*) t=$a ;; esac; done\n'
                 'echo disk >"$t"\n',
     "qemu-system-x86_64": 'echo "qemu $*" >>"$C/calls"\n[ ! -e "$C/golden-broken" ] || exit 1\n'
-                          'echo $$ >>"$C/vms"\nexec sleep 60\n',
+                          'echo $$ >>"$C/vms"\nexec sleep 600\n',
 }
 
 
@@ -272,7 +275,6 @@ def world(lab, monkeypatch):  # noqa: F811
     ssh.chmod(0o755)
     operator = lab / "operator"
     operator.write_text(operator.read_text().replace('names = ["b", "w"]', 'names = ["b", "w", "x"]'))
-    (lab / "bin").mkdir()
     for name, text in TOOLS.items():
         (lab / "bin" / name).write_text("#!/bin/bash\n" + text)
         (lab / "bin" / name).chmod(0o755)
@@ -333,6 +335,21 @@ def test_an_unhealthy_ceph_and_a_lost_guest_are_red_after_the_hop(world, fault, 
     assert got["hop_seconds"] is not None
     # everything else was still checked
     assert {"hop": "PASS", "readiness-after": "PASS", "pdb": "PASS"}.items() <= cluster_checks(got).items()
+    # exactly one line is red, and the same Ceph was healthy before its OSD stopped
+    lines = [(c["name"], c["result"]) for c in got["checks"] if c["node"] == "cluster"]
+    assert [line for line in lines if line[1] == "FAIL"] == [(red, "FAIL")]
+    if fault == "ceph-unhealthy":
+        assert ("ceph", "PASS") in lines and lines[-1] == ("ceph", "FAIL")
+
+
+def test_the_operator_is_not_asked_about_an_osd_that_was_stopped_on_purpose(world):
+    # its report has the OSD that is down, and its budget lets no pod go
+    ssh = world / "tests" / "vm" / "vm-ssh.sh"
+    ssh.write_text(ssh.read_text().replace(
+        '*"scale deployment rook-ceph-osd-0"*)', '*"scale deployment rook-ceph-osd-0"*) touch "$C/blocker";'))
+    assert ceph_hop(world, LAB_FAULT="ceph-unhealthy").returncode == 1
+    [failure] = result(world)["failures"]
+    assert failure.startswith("cluster: FAIL ceph ")
 
 
 def test_osds_that_cannot_be_read_after_the_hop_are_not_those_from_before(world):
@@ -369,6 +386,9 @@ def test_a_hop_starts_from_golden_disks_and_installs_nothing(world):
     assert got["golden"] == {"used": True, "set": SET, "reason": "",
                              "built": time.strftime("%Y-%m-%d", time.gmtime())}
     assert isinstance(got["boot_seconds"], int)
+    # the hop's one boot is counted from the cold start, not from the install
+    digest = "sha256:" + 32 * "07"
+    assert (world / "jobs").read_text().splitlines() == 3 * ["hopped v2.7.7 v2.7.6 %s boot-cold" % digest]
     assert got["install_seconds"] is None and got["download_seconds"] is None
     assert calls(world, "fetch") == calls(world, "install") == [] and (world / "joined").read_text() == ""
     # each node on a copy on write of its own disks, with its own address
@@ -444,13 +464,13 @@ def make(world, *sets, **env):
     # a node that is told to switch off does so
     script = world / "tests" / "test-iso-install.sh"
     script.write_text(script.read_text().replace(
-        "exec sleep 60", 'echo disk >"$WORK_DIR/disk.qcow2"\n'
+        "exec sleep 600", 'echo disk >"$WORK_DIR/disk.qcow2"\n'
         'while [ ! -e "$C/off-$SSH_HOST" ]; do sleep 0.1; done'))
     return subprocess.run(
         [world / "tests" / "lab" / "lab-golden.sh", "make", *sets], capture_output=True, text=True,
-        check=False, timeout=60, env=dict(
-            os.environ, C=str(world), POLL="0.1", READY_TIMEOUT="3", CLUSTER_DIR=str(world / "work"),
-            GRAPH_BIND="127.0.0.1", GRAPH_PORT="0", LAB_GOLDEN=str(world / "golden-new"),
+        check=False, timeout=HANG, env=dict(
+            os.environ, C=str(world), BASH_ENV=str(world / "clock"), POLL="1", READY_TIMEOUT="3", CLUSTER_DIR=str(world / "work"),
+            GRAPH_BIND="127.0.0.1", GRAPH_PORT=free_port(), LAB_GOLDEN=str(world / "golden-new"),
             LAB_GOLDEN_OLD=str(world / "golden"), **env))
 
 
@@ -485,6 +505,15 @@ def test_a_set_that_was_not_built_is_never_used(world):
     assert alive(world) == []
 
 
+def test_a_set_without_workloads_is_settled_too(world):
+    name = "v2.7.6/lab-2node/none"
+    ssh = world / "tests" / "vm" / "vm-ssh.sh"
+    ssh.write_text(ssh.read_text().replace('"phase": "Running"', '"phase": "Pending"'))
+    assert make(world, name, SETTLE_TIMEOUT="1").returncode == 1
+    assert not (world / "golden-new" / name / "golden.json").exists()
+    assert not [c for c in calls(world, "ssh") if "poweroff" in c]
+
+
 def test_a_set_whose_ceph_is_not_healthy_is_never_used(world):
     (world / "ceph").write_text(json.dumps(ceph("HEALTH_ERR", ["MON_DOWN"])))
     assert make(world, SET, SETUP_TIMEOUT="1").returncode == 1
@@ -492,7 +521,7 @@ def test_a_set_whose_ceph_is_not_healthy_is_never_used(world):
 
 
 @pytest.mark.parametrize("args,fits", [
-    ("smoke lab-2node none none", True), ("install lab-3node none no-join", True),
+    ("smoke lab-2node none none", True), ("smoke lab-2node none no-join", False), ("install lab-3node none no-join", True),
     ("hop lab-2node none stuck-pdb", True), ("hop lab-3node ceph-vm lost-vmi", True),
     ("hop lab-3node ceph-vm none", True), ("hop lab-2node ceph-vm none", False),
     ("install lab-3node ceph-vm none", False), ("hop lab-3node none ceph-unhealthy", False),

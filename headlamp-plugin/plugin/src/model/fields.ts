@@ -9,7 +9,6 @@
  *             cluster resource: an edit here does not reach the nodes.
  */
 
-import { Capabilities, CapabilityId } from './capabilities';
 import { Path } from './objects';
 
 export type ApplyMode = 'live' | 'install' | 'node';
@@ -35,11 +34,6 @@ export interface FieldInfo {
   why?: string;
   /** How the value is shown when it is missing from the resource. */
   fallback?: string;
-  /**
-   * For install fields that a newer k4all-operator can change on a running
-   * cluster: the capability (capabilities.ts) that makes the field live.
-   */
-  liveWith?: CapabilityId;
 }
 
 const INSTALL_WHY = 'Set at installation by kubeadm. Changing it means reinstalling the cluster.';
@@ -394,15 +388,13 @@ export const FIELDS = {
   },
   ovsBridgeEnabled: {
     path: ['features', 'ovsBridge', 'enabled'],
-    label: 'OVS bridge on every node',
+    label: 'Bridge on the main interface at install',
     group: 'features',
     mode: 'install',
-    help: "The node's primary interface is enslaved to the ovs-bridge Open vSwitch bridge.",
+    help: "Whether the installation puts the node's main interface on the Open vSwitch bridge ovs-bridge.",
     why:
-      'It moves the node address to a new bridge. k4all-operator creates the bridge on new ' +
-      'nodes but never removes it, so turning it off has no effect and turning it on moves ' +
-      'live node addresses.',
-    liveWith: 'ovsBridgeToggle',
+      'It only says what the install starts with. The bridges of a running cluster are on the ' +
+      'Network page.',
   },
   cniType: {
     path: ['networking', 'cni', 'type'],
@@ -411,9 +403,8 @@ export const FIELDS = {
     mode: 'install',
     help: 'The pod network plugin.',
     why:
-      'Switching the CNI re-creates the pod network: every pod loses connectivity until it ' +
-      'is restarted. Not supported on a running cluster.',
-    liveWith: 'cniSwitch',
+      'Chosen at installation. The other CNI needs every node cleaned and rebooted: there is no ' +
+      'change node by node while the cluster runs.',
   },
   lbControlPlane: {
     path: ['networking', 'loadBalancer', 'announceFromControlPlane'],
@@ -529,7 +520,7 @@ export const FIELDS = {
     label: 'Control plane HA',
     group: 'cluster',
     mode: 'install',
-    help: 'How the control plane virtual IP is held: kube-vip, keepalived, or none.',
+    help: 'How the control plane virtual IP is held: kube-vip, or none.',
     why: 'The virtual IP is the control plane endpoint, fixed when the cluster was created.',
     fallback: 'none',
   },
@@ -607,11 +598,6 @@ export function fieldForPath(path: Path): FieldInfo | undefined {
     }
   }
   return best;
-}
-
-/** The apply mode with the installed operator: liveWith fields turn live with their capability. */
-export function applyModeOf(info: FieldInfo, caps: Capabilities): ApplyMode {
-  return info.liveWith && caps[info.liveWith] ? 'live' : info.mode;
 }
 
 export const READ_ONLY_FIELDS: FieldId[] = (Object.keys(FIELDS) as FieldId[]).filter(

@@ -5,6 +5,7 @@
  */
 
 import { ApiProxy } from '@kinvolk/headlamp-plugin/lib';
+import { approvalProblem, SwitchApproval } from '../model/cni';
 import { classifyError } from '../model/errors';
 import { withProbe } from '../model/nfs';
 import { withRolloutPaused } from '../model/nodeSettings';
@@ -30,6 +31,7 @@ import {
   CLUSTER_UPGRADE_NAME,
   ClusterConfigObject,
   ClusterUpgradeObject,
+  CNI_SWITCH_APPROVED_ANNOTATION,
   ComponentManagement,
   FORCE_RESYNC_ANNOTATION,
   NFS_PROBE_ANNOTATION,
@@ -116,6 +118,44 @@ export async function requestNfsProbe(name: string, entry: string): Promise<Clus
             metadata: {
               resourceVersion: cc.metadata.resourceVersion,
               annotations: { [NFS_PROBE_ANNOTATION]: value },
+            },
+          }),
+          headers: { 'Content-Type': 'application/merge-patch+json', Accept: 'application/json' },
+        }
+      )) as ClusterConfigObject;
+    } catch (err) {
+      if (attempt >= 2 || classifyError(err).kind !== 'conflict') {
+        throw err;
+      }
+    }
+  }
+}
+
+/**
+ * Approves the CNI switch: the annotation cni-switch-approved on the
+ * ClusterConfig. This stops the cluster, so the report is read again first
+ * and the write is guarded by the resourceVersion of that read: an approval
+ * never covers a report the admin has not seen (approvalProblem).
+ */
+export async function approveCniSwitch(
+  name: string,
+  approval: SwitchApproval
+): Promise<ClusterConfigObject> {
+  for (let attempt = 0; ; attempt++) {
+    const cc = await getClusterConfig(name);
+    const problem = approvalProblem(cc, approval);
+    if (problem) {
+      throw new Error(problem);
+    }
+    try {
+      return (await ApiProxy.request(
+        `${apiPath('clusterconfigs', name)}?${writeQuery({ dryRun: false })}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            metadata: {
+              resourceVersion: cc.metadata.resourceVersion,
+              annotations: { [CNI_SWITCH_APPROVED_ANNOTATION]: JSON.stringify(approval) },
             },
           }),
           headers: { 'Content-Type': 'application/merge-patch+json', Accept: 'application/json' },

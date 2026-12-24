@@ -3,6 +3,11 @@ Description=K4All - Auto Join Cluster (for control/worker nodes)
 Requires=network-online.target
 Requires=fck8s-role-dispatcher.service
 After=network-online.target fck8s-k8s-setup-ph3.service fck8s-role-dispatcher.service
+# As in fck8s-k8s-setup-ph3: after a restore that failed (or refused the
+# backup) the node must not join as a new node, with a part of the backup on
+# it. Without a backup, or once restored, the unit is skipped or succeeds.
+Requires=fck8s-restore.service
+After=fck8s-restore.service
 ConditionPathExists=!/opt/k4all/auto-join.done
 ConditionPathExists=/etc/k4all-config.json
 StartLimitIntervalSec=600

@@ -1,14 +1,18 @@
 """release-planner.py lab: what a run of the lab workflow says. "No lab was
 on" is not "the test failed", and a lab that vanished is neither."""
 
+import ast
 import json
+import os
 
 import pytest
+import yaml
 
+from conftest import REPO
 from planner import run
 
 PASSED = {"scenario": "smoke", "version": "v2.7.6", "passed": True, "seconds": 900,
-          "failures": []}
+          "fault": "none", "failures": []}
 FAILED = dict(PASSED, passed=False, failures=["FAIL pods  not Running and ready: x/y"])
 
 
@@ -26,14 +30,17 @@ NOBODY = {"runner_id": 0, "runner_name": "", "steps": [],
           "started_at": "2026-12-22T03:18:12Z", "completed_at": "2026-12-23T03:18:30Z"}
 
 
-def report(tmp_path, jobs, result=None):
+def report(tmp_path, jobs, result=None, version="v2.7.6", start="", fault="none", name="smoke",
+           size="lab-3node", workloads="none"):
     facts = tmp_path / "jobs.json"
     facts.write_text(json.dumps({"total_count": len(jobs), "jobs": jobs}))
     path = tmp_path / "result.json"
     if result is not None:
         path.write_text(result if isinstance(result, str) else json.dumps(result))
     output = tmp_path / "output"
-    proc = run("lab", "--jobs", facts, "--job", "smoke", "--result", path, "--output", output)
+    proc = run("lab", "--jobs", facts, "--job", name, "--result", path, "--output", output,
+               "--scenario", name.split("-")[0], "--version", version, "--start", start, "--fault", fault,
+               "--size", size, "--workloads", workloads)
     return proc, output.read_text() if output.exists() else ""
 
 
@@ -47,24 +54,26 @@ def test_a_green_lab_run_passes(tmp_path):
 def test_an_install_says_how_long_it_took(tmp_path):
     result = dict(PASSED, scenario="install", size="lab-2node", nodes=2, seconds=3000,
                   download_seconds=600, install_seconds=1260)
-    proc, _ = report(tmp_path, [job()], result)
+    proc, _ = report(tmp_path, [job(name="install")], result, name="install", size="lab-2node")
     assert "install of v2.7.6, 50 minutes" in proc.stdout
     assert "2 nodes (lab-2node) installed, joined and Ready in 21 minutes" in proc.stdout
     assert "after 10 minutes of downloads" in proc.stdout
-    proc, _ = report(tmp_path, [job(conclusion="failure")],
-                     dict(result, passed=False, failures=["x"], install_seconds=None))
+    proc, _ = report(tmp_path, [job(name="install", conclusion="failure")],
+                     dict(result, passed=False, failures=["x"], install_seconds=None), name="install",
+                     size="lab-2node")
     assert "The nodes were never all Ready" in proc.stdout
 
 
 def test_a_hop_says_where_it_went_and_how_long_it_took(tmp_path):
     result = dict(PASSED, scenario="hop", version="v2.7.7", start="v2.7.1", size="lab-3node",
                   path=["v2.7.2", "v2.7.7"], nodes=3, seconds=6000, download_seconds=600,
-                  install_seconds=720, hop_seconds=1500)
-    proc, _ = report(tmp_path, [job()], result)
+                  install_seconds=720, hop_seconds=1500, workloads="none")
+    asked = {"name": "hop", "version": "v2.7.7", "start": "v2.7.1"}
+    proc, _ = report(tmp_path, [job(name="hop")], result, **asked)
     assert "hop of v2.7.7, 100 minutes" in proc.stdout
     assert "v2.7.1 -> v2.7.2 -> v2.7.7 through the ClusterUpgrade in 25 minutes" in proc.stdout
-    proc, _ = report(tmp_path, [job(conclusion="failure")],
-                     dict(result, passed=False, failures=["x"], hop_seconds=None))
+    proc, _ = report(tmp_path, [job(name="hop", conclusion="failure")],
+                     dict(result, passed=False, failures=["x"], hop_seconds=None), **asked)
     assert "The hop v2.7.1 -> v2.7.2 -> v2.7.7 did not end" in proc.stdout
 
 
@@ -76,13 +85,15 @@ def test_a_hop_names_its_golden_disks_ceph_and_the_guest(tmp_path):
                       {"node": "cluster", "name": "ceph", "result": "PASS", "text": "HEALTH_OK, 3 OSDs"},
                       {"node": "cluster", "name": "guest", "result": "PASS", "text": "migrated live"},
                       {"node": "control", "name": "pods", "result": "PASS", "text": "all"}])
-    proc, _ = report(tmp_path, [job()], result)
+    asked = {"name": "hop", "version": "v2.7.7", "start": "v2.7.6", "workloads": "ceph-vm"}
+    proc, output = report(tmp_path, [job(name="hop")], result, **asked)
+    assert output == "outcome=passed\n", proc.stdout
     assert "started from the golden disks of v2.7.6/lab-3node/ceph-vm, built 2026-12-24, in 5 minutes" \
         in proc.stdout
     assert "never all Ready" not in proc.stdout
     assert "ceph: PASS HEALTH_OK, 3 OSDs" in proc.stdout and "guest: PASS migrated live" in proc.stdout
-    proc, _ = report(tmp_path, [job()], dict(result, install_seconds=700, download_seconds=600, golden=dict(
-        golden, used=False, reason="the golden disks are half-written")))
+    proc, _ = report(tmp_path, [job(name="hop")], dict(result, install_seconds=700, download_seconds=600, golden=dict(
+        golden, used=False, reason="the golden disks are half-written")), **asked)
     assert "No golden disks: the golden disks are half-written" in proc.stdout
 
 
@@ -93,12 +104,29 @@ def test_a_run_with_two_hops_is_as_good_as_its_worst(tmp_path, second, outcome):
     jobs, args = [job(name="a"), job(name="b", **second)], []
     for name, result in (("a", PASSED), ("b", {"passed": PASSED, "failed": FAILED}.get(outcome))):
         (tmp_path / name).write_text(json.dumps(result))
-        args += ["--job", name, "--result", tmp_path / name]
+        args += ["--job", name, "--start", "", "--result", tmp_path / name]
     (tmp_path / "jobs.json").write_text(json.dumps({"jobs": jobs}))
-    proc = run("lab", "--jobs", tmp_path / "jobs.json", *args, "--output", tmp_path / "output")
+    proc = run("lab", "--jobs", tmp_path / "jobs.json", *args, "--output", tmp_path / "output",
+               "--scenario", "smoke", "--version", "v2.7.6", "--size", "x", "--workloads", "none", "--fault", "none")
     assert proc.returncode == (0 if outcome == "passed" else 1)
     assert (tmp_path / "output").read_text() == "outcome=%s\n" % outcome
     assert "Lab test a: passed" in proc.stdout and "Lab test b: " + outcome in proc.stdout
+
+
+def test_each_hop_is_compared_with_its_own_start(tmp_path):
+    result = dict(PASSED, scenario="hop", size="lab-3node", workloads="none")
+    names = {"hop-from-v2.7.5": "v2.7.5", "hop-from-v2.7.2": "v2.7.2"}
+    (tmp_path / "jobs.json").write_text(json.dumps({"jobs": [job(name=name) for name in names]}))
+    for swapped in (False, True):
+        args = []
+        for name, start in names.items():
+            [other] = set(names.values()) - {start}
+            (tmp_path / name).write_text(json.dumps(dict(result, start=other if swapped else start)))
+            args += ["--job", name, "--start", start, "--result", tmp_path / name]
+        proc = run("lab", "--jobs", tmp_path / "jobs.json", *args, "--scenario", "hop", "--version", "v2.7.6",
+                   "--size", "lab-3node", "--workloads", "none", "--fault", "none")
+        assert (proc.returncode == 1) is swapped, proc.stdout
+        assert ("start v2.7.2, not v2.7.5" in proc.stdout) is swapped
 
 
 def test_a_failed_test_names_its_failures(tmp_path):
@@ -106,6 +134,43 @@ def test_a_failed_test_names_its_failures(tmp_path):
     assert proc.returncode == 1
     assert output == "outcome=failed\n"
     assert "not Running and ready: x/y" in proc.stdout
+
+
+@pytest.mark.parametrize("change", [
+    {"scenario": "install"}, {"version": "v2.7.5"}, {"start": "v2.7.4"}, {"fault": "failed-unit"},
+    {"version": None}, {"fault": None}, {"size": "lab-2node"}, {"size": None},
+    {"workloads": "none"}, {"workloads": None},       # a hop without the Ceph that was asked for
+])
+@pytest.mark.parametrize("passed", [True, False])
+def test_a_result_of_another_test_is_no_answer(tmp_path, change, passed):
+    result = dict(PASSED if passed else FAILED, start="v2.7.5", scenario="hop", version="v2.7.6",
+                  size="lab-3node", workloads="ceph-vm")
+    result.update(change)
+    result = {key: value for key, value in result.items() if value is not None}
+    proc, output = report(tmp_path, [job(name="hop", conclusion="success" if passed else "failure")],
+                          result, name="hop", start="v2.7.5", workloads="ceph-vm")
+    assert proc.returncode == 1 and output == "outcome=error\n"
+    [(field, value)] = change.items()
+    assert "%s %s" % (field, value or "missing") in proc.stdout
+
+
+@pytest.mark.parametrize("passed", [True, False])
+def test_a_test_that_was_broken_on_purpose_says_so(tmp_path, passed):
+    result = dict(PASSED if passed else FAILED, scenario="install", fault="no-join", size="lab-3node")
+    proc, _ = report(tmp_path, [job(name="install", conclusion="success" if passed else "failure")],
+                     result, name="install", fault="no-join")
+    assert "Broken on purpose: fault no-join. It must turn red: the start of the cluster" in proc.stdout
+
+
+def test_the_report_knows_what_every_fault_must_turn_red():
+    with open(os.path.join(REPO, ".github", "workflows", "lab.yaml"), encoding="utf-8") as fh:
+        faults = yaml.safe_load(fh)[True]["workflow_dispatch"]["inputs"]["fault"]["options"]
+    with open(os.path.join(REPO, "bootc", "upgrade", "release_planner", "commands", "lab.py"),
+              encoding="utf-8") as fh:
+        source = fh.read()
+    [table] = [node.value for node in ast.parse(source).body if isinstance(node, ast.Assign)
+               and node.targets[0].id == "MUST_BE_RED"]
+    assert set(ast.literal_eval(table)) == set(faults) - {"none"}
 
 
 # GitHub's docs disagree on the conclusion of a job nobody took in 24 hours.
@@ -153,6 +218,8 @@ def test_a_lab_job_that_never_queued_is_not_a_missing_lab(tmp_path, jobs):
 
 
 def test_unreadable_jobs_are_an_error(tmp_path):
-    proc = run("lab", "--jobs", tmp_path / "none", "--job", "smoke", "--result", tmp_path / "r")
+    proc = run("lab", "--jobs", tmp_path / "none", "--job", "smoke", "--result", tmp_path / "r",
+               "--scenario", "smoke", "--size", "x", "--workloads", "none",
+               "--version", "v2.7.6", "--start", "", "--fault", "none")
     assert proc.returncode == 1
     assert "could not check" in proc.stdout

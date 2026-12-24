@@ -22,8 +22,8 @@
 # LAB_FAULT, to see it red: stuck-pdb = a budget on a worker that never lets its
 # only pod go; the scenario must stop before the hop. failed-unit = a service on
 # a worker that fails at each boot; the hop must end, and a node check fail.
-# ceph-unhealthy, lost-vmi: in lab-workloads.sh; the hop must end, and its check
-# of Ceph or of the guest fail.
+# ceph-unhealthy, lost-vmi: in lab-workloads.sh; the hop must end, and only the
+# check of Ceph or of the guest fail.
 #
 # Every step has its limit, and all together stay under the job's.
 set -euo pipefail
@@ -32,7 +32,7 @@ VERSION=${1:?} SIZE=${2:?} GRAPH=${3:?} OUT=${4:?}
 UP_TIMEOUT="${UP_TIMEOUT:-9000}" UPGRADE_TIMEOUT="${UPGRADE_TIMEOUT:-9600}"
 CHECK_TIMEOUT="${CHECK_TIMEOUT:-3600}" CLUSTER_CHECK_TIMEOUT="${CLUSTER_CHECK_TIMEOUT:-600}"
 WORKLOADS_TIMEOUT="${WORKLOADS_TIMEOUT:-3300}" GUEST_START_TIMEOUT="${GUEST_START_TIMEOUT:-900}"
-WORKLOADS_CHECK_TIMEOUT="${WORKLOADS_CHECK_TIMEOUT:-1800}"
+WORKLOADS_CHECK_TIMEOUT="${WORKLOADS_CHECK_TIMEOUT:-1500}" FAULT_TIMEOUT="${FAULT_TIMEOUT:-900}"
 LOGS_TIMEOUT="${LOGS_TIMEOUT:-1800}"
 export LAB_WORKLOADS="${LAB_WORKLOADS:-none}" USE_GOLDEN=true
 [ "${LAB_FRESH:-}" != true ] || USE_GOLDEN=
@@ -84,12 +84,14 @@ if limited "$UP_TIMEOUT" cluster up "$START" "$SIZE" \
     limited "$CHECK_TIMEOUT" cluster check "$VERSION" "$GRAPH" "$OUT" "$START" || RC=1
     limited "$WORKLOADS_CHECK_TIMEOUT" workloads check "$OUT" || RC=1
     limited "$CLUSTER_CHECK_TIMEOUT" cluster-upgrade check "$VERSION" "$OUT" || RC=1
+    limited "$FAULT_TIMEOUT" workloads fault "$OUT" || RC=1
 else
     RC=1
 fi
 limited "$LOGS_TIMEOUT" cluster logs "$OUT" || true
 
 "$HERE/lab-result.py" "$OUT" "$CLUSTER_DIR" --scenario hop --version "$VERSION" \
-    --size "$SIZE" --workloads "$LAB_WORKLOADS" --exit-code "$RC" --seconds "$SECONDS" \
+    --size "$SIZE" --workloads "$LAB_WORKLOADS" --fault "${LAB_FAULT:-none}" \
+    --exit-code "$RC" --seconds "$SECONDS" \
     --start "$START" --graph "$GRAPH" --path "$(jq -r '.path | join(" ")' <<<"$PLAN")"
 exit "$RC"

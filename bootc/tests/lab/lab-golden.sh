@@ -66,6 +66,11 @@ use() { # SET
     say "golden disks of $1, built $(jq -r .built "$found")"
 }
 
+settled() {
+    { save releasemanifest get releasemanifest k4all && save pods get pods -A; } || return 10
+    "$HERE/../vm/node-checks.py" settled "$FACTS" || return 10
+}
+
 build() { # SET KEY_FILE DIR: with a CLUSTER_DIR of its own
     local release size workloads name disk
     IFS=/ read -r release size workloads <<<"$1"
@@ -79,6 +84,10 @@ build() { # SET KEY_FILE DIR: with a CLUSTER_DIR of its own
     echo '{}' >"$CLUSTER_DIR/no-graph.json"
     "$HERE/lab-cluster.sh" serve "$CLUSTER_DIR/no-graph.json"
     "$HERE/lab-workloads.sh" setup "$CLUSTER_DIR/out"
+    FACTS="$CLUSTER_DIR/out" POLL="${POLL:-10}"
+    # shellcheck source=cluster-facts.sh
+    . "$HERE/cluster-facts.sh"
+    until_done "${SETTLE_TIMEOUT:-1800}" settled
     "$HERE/lab-cluster.sh" stop
     while read -r name; do
         for disk in "$CLUSTER_DIR/$name"/*.qcow2; do

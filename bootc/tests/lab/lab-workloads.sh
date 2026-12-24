@@ -4,6 +4,8 @@
 # lab-workloads.sh guest OUT    start the guest that the hop must migrate
 # lab-workloads.sh check OUT    after the hop: Ceph is healthy, the guest was
 #                               migrated and runs
+# lab-workloads.sh fault OUT    LAB_FAULT=ceph-unhealthy: stop one OSD and look
+#                               at Ceph once more. Else nothing
 #
 # For a cluster that lab-cluster.sh made with LAB_WORKLOADS=ceph-vm: each node has
 # a blank disk, which Rook takes. With another LAB_WORKLOADS this does nothing.
@@ -12,12 +14,14 @@
 # OUT/evidence/cluster gets the facts and checks.txt; lab-workload-checks.py
 # judges them. Exit 0 when all is well.
 #
-# LAB_FAULT, to see it red. ceph-unhealthy: check first stops one OSD. lost-vmi:
-# the guest is one that a drain shuts down.
+# LAB_FAULT, to see it red. ceph-unhealthy: only after all other checks of the
+# hop, because the operator, too, reports an OSD that is down and its budget:
+# so exactly one line of checks.txt is red, "ceph". lost-vmi: the guest is one
+# that a drain shuts down, and exactly "guest" is red.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${CLUSTER_DIR:?}"
-[ $# = 2 ] || { sed -n '2,6p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+[ $# = 2 ] || { sed -n '2,8p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 [ "${LAB_WORKLOADS:-none}" = ceph-vm ] || exit 0
 SETUP_TIMEOUT="${SETUP_TIMEOUT:-3000}"      # seconds
 GUEST_TIMEOUT="${GUEST_TIMEOUT:-600}"       # until it runs, or was migrated
@@ -37,7 +41,7 @@ conclude() {
     until_done "$@" || rc=$?
     [ "$rc" != 124 ] || say "still so after $1 s"
     tail -1 <<<"$LAST_TEXT" >>"$FACTS/checks.txt"
-    return "$rc"
+    [ "$rc" = 0 ]       # not 124: that would be a limit of lab-hop.sh
 }
 
 ceph_facts() {
@@ -95,19 +99,23 @@ check() {
         echo "## $name"
         on "$name" "free -m; df -h /var" </dev/null || true
     done <"$CLUSTER_DIR/nodes" >"$FACTS/memory.txt"
-    if [ "${LAB_FAULT:-}" = ceph-unhealthy ]; then
-        say "one OSD stops, on purpose (LAB_FAULT)"
-        kc "-n rook-ceph scale deployment rook-ceph-osd-0 --replicas=0"
-        sleep "${FAULT_SETTLE:-120}"    # until Ceph calls it down
-    fi
     SINCE=$(on control date -u +%FT%TZ)
     conclude "$CEPH_TIMEOUT" ceph_state || rc=1
     conclude "$GUEST_TIMEOUT" guest_state || rc=1
     return "$rc"
 }
 
+fault() {
+    [ "${LAB_FAULT:-}" = ceph-unhealthy ] || return 0
+    say "one OSD stops, on purpose (LAB_FAULT)"
+    kc "-n rook-ceph scale deployment rook-ceph-osd-0 --replicas=0"
+    sleep "${FAULT_SETTLE:-120}"    # until Ceph calls it down
+    SINCE=$(on control date -u +%FT%TZ)
+    conclude "$CEPH_TIMEOUT" ceph_state
+}
+
 case "$1" in
     setup) SINCE=$(on control date -u +%FT%TZ); setup ;;
-    guest | check) "$1" ;;
-    *) sed -n '2,6p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
+    guest | check | fault) "$1" ;;
+    *) sed -n '2,8p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
 esac

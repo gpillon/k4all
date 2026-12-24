@@ -46,46 +46,38 @@ describe('operator capabilities', () => {
       virtSettings: true,
       nodeSettings: true,
       rookStorage: true,
-      cniSwitch: false,
+      activeCNI: false,
     });
   });
 
-  it('gates ClusterUpgrade on v0.4.0, CNI and OVS bridge on v0.8.0', () => {
-    const v030 = capabilities(releaseManifest());
-    expect(v030).toMatchObject({
+  it('gates ClusterUpgrade on v0.4.0', () => {
+    expect(capabilities(releaseManifest())).toMatchObject({
       operatorVersion: 'v0.3.0',
       clusterUpgrade: false,
-      cniSwitch: false,
     });
-    // v0.5.0, the operator k4all v2.4.0 pins: ClusterUpgrade, no CNI switch
-    const v050 = capabilities(releaseManifestV240());
-    expect(v050).toMatchObject({
+    expect(capabilities(releaseManifestV240())).toMatchObject({
       operatorVersion: 'v0.5.0',
       clusterUpgrade: true,
-      cniSwitch: false,
-      ovsBridgeToggle: false,
     });
-    expect(capabilitiesOf('v0.5.9')).toMatchObject({ cniSwitch: false, ovsBridgeToggle: false });
-    // v0.6.0 (k4all v2.7.0) and v0.7.0 (k4all v2.7.2) have neither: the CNI
-    // switch and the OVS bridge removal moved to v0.7.0, then to v0.8.0
-    expect(capabilitiesOf('v0.6.0')).toMatchObject({ cniSwitch: false, ovsBridgeToggle: false });
-    expect(capabilitiesOf('v0.7.0')).toMatchObject({ cniSwitch: false, ovsBridgeToggle: false });
-    expect(capabilitiesOf('v0.8.0')).toMatchObject({ cniSwitch: true, ovsBridgeToggle: true });
   });
 
-  it('keeps the CNI switch and the OVS bridge toggle closed with the node network (v0.7.5)', () => {
-    // The two gates open by the operator's number alone, and the operator does
-    // not carry out either change (gpillon/k4all#127). The node network was
-    // going to be released as v0.8.0, which would have opened both by accident:
-    // it is v0.7.5 (k4all v2.7.7). Move these gates only together with an
-    // operator that does the changes; do not release a v0.8.0 without it.
-    expect(CAPABILITY_SINCE.cniSwitch).toBe('v0.8.0');
-    expect(CAPABILITY_SINCE.ovsBridgeToggle).toBe('v0.8.0');
-    expect(capabilitiesOf('v0.7.5')).toMatchObject({
-      nodeNetwork: true,
-      cniSwitch: false,
-      ovsBridgeToggle: false,
-    });
+  it('opens no change of the CNI or of the main bridge by the version of the operator', () => {
+    // Both gates stood at v0.8.0, and that operator refuses the two changes
+    // (gpillon/k4all#127). The CNI switch shows itself by status.cniSwitch,
+    // the main bridge is on the Network page: no version may open them.
+    expect(Object.keys(CAPABILITY_SINCE)).not.toContain('cniSwitch');
+    expect(Object.keys(CAPABILITY_SINCE)).not.toContain('ovsBridgeToggle');
+  });
+
+  it('reads status.activeCNI as what runs from v0.8.0, release candidates included', () => {
+    expect(capabilitiesOf('v0.7.5').activeCNI).toBe(false);
+    expect(capabilitiesOf('v0.8.0-rc.1').activeCNI).toBe(true);
+    expect(capabilitiesOf('v0.8.0').activeCNI).toBe(true);
+    expect(capabilitiesOf(null).activeCNI).toBe(false);
+  });
+
+  it('has the node network from v0.7.5', () => {
+    expect(capabilitiesOf('v0.7.5').nodeNetwork).toBe(true);
     expect(capabilitiesOf('v0.7.4').nodeNetwork).toBe(false);
     expect(capabilityNote('nodeNetwork')).toBe('coming with k4all-operator v0.7.5 (k4all v2.7.7)');
   });
@@ -131,8 +123,18 @@ describe('operator capabilities', () => {
     );
   });
 
+  it('knows cluster patches from v0.8.0, release candidates included (k4all v2.8.0)', () => {
+    expect(capabilitiesOf('v0.7.5').clusterPatches).toBe(false);
+    expect(capabilitiesOf('v0.7.6-rc.1').clusterPatches).toBe(false);
+    expect(capabilitiesOf('v0.8.0-rc.1').clusterPatches).toBe(true);
+    expect(capabilitiesOf('v0.8.0').clusterPatches).toBe(true);
+    expect(capabilitiesOf(null).clusterPatches).toBe(false);
+    expect(capabilityNote('clusterPatches')).toBe(
+      'coming with k4all-operator v0.8.0 (k4all v2.8.0)'
+    );
+  });
+
   it('names the operator (and k4all release) that brings a capability', () => {
-    expect(capabilityNote('cniSwitch')).toBe('coming with k4all-operator v0.8.0');
     expect(capabilityNote('clusterUpgrade')).toBe(
       'coming with k4all-operator v0.4.0 (k4all v2.4.0)'
     );

@@ -30,7 +30,7 @@ import { isTestDone } from '../../model/networkTests';
 import { vipNotices } from '../../model/networkVip';
 import { whereText } from '../../model/nodeSelection';
 import { LiveStatusBar } from '../common/live';
-import { K4allGate, ReadOnlyNotice } from '../common/states';
+import { K4allGate, KeepalivedNotice, ReadOnlyNotice } from '../common/states';
 import { Mono, PageHeader } from '../common/ui';
 import { AdvancedTab } from './AdvancedTab';
 import { BridgeDialog } from './BridgeDialog';
@@ -193,6 +193,7 @@ export function NetworkPageView(props: {
   return (
     <Box>
       <SupportNotice data={data} />
+      <KeepalivedNotice ha={data.cc?.spec?.cluster?.ha} />
       <ReadOnlyNotice
         show={data.support.manage && !data.perms.checking && !data.perms.edit}
         what="bridges and networks"

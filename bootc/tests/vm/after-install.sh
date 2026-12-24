@@ -151,7 +151,7 @@ run_hop() {
         return 1
     fi
     boot0=$(vm cat /proc/sys/kernel/random/boot_id)
-    echo "$boot0" >"$EVIDENCE_DIR/boot-before-hop.txt"
+    echo "$boot0" >"$EVIDENCE_DIR/boot-before.txt"
 
     say "k4all-upgrade run --to $VM_CANDIDATE (the connection drops at the reboot)"
     rc=0
@@ -184,7 +184,6 @@ run_hop() {
         vm sudo k4all-upgrade status || true
         return 1
     fi
-    # The candidate's first boot: its AVC denials, and the later ones, count.
     vm cat /proc/sys/kernel/random/boot_id >"$EVIDENCE_DIR/boot-candidate.txt"
     if [ "$(cat "$EVIDENCE_DIR/boot-candidate.txt")" = "$boot0" ]; then
         failure "the node committed $VM_CANDIDATE without a reboot"
@@ -223,12 +222,14 @@ elif [ "$VM_JOB" = hop ]; then
 elif [ "$VM_JOB" = hopped ]; then
     : "${VM_START:?}" "${VM_BOOT_BEFORE:?}"
     # The two boots, as run_hop saves them.
-    echo "$VM_BOOT_BEFORE" >"$EVIDENCE_DIR/boot-before-hop.txt"
+    echo "$VM_BOOT_BEFORE" >"$EVIDENCE_DIR/boot-before.txt"
     vm cat /proc/sys/kernel/random/boot_id >"$EVIDENCE_DIR/boot-candidate.txt" || FAILED=1
     [ "$(cat "$EVIDENCE_DIR/boot-candidate.txt")" != "$VM_BOOT_BEFORE" ] \
         || failure "the node has not rebooted since before the hop"
     plan_with_test_graph plan-after-hop.txt || FAILED=1
 else
+    # The install is over: no boot may come after this one.
+    vm cat /proc/sys/kernel/random/boot_id >"$EVIDENCE_DIR/boot-before.txt" || FAILED=1
     { point_at_test_graph && plan_with_test_graph plan-after-install.txt; } || FAILED=1
 fi
 
@@ -237,11 +238,11 @@ say "collecting the evidence in $EVIDENCE_DIR"
 "$HERE/collect.sh" "$EVIDENCE_DIR" >/dev/null || failure "collect.sh failed"
 
 CHECK_ARGS=(--version "$VM_CANDIDATE" --nodes "${VM_NODES:-1}" --graph "$VM_GRAPH" --graph-url "$GRAPH_URL"
-            --allow "$HERE/avc-allow.txt" --known-units "$HERE/known-failed-units.txt")
+            --allow "$HERE/avc-allow.txt" --known-units "$HERE/known-failed-units.txt"
+            # The boots since then are counted: one per hop, none without.
+            --boot-before "$(cat "$EVIDENCE_DIR/boot-before.txt" 2>/dev/null || true)")
 if [ "$VM_JOB" != fresh ]; then
-    # Only the boots from the last hop's reboot on run the candidate.
-    CHECK_ARGS+=(--start "$VM_START" --digest "$VM_CANDIDATE_DIGEST" --gate-from-boot
-                 "$(cat "$EVIDENCE_DIR/boot-candidate.txt" 2>/dev/null || echo none)")
+    CHECK_ARGS+=(--start "$VM_START" --digest "$VM_CANDIDATE_DIGEST")
 fi
 echo ""
 echo "━━━ CHECKS (${VM_JOB}${VM_START:+ from $VM_START} to $VM_CANDIDATE) ━━━"

@@ -13,6 +13,7 @@ import tempfile
 from unittest.mock import MagicMock, patch
 
 import pytest
+from pykickstart.errors import KickstartParseError
 
 try:
     import yaml
@@ -123,7 +124,7 @@ def test_every_v270_field_is_accepted():
     ("nodes.kubelet.evictionHard", {}, "Unknown ClusterConfig field(s) below nodes.kubelet: evictionHard"),
 ])
 def test_a_value_the_crd_refuses_is_refused_at_install(path, value, message):
-    with pytest.raises(ValueError) as err:
+    with pytest.raises(KickstartParseError) as err:
         finalize(with_field(path, value))
     assert message in str(err.value)
 
@@ -131,7 +132,7 @@ def test_a_value_the_crd_refuses_is_refused_at_install(path, value, message):
 def test_static_cpu_manager_without_reserved_cpus_is_refused():
     body = copy.deepcopy(FULL_V270)
     del body["nodes"]["kubelet"]["reservedSystemCPUs"]
-    with pytest.raises(ValueError, match="the static CPU manager needs reservedSystemCPUs"):
+    with pytest.raises(KickstartParseError, match="the static CPU manager needs reservedSystemCPUs"):
         finalize(body)
 
 

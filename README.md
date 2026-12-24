@@ -21,7 +21,7 @@ disk (the first fixed disk of at least 10 GiB). Back up your data first.**
 - Traefik as ingress controller (it replaced ingress-nginx in v2.4.0), MetalLB,
   cert-manager
 - Headlamp dashboard and metrics-server
-- HA control plane with kube-vip or keepalived (optional)
+- HA control plane with kube-vip (optional)
 - KubeVirt with [Hangar](https://github.com/kalik1/hangar), a virtual machine
   console in the dashboard (optional; it replaced kubevirt-manager in v2.7.0),
   with its guest bridge for the VMs' guest agent and files
@@ -141,16 +141,18 @@ is complete, all `fck8s-*` services should be `loaded active exited`, and
 - A first boot that stopped on a check says why in `k4all-upgrade status`
   (`Install:   STOPPED: …`), at SSH logins and on the console: for example
   an API endpoint name that the network's DNS does not have
-  ([docs/networking.md](docs/networking.md)).
+  ([docs/networking.md](docs/networking.md)), or a restore that failed
+  ([docs/upgrades.md](docs/upgrades.md#a-restore-that-fails-from-v280)).
 
 _Feel free to contribute by opening an issue_ :)
 
 ## Multi-node
 
 Install the bootstrap node first. Then install control-plane or worker nodes
-from their ISOs. To join by hand, run `generate_join.sh` on the bootstrap
-node; it prints a base64 code to use with `join_cluster.sh`. Multi-node is
-less tested than single-node.
+from their ISOs. To join by hand, run `generate_join.sh` on a control plane
+(the bootstrap node or any other); it prints a base64 code to use with
+`join_cluster.sh` on the new node. Multi-node is less tested than
+single-node.
 
 ## Building
 

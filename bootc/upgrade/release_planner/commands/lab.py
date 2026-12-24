@@ -13,7 +13,8 @@ failed, error, no-lab and passed that one of them has:
   no-lab   no lab runner took the job: GitHub drops it after 24 hours in the
            queue. It says nothing about the release: run it again
   error    neither: the job never queued, or the lab left no answer (it was
-           switched off, the job ran into its timeout, the redaction refused)
+           switched off, the job ran into its timeout, the redaction refused),
+           or its answer is of another test than the one asked for
 
 Exit 0 for passed only. A runner took the job when the job names one: a job
 nobody took has "started_at" too, so that field proves nothing.
@@ -28,12 +29,29 @@ from release_planner import verdict
 HELP = "tell a passed lab test from a failed one, and from no lab at all"
 
 
+# What each fault must turn red, and nothing else (docs/lab-runner.md).
+MUST_BE_RED = {
+    "no-join": "the start of the cluster, and no check runs",
+    "stuck-pdb": "readiness-before, and there is no hop",
+    "failed-unit": "systemd on the last worker, after the hop",
+    "ceph-unhealthy": "ceph the second time, after every other check",
+    "lost-vmi": "guest, after the hop",
+}
+
+
 def add_arguments(parser):
     parser.add_argument("--jobs", required=True, metavar="FILE", help="the run's jobs")
     parser.add_argument("--job", required=True, metavar="NAME", action="append",
-                        help="the lab job's name")
+                        help="a lab job's name; with its --start and --result, once per hop")
+    parser.add_argument("--start", required=True, action="append",
+                        help="that job's start release, or empty without a hop")
     parser.add_argument("--result", required=True, metavar="FILE", action="append",
-                        help="the result.json of that lab job")
+                        help="the result.json of that job")
+    parser.add_argument("--scenario", required=True, help="smoke, install or hop")
+    parser.add_argument("--version", required=True, help="the release under test")
+    parser.add_argument("--size", required=True, help="lab-2node or lab-3node; smoke has none")
+    parser.add_argument("--workloads", required=True, help="none or ceph-vm; only a hop has them")
+    parser.add_argument("--fault", required=True, help="what was broken on purpose, or none")
     parser.add_argument("--output", metavar="FILE", help="add outcome=... to this file")
 
 
@@ -91,8 +109,14 @@ def workloads(result):
     return lines if result.get("workloads") not in (None, "none") else []
 
 
-def decide(jobs, name, result):
-    """(outcome, red reasons, other lines)"""
+def differences(result, asked):
+    """What of the result is not what was asked for."""
+    return ["%s %s, not %s" % (key, result.get(key) or "missing", value or "none")
+            for key, value in asked.items() if (result.get(key) or "") != value]
+
+
+def decide(jobs, name, result, asked):
+    """(outcome, red reasons, other lines). ASKED: {field of the result: value}"""
     job = next((job for job in jobs if job["name"] == name), None)
     if job is None or job.get("conclusion") == "skipped":
         return "error", ["The lab job never queued: a job before it failed"], []
@@ -112,6 +136,12 @@ def decide(jobs, name, result):
         if "hop_seconds" in result:
             lines.append(hop_time(result))
         lines += workloads(result)
+        if result.get("fault") not in (None, "none"):
+            lines.append("Broken on purpose: fault %s. It must turn red: %s"
+                         % (result["fault"], MUST_BE_RED.get(result["fault"], "something")))
+        wrong = differences(result, asked)
+        if wrong:
+            return "error", ["The result is of another test: %s" % "; ".join(wrong)], lines
     conclusion = job.get("conclusion")
     if result and result["passed"] and conclusion == "success":
         return "passed", [], ["The test passed"] + lines
@@ -127,15 +157,19 @@ def decide(jobs, name, result):
 
 
 def run(args):
-    if len(args.job) != len(args.result):
-        print("release-planner: one --result for each --job", file=sys.stderr)
+    if not len(args.job) == len(args.result) == len(args.start):
+        print("release-planner: one --start and one --result for each --job", file=sys.stderr)
         return 2
     sections, outcomes = [], set()
-    for name, path in zip(args.job, args.result):
+    for name, start, path in zip(args.job, args.start, args.result):
+        asked = {"scenario": args.scenario, "version": args.version, "start": start,
+                 "fault": args.fault,
+                 "size": "" if args.scenario == "smoke" else args.size,
+                 "workloads": args.workloads if args.scenario == "hop" else ""}
         try:
             with open(args.jobs, encoding="utf-8") as fh:
                 jobs = json.load(fh)["jobs"]
-            outcome, red, lines = decide(jobs, name, read_result(path))
+            outcome, red, lines = decide(jobs, name, read_result(path), asked)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             outcome, red, lines = "error", ["could not check: the run's jobs: %r" % exc], []
         outcomes.add(outcome)

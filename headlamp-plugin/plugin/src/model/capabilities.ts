@@ -22,14 +22,11 @@ export const CAPABILITY_SINCE = {
   /** ClusterUpgrade: node upgrades driven from the cluster (k4all v2.4.0). */
   clusterUpgrade: 'v0.4.0',
   /**
-   * Switching spec.networking.cni.type on a running cluster. Planned for
-   * v0.6.0 until the k4all v2.7.0 spec moved it to v0.7.0 (D1), then for
-   * v0.7.0 until the k4all v2.7.2 decisions moved it to v0.8.0: v0.6.x and
-   * v0.7.x do not have it.
+   * status.activeCNI is what the cluster runs; before, a copy of the spec.
+   * This does not say that the operator can change the CNI: no version does.
+   * The switch shows itself by its view, status.cniSwitch (model/cni.ts).
    */
-  cniSwitch: 'v0.8.0',
-  /** Turning spec.features.ovsBridge.enabled on and off on a running cluster (with the CNI switch). */
-  ovsBridgeToggle: 'v0.8.0',
+  activeCNI: 'v0.8.0',
   /**
    * Turning virt off keeps KubeVirt, CDI and kubevirt-manager while VMs and
    * their disks exist ("uninstall refused: ..."); before, they were deleted
@@ -107,6 +104,14 @@ export const CAPABILITY_SINCE = {
    * they come.
    */
   nodeNetwork: 'v0.7.5',
+  /**
+   * Cluster patches (k4all v2.8.0, gpillon/k4all#300): releases that change
+   * the cluster's components with no new OS image. ClusterUpgrade
+   * status.nodeRelease, clusterPatch on a release and on a hop, and
+   * status.currentRelease as the cluster's release. The page reads the
+   * fields themselves; the gate is for what it says before there is one.
+   */
+  clusterPatches: 'v0.8.0',
 } as const;
 
 export type CapabilityId = keyof typeof CAPABILITY_SINCE;
@@ -114,6 +119,7 @@ export type CapabilityId = keyof typeof CAPABILITY_SINCE;
 /** The k4all release that first pins an operator with the capability, for the UI. */
 export const CAPABILITY_RELEASE: Partial<Record<CapabilityId, string>> = {
   clusterUpgrade: 'v2.4.0',
+  activeCNI: 'v2.8.0',
   virtUninstallGuard: 'v2.6.6',
   virtSettings: 'v2.7.0',
   nodeSettings: 'v2.7.0',
@@ -128,6 +134,7 @@ export const CAPABILITY_RELEASE: Partial<Record<CapabilityId, string>> = {
   cloister: 'v2.7.6',
   galleria: 'v2.7.6',
   nodeNetwork: 'v2.7.7',
+  clusterPatches: 'v2.8.0',
 };
 
 export type Capabilities = Record<CapabilityId, boolean> & {

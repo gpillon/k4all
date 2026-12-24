@@ -3,7 +3,7 @@
 """Write OUT/result.json, the answer of a lab scenario with a cluster.
 
     lab-result.py OUT CLUSTER_DIR --scenario S --version V --size SIZE
-                  --exit-code RC --seconds N [--start V --graph FILE]
+                  --exit-code RC --seconds N [--fault F] [--start V --graph FILE]
                   [--workloads W]
 
 A job on another machine reads it from the run's artifact lab-SCENARIO, or
@@ -13,6 +13,7 @@ group:
 
   scenario          install | hop
   version           the release under test; for a hop, the candidate
+  fault             what was broken on purpose, or none
   size, nodes       lab-3node | lab-2node, and how many nodes that is
   passed            the verdict: true only when every step and check was good
   failures          why not, one line each; [] when passed
@@ -114,6 +115,7 @@ def main(argv=None):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--exit-code", type=int, required=True)
     parser.add_argument("--seconds", type=int, required=True)
+    parser.add_argument("--fault", default="none")
     parser.add_argument("--start")
     parser.add_argument("--graph")
     parser.add_argument("--path", default="")
@@ -134,7 +136,8 @@ def main(argv=None):
     passed = args.exit_code == 0
     if not passed and not failures:
         failures = ["see the job's log"]
-    result = {"scenario": args.scenario, "version": args.version, "size": args.size,
+    result = {"scenario": args.scenario, "version": args.version, "fault": args.fault,
+              "size": args.size,
               "nodes": len(nodes), "passed": passed, "seconds": args.seconds,
               "failures": [] if passed else failures, "checks": checks}
     for what in ("download", "install") + (("boot", "workloads", "hop") if args.start else ()):

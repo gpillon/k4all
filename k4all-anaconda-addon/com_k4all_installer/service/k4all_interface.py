@@ -66,7 +66,7 @@ class K4AllInterface(KickstartModuleInterface):
 
     @property
     def HaType(self) -> Str:
-        """The HA type (none/keepalived/kubevip)."""
+        """The HA type (none/kubevip)."""
         return self.implementation.ha_type
 
     @emits_properties_changed

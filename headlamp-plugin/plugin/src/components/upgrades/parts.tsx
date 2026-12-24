@@ -35,7 +35,25 @@ import {
 } from '../../model/upgrades';
 import { toneColor } from '../common/ui';
 
-export function KindChip(props: { kind?: string }) {
+/** A release with no OS image: what it does to the nodes is nothing. */
+export function ClusterPatchChip() {
+  return (
+    <Tooltip title="Cluster patch: only the cluster's components change (k4all-operator, this addon and others). The nodes keep their OS image: none is drained or rebooted.">
+      <Chip
+        size="small"
+        label="cluster patch, no reboot"
+        color="info"
+        variant="outlined"
+        sx={{ height: 20, fontSize: '0.7rem', fontWeight: 600 }}
+      />
+    </Tooltip>
+  );
+}
+
+export function KindChip(props: { kind?: string; clusterPatch?: boolean }) {
+  if (props.clusterPatch) {
+    return <ClusterPatchChip />;
+  }
   if (props.kind !== 'minor' && props.kind !== 'patch') {
     return null;
   }
@@ -128,6 +146,7 @@ export function HopTrail(props: { from?: string; path: Hop[]; now?: number }) {
     key: string;
     label: string;
     kind?: string;
+    clusterPatch?: boolean;
     took?: string;
     state: 'done' | 'active' | 'pending' | 'start';
     tone: Tone;
@@ -145,6 +164,7 @@ export function HopTrail(props: { from?: string; path: Hop[]; now?: number }) {
       key: hop.release,
       label: hop.release,
       kind: hop.kind,
+      clusterPatch: hop.clusterPatch,
       state: hop.phase === 'Done' ? 'done' : hop.phase === 'InProgress' ? 'active' : 'pending',
       tone: HOP_TONE[hop.phase] ?? 'neutral',
     });
@@ -157,7 +177,7 @@ export function HopTrail(props: { from?: string; path: Hop[]; now?: number }) {
             <Stack
               alignItems="center"
               spacing={0.5}
-              sx={{ width: 96, flexShrink: 0 }}
+              sx={{ width: s.clusterPatch ? 160 : 96, flexShrink: 0 }}
               role="listitem"
             >
               <Dot tone={s.tone} state={s.state} />
@@ -172,7 +192,7 @@ export function HopTrail(props: { from?: string; path: Hop[]; now?: number }) {
                   start
                 </Typography>
               ) : (
-                <KindChip kind={s.kind} />
+                <KindChip kind={s.kind} clusterPatch={s.clusterPatch} />
               )}
               {s.took && (
                 <Typography variant="caption" color="text.secondary" sx={{ textAlign: 'center' }}>
@@ -234,15 +254,23 @@ export function PlanTimeline(props: { hops: PlannedHop[]; nodes: number }) {
               <Typography sx={{ fontWeight: 600, fontFamily: 'monospace' }}>
                 {hop.from} → {hop.release.version}
               </Typography>
-              <KindChip kind={hop.kind} />
+              <KindChip kind={hop.kind} clusterPatch={hop.clusterPatch} />
               <Typography variant="caption" color="text.secondary">
-                {props.nodes === 1 ? 'one reboot' : `${props.nodes} reboots, one node at a time`}
+                {hop.clusterPatch
+                  ? 'no node drains or reboots'
+                  : props.nodes === 1
+                  ? 'one reboot'
+                  : `${props.nodes} reboots, one node at a time`}
               </Typography>
             </Stack>
             <Box sx={{ mt: 0.75 }}>
               <HopChanges
                 changes={hop.changes}
-                empty="Same Kubernetes and Fedora: tools, fixes and cluster components."
+                empty={
+                  hop.clusterPatch
+                    ? 'Only cluster components: the nodes keep their OS image.'
+                    : 'Same Kubernetes and Fedora: tools, fixes and cluster components.'
+                }
               />
             </Box>
             {hop.release.notes && (

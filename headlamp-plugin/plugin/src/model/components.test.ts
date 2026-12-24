@@ -248,7 +248,9 @@ describe('kube-vip, Unmanaged by the release', () => {
 
   it('is not used with keepalived either', () => {
     const row = kubeVip(setIn(calico(), ['cluster', 'ha', 'type'], 'keepalived'));
-    expect(row.activation.reason).toBe('Not used: control plane HA is keepalived.');
+    expect(row.activation.reason).toBe(
+      'Not used: control plane HA is keepalived, which is not supported from k4all v2.8.0.'
+    );
     expect(needsAttention(row)).toBe(false);
   });
 
