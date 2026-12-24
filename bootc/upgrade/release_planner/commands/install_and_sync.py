@@ -8,13 +8,12 @@ its image release is installed, and then the cluster patch synced.
 
 --graph is the release's own upgrade-graph.json. --releases is what GitHub's
 API gives for repos/OWNER/REPO/releases. Exit 1, and nothing printed, when the
-graph does not have the release, or has it or its image release blocked, or
-when what to install is not published or has no ISO.
+graph does not have the release, or has it or its image release blocked, when
+what to install is not published or has no ISO, or when a file cannot be read.
 """
 
-import json
-
 from release_planner import cluster_patches, error, versions
+from release_planner.facts import read_file, unreadable
 
 HELP = "print the release to install for a published one, and the cluster patch to sync"
 
@@ -61,10 +60,12 @@ def check_isos(release, published):
 
 def run(args):
     try:
-        with open(args.graph, encoding="utf-8") as fh:
-            install, sync = choose(args.release, json.load(fh))
-        with open(args.releases, encoding="utf-8") as fh:
-            check_isos(install, json.load(fh))
+        install, sync = choose(args.release, cluster_patches.load(args.graph, published=True))
+        published = read_file(args.releases, list)
+        try:
+            check_isos(install, published)
+        except (KeyError, TypeError, AttributeError):
+            raise unreadable(args.releases, "not the releases of GitHub's API") from None
     except ValueError as exc:
         error(str(exc))
         return 1

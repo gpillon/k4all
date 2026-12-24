@@ -308,6 +308,24 @@ def test_a_fragment_inside_that_was_deleted_later_is_red(main):
     assert "#295" in reason and carried(290) in reason and "deleted" in reason
 
 
+@pytest.mark.parametrize("paths", [[MANIFEST], [HOST]])
+def test_a_deleted_fragment_inside_a_node_pull_request_is_red(main, paths):
+    # it may have said `class: minor`, and a minor may not go out as a node patch
+    repo = main([change(295, *paths, carried(290), carried(295)),
+                 change(299, HOST, carried(290), carried(295), carried(299)),
+                 change(300, carried(295))],
+                {295: fragment("node"), 299: fragment("node")})
+    [reason] = repo.classify("node")["red"]
+    assert "#295" in reason and carried(290) in reason and "deleted" in reason
+
+
+def test_a_deleted_fragment_inside_a_minor_one_changes_nothing(main):
+    repo = main([change(295, HOST, carried(290), carried(295)), change(300, carried(290))],
+                {295: fragment("minor")})
+    node = repo.classify("node")
+    assert node["red"] == [] and node["class"] == "minor"
+
+
 def test_a_fragment_of_a_listed_change_speaks_for_that_change_only(main):
     # #295 corrected the fragment of #290, which came to main by itself
     repo = main([change(290, MANIFEST), change(295, MANIFEST, carried(290), carried(295))],
@@ -336,6 +354,71 @@ def test_a_reverted_change_stops_waiting_once_its_fragment_is_corrected(main):
                 {290: fragment("cluster"), 296: fragment("cluster")})
     cluster = repo.classify("cluster")
     assert cluster["mayCut"] is True and cluster["included"] == [290, 296]
+
+
+@pytest.mark.parametrize("outer, inner, highest", [
+    ("node", ["minor"], "minor"),
+    ("node", ["cluster", "minor", "node"], "minor"),
+    ("minor", ["node"], "minor"),
+    ("node", ["cluster"], "node"),
+    ("node", ["node"], "node"),
+])
+@pytest.mark.parametrize("paths", [[MANIFEST], [MANIFEST, HOST], [HOST]])
+def test_the_latest_class_among_a_pull_request_and_those_inside_wins(
+        main, outer, inner, highest, paths):
+    numbers = range(290, 290 + len(inner))
+    repo = main([change(299, *paths, *map(carried, numbers), carried(299))],
+                {299: fragment(outer), **dict(zip(numbers, map(fragment, inner)))})
+    node = repo.classify("node")
+    assert (node["class"], node["included"], node["red"]) == (highest, [299], [])
+    [section] = json.loads((repo.facts / "verdict.json").read_text())["sections"]
+    assert "class `%s`" % highest in section["lines"][0]
+    minor = "Node track: this is a minor release and no node patch"
+    assert any(minor in line for line in section["lines"]) == (highest == "minor")
+    assert (minor in repo.watch().stdout) == (highest == "minor")
+
+    cluster = repo.classify("cluster")
+    assert cluster["red"] == [] and cluster["later"] == [299]
+    assert [(held["pullRequest"], held["class"]) for held in cluster["waitsFor"]] == (
+        [(299, highest)] if MANIFEST in paths else [])
+    for held in cluster["waitsFor"]:
+        assert "ships with the next %s" % {"node": "node patch"}.get(highest, highest) \
+            in held["reason"]
+        # whoever opens the fragment of #299 reads another class there
+        [source] = [n for n, one in zip(numbers, inner) if one == highest != outer] or [None]
+        assert ("#%s" % source in held["reason"]) == (source is not None)
+
+
+def test_a_cluster_pull_request_with_a_later_one_inside_names_the_later_class(main):
+    repo = main([change(295, MANIFEST, carried(290), carried(295))],
+                {290: fragment("minor"), 295: fragment("cluster")})
+    cluster = repo.classify("cluster")      # red wins: the fragment of #295 is wrong
+    assert len(cluster["red"]) == 1 and cluster["later"] == [295]
+    assert [held["class"] for held in cluster["waitsFor"]] == ["minor"]
+
+
+@pytest.mark.parametrize("outer", ["cluster", "node", "minor"])
+@pytest.mark.parametrize("text, why", [
+    ("class: patch\n", "must have the keys"),
+    # no pull request can be both: a cluster patch ships no upgrade tool
+    (fragment("cluster", True), "contradicts itself"),
+])
+def test_a_wrong_fragment_inside_is_red_whatever_the_outer_one_says(main, outer, text, why):
+    repo = main([change(295, MANIFEST, carried(290), carried(295))],
+                {290: text, 295: fragment(outer)})
+    for track in ("cluster", "node"):
+        doc = repo.classify(track)
+        [reason] = doc["red"]
+        assert "#295" in reason and carried(290) in reason and why in reason
+        assert doc["included"] == []
+
+
+@pytest.mark.parametrize("outer", ["node", "minor"])
+def test_a_release_commit_that_deletes_fragments_keeps_its_own_class(main, outer):
+    repo = main([change(299, HOST, carried(290), carried(291), carried(299))],
+                {299: fragment(outer)})
+    node = repo.classify("node")
+    assert (node["class"], node["included"], node["red"]) == (outer, [299], [])
 
 
 # --- fragments that say the wrong thing ---------------------------------------

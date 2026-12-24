@@ -4,12 +4,11 @@ for watch-facts/manifests.sh to fetch.
 
 A blocked cluster patch is left out, because nothing reads its manifest, and
 so is an entry no node can use, which the watch reports
-(release_planner/watch_checks/manifests.py).
+(release_planner/watch_checks/manifests.py). Exit 1, and nothing printed, when
+the file is not a graph.
 """
 
-import json
-
-from release_planner import cluster_patches
+from release_planner import cluster_patches, error
 
 HELP = "print the URLs of the release manifests in an upgrade graph"
 
@@ -19,8 +18,12 @@ def add_arguments(parser):
 
 
 def run(args):
-    with open(args.graph, encoding="utf-8") as fh:
-        patches, _ = cluster_patches.read(json.load(fh), published=True)
+    try:
+        graph = cluster_patches.load(args.graph, published=True)
+    except ValueError as exc:
+        error(str(exc))
+        return 1
+    patches, _ = cluster_patches.read(graph, published=True)
     for patch in patches:
         if not patch.blocked:
             print(patch.manifest)

@@ -10,13 +10,14 @@ that is not a tag yet but has its entry in releases.yaml, in `releases` or in
 
 --releases is what `gh release list --json tagName,isDraft,isPrerelease`
 prints. The tags come on stdin, one per line, as `git tag -l` prints them.
-Exit 1, and nothing printed, for a candidate that cannot be tested.
+Exit 1, and nothing printed, for a candidate that cannot be tested, or when a
+file cannot be read.
 """
 
-import json
 import sys
 
 from release_planner import cluster_patches, error, versions
+from release_planner.facts import read_file, unreadable
 
 HELP = "print from which release manifest to which the kind e2e goes"
 
@@ -52,16 +53,17 @@ def select(releases, listed, tags, candidate=None):
 
 
 def run(args):
-    import yaml
     try:
-        with open(args.releases, encoding="utf-8") as fh:
-            releases = json.load(fh)
-        with open(args.graph, encoding="utf-8") as fh:
-            graph = yaml.safe_load(fh)
+        releases = read_file(args.releases, list)
+        graph = cluster_patches.load(args.graph)
         listed = {release["version"]: True for release in graph["releases"]}
         listed.update({patch.version: not patch.blocked
                        for patch in cluster_patches.read(graph)[0]})
-        chosen = select(releases, listed, set(sys.stdin.read().split()), args.candidate)
+        tags = set(sys.stdin.read().split())
+        try:
+            chosen = select(releases, listed, tags, args.candidate)
+        except (KeyError, TypeError, AttributeError):
+            raise unreadable(args.releases, "not the output of `gh release list`") from None
     except ValueError as exc:
         error(str(exc))
         return 1
