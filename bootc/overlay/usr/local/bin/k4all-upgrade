@@ -546,8 +546,10 @@ class ClusterPatch:
 
     def __init__(self, data):
         if not isinstance(data, dict):
-            raise ValueError("a cluster patch must be an object, got %r"
-                             % (data,))
+            shown = repr(data)
+            raise ValueError("a cluster patch must be an object, got %s"
+                             % (shown if len(shown) <= 60
+                                else shown[:57] + "..."))
         missing = [f for f in self.FIELDS if data.get(f) in (None, "")]
         if missing:
             raise ValueError("cluster patch %s is missing %s"
@@ -565,6 +567,21 @@ class ClusterPatch:
         self.notes = data.get("notes", "")
         self.key = parse_version(self.version)
         self.image_release_key = parse_version(self.image_release)
+        # Set by load_cluster_patches, which knows the releases.
+        self.image_blocked = False
+
+    def withdrawn(self):
+        """Why no cluster takes this cluster patch; None when one may. It
+        is blocked, or the release it is built on is: a blocked release
+        blocks its cluster patches (k4all#300, section 1). build-graph.py
+        publishes no graph where only the second holds, but a node may read
+        a graph that build-graph.py did not write."""
+        if self.blocked:
+            return "cluster patch %s is blocked" % self.version
+        if self.image_blocked:
+            return ("cluster patch %s is blocked with its image release %s"
+                    % (self.version, self.image_release))
+        return None
 
     def to_dict(self):
         out = {"version": self.version, "imageRelease": self.image_release}
@@ -600,7 +617,7 @@ def load_cluster_patches(data, releases, warn=None, need_manifest=True):
         warn("the upgrade graph's clusterPatches is not a list: no cluster "
              "patch is read")
         return []
-    node_releases = {rel.key for rel in releases}
+    node_releases = {rel.key: rel for rel in releases}
     patches, seen = [], set()
     for entry in entries:
         try:
@@ -626,6 +643,8 @@ def load_cluster_patches(data, releases, warn=None, need_manifest=True):
         if why:
             warn("cluster patch %s: %s: dropped" % (patch.version, why))
             continue
+        patch.image_blocked = bool(
+            node_releases[patch.image_release_key].blocked)
         seen.add(patch.key)
         patches.append(patch)
     return sorted(patches, key=lambda p: p.key)
@@ -694,11 +713,16 @@ def next_cluster_patch(patches, image_release, cluster_release):
 
     The ones in between are skipped: each carries the whole manifest. A
     blocked one is skipped and the next that is not blocked takes over; a
-    cluster that already runs a blocked one stays on it."""
+    cluster that already runs a blocked one stays on it. None too when one
+    of the two releases is not a version (`latest`, the stamp of an image
+    that CI did not build): nobody can tell what is newer than that."""
+    if not is_version(str(image_release or "")) \
+            or not is_version(str(cluster_release or "")):
+        return None
     image_key = parse_version(image_release)
     cluster_key = parse_version(cluster_release)
     usable = [p for p in patches
-              if not p.blocked and p.image_release_key == image_key
+              if not p.withdrawn() and p.image_release_key == image_key
               and p.key > cluster_key]
     return max(usable, key=lambda p: p.key) if usable else None
 
@@ -2798,7 +2822,7 @@ def choose_cluster_patch(graph, node_release, cluster_release):
         return None, None
     image_key = parse_version(node_release)
     mine = [p for p in patches
-            if not p.blocked and p.image_release_key == image_key]
+            if not p.withdrawn() and p.image_release_key == image_key]
     if not mine:
         return None, None
     if not graph_lists(graph, cluster_release):
@@ -2947,6 +2971,28 @@ def new_cluster_sync(patch, cluster_release, mode, now):
             "from": cluster_release or None, "mode": mode,
             "phase": CLUSTER_SYNC_PREFLIGHT, "applied": False, "waiting": None,
             "hold": None, "at": now}
+
+
+def manifest_url_problem(url, graph_url):
+    """Why the manifest of a cluster patch is not fetched from ``url``;
+    None when it is. The URL comes from the graph, whose sha256 binds what
+    it serves, so only the scheme is asked: https. Plain http passes only
+    when the graph itself is read over plain http (``graph_url``, from
+    /etc/k4all-upgrade.yaml): whoever set that chose it for the document
+    that names the sha256, so the manifest loses nothing by it. Nothing
+    else is opened: not a file of this node, not ftp. The host is not
+    compared: a cluster without internet serves its own copies
+    (docs/upgrades.md)."""
+    url = str(url)
+    scheme = url.split(":", 1)[0].lower() if "://" in url else ""
+    if scheme == "https":
+        return None
+    if scheme == "http":
+        if str(graph_url or "").lower().startswith("http://"):
+            return None
+        return ("its URL %s is plain http and graphUrl is not: https only"
+                % url)
+    return "its URL %s is not an https URL" % url
 
 
 def cluster_patch_manifest_problem(doc, version, kube_vip):
@@ -5537,6 +5583,9 @@ class Upgrader:
         if not patch.manifest or not patch.manifest_sha256:
             raise NotYet("the upgrade graph has no manifest for cluster patch "
                          "%s" % patch.version)
+        problem = manifest_url_problem(patch.manifest, self.cfg.get("graphUrl"))
+        if problem:
+            raise NotYet("%s is not fetched: %s" % (what, problem))
         try:
             data = host.fetch(patch.manifest, CLUSTER_PATCH_FETCH_TIMEOUT)
         except Exception as exc:  # pylint: disable=broad-except
@@ -5721,7 +5770,7 @@ class Upgrader:
                      "nothing changed" % sync["release"])
             return state, "hold" if sync.get("hold") else "waiting"
         patch = find_cluster_patch(graph, sync["release"])
-        if patch is None or patch.blocked:
+        if patch is None or patch.withdrawn():
             reason = "the upgrade graph %s" % (
                 "blocks it now" if patch else "no longer lists it")
             host.log("cluster patch %s is not synced: %s"
@@ -6598,7 +6647,11 @@ def _graph_of(host, data, published):
     releases = load_graph(data)
 
     def warn(message):
-        host.log("WARNING: upgrade graph: %s" % message)
+        # a command reads the graph more than once: one line for each
+        told = host.__dict__.setdefault("_graph_warnings", set())
+        if message not in told:
+            told.add(message)
+            host.log("WARNING: upgrade graph: %s" % message)
     try:
         patches = load_cluster_patches(data, releases, warn=warn,
                                        need_manifest=published)
@@ -6857,8 +6910,8 @@ def _plan(host, cfg, args, upgrader):
     patch = find_cluster_patch(releases, args.to)
     if patch is None:
         return current, plan_path(releases, current, args.to), releases, None
-    if patch.blocked:
-        raise UpgradeError("cluster patch %s is blocked" % patch.version)
+    if patch.withdrawn():
+        raise UpgradeError(patch.withdrawn())
     path = [] if same_target(current, patch.image_release) \
         else plan_path(releases, current, patch.image_release)
     return current, path, releases, patch
@@ -7095,7 +7148,7 @@ def auto_cluster_patch(host, upgrader, state, current, graph):
     held = cluster_sync_held(state)
     if held and not held.get("applied"):
         listed = find_cluster_patch(graph, held["release"])
-        if listed is None or listed.blocked:
+        if listed is None or listed.withdrawn():
             # It never needs a person on every cluster.
             upgrader.drop_cluster_sync(
                 state, "dropped", "the upgrade graph %s"
@@ -7362,8 +7415,8 @@ def agent_cluster_target(upgrader, graph, current, target):
         return "wait", why
     if is_version(cluster) and parse_version(cluster) >= patch.key:
         return "done", patch.version
-    if patch.blocked:
-        raise UpgradeError("cluster patch %s is blocked" % patch.version)
+    if patch.withdrawn():
+        raise UpgradeError(patch.withdrawn())
     if not same_target(current, patch.image_release):
         raise UpgradeError("cluster patch %s is for nodes on %s, this node "
                            "runs %s" % (patch.version, patch.image_release,

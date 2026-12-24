@@ -175,6 +175,44 @@ def test_a_cluster_on_a_blocked_cluster_patch_stays_and_is_offered_the_next():
     assert chosen(patches + [entry("v2.8.2")], runs="v2.8.1") == ("v2.8.2", None)
 
 
+BLOCKED_IMAGE = [GRAPH[0], dict(GRAPH[1], blocked=True)]
+
+
+def test_a_blocked_release_blocks_its_cluster_patches():
+    """k4all#300, section 1, on the node too: build-graph.py publishes no
+    such graph, but a cluster without internet reads a copy somebody keeps
+    by hand."""
+    assert chosen([entry(C)], releases=BLOCKED_IMAGE) == (None, None)
+    assert chosen([entry(C)]) == (C, None), "the same entry, on a release that is not"
+    patches = graph_of([entry(C)], BLOCKED_IMAGE).cluster_patches
+    assert ku.next_cluster_patch(patches, R, R) is None
+    assert patches[0].blocked is False and patches[0].withdrawn() == (
+        "cluster patch v2.8.1 is blocked with its image release v2.8.0")
+
+
+def test_no_command_syncs_a_cluster_patch_of_a_blocked_release(cluster):
+    host = cluster(graph=BLOCKED_IMAGE)
+    assert run_cli(host, "auto") == 0
+    assert nothing_changed(host) and sync_of(host) is None
+    rc, out = printed(host, "plan")
+    assert rc == 0 and "cluster patch" not in out
+    host.write(ku.CONFIG_FILE, "mode: manual\n")
+    assert run_cli(host, "run", "--yes", "--to", C) == 2
+    assert logged(host, "cluster patch v2.8.1 is blocked with its image "
+                        "release v2.8.0")
+    assert nothing_changed(host) and sync_of(host) is None
+
+
+@pytest.mark.parametrize("release_", ["latest", "", None, "main-1a2b3c4"])
+def test_a_release_that_is_no_version_has_no_next_cluster_patch(release_):
+    """The manifest in git is stamped `latest`, and so is an image that CI
+    did not build: nothing raises, and nothing is offered."""
+    patches = graph_of([entry(C)]).cluster_patches
+    assert ku.next_cluster_patch(patches, R, release_) is None
+    assert ku.next_cluster_patch(patches, release_, R) is None
+    assert ku.next_cluster_patch(patches, R, R).version == C
+
+
 def test_only_a_cluster_patch_of_the_release_the_nodes_run_is_chosen():
     releases = GRAPH + [NODE_PATCH]
     patches = [entry("v2.8.1"), entry("v2.8.4", image="v2.8.3")]
@@ -736,15 +774,74 @@ def test_a_file_that_is_not_the_manifest_of_the_cluster_patch_is_not_applied(
                            "applied" % why)
 
 
-def test_the_manifest_may_come_from_a_plain_http_url_on_another_host(cluster):
-    """The sha256 of the graph binds it (a VM test serves it from its runner)."""
-    host = cluster(patches=())
+HTTP_MANIFEST = "http://10.0.2.2:8000/k4all-release.yaml"
+HTTP_GRAPH = "http://10.0.2.2:8000/upgrade-graph.json"
+
+
+def served_over_http(host, graph_url=None):
+    """The graph names a manifest on plain http; with ``graph_url`` the node
+    reads the graph there too."""
     item = patch(host, serve=False)
-    item["manifest"] = "http://10.0.2.2:8000/k4all-release.yaml"
-    host.urls[item["manifest"]] = yaml.safe_dump(patch_manifest(C)).encode()
+    item["manifest"] = HTTP_MANIFEST
+    host.urls[HTTP_MANIFEST] = yaml.safe_dump(patch_manifest(C)).encode()
     publish_graph(host, GRAPH, [item])
+    if graph_url:
+        host.urls[graph_url] = host.urls.pop(ku.DEFAULT_CONFIG["graphUrl"])
+        host.write(ku.CONFIG_FILE, "mode: auto\ngraphUrl: %s\n" % graph_url)
+
+
+def test_the_manifest_is_fetched_over_https_only(cluster):
+    host = cluster(patches=())
+    served_over_http(host)
+    fetched = []
+    fetch = host.fetch
+    host.fetch = lambda url, timeout=20: fetched.append(url) or fetch(url, timeout)
+    assert waits(host) == (
+        "the manifest of cluster patch v2.8.1 is not fetched: its URL %s is "
+        "plain http and graphUrl is not: https only" % HTTP_MANIFEST)
+    assert HTTP_MANIFEST not in fetched
+    assert not host.exists(ku.CLUSTER_PATCH_MANIFEST)
+
+
+def test_plain_http_passes_where_the_graph_itself_is_read_over_plain_http(cluster):
+    """A VM test, or a cluster without internet whose admin set graphUrl so
+    in /etc/k4all-upgrade.yaml. The sha256 of the graph still binds it."""
+    host = cluster(patches=())
+    served_over_http(host, HTTP_GRAPH)
     assert run_cli(host, "auto") == 0
     assert cluster_release(host) == C
+
+
+@pytest.mark.parametrize("graph_url", [None, HTTP_GRAPH])
+@pytest.mark.parametrize("url", [
+    "file:///etc/kubernetes/admin.conf", "ftp://10.0.2.2/k4all-release.yaml",
+    "/etc/k4all-release.yaml", "{'url': 'https://releases.example/x'}",
+    "HTTPS-is-not-a-scheme-here",
+])
+def test_nothing_but_a_web_url_is_opened(cluster, url, graph_url):
+    host = cluster(patches=())
+    served_over_http(host, graph_url)
+    doc = json.loads(host.urls[graph_url or ku.DEFAULT_CONFIG["graphUrl"]])
+    doc["clusterPatches"][0]["manifest"] = url
+    host.urls[graph_url or ku.DEFAULT_CONFIG["graphUrl"]] = json.dumps(doc).encode()
+    host.urls[url] = host.urls[HTTP_MANIFEST]
+    assert waits(host) == ("the manifest of cluster patch v2.8.1 is not "
+                           "fetched: its URL %s is not an https URL" % url)
+    assert not host.exists(ku.CLUSTER_PATCH_MANIFEST)
+
+
+def test_a_broken_entry_is_named_once_and_in_short(make_host):
+    """A command reads the graph more than once."""
+    host = make_host(version=R, kubernetes="1.36.8")
+    write_graph(host, GRAPH)
+    publish_graph(host, GRAPH, ["x" * 5000, {"version": "v2.8.2"}])
+    cfg = ku.load_config(host)
+    for _ in range(3):
+        assert ku.load_best_graph(host, cfg).cluster_patches == []
+    warnings = [m for m in host.logs if m.startswith("WARNING: upgrade graph: ")]
+    assert len(warnings) == 2, warnings
+    assert max(len(m) for m in warnings) < 160
+    assert warnings[0].endswith("xxx...: dropped")
 
 
 # --- the guard: no sync moves the cluster's release back ------------------------------

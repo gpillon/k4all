@@ -175,6 +175,13 @@ def test_a_blocked_cluster_patch_is_rejected(managed):
     assert rejected(host) == "upgrade-target v2.8.1: cluster patch v2.8.1 is blocked"
 
 
+def test_a_cluster_patch_of_a_blocked_release_is_rejected(managed):
+    """A blocked release blocks its cluster patches (k4all#300, section 1)."""
+    host = managed(graph=[GRAPH[0], dict(GRAPH[1], blocked=True)])
+    assert rejected(host) == ("upgrade-target v2.8.1: cluster patch v2.8.1 is "
+                              "blocked with its image release v2.8.0")
+
+
 def test_a_cluster_patch_of_another_image_release_is_rejected(managed):
     host = managed(patches=(), graph=GRAPH + [NODE_PATCH], target="v2.8.4")
     publish_graph(host, GRAPH + [NODE_PATCH], [patch(host, "v2.8.4", "v2.8.3")])
