@@ -27,24 +27,4 @@
 # every pull request. An entry counts only when the pull request's change
 # fragment says "class: minor". It stays here until the release commit of its
 # minor, which removes it: see CONTRIBUTING.md.
-acceptances:
-  - component: cdi
-    version: v1.67.0
-    release: v2.8.0
-    crdChanges:
-      - 'cdis.cdi.kubevirt.io v1alpha1 .spec.config.dataVolumeTTLSeconds: the field is removed'
-      - 'cdis.cdi.kubevirt.io v1beta1 .spec.config.dataVolumeTTLSeconds: the field is removed'
-    reason: >-
-      the field set when a finished DataVolume is garbage collected. CDI's own
-      description of it says "Deprecated: Removed in v1.62", and k4all never sets it
-    decidedBy: "#305"
-  - component: k4all-operator
-    version: v0.8.0
-    release: v2.8.0
-    crdChanges:
-      - 'clusterconfigs.k4all.magesgate.com v1alpha1 .spec.cluster.ha.type: the enum value "keepalived" is removed'
-    reason: >-
-      keepalived is removed in v2.8.0 (ADR-0017). v2.7.8, the only release a
-      cluster can come from (`minFrom`), starts no hop into v2.8.0 while a node
-      has keepalived, so no cluster that reaches v2.8.0 carries the value
-    decidedBy: "the maintainer, 2026-12-23 (ADR-0017)"
+acceptances: []
