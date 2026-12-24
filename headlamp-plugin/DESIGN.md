@@ -293,7 +293,7 @@ Every row carries an apply badge: **Live** (the operator applies it),
   operator v0.8.0; an older one copies the spec there, so the type is shown
   as before). The condition `CNISwitch` (False, `Refused`) shows its message
   and "Put the type back to ...", which changes the draft; the review calls
-  that change harmless. With `status.cniSwitch` in the cluster, the switch
+  that change harmless. The message of an older generation is not shown. With `status.cniSwitch` in the cluster, the switch
   (4.1). Then, on clusters that run Cilium, switches for
   L2 announcements, Hubble, Gateway API and a chip input for devices, with
   suggestions from the interfaces the nodes report (NodeConfig status).
@@ -1160,6 +1160,9 @@ node is cleaned and rebooted, every pod gets a new address. So the plugin
 offers it only where the operator writes its view, `status.cniSwitch`
 (`src/model/cni.ts`):
 
+- `Idle` (or no phase): no switch is asked for. The operator always writes
+  this, so the first switch can be asked for. The type is a select, and
+  there is no panel.
 - `Refused`, `WaitingForApproval`, `Done`: the type is a select. A change
   asks for a report and stops nothing. The panel lists the findings: what
   blocks, what is disrupted, and what is good to know.
@@ -1518,7 +1521,7 @@ tagged, if possible).
 | **O-4** | CRD (kubebuilder markers) | `format: ipv4/ipv6` (or CEL) on dedicated IPs; CEL `self == oldSelf` with a message on install-time fields (networks, API endpoint, `ha.*`), not on fields a migration rewrites | the plugin already treats them as read-only; server messages would show up in the dry run |
 | **O-5** | operator status | Set `status.features.ovsBridgeReady` (declared, never written); per-component `observedGeneration` or a ReleaseManifest `status.observedGeneration` | Overview could show a sync in progress |
 | **O-6** | operator `cilium_hook.go` | Enable Cilium's ingress controller when `ingress.cilium.dedicatedIP` is set; today the IP only reaches the MetalLB pool | the field is labelled "added to the MetalLB address pool" |
-| **O-7** | operator v0.8.0 | The cold CNI switch on `networking.cni.type`, with `status.cniSwitch`. Nothing says that an operator has the switch before the first request: the plugin sees it only once the view is there | the refusal is shown; the switch's controls wait for `status.cniSwitch` (4.1) |
+| **O-7** | operator v0.8.0 | The cold CNI switch on `networking.cni.type`, with `status.cniSwitch`. An operator that has the switch always writes the view, with the phase `Idle` when no switch is asked for; one that only refuses the change writes none | the refusal is shown; the switch's controls wait for `status.cniSwitch` (4.1) |
 | **O-8** | operator v0.6.0 (RookHook) | The seeded `ceph-rbd` StorageProfile lists RWX Block only. KubeVirt 1.9 creates VM state (EFI/TPM) volumes in Filesystem mode and, without a Filesystem entry, asks for RWX Filesystem, which RBD cannot provide: `vmStateStorageClass: ceph-rbd` would leave such VMs Pending. A Filesystem ReadWriteOnce entry in the seeded profile fixes it (KubeVirt then copies the state on migration) | the VM state row warns |
 | **O-10** | operator (ClusterUpgrade API) | A machine-readable reason for a node whose drain is blocked before the cordon (`nodes[].reason`, e.g. `DrainBlocked`, with the kind: budget or pods without a controller). Today the node stays Pending with only `drain.BlockedMessage` as its message; the enum change is an API change | the plugin reads the shared drain's phrases (4.3) |
 | ~~O-9~~ | operator v0.6.0 | Activation rules of v0.6.0 (`engine.FeatureEnabled`, `shouldInstall`), mirrored in `components.ts`: gate `rook` = `features.rook.enabled`; gate `snapshots` (snapshot-controller) = virt or Rook; gate `virtMetadata` (k4all-metadata) = virt and `features.virt.metadata.enabled`; `hangar-node-agent` left out by name when `features.virt.hangar.nodeAgent` is `false`. **Done** (operator feat/270-remainders, feat/270-metadata) | the Components page and the feature cards show these states |
@@ -1851,7 +1854,6 @@ panel below the app bar, and a one-node test result.
 
 - An app-bar indicator while an upgrade runs (needs a cheap watch).
 - Overrides editor with Monaco and the chart's values schema for completion.
-- A way to ask for the first CNI switch from Settings (O-7).
 - Network page: watches instead of polls if the lists grow; a rebase on
   conflict; a diagram of the switches from LLDP across nodes; creating a
   ClusterNetwork straight from a successful probe.

@@ -57,9 +57,17 @@ export function activeCNILabel(active: string): string {
   }
 }
 
+/** A condition of an older generation may be about another edit: it counts for nothing. */
 function refusedCondition(cc: ClusterConfigObject | null | undefined, type: string) {
+  const generation = cc?.metadata.generation;
   return cc?.status?.conditions?.find(
-    (c: Condition) => c.type === type && c.status === 'False' && c.reason === REASON_REFUSED
+    (c: Condition) =>
+      c.type === type &&
+      c.status === 'False' &&
+      c.reason === REASON_REFUSED &&
+      (generation === undefined ||
+        c.observedGeneration === undefined ||
+        c.observedGeneration >= generation)
   );
 }
 
@@ -71,8 +79,7 @@ export interface Refusal<T> {
 
 /**
  * The change of the CNI that the operator refuses; null when there is none,
- * or when the type is already what runs again and the operator has not
- * looked yet.
+ * or when the type is what runs.
  */
 export function cniRefusal(cc: ClusterConfigObject | null | undefined): Refusal<string> | null {
   const c = refusedCondition(cc, CONDITION_CNI_SWITCH);
@@ -89,23 +96,13 @@ export function cniRefusal(cc: ClusterConfigObject | null | undefined): Refusal<
 
 /**
  * The edit of features.ovsBridge.enabled that the operator refuses. The
- * field has two values, so the one that is refused gives the other; the
- * condition of an older generation may be about another edit, and counts for
- * nothing.
+ * field has two values, so the one that is refused gives the other.
  */
 export function mainBridgeRefusal(
   cc: ClusterConfigObject | null | undefined
 ): Refusal<boolean> | null {
   const c = refusedCondition(cc, CONDITION_MAIN_BRIDGE);
   if (!c) {
-    return null;
-  }
-  const generation = cc?.metadata.generation;
-  if (
-    generation !== undefined &&
-    c.observedGeneration !== undefined &&
-    c.observedGeneration < generation
-  ) {
     return null;
   }
   return {
@@ -128,11 +125,19 @@ export function cniChangeContext(
 
 // ---------------------------------------------------------------- The switch
 
-export type SwitchStage = 'refused' | 'approval' | 'work' | 'done';
+export type SwitchStage = 'idle' | 'refused' | 'approval' | 'work' | 'done';
 
-/** A phase this addon does not know counts as in work: nothing is offered. */
+/**
+ * An operator that has the switch always writes the view, with the phase
+ * Idle while no switch is asked for. A phase this addon does not know counts
+ * as in work: nothing is offered.
+ */
 export function switchStage(phase: string | undefined): SwitchStage {
   switch (phase) {
+    case undefined:
+    case '':
+    case 'Idle':
+      return 'idle';
     case 'Refused':
       return 'refused';
     case 'WaitingForApproval':

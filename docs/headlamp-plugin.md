@@ -712,8 +712,9 @@ An operator that can switch the CNI says so in the ClusterConfig
 (`status.cniSwitch`). Only then the page has a control for it. A switch
 stops the whole cluster: every node is cleaned and rebooted, every pod gets
 a new address, and NetworkPolicy, Ingress and this console do not work until
-it is done. Virtual machines must be off. Nothing stops before you read the
-report and approve it.
+it is done. Virtual machines that still run shut down with their node: better shut
+them down yourself first. Nothing stops before you read the report and
+approve it.
 
 The bridge on the nodes' main interface is on the **Network** page.
 `features.ovsBridge.enabled` only says what the installation starts with. A

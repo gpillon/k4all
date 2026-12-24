@@ -19,6 +19,7 @@ import {
   CNI_TYPES,
   cniRefusal,
   effectiveCNI,
+  switchStage,
 } from '../../model/cni';
 import { dedicatedIPs } from '../../model/components';
 import { FieldId, FIELDS } from '../../model/fields';
@@ -95,7 +96,11 @@ function CniPanel(props: SectionProps) {
                   ) : undefined
                 }
               >
-                <AlertTitle>The change of the CNI is refused</AlertTitle>
+                <AlertTitle>
+                  {active === 'mixed'
+                    ? 'The cluster has parts of two CNIs'
+                    : 'The change of the CNI is refused'}
+                </AlertTitle>
                 {refusal.message}
               </Alert>
             )
@@ -128,7 +133,7 @@ function CniPanel(props: SectionProps) {
           />
         )}
       </Panel>
-      {cc && view && (
+      {cc && view && switchStage(view.phase) !== 'idle' && (
         <CniSwitchPanel
           cc={cc}
           view={view}

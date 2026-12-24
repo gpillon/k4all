@@ -146,11 +146,21 @@ describe('a refused change of the CNI', () => {
       <NetworkingSection {...props(refuse(cluster('calico', 'mixed'), 'CNISwitch', 'two CNIs'))} />
     );
     expect(screen.getByText('two CNIs')).toBeTruthy();
+    // nobody asked for a change
+    expect(screen.getByText('The cluster has parts of two CNIs')).toBeTruthy();
+    expect(screen.queryByText('The change of the CNI is refused')).toBeNull();
     expect(screen.queryByRole('button', { name: /Put the type back/ })).toBeNull();
   });
 
   it('is over once the spec is what runs, also before the operator looks again', () => {
     expect(cniRefusal(refuse(cluster('calico', 'calico'), 'CNISwitch', REFUSED))).toBeNull();
+  });
+
+  it('does not show the message of an edit before this one', () => {
+    const cc = refuse(cluster('cilium', 'calico'), 'CNISwitch', REFUSED);
+    expect(cniRefusal(cc)).toEqual({ message: REFUSED, putBack: 'calico' });
+    cc.metadata.generation = 8;
+    expect(cniRefusal(cc)).toBeNull();
   });
 
   it('does not offer the button to a user who may not change the settings', () => {
@@ -223,6 +233,18 @@ describe('the CNI switch', () => {
     expect(screen.getByText(/nothing stops until you approve that/)).toBeTruthy();
   });
 
+  it('can be asked for the first time, with no panel while none is', () => {
+    for (const phase of ['Idle', '', undefined]) {
+      const p = props(cluster('calico', 'calico', { phase }));
+      const { unmount } = render(<NetworkingSection {...p} />);
+      expect(screen.getByRole('combobox', { name: 'CNI' })).toBeTruthy();
+      expect(screen.queryByText(/^CNI switch:/)).toBeNull();
+      expect(screen.queryByText(/This console stops/)).toBeNull();
+      expect(cniChangeContext(p.cc, V080).cniSwitch).toBe(true);
+      unmount();
+    }
+  });
+
   it('shows what blocks it, with no way to approve', () => {
     const view = waiting({
       phase: 'Refused',
@@ -254,7 +276,7 @@ describe('the CNI switch', () => {
       /Every pod stops and gets a new address/,
       /Every node is cleaned and rebooted/,
       /NetworkPolicy and Ingress do not work/,
-      /Virtual machines must be off/,
+      /Virtual machines that still run shut down with their node/,
       /web-1/,
       /web-2/,
     ]) {

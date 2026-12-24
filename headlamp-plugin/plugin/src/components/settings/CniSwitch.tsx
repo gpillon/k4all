@@ -1,6 +1,6 @@
 /*
  * The cold switch of the CNI (ClusterConfig status.cniSwitch): the report,
- * the approval, the progress. Shown only when the operator writes the view.
+ * the approval, the progress. Shown only when a switch is asked for.
  */
 
 import {
@@ -114,7 +114,10 @@ function ApproveDialog(props: {
             <li>Every node is cleaned and rebooted.</li>
             <li>NetworkPolicy and Ingress do not work until the switch is done.</li>
             <li>This console stops too.</li>
-            <li>Virtual machines must be off: shut them down first.</li>
+            <li>
+              Virtual machines that still run shut down with their node. Better: shut them down
+              yourself first.
+            </li>
           </Box>
         </Alert>
         <Stack spacing={1}>
