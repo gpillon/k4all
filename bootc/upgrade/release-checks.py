@@ -4,7 +4,7 @@
 
     release-checks.py new-version VERSION < tags
     release-checks.py published VERSION < releases
-    release-checks.py graph upgrade-graph.json
+    release-checks.py graph upgrade-graph.json [--manifest VERSION=FILE]
     release-checks.py latest VERSION < tags
     release-checks.py body VERSION --repository OWNER/REPO [--notes-dir DIR]
     release-checks.py cephcsi [RELEASE_MANIFEST]
@@ -26,6 +26,15 @@ graph        Fails when an entry of the upgrade graph has `digest`, or has
              v2.2.4 - v2.6.0 switches to image@digest on `digest` and then
              stops in HOLD at STAGE; build-graph.py writes indexDigest only,
              and this checks the file that is about to be uploaded.
+             It also fails on a cluster patch (`clusterPatches`, k4all#300)
+             that a node's upgrade tool would drop, that breaks a rule of
+             build-graph.py, or whose manifestSha256 is not the sha256 of
+             its manifest: the published asset at its `manifest` URL, or
+             FILE for the VERSION being built, which is not uploaded yet.
+             build-graph.py copies the sha256 of an older cluster patch
+             from the graph before, so this is where a manifest that
+             changed after it was published shows. A blocked one may have
+             no manifest, and its asset is not read.
 latest       Prints true when VERSION is a release (not a prerelease) and
              no release tag is higher, false otherwise: the make_latest of
              its GitHub release. softprops/action-gh-release otherwise
@@ -80,6 +89,7 @@ gives them (name, conclusion, html_url). Versions compare as k4all-upgrade compa
 import argparse
 import collections
 import concurrent.futures
+import hashlib
 import http.client
 import importlib.machinery
 import importlib.util
@@ -227,6 +237,56 @@ def graph_errors(doc, lookup=registry_index):
         elif manifest.get("digest") != index:
             errors.append("%s: indexDigest is %s, the registry has %s for %s"
                           % (version, index, manifest.get("digest"), ref))
+    return errors
+
+
+def cluster_patch_errors(doc, tool, files=None, read=None):
+    """What keeps the cluster patches of upgrade-graph.json ``doc`` from
+    being published. ``tool`` is k4all-upgrade (load_tool): the entries are
+    read as a node reads them. ``files`` maps a version to its manifest on
+    disk, for the release being built; any other manifest is read with
+    ``read(url)``, which returns its bytes or raises LookupError."""
+    if not isinstance(doc, dict) or doc.get("clusterPatches") is None:
+        return []           # a graph from before v2.8.0
+    files = files or {}
+    errors = []
+    try:
+        releases = tool.load_graph(doc)
+    except (ValueError, TypeError, AttributeError) as exc:
+        return ["cannot read the releases: %s" % exc]
+    patches = tool.load_cluster_patches(
+        doc, releases, need_manifest=True,
+        warn=lambda message: errors.append(
+            "%s (a node's upgrade tool does the same)" % message))
+    errors += tool.validate_cluster_patches(releases, patches)
+    listed = {patch.version for patch in patches}
+    errors += ["--manifest %s: the graph lists no such cluster patch" % version
+               for version in sorted(set(files) - listed)]
+    for patch in patches:
+        if patch.blocked:
+            continue
+        if patch.version in files:
+            where = files[patch.version]
+            try:
+                with open(where, "rb") as fh:
+                    data = fh.read()
+            except OSError as exc:
+                errors.append("cluster patch %s: cannot read %s: %s"
+                              % (patch.version, where, exc))
+                continue
+        else:
+            where = patch.manifest
+            try:
+                data = read(where)
+            except LookupError as exc:
+                errors.append("cluster patch %s: cannot read its manifest %s: "
+                              "%s" % (patch.version, where, exc))
+                continue
+        found = hashlib.sha256(data).hexdigest()
+        if found != patch.manifest_sha256:
+            errors.append("cluster patch %s: manifestSha256 is %s, %s has %s: "
+                          "every node would refuse it"
+                          % (patch.version, patch.manifest_sha256, where, found))
     return errors
 
 
@@ -843,6 +903,10 @@ class Network:
                     raise
         self._retry(answer)
 
+    def read(self, url):
+        """The bytes at ``url``, redirects followed; LookupError otherwise."""
+        return self._retry(lambda: self._read(url))
+
     def _index(self, repo):
         url = repo.rstrip("/") + "/index.yaml"
         with self._lock:        # each index once, however many versions
@@ -1006,6 +1070,10 @@ def main(argv=None, lookup=None):
     graph = sub.add_parser("graph",
                            help="check upgrade-graph.json against the registry")
     graph.add_argument("path")
+    graph.add_argument("--manifest", action="append", default=[],
+                       metavar="VERSION=FILE",
+                       help="the manifest of the cluster patch being built, "
+                            "which is not uploaded yet")
     latest = sub.add_parser("latest",
                             help="print whether VERSION is the highest release")
     latest.add_argument("version")
@@ -1062,12 +1130,22 @@ def main(argv=None, lookup=None):
             error("cannot read %s: %s" % (args.path, exc))
             return 1
         problems = graph_errors(doc)
+        if not problems:
+            tool = load_tool()
+            files = {tool.normalize_version(version): path for version, path
+                     in (item.split("=", 1) for item in args.manifest)}
+            problems = cluster_patch_errors(doc, tool, files,
+                                            (lookup or Network()).read)
         for problem in problems:
             error("%s: %s" % (args.path, problem))
         if problems:
             return 1
         print("%s: no digest, and each indexDigest is the registry's "
               "(%d releases)" % (args.path, len(doc["releases"])))
+        if doc.get("clusterPatches"):
+            print("%s: each cluster patch that is not blocked has the sha256 "
+                  "of its manifest (%d cluster patches)"
+                  % (args.path, len(doc["clusterPatches"])))
     elif args.command == "latest":
         tags = read_tags(sys.stdin.read())
         latest = is_latest(args.version, tags, load_tool().parse_version)
