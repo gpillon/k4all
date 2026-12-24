@@ -1465,10 +1465,11 @@ def test_the_vm_summary_refuses_what_is_not_a_job_list():
 def test_the_run_summary_names_the_vm_tests_and_gates_nothing():
     jobs = workflow()["jobs"]
     job = jobs["vm-summary"]
-    assert needs(job) == ["vm-test"]
+    # the VM tests of a release with an image, and the sync of a cluster patch
+    assert needs(job) == ["vm-test", "vm-sync"]
     # also after a red VM test: that is when it is read
-    assert "!cancelled()" in job["if"]
-    assert "needs.vm-test.result != 'skipped'" in job["if"]
+    assert job["if"] == ("${{ !cancelled() && (needs.vm-test.result != 'skipped' "
+                         "|| needs.vm-sync.result != 'skipped') }}")
     assert job["permissions"] == {"contents": "read", "actions": "read"}
     script = job["steps"][-1]["run"]
     assert "release-checks.py vm-summary" in script and "GITHUB_STEP_SUMMARY" in script

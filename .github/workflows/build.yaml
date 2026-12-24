@@ -445,11 +445,13 @@ jobs:
       candidate_digest: ${{ needs.push-manifest.outputs.digest }}
       iso_source: artifact
 
-  # Which VM tests passed, in the run summary. It only tells, and no job needs
-  # it: a summary that cannot be written stops no release.
+  # Which VM tests passed, in the run summary: those of a release with an
+  # image (vm-test), or the sync of a cluster patch (vm-sync, section 5). It
+  # only tells, and no job needs it: a summary that cannot be written stops
+  # no release.
   vm-summary:
-    needs: vm-test
-    if: ${{ !cancelled() && needs.vm-test.result != 'skipped' }}
+    needs: [vm-test, vm-sync]
+    if: ${{ !cancelled() && (needs.vm-test.result != 'skipped' || needs.vm-sync.result != 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
