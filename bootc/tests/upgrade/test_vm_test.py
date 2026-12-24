@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 
 import pytest
 import yaml
@@ -934,6 +935,128 @@ def test_the_sync_job_installs_the_iso_of_the_image_release():
     assert install["env"]["VM_SYNC_ASSETS"] == "${{ inputs.sync_assets }}"
     # the known failed units are those of the release the ISO installs
     assert "matrix.start" in install["env"]["INSTALLED_RELEASE"]
+
+
+# --- run_sync against a node that answers as the tool does -----------------------
+# A stand-in for the node of the sync test: what `vm ...` gives in
+# after-install.sh. K4ALL_TAKES says which tool the node has:
+#   itself   the tool takes any cluster patch by itself (k4all-upgrade as
+#            the first tool with cluster patches has it);
+#   by-name  a prerelease cluster patch is taken only with `--to` (the
+#            rehearsal of one: no cluster syncs it by itself).
+# The lines and the exit codes are the tool's (cmd_plan, cmd_run).
+FAKE_NODE = r"""
+import json, os, sys
+home, patch, mode = os.environ["FAKE_HOME"], os.environ["FAKE_PATCH"], os.environ["K4ALL_TAKES"]
+argv = " ".join(sys.argv[1:]).split()
+with open(os.path.join(home, "calls.txt"), "a") as fh:
+    fh.write(" ".join(argv) + "\n")
+state = os.path.join(home, "state.json")
+synced = os.path.exists(state)
+if argv[:2] == ["cat", "/proc/sys/kernel/random/boot_id"]:
+    print("0f0e0d0c-0b0a-0908-0706-050403020100")
+elif argv[:3] == ["sudo", "cat", "/var/lib/k4all/upgrade/state.json"]:
+    print(open(state).read() if synced else "NOSTATE")
+elif argv[:4] == ["sudo", "k4all-upgrade", "status", "--json"]:
+    print(json.dumps({"version": "v2.8.0"}))
+elif argv[:2] == ["sudo", "k4all-upgrade"] and argv[2] in ("plan", "run"):
+    to = argv[argv.index("--to") + 1] if "--to" in argv else "latest"
+    assert to in ("latest", patch), argv
+    takes = to == patch or mode == "itself" or "-" not in patch
+    if synced:
+        line = "v2.8.0 is already the latest reachable release; the cluster runs %s" % patch
+    elif takes:
+        line = "v2.8.0 -> %s  [cluster patch] manifest sync, no reboot" % patch
+    else:
+        line = "v2.8.0 is already the latest reachable release"
+    if argv[2] == "plan":
+        print(line)
+    elif takes and not synced:
+        assert "--yes" in argv
+        with open(state, "w") as fh:
+            json.dump({"phase": "IDLE", "current": "v2.8.0", "hop": None, "hold": None,
+                       "clusterSync": {"release": patch, "imageRelease": "v2.8.0",
+                                       "from": "v2.8.0", "mode": "run", "phase": "DONE",
+                                       "applied": True, "waiting": None, "hold": None}}, fh)
+else:
+    sys.exit("the stand-in does not know: %r" % (argv,))
+"""
+
+
+def shell_function(script, name):
+    """The text of the function ``name`` of a shell script."""
+    start = script.index("\n%s() {" % name) + 1
+    line_end = script.index("\n", start)
+    if script[start:line_end].rstrip().endswith("}"):       # a one-liner
+        return script[start:line_end + 1]
+    return script[start:script.index("\n}\n", start) + 3]
+
+
+def run_sync_on(tmp_path, candidate, takes, change=None):
+    """(exit code of run_sync, its output, the commands the node got)."""
+    with open(os.path.join(VM, "after-install.sh"), encoding="utf-8") as fh:
+        script = fh.read()
+    functions = "".join(shell_function(script, name) for name in (
+        "say", "failure", "status_field", "plan_with_test_graph", "sync_state", "run_sync"))
+    if change:
+        functions = change(functions)
+    home = tmp_path / "node"
+    home.mkdir()
+    (home / "node.py").write_text(FAKE_NODE)
+    harness = "\n".join([
+        "set -euo pipefail", "FAILED=0", "GRAPH_SERVED=false", "KC=kubectl",
+        "GRAPH_URL=http://10.0.2.2:8099/upgrade-graph.json", "HOP_TIMEOUT=5",
+        'vm() { python3 "$FAKE_HOME/node.py" "$@"; }',
+        "cluster() { echo '{}'; }", "graph_gets() { echo 0; }",
+        "point_at_test_graph() { :; }", functions,
+        'rc=0; run_sync || rc=$?; exit "$rc"', ""])
+    env = dict(os.environ, HERE=VM, EVIDENCE_DIR=str(tmp_path), VM_START="v2.8.0",
+               VM_CANDIDATE=candidate, FAKE_HOME=str(home), FAKE_PATCH=candidate,
+               K4ALL_TAKES=takes)
+    result = subprocess.run(["bash", "-c", harness], env=env, capture_output=True,
+                            text=True, check=False)
+    calls = [line for line in (home / "calls.txt").read_text().splitlines()
+             if " plan" in line or " run" in line]
+    return result.returncode, result.stdout + result.stderr, calls
+
+
+@pytest.mark.parametrize("takes", ["itself", "by-name"])
+def test_a_final_cluster_patch_is_found_by_the_tool_itself(tmp_path, takes):
+    # As on every cluster: the commands name nothing. Naming it here would
+    # hide a tool that no longer finds a cluster patch by itself.
+    rc, out, calls = run_sync_on(tmp_path, "v2.8.1", takes)
+    assert rc == 0, out
+    assert calls == ["sudo k4all-upgrade plan", "sudo k4all-upgrade run --yes"]
+    assert "synced v2.8.1, same boot" in out
+    assert (tmp_path / "plan-before-sync.txt").read_text() == (
+        "v2.8.0 -> v2.8.1  [cluster patch] manifest sync, no reboot\n")
+
+
+@pytest.mark.parametrize("takes", ["itself", "by-name"])
+@pytest.mark.parametrize("candidate", ["v2.8.1-rc.1", "v2.9.3-beta.2"])
+def test_a_prerelease_cluster_patch_is_asked_for_by_name(tmp_path, takes, candidate):
+    # The rehearsal of a cluster patch. No cluster takes a prerelease by
+    # itself, whichever tool the image release has.
+    rc, out, calls = run_sync_on(tmp_path, candidate, takes)
+    assert rc == 0, out
+    assert calls == ["sudo k4all-upgrade plan --to %s" % candidate,
+                     "sudo k4all-upgrade run --yes --to %s" % candidate]
+    assert "synced %s, same boot" % candidate in out
+    assert "k4all-upgrade run --yes --to %s (the sync of %s)" % (candidate, candidate) in out
+
+
+def test_without_the_name_a_rehearsal_finds_nothing_to_sync(tmp_path):
+    # What the job did before: the plain commands, for a prerelease too.
+    def unnamed(functions):
+        assert functions.count('*-*) to=(--to "$VM_CANDIDATE") ;;') == 1
+        return functions.replace('*-*) to=(--to "$VM_CANDIDATE") ;;', "*-*) ;;")
+    rc, out, calls = run_sync_on(tmp_path, "v2.8.1-rc.1", "by-name", unnamed)
+    assert rc == 1 and calls == ["sudo k4all-upgrade plan"]
+    assert "the plan has no line 'v2.8.0 -> v2.8.1-rc.1  [cluster patch]" in out
+    # the tool that takes it by itself hid this
+    other = tmp_path / "other"
+    other.mkdir()
+    assert run_sync_on(other, "v2.8.1-rc.1", "itself", unnamed)[0] == 0
 
 
 def test_the_sync_script_marks_what_waits_for_the_tool():

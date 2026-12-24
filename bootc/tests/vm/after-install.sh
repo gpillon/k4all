@@ -236,6 +236,13 @@ sync_state() {
 run_sync() {
     local version boot0 boot1 rc deadline state
     local step="$VM_START -> $VM_CANDIDATE  [cluster patch] manifest sync, no reboot"
+    # A final cluster patch is found by the tool itself, as on every
+    # cluster: the commands name nothing, and this proves it. A prerelease
+    # one (v2.8.1-rc.1, the rehearsal of one) is taken only by name.
+    local -a to=()
+    case "$VM_CANDIDATE" in
+        *-*) to=(--to "$VM_CANDIDATE") ;;
+    esac
     version=$(status_field version)
     if [ "$version" != "$VM_START" ]; then
         failure "the node runs '$version', not the image release $VM_START"
@@ -243,7 +250,7 @@ run_sync() {
     fi
     point_at_test_graph || return 1
     say "plan on the node (the tool of $VM_START):"
-    plan_with_test_graph plan-before-sync.txt || return 1
+    plan_with_test_graph plan-before-sync.txt "${to[@]}" || return 1
     # The plan of the sync node with a cluster patch ahead is this one line.
     if ! grep -qF -- "$step" "$EVIDENCE_DIR/plan-before-sync.txt"; then
         failure "the plan has no line '$step'"
@@ -263,9 +270,9 @@ run_sync() {
     deadline=$(( $(date +%s) + HOP_TIMEOUT ))
     : >"$EVIDENCE_DIR/run.txt"
     while :; do
-        say "k4all-upgrade run --yes (the sync of $VM_CANDIDATE)"
+        say "k4all-upgrade run --yes ${to[*]} (the sync of $VM_CANDIDATE)"
         rc=0
-        vm sudo k4all-upgrade run --yes >"$EVIDENCE_DIR/run-last.txt" 2>&1 || rc=$?
+        vm sudo k4all-upgrade run --yes "${to[@]}" >"$EVIDENCE_DIR/run-last.txt" 2>&1 || rc=$?
         cat "$EVIDENCE_DIR/run-last.txt"
         { echo "--- exit $rc"; cat "$EVIDENCE_DIR/run-last.txt"; } >>"$EVIDENCE_DIR/run.txt"
         rm -f "$EVIDENCE_DIR/run-last.txt"
