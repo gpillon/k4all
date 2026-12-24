@@ -14,9 +14,10 @@ one whole cluster, joined and settled, that was shut down cleanly.
 key: everything the disks depend on. ASSETS: "NAME DIGEST" of each file of the
 release, a line each. Exit 1 when the ISOs or their digests are not there.
 
-find: print a JSON object, {"used", "set", "built", "reason", "dir"}. Exit 0 when
-ROOT has the set, whole, with this key and not too old; else 1, and reason says
-why not.
+find: print a JSON object, {"used", "set", "built", "reason", "warn", "dir"}. Exit 0
+when ROOT has the set, whole, with this key and not too old; else 1, and reason says
+why not. warn: the set is there and is refused, so somebody must repair it. Without
+such a set there is nothing to repair.
 
 seal: writes golden.json, last and in one step: a set without it is half-written.
 Exit 1 when DIR has not the disks of every node.
@@ -117,6 +118,7 @@ def cmd_find(args):
     built = load(directory, SEAL).get("builtAt")
     print(json.dumps({
         "used": not reason, "set": args.set, "reason": reason, "dir": directory,
+        "warn": bool(reason) and os.path.isdir(directory),
         "built": None if built is None else
         datetime.datetime.fromtimestamp(built, datetime.timezone.utc).strftime("%Y-%m-%d")}))
     return 1 if reason else 0

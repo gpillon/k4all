@@ -31,6 +31,15 @@ group:
                     "ceph", "ceph-hop" (Ceph during the hop), "kubevirt" and
                     "guest"
 
+  a hop and a sync:
+  golden            the golden disks it looked for: {used, set, built, reason, warn}.
+                    set is RELEASE/SIZE/WORKLOADS, built a date or null, reason
+                    why they were not used, warn whether they should have been: a
+                    set that is there or was promised, and is no good. null when
+                    it looked for none
+  boot_seconds      from the start of the golden disks until the cluster ran;
+                    null without them
+
   a hop only:
   start             the release the nodes were installed from
   digest            the image under test, the candidate's index digest
@@ -39,11 +48,6 @@ group:
                     null when it did not
   node_hops         [{role, seconds}] in upgrade order, from the cordon until
                     the operator let the node go; of the last hop
-  golden            the golden disks it looked for: {used, set, built, reason}.
-                    set is RELEASE/SIZE/WORKLOADS, built a date or null, reason
-                    why they were not used. null when it looked for none
-  boot_seconds      from the start of the golden disks until the cluster ran;
-                    null without them
   workloads         none | ceph-vm: Ceph, and a guest that must migrate
   workloads_seconds until Ceph and KubeVirt were healthy; null when they never
                     were, or without workloads
@@ -160,14 +164,18 @@ def main(argv=None):
               "nodes": len(nodes), "passed": passed, "seconds": args.seconds,
               "failures": [] if passed else failures, "checks": checks,
               "install_stalls": lines(args.state, "stalls")}
-    for what in ("download", "install") + (("boot", "workloads", "hop") if args.start else ()):
+    looks = args.start or args.scenario == "sync"       # for golden disks
+    for what in ("download", "install") + (("boot",) if looks else ()) + (
+            ("workloads", "hop") if args.start else ()):
         result[what + "_seconds"] = int(times[what]) if what in times else None
-    if args.start:
+    if looks:
         golden = load(args.state, "golden.json")
         golden.pop("dir", None)
+        result["golden"] = golden or None
+    if args.start:
         releases = load(args.graph).get("releases") or []
         result.update(
-            workloads=args.workloads, golden=golden or None, migrations=migrations(args.out),
+            workloads=args.workloads, migrations=migrations(args.out),
             least_memory_mb=least_memory(args.out),
             start=args.start, path=args.path.split(), node_hops=node_hops(args.out),
             digest=next((r.get("indexDigest") for r in releases

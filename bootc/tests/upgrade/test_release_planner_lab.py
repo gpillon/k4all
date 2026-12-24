@@ -103,9 +103,20 @@ def test_a_hop_names_its_golden_disks_ceph_and_the_guest(tmp_path):
         in proc.stdout
     assert "never all Ready" not in proc.stdout
     assert "ceph: PASS HEALTH_OK, 3 OSDs" in proc.stdout and "guest: PASS migrated live" in proc.stdout
-    proc, _ = report(tmp_path, [job(name="hop")], dict(result, install_seconds=700, download_seconds=600, golden=dict(
-        golden, used=False, reason="the golden disks are half-written")), **asked)
-    assert "No golden disks: the golden disks are half-written" in proc.stdout
+    assert "WARN" not in proc.stdout and "No golden disks" not in proc.stdout
+
+
+@pytest.mark.parametrize("warn,want", [
+    ({"warn": True}, "WARN, the golden disks should have worked and did not: the reason"),
+    ({"warn": False}, "No golden disks: the reason"),
+    # a result from before this field
+    ({}, "WARN, the golden disks should have worked and did not: the reason")])
+def test_golden_disks_that_should_have_worked_are_marked_in_a_green_run(tmp_path, warn, want):
+    result = dict(PASSED, scenario="hop", version="v2.7.7", start="v2.7.6", size="lab-3node", path=["v2.7.7"], nodes=3,
+                  download_seconds=600, install_seconds=700, hop_seconds=1500, workloads="none",
+                  golden=dict({"used": False, "set": "s", "built": None, "reason": "the reason"}, **warn))
+    proc, output = report(tmp_path, [job(name="hop")], result, name="hop", version="v2.7.7", start="v2.7.6")
+    assert output == "outcome=passed\n" and "- %s\n" % want in proc.stdout, proc.stdout
 
 
 @pytest.mark.parametrize("second,outcome", [

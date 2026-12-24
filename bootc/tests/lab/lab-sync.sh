@@ -18,6 +18,7 @@
 #   start            the release the nodes were installed from
 #   image, digest    the image release, which the nodes keep, and its index digest
 #   manifest_sha256  of the cluster patch, as the graph served to the nodes says
+#   golden           the golden disks it looked for, and boot_seconds, as in a hop
 #   workloads        none | ceph-vm
 #   via              who asked for the sync: command, operator or timer
 #   sync_seconds     from the first `k4all-upgrade run`, or from targetRelease, or
@@ -29,6 +30,12 @@
 # cluster gets Rook/Ceph and a guest on it (lab-workloads.sh), which the sync must not
 # hurt. From then on lab-sampler.sh writes down Ceph, the guest's console and this
 # machine's free memory. Default none: then none of this runs.
+#
+# When the lab has golden disks of START with this size and these workloads, the
+# cluster starts from them and nothing is installed (lab-golden.sh), as in a hop.
+# With ceph-vm Ceph and KubeVirt are then there from the start: a hop first waits
+# for them, before it and after it, because they are what a drain can wait for.
+# LAB_FRESH=true installs all the same.
 #
 # LAB_FAULT, to see it red: wrong-sha256 = the graph has another sha256 of the
 # manifest; the tool must refuse it. hold (with LAB_WORKLOADS=ceph-vm) = an OSD stops
@@ -44,7 +51,8 @@ UP_TIMEOUT="${UP_TIMEOUT:-9000}" UPGRADE_TIMEOUT="${UPGRADE_TIMEOUT:-9600}"
 CHECK_TIMEOUT="${CHECK_TIMEOUT:-3600}" CLUSTER_CHECK_TIMEOUT="${CLUSTER_CHECK_TIMEOUT:-600}"
 WORKLOADS_TIMEOUT="${WORKLOADS_TIMEOUT:-3300}" GUEST_START_TIMEOUT="${GUEST_START_TIMEOUT:-600}"
 WORKLOADS_CHECK_TIMEOUT="${WORKLOADS_CHECK_TIMEOUT:-4500}"
-export LAB_VIA="${LAB_VIA:-command}" LAB_WORKLOADS="${LAB_WORKLOADS:-none}"
+export LAB_VIA="${LAB_VIA:-command}" LAB_WORKLOADS="${LAB_WORKLOADS:-none}" USE_GOLDEN=true
+[ "${LAB_FRESH:-}" != true ] || USE_GOLDEN=
 "$HERE/lab-inputs.sh" sync "$SIZE" "$LAB_WORKLOADS" "${LAB_FAULT:-none}" "$LAB_VIA"
 # The timer has 35 minutes to start by itself.
 [ "$LAB_VIA" != timer ] || SYNC_STEP_TIMEOUT="${SYNC_STEP_TIMEOUT:-11700}"
@@ -73,19 +81,23 @@ if [ "${LAB_FAULT:-none}" = wrong-sha256 ]; then
 fi
 echo "$START -> $(jq -r '.hops + [.version] | join(" -> ")' <<<"$PLAN") (cluster patch of $IMAGE)"
 
-hop() { # the hop scenario's steps after the install; its result in OUT/hop
-    local graph="$FACTS/hop-graph.json" rc=0 ended=0 start=$SECONDS
+hop() { # the hop scenario's steps after the start; its result in OUT/hop
+    local graph="$FACTS/hop-graph.json" rc=0 ended=0 start=$SECONDS have=none
+    # Golden disks bring the workloads with them. An install has none yet.
+    ! jq -e .used "$CLUSTER_DIR/golden.json" >/dev/null 2>&1 || have=$LAB_WORKLOADS
     mkdir -p "$OUT/hop"
     within 300 cluster serve "$graph" \
+        && { [ "$have" = none ] || within "$WORKLOADS_TIMEOUT" workloads setup "$OUT/hop"; } \
         && within "$UPGRADE_TIMEOUT" cluster-upgrade hop "$IMAGE" "$OUT/hop" || ended=1
     if [ "$ended" = 0 ]; then
         within "$CHECK_TIMEOUT" cluster check "$IMAGE" "$graph" "$OUT/hop" "$START" || rc=1
+        [ "$have" = none ] || within "$WORKLOADS_CHECK_TIMEOUT" workloads check-hop "$OUT/hop" || rc=1
         within "$CLUSTER_CHECK_TIMEOUT" cluster-upgrade check "$IMAGE" "$OUT/hop" || rc=1
     else
         rc=1
     fi
     "$HERE/lab-result.py" "$OUT/hop" "$CLUSTER_DIR" --scenario hop --version "$IMAGE" \
-        --size "$SIZE" --exit-code "$rc" --seconds "$((SECONDS - start))" --start "$START" \
+        --size "$SIZE" --workloads "$have" --exit-code "$rc" --seconds "$((SECONDS - start))" --start "$START" \
         --graph "$graph" --path "$(jq -r '.hops | join(" ")' <<<"$PLAN")" || rc=1
     HOP_RC=$rc
     return "$ended"

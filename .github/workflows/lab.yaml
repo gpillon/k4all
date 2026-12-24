@@ -20,7 +20,8 @@ name: Lab
 #            disks of the start release when the lab has them
 #   sync     the same cluster, then the sync of a cluster patch: a release with
 #            a new manifest and no image, so no node reboots. When the start
-#            release is not its image release, the hop's steps come first
+#            release is not its image release, the hop's steps come first. It
+#            starts from golden disks too
 #
 # By dispatch only, never for a pull request: code of a fork must not run in
 # a lab. The lab job has no secret and no environment, and only reads the
@@ -65,7 +66,7 @@ on:
         options: [command, operator, timer]
         default: command
       fresh:
-        description: Hop, install the start release also when the lab has golden disks of it
+        description: Hop and sync, install the start release also when the lab has golden disks of it
         type: boolean
         default: false
       fault:

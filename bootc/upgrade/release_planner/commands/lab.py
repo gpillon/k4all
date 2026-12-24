@@ -174,7 +174,11 @@ def decide(jobs, name, result, asked):
             lines += ["Not a clean install: %s" % line
                       for line in result.get("install_stalls") or []]
         if (result.get("golden") or {}).get("reason"):
-            lines.append("No golden disks: %s" % result["golden"]["reason"])
+            # Each job pays for a set that is no good with an install, and is green.
+            # Without its word (an older result) better one warning too many.
+            lines.append("%s: %s" % (
+                "WARN, the golden disks should have worked and did not"
+                if result["golden"].get("warn", True) else "No golden disks", result["golden"]["reason"]))
         if "hop_seconds" in result:
             lines.append(hop_time(result))
             lines += drains_blocked(result)
