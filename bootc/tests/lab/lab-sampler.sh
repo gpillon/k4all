@@ -10,7 +10,7 @@
 # Ceph and the guest only once lab-workloads.sh has made CLUSTER_DIR/sample-workloads.
 # Every node is asked at once (lab-look.sh): one of them may reboot, and its answer
 # is then missing. lab-workload-checks.py reads and judges all of it. Each look also
-# keeps the logs of the mons and MDS on their node (lab-keep-ceph-logs.sh).
+# keeps the logs of the mons, the MDS and Rook's operator (lab-keep-ceph-logs.sh).
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${CLUSTER_DIR:?}"
