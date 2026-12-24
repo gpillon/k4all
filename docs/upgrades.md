@@ -1777,6 +1777,44 @@ kube-vip holds the API VIP and the LoadBalancer Services of class
 `kube-vip.io/kube-vip-class` (`lb_class_only`); MetalLB takes the Services
 without a class, so no address has two announcers.
 
+### The API address fixed on the bootstrap node's bridge
+
+On a cluster with kube-vip whose bootstrap node has a static address, that
+node also holds the API address as a fixed address of its bridge
+(`features.ovsBridge`). While the node is up and its API server is not (a
+restart, an upgrade, a fault), the API address answers only part of the time,
+even though the other control planes work. In one measure on v2.7.8 the API
+server of that node was stopped for 60 seconds, and the API address did not
+answer for 35 of them. After the hop to v2.8.0 this is limited to some seconds
+at each boot of that node. From k4all-operator v0.8.0 a new install does not
+get this fixed address. An upgrade does not remove it.
+
+Nodes that got their address by DHCP do not have it. To see it, on the
+bootstrap node:
+
+```bash
+nmcli -g ipv4.addresses con show ovs-bridge-if
+```
+
+Two addresses, the node's and the API address: the node has it. The policy
+`ovs-bridge-<bootstrap node>` then has the API address in its list too.
+
+To remove it, on a control plane, best before the upgrade to v2.8.0. Put in the
+name of the bootstrap node (once) and the API address (twice):
+
+```bash
+P=ovs-bridge-<bootstrap node>
+i=$(kubectl get nncp $P -o json | jq '[.spec.desiredState.interfaces|to_entries[]|select(.value.name=="ovs-bridge" and .value.type=="ovs-interface")|.key][0]')
+j=$(kubectl get nncp $P -o json | jq --arg v <API address> --argjson i "$i" '[.spec.desiredState.interfaces[$i].ipv4.address|to_entries[]|select(.value.ip==$v)|.key][0]')
+kubectl patch nncp $P --type=json -p '[{"op":"test","path":"/spec/desiredState/interfaces/'$i'/ipv4/address/'$j'/ip","value":"<API address>"},{"op":"remove","path":"/spec/desiredState/interfaces/'$i'/ipv4/address/'$j'"}]'
+```
+
+The patch first tests that the item it removes is the API address. If it is
+not, the patch fails and changes nothing. Then look with `nmcli` again: one
+address. If the bootstrap node holds the API address at that moment, the
+address is away for about a second. The change stays after a restart of the
+operator and after a reboot.
+
 ### keepalived: not supported from v2.8.0
 
 From v2.8.0 k4all has no keepalived: `spec.cluster.ha.type` is `none` or
