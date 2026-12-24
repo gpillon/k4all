@@ -194,7 +194,10 @@ def _shell_or_unit(text):
 def _other_file(path, text):
     if path.endswith(".yaml.default"):
         import yaml
-        return repr(yaml.safe_load(text))
+        try:
+            return repr(yaml.safe_load(text))
+        except yaml.YAMLError as exc:
+            raise ValueError("%s is not valid YAML: %s" % (path, exc)) from None
     return _shell_or_unit(text)
 
 
