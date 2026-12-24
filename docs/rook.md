@@ -368,7 +368,7 @@ by one pod, or by pods of one level, needs nothing.
 Ceph warns when the filesystem of a mon has less than 30 % available. The mon's
 data is in `/var/lib/rook`, on the node's root filesystem, next to the container
 images. The warning holds the next upgrade (`CephNotHealthy`). Old images are
-the usual cause: from v2.8.0 k4all removes them by itself after a few days, and
+the usual cause: from v2.8.0 k4all removes them once, a few days after a hop, and
 [Disk space and old images](upgrades.md#disk-space-and-old-images) says how to
 free the space at once, on older releases too. The warning goes by itself when
 there is room.
