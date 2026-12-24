@@ -148,9 +148,8 @@ def golden_set(tmp_path, name=SET, assets=ASSETS):
     key.write_text(json.dumps(GOLDEN.make_key(name, assets.splitlines())))
     directory = tmp_path / "golden" / name
     directory.mkdir(parents=True)
-    for node in ("control", "worker1", "worker2"):
-        for disk in ("disk", "data") if name.endswith("ceph-vm") else ("disk",):
-            (directory / ("%s.%s.qcow2" % (node, disk))).write_text(node + disk)
+    for disk in GOLDEN.expected(json.loads(key.read_text())):
+        (directory / disk).write_text("".join(disk.split(".")[:2]))
     assert GOLDEN.main(["seal", str(directory), str(key)]) == 0
     return directory, json.loads(key.read_text())
 
