@@ -190,8 +190,10 @@ serve() { # GRAPH
     setsid python3 -m http.server "$GRAPH_PORT" --bind "$GRAPH_BIND" --directory "$dir/www" \
         >"$dir/server.log" 2>&1 </dev/null &
     echo $! >"$dir/pid"
-    sleep 1
-    alive graph || { failure "the graph server did not start"; cat "$dir/server.log"; return 1; }
+    until curl -fsS -o /dev/null "http://$GRAPH_BIND:$GRAPH_PORT/upgrade-graph.json" 2>/dev/null; do
+        alive graph || { failure "the graph server did not start"; cat "$dir/server.log"; return 1; }
+        sleep 0.2
+    done
     for name in $(nodes); do
         printf 'mode: manual\ngraphUrl: http://%s:%s/upgrade-graph.json\n' "$LAB_HOST_IP" "$GRAPH_PORT" \
             | on "$name" "sudo tee /etc/k4all-upgrade.yaml >/dev/null" \
