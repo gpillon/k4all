@@ -1,0 +1,102 @@
+#!/bin/bash
+# lab-sync.sh VERSION SIZE GRAPH OUT: the sync scenario of the lab workflow.
+# Installs a cluster of SIZE (lab-3node, lab-2node) from the ISOs of START, and
+# syncs it to the cluster patch VERSION with `k4all-upgrade run` on the control
+# plane: a new release manifest, no new image, no reboot. When START is not the
+# image release of VERSION, the hop scenario's steps take the cluster there
+# first, with all their checks. lab-cluster.sh, lab-cluster-upgrade.sh and
+# lab-cluster-sync.sh do the work.
+#
+# START: the release to install (default: the image release of VERSION). GRAPH:
+# an upgrade graph that lists VERSION, with the URL and the sha256 of its
+# manifest, and its image release, with its digest.
+#
+# OUT is as lab-hop.sh leaves it: the evidence and the checks of the sync. The
+# hop's own are in OUT/hop, with a result.json of the scenario hop. result.json
+# (lab-result.py) has these fields of its own:
+#   start            the release the nodes were installed from
+#   image, digest    the image release, which the nodes keep, and its index digest
+#   manifest_sha256  of the cluster patch, as the graph served to the nodes says
+#   sync_seconds     from the first `k4all-upgrade run` until the cluster patch is
+#                    synced; null when it was not
+#   hop              the hop's result.json; null when there was none
+#
+# LAB_FAULT, to see it red: wrong-sha256 = the graph has another sha256 of the
+# manifest; the tool must refuse it.
+#
+# Every step has its limit, and none goes past SCENARIO_TIMEOUT, which leaves
+# time for the logs: a job that GitHub stops uploads nothing.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+VERSION=${1:?} SIZE=${2:?} GRAPH=${3:?} OUT=${4:?}
+SCENARIO_TIMEOUT="${SCENARIO_TIMEOUT:-23400}" LOGS_TIMEOUT="${LOGS_TIMEOUT:-1800}"
+UP_TIMEOUT="${UP_TIMEOUT:-9000}" UPGRADE_TIMEOUT="${UPGRADE_TIMEOUT:-9600}"
+CHECK_TIMEOUT="${CHECK_TIMEOUT:-3600}" CLUSTER_CHECK_TIMEOUT="${CLUSTER_CHECK_TIMEOUT:-600}"
+SYNC_STEP_TIMEOUT="${SYNC_STEP_TIMEOUT:-9600}" SYNC_CHECK_TIMEOUT="${SYNC_CHECK_TIMEOUT:-4800}"
+export CLUSTER_DIR="${WORK_DIR:-$OUT.work}"
+mkdir -p "$OUT" "$CLUSTER_DIR"
+SECONDS=0
+# shellcheck source=scenario.sh
+. "$HERE/scenario.sh"
+
+within() { # SECONDS TOOL ARGS...: limited, and not past SCENARIO_TIMEOUT
+    local limit=$1 left=$((SCENARIO_TIMEOUT - SECONDS)); shift
+    [ "$left" -gt 0 ] || { echo "$2: no time left after ${SECONDS}s" | tee -a "$CLUSTER_DIR/failures"; return 1; }
+    limited $((limit < left ? limit : left)) "$@"
+}
+
+FACTS="$CLUSTER_DIR/sync"
+PLAN=$("$HERE/lab-sync-graph.sh" "$GRAPH" "$VERSION" "${START:-}" "$FACTS")
+VERSION=$(jq -r .version <<<"$PLAN") START=$(jq -r .start <<<"$PLAN") IMAGE=$(jq -r .image <<<"$PLAN")
+export INSTALLED_RELEASE="$START"
+if [ "${LAB_FAULT:-none}" = wrong-sha256 ]; then
+    jq --arg v "$VERSION" '(.clusterPatches[] | select(.version == $v)).manifestSha256 = "0" * 64' \
+        "$FACTS/sync-graph.json" >"$FACTS/.new"
+    mv "$FACTS/.new" "$FACTS/sync-graph.json"
+    echo "the graph has a wrong sha256 of the manifest, on purpose (LAB_FAULT)"
+fi
+echo "$START -> $(jq -r '.hops + [.version] | join(" -> ")' <<<"$PLAN") (cluster patch of $IMAGE)"
+
+hop() { # the hop scenario's steps after the install; its result in OUT/hop
+    local graph="$FACTS/hop-graph.json" rc=0 ended=0 start=$SECONDS
+    mkdir -p "$OUT/hop"
+    within 300 cluster serve "$graph" \
+        && within "$UPGRADE_TIMEOUT" cluster-upgrade hop "$IMAGE" "$OUT/hop" || ended=1
+    if [ "$ended" = 0 ]; then
+        within "$CHECK_TIMEOUT" cluster check "$IMAGE" "$graph" "$OUT/hop" "$START" || rc=1
+        within "$CLUSTER_CHECK_TIMEOUT" cluster-upgrade check "$IMAGE" "$OUT/hop" || rc=1
+    else
+        rc=1
+    fi
+    "$HERE/lab-result.py" "$OUT/hop" "$CLUSTER_DIR" --scenario hop --version "$IMAGE" \
+        --size "$SIZE" --exit-code "$rc" --seconds "$((SECONDS - start))" --start "$START" \
+        --graph "$graph" --path "$(jq -r '.hops | join(" ")' <<<"$PLAN")" || rc=1
+    HOP_RC=$rc
+    return "$ended"
+}
+
+# A hop that ended with a red check does not stop the sync: the run is red, and
+# still says what the sync does.
+RC=0 HOP_RC=0
+if within "$UP_TIMEOUT" cluster up "$START" "$SIZE" \
+        && { [ "$START" = "$IMAGE" ] || hop; } \
+        && within 300 cluster-sync serve "$FACTS/sync-graph.json" \
+        && within "$SYNC_STEP_TIMEOUT" cluster-sync sync "$VERSION" "$IMAGE" "$OUT"; then
+    within "$SYNC_CHECK_TIMEOUT" cluster-sync check "$VERSION" "$IMAGE" "$OUT" || RC=1
+else
+    RC=1
+fi
+[ "$HOP_RC" = 0 ] || RC=1
+limited "$LOGS_TIMEOUT" cluster logs "$OUT" || true
+for name in sync-graph.json hop-graph.json k4all-release.yaml; do
+    [ ! -e "$FACTS/$name" ] || cp "$FACTS/$name" "$OUT/"
+done
+
+"$HERE/lab-result.py" "$OUT" "$CLUSTER_DIR" --scenario sync --version "$VERSION" \
+    --size "$SIZE" --fault "${LAB_FAULT:-none}" --exit-code "$RC" --seconds "$SECONDS"
+ARGS=(--graph "$FACTS/sync-graph.json" --patch "$VERSION" --start "$START")
+[ "$START" = "$IMAGE" ] || ARGS+=(--hop)
+TOOK=$(awk '$1 == "sync" { print $2 }' "$CLUSTER_DIR/times" 2>/dev/null || true)
+[ -z "$TOOK" ] || ARGS+=(--seconds "$TOOK")
+"$HERE/lab-sync-checks.py" result "$OUT" "${ARGS[@]}"
+exit "$RC"

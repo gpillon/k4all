@@ -3,6 +3,7 @@
 #                                            a person does in Headlamp: through
 #                                            the operator's ClusterUpgrade
 # lab-cluster-upgrade.sh check VERSION OUT   what the hop left in the cluster
+# lab-cluster-upgrade.sh readiness VERSION OUT   only check's readiness-after
 #
 # For a cluster that lab-cluster.sh made (CLUSTER_DIR) and serves a graph to.
 # hop waits until the cluster has settled, asks the operator what would stop a
@@ -16,7 +17,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${CLUSTER_DIR:?}"
-[ $# = 3 ] || { sed -n '2,5p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+[ $# = 3 ] || { sed -n '2,6p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 COMMAND=$1 VERSION=$2
 # shellcheck source=network.env
 . "$HERE/network.env"
@@ -179,5 +180,6 @@ check() {
 
 case "$COMMAND" in
     hop | check) "$COMMAND" ;;
-    *) sed -n '2,5p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
+    readiness) readiness after ;;
+    *) sed -n '2,6p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
 esac

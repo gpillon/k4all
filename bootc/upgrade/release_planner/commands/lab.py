@@ -32,7 +32,7 @@ def add_arguments(parser):
     parser.add_argument("--result", required=True, metavar="FILE",
                         help="the result.json of the lab job")
     parser.add_argument("--version", required=True, help="the release under test")
-    parser.add_argument("--start", required=True, help="a hop's start release, else empty")
+    parser.add_argument("--start", required=True, help="the start release of a hop or a sync, else empty")
     parser.add_argument("--fault", required=True, help="what was broken on purpose, or none")
     parser.add_argument("--output", metavar="FILE", help="add outcome=... to this file")
 
@@ -78,6 +78,13 @@ def hop_time(result):
     return "%s through the ClusterUpgrade in %d minutes" % (path, minutes(result, "hop_seconds"))
 
 
+def sync_time(result):
+    if result["sync_seconds"] is None:
+        return "The sync to %s did not end" % result.get("version")
+    return "%s synced on image release %s in %d minutes" % (
+        result.get("version"), result.get("image"), minutes(result, "sync_seconds"))
+
+
 def differences(result, asked):
     """What of the result is not what was asked for."""
     return ["%s %s, not %s" % (key, result.get(key) or "missing", value or "none")
@@ -102,6 +109,8 @@ def decide(jobs, name, result, asked):
             lines.append(install_time(result))
         if "hop_seconds" in result:
             lines.append(hop_time(result))
+        if "sync_seconds" in result:
+            lines.append(sync_time(result))
         if result.get("fault") not in (None, "none"):
             lines.append("Broken on purpose: fault %s" % result["fault"])
         wrong = differences(result, asked)
