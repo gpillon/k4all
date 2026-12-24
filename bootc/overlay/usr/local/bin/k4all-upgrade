@@ -668,7 +668,12 @@ def validate_cluster_patches(releases, patches):
     blocked after a cluster patch was built on it, that cluster patch is
     blocked with it: it keeps its image release, so "the newest release
     that is not blocked" is not asked of a blocked cluster patch. The floor
-    and the stream are."""
+    and the stream are.
+
+    A prerelease cluster patch (v2.8.1-rc.1) is the rehearsal of one, and
+    it runs before the release it rehearses for: its image release may be a
+    prerelease of the floor release or of a later one (v2.8.0-rc.2). A
+    cluster patch that is no prerelease is never built on a prerelease."""
     errors = []
     floor = parse_version(CLUSTER_PATCH_FLOOR)
     by_key = {patch.key: patch for patch in patches}
@@ -679,7 +684,14 @@ def validate_cluster_patches(releases, patches):
                           % (rel.version, rel.min_from))
     by_release = {rel.key: rel for rel in releases}
     for patch in patches:
-        if patch.image_release_key < floor:
+        image_is_prerelease = patch.image_release_key[3] != (1,)
+        if image_is_prerelease and not patch.prerelease:
+            errors.append("cluster patch %s: its image release %s is a "
+                          "prerelease. Only a prerelease cluster patch, the "
+                          "rehearsal of one, is built on a prerelease"
+                          % (patch.version, patch.image_release))
+        elif (patch.image_release_key[:3] < floor[:3] if patch.prerelease
+              else patch.image_release_key < floor):
             errors.append("cluster patch %s: its image release %s is older "
                           "than %s, the first release whose upgrade tool "
                           "knows a cluster patch"

@@ -640,7 +640,10 @@ cluster takes one by itself: the timer and `run` with no `--to` skip it,
 where it is asked for by name: `run --to v2.8.1-rc.1`, or a ClusterUpgrade
 whose target is that version. A cluster on a prerelease gets the release
 itself (`v2.8.1`) like any other cluster patch, and the next prerelease
-only by name.
+only by name. A prerelease may be built on a prerelease image
+(`v2.8.1-rc.1` on nodes of `v2.8.0-rc.2`): that is how a cluster patch is
+rehearsed before the release it follows. A cluster patch that is no
+prerelease is never built on one.
 
 ### Why a cluster patch waits
 
