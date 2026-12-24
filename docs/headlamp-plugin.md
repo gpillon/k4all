@@ -654,12 +654,19 @@ v0.8.0) keeps the bridge, and the page says what holds it. The delete then
 waits. It cannot be taken back: the bridge goes by itself as soon as nothing
 uses it. Do not take the finalizer off the object by hand: the bridge is then
 removed at once, under what uses it. Neither the page nor the operator can see
-a plain pod whose attachment was deleted while it ran.
+a pod whose attachment was deleted while it ran, the pod of a VM included.
 
 Before you delete a network, delete the VMs and pods that are attached to it,
 or take them off the network. An operator that holds the delete of a network
 waits for the running ones, and the page says which. Any other operator
-deletes the network under them.
+deletes the network under them. If you restart a VM while its network waits
+to be deleted, the network can go between the old pod of the VM and the new
+one, and the new pod then has no network to attach to.
+
+**A pod or a VM whose bridge or network went away has no network, also after
+you make them again.** The VM still shows `Running` and `Ready`. When the
+bridge and the network are back, restart the VM (`virtctl restart <vm>`) or
+delete the pod so that its controller makes a new one.
 
 An edit of a bridge's nodes or uplink has no such check: a node that leaves
 the bridge loses it, also under the VMs and pods attached there.
@@ -677,6 +684,10 @@ others on this page. Before, it was listed as Adopted, read only.
 - **Add the bridge on the main interface** brings it back, with the
   confirmation timer. The button is there when no bridge is on the main
   interface.
+- On a cluster with kube-vip, the API address can be away for up to about 25
+  seconds at each control plane, when the bridge goes and when it comes
+  back: kube-vip's lease has to run out. `kubectl` and this page then fail
+  for a moment.
 
 ### Tests
 

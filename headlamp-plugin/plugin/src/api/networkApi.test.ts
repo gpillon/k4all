@@ -174,14 +174,14 @@ describe('readBridgeUse', () => {
 
   it('without an attachment finds the pod that asks for the bridge, and reads no VMs', async () => {
     const left = {
-      metadata: { namespace: 'vms', name: 'virt-launcher-db' },
+      metadata: { namespace: 'vms', name: 'left-over' },
       spec: {
         containers: [{ resources: { requests: { 'ovs-cni.network.kubevirt.io/br-data': '1' } } }],
       },
     };
     const lists = { clusternetworks: [], 'network-attachment-definitions': [nad] };
     answer({ ...lists, pods: [pod, left] });
-    expect((await readBridgeUse('br-data')).pods).toEqual(['vms/virt-launcher-db']);
+    expect((await readBridgeUse('br-data')).pods).toEqual(['vms/left-over']);
     expect(request.mock.calls.some(c => /virtualmachines/.test(String(c[0])))).toBe(false);
     // a user who may not list pods is told, and can still delete a bridge with no attachment
     answer({ ...lists, pods: 403 });
