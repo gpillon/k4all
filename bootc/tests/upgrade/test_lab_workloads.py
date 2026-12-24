@@ -272,11 +272,12 @@ PEERING = look("HEALTH_WARN", pgs=["peering", "stale+active+clean"], PG_AVAILABI
     ([look()] + [NO_QUORUM] * 2 + [None] * 4 + [look()], ""),
     ([look()] + [PEERING] * 5 + [None] * 4 + [look()], "PG_AVAILABILITY for more than 60 s from "),
     # each of them is short, and it does not end
-    (([NO_QUORUM] * 3 + [look()]) * 7, "the mons had no quorum for 210 s in all, more than 120"),
+    (([NO_QUORUM] * 3 + [look()]) * 7, "the mons had no quorum for 210 s in all, more than 180"),
     ([look()] + [NO_QUORUM, look()] * 6, ""),
     # 11 elections of 5 s, as a good hop had them, are no reason to be red; their time is
     (([NO_QUORUM] + [look()] * 2) * 11, ""),
-    ([look()] + [NO_QUORUM, look()] * 13, "the mons had no quorum for 130 s in all, more than 120"),
+    ([look()] + [NO_QUORUM, look()] * 18, ""),
+    ([look()] + [NO_QUORUM, look()] * 19, "the mons had no quorum for 190 s in all, more than 180"),
     # Rook replaces a mon: for a while Ceph has four, and one of them may be missing
     ([look(), dict(look("HEALTH_WARN", MON_DOWN="1/4 mons down, quorum a,b,c"), monmap={"num_mons": 4}), look()], ""),
     ([look(), dict(look("HEALTH_WARN", mons=2, MON_DOWN="x"), monmap={"num_mons": 4}), look()], "2 of 4 mons in quorum"),
@@ -329,7 +330,7 @@ def test_an_election_that_a_real_hop_had_passes_and_is_told():
     assert (code, level) == (0, "PASS"), text
     assert "no quorum of the mons at 10:04:00, for 24 s at most" in text
     assert "at 10:04:00 the quorum was, by ceph status none, its health b,c" in text
-    assert "else never less than 2 mons" in text and "no mon told its own state" in text
+    assert "else never less than 2 mons" in text and "no mon told its own state, so a mon that Rook replaced would not be known" in text
 
 
 def test_the_replay_of_an_mds_that_a_real_hop_had_passes_and_is_told():
@@ -348,6 +349,24 @@ def test_a_mon_that_rook_replaced_in_a_real_hop_is_a_warning():
     assert level == "PASS" and "Rook" not in text
 
 
+@pytest.mark.parametrize("quorums,want", [
+    (["abc", "ac", "acd", "ad", "ade"], ["Rook replaced mon b by d (d first seen at ", "Rook replaced mon c by e (e first seen at "]),
+    (["abc", "ac", "acd", "ac", "ace"], ["Rook replaced mon b by d (", "Rook replaced mon d by e ("]),
+    (["abc", "ac", "acd", "abc"], ["a new mon d appeared at ", " and left again, last seen at "]),
+    (["abc", "abcd", "abcd"], ["a new mon d appeared at ", ", and none left"]),
+    (["abc", "ac", "abc", "ab", "abc"], []),
+])
+def test_what_became_of_each_new_mon_is_told(quorums, want):
+    rows = samples([look()] * len(quorums))
+    for row, names in zip(rows, quorums):
+        row["mons"] = {name: {"quorum": list(names)} for name in names}
+        row["ceph"].update(quorum=list(names))
+    since = NOW - datetime.timedelta(seconds=10 * (len(rows) - 1))
+    _, level, text = WORKLOADS.judge_ceph_hop(rows, 3, since, NOW)
+    assert level == ("WARN" if want else "PASS") and all(one in text for one in want), text
+    assert text.count("Rook replaced") + text.count("a new mon") == sum(one[0] in "Ra" for one in want)
+
+
 def test_the_longest_time_that_a_mon_was_away_is_told():
     own = {name: {"quorum": ["a", "b", "c"]} for name in "abc"}
     rows = samples([look()] * 12)
@@ -360,11 +379,11 @@ def test_the_longest_time_that_a_mon_was_away_is_told():
         clock(NOW - datetime.timedelta(seconds=70)), clock(NOW - datetime.timedelta(seconds=30))) in text
 
 
-def mon_status(name, quorum, state="peon", epoch=34):
+def mon_status(name, quorum, state="peon", epoch=34, mons="abc"):
     """`ceph --admin-daemon ... mon_status`"""
     return {"name": name, "rank": "abc".index(name), "state": state, "election_epoch": epoch,
             "quorum": ["abc".index(mon) for mon in quorum], "outside_quorum": [],
-            "monmap": {"mons": [{"rank": rank, "name": mon} for rank, mon in enumerate("abc")]}}
+            "monmap": {"mons": [{"rank": rank, "name": mon} for rank, mon in enumerate(mons)]}}
 
 
 def sampled(tmp_path, **nodes):
@@ -393,6 +412,16 @@ def test_a_mon_outside_the_quorum_that_answers_is_no_loss_of_the_quorum(tmp_path
     assert "by ceph status none, its health b,c, the mons themselves b,c" in text
 
 
+def test_a_quorum_is_counted_against_the_mons_that_its_own_members_know(tmp_path):
+    # a mon outside knows of a fourth one already, those in the quorum do not
+    outside = dict(NO_QUORUM, monmap={"num_mons": 4})
+    row = sampled(tmp_path, control=(outside, mon_status("a", "", "probing", mons="abcd")),
+                  worker1=(None, mon_status("b", "bc", "leader")))
+    assert (row["ceph"]["mons"], row["ceph"]["map"], row["mons"]["a"]["map"]) == (2, 3, 4)
+    code, _, text = judged(row)
+    assert code == 0, text
+
+
 def test_the_answer_of_a_mon_in_the_quorum_is_taken_before_that_of_one_outside(tmp_path):
     row = sampled(tmp_path, control=(NO_QUORUM, mon_status("a", "", "probing")),
                   worker1=(look("HEALTH_WARN", mons=2, MON_DOWN="1/3 mons down, quorum a,b"), None))
@@ -414,8 +443,8 @@ def test_only_when_every_mon_that_answers_is_outside_there_is_no_quorum(tmp_path
 
 
 def test_a_path_of_two_hops_has_the_time_of_two():
-    looks = samples([look()] + [NO_QUORUM, look()] * 13)
-    args = looks, 3, NOW - datetime.timedelta(seconds=260), NOW
+    looks = samples([look()] + [NO_QUORUM, look()] * 19)
+    args = looks, 3, NOW - datetime.timedelta(seconds=380), NOW
     assert WORKLOADS.judge_ceph_hop(*args)[1] == "FAIL"
     assert WORKLOADS.judge_ceph_hop(*args, hops=2)[1] == "PASS"
 

@@ -91,10 +91,13 @@ PASSING_LIMIT = 60      # seconds
 # and the check "ceph" wants them gone at the end.
 # The same for the time without a quorum: the mons elect a leader when one goes, about
 # 5 s, and when one is back. How often has no limit: the good hop to v2.8.0 (run
-# 51590146096) had 11 elections, 55 s in all and 10 s the longest, because Rook
-# replaced a mon. A look counts until the next one, 13 s, and meets such a time by
-# chance: 11 elections are some 4 looks and 55 s, far from the 10 looks of 120 s.
-NO_QUORUM_LIMIT = 40    # seconds, for each node and hop
+# 51590146096) had 11 elections, 54 s in all and 10 s the longest, because Rook
+# replaced a mon. When every node is slow and Rook replaces each mon (k4all#356), a good
+# hop has about 100 s. A look counts until the next one, 13 s, and meets an election by
+# chance. So, simulated at the pace of real runs, that slow hop is over 120 s in 19 % of
+# the cases and over 180 s in 0.04 %. A quorum that is there in one look of four for five
+# minutes, 216 s, is still red.
+NO_QUORUM_LIMIT = 60    # seconds, for each node and hop: 180 for one hop of 3 nodes
 # Says how fast the nodes' machine is, or that a node's clock was off after its boot,
 # and not that something was lost: a WARN here. One that stays keeps Ceph from
 # HEALTH_OK, and the check "ceph" is red.
@@ -518,8 +521,8 @@ def no_quorum(row):
 
 
 def mon_words(samples, nodes):
-    """(how often each mon told its own state and how long it was away, that Rook
-    replaced a mon or "")."""
+    """(how often each mon told its own state and how long it was away, what became
+    of each mon that is new since the hop began, or "")."""
     seen, own = {}, {}      # name -> the looks that name it, that it answered
     for row in samples:
         at, ceph = when(row["at"]), row.get("ceph") or {}
@@ -529,11 +532,12 @@ def mon_words(samples, nodes):
         for name in row.get("mons") or {}:
             own.setdefault(name, []).append(at)
     if not own:
-        return "no mon told its own state", ""
+        return "no mon told its own state, so a mon that Rook replaced would not be known", ""
     looks = [when(row["at"]) for row in samples]
     # The first ones, one for each node, are those from before the hop.
     new = sorted(sorted(seen), key=lambda name: seen[name][0])[nodes:]
-    gone = [name for name in sorted(seen) if new and max(seen[name]) < seen[new[0]][0]]
+    last = max(max(times) for times in seen.values())
+    gone = sorted((name for name in seen if new and max(seen[name]) < last), key=lambda name: max(seen[name]))
     said = []
     for name in sorted(seen):
         times, away = own.get(name) or [], ""
@@ -548,13 +552,19 @@ def mon_words(samples, nodes):
         said.append("%s at %s%s" % (name, len(times) or "none", away))
     if len(said) < nodes:
         said.append("%d more at none" % (nodes - len(said)))
-    replaced = ""
-    if new:
-        replaced = "Rook %s (%s)" % (
-            "replaced mon %s by %s" % (", ".join(gone), ", ".join(new)) if gone else "added mon %s" % ", ".join(new),
-            ", ".join(["%s first seen at %s" % (name, clock(seen[name][0])) for name in new]
-                      + ["%s last seen at %s" % (name, clock(max(own.get(name) or seen[name]))) for name in gone]))
-    return "of %d looks the mons told their own state: %s" % (len(samples), ", ".join(said)), replaced
+    left, fate = list(gone), []
+    for name in new:
+        first, lost = clock(seen[name][0]), next((one for one in left if seen[one][0] < seen[name][0]), None)
+        if lost:
+            left.remove(lost)
+            fate.append("Rook replaced mon %s by %s (%s first seen at %s, %s last seen at %s)" % (
+                lost, name, name, first, lost, clock(max(own.get(lost) or seen[lost]))))
+        elif name in gone:
+            fate.append("a new mon %s appeared at %s and left again, last seen at %s" % (
+                name, first, clock(max(own.get(name) or seen[name]))))
+        else:
+            fate.append("a new mon %s appeared at %s, and none left" % (name, first))
+    return "of %d looks the mons told their own state: %s" % (len(samples), ", ".join(said)), "; ".join(fate)
 
 
 def quorum_views(ceph):
