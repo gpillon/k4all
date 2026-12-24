@@ -4,6 +4,7 @@
 
 import json
 import pytest
+from pykickstart.errors import KickstartParseError
 
 
 class TestK4AllData:
@@ -50,10 +51,64 @@ class TestK4AllData:
         data.handle_header(["--cni=cilium"])
         assert data.cluster_config["networking"]["cni"]["type"] == "cilium"
 
-    def test_parse_ha_keepalived(self):
+    # -------------------------------------------------------------------------
+    # refused values: kickstart errors, with the line of the section (#269)
+    # -------------------------------------------------------------------------
+    @pytest.mark.parametrize("args", [["--ha=keepalived"], ["--ha", "keepalived"]])
+    def test_keepalived_option_is_refused_with_the_way_to_kube_vip(self, args):
+        from com_k4all_installer.constants import KEEPALIVED_GONE
+        with pytest.raises(KickstartParseError) as err:
+            self._make_data().handle_header(args, line_number=12)
+        assert KEEPALIVED_GONE in err.value.message
+        assert err.value.lineno == 12
+
+    @pytest.mark.parametrize("role", ["bootstrap", "control", "worker"])
+    def test_keepalived_in_the_body_is_refused_with_the_way_to_kube_vip(self, role):
+        from com_k4all_installer.constants import KEEPALIVED_GONE
         data = self._make_data()
-        data.handle_header(["--ha=keepalived"])
-        assert data.cluster_config["cluster"]["ha"]["type"] == "keepalived"
+        data.handle_header([f"--role={role}"], line_number=12)
+        data.handle_line('{"cluster": {"ha": {"type": "keepalived"}}}\n', line_number=13)
+        with pytest.raises(KickstartParseError) as err:
+            data.finalize()
+        assert err.value.message == "ClusterConfig cluster.ha.type: " + KEEPALIVED_GONE
+        assert err.value.lineno == 12
+
+    @pytest.mark.parametrize("body,message", [
+        ('{"networking": {"cni": {"type": "flannel"}}}', "CNI type: flannel"),
+        ('{"cluster": {"ha": {"type": "vrrp"}}}', "HA type: vrrp"),
+        ('{"features": {"virt": {"emulation": "maybe"}}}', "emulation value: maybe"),
+        ('{"features": {"velero": {"enabled": true, "nodeAgent": false, '
+         '"defaults": {"volumeMethod": "FileCopy"}}}}', "need the node agent"),
+        ('{"cluster": null}', "cluster must be a mapping"),
+        ('not a mapping', "valid JSON mapping"),
+    ])
+    def test_a_refused_body_is_a_kickstart_error_with_its_line(self, body, message):
+        data = self._make_data()
+        data.handle_header(["--role=bootstrap"], line_number=7)
+        data.handle_line(body + "\n", line_number=8)
+        with pytest.raises(KickstartParseError) as err:
+            data.finalize()
+        assert message in err.value.message
+        assert err.value.lineno == 7
+
+    def test_unknown_yaml_keys_of_any_type_are_a_kickstart_error(self):
+        pytest.importorskip("yaml")
+        data = self._make_data()
+        data.handle_header([])
+        data.handle_line("1: a\nfoo: b\nnull: c\n")
+        with pytest.raises(KickstartParseError, match="below spec: 1, None, foo"):
+            data.finalize()
+
+    def test_the_service_lets_the_kickstart_error_through(self):
+        # Anaconda's read_kickstart catches KickstartError around it.
+        from types import SimpleNamespace
+        from com_k4all_installer.service.k4all import K4All
+        data = self._make_data()
+        data.handle_header([], line_number=3)
+        data.handle_line('{"cluster": {"ha": {"type": "keepalived"}}}\n')
+        with pytest.raises(KickstartParseError):
+            K4All().process_kickstart(
+                SimpleNamespace(addons=SimpleNamespace(com_k4all_installer=data)))
 
     def test_parse_ha_kubevip(self):
         data = self._make_data()
@@ -114,10 +169,10 @@ class TestK4AllData:
         data = self._make_data()
         data.handle_header(["--role=bootstrap"])
         data.handle_line('{\n')
-        data.handle_line('  "cluster": { "ha": { "type": "keepalived" } }\n')
+        data.handle_line('  "cluster": { "ha": { "type": "kubevip" } }\n')
         data.handle_line('}\n')
         data.finalize()
-        assert data.cluster_config["cluster"]["ha"]["type"] == "keepalived"
+        assert data.cluster_config["cluster"]["ha"]["type"] == "kubevip"
 
     def test_yaml_body_merge(self):
         pytest.importorskip("yaml")
@@ -164,21 +219,21 @@ class TestK4AllData:
         data = self._make_data()
         data.handle_header([])
         data.handle_line('{"nodes": {"kubelet": {"maxPods": "250"}}}\n')
-        with pytest.raises(ValueError, match="nodes.kubelet.maxPods must be an integer"):
+        with pytest.raises(KickstartParseError, match="nodes.kubelet.maxPods must be an integer"):
             data.finalize()
 
     def test_rook_small_cluster_takes_refuse_or_allow(self):
         data = self._make_data()
         data.handle_header([])
         data.handle_line('{"features": {"rook": {"enabled": true, "smallCluster": "Maybe"}}}\n')
-        with pytest.raises(ValueError, match="smallCluster"):
+        with pytest.raises(KickstartParseError, match="smallCluster"):
             data.finalize()
 
     def test_body_extra_fields_rejected(self):
         data = self._make_data()
         data.handle_header([])
         data.handle_line('{"custom_field": "custom_value"}\n')
-        with pytest.raises(ValueError, match="Unknown ClusterConfig field"):
+        with pytest.raises(KickstartParseError, match="Unknown ClusterConfig field"):
             data.finalize()
 
     def test_legacy_string_booleans_are_normalized(self):
@@ -194,7 +249,7 @@ class TestK4AllData:
         data = self._make_data()
         data.handle_header([])
         data.handle_line('{"features": {"virt": {"enabled": "yes"}}}\n')
-        with pytest.raises(ValueError, match="must be a boolean"):
+        with pytest.raises(KickstartParseError, match="must be a boolean"):
             data.finalize()
 
     def test_empty_body(self):
@@ -208,11 +263,11 @@ class TestK4AllData:
         data = self._make_data()
         data.handle_header(["--role=bootstrap"])
         data.handle_line("this is not valid yaml or json\n")
-        with pytest.raises(ValueError, match="valid JSON mapping"):
+        with pytest.raises(KickstartParseError, match="valid JSON mapping"):
             data.finalize()
 
     # -------------------------------------------------------------------------
-    # ingress: Traefik, with the ingress-nginx options as aliases
+    # ingress: Traefik; the ingress-nginx options are gone (v2.8.0)
     # -------------------------------------------------------------------------
     def _ingress(self, args):
         data = self._make_data()
@@ -227,19 +282,23 @@ class TestK4AllData:
     def test_ingress_traefik_ip(self):
         assert self._ingress(["--ingress-traefik-ip=10.0.0.5"])["traefik"]["dedicatedIP"] == "10.0.0.5"
 
-    @pytest.mark.parametrize("args", [
-        ["--ingress-nginx-ip=10.0.0.6"],
-        ["--ingress-nginx", "--ingress-nginx-ip=10.0.0.6", "--ingress-default=nginx"],
+    @pytest.mark.parametrize("args,use", [
+        (["--ingress-nginx"], "--ingress-nginx is not accepted from k4all v2.8.0: use --ingress-traefik"),
+        (["--no-ingress-nginx"], "use --no-ingress-traefik"),
+        (["--ingress-nginx-ip=10.0.0.6"], "use --ingress-traefik-ip"),
+        (["--ingress-nginx-ip", "10.0.0.6"], "use --ingress-traefik-ip"),
+        (["--ingress-default=nginx"], "nginx is not accepted from k4all v2.8.0: use traefik"),
     ])
-    def test_old_nginx_options_configure_traefik(self, args):
-        ingress = self._ingress(args)
-        assert ingress["traefik"] == {"isDefault": True, "dedicatedIP": "10.0.0.6"}
-        assert "nginx" not in ingress
+    def test_the_nginx_options_are_refused_and_name_the_new_ones(self, args, use):
+        with pytest.raises(KickstartParseError) as err:
+            self._make_data().handle_header(args, line_number=5)
+        assert use in err.value.message
+        assert err.value.lineno == 5
 
     @pytest.mark.parametrize("args", [
         ["--ingress-default=cilium"],
         ["--no-ingress-traefik"],
-        ["--no-ingress-nginx", "--ingress-cilium", "--ingress-default=cilium"],
+        ["--no-ingress-traefik", "--ingress-cilium", "--ingress-default=cilium"],
     ])
     def test_cilium_can_be_the_default_ingress(self, args):
         assert self._ingress(args)["traefik"]["isDefault"] is False

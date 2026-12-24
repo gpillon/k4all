@@ -30,7 +30,14 @@ K4ALL_NODE_TYPE_PATH = "etc/node-type"
 # Valid values for configuration options
 VALID_ROLES = ("bootstrap", "control", "worker")
 VALID_CNI_TYPES = ("calico", "cilium")
-VALID_HA_TYPES = ("none", "keepalived", "kubevip")
+VALID_HA_TYPES = ("none", "kubevip")
+# keepalived left k4all in v2.8.0. Who still asks for it (a kickstart, a
+# backup) is told so in these words, which are also the first boot's and
+# the restore's (KEEPALIVED_GONE of bootc/overlay/usr/local/bin/k4all-utils).
+KEEPALIVED_GONE = (
+    "keepalived is not supported from k4all v2.8.0: use kube-vip (ha.type "
+    "kubevip) or no HA (none). To move a cluster from keepalived to kube-vip: "
+    "https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip")
 VALID_EMULATION_VALUES = ("true", "false", "auto")
 VALID_INGRESS_CONTROLLERS = ("traefik", "cilium", "both")
 VALID_INGRESS_IP_MODES = ("auto", "dedicated")
@@ -215,8 +222,7 @@ OPTIONAL_CLUSTER_CONFIG = {
 
 # ClusterConfig fields of the CRD a kickstart cannot set, and why.
 REFUSED_AT_INSTALL = {
-    # The operator moves it to ingress.traefik and drops it; the
-    # --ingress-nginx* options are the kickstart's aliases.
+    # Traefik replaced ingress-nginx in v2.4.0.
     "ingress.nginx": "deprecated since k4all v2.6.0: set ingress.traefik",
     # An approval answers a finding of a drain the rollout of the node
     # settings waits for, on a running cluster, for the settingsHash the

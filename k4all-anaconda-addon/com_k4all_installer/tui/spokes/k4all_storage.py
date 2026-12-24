@@ -119,11 +119,16 @@ class K4AllStorageSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
             self._container.add(
                 EntryWidget(title=_("Selected backup"), value=desc),
                 callback=self._cycle_backup)
-            self._container.add(
-                CheckboxWidget(
-                    title=_("Restore from backup after installation"),
-                    completed=self._restore_enabled),
-                callback=self._toggle_restore)
+            refused = self._selected_refusal()
+            if refused:
+                self._container.add(TextWidget("  [%s]" % refused),
+                                    callback=None)
+            else:
+                self._container.add(
+                    CheckboxWidget(
+                        title=_("Restore from backup after installation"),
+                        completed=self._restore_enabled),
+                    callback=self._toggle_restore)
 
         if self._existing_vgs:
             self._container.add(
@@ -168,6 +173,8 @@ class K4AllStorageSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
         if not self._k4all_module:
             return
         try:
+            if self._selected_refusal():
+                self._restore_enabled = False
             self._k4all_module.SetRestoreEnabled(self._restore_enabled)
             if self._restore_enabled:
                 path = self._safe_backup_path
@@ -225,7 +232,16 @@ class K4AllStorageSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
         if self._found_backups:
             self._selected_backup_idx = (
                 (self._selected_backup_idx + 1) % len(self._found_backups))
+            if self._selected_refusal():
+                self._restore_enabled = False
             self._copy_backup_to_safe()
+
+    def _selected_refusal(self):
+        """Why the selected backup cannot be restored, "" when it can."""
+        if 0 <= self._selected_backup_idx < len(self._found_backups):
+            info = self._found_backups[self._selected_backup_idx]["info"]
+            return info.get("refused", "")
+        return ""
 
     def _toggle_restore(self, data):
         self._restore_enabled = not self._restore_enabled

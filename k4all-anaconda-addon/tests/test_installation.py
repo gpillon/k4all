@@ -128,7 +128,7 @@ class TestK4AllInstallationTask:
         from com_k4all_installer.constants import DEFAULT_CLUSTER_CONFIG
         cluster_config = copy.deepcopy(DEFAULT_CLUSTER_CONFIG)
         cluster_config["networking"]["cni"]["type"] = "cilium"
-        cluster_config["cluster"]["ha"]["type"] = "keepalived"
+        cluster_config["cluster"]["ha"]["type"] = "kubevip"
         cluster_config["features"]["virt"]["enabled"] = True
 
         task = self._make_task(role="bootstrap", cluster_config=cluster_config)
@@ -140,7 +140,7 @@ class TestK4AllInstallationTask:
             pytest.skip("PyYAML not available")
         spec = cr["spec"]
         assert spec["networking"]["cni"]["type"] == "cilium"
-        assert spec["cluster"]["ha"]["type"] == "keepalived"
+        assert spec["cluster"]["ha"]["type"] == "kubevip"
         assert spec["features"]["virt"]["enabled"] is True
 
     @pytest.mark.parametrize("role", ["worker", "control"])

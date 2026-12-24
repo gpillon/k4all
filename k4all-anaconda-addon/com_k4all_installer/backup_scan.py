@@ -15,6 +15,13 @@ import os
 import subprocess
 import tarfile
 
+try:
+    import yaml
+except ImportError:
+    yaml = None
+
+from com_k4all_installer.constants import KEEPALIVED_GONE
+
 ARCHIVE_PREFIX = "k4all-backup-"
 ARCHIVE_SUFFIX = ".tar.gz"
 BACKUP_MARKER = "K4ALL_BACKUP_V2"
@@ -35,21 +42,50 @@ def unpack(val):
     return val
 
 
+def _refusal(read):
+    """Why k4all-restore.sh would refuse the backup, "" when it would not.
+
+    It keys on the HA type of the saved node config, and not on
+    network/keepalived.conf, which a cluster moved to kube-vip still has.
+    The first boot checks it again; here the disks are not touched yet.
+    """
+    try:
+        text = read("config/k4all-config.yaml")
+        if text is not None:
+            if yaml is None:
+                return ""
+            ha_type = yaml.safe_load(text)["spec"]["cluster"]["ha"]["type"]
+        else:       # k4all 1.x
+            ha_type = json.loads(
+                read("config/k4all-config.json"))["cluster"]["ha"]["type"]
+    except Exception:
+        return ""
+    if ha_type == "keepalived":
+        return "This backup cannot be restored: " + KEEPALIVED_GONE
+    return ""
+
+
 def validate_backup(archive_path):
-    """Return the backup's metadata, or None if it is not a K4All backup."""
+    """Return the backup's metadata, or None if it is not a K4All backup.
+
+    "refused" in it says why this k4all cannot restore it ("": it can).
+    """
     try:
         with tarfile.open(archive_path, "r:gz") as tf:
-            member = next(
-                (m for m in tf.getmembers()
-                 if m.name.lstrip("./") == "metadata/backup-info.json"),
-                None)
-            if member is None:
+            members = {m.name.removeprefix("./"): m for m in tf.getmembers()}
+
+            def read(name):
+                member = members.get(name)
+                fh = tf.extractfile(member) if member else None
+                return fh.read() if fh else None
+
+            info = read("metadata/backup-info.json")
+            if info is None:
                 return None
-            fh = tf.extractfile(member)
-            if fh:
-                data = json.loads(fh.read())
-                if data.get("marker") == BACKUP_MARKER:
-                    return data
+            data = json.loads(info)
+            if data.get("marker") == BACKUP_MARKER:
+                data["refused"] = _refusal(read)
+                return data
     except Exception:
         pass
     return None
