@@ -330,6 +330,10 @@ export interface KindInfo {
   label: string;
   /** What it means and what to do, in a sentence or two. */
   advice: string;
+  /** Another advice for some objects of the kind; undefined: advice. */
+  adviceFor?: (f: Finding) => string | undefined;
+  /** The advice for a cluster patch, which drains and reboots no node. */
+  clusterPatchAdvice?: string;
   commands?: (f: Finding, node?: string) => Command[];
   links?: DocLink[];
 }
@@ -447,7 +451,16 @@ export const FINDING_KINDS: Record<string, KindInfo> = {
     label: 'Room on the other nodes',
     advice:
       'What moves off this node, against what the other schedulable nodes have free (CPU, memory, devices). ' +
-      'Short: some pods stay Pending until the node is back.',
+      'Short: some pods stay Pending until the node is back. A pod that is preempted on another node stays ' +
+      'Pending longer: until room frees on that node.',
+    // One finding per VM is a VM that the drain may preempt on its own, other
+    // node (operator v0.7.2). Nothing gives it its room back (k4all#226).
+    adviceFor: f =>
+      f.object.kind === 'VirtualMachine' || f.object.kind === 'VirtualMachineInstance'
+        ? 'A pod that has to leave the drained node may take the room of this VM, which runs on another node. ' +
+          'The VM then stays down until room frees on its own node, for example when that pod moves away: the ' +
+          'drained node coming back does not start it again. After the upgrade you may have to free the room by hand.'
+        : undefined,
   },
   AllReplicasHere: {
     label: 'All replicas here',
@@ -477,6 +490,8 @@ export const FINDING_KINDS: Record<string, KindInfo> = {
     advice:
       'Ceph is not HEALTH_OK (warnings a reboot cannot make worse aside): no node is drained until it is, and ' +
       'it is never forced.',
+    clusterPatchAdvice:
+      'Ceph is not HEALTH_OK: the cluster patch waits until it is, since a sync can restart Ceph daemons.',
     commands: f => [kubectlGet(f.object, "-o jsonpath='{.status.ceph}'")],
   },
   CephHealthy: {
@@ -496,19 +511,26 @@ export const FINDING_KINDS: Record<string, KindInfo> = {
   RookMonBudget: {
     label: "Rook's mon budget",
     advice:
-      "Rook lets no mon go while a mon is out of quorum. The drain waits until Rook lets one go. Never relaxed.",
+      'Rook lets no mon go while a mon is out of quorum. The drain waits until Rook lets one go. Never relaxed.',
   },
   CephBelowMinSize: {
     label: 'Ceph pool below min_size',
     advice: 'A pool cannot keep its min_size with this node down: its I/O stops for the reboot.',
+    clusterPatchAdvice:
+      'A cluster patch reboots no node, but it can restart Ceph daemons: while the OSDs of one host restart, ' +
+      'the pool is below its min_size and its I/O stops.',
   },
   CephNoRedundancy: {
     label: 'Ceph without redundancy',
     advice: 'A pool of size 1, or too few OSD hosts: its I/O stops for the reboot.',
+    clusterPatchAdvice:
+      'A cluster patch reboots no node, but it can restart Ceph daemons: with one copy, I/O stops while the OSD ' +
+      'that has it restarts.',
   },
   NodeNotReady: {
     label: 'Node not Ready',
     advice: 'A node is not Ready: the upgrade waits for it.',
+    clusterPatchAdvice: 'A node is not Ready: the cluster patch waits for it.',
     commands: f => [{ command: `kubectl describe node ${f.object.name}`, where: 'with kubectl' }],
   },
   PDBShort: {
@@ -544,8 +566,11 @@ export interface FindingAdvice {
   links: DocLink[];
 }
 
-/** A label and what to do for a finding; an unknown kind shows its severity, kind and message. */
-export function findingAdvice(f: Finding, node?: string): FindingAdvice {
+/**
+ * A label and what to do for a finding; an unknown kind shows its severity,
+ * kind and message. clusterPatch: the finding is about a cluster patch alone.
+ */
+export function findingAdvice(f: Finding, node?: string, clusterPatch?: boolean): FindingAdvice {
   const info = FINDING_KINDS[f.kind];
   if (!info) {
     return { label: f.kind, unknown: true, commands: [], links: [] };
@@ -553,7 +578,7 @@ export function findingAdvice(f: Finding, node?: string): FindingAdvice {
   return {
     label: info.label,
     unknown: false,
-    advice: info.advice,
+    advice: (clusterPatch && info.clusterPatchAdvice) || info.adviceFor?.(f) || info.advice,
     commands: info.commands?.(f, node) ?? [],
     links: info.links ?? [],
   };
@@ -1446,6 +1471,8 @@ export interface ReadinessView {
   otherRelease?: string;
   cluster: Finding[];
   nodes: NodeCard[];
+  /** The release is a cluster patch alone: no node drains, only the cluster's findings count. */
+  clusterOnly: boolean;
 }
 
 function plural(n: number, one: string, many = `${one}s`): string {
@@ -1472,6 +1499,26 @@ export function summaryHeadline(report: ReadinessReport): string {
   return parts.length ? parts.join(', ') : 'Nothing stops or disrupts the upgrade';
 }
 
+/**
+ * The report for a cluster patch alone: the findings about the whole cluster.
+ * What a node's drain would do does not count, also when the report is for
+ * another release and has it. The operator's sentence stays only when it is
+ * about this release with no hop.
+ */
+export function clusterOnlyReport(report: ReadinessReport, release?: string): ReadinessReport {
+  const count = (severity: string) =>
+    (report.cluster ?? []).filter(f => f.severity === severity).length;
+  const own =
+    report.hops === 0 && !report.nodes?.length && (!release || report.release === release);
+  return {
+    ...report,
+    hops: 0,
+    nodes: [],
+    summary: { blocks: count('Blocks'), disrupts: count('Disrupts'), info: count('Info') },
+    message: own ? report.message : undefined,
+  };
+}
+
 /** Is Headlamp's pod pinned to this node (a PinnedToNode finding in Headlamp's namespace)? */
 function headlampPinned(findings: Finding[]): boolean {
   return findings.some(f => f.kind === 'PinnedToNode' && f.object.namespace === HEADLAMP_NAMESPACE);
@@ -1483,9 +1530,10 @@ function headlampPinned(findings: Finding[]): boolean {
  * node Headlamp's pod runs on, when known.
  */
 export function readinessView(
-  report: ReadinessReport,
-  opts: { release?: string; headlampNode?: string } = {}
+  full: ReadinessReport,
+  opts: { release?: string; headlampNode?: string; clusterOnly?: boolean } = {}
 ): ReadinessView {
+  const report = opts.clusterOnly ? clusterOnlyReport(full, opts.release) : full;
   const hops = report.hops ?? 1;
   const nodes = (report.nodes ?? []).map((n): NodeCard => {
     const findings = sortFindings(n.findings);
@@ -1512,6 +1560,7 @@ export function readinessView(
         : undefined,
     cluster: sortFindings(report.cluster),
     nodes,
+    clusterOnly: opts.clusterOnly === true,
   };
 }
 

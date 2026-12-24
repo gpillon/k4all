@@ -5,6 +5,7 @@ import {
   AlertTitle,
   alpha,
   Box,
+  Button,
   Card,
   CardContent,
   Chip,
@@ -23,6 +24,7 @@ import React from 'react';
 import { useHistory } from 'react-router-dom';
 import { CapabilityId } from '../../model/capabilities';
 import { featureOffConsequence } from '../../model/changes';
+import { mainBridgeRefusal } from '../../model/cni';
 import {
   belongsTo,
   componentActivation,
@@ -32,11 +34,11 @@ import {
   FEATURE_LABEL,
   groupNotices,
 } from '../../model/components';
-import { applyModeOf, FIELDS } from '../../model/fields';
+import { FIELDS } from '../../model/fields';
 import { getIn, setIn, setPruned } from '../../model/objects';
 import { emulationMode } from '../../model/settings';
 import { ComponentSpec, ComponentStatus } from '../../model/types';
-import { ApplyBadge, CapabilityChip, Mono, TonePill } from '../common/ui';
+import { CapabilityChip, Mono, TonePill } from '../common/ui';
 import { isChanged, SectionProps } from './common';
 
 export interface FeatureDef {
@@ -319,79 +321,51 @@ export function FeatureCard(props: FeatureCardProps) {
 }
 
 /**
- * The OVS bridge: set at installation until k4all-operator can move node
- * addresses onto the bridge and back (capability ovsBridgeToggle).
+ * The bridge on the main interface has one place, the Network page: here one
+ * line and the link. And, when someone changed features.ovsBridge.enabled, the
+ * operator's refusal.
  */
-function OvsBridgeCard(props: SectionProps) {
-  const { draft, base, update, disabled, caps } = props;
-  const info = FIELDS.ovsBridgeEnabled;
-  const enabled = draft.features?.ovsBridge?.enabled === true;
-  const live = applyModeOf(info, caps) === 'live';
-  const changed = isChanged(props, info.path);
-  const wasEnabled = base.features?.ovsBridge?.enabled === true;
+function MainBridgeLine(props: SectionProps) {
+  const { draft, update, disabled, cc } = props;
   const history = useHistory();
+  const path = FIELDS.ovsBridgeEnabled.path;
+  const refusal = mainBridgeRefusal(cc);
+  const putBack = refusal?.putBack;
   return (
-    <Card
-      variant="outlined"
-      sx={{
-        height: '100%',
-        borderRadius: 2,
-        borderStyle: live ? 'solid' : 'dashed',
-        borderColor: changed ? 'primary.main' : undefined,
-      }}
-    >
-      <CardContent>
-        <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
-          <Stack direction="row" spacing={1.5} alignItems="center">
-            <Icon icon="mdi:bridge" width={24} height={24} />
-            <Typography
-              component={live ? 'label' : 'span'}
-              htmlFor={live ? 'k4all-feature-ovsBridge' : undefined}
-              sx={{ fontWeight: 600 }}
-            >
-              {info.label}
-            </Typography>
-          </Stack>
-          {live ? (
-            <Switch
-              id="k4all-feature-ovsBridge"
-              checked={enabled}
-              disabled={disabled}
-              onChange={(_, checked) => update(d => setIn(d, info.path, checked))}
-              inputProps={{ 'aria-label': info.label }}
-            />
-          ) : (
-            <ApplyBadge mode="install" />
-          )}
-        </Stack>
-        <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 1 }}>
-          {enabled !== wasEnabled ? (
-            <TonePill tone="info" label={enabled ? 'Will be turned on' : 'Will be turned off'} />
-          ) : (
-            <TonePill tone={enabled ? 'success' : 'neutral'} label={enabled ? 'On' : 'Off'} />
-          )}
-          {!live && <CapabilityChip id="ovsBridgeToggle" />}
-        </Stack>
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
-          {info.help}{' '}
-          {live
-            ? 'Changing it moves every node address between its interface and the bridge, one node at a time.'
-            : info.why}
-        </Typography>
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-          More bridges, bonds and VLAN networks are made on the{' '}
-          <Link
-            component="button"
-            type="button"
-            variant="body2"
-            onClick={() => history?.push(Router.createRouteURL('k4all-network'))}
-          >
-            Network page
-          </Link>
-          , where this bridge shows as adopted.
-        </Typography>
-      </CardContent>
-    </Card>
+    <Stack spacing={1}>
+      {refusal && (
+        <Alert
+          severity="warning"
+          action={
+            putBack !== undefined && getIn(draft, path) !== putBack ? (
+              <Button
+                color="inherit"
+                size="small"
+                disabled={disabled}
+                onClick={() => update(d => setIn(d, path, putBack))}
+              >
+                Set it back to {String(putBack)}
+              </Button>
+            ) : undefined
+          }
+        >
+          <AlertTitle>The change of features.ovsBridge.enabled is refused</AlertTitle>
+          {refusal.message}
+        </Alert>
+      )}
+      <Typography variant="body2" color="text.secondary">
+        The bridge on the nodes&apos; main interface is on the{' '}
+        <Link
+          component="button"
+          type="button"
+          variant="body2"
+          onClick={() => history?.push(Router.createRouteURL('k4all-network'))}
+        >
+          Network page
+        </Link>
+        , with every other bridge.
+      </Typography>
+    </Stack>
   );
 }
 
@@ -409,9 +383,6 @@ export function FeaturesSection(
         </Grid>
       ))}
       <Grid item xs={12} md={6} xl={4}>
-        <OvsBridgeCard {...props} />
-      </Grid>
-      <Grid item xs={12} md={6} xl={4}>
         <FeatureCard
           {...props}
           def={CLOISTER_FEATURE}
@@ -423,6 +394,9 @@ export function FeaturesSection(
       </Grid>
       <Grid item xs={12} md={6} xl={4}>
         <FeatureCard {...props} def={GALLERIA_FEATURE} />
+      </Grid>
+      <Grid item xs={12}>
+        <MainBridgeLine {...props} />
       </Grid>
     </Grid>
   );

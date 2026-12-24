@@ -9,6 +9,11 @@ bump of the release bot that touches the release manifest and not the host is
 of class cluster. Not when it had a fragment and that was deleted: the
 fragment may have said another class.
 
+GitHub names only the pull request that was merged into main. Those merged into
+its branch before that show up as their fragments in its diff: the latest class
+among them and its own is the class of the whole. One of a later class makes
+`class: cluster` wrong.
+
 A cluster patch ships main's whole release manifest: there is no filtered one
 (k4all#300, R-11). So a manifest change of class node or minor that no node
 patch or minor has shipped yet stops the cluster track. A change of the host
@@ -81,39 +86,99 @@ def _pre_reboot(facts, since):
     return doc["changes"]
 
 
-def _class_of(repo, name, number, author, areas, changed):
-    """(Fragment or None, red reason or None) of one change. ``changed``: the
-    paths of all the changes."""
+def _inside(repo, change, every):
+    """What came inside ``change``, from the fragments in its diff of pull
+    requests that are not in ``every`` themselves: ({number: Fragment}, why
+    others are wrong, the paths of those that a later change deleted). One
+    that ``change`` deleted says nothing. The tree is read, so a later pull
+    request can correct a fragment."""
+    _, number, _, paths = change
+    listed = {other for _, other, _, _ in every}
+    after = {path for *_, more in every[every.index(change) + 1:] for path in more}
+    found, problems, deleted = {}, [], []
+    for path in sorted(set(paths)):
+        inner = fragments.number_of(path)
+        if inner is None or inner == number or inner in listed:
+            continue
+        try:
+            fragment = fragments.load(repo, inner)
+        except fragments.FragmentError as exc:
+            problems.append(str(exc))
+            continue
+        if fragment is None:
+            deleted += [path] if path in after else []
+        elif fragment.release_class == "cluster" and fragment.pre_reboot:
+            problems.append("`%s` contradicts itself: a `class: cluster` change cannot be "
+                            "`preReboot: true`" % path)
+        else:
+            found[inner] = fragment
+    return found, problems, deleted
+
+
+def _with_inside(repo, change, every, fragment, areas):
+    """(Fragment, the number inside that its class is from or None, red
+    reasons) of ``change``, whose own is ``fragment``: the latest class among
+    it and what came inside wins. ``class: cluster`` is then wrong for a change
+    of the release manifest. Any class but the latest may be wrong too when a
+    fragment was deleted later, which may have said a later one."""
+    name, release_class, source = change[0], fragment.release_class, None
+    found, problems, deleted = _inside(repo, change, every)
+    for inner, other in found.items():
+        if fragments.CLASSES.index(other.release_class) > fragments.CLASSES.index(release_class):
+            release_class, source = other.release_class, inner
+    if areas and release_class != fragments.CLASSES[-1]:
+        problems += ["it is of class %s, but the fragment `%s` in its diff was deleted "
+                     "later: put it back in a new pull request" % (release_class, path)
+                     for path in deleted]
+    if fragment.release_class == "cluster" and "manifest" in areas:
+        problems += [
+            "it is of class cluster, but its diff has the fragment of #%d, which says "
+            "`class: %s`: in a new pull request, give %s that class, or correct the "
+            "fragment of #%d if it is wrong" % (inner, other.release_class, name, inner)
+            for inner, other in found.items() if other.release_class != "cluster"]
+    return fragment._replace(release_class=release_class), source, problems
+
+
+def _class_of(repo, change, areas, every):
+    """(Fragment or None, the number inside that its class is from or None, red
+    reason or None) of one change of ``every``."""
+    name, number, author, _ = change
     if number is None:
-        return None, ("%s touches %s and came without a pull request, so nobody "
-                      "classified it" % (name, described(areas))) if areas else None
+        return None, None, ("%s touches %s and came without a pull request, so nobody "
+                            "classified it" % (name, described(areas))) if areas else None
     try:
         fragment = fragments.load(repo, number)
     except fragments.FragmentError as exc:
-        return None, "%s: %s" % (name, exc)
+        return None, None, "%s: %s" % (name, exc)
     if fragment:
         problems = fragments.contradictions(fragment, areas)
-        return fragment, "%s: %s" % (name, "; ".join(problems)) if problems else None
-    if author == RELEASE_BOT and set(areas) == {"manifest"}:
+    elif author == RELEASE_BOT and set(areas) == {"manifest"}:
         path = fragments.path_of(number)
-        if path in changed:
-            return None, ("%s touches %s, and its change fragment `%s` was deleted: put it "
-                          "back in a new pull request, unless the release that deleted it is "
-                          "about to be the Latest one" % (name, described(areas), path))
-        return fragments.Fragment("cluster", False), None
-    if areas:
-        return None, ("%s has no change fragment, and touches %s: add `%s` in a new pull "
-                      "request (see CONTRIBUTING.md)"
-                      % (name, described(areas), fragments.path_of(number)))
-    return None, None
+        if any(path in paths for *_, paths in every):
+            return None, None, (
+                "%s touches %s, and its change fragment `%s` was deleted: put it back in a new "
+                "pull request, unless the release that deleted it is about to be the Latest one"
+                % (name, described(areas), path))
+        fragment, problems = fragments.Fragment("cluster", False), []
+    elif areas:
+        return None, None, ("%s has no change fragment, and touches %s: add `%s` in a new pull "
+                            "request (see CONTRIBUTING.md)"
+                            % (name, described(areas), fragments.path_of(number)))
+    else:
+        return None, None, None
+    fragment, source, more = _with_inside(repo, change, every, fragment, areas)
+    problems += more
+    return fragment, source, "%s: %s" % (name, "; ".join(problems)) if problems else None
 
 
-def _held_by(number, release_class):
-    """Why no cluster patch is cut while pull request ``number`` waits."""
+def _held_by(number, release_class, source):
+    """Why no cluster patch is cut while pull request ``number`` waits.
+    ``source``: the one inside it that its class is from, or None."""
+    because = ", because #%d inside it is," % source if source else ""
     return {"pullRequest": number, "class": release_class,
-            "reason": "#%d is `class: %s` and changes the release manifest, which a cluster "
+            "reason": "#%d is `class: %s`%s and changes the release manifest, which a cluster "
                       "patch ships whole: it ships with %s"
-                      % (number, release_class, SHIPS_WITH[release_class])}
+                      % (number, release_class, because, SHIPS_WITH[release_class])}
 
 
 def classify(track, facts):
@@ -137,19 +202,19 @@ def classify(track, facts):
     result["since"] = since
 
     classes = set()
-    changed = {path for *_, paths in before + changes for path in paths}
-    for change in before + changes:
-        name, number, author, paths = change
+    every = before + changes
+    for change in every:
+        name, number, _, paths = change
         areas = fragments.touched(facts.repo, paths)
         if track == "cluster" and "manifest" not in areas:
             if "host" in areas and number:
                 result["later"].append(number)
             continue
-        fragment, problem = _class_of(facts.repo, name, number, author, areas, changed)
+        fragment, source, problem = _class_of(facts.repo, change, areas, every)
         later = track == "cluster" and fragment and fragment.release_class != "cluster"
         if later:
             result["later"].append(number)
-            result["waitsFor"].append(_held_by(number, fragment.release_class))
+            result["waitsFor"].append(_held_by(number, fragment.release_class, source))
         if problem:
             result["red"].append(problem)
         elif not later and fragment and change not in before:

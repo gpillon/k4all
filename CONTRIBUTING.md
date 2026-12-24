@@ -50,6 +50,22 @@ patch is cut: the next release is the node patch or the minor that ships it. A
 cluster track waits for, and the weekly watch shows them. One more reason to
 split a pull request that changes both.
 
+For whoever cuts the releases:
+
+- A pull request that collects others in its branch takes the latest class among
+  them, and `classify` counts it with that one: `node` with a `minor` one inside
+  makes the release a minor. It is red when the pull request says `cluster` and
+  its diff has the fragment of a `node` or `minor` one, or when a fragment inside
+  is not valid or was deleted later. To repair that, or when the change was
+  reverted, correct the fragment that is wrong, or put it back, in a new pull
+  request.
+- Tag only the last commit of a merged pull request: a tag in the middle of a
+  rebased one hides its earlier commits from the next check.
+- The pull request that blocks a node patch or a minor puts back the fragments
+  that its release commit deleted, because those changes wait again.
+- A script uses the exit code of `classify` (0: a cluster patch may be cut), not
+  the file of `--verdict`: that looks green when the track only waits.
+
 The `change-fragment` check says what is missing or does not match the diff:
 `class: cluster` with a host change, or `preReboot: true` without one. For now
 it only warns.

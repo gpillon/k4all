@@ -370,6 +370,15 @@ export interface NodesStatus {
 
 /** ClusterConfig condition types besides Reconciled and Degraded (operator v0.6.0). */
 export const CONDITION_POD_NETWORK_OVERLAP = 'PodNetworkOverlap';
+/**
+ * A change of the spec that k4all-operator (v0.8.0) does not carry out, each
+ * False with reason Refused while the spec asks for it: the CNI
+ * (networking.cni.type) and the bridge on the main interface
+ * (features.ovsBridge.enabled).
+ */
+export const CONDITION_CNI_SWITCH = 'CNISwitch';
+export const CONDITION_MAIN_BRIDGE = 'MainBridge';
+export const REASON_REFUSED = 'Refused';
 export const CONDITION_KUBEVIRT_SETTINGS = 'KubeVirtSettings';
 export const CONDITION_NODE_SETTINGS_ROLLOUT = 'NodeSettingsRollout';
 export const CONDITION_ROOK_READY = 'RookReady';
@@ -419,6 +428,13 @@ export const NODE_SETTINGS_RECORD_ANNOTATION = 'k4all.magesgate.com/node-setting
  */
 export const NFS_PROBE_ANNOTATION = 'k4all.magesgate.com/nfs-probe';
 /**
+ * On the ClusterConfig: the admin's approval of a CNI switch, JSON
+ * {"to": "cilium", "accept": ["ClusterStops"]}. to is the spec's type, accept
+ * every finding kind of severity Disrupts in the report. The operator removes
+ * it when the switch ends.
+ */
+export const CNI_SWITCH_APPROVED_ANNOTATION = 'k4all.magesgate.com/cni-switch-approved';
+/**
  * On the StorageClass and the Secret csi-nfs/<entry>-mount-options k4all
  * makes for an entry: the entry's name. With COMPONENT_LABEL set to
  * csi-driver-nfs it marks them as k4all's (consoles show them read-only).
@@ -433,10 +449,41 @@ export const DEFAULT_VIRT_CLASS_ANNOTATION = 'storageclass.kubevirt.io/is-defaul
 export const METADATA_OPT_IN_LABEL = 'k4all.magesgate.com/metadata';
 export const METADATA_SERVICE_ACCOUNT_LABEL = 'k4all.magesgate.com/service-account';
 
+/** A node of a CNI switch: Pending, Cleaned, Rebooting, Rebooted or Ready. */
+export interface CNISwitchNode {
+  name: string;
+  step?: string;
+  message?: string;
+}
+
+/**
+ * The cold switch of the CNI. Phases Refused and WaitingForApproval are not
+ * in work; Preparing, RemovingOld, CleaningNodes, InstallingNew and Finishing
+ * are; Done stays as the record of the last switch.
+ */
+export interface CNISwitchStatus {
+  from?: string;
+  to?: string;
+  phase?: string;
+  reason?: string;
+  message?: string;
+  stalled?: boolean;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  findings?: Finding[];
+  nodes?: CNISwitchNode[];
+}
+
 export interface ClusterConfigStatus {
   conditions?: Condition[];
   observedGeneration?: number;
+  /**
+   * calico, cilium, none or mixed: what runs, from operator v0.8.0. An older
+   * operator copies the spec's type here.
+   */
   activeCNI?: string;
+  /** Only on an operator that can switch the CNI of a running cluster. */
+  cniSwitch?: CNISwitchStatus;
   features?: {
     virtReady?: boolean;
     argocdReady?: boolean;
@@ -671,6 +718,7 @@ export const NODE_TYPE_ANNOTATION = 'k4all.magesgate.com/node-type';
 export const NODE_UPGRADE_PHASE_ANNOTATION = 'k4all.magesgate.com/upgrade-phase';
 export const NODE_UPGRADE_MESSAGE_ANNOTATION = 'k4all.magesgate.com/upgrade-message';
 export const NODE_UPGRADE_TARGET_ANNOTATION = 'k4all.magesgate.com/upgrade-target';
+export const NODE_UPGRADE_REASON_ANNOTATION = 'k4all.magesgate.com/upgrade-reason';
 
 export type ClusterUpgradePhase = 'Idle' | 'Paused' | 'Progressing' | 'Succeeded' | 'Failed';
 export type HopPhase = 'Done' | 'InProgress' | 'Pending';
@@ -859,6 +907,12 @@ export interface RemediationRecordStatus {
 export interface Hop {
   release: string;
   kind?: 'minor' | 'patch' | string;
+  /**
+   * The cluster step of a path, always its last one (operator v0.8.0): the
+   * bootstrap node applies the release's manifest, no node reboots. Its kind
+   * is patch.
+   */
+  clusterPatch?: boolean;
   phase: HopPhase | string;
   /** When the hop became InProgress. */
   startedAt?: string;
@@ -878,8 +932,14 @@ export interface ReleaseInfo {
   /** CRI-O minor of the image. */
   crio?: string;
   /**
-   * Only in availableReleases: the hops from currentRelease to this release,
-   * as the operator plans them; empty when the graph has no way there.
+   * A cluster patch (operator v0.8.0): it changes the cluster's components
+   * and has no OS image, so no node drains or reboots for it. Its kind is patch.
+   */
+  clusterPatch?: boolean;
+  /**
+   * Only in availableReleases: the hops from the nodes' release to this
+   * release, as the operator plans them, then the cluster patch itself when
+   * the release is one; empty when the graph has no way there.
    */
   path?: string[];
 }
@@ -908,8 +968,13 @@ export interface NodeUpgradeStatus {
 export interface ClusterUpgradeStatus {
   phase?: ClusterUpgradePhase | string;
   message?: string;
-  /** The oldest release among the nodes. */
+  /**
+   * The cluster's release: the one whose manifest it last synced, a cluster
+   * patch included. Before operator v0.8.0, the oldest release among the nodes.
+   */
   currentRelease?: string;
+  /** The oldest release among the nodes, their OS image; hops start from it (operator v0.8.0). */
+  nodeRelease?: string;
   /** The graph's entry for currentRelease (Kubernetes, CRI-O, Fedora). */
   currentReleaseInfo?: ReleaseInfo;
   /** Release of the hop in progress. */

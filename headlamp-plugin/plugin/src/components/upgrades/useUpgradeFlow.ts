@@ -41,9 +41,11 @@ import {
   RemediationApproval,
 } from '../../model/types';
 import {
+  activeClusterPatch,
   describeUpgradeChanges,
   desiredSpec,
   intentOps,
+  releasePlan,
   UpgradeIntent,
 } from '../../model/upgrades';
 
@@ -110,6 +112,13 @@ const ACTION_DONE: Record<ActionIntent['kind'], string> = {
   stop: 'Upgrade stopped: it ends after the node in progress.',
 };
 
+/** The same at the cluster step of a path, where no node hops. */
+const CLUSTER_STEP_DONE: Record<ActionIntent['kind'], string> = {
+  pause: 'Upgrade paused: a cluster patch that has not started waits.',
+  resume: 'Upgrade resumed.',
+  stop: 'Upgrade stopped: what the cluster patch has already changed stays.',
+};
+
 export function useUpgradeFlow(cu: ClusterUpgradeObject | null): UpgradeFlow {
   const [phase, setPhaseState] = React.useState<UpgradeFlowPhase>({ kind: 'idle' });
   const [busy, setBusy] = React.useState<UpgradeFlow['busy']>(null);
@@ -160,7 +169,11 @@ export function useUpgradeFlow(cu: ClusterUpgradeObject | null): UpgradeFlow {
           desired,
           ops,
           result,
-          items: describeUpgradeChanges(base.spec ?? {}, desired),
+          items: describeUpgradeChanges(
+            base.spec ?? {},
+            desired,
+            intent.kind === 'start' ? releasePlan(base, intent.target) : undefined
+          ),
           changedMeanwhile: conflicts > 0,
         },
       });
@@ -246,7 +259,10 @@ export function useUpgradeFlow(cu: ClusterUpgradeObject | null): UpgradeFlow {
         }
         try {
           await patchClusterUpgrade(ops, false);
-          enqueueSnackbar(ACTION_DONE[intent.kind], { variant: 'success' });
+          enqueueSnackbar(
+            (activeClusterPatch(base) ? CLUSTER_STEP_DONE : ACTION_DONE)[intent.kind],
+            { variant: 'success' }
+          );
           return true;
         } catch (err) {
           const classified = classifyError(err);
@@ -271,9 +287,14 @@ export function useUpgradeFlow(cu: ClusterUpgradeObject | null): UpgradeFlow {
     setBusy('retry');
     try {
       await retryClusterUpgrade();
-      enqueueSnackbar(done ?? 'Retry requested: k4all-operator tries the failed nodes again.', {
-        variant: 'success',
-      });
+      const clusterPatch = latestCu.current && activeClusterPatch(latestCu.current);
+      enqueueSnackbar(
+        done ??
+          `Retry requested: k4all-operator tries ${
+            clusterPatch ? 'what failed' : 'the failed nodes'
+          } again.`,
+        { variant: 'success' }
+      );
       return true;
     } catch (err) {
       const classified = classifyError(err);
@@ -327,6 +348,16 @@ export function useUpgradeFlow(cu: ClusterUpgradeObject | null): UpgradeFlow {
     }
     const approval = toApproval(answer, { release }) as RemediationApproval;
     const what = `${remediationTitle(answer.remediation)} for ${refText(answer.target)}`;
+    const clusterPatch = latestCu.current && activeClusterPatch(latestCu.current);
+    if (clusterPatch) {
+      return write(
+        'approve',
+        () => addClusterUpgradeApproval(approval),
+        answer.decision === 'Accept'
+          ? `Accepted: the cluster patch ${clusterPatch} no longer waits for this (${what}).`
+          : `Approved: ${what}. k4all-operator applies it before the cluster patch.`
+      );
+    }
     return write(
       'approve',
       () => addClusterUpgradeApproval(approval),

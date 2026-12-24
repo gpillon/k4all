@@ -3,18 +3,21 @@
 
 Prints from= and to=, the tags whose release manifests are installed first and
 upgraded to. from is the highest published release, below the candidate when
-there is one. to is empty for the checked-out manifest: without a candidate,
-and for a candidate that is not a tag yet but has its entry in releases.yaml.
+there is one; a cluster patch counts, as its tag has the manifest it ships. to
+is empty for the checked-out manifest: without a candidate, and for a candidate
+that is not a tag yet but has its entry in releases.yaml, in `releases` or in
+`clusterPatches`.
 
 --releases is what `gh release list --json tagName,isDraft,isPrerelease`
 prints. The tags come on stdin, one per line, as `git tag -l` prints them.
-Exit 1, and nothing printed, for a candidate that cannot be tested.
+Exit 1, and nothing printed, for a candidate that cannot be tested, or when a
+file cannot be read.
 """
 
-import json
 import sys
 
-from release_planner import error, versions
+from release_planner import cluster_patches, error, versions
+from release_planner.facts import read_file, unreadable
 
 HELP = "print from which release manifest to which the kind e2e goes"
 
@@ -26,8 +29,8 @@ def add_arguments(parser):
 
 
 def select(releases, listed, tags, candidate=None):
-    """(from, to). listed: the versions of releases.yaml. ValueError when
-    there is no answer."""
+    """(from, to). listed: {version of releases.yaml: can it be a candidate}.
+    ValueError when there is no answer."""
     published = [release["tagName"] for release in releases
                  if not release["isDraft"] and not release["isPrerelease"]
                  and versions.release_key(release["tagName"])]
@@ -41,6 +44,8 @@ def select(releases, listed, tags, candidate=None):
             to = candidate
         elif candidate not in listed:
             raise ValueError("%s is neither a tag nor an entry of releases.yaml" % candidate)
+        elif not listed[candidate]:
+            raise ValueError("%s is a blocked cluster patch in releases.yaml" % candidate)
     if not published:
         raise ValueError("no published release%s"
                          % (" before %s" % candidate if candidate else ""))
@@ -48,13 +53,17 @@ def select(releases, listed, tags, candidate=None):
 
 
 def run(args):
-    import yaml
     try:
-        with open(args.releases, encoding="utf-8") as fh:
-            releases = json.load(fh)
-        with open(args.graph, encoding="utf-8") as fh:
-            listed = {release["version"] for release in yaml.safe_load(fh)["releases"]}
-        chosen = select(releases, listed, set(sys.stdin.read().split()), args.candidate)
+        releases = read_file(args.releases, list)
+        graph = cluster_patches.load(args.graph)
+        listed = {release["version"]: True for release in graph["releases"]}
+        listed.update({patch.version: not patch.blocked
+                       for patch in cluster_patches.read(graph)[0]})
+        tags = set(sys.stdin.read().split())
+        try:
+            chosen = select(releases, listed, tags, args.candidate)
+        except (KeyError, TypeError, AttributeError):
+            raise unreadable(args.releases, "not the output of `gh release list`") from None
     except ValueError as exc:
         error(str(exc))
         return 1
