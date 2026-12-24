@@ -136,8 +136,8 @@ def skipped_syncs(releases, patches=()):
     reach straight from before an earlier patch of its stream that syncs.
     The sync applies the target image's manifest, so the skipped changes
     (a new operator, say) would wait for some later release that syncs.
-    ``patches``: the cluster patches. Each one syncs, and no minFrom can name
-    it, so a node patch after one syncs too, exit patches included (k4all#300)."""
+    ``patches``: the cluster patches. Every node patch after one syncs,
+    whatever its minFrom, exit patches included (k4all#300)."""
     found = []
     for rel in releases:
         if rel.kind != "patch" or rel.sync_manifest:
@@ -148,8 +148,7 @@ def skipped_syncs(releases, patches=()):
                     and rel.min_from_key < other.key < rel.key:
                 found.append((rel.version, other.version))
         found += [(rel.version, patch.version) for patch in patches
-                  if stream_of(patch) == stream_of(rel)
-                  and rel.min_from_key < patch.key < rel.key]
+                  if stream_of(patch) == stream_of(rel) and patch.key < rel.key]
     return found
 
 
@@ -833,6 +832,17 @@ def test_a_node_patch_after_a_cluster_patch_syncs():
     assert skipped_syncs(*with_cluster_patches()) == []
     assert skipped_syncs(*with_cluster_patches(node_patch_syncs=False)) == [
         ("v2.8.3", "v2.8.1"), ("v2.8.3", "v2.8.2")]
+
+
+def test_an_exit_patch_after_a_cluster_patch_syncs_whatever_its_minfrom():
+    # v2.8.3 synced after v2.8.1 and v2.8.2, and v2.8.5 accepts nothing older:
+    # the rule is the same, so that nobody has to read the minFroms
+    releases, patches = with_cluster_patches()
+    exit_patch = release("v2.8.5", "patch", "v2.8.3", "1.36.9", "1.36", 45)
+    ladder = [rel.to_dict() for rel in releases]
+    assert skipped_syncs(graph(ladder + [exit_patch]), patches[:2]) == [
+        ("v2.8.5", "v2.8.1"), ("v2.8.5", "v2.8.2")]
+    assert skipped_syncs(graph(ladder + [dict(exit_patch, syncManifest=True)]), patches) == []
 
 
 def test_a_cluster_patch_being_prepared_has_the_working_tree_manifest():

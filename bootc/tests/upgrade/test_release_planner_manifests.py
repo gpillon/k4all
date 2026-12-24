@@ -34,7 +34,7 @@ def test_the_published_manifests_are_green(check):
     red, lines = check()
     assert red == []
     [blocked] = [line for line in lines if "v2.8.2" in line]
-    assert "blocked" in blocked and "no manifest" in blocked
+    assert "blocked" in blocked
 
 
 def test_a_graph_from_before_the_cluster_patches_is_green(check):
@@ -58,13 +58,14 @@ def test_an_asset_that_could_not_be_fetched_is_red_and_not_missing(check):
     assert "could not check" in reason and "v2.8.1" in reason and "missing" not in reason
 
 
-@pytest.mark.parametrize("found, red", [(SHA, 0), (OTHER, 1), (None, 1)])
-def test_a_blocked_one_with_a_manifest_is_compared_too(check, found, red):
-    doc = {"releases": [{"version": "v2.8.0"}], "clusterPatches": [patch("v2.8.1", blocked=True)]}
-    reasons, _ = check(doc, {url("v2.8.1"): found})
-    assert len(reasons) == red
-    # nobody syncs it, so nobody waits for it
-    assert not any("wait" in reason for reason in reasons)
+@pytest.mark.parametrize("assets", [{}, {url("v2.8.1"): None}, {url("v2.8.1"): OTHER}])
+@pytest.mark.parametrize("fields", [{}, {"manifest": None}])
+def test_the_asset_of_a_blocked_one_does_not_matter(check, assets, fields):
+    # nothing reads it, and its release may be made dark: red would never end
+    doc = {"releases": [{"version": "v2.8.0"}],
+           "clusterPatches": [patch("v2.8.1", blocked=True, **fields)]}
+    red, [line] = check(doc, assets)
+    assert red == [] and "v2.8.1 is blocked" in line
 
 
 @pytest.mark.parametrize("missing", ["manifest", "manifestSha256"])
@@ -73,13 +74,6 @@ def test_an_entry_that_no_node_can_use_is_red(check, missing):
            "clusterPatches": [patch("v2.8.1", **{missing: None})]}
     [reason], _ = check(doc, {url("v2.8.1"): SHA})
     assert "v2.8.1" in reason and missing in reason
-
-
-def test_a_sha256_of_a_blocked_one_that_names_no_asset_is_red(check):
-    doc = {"releases": [{"version": "v2.8.0"}],
-           "clusterPatches": [patch("v2.8.1", blocked=True, manifest=None)]}
-    [reason], _ = check(doc, {})
-    assert "v2.8.1" in reason and "names no asset" in reason
 
 
 @pytest.mark.parametrize("doc", [[], {"release": "v2.8.6"},
@@ -140,6 +134,13 @@ def test_the_script_gives_the_sha256_of_each_asset(fetch):
         url("v2.8.1"): hashlib.sha256(b"one\n").hexdigest(),
         url("v2.8.4"): None,        # 404
         url("v2.8.6"): hashlib.sha256(b"six\n").hexdigest()}}
+
+
+def test_the_script_does_not_fetch_the_asset_of_a_blocked_one(fetch):
+    doc = {"releases": [{"version": "v2.8.0"}], "clusterPatches": [patch("v2.8.1", blocked=True)]}
+    proc, facts = fetch({GRAPH_URL: json.dumps(doc), url("v2.8.1"): 0})
+    assert proc.returncode == 0, proc.stderr
+    assert facts["assets"] == {}
 
 
 @pytest.mark.parametrize("answer", [0, 503])

@@ -3,7 +3,9 @@
 the Latest release's upgrade graph has for it (k4all#300).
 
 A node applies only the file with that sha256. When the asset changed or is
-gone, the clusters that did not sync it yet wait, and nothing else says so.
+gone, the clusters that did not sync it yet wait, and nothing else says so. The
+asset of a blocked one is not looked at: nothing reads it, and its release may
+never have been published.
 Facts: manifests.json, written by watch-facts/manifests.sh: {release, graph,
 assets: {URL: the sha256 of the asset, null when there is none}}; a URL that
 could not be fetched is not in it.
@@ -16,9 +18,7 @@ TITLE = "Release manifests of the cluster patches"
 
 
 def _problem(patch, assets):
-    """The red reason of one that has a sha256, or None."""
-    if not patch.manifest:
-        return "it has a manifestSha256 and names no asset"
+    """The red reason of one that is not blocked, or None."""
     if patch.manifest not in assets:
         return "could not check its manifest, the fetch failed: %s" % patch.manifest
     found = assets[patch.manifest]
@@ -27,8 +27,7 @@ def _problem(patch, assets):
     text = ("its manifest is missing: %s" % patch.manifest if found is None else
             "its manifest is not the published one, sha256 %s and not %s: %s"
             % (found, patch.manifest_sha256, patch.manifest))
-    return text + (". It is blocked, so no cluster takes it" if patch.blocked else
-                   ". A cluster that has to sync it waits: put the file back as it was "
+    return text + (". A cluster that has to sync it waits: put the file back as it was "
                    "published, or block the cluster patch and ship the next one")
 
 
@@ -44,8 +43,8 @@ def check(facts):
            for problem in problems]
     lines, compared = [], 0
     for patch in patches:
-        if not patch.manifest_sha256:       # only a blocked one may have none
-            lines.append("%s is blocked, and has no manifest" % patch.version)
+        if patch.blocked:
+            lines.append("%s is blocked: its manifest is not checked" % patch.version)
             continue
         problem = _problem(patch, assets)
         if problem:

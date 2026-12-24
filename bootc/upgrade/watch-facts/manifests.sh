@@ -1,6 +1,6 @@
 #!/bin/bash
 # Facts of the watch: the Latest release's upgrade graph and the sha256 of each
-# release manifest it names, as manifests.json in the directory $1
+# release manifest it names, blocked ones left out, as manifests.json in the directory $1
 # (release_planner/watch_checks/manifests.py). An asset that does not exist is
 # null; one that could not be fetched is left out. No graph, no file.
 set -uo pipefail

@@ -2,7 +2,8 @@
 """The release manifests that a published upgrade graph names, one URL a line,
 for watch-facts/manifests.sh to fetch.
 
-An entry no node can use is left out: the watch says so
+A blocked cluster patch is left out, because nothing reads its manifest, and
+so is an entry no node can use, which the watch reports
 (release_planner/watch_checks/manifests.py).
 """
 
@@ -21,6 +22,6 @@ def run(args):
     with open(args.graph, encoding="utf-8") as fh:
         patches, _ = cluster_patches.read(json.load(fh), published=True)
     for patch in patches:
-        if patch.manifest:
+        if not patch.blocked:
             print(patch.manifest)
     return 0
