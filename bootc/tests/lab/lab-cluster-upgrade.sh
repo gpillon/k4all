@@ -118,24 +118,28 @@ readiness() {
 state() {
     local rc=0
     save clusterupgrade get clusterupgrade k4all \
-        || { echo "the API server does not answer (its node reboots)"; return 10; }
+        || { echo "$NO_ANSWER"; return 10; }
     checks state "$FACTS" --target "$VERSION" || rc=$?
     return "$rc"
 }
 
 # One line in checks.txt for each time a drain was blocked: the first message,
 # and how long. The same reason, node and object are one spell, until a look that
-# says something else or gets no answer. It adds no failure: hop() has its own at
-# BLOCKED_LIMIT.
-SPELL="" SPELL_START=0
+# says something else or gets no answer: then the line says so, because the drain
+# may have been blocked on, and hop() counts to BLOCKED_LIMIT from zero again. It
+# adds no failure: hop() has its own at BLOCKED_LIMIT.
+NO_ANSWER="the API server does not answer (its node reboots)"
+SPELL="" SPELL_START=0 SPELLS=0
 spell_over() { # RESULT [TEXT]
     [ -n "$SPELL" ] || return 0
     verdict "$1" drain-blocked \
         "$((SECONDS - SPELL_START)) s (+/- $POLL s, limit $BLOCKED_LIMIT s)${2:-} $SPELL"
-    SPELL=""
+    SPELL="" SPELLS=$((SPELLS + 1))
 }
 spell() { # RC TEXT: what state() said
-    if [ "$1" != 11 ] || [ "$(cut -d: -f1-3 <<<"$2")" != "$(cut -d: -f1-3 <<<"$SPELL")" ]; then
+    if [ "$2" = "$NO_ANSWER" ]; then
+        spell_over PASS ", then no answer from the API server,"
+    elif [ "$1" != 11 ] || [ "$(cut -d: -f1-3 <<<"$2")" != "$(cut -d: -f1-3 <<<"$SPELL")" ]; then
         spell_over PASS
     fi
     if [ "$1" = 11 ] && [ -z "$SPELL" ]; then SPELL=$2 SPELL_START=$SECONDS; fi
@@ -182,6 +186,7 @@ hop() {
         fi
         sleep "$POLL"
     done
+    [ "$SPELLS" != 0 ] || verdict PASS drain-blocked "none seen, with a look every $POLL s"
     echo "hop $((SECONDS - start))" >>"$CLUSTER_DIR/times"
     verdict PASS hop "to $VERSION through the ClusterUpgrade in $((SECONDS - start)) s"
 }

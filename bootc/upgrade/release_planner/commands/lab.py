@@ -96,7 +96,7 @@ def sync_components(result):
 
 
 def drains_blocked(result):
-    return ["A drain was blocked: %s" % check["text"] for check in result.get("checks") or []
+    return ["Drain blocked: %s" % check["text"] for check in result.get("checks") or []
             if check.get("name") == "drain-blocked"]
 
 

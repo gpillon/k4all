@@ -110,7 +110,7 @@ def test_a_hop_says_when_a_drain_was_blocked(tmp_path):
                   checks=checks + [{"node": "cluster", "name": "pdb", "result": "PASS", "text": "fine"}])
     proc, _ = report(tmp_path, [job(name="hop")], result, name="hop", version="v2.7.7", start="v2.7.6")
     for check in checks:
-        assert "- A drain was blocked: %s\n" % check["text"] in proc.stdout
+        assert "- Drain blocked: %s\n" % check["text"] in proc.stdout
     assert "fine" not in proc.stdout
 
 

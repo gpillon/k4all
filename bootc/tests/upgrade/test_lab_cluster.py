@@ -403,7 +403,7 @@ def test_a_cluster_hops_to_the_candidate_through_the_operator(lab):
     assert all(isinstance(got[key], int) for key in
                ("seconds", "download_seconds", "install_seconds", "hop_seconds"))
     assert [(c["name"], c["result"]) for c in got["checks"] if c["node"] == "cluster"] == [
-        (name, "PASS") for name in ("start", "readiness-before", "hop", "readiness-after",
+        (name, "PASS") for name in ("start", "readiness-before", "drain-blocked", "hop", "readiness-after",
                                     "cluster-upgrade", "nodes", "pdb")]
     # who read the graph, and when: a node check counts on it
     assert "GET /upgrade-graph.json" in (lab / "out" / "graph-server.log").read_text()
@@ -412,6 +412,12 @@ def test_a_cluster_hops_to_the_candidate_through_the_operator(lab):
 
 def drain_blocked(lab):
     return [c for c in result(lab)["checks"] if c["name"] == "drain-blocked"]
+
+
+def test_a_hop_without_a_blocked_drain_says_so(lab):
+    assert hop(lab).returncode == 0
+    assert drain_blocked(lab) == [{"node": "cluster", "name": "drain-blocked", "result": "PASS",
+                                   "text": "none seen, with a look every 1 s"}]
 
 
 def test_a_drain_that_a_budget_held_for_a_while_is_in_the_result(lab):
@@ -430,6 +436,7 @@ def test_a_drain_still_blocked_at_the_end_is_in_the_result_and_adds_no_failure(l
     # The API server did not answer at the second look: nobody knows, a new spell.
     [before, row] = drain_blocked(lab)
     assert (before["result"], row["result"]) == ("PASS", "WARN")
+    assert "then no answer from the API server, DrainBlocked: a budget" in before["text"]
     assert re.fullmatch(seconds + r" s \(.*\), still so at the end of the hop, DrainBlocked: a budget", row["text"])
     [failure] = result(lab)["failures"]
     assert failure.startswith("cluster: FAIL hop ")
