@@ -36,6 +36,7 @@ MUST_BE_RED = {
     "failed-unit": "systemd on the last worker, after the hop",
     "ceph-unhealthy": "ceph the second time, after every other check",
     "lost-vmi": "guest, after the hop",
+    "hold": "sync, which the operator's check of Ceph holds; the check held is a PASS",
     "wrong-sha256": "sync, which the tool refuses, and no check runs after it",
 }
 
@@ -51,7 +52,8 @@ def add_arguments(parser):
     parser.add_argument("--scenario", required=True, help="smoke, install, hop or sync")
     parser.add_argument("--version", required=True, help="the release under test")
     parser.add_argument("--size", required=True, help="lab-2node or lab-3node; smoke has none")
-    parser.add_argument("--workloads", required=True, help="none or ceph-vm; only a hop has them")
+    parser.add_argument("--workloads", required=True, help="none or ceph-vm; for a hop and a sync")
+    parser.add_argument("--via", default="command", help="who asks for a sync: command, operator or timer")
     parser.add_argument("--fault", required=True, help="what was broken on purpose, or none")
     parser.add_argument("--output", metavar="FILE", help="add outcome=... to this file")
 
@@ -108,15 +110,24 @@ def workloads(result):
     lines = ["%s: %s %s" % (check["name"], check["result"], check["text"])
              for check in result.get("checks") or []
              if check.get("node") == "cluster"
-             and check.get("name") in ("memory", "ceph", "ceph-hop", "kubevirt", "guest")]
+             and check.get("name") in ("memory", "ceph", "ceph-hop", "ceph-rollout", "ceph-sync", "kubevirt",
+                                      "guest")]
     return lines
+
+
+WAYS = {"command": "by k4all-upgrade run", "operator": "through the ClusterUpgrade",
+        "timer": "by the node's own timer"}
 
 
 def sync_time(result):
     if result["sync_seconds"] is None:
         return "The sync to %s did not end" % result.get("version")
-    return "%s synced on image release %s in %d minutes" % (
-        result.get("version"), result.get("image"), minutes(result, "sync_seconds"))
+    return "%s synced on image release %s in %d minutes, %s" % (
+        result.get("version"), result.get("image"), minutes(result, "sync_seconds"),
+        WAYS.get(result.get("via"), "nobody knows how"))
+
+
+SAID = {"no-drain": "No drain: %(result)s %(text)s", "images": "NOT TESTED: images %(text)s"}
 
 
 def sync_components(result):
@@ -126,7 +137,9 @@ def sync_components(result):
              if check.get("node") == "cluster" and check.get("name") == "component"]
     lines = ["Compared: %s" % check["text"] for check in found if check["result"] == "PASS"]
     return (lines or ["NOT TESTED: the sync compared no component"]) + [
-        "NOT TESTED: %s" % check["text"] for check in found if check["result"] == "WARN"]
+        "NOT TESTED: %s" % check["text"] for check in found if check["result"] == "WARN"] + [
+        SAID[check["name"]] % check for check in result.get("checks") or []
+        if check.get("node") == "cluster" and check.get("name") in SAID]
 
 
 def drains_blocked(result):
@@ -203,7 +216,9 @@ def run(args):
         asked = {"scenario": args.scenario, "version": args.version, "start": start,
                  "fault": args.fault,
                  "size": "" if args.scenario == "smoke" else args.size,
-                 "workloads": args.workloads if args.scenario == "hop" else ""}
+                 "workloads": args.workloads if args.scenario in ("hop", "sync") else ""}
+        if args.scenario == "sync":
+            asked["via"] = args.via
         try:
             with open(args.jobs, encoding="utf-8") as fh:
                 jobs = json.load(fh)["jobs"]

@@ -5,6 +5,7 @@ real tool of this tree says on the fake host of its own tests (TOOL)."""
 
 import contextlib
 import copy
+import datetime
 import hashlib
 import io
 import json
@@ -38,7 +39,8 @@ lab = cluster.lab       # the fixture
 
 class Tool(dict):
     """{case: what k4all-upgrade says there}: the answer of `run --yes --to PATCH`
-    with its exit code, then state.json, `status` and `plan`."""
+    with its exit code, then state.json, `status` and `plan`. "agent CASE": the same
+    of the agent, which the operator has asked; "auto CASE": of the timer's pass."""
 
     def __missing__(self, case):
         with tempfile.TemporaryDirectory() as root:
@@ -46,16 +48,22 @@ class Tool(dict):
         return self[case]
 
     def ask(self, case, root, patch=PATCH):
+        way, _, case = case.rpartition(" ")
+        command = [way] if way else ["run", "--yes", "--to", patch]
         role = "worker" if case == "worker" else "bootstrap"
         host = FakeHost(root, version=IMAGE, kubernetes="1.36.8", role=role)
         write_graph(host, host_sync.GRAPH)
-        host.write(ku.CONFIG_FILE, "mode: manual\n")
+        host.write(ku.CONFIG_FILE, "mode: %s\n" % ("auto" if way == "auto" else "manual"))
         host.write(ku.IMAGE_RELEASE_MANIFEST, yaml.safe_dump(host_sync.manifest(IMAGE)))
         host.release_manifest = host_sync.manifest(IMAGE)
         host._refresh_status()
         host.annotations.update({ku.ANNOTATION_RELEASE: IMAGE, ku.ANNOTATION_NODE_TYPE: role})
         if role != "worker":
             host.labels[ku.LABEL_CONTROL_PLANE] = ""
+        if case == "blocked":       # what the operator writes for the sync node
+            host.annotations[ku.ANNOTATION_DRAIN_READINESS] = host_sync.verdict(host, patch)
+        if way == "agent":
+            host.annotations[ku.ANNOTATION_TARGET] = patch
         publish_graph(host, host_sync.GRAPH, [host_sync.patch(host, patch)])
         if case == "wait":
             host.extra_nodes = [host_sync.other("worker-2", START)]
@@ -66,12 +74,12 @@ class Tool(dict):
         said = {}
         with contextlib.redirect_stdout(io.StringIO()):
             if case.startswith("interrupted"):
-                self.interrupt(host, patch)
+                self.interrupt(host, command)
             if case == "held_again":
-                run_cli(host, "run", "--yes", "--to", patch)
+                run_cli(host, *command)
             if case not in ("before", "interrupted"):
                 start = len(host.logs)
-                code = run_cli(host, "run", "--yes", "--to", patch)
+                code = run_cli(host, *command)
                 said["run"] = {"rc": code, "log": host.logs[start:]}
         said.update({"state.json": ku.load_state(host),
                      "status.json": json.loads(host_sync.printed(host, "status", "--json")[1]),
@@ -80,14 +88,14 @@ class Tool(dict):
         return json.loads(json.dumps(said))
 
     @staticmethod
-    def interrupt(host, patch):
+    def interrupt(host, command):
         """The tool dies while it waits for the components."""
         with pytest.MonkeyPatch.context() as change:
             def die(*_args, **_kwargs):
                 raise KeyboardInterrupt
             change.setattr(ku.Upgrader, "_wait_components", die)
             with pytest.raises(KeyboardInterrupt):
-                run_cli(host, "run", "--yes", "--to", patch)
+                run_cli(host, *command)
 
 
 TOOL = Tool()
@@ -137,11 +145,13 @@ def pods(cert_manager="v1.22.0"):
     images = {"a": "quay.io/calico/node:v3.33.1", "o": "ghcr.io/gpillon/k4all-operator:v0.8.0",
               "c": "quay.io/jetstack/cert-manager-controller:" + cert_manager,
               "t": "docker.io/traefik:v3.9.0"}
-    return {"items": [{"metadata": {"namespace": "x", "name": name},
+    # a new version is a new pod, under a new name
+    return {"items": [{"metadata": {"namespace": "x", "name": name + "-" + version, "uid": name + version},
                        "spec": {"nodeName": "b", "containers": [{"image": image}]},
                        "status": {"phase": "Running", "podIP": "10.100.0.9",
-                                  "containerStatuses": [{"ready": True, "image": image}]}}
-                      for name, image in images.items()]}
+                                  "containerStatuses": [{"ready": True, "image": image, "restartCount": 1}]}}
+                      for name, image in images.items()
+                      for version in [cert_manager if name == "c" else "1"]]}
 
 
 def nodes(release=IMAGE):
@@ -372,8 +382,25 @@ def test_the_image_of_an_iso_is_known_by_its_tag(tmp_path, ref, fine):
 # ---------------------------------------------------------------------------
 # The cluster's checks
 # ---------------------------------------------------------------------------
+def events(*rows):
+    """[(seconds after the sync started, reason, kind, name)]"""
+    return {"items": [{"reason": reason, "lastTimestamp": when(seconds), "message": "m",
+                       "involvedObject": {"kind": kind, "namespace": "x", "name": name}}
+                      for seconds, reason, kind, name in rows]}
+
+
+def when(seconds):
+    return datetime.datetime.fromtimestamp(SINCE + seconds, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def clusterupgrade(current=PATCH, node=IMAGE):
+    return {"metadata": {"generation": 1}, "spec": {"targetRelease": IMAGE}, "status": {
+        "phase": "Succeeded", "observedGeneration": 1, "currentRelease": current, "nodeRelease": node}}
+
+
 def cluster_facts():
-    return {"releasemanifest-before.json": live(OLD), "releasemanifest.json": live(NEW),
+    return {"pods-before.json": pods("v1.21.3"), "events.json": events((60, "Pulled", "Pod", "c")),
+            "clusterupgrade.json": clusterupgrade(), "releasemanifest-before.json": live(OLD), "releasemanifest.json": live(NEW),
             "clusterconfig.json": {"status": {}}, "nodes.json": nodes(), "pods.json": pods(),
             "pdbs.json": {"items": []}}
 
@@ -381,7 +408,7 @@ def cluster_facts():
 def check_cluster(tmp_path, facts):
     (tmp_path / "patch.yaml").write_bytes(MANIFEST)
     return tool("cluster", write(tmp_path / "c", facts), "--patch", PATCH, "--image", IMAGE, "--nodes", 2,
-                "--manifest", tmp_path / "patch.yaml")
+                "--manifest", tmp_path / "patch.yaml", "--since", SINCE)
 
 
 def test_a_cluster_after_a_good_sync(tmp_path):
@@ -569,13 +596,83 @@ def test_the_state_of_a_sync(said, code):
 # ---------------------------------------------------------------------------
 OPERATOR = cluster.OPERATOR.replace("v2.7.7", IMAGE).replace(
     '"v2.7.5" if broken("other-release") else "v2.7.6"',
-    '"v2.7.8" if broken("other-release") or broken("older") and not broken("hopped") else "v2.8.0"')
+    '"v2.7.8" if broken("other-release") or broken("older") and not broken("hopped") else "v2.8.0"').replace(
+    # on the image release the newest that is available is the cluster patch
+    '"release": "%s", "nodes"' % IMAGE, '"summary": {"blocks": int(broken("osd-down"))}, '
+    '"release": "v2.8.0" if broken("older") and not broken("hopped") or '
+    'broken("no-check") else "v2.8.1", "nodes"')
+assert 'broken("no-check")' in OPERATOR
+OPERATOR = OPERATOR.replace('currentRelease="%s", message=""' % IMAGE,
+                            'currentRelease="v2.8.1" if broken("synced") else "v2.8.0", message=""')
+assert 'if broken("synced") else "v2.8.0", message' in OPERATOR
 for _what, _file in (("releasemanifest", '"synced.json" if broken("synced") else "image.json"'),
-                     ("clusterconfig", '"config.json"'), ("pods", '"pods.json"')):
+                     ("clusterconfig", '"config.json"'), ("events", '"events.json"'),
+                     ("pods", '"pods.json" if broken("synced") else "pods-before.json"')):
     OPERATOR = OPERATOR.replace("answer = None\n", 'answer = None\nif "get %s" in args:\n'
                                 "    print(open(os.path.join(C, %s)).read()); sys.exit()\n" % (_what, _file), 1)
 
-SSH = r"""
+# With targetRelease PATCH the operator says the next of $C/operator-says at each
+# look, and the last one stays: the words are k4all-operator v0.8.0's
+# (internal/clusterupgrade/clusterstep.go). What the sync node's agent has done by
+# then is the real tool's state.
+OPERATOR = OPERATOR.replace("answer = None\n", r'''answer = None
+if broken("synced"):
+    status.update(currentRelease="v2.8.1", nodeRelease="v2.8.0")
+if cu["spec"].get("paused") and "get clusterupgrade" in args:
+    status.update(phase="Paused", observedGeneration=cu["metadata"]["generation"])
+    json.dump(cu, open(path, "w"))
+    print(json.dumps(cu)); sys.exit()
+if cu["spec"].get("targetRelease") == "v2.8.1" and "get clusterupgrade" in args:
+    said = open(C + "/operator-says").read().split()
+    if len(said) > 1:
+        open(C + "/operator-says", "w").write(" ".join(said[1:]))
+    waits = {"held": ("CephNotHealthy", "held by the cluster: CephNotHealthy rook-ceph/rook-ceph: HEALTH_WARN: OSD_DOWN"),
+             "blocked": ("ClusterStepWaiting", "waiting for the upgrade that w runs on its own (DOWNLOAD)")}
+    message = {"asked": "b has not started the sync of the cluster patch: waiting: cluster patch v2.8.1 waits",
+               "silent": "waiting for b to start the sync of the cluster patch; asked 3 minutes ago "
+                         "(emptying spec.targetRelease takes the request back)",
+               "sha": "b has not started the sync of the cluster patch: waiting: cluster patch v2.8.1 waits: the "
+                      "manifest has the sha256 x, the upgrade graph says y: not applied; asked 3 minutes ago "
+                      "(emptying spec.targetRelease takes the request back)",
+               "syncing": "b syncs the cluster patch (SYNC)"}.get(said[0], waits.get(said[0], ("", ""))[1])
+    status.update(observedGeneration=cu["metadata"]["generation"] - (said[0] == "unseen"), phase="Progressing",
+                  currentRelease="v2.8.0", message="v2.8.1: " + message, nodes=[{"name": "b", "phase": "Upgrading"}],
+                  conditions=[{"type": "Blocked", "status": str(said[0] in waits), "message": "v2.8.1: " + message,
+                               "reason": waits.get(said[0], ["Progressing"])[0]}])
+    if said[0] in ("asked", "syncing", "done") and not broken("no-check") and not status.get("seen"):
+        status["seen"] = True
+        status["readiness"] = {"checkedAt": "2026-12-24T02:01:00Z", "release": "v2.8.1", "hops": 0, "summary": {}}
+    if said[0] in ("hold", "lost"):
+        status.update(phase="Failed", message="b: HOLD: cluster patch v2.8.1: components failed after the sync: traefik")
+    if said[0] in ("done", "liar"):
+        status.update(phase="Succeeded", currentRelease="v2.8.1", message="")
+    state = {"syncing": "agent interrupted", "done": "agent done", "hold": "agent hold", "sha": "agent sha"}.get(said[0])
+    if state:
+        json.dump(json.load(open(C + "/tool.json"))[state]["state.json"], open(C + "/state.json", "w"))
+    if said[0] == "done":
+        open(C + "/synced", "w")
+    json.dump(cu, open(path, "w"))
+    print(json.dumps(cu)); sys.exit()
+''', 1)
+
+# In mode auto each look at state.json finds what the next of $C/timer-says left.
+TIMER = r"""
+if grep -qs "mode: auto" "$C/config-$SSH_HOST" && [[ "$*" = *state.json* ]]; then
+    read -r now next <"$C/timer-says"
+    [ -z "$next" ] || echo "$next" >"$C/timer-says"
+    [ "$now" = none ] || jq -e --arg case "auto $now" '.[$case]["state.json"]' "$C/tool.json" >"$C/state.json"
+    [ "$now" != done ] || touch "$C/synced"
+fi
+case "$*" in
+*"systemctl show k4all-upgrade.timer"*)
+    [ ! -e "$C/no-timer" ] || { echo ActiveState=inactive; exit; }
+    echo ActiveState=active
+    echo "LastTriggerUSec=@$([ -e "$C/timer-old" ] && echo 1798077540 || echo 1798078200)"
+    exit ;;
+esac
+"""
+
+SSH = TIMER + r"""
 case "$*" in
 *"k4all-upgrade run"*) echo "ssh $SSH_HOST $*" >>"$C/calls"; exec "$C/tool" ;;
 *state.json*)
@@ -648,7 +745,11 @@ def world(lab):
                                      if k not in after or k == "bootc-before.json"})
     write(lab, {"graph.json": graph(), "image.json": live(OLD), "synced.json": live(NEW),
                 "config.json": {"spec": {"networking": {"cni": {"type": "calico"}}}},
-                "pods.json": pods(), "tool.json": {case: TOOL[case] for case in [*CODES, "interrupted"]}, "answers": "done"})
+                "pods.json": pods(), "pods-before.json": pods("v1.21.3"),
+                "events.json": events((60, "Pulled", "Pod", "c")), "answers": "done", "operator-says": "unseen asked syncing done", "timer-says": "none none interrupted done",
+                "tool.json": {case: TOOL[case] for case in [*CODES, "interrupted"] + [
+                    "%s %s" % (way, case) for way in ("agent", "auto")
+                    for case in ("done", "hold", "wait", "sha", "interrupted")] + ["blocked", "auto blocked"]}})
     (lab / "manifest").write_bytes(MANIFEST)
     return lab
 
@@ -676,7 +777,7 @@ def test_a_cluster_is_synced_on_its_image_release(world):
     assert isinstance(got["sync_seconds"], int)
     names = {(c["node"], c["name"]) for c in got["checks"]}
     assert {("cluster", n) for n in ("start", "sync", "readiness-after", "evidence", "cluster-release",
-                                     "nodes", "pdb", "component", "components", "conditions")} <= names
+                                     "nodes", "pdb", "component", "components", "conditions", "no-drain", "operator-release", "images")} <= names
     for node in ("control", "worker1"):
         assert {(node, n) for n in ("boots", "no-reboot", "image", "release", "sync-status", "manifest", "avc", "systemd",
                                     "pods", "graph", "evidence")} <= names
@@ -685,7 +786,8 @@ def test_a_cluster_is_synced_on_its_image_release(world):
     assert "exit 0" in (out / "evidence" / "cluster" / "run.txt").read_text()
     for name in ("sync-graph.json", "k4all-release.yaml", "evidence/control/boot-before-sync.txt",
                  "evidence/control/boot-after-sync.txt", "evidence/worker1/sync-start.txt",
-                 "evidence/worker1/bootc-before.json", "evidence/cluster/releasemanifest-before.json"):
+                 "evidence/worker1/bootc-before.json", "evidence/cluster/releasemanifest-before.json",
+                 "evidence/cluster/pods-before.json", "evidence/cluster/events.json"):
         assert (out / name).stat().st_size, name
     assert cluster.alive(world) == []
 
@@ -808,7 +910,7 @@ def test_no_step_starts_after_the_scenario_s_time(world):
 RAW = "https://raw.githubusercontent.com/x/y/test/upgrade-graph.json"
 
 
-def graph_step(tmp_path, version=PATCH, start="", doc=None, fault="none", asked=None):
+def graph_step(tmp_path, version=PATCH, start="", doc=None, fault="none", asked=None, via="command"):
     [step] = [s for s in yaml.safe_load(workflow.WORKFLOWS["lab.yaml"])["jobs"]["release"]["steps"]
               if s.get("id") == "graph"]
     for path in ("bootc", ".github"):
@@ -821,7 +923,7 @@ def graph_step(tmp_path, version=PATCH, start="", doc=None, fault="none", asked=
         ["bash", "-c", step["run"]], cwd=tmp_path, capture_output=True, text=True, check=False, timeout=HANG,
         env=dict(os.environ, PATH="%s:%s" % (tmp_path, os.environ["PATH"]), SCENARIO="sync",
                  VERSION=version, VERSION_ASKED=version if asked is None else asked, START=start,
-                 GRAPH_URL=RAW, FAULT=fault, RELEASES="https://none.invalid", IMAGE="i",
+                 GRAPH_URL=RAW, FAULT=fault, LAB_VIA=via, RELEASES="https://none.invalid", IMAGE="i",
                  RUNNER_TEMP=str(tmp_path / "temp"), GITHUB_OUTPUT=str(tmp_path / "output")))
     output = tmp_path / "output"
     return proc, output.read_text().split() if output.exists() else []
@@ -854,15 +956,19 @@ def test_only_a_sync_has_the_fault_of_the_manifest(tmp_path, scenario):
     assert proc.returncode != 0 and output == [] and "wrong-sha256" in proc.stdout
 
 
-def report(tmp_path, start=START, **fields):
-    result = dict({"scenario": "sync", "version": PATCH, "start": START, "image": IMAGE, "fault": "none",
-                   "size": "lab-2node", "nodes": 2, "passed": True, "seconds": 6000, "failures": [],
-                   "download_seconds": 60, "install_seconds": 600, "sync_seconds": 300}, **fields)
+def report(tmp_path, start=START, via="command", **fields):
+    return report_of(tmp_path, dict({
+        "scenario": "sync", "version": PATCH, "start": START, "image": IMAGE, "fault": "none", "via": "command",
+        "size": "lab-2node", "nodes": 2, "passed": True, "seconds": 6000, "failures": [],
+        "download_seconds": 60, "install_seconds": 600, "sync_seconds": 300, "workloads": "none"}, **fields), start, via)
+
+
+def report_of(tmp_path, result, start=START, via="command", workloads="none"):
     write(tmp_path, {"result.json": result, "jobs.json": {"jobs": [
         {"name": "sync", "conclusion": "success" if result["passed"] else "failure", "runner_name": "x"}]}})
     return planner("lab", "--jobs", tmp_path / "jobs.json", "--scenario", "sync", "--job", "sync", "--result",
                    tmp_path / "result.json", "--version", PATCH, "--start", start, "--fault", "none",
-                   "--size", "lab-2node", "--workloads", "none")
+                   "--size", "lab-2node", "--workloads", workloads, "--via", via)
 
 
 def test_the_report_says_what_was_synced(tmp_path):

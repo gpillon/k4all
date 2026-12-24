@@ -4,21 +4,29 @@
 what lab-cluster-sync.sh saved. A cluster patch is a release with a new release
 manifest and no OS image (docs/upgrades.md).
 
-    lab-sync-checks.py plan GRAPH PATCH [--from START] -o OUT.json [--hop-graph FILE]
+    lab-sync-checks.py plan GRAPH PATCH [--from START] [--via WAY] -o OUT.json
+                       [--hop-graph FILE]
     lab-sync-checks.py manifest FILE GRAPH PATCH
     lab-sync-checks.py can-start DIR --patch P --image R --nodes N
                        --graph-url URL
     lab-sync-checks.py sync-state PATCH < state.json
+    lab-sync-checks.py operator-state DIR --patch P
     lab-sync-checks.py node DIR --patch P --image R --nodes N --graph GRAPH
                        --graph-url URL --graph-reads COUNT [--sync-node]
                        --manifest FILE [--allow FILE] [--known-units FILE]
+                       [--via WAY]
     lab-sync-checks.py cluster DIR --patch P --image R --nodes N --manifest FILE
+                       --since T
     lab-sync-checks.py result OUT --graph GRAPH --patch P --start S
-                       [--seconds N] [--hop]
+                       [--seconds N] [--hop] [--via WAY] [--workloads W]
+
+WAY is who asks for the sync: command (default), operator or timer
+(lab-cluster-sync.sh).
 
 plan: refuse what the lab cannot test: PATCH is in clusterPatches of GRAPH, not
 blocked, with an https manifest and its sha256, and START (default: its image
-release) is that image release or reaches it by hops. OUT.json is GRAPH without
+release) is that image release or reaches it by hops. Nor does it plan the timer's
+sync of a prerelease: the tool takes one only by its name. OUT.json is GRAPH without
 what is newer than PATCH, so nothing else is ahead of the nodes. The hop graph
 ends at the image release and has no cluster patch: else a node that has hopped
 would have the cluster patch ahead, and the hop's checks want nothing ahead.
@@ -54,7 +62,10 @@ import sys
 import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-GOING, HELD, NONE = 10, 12, 13
+GOING, WAITS, HELD, NONE, REFUSED = 10, 11, 12, 13, 14
+# Who asks for a sync: the mode that k4all-upgrade notes for it, and its name here.
+WAYS = {"command": ("run", "k4all-upgrade run"), "operator": ("operator", "the operator's request"),
+        "timer": ("auto", "the node's own timer")}
 PREFIX = "k4all.magesgate.com/"
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 # What the node checks read. A command that failed leaves NAME.err (collect.sh).
@@ -67,7 +78,8 @@ MAY_BE_EMPTY = ("failed-units.txt",)
 # The phases of a hop or a sync that is not in work on a node (k4all#300).
 NOT_IN_WORK = ("PREFLIGHT", "IDLE", "ABANDONED")
 CLUSTER_FACTS = ("releasemanifest-before.json", "releasemanifest.json", "clusterconfig.json",
-                 "nodes.json", "pods.json", "pdbs.json")
+                 "nodes.json", "pods.json", "pdbs.json", "pods-before.json", "events.json",
+                 "clusterupgrade.json")
 # The images whose tag is the component's version (seen in a lab's pods.json of
 # v2.7.8, but for cilium and rook-ceph, which that cluster did not have). A name
 # that ends with / or - is a prefix. The version of the other charts is not the
@@ -83,6 +95,18 @@ IMAGES = {
     "nmstate": ("quay.io/nmstate/kubernetes-nmstate-",),
     "rook-ceph": ("docker.io/rook/ceph",),
 }
+# Whose pod it is, when neither the image above nor the namespace says it: the
+# guests' virt-launcher, and what kubeadm runs, which comes with the OS image.
+POD_IMAGES = {
+    "kubevirt": ("quay.io/kubevirt/virt-",),
+    "cdi": ("quay.io/kubevirt/cdi-",),
+    "kubernetes": ("registry.k8s.io/etcd", "registry.k8s.io/coredns/", "registry.k8s.io/kube-"),
+}
+# What a cordon, and a pod that is thrown out, leave in the cluster's events.
+DRAIN_EVENTS = ("NodeNotSchedulable", "Evicted", "TaintManagerEviction")
+# and what a pod says of itself, in its condition DisruptionTarget
+EVICTIONS = ("EvictionByEvictionAPI", "DeletionByTaintManager", "TerminationByKubelet")
+EVENTS_LIVE = 3600      # seconds: the API server's --event-ttl
 
 
 def load(name, *path):
@@ -142,7 +166,7 @@ def patch_entry(tool, graph, patch):
     return version, found[0]
 
 
-def make_plan(graph, patch, start):
+def make_plan(graph, patch, start, via="command"):
     """(the plan, the graph of the sync, the graph of the hop or None)"""
     vg = load("vm_graph", "..", "vm", "vm-graph.py")
     tool = vg.load_tool()
@@ -168,7 +192,11 @@ def make_plan(graph, patch, start):
     problems += tool.validate_graph(releases) + tool.validate_cluster_patches(releases, patches)
     if problems:
         raise ValueError("the graph is invalid: %s" % "; ".join(problems))
-    image = next(p for p in patches if p.version == version).image_release
+    chosen = next(p for p in patches if p.version == version)
+    if via == "timer" and chosen.prerelease:
+        raise ValueError("%s is a prerelease: k4all-upgrade takes it only by its name (run --to, or the "
+                         "operator's targetRelease), so no timer ever syncs it" % version)
+    image = chosen.image_release
     start = tool.normalize_version(start) if start else image
     if start == image:
         hop_graph, hops = None, []
@@ -187,7 +215,7 @@ def make_plan(graph, patch, start):
 def cmd_plan(args):
     with open(args.graph, encoding="utf-8") as fh:
         graph = json.load(fh)
-    plan, out, hop_graph = make_plan(graph, args.patch, args.start)
+    plan, out, hop_graph = make_plan(graph, args.patch, args.start, args.via)
     for path, doc in ((args.output, out), (args.hop_graph, hop_graph)):
         if path and doc:
             with open(path, "w", encoding="utf-8") as fh:
@@ -273,6 +301,31 @@ def cmd_sync_state(args):
         code, text = sync_state(json.load(sys.stdin), args.patch)
     except ValueError:
         code, text = GOING, "state.json cannot be read"
+    print(text)
+    return code
+
+
+def cmd_operator_state(args):
+    """The operator's own word on targetRelease PATCH, by clusterupgrade.json. 0: it
+    is over; 10: it goes on; 11: it waits, and why; 12: it failed; 14: the tool
+    refuses the manifest, at each try."""
+    meta, spec, status = uc.upgrade(args.dir)
+    if not nc.same_version(spec.get("targetRelease"), args.patch) \
+            or status.get("observedGeneration") != meta.get("generation"):
+        print("the operator has not seen the target yet")
+        return GOING
+    text = "%s: %s" % (status.get("phase"), status.get("message") or "")
+    if status.get("phase") == "Failed":
+        code = HELD
+    elif status.get("phase") == "Succeeded" and nc.same_version(status.get("currentRelease"), args.patch):
+        code = 0
+    elif ": not applied" in text:
+        code = REFUSED
+    elif uc.condition(status, "Blocked").get("status") == "True":
+        blocked = uc.condition(status, "Blocked")
+        code, text = WAITS, "%s: %s" % (blocked.get("reason"), blocked.get("message"))
+    else:
+        code = GOING
     print(text)
     return code
 
@@ -385,27 +438,62 @@ def check_no_sync_open(rep, d, sync_node):
     verdict(rep, "sync-status", problems, "no HOLD, no sync in progress")
 
 
-def check_asked(rep, d):
-    """The sync is the one of `k4all-upgrade run`: neither the node's timer nor
-    the operator did it before the scenario asked."""
+def check_asked(rep, d, via):
+    """The sync is the one that the scenario asked for: no other way did it before."""
     mode = (facts(d, "state.json").get("clusterSync") or {}).get("mode")
-    verdict(rep, "sync-asked", [] if mode == "run" else
-            ["the sync was started by another than k4all-upgrade run: mode %s" % (mode or "unknown")],
-            "k4all-upgrade run started the sync, as the scenario asked")
+    wanted, who = WAYS[via]
+    verdict(rep, "sync-asked", [] if mode == wanted else
+            ["the sync was started by another than %s: mode %s" % (who, mode or "unknown")],
+            "%s started the sync, as the scenario asked" % who)
+
+
+def check_config(rep, d, graph_url, via):
+    """nc.check_config, whose mode is manual. Before the timer's sync the lab wrote
+    mode auto."""
+    if via != "timer":
+        nc.check_config(rep, d, graph_url)
+        return
+    try:
+        config = yaml.safe_load(text_of(d, "upgrade-config.yaml")) or {}
+        found = (config.get("mode"), config.get("graphUrl"))
+    except (yaml.YAMLError, AttributeError):
+        found = ("unreadable", None)
+    verdict(rep, "upgrade-config", [] if found == ("auto", graph_url) else
+            ["mode %s, graphUrl %s, not mode auto with the test graph %s" % (found + (graph_url,))],
+            "mode auto, graphUrl %s" % graph_url)
+
+
+class NodeReport(nc.Report):
+    """The words of node-checks.py are a hop's. After a sync the node runs an older
+    release than the cluster, which is right, and its history ends with a sync."""
+
+    def __init__(self, image, last):
+        super().__init__()
+        self.image, self.synced = image, last == "synced"
+
+    def ok(self, name, text):
+        if name == "release":
+            text = "the node runs the image of %s, the image release, as it should: a cluster patch " \
+                "changes no image" % self.image
+        if name == "upgrade-status" and self.synced:
+            text = text.replace(", last hop {", ", last entry of the history, a sync: {")
+        super().ok(name, text)
 
 
 def cmd_node(args):
-    d, rep = args.dir, nc.Report()
+    d = args.dir
+    history = (facts(d, "status.json").get("state") or {}).get("history") or [{}]
+    rep = NodeReport(args.image, history[-1].get("result"))
     entry = nc.graph_entry(args.graph, args.image) or {}
     check_read(rep, d, NODE_FACTS + (("state.json", "static-images.txt") if args.sync_node else ()))
     nc.check_status(rep, d, args.image, "", args.patch if args.sync_node else "")
     if args.sync_node:
         nc.check_sync(rep, d, args.patch)
-        check_asked(rep, d)
+        check_asked(rep, d, args.via)
     else:
         check_same_boot(rep, d)
     check_no_sync_open(rep, d, args.sync_node)
-    nc.check_config(rep, d, args.graph_url)
+    check_config(rep, d, args.graph_url, args.via)
     verdict(rep, "graph", [] if args.graph_reads > 0 else ["the node did not read the lab's graph"],
             "the node read the lab's graph after the sync")
     if not entry.get("kubernetes"):
@@ -438,6 +526,12 @@ def split_image(ref):
     return (repo, tag) if colon and "/" not in tag else (name, "")
 
 
+def is_image(image, wanted):
+    """WANTED is a repository, or its beginning when it ends with / or -."""
+    repo = split_image(image)[0]
+    return repo == wanted or wanted.endswith(("/", "-")) and repo.startswith(wanted)
+
+
 def images_of(pods):
     """The images the pods that run ask for: {image: how many containers}"""
     found = {}
@@ -460,8 +554,7 @@ def compare_images(name, comp, running):
     if own:
         rules.append(split_image(own) + (False,))
     for wanted, tag, always in rules:
-        found = [image for image in sorted(running, key=str) if split_image(image)[0] == wanted
-                 or wanted.endswith(("/", "-")) and split_image(image)[0].startswith(wanted)]
+        found = [image for image in sorted(running, key=str) if is_image(image, wanted)]
         problems += ["a pod asks for %s, not %s" % (image, tag) for image in found
                      if bare(split_image(image)[1]) != bare(tag)]
         compared += found
@@ -482,7 +575,7 @@ def check_components(rep, before, cluster, patch, pods):
     status = ((cluster.get("status") or {}).get("components")) or {}
     old, have, want = components(before), components(cluster), components(patch)
     running = images_of(pods)
-    same, absent, problems, changed = 0, [], [], 0
+    same, absent, problems, changed, looked = 0, [], [], 0, set()
     for name in sorted(want):
         moved = pins(old.get(name)) != pins(want[name])
         changed += moved
@@ -503,6 +596,7 @@ def check_components(rep, before, cluster, patch, pods):
                            % (seen.get("installedVersion"), pins(want[name])[0]))
             found, images, idle = compare_images(name, want[name], running)
             bad += found
+            looked.update(images)
         elif not left_out:
             bad.append("%s: %s" % (state or "no status", seen.get("message")))
         what = "%s %s -> %s" % (name, pins(old.get(name))[0] or "none", pins(want[name])[0])
@@ -529,9 +623,134 @@ def check_components(rep, before, cluster, patch, pods):
     verdict(rep, "components", problems, "%d changed (one line each), %d not changed and installed at "
             "their version" % (changed, same))
     if absent:
-        rep.warn("components", "not changed and not installed, not compared: %s" % ", ".join(absent))
+        rep.warn("components", "not changed, and not installed or not managed by k4all, not compared: %s"
+                 % ", ".join(absent))
     if want and not changed:
         rep.warn("components", "the cluster patch changes no component: this run says little")
+    left = {str(c.get("image")).partition("@")[0] for pod in pods for kind in ("containers", "initContainers")
+            for c in (pod.get("spec") or {}).get(kind) or [] if c.get("image") not in looked}
+    if left:
+        rep.warn("images", "not compared: their tag is not the version of a component, or only an init "
+                 "container runs them: %s" % ", ".join(sorted(left)))
+
+
+def owner_of(pod, manifest):
+    """The components that a pod may be of, by its image, else by its namespace."""
+    images = [str(c.get("image")) for c in (pod.get("spec") or {}).get("containers") or []]
+    own = {name: (split_image(str(comp.get("image")).replace("{{ version }}", "x"))[0],)
+           for name, comp in manifest.items() if (comp or {}).get("image")}
+    for known in (IMAGES, own, POD_IMAGES):
+        for name, repos in known.items():
+            if any(is_image(image, repo) for image in images for repo in repos):
+                return [name]
+    space = pod["metadata"].get("namespace")
+    return [name for name, comp in manifest.items()
+            if space != "kube-system" and (comp or {}).get("namespace") == space]
+
+
+def seconds_of(event):
+    """When an event was seen last; None when it does not say it."""
+    text = (event.get("series") or {}).get("lastObservedTime") or event.get("lastTimestamp") \
+        or event.get("eventTime") or (event.get("metadata") or {}).get("creationTimestamp")
+    try:
+        return datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def restarts(pod):
+    return sum(c.get("restartCount") or 0 for c in (pod.get("status") or {}).get("containerStatuses") or [])
+
+
+def evicted(d, name):
+    """The pods that say they were evicted: {(namespace, name, uid): why}"""
+    found = {}
+    for pod in uc.items(d, name):
+        meta, status = pod["metadata"], pod.get("status") or {}
+        why = [c["reason"] for c in status.get("conditions") or []
+               if c.get("type") == "DisruptionTarget" and c.get("status") == "True" and c.get("reason") in EVICTIONS]
+        if status.get("reason") == "Evicted" or why:
+            found[(meta.get("namespace"), meta["name"], meta.get("uid"))] = why[0] if why else "Evicted"
+    return found
+
+
+def check_no_drain(rep, d, before, cluster, since):
+    """A sync drains nothing. Red is only what a drain leaves: a node that is cordoned,
+    a cordon or an eviction in the events since the sync started, a pod that says it was
+    evicted. An eviction that somebody asks the API for leaves no event, and its pod is
+    soon gone. So a pod that the cluster patch does not change and that was replaced or
+    restarted is told, a WARN: it may do so by itself, or a new operator rolls it, and
+    lab runs must first show what is normal."""
+    def alive(name):
+        return {(p["metadata"].get("namespace"), p["metadata"]["name"], p["metadata"].get("uid")): p
+                for p in uc.items(d, name) if (p.get("status") or {}).get("phase") not in ("Succeeded", "Failed")
+                and "Job" not in [o.get("kind") for o in p["metadata"].get("ownerReferences") or []]}
+    old, new = alive("pods-before.json"), alive("pods.json")
+    problems, notes = [], []
+    if not old or not new:
+        problems.append("the pods from before the sync or after it could not be read")
+    seen = [(seconds_of(e), e) for e in uc.items(d, "events.json")]
+    times = [t for t, _ in seen if t is not None]
+    if not times:
+        problems.append("the events could not be read")
+    elif max(times) - since > EVENTS_LIVE:
+        notes.append("the sync started %d s before the last event, and an event lives one hour: a cordon at its "
+                     "start may be gone" % (max(times) - since))
+    for when, event in seen:
+        # Without a time it counts as one of the sync.
+        if event.get("reason") in DRAIN_EVENTS and (when is None or when >= since):
+            problems.append("%s of %s: %s" % (event["reason"], (event.get("involvedObject") or {}).get("name"),
+                                              event.get("message")))
+    problems += ["%s is cordoned" % node["metadata"]["name"] for node in uc.items(d, "nodes.json")
+                 if (node.get("spec") or {}).get("unschedulable")]
+    earlier = evicted(d, "pods-before.json")
+    problems += ["%s was evicted: %s" % ("/".join(map(str, key[:2])), why)
+                 for key, why in sorted(evicted(d, "pods.json").items(), key=str) if key not in earlier]
+    was, now = components(before), components(cluster)
+    changed = {name for name in set(was) | set(now) if was.get(name) != now.get(name)}
+    spaces = {(now.get(name) or was.get(name) or {}).get("namespace") for name in changed} - {None, "kube-system"}
+    replaced, same, away = {}, 0, False
+    for key, pod in sorted(old.items(), key=str):
+        owners, where = owner_of(pod, dict(was, **now)), "/".join(key[:2])
+        name = " or ".join(owners)
+        # Beside a component that changed: an operator there makes the pods of others.
+        may = changed & set(owners) or key[0] in spaces
+        if key not in new:
+            replaced[name or "unknown"] = replaced.get(name or "unknown", 0) + 1
+            away = away or not may
+            if not owners and not may:
+                notes.append("%s was replaced, and is of no component that is known here" % where)
+            elif not may:
+                notes.append("%s, which the cluster patch does not change: %s was replaced" % (name, where))
+            continue
+        again = restarts(new[key]) - restarts(pod)
+        same += not again
+        if again and not owners and not may:
+            notes.append("%s restarted %d times, and is of no component that is known here" % (where, again))
+        elif again and not may:
+            notes.append("%s, which the cluster patch does not change: %s restarted %d times" % (name, where, again))
+        elif again:
+            replaced[name + " (restarted)"] = replaced.get(name + " (restarted)", 0) + 1
+    if away:
+        notes.append("an eviction by the API leaves no event: a pod that was replaced may have been drained")
+    text = "%d of %d pods are the same, with the same restarts; replaced: %s" % (
+        same, len(old), ", ".join("%s %d" % row for row in sorted(replaced.items())) or "none")
+    if problems:
+        verdict(rep, "no-drain", problems + [text] + notes, "")
+        return
+    text = "the events show no cordon and no eviction; " + text
+    if notes:
+        rep.warn("no-drain", "; ".join([text] + notes))
+    else:
+        verdict(rep, "no-drain", [], text)
+
+
+def check_operator(rep, d, patch, image):
+    _, _, status = uc.upgrade(d)
+    found = "currentRelease %s, nodeRelease %s" % (status.get("currentRelease"), status.get("nodeRelease"))
+    fine = nc.same_version(status.get("currentRelease"), patch) and nc.same_version(status.get("nodeRelease"), image)
+    verdict(rep, "operator-release", [] if fine else ["the ClusterUpgrade says %s, not %s and %s" % (found, patch, image)],
+            "the ClusterUpgrade says %s: the cluster runs the cluster patch, its nodes the image release" % found)
 
 
 def check_conditions(rep, d, cluster):
@@ -573,6 +792,8 @@ def cmd_cluster(args):
     check_components(rep, facts(d, "releasemanifest-before.json"), cluster, patch,
                      uc.items(d, "pods.json"))
     check_conditions(rep, d, cluster)
+    check_operator(rep, d, args.patch, args.image)
+    check_no_drain(rep, d, facts(d, "releasemanifest-before.json"), cluster, args.since)
     return 1 if rep.failed else 0
 
 
@@ -586,7 +807,7 @@ def cmd_result(args):
         plan, _, _ = make_plan(json.load(fh), args.patch, args.start)
     hop = facts(os.path.join(args.out, "hop"), "result.json") if args.hop else None
     result.update(start=plan["start"], image=plan["image"], digest=plan["digest"],
-                  manifest_sha256=plan["sha256"], sync_seconds=args.seconds, hop=hop)
+                  manifest_sha256=plan["sha256"], via=args.via, workloads=args.workloads, sync_seconds=args.seconds, hop=hop)
     if not result["passed"] and hop:
         # its checks are in its own directory
         listed = [text for text in hop.get("failures") or [] if text not in result["failures"]
@@ -616,6 +837,7 @@ def main(argv=None):
     p = command("can-start", cmd_can_start, "dir")
     p.add_argument("--graph-url", required=True)
     command("sync-state", cmd_sync_state, "patch")
+    command("operator-state", cmd_operator_state, "dir")
     p = command("node", cmd_node, "dir")
     for name in ("graph", "graph-url"):
         p.add_argument("--" + name, required=True)
@@ -624,6 +846,7 @@ def main(argv=None):
     p.add_argument("--allow", default="")
     p.add_argument("--known-units", default="")
     p = command("cluster", cmd_cluster, "dir")
+    p.add_argument("--since", type=int, required=True, help="when the sync started, in seconds of UNIX time")
     for name in ("node", "cluster"):
         sub.choices[name].add_argument("--manifest", required=True)
     for name in ("can-start", "node", "cluster"):
@@ -634,8 +857,11 @@ def main(argv=None):
     p.add_argument("--start", required=True)
     p.add_argument("--seconds", type=int)
     p.add_argument("--hop", action="store_true")
-    for name in ("can-start", "node", "cluster", "result"):
+    p.add_argument("--workloads", default="none")
+    for name in ("can-start", "operator-state", "node", "cluster", "result"):
         sub.choices[name].add_argument("--patch", required=True)
+    for name in ("plan", "node", "result"):
+        sub.choices[name].add_argument("--via", choices=tuple(WAYS), default="command")
     args = parser.parse_args(argv)
     if args.command not in ("plan", "manifest"):
         return args.run(args)

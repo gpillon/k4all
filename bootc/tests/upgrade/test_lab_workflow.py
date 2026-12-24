@@ -185,7 +185,7 @@ def test_each_hop_has_its_own_job_artifact_and_part_of_the_report(tmp_path):
     script(tmp_path / "gh", "echo '{}'\n")
     script(tmp_path / "python3", 'echo "$*" >"%s/args"\n' % tmp_path)
     asked = {"SCENARIO": "scenario", "VERSION": "version", "SIZE": "size", "WORKLOADS": "workloads",
-             "FAULT": "fault"}
+             "FAULT": "fault", "VIA": "via"}
     assert {name: value for name, value in step["env"].items() if name in asked} == {
         name: "${{ needs.release.outputs.version }}" if name == "VERSION" else "${{ inputs.%s }}" % key
         for name, key in asked.items()}
@@ -195,11 +195,11 @@ def test_each_hop_has_its_own_job_artifact_and_part_of_the_report(tmp_path):
                        ("", [("hop", "")])):       # the job Release failed
         subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, check=True, stdout=subprocess.DEVNULL,
                        env=dict(os.environ, PATH="%s:%s" % (tmp_path, os.environ["PATH"]), HOPS=hops,
-                                SCENARIO="hop", VERSION="v3", SIZE="s", WORKLOADS="w", FAULT="f", GITHUB_OUTPUT="o", GITHUB_STEP_SUMMARY=str(tmp_path / "s"),
+                                SCENARIO="hop", VERSION="v3", SIZE="s", WORKLOADS="w", FAULT="f", VIA="command", GITHUB_OUTPUT="o", GITHUB_STEP_SUMMARY=str(tmp_path / "s"),
                                 GITHUB_REPOSITORY="o/r", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1"))
         assert (tmp_path / "args").read_text() == (
             "bootc/upgrade/release-planner.py lab --jobs jobs.json --scenario hop --version v3 --size s "
-            "--workloads w --fault f" + "".join(
+            "--workloads w --fault f --via command" + "".join(
                 " --job %s --start %s --result result/lab-%s/result.json" % (n, start, n) for n, start in want)
             + " --output o\n")
 
@@ -209,6 +209,7 @@ def test_every_choice_of_the_workflow_is_known_to_the_scripts():
     for key in ("workloads", "fault"):
         for value in inputs[key]["options"]:
             args = ["sync", "lab-2node", "none", value] if value == "wrong-sha256" else \
+                ["sync", "lab-3node", "ceph-vm", value] if value == "hold" else \
                 ["hop", "lab-3node", "ceph-vm", value] if key == "fault" else \
                 ["hop", "lab-3node", value, "none"]
             subprocess.run([os.path.join(LAB, "lab-inputs.sh"), *args], check=True)
@@ -219,10 +220,10 @@ def test_every_input_of_a_hop_reaches_the_scripts():
     jobs = yaml.safe_load(WORKFLOWS["lab.yaml"])["jobs"]
     [run] = [step for step in jobs["scenario"]["steps"] if step["name"] == "Install and check"]
     assert {name: run["env"][name] for name in run["env"] if name != "GH_TOKEN"} == {
-        "LAB_" + name.upper(): "${{ inputs.%s }}" % name for name in ("fault", "workloads", "fresh")}
+        "LAB_" + name.upper(): "${{ inputs.%s }}" % name for name in ("fault", "workloads", "fresh", "via")}
     [fit] = [step for step in jobs["release"]["steps"] if "lab-inputs.sh" in step.get("run", "")]
     assert fit["env"] == {name.upper(): "${{ inputs.%s }}" % name
-                          for name in ("scenario", "size", "workloads", "fault")}
+                          for name in ("scenario", "size", "workloads", "fault", "via")}
 
 
 @pytest.mark.parametrize("scenario", ["smoke", "install"])
