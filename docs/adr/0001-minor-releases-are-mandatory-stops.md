@@ -43,6 +43,16 @@ An additive change is safe in a patch for these reasons:
 - the k4all addon and the consoles write with JSON patches or server-side
   apply, which keep the fields they do not know.
 
+## A field that changes its meaning
+
+Amended on 2026-12-24. `status.currentRelease` of the ClusterUpgrade changes
+its meaning in operator v0.8.0 (k4all v2.8.0). It was the oldest release among
+the nodes, which is now `status.nodeRelease`. It becomes the cluster's
+release, which can be a cluster patch
+([ADR-0016](0016-a-cluster-patch-is-a-pinned-manifest-the-sync-node-applies.md)). The CRD
+check of k4all-operator compares structure, so it cannot see such a change:
+review holds this rule.
+
 ## Consequences
 
 - No path skips a minor: a patch's `minFrom` is never older than its

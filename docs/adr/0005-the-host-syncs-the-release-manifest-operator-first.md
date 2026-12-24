@@ -12,6 +12,19 @@ operator goes first because an older one does not know the release's new
 fields (`upgradePath`, for example) and prunes them. So each release's
 components are applied by that release's operator.
 
+## The manifest of a cluster patch
+
+Amended on 2026-12-24. The manifest of a sync no longer comes only from the
+image. For a cluster patch the host downloads it from the cluster patch's
+GitHub release and applies it only if its sha256 is the one in the upgrade
+graph. The two steps, the merge and the HOLD on a failure stay the same. The
+node that syncs is the sync node, today the bootstrap node
+([ADR-0016](0016-a-cluster-patch-is-a-pinned-manifest-the-sync-node-applies.md)).
+
+From v2.8.0 no sync takes the cluster back: a manifest older than the
+cluster's release is not applied, whether it comes from a cluster patch, a hop or
+`k4all-upgrade sync-manifest`.
+
 ## Considered options
 
 - The operator updates itself and then applies the release, so release N is

@@ -12,6 +12,18 @@ node runs the hop, because only the host can switch the image, run kubeadm
 and reboot. Annotations on the node's own Node need no credentials beyond
 the ones every node already has.
 
+## Requests for a cluster patch
+
+Amended on 2026-12-24. The operator asks for a cluster patch with the same
+annotations, and there is no new one
+([ADR-0016](0016-a-cluster-patch-is-a-pinned-manifest-the-sync-node-applies.md)). On the
+sync node, today the bootstrap node, `upgrade-target` and `upgrade-done` may
+name a cluster patch, and `upgrade-phase` may report its sync. `release` never
+names one: it stays the release of the node's image. The operator neither
+cordons nor drains the node for it. It asks only a node whose image release is
+v2.8.0 or later. An older tool would refuse the request with `TargetRejected`,
+and change nothing.
+
 ## Considered options
 
 - `NodeConfig.spec.upgrade.desired` and `NodeConfig.status.upgrade`, with a
