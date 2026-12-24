@@ -1133,6 +1133,19 @@ in which nothing is installed. The reason, in the API server's words, is at
 the login prompt, at SSH logins and in `k4all-upgrade status`. Fix the cause
 and run `systemctl restart fck8s-operator-deploy`; a reboot tries again too.
 
+The steps before it say the same way that they do not go on:
+
+- `kubeadm init` (`fck8s-k8s-setup-init`) failed. It is tried again every 30
+  seconds, at most ten times in ten minutes, and at every boot. A try that stopped halfway leaves
+  files that the next one refuses; the message has the command to start over.
+- No node is Ready and schedulable after 10 minutes
+  (`fck8s-node-ready-and-schedulable`). The step waits on, and the first boot
+  goes on by itself.
+- A worker's automatic join failed (`fck8s-auto-join`). It is tried again by
+  itself.
+
+A message goes away when its step succeeds.
+
 ## Operator-driven upgrades (from v2.4.0)
 
 From v2.4.0 the k4all-operator can upgrade the whole cluster: set the target

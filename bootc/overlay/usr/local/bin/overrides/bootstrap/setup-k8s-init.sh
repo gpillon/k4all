@@ -12,6 +12,28 @@ source /usr/local/bin/k4all-utils
 K4ALL_CONFIG="/etc/k4all-config.json"
 K8S_CONFIG="/etc/k8s-config.yaml"
 
+REPORTED=""   # set while a command runs that reports its own error
+
+# The end of the script: a failure is said at the login prompt, and the
+# message goes once a later try works.
+finish() {
+  local rc="$1" failed="$2" again=""
+  if [ "$rc" -eq 0 ]; then
+    clear_first_boot_error
+    return 0
+  fi
+  [ -z "$REPORTED" ] || return 0
+  # Never for a node that holds a restored cluster, or one in use.
+  if [ ! -f /opt/k4all/restore-source.txt ] && [ ! -f /opt/k4all/operator-deployed.done ]; then
+    again="
+If the log says that files already exist, an earlier try stopped halfway, and its error is the cause. Fix it, then start this step over: kubeadm reset --force && rm -f /opt/k4all/setup-ph3.done && reboot"
+  fi
+  report_first_boot_error "The step that starts the cluster on this node (fck8s-k8s-setup-init, kubeadm init) failed: this command failed: $failed
+It is tried again every 30 seconds (at most ten times in ten minutes), and at every boot.$again
+The log: journalctl -u fck8s-k8s-setup-init"
+}
+trap 'finish "$?" "$BASH_COMMAND"' EXIT
+
 # --- Cluster restore path ---
 # If a backup was restored, the etcd data and PKI are already in place.
 # We skip kubeadm init and just start the control plane from existing state.
@@ -77,7 +99,9 @@ fi
 # boot stops here, with the error in this unit's journal, in `k4all-upgrade
 # status`, at SSH logins and at the console. systemd starts the unit again
 # 30 seconds later, and the first boot goes on once the name resolves.
+REPORTED=1
 /usr/local/bin/k4all-upgrade check-endpoint --wait 60
+REPORTED=""
 
 # The cluster's CNI comes from the k4all-operator, whose pod needs a network
 # to start: this first node borrows CRI-O's bridge until then.
