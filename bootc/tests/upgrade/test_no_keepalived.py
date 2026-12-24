@@ -24,7 +24,7 @@ PH3 = os.path.join(BIN, "overrides", "bootstrap-control", "setup-k8s-ph3.sh")
 GUIDE = "https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip"
 # The paths of the node that the scripts read or write.
 NODE_PATHS = re.compile(
-    r"(?<![\w$}/.])/(?=(?:etc|opt/k4all|var/opt/k4all|var/lib|root|usr/local|run/(?:media|k4all|motd\.d|issue\.d)|mnt|tmp)\b)")
+    r"(?<![\w$}/.])/(?=(?:etc|opt/k4all|var/opt/k4all|var/lib|root|home|usr/local|run/(?:media|k4all|motd\.d|issue\.d)|mnt|tmp)\b)")
 
 pytestmark = pytest.mark.skipif(
     YQ is None, reason="needs mikefarah yq v4 (K4ALL_TEST_YQ or PATH)")
