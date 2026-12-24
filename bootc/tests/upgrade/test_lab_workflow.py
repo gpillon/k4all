@@ -99,7 +99,7 @@ def test_only_a_cluster_asks_for_a_size():
         assert os.access(os.path.join(LAB, "lab-%s.sh" % scenario), os.X_OK)
 
 
-@pytest.mark.parametrize("scenario,steps", [("install", 3), ("hop", 5)])
+@pytest.mark.parametrize("scenario,steps", [("install", 3), ("hop", 8)])
 def test_a_scenario_ends_before_github_ends_the_job(scenario, steps):
     # a job that runs into its limit uploads nothing
     with open(os.path.join(LAB, "lab-%s.sh" % scenario), encoding="utf-8") as fh:
@@ -154,7 +154,50 @@ OTHER = "https://github.com/gpillon/k4all/releases/download/v2.7.7-rc.1/upgrade-
 def test_a_candidate_is_found_with_and_without_a_release(tmp_path, args, digest):
     proc, output, found = graph_step(tmp_path, **args)
     assert proc.returncode == 0, proc.stderr
-    assert output == ["version=v2.7.7", "start=v2.7.6"] and found == digest
+    assert output == ["version=v2.7.7", 'hops=[{"name":"hop","start":"v2.7.6"}]'] and found == digest
+
+
+@pytest.mark.parametrize("args,hops", [
+    # the graph of graph_step says minFrom v2.7.2 for each
+    ({"start": "both"}, [("hop-from-v2.7.6", "v2.7.6"), ("hop-from-v2.7.2", "v2.7.2")]),
+    ({"start": "v2.7.5"}, [("hop", "v2.7.5")]),
+    ({"scenario": "install", "start": "both"}, [("install", "")]),
+    ({"scenario": "smoke"}, [("smoke", "")]),
+])
+def test_one_dispatch_has_a_job_for_each_start_release(tmp_path, args, hops):
+    proc, output, _ = graph_step(tmp_path, assets={OWN: "v2.7.7"}, **args)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(output[1].split("=", 1)[1]) == [{"name": n, "start": s} for n, s in hops]
+
+
+def test_each_hop_has_its_own_job_artifact_and_part_of_the_report(tmp_path):
+    jobs = yaml.safe_load(WORKFLOWS["lab.yaml"])["jobs"]
+    lab, report = jobs["scenario"], jobs["report"]
+    assert lab["strategy"] == {"fail-fast": False,
+                               "matrix": {"hop": "${{ fromJSON(needs.release.outputs.hops) }}"}}
+    assert lab["name"] == "${{ matrix.hop.name }}"
+    [upload] = [s for s in lab["steps"] if "upload" in s.get("uses", "")]
+    assert upload["with"]["name"] == "lab-${{ matrix.hop.name }}"
+    [step] = [s for s in report["steps"] if s.get("id") == "report"]
+    script(tmp_path / "gh", "echo '{}'\n")
+    script(tmp_path / "python3", 'echo "$*" >"%s/args"\n' % tmp_path)
+    for hops, want in (('[{"name":"hop-from-v1","start":"v1"},{"name":"hop-from-v2","start":"v2"}]',
+                        ["hop-from-v1", "hop-from-v2"]), ("", ["hop"])):
+        subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, check=True, stdout=subprocess.DEVNULL,
+                       env=dict(os.environ, PATH="%s:%s" % (tmp_path, os.environ["PATH"]), HOPS=hops,
+                                SCENARIO="hop", GITHUB_OUTPUT="o", GITHUB_STEP_SUMMARY=str(tmp_path / "s"),
+                                GITHUB_REPOSITORY="o/r", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1"))
+        assert "".join(" --job %s --result result/lab-%s/result.json" % (n, n) for n in want) + " --output" \
+            in (tmp_path / "args").read_text()
+
+
+def test_every_choice_of_the_workflow_is_known_to_the_scripts():
+    inputs = yaml.safe_load(WORKFLOWS["lab.yaml"])[True]["workflow_dispatch"]["inputs"]
+    for key in ("workloads", "fault"):
+        for value in inputs[key]["options"]:
+            args = ["hop", "lab-3node", "ceph-vm", value] if key == "fault" else \
+                ["hop", "lab-3node", value, "none"]
+            subprocess.run([os.path.join(LAB, "lab-inputs.sh"), *args], check=True)
 
 
 @pytest.mark.parametrize("args", [

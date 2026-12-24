@@ -6,6 +6,7 @@
                 [--from VERSION ...] -o OUT.json
     vm-graph.py starts PUBLISHED.json RELEASES.yaml CANDIDATE
     vm-graph.py upto GRAPH.json CANDIDATE [--from VERSION] -o OUT.json
+    vm-graph.py hops GRAPH.json CANDIDATE [--from VERSION | both]
 
 graph: the test graph = the published graph, the one every node reads
 (the upgrade-graph.json of the Latest release), plus the candidate's entry
@@ -24,6 +25,12 @@ upto: for a graph that has the candidate already: the same without what is
 newer, so that the candidate is the latest release a node can reach. Prints
 {"start", "path", "digest"}: the start release (--from, else the newest one
 before the candidate), its hops, and the candidate's index digest.
+
+hops: for a graph that has the candidate already: the jobs of the lab's hop
+scenario, as a JSON list of {"name", "start"}. One, "hop", from --from (or the
+default of upto). With both, one per start release: the newest one before the
+candidate, and the candidate's minFrom, "hop-from-VERSION"; only "hop" when they
+are the same release.
 """
 
 import argparse
@@ -165,6 +172,23 @@ def graph_upto(tool, graph, candidate, start=""):
     return graph, start, [r.version for r in path], entry["indexDigest"]
 
 
+def lab_hops(tool, graph, candidate, start=""):
+    """The hop jobs of the lab. Raises ValueError when one cannot reach it."""
+    if start != "both":
+        return [{"name": "hop", "start": graph_upto(tool, graph, candidate, start)[1]}]
+    version = tool.normalize_version(candidate)
+    newest = graph_upto(tool, graph, candidate)[1]
+    [entry] = [r for r in tool.load_graph(graph) if r.version == version]
+    # minFrom may be no entry of the graph: the workflow then finds no ISO of it
+    # and says so. A hop that was asked for must not vanish.
+    first = graph_upto(tool, graph, candidate, entry.min_from)[1]
+    if first == newest:
+        print("minFrom is the newest release before %s: one hop, from %s" % (version, newest),
+              file=sys.stderr)
+        return [{"name": "hop", "start": newest}]
+    return [{"name": "hop-from-" + v, "start": v} for v in (newest, first)]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -184,9 +208,20 @@ def main(argv=None):
     p.add_argument("candidate")
     p.add_argument("--from", dest="start", default="")
     p.add_argument("-o", "--output", required=True)
+    p = sub.add_parser("hops")
+    p.add_argument("graph")
+    p.add_argument("candidate")
+    p.add_argument("--from", dest="start", default="")
     args = parser.parse_args(argv)
 
     tool = load_tool()
+    if args.command == "hops":
+        try:
+            print(json.dumps(lab_hops(tool, load_json(args.graph), args.candidate, args.start)))
+        except ValueError as exc:
+            print("vm-graph: %s" % exc, file=sys.stderr)
+            return 1
+        return 0
     if args.command == "upto":
         try:
             graph, start, path, digest = graph_upto(tool, load_json(args.graph),

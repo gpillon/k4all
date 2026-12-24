@@ -68,6 +68,39 @@ def test_a_hop_says_where_it_went_and_how_long_it_took(tmp_path):
     assert "The hop v2.7.1 -> v2.7.2 -> v2.7.7 did not end" in proc.stdout
 
 
+def test_a_hop_names_its_golden_disks_ceph_and_the_guest(tmp_path):
+    golden = {"used": True, "set": "v2.7.6/lab-3node/ceph-vm", "built": "2026-12-24", "reason": ""}
+    result = dict(PASSED, scenario="hop", version="v2.7.7", start="v2.7.6", size="lab-3node",
+                  path=["v2.7.7"], nodes=3, download_seconds=None, install_seconds=None, boot_seconds=300,
+                  hop_seconds=1500, workloads="ceph-vm", golden=golden, checks=[
+                      {"node": "cluster", "name": "ceph", "result": "PASS", "text": "HEALTH_OK, 3 OSDs"},
+                      {"node": "cluster", "name": "guest", "result": "PASS", "text": "migrated live"},
+                      {"node": "control", "name": "pods", "result": "PASS", "text": "all"}])
+    proc, _ = report(tmp_path, [job()], result)
+    assert "started from the golden disks of v2.7.6/lab-3node/ceph-vm, built 2026-12-24, in 5 minutes" \
+        in proc.stdout
+    assert "never all Ready" not in proc.stdout
+    assert "ceph: PASS HEALTH_OK, 3 OSDs" in proc.stdout and "guest: PASS migrated live" in proc.stdout
+    proc, _ = report(tmp_path, [job()], dict(result, install_seconds=700, download_seconds=600, golden=dict(
+        golden, used=False, reason="the golden disks are half-written")))
+    assert "No golden disks: the golden disks are half-written" in proc.stdout
+
+
+@pytest.mark.parametrize("second,outcome", [
+    ({}, "passed"), ({"conclusion": "failure"}, "failed"), (dict(NOBODY, conclusion="cancelled"), "no-lab"),
+    ({"conclusion": "cancelled"}, "error")])
+def test_a_run_with_two_hops_is_as_good_as_its_worst(tmp_path, second, outcome):
+    jobs, args = [job(name="a"), job(name="b", **second)], []
+    for name, result in (("a", PASSED), ("b", {"passed": PASSED, "failed": FAILED}.get(outcome))):
+        (tmp_path / name).write_text(json.dumps(result))
+        args += ["--job", name, "--result", tmp_path / name]
+    (tmp_path / "jobs.json").write_text(json.dumps({"jobs": jobs}))
+    proc = run("lab", "--jobs", tmp_path / "jobs.json", *args, "--output", tmp_path / "output")
+    assert proc.returncode == (0 if outcome == "passed" else 1)
+    assert (tmp_path / "output").read_text() == "outcome=%s\n" % outcome
+    assert "Lab test a: passed" in proc.stdout and "Lab test b: " + outcome in proc.stdout
+
+
 def test_a_failed_test_names_its_failures(tmp_path):
     proc, output = report(tmp_path, [job(conclusion="failure")], FAILED)
     assert proc.returncode == 1

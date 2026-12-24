@@ -2,9 +2,11 @@
 """What a run of the lab workflow says.
 
 Reads the run's jobs, as GET /repos/O/R/actions/runs/N/jobs returns them,
-and the result.json of the lab job's artifact (which may be missing). Prints
-a report in Markdown, and with --output adds one line outcome=OUTCOME to a
-file ($GITHUB_OUTPUT):
+and the result.json of the lab job's artifact (which may be missing). A run
+with several lab jobs (two hops) gives --job and --result once for each, in
+the same order. Prints a report in Markdown, and with --output adds one line
+outcome=OUTCOME to a file ($GITHUB_OUTPUT). Of several jobs it is the first of
+failed, error, no-lab and passed that one of them has:
 
   passed   the lab took the job and the test is green
   failed   the lab took the job and the test is red
@@ -19,6 +21,7 @@ nobody took has "started_at" too, so that field proves nothing.
 
 import datetime
 import json
+import sys
 
 from release_planner import verdict
 
@@ -27,9 +30,10 @@ HELP = "tell a passed lab test from a failed one, and from no lab at all"
 
 def add_arguments(parser):
     parser.add_argument("--jobs", required=True, metavar="FILE", help="the run's jobs")
-    parser.add_argument("--job", required=True, metavar="NAME", help="the lab job's name")
-    parser.add_argument("--result", required=True, metavar="FILE",
-                        help="the result.json of the lab job")
+    parser.add_argument("--job", required=True, metavar="NAME", action="append",
+                        help="the lab job's name")
+    parser.add_argument("--result", required=True, metavar="FILE", action="append",
+                        help="the result.json of that lab job")
     parser.add_argument("--output", metavar="FILE", help="add outcome=... to this file")
 
 
@@ -59,6 +63,11 @@ def minutes(result, key):
 
 
 def install_time(result):
+    golden = result.get("golden") or {}
+    if golden.get("used"):
+        return ("%s nodes (%s) started from the golden disks of %s, built %s, in %d minutes"
+                % (result.get("nodes"), result.get("size"), golden.get("set"),
+                   golden.get("built"), minutes(result, "boot_seconds")))
     if result["install_seconds"] is None:
         return "The nodes were never all Ready"
     return ("%s nodes (%s) installed, joined and Ready in %d minutes, after %d minutes of "
@@ -72,6 +81,14 @@ def hop_time(result):
     if result["hop_seconds"] is None:
         return "The hop %s did not end" % path
     return "%s through the ClusterUpgrade in %d minutes" % (path, minutes(result, "hop_seconds"))
+
+
+def workloads(result):
+    """What the run says of Ceph and the guest, when it had them."""
+    lines = ["%s: %s %s" % (check["name"], check["result"], check["text"])
+             for check in result.get("checks") or []
+             if check.get("node") == "cluster" and check.get("name") in ("ceph", "guest")]
+    return lines if result.get("workloads") not in (None, "none") else []
 
 
 def decide(jobs, name, result):
@@ -90,8 +107,11 @@ def decide(jobs, name, result):
                                                minutes(result, "seconds")))
         if "install_seconds" in result:
             lines.append(install_time(result))
+        if (result.get("golden") or {}).get("reason"):
+            lines.append("No golden disks: %s" % result["golden"]["reason"])
         if "hop_seconds" in result:
             lines.append(hop_time(result))
+        lines += workloads(result)
     conclusion = job.get("conclusion")
     if result and result["passed"] and conclusion == "success":
         return "passed", [], ["The test passed"] + lines
@@ -107,13 +127,22 @@ def decide(jobs, name, result):
 
 
 def run(args):
-    try:
-        with open(args.jobs, encoding="utf-8") as fh:
-            jobs = json.load(fh)["jobs"]
-        outcome, red, lines = decide(jobs, args.job, read_result(args.result))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-        outcome, red, lines = "error", ["could not check: the run's jobs: %r" % exc], []
-    print(verdict.markdown([("Lab test: %s" % outcome, red, lines)]))
+    if len(args.job) != len(args.result):
+        print("release-planner: one --result for each --job", file=sys.stderr)
+        return 2
+    sections, outcomes = [], set()
+    for name, path in zip(args.job, args.result):
+        try:
+            with open(args.jobs, encoding="utf-8") as fh:
+                jobs = json.load(fh)["jobs"]
+            outcome, red, lines = decide(jobs, name, read_result(path))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            outcome, red, lines = "error", ["could not check: the run's jobs: %r" % exc], []
+        outcomes.add(outcome)
+        sections.append(("Lab test%s: %s" % (" " + name if len(args.job) > 1 else "", outcome),
+                         red, lines))
+    outcome = next(o for o in ("failed", "error", "no-lab", "passed") if o in outcomes)
+    print(verdict.markdown(sections))
     if args.output:
         with open(args.output, "a", encoding="utf-8") as fh:
             fh.write("outcome=%s\n" % outcome)
