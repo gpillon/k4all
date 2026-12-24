@@ -53,9 +53,12 @@ split a pull request that changes both.
 For whoever cuts the releases:
 
 - A pull request that collects others in its branch takes the latest class among
-  them. `classify` is red when it says `cluster` and its diff has the fragment
-  of a `node` or `minor` one. To repair that, or when the change was reverted,
-  correct the fragment that is wrong in a new pull request.
+  them, and `classify` counts it with that one: `node` with a `minor` one inside
+  makes the release a minor. It is red when the pull request says `cluster` and
+  its diff has the fragment of a `node` or `minor` one, or when a fragment inside
+  is not valid or was deleted later. To repair that, or when the change was
+  reverted, correct the fragment that is wrong, or put it back, in a new pull
+  request.
 - Tag only the last commit of a merged pull request: a tag in the middle of a
   rebased one hides its earlier commits from the next check.
 - The pull request that blocks a node patch or a minor puts back the fragments
