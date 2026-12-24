@@ -287,7 +287,7 @@ describe('reasons', () => {
   it("covers every reason of the operator's enum", () => {
     // NetworkNodeReasons, api/v1alpha1/network_types.go.
     const operator =
-      'OutsideSelector;NoAddress;Removing;Adopted;Unreported;NoNmstate;NotReady;WaitsForCilium;RestartsCilium;CiliumNotReady;WaitsForBridge;WaitsForTurn;NodesBusy;StoppedByFailure;Applying;ApplyFailed;Lost;Timeout;Unplannable;KeepsCurrent;NameTaken;Stuck;VIPRefused;MovesVIP;VIPNotMoved'.split(
+      'OutsideSelector;NoAddress;Removing;Adopted;WaitsForTakeOver;Unreported;NoNmstate;NotReady;WaitsForCilium;RestartsCilium;CiliumNotReady;WaitsForBridge;WaitsForTurn;NodesBusy;StoppedByFailure;Applying;ApplyFailed;Lost;Timeout;Unplannable;KeepsCurrent;NameTaken;Stuck;VIPRefused;MovesVIP;VIPNotMoved'.split(
         ';'
       );
     expect(Object.values(NODE_REASONS).sort()).toEqual([...operator].sort());
@@ -386,6 +386,13 @@ describe('reasons', () => {
     // Done: the reason does not matter.
     expect(nodePhaseView({ name: 'n', phase: 'Ready', reason: 'NotReady' }, undefined)).toEqual(
       phaseView('Ready')
+    );
+    // An adopted bridge: whether k4all takes it over.
+    expect(
+      nodePhaseView({ name: 'n', phase: 'Adopted', reason: 'WaitsForTakeOver' }, undefined).label
+    ).toBe('Adopted · waits until k4all takes it over');
+    expect(nodePhaseView({ name: 'n', phase: 'Adopted', reason: 'Adopted' }, undefined)).toEqual(
+      phaseView('Adopted')
     );
     // Being applied says no more than Applying.
     expect(nodePhaseView({ name: 'n', phase: 'Applying', reason: 'Applying' }, undefined)).toEqual(

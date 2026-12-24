@@ -468,6 +468,7 @@ export const REASON_VIEW: Record<NodeReason, ReasonView> = {
   NoAddress: { label: 'no address for the node', icon: 'mdi:ip-network-outline' },
   Removing: { label: 'being removed', icon: 'mdi:delete-outline' },
   Adopted: { label: 'there before k4all', icon: 'mdi:link-variant' },
+  WaitsForTakeOver: { label: 'waits until k4all takes it over', icon: 'mdi:timer-sand' },
   Unreported: { label: 'not reported by nmstate', icon: 'mdi:help-circle-outline' },
   NoNmstate: { label: 'nmstate is not installed', icon: 'mdi:package-variant-closed-remove' },
   NotReady: { label: 'node not ready', icon: 'mdi:server-off' },
@@ -545,7 +546,8 @@ export function leavingLines(nodes: NodeStatus[] | undefined): string[] {
  * How a bridge or a network reads on one node: its phase (phaseView), and,
  * while the node is not done, why, by the operator's reason: "Pending ·
  * waits for Cilium", with the reason's icon. A node that is done, or a
- * reason the page does not know, reads as its phase.
+ * reason the page does not know, reads as its phase; an adopted one says
+ * whether k4all takes the bridge over.
  */
 export function nodePhaseView(
   status: NodeStatus | undefined,
@@ -554,11 +556,12 @@ export function nodePhaseView(
 ): PhaseView {
   const view = phaseView(status?.phase ?? fallbackPhase, confirm);
   const why = status ? reasonView(nodeReasonOf(status)) : undefined;
+  const takenOver = view.state === 'adopted' && why === REASON_VIEW.WaitsForTakeOver;
   // "Applying · being applied" says nothing more.
   if (
     !why ||
     why === REASON_VIEW.Applying ||
-    !['pending', 'applying', 'failed', 'rolledBack'].includes(view.state)
+    !(takenOver || ['pending', 'applying', 'failed', 'rolledBack'].includes(view.state))
   ) {
     return view;
   }

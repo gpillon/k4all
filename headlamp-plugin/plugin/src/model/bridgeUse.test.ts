@@ -42,6 +42,13 @@ describe('the attachments of a bridge', () => {
       )
     ).toEqual(['ovs-bridge']);
     expect(attachmentBridges(nad('d', 'not json'))).toEqual([]);
+    // on the bridge's own interface
+    expect(attachmentBridges(nad('e', { type: 'macvlan', master: 'ovs-bridge' }))).toEqual([
+      'ovs-bridge',
+    ]);
+    expect(
+      attachmentBridges(nad('f', { plugins: [{ type: 'ipvlan', master: 'ovs-bridge' }] }))
+    ).toEqual(['ovs-bridge']);
   });
 
   it('are asked for by pods in both forms, and by VMs', () => {
@@ -50,6 +57,11 @@ describe('the attachments of a bridge', () => {
       ['vms/lan', 'other/wan']
     );
     expect(podAttachments(pod('p', '[broken'))).toEqual([]);
+    const byDefault = pod('p', 'lan');
+    Object.assign(byDefault.metadata.annotations, {
+      'v1.multus-cni.io/default-network': 'other/main',
+    });
+    expect(podAttachments(byDefault)).toEqual(['other/main', 'vms/lan']);
     expect(machineAttachments(vm('v', 'lan'))).toEqual(['vms/lan']);
   });
 });
@@ -91,6 +103,26 @@ describe('bridgeUse', () => {
       unread: [],
     });
     expect(isInUse(bridgeUse('br-none', lists))).toBe(false);
+  });
+});
+
+describe('a pod whose attachment was deleted', () => {
+  const asks = (field: 'containers' | 'initContainers', kind: 'requests' | 'limits') => ({
+    ...pod('virt-launcher-db', 'deleted'),
+    spec: {
+      [field]: [{}, { resources: { [kind]: { 'ovs-cni.network.kubevirt.io/ovs-bridge': '1' } } }],
+    },
+  });
+  it('is on the bridge whose resource it asks for', () => {
+    const none = { networks: [], attachments: [], machines: [] };
+    for (const p of [asks('containers', 'requests'), asks('initContainers', 'limits')]) {
+      expect(bridgeUse('ovs-bridge', { ...none, pods: [p] }).pods).toEqual([
+        'vms/virt-launcher-db',
+      ]);
+      expect(isInUse(bridgeUse('br-data', { ...none, pods: [p] }))).toBe(false);
+    }
+    const ended = { ...asks('containers', 'requests'), status: { phase: 'Failed' } };
+    expect(isInUse(bridgeUse('ovs-bridge', { ...none, pods: [ended] }))).toBe(false);
   });
 });
 

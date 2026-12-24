@@ -142,8 +142,10 @@ export function useRawObjects(enabled: boolean): RawObjects {
 /**
  * What uses a bridge now, asked right before it is deleted. A kind that is
  * not served (404: no Multus, no KubeVirt) has nothing; one that cannot be
- * read is named in unread. The pods and the VMs are read only when
- * something can be attached to the bridge.
+ * read is named in unread. The VMs are read only when an attachment names the
+ * bridge. Without one only a pod left over from a deleted attachment can be on
+ * it: pods that the user may not read are then not named, or a user without
+ * them could delete no bridge at all.
  */
 export async function readBridgeUse(bridge: string): Promise<BridgeUse> {
   const unread: string[] = [];
@@ -166,7 +168,7 @@ export async function readBridgeUse(bridge: string): Promise<BridgeUse> {
         read<PodLike>(NETWORK_PATHS.pods, 'pods'),
         read<MachineLike>(NETWORK_PATHS.machines, 'virtual machines'),
       ])
-    : [[], []];
+    : [await listItems<PodLike>(NETWORK_PATHS.pods).catch(() => []), []];
   return bridgeUse(bridge, { networks, attachments, pods, machines, unread });
 }
 

@@ -66,6 +66,12 @@ export const NODE_REASONS = {
   removing: 'Removing',
   /** The bridge was on the node before k4all managed it. */
   adopted: 'Adopted',
+  /**
+   * The node has the bridge of k4all's installation, and k4all takes it over
+   * when the node's turn comes (phase Adopted, an operator that has the
+   * take-over). Adopted alone is then a bridge k4all did not make there.
+   */
+  waitsForTakeOver: 'WaitsForTakeOver',
   /** nmstate has not reported the node's network. */
   unreported: 'Unreported',
   /** nmstate is not installed on the cluster. */

@@ -28,7 +28,7 @@ import { readBridgeUse } from '../../api/networkApi';
 import { bridgeRows, pendingChanges } from '../../model/network';
 import { bridgeRisk, networkRisk } from '../../model/networkRisk';
 import { isTestDone } from '../../model/networkTests';
-import { MAIN_BRIDGE_NAME } from '../../model/networkTypes';
+import { MAIN_BRIDGE_NAME, NODE_REASONS } from '../../model/networkTypes';
 import { vipNotices } from '../../model/networkVip';
 import { whereText } from '../../model/nodeSelection';
 import { LiveStatusBar } from '../common/live';
@@ -141,7 +141,10 @@ export function NetworkPageView(props: {
       const on = data.networks.filter(n => n.spec?.bridge === name).map(n => n.metadata.name);
       const risk = b ? bridgeRisk(b, null, data.inventory, data.nodeInfos) : undefined;
       const main = name === MAIN_BRIDGE_NAME;
-      const adopted = (b?.status?.nodes ?? []).filter(n => n.phase === 'Adopted').map(n => n.name);
+      const adopted = (b?.status?.nodes ?? []).filter(n => n.phase === 'Adopted');
+      const takenOver = adopted.filter(n => n.reason === NODE_REASONS.waitsForTakeOver);
+      const stays = adopted.filter(n => n.reason !== NODE_REASONS.waitsForTakeOver);
+      const names = (nodes: { name: string }[]) => nodes.map(n => n.name).join(', ');
       setOpen({
         kind: 'delete',
         request: {
@@ -167,12 +170,16 @@ export function NetworkPageView(props: {
                   "VMs and pods can then no longer attach to the nodes' own network. The bridge does not come back by itself: add it again here.",
                 ]
               : []),
-            ...(adopted.length
+            ...(takenOver.length
               ? [
-                  `On ${adopted.join(
-                    ', '
-                  )} the bridge was there before k4all took it over (Adopted). ` +
-                    'k4all-operator removes only what it made: a bridge made by hand stays.',
+                  `On ${names(takenOver)} the bridge is the one of k4all's installation, and ` +
+                    'k4all-operator has not taken it over yet. It does that first, then removes it.',
+                ]
+              : []),
+            ...(stays.length
+              ? [
+                  `On ${names(stays)} the bridge was there before k4all managed it (Adopted). ` +
+                    'k4all-operator removes only what it made or took over: there the bridge stays.',
                 ]
               : []),
           ],

@@ -7,7 +7,7 @@
  * API is mocked, so every write is seen as the request it would send.
  */
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1028,9 +1028,9 @@ describe('bridges', () => {
     });
     show(withHa('keepalived'), 'bridges');
     expect(screen.getByText('keepalived is not supported from k4all v2.8.0')).toBeTruthy();
-    expect(
-      screen.getByRole('link', { name: 'Keepalived to kube-vip' }).getAttribute('href')
-    ).toBe('https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip');
+    expect(screen.getByRole('link', { name: 'Keepalived to kube-vip' }).getAttribute('href')).toBe(
+      'https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip'
+    );
     cleanup();
     show(withHa('kubevip'), 'bridges');
     expect(screen.queryByText(/keepalived/)).toBeNull();
@@ -1398,9 +1398,58 @@ describe('bridges', () => {
       old.unmount();
       show(pageData(taken(), { rm: operator('v0.8.0') }), 'bridges');
       openDelete();
-      expect(await screen.findByText(/k4all-operator looks itself/)).toBeTruthy();
+      const warning = await screen.findByText(/k4all-operator looks itself/);
+      expect(warning.textContent).toMatch(/it holds the delete\. A delete cannot be taken back/);
+      expect(warning.textContent).toMatch(/goes as soon as its last user goes/);
       confirmName();
       await waitFor(() => expect(deleteButton().disabled).toBe(false));
+    });
+
+    it('says so when the lists do not answer, and looks again', async () => {
+      vi.useFakeTimers();
+      try {
+        api.readBridgeUse.mockReturnValueOnce(new Promise(() => {}));
+        show(pageData(taken()), 'bridges');
+        openDelete();
+        confirmName();
+        expect(screen.getByText(/Looking for what uses the bridge/)).toBeTruthy();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(30_000);
+        });
+        expect(screen.getByText(/is not known: no answer in 30 seconds/)).toBeTruthy();
+        expect(deleteButton().disabled).toBe(true);
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'Look again' }));
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(screen.queryByText(/is not known/)).toBeNull();
+        expect(deleteButton().disabled).toBe(false);
+        // the look right before the delete does not answer: nothing is sent
+        api.readBridgeUse.mockReturnValueOnce(new Promise(() => {}));
+        fireEvent.click(deleteButton());
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(30_000);
+        });
+        expect(screen.getByText(/no answer in 30 seconds/)).toBeTruthy();
+        expect(api.deleteNetworkObject).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('tells a node that waits for its take-over from a bridge that stays', () => {
+      const fx = taken();
+      const nodes = fx.bridges.find(x => x.metadata.name === 'ovs-bridge')!.status!.nodes!;
+      Object.assign(nodes[0], { phase: 'Adopted', reason: 'WaitsForTakeOver' });
+      Object.assign(nodes[1], { phase: 'Adopted', reason: 'Adopted' });
+      show(pageData(fx), 'bridges');
+      openDelete();
+      expect(
+        screen.getByText(new RegExp(`^On ${nodes[0].name} .*has not taken it over yet`))
+      ).toBeTruthy();
+      expect(
+        screen.getByText(new RegExp(`^On ${nodes[1].name} .*there the bridge stays`))
+      ).toBeTruthy();
     });
 
     it('says what holds a delete (condition InUse), on every tab', () => {

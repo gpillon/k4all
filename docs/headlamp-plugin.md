@@ -650,7 +650,9 @@ no confirmation timer: the dialog says what it removes. A bridge that is
 in use cannot be deleted: the dialog lists the networks, the
 NetworkAttachmentDefinitions, the virtual machines and the pods on it. When
 something takes the bridge after the delete was sent, k4all-operator (from
-v0.8.0) keeps the bridge, and the page says what holds it.
+v0.8.0) keeps the bridge, and the page says what holds it. A delete cannot be
+taken back: the bridge goes as soon as nothing uses it. Neither the page nor
+the operator can see a plain pod whose attachment was deleted while it ran.
 
 ### The bridge on the main interface
 

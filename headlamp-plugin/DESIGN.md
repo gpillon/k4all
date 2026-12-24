@@ -910,14 +910,20 @@ recommended path never involves it: a bridge on free NICs.
 
   **Delete** first reads what uses the bridge (`readBridgeUse`,
   `src/model/bridgeUse.ts`), by the operator's own rules: networks on it,
-  NetworkAttachmentDefinitions k4all did not make that name it, VMs whose
-  spec names an attachment on it, and pods attached through one. With one of
+  NetworkAttachmentDefinitions k4all did not make that name it (as bridge, as
+  the master of a macvlan, ipvlan or vlan, or by resource), VMs whose spec
+  names an attachment on it, and pods attached through one or that ask for
+  the bridge's ovs-cni resource. With one of
   them there is no Delete button, only the list. The lists are read again
   right before the delete is sent. A list the user may not read stops the
   delete with an operator before v0.8.0, which does not look itself
   (capability `bridgeInUse`). The main bridge also asks for its name. A
   bridge that is deleted and held by the operator (condition `InUse`) shows
   the operator's message on every tab.
+  Lists that do not answer in 30 seconds are said to be unknown, with "Look
+  again"; nothing is sent. An Adopted node with the reason
+  `WaitsForTakeOver` has the bridge of the installation, which k4all takes
+  over first; on one with `Adopted` the bridge stays.
 - **Interfaces**: the inventory as a table, filtered by node, type, "free
   NICs only".
 - **Tests**: run a NetworkTest on a network (its gateway is a target
