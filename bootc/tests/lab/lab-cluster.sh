@@ -201,7 +201,7 @@ serve() { # GRAPH
 }
 
 check() { # VERSION GRAPH OUT [START]
-    local name ip bad=0 job=fresh digest=""
+    local name ip rc bad=0 job=fresh digest=""
     [ -e "$CLUSTER_DIR/graph/pid" ] || serve "$2" || return 1
     if [ -n "${4:-}" ]; then
         job=hopped
@@ -210,24 +210,26 @@ check() { # VERSION GRAPH OUT [START]
     for name in $(nodes); do
         ip=$(address "$name")
         say "checking $name"
+        rc=0
         SSH_HOST=$ip SSH_PORT=22 CLUSTER_SSH_HOST=$(address control) VM_NODES=$(nodes | wc -l) \
             GUEST_HOST_IP=$LAB_HOST_IP GUEST_HOST_BIND=$LAB_HOST_IP \
             GRAPH_PORT=$GRAPH_PORT GRAPH_SERVER_LOG="$CLUSTER_DIR/graph/server.log" \
             INSTALL_RESULT=0 VM_JOB=$job VM_CANDIDATE=$1 VM_GRAPH=$2 \
             VM_START=${4:-} VM_CANDIDATE_DIGEST=$digest \
             VM_BOOT_BEFORE=$(cat "$CLUSTER_DIR/$name/boot-before" 2>/dev/null || true) \
-            EVIDENCE_DIR="$3/evidence/$name" "$TESTS/vm/after-install.sh" || bad=1
-        # Its checks say why. Without any, it ended before them.
-        if [ "$bad" = 1 ] && ! grep -qs '^FAIL ' "$3/evidence/$name/checks.txt" \
-                && ! grep -qs '^PASS: ' "$3/evidence/$name/checks.txt"; then
-            failure "$name: the node checks did not run"
-        fi
+            EVIDENCE_DIR="$3/evidence/$name" "$TESTS/vm/after-install.sh" || rc=1
+        [ "$rc" = 1 ] || continue
+        bad=1
+        # Its checks say why, unless a step before them failed.
+        grep -qs '^FAIL ' "$3/evidence/$name/checks.txt" \
+            || failure "$name: a step before the node checks failed, see the job's log"
     done
     return "$bad"
 }
 
 logs() { # OUT
     local name
+    cp "$CLUSTER_DIR/graph/server.log" "$1/graph-server.log" 2>/dev/null || true
     for name in $(nodes); do
         mkdir -p "$1/nodes/$name"
         cp "$CLUSTER_DIR/$name"/*.log "$1/nodes/$name/" 2>/dev/null || true

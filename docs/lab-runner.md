@@ -370,8 +370,9 @@ gh workflow run lab.yaml -f scenario=hop -f size=lab-3node -f version=v2.7.7 -f 
 2. the lab installs the cluster from the ISOs of the start release, as above.
    The runner VM serves the graph for the whole hop: every node (mode `manual`)
    and the ClusterUpgrade (`spec.graphUrl`) read that one;
-3. it asks the operator for a readiness report, with a trial eviction of every
-   pod. A finding that blocks ends the test here, because the hop would never end;
+3. it checks that every node runs the start release, and asks the operator for a
+   readiness report, with a trial eviction of every pod. A finding that blocks
+   ends the test here, because the hop would never end;
 4. it sets `spec.targetRelease` and waits until the ClusterUpgrade has Succeeded.
    A node that is in HOLD, or that waits 15 minutes for an approval, ends the test;
 5. it runs the node checks on every node: the release, the digest of the image,
@@ -392,7 +393,8 @@ To see it red, use `fault`: `stuck-pdb` must end before the hop, `failed-unit`
 after it, in the node checks of one worker.
 
 The artifact `lab-hop` has what `lab-install` has, and `evidence/cluster` with
-the ClusterUpgrade, the readiness reports and the budgets.
+the ClusterUpgrade, the readiness reports and the budgets. `graph-server.log`
+says which node read the graph, and when.
 
 ## The result of a run
 

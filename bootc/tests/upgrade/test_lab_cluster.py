@@ -66,6 +66,7 @@ if [ -e "$C/red-$SSH_HOST" ]; then
     echo "FAIL pods               x/y Pending" >"$EVIDENCE_DIR/checks.txt"; exit 1
 fi
 echo "PASS: 0 check(s) failed" >"$EVIDENCE_DIR/checks.txt"
+[ ! -e "$C/no-reboot-$SSH_HOST" ]
 """,
     "vm/collect.sh": 'mkdir -p "$1"; echo "$SSH_HOST" >"$1/journal.txt.gz"\n',
 }
@@ -84,7 +85,7 @@ else:
 status = cu["status"]
 names = ["b", "w"]
 def node(name):
-    marks = {K + "release": "v2.7.6", K + "node-type": "worker"}
+    marks = {K + "release": "v2.7.5" if broken("other-release") else "v2.7.6", K + "node-type": "worker"}
     return {"metadata": {"name": name, "annotations": marks},
             "spec": {"unschedulable": broken("cordoned")},
             "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
@@ -266,6 +267,42 @@ def test_a_red_node_does_not_hide_the_others(lab):
     assert result(lab)["failures"] == ["control: FAIL pods               x/y Pending"]
 
 
+def test_a_step_that_fails_before_the_node_checks_names_its_node(lab):
+    # its checks are green, and so are the other nodes'
+    (lab / ("no-reboot-" + WORKER1)).touch()
+    assert install(lab).returncode == 1
+    [failure] = result(lab)["failures"]
+    assert failure.startswith("worker1: ") and "job's log" in failure
+
+
+@pytest.mark.parametrize("reader,boot,result", [
+    (WORKER1, "boot-1", 0),
+    (CONTROL, "boot-1", 1),     # the server is for all nodes: another one's GET is no proof
+    (WORKER1, "boot-0", 1),
+])
+def test_a_hopped_node_has_read_the_graph_itself_and_has_rebooted(tmp_path, reader, boot, result):
+    shutil.copy(os.path.join(TESTS, "vm", "after-install.sh"), tmp_path)
+    log = tmp_path / "server.log"
+    log.write_text('%s - - [x] "GET /upgrade-graph.json HTTP/1.1" 200 -\n' % WORKER1)
+    for name, text in (
+            ("vm-ssh.sh", 'case "$*" in *boot_id*) echo %s ;; *"k4all-upgrade plan"*) echo \'%s - - [x] '
+                          '"GET /upgrade-graph.json HTTP/1.1" 200 -\' >>%s ;; esac' % (boot, reader, log)),
+            ("collect.sh", "true")):
+        (tmp_path / name).write_text("#!/bin/bash\n%s\n" % text)
+        (tmp_path / name).chmod(0o755)
+    (tmp_path / "node-checks.py").write_text("")
+    (tmp_path / "graph.json").write_text("{}")
+    proc = subprocess.run(
+        [tmp_path / "after-install.sh"], capture_output=True, text=True, check=False, timeout=30,
+        env=dict(os.environ, SSH_HOST=WORKER1, CLUSTER_SSH_HOST=CONTROL, VM_JOB="hopped",
+                 VM_CANDIDATE="v2.7.7", VM_START="v2.7.6", VM_BOOT_BEFORE="boot-0",
+                 VM_GRAPH=str(tmp_path / "graph.json"), GRAPH_SERVER_LOG=str(log),
+                 EVIDENCE_DIR=str(tmp_path / "e")))
+    assert proc.returncode == result, proc.stdout + proc.stderr
+    assert (tmp_path / "e" / "boot-before-hop.txt").read_text() == "boot-0\n"
+    assert (tmp_path / "e" / "boot-candidate.txt").read_text() == boot + "\n"
+
+
 def test_the_nodes_stay_on_for_a_scenario_until_it_ends_them(lab):
     env = dict(os.environ, C=str(lab), POLL="0.1", CLUSTER_DIR=str(lab / "state"))
     tool = lab / "tests" / "lab" / "lab-cluster.sh"
@@ -317,12 +354,15 @@ def test_a_cluster_hops_to_the_candidate_through_the_operator(lab):
     assert all(isinstance(got[key], int) for key in
                ("seconds", "download_seconds", "install_seconds", "hop_seconds"))
     assert [(c["name"], c["result"]) for c in got["checks"] if c["node"] == "cluster"] == [
-        (name, "PASS") for name in ("readiness-before", "hop", "readiness-after",
+        (name, "PASS") for name in ("start", "readiness-before", "hop", "readiness-after",
                                     "cluster-upgrade", "nodes", "pdb")]
+    # who read the graph, and when: a node check counts on it
+    assert "GET /upgrade-graph.json" in (lab / "out" / "graph-server.log").read_text()
     assert alive(lab) == []
 
 
 @pytest.mark.parametrize("broken,env,want", [
+    ("other-release", {"START_TIMEOUT": "2"}, "can-start .*b runs v2.7.5, not v2.7.6"),
     ("blocker", {}, "readiness-before.*b: PDBNeverAllows x/stuck"),
     ("hold", {}, "hop .*Failed: w: HOLD: no space"),
     ("held", {"BLOCKED_LIMIT": "1"}, "hop .*DrainBlocked: a budget"),
@@ -342,7 +382,7 @@ def test_a_hop_that_goes_wrong_is_red_and_says_why(lab, broken, env, want):
     assert (got["hop_seconds"] is not None) is ended
     # nothing is asked of the cluster when the hop could not end
     target = [c for c in calls(lab, "ssh") if "targetRelease" in c]
-    assert len(target) == (0 if broken == "blocker" else 1)
+    assert len(target) == (0 if broken in ("blocker", "other-release") else 1)
     for name in ("control", "worker1"):
         assert (lab / "out" / "evidence" / name).is_dir()
     assert alive(lab) == []

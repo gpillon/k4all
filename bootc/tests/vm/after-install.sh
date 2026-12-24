@@ -74,7 +74,10 @@ if [ -z "${GRAPH_SERVER_LOG:-}" ]; then
 fi
 cp "$VM_GRAPH" "$EVIDENCE_DIR/test-graph.json"
 
-graph_gets() { grep -c 'GET /upgrade-graph.json' "$GRAPH_LOG" || true; }
+# A server for all nodes has their requests too: count this node's only.
+graph_gets() {
+    grep -c "^${GRAPH_SERVER_LOG:+${SSH_HOST:-} }.*GET /upgrade-graph.json" "$GRAPH_LOG" || true
+}
 
 # Point the node at the test graph, in mode manual: the timer must not start
 # a plan of its own in its window (Saturday 02:30 by default). The file has
@@ -219,7 +222,8 @@ elif [ "$VM_JOB" = hop ]; then
     run_hop || FAILED=1
 elif [ "$VM_JOB" = hopped ]; then
     : "${VM_START:?}" "${VM_BOOT_BEFORE:?}"
-    # The candidate's boot, as run_hop saves it.
+    # The two boots, as run_hop saves them.
+    echo "$VM_BOOT_BEFORE" >"$EVIDENCE_DIR/boot-before-hop.txt"
     vm cat /proc/sys/kernel/random/boot_id >"$EVIDENCE_DIR/boot-candidate.txt" || FAILED=1
     [ "$(cat "$EVIDENCE_DIR/boot-candidate.txt")" != "$VM_BOOT_BEFORE" ] \
         || failure "the node has not rebooted since before the hop"
