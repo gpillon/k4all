@@ -200,6 +200,8 @@ A value that is not a number above 0 and at most 100 stops every command until
 it is fixed. Hops that start from v2.7.2 run the check; the hop into v2.7.2
 runs the preflight of the release it starts from.
 
+For the room itself, see [Disk space and old images](#disk-space-and-old-images).
+
 bootc ships its own `bootc-fetch-apply-updates.timer`, which runs
 `bootc upgrade --apply`. That command would reboot a node into a new
 Kubernetes minor without running kubeadm first, so k4all masks the timer.
@@ -316,6 +318,58 @@ sudo k4all-upgrade sync-manifest
 
 When the manifest reached the cluster some other way, `sudo k4all-upgrade
 clear-hold --sync-done` forgets the sync instead.
+
+## Disk space and old images
+
+The OS deployments, the container images, etcd and Rook's mon
+(`/var/lib/rook`) share the root filesystem. Two kinds of images live there:
+
+- **the OS images**, in the ostree repository (`/sysroot/ostree`). bootc keeps
+  the booted deployment, the one a rollback boots and a staged one, and removes
+  older ones by itself;
+- **the container images**, in CRI-O's store (`/var/lib/containers`). Every hop
+  pulls those of the new components and leaves the old ones. The kubelet removes
+  unused ones only when the filesystem is 85 % used. Ceph warns from 70 %
+  (`MON_DISK_LOW`), and that warning holds the next ClusterUpgrade
+  (`CephNotHealthy`).
+
+From v2.8.0 `k4all-image-prune.timer` runs once a day on every node. It removes
+images only when the filesystem is at least 60 % used, and only those that its
+last 3 daily runs all found unused, until it is below 60 % again. It keeps:
+
+- the image of every container, stopped ones too, and of every pod of the node,
+  also a pod that has not started yet;
+- the images of the static pods, those of the OS deployment a rollback boots
+  included;
+- the images the release ships in `/usr/local/share/k4all-images`, the images
+  CRI-O pins, and `localhost/` images.
+
+It does nothing while the API does not answer, while the node is not Ready or
+is cordoned, and during a hop. An image that no pod of the node used for 3 days
+can go: a workload that comes to this node after that pulls it again, so a
+cluster without a registry in reach should turn the timer off:
+`sudo systemctl disable --now k4all-image-prune.timer`. To change the numbers,
+run `sudo systemctl edit k4all-image-prune.service` and set
+`ExecStart=` (empty), then `ExecStart=/usr/local/bin/k4all-image-prune --days 7 --used-percent 65`.
+
+See what it did, and what it would do:
+
+```bash
+journalctl -u k4all-image-prune.service
+sudo k4all-image-prune --dry-run
+```
+
+To free space now, for example between two hops on the same day, while all
+workloads run:
+
+```bash
+sudo k4all-image-prune --days 1 --used-percent 0   # every image nothing uses
+```
+
+Before v2.8.0, so also before the hop into it, use `sudo crictl rmi --prune`
+on each node. It removes every image no container has, also one that a pod
+still waits to start with, so run it when all pods are Running. `df -h /var`
+shows the result.
 
 ## Multi-node clusters
 

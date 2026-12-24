@@ -363,6 +363,16 @@ spec:
 The StorageClass's description and the Storage page say so. A volume used
 by one pod, or by pods of one level, needs nothing.
 
+## `MON_DISK_LOW`
+
+Ceph warns when the filesystem of a mon has less than 30 % available. The mon's
+data is in `/var/lib/rook`, on the node's root filesystem, next to the container
+images. The warning holds the next upgrade (`CephNotHealthy`). Old images are
+the usual cause: from v2.8.0 k4all removes them by itself after a few days, and
+[Disk space and old images](upgrades.md#disk-space-and-old-images) says how to
+free the space at once, on older releases too. The warning goes by itself when
+there is room.
+
 ## Turning Rook off
 
 Turning Rook off is refused while a CephCluster exists; the Storage page
