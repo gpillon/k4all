@@ -2092,8 +2092,8 @@ change too: a drain and a reboot.
 (`dedicatedCpuPlacement: true`). Such a VM also needs KubeVirt's
 `CPUManager` feature gate (#111). On KubeVirt 1.9 (k4all v2.7.x) and 1.10
 (v2.8.0) that gate is Alpha and off by default. Without it, virt-handler never
-labels the nodes `cpumanager=true`, and the VM stays `ErrorUnschedulable` ("didn't match Pod's
-node affinity/selector").
+labels the nodes `kubevirt.io/cpumanager=true`, and the VM stays
+`ErrorUnschedulable` ("didn't match Pod's node affinity/selector").
 
 Turn the gate on in one of two ways:
 
@@ -2111,8 +2111,13 @@ Turn the gate on in one of two ways:
   ```
 
 virt-handler labels the nodes within about a minute, and the VM then
-schedules, pinned. Turning the gate on restarts neither KubeVirt's infra nor
-running VMs.
+schedules, pinned. KubeVirt picks the node by that label on its own. Up to
+KubeVirt 1.9 the nodes also had a label `cpumanager` without the prefix. From
+1.10 (v2.8.0) nothing writes it: nodes that had it keep its last value, new
+nodes never get it. In a `nodeSelector` or an affinity of your own, use
+`kubevirt.io/cpumanager: "true"`.
+
+Turning the gate on restarts neither KubeVirt's infra nor running VMs.
 
 ### The rollout
 
