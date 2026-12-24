@@ -14,7 +14,7 @@ import subprocess
 import pytest
 import yaml
 
-from conftest import REPO
+from conftest import HANG, REPO, wait_until
 
 LAB = os.path.join(REPO, "bootc", "tests", "lab")
 RECIPE = os.path.join(LAB, "runner")
@@ -227,7 +227,7 @@ def test_the_nested_nodes_send_and_ask_for_no_more_than_the_lab_carries(tmp_path
             "iptables": 'echo "$*" >>"%s/rules"\n' % tmp_path,
             "sysctl": "", "dnsmasq": ""}.items():
         script(tmp_path / name, text)
-    subprocess.run([os.path.join(LAB, "lab-network.sh"), "up"], check=True, timeout=20,
+    subprocess.run([os.path.join(LAB, "lab-network.sh"), "up"], check=True, timeout=HANG,
                    env=dict(os.environ, LAB_RUN=str(tmp_path / "run"),
                             PATH="%s:%s" % (tmp_path, os.environ["PATH"])))
     rules = (tmp_path / "rules").read_text().splitlines()
@@ -258,13 +258,16 @@ def vm(tmp_path):
     return tmp_path
 
 
-def in_vm(vm, name, *args, mode="ephemeral", stdin="", timeout=30, **env):
+def in_vm(vm, name, *args, mode="ephemeral", stdin="", **env):
     (vm / "etc" / "settings.env").write_text(
         "LAB_SIZE=lab-2node\nLAB_REGISTRATION=%s\n" % mode)
     user = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
     return subprocess.run(
         [os.path.join(RECIPE, name), *args], input=stdin, capture_output=True, text=True,
-        timeout=timeout, check=False,
+        timeout=HANG, check=False,
+        # As under systemd. A test run in the background of a shell ignores it,
+        # and bash cannot trap what it was started without.
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
         env=dict(os.environ, LAB_ETC=str(vm / "etc"), LAB_STATE=str(vm / "state"),
                  RUNNER_DIR=str(vm / "runner"), RUNNER_USER=user, POLL="0.1", **env))
 
@@ -328,9 +331,18 @@ def test_a_jit_vm_that_gets_no_job_goes_off(vm, job):
     # network, a runner that is too old), and holds the lab's only place.
     (vm / "jit").mkdir()
     (vm / "jit" / "jitToken").write_text("SjFU")
-    script(vm / "runner" / "run.sh", "%s\nsleep 3\necho ran >>'%s/run.log'\n"
-           % ("GITHUB_EVENT_NAME=schedule '%s/job-started.sh'" % RECIPE if job else "", vm))
-    proc = in_vm(vm, "run-one-job.sh", mode="jit", LAB_JIT=str(vm / "jit"), IDLE_TIMEOUT="1")
+    # The time limit passes in one sleep of the watch, which with a job comes
+    # after the hook's mark. The job goes on until the watch, a child of the
+    # same process, has ended.
+    (vm / "clock").write_text(
+        'unset SECONDS; SECONDS=0\nsleep() { until [ -n "$IDLE" ] || [ -e "$LAB_STATE/job-started" ]; do '
+        'command sleep 0.05; done; SECONDS=$((SECONDS + 900)); }\n')
+    script(vm / "runner" / "run.sh",
+           "GITHUB_EVENT_NAME=schedule '%s/job-started.sh'\n"
+           "while pgrep -P $$ >/dev/null; do command sleep 0.05; done\necho ran >>'%s/run.log'\n"
+           % (RECIPE, vm) if job else "exec sleep %d\n" % (2 * HANG))
+    proc = in_vm(vm, "run-one-job.sh", mode="jit", LAB_JIT=str(vm / "jit"), IDLE_TIMEOUT="900",
+                 IDLE="" if job else "yes", BASH_ENV=str(vm / "clock"))
     assert (proc.returncode == 0) is job
     assert (vm / "run.log").exists() is job
 
@@ -343,13 +355,15 @@ def start_job(vm, event, off="exit 0"):
     shutil.copy(os.path.join(RECIPE, "job-started.sh"), hooks)
     script(hooks / "end-machine.sh", 'echo off >>"%s/off.log"\n%s\n' % (vm, off))
     # as the runner starts it
+    (vm / "clock").write_text('sleep() { echo >>"%s/sleeps"; command sleep 0.05; }\n' % vm)
     return subprocess.Popen(["bash", "-e", hooks / "job-started.sh"], stdout=subprocess.DEVNULL,
-                            env=dict(os.environ, GITHUB_EVENT_NAME=event, LAB_STATE=str(vm / "state")), start_new_session=True)
+                            env=dict(os.environ, GITHUB_EVENT_NAME=event, LAB_STATE=str(vm / "state"),
+                                     BASH_ENV=str(vm / "clock")), start_new_session=True)
 
 
 @pytest.mark.parametrize("event", ["workflow_dispatch", "schedule"])
 def test_the_runner_takes_the_events_that_only_a_maintainer_starts(vm, event):
-    assert start_job(vm, event).wait(timeout=10) == 0
+    assert start_job(vm, event).wait(timeout=HANG) == 0
     assert not (vm / "off.log").exists()
 
 
@@ -360,8 +374,11 @@ def test_a_refused_job_ends_the_machine_and_never_reaches_its_steps(vm, event, o
     # steps with `if: always()`.
     hook = start_job(vm, event, off)
     try:
-        with pytest.raises(subprocess.TimeoutExpired):
-            hook.wait(timeout=1)
+        # it has slept three times, or it has returned
+        sleeps = vm / "sleeps"
+        wait_until(lambda: hook.poll() is not None
+                   or sleeps.exists() and len(sleeps.read_text()) >= 3)
+        assert hook.poll() is None
         assert (vm / "off.log").read_text() == "off\n"
     finally:
         with contextlib.suppress(ProcessLookupError):
@@ -380,7 +397,7 @@ def test_the_machine_is_switched_off_at_once_and_only_a_lab_runner(vm, lab):
            .replace("/etc/k4all-lab", str(vm / "etc")))
     if lab:
         (vm / "etc" / "settings.env").touch()
-    subprocess.run([vm / "end-machine.sh"], stdin=subprocess.DEVNULL, timeout=10, check=False)
+    subprocess.run([vm / "end-machine.sh"], stdin=subprocess.DEVNULL, timeout=HANG, check=False)
     log = (vm / "sudo.log").read_text().splitlines() if (vm / "sudo.log").exists() else []
     # twice --force: no service is stopped first, so nothing can delay it
     assert log[:1] == (["-n /usr/bin/systemctl poweroff --force --force"] if lab else [])

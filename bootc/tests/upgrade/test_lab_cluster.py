@@ -11,13 +11,12 @@ import re
 import shutil
 import socket
 import subprocess
-import time
 import urllib.request
 
 import pytest
 import yaml
 
-from conftest import REPO
+from conftest import HANG, REPO, wait_until
 
 TESTS = os.path.join(REPO, "bootc", "tests")
 CONTROL, WORKER1, WORKER2 = "10.213.77.11", "10.213.77.21", "10.213.77.22"
@@ -32,7 +31,7 @@ echo "console of $SSH_HOST" >"$WORK_DIR/boot-serial.log"
 [ ! -e "$C/install-fails-$SSH_HOST" ] || { echo "no disk"; exit 1; }
 INSTALL_RESULT=$([ -e "$C/unhealthy-$SSH_HOST" ] && echo 1 || echo 0) bash -c "$AFTER_INSTALL"
 echo $$ >>"$C/vms"
-exec sleep 60
+exec sleep 600
 """,
     "vm/fetch-iso.sh": r"""
 echo "fetch $ISO_KIND $2" >>"$C/calls"
@@ -132,6 +131,20 @@ json.dump(cu, open(path, "w"))
 if answer:
     print(json.dumps(answer))
 """
+# The limits of the scripts are in seconds of $SECONDS. Here only their own sleep
+# moves it, by whole seconds: they see the same however slow the machine is.
+CLOCK = r"""
+unset SECONDS; SECONDS=0
+sleep() { local s=${1%.*}; SECONDS=$((SECONDS + (${s:-0} > 0 ? s : 1))); command sleep 0.05; }
+"""
+# `timeout -k 30 6` ends its command once the hop has been asked for, not after 6 s.
+TIMEOUT = r"""#!/bin/bash
+[ "$3" = 6 ] || exec /usr/bin/timeout "$@"
+shift 3
+setsid "$@" &
+until grep -q targetRelease "$C/calls"; do command sleep 0.05; done
+kill -- "-$!"; wait; exit 124
+"""
 GRAPH = {"schema": 1, "image": "ghcr.io/gpillon/k4all-bootc", "releases": [
     {"version": version, "kind": "patch", "minFrom": min_from, "kubernetes": "1.36.7",
      "crio": "1.36", "fedora": 45, "syncManifest": True, "blocked": False, "notes": "",
@@ -159,6 +172,10 @@ def lab(tmp_path):
     (tmp_path / "overlay").symlink_to(os.path.join(REPO, "bootc", "overlay"))
     (tmp_path / "operator").write_text(OPERATOR)
     (tmp_path / "operator").chmod(0o755)
+    (tmp_path / "clock").write_text(CLOCK)
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "timeout").write_text(TIMEOUT)
+    (tmp_path / "bin" / "timeout").chmod(0o755)
     (tmp_path / "graph.json").write_text(json.dumps(GRAPH))
     (tmp_path / "join").write_text(JOIN + " \n")
     for name in ("joined", "calls", "vms"):
@@ -171,8 +188,9 @@ def scenario(lab, name, version, size, **env):
     return subprocess.run(
         [lab / "tests" / "lab" / ("lab-%s.sh" % name), version, size, lab / "graph.json",
          lab / "out"],
-        capture_output=True, text=True, check=False, timeout=60,
-        env=dict(os.environ, C=str(lab), POLL="0.1", READY_TIMEOUT="2", GRAPH_BIND="127.0.0.1",
+        capture_output=True, text=True, check=False, timeout=HANG,
+        env=dict(os.environ, C=str(lab), BASH_ENV=str(lab / "clock"), POLL="1",
+                 PATH="%s:%s" % (lab / "bin", os.environ["PATH"]), READY_TIMEOUT="2", GRAPH_BIND="127.0.0.1",
                  GRAPH_PORT=free_port(), **env))
 
 
@@ -256,8 +274,7 @@ def test_what_goes_wrong_is_named_and_no_vm_stays(lab, broken, env, want):
     proc = install(lab, **env)
     assert proc.returncode == 1
     assert any(want in line for line in result(lab)["failures"]), result(lab)
-    time.sleep(0.2)
-    assert alive(lab) == []
+    wait_until(lambda: alive(lab) == [])
 
 
 def test_a_red_node_does_not_hide_the_others(lab):
@@ -293,7 +310,7 @@ def test_a_hopped_node_has_read_the_graph_itself_and_has_rebooted(tmp_path, read
     (tmp_path / "node-checks.py").write_text("")
     (tmp_path / "graph.json").write_text("{}")
     proc = subprocess.run(
-        [tmp_path / "after-install.sh"], capture_output=True, text=True, check=False, timeout=30,
+        [tmp_path / "after-install.sh"], capture_output=True, text=True, check=False, timeout=HANG,
         env=dict(os.environ, SSH_HOST=WORKER1, CLUSTER_SSH_HOST=CONTROL, VM_JOB="hopped",
                  VM_CANDIDATE="v2.7.7", VM_START="v2.7.6", VM_BOOT_BEFORE="boot-0",
                  VM_GRAPH=str(tmp_path / "graph.json"), GRAPH_SERVER_LOG=str(log),
@@ -306,13 +323,13 @@ def test_a_hopped_node_has_read_the_graph_itself_and_has_rebooted(tmp_path, read
 def test_the_nodes_stay_on_for_a_scenario_until_it_ends_them(lab):
     env = dict(os.environ, C=str(lab), POLL="0.1", CLUSTER_DIR=str(lab / "state"))
     tool = lab / "tests" / "lab" / "lab-cluster.sh"
-    subprocess.run([tool, "up", "v2.7.6", "lab-2node"], env=env, check=True, timeout=30,
+    subprocess.run([tool, "up", "v2.7.6", "lab-2node"], env=env, check=True, timeout=HANG,
                    stdout=subprocess.DEVNULL)
     assert len(alive(lab)) == 2
-    out = subprocess.run([tool, "ssh", "worker1", "hostname"], env=env, check=True, timeout=30,
+    out = subprocess.run([tool, "ssh", "worker1", "hostname"], env=env, check=True, timeout=HANG,
                          capture_output=True, text=True).stdout
     assert out == "kube-%s\n" % WORKER1
-    subprocess.run([tool, "down"], env=env, check=True, timeout=30)
+    subprocess.run([tool, "down"], env=env, check=True, timeout=HANG)
     assert alive(lab) == []
 
 
@@ -320,9 +337,9 @@ def test_every_node_reads_one_graph_and_upgrades_on_request_only(lab):
     env = dict(os.environ, C=str(lab), POLL="0.1", CLUSTER_DIR=str(lab / "state"),
                GRAPH_BIND="127.0.0.1", GRAPH_PORT=free_port())
     tool = lab / "tests" / "lab" / "lab-cluster.sh"
-    subprocess.run([tool, "up", "v2.7.6", "lab-2node"], env=env, check=True, timeout=30,
+    subprocess.run([tool, "up", "v2.7.6", "lab-2node"], env=env, check=True, timeout=HANG,
                    stdout=subprocess.DEVNULL)
-    subprocess.run([tool, "serve", lab / "graph.json"], env=env, check=True, timeout=30,
+    subprocess.run([tool, "serve", lab / "graph.json"], env=env, check=True, timeout=HANG,
                    stdout=subprocess.DEVNULL)
     url = "http://127.0.0.1:%s/upgrade-graph.json" % env["GRAPH_PORT"]
     with urllib.request.urlopen(url) as answer:
@@ -330,7 +347,7 @@ def test_every_node_reads_one_graph_and_upgrades_on_request_only(lab):
     for ip in (CONTROL, WORKER1):
         assert (lab / ("config-" + ip)).read_text() == \
             "mode: manual\ngraphUrl: http://10.213.77.1:%s/upgrade-graph.json\n" % env["GRAPH_PORT"]
-    subprocess.run([tool, "down"], env=env, check=True, timeout=30)
+    subprocess.run([tool, "down"], env=env, check=True, timeout=HANG)
     with pytest.raises(OSError):
         urllib.request.urlopen(url)
 
