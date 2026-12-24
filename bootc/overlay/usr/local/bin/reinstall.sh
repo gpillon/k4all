@@ -103,7 +103,7 @@ Instead:
   - to take a control plane or a worker out and join it again: drain it and
     delete its Node from another control plane, run `kubeadm reset` on it,
     then reinstall it from the ISO, or join it again with a new join
-    command (generate_join.sh on the bootstrap node).
+    command (generate_join.sh on a control plane).
 
 See https://github.com/gpillon/k4all/issues/68
 EOF
