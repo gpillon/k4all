@@ -812,13 +812,13 @@ def graph_step(tmp_path, version=PATCH, start="", doc=None, fault="none", asked=
 def test_the_workflow_finds_what_to_install(tmp_path, start, want, fault):
     proc, output = graph_step(tmp_path, start=start, fault=fault)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert output == ["version=" + PATCH, "start=" + want]
+    assert output == ["version=" + PATCH, 'hops=[{"name":"sync","start":"%s"}]' % want]
     # whole: the lab plans again from it
     assert json.loads((tmp_path / "graph" / "upgrade-graph.json").read_text()) == graph()
 
 
 @pytest.mark.parametrize("args", [
-    {"version": IMAGE}, {"version": "nonsense"}, {"start": "v2.8.2"}, {"start": "nonsense"},
+    {"version": IMAGE}, {"version": "nonsense"}, {"start": "v2.8.2"}, {"start": "nonsense"}, {"start": "both"},
     {"doc": graph(blocked=True)}, {"doc": graph(manifestSha256=64 * "a")}, {"asked": ""},
     {"fault": "stuck-pdb"}, {"fault": "failed-unit"},
 ])
@@ -840,8 +840,9 @@ def report(tmp_path, start=START, **fields):
                    "download_seconds": 60, "install_seconds": 600, "sync_seconds": 300}, **fields)
     write(tmp_path, {"result.json": result, "jobs.json": {"jobs": [
         {"name": "sync", "conclusion": "success" if result["passed"] else "failure", "runner_name": "x"}]}})
-    return planner("lab", "--jobs", tmp_path / "jobs.json", "--job", "sync", "--result",
-                   tmp_path / "result.json", "--version", PATCH, "--start", start, "--fault", "none")
+    return planner("lab", "--jobs", tmp_path / "jobs.json", "--scenario", "sync", "--job", "sync", "--result",
+                   tmp_path / "result.json", "--version", PATCH, "--start", start, "--fault", "none",
+                   "--size", "lab-2node", "--workloads", "none")
 
 
 def test_the_report_says_what_was_synced(tmp_path):
@@ -850,6 +851,14 @@ def test_the_report_says_what_was_synced(tmp_path):
     assert "v2.8.1 synced on image release v2.8.0 in 5 minutes" in proc.stdout
     proc = report(tmp_path, passed=False, failures=["x"], sync_seconds=None)
     assert proc.returncode == 1 and "The sync to v2.8.1 did not end" in proc.stdout
+
+
+def test_the_report_of_a_sync_has_the_hop_before_it(tmp_path):
+    hop = {"start": START, "path": [IMAGE], "hop_seconds": 1500}
+    proc = report(tmp_path, hop=hop)
+    assert proc.returncode == 0, proc.stderr
+    assert "First %s -> %s through the ClusterUpgrade in 25 minutes" % (START, IMAGE) in proc.stdout
+    assert "First" not in report(tmp_path, hop=None).stdout
 
 
 def test_the_report_of_a_green_sync_names_what_it_did_not_compare(tmp_path):
@@ -873,7 +882,8 @@ def test_the_tool_of_this_tree_still_says_what_the_scenario_reads():
         assert said in text, said
 
 
-@pytest.mark.parametrize("fields", [{"start": IMAGE}, {"version": "v2.8.2"}, {"scenario": "hop"}])
+@pytest.mark.parametrize("fields", [{"start": IMAGE}, {"version": "v2.8.2"}, {"scenario": "hop"},
+                                    {"size": "lab-3node"}, {"fault": "wrong-sha256"}])
 def test_the_result_of_another_sync_is_no_answer(tmp_path, fields):
     proc = report(tmp_path, **fields)
     assert proc.returncode == 1 and "of another test" in proc.stdout

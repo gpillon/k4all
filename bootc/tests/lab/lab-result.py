@@ -4,9 +4,11 @@
 
     lab-result.py OUT CLUSTER_DIR --scenario S --version V --size SIZE
                   --exit-code RC --seconds N [--fault F] [--start V --graph FILE]
+                  [--workloads W]
 
-A job on another machine reads it from the run's artifact lab-SCENARIO
-(`release-planner.py lab` does). The fields, all always there but the last
+A job on another machine reads it from the run's artifact lab-SCENARIO, or
+lab-hop-from-START for each hop of a run with several (`release-planner.py lab`
+does). The fields, all always there but the last
 group:
 
   scenario          install | hop | sync (which adds fields: lab-sync.sh)
@@ -16,11 +18,13 @@ group:
   passed            the verdict: true only when every step and check was good
   failures          why not, one line each; [] when passed
   seconds           the whole scenario
-  download_seconds  the ISOs; null when it did not get there
+  download_seconds  the ISOs; null when it did not get there, or needed none
   install_seconds   from the first installer's start until every node is Ready;
-                    null when they never were
+                    null when they never were, or when nothing was installed
   checks            [{node, name, result, text}]: node is control, worker1,
-                    worker2 or cluster; result is PASS, WARN or FAIL
+                    worker2 or cluster; result is PASS, WARN or FAIL. The hop
+                    has the cluster check "memory", and with workloads "ceph",
+                    "ceph-hop" (Ceph during the hop), "kubevirt" and "guest"
 
   a hop only:
   start             the release the nodes were installed from
@@ -30,6 +34,18 @@ group:
                     null when it did not
   node_hops         [{role, seconds}] in upgrade order, from the cordon until
                     the operator let the node go; of the last hop
+  golden            the golden disks it looked for: {used, set, built, reason}.
+                    set is RELEASE/SIZE/WORKLOADS, built a date or null, reason
+                    why they were not used. null when it looked for none
+  boot_seconds      from the start of the golden disks until the cluster ran;
+                    null without them
+  workloads         none | ceph-vm: Ceph, and a guest that must migrate
+  workloads_seconds until Ceph and KubeVirt were healthy; null when they never
+                    were, or without workloads
+  least_memory_mb   the least free memory of the machine that ran the nodes,
+                    looked at every 10 s; null when it was not recorded
+  migrations        [{by, seconds}] of the guest, those that succeeded: by is
+                    drain, update (KubeVirt's own) or unknown
 """
 
 import argparse
@@ -73,6 +89,38 @@ def node_hops(out):
     return rows
 
 
+def seconds_between(first, last):
+    return int((datetime.datetime.fromisoformat(last.replace("Z", "+00:00"))
+                - datetime.datetime.fromisoformat(first.replace("Z", "+00:00"))).total_seconds())
+
+
+def migrations(out):
+    rows = []
+    for item in load(out, "evidence", "cluster", "vmims.json").get("items") or []:
+        status, marks = item.get("status") or {}, item["metadata"].get("annotations") or {}
+        state = status.get("migrationState") or {}
+        if status.get("phase") != "Succeeded":
+            continue
+        try:
+            seconds = seconds_between(state["startTimestamp"], state["endTimestamp"])
+        except (KeyError, AttributeError, ValueError):
+            seconds = None
+        rows.append({"by": "drain" if marks.get("kubevirt.io/evacuationMigration") else
+                     "update" if "kubevirt.io/workloadUpdateMigration" in marks else "unknown",
+                     "seconds": seconds})
+    return rows
+
+
+def least_memory(out):
+    found = []
+    for text in lines(out, "evidence", "cluster", "samples.jsonl"):
+        try:
+            found.append(json.loads(text)["memory_mb"])
+        except (KeyError, TypeError, ValueError):
+            pass
+    return min((mb for mb in found if mb), default=None)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("out")
@@ -85,6 +133,7 @@ def main(argv=None):
     parser.add_argument("--start")
     parser.add_argument("--graph")
     parser.add_argument("--path", default="")
+    parser.add_argument("--workloads", default="none")
     args = parser.parse_args(argv)
 
     times = dict(line.split() for line in lines(args.state, "times"))
@@ -105,11 +154,15 @@ def main(argv=None):
               "size": args.size,
               "nodes": len(nodes), "passed": passed, "seconds": args.seconds,
               "failures": [] if passed else failures, "checks": checks}
-    for what in ("download", "install") + (("hop",) if args.start else ()):
+    for what in ("download", "install") + (("boot", "workloads", "hop") if args.start else ()):
         result[what + "_seconds"] = int(times[what]) if what in times else None
     if args.start:
+        golden = load(args.state, "golden.json")
+        golden.pop("dir", None)
         releases = load(args.graph).get("releases") or []
         result.update(
+            workloads=args.workloads, golden=golden or None, migrations=migrations(args.out),
+            least_memory_mb=least_memory(args.out),
             start=args.start, path=args.path.split(), node_hops=node_hops(args.out),
             digest=next((r.get("indexDigest") for r in releases
                          if r.get("version") == args.version), None))

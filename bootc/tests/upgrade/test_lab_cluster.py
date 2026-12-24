@@ -396,7 +396,7 @@ def test_a_cluster_hops_to_the_candidate_through_the_operator(lab):
                ("seconds", "download_seconds", "install_seconds", "hop_seconds"))
     assert [(c["name"], c["result"]) for c in got["checks"] if c["node"] == "cluster"] == [
         (name, "PASS") for name in ("start", "readiness-before", "hop", "readiness-after",
-                                    "cluster-upgrade", "nodes", "pdb")]
+                                    "cluster-upgrade", "nodes", "pdb", "memory")]
     # who read the graph, and when: a node check counts on it
     assert "GET /upgrade-graph.json" in (lab / "out" / "graph-server.log").read_text()
     assert alive(lab) == []

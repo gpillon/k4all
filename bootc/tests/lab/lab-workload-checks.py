@@ -1,0 +1,525 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Ceph, the guest and the memory of the lab's hop scenario, read from what
+lab-workloads.sh (kubectl's own answers) and lab-sampler.sh saved in DIR.
+
+    lab-workload-checks.py setup DIR --nodes N --since T
+    lab-workload-checks.py ceph DIR --nodes N --since T
+    lab-workload-checks.py guest-ready DIR
+    lab-workload-checks.py kubevirt DIR
+    lab-workload-checks.py guest DIR
+    lab-workload-checks.py ceph-hop DIR --nodes N --since T
+    lab-workload-checks.py memory DIR --since T
+    lab-workload-checks.py sample DIR ANSWERS
+
+setup: exit 0 once Ceph is healthy and KubeVirt is deployed, in emulation.
+ceph: Ceph is healthy, with an OSD on each of N nodes, by what Rook saw after T
+(cephcluster.json, osds.json). As the operator's readiness check, it accepts a
+HEALTH_WARN that only says that something crashed or was slow before: a WARN here.
+
+guest-ready: the guest runs, can migrate, and its console speaks; and Ceph
+answers the sampler, which ceph-hop needs later.
+kubevirt: after the hop, KubeVirt and CDI (kubevirt.json, cdi.json) have finished
+their own update, and no guest still waits to be moved to a new virt-launcher.
+guest: after that. guest-before.json and console-before.txt are from before,
+vmis.json and vmims.json from now, console.log is all it ever wrote. The guest must
+have moved, not started again:
+  - the same VirtualMachineInstance (a new start makes a new one), Running;
+  - the same boot, which the guest says itself, on its console;
+  - at least one migration, all of them over, and the last one good. Each is listed
+    with its cause: a drain (KubeVirt writes the drained node on it), or KubeVirt's
+    own update, which moves every guest once more. A WARN: another cause; a guest
+    that no drain had to move, because the update had moved it before; and one that
+    failed before a good one, as KubeVirt's roll-out may end it without harm;
+  - it was never silent for more than SILENCE seconds, from its start until now;
+  - it read back from its disk on Ceph all that it wrote.
+
+ceph-hop: Ceph from T until now, in samples.jsonl: what a reboot of one node does
+to it (EXPECTED, PASSING) and nothing else, and no time that nobody saw. That it was
+slow (SLOW) is a WARN.
+memory: the free memory of the machine that runs the nodes, from T until now.
+
+sample: one round of lab-sampler.sh. ANSWERS has what each node said to
+lab-look.sh, or is "-" while there is no guest. Adds a line to samples.jsonl:
+  {"at": T, "memory_mb": N or null, "ceph": {...} or null}
+ceph is null when no node had an answer, and is not there without a guest.
+
+Exit 0 when it is so, 10 while it may still come, 1 when it never will. The last
+line is the check, as node-checks.py prints them: PASS, WARN or FAIL, name, text.
+"""
+
+import argparse
+import datetime
+import json
+import os
+import re
+import sys
+
+LATER, NEVER = 10, 1
+# What the operator's gate lets go on 3 nodes: cephHealthAllowlist in its
+# internal/readiness/rules/ceph.yaml. All of it is history.
+HISTORY = {"RECENT_CRASH", "RECENT_MGR_MODULE_CRASH", "BLUESTORE_SLOW_OP_ALERT"}
+BY_DRAIN, BY_UPDATE = "kubevirt.io/evacuationMigration", "kubevirt.io/workloadUpdateMigration"
+# Why Ceph may be in HEALTH_WARN while one node is drained and reboots.
+EXPECTED = HISTORY | {
+    "MON_DOWN", "OSD_DOWN", "OSD_HOST_DOWN",    # its own; how many is counted below
+    "PG_DEGRADED",                              # two copies of three
+    "OSD_FLAGS",                                # Rook sets noout for the drained host
+    "MGR_DOWN",                                 # until the other mgr takes over
+    "FS_DEGRADED", "MDS_INSUFFICIENT_STANDBY",  # the same for the MDS of CephFS
+}
+# Only in passing: placement groups agree anew each time an OSD goes or comes, and
+# a new mgr knows none of them at first; and an MDS that a drain stops leaves CephFS
+# with none until the mons' next tick, 5 s at most, which is even HEALTH_ERR.
+# What the mons show of the placement groups is the mgr's last word: when it left
+# with the node, for 30 s (mon_mgr_beacon_grace) and the 20 s that the next one waits
+# for the OSDs. The guest tells how long I/O really stood still.
+PASSING = {"PG_AVAILABILITY", "MDS_ALL_DOWN", "FS_WITH_FAILED_MDS"}
+PASSING_LIMIT = 60      # seconds
+# Says how fast the nodes' machine is, or that a node's clock was off after its boot,
+# and not that something was lost: a WARN here. One that stays keeps Ceph from
+# HEALTH_OK, and the check "ceph" is red.
+SLOW = {"SLOW_OPS", "MON_CLOCK_SKEW", "OSD_SLOW_PING_TIME_BACK", "OSD_SLOW_PING_TIME_FRONT",
+        "MDS_SLOW_METADATA_IO", "MDS_SLOW_REQUEST"}
+# A state of a placement group that is never right, whatever else it says.
+BROKEN_PG = {"down", "incomplete", "inconsistent", "failed_repair", "snaptrim_error",
+             "recovery_unfound", "backfill_unfound", "recovery_toofull", "backfill_toofull"}
+# Seconds that Ceph may be out of sight: a new election of the mons takes some, and
+# while two of them are gone none answers. Ceph's own limit for a mon is a minute.
+UNSEEN = 60
+# Seconds between two lines of the guest. It writes one every PACE; its migration
+# took 3; and an OSD that dies without a word holds a write for 20, until the others
+# miss it (osd_heartbeat_grace). The rest is margin, for slow disks.
+PACE, SILENCE = 10, 45
+MEMORY_UNSEEN, MEMORY_LOW = 120, 2048   # seconds, MB
+CONSOLE_RE = re.compile(r"^(\S+) std\w+ \w .*?k4all-lab-guest boot=([0-9a-f-]{36}) up=(\d+) "
+                        r"n=(\d+) bad=(\d+) disk=(ok|failed)\b", re.M)
+
+
+def load(directory, name):
+    try:
+        with open(os.path.join(directory, name), encoding="utf-8", errors="replace") as fh:
+            return json.load(fh) if name.endswith(".json") else fh.read()
+    except (OSError, ValueError):
+        return {} if name.endswith(".json") else ""
+
+
+def line(level, name, text):
+    print("%-4s %-18s %s" % (level, name, text))
+
+
+def when(stamp):
+    try:        # CRI-O writes nanoseconds
+        return datetime.datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", stamp.replace("Z", "+00:00")))
+    except (AttributeError, ValueError):
+        return datetime.datetime.fromtimestamp(0, datetime.timezone.utc)
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def seconds(first, last):
+    return int((last - first).total_seconds())
+
+
+def clock(moment):
+    return moment.strftime("%H:%M:%S")
+
+
+def is_true(status, kind):
+    return any(c.get("type") == kind and c.get("status") == "True"
+               for c in status.get("conditions") or [])
+
+
+def ceph_problems(cluster, osds, nodes, since):
+    """(problems, Ceph's own warnings that do not count)"""
+    status = cluster.get("status") or {}
+    ceph = status.get("ceph") or {}
+    if not status:
+        return ["no CephCluster"], []
+    if when(ceph.get("lastChecked")) < when(since):
+        return ["Rook has not looked at Ceph since %s" % since], []
+    checks = ceph.get("details") or {}
+    said = ["%s (%s)" % (name, (checks[name] or {}).get("message")) for name in sorted(checks)]
+    problems = []
+    if status.get("phase") != "Ready":
+        problems.append("the CephCluster is %s: %s" % (status.get("phase"), status.get("message")))
+    health = ceph.get("health")
+    only_history = health == "HEALTH_WARN" and checks and set(checks) <= HISTORY
+    if health != "HEALTH_OK" and not only_history:
+        problems.append("%s: %s" % (health, "; ".join(said) or "no reason given"))
+    up = sum(1 for osd in osds.get("items") or [] if (osd.get("status") or {}).get("availableReplicas"))
+    if up != nodes:
+        problems.append("%d OSDs run, not %d" % (up, nodes))
+    return problems, said if only_history else []
+
+
+def cmd_ceph(args):
+    problems, history = ceph_problems(load(args.dir, "cephcluster.json"), load(args.dir, "osds.json"),
+                                      args.nodes, args.since)
+    if problems:
+        line("FAIL", "ceph", "; ".join(problems))
+        return LATER
+    line("WARN" if history else "PASS", "ceph",
+         "%s%d OSDs" % ("; ".join(history) + ", else healthy, " if history else "HEALTH_OK, ", args.nodes))
+    return 0
+
+
+def cmd_setup(args):
+    problems, _ = ceph_problems(load(args.dir, "cephcluster.json"), load(args.dir, "osds.json"),
+                                args.nodes, args.since)
+    kubevirt = load(args.dir, "kubevirt.json")
+    if (kubevirt.get("status") or {}).get("phase") != "Deployed":
+        problems.append("KubeVirt is %s" % ((kubevirt.get("status") or {}).get("phase") or "not there"))
+    developer = ((kubevirt.get("spec") or {}).get("configuration") or {}).get("developerConfiguration") or {}
+    if not developer.get("useEmulation"):
+        problems.append("KubeVirt is not in emulation")
+    if problems:
+        line("FAIL", "workloads", "; ".join(problems))
+        return LATER
+    line("PASS", "workloads", "Ceph is healthy, KubeVirt is deployed")
+    return 0
+
+
+def spoken(text):
+    """What the guest wrote, by its own count: [{at, boot, up, n, bad, disk}]. The
+    log of a node has the time of each line in front."""
+    lines = [dict(zip(("at", "boot", "up", "n", "bad", "disk"), found))
+             for found in CONSOLE_RE.findall(text)]
+    for said in lines:
+        said.update(at=when(said["at"]), n=int(said["n"]), bad=int(said["bad"]))
+    return sorted(lines, key=lambda said: (said["n"], said["at"]))
+
+
+def newest(said):
+    return max(said, key=lambda line: line["at"], default=None)
+
+
+def silences(said, until):
+    """[(seconds, from)] between the lines, and since the last one. A line that was
+    not saved (its pod went) is no silence: the guest's own count has it."""
+    found = [(seconds(one["at"], two["at"]) - PACE * max(0, two["n"] - one["n"] - 1), one["at"])
+             for one, two in zip(said, said[1:])]
+    return found + [(seconds(said[-1]["at"], until), said[-1]["at"])]
+
+
+def the_guest(vmis):
+    return next(iter(vmis.get("items") or []), None)
+
+
+def cmd_guest_ready(args):
+    vmi = the_guest(load(args.dir, "vmis.json"))
+    status = (vmi or {}).get("status") or {}
+    words = newest(spoken(load(args.dir, "console.log")))
+    problems = []
+    if status.get("phase") != "Running":
+        problems.append("the guest is %s" % (status.get("phase") or "not there"))
+    elif not is_true(status, "LiveMigratable"):
+        why = [c.get("message") for c in status.get("conditions") or [] if c.get("type") == "LiveMigratable"]
+        problems.append("the guest cannot migrate: %s" % (why[0] if why else "KubeVirt has not said"))
+    if not words:
+        problems.append("the guest says nothing on its console")
+    elif words["bad"] or words["disk"] != "ok":
+        problems.append("the guest does not read back what it wrote to its disk")
+    samples = load_samples(args.dir)
+    if not samples or not samples[-1].get("ceph"):
+        problems.append("no mon answers the sampler: Ceph could not be watched during the hop")
+    if problems:
+        line("FAIL", "guest-before", "; ".join(problems))
+        return LATER
+    line("PASS", "guest-before", "runs on %s and can migrate" % status.get("nodeName"))
+    return 0
+
+
+def moves(vmims, vmi_name):
+    """[{cause, phase, text}] of the guest's migrations, oldest first."""
+    found = []
+    for item in sorted(vmims.get("items") or [], key=lambda i: i["metadata"].get("creationTimestamp") or ""):
+        if (item.get("spec") or {}).get("vmiName") != vmi_name:
+            continue
+        marks, status = item["metadata"].get("annotations") or {}, item.get("status") or {}
+        state = status.get("migrationState") or {}
+        cause = "drain" if marks.get(BY_DRAIN) else "update" if BY_UPDATE in marks else "unknown"
+        text = "%s -> %s (%s)" % (state.get("sourceNode"), state.get("targetNode"), {
+            "drain": "a drain", "update": "KubeVirt's update", "unknown": "cause unknown"}[cause])
+        if status.get("phase") == "Failed" and state.get("failureReason"):
+            text += ": " + state["failureReason"]
+        found.append({"cause": cause, "phase": status.get("phase"), "text": text})
+    return found
+
+
+def rollout_problems(name, item, observed, target):
+    """Why the KubeVirt or CDI resource ITEM has not finished its own update."""
+    status = item.get("status") or {}
+    if not status:
+        return ["%s could not be read" % name]
+    problems = []
+    if status.get("phase") != "Deployed":
+        problems.append("is %s" % status.get("phase"))
+    if not status.get(target) or status.get(observed) != status[target]:
+        problems.append("goes from %s to %s" % (status.get(observed), status.get(target)))
+    for kind, good in (("Available", "True"), ("Progressing", "False"), ("Degraded", "False")):
+        now_so = next((c for c in status.get("conditions") or [] if c.get("type") == kind), {})
+        if now_so.get("status") != good:
+            problems.append("%s is %s (%s)" % (kind, now_so.get("status") or "not known",
+                                               now_so.get("message") or now_so.get("reason") or "no reason given"))
+    return ["%s %s" % (name, ", ".join(problems))] if problems else []
+
+
+def judge_kubevirt(kubevirt, cdi):
+    """(exit code, level, text)"""
+    problems = rollout_problems("KubeVirt", kubevirt, "observedKubeVirtVersion", "targetKubeVirtVersion")
+    status = kubevirt.get("status") or {}
+    if not problems:
+        # KubeVirt counts them once its own update is over, and moves them then.
+        old = status.get("outdatedVirtualMachineInstanceWorkloads")
+        if status.get("observedDeploymentID") != status.get("targetDeploymentID"):
+            problems.append("KubeVirt still rolls out")
+        elif old != 0:
+            problems.append("KubeVirt has not said if a guest has an old virt-launcher" if old is None
+                            else "%d guests still have the old virt-launcher" % old)
+    problems += rollout_problems("CDI", cdi, "observedVersion", "targetVersion")
+    if problems:
+        return LATER, "FAIL", "; ".join(problems)
+    return 0, "PASS", "KubeVirt %s and CDI %s are rolled out, no guest has an old virt-launcher" % (
+        status["observedKubeVirtVersion"], cdi["status"]["observedVersion"])
+
+
+def cmd_kubevirt(args):
+    code, level, text = judge_kubevirt(load(args.dir, "kubevirt.json"), load(args.dir, "cdi.json"))
+    line(level, "kubevirt", text)
+    return code
+
+
+def judge_guest(before, words_before, vmis, vmims, said, until):
+    """(exit code, level, text). SAID: spoken(), all of it."""
+    if "items" not in vmis:
+        return LATER, "FAIL", "the guest could not be read"
+    vmi = the_guest(vmis)
+    if not vmi:
+        return NEVER, "FAIL", "the guest is lost: it has no VirtualMachineInstance"
+    phase = (vmi.get("status") or {}).get("phase")
+    if vmi["metadata"]["uid"] != before["metadata"]["uid"]:
+        return NEVER, "FAIL", ("the guest was started again and not migrated: another "
+                               "VirtualMachineInstance than before the hop (now %s)" % phase)
+    if phase in ("Succeeded", "Failed"):
+        return NEVER, "FAIL", "the guest is lost: it was shut down (%s)" % phase
+    if not words_before:
+        return NEVER, "FAIL", "no boot of the guest is known from before the hop"
+    if any(line["boot"] != words_before["boot"] for line in said):
+        return NEVER, "FAIL", "the guest has booted again since before the hop"
+    if said and said[0]["n"] > words_before["n"]:
+        return NEVER, "FAIL", "the guest's console is not known from before the first drain"
+    bad = max([line["bad"] for line in said] + [sum(line["disk"] != "ok" for line in said)])
+    if bad:
+        return NEVER, "FAIL", ("the guest did not read back from Ceph what it wrote: %d of %d times"
+                               % (bad, said[-1]["n"]))
+    quiet = silences(said, until) if said else []
+    longest, start = max(quiet, default=(0, None))
+    if quiet and longest > SILENCE and quiet[-1][0] != longest:
+        return NEVER, "FAIL", "the guest stood still: silent for %d s from %s" % (longest, clock(start))
+    moved = moves(vmims, vmi["metadata"]["name"])
+    failed = [move["text"] for move in moved if move["phase"] == "Failed"]
+    problems = []
+    if phase != "Running":
+        problems.append("the guest is %s" % phase)
+    if any(move["phase"] not in ("Succeeded", "Failed") for move in moved):
+        problems.append("a migration has not ended")
+    if "items" not in vmims:
+        problems.append("the migrations could not be read")
+    elif not moved:
+        problems.append("nothing has migrated the guest")
+    elif moved[-1]["phase"] == "Failed":
+        problems.append("the last migration of the guest failed: %s" % failed[-1])
+    if not said or longest > SILENCE:
+        problems.append("the guest says nothing on its console: it does not run")
+    if problems:
+        return LATER, "FAIL", "; ".join(problems)
+    good = [move for move in moved if move["phase"] == "Succeeded"]
+    path, causes = ", ".join(move["text"] for move in good), {move["cause"] for move in good}
+    if "drain" not in causes:
+        path += "; no drain had to move it"
+    if failed:
+        path += "; before that a migration failed: " + ", ".join(failed)
+    level = "WARN" if failed or "unknown" in causes or "drain" not in causes else "PASS"
+    return 0, level, ("migrated live and never stopped: %s; up for %s s, wrote and read back %d "
+                       "times, silent for %d s at most (%d lines not saved)"
+                       % (path, said[-1]["up"], said[-1]["n"], longest,
+                          said[-1]["n"] - len({line["n"] for line in said})))
+
+
+def cmd_guest(args):
+    code, level, text = judge_guest(
+        load(args.dir, "guest-before.json"), newest(spoken(load(args.dir, "console-before.txt"))),
+        load(args.dir, "vmis.json"), load(args.dir, "vmims.json"),
+        spoken(load(args.dir, "console.log")), now())
+    line(level, "guest", text)
+    return code
+
+
+# ---------------------------------------------------------------------------
+# The samples
+# ---------------------------------------------------------------------------
+def ceph_sample(status):
+    """What ceph-hop needs of `ceph status -f json`. Raises for another answer."""
+    osd = status["osdmap"]
+    return {"health": status["health"]["status"],
+            "checks": {name: check["summary"]["message"]
+                       for name, check in status["health"]["checks"].items()},
+            "mons": len(status["quorum_names"]), "osds": osd["num_osds"],
+            "up": osd["num_up_osds"], "in": osd["num_in_osds"],
+            "pgs": {pg["state_name"]: pg["count"] for pg in status["pgmap"]["pgs_by_state"]}}
+
+
+def cmd_sample(args):
+    row = {"at": now().strftime("%Y-%m-%dT%H:%M:%SZ"), "memory_mb": None}
+    found = re.search(r"^MemAvailable: +(\d+) kB", load("/proc", "meminfo"), re.M)
+    if found:
+        row["memory_mb"] = int(found.group(1)) // 1024
+    if args.answers != "-":
+        row["ceph"], console = None, set(load(args.dir, "console.log").splitlines())
+        for name in sorted(os.listdir(args.answers)):
+            text = load(args.answers, name)
+            console |= {said for said in text.splitlines() if CONSOLE_RE.search(said)}
+            answer = re.search(r"^ceph (.*)", text, re.M | re.S)
+            try:
+                row["ceph"] = row["ceph"] or ceph_sample(json.loads(answer.group(1)))
+            except (AttributeError, KeyError, TypeError, ValueError):
+                pass    # no mon there, or none that answers: another node may
+        path = os.path.join(args.dir, "console.log")
+        with open(path + ".new", "w", encoding="utf-8") as fh:
+            fh.write("".join(said + "\n" for said in sorted(console)))
+        os.replace(path + ".new", path)
+    with open(os.path.join(args.dir, "samples.jsonl"), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row) + "\n")
+    return 0
+
+
+def load_samples(directory):
+    rows = []
+    for text in load(directory, "samples.jsonl").splitlines():
+        try:
+            rows.append(json.loads(text))
+        except ValueError:
+            pass        # the sampler was stopped at its last line
+    return rows
+
+
+def unseen(times, since, until):
+    """(seconds, from): the longest time between two looks."""
+    marks = [since] + [t for t in times if since < t < until] + [until]
+    return max((seconds(one, two), one) for one, two in zip(marks, marks[1:]))
+
+
+def ceph_faults(ceph, nodes):
+    """(what one node's reboot does not explain, what it explains in passing)"""
+    checks, wrong, passing = ceph["checks"], [], []
+    if ceph["health"] != "HEALTH_OK":
+        # The noout flag for all OSDs is as good as Rook's for one host.
+        names = {name for name in checks
+                 if not (name == "OSDMAP_FLAGS" and checks[name] == "noout flag(s) set")}
+        unknown = sorted(names - EXPECTED - PASSING - SLOW)
+        failover = "MDS_ALL_DOWN" in names and not unknown
+        if ceph["health"] != "HEALTH_WARN" and not failover or not checks:
+            wrong.append("%s (%s)" % (ceph["health"], ", ".join(sorted(checks)) or "no reason given"))
+        elif unknown:
+            wrong.append(", ".join("%s (%s)" % (name, checks[name]) for name in unknown))
+        passing += sorted(names & PASSING)
+    if ceph["mons"] < nodes - 1:
+        wrong.append("%d of %d mons in quorum" % (ceph["mons"], nodes))
+    if ceph["up"] < nodes - 1:
+        wrong.append("%d of %d OSDs up" % (ceph["up"], nodes))
+    if ceph["in"] != nodes:
+        wrong.append("%d of %d OSDs in" % (ceph["in"], nodes))
+    if not ceph["pgs"]:
+        passing.append("no placement group known")
+    for state in sorted(ceph["pgs"]):
+        words = set(state.split("+"))
+        if words & BROKEN_PG:
+            wrong.append("placement groups %s" % state)
+        elif "active" not in words or "stale" in words:
+            passing.append("placement groups %s" % state)
+    return wrong, passing
+
+
+def judge_ceph_hop(samples, nodes, since, until):
+    """(exit code, level, text)"""
+    rows = [(when(row.get("at")), row["ceph"]) for row in samples if row.get("ceph")]
+    rows = [(at, ceph) for at, ceph in rows if since <= at <= until]
+    if not rows:
+        return NEVER, "FAIL", "nobody saw Ceph during the hop"
+    problems, seen, slow, not_active = {}, {}, {}, []
+    dark, start = unseen([at for at, _ in rows], since, until)
+    if dark > UNSEEN:
+        problems["no mon answered for %d s from %s" % (dark, clock(start))] = ""
+    for index, (at, ceph) in enumerate(rows):
+        wrong, passing = ceph_faults(ceph, nodes)
+        for text in wrong:
+            problems.setdefault(text, " at " + clock(at))
+        # Until the next look: so long it was so at most.
+        lasted = seconds(at, rows[index + 1][0] if index + 1 < len(rows) else until)
+        for name in ceph["checks"]:
+            seen[name] = seen.get(name, 0) + lasted
+            if name in SLOW:
+                slow.setdefault("%s (%s)" % (name, ceph["checks"][name]), " at " + clock(at))
+        not_active = not_active + [at] if passing else []
+        if passing and seconds(not_active[0], at) > PASSING_LIMIT:
+            problems.setdefault("%s for more than %d s" % (passing[0], PASSING_LIMIT),
+                                " from " + clock(not_active[0]))
+    if problems:
+        return NEVER, "FAIL", "; ".join(text + at for text, at in problems.items())
+    return 0, "WARN" if slow else "PASS", (
+        "%s%d looks, %d s apart at most: never less than %d mons and %d OSDs of %d; %s"
+        % ("".join(text + at + "; " for text, at in slow.items()), len(rows), dark,
+           min(ceph["mons"] for _, ceph in rows), min(ceph["up"] for _, ceph in rows), nodes,
+           ", ".join("%s %d s" % item for item in sorted(seen.items())) or "no warning"))
+
+
+def cmd_ceph_hop(args):
+    code, level, text = judge_ceph_hop(load_samples(args.dir), args.nodes, when(args.since), now())
+    line(level, "ceph-hop", text)
+    return code
+
+
+def judge_memory(samples, since, until):
+    """(exit code, level, text)"""
+    rows = [(row["memory_mb"], when(row.get("at"))) for row in samples if row.get("memory_mb")]
+    if not rows:
+        return NEVER, "FAIL", "the free memory of the nodes' machine was not recorded"
+    dark, start = unseen([at for _, at in rows], since, until)
+    if dark > MEMORY_UNSEEN:
+        return NEVER, "FAIL", ("the free memory of the nodes' machine is not known for %d s from %s"
+                               % (dark, clock(start)))
+    least, at = min(rows)
+    return 0, "WARN" if least < MEMORY_LOW else "PASS", (
+        "at least %d MB of the nodes' machine stayed free (at %s)" % (least, clock(at)))
+
+
+def cmd_memory(args):
+    code, level, text = judge_memory(load_samples(args.dir), when(args.since), now())
+    line(level, "memory", text)
+    return code
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name, run in (("setup", cmd_setup), ("ceph", cmd_ceph), ("guest-ready", cmd_guest_ready),
+                      ("kubevirt", cmd_kubevirt), ("guest", cmd_guest), ("ceph-hop", cmd_ceph_hop), ("memory", cmd_memory),
+                      ("sample", cmd_sample)):
+        p = sub.add_parser(name)
+        p.set_defaults(run=run)
+        p.add_argument("dir")
+        if name in ("setup", "ceph", "ceph-hop"):
+            p.add_argument("--nodes", type=int, required=True)
+        if name not in ("guest-ready", "kubevirt", "guest", "sample"):
+            p.add_argument("--since", required=True)
+        if name == "sample":
+            p.add_argument("answers")
+    args = parser.parse_args(argv)
+    return args.run(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

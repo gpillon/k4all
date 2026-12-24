@@ -2,9 +2,11 @@
 """What a run of the lab workflow says.
 
 Reads the run's jobs, as GET /repos/O/R/actions/runs/N/jobs returns them,
-and the result.json of the lab job's artifact (which may be missing). Prints
-a report in Markdown, and with --output adds one line outcome=OUTCOME to a
-file ($GITHUB_OUTPUT):
+and the result.json of the lab job's artifact (which may be missing). A run
+with several lab jobs (two hops) gives --job and --result once for each, in
+the same order. Prints a report in Markdown, and with --output adds one line
+outcome=OUTCOME to a file ($GITHUB_OUTPUT). Of several jobs it is the first of
+failed, error, no-lab and passed that one of them has:
 
   passed   the lab took the job and the test is green
   failed   the lab took the job and the test is red
@@ -20,19 +22,36 @@ nobody took has "started_at" too, so that field proves nothing.
 
 import datetime
 import json
+import sys
 
 from release_planner import verdict
 
 HELP = "tell a passed lab test from a failed one, and from no lab at all"
 
 
+# What each fault must turn red, and nothing else (docs/lab-runner.md).
+MUST_BE_RED = {
+    "no-join": "the start of the cluster, and no check runs",
+    "stuck-pdb": "readiness-before, and there is no hop",
+    "failed-unit": "systemd on the last worker, after the hop",
+    "ceph-unhealthy": "ceph the second time, after every other check",
+    "lost-vmi": "guest, after the hop",
+    "wrong-sha256": "sync, which the tool refuses, and no check runs after it",
+}
+
+
 def add_arguments(parser):
     parser.add_argument("--jobs", required=True, metavar="FILE", help="the run's jobs")
-    parser.add_argument("--job", required=True, metavar="NAME", help="the lab job's name")
-    parser.add_argument("--result", required=True, metavar="FILE",
-                        help="the result.json of the lab job")
+    parser.add_argument("--job", required=True, metavar="NAME", action="append",
+                        help="a lab job's name; with its --start and --result, once per hop")
+    parser.add_argument("--start", required=True, action="append",
+                        help="that job's start release, or empty without a hop or a sync")
+    parser.add_argument("--result", required=True, metavar="FILE", action="append",
+                        help="the result.json of that job")
+    parser.add_argument("--scenario", required=True, help="smoke, install, hop or sync")
     parser.add_argument("--version", required=True, help="the release under test")
-    parser.add_argument("--start", required=True, help="the start release of a hop or a sync, else empty")
+    parser.add_argument("--size", required=True, help="lab-2node or lab-3node; smoke has none")
+    parser.add_argument("--workloads", required=True, help="none or ceph-vm; only a hop has them")
     parser.add_argument("--fault", required=True, help="what was broken on purpose, or none")
     parser.add_argument("--output", metavar="FILE", help="add outcome=... to this file")
 
@@ -63,6 +82,11 @@ def minutes(result, key):
 
 
 def install_time(result):
+    golden = result.get("golden") or {}
+    if golden.get("used"):
+        return ("%s nodes (%s) started from the golden disks of %s, built %s, in %d minutes"
+                % (result.get("nodes"), result.get("size"), golden.get("set"),
+                   golden.get("built"), minutes(result, "boot_seconds")))
     if result["install_seconds"] is None:
         return "The nodes were never all Ready"
     return ("%s nodes (%s) installed, joined and Ready in %d minutes, after %d minutes of "
@@ -76,6 +100,16 @@ def hop_time(result):
     if result["hop_seconds"] is None:
         return "The hop %s did not end" % path
     return "%s through the ClusterUpgrade in %d minutes" % (path, minutes(result, "hop_seconds"))
+
+
+def workloads(result):
+    """What the run says of the machine's memory, and of Ceph and the guest when it
+    had them."""
+    lines = ["%s: %s %s" % (check["name"], check["result"], check["text"])
+             for check in result.get("checks") or []
+             if check.get("node") == "cluster"
+             and check.get("name") in ("memory", "ceph", "ceph-hop", "kubevirt", "guest")]
+    return lines
 
 
 def sync_time(result):
@@ -117,14 +151,21 @@ def decide(jobs, name, result, asked):
                                                minutes(result, "seconds")))
         if "install_seconds" in result:
             lines.append(install_time(result))
+        if (result.get("golden") or {}).get("reason"):
+            lines.append("No golden disks: %s" % result["golden"]["reason"])
         if "hop_seconds" in result:
             lines.append(hop_time(result))
         if "sync_seconds" in result:
             lines.append(sync_time(result))
             if result["sync_seconds"] is not None:
                 lines += sync_components(result)
+        if result.get("hop"):
+            # A sync that began on an older release: the hop before it.
+            lines.append("First " + hop_time(result["hop"]))
+        lines += workloads(result)
         if result.get("fault") not in (None, "none"):
-            lines.append("Broken on purpose: fault %s" % result["fault"])
+            lines.append("Broken on purpose: fault %s. It must turn red: %s"
+                         % (result["fault"], MUST_BE_RED.get(result["fault"], "something")))
         wrong = differences(result, asked)
         if wrong:
             return "error", ["The result is of another test: %s" % "; ".join(wrong)], lines
@@ -143,15 +184,26 @@ def decide(jobs, name, result, asked):
 
 
 def run(args):
-    try:
-        with open(args.jobs, encoding="utf-8") as fh:
-            jobs = json.load(fh)["jobs"]
-        asked = {"scenario": args.job, "version": args.version, "start": args.start,
-                 "fault": args.fault}
-        outcome, red, lines = decide(jobs, args.job, read_result(args.result), asked)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-        outcome, red, lines = "error", ["could not check: the run's jobs: %r" % exc], []
-    print(verdict.markdown([("Lab test: %s" % outcome, red, lines)]))
+    if not len(args.job) == len(args.result) == len(args.start):
+        print("release-planner: one --start and one --result for each --job", file=sys.stderr)
+        return 2
+    sections, outcomes = [], set()
+    for name, start, path in zip(args.job, args.start, args.result):
+        asked = {"scenario": args.scenario, "version": args.version, "start": start,
+                 "fault": args.fault,
+                 "size": "" if args.scenario == "smoke" else args.size,
+                 "workloads": args.workloads if args.scenario == "hop" else ""}
+        try:
+            with open(args.jobs, encoding="utf-8") as fh:
+                jobs = json.load(fh)["jobs"]
+            outcome, red, lines = decide(jobs, name, read_result(path), asked)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            outcome, red, lines = "error", ["could not check: the run's jobs: %r" % exc], []
+        outcomes.add(outcome)
+        sections.append(("Lab test%s: %s" % (" " + name if len(args.job) > 1 else "", outcome),
+                         red, lines))
+    outcome = next(o for o in ("failed", "error", "no-lab", "passed") if o in outcomes)
+    print(verdict.markdown(sections))
     if args.output:
         with open(args.output, "a", encoding="utf-8") as fh:
             fh.write("outcome=%s\n" % outcome)

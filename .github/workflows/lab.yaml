@@ -12,7 +12,12 @@ name: Lab
 #   hop      the same cluster from the ISOs of the start release, then a hop to
 #            the candidate through the operator's ClusterUpgrade, and the checks
 #            on every node and the cluster. The candidate may be a release, or
-#            an image that has none yet: see the input graph
+#            an image that has none yet: see the input graph. With start
+#            "both" the run has a hop from the newest release before the
+#            candidate and one from its minFrom, each in a job and an artifact of
+#            its own; a lab does them one after the other. With workloads the
+#            cluster has Ceph and a guest that must migrate. It starts from golden
+#            disks of the start release when the lab has them
 #   sync     the same cluster, then the sync of a cluster patch: a release with
 #            a new manifest and no image, so no node reboots. When the start
 #            release is not its image release, the hop's steps come first
@@ -39,7 +44,7 @@ on:
         description: The release under test, vX.Y.Z; for a hop, the candidate; for a sync, the cluster patch, always needed (empty = the Latest)
         default: ""
       start:
-        description: Hop, the release to install and hop from (empty = the newest before the candidate). Sync, the release to install (empty = the image release of the cluster patch, else it hops there first)
+        description: Hop, the release to install and hop from (empty = the newest before the candidate; both = that one and the candidate's minFrom, two hops). Sync, the release to install (empty = the image release of the cluster patch, else it hops there first)
         default: ""
       graph:
         description: Hop, the URL of an upgrade graph that has the candidate (empty = the candidate release's own, or without a release the published one plus the image with the candidate's tag). Sync, of one that lists the cluster patch (empty = the cluster patch's own release)
@@ -49,10 +54,19 @@ on:
         type: choice
         options: [lab-2node, lab-3node]
         default: lab-2node
-      fault:
-        description: Break it on purpose to see it red. Install, hop and sync, no-join = the last worker never joins. Hop, stuck-pdb = a budget that never lets a pod go; failed-unit = a service that fails at boot. Sync, wrong-sha256 = the graph has another sha256 of the manifest
+      workloads:
+        description: Hop (not yet a sync) with lab-3node, ceph-vm = Rook/Ceph on virtual disks and a small guest that the hop must migrate live
         type: choice
-        options: [none, no-join, stuck-pdb, failed-unit, wrong-sha256]
+        options: [none, ceph-vm]
+        default: none
+      fresh:
+        description: Hop, install the start release also when the lab has golden disks of it
+        type: boolean
+        default: false
+      fault:
+        description: Break it on purpose to see it red. Install, hop and sync, no-join = the last worker never joins. Hop, stuck-pdb = a budget that never lets a pod go; failed-unit = a service that fails at boot. With ceph-vm, ceph-unhealthy = an OSD stops after the hop; lost-vmi = a guest that a drain shuts down. Sync, wrong-sha256 = the graph has another sha256 of the manifest
+        type: choice
+        options: [none, no-join, stuck-pdb, failed-unit, ceph-unhealthy, lost-vmi, wrong-sha256]
         default: none
 
 permissions:
@@ -64,12 +78,21 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.graph.outputs.version }}
-      start: ${{ steps.graph.outputs.start }}
+      # [{name, start}]: the lab jobs, and the release a hop starts from
+      hops: ${{ steps.graph.outputs.hops }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: The inputs fit together
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          SIZE: ${{ inputs.size }}
+          WORKLOADS: ${{ inputs.workloads }}
+          FAULT: ${{ inputs.fault }}
+        run: bootc/tests/lab/lab-inputs.sh "$SCENARIO" "$SIZE" "$WORKLOADS" "$FAULT"
 
       - name: Which release is the Latest
         id: latest
@@ -96,8 +119,8 @@ jobs:
         run: |
           set -euo pipefail
           case "$SCENARIO $FAULT" in
-            *" none" | "install no-join" | "hop no-join" | "hop stuck-pdb" | "hop failed-unit" | "sync no-join" \
-              | "sync wrong-sha256") ;;
+            *" none" | "install no-join" | "hop no-join" | "hop stuck-pdb" | "hop failed-unit" \
+              | "hop ceph-unhealthy" | "hop lost-vmi" | "sync no-join" | "sync wrong-sha256") ;;
             *) echo "::error::the scenario ${SCENARIO} has no fault ${FAULT}"; exit 1 ;;
           esac
           if [ "$SCENARIO" = sync ] && [ -z "$VERSION_ASKED" ]; then
@@ -128,32 +151,40 @@ jobs:
             echo "$PLAN"
             mv graph/found.json graph/upgrade-graph.json
             { echo "version=$(jq -r .version <<<"$PLAN")"
-              echo "start=$(jq -r .start <<<"$PLAN")"; } | tee -a "$GITHUB_OUTPUT"
+              # One job: a hop to the image release, if it needs one, is part of it.
+              echo "hops=$(jq -c '[{name: "sync", start}]' <<<"$PLAN")"; } | tee -a "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ "$SCENARIO" != hop ]; then
             # As it is: the graphs up to v2.6.0 have no digest, which upto wants.
             mv graph/found.json graph/upgrade-graph.json
-            { echo "version=${VERSION}"; echo "start="; } | tee -a "$GITHUB_OUTPUT"
+            { echo "version=${VERSION}"
+              echo "hops=$(jq -nc --arg name "$SCENARIO" '[{name: $name, start: ""}]')"; } \
+              | tee -a "$GITHUB_OUTPUT"
             exit 0
           fi
           PLAN="$(python3 bootc/tests/vm/vm-graph.py upto graph/found.json "$VERSION" \
-            --from "$START" -o graph/upgrade-graph.json)"
-          echo "$PLAN"
+            -o graph/upgrade-graph.json)"
+          HOPS="$(python3 bootc/tests/vm/vm-graph.py hops \
+            graph/found.json "$VERSION" --from "$START")"
           { echo "version=$(jq -r '.path[-1]' <<<"$PLAN")"
-            echo "start=$(jq -r .start <<<"$PLAN")"; } | tee -a "$GITHUB_OUTPUT"
+            echo "hops=$(jq -c . <<<"$HOPS")"; } | tee -a "$GITHUB_OUTPUT"
 
       - name: The release to install has the ISOs
         env:
           GH_TOKEN: ${{ github.token }}
-          INSTALLS: ${{ steps.graph.outputs.start || steps.graph.outputs.version }}
+          VERSION: ${{ steps.graph.outputs.version }}
+          HOPS: ${{ steps.graph.outputs.hops }}
         run: |
           set -euo pipefail
-          gh release view --repo "$GITHUB_REPOSITORY" --json tagName,assets -- "$INSTALLS" > release.json
-          for kind in bootstrap worker; do
-            jq -e --arg iso "k4all-${kind}-${INSTALLS}-x86_64.iso.zst" \
-              'any(.assets[]; .name | startswith($iso))' release.json > /dev/null \
-              || { echo "::error::the release has no ${kind} ISO for x86_64"; exit 1; }
+          for installs in $(jq -r --arg version "$VERSION" \
+              '.[].start | if . == "" then $version else . end' <<<"$HOPS"); do
+            gh release view --repo "$GITHUB_REPOSITORY" --json tagName,assets -- "$installs" > release.json
+            for kind in bootstrap worker; do
+              jq -e --arg iso "k4all-${kind}-${installs}-x86_64.iso.zst" \
+                'any(.assets[]; .name | startswith($iso))' release.json > /dev/null \
+                || { echo "::error::${installs} has no ${kind} ISO for x86_64"; exit 1; }
+            done
           done
 
       - name: Upload the graph
@@ -165,19 +196,23 @@ jobs:
           overwrite: true
 
   scenario:
-    name: ${{ inputs.scenario }}
+    name: ${{ matrix.hop.name }}
     needs: release
+    strategy:
+      fail-fast: false      # each hop says something of its own
+      matrix:
+        hop: ${{ fromJSON(needs.release.outputs.hops) }}
     # The size is a label: only a lab that offers it takes the job.
     runs-on: ${{ fromJSON(inputs.scenario == 'smoke' && '["self-hosted", "k4all-lab"]' || format('["self-hosted", "k4all-lab", "{0}"]', inputs.size)) }}
     # Above the limits of lab-install.sh, lab-hop.sh and lab-sync.sh: a job that ends here
     # uploads nothing.
-    timeout-minutes: 450
+    timeout-minutes: 560
     env:
       LAB: bootc/tests/lab
       SCENARIO: ${{ inputs.scenario }}
       SIZE: ${{ inputs.size }}
       VERSION: ${{ needs.release.outputs.version }}
-      START: ${{ needs.release.outputs.start }}   # hop and sync only
+      START: ${{ matrix.hop.start }}   # hop and sync only
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -207,6 +242,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           LAB_FAULT: ${{ inputs.fault }}
+          LAB_WORKLOADS: ${{ inputs.workloads }}
+          LAB_FRESH: ${{ inputs.fresh }}
         run: |
           set -euo pipefail
           export WORK_DIR="$RUNNER_TEMP/work"
@@ -226,7 +263,7 @@ jobs:
         if: ${{ !cancelled() && steps.redact.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: lab-${{ inputs.scenario }}
+          name: lab-${{ matrix.hop.name }}
           path: ${{ runner.temp }}/out/
           retention-days: 14
           overwrite: true
@@ -249,7 +286,7 @@ jobs:
         continue-on-error: true   # none when no lab took the job
         uses: actions/download-artifact@v4
         with:
-          name: lab-${{ inputs.scenario }}
+          pattern: lab-*      # each in a directory of its name
           path: result
 
       - name: What happened
@@ -257,13 +294,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SCENARIO: ${{ inputs.scenario }}
+          SIZE: ${{ inputs.size }}
+          WORKLOADS: ${{ inputs.workloads }}
           VERSION: ${{ needs.release.outputs.version }}
-          START: ${{ needs.release.outputs.start }}
+          HOPS: ${{ needs.release.outputs.hops }}   # empty when that job failed
           FAULT: ${{ inputs.fault }}
         run: |
           set -o pipefail
           gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs" \
             > jobs.json || true
-          python3 bootc/upgrade/release-planner.py lab --jobs jobs.json --job "$SCENARIO" \
-            --version "$VERSION" --start "$START" --fault "$FAULT" \
-            --result result/result.json --output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+          ARGS=(--scenario "$SCENARIO" --version "$VERSION" --size "$SIZE"
+                --workloads "$WORKLOADS" --fault "$FAULT")
+          while read -r name start; do
+            ARGS+=(--job "$name" --start "$start" --result "result/lab-$name/result.json")
+          done < <(jq -r '.[] | "\(.name) \(.start)"' <<<"$HOPS" | grep . || echo "$SCENARIO")
+          python3 bootc/upgrade/release-planner.py lab --jobs jobs.json "${ARGS[@]}" --output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"

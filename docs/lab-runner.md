@@ -253,6 +253,64 @@ kubectl -n k4all-lab delete autoscalingrunnerset k4all-lab
 # Argo CD: refresh and Sync k4all-lab-runners. Or helm uninstall and install
 ```
 
+### Golden disks
+
+A hop starts with a cluster of an older release. To download and install it takes
+about 25 minutes of each job, and Ceph and KubeVirt take more. **Golden disks**
+save that: the disks of such a cluster, installed, joined, settled and shut down
+cleanly. They are optional. A job that finds none for its start release installs
+it, and says so.
+
+You make them, not the jobs. A job's VM is thrown away with its disks, and what
+one job writes must not decide the result of another. Name all the sets your lab
+shall have, each as RELEASE/SIZE/WORKLOADS:
+
+```bash
+kubectl apply -k kubevirt       # before the first time: the launcher that hands them out, and its rights
+kubevirt/build-golden.sh v2.7.7/lab-3node/ceph-vm v2.7.2/lab-3node/ceph-vm
+```
+
+- Useful are the newest release and the `minFrom` of the next one. Run it again
+  after each release: it copies the sets that are still good, installs the
+  others, and drops those you do not name.
+- [Pause the lab](#keep-it-going) before: it starts a VM of the size of a job.
+- They become a VolumeSnapshot `k4all-lab-golden-TIME`. Each job gets a thin copy
+  of the newest one that is ready, as a second disk, and its nodes write to copies
+  of those.
+- `build-golden.sh` deletes the snapshots before it only when the new one is
+  ready. Stop it at any time, and either the old one or the new one is there for
+  the jobs.
+- Stopped with Ctrl-C it removes its VM and disks. After a `kill -9`, or when the
+  node goes down, they stay, and the VM keeps the memory of a job. Remove them:
+
+  ```bash
+  kubectl -n k4all-lab get vm,pvc,secret,volumesnapshot | grep k4all-lab-golden
+  BUILD=k4all-lab-golden-TIME     # the name of the VM or the disks above
+  kubectl -n k4all-lab delete vm,datavolume,pvc,secret "$BUILD" "$BUILD-golden" "$BUILD-old" --ignore-not-found
+  ```
+
+  A snapshot that is not ready, or an older one next to a newer one that is, can
+  go too: `kubectl -n k4all-lab delete volumesnapshot NAME`. Jobs do not use it,
+  and the next build that ends well removes it.
+- A set is refused, and the job installs, when it is half-written, when a file has
+  another size, when the release's ISOs have other digests, when it was made by an
+  older format of the scripts (`FORMAT` in
+  [`lab-golden.py`](../bootc/tests/lab/lab-golden.py)), or when it is more than
+  180 days old: the certificates of a cluster last a year.
+- A set is a whole cluster, not a node: its nodes keep their names, certificates
+  and addresses, which are the same in every lab. Two copies never meet, because
+  each is alone on the private bridge of its VM.
+
+With a plain VM, make them inside the VM before you take the template from it,
+as root, from the checkout. They are then a part of the template, whose disk needs
+the room:
+
+```bash
+sudo bootc/tests/lab/lab-network.sh up
+sudo CLUSTER_DIR=/root/golden-work bootc/tests/lab/lab-golden.sh make v2.7.7/lab-3node/ceph-vm
+sudo bootc/tests/lab/lab-network.sh down
+```
+
 ### Keep it going
 
 - **Build the template again at least every 55 days**, and when the recipe
@@ -366,9 +424,16 @@ candidate; v2.7.2 or later, the first with a readiness report):
 gh workflow run lab.yaml -f scenario=hop -f size=lab-3node -f version=v2.7.7 -f start=v2.7.6
 ```
 
+With `start=both` one dispatch tests two hops: from the newest release before the
+candidate, and from the candidate's `minFrom` in the graph. Each is a job of its
+own, with the artifact `lab-hop-from-VERSION`; with one lab the second waits for
+the first, and runs also when the first is red. When both are the same release,
+there is one hop, as without `both`.
+
 1. a GitHub runner finds the upgrade graph, cuts off what is newer than the
    candidate, and checks that the start release reaches it;
-2. the lab installs the cluster from the ISOs of the start release, as above.
+2. the lab starts the cluster from its [golden disks](#golden-disks) of the start
+   release, or installs it from the ISOs, as above (`fresh=true`: always).
    The runner VM serves the graph for the whole hop: every node (mode `manual`)
    and the ClusterUpgrade (`spec.graphUrl`) read that one;
 3. it checks that every node runs the start release, and asks the operator for a
@@ -393,9 +458,43 @@ the tag, and a graph with the image's digest:
   asset `upgrade-graph.json` of a prerelease. Never put a token in the URL: the
   public log prints it.
 
+**With `workloads=ceph-vm`** (`lab-3node` only) the cluster also has what is
+hardest to upgrade:
+
+- Rook/Ceph, turned on in the ClusterConfig, on a blank second disk of each node.
+  After the hop Ceph must be healthy, by a look of Rook's that is newer than the
+  last reboot, with an OSD on every node (the check `ceph`). During the hop its
+  status is read every 10 to 15 seconds from the mons on the nodes, also while the
+  API server is away (`ceph-hop`). It may be in HEALTH_WARN for what the reboot of
+  one node does, and for nothing else: `EXPECTED` in
+  [`lab-workload-checks.py`](../bootc/tests/lab/lab-workload-checks.py) is the
+  list. Never HEALTH_ERR, but for the seconds in which CephFS has no MDS because a drain
+  stopped it; never fewer than two mons or two OSDs, no placement group down, none
+  inactive for more than 60 seconds, and no minute that nobody saw. Slow operations or
+  a clock skew that pass are a WARN: they tell of the lab, not of the release;
+- KubeVirt in software emulation, with a small guest whose data disk is on Ceph.
+  After the hop KubeVirt and CDI get 20 minutes to finish an update of their own
+  (`kubevirt`), which migrates every guest once more. Then the guest must have been
+  migrated live, and its last migration must be a good one; `guest` lists them with
+  their causes, a drain or KubeVirt's update. One that failed before is a WARN. It must be the same
+  VirtualMachineInstance, with the same boot id, which the guest writes on its
+  console every 10 seconds, and never silent for more than 45 seconds from its start
+  to the end of the test. It writes new bytes to its disk each time, and must read
+  them back from Ceph, twice. A guest that was shut down and started again is red.
+
+Every hop also tells the least free memory of the machine that runs the nodes
+(`memory`; a warning under 2 GiB). `evidence/cluster/samples.jsonl` has every
+sample, and `console.log` all that the guest wrote.
+
 To see it red, use `fault`: `stuck-pdb` must end before the hop, `failed-unit`
 after it, in the node checks of one worker. A scenario refuses a fault that it
-does not have.
+does not have. With `ceph-vm` there are two more, and each must turn exactly one
+check red:
+
+- `ceph-unhealthy`: after all checks of the hop, one OSD stops, and Ceph is
+  looked at once more. `ceph` passes the first time and fails the second;
+- `lost-vmi`: the hop starts with a guest that a drain shuts down. Only `guest`
+  fails.
 
 The artifact `lab-hop` has what `lab-install` has, and `evidence/cluster` with
 the ClusterUpgrade, the readiness reports and the budgets. `graph-server.log`
@@ -480,7 +579,8 @@ sync, `sync-graph.json` and `k4all-release.yaml` what the nodes were given, and
 Each artifact has a `result.json`, which a job on a GitHub runner can read:
 `passed` is the verdict, `version` the release under test. For a cluster it also
 has every check of every node and the times, and for a hop the start release, the
-candidate's digest and the path. All fields:
+candidate's digest, the path, the golden disks it used or why not, the least free
+memory, and the guest's migrations. All fields:
 [`lab-result.py`](../bootc/tests/lab/lab-result.py), and those of a sync
 [`lab-sync.sh`](../bootc/tests/lab/lab-sync.sh).
 

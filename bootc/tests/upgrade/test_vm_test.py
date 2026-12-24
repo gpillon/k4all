@@ -148,6 +148,21 @@ def test_starts_are_the_previous_release_and_min_from():
     assert vm_graph.start_releases(ku, published, later, candidate) == [before, last]
 
 
+def test_the_lab_hops_from_the_newest_release_and_from_min_from():
+    data = releases_yaml()
+    last, before = data["releases"][-1]["version"], data["releases"][-2]["version"]
+    candidate = next_patch(last)
+    graph = published_graph(with_candidate(data, candidate, before))
+    assert vm_graph.lab_hops(ku, graph, candidate, "both") == [
+        {"name": "hop-from-" + last, "start": last}, {"name": "hop-from-" + before, "start": before}]
+    # one job, and the artifact name that everybody knows
+    assert vm_graph.lab_hops(ku, graph, candidate) == [{"name": "hop", "start": last}]
+    assert vm_graph.lab_hops(ku, graph, candidate, before) == [{"name": "hop", "start": before}]
+    # minFrom is the newest one before it: one hop, not two equal ones
+    same = published_graph(with_candidate(data, candidate, last))
+    assert vm_graph.lab_hops(ku, same, candidate, "both") == [{"name": "hop", "start": last}]
+
+
 def test_graph_script_writes_the_graph(tmp_path):
     data = releases_yaml()
     pub = tmp_path / "published.json"
@@ -374,6 +389,22 @@ def test_a_path_has_one_boot_per_hop(tmp_path, capsys, rows, result):
     edit(d, "status.json", lambda s: s["state"].update(history=TWO_HOPS))
     (d / "avc.txt").write_text(boots(*rows))
     assert run_hop_check(d, graph, start="v2.7.1") == result, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("start,history,rows", [
+    # the two hops of one lab run, each from golden disks: the boot of the
+    # install, the cold start, and then one boot per hop
+    ("v2.7.2", TWO_HOPS[2:], [("0", []), ("1", []), ("2", [])]),
+    ("v2.7.1", TWO_HOPS, [("0", []), ("1", []), ("2", []), ("3", [])]),
+])
+def test_each_hop_from_golden_disks_is_counted_from_its_cold_start(tmp_path, capsys, start, history, rows):
+    d, graph = evidence(tmp_path, hop=True)
+    edit(d, "status.json", lambda s: s["state"].update(history=history))
+    (d / "avc.txt").write_text(boots(*rows))
+    assert run_hop_check(d, graph, before="1" * 32, start=start) == 0, capsys.readouterr().out
+    assert run_hop_check(d, graph, before="0" * 32, start=start) == 1
+    (d / "avc.txt").write_text(boots(*rows, ("4", [])))         # a crash after it
+    assert run_hop_check(d, graph, before="1" * 32, start=start) == 1
 
 
 @pytest.mark.parametrize("start,history", [

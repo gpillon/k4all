@@ -31,39 +31,11 @@ FACTS="$3/evidence/cluster"
 NODES=$(wc -l <"$CLUSTER_DIR/nodes")
 mkdir -p "$FACTS"
 
-say() { echo "$(date -u +%T) $*"; }
-on() { "$HERE/lab-cluster.sh" ssh "$@"; }
-kc() { on control "sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl $*"; }
+# shellcheck source=cluster-facts.sh
+. "$HERE/cluster-facts.sh"
 checks() { "$HERE/lab-upgrade-checks.py" "$@"; }
-verdict() { printf '%-4s %-18s %s\n' "$@" | tee -a "$FACTS/checks.txt"; }
-
-# save NAME ARGS: what kubectl answers, in NAME.json. The control plane reboots
-# during a hop: without an answer the last one stays, and the exit code is 1.
-save() {
-    local name=$1; shift
-    if kc "$* -o json" >"$FACTS/.new" 2>/dev/null && [ -s "$FACTS/.new" ]; then
-        mv "$FACTS/.new" "$FACTS/$name.json"
-    else
-        rm -f "$FACTS/.new"
-        return 1
-    fi
-}
 patch_upgrade() { # JSON: a merge patch
     kc "patch clusterupgrade k4all --type merge -p '$1'" >/dev/null
-}
-
-# until_done SECONDS COMMAND: run COMMAND until it exits with something else than
-# 10 (it goes on), and say what changed. Exit 124 at the end of the time.
-until_done() {
-    local deadline=$((SECONDS + $1)) rc text last=""; shift
-    while [ "$SECONDS" -lt "$deadline" ]; do
-        rc=0; text=$("$@") || rc=$?
-        [ -z "$text" ] || [ "$text" = "$last" ] || say "$text"
-        last=$text
-        [ "$rc" = 10 ] || return "$rc"
-        sleep "$POLL"
-    done
-    return 124
 }
 
 can_start() {
