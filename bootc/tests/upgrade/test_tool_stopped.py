@@ -31,6 +31,14 @@ TO_136 = [
 ]
 STOPPED = ("Stopped:   the upgrade is not running: no k4all-upgrade works on "
            "this hop. `sudo k4all-upgrade resume` continues it")
+# at REBOOT, before the reboot came: what `resume` does there must be said
+REBOOTS = STOPPED + (": it REBOOTS the node into v2.3.1. It stops the pods "
+                     "first and does not drain again")
+# past the reboot: the work of the unit that runs at boot
+UNIT = ("Stopped:   no k4all-upgrade works on this hop now. The unit "
+        "k4all-upgrade-resume goes on with it after the reboot: `sudo "
+        "systemctl start k4all-upgrade-resume` starts it, or waits for it "
+        "when it is still to start")
 
 
 class Killed(BaseException):
@@ -99,7 +107,7 @@ def test_status_says_that_nothing_works_on_the_hop(monkeypatch, node):
     stopped_before_the_reboot(monkeypatch, node)
     lines = status(node)
     assert "Upgrade:   target v2.3.1, phase REBOOT" in lines
-    assert STOPPED in lines
+    assert lines[-1] == REBOOTS, "`resume` reboots here: said before it is typed"
 
 
 def test_status_says_nothing_of_it_while_a_tool_works(monkeypatch, node):
@@ -107,7 +115,7 @@ def test_status_says_nothing_of_it_while_a_tool_works(monkeypatch, node):
     with open(node.path(ku.STATE_DIR + "/lock"), encoding="utf-8") as other:
         fcntl.flock(other, fcntl.LOCK_EX)       # a `run` or a `resume`
         assert ku.tool_running(node) is True
-        assert STOPPED not in status(node)
+        assert not [line for line in status(node) if line.startswith("Stopped")]
     assert ku.tool_running(node) is False
 
 
@@ -117,7 +125,9 @@ def test_resume_runs_the_reboot_step_again(monkeypatch, node):
     assert run_cli(node, "resume") == 0
     assert not any("the node rebooted" in line for line in node.logs)
     assert any(line.startswith("the node has not rebooted since this hop "
-                               "reached REBOOT") for line in node.logs)
+                               "reached REBOOT") and line.endswith(
+        "the pods are stopped and the node REBOOTS now, with no new drain")
+        for line in node.logs)
     assert node.reboots == 1 and state(node)["phase"] == "REBOOT"
     assert len(commands(node, ["bootc", "upgrade", "--from-downloaded",
                                "--apply"])) == 1
@@ -340,10 +350,60 @@ def test_stopped_after_the_reboot(monkeypatch, node):
     assert run_cli(node, "run", "--yes") == 0
     killed_in(monkeypatch, node, "post_boot", "resume", "--boot")
     assert state(node)["phase"] == "REBOOT"
-    assert STOPPED in status(node)
+    assert status(node)[-1] == UNIT
     assert run_cli(node, "resume") == 0
     assert node.reboots == 1, "no second reboot"
     assert state(node)["phase"] == "DONE"
+
+
+def test_status_points_to_the_boot_unit_on_a_healthy_hop_after_its_reboot(node):
+    """Between the boot and the start of `k4all-upgrade-resume` nothing holds
+    the lock, on every healthy hop. "`resume` continues it" was the advice
+    there: typed, it took the lock, and the unit waited ten minutes for it
+    and ended with "another k4all-upgrade is running"."""
+    assert run_cli(node, "run", "--yes") == 0
+    assert node.reboots == 1 and state(node)["phase"] == "REBOOT"
+    lines = status(node)
+    assert lines[-1] == UNIT and STOPPED not in " ".join(lines)
+    assert run_cli(node, "resume", "--boot") == 0       # the unit
+    assert state(node)["phase"] == "DONE"
+    assert not [line for line in status(node) if line.startswith("Stopped")]
+
+
+@pytest.mark.parametrize("phase", ["SYNC", "COMMIT"])
+def test_the_phases_after_the_reboot_point_to_the_unit_too(node, phase):
+    assert run_cli(node, "run", "--yes") == 0
+    st = state(node)
+    st["phase"] = phase
+    ku.save_state(node, st)
+    assert status(node)[-1] == UNIT
+
+
+def test_a_boot_id_that_stays_does_not_reboot_the_node_again(monkeypatch, node):
+    """A reboot that keeps the kernel's boot id (a soft reboot): the node
+    runs the new release. The boot id alone said "the reboot never came",
+    and each `resume` rebooted the node again, three times in the review's
+    probe."""
+    monkeypatch.setattr(type(node), "boot_id", lambda self: "the-same")
+    assert run_cli(node, "run", "--yes") == 0
+    assert node.reboots == 1 and state(node)["hop"]["rebootFromBoot"] == "the-same"
+    assert status(node)[-1] == UNIT, "not: `resume` reboots the node"
+    for _ in range(3):
+        assert run_cli(node, "resume", "--boot") == 0
+    assert node.reboots == 1
+    st = state(node)
+    assert st["phase"] == "DONE" and st["current"] == "v2.3.1"
+
+
+def test_the_release_that_cannot_be_read_does_not_reboot_the_node(monkeypatch,
+                                                                  node):
+    stopped_before_the_reboot(monkeypatch, node)
+
+    def fails(*args, **kwargs):
+        raise ku.UpgradeError("bootc status failed")
+    upgrader = ku.Upgrader(node, ku.load_config(node))
+    monkeypatch.setattr(ku, "current_version", fails)
+    assert upgrader.reboot_did_not_happen(state(node)) is False
 
 
 @pytest.mark.parametrize("waits", [

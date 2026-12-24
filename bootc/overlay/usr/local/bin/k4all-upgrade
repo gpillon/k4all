@@ -4681,11 +4681,21 @@ class Upgrader:
     # --- REBOOT ----------------------------------------------------------
     def reboot_did_not_happen(self, state):
         """True when the hop is at REBOOT and the node is still in the boot
-        in which that phase was saved: the reboot never came. False when it
-        booted since, and when that cannot be told (a state file of an older
-        tool has no boot id: then REBOOT means "rebooted", as it did)."""
-        saved = (state.get("hop") or {}).get("rebootFromBoot")
-        return bool(saved) and saved == self.host.boot_id()
+        in which that phase was saved, on the release the hop leaves: the
+        reboot never came. False when it booted since, and when that cannot
+        be told (a state file of an older tool has no boot id: then REBOOT
+        means "rebooted", as it did).
+
+        The boot id alone is not enough: where it does not change over a
+        reboot (a soft reboot keeps the kernel) the node runs the new
+        release, and each `resume` would reboot it again."""
+        hop = state.get("hop") or {}
+        if not same_boot(self.host, hop):
+            return False
+        try:
+            return same_target(current_version(self.host), hop["from"])
+        except (UpgradeError, ValueError, KeyError):
+            return False        # post_boot reads it, and says what is wrong
 
     def reboot(self, state):
         host = self.host
@@ -6472,7 +6482,9 @@ class Upgrader:
                     host.log("the node has not rebooted since this hop "
                              "reached REBOOT: the tool was stopped before "
                              "its reboot (a terminal that went away, a "
-                             "kill). The reboot step runs again")
+                             "kill). The reboot step runs again: the pods "
+                             "are stopped and the node REBOOTS now, with "
+                             "no new drain")
                     self.reboot(state)
                     return state
                 elif phase == "DRAIN":
@@ -6642,10 +6654,12 @@ DISK_DOCS = "docs/upgrades.md, Disk space and old images"
 def low_disk_message(where, free, least, key):
     """PREFLIGHT's refusal of a hop for lack of room: what the hop needs,
     what was found, and where to read what to do."""
+    # Rounded down: 2.96 GiB must not read "3.0 GiB are free, needs 3".
     return ("less than %s GiB free on %s: %.1f GiB are free, and a hop needs "
             "%s (%s in %s). Free space there first: the container images "
             "that no pod uses are the usual cause (see %s)"
-            % (least, where, free, least, key, CONFIG_FILE, DISK_DOCS))
+            % (least, where, int(free * 10) / 10.0, least, key,
+               CONFIG_FILE, DISK_DOCS))
 
 
 def with_ha_settings(text, want):
@@ -6942,17 +6956,49 @@ def tool_running(host):
     return False
 
 
-def hop_stopped_line(host, state):
+def same_boot(host, hop):
+    """Whether the node is still in the boot in which the hop saved its
+    phase REBOOT. False when no boot id was saved (an older tool)."""
+    saved = (hop or {}).get("rebootFromBoot")
+    return bool(saved) and saved == host.boot_id()
+
+
+STOPPED_LINE = ("Stopped:   the upgrade is not running: no k4all-upgrade "
+                "works on this hop. `sudo k4all-upgrade resume` continues it")
+
+
+def hop_stopped_line(host, state, booted=None):
     """The last line of `status` for a hop that nothing works on, None for
     every other state. The phase alone looks the same while the tool works
     and after it died (its terminal went away, a kill): a hop that nothing
-    continues must say so."""
+    continues must say so. ``booted``: the release the node runs.
+
+    Three cases, by what `resume` would do:
+    - before the phase REBOOT: it runs the step again;
+    - at REBOOT, in the boot that saved the phase and on the old release:
+      it REBOOTS the node, and that must be said before somebody types it
+      on a node that was put back to work by hand;
+    - past the reboot: that is the work of the unit k4all-upgrade-resume.
+      Between the boot and that unit's start nothing holds the lock on a
+      healthy hop, so the line points to the unit: starting a unit that is
+      still to start waits for it, where a `resume` by hand would take the
+      lock away from it."""
     if not _active(state) or state.get("hold") or state.get("waiting") \
             or state.get("phase") not in NEEDS_A_RUNNING_TOOL \
             or tool_running(host) is not False:
         return None
-    return ("Stopped:   the upgrade is not running: no k4all-upgrade works on "
-            "this hop. `sudo k4all-upgrade resume` continues it")
+    phase, hop = state.get("phase"), state.get("hop") or {}
+    if phase not in ("REBOOT", "SYNC", "COMMIT"):
+        return STOPPED_LINE
+    on_the_new = is_version(str(booted or "")) and hop.get("to") \
+        and same_target(booted, hop["to"])
+    if phase == "REBOOT" and same_boot(host, hop) and not on_the_new:
+        return (STOPPED_LINE + ": it REBOOTS the node into %s. It stops the "
+                "pods first and does not drain again" % hop.get("to"))
+    return ("Stopped:   no k4all-upgrade works on this hop now. The unit "
+            "k4all-upgrade-resume goes on with it after the reboot: "
+            "`sudo systemctl start k4all-upgrade-resume` starts it, or waits "
+            "for it when it is still to start")
 
 
 def uncommitted_release_line(state, booted):
@@ -7071,7 +7117,7 @@ def cmd_status(host, cfg, args, upgrader):
         print("HOLD:      %s" % cluster_sync_hold_line(sync))
     for line in readiness_lines(readiness, version) if readiness else []:
         print(line)
-    not_running = hop_stopped_line(host, state)
+    not_running = hop_stopped_line(host, state, version)
     if not_running:
         print(not_running)
     return 0

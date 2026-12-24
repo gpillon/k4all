@@ -1021,8 +1021,18 @@ def test_a_hop_without_room_says_what_it_found_and_what_to_do(
         "(%s in /etc/k4all-upgrade.yaml). Free space there first: the "
         "container images that no pod uses are the usual cause (see "
         "docs/upgrades.md, Disk space and old images)"
-        % (least, where, free, least, key))
+        % (least, where, int(free * 10) / 10.0, least, key))    # rounded down
     assert not commands(host, ["bootc", "switch"]), "nothing was downloaded"
+
+
+def test_the_room_that_was_found_is_rounded_down():
+    """2.96 GiB read "less than 3 GiB free: 3.0 GiB are free, and a hop
+    needs 3"."""
+    said = ku.low_disk_message("/sysroot", 2.96, 3, "minFreeSysrootGiB")
+    assert said.startswith("less than 3 GiB free on /sysroot: 2.9 GiB are free, "
+                           "and a hop needs 3 ")
+    assert ": 0.0 GiB are free" in ku.low_disk_message("/var", 0.04, 3, "x")
+    assert ": 2.5 GiB are free" in ku.low_disk_message("/var", 2.5, 3, "x")
 
 
 def test_a_hop_with_just_enough_room_starts(make_host):

@@ -19,7 +19,9 @@ import pytest
 from conftest import TOOL, ku, release, run_cli, write_graph
 
 PROGRAM = """
-import importlib.machinery, importlib.util, subprocess, sys, time
+import importlib.machinery, importlib.util, signal, subprocess, sys, time
+# pytest under nohup hands down an ignored SIGHUP: a terminal's does not
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
 loader = importlib.machinery.SourceFileLoader("k4all_upgrade", sys.argv[1])
 ku = importlib.util.module_from_spec(importlib.util.spec_from_loader("k4all_upgrade", loader))
 loader.exec_module(ku)

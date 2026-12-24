@@ -6,6 +6,7 @@ and the LoadBalancer Services of class kube-vip.io/kube-vip-class.
 """
 
 import ast
+import fcntl
 import io
 import json
 import os
@@ -705,6 +706,34 @@ def test_a_file_the_hop_cannot_fill_does_not_stop_the_hop(control_plane):
     assert state["current"] == "v2.4.0" and not state.get("hold")
     assert host.read("/etc/k4all-config.yaml") == "spec: [unclosed\n"
     assert [m for m in host.logs if "does not get the cluster's HA settings" in m]
+
+
+def test_a_busy_kube_vip_lock_does_not_stop_the_hop(control_plane):
+    """Another command holds kube-vip.lock for longer than the hop waits
+    (a `kube-vip-manifest --write` that hangs). After the reboot that must
+    not be a HOLD, in neither of the two steps that take the lock: the
+    manifest's (a warning of the hop) and the save of the HA settings."""
+    host = control_plane(role="control")
+    host.node_count = 2
+    text = written_by_the_installer()
+    host.write("/etc/k4all-config.yaml", text)
+    assert run_cli(host, "run", "--to", "v2.4.0", "--yes") == 0
+    os.makedirs(host.path(ku.STATE_DIR), exist_ok=True)
+    with open(host.path(ku.STATE_DIR + "/kube-vip.lock"), "w",
+              encoding="utf-8") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        run_cli(host, "resume")
+        state = ku.load_state(host)
+        assert state["current"] == "v2.4.0" and not state.get("hold")
+        assert host.read("/etc/k4all-config.yaml") == text
+        assert "WARNING: kube-vip: another k4all-upgrade is running" in host.logs
+        # the save alone, as when the lock is taken between the two steps
+        logs = len(host.logs)
+        ku.Upgrader(host, ku.load_config(host))._save_ha_in_hop()
+        assert host.logs[logs:] == [
+            "WARNING: /etc/k4all-config.yaml does not get the cluster's HA "
+            "settings: another k4all-upgrade is running"]
+    assert host.read("/etc/k4all-config.yaml") == text
 
 
 def test_no_kube_vip_version_is_made_up():
