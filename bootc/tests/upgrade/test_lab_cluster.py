@@ -366,9 +366,9 @@ def test_a_cluster_hops_to_the_candidate_through_the_operator(lab):
     assert (lab / "jobs").read_text().splitlines() == \
         2 * ["hopped v2.7.7 v2.7.6 %s boot-0" % digest]
     got = result(lab)
-    assert (got["scenario"], got["version"], got["start"], got["digest"], got["path"], got["size"],
-            got["nodes"], got["passed"], got["failures"]) == (
-        "hop", "v2.7.7", "v2.7.6", digest, ["v2.7.7"], "lab-2node", 2, True, [])
+    assert (got["scenario"], got["fault"], got["version"], got["start"], got["digest"], got["path"],
+            got["size"], got["nodes"], got["passed"], got["failures"]) == (
+        "hop", "none", "v2.7.7", "v2.7.6", digest, ["v2.7.7"], "lab-2node", 2, True, [])
     assert got["node_hops"] == 2 * [{"role": "worker", "seconds": 300}]
     assert all(isinstance(got[key], int) for key in
                ("seconds", "download_seconds", "install_seconds", "hop_seconds"))
@@ -420,6 +420,7 @@ def test_a_hop_can_be_broken_on_purpose(lab):
 
 def test_a_service_that_fails_at_boot_can_be_left_on_a_worker(lab):
     assert hop(lab, LAB_FAULT="failed-unit").returncode == 0
+    assert result(lab)["fault"] == "failed-unit"
     assert "ExecStart=/usr/bin/false" in (lab / ("fault-" + WORKER1)).read_text()
 
 

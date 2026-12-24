@@ -376,7 +376,7 @@ gh workflow run lab.yaml -f scenario=hop -f size=lab-3node -f version=v2.7.7 -f 
 4. it sets `spec.targetRelease` and waits until the ClusterUpgrade has Succeeded.
    A node that is in HOLD, or that waits 15 minutes for an approval, ends the test;
 5. it runs the node checks on every node: the release, the digest of the image,
-   a boot since the hop started, and what a fresh install has to pass. Then the
+   one boot per hop and no other (`boots`), and what a fresh install has to pass. Then the
    cluster: a second readiness report, every node Ready and not cordoned, and no
    PodDisruptionBudget that would hold the next drain.
 
@@ -385,12 +385,16 @@ the tag, and a graph with the image's digest:
 
 - `graph` empty: the published graph, plus the candidate's entry in
   `releases.yaml` of the branch you start the workflow from, plus the digest
-  that the tag has now. Start it from the candidate's branch (`--ref`);
+  that the tag has now. Start it from the candidate's branch (`--ref`). A
+  download of the release's own graph that fails is treated as "no release" too:
+  the log of the job Release says which graph it took;
 - `graph` = the https URL of a graph that has the candidate, for example the
-  asset `upgrade-graph.json` of a prerelease.
+  asset `upgrade-graph.json` of a prerelease. Never put a token in the URL: the
+  public log prints it.
 
 To see it red, use `fault`: `stuck-pdb` must end before the hop, `failed-unit`
-after it, in the node checks of one worker.
+after it, in the node checks of one worker. A scenario refuses a fault that it
+does not have.
 
 The artifact `lab-hop` has what `lab-install` has, and `evidence/cluster` with
 the ClusterUpgrade, the readiness reports and the budgets. `graph-server.log`
@@ -410,4 +414,5 @@ The **report** job of the workflow runs on a GitHub runner and tells apart:
 - **no-lab**: no lab took the job, or none that offers its size. GitHub drops a job after 24 hours in the
   queue. It says nothing about the release;
 - **error**: a lab took the job and left no clear answer, for example because
-  it was switched off.
+  it was switched off, or `result.json` is not of the scenario, version, start and
+  fault that were asked for.

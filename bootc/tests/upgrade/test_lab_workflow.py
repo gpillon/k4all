@@ -110,7 +110,7 @@ def test_a_scenario_ends_before_github_ends_the_job(scenario, steps):
 
 
 def graph_step(tmp_path, scenario="hop", version="v2.7.7", start="", url="", assets=(),
-               digests=True):
+               digests=True, fault="none"):
     """Runs the step that finds the graph, with ASSETS as what GitHub serves."""
     [step] = [step for step in yaml.safe_load(WORKFLOWS["lab.yaml"])["jobs"]["release"]["steps"]
               if step.get("id") == "graph"]
@@ -136,7 +136,7 @@ def graph_step(tmp_path, scenario="hop", version="v2.7.7", start="", url="", ass
     proc = subprocess.run(
         ["bash", "-c", step["run"]], cwd=tmp_path, capture_output=True, text=True, check=False,
         env=dict(os.environ, PATH="%s:%s" % (tmp_path, os.environ["PATH"]), SCENARIO=scenario,
-                 VERSION=version, START=start, GRAPH_URL=url, RELEASES=base, IMAGE="i",
+                 VERSION=version, START=start, GRAPH_URL=url, FAULT=fault, RELEASES=base, IMAGE="i",
                  GITHUB_OUTPUT=str(tmp_path / "output")))
     graph = tmp_path / "graph" / "upgrade-graph.json"
     entry = json.loads(graph.read_text())["releases"][-1] if graph.exists() else {}
@@ -178,6 +178,28 @@ def test_a_release_whose_graph_has_no_digest_can_still_be_installed(tmp_path, sc
 def test_what_no_lab_can_test_is_red_before_it_waits_for_one(tmp_path, args):
     proc, output, _ = graph_step(tmp_path, **args)
     assert proc.returncode != 0 and output == []
+
+
+@pytest.mark.parametrize("scenario,fault,fine", [
+    ("smoke", "none", True), ("smoke", "no-join", False),
+    ("install", "no-join", True), ("install", "stuck-pdb", False), ("install", "failed-unit", False),
+    ("hop", "no-join", True), ("hop", "stuck-pdb", True), ("hop", "failed-unit", True),
+])
+def test_a_fault_that_the_scenario_ignores_is_refused(tmp_path, scenario, fault, fine):
+    proc, output, _ = graph_step(tmp_path, scenario=scenario, fault=fault, assets={OWN: "v2.7.7"})
+    assert (proc.returncode == 0) is fine and bool(output) is fine
+    assert fine or fault in proc.stdout
+
+
+def test_the_report_knows_what_was_asked_for():
+    [step] = [step for step in yaml.safe_load(WORKFLOWS["lab.yaml"])["jobs"]["report"]["steps"]
+              if step.get("id") == "report"]
+    env = step["env"]
+    assert (env["VERSION"], env["START"], env["FAULT"]) == (
+        "${{ needs.release.outputs.version }}", "${{ needs.release.outputs.start }}",
+        "${{ inputs.fault }}")
+    for argument in ('--version "$VERSION"', '--start "$START"', '--fault "$FAULT"'):
+        assert argument in step["run"]
 
 
 def test_the_planner_says_what_a_release_is():

@@ -72,6 +72,6 @@ fi
 limited "$LOGS_TIMEOUT" cluster logs "$OUT" || true
 
 "$HERE/lab-result.py" "$OUT" "$CLUSTER_DIR" --scenario hop --version "$VERSION" \
-    --size "$SIZE" --exit-code "$RC" --seconds "$SECONDS" \
+    --size "$SIZE" --fault "${LAB_FAULT:-none}" --exit-code "$RC" --seconds "$SECONDS" \
     --start "$START" --graph "$GRAPH" --path "$(jq -r '.path | join(" ")' <<<"$PLAN")"
 exit "$RC"
