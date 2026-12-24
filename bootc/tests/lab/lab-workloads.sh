@@ -2,8 +2,8 @@
 # lab-workloads.sh setup OUT    turn Rook/Ceph and KubeVirt (in emulation) on in
 #                               the lab's cluster, and wait until both are healthy
 # lab-workloads.sh guest OUT    start the guest that the hop must migrate
-# lab-workloads.sh check OUT    after the hop: Ceph is healthy, the guest was
-#                               migrated and runs
+# lab-workloads.sh check OUT    after the hop: Ceph is healthy and always
+#                               served, the guest was migrated and runs
 # lab-workloads.sh fault OUT    LAB_FAULT=ceph-unhealthy: stop one OSD and look
 #                               at Ceph once more. Else nothing
 #
@@ -12,7 +12,8 @@
 # k4all sets both up, as it does for a person: by the ClusterConfig.
 #
 # OUT/evidence/cluster gets the facts and checks.txt; lab-workload-checks.py
-# judges them. Exit 0 when all is well.
+# judges them, with what lab-sampler.sh, which must run, writes there from the start
+# of the guest on: its console, and Ceph during the hop. Exit 0 when all is well.
 #
 # LAB_FAULT, to see it red. ceph-unhealthy: only after all other checks of the
 # hop, because the operator, too, reports an OSD that is down and its budget:
@@ -63,11 +64,9 @@ ceph_state() {
 }
 guest_facts() {
     # Nothing old: a guest that is gone must not be seen in the last answer.
-    rm -f "$FACTS/vmis.json" "$FACTS/vmims.json" "$FACTS/console.txt"
+    rm -f "$FACTS/vmis.json" "$FACTS/vmims.json"
     # shellcheck disable=SC2086 # GUEST is an option and its value
     { save vmis $GUEST get vmi && save vmims $GUEST get vmim; } || true
-    kc "$GUEST logs -l vmi.kubevirt.io/id=guest -c guest-console-log --since=90s --tail=20" \
-        >"$FACTS/console.txt" 2>/dev/null || true
 }
 guest_ready() { guest_facts; checks guest-ready "$FACTS"; }
 guest_state() { guest_facts; checks guest "$FACTS"; }
@@ -88,13 +87,17 @@ guest() {
     [ "${LAB_FAULT:-}" != lost-vmi ] || { eviction=None run=Once; }
     sed -e "s/@EVICTION@/$eviction/" -e "s/@RUN@/$run/" "$HERE/workload-guest.yaml" \
         | kc "apply -f -"
+    touch "$CLUSTER_DIR/sample-workloads"
     conclude "$GUEST_TIMEOUT" guest_ready || return 1
     jq '.items[0]' "$FACTS/vmis.json" >"$FACTS/guest-before.json"
-    cp "$FACTS/console.txt" "$FACTS/console-before.txt"
+    cp "$FACTS/console.log" "$FACTS/console-before.txt"
+    # Both are healthy and watched, and nothing is drained yet.
+    date -u +%FT%TZ >"$CLUSTER_DIR/watched-since"
 }
 
 check() {
     local rc=0 name
+    WATCHED=$(cat "$CLUSTER_DIR/watched-since")
     while read -r name; do
         echo "## $name"
         on "$name" "free -m; df -h /var" </dev/null || true
@@ -102,6 +105,8 @@ check() {
     SINCE=$(on control date -u +%FT%TZ)
     conclude "$CEPH_TIMEOUT" ceph_state || rc=1
     conclude "$GUEST_TIMEOUT" guest_state || rc=1
+    # Last: from before the first drain until Ceph has recovered from the last one.
+    checks ceph-hop "$FACTS" --nodes "$NODES" --since "$WATCHED" | tee -a "$FACTS/checks.txt" || rc=1
     return "$rc"
 }
 

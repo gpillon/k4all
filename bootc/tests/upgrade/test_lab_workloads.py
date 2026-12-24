@@ -3,6 +3,7 @@
 lab-golden.py), offline: the verdicts on facts as kubectl gives them, and the
 real scripts on the stand-ins of test_lab_cluster.py."""
 
+import datetime
 import importlib.util
 import json
 import os
@@ -86,22 +87,33 @@ def vmim(drained="b", phase="Succeeded", name="guest", target="w"):
                 "endTimestamp": "2026-12-24T01:00:42Z"}}}
 
 
-def console(boot=BOOT, disk="ok"):
-    return "login:\nk4all-lab-guest boot=%s up=100 disk=%s\n" % (boot, disk)
+NOW = WORKLOADS.now().replace(microsecond=0)
+
+
+def at(seconds):
+    """That many seconds before now, as the log of a node writes it."""
+    return (NOW - datetime.timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%S.123456789+00:00")
+
+
+def console(boot=BOOT, disk="ok", bad=0, times=range(300, -1, -10), first=1):
+    return "%s stdout F login:\n" % at(301) + "".join(
+        "%s stdout F k4all-lab-guest boot=%s up=%d n=%d bad=%d disk=%s\n"
+        % (at(t), boot, 10 * n, n, bad, disk) for n, t in enumerate(times, first))
 
 
 LATER, NEVER = WORKLOADS.LATER, WORKLOADS.NEVER
 
 
 @pytest.mark.parametrize("now,moved,said,code,want", [
-    ([vmi()], [vmim()], console(), 0, "migrated live and never stopped: b -> w; up for 100 s"),
+    ([vmi()], [vmim()], console(), 0, "migrated live and never stopped: b -> w; up for 310 s, wrote and "
+     "read back 31 times, silent for 10 s at most (0 lines not saved)"),
     # after a hop that also updated KubeVirt
     ([vmi()], [vmim(), vmim(None, target="x")], console(), 0, "b -> w, b -> x (not by a drain)"),
     ([], [vmim()], "", NEVER, "lost: it has no VirtualMachineInstance"),
     ([vmi(phase="Succeeded")], [], "", NEVER, "lost: it was shut down"),
     # its VirtualMachine started it again on another node: it runs, and was not migrated
     ([vmi(uid="u2")], [], console(OTHER_BOOT), NEVER, "started again and not migrated"),
-    ([vmi()], [vmim()], console(OTHER_BOOT), NEVER, "has booted again"),
+    ([vmi()], [vmim()], console() + console(OTHER_BOOT, times=[0]), NEVER, "has booted again"),
     ([vmi()], [], console(), LATER, "no drain has migrated the guest"),
     ([vmi()], [vmim(None)], console(), LATER, "no drain has migrated the guest (1 other"),
     ([vmi()], [vmim(phase="Failed")], console(), LATER, "no drain has migrated the guest"),
@@ -109,21 +121,170 @@ LATER, NEVER = WORKLOADS.LATER, WORKLOADS.NEVER
     ([vmi()], [vmim(), vmim(phase="Running")], console(), LATER, "has not ended"),
     # KubeVirt says Running of a guest that hangs since its migration
     ([vmi()], [vmim()], "", LATER, "says nothing on its console"),
-    ([vmi()], [vmim()], console(disk="failed"), LATER, "cannot write to its disk on Ceph"),
+    ([vmi()], [vmim()], console(times=range(300, 45, -10)), LATER, "says nothing on its console"),
+    # a pause in the middle, long before the last lines
+    ([vmi()], [vmim()], console(times=[300, 290, 244, 234, *range(224, -1, -10)]), NEVER,
+     "stood still: silent for 46 s from"),
+    ([vmi()], [vmim()], console(times=[300, 290, 245, *range(235, -1, -10)]), 0, "silent for 45 s at most"),
+    # a write that failed in the migration, and all is well since
+    ([vmi()], [vmim()], console(times=[300, 290]) + console(disk="failed", bad=1, times=[280], first=3)
+     + console(bad=1, times=range(270, -1, -10), first=4), NEVER, "did not read back from Ceph what it wrote: 1 of 31"),
+    # its line was lost, its count was not
+    ([vmi()], [vmim()], console(times=[300, 290]) + console(bad=1, times=range(270, -1, -10), first=4),
+     NEVER, "did not read back"),
+    # the last lines of the pod it left were not saved: the guest did not stop
+    ([vmi()], [vmim()], console(times=range(300, 200, -10)) + console(times=range(140, -1, -10), first=17),
+     0, "(6 lines not saved)"),
+    # the log of the pod it left is gone altogether
+    ([vmi()], [vmim()], console(times=range(100, -1, -10), first=21), NEVER, "not known from before the first drain"),
     (None, [vmim()], console(), LATER, "could not be read"),
     ([vmi()], None, console(), LATER, "migrations could not be read"),
 ])
 def test_a_migrated_guest_is_told_from_one_that_was_started_again(now, moved, said, code, want):
     got, level, text = WORKLOADS.judge_guest(
-        vmi(), WORKLOADS.last_words(console()), {} if now is None else {"items": now},
-        {} if moved is None else {"items": moved}, WORKLOADS.last_words(said))
-    assert got == code and want in text and level == ("FAIL" if code else "PASS")
+        vmi(), WORKLOADS.newest(WORKLOADS.spoken(console(times=range(300, 250, -10)))),
+        {} if now is None else {"items": now},
+        {} if moved is None else {"items": moved}, WORKLOADS.spoken(said), NOW)
+    assert got == code and want in text and level == ("FAIL" if code else "PASS"), text
 
 
 def test_a_guest_whose_boot_before_the_hop_is_unknown_is_not_green():
     code, level, text = WORKLOADS.judge_guest(
-        vmi(), None, {"items": [vmi()]}, {"items": [vmim()]}, WORKLOADS.last_words(console()))
+        vmi(), None, {"items": [vmi()]}, {"items": [vmim()]}, WORKLOADS.spoken(console()), NOW)
     assert (code, level) == (NEVER, "FAIL") and "before the hop" in text
+
+
+# ---------------------------------------------------------------------------
+# Ceph and the memory, during the hop
+# ---------------------------------------------------------------------------
+def look(health="HEALTH_OK", mons=3, up=3, inside=3, pgs=("active+clean",), **checks):
+    """`ceph status -f json`"""
+    return {"health": {"status": health, "checks": {
+                name: {"severity": health, "summary": {"message": text}} for name, text in checks.items()}},
+            "quorum_names": list("abc")[:mons], "monmap": {"num_mons": 3},
+            "osdmap": {"num_osds": 3, "num_up_osds": up, "num_in_osds": inside},
+            "pgmap": {"pgs_by_state": [{"state_name": pg, "count": 1} for pg in pgs]}}
+
+
+def samples(looks, every=10, memory=8000):
+    """One every EVERY seconds, the last one now."""
+    return [{"at": at(every * (len(looks) - 1 - i))[:19] + "Z", "memory_mb": memory,
+             "ceph": one and WORKLOADS.ceph_sample(one)} for i, one in enumerate(looks)]
+
+
+REBOOT = look("HEALTH_WARN", mons=2, up=2, pgs=["active+undersized+degraded", "active+clean"],
+              MON_DOWN="1/3 mons down, quorum a,b", OSD_DOWN="1 osds down", OSD_HOST_DOWN="1 host (1 osds) down",
+              PG_DEGRADED="Degraded data redundancy", OSD_FLAGS="1 host have flags set",
+              OSDMAP_FLAGS="noout flag(s) set", RECENT_CRASH="1 daemons have recently crashed")
+PEERING = look("HEALTH_WARN", pgs=["peering", "stale+active+clean"], PG_AVAILABILITY="Reduced data availability")
+
+
+@pytest.mark.parametrize("looks,want", [
+    ([look()] * 3, ""),
+    ([look()] + [REBOOT] * 12 + [look()] * 2, ""),
+    # placement groups agree anew, 20 and 30 s long
+    ([look(), PEERING, PEERING, PEERING, look()], ""),
+    ([look()] + [PEERING] * 5 + [look()], "PG_AVAILABILITY for more than 30 s from "),
+    ([look()] + [look(pgs=["unknown"])] * 5, "placement groups unknown for more than 30 s"),
+    ([look()] + [look(pgs=[])] * 5, "no placement group known for more than 30 s"),
+    ([look(), look(pgs=["down"]), look()], "placement groups down at "),
+    ([look(), look(pgs=["active+clean+inconsistent"]), look()], "placement groups active+clean+inconsistent"),
+    ([look(), look("HEALTH_ERR", MON_DOWN="x"), look()], "HEALTH_ERR (MON_DOWN) at "),
+    ([look(), look("HEALTH_WARN"), look()], "HEALTH_WARN (no reason given)"),
+    # not what a reboot does, and named
+    ([look(), look("HEALTH_WARN", SLOW_OPS="4 slow ops", MON_DOWN="x"), look()], "SLOW_OPS (4 slow ops) at "),
+    ([look(), look("HEALTH_WARN", OSDMAP_FLAGS="noout,norecover flag(s) set"), look()], "OSDMAP_FLAGS (noout,norecover"),
+    ([look(), look("HEALTH_WARN", mons=1, MON_DOWN="x"), look()], "1 of 3 mons in quorum"),
+    ([look(), look("HEALTH_WARN", up=1, OSD_DOWN="x"), look()], "1 of 3 OSDs up"),
+    ([look(), look(inside=2), look()], "2 of 3 OSDs in"),
+    # a read that fails: once in an election, but not for long
+    ([look(), None, None, look()], ""),
+    ([look()] + [None] * 6 + [look()], "no mon answered for 70 s from "),
+    ([look()] + [None] * 7, "no mon answered for 70 s from "),
+    ([None] * 7 + [look()], "no mon answered for 70 s from "),
+    ([None] * 3, "nobody saw Ceph"),
+    ([], "nobody saw Ceph"),
+])
+def test_only_what_one_reboot_does_to_ceph_is_accepted_during_the_hop(looks, want):
+    since = NOW - datetime.timedelta(seconds=10 * max(0, len(looks) - 1))
+    code, level, text = WORKLOADS.judge_ceph_hop(samples(looks), 3, since, NOW)
+    assert (code, level) == ((NEVER, "FAIL") if want else (0, "PASS")), text
+    assert want in text
+
+
+def test_the_ceph_of_the_hop_is_summed_up_with_how_long_each_warning_lasted():
+    _, _, text = WORKLOADS.judge_ceph_hop(samples([look()] + [REBOOT] * 10 + [look()]), 3,
+                                          NOW - datetime.timedelta(seconds=110), NOW)
+    assert "12 looks, 10 s apart at most: never less than 2 mons and 2 OSDs of 3" in text
+    assert "MON_DOWN 100 s" in text
+
+
+def test_a_sampler_that_stopped_during_the_hop_is_red():
+    rows = [dict(row, at=at(600 - 10 * i)[:19] + "Z") for i, row in enumerate(samples([look()] * 10))]
+    code, _, text = WORKLOADS.judge_ceph_hop(rows, 3, NOW - datetime.timedelta(seconds=600), NOW)
+    assert code == NEVER and "no mon answered for 510 s" in text
+    code, _, text = WORKLOADS.judge_memory(rows, NOW - datetime.timedelta(seconds=600), NOW)
+    assert code == NEVER and "is not known for 510 s" in text
+
+
+@pytest.mark.parametrize("memory,level,want", [
+    (8000, "PASS", "at least 8000 MB"), (2047, "WARN", "at least 2047 MB"),
+    (None, "FAIL", "was not recorded"),
+])
+def test_the_least_free_memory_is_told_and_must_be_known(memory, level, want):
+    code, got, text = WORKLOADS.judge_memory(samples([None] * 5, memory=memory),
+                                             NOW - datetime.timedelta(seconds=40), NOW)
+    assert (code, got) == (NEVER if level == "FAIL" else 0, level) and want in text
+
+
+def test_a_sample_takes_the_answer_of_any_node_and_keeps_every_line_of_the_guest(tmp_path):
+    answers = tmp_path / "answers"
+    answers.mkdir()
+    one, two = console(times=[30, 20]), console(times=[10, 0], first=3)
+    (answers / "control").write_text("")                    # reboots
+    (answers / "worker1").write_text(one + "ceph \n")       # its mon is no part of a quorum
+    (answers / "worker2").write_text("ceph \n" + json.dumps(REBOOT))
+    assert WORKLOADS.main(["sample", str(tmp_path), str(answers)]) == 0
+    (answers / "worker1").write_text("")                    # the guest left, its pod is gone
+    (answers / "worker2").write_text(two + "ceph {\"health\": ")
+    assert WORKLOADS.main(["sample", str(tmp_path), str(answers)]) == 0
+    first, second = WORKLOADS.load_samples(str(tmp_path))
+    assert (first["ceph"]["mons"], first["ceph"]["up"], second["ceph"]) == (2, 2, None)
+    assert first["memory_mb"] > 0
+    said = WORKLOADS.spoken((tmp_path / "console.log").read_text())
+    assert [line["n"] for line in said] == [1, 2, 3, 4]
+    assert WORKLOADS.main(["sample", str(tmp_path), "-"]) == 0
+    assert "ceph" not in WORKLOADS.load_samples(str(tmp_path))[-1]
+
+
+@pytest.mark.parametrize("dd,bad", [
+    ("", "0 0 0"),
+    # says that it wrote, and did not
+    ('case "$*" in *"of=$DISK"*) exit 0 ;; esac\n', "1 2 3"),
+    ('case "$*" in *"of=$DISK"*) exit 1 ;; esac\n', "1 2 3"),
+    ('case "$*" in *"if=$DISK"*) exit 1 ;; esac\n', "1 2 3"),
+    # read back once, and gone when the next round starts
+    ("", "0 1 2"),
+])
+def test_a_write_that_is_lost_shows_on_the_guests_console(tmp_path, dd, bad):
+    with open(os.path.join(LAB, "workload-guest.yaml"), encoding="utf-8") as fh:
+        script = list(yaml.safe_load_all(fh))[2]["spec"]["template"]["spec"]["volumes"][2]["cloudInitNoCloud"]["userData"]
+    disk, said = tmp_path / "disk", tmp_path / "console"
+    for old, new in (("/dev/vdb", disk), ("/proc/sys/vm/drop_caches", tmp_path / "drop"),
+                     ("/dev/ttyS0", said), ("/tmp/pattern", tmp_path / "pattern"), ("sync\n", "\n"),
+                     ("while true", "while [ $n -lt 3 ]"), ("sleep 10", ": >%s" % disk if bad == "0 1 2" else "sleep 0"), ("done &", "done")):
+        assert old in script
+        script = script.replace(old, str(new))
+    script = script.replace(">%s" % said, ">>%s" % said)
+    (tmp_path / "bin").mkdir()
+    fake = tmp_path / "bin" / "dd"
+    fake.write_text("#!/bin/sh\n" + dd + 'exec /usr/bin/dd "$@"\n')
+    fake.chmod(0o755)
+    subprocess.run(["sh"], input=script, text=True, check=True, timeout=HANG, env=dict(
+        os.environ, DISK=str(disk), PATH="%s:%s" % (tmp_path / "bin", os.environ["PATH"])))
+    lines = WORKLOADS.spoken("".join("%s stdout F %s\n" % (at(0), line) for line in said.read_text().splitlines()))
+    assert " ".join(str(line["bad"]) for line in lines) == bad
+    assert (tmp_path / "drop").read_text() == "3\n"
 
 
 def test_the_guest_is_on_ceph_and_moves_in_a_drain():
@@ -139,7 +300,7 @@ def test_the_guest_is_on_ceph_and_moves_in_a_drain():
     assert "@EVICTION@" in text and "@RUN@" in text
     script = spec["volumes"][2]["cloudInitNoCloud"]["userData"]
     subprocess.run(["sh", "-n"], input=script, text=True, check=True)
-    assert "k4all-lab-guest boot=$boot up=${up%.*} disk=$disk" in script
+    assert "k4all-lab-guest boot=$boot up=${up%.*} n=$n bad=$bad disk=$disk" in script
 
 
 # ---------------------------------------------------------------------------
@@ -244,7 +405,12 @@ true) [ ! -e "$C/golden-broken" ] ;;
 *"date -u"*) echo 2026-12-24T01:00:00Z ;;
 *"patch clusterconfig"*) echo "ssh $SSH_HOST $*" >>"$C/calls" ;;
 *"scale deployment rook-ceph-osd-0"*) touch "$C/osd-down" ;;
-*guest-console-log*) cat "$C/console" ;;
+*"sudo sh -s"*)     # lab-look.sh
+    cat >/dev/null
+    case "$SSH_HOST" in
+    *.11) echo "ceph " ;;       # no mon of a quorum
+    *.21) cat "$C/console"; echo "ceph $(cat "$C/$([ -e "$C/hopped" ] && echo look-after || echo look)")" ;;
+    esac ;;
 *"get cephcluster"*) [ -e "$C/osd-down" ] && cat "$C/ceph-warn" || cat "$C/ceph" ;;
 *"get deployments"*) cat "$C/osds" ;;
 *"get kubevirt"*) echo '{"status": {"phase": "Deployed"}, "spec": {"configuration": {"developerConfiguration": {"useEmulation": true}}}}' ;;
@@ -267,6 +433,11 @@ TOOLS = {
 }
 
 
+def fresh_console(**changes):
+    """The guest speaks until long after the test."""
+    return console(times=range(300, -10800, -10), **changes)
+
+
 @pytest.fixture
 def world(lab, monkeypatch):  # noqa: F811
     ssh = lab / "tests" / "vm" / "vm-ssh.sh"
@@ -286,7 +457,9 @@ def world(lab, monkeypatch):  # noqa: F811
                         ("vmis", {"items": [vmi()]}), ("vmis-lost", {"items": [vmi(phase="Succeeded")]}),
                         ("vmims", {"items": [vmim()]})):
         (lab / name).write_text(json.dumps(facts))
-    (lab / "console").write_text(console())
+    (lab / "console").write_text(fresh_console())
+    (lab / "look").write_text(json.dumps(look()))
+    (lab / "look-after").write_text(json.dumps(REBOOT))
     (lab / "assets").write_text(ASSETS)
     return lab
 
@@ -308,6 +481,10 @@ def test_a_hop_with_ceph_and_a_guest(world):
     got = result(world)
     assert (got["passed"], got["workloads"]) == (True, "ceph-vm")
     assert {"guest-before": "PASS", "ceph": "PASS", "guest": "PASS"}.items() <= cluster_checks(got).items()
+    assert {"ceph-hop": "PASS", "memory": "PASS"}.items() <= cluster_checks(got).items()
+    [seen] = [c["text"] for c in got["checks"] if c["name"] == "ceph-hop"]
+    assert "never less than 2 mons and 2 OSDs of 3" in seen and "MON_DOWN" in seen
+    assert got["least_memory_mb"] > 0
     assert got["migrations"] == [{"by": "drain", "seconds": 42}]
     assert isinstance(got["workloads_seconds"], int) and got["boot_seconds"] is None
     assert got["golden"]["used"] is False and "there are no golden disks of " + SET in got["golden"]["reason"]
@@ -339,7 +516,68 @@ def test_an_unhealthy_ceph_and_a_lost_guest_are_red_after_the_hop(world, fault, 
     lines = [(c["name"], c["result"]) for c in got["checks"] if c["node"] == "cluster"]
     assert [line for line in lines if line[1] == "FAIL"] == [(red, "FAIL")]
     if fault == "ceph-unhealthy":
-        assert ("ceph", "PASS") in lines and lines[-1] == ("ceph", "FAIL")
+        assert ("ceph", "PASS") in lines and lines[-2:] == [("ceph", "FAIL"), ("memory", "PASS")]
+
+
+@pytest.mark.parametrize("name,text,red,want", [
+    # Ceph is healthy again at the end, and was not all the time
+    ("look-after", json.dumps(look("HEALTH_ERR", PG_DAMAGED="x")), "ceph-hop", "HEALTH_ERR (PG_DAMAGED)"),
+    ("console-after", "bad", "guest", "did not read back from Ceph"),
+])
+def test_what_went_wrong_during_the_hop_only_is_red(world, name, text, red, want):
+    if name == "console-after":
+        ssh = world / "tests" / "vm" / "vm-ssh.sh"
+        ssh.write_text(ssh.read_text().replace(
+            'cat "$C/console"; echo', '[ ! -e "$C/hopped" ] && cat "$C/console" || cat "$C/console-after"; echo'))
+        # one failed round, long before the last line
+        text = fresh_console().replace("n=20 bad=0 disk=ok", "n=20 bad=1 disk=failed")
+    (world / name).write_text(text)
+    assert ceph_hop(world).returncode == 1
+    [failure] = result(world)["failures"]
+    assert failure.startswith("cluster: FAIL %s " % red) and want in failure
+
+
+def test_a_ceph_that_cannot_be_watched_ends_before_the_hop(world):
+    (world / "look").write_text("")
+    assert ceph_hop(world).returncode == 1
+    got = result(world)
+    [failure] = got["failures"]
+    assert "no mon answers the sampler" in failure and got["hop_seconds"] is None
+
+
+def test_a_sampler_that_does_not_run_is_red(lab):  # noqa: F811
+    (lab / "tests" / "lab" / "lab-sampler.sh").write_text("#!/bin/bash\nexit 1\n")
+    assert hop(lab).returncode == 1
+    got = result(lab)
+    [failure] = got["failures"]
+    assert failure.startswith("cluster: FAIL memory ") and got["least_memory_mb"] is None
+
+
+def test_a_node_is_asked_for_the_console_and_its_mon(tmp_path):
+    logs = tmp_path / "k4all-lab-guest_virt-launcher-guest-x_1" / "guest-console-log"
+    logs.mkdir(parents=True)
+    (logs / "0.log").write_text(console())
+    (tmp_path / "bin").mkdir()
+    crictl = tmp_path / "bin" / "crictl"
+    crictl.write_text("#!/bin/bash\necho \"$*\" >>%s/asked\n"
+                      "case $1 in ps) echo mon1 ;; exec) shift 2; exec \"$@\" ;; esac\n" % tmp_path)
+    ceph_tool = tmp_path / "bin" / "ceph"
+    ceph_tool.write_text("#!/bin/bash\necho \"$*\" >>%s/asked\necho; cat <<'X'\n%s\nX\n"
+                         % (tmp_path, json.dumps(REBOOT)))
+    for tool in (crictl, ceph_tool):
+        tool.chmod(0o755)
+    with open(os.path.join(LAB, "lab-look.sh"), encoding="utf-8") as fh:
+        script = fh.read().replace("/var/log/pods", str(tmp_path))
+    answers = tmp_path / "answers"
+    answers.mkdir()
+    env = dict(os.environ, ROOK_CEPH_MON_HOST="[v2:h:1],[v2:i:1]",
+               PATH="%s:%s" % (tmp_path / "bin", os.environ["PATH"]))
+    (answers / "n").write_text(subprocess.run(["sh", "-s"], input=script, text=True, check=True,
+                                              capture_output=True, env=env).stdout)
+    assert "-n mon. -k /etc/ceph/keyring-store/keyring -m [v2:h:1],[v2:i:1]" in (tmp_path / "asked").read_text()
+    WORKLOADS.main(["sample", str(tmp_path), str(answers)])
+    assert WORKLOADS.load_samples(str(tmp_path))[0]["ceph"]["mons"] == 2
+    assert len(WORKLOADS.spoken((tmp_path / "console.log").read_text())) == 31
 
 
 def test_the_operator_is_not_asked_about_an_osd_that_was_stopped_on_purpose(world):

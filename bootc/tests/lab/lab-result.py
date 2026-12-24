@@ -23,7 +23,8 @@ group:
                     null when they never were, or when nothing was installed
   checks            [{node, name, result, text}]: node is control, worker1,
                     worker2 or cluster; result is PASS, WARN or FAIL. The hop
-                    with workloads has the cluster checks "ceph" and "guest"
+                    has the cluster check "memory", and with workloads "ceph",
+                    "ceph-hop" (Ceph during the hop) and "guest"
 
   a hop only:
   start             the release the nodes were installed from
@@ -41,6 +42,8 @@ group:
   workloads         none | ceph-vm: Ceph, and a guest that must migrate
   workloads_seconds until Ceph and KubeVirt were healthy; null when they never
                     were, or without workloads
+  least_memory_mb   the least free memory of the machine that ran the nodes,
+                    looked at every 10 s; null when it was not recorded
   migrations        [{by, seconds}] of the guest, those that succeeded: by is
                     drain, or other (KubeVirt's own update)
 """
@@ -107,6 +110,16 @@ def migrations(out):
     return rows
 
 
+def least_memory(out):
+    found = []
+    for text in lines(out, "evidence", "cluster", "samples.jsonl"):
+        try:
+            found.append(json.loads(text)["memory_mb"])
+        except (KeyError, TypeError, ValueError):
+            pass
+    return min((mb for mb in found if mb), default=None)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("out")
@@ -148,6 +161,7 @@ def main(argv=None):
         releases = load(args.graph).get("releases") or []
         result.update(
             workloads=args.workloads, golden=golden or None, migrations=migrations(args.out),
+            least_memory_mb=least_memory(args.out),
             start=args.start, path=args.path.split(), node_hops=node_hops(args.out),
             digest=next((r.get("indexDigest") for r in releases
                          if r.get("version") == args.version), None))

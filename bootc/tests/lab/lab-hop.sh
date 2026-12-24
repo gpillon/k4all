@@ -25,6 +25,9 @@
 # ceph-unhealthy, lost-vmi: in lab-workloads.sh; the hop must end, and only the
 # check of Ceph or of the guest fail.
 #
+# From the start on, lab-sampler.sh writes down this machine's free memory, and
+# with workloads Ceph and the guest's console.
+#
 # Every step has its limit, and all together stay under the job's.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -42,6 +45,10 @@ mkdir -p "$OUT" "$CLUSTER_DIR"
 SECONDS=0
 # shellcheck source=scenario.sh
 . "$HERE/scenario.sh"
+BEGAN=$(date -u +%FT%TZ)
+"$HERE/lab-sampler.sh" "$OUT" >"$CLUSTER_DIR/sampler.log" 2>&1 </dev/null &
+SAMPLER=$!
+trap 'kill "$SAMPLER" 2>/dev/null || true; "$HERE/lab-cluster.sh" down' EXIT
 
 PLAN=$("$HERE/../vm/vm-graph.py" upto "$GRAPH" "$VERSION" --from "${START:-}" \
     -o "$CLUSTER_DIR/graph.json")
@@ -89,6 +96,10 @@ else
     RC=1
 fi
 limited "$LOGS_TIMEOUT" cluster logs "$OUT" || true
+
+mkdir -p "$OUT/evidence/cluster"
+"$HERE/lab-workload-checks.py" memory "$OUT/evidence/cluster" --since "$BEGAN" \
+    | tee -a "$OUT/evidence/cluster/checks.txt" || RC=1
 
 "$HERE/lab-result.py" "$OUT" "$CLUSTER_DIR" --scenario hop --version "$VERSION" \
     --size "$SIZE" --workloads "$LAB_WORKLOADS" --fault "${LAB_FAULT:-none}" \

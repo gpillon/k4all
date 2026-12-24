@@ -462,12 +462,23 @@ hardest to upgrade:
 
 - Rook/Ceph, turned on in the ClusterConfig, on a blank second disk of each node.
   After the hop Ceph must be healthy, by a look of Rook's that is newer than the
-  last reboot, with an OSD on every node;
+  last reboot, with an OSD on every node (the check `ceph`). During the hop its
+  status is read every 10 to 15 seconds from the mons on the nodes, also while the
+  API server is away (`ceph-hop`). It may be in HEALTH_WARN for what the reboot of
+  one node does, and for nothing else: `EXPECTED` in
+  [`lab-workload-checks.py`](../bootc/tests/lab/lab-workload-checks.py) is the
+  list. Never HEALTH_ERR, never fewer than two mons or two OSDs, no placement group
+  down, none inactive for more than 30 seconds, and no minute that nobody saw;
 - KubeVirt in software emulation, with a small guest whose data disk is on Ceph.
   A drain must have migrated it live. It must be the same
   VirtualMachineInstance, with the same boot id, which the guest writes on its
-  console every 10 seconds, and still able to write to its disk. A guest that was
-  shut down and started again is red.
+  console every 10 seconds, and never silent for more than 45 seconds from its start
+  to the end of the test. It writes new bytes to its disk each time, and must read
+  them back from Ceph, twice. A guest that was shut down and started again is red.
+
+Every hop also tells the least free memory of the machine that runs the nodes
+(`memory`; a warning under 2 GiB). `evidence/cluster/samples.jsonl` has every
+sample, and `console.log` all that the guest wrote.
 
 To see it red, use `fault`: `stuck-pdb` must end before the hop, `failed-unit`
 after it, in the node checks of one worker. A scenario refuses a fault that it
@@ -488,8 +499,8 @@ says which node read the graph, and when.
 Each artifact has a `result.json`, which a job on a GitHub runner can read:
 `passed` is the verdict, `version` the release under test. For a cluster it also
 has every check of every node and the times, and for a hop the start release, the
-candidate's digest, the path, the golden disks it used or why not, and the
-guest's migrations. All fields:
+candidate's digest, the path, the golden disks it used or why not, the least free
+memory, and the guest's migrations. All fields:
 [`lab-result.py`](../bootc/tests/lab/lab-result.py).
 
 The **report** job of the workflow runs on a GitHub runner and tells apart:

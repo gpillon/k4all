@@ -102,11 +102,13 @@ def hop_time(result):
 
 
 def workloads(result):
-    """What the run says of Ceph and the guest, when it had them."""
+    """What the run says of the machine's memory, and of Ceph and the guest when it
+    had them."""
     lines = ["%s: %s %s" % (check["name"], check["result"], check["text"])
              for check in result.get("checks") or []
-             if check.get("node") == "cluster" and check.get("name") in ("ceph", "guest")]
-    return lines if result.get("workloads") not in (None, "none") else []
+             if check.get("node") == "cluster"
+             and check.get("name") in ("memory", "ceph", "ceph-hop", "guest")]
+    return lines
 
 
 def differences(result, asked):

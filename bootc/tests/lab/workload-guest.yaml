@@ -62,14 +62,31 @@ spec:
             claimName: data
         - name: cloudinit
           cloudInitNoCloud:
-            # A boot id changes at each boot and not in a migration.
+            # A boot id changes at each boot and not in a migration. n and bad count
+            # the rounds and the failed ones, so a line that is lost loses nothing.
+            # Each round writes new bytes and reads them back, and those of the
+            # round before too, with the page cache dropped: so from Ceph. cirros'
+            # dd has no oflag=direct, and sync tells no error: only what is read
+            # back shows a lost write.
             userData: |
               #!/bin/sh
+              stored() {
+                sync
+                echo 3 >/proc/sys/vm/drop_caches && dd if=/dev/vdb bs=4096 count=16 2>/dev/null | md5sum
+              }
+              n=0 bad=0 sum=
               while true; do
                 read -r boot </proc/sys/kernel/random/boot_id
                 read -r up rest </proc/uptime
-                disk=failed
-                echo "$up" | dd of=/dev/vdb bs=512 2>/dev/null && sync && disk=ok
-                echo "k4all-lab-guest boot=$boot up=${up%.*} disk=$disk" >/dev/ttyS0
+                disk=ok
+                [ -z "$sum" ] || [ "$(stored)" = "$sum" ] || disk=failed
+                rm -f /tmp/pattern
+                dd if=/dev/urandom of=/tmp/pattern bs=4096 count=16 2>/dev/null
+                sum=$(md5sum </tmp/pattern)
+                dd if=/tmp/pattern of=/dev/vdb bs=4096 count=16 2>/dev/null || disk=failed
+                [ -n "$sum" ] && [ "$(stored)" = "$sum" ] || disk=failed
+                n=$((n + 1))
+                [ "$disk" = ok ] || bad=$((bad + 1))
+                echo "k4all-lab-guest boot=$boot up=${up%.*} n=$n bad=$bad disk=$disk" >/dev/ttyS0
                 sleep 10
               done &
