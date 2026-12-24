@@ -279,9 +279,11 @@ To rehearse the cluster patch v2.8.1 on v2.8.0, before v2.8.0 is tagged:
    `https://github.com/gpillon/k4all/releases/download/v2.8.1-rc.1/upgrade-graph.json`,
    in both places, `graphUrl` in `/etc/k4all-upgrade.yaml` on the nodes and
    `spec.graphUrl` of the ClusterUpgrade, and run
-   `k4all-upgrade run --to v2.8.1-rc.1` on the sync node. A cluster on a
-   candidate (`v2.8.0-rc.N`) is not served by this graph: it does not list
-   that release.
+   `k4all-upgrade run --to v2.8.1-rc.1` on the sync node. The body of the
+   release says the same: a prerelease gets its own text, with the URL of
+   the graph and the commands that name it. A cluster on a candidate
+   (`v2.8.0-rc.N`) is not served by this graph: it does not list that
+   release.
 
 A second rehearsal, `v2.8.1-rc.2`, replaces the entry of the first one, or
 gives it `blocked: true`. The graph before is the Latest release's, which

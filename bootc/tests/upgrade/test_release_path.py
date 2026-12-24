@@ -907,6 +907,49 @@ def test_a_cluster_patch_without_notes_warns(tmp_path):
     assert result.stdout == text
 
 
+@pytest.mark.parametrize("version", ["v2.8.1-rc.1", "v2.9.3-beta.2"])
+def test_the_body_of_a_rehearsal_says_how_to_ask_for_it_by_name(tmp_path, version):
+    # No cluster takes a prerelease cluster patch by itself: the body of the
+    # cluster patch ("by itself in the Saturday 02:30 window", plain `run`)
+    # would send a tester to commands that sync nothing.
+    text, problem = rp.release_body(ku, version, "v2.8.0", "gpillon/k4all", str(tmp_path))
+    assert "%s has no release notes" % version in problem
+    assert text.startswith("## K4All %s\n" % version)
+    assert "No cluster takes a prerelease by itself" in text
+    assert ("https://github.com/gpillon/k4all/releases/download/%s/upgrade-graph.json"
+            % version) in text
+    assert "graphUrl" in text and "spec.graphUrl" in text
+    assert "sudo k4all-upgrade plan --to %s\n" % version in text
+    assert "sudo k4all-upgrade run --to %s\n" % version in text
+    # every command names the release, and nothing says it comes by itself
+    for line in text.splitlines():
+        if line.strip().startswith("sudo k4all-upgrade "):
+            assert line.rstrip().endswith("--to " + version), line
+    assert "Saturday" not in text and "the Upgrades page" not in text
+    assert "This release has no ISO and no OS image" in text
+    assert "@@" not in text and "k4all-bootc:" not in text and ".iso" not in text
+    # the notes follow it, as for any cluster patch
+    (tmp_path / (version + ".md")).write_text("### What changes\n\nmetrics-server v0.9.2.")
+    with_notes, problem = rp.release_body(ku, version, "v2.8.0", "gpillon/k4all", str(tmp_path))
+    assert problem is None and with_notes == text + "\n### What changes\n\nmetrics-server v0.9.2.\n"
+
+
+def test_the_body_of_a_cluster_patch_names_no_release(tmp_path):
+    # The release itself: a cluster takes it by itself, and the commands are
+    # the plain ones.
+    text, _ = rp.release_body(ku, "v2.8.1", "v2.8.0", "gpillon/k4all", str(tmp_path))
+    assert "by itself in the Saturday 02:30 window" in text
+    assert "sudo k4all-upgrade run\n" in text and "--to" not in text
+    assert "prerelease" not in text and "upgrade-graph.json" not in text
+
+
+def test_the_body_command_takes_the_rehearsal_template(tmp_path):
+    result = run("body", "v2.8.1-rc.1", "--image-release", "v2.8.0", "--repository",
+                 "gpillon/k4all", "--notes-dir", str(tmp_path))
+    assert result.returncode == 0, result.stderr
+    assert "sudo k4all-upgrade run --to v2.8.1-rc.1\n" in result.stdout
+
+
 @pytest.mark.parametrize("version, repository", [
     ("../v2.8.1", "gpillon/k4all"), ("main", "gpillon/k4all"), ("v2.8.1", "k4all"),
     ("v2.8.1", "a/b/c")])
