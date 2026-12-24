@@ -17,7 +17,7 @@ from conftest import ku, publish_graph, run_cli
 from test_cluster_sync import (  # noqa: F401  (cluster is a fixture)
     C, DONE, GRAPH, MESSAGE, NODE_PATCH, PHASE, R, REASON, RELEASE, TARGET,
     TUESDAY, cluster, cluster_release, logged, network, nothing_changed, other,
-    patch, state, sync_of, verdict)
+    patch, patch_manifest, state, sync_of, verdict)
 
 
 @pytest.fixture
@@ -355,19 +355,117 @@ def test_a_sync_that_was_interrupted_goes_on_while_it_is_asked_for(managed):
     assert cluster_release(host) == C and host.annotations[DONE] == C
 
 
-def test_a_hop_is_refused_while_a_cluster_sync_runs(managed):
-    host = managed(graph=GRAPH + [NODE_PATCH], target="v2.8.3")
-    host.annotations[ku.ANNOTATION_CORDONED] = "true"
+def interrupted(host, mode="run", **sync):
+    """What a sync leaves when its process dies at SYNC."""
     host.write(ku.state_path(), json.dumps({
         "phase": "DONE", "current": R, "hop": None, "pending": [], "history": [],
-        "clusterSync": {"release": C, "imageRelease": R, "from": R,
-                        "mode": "run", "phase": "SYNC", "applied": False,
-                        "waiting": None, "hold": None, "at": "2026-11-17T09:00:00"}}))
+        "clusterSync": dict({
+            "release": C, "imageRelease": R, "from": R, "mode": mode,
+            "phase": "SYNC", "applied": False, "waiting": None, "hold": None,
+            "at": "2026-11-17T09:00:00"}, **sync)}))
+    return host
+
+
+@pytest.mark.parametrize("mode, target", [
+    ("run", None),          # the session of `run --yes` dropped
+    ("auto", None),
+    ("operator", C),        # the operator still asks for it
+])
+def test_the_agent_goes_on_with_an_interrupted_sync(managed, mode, target):
+    """The agent holds the node's lock, so no process owns a sync that is at
+    SYNC. Nothing else went on with it: the Node said SYNC for ever and no
+    hop started on this node."""
+    host = interrupted(managed(target=target), mode)
+    host.annotations[PHASE] = "SYNC"
     assert agent(host) == 0
-    assert host.annotations[REASON] == "TargetRejected"
-    assert "the sync of cluster patch v2.8.1 has started on this node" in \
-        host.annotations[MESSAGE]
-    assert state(host)["hop"] is None
+    assert cluster_release(host) == C and sync_of(host)["phase"] == "DONE"
+    assert [h["result"] for h in state(host)["history"]] == ["synced"]
+    assert logged(host, "agent: the sync of cluster patch v2.8.1 was "
+                        "interrupted: it goes on")
+    assert PHASE not in host.annotations and REASON not in host.annotations
+    if target:
+        # the next pass answers the request
+        assert agent(host) == 0
+        assert host.annotations[DONE] == C
+
+
+def test_a_hop_the_operator_asks_for_is_not_rejected_for_an_interrupted_sync(managed):
+    """It was answered with TargetRejected, "the sync of cluster patch
+    v2.8.1 has started on this node and has not ended", for as long as
+    nobody ran `resume`. Now the sync gets its try first. The request for
+    the hop is work on this node, so the sync, whose manifest is not
+    written, steps back and waits; then the hop starts, and its own sync
+    carries the pins."""
+    host = interrupted(managed(graph=GRAPH + [NODE_PATCH], target="v2.8.3"))
+    host.annotations[ku.ANNOTATION_CORDONED] = "true"
+    host.annotations[PHASE] = "SYNC"
+    assert agent(host) == 0
+    assert REASON not in host.annotations and nothing_changed(host)
+    waits = sync_of(host)
+    assert waits["phase"] == "PREFLIGHT" and waits["waiting"]
+    assert PHASE not in host.annotations, "the Node no longer says SYNC"
+    agent(host)
+    assert state(host)["hop"]["to"] == "v2.8.3"
+    assert REASON not in host.annotations
+
+
+def test_an_interrupted_sync_nobody_asks_for_any_more_is_a_hold(managed):
+    """The operator asked, nothing was written in the manifest, and the
+    request is gone (a ClusterUpgrade that was cancelled): a person
+    decides, and the Node says HOLD instead of SYNC."""
+    host = interrupted(managed(target=None), "operator")
+    host.annotations[PHASE] = "SYNC"
+    assert agent(host) == 1
+    assert nothing_changed(host)
+    on_hold = sync_of(host)
+    assert on_hold["phase"] == "SYNC" and on_hold["hold"]["reason"].startswith(
+        "the sync was interrupted before the manifest was written, and the "
+        "k4all-operator no longer asks for it")
+    assert host.annotations[PHASE] == "HOLD"
+    assert host.annotations[MESSAGE].startswith("cluster patch v2.8.1: the sync "
+                                                "was interrupted")
+    # it stays so, quietly
+    lines = len(host.logs)
+    assert agent(host) == 0 and len(host.logs) == lines
+    assert host.annotations[PHASE] == "HOLD"
+    # `resume` goes on with it
+    assert run_cli(host, "resume") == 0
+    assert cluster_release(host) == C and sync_of(host)["phase"] == "DONE"
+
+
+def test_clear_hold_abandon_forgets_that_sync(managed):
+    host = interrupted(managed(target=None), "operator")
+    assert agent(host) == 1
+    assert run_cli(host, "clear-hold", "--abandon") == 0
+    assert sync_of(host) is None and nothing_changed(host)
+    assert agent(host) == 0
+    assert PHASE not in host.annotations
+
+
+def test_an_interrupted_sync_that_reached_the_cluster_goes_on(managed):
+    """The operator no longer asks, but the manifest is written: only the
+    end of the sync says whether its components settle."""
+    host = interrupted(managed(target=None), "operator")
+    host.release_manifest = patch_manifest(C)
+    host._refresh_status()
+    assert agent(host) == 0
+    assert not host.applied_manifests
+    done = sync_of(host)
+    assert done["phase"] == "DONE" and done["applied"] is True
+    assert [h["result"] for h in state(host)["history"]] == ["synced"]
+
+
+def test_the_agent_fails_its_pass_on_a_hold_of_the_sync(managed):
+    """The unit shows as failed, as for a hop."""
+    host = managed()
+    host.components_after_sync = "Upgrading"
+    assert agent(host) == 1
+    assert sync_of(host)["hold"] and host.annotations[PHASE] == "HOLD"
+    assert DONE not in host.annotations
+    host = interrupted(managed(target=C), "operator")
+    host.components_after_sync = "Upgrading"
+    assert agent(host) == 1
+    assert sync_of(host)["hold"]
 
 
 def test_a_hop_the_operator_asks_for_supersedes_a_held_sync(managed):

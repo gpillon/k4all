@@ -2820,11 +2820,7 @@ def choose_cluster_patch(graph, node_release, cluster_release):
     patch cannot be chosen yet, which is a wait: the graph does not list the
     cluster's release, so the tool cannot tell where the cluster stands."""
     patches = getattr(graph, "cluster_patches", None) or []
-    if not is_version(str(node_release or "")):
-        return None, None
-    image_key = parse_version(node_release)
-    mine = [p for p in patches
-            if not p.withdrawn() and p.image_release_key == image_key]
+    mine = cluster_patches_of(graph, node_release)
     if not mine:
         return None, None
     if not graph_lists(graph, cluster_release):
@@ -2954,6 +2950,23 @@ def cluster_sync_held(state):
     return sync if sync and sync.get("hold") else None
 
 
+def cluster_sync_hold_line(sync):
+    """What `status`, `plan` and `run` say of a cluster patch sync on HOLD."""
+    return ("cluster patch %s: %s. Nothing is rolled back; `k4all-upgrade "
+            "resume` tries again" % (sync["release"],
+                                     (sync.get("hold") or {}).get("reason")))
+
+
+def cluster_patches_of(graph, release):
+    """The cluster patches of ``graph`` that a cluster whose nodes run
+    ``release`` may take: built on that release, and not blocked."""
+    if not is_version(str(release or "")):
+        return []
+    key = parse_version(release)
+    return [p for p in getattr(graph, "cluster_patches", None) or []
+            if not p.withdrawn() and p.image_release_key == key]
+
+
 def cluster_sync_message(sync):
     return ("the sync of cluster patch %s has started on this node and has "
             "not ended. `k4all-upgrade resume` goes on with it"
@@ -3022,12 +3035,14 @@ def cluster_line(state, node_release, cluster_release, syncer=None, me=None):
     if not cluster_release and not cluster_sync_open(state):
         return None
     text = cluster_release or "unknown"
+    patched = False
     if sync and sync.get("phase") == CLUSTER_SYNC_DONE \
             and same_target(sync["release"], cluster_release):
         text += " (cluster patch, synced %s)" % str(sync.get("at") or "")[:10]
     elif is_version(cluster_release) and is_version(str(node_release or "")) \
             and parse_version(cluster_release) > parse_version(node_release):
         text += " (cluster patch)"
+        patched = True
     sync = cluster_sync_open(state)
     if sync and sync.get("hold"):
         text += "; cluster patch %s is on hold" % sync["release"]
@@ -3035,7 +3050,9 @@ def cluster_line(state, node_release, cluster_release, syncer=None, me=None):
         text += "; cluster patch %s is being synced" % sync["release"]
     elif sync and sync.get("waiting"):
         text += "; cluster patch %s waits: %s" % (sync["release"], sync["waiting"])
-    elif syncer and me and syncer != me:
+    elif patched and syncer and me and syncer != me:
+        # Only where a cluster patch runs: `status` does not read the graph,
+        # and a cluster that never saw one has nothing to be told.
         text += "; node %s syncs cluster patches" % syncer
     return "Cluster:   %s" % text
 
@@ -5562,8 +5579,15 @@ class Upgrader:
         if why:
             return why
         if mode == "operator":
-            # The k4all-operator checked before it asked.
+            # The k4all-operator checked before it asked, and it chose the
+            # node.
             return None
+        # The timer and `run` ask this before they come here; `resume` by
+        # hand does not, and the sync node may have changed since.
+        syncer, no_syncer = sync_node(nodes)
+        if syncer != me:
+            return ("node %s syncs cluster patches, not this node" % syncer
+                    if syncer else "no node can sync it now (%s)" % no_syncer)
         mine = [n for n in nodes if _name_of(n) == me]
         verdict = drain_readiness(mine[0], host.utcnow(), [patch.version]) \
             if mine else {"state": "missing"}
@@ -5670,6 +5694,32 @@ class Upgrader:
                         ": %s" % reason if reason else ""))
         self._save(state)
 
+    def note_applied(self, state):
+        """True when the sync of ``state`` that started, and is not marked
+        applied, did write its manifest: the cluster runs its release. It is
+        marked applied then, so that nothing drops it as never applied.
+
+        Two ways there: the tool died between the apply and the save, or
+        the apply wrote on the server and failed on the client (a timeout,
+        a lost connection). Then only its components are waited for."""
+        sync = cluster_sync_open(state)
+        if not sync or sync.get("applied") \
+                or sync.get("phase") != CLUSTER_SYNC_SYNC:
+            return False
+        try:
+            cluster, _ = self.cluster_release()
+        except UpgradeError:
+            return False
+        if not is_version(str(cluster or "")) \
+                or not same_target(cluster, sync["release"]):
+            return False
+        sync["applied"] = True
+        save_state(self.host, state)
+        self.host.log("cluster patch %s: the cluster runs it, so its manifest "
+                      "was written before the sync stopped; only its "
+                      "components are waited for" % sync["release"])
+        return True
+
     def try_cluster_sync(self, state, patch, mode, why=None, keep_wait=True):
         """One try at the sync of cluster patch ``patch``, the steps of
         k4all#300: the preconditions, clusterSync in state.json, the fetch
@@ -5682,6 +5732,10 @@ class Upgrader:
         "hold": the sync failed after it started; never a rollback."""
         host = self.host
         kc = self._kubeconfig()
+        started = cluster_sync_open(state)
+        if started and same_target(started["release"], patch.version) \
+                and self.note_applied(state):
+            return self._run_cluster_sync(state, None)
         cluster, unread = self.cluster_release(kc)
         why = why or unread
         if not why and is_version(cluster) \
@@ -5764,6 +5818,7 @@ class Upgrader:
         dropped when its manifest was not written; when it was, the cluster
         is on it and only its components are waited for again."""
         host, sync = self.host, cluster_sync_open(state)
+        self.note_applied(state)
         if sync.get("applied"):
             return self._run_cluster_sync(state, None)
         graph = self.graph_loader()
@@ -5779,7 +5834,14 @@ class Upgrader:
                      % (sync["release"], reason))
             self.drop_cluster_sync(state, "dropped", reason)
             return state, "dropped"
-        return self.try_cluster_sync(state, patch, sync.get("mode") or "run")
+        # `resume` by hand comes here with no caller that chose the patch:
+        # the wait of a cluster whose release the graph does not list.
+        cluster, _ = self.cluster_release()
+        why = None
+        if cluster is not None and not graph_lists(graph, cluster):
+            why = unlisted_cluster_release(cluster)
+        return self.try_cluster_sync(state, patch, sync.get("mode") or "run",
+                                     why=why)
 
     def after_plan(self, state):
         """`run` planned a cluster patch after its hops: the plan is over
@@ -6840,9 +6902,7 @@ def cmd_status(host, cfg, args, upgrader):
     for name in sorted(failed):
         print("Failed:    %s: %s" % (name, failed[name] or "no message"))
     if sync and sync.get("hold"):
-        print("HOLD:      cluster patch %s: %s. Nothing is rolled back; "
-              "`k4all-upgrade resume` tries again"
-              % (sync["release"], sync["hold"].get("reason")))
+        print("HOLD:      %s" % cluster_sync_hold_line(sync))
     for line in readiness_lines(readiness, version) if readiness else []:
         print(line)
     return 0
@@ -6981,6 +7041,30 @@ def latest_line(current, cluster):
     return line
 
 
+def nothing_ahead(upgrader, state, graph, release, cluster):
+    """(line, exit code of `run`) when `plan` and `run` find no hop and no
+    cluster patch to sync. "Already the latest" is said only where it is
+    known: not over a cluster patch sync on HOLD, and not when the graph
+    has a cluster patch of ``release`` and the cluster's release cannot be
+    read."""
+    held = cluster_sync_held(state)
+    if held:
+        return "HOLD: %s" % cluster_sync_hold_line(held), 1
+    mine = cluster_patches_of(graph, release) \
+        if getattr(graph, "published", False) else []
+    if cluster is None and mine:
+        try:
+            admin = upgrader._kubeconfig() == ADMIN_KUBECONFIG
+        except UpgradeError:
+            admin = False
+        if admin:       # a worker cannot read it, and never syncs
+            _, why = upgrader.cluster_release()
+            return ("cannot tell whether cluster patch %s is ahead: %s"
+                    % (max(mine, key=lambda p: p.key).version,
+                       why or "the cluster's release cannot be read")), 3
+    return latest_line(release, cluster), 0
+
+
 def cluster_step_line(step):
     line = "%s -> %s  [cluster patch] manifest sync, no reboot" % (
         step["from"], step["patch"].version)
@@ -6996,7 +7080,9 @@ def cmd_plan(host, cfg, args, upgrader):
     step, cluster = cluster_step(upgrader, graph, current, path, wanted,
                                  follow=bool(wanted) or args.to == "latest")
     if not path and not step:
-        print(latest_line(current, cluster))
+        line, code = nothing_ahead(upgrader, load_state(host), graph, current,
+                                   cluster)
+        print(line if code != 3 else "Not yet:   %s" % line)
         return 0
     cur = current
     for rel in path:
@@ -7008,6 +7094,9 @@ def cmd_plan(host, cfg, args, upgrader):
         print(cluster_step_line(step))
         if step["why"]:
             print("Not yet:   %s" % step["why"])
+    held = cluster_sync_held(load_state(host))
+    if held:
+        print("HOLD:      %s" % cluster_sync_hold_line(held))
     pending = (load_state(host) or {}).get("syncPending")
     if pending:
         print("Not yet:   %s" % sync_pending_message(pending))
@@ -7019,11 +7108,29 @@ def cmd_plan(host, cfg, args, upgrader):
 
 
 def hop_supersedes(host, state, to):
-    """Say that a hop starts although a cluster patch sync is on hold."""
+    """Say that a hop starts although a cluster patch sync is on hold.
+    Returns the entry for the history of the new plan, None when no sync
+    was on hold: new_state drops the sync, and what the cluster ran of it
+    must stay written down."""
     held = cluster_sync_held(state)
-    if held:
-        host.log("the sync of cluster patch %s, on hold, is superseded by the "
-                 "hop to %s, whose sync carries its pins" % (held["release"], to))
+    if not held:
+        return None
+    host.log("the sync of cluster patch %s, on hold, is superseded by the "
+             "hop to %s, whose sync carries its pins" % (held["release"], to))
+    return {"from": held.get("from"), "to": held["release"],
+            "result": "superseded",
+            "reason": "the hop to %s; it was on hold: %s"
+                      % (to, (held.get("hold") or {}).get("reason")),
+            "at": host.now().isoformat(timespec="seconds")}
+
+
+def plan_over_held_sync(host, state, to, plan):
+    """``plan``, a new state made from ``state``, with the history entry of
+    the held cluster patch sync that its hops supersede."""
+    entry = hop_supersedes(host, state, to)
+    if entry:
+        plan["history"].append(entry)
+    return plan
 
 
 def cmd_run(host, cfg, args, upgrader):
@@ -7046,8 +7153,12 @@ def cmd_run(host, cfg, args, upgrader):
         host.log("cluster patch %s: %s" % (step["patch"].version, who))
         step = None
     if not path and not step:
-        host.log(latest_line(current, cluster))
-        return 0
+        line, code = nothing_ahead(upgrader, state, graph, current, cluster)
+        host.log(line)
+        if code == 3:
+            host.log("nothing changed: start it again with `k4all-upgrade "
+                     "run` once the cluster answers")
+        return code
     names = [r.version for r in path]
     if step:
         names.append("%s (cluster patch)" % step["patch"].version)
@@ -7071,8 +7182,9 @@ def cmd_run(host, cfg, args, upgrader):
             return 3
         return 1 if outcome == "hold" else 0
     previous = state
-    hop_supersedes(host, previous, path[-1].version)
-    state = new_state(args.to, "run", path, current, cfg["image"], previous)
+    state = plan_over_held_sync(
+        host, previous, path[-1].version,
+        new_state(args.to, "run", path, current, cfg["image"], previous))
     if step:
         # After the hops: drive gives the sync its try when the plan is over.
         state["clusterSync"] = new_cluster_sync(
@@ -7112,9 +7224,11 @@ def cmd_auto(host, cfg, args, upgrader):
         return 0
     running = cluster_sync_running(state)
     if running:
-        # A sync that started and was interrupted goes on, window or not.
-        # One that `run` or the k4all-operator started is theirs.
-        if running.get("mode") == "auto":
+        # A sync that started and was interrupted goes on, window or not,
+        # also one that `run` started: this pass holds the node's lock, so
+        # no process owns it. One of the k4all-operator is the agent's: it
+        # knows whether the request still stands.
+        if running.get("mode") != "operator":
             upgrader.resume_cluster_sync(state)
         return 0
     if not in_window(host.now(), cfg["window"]):
@@ -7129,8 +7243,9 @@ def cmd_auto(host, cfg, args, upgrader):
         # Hops come first. With none that the timer may run, the cluster
         # patch of the release this node runs: autoAllow patch covers it.
         return auto_cluster_patch(host, upgrader, state, current, graph)
-    hop_supersedes(host, state, path[-1].version)
-    state = new_state(None, "auto", path, current, cfg["image"], state)
+    state = plan_over_held_sync(
+        host, state, path[-1].version,
+        new_state(None, "auto", path, current, cfg["image"], state))
     save_state(host, state)
     upgrader.drive(state, checked=True)
     return 0
@@ -7147,6 +7262,7 @@ def auto_cluster_patch(host, upgrader, state, current, graph):
         admin = False
     if not admin or not getattr(graph, "published", False):
         return 0
+    upgrader.note_applied(state)
     held = cluster_sync_held(state)
     if held and not held.get("applied"):
         listed = find_cluster_patch(graph, held["release"])
@@ -7432,6 +7548,38 @@ def agent_cluster_target(upgrader, graph, current, target):
     return "sync", patch
 
 
+def agent_interrupted_sync(host, upgrader, state, target):
+    """The agent's pass over a cluster patch sync that was interrupted: the
+    outcome of its resume, "hold" for a HOLD.
+
+    It goes on, whatever started it: the timer's, the one of `run`, the
+    k4all-operator's. The cluster may be half way (the new operator runs,
+    the manifest is written or not), and only the end of the sync says
+    whether its components settle. One case is not for the tool to decide:
+    the operator asked, nothing was written in the manifest, and the
+    operator no longer asks (a ClusterUpgrade that was cancelled). That one
+    is a HOLD of the sync: `resume` goes on, `clear-hold --abandon` forgets
+    it."""
+    sync = cluster_sync_running(state)
+    upgrader.note_applied(state)
+    if sync.get("mode") == "operator" and not sync.get("applied") \
+            and not same_target(target, sync["release"]):
+        reason = ("the sync was interrupted before the manifest was written, "
+                  "and the k4all-operator no longer asks for it "
+                  "(`k4all-upgrade clear-hold --abandon` forgets it)")
+        sync["hold"] = {"reason": reason, "phase": CLUSTER_SYNC_SYNC,
+                        "at": host.now().isoformat(timespec="seconds")}
+        upgrader._save(state)       # upgrade-phase: HOLD on the Node
+        host.log("HOLD: cluster patch %s: %s" % (sync["release"], reason))
+        host.log("Nothing is rolled back. To go on with it, run: "
+                 "k4all-upgrade resume")
+        return "hold"
+    host.log("agent: the sync of cluster patch %s was interrupted: it goes on"
+             % sync["release"])
+    _, outcome = upgrader.resume_cluster_sync(state)
+    return outcome
+
+
 def cmd_agent(host, cfg, args, upgrader):
     """One pass of k4all-upgrade-agent.timer.
 
@@ -7479,15 +7627,17 @@ def cmd_agent(host, cfg, args, upgrader):
         # The operator no longer asks for the cluster patch that waited.
         state.pop("clusterSync")
         save_state(host, state)
+    interrupted = None if _active(state) else cluster_sync_running(state)
+    if interrupted:
+        # This pass holds the node's lock: no process owns a sync that is
+        # at SYNC. It was interrupted (a terminal that went away, a reboot,
+        # a kill), and nothing else goes on with it: no hop starts on this
+        # node and the Node says SYNC until it ends.
+        return 1 if agent_interrupted_sync(host, upgrader, state, raw) \
+            == "hold" else 0
     if raw is not None and str(raw).strip() and _agent_may_start(state):
         try:
             target = parse_target(raw)
-            running = cluster_sync_running(state)
-            if running and running.get("mode") == "operator" \
-                    and same_target(target, running["release"]):
-                # its sync was interrupted: it goes on
-                _, outcome = upgrader.resume_cluster_sync(state)
-                return 1 if outcome == "hold" else 0
             current = current_version(host, timeout=BOOTC_STATUS_QUICK)
             answer, value = "hop", None
             graph = None
@@ -7546,8 +7696,9 @@ def cmd_agent(host, cfg, args, upgrader):
 
 
 def _agent_start_hop(host, cfg, upgrader, old, current, rel):
-    hop_supersedes(host, old, rel.version)
-    state = new_state(rel.version, "operator", [rel], current, cfg["image"], old)
+    state = plan_over_held_sync(
+        host, old, rel.version,
+        new_state(rel.version, "operator", [rel], current, cfg["image"], old))
     host.log("agent: the k4all-operator asks for %s -> %s" % (current, rel.version))
     save_state(host, state)
     upgrader.drive(state)

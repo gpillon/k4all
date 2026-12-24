@@ -355,7 +355,10 @@ v2.8.0 -> v2.8.1  [cluster patch] manifest sync, no reboot
 On another control plane the line ends with `: node <name> syncs it`. A
 worker cannot read the cluster's release and shows its own hops only. When
 nothing is ahead, `plan` says `v2.8.0 is already the latest reachable
-release; the cluster runs v2.8.1`.
+release; the cluster runs v2.8.1`. When the graph has a cluster patch and
+the cluster's release cannot be read (the API does not answer), neither
+command says that: `plan` shows `Not yet:   cannot tell whether cluster
+patch v2.8.1 is ahead: ...`, and `run` ends with exit code 3.
 
 `run` with no `--to` runs the hops to the newest release, then syncs that
 release's newest cluster patch. `run --to v2.8.1` runs the hops to v2.8.0,
@@ -410,13 +413,29 @@ sudo k4all-upgrade clear-hold --abandon   # or forget the sync
 
 `resume` reads the upgrade graph first. When the manifest was already
 written, the cluster is on the cluster patch, and `resume` only waits for
-its components again. When it was not, and the cluster patch is blocked now,
-`resume` drops it and applies nothing.
+its components again. The tool reads the cluster's release to know that: a
+sync that stopped right after it wrote the manifest is not taken for one
+that never did. When the manifest was not written, and the cluster patch is
+blocked now, `resume` drops it and applies nothing.
+
+While a sync is on HOLD, `k4all-upgrade run` with nothing else ahead names
+the HOLD and ends with exit code 1, and `plan` shows it. Neither says "the
+latest reachable release" over a sync that failed.
+
+A sync that was interrupted goes on by itself, whoever started it: the
+session of `run --yes` dropped, the node rebooted, the tool was killed. The
+agent finds it within a minute (it holds the node's lock, so nothing else
+is working on that sync) and goes on with it; in `mode: auto` the timer
+does too. One case waits for you, as a HOLD: the k4all-operator asked for
+the sync, nothing was written in the manifest yet, and the operator no
+longer asks (a ClusterUpgrade that was cancelled). `resume` goes on with
+it, `clear-hold --abandon` forgets it.
 
 A HOLD of a sync does not need you on every cluster. A newer cluster patch
 of the same image release takes over by itself, and so does a hop to a
-newer node release. The timer also drops a held sync whose cluster patch was
-blocked before its manifest was written.
+newer node release: the node's history keeps the sync as `superseded`. The
+timer also drops a held sync whose cluster patch was blocked before its
+manifest was written.
 
 A hop that pauses the k4all-operator on another node while the sync waits
 for the components is not a failure. The sync goes on waiting, and that

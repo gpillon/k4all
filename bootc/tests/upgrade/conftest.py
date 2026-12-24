@@ -238,6 +238,7 @@ class FakeHost(ku.Host):
         # no such resource type (an operator before the node network)
         self.network_bridges = []
         self.cluster_networks = []
+        self.network_read_fails = False     # the API cannot list them now
         self.urls = {}              # url -> bytes that fetch answers
         self.write("/etc/node-type", role + "\n")
         self.write(ku.VERSION_FILE, version + "\n")
@@ -649,6 +650,10 @@ class FakeHost(ku.Host):
                     return Proc(returncode=1, stderr='%s.k4all.magesgate.com '
                                 'is forbidden: User "system:node:%s" cannot '
                                 'list resource' % (resource, self.node_name()))
+                if self.network_read_fails:
+                    return Proc(returncode=1, stderr="Error from server "
+                                "(ServiceUnavailable): the server is currently "
+                                "unable to handle the request")
                 if items is None:
                     return Proc(returncode=1, stderr="error: the server doesn't "
                                 'have a resource type "%s"' % resource)

@@ -1076,6 +1076,209 @@ def test_a_hop_starts_although_a_cluster_sync_holds(cluster):
                         "superseded by the hop to v2.8.3")
 
 
+# --- a sync that was interrupted, or applied and not written down ----------------------
+def interrupted(host, mode="run", applied=False, **sync):
+    """What a sync leaves when its process dies at SYNC: the session of
+    `run` dropped, the node rebooted, the tool was killed."""
+    host.write(ku.state_path(), json.dumps({
+        "phase": "DONE", "current": R, "hop": None, "pending": [], "history": [],
+        "clusterSync": dict({
+            "release": C, "imageRelease": R, "from": R, "mode": mode,
+            "phase": "SYNC", "applied": applied, "waiting": None, "hold": None,
+            "at": "2026-11-21T02:00:00"}, **sync)}))
+    return host
+
+
+def write_manifest_unseen(host):
+    """The manifest of the cluster patch reached the cluster and the node
+    never wrote that down: the tool died between the apply and the save, or
+    the apply timed out on the client."""
+    host.release_manifest = patch_manifest(C)
+    host._refresh_status()
+
+
+@pytest.mark.parametrize("mode", ["auto", "run"])
+def test_the_timer_goes_on_with_an_interrupted_sync(cluster, mode):
+    """Also one that `run` started, and outside the window: this pass holds
+    the node's lock, so no process owns that sync."""
+    host = interrupted(cluster(), mode)
+    host.clock = TUESDAY
+    assert run_cli(host, "auto") == 0
+    assert cluster_release(host) == C and sync_of(host)["phase"] == "DONE"
+    assert [h["result"] for h in state(host)["history"]] == ["synced"]
+    assert PHASE not in host.annotations
+
+
+def test_the_timer_leaves_an_interrupted_sync_of_the_operator_to_the_agent(cluster):
+    """The agent knows whether the request still stands."""
+    host = interrupted(cluster(), "operator")
+    assert run_cli(host, "auto") == 0
+    assert nothing_changed(host) and sync_of(host)["phase"] == "SYNC"
+
+
+def test_a_sync_that_was_applied_is_not_written_down_as_never_applied(cluster):
+    """`resume` finds the cluster on the cluster patch: only its components
+    are waited for, and the history says synced, not superseded."""
+    host = interrupted(cluster(mode="manual"))
+    write_manifest_unseen(host)
+    assert run_cli(host, "resume") == 0
+    assert not host.applied_manifests, "nothing is applied again"
+    assert sync_of(host)["phase"] == "DONE" and sync_of(host)["applied"] is True
+    assert [h["result"] for h in state(host)["history"]] == ["synced"]
+    assert logged(host, "cluster patch v2.8.1: the cluster runs it, so its "
+                        "manifest was written before the sync stopped")
+    assert not logged(host, "is not synced")
+
+
+def test_its_components_are_still_waited_for(cluster):
+    """What the record is for: a component that failed is reported."""
+    host = interrupted(cluster(mode="manual"))
+    host.component_status = {"traefik": {"state": "Failed",
+                                         "message": "helm upgrade failed"}}
+    write_manifest_unseen(host)
+    assert run_cli(host, "resume") == 1
+    on_hold = sync_of(host)
+    assert on_hold["applied"] is True
+    assert on_hold["hold"]["reason"] == "components failed after the sync: traefik"
+
+
+@pytest.mark.parametrize("command", ["auto", "resume"])
+def test_a_held_sync_that_was_applied_is_not_dropped_when_it_is_blocked(
+        cluster, command):
+    """A cluster patch is blocked because it is bad: the moment when the
+    record that the cluster runs it matters most."""
+    host = cluster()
+    for was_marked in (True, False):
+        interrupted(host, "auto", applied=was_marked, hold={
+            "reason": "kubectl apply timed out", "phase": "SYNC",
+            "at": "2026-11-21T02:10:00"})
+        write_manifest_unseen(host)
+        publish_graph(host, GRAPH, [patch(host, blocked=True)])
+        assert run_cli(host, command) == 0
+        results = [h["result"] for h in state(host)["history"]]
+        assert "dropped" not in results and "superseded" not in results
+        kept = sync_of(host)
+        assert kept["release"] == C and kept["applied"] is True
+        # the timer leaves a HOLD on hold; `resume` waits for the components
+        assert (kept["phase"], bool(kept["hold"])) == (
+            ("SYNC", True) if command == "auto" else ("DONE", False))
+
+
+def test_run_names_a_held_sync_and_exits_1(cluster):
+    """`k4all-upgrade run --yes && next-step` must not go on over a failed
+    sync: the cluster runs the cluster patch, and its components failed."""
+    host = cluster(mode="manual")
+    host.component_status = {"traefik": {"state": "Failed",
+                                         "message": "helm upgrade failed"}}
+    assert run_cli(host, "run", "--yes") == 1
+    assert cluster_release(host) == C and sync_of(host)["hold"]
+    lines = len(host.logs)
+    assert run_cli(host, "run", "--yes") == 1
+    assert host.logs[lines:] == [
+        "HOLD: cluster patch v2.8.1: components failed after the sync: "
+        "traefik. Nothing is rolled back; `k4all-upgrade resume` tries again"]
+    assert not any("already the latest" in line for line in host.logs)
+    rc, text = printed(host, "plan")
+    assert rc == 0 and text == (
+        "HOLD: cluster patch v2.8.1: components failed after the sync: "
+        "traefik. Nothing is rolled back; `k4all-upgrade resume` tries again\n")
+
+
+def test_plan_names_a_held_sync_next_to_what_is_ahead(cluster):
+    host = cluster()
+    held(host, before_step_2=True)
+    rc, text = printed(host, "plan")
+    assert rc == 0
+    assert text.startswith("v2.8.0 -> v2.8.1  [cluster patch] manifest sync, "
+                           "no reboot\n")
+    assert "HOLD:      cluster patch v2.8.1: " in text
+
+
+def test_run_does_not_say_latest_when_the_cluster_cannot_be_read(cluster):
+    """A cluster patch may be ahead and nothing would say so."""
+    host = cluster(mode="manual")
+    host.release_manifest = None        # as when the API does not give it
+    lines = len(host.logs)
+    assert run_cli(host, "run", "--yes") == 3
+    said = host.logs[lines:]
+    assert said[0].startswith("cannot tell whether cluster patch v2.8.1 is "
+                              "ahead: ")
+    assert said[1] == ("nothing changed: start it again with `k4all-upgrade "
+                       "run` once the cluster answers")
+    assert not any("already the latest" in line for line in said)
+    assert not host.applied_manifests and not host.rm_patches
+    rc, text = printed(host, "plan")
+    assert rc == 0 and text.startswith("Not yet:   cannot tell whether cluster "
+                                       "patch v2.8.1 is ahead: ")
+
+
+def test_run_says_latest_where_no_cluster_patch_can_be_ahead(cluster):
+    """A graph with no cluster patch of this release: as before."""
+    host = cluster(mode="manual", patches=())
+    host.release_manifest = None
+    assert run_cli(host, "run", "--yes") == 0
+    assert logged(host, "v2.8.0 is already the latest reachable release")
+
+
+def test_resume_by_hand_asks_who_the_sync_node_is(cluster):
+    """The sync node may have changed since the sync was written down."""
+    host = cluster(role="control", mode="manual")
+    host.extra_nodes = [other("kube-bootstrap-0", node_type="bootstrap")]
+    interrupted(host, phase="PREFLIGHT", waiting="node worker-2 reports v2.7.8")
+    assert run_cli(host, "resume") == 0
+    assert nothing_changed(host)
+    assert sync_of(host)["waiting"] == ("node kube-bootstrap-0 syncs cluster "
+                                        "patches, not this node")
+
+
+def test_resume_by_hand_waits_for_a_cluster_release_the_graph_lists(cluster):
+    host = cluster(mode="manual", runs="v2.8.0-lab")
+    interrupted(host, phase="PREFLIGHT", waiting="node worker-2 reports v2.7.8")
+    assert run_cli(host, "resume") == 0
+    assert not host.applied_manifests and not host.rm_patches
+    assert sync_of(host)["waiting"] == ku.unlisted_cluster_release("v2.8.0-lab")
+
+
+def test_a_hop_that_supersedes_a_held_sync_is_in_the_history(cluster):
+    """Also when that sync was applied: the cluster ran it, and the node's
+    history says so."""
+    host = cluster()
+    on_hold = held(host)
+    assert on_hold["applied"] is True
+    publish_graph(host, GRAPH + [NODE_PATCH], [patch(host)])
+    assert run_cli(host, "auto") == 0
+    st = state(host)
+    assert st["hop"]["to"] == "v2.8.3" and "clusterSync" not in st
+    entry, = st["history"]
+    assert (entry["to"], entry["result"]) == (C, "superseded")
+    assert entry["reason"].startswith("the hop to v2.8.3; it was on hold: "
+                                      "components still reconciling")
+
+
+def test_a_read_error_of_the_node_network_is_a_wait(cluster):
+    """Not "none in work": only a resource type that does not exist is."""
+    host = cluster()
+    host.network_read_fails = True
+    assert waits(host).startswith("cannot read the ")
+    host.network_read_fails = False
+    assert run_cli(host, "auto") == 0
+    assert cluster_release(host) == C
+
+
+def test_status_is_quiet_on_a_control_plane_that_is_not_the_sync_node(cluster):
+    """Until a cluster patch runs: `status` does not read the graph."""
+    host = cluster(role="control", patches=())
+    host.extra_nodes = [other("kube-bootstrap-0", node_type="bootstrap")]
+    rc, text = printed(host, "status")
+    assert rc == 0 and "Cluster:   v2.8.0\n" in text
+    assert "syncs cluster patches" not in text
+    host.release_manifest = patch_manifest(C)
+    host._refresh_status()
+    rc, text = printed(host, "status")
+    assert "Cluster:   v2.8.1 (cluster patch); node kube-bootstrap-0 syncs " \
+        "cluster patches\n" in text
+
+
 def test_no_hop_starts_while_a_cluster_sync_runs(cluster):
     """One that started and has not ended: with the refusal of a sync that
     is owed."""
