@@ -27,7 +27,8 @@ VM = POD + "-1f0c5"
 # The last one stays. $C/objects has what was created and not deleted. A VM with
 # golden disks stays in the phase of $C/golden-phase, when there is one. What
 # matches $C/stays is still there after a delete, Terminating, and goes with the
-# one after $C/rounds more.
+# one after $C/rounds more. $C/delete-answers: one line for each delete, "down"
+# when the API does not answer it.
 KUBECTL = r"""#!/bin/bash
 # With --request-timeout the real one forgets that it runs in a pod.
 [[ "$*" != *--request-timeout* ]] || { echo "localhost:8080 was refused" >&2; exit 1; }
@@ -85,6 +86,8 @@ case "$1 $2" in
     esac ;;
 "delete vm,pvc")
     [ ! -e "$C/no-delete" ] || { echo "etcdserver: request timed out" >&2; exit 1; }
+    ANSWER=$(head -1 "$C/delete-answers" 2>/dev/null); sed -i 1d "$C/delete-answers" 2>/dev/null
+    [ "$ANSWER" != down ] || { echo "etcdserver: request timed out" >&2; exit 1; }
     ROUNDS=$(cat "$C/rounds" 2>/dev/null)
     [ ! -e "$C/rounds" ] || echo $((ROUNDS - 1)) >"$C/rounds"
     [ "${ROUNDS:-0}" -gt 0 ] && STAYS=$(cat "$C/stays") || STAYS='^$'
@@ -302,6 +305,17 @@ def test_the_second_vm_waits_until_the_first_and_its_disks_are_gone(cluster, sta
             if call.startswith(("create", "delete"))]
     assert acts == ["create", *5 * ["delete"], "create", "delete"]
     assert "FAIL" not in out and note(vms(cluster)[1]) == "golden-no-copy"
+
+
+def test_an_api_that_does_not_answer_does_not_show_that_the_first_vm_is_gone(cluster):
+    (cluster / "golden").write_text(NEW + " true\n")
+    (cluster / "refuse-golden").touch()
+    (cluster / "delete-answers").write_text("ok\ndown\ndown\nok\n")
+    out, _ = (proc := launch(cluster, "Running", "Succeeded")).communicate(timeout=HANG)
+    assert proc.returncode == 0, out
+    acts = [call.split()[0] for call in (cluster / "calls").read_text().splitlines()
+            if call.startswith(("create", "delete"))]
+    assert acts == ["create", *4 * ["delete"], "create", "delete"]
 
 
 def test_the_job_goes_on_when_the_first_vm_is_gone_late(cluster):

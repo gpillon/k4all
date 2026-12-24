@@ -291,9 +291,11 @@ kubevirt/build-golden.sh v2.7.7/lab-3node/ceph-vm v2.7.2/lab-3node/ceph-vm
   one `FAIL` line with the names of what is still there. The launcher waits on, and
   no other job starts: it holds the lab's only place. Look at those objects
   (`kubectl -n k4all-lab describe`) and repair what holds them. When they are gone,
-  the job goes on by itself. Or cancel the job. Nothing else ends the wait before
-  10 hours (`RUN_TIMEOUT` in `launcher.sh`; the pod has no limit of its own). After
-  that the launcher fails, and ARC may start it again.
+  the job goes on by itself. Or cancel the job: ARC then removes the launcher, but
+  not while another job waits for the lab. In that case [pause the
+  lab](#keep-it-going) too. Nothing else ends the wait before 10 hours
+  (`RUN_TIMEOUT` in `launcher.sh`; the pod has no limit of its own). After that the
+  launcher fails, and ARC may start it again.
 - A VM with golden disks in the phase `Unknown` (`kubectl -n k4all-lab get vmi`) may
   hold a job, so nothing replaces it. It holds the lab until KubeVirt knows its
   phase again, for 10 hours at most. Look at the node and at the `virt-handler` pod
