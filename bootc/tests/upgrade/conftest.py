@@ -281,9 +281,12 @@ class FakeHost(ku.Host):
     def log(self, message):
         self.logs.append(message)
 
-    def fetch(self, url, timeout=20):
+    def fetch(self, url, timeout=20, limit=None):
         if url in self.urls:
-            return self.urls[url]
+            data = self.urls[url]
+            if limit is not None and len(data) > limit:
+                raise ValueError("it is larger than %d bytes" % limit)
+            return data
         raise OSError("offline")
 
     # --- the node simulated -------------------------------------------

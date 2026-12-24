@@ -658,10 +658,13 @@ Cluster:   v2.8.0; cluster patch v2.8.1 waits: node worker-2 reports v2.7.8, eve
 - **Every node runs the image release** and is Ready. One node that is
   behind, off, or has not reported yet holds cluster patches for the whole
   cluster.
-- **Nothing else large is in work.** No node is in an upgrade hop (also
-  while it only downloads its image), none is taking new node settings, no
-  bridge or network of the Network page is being rolled out or waits to be
-  confirmed, and no change of the CNI is in work.
+- **Nothing else large is in work.** No node is in an upgrade hop that has
+  started (also while it only downloads its image) or that is on HOLD, none
+  is asked for a hop by the k4all-operator, none is taking new node
+  settings, no bridge or network of the Network page is being rolled out or
+  waits to be confirmed, and no change of the CNI is in work. A hop that
+  only waits before its start (`upgrade-phase: PREFLIGHT`) holds nothing:
+  it has changed nothing, and it may itself wait for the sync node.
 - **The cluster is healthy enough.** The API server answers, and the
   k4all-operator's readiness check has nothing that blocks (Ceph not
   healthy, say).
@@ -670,12 +673,27 @@ Cluster:   v2.8.0; cluster patch v2.8.1 waits: node worker-2 reports v2.7.8, eve
   (ReleaseManifest `Ready` False, reason `ComponentsHeld`). A sync would
   never end then. The wait shows the operator's own message.
 - **No sync is owed and no plan is open** on the sync node (see HOLD below).
-- **The manifest can be fetched** and passes its checks.
+- **The manifest can be fetched** and passes its checks. A redirect that
+  leaves https is not followed, and a file larger than 4 MiB is not read.
 - **The upgrade graph lists the cluster's release.** A cluster that runs a
   release the graph does not know is left alone.
 
+A bridge or network that was rolled out past a node (the node is not
+Ready, or does not report its network) waits for that node, and no timer
+ends that wait. The message names the object and the node, and the two ways
+out: bring the node back, or remove the Node object of a node that is gone
+for good.
+
+When the timer's sync waits, `status` also says when the reason was seen
+and what looks again, because the timer looks only inside its window:
+
+```text
+Waiting:   cluster patch v2.8.1, seen 2027-01-16 02:00; the timer tries again inside the window, or now: `k4all-upgrade resume`
+```
+
 An upgrade hop waits in the same way, in its PREFLIGHT, while a change of
-the CNI or a rollout of the node network is in work. A hop that syncs the
+the CNI or a rollout of the node network is in work. A rollout that passed
+by the very node of the hop does not hold that hop. A hop that syncs the
 ReleaseManifest also waits there while the k4all-operator holds the
 components: before the reboot, where nothing has started, and not after
 it, where the sync would wait 45 minutes and end in a HOLD.
@@ -720,7 +738,11 @@ manifest was written.
 
 A hop that pauses the k4all-operator on another node while the sync waits
 for the components is not a failure. The sync goes on waiting, and that
-time does not count toward `componentsTimeoutMinutes`.
+time does not count toward `componentsTimeoutMinutes`. This wait ends only
+when that hop does. The Node of the sync node says so in `upgrade-message`,
+and `status` shows it: `cluster patch v2.8.1 is being synced, and waits:
+the hop of node worker-2 pauses the k4all-operator, ...`. When that hop is
+on HOLD, fix it there.
 
 No sync moves the cluster's release back. `k4all-upgrade sync-manifest`, and
 the sync of a hop back into the image release after a `bootc rollback` by

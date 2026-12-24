@@ -36,6 +36,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 
 TOOL_VERSION = "1"
@@ -109,6 +111,13 @@ LD_SO_X86_64 = "/lib64/ld-linux-x86-64.so.2"
 X86_64_LEVEL_CACHE = "/run/k4all/x86-64-level"
 PHASE_HOLD = "HOLD"
 PHASE_ABANDONED = "ABANDONED"
+# What another Node may show in upgrade-phase without holding a cluster patch
+# sync: a hop that was given up, and a hop that has not started. A hop that
+# waits in PREFLIGHT changed nothing, and it may wait for a hop of the sync
+# node, which the sync node may never take by itself: the two would wait for
+# each other for ever. The same rule as k4all-cni-switch and the operator's.
+# A hop on hold shows HOLD, also a hold of PREFLIGHT, and holds.
+PHASES_NOT_STARTED = (PHASE_ABANDONED, "PREFLIGHT", "IDLE")
 # upgrade-reason next to HOLD; without it the operator sees a HostHold.
 REASON_TARGET_REJECTED = "TargetRejected"
 REASON_ROLLBACK_REBOOTED = "RollbackRebooted"
@@ -1079,6 +1088,22 @@ def _as_text(data):
     return data
 
 
+class HttpsStays(urllib.request.HTTPRedirectHandler):
+    """Redirects as urllib follows them, but never from https to another
+    scheme. urllib would follow one to http or ftp, and the scheme of a
+    cluster patch's manifest was checked on its first URL only. The sha256
+    still binds the bytes; this keeps the request itself on TLS."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        was = urllib.parse.urlsplit(req.full_url).scheme.lower()
+        now = urllib.parse.urlsplit(newurl).scheme.lower()
+        if was == "https" and now != "https":
+            raise urllib.error.HTTPError(
+                req.full_url, code, "a redirect from https to %s is not "
+                "followed" % (now or "no scheme"), headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 class Host:
     """Everything that touches the machine goes through this class, so the
     tests can replace it."""
@@ -1197,9 +1222,19 @@ class Host:
         machine = platform.machine()
         return {"x86_64": "amd64", "aarch64": "arm64"}.get(machine, machine)
 
-    def fetch(self, url, timeout=20):
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
-            return resp.read()
+    def fetch(self, url, timeout=20, limit=None):
+        """The bytes at ``url``. With ``limit``, the fetch of a cluster
+        patch's manifest: never more than ``limit`` bytes are read, and a
+        redirect never leaves https (see HttpsStays)."""
+        if limit is None:
+            with urllib.request.urlopen(url, timeout=timeout) as resp:
+                return resp.read()
+        opener = urllib.request.build_opener(HttpsStays())
+        with opener.open(url, timeout=timeout) as resp:
+            data = resp.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError("it is larger than %d bytes" % limit)
+        return data
 
     def dns_query(self, server, name, qtype, timeout=None):
         """(rcode, addresses) of one DNS query of ``name`` (type A or AAAA)
@@ -2632,6 +2667,10 @@ def node_report(state, role=None, release=None, problem=None, target=None,
             "cluster patch %s: %s" % (sync["release"], sync["hold"].get("reason")))
     elif sync and sync.get("phase") == CLUSTER_SYNC_SYNC:
         want[ANNOTATION_PHASE] = CLUSTER_SYNC_SYNC
+        if sync.get("waiting"):     # the hop of another node pauses it
+            want[ANNOTATION_MESSAGE] = short_message(
+                "waiting: cluster patch %s waits: %s"
+                % (sync["release"], sync["waiting"]))
     elif state.get("abandoned"):
         want[ANNOTATION_PHASE] = PHASE_ABANDONED
         want[ANNOTATION_MESSAGE] = abandoned_message(state["abandoned"])
@@ -2773,6 +2812,9 @@ CLUSTER_SYNC_DONE = "DONE"
 # the node reads its own release from those, and that stays the image release.
 CLUSTER_PATCH_MANIFEST = STATE_DIR + "/cluster-patch/k4all-release.yaml"
 CLUSTER_PATCH_FETCH_TIMEOUT = 60
+# A release manifest is some ten kB. More than this is not one, and is not
+# read into memory.
+CLUSTER_PATCH_MAX_BYTES = 4 * 1024 * 1024
 # The node network objects of the k4all-operator, which a hop and a sync
 # wait for while they change nodes.
 NETWORK_KINDS = (("NetworkBridge", "networkbridges.k4all.magesgate.com"),
@@ -2950,7 +2992,7 @@ def upgrade_in_work(nodes, me=None, own_target=None):
                            and same_target(target, own_target)):
             return "node %s is asked for %s" % (name, target)
         phase = ann.get(ANNOTATION_PHASE)
-        if phase and phase != PHASE_ABANDONED and name != me:
+        if phase and phase not in PHASES_NOT_STARTED and name != me:
             return "node %s is in an upgrade (phase %s)" % (name, phase)
         wanted = ann.get(ANNOTATION_NS_TARGET)
         if ANNOTATION_NS_STEP in ann or (
@@ -2959,17 +3001,28 @@ def upgrade_in_work(nodes, me=None, own_target=None):
     return None
 
 
-def network_holds(kind, obj):
+# The reasons of a node that a network rollout passed by (the operator's
+# NetworkReasonNotReady and NetworkReasonUnreported).
+NETWORK_PASSED_BY = ("NotReady", "Unreported")
+
+
+def network_holds(kind, obj, hop_node=None):
     """Why a NetworkBridge or a ClusterNetwork holds a hop and a cluster
     patch sync, None when it does not. Read from its status: ``phase``,
-    ``confirmation.state``, and of each entry of ``nodes`` its ``phase`` and
-    ``reason``.
+    ``confirmation.state``, and of each entry of ``nodes`` its ``name``,
+    ``phase`` and ``reason``.
 
     It holds while it is Applying, while its confirmation is Waiting or
     Reverting, and while it is Pending with a node that already has the
     change (an entry that is Ready). It does not hold while it is Pending
     and every node that waits has the reason NodesBusy: that object waits
-    for the upgrade itself, and the two would wait for each other."""
+    for the upgrade itself, and the two would wait for each other.
+
+    A rollout passes by a node that is not Ready or does not report its
+    network (NETWORK_PASSED_BY) and waits for it. No timer ends that: the
+    message names the node and the two ways out. ``hop_node``, the node a
+    hop works on, never counts as passed by for that hop: a node cannot
+    hold its own hop."""
     status = (obj or {}).get("status") or {}
     what = "%s %s" % (kind, _name_of(obj))
     phase = status.get("phase")
@@ -2988,10 +3041,21 @@ def network_holds(kind, obj):
         return None
     changed = sorted(str(n.get("name")) for n in entries
                      if n.get("phase") == "Ready")
-    if changed:
-        return "%s is being rolled out (it is on %s, not yet on every node)" % (
-            what, ", ".join(changed))
-    return None
+    if not changed:
+        return None
+    passed = sorted(str(n.get("name")) for n in waiting
+                    if n.get("reason") in NETWORK_PASSED_BY)
+    if hop_node and passed == [str(hop_node)] and len(waiting) == 1:
+        return None         # the rollout waits for this node alone
+    passed = [name for name in passed if name != str(hop_node or "")]
+    if passed:
+        return ("%s is on %s and passed by node %s, which is not Ready or "
+                "does not report its network. Bring %s back, or remove the "
+                "Node object of a node that is gone for good"
+                % (what, ", ".join(changed), ", ".join(passed),
+                   "it" if len(passed) == 1 else "them"))
+    return "%s is being rolled out (it is on %s, not yet on every node)" % (
+        what, ", ".join(changed))
 
 
 def cluster_sync_of(state):
@@ -3121,6 +3185,8 @@ def cluster_line(state, node_release, cluster_release, syncer=None, me=None):
         text += "; cluster patch %s is on hold" % sync["release"]
     elif sync and sync.get("phase") == CLUSTER_SYNC_SYNC:
         text += "; cluster patch %s is being synced" % sync["release"]
+        if sync.get("waiting"):
+            text += ", and waits: %s" % sync["waiting"]
     elif sync and sync.get("waiting"):
         text += "; cluster patch %s waits: %s" % (sync["release"], sync["waiting"])
     elif patched and syncer and me and syncer != me:
@@ -4174,7 +4240,8 @@ class Upgrader:
         # One large change of the cluster at a time (k4all#300): a CNI
         # switch, or a change of the node network that is in work, goes
         # first. Not a HOLD: it ends by itself.
-        other = self._other_change_in_work(kc, nodes)
+        other = self._other_change_in_work(kc, nodes,
+                                           hop_node=self._node_name())
         if other:
             raise NotYet(other)
         # Before the reboot, not 45 minutes after it: the sync of this hop
@@ -5611,10 +5678,11 @@ class Upgrader:
             return None, "cannot list the nodes"
         return sync_node(nodes)
 
-    def _network_in_work(self, kc):
+    def _network_in_work(self, kc, hop_node=None):
         """(why, None): the node network object that holds a hop and a sync
         now, None when none does; (None, error) when they cannot be read.
-        A cluster whose operator has no node network has none."""
+        A cluster whose operator has no node network has none.
+        ``hop_node``: the node whose hop asks, see network_holds."""
         for kind, resource in NETWORK_KINDS:
             got = kubectl(self.host, kc, ["get", resource, "-o", "json",
                                           KUBECTL_TIMEOUT], check=False)
@@ -5629,15 +5697,16 @@ class Upgrader:
             except ValueError as exc:
                 return None, "cannot read the %ss: %s" % (kind, exc)
             for obj in sorted(items, key=_name_of):
-                why = network_holds(kind, obj)
+                why = network_holds(kind, obj, hop_node)
                 if why:
                     return why, None
         return None, None
 
-    def _other_change_in_work(self, kc, nodes):
+    def _other_change_in_work(self, kc, nodes, hop_node=None):
         """Why a hop or a cluster patch sync waits for another large change
         of the cluster: a CNI switch, or a change of the node network.
-        None when neither is in work.
+        None when neither is in work. ``hop_node``: this node, when a hop
+        of it asks.
 
         ``nodes``: the Nodes this node listed. A kubelet.conf reads its own
         Node only, where the operator writes the CNI switch too (it marks
@@ -5648,7 +5717,7 @@ class Upgrader:
         why = cni_switch_in_work(nodes)
         if why or kc != ADMIN_KUBECONFIG:
             return why
-        why, error = self._network_in_work(kc)
+        why, error = self._network_in_work(kc, hop_node)
         return why or error
 
     def _components_held(self, kc):
@@ -5744,7 +5813,8 @@ class Upgrader:
         if problem:
             raise NotYet("%s is not fetched: %s" % (what, problem))
         try:
-            data = host.fetch(patch.manifest, CLUSTER_PATCH_FETCH_TIMEOUT)
+            data = host.fetch(patch.manifest, CLUSTER_PATCH_FETCH_TIMEOUT,
+                              limit=CLUSTER_PATCH_MAX_BYTES)
         except Exception as exc:  # pylint: disable=broad-except
             raise NotYet("cannot fetch %s (%s): %s"
                          % (what, patch.manifest, exc)) from None
@@ -5755,7 +5825,6 @@ class Upgrader:
                                               patch.manifest_sha256))
         try:
             text = data.decode("utf-8")
-            host.write(CLUSTER_PATCH_MANIFEST, text, mode=0o600)
             doc = load_yaml_text(host, text)
         except Exception as exc:  # pylint: disable=broad-except
             raise NotYet("cannot read %s: %s" % (what, exc)) from None
@@ -5763,6 +5832,9 @@ class Upgrader:
                                                  self._kube_vip_version()[0])
         if problem:
             raise NotYet("%s %s: not applied" % (what, problem))
+        # Kept only once every check passed: a file that fails one never
+        # lies in the state directory under the name of a good one.
+        host.write(CLUSTER_PATCH_MANIFEST, text, mode=0o600)
         return doc
 
     def _cluster_sync_waiting(self, state, patch, mode, why, cluster):
@@ -5924,13 +5996,14 @@ class Upgrader:
         except UpgradeError as exc:
             sync["hold"] = {"reason": str(exc), "phase": CLUSTER_SYNC_SYNC,
                             "at": host.now().isoformat(timespec="seconds")}
+            sync["waiting"] = None
             self._save(state)
             host.log("HOLD: cluster patch %s: %s" % (sync["release"], exc))
             host.log("Nothing is rolled back. Fix the cause, then run: "
                      "k4all-upgrade resume")
             return state, "hold"
         now = host.now().isoformat(timespec="seconds")
-        sync.update({"phase": CLUSTER_SYNC_DONE, "at": now})
+        sync.update({"phase": CLUSTER_SYNC_DONE, "waiting": None, "at": now})
         sync.pop("failedComponents", None)
         entry = {"from": sync.get("from"), "to": sync["release"],
                  "result": "synced", "at": now}
@@ -6254,7 +6327,7 @@ class Upgrader:
         # For a hop the waits are as they were.
         waits = {"pause_waits": True} if patch else {}
         if want:
-            self._wait_operator(kc, want, **waits)
+            self._wait_operator(kc, want, state=state, **waits)
             self._replaced_generation = generation_of(self._release_manifest(kc))
         host.log("ReleaseManifest sync 2/2: components")
         self._apply(kc, merged)
@@ -6313,18 +6386,28 @@ class Upgrader:
         return self.host.now() + datetime.timedelta(
             minutes=int(self.cfg["componentsTimeoutMinutes"]))
 
-    def _operator_paused(self, told):
+    def _operator_paused(self, told, state=None):
         """The Node whose hop pauses the k4all-operator now, logged when it
         changes (``told``: the one last logged). A pause is a wait for a
-        cluster patch sync: its time does not count toward a timeout."""
+        cluster patch sync: its time does not count toward a timeout.
+
+        That wait has no end of its own, and a hop on hold after its reboot
+        pauses for days: with the sync's ``state`` it is also said on the
+        Node and in `status`, and taken back when the pause ends."""
         paused = self._paused_by()
         if paused and paused != told:
             self.host.log("the hop of node %s pauses the k4all-operator: the "
                           "sync waits for it, and this time does not count"
                           % paused)
+        sync = cluster_sync_open(state)
+        if paused != told and sync and sync.get("phase") == CLUSTER_SYNC_SYNC:
+            sync["waiting"] = paused and (
+                "the hop of node %s pauses the k4all-operator, and the sync "
+                "goes on when that hop ends" % paused)
+            self._save(state)
         return paused
 
-    def _wait_operator(self, kc, want, pause_waits=False):
+    def _wait_operator(self, kc, want, pause_waits=False, state=None):
         host, deadline = self.host, self._deadline()
         paused = None
         while True:
@@ -6348,7 +6431,7 @@ class Upgrader:
                         and self._operator_image_is(kc, want):
                     return
             if pause_waits:
-                paused = self._operator_paused(paused)
+                paused = self._operator_paused(paused, state)
             if paused:
                 deadline += datetime.timedelta(seconds=30)
             elif host.now() >= deadline:
@@ -6416,7 +6499,7 @@ class Upgrader:
                     host.log("WARNING: %s" % line)
                 return refused
             if pause_waits:
-                paused = self._operator_paused(paused)
+                paused = self._operator_paused(paused, state)
             if paused:
                 deadline += datetime.timedelta(seconds=30)
             # Failed components are retried by the operator; give up only at
@@ -7035,6 +7118,14 @@ def cmd_status(host, cfg, args, upgrader):
         print("Failed:    %s: %s" % (name, failed[name] or "no message"))
     if sync and sync.get("hold"):
         print("HOLD:      %s" % cluster_sync_hold_line(sync))
+    elif sync and sync.get("waiting") \
+            and sync.get("phase") == CLUSTER_SYNC_PREFLIGHT:
+        # The reason is in the Cluster: line. It is as old as the last look
+        # of whoever owns the sync, and the timer looks only in its window:
+        # say since when, and what looks again.
+        print("Waiting:   cluster patch %s, seen %s%s"
+              % (sync["release"], str(sync.get("at") or "")[:16].replace("T", " "),
+                 how_it_goes_on(sync)))
     for line in readiness_lines(readiness, version) if readiness else []:
         print(line)
     return 0

@@ -205,6 +205,15 @@ def test_a_prerelease_is_never_the_newest_cluster_patch():
     assert ku.next_cluster_patch(patches, R, R).version == "v2.8.1"
 
 
+def test_a_prerelease_is_never_what_may_be_ahead(cluster):
+    """`run` on a cluster whose release cannot be read ends with 3 when a
+    cluster patch may be ahead. A prerelease never is."""
+    host = cluster(mode="manual", patches=(RC,))
+    host.release_manifest = None
+    assert run_cli(host, "run", "--yes") == 0
+    assert logged(host, "v2.8.0 is already the latest reachable release")
+
+
 @pytest.mark.parametrize("mode", ["auto", "manual", "managed"])
 def test_no_cluster_takes_a_prerelease_by_itself(cluster, mode):
     host = cluster(mode=mode, patches=(RC,))
@@ -647,8 +656,11 @@ def test_an_api_server_that_is_not_ready_holds_it(cluster):
     # a node in auto or manual mode sets none of the three while it
     # downloads its image: the pause gate comes at the end of STAGE
     ({PHASE: "STAGE"}, "node worker-2 is in an upgrade (phase STAGE)"),
-    ({PHASE: "PREFLIGHT"}, "node worker-2 is in an upgrade (phase PREFLIGHT)"),
+    ({PHASE: "BACKUP"}, "node worker-2 is in an upgrade (phase BACKUP)"),
+    # a hop on hold, also one that PREFLIGHT refused
     ({PHASE: "HOLD"}, "node worker-2 is in an upgrade (phase HOLD)"),
+    # a hop the operator asked for and that waits in PREFLIGHT: its request
+    ({PHASE: "PREFLIGHT", TARGET: "v2.8.3"}, "node worker-2 is asked for v2.8.3"),
     # a sync in work on another control plane
     ({PHASE: "SYNC"}, "node worker-2 is in an upgrade (phase SYNC)"),
     ({TARGET: C}, "node worker-2 is asked for v2.8.1"),
@@ -667,6 +679,10 @@ def test_one_large_thing_at_a_time(cluster, annotations, why):
 
 @pytest.mark.parametrize("annotations", [
     {PHASE: "ABANDONED", MESSAGE: "hop abandoned"},
+    # a hop that has not started: it changed nothing on its node
+    {PHASE: "PREFLIGHT", MESSAGE: "waiting: run the upgrade on the bootstrap "
+                                  "node first"},
+    {PHASE: "IDLE"},
     {ku.ANNOTATION_NS_TARGET: "abc", ku.ANNOTATION_NS_APPLIED: "abc"},
     {ku.ANNOTATION_CNI_SWITCH: ""},
     {DONE: R},
@@ -710,6 +726,18 @@ NETWORK_STATES = [
                                 ("b", "Pending", "NodesBusy"),
                                 ("c", "Pending", "WaitsForCilium")]),
      "NetworkBridge br1 is being rolled out (it is on a, not yet on every node)"),
+    # a node passed by: the message names it and the two ways out
+    (network("br1", "Pending", [("a", "Ready", None),
+                                ("b", "Pending", "NotReady")]),
+     "NetworkBridge br1 is on a and passed by node b, which is not Ready or "
+     "does not report its network. Bring it back, or remove the Node object "
+     "of a node that is gone for good"),
+    (network("br1", "Pending", [("a", "Ready", None), ("d", "Ready", None),
+                                ("c", "Pending", "Unreported"),
+                                ("b", "Pending", "NotReady")]),
+     "NetworkBridge br1 is on a, d and passed by node b, c, which is not "
+     "Ready or does not report its network. Bring them back, or remove the "
+     "Node object of a node that is gone for good"),
     # it waits for the upgrade itself: holding on it would be a deadlock
     (network("br1", "Pending", [("a", "Ready", None),
                                 ("b", "Pending", "NodesBusy"),
@@ -732,6 +760,50 @@ NETWORK_STATES = [
 @pytest.mark.parametrize("obj,why", NETWORK_STATES)
 def test_which_network_state_holds(obj, why):
     assert ku.network_holds("NetworkBridge", obj) == why
+
+
+@pytest.mark.parametrize("nodes, why", [
+    # the rollout waits for the node of the hop alone: it cannot hold its
+    # own hop
+    ([("a", "Ready", None), ("me", "Pending", "NotReady")], None),
+    ([("a", "Ready", None), ("me", "Pending", "Unreported")], None),
+    # another node was passed by too: that one holds, and only it is named
+    ([("a", "Ready", None), ("me", "Pending", "NotReady"),
+      ("b", "Pending", "NotReady")],
+     "NetworkBridge br1 is on a and passed by node b, which is not Ready or "
+     "does not report its network. Bring it back, or remove the Node object "
+     "of a node that is gone for good"),
+    # the rollout is in work on another node
+    ([("a", "Ready", None), ("me", "Pending", "NotReady"),
+      ("b", "Pending", "WaitsForTurn")],
+     "NetworkBridge br1 is being rolled out (it is on a, not yet on every "
+     "node)"),
+    # this node waits its turn: not passed by
+    ([("a", "Ready", None), ("me", "Pending", "WaitsForTurn")],
+     "NetworkBridge br1 is being rolled out (it is on a, not yet on every "
+     "node)"),
+])
+def test_the_node_of_a_hop_is_never_passed_by_for_that_hop(nodes, why):
+    obj = network("br1", "Pending", nodes)
+    assert ku.network_holds("NetworkBridge", obj, hop_node="me") == why
+    # for a cluster patch sync, and for every other node, it holds
+    assert ku.network_holds("NetworkBridge", obj) is not None
+    assert ku.network_holds("NetworkBridge", obj, hop_node="z") is not None
+
+
+def test_a_hop_is_not_held_by_a_rollout_that_passed_its_own_node_by(cluster):
+    """The hop gives its own Node's name, and only a hop does."""
+    passed = [network("ovs-bridge", "Pending", [
+        ("worker-2", "Ready", None), ("k4all-node-1", "Pending", "NotReady")])]
+    host = cluster()
+    host.network_bridges = passed
+    assert waits(host).startswith("NetworkBridge ovs-bridge is on worker-2 and "
+                                  "passed by node k4all-node-1")
+    host = cluster(graph=GRAPH + [NODE_PATCH], patches=())
+    host.network_bridges = passed
+    run_cli(host, "auto")
+    assert state(host).get("waiting") is None
+    assert [c for c in host.calls if c[:2] == ["bootc", "switch"]]
 
 
 @pytest.mark.parametrize("kind", ["network_bridges", "cluster_networks"])
@@ -994,6 +1066,23 @@ def test_a_file_that_is_not_the_manifest_of_the_cluster_patch_is_not_applied(
     publish_graph(host, GRAPH, [patch(host, doc=doc)])
     assert waits(host) == ("the manifest of cluster patch v2.8.1 %s: not "
                            "applied" % why)
+
+
+def test_a_file_that_fails_a_check_does_not_stay_on_disk(cluster):
+    """Its sha256 is the graph's, so it passed the first check."""
+    host = cluster(patches=())
+    publish_graph(host, GRAPH, [patch(host, doc=patch_manifest("v2.8.2"))])
+    assert waits(host).endswith("is stamped v2.8.2, not v2.8.1: not applied")
+    assert not host.exists(ku.CLUSTER_PATCH_MANIFEST)
+
+
+def test_a_manifest_that_is_too_large_is_not_read(cluster, monkeypatch):
+    assert 1 << 20 <= ku.CLUSTER_PATCH_MAX_BYTES <= 16 << 20
+    monkeypatch.setattr(ku, "CLUSTER_PATCH_MAX_BYTES", 64)
+    host = cluster()
+    assert waits(host) == ("cannot fetch the manifest of cluster patch v2.8.1 "
+                           "(%s): it is larger than 64 bytes" % (URL % C))
+    assert not host.exists(ku.CLUSTER_PATCH_MANIFEST)
 
 
 HTTP_MANIFEST = "http://10.0.2.2:8000/k4all-release.yaml"
@@ -1554,6 +1643,8 @@ def test_the_time_a_hop_pauses_the_operator_does_not_count(cluster):
     paused = {"since": None}
     real_sleep = host.sleep
 
+    seen = {}
+
     def sleep(seconds):
         real_sleep(seconds)
         if host.applied_manifests and paused["since"] is None:
@@ -1563,9 +1654,15 @@ def test_the_time_a_hop_pauses_the_operator_does_not_count(cluster):
         elif paused["since"] and host.clock - paused["since"] >= \
                 datetime.timedelta(minutes=120) and host.extra_nodes[0][
                     "metadata"]["annotations"].get(ku.ANNOTATION_IN_PROGRESS):
+            # What the Node and `status` said during the pause: this wait
+            # has no end of its own, so it must not be a silent one.
+            seen["node"] = dict(host.annotations)
+            seen["status"] = ku.cluster_line(state(host), R, C)
             host.extra_nodes = [other("worker-2")]
             host.components_after_sync = "Installed"
             host._refresh_status()
+        elif "node" in seen and "after" not in seen:
+            seen["after"] = dict(host.annotations)
     host.sleep = sleep
     started = host.clock
     assert run_cli(host, "auto") == 0
@@ -1573,6 +1670,16 @@ def test_the_time_a_hop_pauses_the_operator_does_not_count(cluster):
     assert sync_of(host)["phase"] == "DONE" and sync_of(host)["hold"] is None
     assert logged(host, "the hop of node worker-2 pauses the k4all-operator: "
                         "the sync waits for it")
+    said = ("cluster patch v2.8.1 waits: the hop of node worker-2 pauses the "
+            "k4all-operator, and the sync goes on when that hop ends")
+    assert seen["node"][PHASE] == "SYNC"
+    assert seen["node"][MESSAGE] == "waiting: " + said
+    assert seen["status"] == ("Cluster:   v2.8.1 (cluster patch); cluster patch "
+                              "v2.8.1 is being synced, and waits: the hop of "
+                              "node worker-2 pauses the k4all-operator, and "
+                              "the sync goes on when that hop ends")
+    assert sync_of(host)["waiting"] is None
+    assert MESSAGE not in host.annotations and PHASE not in host.annotations
 
 
 def test_without_a_pause_the_timeout_still_ends_in_hold(cluster):
@@ -1658,6 +1765,26 @@ def test_status_says_why_a_cluster_patch_waits(cluster):
     assert status_lines(host)[1] == (
         "Cluster:   v2.8.0; cluster patch v2.8.1 waits: node worker-2 reports "
         "v2.7.8, every node must run v2.8.0")
+
+
+def test_status_says_when_a_wait_was_seen_and_what_looks_again(cluster):
+    """The timer looks only inside its window: a reason seen on Saturday is
+    in `status` all week, also when its cause is gone."""
+    host = cluster()
+    host.extra_nodes = [other("worker-2", "v2.7.8")]
+    run_cli(host, "auto")
+    host.extra_nodes = [other("worker-2")]
+    host.clock = TUESDAY
+    assert run_cli(host, "auto") == 0 and nothing_changed(host)
+    lines = status_lines(host)
+    assert lines[1].startswith("Cluster:   v2.8.0; cluster patch v2.8.1 waits: "
+                               "node worker-2 reports v2.7.8")
+    assert ("Waiting:   cluster patch v2.8.1, seen %s; the timer tries again "
+            "inside the window, or now: `k4all-upgrade resume`"
+            % sync_of(host)["at"][:16].replace("T", " ")) in lines
+    assert run_cli(host, "resume") == 0
+    assert cluster_release(host) == C
+    assert not [line for line in status_lines(host) if line.startswith("Waiting:")]
 
 
 def test_status_on_another_control_plane_names_the_node_that_syncs(cluster):
