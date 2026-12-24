@@ -618,7 +618,6 @@ describe('bridge rows', () => {
     expect(rows[0]).toMatchObject({
       name: 'ovs-bridge',
       managed: false,
-      main: true,
       uplinks: ['ens18'],
       carriesNodeAddress: ['k4all-1'],
       nodes: ['k4all-1'],

@@ -102,8 +102,8 @@ join.
 With kube-vip one control plane holds the API address. When it reboots or
 stops, the address is away for about 15 to 20 seconds: another control plane
 takes it only when kube-vip's lease has run out. The other control planes
-still answer on their own addresses. A change of the main bridge moves the
-address too: see
+still answer on their own addresses. A bridge that comes to
+the main interface, or goes, moves the address too: see
 [The bridge on the main interface](headlamp-plugin.md#the-bridge-on-the-main-interface).
 
 ## LoadBalancer addresses from the control plane

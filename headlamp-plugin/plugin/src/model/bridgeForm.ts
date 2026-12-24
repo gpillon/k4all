@@ -19,7 +19,6 @@ import {
   BOND_MODES,
   BridgeNodeUplink,
   BridgeUplink,
-  MAIN_BRIDGE_NAME,
   NetworkBridgeObject,
   NetworkBridgeSpec,
 } from './networkTypes';
@@ -221,16 +220,6 @@ export function newBridgeForm(inventory: NodeInventory[], nic?: string): BridgeF
     noUplinkNodes: [],
     keptNodes: [],
     mtu: '',
-  };
-}
-
-/** The form of the main bridge: its fixed name, on the main interface of every node. */
-export function mainBridgeForm(inventory: NodeInventory[]): BridgeForm {
-  return {
-    ...newBridgeForm(inventory),
-    name: MAIN_BRIDGE_NAME,
-    uplinkMode: 'defaultRoute',
-    perNode: false,
   };
 }
 

@@ -294,7 +294,7 @@ export function FeatureCard(props: FeatureCardProps) {
             {...props}
             refusal={refusal}
             path={path}
-            title="Turning it off is refused"
+            title="Turning off refused: set it back to on"
             action="Turn it back on"
           />
         )}
@@ -364,8 +364,8 @@ export function FeatureCard(props: FeatureCardProps) {
 }
 
 /**
- * The bridge on the main interface has one place, the Network page: here one
- * line and the link. And, when someone changed features.ovsBridge.enabled, the
+ * The bridge on the main interface is the installation's: here one line, and
+ * the link to the nodes' bridges. And, when someone changed features.ovsBridge.enabled, the
  * operator's refusal.
  */
 function MainBridgeLine(props: SectionProps) {
@@ -383,7 +383,8 @@ function MainBridgeLine(props: SectionProps) {
         />
       )}
       <Typography variant="body2" color="text.secondary">
-        The bridge on the nodes&apos; main interface is on the{' '}
+        The bridge on the nodes&apos; main interface is chosen at installation. It cannot be added,
+        changed or removed here. The bridges of the nodes are on the{' '}
         <Link
           component="button"
           type="button"
@@ -392,7 +393,7 @@ function MainBridgeLine(props: SectionProps) {
         >
           Network page
         </Link>
-        , with every other bridge.
+        .
       </Typography>
     </Stack>
   );

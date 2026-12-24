@@ -87,7 +87,7 @@ Non-goals (and why):
 - **Install-time settings** (pod/service networks, API endpoint, HA,
   firewalld, proxy): shown read-only, see 4. The CNI is one of them, except
   on an operator that has the switch (4.1). The bridge on the main interface
-  is on the Network page only.
+  cannot be changed on a running cluster; the Network page shows it.
 - **What a console owns**: Ceph day-2 (OSDs, pools, mon/mgr counts) is
   Cairn's, gates k4all does not list and the other KubeVirt settings are
   Hangar's. The pages show them and link there.
@@ -290,14 +290,16 @@ Every row carries an apply badge: **Live** (the operator applies it),
   installed operator, and "Removal refused" with the operator's reason for
   each component whose status message starts with `uninstall refused: `,
   and "Waiting" for `waiting: `. Below the cards, one line
-  links to the Network page for the bridge on the main interface. When
+  says that the bridge on the main interface is the installation's, with a
+  link to the Network page. When
   someone changed `features.ovsBridge.enabled`, the condition `MainBridge`
   (False, `Refused`) shows its message there, with a button that sets the
   field back in the draft. The card of OVS secondary networks does the same
   for `features.ovsCni.enabled` (condition `SecondaryNetworks`), and from
   operator v0.8.0 its switch cannot be turned off while
   `status.features.ovsCniReady` is true. With an older operator it can, and
-  the card and the review say that no new pod starts then.
+  the card and the review say that no new pod starts then. The Overview and
+  the Network page read `secondaryNetworksOn`: on while the refusal stands.
 - **Ingress**: the release's ingress controller, from the ReleaseManifest
   (`traefik` active → Traefik; else `ingress-nginx` active → ingress-nginx):
   dedicated IP (validated) and default IngressClass, and a computed
@@ -903,14 +905,11 @@ recommended path never involves it: a bridge on free NICs.
   node), or not touched. Bridges no NetworkBridge describes are listed as
   **Adopted**, read only; networks can go on them.
 
-  **The main bridge** is the NetworkBridge named `ovs-bridge`, on the nodes'
-  main interface. k4all-operator v0.8.0 makes it once and takes the bridge
-  of the installation over; the page only follows the object. With the
-  object, it is a bridge as any other: its state, Edit, Delete. Without it
-  (an older operator) the bridge on the nodes is Adopted, read only.
-  **Add the bridge on the main interface** opens the dialog with the name
-  and the uplink fixed. It is offered when no bridge has, or asks for, the
-  main interface of a node.
+  **The main bridge**, `ovs-bridge` on the nodes' main interface, is made by
+  the installation, and k4all-operator does not change or remove it: Adopted,
+  with no Edit (`isInstalledMainBridge`). A NetworkBridge made by hand with
+  that name finds the bridge there and is Adopted too; its Delete says that
+  the bridge stays. The page offers no way to add the main bridge.
 
   **Delete** first reads what uses the bridge (`readBridgeUse`,
   `src/model/bridgeUse.ts`), by the operator's own rules: networks on it,
@@ -930,8 +929,9 @@ recommended path never involves it: a bridge on free NICs.
   names, and is told that a leftover pod is not seen.
   Lists that do not answer in 30 seconds are said to be unknown, with "Look
   again"; nothing is sent. An Adopted node with the reason
-  `WaitsForTakeOver` has the bridge of the installation, which k4all takes
-  over first; on one with `Adopted` the bridge stays.
+  `WaitsForTakeOver` (no operator writes it today) has the bridge of the
+  installation, which k4all takes over first; on one with `Adopted` the
+  bridge stays.
 - **Interfaces**: the inventory as a table, filtered by node, type, "free
   NICs only".
 - **Tests**: run a NetworkTest on a network (its gateway is a target
@@ -1142,7 +1142,7 @@ on the field with k4all-operator v0.4.0.
 | Software emulation | `features.virt.emulation` (`auto`/`true`/`false`) | edit | operator virt hook patches KubeVirt `useEmulation` |
 | Argo CD switch | `features.argocd.enabled` | edit | operator feature gate: argocd chart |
 | OVS secondary networks | `features.ovsCni.enabled` | edit; from operator v0.8.0 not off once installed, and set back when refused | operator feature gate: multus-cni, ovs-cni. Off on a running cluster is refused (condition `SecondaryNetworks`) |
-| Bridge on the main interface at install | `features.ovsBridge.enabled` | read-only; set back when refused | what the install starts with. From operator v0.8.0 a later change is refused (condition `MainBridge`); the bridge is on the Network page |
+| Bridge on the main interface at install | `features.ovsBridge.enabled` | read-only; set back when refused | what the install starts with. From operator v0.8.0 a later change is refused (condition `MainBridge`) |
 | CNI | `networking.cni.type` | read-only; put back when refused; edit where `status.cniSwitch` is | chosen at install. From operator v0.8.0 a change is refused (condition `CNISwitch`), or asks for a cold switch where the operator has it |
 | CNI switch approval | ClusterConfig annotation `k4all.magesgate.com/cni-switch-approved` | write at once, merge patch guarded by resourceVersion | JSON `{"to", "accept"}`; the operator starts the switch, and removes the annotation when it ends |
 | (status) | ClusterConfig `status.{activeCNI,cniSwitch}`, conditions `CNISwitch`, `MainBridge`, `SecondaryNetworks` | read | what runs, the refusals, the switch's report and progress |

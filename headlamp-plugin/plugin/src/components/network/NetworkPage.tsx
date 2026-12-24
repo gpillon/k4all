@@ -25,7 +25,7 @@ import {
 import React from 'react';
 import { useHistory, useLocation } from 'react-router-dom';
 import { readBridgeUse } from '../../api/networkApi';
-import { bridgeRows, pendingChanges } from '../../model/network';
+import { bridgeRows, isInstalledMainBridge, pendingChanges } from '../../model/network';
 import { bridgeRisk, networkRisk } from '../../model/networkRisk';
 import { isTestDone } from '../../model/networkTests';
 import { MAIN_BRIDGE_NAME, NODE_REASONS } from '../../model/networkTypes';
@@ -64,7 +64,7 @@ export const NETWORK_TABS = [
 export type NetworkTabId = (typeof NETWORK_TABS)[number]['id'];
 
 type Open =
-  | { kind: 'bridge'; name?: string; nic?: string; main?: boolean }
+  | { kind: 'bridge'; name?: string; nic?: string }
   | { kind: 'network'; name?: string; bridge?: string }
   | { kind: 'use'; name: string; created?: boolean }
   | { kind: 'test'; network?: string; bridge?: string; iface?: string }
@@ -134,16 +134,17 @@ export function NetworkPageView(props: {
 
   const actions: NetworkActions = {
     newBridge: nic => setOpen({ kind: 'bridge', nic }),
-    addMainBridge: () => setOpen({ kind: 'bridge', main: true }),
     editBridge: name => setOpen({ kind: 'bridge', name }),
     deleteBridge: name => {
       const b = bridge(name);
       const on = data.networks.filter(n => n.spec?.bridge === name).map(n => n.metadata.name);
-      const risk = b ? bridgeRisk(b, null, data.inventory, data.nodeInfos) : undefined;
       const main = name === MAIN_BRIDGE_NAME;
       const adopted = (b?.status?.nodes ?? []).filter(n => n.phase === 'Adopted');
       const takenOver = adopted.filter(n => n.reason === NODE_REASONS.waitsForTakeOver);
       const stays = adopted.filter(n => n.reason !== NODE_REASONS.waitsForTakeOver);
+      const installed = isInstalledMainBridge(name, b);
+      const risk =
+        b && !installed ? bridgeRisk(b, null, data.inventory, data.nodeInfos) : undefined;
       const names = (nodes: { name: string }[]) => nodes.map(n => n.name).join(', ');
       setOpen({
         kind: 'delete',
@@ -162,14 +163,18 @@ export function NetworkPageView(props: {
               } first, after the VMs and pods that are attached.`
             : undefined,
           consequences: [
-            `k4all-operator removes the bridge from ${
-              b ? whereText(b.spec?.nodeSelector, data.nodeInfos) : 'every node'
-            }, one node at a time, and gives its NICs back: they become free again.`,
-            "Where the bridge carries the node's main address, the address goes back onto the NIC.",
-            ...(main
+            ...(installed
+              ? []
+              : [
+                  `k4all-operator removes the bridge from ${
+                    b ? whereText(b.spec?.nodeSelector, data.nodeInfos) : 'every node'
+                  }, one node at a time, and gives its NICs back: they become free again.`,
+                  "Where the bridge carries the node's main address, the address goes back onto the NIC.",
+                ]),
+            ...(main && !installed
               ? [
                   'Each node loses its main address for a moment, up to about a second, when its turn comes.',
-                  "VMs and pods can then no longer attach to the nodes' own network. The bridge does not come back by itself: add it again here.",
+                  "VMs and pods can then no longer attach to the nodes' own network. The bridge does not come back by itself.",
                 ]
               : []),
             ...(takenOver.length
@@ -348,7 +353,6 @@ export function NetworkPageView(props: {
           data={data}
           bridge={open.name ? bridge(open.name) : undefined}
           nic={open.nic}
-          main={open.main}
           onClose={() => setOpen(null)}
           onReview={review}
         />

@@ -132,6 +132,23 @@ export function secondaryNetworksRefusal(
   };
 }
 
+/**
+ * Secondary networks as the cluster has them: on in the spec, or kept by the
+ * operator, which refused to turn them off. status.features.ovsCniReady does
+ * not tell: it stays true after an operator before v0.8.0 removed Multus.
+ */
+export function secondaryNetworksOn(cc: ClusterConfigObject | null | undefined): boolean {
+  return (
+    cc?.spec?.features?.ovsCni?.enabled === true ||
+    !!cc?.status?.conditions?.some(
+      c =>
+        c.type === CONDITION_SECONDARY_NETWORKS &&
+        c.status === 'False' &&
+        c.reason === REASON_REFUSED
+    )
+  );
+}
+
 /** What the review says about these fields, from the cluster's state. */
 export function cniChangeContext(
   cc: ClusterConfigObject | null | undefined,

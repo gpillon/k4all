@@ -41,8 +41,9 @@ export const NETWORK_MANAGED_LABEL = 'network.k4all.magesgate.com/managed';
 
 /**
  * The main bridge: the one on the nodes' main interface. The name is fixed,
- * the scripts of the nodes know it. k4all-operator v0.8.0 keeps it as the
- * NetworkBridge of this name; before, the installation made it with none.
+ * the scripts of the nodes know it. The installation makes it with no
+ * NetworkBridge; one made by hand with this name is Adopted, and k4all
+ * leaves the bridge as it is.
  */
 export const MAIN_BRIDGE_NAME = 'ovs-bridge';
 

@@ -108,12 +108,13 @@ function pageData(
     nns?: NodeNetworkStateObject[];
     nmstate?: boolean;
     rm?: ReleaseManifestObject;
+    cc?: ClusterConfigObject;
   } = {}
 ): NetworkPageData {
   const served = opts.served ?? true;
   const edit = opts.edit ?? true;
   return buildPageData({
-    cc: clusterConfig(opts.cni ?? 'calico', opts.ovsCni ?? true),
+    cc: opts.cc ?? clusterConfig(opts.cni ?? 'calico', opts.ovsCni ?? true),
     rm: opts.rm ?? releaseManifestV270(),
     nodes: fx.nodes,
     nodeConfigs: fx.nodeConfigs,
@@ -1357,18 +1358,13 @@ describe('bridges', () => {
       });
     const deleteButton = () => screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement;
 
-    it("is k4all's own: named, with its state, and it can be edited and deleted", () => {
+    it('made by k4all from a NetworkBridge is a bridge as any other', () => {
       show(pageData(taken()), 'bridges');
       const row = rowOf(screen.getByRole('table', { name: 'Bridges' }), 'ovs-bridge');
-      expect(row.getByText("Main bridge, on the nodes' main interface")).toBeTruthy();
       expect(row.queryByText(/Adopted/)).toBeNull();
       expect(row.getByText('carries it')).toBeTruthy();
       expect(row.getByRole('button', { name: 'Edit bridge ovs-bridge' })).toBeTruthy();
       expect(row.getByRole('button', { name: 'Delete bridge ovs-bridge' })).toBeTruthy();
-      // it is there: nothing to add
-      expect(
-        screen.queryByRole('button', { name: 'Add the bridge on the main interface' })
-      ).toBeNull();
     });
 
     it('is deleted after its name is typed and the check finds nothing', async () => {
@@ -1510,32 +1506,35 @@ describe('bridges', () => {
       ).toBe(true);
     });
 
-    it('is added with its fixed name, on the main interface, confirmed or undone', async () => {
-      show(pageData(networkSingleNode()), 'bridges');
-      fireEvent.click(screen.getByRole('button', { name: 'Add the bridge on the main interface' }));
-      const dialog = within(
-        screen.getByRole('dialog', { name: 'Add the bridge on the main interface' })
+    it('of the installation cannot be changed: no Edit, no way to add one, and the delete leaves it', () => {
+      const fx = taken();
+      // no NetworkBridge describes it
+      const none = show(
+        pageData({ ...fx, bridges: fx.bridges.filter(x => x.metadata.name !== 'ovs-bridge') }),
+        'bridges'
       );
-      const name = dialog.getByLabelText('Name') as HTMLInputElement;
-      expect([name.value, name.disabled]).toEqual(['ovs-bridge', true]);
-      expect(dialog.queryByRole('radio', { name: /Choose NICs/ })).toBeNull();
-      fireEvent.click(dialog.getByRole('button', { name: 'Review' }));
-      const apply = await screen.findByRole('button', { name: 'Apply changes' });
-      fireEvent.click(apply);
-      await waitFor(() => expect(api.createNetworkObject).toHaveBeenCalledTimes(2));
-      const body = api.createNetworkObject.mock.calls[1][1];
-      expect(body.metadata.name).toBe('ovs-bridge');
-      expect(body.metadata.annotations[CONFIRM_TIMEOUT_ANNOTATION]).toBe('2m');
-      expect(body.spec).toEqual({ uplink: { defaultRoute: true } });
+      expect(screen.getByText(/made by the installation: it cannot be changed/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Edit bridge ovs-bridge' })).toBeNull();
+      expect(screen.queryByRole('button', { name: /Add the bridge/ })).toBeNull();
+      none.unmount();
+      // one made by hand is only Adopted
+      const byHand = fx.bridges.find(x => x.metadata.name === 'ovs-bridge')!;
+      byHand.status!.nodes!.forEach(n => Object.assign(n, { phase: 'Adopted', reason: 'Adopted' }));
+      show(pageData(fx), 'bridges');
+      expect(screen.getByText(/made by the installation: it cannot be changed/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Edit bridge ovs-bridge' })).toBeNull();
+      openDelete();
+      expect(screen.getByText(/there the bridge stays/)).toBeTruthy();
+      expect(screen.queryByText(/removes the bridge from/)).toBeNull();
+      expect(screen.queryByText(/loses its main address/)).toBeNull();
     });
+  });
 
-    it('is not offered next to a bridge that carries the main address already', () => {
-      // br-mgmt has it in the lab
-      show(pageData(networkLab()), 'bridges');
-      expect(
-        screen.queryByRole('button', { name: 'Add the bridge on the main interface' })
-      ).toBeNull();
-    });
+  it('takes secondary networks as on while the operator refuses to turn them off', () => {
+    const cc = clusterConfig('calico', false);
+    expect(pageData(networkLab(), { cc }).attachmentsAvailable).toBe(false);
+    cc.status!.conditions = [{ type: 'SecondaryNetworks', status: 'False', reason: 'Refused' }];
+    expect(pageData(networkLab(), { cc }).attachmentsAvailable).toBe(true);
   });
 
   it('does not delete a bridge that carries networks', () => {

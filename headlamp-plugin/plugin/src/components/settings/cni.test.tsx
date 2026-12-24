@@ -17,6 +17,7 @@ import {
   cniRefusal,
   mainBridgeRefusal,
   parseSwitchApproval,
+  secondaryNetworksOn,
   secondaryNetworksRefusal,
   switchStage,
 } from '../../model/cni';
@@ -42,8 +43,8 @@ const V080 = capabilitiesOf('v0.8.0');
 const V075 = capabilitiesOf('v0.7.5');
 const REFUSED = 'spec.networking.cni.type asks for cilium, and the cluster runs calico.';
 const BRIDGE_REFUSED =
-  'features.ovsBridge.enabled only says what the install started with. Change the bridge on the ' +
-  'main interface on the Network page. Set the field back to true.';
+  'features.ovsBridge.enabled only says what the install started with. The main bridge of this ' +
+  'install cannot be changed or removed in this version. Set the field back to true.';
 
 /** A cluster that runs active and asks for type. */
 function cluster(type: string, active: string, view?: CNISwitchStatus): ClusterConfigObject {
@@ -181,8 +182,9 @@ describe('the main bridge in Settings', () => {
     return cc;
   };
 
-  it('is one line that links to the Network page', () => {
+  it('is one line that links to the Network page, and does not say it can be changed there', () => {
     render(<FeaturesSection {...props(withFlag(true))} />);
+    expect(screen.getByText(/It cannot be added,\s+changed or removed here/)).toBeTruthy();
     expect(screen.queryByRole('checkbox', { name: /bridge/i })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Network page' }));
     expect(Router.createRouteURL).toHaveBeenCalledWith('k4all-network');
@@ -208,7 +210,8 @@ describe('the main bridge in Settings', () => {
 
 describe('secondary networks', () => {
   const OFF_REFUSED =
-    'Secondary networks cannot be turned off on a running cluster yet. Multus stays installed.';
+    'features.ovsCni.enabled cannot be turned off on a running cluster yet: Multus is installed. ' +
+    'Set the field back to true.';
   /** features.ovsCni.enabled is on, and the operator says whether Multus is installed. */
   const withNetworks = (on: boolean, ready: boolean) => {
     const cc = cluster('calico', 'calico');
@@ -252,7 +255,7 @@ describe('secondary networks', () => {
     const p = props(withNetworks(false, true));
     const { rerender } = render(<FeaturesSection {...p} />);
     expect(toggle().disabled).toBe(false);
-    expect(screen.queryByText('Turning it off is refused')).toBeNull();
+    expect(screen.queryByText(/Turning off refused/)).toBeNull();
     fireEvent.click(toggle());
     rerender(<FeaturesSection {...p} draft={p.update.mock.calls[0][0](p.draft)} />);
     expect(toggle().checked).toBe(true);
@@ -264,6 +267,7 @@ describe('secondary networks', () => {
     const { rerender } = render(<FeaturesSection {...p} />);
     expect(screen.getByText(OFF_REFUSED)).toBeTruthy();
     expect(screen.getByText('Removal refused')).toBeTruthy();
+    expect(screen.getByText('Turning off refused: set it back to on')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Turn it back on' }));
     const draft = p.update.mock.calls[0][0](p.draft);
     expect(draft.features.ovsCni.enabled).toBe(true);
@@ -274,6 +278,17 @@ describe('secondary networks', () => {
       severity: 'info',
       consequence: expect.stringMatching(/^Multus was never removed/),
     });
+  });
+
+  it('are on while the operator refuses to turn them off, and not by an old status', () => {
+    expect(secondaryNetworksOn(withNetworks(true, false))).toBe(true);
+    // an operator before v0.8.0 removed Multus and left ovsCniReady
+    expect(secondaryNetworksOn(withNetworks(false, true))).toBe(false);
+    const refused = refuse(withNetworks(false, true), 'SecondaryNetworks', OFF_REFUSED);
+    expect(secondaryNetworksOn(refused)).toBe(true);
+    // another edit does not remove Multus
+    refused.metadata.generation = 8;
+    expect(secondaryNetworksOn(refused)).toBe(true);
   });
 
   it('has no refusal once the field is true, nor from an older edit', () => {

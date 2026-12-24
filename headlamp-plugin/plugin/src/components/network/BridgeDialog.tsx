@@ -45,7 +45,6 @@ import {
   bridgeFormOf,
   bridgeSpecOf,
   copyNicsToAll,
-  mainBridgeForm,
   newBridgeForm,
   setNoUplink,
   setPerNode,
@@ -122,8 +121,6 @@ export function BridgeDialog(props: {
   bridge?: NetworkBridgeObject;
   /** Creating from a free NIC of the topology. */
   nic?: string;
-  /** Adding the main bridge: its name and its uplink are fixed. */
-  main?: boolean;
   onClose: () => void;
   onReview: (request: ChangeRequest) => void;
 }) {
@@ -131,11 +128,7 @@ export function BridgeDialog(props: {
   const history = useHistory();
   const nodes = data.nodeInfos;
   const [form, setForm] = React.useState<BridgeForm>(() =>
-    bridge
-      ? bridgeFormOf(bridge, nodes)
-      : props.main
-      ? mainBridgeForm(data.inventory)
-      : newBridgeForm(data.inventory, props.nic)
+    bridge ? bridgeFormOf(bridge, nodes) : newBridgeForm(data.inventory, props.nic)
   );
   const [touched, setTouched] = React.useState(false);
   const editing = bridge?.metadata.name;
@@ -186,13 +179,7 @@ export function BridgeDialog(props: {
 
   return (
     <Dialog open onClose={props.onClose} maxWidth="lg" fullWidth>
-      <DialogTitle>
-        {editing
-          ? `Edit bridge ${editing}`
-          : props.main
-          ? 'Add the bridge on the main interface'
-          : 'New bridge'}
-      </DialogTitle>
+      <DialogTitle>{editing ? `Edit bridge ${editing}` : 'New bridge'}</DialogTitle>
       <DialogContent dividers>
         <Stack spacing={2.5}>
           <Typography variant="body2" color="text.secondary">
@@ -204,7 +191,7 @@ export function BridgeDialog(props: {
             <TextField
               label="Name"
               value={form.name}
-              disabled={!!editing || props.main}
+              disabled={!!editing}
               onChange={e => setForm({ ...form, name: e.target.value })}
               onBlur={() => setTouched(true)}
               error={!!show('name')}
@@ -260,7 +247,7 @@ export function BridgeDialog(props: {
               value={form.uplinkMode}
               onChange={e => setForm({ ...form, uplinkMode: e.target.value as UplinkMode })}
             >
-              {UPLINK_CHOICES.filter(c => !props.main || c.mode === 'defaultRoute').map(c => (
+              {UPLINK_CHOICES.map(c => (
                 <FormControlLabel
                   key={c.mode}
                   value={c.mode}

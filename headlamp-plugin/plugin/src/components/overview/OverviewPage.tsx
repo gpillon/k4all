@@ -20,7 +20,7 @@ import React from 'react';
 import { useHistory } from 'react-router-dom';
 import { useK4allData, useNow } from '../../api/hooks';
 import { Capabilities, capabilities } from '../../model/capabilities';
-import { activeCNI, activeCNILabel } from '../../model/cni';
+import { activeCNI, activeCNILabel, secondaryNetworksOn } from '../../model/cni';
 import {
   buildRows,
   ComponentRow,
@@ -114,7 +114,7 @@ function nfsNote(classes: { name: string }[], defaultClass: string | undefined):
     : count;
 }
 
-function FeaturesPanel(props: { cc: ClusterConfigObject; caps: Capabilities }) {
+export function FeaturesPanel(props: { cc: ClusterConfigObject; caps: Capabilities }) {
   const history = useHistory();
   const spec = props.cc.spec ?? {};
   const status = props.cc.status?.features ?? {};
@@ -193,8 +193,13 @@ function FeaturesPanel(props: { cc: ClusterConfigObject; caps: Capabilities }) {
       <FeatureLine
         icon="mdi:lan"
         label="OVS secondary networks"
-        enabled={!!spec.features?.ovsCni?.enabled}
+        enabled={secondaryNetworksOn(props.cc)}
         ready={status.ovsCniReady}
+        note={
+          secondaryNetworksOn(props.cc) && !spec.features?.ovsCni?.enabled
+            ? 'turning off refused: set it back to on in Settings'
+            : undefined
+        }
       />
       <FeatureLine
         icon="mdi:bridge"
