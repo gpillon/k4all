@@ -360,6 +360,14 @@ jobs:
           else
             ISO=$(bootc/tests/vm/fetch-iso.sh release "$RELEASE" "$VM_DIR/iso" | tail -1)
           fi
+          if [ "$JOB" = sync ]; then
+            # An artifact says which run built it, not for which version:
+            # the name of the ISO does.
+            case "$(basename "$ISO")" in
+              "k4all-bootstrap-${SYNC_RELEASE}-x86_64.iso") ;;
+              *) echo "::error::the ISO to install is $(basename "$ISO"), not the bootstrap ISO of ${SYNC_RELEASE}, the image release of the cluster patch"; exit 1 ;;
+            esac
+          fi
           echo "iso=${ISO}" >> "$GITHUB_OUTPUT"
           df -h /
 

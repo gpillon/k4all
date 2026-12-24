@@ -816,7 +816,13 @@ jobs:
             gh api --paginate \
                 "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=isos-bootstrap-amd64&per_page=100" \
                 --jq '.artifacts[]' | jq -s . > "$RUNNER_TEMP/artifacts.json"
-            ARGS=(--rehearsal --artifacts "$RUNNER_TEMP/artifacts.json")
+            # The builds on the branch of the image release: only the ISO of
+            # a dispatch that ended green is installed.
+            gh api --paginate \
+                "repos/${GITHUB_REPOSITORY}/actions/workflows/build.yaml/runs?branch=test/${IMAGE_RELEASE}&event=workflow_dispatch&per_page=100" \
+                --jq '.workflow_runs[]' | jq -s . > "$RUNNER_TEMP/runs.json"
+            ARGS=(--rehearsal --artifacts "$RUNNER_TEMP/artifacts.json"
+                  --runs "$RUNNER_TEMP/runs.json")
           fi
           python3 bootc/upgrade/release-path.py sync-iso "$IMAGE_RELEASE" \
             --github-releases "$RUNNER_TEMP/github-releases.json" "${ARGS[@]}" \

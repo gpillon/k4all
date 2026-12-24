@@ -763,35 +763,64 @@ def artifact(run_id, branch, created, expired=False, name="isos-bootstrap-amd64"
             "workflow_run": {"id": run_id, "head_branch": branch, "head_sha": "0" * 40}}
 
 
+def build_run(run_id, branch="test/v2.8.0", conclusion="success",
+              event="workflow_dispatch"):
+    """A run of build.yaml, as GitHub's API lists it."""
+    return {"id": run_id, "head_branch": branch, "event": event, "status": "completed",
+            "conclusion": conclusion}
+
+
 def test_a_published_image_release_gives_its_own_iso():
     assert rp.sync_iso("v2.8.0", PUBLISHED) == {
         "iso_source": "release", "iso_release": "v2.8.0", "iso_run_id": ""}
     # also in a rehearsal, once the image release is out
     assert rp.sync_iso("v2.8.0", PUBLISHED, rehearsal=True,
-                       artifacts=[artifact(7, "test/v2.8.0", "2026-12-24T10:00:00Z")]
-                       )["iso_source"] == "release"
+                       artifacts=[artifact(7, "test/v2.8.0", "2026-12-24T10:00:00Z")],
+                       runs=[build_run(7)])["iso_source"] == "release"
 
 
-def test_a_rehearsal_takes_the_newest_iso_built_on_the_test_branch():
+def test_a_rehearsal_takes_the_newest_iso_of_a_green_build_on_the_test_branch():
     artifacts = [
         artifact(5, "test/v2.8.0", "2026-12-22T10:00:00Z", expired=True),
         artifact(7, "test/v2.8.0", "2026-12-23T10:00:00Z"),
         artifact(8, "test/v2.8.0", "2026-12-24T10:00:00Z"),
         artifact(9, "test/v2.7.8", "2026-12-24T11:00:00Z"),     # another release
         artifact(10, "test/v2.8.0", "2026-12-24T12:00:00Z", name="isos-worker-amd64"),
+        artifact(11, "test/v2.8.0", "2026-12-24T13:00:00Z"),    # its VM test was red
+        artifact(12, "test/v2.8.0", "2026-12-24T14:00:00Z"),    # cancelled
+        artifact(13, "test/v2.8.0", "2026-12-24T15:00:00Z"),    # a push, not a dispatch
+        artifact(14, "test/v2.8.0", "2026-12-24T16:00:00Z"),    # a run the list does not have
     ]
+    runs = [build_run(5), build_run(7), build_run(8), build_run(9, "test/v2.7.8"),
+            build_run(10), build_run(11, conclusion="failure"),
+            build_run(12, conclusion="cancelled"), build_run(13, event="push")]
     assert rp.sync_iso("v2.8.0", gh_releases("v2.7.8"), rehearsal=True,
-                       artifacts=artifacts) == {
+                       artifacts=artifacts, runs=runs) == {
         "iso_source": "artifact", "iso_release": "", "iso_run_id": "8"}
 
 
 DISPATCH = "gh workflow run build.yaml --ref test/v2.8.0 -f version=v2.8.0 -f build_iso=true"
 
 
+def test_an_iso_of_a_build_that_was_not_green_is_not_installed():
+    artifacts = [artifact(11, "test/v2.8.0", "2026-12-24T13:00:00Z"),
+                 artifact(12, "test/v2.8.0", "2026-12-24T14:00:00Z")]
+    with pytest.raises(ValueError) as error:
+        rp.sync_iso("v2.8.0", [], rehearsal=True, artifacts=artifacts,
+                    runs=[build_run(11, conclusion="failure")])
+    message = str(error.value)
+    assert "no rehearsal build of v2.8.0 that still has its ISOs ended green" in message
+    assert "run 11: failure" in message
+    assert "run 12: not a dispatch on test/v2.8.0" in message and DISPATCH in message
+    # and without the list of runs nothing is known to be green
+    with pytest.raises(ValueError, match="ended green"):
+        rp.sync_iso("v2.8.0", [], rehearsal=True, artifacts=artifacts)
+
+
 def test_an_expired_iso_says_which_dispatch_to_run_again():
     artifacts = [artifact(5, "test/v2.8.0", "2026-12-20T10:00:00Z", expired=True)]
     with pytest.raises(ValueError) as error:
-        rp.sync_iso("v2.8.0", [], rehearsal=True, artifacts=artifacts)
+        rp.sync_iso("v2.8.0", [], rehearsal=True, artifacts=artifacts, runs=[build_run(5)])
     message = str(error.value)
     assert "run 5, 2026-12-20T10:00:00Z) has expired" in message
     assert "keeps its ISOs for 3 days" in message and DISPATCH in message
@@ -807,7 +836,31 @@ def test_no_rehearsal_build_says_which_dispatch_to_run():
 def test_a_real_cluster_patch_never_installs_a_rehearsal_iso():
     artifacts = [artifact(8, "test/v2.8.0", "2026-12-24T10:00:00Z")]
     with pytest.raises(ValueError, match="is not a published GitHub release"):
-        rp.sync_iso("v2.8.0", gh_releases(drafts=["v2.8.0"]), artifacts=artifacts)
+        rp.sync_iso("v2.8.0", gh_releases(drafts=["v2.8.0"]), artifacts=artifacts,
+                    runs=[build_run(8)])
+
+
+def test_the_vm_job_checks_that_the_iso_is_the_image_release_s():
+    # GitHub's API does not give the `version` input of the run that built
+    # an artifact. The name of the ISO does.
+    install = [s for s in workflow("vm-test.yaml")["jobs"]["vm"]["steps"]
+               if s.get("name") == "The ISO to install"][0]
+    script = install["run"]
+    assert '"k4all-bootstrap-${SYNC_RELEASE}-x86_64.iso") ;;' in script
+    check = script[script.index('if [ "$JOB" = sync ]; then\n  #'):script.index('echo "iso=')]
+    for name, code in (("k4all-bootstrap-v2.8.0-x86_64.iso", 0),
+                       ("k4all-bootstrap-v2.8.0-rc.1-x86_64.iso", 1),
+                       ("k4all-bootstrap-v2.7.8-x86_64.iso", 1),
+                       ("k4all-worker-v2.8.0-x86_64.iso", 1)):
+        env = dict(os.environ, JOB="sync", SYNC_RELEASE="v2.8.0", ISO="/x/iso/" + name)
+        result = subprocess.run(["bash", "-c", "set -euo pipefail\n" + check], env=env,
+                                capture_output=True, text=True, check=False)
+        assert result.returncode == code, (name, result.stdout)
+    step_ = step(workflow()["jobs"]["cluster-patch"],
+                 "Where the VM test takes the ISO of the image release from")
+    assert "workflows/build.yaml/runs?branch=test/${IMAGE_RELEASE}&event=workflow_dispatch" \
+        in step_["run"]
+    assert '--runs "$RUNNER_TEMP/runs.json"' in step_["run"]
 
 
 def test_the_retention_in_the_message_is_the_workflow_s():
@@ -821,8 +874,9 @@ def test_sync_iso_prints_the_inputs_of_the_vm_test(tmp_path):
     github = write(tmp_path, "github.json", gh_releases("v2.7.8"))
     artifacts = write(tmp_path, "artifacts.json",
                       [artifact(8, "test/v2.8.0", "2026-12-24T10:00:00Z")])
+    runs = write(tmp_path, "runs.json", [build_run(8)])
     result = run("sync-iso", "v2.8.0", "--github-releases", github, "--rehearsal",
-                 "--artifacts", artifacts)
+                 "--artifacts", artifacts, "--runs", runs)
     assert result.returncode == 0, result.stderr
     assert result.stdout == "iso_source=artifact\niso_release=\niso_run_id=8\n"
     result = run("sync-iso", "v2.8.0", "--github-releases", github)

@@ -13,7 +13,7 @@ version, and what it checks when a cluster patch is cut (k4all#300, section 7).
     release-path.py carried NEW.json PREVIOUS.json
     release-path.py unchanged THEN.json NOW.json
     release-path.py sync-iso IMAGE_RELEASE --github-releases FILE
-                    [--rehearsal --artifacts FILE]
+                    [--rehearsal --artifacts FILE --runs FILE]
     release-path.py body VERSION --image-release V --repository OWNER/REPO
                     [--notes-dir DIR]
     release-path.py draft VERSION < releases (API)
@@ -85,9 +85,12 @@ sync-iso     Where the VM sync test takes the bootstrap ISO of IMAGE_RELEASE
              from. Prints `iso_source=release` when it is a published GitHub
              release. With --rehearsal and no such release: `iso_source=
              artifact` and `iso_run_id=N`, the run of the newest artifact
-             isos-bootstrap-amd64 that has not expired among those built on
-             the branch test/IMAGE_RELEASE (FILE: the `artifacts` list of
-             GitHub's API for that name).
+             isos-bootstrap-amd64 that has not expired among those built by
+             a dispatch on the branch test/IMAGE_RELEASE that ended green
+             (--artifacts: the `artifacts` list of GitHub's API for that
+             name; --runs: the `workflow_runs` list of build.yaml on that
+             branch). GitHub's API does not give the `version` input of a
+             run: the VM job checks the name of the ISO it finds.
 body         Prints the GitHub release body of the cluster patch VERSION:
              release-body-cluster-patch.md (next to this script), which has
              no ISO table and no image and names the image release as the
@@ -452,7 +455,8 @@ def unchanged_problem(then, now):
 
 
 # --- sync-iso -----------------------------------------------------------------
-def sync_iso(image_release, github_releases, rehearsal=False, artifacts=None):
+def sync_iso(image_release, github_releases, rehearsal=False, artifacts=None,
+             runs=None):
     """{"iso_source": ..., ...}: where the VM sync test takes the bootstrap
     ISO of ``image_release`` from. ValueError when there is none."""
     if is_published(github_releases, image_release):
@@ -464,15 +468,31 @@ def sync_iso(image_release, github_releases, rehearsal=False, artifacts=None):
         raise ValueError(
             "the image release %s is not a published GitHub release: the VM "
             "sync test installs its bootstrap ISO" % image_release)
+    # The rehearsal build: a dispatch on the branch, and green. A build
+    # whose own VM test was red made an ISO that nothing should be built on.
+    conclusions = {run.get("id"): run.get("conclusion") for run in runs or []
+                   if isinstance(run, dict) and run.get("event") == "workflow_dispatch"
+                   and run.get("head_branch") == branch}
     built = sorted(
         (item for item in artifacts or []
          if isinstance(item, dict) and item.get("name") == ISO_ARTIFACT
          and (item.get("workflow_run") or {}).get("head_branch") == branch),
         key=lambda item: str(item.get("created_at")), reverse=True)
-    for item in built:
-        if not item.get("expired"):
+    kept = [item for item in built if not item.get("expired")]
+    for item in kept:
+        if conclusions.get(item["workflow_run"].get("id")) == "success":
             return {"iso_source": "artifact", "iso_release": "",
                     "iso_run_id": str(item["workflow_run"]["id"])}
+    if kept:
+        raise ValueError(
+            "no rehearsal build of %s that still has its ISOs ended green "
+            "(%s): the VM sync test installs only the ISO of a build whose "
+            "own checks passed. Build it again, then run this job again: %s"
+            % (image_release,
+               ", ".join("run %s: %s" % (item["workflow_run"].get("id"),
+                                         conclusions.get(item["workflow_run"].get("id"))
+                                         or "not a dispatch on %s" % branch)
+                         for item in kept), dispatch))
     if built:
         newest = built[0]
         raise ValueError(
@@ -650,6 +670,7 @@ def main(argv=None):
     p.add_argument("--github-releases", required=True, metavar="FILE")
     p.add_argument("--rehearsal", action="store_true")
     p.add_argument("--artifacts", metavar="FILE")
+    p.add_argument("--runs", metavar="FILE")
     p = sub.add_parser("body", help="print the release body of a cluster patch")
     p.add_argument("version")
     p.add_argument("--image-release", required=True)
@@ -737,8 +758,11 @@ def run(args):
         artifacts = load_json(args.artifacts) if args.artifacts else []
         if isinstance(artifacts, dict):
             artifacts = artifacts.get("artifacts") or []
+        runs = load_json(args.runs) if args.runs else []
+        if isinstance(runs, dict):
+            runs = runs.get("workflow_runs") or []
         outputs(sync_iso(args.image_release, load_json(args.github_releases),
-                         args.rehearsal, artifacts))
+                         args.rehearsal, artifacts, runs))
     elif args.command == "body":
         text, problem = release_body(load_tool(), args.version, args.image_release,
                                      args.repository, args.notes_dir)

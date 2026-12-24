@@ -240,9 +240,11 @@ To rehearse the cluster patch v2.8.1 on v2.8.0, before v2.8.0 is tagged:
 3. Tag `v2.8.1-rc.1` on that branch and push the branch and the tag.
 4. The build takes the path of a cluster patch, with three differences. The
    image release needs no GitHub release. Its ISO is the newest one that a
-   build on `test/v2.8.0` kept: when that is older than 3 days the build
-   says which dispatch to run again. The check of the changes that wait on
-   main does not run, because the manifest is the branch's.
+   dispatch on `test/v2.8.0` kept and that ended green: when there is none,
+   or it is older than 3 days, the build says which dispatch to run again.
+   The VM test stops when that ISO is not the ISO of v2.8.0 (a dispatch with
+   another `version`). The check of the changes that wait on main does not
+   run, because the manifest is the branch's.
 5. The release is a prerelease, and never Latest. Test clusters read its
    graph by the tag's URL,
    `https://github.com/gpillon/k4all/releases/download/v2.8.1-rc.1/upgrade-graph.json`,
