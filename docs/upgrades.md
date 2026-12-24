@@ -351,7 +351,11 @@ that was the pass. It keeps:
 - the images of the static pods, and the images a release ships in
   `/usr/local/share/k4all-images`: those of the booted OS deployment and of the
   one a rollback boots;
-- the images CRI-O pins, and `localhost/` images.
+- the images CRI-O pins, and `localhost/` images;
+- every `docker.io/library/busybox` image. The k4all-operator starts short-lived
+  pods with it on a node (the firewall after a boot, a move of the API address, a
+  CNI switch), also when the node reaches no registry. An operator that runs with
+  another `--node-runner-image` needs that image pinned, as below.
 
 **Every removal assumes that the image can be pulled again.** Know these cases:
 
