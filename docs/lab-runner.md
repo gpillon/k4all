@@ -504,12 +504,19 @@ hardest to upgrade:
   stopped it; never a quorum of fewer than two mons, never fewer than two OSDs, no
   placement group down, none inactive for more than 60 seconds, and no minute that
   nobody saw. Mons that elect a leader have no quorum: that passes for 60 seconds, and
-  the line says when it was. For a whole hop there is a limit too: two elections and
-  40 seconds without a quorum for each node, and 60 seconds of what passes else. A
-  look is 12 to 15 seconds after the last one, so a shorter state may not be seen: a
-  green `ceph-hop` does not say that there was none. Each mon is asked for its own state too, so one that is
-  outside the quorum is not taken for a lost quorum. Slow operations or
-  a clock skew that pass are a WARN: they tell of the lab, not of the release;
+  the line says when it was. For a whole hop there is a limit too: 60 seconds without
+  a quorum for each node, and 60 of what passes else. That is 180 seconds for a hop of
+  three nodes, and twice that for a path of two hops. How often the mons elected has
+  no limit: the good hop to v2.8.0 had 11 elections, 54 seconds in all, because Rook
+  replaced a mon. A good hop on slow nodes, where Rook replaces every mon, has about
+  100 seconds. In a simulation at the pace of real runs the samples of such a hop say
+  more than 120 seconds in 19 % of the cases, and more than 180 in 0.04 %. Rook
+  replaces a mon when a node is away for more than about 10 minutes; it is a WARN, and
+  the line names both mons and how long each was away. A look is 12 to 15 seconds
+  after the last one, so a shorter state may not be seen: a green `ceph-hop` does not
+  say that there was none. Each mon is asked for its own state too, so one that is
+  outside the quorum is not taken for a lost quorum. Slow operations or a clock skew
+  that pass are a WARN: they tell of the lab, not of the release;
 - KubeVirt in software emulation, with a small guest whose data disk is on Ceph.
   After the hop KubeVirt and CDI get 20 minutes to finish an update of their own
   (`kubevirt`), which migrates every guest once more. Then the guest must have been
@@ -523,7 +530,7 @@ hardest to upgrade:
 Every hop also tells the least free memory of the machine that runs the nodes
 (`memory`; a warning under 2 GiB). `evidence/cluster/samples.jsonl` has every
 sample, and `console.log` all that the guest wrote. `ceph-logs/` has the logs of the
-mons and the MDS of each node, also of the pods that a drain deleted.
+mons, the MDS and Rook's operator of each node, also of the pods that a drain deleted.
 
 In the job's log, `waiting: ceph: ...` is a try that is made again, and no verdict.
 

@@ -13,8 +13,8 @@ ARG K4ALL_VERSION=dev
 ARG KUBERNETES_VERSION=1.36.8
 ARG CRIO_PACKAGE=cri-o1.36
 ARG CRIO_MINOR=1.36
-ARG YQ_VERSION=v4.53.3
-ARG HELM_VERSION=v3.22.1
+ARG YQ_VERSION=v4.55.1
+ARG HELM_VERSION=v3.22.2
 # ============================================================================
 # REPOS
 # ============================================================================

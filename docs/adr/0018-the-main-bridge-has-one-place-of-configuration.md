@@ -9,19 +9,21 @@ node last, and can undo a change that nobody confirms. But it left the bridge
 of a default install alone, as Adopted. So on a default cluster nobody could
 change or remove the main bridge.
 
-From v2.8.0 the Network page's machinery owns the main bridge, and the Network
-page is the only place to add, change or remove it. The design is in
-[#312](https://github.com/gpillon/k4all/issues/312).
+The Network page's machinery is to own the main bridge, and the Network page is
+to be the only place to add, change or remove it. v2.8.0 (k4all-operator v0.8.0)
+does not go that far: the main bridge the installation made is shown as Adopted
+and cannot be changed or removed. The take-over is planned for k4all-operator
+v0.8.1. The design is in [#312](https://github.com/gpillon/k4all/issues/312).
 
 - The bridge stays **on by default** at install.
 - `features.ovsBridge.enabled` is the **start state only**: what the install
   begins with. The operator refuses an edit of it on a running cluster and
   points to the Network page. The switch in Settings goes.
-- The operator creates one NetworkBridge, `ovs-bridge`, once: at a fresh
-  install, and on an existing cluster that has the bridge. There the machinery
-  then becomes the owner of each node's bridge, one node at a time and by
-  itself, in the **take-over**. The code that made the bridge from the feature
-  is deleted in the same change.
+- **Not in v2.8.0**, planned for k4all-operator v0.8.1: the operator creates one
+  NetworkBridge, `ovs-bridge`, once: at a fresh install, and on an existing
+  cluster that has the bridge. There the machinery then becomes the owner of
+  each node's bridge, one node at a time and by itself, in the **take-over**.
+  The code that made the bridge from the feature is deleted in the same change.
 - **Removing the bridge is refused while something uses it**: a cluster
   network, a NetworkAttachmentDefinition made by hand, a pod attached through
   one, or a VM, running or not. The refusal lists what uses it, and holds for
@@ -30,10 +32,9 @@ page is the only place to add, change or remove it. The design is in
   the admin removed it.
 
 In the lab, on one node, a take-over by hand lost no traffic. Several nodes
-with kube-vip are still to be proven. If they are not when v2.8.0 is ready,
-the take-over does not ship in it: the old code stays, and the bridge of a
-default install stays Adopted. The edit of the feature, and the removal of a
-bridge in use, are refused all the same.
+with kube-vip are still to be proven, so the take-over does not ship in v2.8.0:
+the old code stays, and the bridge of a default install stays Adopted. The edit
+of the feature, and the removal of a bridge in use, are refused all the same.
 
 ## Considered options
 

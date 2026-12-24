@@ -7,8 +7,8 @@
 #                               guest was migrated and runs
 # lab-workloads.sh fault OUT    LAB_FAULT=ceph-unhealthy: stop one OSD and look
 #                               at Ceph once more. Else nothing
-# lab-workloads.sh logs OUT     the logs of Ceph's mons and MDS, as far as each
-#                               node answers: ceph-logs/NODE.txt.gz
+# lab-workloads.sh logs OUT     the logs of Ceph's mons and MDS and of Rook's
+#                               operator, as far as each node answers: ceph-logs/NODE.txt.gz
 #
 # For a cluster that lab-cluster.sh made with LAB_WORKLOADS=ceph-vm: each node has
 # a blank disk, which Rook takes. With another LAB_WORKLOADS this does nothing.
@@ -138,7 +138,7 @@ logs() {
     while read -r name; do
         timeout "${CEPH_LOG_LIMIT:-90}" "$HERE/lab-cluster.sh" ssh "$name" sudo sh -s collect \
             <"$HERE/lab-keep-ceph-logs.sh" | gzip >"$FACTS/ceph-logs/$name.txt.gz" \
-            || say "$name: not all logs of its mon and MDS"
+            || say "$name: not all of its Ceph logs"
     done <"$CLUSTER_DIR/nodes"
 }
 
