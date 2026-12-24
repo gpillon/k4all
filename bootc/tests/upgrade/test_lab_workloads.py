@@ -733,15 +733,16 @@ def test_a_sampler_that_does_not_run_is_red(lab):  # noqa: F811
     assert failure.startswith("cluster: FAIL memory ") and got["least_memory_mb"] is None
 
 
-def test_a_node_is_asked_for_the_console_and_its_mon(tmp_path):
+@pytest.mark.parametrize("hangs", [False, True])
+def test_a_node_is_asked_for_the_console_and_its_mon(tmp_path, hangs):
     logs = tmp_path / "k4all-lab-guest_virt-launcher-guest-x_1" / "guest-console-log"
     logs.mkdir(parents=True)
     (logs / "0.log").write_text(console())
     (tmp_path / "bin").mkdir()
     crictl = tmp_path / "bin" / "crictl"
     crictl.write_text("#!/bin/bash\necho \"$*\" >>%s/asked\n"
-                      "case $1 in ps) echo mon1 ;; exec) shift 2; [ \"$1\" != env ] || shift 2; exec \"$@\" ;; esac\n"
-                      % tmp_path)
+                      "case $1 in ps) echo mon1 ;; exec) shift 2; [ \"$1\" != env ] || { %s shift 2; }; exec \"$@\" ;; esac\n"
+                      % (tmp_path, "sleep 60;" if hangs else ""))
     ceph_tool = tmp_path / "bin" / "ceph"
     ceph_tool.write_text("#!/bin/bash\necho \"$*\" >>%s/asked\n"
                          "case $1 in --admin-daemon) cat <<'X'\n%s\nX\nexit ;; esac\necho; cat <<'X'\n%s\nX\n"
@@ -755,14 +756,18 @@ def test_a_node_is_asked_for_the_console_and_its_mon(tmp_path):
     answers.mkdir()
     env = dict(os.environ, ROOK_CEPH_MON_HOST="[v2:h:1],[v2:i:1]",
                PATH="%s:%s" % (tmp_path / "bin", os.environ["PATH"]))
+    start = time.monotonic()
     (answers / "n").write_text(subprocess.run(["sh", "-s"], input=script, text=True, check=True,
                                               capture_output=True, env=env).stdout)
-    assert "--admin-daemon %s/ceph-mon.c.asok mon_status" % tmp_path in (tmp_path / "asked").read_text()
+    # the sampler gives a look 15 s, and what the mon's socket holds up is not lost
+    assert time.monotonic() - start < 10
+    assert hangs or "--admin-daemon %s/ceph-mon.c.asok mon_status" % tmp_path in (tmp_path / "asked").read_text()
     assert "-n mon. -k /etc/ceph/keyring-store/keyring -m [v2:h:1],[v2:i:1]" in (tmp_path / "asked").read_text()
     WORKLOADS.main(["sample", str(tmp_path), str(answers)])
     [row] = WORKLOADS.load_samples(str(tmp_path))
     assert row["ceph"]["mons"] == 2
-    assert row["mons"] == {"c": {"state": "peon", "epoch": 34, "quorum": ["b", "c"], "node": "n"}}
+    assert row["mons"] == ({} if hangs else {
+        "c": {"state": "peon", "epoch": 34, "quorum": ["b", "c"], "node": "n"}})
     assert len(WORKLOADS.spoken((tmp_path / "console.log").read_text())) == 31
 
 
