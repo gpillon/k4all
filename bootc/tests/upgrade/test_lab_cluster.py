@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import urllib.request
@@ -60,6 +61,8 @@ FAKES = {
     "test-iso-install.sh": r"""
 echo "install $NODE_ROLE $NET_TAP $SSH_HOST $(basename "$1")" >>"$C/calls"
 echo "console of $SSH_HOST" >"$WORK_DIR/boot-serial.log"
+[ ! -e "$C/vm-$SSH_HOST" ] || ! kill -0 "$(cat "$C/vm-$SSH_HOST")" 2>/dev/null || echo "$SSH_HOST" >>"$C/tap-is-busy"
+echo $$ >"$C/vm-$SSH_HOST"
 [ ! -e "$C/console-$SSH_HOST" ] || cat "$C/console-$SSH_HOST" >"$WORK_DIR/install-serial.log"
 [ ! -e "$WORK_DIR/disk.qcow2" ] || echo "$SSH_HOST" >>"$C/old-disks"
 touch "$WORK_DIR/disk.qcow2"
@@ -189,6 +192,18 @@ if answer:
 CLOCK = r"""
 unset SECONDS; SECONDS=0
 sleep() { local s=${1%.*}; SECONDS=$((SECONDS + (${s:-0} > 0 ? s : 1))); command sleep 0.05; }
+# A VM that hangs in the kernel: no signal ends it, or only the last one, and late.
+kill() {
+    case "$C $*" in
+    *" -0 "*) builtin kill "$@"; return ;;
+    esac
+    if [ -e "$C/unkillable" ]; then return 0; fi
+    if [ -e "$C/dies-late" ]; then
+        [ "$1" != -9 ] || { command sleep 0.5; builtin kill "$@"; } &
+        return 0
+    fi
+    builtin kill "$@"
+}
 """
 # `timeout -k 30 6` ends its command once the hop has been asked for, not after 6 s.
 TIMEOUT = r"""#!/bin/bash
@@ -364,7 +379,8 @@ def test_an_install_that_stands_still_at_switch_root_is_started_again_and_says_s
     assert got["passed"] is True and got["failures"] == []
     [nudge, retry] = got["install_stalls"]
     assert nudge.startswith("worker2: ") and "Switch Root for 5s" in nudge
-    assert ("a key was sent" if monitor else "no key could be sent") in nudge
+    assert ("one key pressed on the VM's keyboard" if monitor
+            else "no key could be pressed on the VM's keyboard") in nudge
     assert re.fullmatch(r"worker2: .*started again on a new disk \(1 of 1\)", retry)
     for line in (nudge, retry):
         assert proc.stdout.count("WARN " + line) == 1
@@ -382,7 +398,7 @@ def test_an_install_that_a_key_wakes_goes_on_and_says_so(lab):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert len(calls(lab, "install")) == 3
     [nudge, moved] = result(lab)["install_stalls"]
-    assert "a key was sent" in nudge and "went on after the key" in moved
+    assert "one key pressed" in nudge and "went on after the key" in moved
     assert "WARN " + moved in proc.stdout
 
 
@@ -392,6 +408,35 @@ def test_the_echo_of_the_key_is_not_an_install_that_goes_on(lab):
     stalling(lab, NUDGE_SECONDS="1")
     [_, retry] = result(lab)["install_stalls"]
     assert "started again" in retry
+
+
+def test_the_new_install_waits_until_the_old_vm_is_gone(lab):
+    # QEMU holds the node's network device until it is
+    stall(lab, WORKER2, 1)
+    (lab / "dies-late").touch()
+    proc = stalling(lab)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert len(calls(lab, "install")) == 4
+    assert not (lab / "tap-is-busy").exists()
+
+
+def test_a_stalled_vm_that_cannot_be_ended_is_red_and_named(lab):
+    stall(lab, WORKER2, 1)
+    (lab / "unkillable").touch()
+    try:
+        assert stalling(lab).returncode == 1
+        assert len(calls(lab, "install")) == 3      # no second VM beside it
+        got = result(lab)
+        pid = (lab / ("vm-" + WORKER2)).read_text().strip()
+        [failure] = got["failures"]
+        assert failure.startswith("worker2: ") and "cannot be ended" in failure
+        assert "process %s " % pid in failure
+        assert not any("started again" in line for line in got["install_stalls"])
+    finally:
+        for ip in (CONTROL, WORKER1, WORKER2):
+            pid = int((lab / ("vm-" + ip)).read_text())
+            if os.path.exists("/proc/%d" % pid):
+                os.killpg(pid, signal.SIGKILL)
 
 
 def test_an_install_that_stands_still_again_is_red_and_named(lab):

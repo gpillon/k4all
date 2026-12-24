@@ -59,8 +59,9 @@ POLL="${POLL:-10}"
 # such pause: from that line until the last reboot 113 of them took 70 to 312 s, and
 # at least 70 s of that is work, which leaves no more than 242 s.
 STALL_SECONDS="${STALL_SECONDS:-300}"
-NUDGE_SECONDS="${NUDGE_SECONDS:-60}"    # then it gets one key, and this long to go on
+NUDGE_SECONDS="${NUDGE_SECONDS:-60}"    # then one key is pressed, and it has this long to go on
 STALL_RETRIES=1                         # then its install starts again, this often
+KILL_SECONDS=5      # a VM that hangs may need this long to be gone after kill -9
 GRAPH_BIND="${GRAPH_BIND:-$LAB_HOST_IP}" GRAPH_PORT="${GRAPH_PORT:-8099}"
 KC="sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl"
 
@@ -173,8 +174,10 @@ at_switch_root() { # NAME
     [ "${#end}" -lt 60 ]
 }
 
-# One key woke the one stalled install that had a keyboard, by hand. What the CPUs
-# do is read first: it may tell the cause.
+# Press one key on the VM's keyboard: that woke the one stalled install where a person
+# had a keyboard. The serial port takes no input. The installer's last console= is
+# tty0, so the key may reach it: not proven. What the CPUs do is read first: it may
+# tell the cause.
 nudge() { # NAME
     "$HERE/lab-monitor.py" "$CLUSTER_DIR/$1/monitor.sock" "info registers -a" "sendkey ret" \
         >"$CLUSTER_DIR/$1/monitor.log" 2>&1
@@ -193,20 +196,28 @@ stalled() { # NAME
     if [ -z "${NUDGED[$1]:-}" ]; then
         NUDGED[$1]=$SECONDS
         if nudge "$1"; then
-            stall "$1: the install stands still at Switch Root for ${STALL_SECONDS}s: a key was sent to its console"
+            stall "$1: the install stands still at Switch Root for ${STALL_SECONDS}s: one key pressed on the VM's keyboard"
             return 1
         fi
-        stall "$1: the install stands still at Switch Root for ${STALL_SECONDS}s: no key could be sent to its console"
+        stall "$1: the install stands still at Switch Root for ${STALL_SECONDS}s: no key could be pressed on the VM's keyboard"
         return 0
     fi
     [ $((SECONDS - NUDGED[$1])) -ge "$NUDGE_SECONDS" ]
 }
 
-install_again() { # NAME: exit 1 when it had its retries
+install_again() { # NAME: exit 1, with the failure, when it cannot be
     local dir="$CLUSTER_DIR/$1" try log
     try=$(($(find "$dir" -name 'node-stalled-*.log' | wc -l) + 1))
-    switch_off "$1"
-    [ "$try" -le "$STALL_RETRIES" ] || return 1
+    if ! switch_off "$1"; then
+        # It holds the node's network device and its disk.
+        failure "$1: the VM that stands still at Switch Root cannot be ended:" \
+            "process $(cat "$dir/pid") or a child of it is there ${KILL_SECONDS}s after kill -9"
+        return 1
+    fi
+    if [ "$try" -gt "$STALL_RETRIES" ]; then
+        failure "$1: the install stands still at Switch Root again, after $STALL_RETRIES new start"
+        return 1
+    fi
     for log in node install-serial monitor; do
         mv "$dir/$log.log" "$dir/$log-stalled-$try.log" 2>/dev/null || true
     done
@@ -229,7 +240,6 @@ wait_installed() {
                 failure "$name: the install or the first boot failed"; bad=1
             elif stalled "$name"; then
                 ! install_again "$name" || continue
-                failure "$name: the install stands still at Switch Root again, after $STALL_RETRIES new start"
                 bad=1
             else
                 continue
@@ -408,18 +418,20 @@ stop() {
     return "$bad"
 }
 
-switch_off() { # NAME
+switch_off() { # NAME: exit 1 when it is not gone
     local pid
     pid=$(cat "$CLUSTER_DIR/$1/pid" 2>/dev/null) || return 0
     # The session: test-iso-install.sh and its QEMU.
     kill -- "-$pid" 2>/dev/null || true
-    for _ in $(seq 50); do kill -0 -- "-$pid" 2>/dev/null || break; sleep 0.2; done
+    for _ in $(seq 50); do kill -0 -- "-$pid" 2>/dev/null || return 0; sleep 0.2; done
     kill -9 -- "-$pid" 2>/dev/null || true
+    for _ in $(seq $((KILL_SECONDS * 5))); do kill -0 -- "-$pid" 2>/dev/null || return 0; sleep 0.2; done
+    return 1
 }
 
 down() {
     local name
-    for name in $(nodes 2>/dev/null) graph; do switch_off "$name"; done
+    for name in $(nodes 2>/dev/null) graph; do switch_off "$name" || true; done
 }
 
 COMMAND="${1:-}"

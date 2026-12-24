@@ -399,7 +399,7 @@ or one (`lab-2node`) from the ISOs of a release, the Latest or the one in
 Some installers stand still for ever where their console says `Starting
 initrd-switch-root.service - Switch Root...` (2 of 116 installs until 2026-12-24;
 the cause is not known). When a node's console ends there for 5 minutes, the lab
-sends one key to it. If the console does not go on within a minute, the lab
+presses one key on the VM's keyboard. If the console does not go on within a minute, the lab
 switches that VM off and installs the node again on a new disk, once. If that
 install stands still too, the run is red and names it. An install that fails in
 another way is never started again. Each step is a `WARN` in the job's log, a line
