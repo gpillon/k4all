@@ -461,9 +461,7 @@ goes on, and its lines go to the journal (`journalctl -t k4all-upgrade`).
 The work of a hop before its reboot is done by the tool of the release the
 node leaves (ADR-0004). So for a hop that starts on a release before v2.8.0,
 the hop into v2.8.0 included, the old tool runs, and it dies with its
-session: before the reboot that can leave the node drained, with the
-k4all-operator paused, until you run `sudo k4all-upgrade resume`. There,
-start the hop as a unit of its own:
+session. There, start the hop as a unit of its own:
 
 ```bash
 sudo systemd-run --unit k4all-upgrade-run --collect /usr/local/bin/k4all-upgrade run --yes
@@ -472,6 +470,51 @@ journalctl -fu k4all-upgrade-run    # Ctrl-C ends the reading, not the hop
 
 After the reboot the hop never depends on a session: `k4all-upgrade-resume`
 goes on at boot.
+
+#### A hop that was stopped in the middle
+
+A tool that is stopped (its session with an old tool, a kill, a machine out
+of memory) writes no HOLD: the hop stays in the phase it was in, and
+nothing goes on with it. From v2.8.0 `status` says so:
+
+```text
+Upgrade:   target v2.8.1, phase REBOOT
+Hop:       v2.8.0 -> v2.8.1 (patch)
+Stopped:   the upgrade is not running: no k4all-upgrade works on this hop. `sudo k4all-upgrade resume` continues it
+```
+
+It is the last line of `status`.
+
+`sudo k4all-upgrade resume` goes on from that phase. The steps before the
+reboot are made to be run again:
+
+| The tool stopped | What is left | `resume` |
+|---|---|---|
+| in PREFLIGHT or BACKUP | Nothing changed | Runs the step again |
+| in STAGE, while it downloads | A download that was cut | Downloads the image and goes on |
+| in PRE_REBOOT | The k4all-operator is paused. On a release with a new Kubernetes, kubeadm ran or was cut | Runs the step again. A `kubeadm upgrade apply` that ended is not run twice |
+| in DRAIN | The node is cordoned, some pods are evicted | Drains again, then reboots |
+| in REBOOT, before the reboot came (about a minute, while the pods are stopped) | The kubelet is stopped, pods are stopped, the node is NotReady. The downloaded image is still there | Runs the reboot step again: the node reboots into the new release, and the hop ends as usual |
+| in REBOOT, and the node was then rebooted by hand | The node runs the old release, healthy. The downloaded image is gone: it was only downloaded, and only the hop's own reboot applies it | A HOLD that says so. `clear-hold && resume` downloads the image again and goes on; `clear-hold --abandon` gives the hop up |
+| after the reboot | The node runs the new release | `k4all-upgrade-resume` goes on at boot. If that one was stopped too, `resume` |
+
+The tool knows whether the reboot came from the kernel's boot id, which it
+saves with the phase REBOOT.
+
+**On a release before v2.8.0** the old tool does not know, and for the
+window before the reboot it gives a wrong answer: `resume` ends in
+`HOLD: the node rebooted but is still on v2.7.8`, although the node did not
+reboot, and `clear-hold && resume` gives the same HOLD again. `status`
+shows `phase REBOOT` and nothing else. The way out there:
+
+```bash
+sudo systemctl reboot                      # the node comes back on the old release
+sudo k4all-upgrade clear-hold --abandon    # forget the hop
+sudo k4all-upgrade plan                    # it offers the hop again
+```
+
+Then start the hop again, as a unit of its own (above). In the other
+phases before the reboot the old tool's `resume` goes on, as in the table.
 
 Upgrade the bootstrap node first, then the other control planes, then the
 workers, one at a time. What `k4all-upgrade` refuses, and what is up to you:

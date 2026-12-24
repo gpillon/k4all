@@ -135,6 +135,7 @@ KUBEADM_API_SERVER_PORT = 6443
 # Seconds between two preflight checks of /readyz and of the nodes.
 READY_POLL_SECONDS = 10
 # Lock waits (seconds): resume must not lose the hop to a short agent pass.
+BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id"
 LOCK_WAIT = 30
 RESUME_LOCK_WAIT = 600
 # Before a reboot each pod gets its own terminationGracePeriodSeconds to
@@ -1020,6 +1021,14 @@ class Host:
 
     def exists(self, p):
         return os.path.exists(self.path(p))
+
+    def boot_id(self):
+        """The kernel's id of this boot, None when it cannot be read. It
+        changes at every boot and at nothing else."""
+        try:
+            return self.read(BOOT_ID_FILE).strip() or None
+        except OSError:
+            return None
 
     def read(self, p):
         with open(self.path(p), encoding="utf-8") as fh:
@@ -4222,9 +4231,21 @@ class Upgrader:
         hop["drained"] = True
 
     # --- REBOOT ----------------------------------------------------------
+    def reboot_did_not_happen(self, state):
+        """True when the hop is at REBOOT and the node is still in the boot
+        in which that phase was saved: the reboot never came. False when it
+        booted since, and when that cannot be told (a state file of an older
+        tool has no boot id: then REBOOT means "rebooted", as it did)."""
+        saved = (state.get("hop") or {}).get("rebootFromBoot")
+        return bool(saved) and saved == self.host.boot_id()
+
     def reboot(self, state):
         host = self.host
         state["phase"] = "REBOOT"
+        # The phase is saved before the pods are stopped, which takes up to
+        # minutes: a tool that dies in between leaves REBOOT with no reboot.
+        # The boot the phase was saved in tells the two apart afterwards.
+        state["hop"]["rebootFromBoot"] = host.boot_id()
         self._save(state)
         host.log("rebooting into %s" % state["hop"]["to"])
         self.stop_pods()
@@ -4418,8 +4439,23 @@ class Upgrader:
         host, hop = self.host, state["hop"]
         booted = current_version(host)
         if parse_version(booted) == parse_version(hop["from"]):
-            raise UpgradeError("the node rebooted but is still on %s"
-                               % hop["from"])
+            if not hop.get("rebootFromBoot"):
+                # a state file of a tool before v2.8.0: as it always was
+                raise UpgradeError("the node rebooted but is still on %s"
+                                   % hop["from"])
+            # It did reboot, and not into the new image. The image was
+            # downloaded with --download-only: only the hop's own reboot
+            # applies it, and any other reboot drops it. A retry must stage
+            # it again, and repeats the steps before the reboot, which are
+            # made to be repeated.
+            state["phase"] = "STAGE"
+            raise UpgradeError(
+                "the node rebooted but is still on %s: that reboot did not "
+                "apply the image of %s (a reboot that the hop did not make "
+                "drops the downloaded image). To try the hop again, which "
+                "downloads the image again: `k4all-upgrade clear-hold && "
+                "k4all-upgrade resume`. To give it up: `k4all-upgrade "
+                "clear-hold --abandon`" % (hop["from"], hop["to"]))
         if parse_version(booted) != parse_version(hop["to"]):
             raise UpgradeError("node booted %s instead of %s"
                                % (booted, hop["to"]))
@@ -5552,6 +5588,13 @@ class Upgrader:
                     return state
                 if phase == "COMMIT":
                     self.commit(state)
+                elif phase == "REBOOT" and self.reboot_did_not_happen(state):
+                    host.log("the node has not rebooted since this hop "
+                             "reached REBOOT: the tool was stopped before "
+                             "its reboot (a terminal that went away, a "
+                             "kill). The reboot step runs again")
+                    self.reboot(state)
+                    return state
                 elif phase == "DRAIN":
                     self.drain(state)
                     self.reboot(state)
@@ -5986,6 +6029,48 @@ class Lock:
         self.fh.close()
 
 
+# The phases of a hop in which a k4all-upgrade is at work, or the node is
+# on its way through the hop's reboot. A hop found there with no tool
+# running goes on only with `resume`. Not IDLE and PREFLIGHT: the timer and
+# the agent start those again.
+NEEDS_A_RUNNING_TOOL = ("BACKUP", "STAGE", "PRE_REBOOT", "DRAIN", "REBOOT",
+                        "SYNC", "COMMIT")
+
+
+def tool_running(host):
+    """True when a k4all-upgrade holds the node's lock now, False when none
+    does, None when that cannot be told (`status` without root cannot open
+    the lock). `status` itself takes no lock."""
+    try:
+        handle = open(host.path(STATE_DIR + "/lock"), encoding="utf-8")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    with handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError:
+            return None
+        fcntl.flock(handle, fcntl.LOCK_UN)
+    return False
+
+
+def hop_stopped_line(host, state):
+    """The last line of `status` for a hop that nothing works on, None for
+    every other state. The phase alone looks the same while the tool works
+    and after it died (its terminal went away, a kill): a hop that nothing
+    continues must say so."""
+    if not _active(state) or state.get("hold") or state.get("waiting") \
+            or state.get("phase") not in NEEDS_A_RUNNING_TOOL \
+            or tool_running(host) is not False:
+        return None
+    return ("Stopped:   the upgrade is not running: no k4all-upgrade works on "
+            "this hop. `sudo k4all-upgrade resume` continues it")
+
+
 def uncommitted_release_line(state, booted):
     """The status line for a node that boots another release than the one
     it committed, after its plan is over; None when they are the same.
@@ -6072,6 +6157,9 @@ def cmd_status(host, cfg, args, upgrader):
     _print_upgrade(state, version)
     for line in readiness_lines(readiness, version) if readiness else []:
         print(line)
+    not_running = hop_stopped_line(host, state)
+    if not_running:
+        print(not_running)
     return 0
 
 
