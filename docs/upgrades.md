@@ -210,9 +210,12 @@ The convention:
   `gh workflow run build.yaml --ref test/vX.Y.Z -f version=vX.Y.Z -f build_iso=true`.
   It pushes the image `vX.Y.Z`, keeps the ISOs as artifacts of the run for 3
   days, and publishes no GitHub release.
-- The rehearsal of a cluster patch is a tag with a suffix, `vX.Y.Z-rc.N`, on
-  a `test/` branch. Its entry of `clusterPatches` lives only on that branch,
-  never on main.
+- The rehearsal of a cluster patch is a prerelease tag, `vX.Y.Z-rc.N`, on a
+  `test/` branch. Its entry of `clusterPatches` lives only on that branch,
+  never on main. A prerelease is a version with the suffix `-alpha`, `-beta`
+  or `-rc`: the build has one rule for it. A tag with any other suffix
+  (`v2.8.1-hotfix`) is not a rehearsal, and its build stops when the tag is
+  not on main.
 
 To rehearse the cluster patch v2.8.1 on v2.8.0, before v2.8.0 is tagged:
 

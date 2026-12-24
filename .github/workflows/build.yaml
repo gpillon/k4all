@@ -665,18 +665,24 @@ jobs:
           fetch-depth: 0
 
       - name: Where the cluster patch is cut from
-        # From main (ADR-0010), or, for a version with a suffix, from a
-        # test/ branch: a rehearsal. Anything else stops here.
+        # From main (ADR-0010), or, for a prerelease, from a test/ branch: a
+        # rehearsal. Anything else stops here. What a prerelease is has one
+        # rule, the version job's (-alpha, -beta, -rc): the GitHub release
+        # is a prerelease by the same answer, so a rehearsal is never
+        # published as a normal release.
         id: cut
+        env:
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
           set -euo pipefail
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
-          ON_MAIN=()
+          ARGS=()
           if git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
-            ON_MAIN=(--on-main)
+            ARGS+=(--on-main)
           fi
+          if [ "$PRERELEASE" = true ]; then ARGS+=(--prerelease); fi
           git branch -r --contains HEAD \
-            | python3 bootc/upgrade/release-path.py cut-from "$VERSION" "${ON_MAIN[@]}" \
+            | python3 bootc/upgrade/release-path.py cut-from "$VERSION" "${ARGS[@]}" \
             | tee -a "$GITHUB_OUTPUT"
 
       - name: The checks of a cluster patch at cut time

@@ -4,7 +4,7 @@
 version, and what it checks when a cluster patch is cut (k4all#300, section 7).
 
     release-path.py decide VERSION [--releases releases.yaml]
-    release-path.py cut-from VERSION [--on-main] < remote branches
+    release-path.py cut-from VERSION [--on-main] [--prerelease] < remote branches
     release-path.py cut-checks VERSION --github-releases FILE [--rehearsal]
                     [--releases releases.yaml]
     release-path.py stamp VERSION [MANIFEST] -o OUT
@@ -33,11 +33,15 @@ decide       Prints `path=cluster-patch` and `image_release=vX.Y.Z` when
              version.
 cut-from     Where a cluster patch is cut from. `--on-main`: the commit is
              on main. Stdin: the remote branches that hold the commit, as
-             `git branch -r --contains` prints them. Prints `rehearsal=true`
-             for a version with a prerelease suffix whose commit is on a
+             `git branch -r --contains` prints them. `--prerelease`: the
+             version job of the workflow says VERSION is a prerelease (a
+             suffix -alpha, -beta or -rc); that job is the one rule for it,
+             and the GitHub release is a prerelease by the same answer.
+             Prints `rehearsal=true` for a prerelease whose commit is on a
              `test/` branch and not on main, `rehearsal=false` for a commit
              on main. Fails for anything else: a cluster patch comes from
-             main (ADR-0010), a rehearsal from a `test/` branch.
+             main (ADR-0010), a rehearsal from a `test/` branch, and a
+             version with any other suffix is no rehearsal.
 cut-checks   Fails, with every reason, when VERSION cannot be cut as a
              cluster patch: it is in both lists; its entry is blocked or
              names no image release; its image release is not in `releases`
@@ -195,12 +199,6 @@ def decide(tool, data, version):
 
 
 # --- cut-from -----------------------------------------------------------------
-def is_prerelease(version):
-    """True for a version with a suffix (v2.8.1-rc.1): GitHub never makes
-    its release Latest."""
-    return "-" in str(version)
-
-
 def remote_branches(text):
     """Branch names from `git branch -r --contains`, without the remote."""
     names = []
@@ -212,18 +210,21 @@ def remote_branches(text):
     return names
 
 
-def cut_from(version, on_main, branches):
+def cut_from(version, on_main, branches, prerelease=False):
     """True for a rehearsal, False for a cut from main. ValueError for a
-    commit a cluster patch is not cut from."""
+    commit a cluster patch is not cut from. ``prerelease`` is the answer of
+    the workflow's version job, the one rule for it: only such a version is
+    a rehearsal, and its GitHub release is a prerelease."""
     if on_main:
         return False
     test_branches = [name for name in branches if name.startswith("test/")]
-    if not is_prerelease(version):
+    if not prerelease:
         raise ValueError(
             "%s is not on main: a cluster patch is cut from main, in version "
-            "order (ADR-0010). Only a rehearsal (a version with a suffix, "
-            "such as %s-rc.1, on a test/ branch) is cut elsewhere"
-            % (version, version))
+            "order (ADR-0010). Only a rehearsal (a prerelease version, with "
+            "the suffix -alpha, -beta or -rc, such as %s-rc.1, on a test/ "
+            "branch) is cut elsewhere"
+            % (version, version.split("-")[0]))
     if not test_branches:
         raise ValueError(
             "%s is neither on main nor on a test/ branch: a rehearsal of a "
@@ -569,6 +570,7 @@ def main(argv=None):
     p = sub.add_parser("cut-from", help="print whether the cut is a rehearsal")
     p.add_argument("version")
     p.add_argument("--on-main", action="store_true")
+    p.add_argument("--prerelease", action="store_true")
     p = sub.add_parser("cut-checks", help="fail when VERSION cannot be cut")
     p.add_argument("version")
     p.add_argument("--releases", default=RELEASES_YAML)
@@ -625,7 +627,7 @@ def run(args):
         outputs({"path": path, "image_release": image_release})
     elif args.command == "cut-from":
         rehearsal = cut_from(args.version, args.on_main,
-                             remote_branches(sys.stdin.read()))
+                             remote_branches(sys.stdin.read()), args.prerelease)
         outputs({"rehearsal": "true" if rehearsal else "false"})
     elif args.command == "cut-checks":
         tool = load_tool()

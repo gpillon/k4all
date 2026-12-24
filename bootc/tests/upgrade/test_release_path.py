@@ -204,27 +204,65 @@ BRANCHES = "  origin/HEAD -> origin/main\n  origin/main\n  origin/test/v2.8.1\n"
 ])
 def test_a_cluster_patch_is_cut_from_main_or_rehearsed_on_a_test_branch(
         version, on_main, branches, rehearsal):
-    assert rp.cut_from(version, on_main, rp.remote_branches(branches)) is rehearsal
+    assert rp.cut_from(version, on_main, rp.remote_branches(branches),
+                       prerelease="-" in version) is rehearsal
 
 
-@pytest.mark.parametrize("version, branches, message", [
-    ("v2.8.1", "  origin/test/v2.8.1\n", "is cut from main"),
-    ("v2.8.1", "", "is cut from main"),
-    ("v2.8.1-rc.1", "  origin/feat/x\n", "lives on a test/ branch"),
-    ("v2.8.1-rc.1", "", "lives on a test/ branch"),
+@pytest.mark.parametrize("version, prerelease, branches, message", [
+    ("v2.8.1", False, "  origin/test/v2.8.1\n", "is cut from main"),
+    ("v2.8.1", False, "", "is cut from main"),
+    ("v2.8.1-rc.1", True, "  origin/feat/x\n", "lives on a test/ branch"),
+    ("v2.8.1-rc.1", True, "", "lives on a test/ branch"),
+    # a suffix that the version job does not call a prerelease: its release
+    # would be a normal one, so it is no rehearsal
+    ("v2.8.1-hotfix", False, "  origin/test/v2.8.1\n", "is cut from main"),
+    ("v2.8.1-test.1", False, "  origin/test/v2.8.1\n", "is cut from main"),
 ])
-def test_a_cut_from_anywhere_else_is_refused(version, branches, message):
+def test_a_cut_from_anywhere_else_is_refused(version, prerelease, branches, message):
     with pytest.raises(ValueError, match=message):
-        rp.cut_from(version, False, rp.remote_branches(branches))
+        rp.cut_from(version, False, rp.remote_branches(branches), prerelease)
+
+
+def version_job_says_prerelease(version):
+    """The answer of the "Extract version" step of build.yaml for a tag."""
+    script = step(workflow()["jobs"]["version"], "Extract version")["run"]
+    env = dict(os.environ, INPUT_VERSION=version, GITHUB_REF_TYPE="tag",
+               GITHUB_REF_NAME=version, GITHUB_OUTPUT="/dev/stdout")
+    result = subprocess.run(["bash", "-c", script], env=env, capture_output=True,
+                            text=True, check=True)
+    return "prerelease=true" in result.stdout.splitlines()
+
+
+@pytest.mark.parametrize("version, rehearsal", [
+    ("v2.8.1-rc.1", True), ("v2.8.1-beta", True), ("v2.8.1-alpha.2", True),
+    ("v2.8.1-hotfix", False), ("v2.8.1-test.1", False), ("v2.8.1", False)])
+def test_one_rule_says_what_a_prerelease_is(version, rehearsal):
+    # The version job's. On a test/ branch: a rehearsal exactly when the
+    # GitHub release will be a prerelease; anything else is refused, so a
+    # version with a suffix is never published from there as a normal release.
+    prerelease = version_job_says_prerelease(version)
+    assert prerelease is rehearsal
+    branches = rp.remote_branches("  origin/test/v2.8.1\n")
+    if rehearsal:
+        assert rp.cut_from(version, False, branches, prerelease) is True
+    else:
+        with pytest.raises(ValueError, match="is cut from main"):
+            rp.cut_from(version, False, branches, prerelease)
+    cut = step(workflow()["jobs"]["cluster-patch"], "Where the cluster patch is cut from")
+    assert cut["env"]["PRERELEASE"] == "${{ needs.version.outputs.prerelease }}"
+    assert 'if [ "$PRERELEASE" = true ]; then ARGS+=(--prerelease); fi' in cut["run"]
 
 
 def test_cut_from_prints_whether_it_is_a_rehearsal():
-    result = run("cut-from", "v2.8.1-rc.1", stdin="  origin/test/v2.8.1\n")
+    result = run("cut-from", "v2.8.1-rc.1", "--prerelease", stdin="  origin/test/v2.8.1\n")
     assert (result.returncode, result.stdout) == (0, "rehearsal=true\n")
     result = run("cut-from", "v2.8.1", "--on-main", stdin=BRANCHES)
     assert (result.returncode, result.stdout) == (0, "rehearsal=false\n")
     result = run("cut-from", "v2.8.1", stdin="  origin/test/v2.8.1\n")
     assert result.returncode == 1 and "ADR-0010" in result.stderr
+    # without the version job's word a suffix makes no rehearsal
+    result = run("cut-from", "v2.8.1-rc.1", stdin="  origin/test/v2.8.1\n")
+    assert result.returncode == 1 and result.stdout == ""
 
 
 # --- cut-checks ---------------------------------------------------------------
