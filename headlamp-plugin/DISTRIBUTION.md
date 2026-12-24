@@ -129,8 +129,9 @@ work as in 0.6.0, but for the delete of a bridge (below).
   Where the operator can switch the CNI (`status.cniSwitch`), the report, the
   approval and the progress of the switch.
 - **The bridge on the main interface** (`ovs-bridge`) has one place, the
-  Network page: it can be edited, deleted and added again. Settings has only
-  a link to it.
+  Network page. Settings has only a link to it. The one the installation made
+  stays Adopted, read only, until the operator can take it over; one added on
+  the page can be edited and deleted.
 - **The delete of a bridge** first looks for the networks, attachments, VMs
   and pods on it, and is not sent while there is one. With an operator before
   v0.8.0 it is also not sent when a list cannot be read. A delete that the
