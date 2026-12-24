@@ -781,6 +781,14 @@ The bridge on the nodes' main interface is on the **Network** page.
 later change is refused, and **Settings → Features** shows it with a button
 that sets the field back.
 
+*OVS secondary networks* cannot be turned off on a running cluster yet. With
+k4all-operator v0.8.0 the switch stays on once Multus is installed. When
+someone sets `features.ovsCni.enabled` to `false` in another way, the operator
+refuses the change and Multus stays installed: the card shows the reason, and
+**Turn it back on** sets the field back. With an older operator, do not turn it
+off: Multus is removed, but its CNI configuration stays on every node, and then
+no new pod starts.
+
 ## Applications: Galleria
 
 [Galleria](https://github.com/kalik1/galleria) is an application store in

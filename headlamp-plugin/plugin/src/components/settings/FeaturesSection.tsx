@@ -24,7 +24,7 @@ import React from 'react';
 import { useHistory } from 'react-router-dom';
 import { CapabilityId } from '../../model/capabilities';
 import { featureOffConsequence } from '../../model/changes';
-import { mainBridgeRefusal } from '../../model/cni';
+import { mainBridgeRefusal, Refusal, secondaryNetworksRefusal } from '../../model/cni';
 import {
   belongsTo,
   componentActivation,
@@ -35,7 +35,7 @@ import {
   groupNotices,
 } from '../../model/components';
 import { FIELDS } from '../../model/fields';
-import { getIn, setIn, setPruned } from '../../model/objects';
+import { getIn, Path, setIn, setPruned } from '../../model/objects';
 import { emulationMode } from '../../model/settings';
 import { ComponentSpec, ComponentStatus } from '../../model/types';
 import { CapabilityChip, Mono, TonePill } from '../common/ui';
@@ -132,8 +132,37 @@ export interface FeatureCardProps extends SectionProps {
 
 type Notice = ComponentNotice & { name: string };
 
+/** The operator's refusal of a changed on/off field, with the button that sets it back in the draft. */
+function RefusedFlag(
+  props: SectionProps & { refusal: Refusal<boolean>; path: Path; title: string; action: string }
+) {
+  const { draft, update, disabled, refusal, path } = props;
+  const { putBack } = refusal;
+  return (
+    <Alert
+      severity="warning"
+      sx={{ mt: 1.5 }}
+      action={
+        putBack !== undefined && getIn(draft, path) !== putBack ? (
+          <Button
+            color="inherit"
+            size="small"
+            disabled={disabled}
+            onClick={() => update(d => setIn(d, path, putBack))}
+          >
+            {props.action}
+          </Button>
+        ) : undefined
+      }
+    >
+      <AlertTitle>{props.title}</AlertTitle>
+      {refusal.message}
+    </Alert>
+  );
+}
+
 /** Features whose switch says what turning them off does (the operator guards their uninstall). */
-const GUARDED: Feature[] = ['virt', 'rook', 'nfs', 'velero', 'cloister', 'galleria'];
+const GUARDED: Feature[] = ['virt', 'ovsCni', 'rook', 'nfs', 'velero', 'cloister', 'galleria'];
 
 export function FeatureCard(props: FeatureCardProps) {
   const theme = useTheme();
@@ -146,6 +175,13 @@ export function FeatureCard(props: FeatureCardProps) {
   const ready = def.readyKey ? props.status?.features?.[def.readyKey] : props.ready;
   // An operator without the feature prunes it: the switch could not stay on.
   const missing = !!def.capability && !props.caps[def.capability] && !wasEnabled;
+  // The operator refuses to turn secondary networks off: say it, and do not offer it.
+  const refusal = def.key === 'ovsCni' ? secondaryNetworksRefusal(props.cc) : null;
+  const staysOn =
+    def.key === 'ovsCni' && props.caps.ovsCniOffGuard && wasEnabled && enabled && ready === true;
+  const unguarded =
+    (def.key === 'virt' && !props.caps.virtUninstallGuard) ||
+    (def.key === 'ovsCni' && !props.caps.ovsCniOffGuard);
   const names = componentsFor(def.key, props.components);
   const id = `k4all-feature-${def.key}`;
   // Components k4all-operator keeps installed though the feature is off
@@ -181,7 +217,7 @@ export function FeatureCard(props: FeatureCardProps) {
         }
       />
     );
-  } else if (!enabled && refusals.length > 0) {
+  } else if (!enabled && (refusal || refusals.length > 0)) {
     status = <TonePill tone="warning" label="Removal refused" />;
   } else if (!enabled) {
     status = <TonePill tone="neutral" label="Off" />;
@@ -237,7 +273,7 @@ export function FeatureCard(props: FeatureCardProps) {
           <Switch
             id={id}
             checked={enabled}
-            disabled={disabled || missing}
+            disabled={disabled || missing || staysOn}
             onChange={(_, checked) =>
               // Off where the spec had no value (features.rook on most clusters) leaves none.
               update(d =>
@@ -251,12 +287,19 @@ export function FeatureCard(props: FeatureCardProps) {
         </Stack>
         <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
           {def.help}
+          {staysOn && ' It cannot be turned off on a running cluster yet.'}
         </Typography>
+        {refusal && (
+          <RefusedFlag
+            {...props}
+            refusal={refusal}
+            path={path}
+            title="Turning it off is refused"
+            action="Turn it back on"
+          />
+        )}
         {GUARDED.includes(def.key) && wasEnabled && !enabled && (
-          <Alert
-            severity={def.key !== 'virt' || props.caps.virtUninstallGuard ? 'warning' : 'error'}
-            sx={{ mt: 1.5 }}
-          >
+          <Alert severity={unguarded ? 'error' : 'warning'} sx={{ mt: 1.5 }}>
             {featureOffConsequence(
               def.key,
               removed.length ? removed.join(', ') : 'its components',
@@ -326,32 +369,18 @@ export function FeatureCard(props: FeatureCardProps) {
  * operator's refusal.
  */
 function MainBridgeLine(props: SectionProps) {
-  const { draft, update, disabled, cc } = props;
   const history = useHistory();
-  const path = FIELDS.ovsBridgeEnabled.path;
-  const refusal = mainBridgeRefusal(cc);
-  const putBack = refusal?.putBack;
+  const refusal = mainBridgeRefusal(props.cc);
   return (
     <Stack spacing={1}>
       {refusal && (
-        <Alert
-          severity="warning"
-          action={
-            putBack !== undefined && getIn(draft, path) !== putBack ? (
-              <Button
-                color="inherit"
-                size="small"
-                disabled={disabled}
-                onClick={() => update(d => setIn(d, path, putBack))}
-              >
-                Set it back to {String(putBack)}
-              </Button>
-            ) : undefined
-          }
-        >
-          <AlertTitle>The change of features.ovsBridge.enabled is refused</AlertTitle>
-          {refusal.message}
-        </Alert>
+        <RefusedFlag
+          {...props}
+          refusal={refusal}
+          path={FIELDS.ovsBridgeEnabled.path}
+          title="The change of features.ovsBridge.enabled is refused"
+          action={`Set it back to ${refusal.putBack}`}
+        />
       )}
       <Typography variant="body2" color="text.secondary">
         The bridge on the nodes&apos; main interface is on the{' '}

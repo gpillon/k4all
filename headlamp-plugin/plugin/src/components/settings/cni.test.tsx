@@ -8,6 +8,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import React from 'react';
 import { vi } from 'vitest';
 import { capabilitiesOf } from '../../model/capabilities';
+import { describeChanges } from '../../model/changes';
 import {
   activeCNI,
   approvalProblem,
@@ -16,6 +17,7 @@ import {
   cniRefusal,
   mainBridgeRefusal,
   parseSwitchApproval,
+  secondaryNetworksRefusal,
   switchStage,
 } from '../../model/cni';
 import { defaultClusterConfig, releaseManifest } from '../../model/fixtures';
@@ -201,6 +203,102 @@ describe('the main bridge in Settings', () => {
     const cc = refuse(withFlag(true), 'MainBridge', BRIDGE_REFUSED);
     cc.metadata.generation = 8;
     expect(mainBridgeRefusal(cc)).toBeNull();
+  });
+});
+
+describe('secondary networks', () => {
+  const OFF_REFUSED =
+    'Secondary networks cannot be turned off on a running cluster yet. Multus stays installed.';
+  /** features.ovsCni.enabled is on, and the operator says whether Multus is installed. */
+  const withNetworks = (on: boolean, ready: boolean) => {
+    const cc = cluster('calico', 'calico');
+    cc.spec = setIn(cc.spec!, ['features', 'ovsCni', 'enabled'], on);
+    cc.status!.features = { ...cc.status!.features, ovsCniReady: ready };
+    return cc;
+  };
+  const toggle = () =>
+    screen.getByRole('checkbox', { name: 'OVS secondary networks' }) as HTMLInputElement;
+  const change = (cc: ClusterConfigObject, to: boolean, caps = V080) =>
+    describeChanges(
+      cc.spec!,
+      setIn(cc.spec!, ['features', 'ovsCni', 'enabled'], to),
+      releaseManifest().spec!.components!,
+      caps,
+      cniChangeContext(cc, caps)
+    )[0];
+
+  it('cannot be turned off once Multus is installed', () => {
+    render(<FeaturesSection {...props(withNetworks(true, true))} />);
+    expect(toggle().checked).toBe(true);
+    expect(toggle().disabled).toBe(true);
+    expect(screen.getByText(/It cannot be turned off on a running cluster yet/)).toBeTruthy();
+  });
+
+  it('can be turned off while Multus is not installed yet, and the text says when it is refused', () => {
+    const p = props(withNetworks(true, false));
+    const { rerender } = render(<FeaturesSection {...p} />);
+    expect(toggle().disabled).toBe(false);
+    fireEvent.click(toggle());
+    const draft = p.update.mock.calls[0][0](p.draft);
+    expect(draft.features.ovsCni.enabled).toBe(false);
+    // Multus came meanwhile: the draft can still be put right
+    const now = props(withNetworks(true, true));
+    rerender(<FeaturesSection {...now} draft={draft} />);
+    expect(toggle().disabled).toBe(false);
+    expect(screen.getByText(/k4all-operator refuses this once Multus is installed/)).toBeTruthy();
+  });
+
+  it('can be turned on, and off again before it is applied, whatever the old status says', () => {
+    const p = props(withNetworks(false, true));
+    const { rerender } = render(<FeaturesSection {...p} />);
+    expect(toggle().disabled).toBe(false);
+    expect(screen.queryByText('Turning it off is refused')).toBeNull();
+    fireEvent.click(toggle());
+    rerender(<FeaturesSection {...p} draft={p.update.mock.calls[0][0](p.draft)} />);
+    expect(toggle().checked).toBe(true);
+    expect(toggle().disabled).toBe(false);
+  });
+
+  it('shows the refusal and turns the switch back on', () => {
+    const p = props(refuse(withNetworks(false, true), 'SecondaryNetworks', OFF_REFUSED));
+    const { rerender } = render(<FeaturesSection {...p} />);
+    expect(screen.getByText(OFF_REFUSED)).toBeTruthy();
+    expect(screen.getByText('Removal refused')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Turn it back on' }));
+    const draft = p.update.mock.calls[0][0](p.draft);
+    expect(draft.features.ovsCni.enabled).toBe(true);
+    rerender(<FeaturesSection {...p} draft={draft} />);
+    expect(screen.queryByRole('button', { name: 'Turn it back on' })).toBeNull();
+    // nothing is installed by it
+    expect(change(p.cc, true)).toMatchObject({
+      severity: 'info',
+      consequence: expect.stringMatching(/^Multus was never removed/),
+    });
+  });
+
+  it('has no refusal once the field is true, nor from an older edit', () => {
+    const on = refuse(withNetworks(true, true), 'SecondaryNetworks', OFF_REFUSED);
+    expect(secondaryNetworksRefusal(on)).toBeNull();
+    const off = refuse(withNetworks(false, true), 'SecondaryNetworks', OFF_REFUSED);
+    expect(secondaryNetworksRefusal(off)).toEqual({ message: OFF_REFUSED, putBack: true });
+    off.metadata.generation = 8;
+    expect(secondaryNetworksRefusal(off)).toBeNull();
+  });
+
+  it('keeps the switch with an operator before v0.8.0, and warns that no new pod starts', () => {
+    const cc = withNetworks(true, true);
+    const p = props(cc, V075);
+    const { rerender } = render(<FeaturesSection {...p} />);
+    expect(toggle().disabled).toBe(false);
+    expect(screen.queryByText(/no new pod starts/)).toBeNull();
+    fireEvent.click(toggle());
+    rerender(<FeaturesSection {...p} draft={p.update.mock.calls[0][0](p.draft)} />);
+    expect(screen.getByText(/stays on every node, and then no new pod starts/)).toBeTruthy();
+    expect(change(cc, false, V075)).toMatchObject({
+      severity: 'danger',
+      consequence: expect.stringMatching(/no new pod starts.*v0\.8\.0 \(k4all v2\.8\.0\)/),
+    });
+    expect(change(cc, false).consequence).toMatch(/^k4all-operator refuses this/);
   });
 });
 

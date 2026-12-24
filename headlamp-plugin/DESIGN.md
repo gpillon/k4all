@@ -293,7 +293,11 @@ Every row carries an apply badge: **Live** (the operator applies it),
   links to the Network page for the bridge on the main interface. When
   someone changed `features.ovsBridge.enabled`, the condition `MainBridge`
   (False, `Refused`) shows its message there, with a button that sets the
-  field back in the draft.
+  field back in the draft. The card of OVS secondary networks does the same
+  for `features.ovsCni.enabled` (condition `SecondaryNetworks`), and from
+  operator v0.8.0 its switch cannot be turned off while
+  `status.features.ovsCniReady` is true. With an older operator it can, and
+  the card and the review say that no new pod starts then.
 - **Ingress**: the release's ingress controller, from the ReleaseManifest
   (`traefik` active → Traefik; else `ingress-nginx` active → ingress-nginx):
   dedicated IP (validated) and default IngressClass, and a computed
@@ -1137,11 +1141,11 @@ on the field with k4all-operator v0.4.0.
 | Virtualization switch | `features.virt.enabled` | edit | operator feature gate: installs/uninstalls kubevirt, cdi, virtctl, hangar, hangar-node-agent (Hangar, the VM console, from k4all v2.7.0; kubevirt-manager before) |
 | Software emulation | `features.virt.emulation` (`auto`/`true`/`false`) | edit | operator virt hook patches KubeVirt `useEmulation` |
 | Argo CD switch | `features.argocd.enabled` | edit | operator feature gate: argocd chart |
-| OVS secondary networks | `features.ovsCni.enabled` | edit | operator feature gate: multus-cni, ovs-cni |
+| OVS secondary networks | `features.ovsCni.enabled` | edit; from operator v0.8.0 not off once installed, and set back when refused | operator feature gate: multus-cni, ovs-cni. Off on a running cluster is refused (condition `SecondaryNetworks`) |
 | Bridge on the main interface at install | `features.ovsBridge.enabled` | read-only; set back when refused | what the install starts with. From operator v0.8.0 a later change is refused (condition `MainBridge`); the bridge is on the Network page |
 | CNI | `networking.cni.type` | read-only; put back when refused; edit where `status.cniSwitch` is | chosen at install. From operator v0.8.0 a change is refused (condition `CNISwitch`), or asks for a cold switch where the operator has it |
 | CNI switch approval | ClusterConfig annotation `k4all.magesgate.com/cni-switch-approved` | write at once, merge patch guarded by resourceVersion | JSON `{"to", "accept"}`; the operator starts the switch, and removes the annotation when it ends |
-| (status) | ClusterConfig `status.{activeCNI,cniSwitch}`, conditions `CNISwitch`, `MainBridge` | read | what runs, the refusals, the switch's report and progress |
+| (status) | ClusterConfig `status.{activeCNI,cniSwitch}`, conditions `CNISwitch`, `MainBridge`, `SecondaryNetworks` | read | what runs, the refusals, the switch's report and progress |
 | Ingress dedicated IP (ingress-nginx) | `ingress.nginx.dedicatedIP` | edit (ingress-nginx releases) | ingress-nginx hook: LoadBalancer on that IP; MetalLB pool |
 | Default IngressClass (ingress-nginx) | `ingress.nginx.isDefault` (always written) | edit (ingress-nginx releases) | ingress-nginx hook: `ingressClassResource.default`, host ports vs LoadBalancer |
 | Traefik dedicated IP | `ingress.traefik.dedicatedIP` | edit (Traefik releases) | Traefik hook: LoadBalancer Service on that IP; MetalLB pool (`DedicatedIPs`, v0.4.0) |

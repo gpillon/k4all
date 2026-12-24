@@ -82,10 +82,11 @@ podman build -f Containerfile --build-arg PLUGIN_VERSION=0.1.2 \
    image must exist before the release reaches a cluster**: otherwise the
    Headlamp pod stays in `Init:ImagePullBackOff` after the sync.
 
-**A candidate** goes the same way: `package.json` says `0.7.0-rc.1`, the tag is
-`headlamp-plugin-v0.7.0-rc.1`, and only a k4all release candidate pins it (a
-final k4all release refuses a prerelease pin). The final version is another
-bump and another tag: the tag must match `package.json`.
+**A candidate** (`0.7.0-rc.1` was the first) goes the same way: bump
+`package.json` to `X.Y.Z-rc.N`, tag `headlamp-plugin-vX.Y.Z-rc.N`, and pin it
+only in a k4all release candidate: a final k4all release refuses a prerelease
+pin. Then bump to `X.Y.Z` and tag again, also when nothing else changed: the
+tag must match `package.json`.
 
 Release ladder: a plugin bump is a component change of headlamp with no
 migration, so it fits a patch release (`v2.Y.z`). A plugin that needs new
@@ -131,6 +132,11 @@ work as in 0.6.0, but for the delete of a bridge (below).
 - **The bridge on the main interface** (`ovs-bridge`) has one place, the
   Network page: it can be edited, deleted and added again. Settings has only
   a link to it.
+- **OVS secondary networks** cannot be turned off once Multus is installed: the
+  operator refuses it on a running cluster (condition `SecondaryNetworks`). The
+  card shows the reason and turns the switch back on. With an operator before
+  v0.8.0 the switch works as before, with a warning: Multus's CNI configuration
+  stays on every node, and then no new pod starts.
 - **The delete of a bridge** first looks for the networks, attachments, VMs
   and pods on it, and is not sent while there is one. With an operator before
   v0.8.0 it is also not sent when a list cannot be read. A delete that the

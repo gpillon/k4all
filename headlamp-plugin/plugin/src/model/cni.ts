@@ -2,8 +2,8 @@
  * The CNI of a running cluster, as k4all-operator v0.8.0 reports it: what
  * runs (status.activeCNI), a change it refuses (condition CNISwitch), and,
  * on an operator that has it, the cold switch (status.cniSwitch) with its
- * approval. And the refusal of features.ovsBridge.enabled (condition
- * MainBridge), which has the same form.
+ * approval. And two refusals of the same form: features.ovsBridge.enabled
+ * (condition MainBridge) and features.ovsCni.enabled (SecondaryNetworks).
  */
 
 import { Capabilities } from './capabilities';
@@ -14,6 +14,7 @@ import {
   Condition,
   CONDITION_CNI_SWITCH,
   CONDITION_MAIN_BRIDGE,
+  CONDITION_SECONDARY_NETWORKS,
   Finding,
   REASON_REFUSED,
 } from './types';
@@ -111,7 +112,27 @@ export function mainBridgeRefusal(
   };
 }
 
-/** What the review says about these two fields, from the cluster's state. */
+/**
+ * Turning features.ovsCni off, which the operator refuses on a running
+ * cluster: Multus stays installed until the field is true again.
+ */
+export function secondaryNetworksRefusal(
+  cc: ClusterConfigObject | null | undefined
+): Refusal<boolean> | null {
+  const c = refusedCondition(cc, CONDITION_SECONDARY_NETWORKS);
+  if (!c || cc?.spec?.features?.ovsCni?.enabled === true) {
+    return null;
+  }
+  return {
+    message:
+      c.message ||
+      'Secondary networks cannot be turned off on a running cluster yet. Multus stays installed. ' +
+        'Turn the switch back on.',
+    putBack: true,
+  };
+}
+
+/** What the review says about these fields, from the cluster's state. */
 export function cniChangeContext(
   cc: ClusterConfigObject | null | undefined,
   caps: Capabilities
@@ -120,6 +141,7 @@ export function cniChangeContext(
     activeCNI: activeCNI(cc, caps),
     cniSwitch: canAskForSwitch(cc?.status?.cniSwitch),
     mainBridgePutBack: mainBridgeRefusal(cc)?.putBack,
+    ovsCniPutBack: secondaryNetworksRefusal(cc)?.putBack,
   };
 }
 

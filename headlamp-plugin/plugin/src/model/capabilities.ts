@@ -72,6 +72,12 @@ export const CAPABILITY_SINCE = {
    */
   bridgeInUse: 'v0.8.0',
   /**
+   * Turning features.ovsCni off on a running cluster is refused (condition
+   * SecondaryNetworks). Before, Multus was removed and its CNI configuration
+   * stayed on every node: no new pod started.
+   */
+  ovsCniOffGuard: 'v0.8.0',
+  /**
    * Retry of one failed fix: the ClusterUpgrade annotation
    * k4all.magesgate.com/retry-remediation with the record's id (k4all v2.7.3,
    * gpillon/k4all-operator#100). Without it a failed fix's Retry is the wide
@@ -134,6 +140,7 @@ export const CAPABILITY_RELEASE: Partial<Record<CapabilityId, string>> = {
   guestBridge: 'v2.7.2',
   nfs: 'v2.7.2',
   bridgeInUse: 'v2.8.0',
+  ovsCniOffGuard: 'v2.8.0',
   retryRemediation: 'v2.7.3',
   velero: 'v2.7.5',
   lbControlPlane: 'v2.7.6',
