@@ -9,6 +9,8 @@
 #   hop:   the node installed from VM_START's published ISO hops to the
 #          candidate through the test graph, which this host serves to the
 #          guest (QEMU user networking: the host is 10.0.2.2 from the guest).
+#   hopped: the node hopped from VM_START to the candidate already, through the
+#          operator (the lab). VM_BOOT_BEFORE is its boot before the hop.
 #   sync:  the node installed from the ISO of VM_START, the image release
 #          of the cluster patch VM_CANDIDATE, syncs it (k4all#300): it reads
 #          the graph that lists the cluster patch and the manifest that
@@ -20,10 +22,10 @@
 # EVIDENCE_DIR (collect.sh) and run node-checks.py on it.
 #
 # Environment:
-#   VM_JOB               fresh | hop | sync
+#   VM_JOB               fresh | hop | hopped | sync
 #   VM_CANDIDATE         the release under test (vX.Y.Z)
 #   VM_CANDIDATE_DIGEST  its image's multi-arch index digest (sha256:...)
-#   VM_START             hop, sync: the release the node is installed from
+#   VM_START             hop, hopped, sync: the release the node is installed from
 #   VM_GRAPH             the test graph (vm-graph.py graph); sync: the graph
 #                        that lists the cluster patch
 #   VM_SYNC_MANIFEST     sync: the manifest of the cluster patch
@@ -35,6 +37,8 @@
 #                        a worker (the lab's clusters)
 #   EVIDENCE_DIR         where the evidence goes
 #   GRAPH_PORT           (default 8099) the graph server's port on this host
+#   GRAPH_SERVER_LOG     the log of a graph server that runs already, for all
+#                        nodes of a lab's cluster (default: start one, here)
 #   HOP_TIMEOUT          (default 5400 s) from `k4all-upgrade run` to COMMIT,
 #                        or to the end of the sync
 #   SETTLE_TIMEOUT       (default 1800 s) components final, pods ready
@@ -68,6 +72,7 @@ cluster() { SSH_HOST="${CLUSTER_SSH_HOST:-${SSH_HOST:-127.0.0.1}}" "$HERE/vm-ssh
 KC="sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl"
 say() { echo "$(date -u +%T) $*"; }
 FAILED=0
+LOST=""     # why a red run says nothing about the release
 failure() { echo "✗ $*"; FAILED=1; }
 
 # The status field FIELD of `k4all-upgrade status --json` ("" when unknown).
@@ -78,31 +83,38 @@ status_field() {
 }
 
 # --- the test graph, served to the guest ------------------------------------
-GRAPH_DIR="$(mktemp -d)"
-if [ "$VM_JOB" = sync ] && [ "$GRAPH_SERVED" = true ]; then
-    # The graph as the release job built it, but for the manifest's URL: the
-    # release is not published yet, so this host serves the manifest too.
-    # The sha256 stays, and the node checks the file against it. The tool
-    # takes an http:// manifest only when graphUrl is http:// too, as it is
-    # here; a node with the default graphUrl takes https only.
-    : "${VM_SYNC_MANIFEST:?VM_SYNC_MANIFEST is needed for a sync}" "${VM_START:?VM_START is needed for a sync}"
-    cp "$VM_SYNC_MANIFEST" "$GRAPH_DIR/k4all-release.yaml"
-    python3 "$HERE/vm-graph.py" sync "$VM_GRAPH" "$VM_CANDIDATE" "$VM_START" "$VM_SYNC_MANIFEST" \
-        --manifest-url "http://${GUEST_HOST_IP}:${GRAPH_PORT}/k4all-release.yaml" \
-        -o "$GRAPH_DIR/upgrade-graph.json"
+GRAPH_LOG="${GRAPH_SERVER_LOG:-$EVIDENCE_DIR/graph-server.log}"
+if [ -z "${GRAPH_SERVER_LOG:-}" ]; then
+    GRAPH_DIR="$(mktemp -d)"
+    if [ "$VM_JOB" = sync ] && [ "$GRAPH_SERVED" = true ]; then
+        # The graph as the release job built it, but for the manifest's URL: the
+        # release is not published yet, so this host serves the manifest too.
+        # The sha256 stays, and the node checks the file against it. The tool
+        # takes an http:// manifest only when graphUrl is http:// too, as it is
+        # here; a node with the default graphUrl takes https only.
+        : "${VM_SYNC_MANIFEST:?VM_SYNC_MANIFEST is needed for a sync}" "${VM_START:?VM_START is needed for a sync}"
+        cp "$VM_SYNC_MANIFEST" "$GRAPH_DIR/k4all-release.yaml"
+        python3 "$HERE/vm-graph.py" sync "$VM_GRAPH" "$VM_CANDIDATE" "$VM_START" "$VM_SYNC_MANIFEST" \
+            --manifest-url "http://${GUEST_HOST_IP}:${GRAPH_PORT}/k4all-release.yaml" \
+            -o "$GRAPH_DIR/upgrade-graph.json"
+    else
+        cp "$VM_GRAPH" "$GRAPH_DIR/upgrade-graph.json"
+    fi
+    python3 -m http.server "$GRAPH_PORT" --bind "$GUEST_HOST_BIND" --directory "$GRAPH_DIR" \
+        >"$GRAPH_LOG" 2>&1 &
+    GRAPH_PID=$!
+    trap 'kill "$GRAPH_PID" 2>/dev/null || true' EXIT
+    sleep 1
+    kill -0 "$GRAPH_PID" 2>/dev/null || { cat "$GRAPH_LOG"; echo "✗ the graph server did not start"; exit 1; }
+    cp "$GRAPH_DIR/upgrade-graph.json" "$EVIDENCE_DIR/test-graph.json"
 else
-    cp "$VM_GRAPH" "$GRAPH_DIR/upgrade-graph.json"
+    cp "$VM_GRAPH" "$EVIDENCE_DIR/test-graph.json"
 fi
-GRAPH_LOG="$EVIDENCE_DIR/graph-server.log"
-python3 -m http.server "$GRAPH_PORT" --bind "$GUEST_HOST_BIND" --directory "$GRAPH_DIR" \
-    >"$GRAPH_LOG" 2>&1 &
-GRAPH_PID=$!
-trap 'kill "$GRAPH_PID" 2>/dev/null || true' EXIT
-sleep 1
-kill -0 "$GRAPH_PID" 2>/dev/null || { cat "$GRAPH_LOG"; echo "✗ the graph server did not start"; exit 1; }
-cp "$GRAPH_DIR/upgrade-graph.json" "$EVIDENCE_DIR/test-graph.json"
 
-graph_gets() { grep -c 'GET /upgrade-graph.json' "$GRAPH_LOG" || true; }
+# A server for all nodes has their requests too: count this node's only.
+graph_gets() {
+    grep -c "^${GRAPH_SERVER_LOG:+${SSH_HOST:-} }.*GET /upgrade-graph.json" "$GRAPH_LOG" || true
+}
 
 # Point the node at the test graph, in mode manual: the timer must not start
 # a plan of its own in its window (Saturday 02:30 by default). The file has
@@ -178,7 +190,7 @@ run_hop() {
         return 1
     fi
     boot0=$(vm cat /proc/sys/kernel/random/boot_id)
-    echo "$boot0" >"$EVIDENCE_DIR/boot-before-hop.txt"
+    echo "$boot0" >"$EVIDENCE_DIR/boot-before.txt"
 
     say "k4all-upgrade run --to $VM_CANDIDATE (the connection drops at the reboot)"
     rc=0
@@ -207,11 +219,18 @@ run_hop() {
         sleep 20
     done
     if [ "$last" != COMMITTED ]; then
-        failure "no COMMIT within ${HOP_TIMEOUT}s"
+        # 255 is ssh's own: the tool ended with its session, and nobody is
+        # left to reboot the node.
+        if [ "$rc" = 255 ] && [[ $last == phase=REBOOT\ * ]] \
+                && [ "$(vm cat /proc/sys/kernel/random/boot_id || true)" = "$boot0" ]; then
+            LOST="the session was lost before the reboot (ssh exit 255, phase REBOOT, still boot $boot0)"
+            failure "$LOST"
+        else
+            failure "no COMMIT within ${HOP_TIMEOUT}s"
+        fi
         vm sudo k4all-upgrade status || true
         return 1
     fi
-    # The candidate's first boot: its AVC denials, and the later ones, count.
     vm cat /proc/sys/kernel/random/boot_id >"$EVIDENCE_DIR/boot-candidate.txt"
     if [ "$(cat "$EVIDENCE_DIR/boot-candidate.txt")" = "$boot0" ]; then
         failure "the node committed $VM_CANDIDATE without a reboot"
@@ -261,7 +280,7 @@ run_sync() {
         return 1
     fi
     boot0=$(vm cat /proc/sys/kernel/random/boot_id)
-    echo "$boot0" >"$EVIDENCE_DIR/boot-before-sync.txt"
+    echo "$boot0" | tee "$EVIDENCE_DIR/boot-before-sync.txt" >"$EVIDENCE_DIR/boot-before.txt"
     cluster "$KC" get nodes -o json >"$EVIDENCE_DIR/nodes-before-sync.json" 2>/dev/null || true
 
     # `run --yes` on the sync node syncs in the foreground: 0 synced, 1 HOLD,
@@ -340,10 +359,20 @@ if [ "$INSTALL_RESULT" != 0 ]; then
 elif [ "$VM_JOB" = hop ]; then
     : "${VM_START:?VM_START is needed for a hop}"
     run_hop || FAILED=1
+elif [ "$VM_JOB" = hopped ]; then
+    : "${VM_START:?}" "${VM_BOOT_BEFORE:?}"
+    # The two boots, as run_hop saves them.
+    echo "$VM_BOOT_BEFORE" >"$EVIDENCE_DIR/boot-before.txt"
+    vm cat /proc/sys/kernel/random/boot_id >"$EVIDENCE_DIR/boot-candidate.txt" || FAILED=1
+    [ "$(cat "$EVIDENCE_DIR/boot-candidate.txt")" != "$VM_BOOT_BEFORE" ] \
+        || failure "the node has not rebooted since before the hop"
+    plan_with_test_graph plan-after-hop.txt || FAILED=1
 elif [ "$VM_JOB" = sync ]; then
     : "${VM_START:?VM_START is needed for a sync}"
     run_sync || FAILED=1
 else
+    # The install is over: no boot may come after this one.
+    vm cat /proc/sys/kernel/random/boot_id >"$EVIDENCE_DIR/boot-before.txt" || FAILED=1
     { point_at_test_graph && plan_with_test_graph plan-after-install.txt; } || FAILED=1
 fi
 
@@ -362,13 +391,15 @@ if [ "$VM_JOB" = sync ]; then
                 --patch-manifest "$VM_SYNC_MANIFEST" --nodes "${VM_NODES:-1}"
                 --graph "$VM_GRAPH" --graph-url "$GRAPH_URL"
                 --allow "$HERE/avc-allow.txt" --known-units "$HERE/known-failed-units.txt")
-elif [ "$VM_JOB" = hop ]; then
-    # Only the boots from the last hop's reboot on run the candidate.
-    CHECK_ARGS+=(--start "$VM_START" --digest "$VM_CANDIDATE_DIGEST" --gate-from-boot
-                 "$(cat "$EVIDENCE_DIR/boot-candidate.txt" 2>/dev/null || echo none)")
+elif [ "$VM_JOB" != fresh ]; then
+    CHECK_ARGS+=(--start "$VM_START" --digest "$VM_CANDIDATE_DIGEST")
 fi
+# The boots since then are counted: one per hop, none for an install or a sync.
+CHECK_ARGS+=(--boot-before "$(cat "$EVIDENCE_DIR/boot-before.txt" 2>/dev/null || true)")
 echo ""
 echo "━━━ CHECKS (${VM_JOB}${VM_START:+ from $VM_START} to $VM_CANDIDATE) ━━━"
 python3 "$HERE/node-checks.py" check "$EVIDENCE_DIR" "${CHECK_ARGS[@]}" \
     | tee "$EVIDENCE_DIR/checks.txt" || FAILED=1
+[ -z "$LOST" ] || echo "✗ $LOST: this says nothing about $VM_CANDIDATE, run it again" \
+    | tee -a "$EVIDENCE_DIR/checks.txt"
 exit "$FAILED"

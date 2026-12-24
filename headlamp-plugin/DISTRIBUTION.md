@@ -82,6 +82,12 @@ podman build -f Containerfile --build-arg PLUGIN_VERSION=0.1.2 \
    image must exist before the release reaches a cluster**: otherwise the
    Headlamp pod stays in `Init:ImagePullBackOff` after the sync.
 
+**A candidate** (`0.7.0-rc.1` was the first) goes the same way: bump
+`package.json` to `X.Y.Z-rc.N`, tag `headlamp-plugin-vX.Y.Z-rc.N`, and pin it
+only in a k4all release candidate: a final k4all release refuses a prerelease
+pin. Then bump to `X.Y.Z` and tag again, also when nothing else changed: the
+tag must match `package.json`.
+
 Release ladder: a plugin bump is a component change of headlamp with no
 migration, so it fits a patch release (`v2.Y.z`). A plugin that needs new
 CRD fields ships in the release that ships the operator with those fields;
@@ -105,8 +111,44 @@ against the release file with the new chart version.
 | v2.7.5 | v0.7.3 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.4.0 |
 | v2.7.6 | v0.7.4 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.5.0 |
 | v2.7.7 | v0.7.5 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.6.0 |
+| v2.8.0 | v0.8.0 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.7.0 |
 
 ## Changelog
+
+### 0.7.0
+
+For k4all v2.8.0 (k4all-operator v0.8.0). With an older operator the pages
+work as in 0.6.0, but for the warning on OVS secondary networks, the main
+bridge and the delete of a bridge (below).
+
+- **Cluster patches** on the Upgrades page: releases that change only the
+  cluster's components are marked "cluster patch, no reboot". The review says
+  which steps reboot nodes. The progress has one box for the cluster step,
+  with the reason of a wait, an answer it waits for, a hold or a failure. The
+  cluster's release and the nodes' release are shown when they differ.
+- **The CNI**: Settings shows the CNI that runs, says why a change is refused,
+  and puts the setting back. No text promises a change node by node any more.
+  Where the operator can switch the CNI (`status.cniSwitch`), the report, the
+  approval and the progress of the switch.
+- **The bridge on the main interface** (`ovs-bridge`): the switch in Settings,
+  which promised a change, is gone. The bridge that the installation made
+  cannot be changed or removed in this version: the Network page shows it as
+  Adopted, read only. On a cluster installed without it, the Network page can
+  add it, and then edit and delete it.
+- **OVS secondary networks** cannot be turned off once Multus is installed: the
+  operator refuses it on a running cluster (condition `SecondaryNetworks`). The
+  card shows the reason and turns the switch back on. With an operator before
+  v0.8.0 the switch works as before, with a warning: Multus's CNI configuration
+  stays on every node, and then no new pod starts.
+- **The delete of a bridge** first looks for the networks, attachments, VMs
+  and pods on it, and is not sent while there is one. With an operator before
+  v0.8.0 it is also not sent when a list cannot be read. A delete that the
+  operator holds (condition `InUse`, on a bridge or a network) says what holds
+  it.
+- keepalived is not supported from k4all v2.8.0: the pages say so, with the
+  way to kube-vip.
+- The readiness text for a VM that a drain may preempt: it stays down until
+  room frees on its own node (#226).
 
 ### 0.6.0
 

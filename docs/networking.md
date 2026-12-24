@@ -68,9 +68,10 @@ The error names the endpoint, says where it was looked up and what that
 said, and says what to do. On the bootstrap node k4all checks again by
 itself: the step waits a minute, then systemd starts it again 30 seconds
 later, and the first boot goes on once the name resolves, with nothing left
-to restart. On the other nodes nothing runs the join again by itself: once
-the name resolves, run `join_cluster.sh` again. Its error stays in
-`status`, the motd and the console until then.
+to restart. On the other nodes the automatic join (`fck8s-auto-join`, with
+the join command given at the install) tries again by itself too. A join by
+hand does not: once the name resolves, run `join_cluster.sh` again. The error
+stays in `status`, the motd and the console until a join works.
 
 ### What to do
 
@@ -95,6 +96,15 @@ the name resolves, run `join_cluster.sh` again. Its error stays in
 A cluster that already runs with a name as its endpoint is not checked
 again at an upgrade. A node that joins it later checks the name before its
 join.
+
+### When the control plane that holds the API address goes away
+
+With kube-vip one control plane holds the API address. When it reboots or
+stops, the address is away for about 15 to 20 seconds: another control plane
+takes it only when kube-vip's lease has run out. The other control planes
+still answer on their own addresses. A change of the main bridge moves the
+address too: see
+[The bridge on the main interface](headlamp-plugin.md#the-bridge-on-the-main-interface).
 
 ## LoadBalancer addresses from the control plane
 
@@ -124,6 +134,96 @@ MetalLB answers ARP for the address; the router of the network must then
 use that answer. A router that only trusts addresses it gave by DHCP (on
 MikroTik, an interface with `arp=reply-only`) needs a static ARP entry for
 each address of MetalLB's pools, or ARP turned back on.
+
+With Cilium, a Service without a class is MetalLB's while k4all runs MetalLB,
+that is, while the ingress has a dedicated IP (from v2.8.0). Cilium's LB IPAM
+then serves only the Services with one of its classes, such as
+`io.cilium/l2-announcer`. This also holds on kube-vip clusters, where Traefik's
+address is kube-vip's but MetalLB is installed all the same. A Service without
+a class that has only a CiliumLoadBalancerIPPool stays `<pending>`. See
+[Ingress: Traefik](upgrades.md#ingress-traefik-v240).
+
+## Secondary networks: `features.ovsCni` on a running cluster
+
+`features.ovsCni` installs Multus and the OVS CNI, which give pods and VMs
+their secondary networks.
+
+### Turned on, with Cilium
+
+The Cilium agents that run still put Multus's configuration aside, so a new
+pod gets no secondary network, and no error says so. The agents must restart
+first, then Multus. The status of the component `cilium` in the ReleaseManifest
+has the commands, for cilium-operator and the agents. From k4all-operator
+v0.8.0 they end with the restart of Multus. With an older operator, run this
+after them:
+
+```bash
+kubectl -n kube-system rollout restart ds/kube-multus-ds
+```
+
+Until Multus has restarted after the agents (the last two commands), pods and
+VMs get no secondary network; those that asked for one before then must be
+made again.
+
+### Turned off: no new pod starts
+
+From v0.8.0 the operator refuses to turn `features.ovsCni` off on a cluster
+where Multus is installed. Multus and OVS CNI stay installed and managed, the
+ClusterConfig gets the condition `SecondaryNetworks` with reason `Refused`, and
+setting the field back to `true` clears it. An earlier operator removed Multus
+and left its CNI configuration on every node, where no new pod could start
+afterwards. While the change is refused:
+
+- **Do not delete `ds/kube-multus-ds` by hand.** The operator then uninstalls
+  the rest, with the attachment CRD and every attachment. Set the field back to
+  `true` first.
+- **Set the field back to `true` before you go back to operator v0.7.5.** The
+  ClusterConfig keeps `false` while the change is refused, and v0.7.5 would
+  uninstall Multus.
+
+The rest of this part is for a cluster where an earlier operator removed Multus.
+
+In that state the pods that run go on, the node is Ready and the
+ReleaseManifest too. New pods stay in `ContainerCreating`, with `plugin
+type="multus" failed (add)` and `error waiting for pod: Unauthorized` in their
+events. **Do not reboot or upgrade such a node before the repair:** after a
+reboot most pods do not start, CoreDNS, Traefik and the k4all-operator among
+them.
+
+A node is in this state when the first command finds the file and the second,
+on a control plane, says `NotFound`:
+
+```bash
+ls /etc/cni/net.d/00-multus.conflist
+kubectl -n kube-system get ds kube-multus-ds
+```
+
+The repair, on each such node, before or after a reboot:
+
+```bash
+sudo rm /etc/cni/net.d/00-multus.conflist
+```
+
+The pods start by themselves within a minute, with no other reboot. If you
+want the secondary networks back, and the node has not rebooted, set
+`features.ovsCni` to `true` again instead: Multus writes its files again and
+the pods start. After the `rm`, a pod that had a secondary network comes back
+with `eth0` only, while its annotation `network-status` can still list `net1`.
+When Multus is there again, delete such a pod so that it is made again.
+
+### Multus's memory
+
+From k4all v2.8.0 Multus has a memory limit of 200Mi. With the 50Mi of before,
+its pods could be killed at their start. The upgrade restarts them once, one
+node at a time. Pods and VMs that run keep their secondary network.
+
+## Pods that start late after a boot, with Cilium
+
+After a cold start of a node, Cilium can refuse some pods for a moment. Their
+events show `unable to create endpoint` and
+`[429] putEndpointIdTooManyRequests`: Cilium limits how many pods it connects at a
+time. The kubelet tries again, and the pods come up by themselves, in a
+minute or two. There is nothing to do.
 
 ## The CNI on a node: `k4all-cni-switch` (from v2.8.0)
 
@@ -197,3 +297,111 @@ sudo k4all-cni-switch done --id manual
 does until its CNI is installed. The operator's switch does not use it: on
 the bridge no NetworkPolicy holds, and every node has the same subnet. It is
 there for a cluster of one node, on a node that has the admin kubeconfig.
+
+### A CNI change that stopped half way on v2.7.x
+
+On k4all v2.7.x a change of `networking.cni.type` from `calico` to `cilium` on
+a running cluster is not refused. The operator begins to remove Calico and
+cannot finish. The pods that run go on, but cluster DNS and the way out of the
+cluster are dead and no new pod starts. **Do not reboot, do not upgrade and do
+not install another operator first:** the operator's own new pod cannot start
+either, and the old one goes on acting.
+
+The signs, on a control plane: the first command prints a date and finalizers,
+the second says `NotFound` for `tigera-operator` alone.
+
+```bash
+kubectl get installations.operator.tigera.io default -o jsonpath='{.metadata.deletionTimestamp} {.metadata.finalizers}'
+kubectl get ns calico-system tigera-operator
+ls /etc/cni/net.d
+```
+
+These steps are for a **cluster of one node**. On a cluster of several nodes do
+not follow them: open an [issue](https://github.com/gpillon/k4all/issues)
+first. The whole cluster stops for some minutes. MetalLB is gone already, with
+its pools: have the files of your own `IPAddressPool` and `L2Advertisement`
+ready.
+
+You choose which CNI the cluster gets: `calico`, the way back, or `cilium`. If
+`/etc/cni/net.d` has `05-cilium.conflist`, Cilium is installed already: choose
+`cilium`.
+
+1. Stop the operator. It prints `scaled`, then `condition met`.
+
+   ```bash
+   kubectl -n k4all-operator-system scale deploy k4all-operator-controller-manager --replicas=0
+   kubectl -n k4all-operator-system wait --for=delete pod -l control-plane=controller-manager --timeout=60s
+   ```
+
+2. Set the CNI, here `calico`.
+
+   ```bash
+   kubectl patch clusterconfig k4all-cluster-config --type merge -p '{"spec":{"networking":{"cni":{"type":"calico"}}}}'
+   ```
+
+3. Finish the removal of Calico, also when you chose `calico`: it is installed
+   again afterwards.
+
+   ```bash
+   kubectl patch installations.operator.tigera.io default --type merge -p '{"metadata":{"finalizers":null}}'
+   kubectl delete ns calico-system tigera-operator --ignore-not-found --timeout=60s
+   ```
+
+   The second command ends with `error: timed out waiting for the condition`.
+   That is expected: a finalizer holds the namespace. Take it off, there and on
+   the cluster roles:
+
+   ```bash
+   for o in $(kubectl -n calico-system get sa,role,rolebinding -o json | jq -r '.items[]|select((.metadata.finalizers//[])|index("tigera.io/cni-protector"))|"\(.kind)/\(.metadata.name)"'); do kubectl -n calico-system patch $o --type merge -p '{"metadata":{"finalizers":null}}'; done
+   for o in $(kubectl get clusterrole,clusterrolebinding -o json | jq -r '.items[]|select((.metadata.finalizers//[])|index("tigera.io/cni-protector"))|"\(.kind)/\(.metadata.name)"'); do kubectl patch $o --type merge -p '{"metadata":{"finalizers":null}}'; done
+   kubectl wait --for=delete ns/calico-system --timeout=60s
+   kubectl get ns calico-system tigera-operator
+   ```
+
+   At the end both namespaces are `NotFound`.
+
+4. On the node, remove the old files, and lend CRI-O's bridge so that the
+   operator's pod can start:
+
+   ```bash
+   sudo rm -f /etc/cni/net.d/10-calico.conflist /etc/cni/net.d/calico-kubeconfig /etc/cni/net.d/00-multus.conflist /etc/cni/net.d/*.cilium_bak
+   sudo bash -c 'source /usr/local/bin/k4all-utils; lend_crio_bridge_cni'
+   ls /etc/cni/net.d /var/lib/k4all/crio-bridge-lent
+   ```
+
+   The second command prints `Lent CRI-O's bridge CNI`, and the last one lists
+   the marker. If it prints nothing, a CNI file is still there. That is right
+   only when `05-cilium.conflist` was there and you chose `cilium`.
+
+5. Start the operator again, and reboot. The reboot removes the interfaces and
+   rules of the old CNI.
+
+   ```bash
+   kubectl -n k4all-operator-system scale deploy k4all-operator-controller-manager --replicas=1
+   sudo systemctl reboot
+   ```
+
+6. When the API answers again, clear the mark that Calico leaves on the node.
+   Without this the operator's pod stays `Pending`.
+
+   ```bash
+   for n in $(kubectl get nodes -o name); do kubectl patch $n --subresource=status -p '{"status":{"conditions":[{"type":"NetworkUnavailable","status":"False","reason":"ClearedByHand","message":"the old CNI is gone"}]}}'; done
+   ```
+
+7. Wait about two minutes. It is done when the CNI is the one you chose, twice,
+   the lent bridge is gone (`No such file or directory`), and no pod is left on
+   it (the third command prints nothing):
+
+   ```bash
+   kubectl get clusterconfig k4all-cluster-config -o jsonpath='{.spec.networking.cni.type} {.status.activeCNI}{"\n"}'
+   ls /var/lib/k4all/crio-bridge-lent
+   kubectl get pods -A -o wide | grep ' 10\.85\.'
+   ```
+
+   With `cilium` on one node, one `cilium-operator` pod stays `Pending`. That is
+   normal.
+
+8. With `calico`, apply your MetalLB pools again. With `cilium`, MetalLB is
+   installed only when the ingress has a dedicated IP.
+
+While the pods are on the lent bridge, no NetworkPolicy holds.

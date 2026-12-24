@@ -5,7 +5,8 @@
  */
 
 import type { NetworkPermissions } from '../../api/networkApi';
-import { operatorVersion } from '../../model/capabilities';
+import { capabilities, operatorVersion } from '../../model/capabilities';
+import { secondaryNetworksOn } from '../../model/cni';
 import { buildInventory, NetworkSupport, networkSupport, NodeInventory } from '../../model/network';
 import { CiliumInfo, ciliumOf } from '../../model/networkCilium';
 import { isTestDone } from '../../model/networkTests';
@@ -30,6 +31,8 @@ export interface NetworkPageData {
   cni?: string;
   /** Cilium, when it is the CNI: whether k4all manages it, and its namespace. */
   cilium?: CiliumInfo;
+  /** The operator itself keeps a deleted bridge that something uses. */
+  holdsBridgeInUse: boolean;
   /** Node names, in name order. */
   nodes: string[];
   /** The nodes with their labels, in name order: what node selectors match. */
@@ -47,7 +50,7 @@ export interface NetworkPageData {
   support: NetworkSupport;
   /** The lists have not answered yet. */
   loading: boolean;
-  /** features.ovsCni is on: NetworkAttachmentDefinitions can be made. */
+  /** Secondary networks are on: NetworkAttachmentDefinitions can be made. */
   attachmentsAvailable: boolean;
   /** Bridges and networks can be changed: the kinds are served and the user may. */
   canEdit: boolean;
@@ -138,6 +141,7 @@ export function buildPageData(input: NetworkPageInput): NetworkPageData {
     cc: input.cc,
     cni,
     cilium: ciliumOf(cni, input.rm),
+    holdsBridgeInUse: capabilities(input.rm).bridgeInUse,
     nodes,
     nodeInfos: nodeInfosOf(input.nodes, nodes),
     nodeKinds,
@@ -150,7 +154,7 @@ export function buildPageData(input: NetworkPageInput): NetworkPageData {
     fromNmstate: inventory.some(i => i.source === 'nmstate'),
     support,
     loading: input.served.bridges === null || input.served.networks === null,
-    attachmentsAvailable: input.cc?.spec?.features?.ovsCni?.enabled === true,
+    attachmentsAvailable: secondaryNetworksOn(input.cc),
     canEdit: support.manage && input.perms.edit,
     canTest: support.tests && input.perms.test,
     canFirewall: support.firewall && input.perms.firewall,
@@ -162,6 +166,8 @@ export function buildPageData(input: NetworkPageInput): NetworkPageData {
 /** What the tabs can ask the page to open. */
 export interface NetworkActions {
   newBridge: (nic?: string) => void;
+  /** The bridge on the main interface, by its fixed name. */
+  addMainBridge: () => void;
   editBridge: (name: string) => void;
   deleteBridge: (name: string) => void;
   newNetwork: (bridge?: string) => void;

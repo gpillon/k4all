@@ -16,7 +16,7 @@ import subprocess
 import pytest
 import yaml
 
-from conftest import ku, release, run_cli, write_graph
+from conftest import ku, publish_graph, release, run_cli, write_graph
 
 GRAPH = [
     release("v2.2.4", "patch", "v2.0.0-beta1", "1.35.6", "1.32", 43),
@@ -368,6 +368,8 @@ def test_target_equal_to_the_release_is_done_at_once(node):
 ])
 def test_illegal_target_holds_without_doing_anything(node, value, why):
     host = node(mode="managed")
+    # A target is unknown only against the published graph (k4all#300).
+    publish_graph(host, GRAPH)
     host.annotations[TARGET] = value
     assert agent(host) == 0
     assert host.annotations[PHASE] == "HOLD"
@@ -377,6 +379,24 @@ def test_illegal_target_holds_without_doing_anything(node, value, why):
     assert state(host) is None
     assert not commands(host, ["bootc", "switch"])
     assert DONE not in host.annotations
+
+
+def test_a_target_the_image_graph_does_not_list_waits_while_the_graph_cannot_be_fetched(node):
+    """The node is offline and reads the graph in its image, which may be
+    older than the release the operator asks for: not a rejection."""
+    host = node(mode="managed")
+    host.annotations[TARGET] = "v2.9.9"
+    assert agent(host) == 0
+    assert PHASE not in host.annotations and REASON not in host.annotations
+    assert host.annotations[MESSAGE] == (
+        "waiting: the upgrade graph cannot be fetched, and the graph in this "
+        "image does not list v2.9.9")
+    assert state(host) is None and DONE not in host.annotations
+    # once the graph answers, it is the rejection of an unknown release
+    publish_graph(host, GRAPH)
+    assert agent(host) == 0
+    assert host.annotations[REASON] == "TargetRejected"
+    assert "not in the upgrade graph" in host.annotations[MESSAGE]
 
 
 def test_upgrade_done_goes_away_with_the_target(node):
@@ -696,6 +716,29 @@ def test_abandon_with_the_apiserver_down_removes_the_target_later(node):
     assert not commands(host, ["bootc", "switch"]), \
         "an abandoned target is not picked up again"
     assert state(host)["abandoned"]["targetRemoved"]
+
+
+@pytest.mark.parametrize("api_down", [False, True])
+def test_the_target_never_goes_without_abandoned_on_the_node(node, api_down):
+    """The k4all-operator reads a target that is gone, with no ABANDONED on
+    the Node, as a step that ended well. So the removal and ABANDONED are
+    one patch: no moment between the two, and nothing for a crash to split.
+    Also when the agent removes the target later (the API was down)."""
+    host = node(mode="managed")
+    foreign_stage(host)
+    host.annotations[TARGET] = "v2.5.0"
+    agent(host)
+    host.apiserver_up = not api_down
+    run_cli(host, "clear-hold", "--abandon")
+    host.apiserver_up = True
+    if api_down:
+        agent(host)
+    removal, = [p for p in host.patches if TARGET in p and p[TARGET] is None]
+    assert removal[PHASE] == "ABANDONED"
+    assert "v2.4.0->v2.5.0 abandoned" in removal[MESSAGE]
+    assert DONE in removal and removal[DONE] is None
+    for patch in host.patches[:host.patches.index(removal)]:
+        assert patch.get(PHASE) != "ABANDONED" or TARGET not in patch
 
 
 def test_abandon_keeps_a_target_the_operator_changed(node):

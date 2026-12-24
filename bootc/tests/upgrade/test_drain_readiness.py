@@ -347,6 +347,26 @@ def test_the_hold_goes_once_the_operator_says_clear(make_host):
     assert kubectl_calls(host, "drain")
 
 
+def test_the_hold_of_the_verdict_is_not_ended_by_a_wait(make_host):
+    """It is looked at again without `clear-hold`, and it is checked after
+    the waits of the preflight: while a wait is in front, the tool has not
+    read the verdict again, and the HOLD stays."""
+    host = make(make_host, readiness=fixture("blocks"))
+    assert run_cli(host, "run", "--to", "v2.8.0", "--yes") == 1
+    hold = state(host)["hold"]
+    assert hold["reason"] == HOLD
+    assert hold["recheck"] is True and hold["afterWaits"] is True
+    host.annotations[ku.ANNOTATION_DRAIN_READINESS] = value(
+        at="2026-11-24T01:42:25Z", blocks=0, disrupts=0, first=[])
+    host.clock = datetime.datetime(2026, 11, 24, 1, 45)
+    host.annotations[ku.ANNOTATION_CNI_SWITCH] = "x"
+    assert run_cli(host, "resume") == 0
+    assert state(host)["hold"] == hold
+    del host.annotations[ku.ANNOTATION_CNI_SWITCH]
+    assert run_cli(host, "resume") == 0
+    assert state(host)["phase"] == "REBOOT" and kubectl_calls(host, "drain")
+
+
 def test_a_fresh_verdict_without_blocks_still_runs_the_built_in_checks(make_host):
     host = make(make_host, readiness=fixture("clear"))
     host.clock = datetime.datetime(2026, 11, 24, 1, 50)

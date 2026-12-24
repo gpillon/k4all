@@ -6,7 +6,7 @@
 #
 # GRAPH: the published upgrade graph. OUT gets what may leave the lab once
 # lab-redact.py has been over it: the evidence, the logs, and result.json,
-# {scenario, version, passed, seconds, failures}, which `release-planner.py
+# {scenario, version, fault (none), passed, seconds, failures}, which `release-planner.py
 # lab` reads. Exit 0 when the test passed.
 #
 # WORK_DIR (default OUT.work) holds the ISO and the node's disk.
@@ -55,7 +55,7 @@ failures = [line for line in lines if line.startswith("FAIL ")]
 if rc and not failures:
     failures = ["the install or the boot failed: see the job's log"]
 with open(os.path.join(out, "result.json"), "w", encoding="utf-8") as fh:
-    json.dump({"scenario": "smoke", "version": version, "passed": rc == 0,
+    json.dump({"scenario": "smoke", "version": version, "fault": "none", "passed": rc == 0,
                "seconds": seconds, "failures": failures if rc else []}, fh, indent=2)
 PY
 exit "$RC"

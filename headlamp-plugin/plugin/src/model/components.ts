@@ -4,6 +4,7 @@
  * internal/engine/deps.go, v0.4.0): keep the two in sync.
  */
 
+import { Capabilities } from './capabilities';
 import { isKeepalived } from './networkVip';
 import { compareSemver, parseSemver, sameVersion } from './semver';
 import {
@@ -754,7 +755,12 @@ export const PROTECTED_COMPONENTS: Record<string, string> = {
 };
 
 /** Reasons a component cannot be set to Removed; empty when it can. */
-export function removalBlockers(row: ComponentRow, config: ClusterConfigSpec): string[] {
+export function removalBlockers(
+  row: ComponentRow,
+  config: ClusterConfigSpec,
+  /** What the installed operator can do; unknown: nothing. */
+  caps?: Capabilities
+): string[] {
   const blockers: string[] = [];
   if (PROTECTED_COMPONENTS[row.name]) {
     blockers.push(PROTECTED_COMPONENTS[row.name]);
@@ -765,7 +771,14 @@ export function removalBlockers(row: ComponentRow, config: ClusterConfigSpec): s
   }
   if (row.activation.feature && row.management === 'Managed') {
     const f = row.activation.feature;
-    blockers.push(`Turn off ${FEATURE_LABEL[f]} in ${FEATURE_PLACE[f]} instead.`);
+    blockers.push(
+      f !== 'ovsCni'
+        ? `Turn off ${FEATURE_LABEL[f]} in ${FEATURE_PLACE[f]} instead.`
+        : caps?.ovsCniOffGuard
+        ? 'It cannot be removed on a running cluster in this version: no new pod would start.'
+        : 'It cannot be removed on a running cluster: no new pod would start. Do not turn ' +
+          `${FEATURE_LABEL[f]} off in ${FEATURE_PLACE[f]} either, for the same reason.`
+    );
   }
   if (row.requiredBy.length > 0) {
     blockers.push(`Required by ${row.requiredBy.join(', ')}.`);

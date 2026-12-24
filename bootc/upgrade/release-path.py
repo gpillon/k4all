@@ -95,7 +95,10 @@ body         Prints the GitHub release body of the cluster patch VERSION:
              release-body-cluster-patch.md (next to this script), which has
              no ISO table and no image and names the image release as the
              one that has the ISOs, then docs/release-notes/VERSION.md (or
-             DIR/VERSION.md). Without notes it warns.
+             DIR/VERSION.md). Without notes it warns. A prerelease gets
+             release-body-cluster-patch-rehearsal.md: no cluster takes it by
+             itself, so the body gives the URL of its graph and the commands
+             that name it (`--to VERSION`).
 draft        Prints the id of each draft GitHub release of VERSION (stdin:
              the release list of GitHub's API, which shows drafts to a token
              that may write). Nothing for a published release.
@@ -510,14 +513,18 @@ def sync_iso(image_release, github_releases, rehearsal=False, artifacts=None,
 # --- body ---------------------------------------------------------------------
 NOTES_DIR = os.path.join(REPO, "docs", "release-notes")
 BODY_TEMPLATE = os.path.join(HERE, "release-body-cluster-patch.md")
+# A prerelease (v2.8.1-rc.1) is the rehearsal of a cluster patch: the upgrade
+# tool takes it only by name, so its body says how to ask for it.
+REHEARSAL_BODY_TEMPLATE = os.path.join(HERE, "release-body-cluster-patch-rehearsal.md")
 
 
 def release_body(tool, version, image_release, repository, notes_dir=NOTES_DIR,
-                 template=BODY_TEMPLATE):
+                 template=None):
     """(body, warning) of the GitHub release of the cluster patch
-    ``version``: the template, then a blank line and the notes, if any.
-    ValueError for what is not a version or not OWNER/REPO (the name of the
-    notes file is the version, never a path)."""
+    ``version``: the template, then a blank line and the notes, if any. A
+    version with a suffix, which the upgrade tool reads as a prerelease, gets
+    the template of a rehearsal. ValueError for what is not a version or not
+    OWNER/REPO (the name of the notes file is the version, never a path)."""
     for name in (version, image_release):
         if (not str(name).startswith("v") or not tool.is_version(name)
                 or os.path.basename(name) != name):
@@ -525,6 +532,8 @@ def release_body(tool, version, image_release, repository, notes_dir=NOTES_DIR,
     owner, sep, name = repository.partition("/")
     if not (owner and sep and name) or "/" in name:
         raise ValueError("not OWNER/REPO: %r" % (repository,))
+    if template is None:
+        template = REHEARSAL_BODY_TEMPLATE if "-" in version else BODY_TEMPLATE
     with open(template, encoding="utf-8") as fh:
         text = fh.read()
     text = (text.replace("@@VERSION@@", version)
