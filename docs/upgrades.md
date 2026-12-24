@@ -133,6 +133,137 @@ reaches nodes only through the next release from main.
 5. Publish that release. It becomes Latest, and its `upgrade-graph.json` is
    the first one that gives nodes v2.6.9.
 
+### Cutting a cluster patch
+
+A cluster patch has no OS image and no ISO. `releases.yaml` decides what a
+build does: a version listed in `clusterPatches` is a cluster patch, and its
+build makes no image. The shape of the tag decides nothing. A version in both
+lists stops the build.
+
+The release of a cluster patch has three assets:
+
+- `k4all-release.yaml`, the release manifest of the tag, stamped with the
+  version. The upgrade graph pins it by its sha256;
+- `upgrade-graph.json`, with the new entry of `clusterPatches`;
+- `k4all-bridge.sh`, as in every release.
+
+The steps, with v2.8.1 on the image release v2.8.0 as the example:
+
+1. On main, in one pull request: add the entry to `clusterPatches` in
+   `releases.yaml` (`version: v2.8.1`, `imageRelease: v2.8.0`, `notes`), and
+   add `docs/release-notes/v2.8.1.md`. The release manifest of main at the
+   tag is what ships, all of it.
+2. Tag `v2.8.1` on main and push the tag.
+3. The build (`.github/workflows/build.yaml`, section 5) checks the cut
+   first, and each check stops it with a message:
+   - the tag is on main;
+   - the version is not in `releases` too, and its entry is not blocked;
+   - the image release is in `releases`, is not blocked, and is a published
+     GitHub release;
+   - no change of the release manifest whose fragment says `class: node` or
+     `class: minor` waits on main. The release planner answers this
+     (`release-planner.py classify --track cluster`). While that command is
+     not in the commit of the tag, this step fails and no cluster patch can
+     be cut;
+   - every older cluster patch of the graph before (the Latest release's)
+     is still in the new graph, with the same `imageRelease`, `manifest` and
+     `manifestSha256`.
+4. The VM test `vm-sync / sync from v2.8.0` installs v2.8.0 from its ISO,
+   gives the node the new graph and syncs. It passes when the node did not
+   reboot, the cluster's ReleaseManifest says `v2.8.1`, the components are at
+   the versions of the new manifest, and `k4all-upgrade status` says the
+   cluster runs v2.8.1.
+5. The job `release-cluster-patch` then publishes, in this order: a draft
+   with the three assets; the release, published but not Latest; and, as its
+   last step, "Make it Latest", when the tag is the highest release. Until
+   that last step no node reads the new graph: nodes read the graph of the
+   Latest release.
+
+A published `k4all-release.yaml` is never uploaded again, by the job or by
+hand: its sha256 is in the graph, and in the graph of every later release. A
+rerun of the job for a published release changes no asset. It only runs
+"Make it Latest" again, when that step is what failed.
+
+### Blocking a cluster patch
+
+Set `blocked: true` on its entry in `releases.yaml`, on main. Never delete
+the entry: the next release's build fails when a cluster patch of the graph
+before is gone or changed.
+
+The block reaches the nodes with the graph of the next Latest release, so it
+is as fast as that release. A cluster that has not synced the blocked cluster
+patch never will; it takes the next one that is not blocked. A cluster that
+already runs it stays on it. The fix ships as the next cluster patch, which
+needs no image and no ISO.
+
+The stop that needs no release: make the release before the bad one Latest
+again (`gh release edit <the release before> --latest`). Its graph does not
+list the bad cluster patch.
+
+### Rehearsing a release
+
+A rehearsal runs a release's build without a release that clusters read.
+The convention:
+
+- The rehearsal build of a release with an image, `vX.Y.Z`, is a dispatch
+  on the branch `test/vX.Y.Z`:
+  `gh workflow run build.yaml --ref test/vX.Y.Z -f version=vX.Y.Z -f build_iso=true`.
+  It pushes the image `vX.Y.Z`, keeps the ISOs as artifacts of the run for 3
+  days, and publishes no GitHub release.
+- The rehearsal of a cluster patch is a tag with a suffix, `vX.Y.Z-rc.N`, on
+  a `test/` branch. Its entry of `clusterPatches` lives only on that branch,
+  never on main.
+
+To rehearse the cluster patch v2.8.1 on v2.8.0, before v2.8.0 is tagged:
+
+1. Run the rehearsal build of v2.8.0 on `test/v2.8.0`, as above, and wait
+   for its ISOs.
+2. Branch `test/v2.8.1` from `test/v2.8.0`. On it, change the release
+   manifest, and add the entry `version: v2.8.1-rc.1`, `imageRelease:
+   v2.8.0` to `clusterPatches`.
+3. Tag `v2.8.1-rc.1` on that branch and push the branch and the tag.
+4. The build takes the path of a cluster patch, with three differences. The
+   image release needs no GitHub release. Its ISO is the newest one that a
+   build on `test/v2.8.0` kept: when that is older than 3 days the build
+   says which dispatch to run again. The check of the changes that wait on
+   main does not run, because the manifest is the branch's.
+5. The release is a prerelease, and never Latest. Test clusters read its
+   graph by the tag's URL,
+   `https://github.com/gpillon/k4all/releases/download/v2.8.1-rc.1/upgrade-graph.json`,
+   set in both places: `graphUrl` in `/etc/k4all-upgrade.yaml` on the nodes,
+   and `spec.graphUrl` of the ClusterUpgrade.
+
+A rehearsal leaves on GitHub: the tag, the prerelease with its three assets,
+the branch, and the run with its artifact `cluster-patch` (kept 14 days). It
+pushes no image. Remove it before the real release is tagged: a leftover rc
+tag that is newer than the latest final release makes the release automation
+wait for ever.
+
+```bash
+gh release delete v2.8.1-rc.1 --cleanup-tag --yes
+git push origin --delete test/v2.8.1
+
+# Nothing is left when this ends with 0:
+gh release list --limit 1000 --json tagName,isDraft,isPrerelease > /tmp/releases.json
+git ls-remote --tags origin \
+  | python3 bootc/upgrade/release-path.py leftovers v2.8.1-rc \
+      --github-releases /tmp/releases.json
+```
+
+### When the upload of a release stalls
+
+The step that uploads the assets of a release can stall: for v2.7.8 it
+uploaded 11 of 18 assets in two minutes and then hung. The steps that write
+to a GitHub release have a timeout, 30 minutes for a release with ISOs, so
+the job fails instead of waiting for hours.
+
+What to do: re-run the failed jobs of the run. Nothing was published: the
+release is a draft until every asset is there. The re-run first deletes from
+the draft the assets that did not finish uploading (GitHub keeps them in the
+state `starter`, and refuses a new upload with the same name), then uploads
+everything again. `bootc/upgrade/clear-stale-assets.sh <version>` is that
+first step, and it can be run by hand. It never touches a published release.
+
 ## Automatic or on command
 
 The policy is `/etc/k4all-upgrade.yaml`. When that file is missing,
