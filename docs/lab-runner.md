@@ -431,16 +431,18 @@ gh workflow run lab.yaml -f scenario=sync -f size=lab-3node -f version=v2.8.1 -f
 
 | Check | What it wants |
 |---|---|
-| `boots` (each node) | no boot since the sync started |
+| `boots`, `no-reboot` (each node) | no boot since the sync started; the boots of a hop before it do not count |
 | `image` (each node) | the same image and deployment as before the sync, and it is the image release's; nothing staged |
 | `release`, `node` | every node still runs the image release |
 | `cluster-release` | the ReleaseManifest and `k4all-upgrade status` name the cluster patch |
-| `sync-status` (each node) | no sync in progress and no HOLD; on the control plane, this one done |
-| `component`, `components` | the version and the `image` of every component in the cluster's manifest, and the version that the operator installed, are those of the cluster patch's manifest |
+| `cluster-sync` (control plane) | the tool's state: this sync is done and applied |
+| `sync-status` (each node) | no sync in progress and no HOLD |
+| `manifest`, `component`, `components` | the version and the `image` of every component in the cluster's manifest, and the version that the operator installed, are those of the cluster patch's manifest |
 | `avc` (each node) | no SELinux denial since the sync started that the allow-list does not have |
 | `evidence` | every fact that the checks read was read |
 
-And the checks that a hop ends with too: `readiness-after`, `pods`, `systemd`,
+`cluster-sync`, `no-reboot`, `boots` and `manifest` are the checks of the VM test's sync job
+([`node-checks.py`](../bootc/tests/vm/node-checks.py)). And the checks that a hop ends with too: `readiness-after`, `pods`, `systemd`,
 `nodes`, `pdb` and so on.
 
 What the checks do not see:

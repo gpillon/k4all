@@ -112,7 +112,9 @@ def node_facts(sync_node=True, tool="done"):
         "image-prune-timer.txt": "enabled\n",
         "image-prune-unit.txt": "Result=success\nExecMainStatus=0\nidle: x\n",
         "image-prune.txt": "9 images, 0 unused, 0 B\n", "static-images.txt": "image: x\n",
-        "boot-before.txt": BOOT + "\n", "boot-after.txt": BOOT + "\n", "sync-start.txt": "%d\n" % SINCE}
+        "releasemanifest.json": live(NEW), "operator-deploy.json": {"spec": {"template": {"spec": {
+            "containers": [{"image": "ghcr.io/gpillon/k4all-operator:v0.8.0"}]}}}},
+        "boot-before-sync.txt": BOOT + "\n", "boot-after-sync.txt": BOOT + "\n", "sync-start.txt": "%d\n" % SINCE}
     if said["state.json"]:
         facts["state.json"] = said["state.json"]
     return facts
@@ -143,8 +145,10 @@ def results(proc):
 # ---------------------------------------------------------------------------
 def check_node(tmp_path, facts, sync_node=True, reads=1):
     (tmp_path / "graph.json").write_text(json.dumps(graph()))
+    (tmp_path / "patch.yaml").write_bytes(MANIFEST)
     return tool("node", write(tmp_path / "e", facts), "--patch", PATCH, "--image", IMAGE, "--nodes", 2,
                 "--graph", tmp_path / "graph.json", "--graph-url", GRAPH_URL, "--graph-reads", reads,
+                "--manifest", tmp_path / "patch.yaml",
                 *(["--sync-node"] if sync_node else []))
 
 
@@ -177,16 +181,16 @@ def avc(*rows, more=""):
 
 def state_with(**sync):
     def change(facts):
-        facts["status.json"] = copy.deepcopy(facts["status.json"])
-        facts["status.json"]["state"]["clusterSync"].update(sync)
+        facts["state.json"] = copy.deepcopy(facts["state.json"])
+        facts["state.json"]["clusterSync"].update(sync)
     return change
 
 
 @pytest.mark.parametrize("change,name,text", [
-    (avc(more="## boot 1 %s audit-lines=3\n" % (32 * "f")), "boots", "1 boot since the sync started: ffffffffffff"),
-    (put("boot-after.txt", "f" + BOOT[1:]), "boots", "the node runs the boot f1234567"),
-    (put("boot-before.txt", ""), "boots", "not in the journal"),
-    (without("boot-after.txt"), "boots", "could not be read"),
+    (avc(more="## boot 1 %s audit-lines=3\n" % (32 * "f")), "boots", "1 boot since 0123456789ab: ffffffffffff"),
+    (put("boot-after-sync.txt", "f" + BOOT[1:]), "no-reboot", "the node rebooted"),
+    (put("boot-before-sync.txt", ""), "boots", "not in the journal"),
+    (without("boot-after-sync.txt"), "no-reboot", "no boot id"),
     (put("bootc-status.json", bootc(checksum="c2")), "image", "the booted image changed"),
     (put("bootc-status.json", bootc(staged={"x": 1})), "image", "a deployment is staged"),
     (put("bootc-status.json", ""), "image", "could not be read"),
@@ -199,15 +203,18 @@ def state_with(**sync):
     (put("selinux.txt", "Permissive"), "selinux", "Permissive"),
     (put("failed-units.txt", "x.service loaded failed"), "systemd", "x.service"),
     (put("failed-units.txt.err", "exit 255"), "systemd", "could not be read"),
-    (state_with(phase="SYNC"), "sync-status", "clusterSync SYNC"),
-    (state_with(hold={"reason": "no answer"}), "sync-status", "HOLD: no answer"),
-    (state_with(applied=False), "sync-status", '"applied": false'),
-    (state_with(release="v2.8.3"), "sync-status", "no sync of v2.8.1"),
-    (put("plan.txt", "v2.8.0 is already the latest reachable release\n"), "sync-status",
-     "does not say that the cluster runs v2.8.1"),
+    (state_with(phase="SYNC"), "cluster-sync", "phase=SYNC"),
+    (state_with(hold={"reason": "no answer"}), "cluster-sync", "HOLD: no answer"),
+    (state_with(applied=False), "cluster-sync", "applied=False"),
+    (state_with(release="v2.8.3"), "cluster-sync", "NOSYNC"),
+    (put("releasemanifest.json", live(OLD)), "manifest", "imageTag v2.8.0"),
+    (put("operator-deploy.json", {}), "manifest", "k4all-operator runs []"),
+    (edit("status.json", lambda s: s["cluster"].update(release=IMAGE)), "cluster-release", "does not say"),
+    (put("plan.txt", "v2.8.0 is already the latest reachable release\n"), "up-to-date",
+     "is already the latest"),
     (without("status.txt"), "sync-status", "could not be read"),
     (put("status.txt", TOOL["hold"]["status.txt"]), "sync-status", "k4all-upgrade status: Cluster: "),
-    (edit("status.json", lambda s: s["state"].update(history=[])), "sync-status", "the last entry of the history"),
+    (edit("state.json", lambda s: s.update(history=[])), "cluster-sync", "last entry of the history"),
     (put("status.json", ""), "release", None),
     (put("upgrade-config.yaml", "mode: auto\n"), "upgrade-config", "mode auto"),
     (put("nodes.json", nodes(PATCH)), "node", "annotation release=v2.8.1"),
@@ -232,15 +239,31 @@ def test_what_is_wrong_on_a_node_is_red_and_named(tmp_path, change, name, text):
                ), proc.stdout
 
 
-@pytest.mark.parametrize("said,text", [("hold", "HOLD"), ("interrupted", "clusterSync SYNC")])
+@pytest.mark.parametrize("said,text", [("hold", "HOLD: components failed"), ("interrupted", "phase=SYNC")])
 def test_a_sync_that_did_not_end_is_red_as_the_tool_shows_it(tmp_path, said, text):
     proc = check_node(tmp_path, node_facts(tool=said))
-    assert results(proc)["sync-status"] == "FAIL" and text in proc.stdout
+    assert results(proc)["sync-status"] == results(proc)["cluster-sync"] == "FAIL" and text in proc.stdout
 
 
 def test_a_worker_with_a_sync_of_its_own_is_red(tmp_path):
     facts = dict(node_facts(False), **{"status.json": TOOL["done"]["status.json"]})
     assert results(check_node(tmp_path, facts, sync_node=False))["sync-status"] == "FAIL"
+
+
+def test_a_worker_that_rebooted_after_its_evidence_is_red(tmp_path):
+    facts = dict(node_facts(False), **{"boot-after-sync.txt": "f" + BOOT[1:]})
+    assert results(check_node(tmp_path, facts, sync_node=False))["no-reboot"] == "FAIL"
+
+
+def test_the_boots_of_a_hop_before_the_sync_do_not_count(tmp_path):
+    # START's boot, the hop's, and then the sync's, which must be the last
+    facts = node_facts()
+    facts["avc.txt"] = "".join("## boot %d %s audit-lines=9\n" % (i, x) for i, x in (
+        (-1, 32 * "e"), (0, BOOT.replace("-", ""))))
+    state = copy.deepcopy(facts["state.json"])
+    state["history"].insert(0, {"from": START, "to": IMAGE, "result": "ok"})
+    proc = check_node(tmp_path, dict(facts, **{"state.json": state}))
+    assert proc.returncode == 0 and results(proc)["boots"] == "PASS", proc.stdout
 
 
 def test_a_node_that_did_not_read_the_graph_is_red(tmp_path):
@@ -273,11 +296,10 @@ def cluster_facts():
             "pdbs.json": {"items": []}}
 
 
-def check_cluster(tmp_path, facts, said="done"):
+def check_cluster(tmp_path, facts):
     (tmp_path / "patch.yaml").write_bytes(MANIFEST)
-    write(tmp_path / "control", {"status.json": TOOL[said]["status.json"]})
     return tool("cluster", write(tmp_path / "c", facts), "--patch", PATCH, "--image", IMAGE, "--nodes", 2,
-                "--manifest", tmp_path / "patch.yaml", "--sync-node-evidence", tmp_path / "control")
+                "--manifest", tmp_path / "patch.yaml")
 
 
 def test_a_cluster_after_a_good_sync(tmp_path):
@@ -325,9 +347,13 @@ def test_what_is_wrong_in_the_cluster_is_red_and_named(tmp_path, change, name, t
     assert text in proc.stdout
 
 
-def test_the_sync_node_must_name_the_cluster_patch_too(tmp_path):
-    proc = check_cluster(tmp_path, cluster_facts(), said="before")
-    assert results(proc)["cluster-release"] == "FAIL" and "status on the sync node says v2.8.0" in proc.stdout
+@pytest.mark.parametrize("phase,fine", [
+    ("SYNC", False), ("REBOOT", False), ("HOLD", False),
+    ("PREFLIGHT", True), ("IDLE", True), ("ABANDONED", True)])
+def test_a_phase_in_work_is_the_one_of_a_hop_or_a_sync_that_started(tmp_path, phase, fine):
+    facts = cluster_facts()
+    facts["nodes.json"]["items"][1]["metadata"]["annotations"][K + "upgrade-phase"] = phase
+    assert results(check_cluster(tmp_path, facts))["nodes"] == ("PASS" if fine else "FAIL")
 
 
 # ---------------------------------------------------------------------------
@@ -390,20 +416,20 @@ def test_a_release_is_no_cluster_patch(tmp_path):
 
 
 @pytest.mark.parametrize("data,text", [
-    (MANIFEST, ""), (MANIFEST + b"#", "the graph says"), (yaml.safe_dump(OLD).encode(), "the graph says")])
+    (MANIFEST, ""), (MANIFEST + b"#", "the manifest has"), (yaml.safe_dump(OLD).encode(), "the manifest has")])
 def test_the_manifest_is_the_one_the_graph_names(tmp_path, data, text):
-    (tmp_path / "g.json").write_text(json.dumps(graph()))
+    assert plan(tmp_path, graph()).returncode == 0
     (tmp_path / "m.yaml").write_bytes(data)
-    proc = tool("manifest", tmp_path / "m.yaml", tmp_path / "g.json", PATCH)
+    proc = tool("manifest", tmp_path / "m.yaml", tmp_path / "sync.json", PATCH)
     assert (proc.returncode == 0) is (not text) and text in proc.stderr
 
 
 def test_a_manifest_of_another_release_is_refused(tmp_path):
     data = yaml.safe_dump(OLD).encode()
-    (tmp_path / "g.json").write_text(json.dumps(graph(manifestSha256=hashlib.sha256(data).hexdigest())))
+    assert plan(tmp_path, graph(manifestSha256=hashlib.sha256(data).hexdigest())).returncode == 0
     (tmp_path / "m.yaml").write_bytes(data)
-    proc = tool("manifest", tmp_path / "m.yaml", tmp_path / "g.json", PATCH)
-    assert proc.returncode == 1 and "not the ReleaseManifest of v2.8.1" in proc.stderr
+    proc = tool("manifest", tmp_path / "m.yaml", tmp_path / "sync.json", PATCH)
+    assert proc.returncode == 1 and "the manifest is not the ReleaseManifest of v2.8.1" in proc.stderr
 
 
 @pytest.mark.parametrize("said,code", [("done", 0), ("hold", 12), ("interrupted", 10), ("before", 13)])
@@ -488,7 +514,7 @@ def world(lab):
     script(lab / "bin" / "curl", CURL)
     script(lab / "tests" / "vm" / "vm-ssh.sh", "#!/bin/bash\n" + SSH + cluster.FAKES["vm/vm-ssh.sh"])
     script(lab / "tests" / "vm" / "collect.sh", "#!/bin/bash\n" + COLLECT)
-    after = ("boot-before.txt", "boot-after.txt", "sync-start.txt", "bootc-before.json")
+    after = ("boot-before-sync.txt", "boot-after-sync.txt", "sync-start.txt", "bootc-before.json")
     for ip in (CONTROL, WORKER1, WORKER2):
         facts = node_facts(ip == CONTROL)
         write(lab / ("facts-" + ip), {k: v for k, v in facts.items()
@@ -525,13 +551,13 @@ def test_a_cluster_is_synced_on_its_image_release(world):
     assert {("cluster", n) for n in ("start", "sync", "readiness-after", "evidence", "cluster-release",
                                      "nodes", "pdb", "component", "components", "conditions")} <= names
     for node in ("control", "worker1"):
-        assert {(node, n) for n in ("boots", "image", "release", "sync-status", "avc", "systemd",
+        assert {(node, n) for n in ("boots", "no-reboot", "image", "release", "sync-status", "manifest", "avc", "systemd",
                                     "pods", "graph", "evidence")} <= names
     # a reader can check each of them again
     out = world / "out"
     assert "exit 0" in (out / "evidence" / "cluster" / "run.txt").read_text()
-    for name in ("sync-graph.json", "k4all-release.yaml", "evidence/control/boot-before.txt",
-                 "evidence/control/boot-after.txt", "evidence/worker1/sync-start.txt",
+    for name in ("sync-graph.json", "k4all-release.yaml", "evidence/control/boot-before-sync.txt",
+                 "evidence/control/boot-after-sync.txt", "evidence/worker1/sync-start.txt",
                  "evidence/worker1/bootc-before.json", "evidence/cluster/releasemanifest-before.json"):
         assert (out / name).stat().st_size, name
     assert cluster.alive(world) == []

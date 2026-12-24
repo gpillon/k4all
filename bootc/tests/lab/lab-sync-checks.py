@@ -10,9 +10,8 @@ manifest and no OS image (docs/upgrades.md).
     lab-sync-checks.py sync-state PATCH < state.json
     lab-sync-checks.py node DIR --patch P --image R --nodes N --graph GRAPH
                        --graph-url URL --graph-reads COUNT [--sync-node]
-                       [--allow FILE] [--known-units FILE]
-    lab-sync-checks.py cluster DIR --patch P --image R --nodes N
-                       --manifest FILE --sync-node-evidence DIR
+                       --manifest FILE [--allow FILE] [--known-units FILE]
+    lab-sync-checks.py cluster DIR --patch P --image R --nodes N --manifest FILE
     lab-sync-checks.py result OUT --graph GRAPH --patch P --start S
                        [--seconds N] [--hop]
 
@@ -24,7 +23,8 @@ ends at the image release and has no cluster patch: else a node that has hopped
 would have the cluster patch ahead, and the hop's checks want nothing ahead.
 Prints {"version", "start", "image", "digest", "hops", "manifest", "sha256"}.
 
-manifest: FILE is what GRAPH says of PATCH: the sha256, the kind, the stamp.
+manifest: a cluster on the image release that reads GRAPH syncs PATCH with FILE
+(sync_graph of vm-graph.py, as in the VM test).
 
 can-start: exit 0 once every node and the cluster run R and the operator has
 read the graph; else 10, and what is missing.
@@ -32,8 +32,8 @@ read the graph; else 10, and what is missing.
 sync-state: k4all-upgrade's state.json in one line. Exit 0 when PATCH is synced,
 10 while it goes on, 12 on HOLD, 13 when it knows no sync of PATCH.
 
-node, cluster: the checks, printed as node-checks.py does. Exit 1 when one
-fails. A fact that could not be read fails: it is never "nothing wrong".
+node, cluster: the checks, printed as node-checks.py does; most are its own, with
+its check_sync on the sync node. Exit 1 when one fails. A fact that could not be read fails: it is never "nothing wrong".
 A component that this cluster does not have is WARN, "not compared".
 
 result: add to OUT/result.json what only a sync has (lab-sync.sh lists it).
@@ -41,9 +41,9 @@ result: add to OUT/result.json what only a sync has (lab-sync.sh lists it).
 
 import argparse
 import datetime
-import hashlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import re
@@ -57,11 +57,13 @@ PREFIX = "k4all.magesgate.com/"
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 # What the node checks read. A command that failed leaves NAME.err (collect.sh).
 NODE_FACTS = ("status.json", "status.txt", "plan.txt", "upgrade-config.yaml", "image-release.yaml",
-              "bootc-status.json", "selinux.txt", "failed-units.txt", "boots.txt", "avc.txt",
+              "bootc-status.json", "releasemanifest.json", "operator-deploy.json", "selinux.txt", "failed-units.txt", "boots.txt", "avc.txt",
               "nodes.json", "version.json", "pods.json", "node-user.txt",
-              "clusterconfig.json", "bootc-before.json", "boot-before.txt", "boot-after.txt",
-              "sync-start.txt")
+              "clusterconfig.json", "bootc-before.json", "boot-before-sync.txt",
+              "boot-after-sync.txt", "sync-start.txt")
 MAY_BE_EMPTY = ("failed-units.txt",)
+# The phases of a hop or a sync that is not in work on a node (k4all#300).
+NOT_IN_WORK = ("PREFLIGHT", "IDLE", "ABANDONED")
 CLUSTER_FACTS = ("releasemanifest-before.json", "releasemanifest.json", "clusterconfig.json",
                  "nodes.json", "pods.json", "pdbs.json")
 # The images whose tag is the component's version (seen in a lab's pods.json of
@@ -193,19 +195,16 @@ def cmd_plan(args):
 
 
 def cmd_manifest(args):
-    tool = load("vm_graph", "..", "vm", "vm-graph.py").load_tool()
+    vg = load("vm_graph", "..", "vm", "vm-graph.py")
+    tool = vg.load_tool()
     with open(args.graph, encoding="utf-8") as fh:
-        version, entry = patch_entry(tool, json.load(fh), args.patch)
+        graph = json.load(fh)
+    version, entry = patch_entry(tool, graph, args.patch)
     with open(args.file, "rb") as fh:
         data = fh.read()
-    found = hashlib.sha256(data).hexdigest()
-    if found != entry.get("manifestSha256"):
-        raise ValueError("the manifest of %s has the sha256 %s, the graph says %s"
-                         % (version, found, entry.get("manifestSha256")))
-    doc = yaml.safe_load(data.decode("utf-8"))
-    if not isinstance(doc, dict) or doc.get("kind") != "ReleaseManifest" \
-            or not nc.same_version(stamp(doc), version) or not components(doc):
-        raise ValueError("the file is not the ReleaseManifest of %s" % version)
+    vg.sync_graph(tool, graph, version, entry.get("imageRelease"), data)
+    if not components(yaml.safe_load(io.BytesIO(data))):
+        raise ValueError("the manifest of %s has no components" % version)
     return 0
 
 
@@ -221,6 +220,15 @@ def components(manifest):
     return ((manifest or {}).get("spec") or {}).get("components") or {}
 
 
+def node_problems(node):
+    """As after a hop, but a phase that is not in work is no leftover."""
+    meta = node["metadata"]
+    marks = meta.get("annotations") or {}
+    if marks.get(PREFIX + "upgrade-phase") in NOT_IN_WORK:
+        marks = {k: v for k, v in marks.items() if k != PREFIX + "upgrade-phase"}
+    return uc.node_problems(dict(node, metadata=dict(meta, annotations=marks)))
+
+
 def nodes_not_on(nodes, image, count):
     problems = uc.missing(nodes, count)
     for node in nodes:
@@ -232,7 +240,7 @@ def nodes_not_on(nodes, image, count):
 
 def cmd_can_start(args):
     waits = nodes_not_on(uc.items(args.dir, "nodes.json"), args.image, args.nodes)
-    waits += [p for node in uc.items(args.dir, "nodes.json") for p in uc.node_problems(node)]
+    waits += [p for node in uc.items(args.dir, "nodes.json") for p in node_problems(node)]
     cluster = stamp(facts(args.dir, "releasemanifest.json"))
     if not nc.same_version(cluster, args.image):
         waits.append("the cluster runs %s, not %s" % (cluster, args.image))
@@ -249,18 +257,10 @@ def cmd_can_start(args):
 
 def sync_state(state, patch):
     """(exit code, one line) for clusterSync of k4all-upgrade's state.json."""
-    sync = state.get("clusterSync") if isinstance(state, dict) else None
-    if not isinstance(sync, dict) or not nc.same_version(sync.get("release"), patch):
-        return NONE, "no sync of %s (clusterSync: %s)" % (patch, json.dumps(sync, sort_keys=True))
-    # A sync on HOLD keeps the phase SYNC.
-    if sync.get("hold"):
-        hold = sync["hold"]
-        return HELD, "HOLD: %s" % (hold.get("reason") if isinstance(hold, dict) else hold)
-    if sync.get("phase") == "DONE":
-        return 0, "%s is synced" % patch
-    return GOING, "clusterSync %s, applied %s%s" % (
-        sync.get("phase"), sync.get("applied"),
-        ", waits: %s" % sync["waiting"] if sync.get("waiting") else "")
+    text = nc.sync_state(state if isinstance(state, dict) else {}, patch)
+    if text == "NOSYNC":
+        return NONE, "no sync of %s" % patch
+    return 0 if text == "SYNCED" else HELD if text.startswith("HOLD: ") else GOING, text
 
 
 def cmd_sync_state(args):
@@ -275,23 +275,12 @@ def cmd_sync_state(args):
 # ---------------------------------------------------------------------------
 # node
 # ---------------------------------------------------------------------------
-def check_boots(rep, d):
-    before, after = (text_of(d, "boot-%s.txt" % when) for when in ("before", "after"))
-    ids = [b[1] for b in nc.parse_avc(nc.read(os.path.join(d, "avc.txt")))]
-    since = None
-    if before.replace("-", "") in ids:
-        since = ids[ids.index(before.replace("-", "")) + 1:]
-    problems = []
-    if not before or since is None:
-        problems.append("the boot to count from (%s) is not in the journal" % (before or "unknown"))
-    elif since:
-        problems.append("%d boot%s since the sync started: %s" % (
-            len(since), "s"[:len(since) != 1], ", ".join(x[:12] for x in since)))
-    if not after:
-        problems.append("the boot after the sync could not be read")
-    elif before and after != before:
-        problems.append("the node runs the boot %s, before the sync %s" % (after[:13], before[:13]))
-    verdict(rep, "boots", problems, "0 boots since the sync started (%s)" % before[:13])
+def check_same_boot(rep, d):
+    """no-reboot of check_sync, for a node that is not the sync node."""
+    before, after = (text_of(d, "boot-%s-sync.txt" % when) for when in ("before", "after"))
+    verdict(rep, "no-reboot", [] if before and before == after else
+            ["boot %s before the sync, %s after" % (before or "unknown", after or "unknown")],
+            "the same boot before and after the sync (%s)" % before)
 
 
 def booted(d, name):
@@ -371,54 +360,43 @@ def check_avc(rep, d, allow, image):
         rep.warn("avc", "%d denials before the sync, not on the allow-list" % (len(denials) - len(since)))
 
 
-def check_sync_status(rep, d, patch, image, sync_node):
-    """What k4all-upgrade says on the node: no sync in progress, no HOLD, and on
-    the sync node that this one is done."""
+def check_no_sync_open(rep, d, sync_node):
+    """What `k4all-upgrade status` tells a person: nothing in progress, no HOLD.
+    Only the sync node has a sync of its own (check_sync looks at that one)."""
     status, shown = facts(d, "status.json"), text_of(d, "status.txt")
     problems = []
     if "state" not in status or not shown:
         problems.append("k4all-upgrade status could not be read")
-    state = status.get("state") or {}
     if re.search(r"^HOLD:|cluster patch \S+ (is on hold|is being synced|waits)", shown, re.M):
         problems.append("k4all-upgrade status: %s" % " | ".join(
             line for line in shown.splitlines() if line.startswith(("HOLD:", "Cluster:"))))
-    if sync_node:
-        code, text = sync_state(state, patch)
-        sync = state.get("clusterSync") or {}
-        if code:
-            problems.append(text)
-        elif sync.get("applied") is not True or not nc.same_version(sync.get("imageRelease"), image):
-            problems.append("done, but clusterSync is %s" % json.dumps(sync, sort_keys=True))
-        last = (state.get("history") or [{}])[-1]
-        if last.get("result") != "synced" or not nc.same_version(last.get("to"), patch):
-            problems.append("the last entry of the history is %s" % json.dumps(last, sort_keys=True))
-        plan = text_of(d, "plan.txt")
-        if not re.search(r"; the cluster runs %s$" % re.escape(patch), plan, re.M):
-            problems.append("k4all-upgrade plan does not say that the cluster runs %s: %s"
-                            % (patch, plan or "no output"))
-        fine = "%s is synced and applied, no HOLD, nothing in progress" % patch
-    else:
-        if state.get("clusterSync"):
-            problems.append("this is not the sync node, and it has clusterSync %s"
-                            % json.dumps(state["clusterSync"], sort_keys=True))
-        fine = "no sync of its own, no HOLD"
-    verdict(rep, "sync-status", problems, fine)
+    own = (status.get("state") or {}).get("clusterSync")
+    if own and not sync_node:
+        problems.append("this is not the sync node, and it has clusterSync %s"
+                        % json.dumps(own, sort_keys=True))
+    verdict(rep, "sync-status", problems, "no HOLD, no sync in progress")
 
 
 def cmd_node(args):
     d, rep = args.dir, nc.Report()
     entry = nc.graph_entry(args.graph, args.image) or {}
     check_read(rep, d, NODE_FACTS + (("state.json", "static-images.txt") if args.sync_node else ()))
-    nc.check_status(rep, d, args.image, "")
-    check_sync_status(rep, d, args.patch, args.image, args.sync_node)
+    nc.check_status(rep, d, args.image, "", args.patch if args.sync_node else "")
+    if args.sync_node:
+        nc.check_sync(rep, d, args.patch)
+    else:
+        check_same_boot(rep, d)
+    check_no_sync_open(rep, d, args.sync_node)
     nc.check_config(rep, d, args.graph_url)
     verdict(rep, "graph", [] if args.graph_reads > 0 else ["the node did not read the lab's graph"],
             "the node read the lab's graph after the sync")
     if not entry.get("kubernetes"):
         rep.fail("node", "the graph does not say the Kubernetes version of %s" % args.image)
     nc.check_node(rep, d, args.image, args.graph, args.nodes)
+    nc.check_manifest(rep, d, args.image, args.patch, args.manifest)
     nc.check_pods(rep, d)
-    check_boots(rep, d)
+    # No start: the boots of a hop before the sync are not since this one.
+    nc.check_boots(rep, d, "", args.image, text_of(d, "boot-before-sync.txt"))
     check_image(rep, d, args.image, entry.get("indexDigest") or "")
     check_avc(rep, d, args.allow, args.image)
     nc.check_units(rep, d, args.known_units, args.image)
@@ -558,15 +536,12 @@ def cmd_cluster(args):
     d, rep = args.dir, nc.Report()
     check_read(rep, d, CLUSTER_FACTS)
     cluster = facts(d, "releasemanifest.json")
-    said = facts(args.sync_node_evidence, "status.json").get("cluster") or {}
-    problems = ["%s says %s" % (who, found) for who, found in (
-        ("the ReleaseManifest", stamp(cluster)),
-        ("k4all-upgrade status on the sync node", said.get("release")))
-        if not nc.same_version(found, args.patch)]
+    found = stamp(cluster)
+    problems = [] if nc.same_version(found, args.patch) else ["the ReleaseManifest says %s" % found]
     nodes = uc.items(d, "nodes.json")
     verdict(rep, "cluster-release", problems, "the cluster runs %s, its nodes %s" % (args.patch, args.image))
     problems = nodes_not_on(nodes, args.image, args.nodes) \
-        + [p for node in nodes for p in uc.node_problems(node)]
+        + [p for node in nodes for p in node_problems(node)]
     verdict(rep, "nodes", problems, "%d nodes, each on %s, Ready, not cordoned, no upgrade-phase"
             % (len(nodes), args.image))
     pdbs = facts(d, "pdbs.json")
@@ -631,8 +606,8 @@ def main(argv=None):
     p.add_argument("--allow", default="")
     p.add_argument("--known-units", default="")
     p = command("cluster", cmd_cluster, "dir")
-    p.add_argument("--manifest", required=True)
-    p.add_argument("--sync-node-evidence", required=True)
+    for name in ("node", "cluster"):
+        sub.choices[name].add_argument("--manifest", required=True)
     for name in ("can-start", "node", "cluster"):
         sub.choices[name].add_argument("--image", required=True)
         sub.choices[name].add_argument("--nodes", type=int, required=True)

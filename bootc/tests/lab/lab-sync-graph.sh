@@ -16,5 +16,5 @@ PLAN=$("$HERE/lab-sync-checks.py" plan "$GRAPH" "$VERSION" --from "$START" \
 MANIFEST=$(jq -r .manifest <<<"$PLAN")
 curl -fsSL --proto '=https' --retry 5 -o "$OUT/k4all-release.yaml" "$MANIFEST" \
     || { echo "cannot fetch the manifest of $VERSION: $MANIFEST" >&2; exit 1; }
-"$HERE/lab-sync-checks.py" manifest "$OUT/k4all-release.yaml" "$GRAPH" "$VERSION"
+"$HERE/lab-sync-checks.py" manifest "$OUT/k4all-release.yaml" "$OUT/sync-graph.json" "$VERSION"
 echo "$PLAN"

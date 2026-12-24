@@ -101,10 +101,10 @@ before() {
     for name in $(nodes); do
         dir="$OUT/evidence/$name"
         mkdir -p "$dir"
-        { on "$name" cat /proc/sys/kernel/random/boot_id </dev/null >"$dir/boot-before.txt" \
+        { on "$name" cat /proc/sys/kernel/random/boot_id </dev/null >"$dir/boot-before-sync.txt" \
             && on "$name" sudo bootc status --json </dev/null >"$dir/bootc-before.json" \
             && on "$name" date -u +%s </dev/null >"$dir/sync-start.txt" \
-            && [ -s "$dir/boot-before.txt" ] && [ -s "$dir/bootc-before.json" ] \
+            && [ -s "$dir/boot-before-sync.txt" ] && [ -s "$dir/bootc-before.json" ] \
             && [ -s "$dir/sync-start.txt" ]; } \
             || { verdict FAIL start "$name: its boot, image or time could not be read"; return 1; }
     done
@@ -209,7 +209,7 @@ check() {
     save pods get pods -A || true
     save pdbs get poddisruptionbudgets -A || true
     checks cluster "$FACTS" --patch "$PATCH" --image "$IMAGE" --nodes "$(nodes | wc -l)" \
-        --manifest "$CLUSTER_DIR/sync/k4all-release.yaml" --sync-node-evidence "$OUT/evidence/control" \
+        --manifest "$CLUSTER_DIR/sync/k4all-release.yaml" \
         >"$FACTS/.checks" 2>&1 || rc=1
     tee -a "$FACTS/checks.txt" <"$FACTS/.checks"
     rm -f "${FACTS:?}/.checks"
@@ -218,14 +218,15 @@ check() {
     # The boots at the very end: a node that crashed until now has a new one.
     for name in $(nodes); do
         dir="$OUT/evidence/$name"
-        on "$name" cat /proc/sys/kernel/random/boot_id </dev/null >"$dir/boot-after.txt" \
-            || rm -f "${dir:?}/boot-after.txt"
+        on "$name" cat /proc/sys/kernel/random/boot_id </dev/null >"$dir/boot-after-sync.txt" \
+            || rm -f "${dir:?}/boot-after-sync.txt"
         args=()
         [ "$name" != control ] || args=(--sync-node)
         echo "━━━ $name ━━━"
         checks node "$dir" --patch "$PATCH" --image "$IMAGE" --nodes "$(nodes | wc -l)" \
             --graph "$CLUSTER_DIR/graph/www/upgrade-graph.json" --graph-url "$GRAPH_URL" \
             --graph-reads "$(cat "$dir/graph-reads.txt")" --allow "$HERE/../vm/avc-allow.txt" \
+            --manifest "$CLUSTER_DIR/sync/k4all-release.yaml" \
             --known-units "$HERE/../vm/known-failed-units.txt" "${args[@]}" 2>&1 \
             | tee "$dir/checks.txt" || rc=1
         # A check that raised printed no verdict.
