@@ -61,7 +61,7 @@ def run(tmp_path, command, *args, change=lambda cu, nodes, pdbs: None):
 
 
 def test_the_hop_starts_once_the_operator_offers_the_candidate(tmp_path):
-    args = ("--target", "v2.7.7", "--graph-url", URL, "--nodes", "2")
+    args = ("--target", "v2.7.7", "--graph-url", URL, "--nodes", "2", "--start", "v2.7.7")
     assert run(tmp_path, "can-start", *args) == (0, "")
     for change, want in (
             (lambda cu, *_: cu["status"].update(graphUrl="https://github.com/x"), "not read the graph"),
@@ -71,14 +71,17 @@ def test_the_hop_starts_once_the_operator_offers_the_candidate(tmp_path):
             (lambda cu, *_: cu["status"].update(availableReleases=[]), "not among"),
             (lambda _, nodes, __: nodes.pop(), "1 nodes of 2"),
             (lambda _, nodes, __: nodes[1]["metadata"]["annotations"].pop(K + "node-type"),
-             "w has no node-type")):
+             "w has no node-type"),
+            # else a hop from another release would pass as one from this
+            (lambda _, nodes, __: nodes[1]["metadata"]["annotations"].update({K + "release": "v2.7.5"}),
+             "w runs v2.7.5, not v2.7.7")):
         code, out = run(tmp_path, "can-start", *args, change=change)
         assert code == 10 and want in out
 
 
 def test_a_report_without_blockers_passes(tmp_path):
     code, out = run(tmp_path, "readiness", "--when", "before", "--target", "v2.7.7",
-                    "--previous", "2026-12-24T00:30:00Z")
+                    "--nodes", "2", "--previous", "2026-12-24T00:30:00Z")
     assert code == 0 and out.startswith("PASS readiness-before ")
 
 
@@ -89,8 +92,8 @@ def test_a_report_without_blockers_passes(tmp_path):
     lambda cu, *_: cu.clear(),
 ])
 def test_an_old_or_missing_report_is_no_answer(tmp_path, change):
-    code, _ = run(tmp_path, "readiness", "--when", "before", "--previous", "2026-12-24T00:30:00Z",
-                  change=change)
+    code, _ = run(tmp_path, "readiness", "--when", "before", "--nodes", "2",
+                  "--previous", "2026-12-24T00:30:00Z", change=change)
     assert code == 10
 
 
@@ -99,12 +102,13 @@ def test_an_old_or_missing_report_is_no_answer(tmp_path, change):
     (lambda r: r.update(cluster=[dict(BLOCKER, kind="CephNotHealthy")]), "cluster: CephNotHealthy"),
     (lambda r: r.update(summary={"blocks": 2}), "2 blockers"),
     (lambda r: r.update(dryRun=False), "no eviction"),
-    (lambda r: r.update(nodes=[]), "no node"),
+    (lambda r: r.update(nodes=[]), "0 nodes of 2"),
+    (lambda r: r["nodes"].pop(), "1 nodes of 2"),
     (lambda r: r.update(release="v2.7.8"), "is for v2.7.8"),
 ])
 def test_a_report_with_a_blocker_or_half_a_report_fails(tmp_path, change, want):
     code, out = run(tmp_path, "readiness", "--when", "before", "--target", "v2.7.7",
-                    change=lambda cu, *_: change(cu["status"]["readiness"]))
+                    "--nodes", "2", change=lambda cu, *_: change(cu["status"]["readiness"]))
     assert code == 1 and out.startswith("FAIL readiness-before ") and want in out
 
 
@@ -138,6 +142,8 @@ def test_a_cluster_after_a_good_hop_passes(tmp_path):
 @pytest.mark.parametrize("change,check,want", [
     (lambda cu, *_: cu["status"].update(phase="Progressing"), "cluster-upgrade", "Progressing"),
     (lambda cu, *_: cu["status"]["nodes"][1].update(release="v2.7.6"), "cluster-upgrade", "w: Done"),
+    (lambda cu, *_: cu["status"]["nodes"].pop(), "cluster-upgrade", "1 nodes of 2"),
+    (lambda cu, *_: cu["status"].pop("nodes"), "cluster-upgrade", "0 nodes of 2"),
     (lambda cu, *_: cu["status"].update(remediations=[
         {"remediation": "pdb-scale-up", "target": {"name": "d"}, "phase": "Applied"}]),
      "cluster-upgrade", "pdb-scale-up on d"),

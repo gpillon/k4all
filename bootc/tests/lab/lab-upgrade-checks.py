@@ -5,17 +5,18 @@ lab-cluster-upgrade.sh saved in DIR (clusterupgrade.json, nodes.json,
 pdbs.json: kubectl's own answers).
 
     lab-upgrade-checks.py can-start DIR --target V --graph-url URL --nodes N
-    lab-upgrade-checks.py readiness DIR --when before|after [--target V]
-                          [--previous CHECKED_AT]
+                          --start V
+    lab-upgrade-checks.py readiness DIR --when before|after --nodes N
+                          [--target V] [--previous CHECKED_AT]
     lab-upgrade-checks.py state DIR --target V
     lab-upgrade-checks.py cluster DIR --target V --nodes N
 
 can-start: exit 0 once the operator has read the graph at URL, offers V, and
-every node has said its release and type. Else exit 10 and what is missing.
+every node has said its type and that it runs START. Else exit 10 and what is missing.
 
 readiness: the report that the check-readiness annotation asked for. Exit 10
 while there is no answer newer than CHECKED_AT; 0 when nothing would stop the
-drain of any node; 1 with every finding that would.
+drain of any of the N nodes; 1 with every finding that would.
 
 state: the upgrade in one line. Exit 0 when it is over and the cluster runs V,
 10 while it goes on, 11 while a node waits for an answer nobody will give, 12
@@ -72,6 +73,10 @@ def verdict(name, problems, fine):
     return line("FAIL", name, "; ".join(problems)) if problems else line("PASS", name, fine)
 
 
+def missing(found, wanted):
+    return [] if len(found) == wanted else ["%d nodes of %d" % (len(found), wanted)]
+
+
 def cmd_can_start(args):
     _, _, status = upgrade(args.dir)
     waits = []
@@ -82,12 +87,14 @@ def cmd_can_start(args):
     elif args.target not in [r.get("version") for r in status.get("availableReleases") or []]:
         waits.append("%s is not among the available releases" % args.target)
     nodes = items(args.dir, "nodes.json")
-    if len(nodes) != args.nodes:
-        waits.append("%d nodes of %d" % (len(nodes), args.nodes))
+    waits += missing(nodes, args.nodes)
     for node in nodes:
         annotations = node["metadata"].get("annotations") or {}
         waits += ["%s has no %s annotation" % (node["metadata"]["name"], key)
                   for key in ("release", "node-type") if not annotations.get(PREFIX + key)]
+        if annotations.get(PREFIX + "release", args.start) != args.start:
+            waits.append("%s runs %s, not %s" % (node["metadata"]["name"],
+                                                 annotations[PREFIX + "release"], args.start))
     if waits:
         print("; ".join(waits))
         return GOING
@@ -116,8 +123,7 @@ def cmd_readiness(args):
         problems.append("%d blockers" % blocks)
     if not report.get("dryRun"):
         problems.append("the check tried no eviction")
-    if not report.get("nodes"):
-        problems.append("the report has no node")
+    problems += ["the report has " + text for text in missing(report.get("nodes") or [], args.nodes)]
     if args.target and report.get("release") != args.target:
         problems.append("the report is for %s, not %s" % (report.get("release"), args.target))
     rules = condition(status, "RulesInvalid")
@@ -153,8 +159,8 @@ def cmd_state(args):
     return GOING
 
 
-def cluster_upgrade_problems(meta, status, target):
-    problems = []
+def cluster_upgrade_problems(meta, status, target, nodes):
+    problems = missing(status.get("nodes") or [], nodes)
     if status.get("phase") != "Succeeded":
         problems.append("phase %s: %s" % (status.get("phase"), status.get("message")))
     if status.get("currentRelease") != target:
@@ -197,12 +203,10 @@ def pdb_problems(pdb):
 
 def cmd_cluster(args):
     meta, _, status = upgrade(args.dir)
-    ok = verdict("cluster-upgrade", cluster_upgrade_problems(meta, status, args.target),
-                 "Succeeded, every node Done on %s" % args.target)
+    ok = verdict("cluster-upgrade", cluster_upgrade_problems(meta, status, args.target, args.nodes),
+                 "Succeeded, %d nodes, each Done on %s" % (args.nodes, args.target))
     nodes = items(args.dir, "nodes.json")
-    problems = [p for node in nodes for p in node_problems(node)]
-    if len(nodes) != args.nodes:
-        problems.append("%d nodes of %d" % (len(nodes), args.nodes))
+    problems = [p for node in nodes for p in node_problems(node)] + missing(nodes, args.nodes)
     ok &= verdict("nodes", problems, "%d nodes, each Ready and not cordoned" % len(nodes))
     pdbs = read(args.dir, "pdbs.json")
     problems = [p for pdb in pdbs.get("items") or [] for p in pdb_problems(pdb)]
@@ -222,9 +226,10 @@ def main(argv=None):
         p.set_defaults(run=run)
         p.add_argument("dir")
         p.add_argument("--target", default="", required=name != "readiness")
-        if name in ("can-start", "cluster"):
+        if name != "state":
             p.add_argument("--nodes", type=int, required=True)
         if name == "can-start":
+            p.add_argument("--start", required=True)
             p.add_argument("--graph-url", required=True)
         if name == "readiness":
             p.add_argument("--when", choices=("before", "after"), required=True)

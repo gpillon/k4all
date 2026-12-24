@@ -8,6 +8,7 @@
 # hop waits until the cluster has settled, asks the operator what would stop a
 # drain, and starts nothing when something would: such a hop never ends. Then it
 # sets targetRelease and waits. Any path of the graph, one hop or several.
+# INSTALLED_RELEASE: the release that every node must run before the hop.
 #
 # OUT/evidence/cluster gets the facts and checks.txt, in the words of
 # node-checks.py; lab-upgrade-checks.py judges them. Exit 0 when all is well.
@@ -74,7 +75,8 @@ can_start() {
         echo "the operator gets the graph of this lab"
         return 10
     fi
-    checks can-start "$FACTS" --target "$VERSION" --graph-url "$GRAPH_URL" --nodes "$NODES"
+    checks can-start "$FACTS" --target "$VERSION" --graph-url "$GRAPH_URL" --nodes "$NODES" \
+        --start "${INSTALLED_RELEASE:?}"
 }
 
 # readiness WHEN [ARGS]: ask for a report, with a try to evict every pod, until
@@ -93,7 +95,8 @@ readiness() {
                     sleep "$POLL"
                     save clusterupgrade get clusterupgrade k4all || continue
                     rc=0
-                    text=$(checks readiness "$FACTS" --when "$when" --previous "$previous" "$@") || rc=$?
+                    text=$(checks readiness "$FACTS" --when "$when" --nodes "$NODES" \
+                        --previous "$previous" "$@") || rc=$?
                 done
             fi
         fi
@@ -126,6 +129,7 @@ hop() {
         verdict FAIL can-start "$(can_start || true)"
         return 1
     fi
+    verdict PASS start "$NODES nodes, each on $INSTALLED_RELEASE"
     readiness before --target "$VERSION" || return 1
     while read -r name; do
         on "$name" cat /proc/sys/kernel/random/boot_id </dev/null >"$CLUSTER_DIR/$name/boot-before"
