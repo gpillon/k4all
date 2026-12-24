@@ -34,6 +34,16 @@ node_checks = _load("node_checks", "node-checks.py")
 
 
 def releases_yaml():
+    """The real list with nothing blocked. The tests that read it ask for its last
+    release, and for some by name: a release that is withdrawn one day must not
+    turn them red. What a blocked one does is tested with lists made up here."""
+    data = real_releases_yaml()
+    for entry in data["releases"]:
+        entry.pop("blocked", None)
+    return data
+
+
+def real_releases_yaml():
     with open(RELEASES_YAML, encoding="utf-8") as fh:
         return yaml.safe_load(fh)
 
@@ -135,13 +145,13 @@ def next_patch(version):
     return "v%d.%d.%d" % (major, minor, patch + 1)
 
 
-def release_list(*rows):
+def release_list(*rows, blocked=()):
     """A releases.yaml of (version, kind, minFrom) rows. A test of a candidate
     that depends on its place builds its list: the real one ends with a patch
     today and with a minor tomorrow."""
     return {"releases": [{"version": version, "kind": kind, "minFrom": min_from,
                           "kubernetes": "1.36.8", "crio": "1.36", "fedora": 45,
-                          "syncManifest": True, "notes": version}
+                          "syncManifest": True, "notes": version, "blocked": version in blocked}
                          for version, kind, min_from in rows]}
 
 
@@ -149,38 +159,50 @@ MINOR_27 = ("v2.7.0", "minor", "v2.6.9")
 PATCHES_27 = [("v2.7.1", "patch", "v2.7.0"), ("v2.7.2", "patch", "v2.7.0")]
 MINOR_28 = ("v2.8.0", "minor", "v2.7.2")
 
-# the list, whose last entry is the candidate, and the releases it is tried from:
-# the newest one before it, then its minFrom when that is another one
+# the list, whose last entry is the candidate, the releases it is tried from (the
+# newest one before it that is not blocked, then its minFrom when that is another
+# one), and those that are blocked
 CANDIDATES = {
     "a patch after a patch": (
-        [MINOR_27, *PATCHES_27, ("v2.7.3", "patch", "v2.7.1")], ["v2.7.2", "v2.7.1"]),
+        [MINOR_27, *PATCHES_27, ("v2.7.3", "patch", "v2.7.1")], ["v2.7.2", "v2.7.1"], []),
     "a patch after a patch, from it alone": (
-        [MINOR_27, *PATCHES_27, ("v2.7.3", "patch", "v2.7.2")], ["v2.7.2"]),
+        [MINOR_27, *PATCHES_27, ("v2.7.3", "patch", "v2.7.2")], ["v2.7.2"], []),
     "a patch right after a minor": (
-        [MINOR_27, *PATCHES_27, MINOR_28, ("v2.8.1", "patch", "v2.8.0")], ["v2.8.0"]),
+        [MINOR_27, *PATCHES_27, MINOR_28, ("v2.8.1", "patch", "v2.8.0")], ["v2.8.0"], []),
     "a patch, with a minor in the middle": (
         [MINOR_27, *PATCHES_27, MINOR_28, ("v2.8.1", "patch", "v2.8.0"),
-         ("v2.8.2", "patch", "v2.8.0")], ["v2.8.1", "v2.8.0"]),
-    "a minor from the last patch": ([MINOR_27, *PATCHES_27, MINOR_28], ["v2.7.2"]),
+         ("v2.8.2", "patch", "v2.8.0")], ["v2.8.1", "v2.8.0"], []),
+    "a minor from the last patch": ([MINOR_27, *PATCHES_27, MINOR_28], ["v2.7.2"], []),
     "a minor from an older patch": (
-        [MINOR_27, *PATCHES_27, ("v2.8.0", "minor", "v2.7.1")], ["v2.7.2", "v2.7.1"]),
+        [MINOR_27, *PATCHES_27, ("v2.8.0", "minor", "v2.7.1")], ["v2.7.2", "v2.7.1"], []),
+    "a patch after a blocked patch": (
+        [MINOR_27, *PATCHES_27, ("v2.7.3", "patch", "v2.7.0")], ["v2.7.1", "v2.7.0"], ["v2.7.2"]),
+    "a patch after two blocked patches": (
+        [MINOR_27, *PATCHES_27, ("v2.7.3", "patch", "v2.7.0")], ["v2.7.0"], ["v2.7.1", "v2.7.2"]),
+    "a patch, with a blocked one in the middle": (
+        [MINOR_27, *PATCHES_27, ("v2.7.3", "patch", "v2.7.0")], ["v2.7.2", "v2.7.0"], ["v2.7.1"]),
+    "a patch after a minor and a blocked patch": (
+        [MINOR_27, *PATCHES_27, MINOR_28, ("v2.8.1", "patch", "v2.8.0"),
+         ("v2.8.2", "patch", "v2.8.0")], ["v2.8.0"], ["v2.8.1"]),
+    "a minor after a blocked patch": (
+        [MINOR_27, *PATCHES_27, ("v2.8.0", "minor", "v2.7.1")], ["v2.7.1"], ["v2.7.2"]),
 }
-candidates = pytest.mark.parametrize("rows,starts", list(CANDIDATES.values()),
+candidates = pytest.mark.parametrize("rows,starts,blocked", list(CANDIDATES.values()),
                                      ids=list(CANDIDATES))
 
 
 @candidates
-def test_starts_are_the_previous_release_and_min_from(rows, starts):
-    published, candidate = published_graph(release_list(*rows[:-1])), rows[-1][0]
-    data = release_list(*rows)
+def test_starts_are_the_previous_release_and_min_from(rows, starts, blocked):
+    published, candidate = published_graph(release_list(*rows[:-1], blocked=blocked)), rows[-1][0]
+    data = release_list(*rows, blocked=blocked)
     assert vm_graph.start_releases(ku, published, data, candidate) == starts[::-1]
     # and the candidate can be reached from each of them
     vm_graph.test_graph(ku, published, data, candidate, DIGEST, starts=starts)
 
 
 @candidates
-def test_the_lab_hops_from_the_newest_release_and_from_min_from(rows, starts, capsys):
-    graph, candidate = published_graph(release_list(*rows)), rows[-1][0]
+def test_the_lab_hops_from_the_newest_release_and_from_min_from(rows, starts, blocked, capsys):
+    graph, candidate = published_graph(release_list(*rows, blocked=blocked)), rows[-1][0]
     hops = vm_graph.lab_hops(ku, graph, candidate, "both")
     said = capsys.readouterr().err
     if len(starts) == 2:
@@ -203,10 +225,32 @@ def test_the_lab_hops_refuse_a_patch_that_skips_a_minor():
         vm_graph.lab_hops(ku, graph, "v2.8.1", "both")
 
 
+@pytest.mark.parametrize("rows,blocked", [
+    ([MINOR_27, *PATCHES_27, ("v2.7.3", "patch", "v2.7.2")], "v2.7.2"),
+    # no hop skips a minor, not even a blocked one (ADR-0010)
+    ([MINOR_27, *PATCHES_27, MINOR_28, ("v2.8.1", "patch", "v2.8.0")], "v2.8.0"),
+], ids=["patch", "minor"])
+def test_a_candidate_that_only_a_blocked_release_reaches_is_refused(rows, blocked, capsys):
+    """No cluster but those on the blocked release could take it: neither test may
+    be green, or test nothing without a word."""
+    data, candidate = release_list(*rows, blocked=[blocked]), rows[-1][0]
+    graph = published_graph(data)
+    newest = {"v2.7.2": "v2.7.1", "v2.8.0": "v2.7.2"}[blocked]
+    starts = vm_graph.start_releases(ku, graph, data, candidate)
+    assert starts == [newest]
+    assert "minFrom %s is not a published release" % blocked in capsys.readouterr().err
+    with pytest.raises(ValueError, match="no path from " + newest):
+        vm_graph.test_graph(ku, graph, data, candidate, DIGEST, starts=starts)
+    for start in ("", "both"):
+        with pytest.raises(ValueError, match="no path from " + newest):
+            vm_graph.lab_hops(ku, graph, candidate, start)
+
+
 @pytest.mark.parametrize("start", ["", "both"])
 def test_the_lab_has_a_hop_into_the_last_release_of_the_real_list(start):
-    data = releases_yaml()
-    last = data["releases"][-1]["version"]
+    """The last one that is not blocked: no test asks for a hop into a blocked one."""
+    data = real_releases_yaml()
+    last = [e["version"] for e in data["releases"] if not e.get("blocked")][-1]
     assert vm_graph.lab_hops(ku, published_graph(data), last, start)
 
 
@@ -214,11 +258,13 @@ def test_graph_script_writes_the_graph(tmp_path):
     data = releases_yaml()
     pub = tmp_path / "published.json"
     pub.write_text(json.dumps(published_graph(data, upto="v2.7.2")))
+    listed = tmp_path / "releases.yaml"
+    listed.write_text(yaml.safe_dump(data))
     out = tmp_path / "graph.json"
-    assert vm_graph.main(["graph", str(pub), RELEASES_YAML, "v2.7.3", DIGEST,
+    assert vm_graph.main(["graph", str(pub), str(listed), "v2.7.3", DIGEST,
                           "--from", "v2.7.2", "-o", str(out)]) == 0
     assert json.loads(out.read_text())["releases"][-1]["indexDigest"] == DIGEST
-    assert vm_graph.main(["graph", str(pub), RELEASES_YAML, "v2.7.3", "sha256:x"]) == 1
+    assert vm_graph.main(["graph", str(pub), str(listed), "v2.7.3", "sha256:x"]) == 1
 
 
 def test_graph_upto_ends_at_the_candidate(tmp_path, capsys):
