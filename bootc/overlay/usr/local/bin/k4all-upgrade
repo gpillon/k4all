@@ -254,6 +254,17 @@ class NotYet(UpgradeError):
     next pass; `run` says why and leaves no plan behind."""
 
 
+class NothingChecked(NotYet):
+    """A wait of PREFLIGHT that comes before every one of its checks (bootc
+    is busy): it says nothing about a HOLD that is looked at again."""
+
+
+class RefusedAfterTheWaits(UpgradeError):
+    """A refusal of PREFLIGHT that is checked after its waits (the drain
+    this node would run itself). A wait met when such a HOLD is looked at
+    again has not reached its check, so the HOLD stays."""
+
+
 # =========================================================================
 # Versions
 # =========================================================================
@@ -658,7 +669,7 @@ def load_cluster_patches(data, releases, warn=None, need_manifest=True):
             warn("cluster patch %s: %s: dropped" % (patch.version, why))
             continue
         # The release planner reads the cluster patches with this function
-        # and gives it releases that carry their key only.
+        # and gives it releases that carry their key and `blocked` only.
         patch.image_blocked = bool(getattr(
             node_releases[patch.image_release_key], "blocked", False))
         seen.add(patch.key)
@@ -2508,15 +2519,20 @@ def start_next_hop(state):
     state["rollbacks"] = 0
 
 
-def put_on_hold(host, state, reason, code=None, recheck=False):
+def put_on_hold(host, state, reason, code=None, recheck=False,
+                after_waits=False):
     """``recheck``: the hop's own preflight refused it and nothing has
-    started, so the hold is looked at again (Upgrader.recheck_hold)."""
+    started, so the hold is looked at again (Upgrader.recheck_hold).
+    ``after_waits``: that refusal is checked after the preflight's waits
+    (RefusedAfterTheWaits)."""
     state["hold"] = {"reason": reason, "phase": state.get("phase"),
                      "at": host.now().isoformat(timespec="seconds")}
     if code:
         state["hold"]["code"] = code
     if recheck:
         state["hold"]["recheck"] = True
+        if after_waits:
+            state["hold"]["afterWaits"] = True
     save_state(host, state)
     host.log("HOLD: %s" % reason)
     if recheck:
@@ -4226,7 +4242,7 @@ class Upgrader:
         except BootcBusy as exc:
             # another bootc command runs (a download by hand): nothing of
             # the hop has started, so wait for it
-            raise NotYet(str(exc))
+            raise NothingChecked(str(exc))
         staged = _deployment(status, "staged")
         if staged and not _same_image(staged, hop["image"]):
             ref, _ = deployment_image(staged)
@@ -4318,8 +4334,8 @@ class Upgrader:
             # and cheap. Without a fresh verdict they alone decide.
             verdict = self._operator_verdict(state)
             if verdict and verdict["blocks"] > 0:
-                raise UpgradeError(drain_readiness_hold(self._node_name(),
-                                                        verdict))
+                raise RefusedAfterTheWaits(drain_readiness_hold(
+                    self._node_name(), verdict))
             blockers = self._drain_blockers(kc)
             # So would a drain on a pod that declares no controller: kubectl
             # refuses the whole drain, after STAGE and PRE_REBOOT and with
@@ -4331,9 +4347,10 @@ class Upgrader:
                 if bare:
                     message += ("; the drain would also refuse the pods that "
                                 "declare no controller: %s" % _some(bare))
-                raise UpgradeError(message)
+                raise RefusedAfterTheWaits(message)
             if bare:
-                raise UpgradeError(bare_pods_message(self._node_name(), bare))
+                raise RefusedAfterTheWaits(
+                    bare_pods_message(self._node_name(), bare))
         # A single node is not drained: right before its reboot every pod
         # gets at most podStopMaxSeconds to stop. Name the ones that ask for
         # more, a VM above all, before anything changes.
@@ -4630,7 +4647,7 @@ class Upgrader:
             raise UpgradeError("cannot scale the k4all-operator back to %s "
                                "replicas" % hop.get("operatorReplicas"))
 
-    def hold(self, state, reason, code=None, recheck=False):
+    def hold(self, state, reason, code=None, recheck=False, after_waits=False):
         """HOLD keeps the node paused, except when nothing was rebooted yet:
         then the cluster is unchanged and the operator may run again, so its
         replicas come back and the pause annotation goes. If the hop goes on
@@ -4638,7 +4655,7 @@ class Upgrader:
         if state.get("phase") in HOLD_RESUMES_OPERATOR and state.get("hop"):
             self.resume_operator(state["hop"])
             self.annotate(None)
-        put_on_hold(self.host, state, reason, code, recheck)
+        put_on_hold(self.host, state, reason, code, recheck, after_waits)
         self.report(state)
 
     def recheck_hold(self, state):
@@ -4646,20 +4663,39 @@ class Upgrader:
         its cause is gone: the hold is lifted and the caller drives the hop
         on. Quiet while nothing changed: the agent asks every minute.
 
-        A preflight that cannot reach its checks now (NotYet: bootc is busy,
-        another node's turn) proves nothing, and the hold stays."""
+        A preflight that meets a wait (NotYet: another node's turn, a CNI
+        switch in work) has passed the refusals that come before its waits.
+        So such a hold is over, and the hop waits, with the reason it waits
+        for now: False, as nothing can go on yet. A hold whose check comes
+        after the waits (afterWaits) was not reached, and stays; so does
+        every hold while bootc is busy, when nothing was checked."""
         if not held_before_start(state):
             return False
         host, hold = self.host, state["hold"]
         try:
             self.preflight(state)
-        except NotYet:
+        except NothingChecked:
+            return False
+        except NotYet as exc:
+            if hold.get("afterWaits"):
+                return False
+            host.log("the cause of the HOLD is gone (on hold since %s: %s). "
+                     "The hop waits: %s%s"
+                     % (hold.get("at"), hold.get("reason"), exc,
+                        how_it_goes_on(state)))
+            state["hold"] = None
+            state["waiting"] = str(exc)
+            self._save(state)
+            self.report(state)
             return False
         except UpgradeError as exc:
             if str(exc) != hold.get("reason"):
                 # still held, for another reason: the date stays
                 host.log("HOLD: %s (before: %s)" % (exc, hold.get("reason")))
                 hold["reason"] = str(exc)
+                hold.pop("afterWaits", None)
+                if isinstance(exc, RefusedAfterTheWaits):
+                    hold["afterWaits"] = True
                 self._save(state)
                 self.report(state)
             return False
@@ -6654,7 +6690,8 @@ class Upgrader:
                 return state
             except UpgradeError as exc:
                 # refused by its own preflight: nothing has started
-                self.hold(state, str(exc), recheck=phase == "PREFLIGHT")
+                self.hold(state, str(exc), recheck=phase == "PREFLIGHT",
+                          after_waits=isinstance(exc, RefusedAfterTheWaits))
                 return state
             self._save(state)
 
@@ -7989,6 +8026,13 @@ def cmd_agent(host, cfg, args, upgrader):
             elif answer == "wait":
                 waiting = "cluster patch %s waits: %s" % (target, value) \
                     if find_cluster_patch(graph, target) else value
+                if held_before_start(state) and operator_driven(state) \
+                        and same_target(state["hop"]["to"], target):
+                    # The graph cannot be fetched for a pass: the plan on
+                    # hold for this target stays as it is. Closed, it would
+                    # be planned and refused again when the graph is back,
+                    # with a new date: HOLD, wait, HOLD on the Node.
+                    kept = True
             elif answer == "sync":
                 _close_stale_plan(host, state, "superseded")
                 _, outcome = upgrader.try_cluster_sync(state, value, "operator")

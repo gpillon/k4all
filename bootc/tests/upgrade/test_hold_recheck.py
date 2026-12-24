@@ -177,16 +177,133 @@ def test_another_cause_takes_the_place_of_the_first(held):
 
 
 def test_a_preflight_that_cannot_look_now_proves_nothing(held):
+    """bootc is busy: that wait comes before every check."""
     host = held("run")
     host.staged = None
-    upgrader = ku.Upgrader(host, ku.load_config(host))
+    host.bootc_busy = True
+    assert run_cli(host, "resume") == 0
+    assert state(host)["hold"]["reason"] == STAGED
+    assert state(host)["hold"]["at"] == "2026-11-21T02:45:00"
+    assert "waiting" not in state(host)
 
-    def busy(state_):
-        raise ku.NotYet("bootc is busy")
-    upgrader.preflight = busy
+
+SWITCH = "a CNI switch is in work (node k4all-node-1)"
+
+
+@pytest.mark.parametrize("mode, look", [
+    ("auto", "auto"), ("operator", "agent"), ("run", "resume")])
+def test_a_hold_that_is_over_gives_way_to_the_wait_the_hop_meets(held, mode,
+                                                                 look):
+    """The cause is gone, and the preflight meets a wait behind it. The
+    HOLD stayed, with the old cause and the old date: a week later `status`
+    still said "another deployment is already staged", and nothing said
+    what the hop really waited for."""
+    host = held(mode, clock=SATURDAY)
+    host.clock = SATURDAY + datetime.timedelta(days=7)
+    host.staged = None
+    host.annotations[ku.ANNOTATION_CNI_SWITCH] = "x"
+    assert run_cli(host, look) == 0
     st = state(host)
-    assert upgrader.recheck_hold(st) is False
-    assert st["hold"]["reason"] == STAGED
+    assert st["hold"] is None and st["waiting"] == SWITCH
+    assert st["phase"] == "PREFLIGHT" and st["mode"] == mode
+    assert host.annotations[PHASE] == "PREFLIGHT"
+    assert host.annotations[MESSAGE] == "waiting: " + SWITCH
+    assert any(line.startswith(
+        "the cause of the HOLD is gone (on hold since 2026-11-21T02:45:00: "
+        "another deployment is already staged") and SWITCH in line
+        for line in host.logs)
+    text = status(host)
+    assert "already staged" not in text and "HOLD" not in text and SWITCH in text
+    assert not switches(host)
+    del host.annotations[ku.ANNOTATION_CNI_SWITCH]
+    run_cli(host, look)
+    assert finish(host)["current"] == "v2.3.1"
+
+
+@pytest.fixture
+def held_for_its_drain(make_host):
+    """A control plane that drains itself, on HOLD for a pod its drain
+    would refuse: that check comes after the waits of the preflight."""
+    host = make_host(version="v2.3.0", kubernetes="1.35.10", role="control")
+    host.node_count = 2
+    write_graph(host, GRAPH[:2])
+    publish_graph(host, GRAPH[:2])
+    host.pods = [{"metadata": {"name": "debug", "namespace": "default"},
+                  "spec": {"nodeName": "k4all-node-1"}}]
+    host.clock = SATURDAY
+    assert run_cli(host, "run", "--to", "v2.3.1", "--yes") == 1
+    hold = state(host)["hold"]
+    assert "declare no controller" in hold["reason"]
+    assert hold["recheck"] is True and hold["afterWaits"] is True
+    return host
+
+
+def test_a_wait_does_not_end_a_hold_whose_check_comes_after_it(
+        held_for_its_drain):
+    """The preflight stopped at the wait: it did not look at the drain."""
+    host = held_for_its_drain
+    before = state(host)["hold"]
+    host.annotations[ku.ANNOTATION_CNI_SWITCH] = "x"
+    host.pods = []
+    assert run_cli(host, "resume") == 0
+    assert state(host)["hold"] == before and "waiting" not in state(host)
+    del host.annotations[ku.ANNOTATION_CNI_SWITCH]
+    assert run_cli(host, "resume") == 0
+    assert finish(host)["current"] == "v2.3.1"
+
+
+def test_the_mark_follows_the_cause(held_for_its_drain):
+    """Another cause takes the place of the first: an early one is ended
+    by a wait, a late one is not."""
+    host = held_for_its_drain
+    host.pods = []
+    host.free_gib = lambda p: 0.5
+    assert run_cli(host, "resume") == 0
+    hold = state(host)["hold"]
+    assert hold["reason"].startswith("less than ") and "afterWaits" not in hold
+    host.free_gib = lambda p: 100.0
+    host.annotations[ku.ANNOTATION_CNI_SWITCH] = "x"
+    assert run_cli(host, "resume") == 0
+    assert state(host)["hold"] is None and state(host)["waiting"] == SWITCH
+
+
+# --- the operator's plan and a graph that cannot be fetched -----------------------
+def test_a_graph_that_cannot_be_fetched_keeps_the_held_plan(held):
+    """One failed fetch, and the graph in the image does not list the target
+    (it is newer than the image). The plan was closed as superseded; with
+    the graph back the agent planned again and was on HOLD again with a new
+    date, and exit 1: HOLD, wait, HOLD on the Node, and a ClusterUpgrade
+    that went Failed, Progressing, Failed for a network blip."""
+    host = held("operator", clock=TUESDAY)
+    write_graph(host, GRAPH[:1])
+    graph = host.urls.pop(ku.DEFAULT_CONFIG["graphUrl"])
+    before, patches = state(host), len(host.patches)
+    for _ in range(2):
+        host.clock += datetime.timedelta(minutes=1)
+        assert run_cli(host, "agent") == 0
+        assert state(host)["hold"] == before["hold"]
+        assert state(host)["history"] == before["history"]
+        assert host.annotations[PHASE] == "HOLD"
+        assert STAGED in host.annotations[MESSAGE]
+    assert len(host.patches) == patches, "nothing new on the Node"
+    host.urls[ku.DEFAULT_CONFIG["graphUrl"]] = graph
+    host.clock += datetime.timedelta(minutes=1)
+    assert run_cli(host, "agent") == 0
+    assert state(host)["hold"] == before["hold"], "the same HOLD, the same date"
+    host.staged = None
+    run_cli(host, "agent")
+    assert finish(host)["current"] == "v2.3.1"
+
+
+def test_a_graph_that_cannot_be_fetched_keeps_only_the_plan_of_that_target(held):
+    host = held("operator", clock=TUESDAY)
+    write_graph(host, GRAPH[:1])
+    host.urls.pop(ku.DEFAULT_CONFIG["graphUrl"])
+    host.annotations[TARGET] = "v2.3.2"
+    assert run_cli(host, "agent") == 0
+    st = state(host)
+    assert st["phase"] == "DONE" and not st.get("hold")
+    assert st["history"][-1]["result"] == "superseded"
 
 
 # --- the operator's plan when its target changes ----------------------------------

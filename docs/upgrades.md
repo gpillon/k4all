@@ -640,7 +640,11 @@ cluster takes one by itself: the timer and `run` with no `--to` skip it,
 where it is asked for by name: `run --to v2.8.1-rc.1`, or a ClusterUpgrade
 whose target is that version. A cluster on a prerelease gets the release
 itself (`v2.8.1`) like any other cluster patch, and the next prerelease
-only by name. A prerelease may be built on a prerelease image
+only by name. That holds while the upgrade graph still lists the
+prerelease the cluster runs: without its entry every cluster patch waits,
+also one asked for by name ("the cluster runs v2.8.1-rc.1, a release the
+upgrade graph does not list"). So a rehearsal's entry stays in its graph,
+blocked or not, until no cluster runs it. A prerelease may be built on a prerelease image
 (`v2.8.1-rc.1` on nodes of `v2.8.0-rc.2`): that is how a cluster patch is
 rehearsed before the release it follows. A cluster patch that is no
 prerelease is never built on one.
@@ -714,6 +718,12 @@ When the k4all-operator asks for the cluster patch (managed mode),
 `clear-hold --abandon` also takes its request off the Node, as it does for a
 hop: the Node shows `upgrade-phase: ABANDONED`, and the sync is not started
 again until the operator asks again.
+
+In mode auto the timer does not know about the abandon: at its next pass
+inside the window it takes the same cluster patch again, and the same hop
+after an abandoned hop. To keep it away, set `mode: manual` in
+`/etc/k4all-upgrade.yaml` before the abandon, or wait for a graph that
+blocks that release.
 
 `resume` reads the upgrade graph first. When the manifest was already
 written, the cluster is on the cluster patch, and `resume` only waits for
@@ -789,9 +799,21 @@ preflight again, and the hop starts once the cause is gone:
 - the timer, inside the window, for its own plan;
 - the agent, every minute, while the k4all-operator's `upgrade-target`
   still asks for that hop. When the target is gone the plan is closed, and
-  another target takes its place;
+  another target takes its place. A graph that cannot be fetched for a
+  while changes nothing: the plan and its HOLD stay as they are. The agent
+  also takes over a plan of the timer or of `run` that is on HOLD in
+  PREFLIGHT when an `upgrade-target` arrives, as it takes over one that
+  waits: the plan is the operator's from then on, with no entry in the
+  history for the one it replaced;
 - `sudo k4all-upgrade resume`, for a plan of `run`, and at any time for the
   other two, under the same rules.
+
+When the cause is gone and the preflight then meets a wait (another node
+has to go first, a CNI switch is in work), the HOLD ends and the hop waits:
+the Node and `status` show what it waits for now, not the old cause. Two
+cases keep the HOLD: bootc is busy, so nothing could be checked; and a HOLD
+for the drain this node runs itself (a budget that allows no disruption, a
+pod with no controller), which the preflight checks after its waits.
 
 Every other HOLD stays until `clear-hold`: a HOLD in a later phase, where
 something was done, and a plan that no path reaches any more, which needs
