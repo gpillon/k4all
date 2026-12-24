@@ -104,9 +104,10 @@ away, stop the loop and shut the VM down.
 
 Then a maintainer starts the **Lab** workflow (Actions > Lab > Run workflow).
 Its scenario `smoke` installs one node from the Latest release and checks it.
-Try it first. The scenarios `install` and `hop` make a cluster: see
-[The install scenario](#the-install-scenario) and
-[The hop scenario](#the-hop-scenario).
+Try it first. The scenarios `install`, `hop` and `sync` make a cluster: see
+[The install scenario](#the-install-scenario),
+[The hop scenario](#the-hop-scenario) and
+[The sync scenario](#the-sync-scenario).
 
 Build the template again when GitHub's runner is too old to connect, or when
 the recipe changes.
@@ -497,6 +498,80 @@ The artifact `lab-hop` has what `lab-install` has, and `evidence/cluster` with
 the ClusterUpgrade, the readiness reports and the budgets. `graph-server.log`
 says which node read the graph, and when.
 
+## The sync scenario
+
+`sync` tests a cluster patch: a release with a new release manifest and no OS
+image, so no node reboots. It does what a person does on the control plane:
+`k4all-upgrade run --yes --to VERSION`. `version` is the cluster patch, `start`
+the release to install (empty: the image release of the cluster patch), and
+`graph` the https URL of an upgrade graph that lists the cluster patch (empty:
+the `upgrade-graph.json` of the cluster patch's own release):
+
+```bash
+gh workflow run lab.yaml -f scenario=sync -f size=lab-3node -f version=v2.8.1 -f start=v2.8.0
+```
+
+1. a GitHub runner reads the graph and refuses what the lab cannot test: a
+   version that is not a cluster patch or is blocked, a start release that does
+   not reach the image release, a manifest that does not have the sha256 of the
+   graph;
+2. the lab installs the cluster from the ISOs of `start`. When `start` is not
+   the image release, the steps and all the checks of the hop scenario take the
+   cluster there. Then the image release needs no ISO, only its digest in the
+   graph. A red check of the hop makes the run red, and the sync still runs; a hop that
+   did not end stops the test;
+3. it notes the boot, the booted image and the time of every node, runs the
+   tool, and waits for its end. While the tool says that it cannot start yet, it
+   is run again. A manifest that the tool refuses ends the test. The exit code
+   and the tool's `state.json` must agree;
+4. it checks every node and the cluster.
+
+| Check | What it wants |
+|---|---|
+| `boots`, `no-reboot` (each node) | no boot since the sync started; the boots of a hop before it do not count |
+| `image` (each node) | the same image and deployment as before the sync, and it is the image release's; nothing staged |
+| `release`, `node` | every node still runs the image release |
+| `cluster-release` | the ReleaseManifest and `k4all-upgrade status` name the cluster patch |
+| `cluster-sync` (control plane) | the tool's state: this sync is done and applied |
+| `sync-status` (each node) | no sync in progress and no HOLD |
+| `sync-asked` | on the control plane, `k4all-upgrade run` started the sync: not the node's timer, not the operator |
+| `manifest`, `component`, `components` | the version and the `image` of every component in the cluster's manifest, and the version that the operator installed, are those of the cluster patch's manifest |
+| `avc` (each node) | no SELinux denial since the sync started that the allow-list does not have |
+| `evidence` | every fact that the checks read was read |
+
+`cluster-sync`, `no-reboot`, `boots` and `manifest` are the checks of the VM test's sync job
+([`node-checks.py`](../bootc/tests/vm/node-checks.py)). And the checks that a hop ends with too: `readiness-after`, `pods`, `systemd`,
+`nodes`, `pdb` and so on.
+
+What the checks do not see:
+
+- a component that the cluster does not have is a WARN, and `NOT TESTED` in the
+  report of the run, also when it is green: "not installed, not
+  compared". A lab cluster has Calico and no Rook: a new Cilium, Rook or Ceph is
+  not tested here;
+- the images of the pods are compared only for components whose image tag is
+  their version (`IMAGES` in
+  [`lab-sync-checks.py`](../bootc/tests/lab/lab-sync-checks.py)). The line of any
+  other component says so. The Helm values and the digests of the images are not
+  compared;
+- a node installed from an ISO has the tag and the digest of one architecture,
+  not the graph's index digest: there the image is known by its tag.
+
+To see it red, use `fault` = `wrong-sha256`: the nodes get a graph with another
+sha256 of the manifest, and the test must end with the tool's refusal. Only the
+sync itself fetches the manifest: `k4all-upgrade plan` does not see the fault, and
+a tool before v2.8.0 knows no cluster patch. So with a hop first the refusal comes
+after the install and the hop, about 45 minutes; from the ISO of the image release
+it comes right after the install.
+
+A prerelease cluster patch (v2.8.1-rc.1, the rehearsal of one) is synced only by
+its name. The scenario always names the cluster patch, so it needs no other input.
+
+The artifact `lab-sync` has what `lab-hop` has. `evidence/cluster/run.txt` has
+every answer of the tool, `evidence/NAME/*-before*` the facts from before the
+sync, `sync-graph.json` and `k4all-release.yaml` what the nodes were given, and
+`hop` the evidence and the `result.json` of the hop.
+
 ## The result of a run
 
 Each artifact has a `result.json`, which a job on a GitHub runner can read:
@@ -504,7 +579,8 @@ Each artifact has a `result.json`, which a job on a GitHub runner can read:
 has every check of every node and the times, and for a hop the start release, the
 candidate's digest, the path, the golden disks it used or why not, the least free
 memory, and the guest's migrations. All fields:
-[`lab-result.py`](../bootc/tests/lab/lab-result.py).
+[`lab-result.py`](../bootc/tests/lab/lab-result.py), and those of a sync
+[`lab-sync.sh`](../bootc/tests/lab/lab-sync.sh).
 
 The **report** job of the workflow runs on a GitHub runner and tells apart:
 

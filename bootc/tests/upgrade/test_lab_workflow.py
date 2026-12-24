@@ -208,7 +208,8 @@ def test_every_choice_of_the_workflow_is_known_to_the_scripts():
     inputs = yaml.safe_load(WORKFLOWS["lab.yaml"])[True]["workflow_dispatch"]["inputs"]
     for key in ("workloads", "fault"):
         for value in inputs[key]["options"]:
-            args = ["hop", "lab-3node", "ceph-vm", value] if key == "fault" else \
+            args = ["sync", "lab-2node", "none", value] if value == "wrong-sha256" else \
+                ["hop", "lab-3node", "ceph-vm", value] if key == "fault" else \
                 ["hop", "lab-3node", value, "none"]
             subprocess.run([os.path.join(LAB, "lab-inputs.sh"), *args], check=True)
 
@@ -248,6 +249,7 @@ def test_what_no_lab_can_test_is_red_before_it_waits_for_one(tmp_path, args):
     ("smoke", "none", True), ("smoke", "no-join", False),
     ("install", "no-join", True), ("install", "stuck-pdb", False), ("install", "failed-unit", False),
     ("hop", "no-join", True), ("hop", "stuck-pdb", True), ("hop", "failed-unit", True),
+    ("hop", "ceph-unhealthy", True), ("hop", "lost-vmi", True), ("install", "lost-vmi", False),
 ])
 def test_a_fault_that_the_scenario_ignores_is_refused(tmp_path, scenario, fault, fine):
     proc, output, _ = graph_step(tmp_path, scenario=scenario, fault=fault, assets={OWN: "v2.7.7"})

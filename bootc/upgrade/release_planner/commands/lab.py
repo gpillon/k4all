@@ -36,6 +36,7 @@ MUST_BE_RED = {
     "failed-unit": "systemd on the last worker, after the hop",
     "ceph-unhealthy": "ceph the second time, after every other check",
     "lost-vmi": "guest, after the hop",
+    "wrong-sha256": "sync, which the tool refuses, and no check runs after it",
 }
 
 
@@ -44,10 +45,10 @@ def add_arguments(parser):
     parser.add_argument("--job", required=True, metavar="NAME", action="append",
                         help="a lab job's name; with its --start and --result, once per hop")
     parser.add_argument("--start", required=True, action="append",
-                        help="that job's start release, or empty without a hop")
+                        help="that job's start release, or empty without a hop or a sync")
     parser.add_argument("--result", required=True, metavar="FILE", action="append",
                         help="the result.json of that job")
-    parser.add_argument("--scenario", required=True, help="smoke, install or hop")
+    parser.add_argument("--scenario", required=True, help="smoke, install, hop or sync")
     parser.add_argument("--version", required=True, help="the release under test")
     parser.add_argument("--size", required=True, help="lab-2node or lab-3node; smoke has none")
     parser.add_argument("--workloads", required=True, help="none or ceph-vm; only a hop has them")
@@ -111,6 +112,23 @@ def workloads(result):
     return lines
 
 
+def sync_time(result):
+    if result["sync_seconds"] is None:
+        return "The sync to %s did not end" % result.get("version")
+    return "%s synced on image release %s in %d minutes" % (
+        result.get("version"), result.get("image"), minutes(result, "sync_seconds"))
+
+
+def sync_components(result):
+    """What the sync changed and the lab looked at, and what it did not: a green
+    test says nothing about a component that this cluster does not have."""
+    found = [check for check in result.get("checks") or []
+             if check.get("node") == "cluster" and check.get("name") == "component"]
+    lines = ["Compared: %s" % check["text"] for check in found if check["result"] == "PASS"]
+    return (lines or ["NOT TESTED: the sync compared no component"]) + [
+        "NOT TESTED: %s" % check["text"] for check in found if check["result"] == "WARN"]
+
+
 def differences(result, asked):
     """What of the result is not what was asked for."""
     return ["%s %s, not %s" % (key, result.get(key) or "missing", value or "none")
@@ -137,6 +155,13 @@ def decide(jobs, name, result, asked):
             lines.append("No golden disks: %s" % result["golden"]["reason"])
         if "hop_seconds" in result:
             lines.append(hop_time(result))
+        if "sync_seconds" in result:
+            lines.append(sync_time(result))
+            if result["sync_seconds"] is not None:
+                lines += sync_components(result)
+        if result.get("hop"):
+            # A sync that began on an older release: the hop before it.
+            lines.append("First " + hop_time(result["hop"]))
         lines += workloads(result)
         if result.get("fault") not in (None, "none"):
             lines.append("Broken on purpose: fault %s. It must turn red: %s"
