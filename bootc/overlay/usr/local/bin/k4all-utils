@@ -140,7 +140,7 @@ First, on a control plane that works: kubectl get nodes. If it shows $name Ready
 If not, clean up in this order. Left on this node: ${left:-nothing any more}. Its etcd member may be left in the cluster.
 1. On a control plane that works: remove this node's etcd member, if there is one.
 2. On this node: sudo kubeadm reset --force
-3. On that control plane: kubectl delete node $name (if it is listed), then generate_join.sh control
+3. On that control plane: kubectl delete node $name (if it is listed), then sudo /var/opt/k4all/bin/generate_join.sh control
 4. On this node: sudo /var/opt/k4all/bin/join_cluster.sh '<the new join command>'
 The commands: https://github.com/gpillon/k4all/blob/main/docs/upgrades.md#a-control-plane-whose-join-stopped-halfway
 The log: journalctl -u fck8s-auto-join, or the output of join_cluster.sh"

@@ -7497,6 +7497,7 @@ def reboot_hold_is_over(host, state):
     (`bootc upgrade --from-downloaded --apply`). The node then boots the
     new release with the HOLD of the old tool in its state file, and the
     checks after the reboot are still to run. No other HOLD is touched."""
+    state = state or {}
     hold, hop = state.get("hold") or {}, state.get("hop") or {}
     if state.get("phase") != "REBOOT" or hold.get("phase") != "REBOOT" \
             or not str(hold.get("reason", "")).startswith(STILL_ON_THE_OLD_RELEASE):
@@ -7532,9 +7533,10 @@ def cmd_resume(host, cfg, args, upgrader):
     if args.boot:
         heal_kubelet_cri_endpoint(host)
     state = load_state(host)
+    reboot_hold_is_over(host, state)    # the one HOLD that ends by itself
     if not _active(state):
         return resume_cluster_sync(host, args, upgrader, state)
-    if state.get("hold") and not reboot_hold_is_over(host, state):
+    if state.get("hold"):
         host.log("on hold: %s" % state["hold"]["reason"])
         return 0
     if _parked(state):

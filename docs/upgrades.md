@@ -940,40 +940,16 @@ reboot are made to be run again:
 The tool knows whether the reboot came from the kernel's boot id, which it
 saves with the phase REBOOT.
 
-**On a release before v2.8.0** the old tool does not know, and for the
-window before the reboot it gives a wrong answer: `resume` ends in
-`HOLD: the node rebooted but is still on v2.7.8`, although the node did not
-reboot, and `clear-hold && resume` gives the same HOLD again. `status`
-shows `phase REBOOT` and nothing else. Two ways out there, both seen in the
-lab.
-
-While the node has not been rebooted since, finish the hop's reboot by
-hand:
-
-```bash
-sudo bootc upgrade --from-downloaded --apply    # reboots into the new release
-```
-
-The node boots the new release, and from v2.8.0 `k4all-upgrade-resume`
-goes on at boot with the checks after the reboot, also when `resume` had
-already written that HOLD: the new tool sees that the node runs the new
-release and lifts it. On a new release before v2.8.0, run
-`sudo k4all-upgrade clear-hold` and then `sudo k4all-upgrade resume` after
-the boot. This skips two things the tool does just before its reboot: the
-pods are stopped by the shutdown, not one by one, and the kubelet's CPU
-manager checkpoint is not checked (it matters on a hop that changes
-Kubernetes on a node with dedicated CPUs).
-
-Or give the hop up and start again:
-
-```bash
-sudo systemctl reboot                      # the node comes back on the old release
-sudo k4all-upgrade clear-hold --abandon    # forget the hop
-sudo k4all-upgrade plan                    # it offers the hop again
-```
-
-Then start the hop again, as a unit of its own (above). In the other
-phases before the reboot the old tool's `resume` goes on, as in the table.
+**A hop that starts on v2.7.8 or older**, the hop into v2.8.0 included,
+runs the old tool before its reboot. That tool does not know whether the
+reboot came, and says nothing when it is stopped: see
+[The session was lost during a hop](#the-session-was-lost-during-a-hop).
+One step of that way out is the new tool's. When the downloaded image was
+applied by hand and the node boots v2.8.0 or later with the old tool's
+`HOLD: the node rebooted but is still on <old release>` in its state,
+`k4all-upgrade-resume` sees at boot that the node runs the new release,
+lifts that HOLD, and goes on with the checks after the reboot.
+`sudo k4all-upgrade resume` does the same. No other HOLD is lifted.
 
 Upgrade the bootstrap node first, then the other control planes, then the
 workers, one at a time. What `k4all-upgrade` refuses, and what is up to you:
