@@ -1,6 +1,6 @@
 /*
- * The cluster's API address (the VIP that kube-vip or keepalived holds on
- * the control planes) when a control plane's main address moves onto a
+ * The cluster's API address (the VIP that kube-vip holds on the control
+ * planes) when a control plane's main address moves onto a
  * bridge, or off one. The VIP is bound to an interface: once the main
  * address has left it, that interface is a port of the bridge without an
  * address, and a VIP that stayed there is lost. So k4all-operator moves it
@@ -13,9 +13,18 @@ import { NodeIssue, UplinkMode } from './bridgeForm';
 import { Risk } from './networkRisk';
 import { Issue } from './validation';
 
+/** k4all has no keepalived from v2.8.0: how a cluster moves to kube-vip. */
+export const KEEPALIVED_GUIDE_URL =
+  'https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip';
+
+/** The ClusterConfig still says keepalived. */
+export function isKeepalived(ha: HaConfig | undefined): boolean {
+  return ha?.type === 'keepalived';
+}
+
 /** ClusterConfig spec.cluster.ha, as far as the rule reads it. */
 export interface HaConfig {
-  /** none, kubevip or keepalived. */
+  /** none or kubevip; keepalived is not supported (isKeepalived). */
   type?: string;
   /** The VIP's interface; empty or auto: the one of the default route. */
   interface?: string;
@@ -29,7 +38,11 @@ export type VipOutcome =
   /** The operator moves the API address with the main address. */
   | { kind: 'moves' }
   /** The operator refuses the bridge on the node: why, and what to do instead. */
-  | { kind: 'refused'; why: string; instead: string };
+  | { kind: 'refused'; why: string; instead: string }
+  /** keepalived: k4all does not know who holds the API address. */
+  | { kind: 'unsupported' };
+
+const UNSUPPORTED = `keepalived is not supported from k4all v2.8.0, and the ClusterConfig still says it (cluster.ha.type). Move the API address to kube-vip first: ${KEEPALIVED_GUIDE_URL}`;
 
 const FREE_NICS = 'Use free NICs for the bridge instead';
 
@@ -46,14 +59,11 @@ export function vipOutcome(
   if (uplinkMode !== 'defaultRoute' || (nodeKind !== 'bootstrap' && nodeKind !== 'control')) {
     return { kind: 'none' };
   }
+  if (isKeepalived(ha)) {
+    return { kind: 'unsupported' };
+  }
   const byHand = !!ha?.interface && ha.interface !== 'auto';
   switch (ha?.type) {
-    case 'keepalived':
-      return {
-        kind: 'refused',
-        why: 'keepalived holds the API address on an interface written once, at installation, and k4all cannot move it',
-        instead: `${FREE_NICS}, or put it on worker nodes only.`,
-      };
     case 'kubevip':
       if (!ha.apiControlEndpoint) {
         return { kind: 'none' };
@@ -95,7 +105,7 @@ function ontoBridge(risk: Risk): string[] {
   return risk.addressMoves.filter(n => !risk.addressBack.includes(n));
 }
 
-/** The control planes where the operator refuses the bridge because of the API address. */
+/** The control planes that cannot take the bridge because of the API address. */
 export interface VipRefusal {
   /** The error of the form, naming them. */
   issue: Issue;
@@ -104,9 +114,10 @@ export interface VipRefusal {
 }
 
 /**
- * Whether the operator refuses the bridge on some control planes because
- * their API address cannot follow the main address: an error of the form,
- * so the change cannot be sent. Undefined when it refuses none.
+ * Whether some control planes cannot take the bridge because their API
+ * address cannot follow the main address (the operator refuses it, or
+ * keepalived has it): an error of the form, so the change cannot be sent.
+ * Undefined when there is none.
  */
 export function vipRefusal(
   risk: Risk,
@@ -116,17 +127,18 @@ export function vipRefusal(
   const rows: Record<string, NodeIssue> = {};
   let said = '';
   for (const { node, outcome } of outcomes(ontoBridge(risk), ha, nodeKinds)) {
-    if (outcome.kind === 'refused') {
+    if (outcome.kind === 'refused' || outcome.kind === 'unsupported') {
       const rowText = 'A control plane whose API address cannot follow: refused.';
       rows[node] = { field: 'uplink', severity: 'error', message: `${node}: ${rowText}`, rowText };
-      said = `${outcome.why}. ${outcome.instead}`;
+      said =
+        outcome.kind === 'refused' ? `${outcome.why}. ${outcome.instead}` : UNSUPPORTED;
     }
   }
   const nodes = Object.keys(rows);
   if (nodes.length === 0) {
     return undefined;
   }
-  const message = `k4all-operator refuses the main interface of ${planes(nodes)}: ${said}`;
+  const message = `k4all refuses the main interface of ${planes(nodes)}: ${said}`;
   return { issue: { field: 'uplink', severity: 'error', message }, rows };
 }
 
@@ -176,6 +188,13 @@ export function vipNotices(
     out.push({
       severity: 'warning',
       text: `On ${planes(nodes)} the main address goes back to the NIC only if the API address is on that NIC already: ${why}. Otherwise k4all-operator leaves the node as it is, and says there what to change.`,
+    });
+  }
+  const unsupported = back.filter(x => x.outcome.kind === 'unsupported').map(x => x.node);
+  if (unsupported.length > 0) {
+    out.push({
+      severity: 'warning',
+      text: `On ${planes(unsupported)} the API address may be lost: ${UNSUPPORTED}`,
     });
   }
   return out;

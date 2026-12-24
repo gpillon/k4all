@@ -33,10 +33,7 @@ class TestConstants:
 
     def test_valid_ha_types(self):
         from com_k4all_installer.constants import VALID_HA_TYPES
-        assert "none" in VALID_HA_TYPES
-        assert "keepalived" in VALID_HA_TYPES
-        assert "kubevip" in VALID_HA_TYPES
-        assert len(VALID_HA_TYPES) == 3
+        assert VALID_HA_TYPES == ("none", "kubevip")
 
     def test_file_paths(self):
         from com_k4all_installer.constants import K4ALL_CONFIG_PATH, K4ALL_NODE_TYPE_PATH

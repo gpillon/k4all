@@ -32,7 +32,6 @@ def test_the_node_name_as_endpoint_warns(api_hostname):
     ("worker", "true", "none", ""),
     # setup-k8s-ph3.sh: the HA VIP and a custom endpoint come first
     ("bootstrap", "true", "kubevip", ""),
-    ("bootstrap", "true", "keepalived", ""),
     ("bootstrap", "true", "none", "api.example.net"),
 ])
 def test_no_warning_where_the_endpoint_is_not_the_node_name(role, api_hostname, ha, custom):

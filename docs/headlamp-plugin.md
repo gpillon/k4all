@@ -597,7 +597,7 @@ two cases:
   restart would activate them, so k4all leaves it to you: the message names
   them, and the command to run when they may take effect.
 
-**The API address.** On an HA cluster kube-vip or keepalived holds the
+**The API address.** On an HA cluster kube-vip holds the
 cluster's API address on the main interface of a control plane. When a
 bridge takes that interface, the API address must go with it:
 
@@ -606,8 +606,9 @@ bridge takes that interface, the API address must go with it:
 - with kube-vip on an interface set by hand, the bridge is refused on the
   control planes: use free NICs, or first set `cluster.ha.interface` to
   `auto` in the ClusterConfig;
-- with keepalived it is refused too: use free NICs, or put the bridge on
-  worker nodes only.
+- while the ClusterConfig still says `keepalived`, which is not supported
+  from k4all v2.8.0, the page says so and refuses the bridge on the control
+  planes: move to kube-vip first, as in [Keepalived to kube-vip](https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip).
 
 **A Cilium that k4all does not manage.** If you set Cilium to Unmanaged,
 k4all cannot add the bridge to Cilium's devices, and the bridge waits: the

@@ -66,8 +66,8 @@ class TestK4AllService:
 
     def test_ha_type_setter(self):
         svc = self._make_service()
-        svc.set_ha_type("keepalived")
-        assert svc.ha_type == "keepalived"
+        svc.set_ha_type("kubevip")
+        assert svc.ha_type == "kubevip"
 
     def test_virt_enabled_getter(self):
         svc = self._make_service()

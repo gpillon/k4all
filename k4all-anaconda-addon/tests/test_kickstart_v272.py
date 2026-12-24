@@ -17,6 +17,7 @@ import tempfile
 from unittest.mock import MagicMock, patch
 
 import pytest
+from pykickstart.errors import KickstartParseError
 
 try:
     import yaml
@@ -234,7 +235,7 @@ def test_valid_values_are_accepted(path, value):
      "ClusterConfig field ingress.nginx cannot be set at install: deprecated since k4all v2.6.0"),
 ])
 def test_a_value_the_crd_refuses_is_refused_at_install(path, value, message):
-    with pytest.raises(ValueError) as err:
+    with pytest.raises(KickstartParseError) as err:
         finalize(with_field(path, value))
     assert message in str(err.value)
 
@@ -251,7 +252,7 @@ def test_yaml_off_must_be_quoted():
         return data.cluster_config["upgrades"]
 
     assert body('"off"') == {"remediations": {"pdb-scale-up": "off"}}
-    with pytest.raises(ValueError, match="quote it"):
+    with pytest.raises(KickstartParseError, match="quote it"):
         body("off")
 
 

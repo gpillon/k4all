@@ -965,6 +965,31 @@ every minute. Once the ClusterConfig and the node's file no longer say
   ClusterUpgrade stops at the bootstrap node, and by hand you move them
   before the workers, as always.
 
+What v2.8.0 does with what is left of keepalived:
+
+- **The package is not in the image.** `/etc/keepalived/keepalived.conf` stays
+  on a node where the install changed it (bootc keeps the changed files of
+  `/etc`), and goes with the package where nobody did. Nothing reads it: you
+  can delete it. A `keepalived.service` still enabled in `/etc/systemd/system`
+  points at a unit that is gone: systemd skips it, and nothing holds the API
+  address on that node but kube-vip.
+- **A new install refuses it.** The installer does not offer keepalived, a
+  kickstart with `--ha=keepalived` or `cluster.ha.type: keepalived` stops with
+  a kickstart error, and a node whose `/etc/k4all-config.yaml` says it stops
+  at its first boot, before `kubeadm init`
+  (`journalctl -u fck8s-k8s-setup-ph3`).
+- **A backup of a cluster with keepalived is not restored.** When the node
+  config in the backup says `ha.type: keepalived`, the installer does not
+  offer its restore, and the first boot restores nothing, makes no new
+  cluster and says why (`journalctl -u fck8s-restore`). Restore it with the
+  k4all v2.7.8 ISO, move the API address to kube-vip there and make a new
+  backup. A `keepalived.conf` in the backup does not count: a cluster moved to
+  kube-vip restores as usual, without that file. To install a new cluster
+  instead, delete the archive in `/var/opt/k4all/restore` and reboot.
+
+From v2.8.0 a restore that fails for any reason stops the first boot in the
+same way, before it makes a new cluster.
+
 ## Operator-driven upgrades (from v2.4.0)
 
 From v2.4.0 the k4all-operator can upgrade the whole cluster: set the target
@@ -2194,8 +2219,9 @@ pull.
   moves it in the ClusterConfig during the v2.4.0 sync. Until then Traefik
   follows `spec.ingress.nginx`.
 - Kickstart: `--ingress-traefik-ip`, `--no-ingress-traefik` and
-  `--ingress-default=traefik|cilium`. The old `--ingress-nginx*` options are
-  still accepted.
+  `--ingress-default=traefik|cilium`. From v2.8.0 the old
+  `--ingress-nginx*` options and `--ingress-default=nginx` are refused, with
+  the option to use instead.
 - From v2.6.0 the release manifest no longer lists `ingress-nginx`. Every
   cluster has passed v2.4.0, a mandatory stop, which uninstalled it; the
   cluster's ReleaseManifest keeps its `management: Removed` entry.
