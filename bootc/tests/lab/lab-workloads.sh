@@ -20,6 +20,7 @@
 # hop, because the operator, too, reports an OSD that is down and its budget:
 # so exactly one line of checks.txt is red, "ceph". lost-vmi: the guest is one
 # that a drain shuts down, and exactly "guest" is red.
+# shellcheck disable=SC2154 # LAST_TEXT: from cluster-facts.sh, until_done sets it
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${CLUSTER_DIR:?}"
