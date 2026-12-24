@@ -297,6 +297,8 @@ sudo k4all-cni-switch done --id manual
 does until its CNI is installed. The operator's switch does not use it: on
 the bridge no NetworkPolicy holds, and every node has the same subnet. It is
 there for a cluster of one node, on a node that has the admin kubeconfig.
+Where the interface of the default route has an MTU below 1500, the lent
+bridge gets that MTU too, but never less than 1280 (from v2.8.0).
 
 ### A CNI change that stopped half way on v2.7.x
 
@@ -316,15 +318,20 @@ kubectl get ns calico-system tigera-operator
 ls /etc/cni/net.d
 ```
 
-These steps are for a **cluster of one node**. On a cluster of several nodes do
-not follow them: open an [issue](https://github.com/gpillon/k4all/issues)
-first. The whole cluster stops for some minutes. MetalLB is gone already, with
-its pools: have the files of your own `IPAddressPool` and `L2Advertisement`
-ready.
+The last command tells which of two forms you have:
 
-You choose which CNI the cluster gets: `calico`, the way back, or `cilium`. If
-`/etc/cni/net.d` has `05-cilium.conflist`, Cilium is installed already: choose
-`cilium`.
+- **Form A:** it shows `10-calico.conflist`. Calico's file is still there.
+- **Form B:** it shows `05-cilium.conflist` and `10-calico.conflist.cilium_bak`.
+  Cilium got in before the network went.
+
+These steps are for a **cluster of one node**. They were run on one node only,
+never on a cluster of several nodes: there, open an
+[issue](https://github.com/gpillon/k4all/issues) first. The whole cluster stops
+for some minutes. MetalLB is gone already, with its pools: have the files of
+your own `IPAddressPool` and `L2Advertisement` ready.
+
+You choose which CNI the cluster gets: `calico`, the way back, or `cilium`.
+Both ways are open in both forms. Run all commands on the node, as `core`.
 
 1. Stop the operator. It prints `scaled`, then `condition met`.
 
@@ -333,7 +340,8 @@ You choose which CNI the cluster gets: `calico`, the way back, or `cilium`. If
    kubectl -n k4all-operator-system wait --for=delete pod -l control-plane=controller-manager --timeout=60s
    ```
 
-2. Set the CNI, here `calico`.
+2. Set the CNI, `calico` or `cilium`. It prints `patched`, or `patched (no
+   change)`.
 
    ```bash
    kubectl patch clusterconfig k4all-cluster-config --type merge -p '{"spec":{"networking":{"cni":{"type":"calico"}}}}'
@@ -358,10 +366,18 @@ You choose which CNI the cluster gets: `calico`, the way back, or `cilium`. If
    kubectl get ns calico-system tigera-operator
    ```
 
-   At the end both namespaces are `NotFound`.
+   This prints six lines `patched`, `condition met`, and `NotFound` twice.
 
-4. On the node, remove the old files, and lend CRI-O's bridge so that the
-   operator's pod can start:
+4. **Only for form B, when you chose `calico`:** remove Cilium. It prints
+   `release "cilium" uninstalled`.
+
+   ```bash
+   sudo KUBECONFIG=/etc/kubernetes/admin.conf helm -n kube-system uninstall cilium --wait
+   sudo rm -f /etc/cni/net.d/05-cilium.conflist
+   ```
+
+5. Remove the old files, and lend CRI-O's bridge so that the operator's pod can
+   start:
 
    ```bash
    sudo rm -f /etc/cni/net.d/10-calico.conflist /etc/cni/net.d/calico-kubeconfig /etc/cni/net.d/00-multus.conflist /etc/cni/net.d/*.cilium_bak
@@ -369,11 +385,14 @@ You choose which CNI the cluster gets: `calico`, the way back, or `cilium`. If
    ls /etc/cni/net.d /var/lib/k4all/crio-bridge-lent
    ```
 
-   The second command prints `Lent CRI-O's bridge CNI`, and the last one lists
-   the marker. If it prints nothing, a CNI file is still there. That is right
-   only when `05-cilium.conflist` was there and you chose `cilium`.
+   The second command prints `Lent CRI-O's bridge CNI
+   (100-crio-bridge.conflist) until the cluster's CNI is installed`, and the
+   last one lists the marker `crio-bridge-lent`. If the second prints nothing, a
+   CNI file is still there. That is right only for form B when you chose
+   `cilium`: `05-cilium.conflist` stays, and there is no marker. Else look at
+   what `ls` shows and repeat this step.
 
-5. Start the operator again, and reboot. The reboot removes the interfaces and
+6. Start the operator again, and reboot. The reboot removes the interfaces and
    rules of the old CNI.
 
    ```bash
@@ -381,27 +400,47 @@ You choose which CNI the cluster gets: `calico`, the way back, or `cilium`. If
    sudo systemctl reboot
    ```
 
-6. When the API answers again, clear the mark that Calico leaves on the node.
+7. When the API answers again, clear the mark that Calico leaves on the node.
    Without this the operator's pod stays `Pending`.
 
    ```bash
    for n in $(kubectl get nodes -o name); do kubectl patch $n --subresource=status -p '{"status":{"conditions":[{"type":"NetworkUnavailable","status":"False","reason":"ClearedByHand","message":"the old CNI is gone"}]}}'; done
+   kubectl get nodes -o custom-columns=NAME:.metadata.name,TAINTS:.spec.taints[*].key
    ```
 
-7. Wait about two minutes. It is done when the CNI is the one you chose, twice,
-   the lent bridge is gone (`No such file or directory`), and no pod is left on
-   it (the third command prints nothing):
+   It prints `patched`. The taint `node.kubernetes.io/network-unavailable` may
+   still be listed right after it: look again some seconds later.
+
+   **Only for form B, when you chose `calico`:** when the operator's pod is
+   Running and Ready, ask for Calico and then for MetalLB again. The operator
+   still has both recorded as installed. Without this it says `10/10 components
+   installed` and installs nothing, and the pods stay on the lent bridge, where
+   no NetworkPolicy holds.
 
    ```bash
-   kubectl get clusterconfig k4all-cluster-config -o jsonpath='{.spec.networking.cni.type} {.status.activeCNI}{"\n"}'
-   ls /var/lib/k4all/crio-bridge-lent
-   kubectl get pods -A -o wide | grep ' 10\.85\.'
+   kubectl annotate releasemanifest k4all k4all.magesgate.com/force-resync=calico --overwrite
+   kubectl -n calico-system rollout status ds/calico-node --timeout=180s      # NotFound at first: repeat
+   kubectl annotate releasemanifest k4all k4all.magesgate.com/force-resync=metallb --overwrite
    ```
 
-   With `cilium` on one node, one `cilium-operator` pod stays `Pending`. That is
-   normal.
+8. Wait about two minutes. The operator installs the CNI, and the pods are then
+   moved off the lent bridge. Look at all of these. **`Ready True` alone is no
+   proof:** the marker must be gone, and no pod may have an address `10.85.x.x`.
 
-8. With `calico`, apply your MetalLB pools again. With `cilium`, MetalLB is
-   installed only when the ingress has a dedicated IP.
+   ```bash
+   kubectl get clusterconfig k4all-cluster-config -o jsonpath='{.spec.networking.cni.type} {.status.activeCNI}{"\n"}'     # NEW NEW
+   kubectl get releasemanifest k4all -o json | jq -r '.status.conditions[]|"\(.type) \(.status) \(.message)"'    # Ready True 10/10 components installed
+   ls /var/lib/k4all/crio-bridge-lent                                  # No such file or directory
+   journalctl -b -u k4all-crio-bridge-handover --no-pager | tail -4    # "No pod is left on CRI-O's bridge: the handover is done"
+   kubectl get pods -A -o wide | grep ' 10\.85\.'                      # nothing
+   kubectl get pods -A | grep -vE 'Running|Completed'                  # on Cilium with one node: one cilium-operator Pending, expected
+   ```
+
+   `NEW` is the CNI you chose. For form B with `cilium` the bridge was not lent:
+   the journal then says `skipped, unmet condition check`.
+
+9. With `calico`, apply your MetalLB pools again. With `cilium`, MetalLB is
+   installed only when the ingress has a dedicated IP: without it, LoadBalancer
+   Services keep their old address in the status and nothing answers.
 
 While the pods are on the lent bridge, no NetworkPolicy holds.
