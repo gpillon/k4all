@@ -17,13 +17,16 @@ components are applied by that release's operator.
 Amended on 2026-12-24. The manifest of a sync no longer comes only from the
 image. For a cluster patch the host downloads it from the cluster patch's
 GitHub release and applies it only if its sha256 is the one in the upgrade
-graph. The two steps, the merge and the HOLD on a failure stay the same. The
-node that syncs is the sync node, today the bootstrap node
-([ADR-0016](0016-a-cluster-patch-is-a-pinned-manifest-the-sync-node-applies.md)).
+graph. The two steps, the merge and the HOLD on a failure stay the same. A
+cluster patch is synced by the sync node: the bootstrap node, or a control
+plane when the cluster has no bootstrap node any more. The sync of a hop stays
+the bootstrap node's in v2.8.0
+([#313](https://github.com/gpillon/k4all/issues/313) has what comes later;
+[ADR-0016](0016-a-cluster-patch-is-a-pinned-manifest-the-sync-node-applies.md)).
 
 From v2.8.0 no sync takes the cluster back: a manifest older than the
-cluster's release is not applied, whether it comes from a cluster patch, a hop or
-`k4all-upgrade sync-manifest`.
+cluster's release is not applied, whether it comes from a cluster patch, a hop
+or `k4all-upgrade sync-manifest`.
 
 ## Considered options
 

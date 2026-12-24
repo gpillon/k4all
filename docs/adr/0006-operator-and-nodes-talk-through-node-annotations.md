@@ -17,8 +17,11 @@ the ones every node already has.
 Amended on 2026-12-24. The operator asks for a cluster patch with the same
 annotations, and there is no new one
 ([ADR-0016](0016-a-cluster-patch-is-a-pinned-manifest-the-sync-node-applies.md)). On the
-sync node, today the bootstrap node, `upgrade-target` and `upgrade-done` may
-name a cluster patch, and `upgrade-phase` may report its sync. `release` never
+sync node, `upgrade-target` and `upgrade-done` may name a cluster patch, and
+`upgrade-phase` may report its sync. The operator alone chooses that node. The
+agent does not check the choice: it takes the request on any node that has the
+admin kubeconfig, and answers `TargetRejected` on one that has not. So a
+better choice later needs no change on the host. `release` never
 names one: it stays the release of the node's image. The operator neither
 cordons nor drains the node for it. It asks only a node whose image release is
 v2.8.0 or later. An older tool would refuse the request with `TargetRejected`,

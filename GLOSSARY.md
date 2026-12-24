@@ -160,7 +160,7 @@ The intermediate versions a component must pass through, one per reconcile, on i
 _Avoid_: "path" alone (a path goes through releases), stepping
 
 **Manifest sync**:
-Applying a release's ReleaseManifest to the cluster: the operator alone first, then the whole manifest. The sync node does it: for a node patch or a minor, before its hop to that release commits; for a cluster patch, with no hop.
+Applying a release's ReleaseManifest to the cluster: the operator alone first, then the whole manifest. For a node patch or a minor, the bootstrap node does it before its hop to that release commits; for a cluster patch, the sync node does it, with no hop.
 _Avoid_: "sync" alone, resync (the operator re-applying a component)
 
 **Operator migration**:
@@ -196,12 +196,12 @@ A node's k4all role, fixed at install: bootstrap (the control plane that created
 _Avoid_: role (Kubernetes' control-plane role covers both bootstrap and control), node kind
 
 **Bootstrap node**:
-The control plane that created the cluster. It goes first in every hop, and today it is the sync node.
+The control plane that created the cluster. It goes first in every hop, runs the manifest sync of a hop, and is the sync node while its Node exists.
 _Avoid_: master, first node, primary
 
 **Sync node**:
-The one node that runs the manifest sync, a cluster patch's included. Today it is the bootstrap node. Which node it is, is a rule of its own, so that another control plane can take its place later.
-_Avoid_: bootstrap node (for the part it plays in a sync), leader
+The one node that syncs a cluster patch: the bootstrap node or, when no Node is annotated as one, the first Ready control plane by name. A bootstrap node that is not Ready is not passed by: the sync waits.
+_Avoid_: bootstrap node (for the part it plays in a cluster patch), leader (nothing is elected)
 
 **Cold CNI switch**:
 Changing the CNI of a running cluster, in either direction, with a stop of the whole cluster: the old CNI is removed, every node is cleaned and rebooted, then the new CNI is installed. The two never run together. It is "in work" from the first change until its end.

@@ -18,19 +18,25 @@ in [#300](https://github.com/gpillon/k4all/issues/300).
 - **The image release** of a cluster patch is the newest node release before
   it that is not blocked. The cluster patch is reached wherever that release
   is, and can always be skipped: no `minFrom` names it.
-- **The sync node is one rule**, asked in one function of the upgrade tool
-  and one of the operator. Today the answer is the bootstrap node. Nothing
-  else in the mechanism depends on the node that created the cluster, so that
-  later any control plane can sync, and the loss of one node does not stop
-  cluster patches.
-- **The operator only asks.** In managed mode it writes the request on the
-  sync node's Node, with the annotations of
-  [ADR-0006](0006-operator-and-nodes-talk-through-node-annotations.md).
+- **The sync node is one rule**, read from the Node list and nothing else. The
+  candidates are the Nodes annotated `node-type: bootstrap`; when there is
+  none, all control planes. The sync node is the first Ready candidate by
+  name. With none Ready the sync waits. A bootstrap Node that exists and is
+  not Ready is not passed by: the admin deletes the Node of a machine that is
+  lost, and then a control plane syncs. So the loss of the node that created
+  the cluster does not stop cluster patches for good. The rule is specified in
+  [#313](https://github.com/gpillon/k4all/issues/313).
+- **The operator only asks.** In managed mode it alone chooses the sync node,
+  and writes the request on that Node, with the annotations of
+  [ADR-0006](0006-operator-and-nodes-talk-through-node-annotations.md). The
+  tool there takes the request on any node that has the admin kubeconfig. In
+  auto and manual mode the tool applies the same rule itself.
 - **A precondition is a wait, never a HOLD.** The sync starts when every node
   runs the image release and is Ready, the cluster is healthy, and no upgrade,
-  node-settings rollout, bridge rollout or CNI switch is in work. Until then
-  nothing has changed, and the tool tries again by itself. A manifest that
-  cannot be fetched or does not match its sha256 is the same wait. Only a
+  node-settings rollout, change of a bridge or a cluster network, or CNI
+  switch ([#311](https://github.com/gpillon/k4all/issues/311)) is in work.
+  Until then nothing has changed, and the tool tries again by itself. A
+  manifest that cannot be fetched or does not match its sha256 is the same wait. Only a
   failure after the sync has begun to apply the manifest is a HOLD.
 - **A held sync is superseded.** A newer cluster patch of the same image
   release, or a hop to a newer node release, starts in spite of the HOLD: it
@@ -39,6 +45,12 @@ in [#300](https://github.com/gpillon/k4all/issues/300).
 - **No rollback.** No image changed, and operator migrations only go forward.
   A bad cluster patch is blocked, and the next one fixes it. No sync applies
   a manifest older than the cluster's release.
+
+A change of a bridge or a cluster network is in work while it is applied,
+while it waits for its confirmation or is taken back, and while it is pending
+with a node already changed. One that is pending only because the nodes are
+busy is not: it waits for the upgrade, and each would wait for the other. Hops
+follow the same rule.
 
 ## Rules for the releases that come after
 
@@ -66,6 +78,9 @@ The numbers are those of #300 and of the release automation (#230).
 - The manifest inside the graph, or as an OCI artifact. Rejected: the first
   makes every reader download every manifest at each pass, the second needs
   more tools on the node. The sha256 in the graph binds a plain file as well.
+- A Lease, or a field of the ClusterConfig, that names the sync node. Rejected:
+  it would make a node special again, and could disagree with the published
+  tools, which follow the `node-type` annotation.
 - Sync as soon as the sync node runs the image release. Rejected: the new
   components would run on a mix of images that nobody tests.
 - A manifest filtered of the changes that need a new image. Rejected: there

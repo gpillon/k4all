@@ -10,34 +10,45 @@ of a default install alone, as Adopted. So on a default cluster nobody could
 change or remove the main bridge.
 
 From v2.8.0 the Network page's machinery owns the main bridge, and the Network
-page is the only place to add, change or remove it.
+page is the only place to add, change or remove it. The design is in
+[#312](https://github.com/gpillon/k4all/issues/312).
 
 - The bridge stays **on by default** at install.
 - `features.ovsBridge.enabled` is the **start state only**: what the install
   begins with. The operator refuses an edit of it on a running cluster and
   points to the Network page. The switch in Settings goes.
-- On existing clusters the machinery becomes the owner of the bridge once, in
-  the **take-over**. Then the code that made the bridge from the feature is
-  deleted.
+- The operator creates one NetworkBridge, `ovs-bridge`, once: at a fresh
+  install, and on an existing cluster that has the bridge. There the machinery
+  then becomes the owner of each node's bridge, one node at a time and by
+  itself, in the **take-over**. The code that made the bridge from the feature
+  is deleted in the same change.
 - **Removing the bridge is refused while something uses it**: a cluster
-  network, a NetworkAttachmentDefinition, also one made by hand, or a VM. The
-  refusal lists what uses it.
+  network, a NetworkAttachmentDefinition made by hand, a pod attached through
+  one, or a VM, running or not. The refusal lists what uses it, and holds for
+  every network bridge.
+- A node that joins later gets what the cluster has: the bridge, or none if
+  the admin removed it.
 
-This record is the decision. How the take-over runs, what a node that joins
-later gets, and how the refusal finds its users are specified separately. In
-the lab, on one node, a take-over by hand lost no traffic. Several nodes,
-kube-vip and static addresses are still to be proven. If they are not when
-v2.8.0 is ready, the take-over does not ship in it, and the edit is refused
-all the same.
+In the lab, on one node, a take-over by hand lost no traffic. Several nodes
+with kube-vip are still to be proven. If they are not when v2.8.0 is ready,
+the take-over does not ship in it: the old code stays, and the bridge of a
+default install stays Adopted. The edit of the feature, and the removal of a
+bridge in use, are refused all the same.
 
 ## Considered options
 
 - Make the switch in Settings work, next to the Network page. Rejected: two
   controls would move the same address, and only one of them goes node by
   node and can take a change back.
-- Leave the bridge of existing clusters Adopted, and own only new ones.
-  Rejected: the default install is the common case, and the old code would
-  have to stay for it.
+- Keep the old code next to the machinery after the take-over. Rejected: in
+  the lab it built the bridge again three seconds after the machinery had
+  removed it.
+- A take-over that the admin must confirm in time, like a new bridge.
+  Rejected: undoing a new bridge deletes it, so a take-over nobody confirmed
+  would remove the bridge from the nodes.
+- Create the NetworkBridge in an operator migration. Rejected: a migration
+  counts as done even when its act failed, and this one must be tried until
+  the object exists.
 
 ## Consequences
 
