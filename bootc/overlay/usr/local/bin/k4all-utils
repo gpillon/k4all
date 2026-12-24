@@ -336,12 +336,50 @@ move_multus_off_crio_bridge() {
     echo "multus delegates to the cluster's CNI"
 }
 
-# lend_crio_bridge_cni: a new cluster's first node, before kubeadm init
+# crio_bridge_mtu: "MTU INTERFACE" for the bridge that CRI-O lends, on a node
+# whose default route (IPv4, else IPv6) goes through an interface with an MTU
+# below 1500; nothing on any other node. Never below 1280: CRI-O's config
+# gives the pods an IPv6 address too, which the kernel refuses under that.
+crio_bridge_mtu() {
+    local family dev="" mtu
+    for family in -4 -6; do
+        dev=$(ip "$family" route show default 2>/dev/null \
+              | awk '!dev {for (i = 1; i < NF; i++) if ($i == "dev") dev = $(i + 1)}
+                     END {print dev}') || dev=""
+        [ -z "$dev" ] || break
+    done
+    [ -n "$dev" ] || return 0
+    mtu=$(ip -o link show dev "$dev" 2>/dev/null \
+          | sed -n '1s/.* mtu \([0-9][0-9]*\) .*/\1/p') || mtu=""
+    [ -n "$mtu" ] && [ "$mtu" -lt 1500 ] || return 0
+    [ "$mtu" -ge 1280 ] || mtu=1280
+    echo "$mtu $dev"
+}
+
+# lend_crio_bridge_cni: a new cluster's first node, before kubeadm init.
+# CRI-O's config as it is, but for its MTU where the node's network carries
+# less than 1500: the bridge would have 1500 there, and the answers to what
+# its pods ask the internet would not arrive. Whatever fails in that, the
+# config is lent as it is: the first boot goes on.
 lend_crio_bridge_cni() {
     cluster_cni_present && return 0
     [ -f "$K4ALL_CNI_SHARE/$CRIO_BRIDGE_CNI" ] || return 0
     mkdir -p "$CNI_NET_DIR" "$(dirname "$K4ALL_CNI_MARKER")"
-    cp "$K4ALL_CNI_SHARE/$CRIO_BRIDGE_CNI" "$CNI_NET_DIR/$CRIO_BRIDGE_CNI"
+    local mtu="" dev="" tmp="$CNI_NET_DIR/.$CRIO_BRIDGE_CNI.tmp"
+    read -r mtu dev <<< "$(crio_bridge_mtu || true)" || true
+    # CRI-O reads *.conf, *.conflist and *.json there: not the temporary file.
+    if [ -n "$mtu" ] && jq --argjson mtu "$mtu" '
+                if any(.plugins[]; .type == "bridge")
+                then (.plugins[] | select(.type == "bridge") | .mtu) = $mtu
+                else error("no bridge plugin") end' \
+                "$K4ALL_CNI_SHARE/$CRIO_BRIDGE_CNI" > "$tmp" \
+            && mv -f "$tmp" "$CNI_NET_DIR/$CRIO_BRIDGE_CNI"; then
+        echo "CRI-O's bridge gets MTU $mtu: $dev, which has the default route, carries less than 1500"
+    else
+        [ -z "$mtu" ] || echo "WARNING: CRI-O's bridge does not get MTU $mtu (of $dev): lent as it is" >&2
+        rm -f "$tmp"
+        cp "$K4ALL_CNI_SHARE/$CRIO_BRIDGE_CNI" "$CNI_NET_DIR/$CRIO_BRIDGE_CNI"
+    fi
     : > "$K4ALL_CNI_MARKER"
     echo "Lent CRI-O's bridge CNI ($CRIO_BRIDGE_CNI) until the cluster's CNI is installed"
 }

@@ -308,7 +308,24 @@ class FakeNode(cs.Host):
 
 
 @pytest.fixture
-def node(tmp_path):
+def uplink(tmp_path, monkeypatch):
+    """The node's default route, for lend_crio_bridge_cni: through ens18,
+    whose MTU the test sets. Not that of the machine that runs the tests."""
+    def mtu(value):
+        fake = tmp_path / "fakes" / "ip"
+        fake.parent.mkdir(exist_ok=True)
+        fake.write_text('#!/bin/bash\ncase "$*" in\n'
+                        '    "-4 route show default") echo "default via 192.0.2.1 dev ens18" ;;\n'
+                        '    *"link show dev ens18") echo "2: ens18: <UP> mtu %d qdisc x" ;;\n'
+                        'esac\n' % value)
+        fake.chmod(0o755)
+    mtu(1500)
+    monkeypatch.setenv("PATH", "%s:%s" % (tmp_path / "fakes", os.environ["PATH"]))
+    return mtu
+
+
+@pytest.fixture
+def node(tmp_path, uplink):
     return FakeNode(tmp_path)
 
 
@@ -888,6 +905,17 @@ def test_lend_bridge_does_what_a_new_bootstrap_node_does(node, capsys):
     assert result_of(node, capsys, "check")["cni"] == []
     assert result_of(node, capsys, "clean", "--from", "cilium", "--id", ID,
                      "--lend-bridge")["removed"] == []
+
+
+def test_the_bridge_a_switch_lends_has_the_mtu_of_the_network(node, uplink, capsys):
+    node.has("cilium")
+    node.put(cs.ADMIN_KUBECONFIG, "admin")
+    uplink(1280)
+    result = result_of(node, capsys, "clean", "--from", "cilium", "--id", ID,
+                       "--lend-bridge")
+    assert result["bridge"] == "lent"
+    with open(node.path("/etc/cni/net.d/100-crio-bridge.conflist"), encoding="utf-8") as fh:
+        assert json.load(fh)["plugins"] == [dict(CRIO_BRIDGE["plugins"][0], mtu=1280)]
 
 
 def test_a_bridge_nobody_would_take_back_is_not_a_clean(node, capsys):

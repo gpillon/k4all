@@ -297,6 +297,8 @@ sudo k4all-cni-switch done --id manual
 does until its CNI is installed. The operator's switch does not use it: on
 the bridge no NetworkPolicy holds, and every node has the same subnet. It is
 there for a cluster of one node, on a node that has the admin kubeconfig.
+Where the interface of the default route has an MTU below 1500, the lent
+bridge gets that MTU too, but never less than 1280 (from v2.8.0).
 
 ### A CNI change that stopped half way on v2.7.x
 
