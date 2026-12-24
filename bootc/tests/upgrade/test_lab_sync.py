@@ -207,6 +207,8 @@ def state_with(**sync):
     (state_with(hold={"reason": "no answer"}), "cluster-sync", "HOLD: no answer"),
     (state_with(applied=False), "cluster-sync", "applied=False"),
     (state_with(release="v2.8.3"), "cluster-sync", "NOSYNC"),
+    (state_with(mode="auto"), "sync-asked", "mode auto"),
+    (state_with(mode=None), "sync-asked", "mode unknown"),
     (put("releasemanifest.json", live(OLD)), "manifest", "imageTag v2.8.0"),
     (put("operator-deploy.json", {}), "manifest", "k4all-operator runs []"),
     (edit("status.json", lambda s: s["cluster"].update(release=IMAGE)), "cluster-release", "does not say"),
@@ -738,6 +740,29 @@ def test_the_report_says_what_was_synced(tmp_path):
     assert "v2.8.1 synced on image release v2.8.0 in 5 minutes" in proc.stdout
     proc = report(tmp_path, passed=False, failures=["x"], sync_seconds=None)
     assert proc.returncode == 1 and "The sync to v2.8.1 did not end" in proc.stdout
+
+
+def test_the_report_of_a_green_sync_names_what_it_did_not_compare(tmp_path):
+    left = "cilium 1.20.5 -> 1.20.6: not installed on this cluster (Skipped), not compared"
+    proc = report(tmp_path, checks=[
+        {"node": "cluster", "name": "component", "result": "PASS", "text": "headlamp 0.46.0 -> 0.47.0: installed"},
+        {"node": "cluster", "name": "component", "result": "WARN", "text": left}])
+    assert proc.returncode == 0, proc.stderr
+    assert "NOT TESTED: " + left in proc.stdout and "NOT TESTED: headlamp" not in proc.stdout
+    assert "Compared: headlamp 0.46.0 -> 0.47.0: installed" in proc.stdout
+    # nothing compared is said too, not only seen by who looks for it
+    assert "NOT TESTED: the sync compared no component" in report(tmp_path, checks=[]).stdout
+
+
+def test_the_tool_of_this_tree_still_says_what_the_scenario_reads():
+    """lab-sync-tool.json is a recording: this one fails when the tool changes."""
+    with open(os.path.join(REPO, "bootc/overlay/usr/local/bin/k4all-upgrade"), encoding="utf-8") as fh:
+        text = fh.read()
+    if "def try_cluster_sync" not in text:
+        pytest.skip("the tool of this tree cannot sync a cluster patch yet (#323)")
+    for said in (" cannot be synced yet: ", ": not applied", " is on hold", " is being synced",
+                 " waits: ", "; the cluster runs %s", 'step["patch"], "run"'):
+        assert said in text, said
 
 
 @pytest.mark.parametrize("fields", [{"start": IMAGE}, {"version": "v2.8.2"}, {"scenario": "hop"}])

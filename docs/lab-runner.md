@@ -437,6 +437,7 @@ gh workflow run lab.yaml -f scenario=sync -f size=lab-3node -f version=v2.8.1 -f
 | `cluster-release` | the ReleaseManifest and `k4all-upgrade status` name the cluster patch |
 | `cluster-sync` (control plane) | the tool's state: this sync is done and applied |
 | `sync-status` (each node) | no sync in progress and no HOLD |
+| `sync-asked` | on the control plane, `k4all-upgrade run` started the sync: not the node's timer, not the operator |
 | `manifest`, `component`, `components` | the version and the `image` of every component in the cluster's manifest, and the version that the operator installed, are those of the cluster patch's manifest |
 | `avc` (each node) | no SELinux denial since the sync started that the allow-list does not have |
 | `evidence` | every fact that the checks read was read |
@@ -447,7 +448,8 @@ gh workflow run lab.yaml -f scenario=sync -f size=lab-3node -f version=v2.8.1 -f
 
 What the checks do not see:
 
-- a component that the cluster does not have is a WARN, "not installed, not
+- a component that the cluster does not have is a WARN, and `NOT TESTED` in the
+  report of the run, also when it is green: "not installed, not
   compared". A lab cluster has Calico and no Rook: a new Cilium, Rook or Ceph is
   not tested here;
 - the images of the pods are compared only for components whose image tag is

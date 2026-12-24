@@ -377,6 +377,15 @@ def check_no_sync_open(rep, d, sync_node):
     verdict(rep, "sync-status", problems, "no HOLD, no sync in progress")
 
 
+def check_asked(rep, d):
+    """The sync is the one of `k4all-upgrade run`: neither the node's timer nor
+    the operator did it before the scenario asked."""
+    mode = (facts(d, "state.json").get("clusterSync") or {}).get("mode")
+    verdict(rep, "sync-asked", [] if mode == "run" else
+            ["the sync was started by another than k4all-upgrade run: mode %s" % (mode or "unknown")],
+            "k4all-upgrade run started the sync, as the scenario asked")
+
+
 def cmd_node(args):
     d, rep = args.dir, nc.Report()
     entry = nc.graph_entry(args.graph, args.image) or {}
@@ -384,6 +393,7 @@ def cmd_node(args):
     nc.check_status(rep, d, args.image, "", args.patch if args.sync_node else "")
     if args.sync_node:
         nc.check_sync(rep, d, args.patch)
+        check_asked(rep, d)
     else:
         check_same_boot(rep, d)
     check_no_sync_open(rep, d, args.sync_node)

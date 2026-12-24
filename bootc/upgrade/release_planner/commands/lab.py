@@ -85,6 +85,16 @@ def sync_time(result):
         result.get("version"), result.get("image"), minutes(result, "sync_seconds"))
 
 
+def sync_components(result):
+    """What the sync changed and the lab looked at, and what it did not: a green
+    test says nothing about a component that this cluster does not have."""
+    found = [check for check in result.get("checks") or []
+             if check.get("node") == "cluster" and check.get("name") == "component"]
+    lines = ["Compared: %s" % check["text"] for check in found if check["result"] == "PASS"]
+    return (lines or ["NOT TESTED: the sync compared no component"]) + [
+        "NOT TESTED: %s" % check["text"] for check in found if check["result"] == "WARN"]
+
+
 def differences(result, asked):
     """What of the result is not what was asked for."""
     return ["%s %s, not %s" % (key, result.get(key) or "missing", value or "none")
@@ -111,6 +121,8 @@ def decide(jobs, name, result, asked):
             lines.append(hop_time(result))
         if "sync_seconds" in result:
             lines.append(sync_time(result))
+            if result["sync_seconds"] is not None:
+                lines += sync_components(result)
         if result.get("fault") not in (None, "none"):
             lines.append("Broken on purpose: fault %s" % result["fault"])
         wrong = differences(result, asked)
