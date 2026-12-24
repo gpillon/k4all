@@ -3,11 +3,13 @@ vm-graph.py) and its checks of a node (bootc/tests/vm/node-checks.py) on
 evidence written here, as collect.sh saves it from a VM."""
 
 import copy
+import hashlib
 import importlib.machinery
 import importlib.util
 import io
 import json
 import os
+import subprocess
 
 import pytest
 import yaml
@@ -771,3 +773,605 @@ def test_older_releases_have_no_cni_switch_check(tmp_path, capsys, version):
 def test_collect_saves_the_cni_switch_check():
     with open(os.path.join(VM, "collect.sh"), encoding="utf-8") as fh:
         assert "grab cni-switch.txt sudo k4all-cni-switch check\n" in fh.read()
+
+
+# ---------------------------------------------------------------------------
+# The sync job: a cluster patch (k4all#300)
+# ---------------------------------------------------------------------------
+# What the checks read of the sync is what ticket M3 of k4all#300 puts in
+# k4all-upgrade: the plan line, `status --json`, clusterSync in state.json.
+PATCH = "v2.8.1"
+IMAGE_RELEASE = "v2.8.0"
+PATCH_MANIFEST = {"kind": "ReleaseManifest", "spec": {
+    "osImage": {"imageTag": PATCH},
+    "components": dict(copy.deepcopy(IMAGE_MANIFEST["spec"]["components"]),
+                       **{"k4all-operator": {"type": "manifest", "version": "v0.8.1"}})}}
+BOOT = "0f0e0d0c-0b0a-0908-0706-050403020100"
+
+
+def sync_graph_doc(manifest_bytes, **entry):
+    """A published graph with v2.8.0 and the cluster patch v2.8.1."""
+    base = {"version": "v2.7.8", "kind": "patch", "minFrom": "v2.7.2",
+            "kubernetes": "1.36.8", "crio": "1.36", "fedora": 45}
+    patch = {"version": PATCH, "imageRelease": IMAGE_RELEASE,
+             "manifest": "https://github.com/gpillon/k4all/releases/download/"
+                         "v2.8.1/k4all-release.yaml",
+             "manifestSha256": hashlib.sha256(manifest_bytes).hexdigest(),
+             "blocked": False, "notes": "a cluster patch"}
+    patch.update(entry)
+    return {"schema": 1, "image": "ghcr.io/gpillon/k4all-bootc",
+            "releases": [base, dict(base, version=IMAGE_RELEASE, kind="minor",
+                                    minFrom="v2.7.8")],
+            "clusterPatches": [patch]}
+
+
+def patch_manifest_bytes():
+    return yaml.safe_dump(PATCH_MANIFEST).encode()
+
+
+def test_the_sync_graph_is_the_one_a_cluster_on_the_image_release_syncs():
+    manifest = patch_manifest_bytes()
+    doc = sync_graph_doc(manifest)
+    assert vm_graph.sync_graph(ku, doc, PATCH, IMAGE_RELEASE, manifest) == doc
+    served = vm_graph.sync_graph(ku, doc, PATCH, IMAGE_RELEASE, manifest,
+                                 "http://10.0.2.2:8099/k4all-release.yaml")
+    entry, = served["clusterPatches"]
+    # the runner serves the manifest; the sha256 still binds it to the graph
+    assert entry["manifest"] == "http://10.0.2.2:8099/k4all-release.yaml"
+    assert entry["manifestSha256"] == doc["clusterPatches"][0]["manifestSha256"]
+    assert served["releases"] == doc["releases"]
+    assert doc["clusterPatches"][0]["manifest"].startswith("https://github.com/")
+
+
+def _newer_release(doc):
+    doc["releases"].append(dict(doc["releases"][-1], version="v2.8.2", kind="patch",
+                                minFrom="v2.8.0"))
+
+
+class TakesAPrereleaseOnlyByName:
+    """k4all-upgrade with the rule "a prerelease cluster patch is taken only
+    by name": its entries say `prerelease`, and next_cluster_patch, what a
+    cluster takes by itself, skips them. A tool that has the rule already
+    answers the same through this."""
+
+    def __init__(self, tool):
+        self._tool = tool
+
+    def __getattr__(self, name):
+        return getattr(self._tool, name)
+
+    def load_cluster_patches(self, *args, **kwargs):
+        patches = self._tool.load_cluster_patches(*args, **kwargs)
+        for patch in patches:
+            patch.prerelease = "-" in patch.version
+        return patches
+
+    def next_cluster_patch(self, patches, image_release, cluster_release):
+        return self._tool.next_cluster_patch(
+            [p for p in patches if not p.prerelease], image_release, cluster_release)
+
+
+def rehearsal_manifest_bytes(patch):
+    return yaml.safe_dump(dict(PATCH_MANIFEST, spec=dict(
+        PATCH_MANIFEST["spec"], osImage={"imageTag": patch}))).encode()
+
+
+@pytest.mark.parametrize("tool", [ku, TakesAPrereleaseOnlyByName(ku)],
+                         ids=["the tool of this tree", "only by name"])
+@pytest.mark.parametrize("patch", ["v2.8.1-rc.1", "v2.8.3-beta.2"])
+def test_the_sync_graph_of_a_rehearsal_is_one_the_tool_takes_by_name(tool, patch):
+    # The rehearsal of a cluster patch. No cluster takes a prerelease by
+    # itself, so "the patch the tool chooses" is none: the sync job names it
+    # (run_sync, `--to`), and the graph must pass for it all the same.
+    manifest = rehearsal_manifest_bytes(patch)
+    doc = sync_graph_doc(manifest, version=patch)
+    assert vm_graph.sync_graph(tool, doc, patch, IMAGE_RELEASE, manifest) == doc
+    served = vm_graph.sync_graph(tool, doc, patch, IMAGE_RELEASE, manifest,
+                                 "http://10.0.2.2:8099/k4all-release.yaml")
+    assert served["clusterPatches"][0]["manifest"] == "http://10.0.2.2:8099/k4all-release.yaml"
+
+
+@pytest.mark.parametrize("tool", [ku, TakesAPrereleaseOnlyByName(ku)],
+                         ids=["the tool of this tree", "only by name"])
+def test_the_sync_graph_of_a_rehearsal_still_refuses_what_cannot_sync(tool):
+    patch = "v2.8.1-rc.1"
+    manifest = rehearsal_manifest_bytes(patch)
+    blocked = sync_graph_doc(manifest, version=patch, blocked=True)
+    with pytest.raises(ValueError, match="v2.8.1-rc.1 is blocked"):
+        vm_graph.sync_graph(tool, blocked, patch, IMAGE_RELEASE, manifest)
+    ahead = sync_graph_doc(manifest, version=patch)
+    _newer_release(ahead)
+    with pytest.raises(ValueError, match=r"a node on v2.8.0 has a hop ahead \(v2.8.2\)"):
+        vm_graph.sync_graph(tool, ahead, patch, IMAGE_RELEASE, manifest)
+    other = rehearsal_manifest_bytes("v2.8.1")
+    with pytest.raises(ValueError, match="manifestSha256 of v2.8.1-rc.1 is "):
+        vm_graph.sync_graph(tool, sync_graph_doc(manifest, version=patch), patch,
+                            IMAGE_RELEASE, other)
+
+
+@pytest.mark.parametrize("tool", [ku, TakesAPrereleaseOnlyByName(ku)],
+                         ids=["the tool of this tree", "only by name"])
+def test_a_final_cluster_patch_is_still_the_one_the_tool_chooses(tool):
+    # A rehearsal next to it changes nothing: a cluster takes the final one.
+    manifest = patch_manifest_bytes()
+    doc = sync_graph_doc(manifest)
+    doc["clusterPatches"].append(dict(doc["clusterPatches"][0], version="v2.8.2"))
+    with pytest.raises(ValueError, match="a cluster on v2.8.0 would sync v2.8.2, not v2.8.1"):
+        vm_graph.sync_graph(tool, doc, PATCH, IMAGE_RELEASE, manifest)
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda doc: doc["clusterPatches"].clear(), "lists no cluster patch v2.8.1"),
+    (lambda doc: doc["clusterPatches"][0].update(blocked=True), "v2.8.1 is blocked"),
+    (lambda doc: doc["clusterPatches"][0].update(manifestSha256="ab" * 32),
+     "manifestSha256 of v2.8.1 is " + "ab" * 32),
+    (lambda doc: doc["clusterPatches"][0].pop("manifest"), "it has no manifest"),
+    (lambda doc: doc["clusterPatches"].append(dict(doc["clusterPatches"][0], version="v2.8.2")),
+     "a cluster on v2.8.0 would sync v2.8.2, not v2.8.1"),
+    # a release with an image comes first: the node would hop
+    (_newer_release, r"a node on v2.8.0 has a hop ahead \(v2.8.2\)"),
+])
+def test_the_sync_graph_refuses_what_the_node_would_not_sync(change, message):
+    manifest = patch_manifest_bytes()
+    doc = sync_graph_doc(manifest)
+    change(doc)
+    with pytest.raises(ValueError, match=message):
+        vm_graph.sync_graph(ku, doc, PATCH, IMAGE_RELEASE, manifest)
+
+
+def test_the_sync_graph_refuses_another_image_release_or_manifest():
+    manifest = patch_manifest_bytes()
+    doc = sync_graph_doc(manifest)
+    with pytest.raises(ValueError, match="keeps the image of v2.8.0, not of v2.7.8"):
+        vm_graph.sync_graph(ku, doc, PATCH, "v2.7.8", manifest)
+    other = yaml.safe_dump(dict(PATCH_MANIFEST, spec=dict(
+        PATCH_MANIFEST["spec"], osImage={"imageTag": "v2.8.0"}))).encode()
+    with pytest.raises(ValueError, match="not the ReleaseManifest of v2.8.1"):
+        vm_graph.sync_graph(ku, sync_graph_doc(other), PATCH, IMAGE_RELEASE, other)
+
+
+def test_the_sync_command_writes_the_served_graph(tmp_path):
+    manifest = tmp_path / "k4all-release.yaml"
+    manifest.write_bytes(patch_manifest_bytes())
+    source = tmp_path / "graph.json"
+    source.write_text(json.dumps(sync_graph_doc(manifest.read_bytes())))
+    out = tmp_path / "served.json"
+    assert vm_graph.main(["sync", str(source), PATCH, IMAGE_RELEASE, str(manifest),
+                          "--manifest-url", "http://10.0.2.2:8099/k4all-release.yaml",
+                          "-o", str(out)]) == 0
+    assert json.loads(out.read_text())["clusterPatches"][0]["manifest"].startswith("http://10.")
+    assert vm_graph.main(["sync", str(source), PATCH, IMAGE_RELEASE, str(manifest)]) == 0
+    assert vm_graph.main(["sync", str(source), "v2.8.2", IMAGE_RELEASE, str(manifest)]) == 1
+
+
+def sync_evidence(tmp_path):
+    """The evidence of a node on v2.8.0 whose cluster synced v2.8.1."""
+    d, graph = evidence(tmp_path, version=IMAGE_RELEASE)
+    manifest = tmp_path / "patch-release.yaml"
+    manifest.write_text(yaml.safe_dump(PATCH_MANIFEST))
+
+    def synced(rm):
+        rm["spec"]["osImage"]["imageTag"] = PATCH
+        rm["spec"]["components"]["k4all-operator"]["version"] = "v0.8.1"
+        rm["status"]["components"]["k4all-operator"]["installedVersion"] = "v0.8.1"
+    edit(d, "releasemanifest.json", synced)
+    edit(d, "operator-deploy.json", lambda o: o["spec"]["template"]["spec"]["containers"][0]
+         .update(image="ghcr.io/gpillon/k4all-operator:v0.8.1"))
+    image = copy.deepcopy(IMAGE_MANIFEST)
+    image["spec"]["osImage"]["imageTag"] = IMAGE_RELEASE
+    (d / "image-release.yaml").write_text(yaml.safe_dump(image))
+    (d / "state.json").write_text(json.dumps({
+        "phase": "IDLE", "current": IMAGE_RELEASE, "hop": None, "pending": [], "hold": None,
+        "clusterSync": {"release": PATCH, "imageRelease": IMAGE_RELEASE,
+                        "from": IMAGE_RELEASE, "mode": "manual", "phase": "DONE",
+                        "applied": True, "waiting": None, "hold": None,
+                        "at": "2027-01-16T02:31:07+00:00"},
+        "history": [{"from": IMAGE_RELEASE, "to": PATCH, "result": "synced"}]}))
+    edit(d, "status.json", lambda s: s.update(
+        cluster={"release": PATCH, "syncNode": "k4all-node"}))
+    (d / "plan.txt").write_text(
+        "v2.8.0 is already the latest reachable release; the cluster runs v2.8.1\n")
+    (d / "boot-before-sync.txt").write_text(BOOT + "\n")
+    (d / "boot-after-sync.txt").write_text(BOOT + "\n")
+    # v2.8.0 has k4all-image-prune: its check runs on the image release
+    for name in ("image-prune-timer.txt", "image-prune-unit.txt", "image-prune.txt",
+                 "static-images.txt"):
+        (d / name).write_text(PRUNE[name])
+    # and k4all-cni-switch: a sync switches no CNI
+    edit(d, "clusterconfig.json",
+         lambda cc: cc.update(spec={"networking": {"cni": {"type": "calico"}}}))
+    (d / "cni-switch.txt").write_text("K4ALL-RESULT %s\n" % json.dumps(CNI_CHECK))
+    # The node ran the image release from its install on: every boot counts
+    (d / "avc.txt").write_text(
+        "## boot -1 %s audit-lines=120\n## boot 0 %s audit-lines=80\n%s\n"
+        % ("1" * 32, "2" * 32, AVC_ALLOWED))
+    return d, graph, manifest
+
+
+def run_sync_check(d, graph, manifest, *extra, before="2" * 32):
+    # As after-install.sh calls it for a sync: no start release, and the boot
+    # the sync started on. The sync's own check compares two boot ids; the
+    # check of the boots reads the journal.
+    return node_checks.main([
+        "check", str(d), "--version", IMAGE_RELEASE, "--cluster-patch", PATCH,
+        "--patch-manifest", str(manifest), "--graph", str(graph), "--graph-url", GRAPH_URL,
+        "--allow", os.path.join(VM, "avc-allow.txt"),
+        "--known-units", os.path.join(VM, "known-failed-units.txt"),
+        "--boot-before", before, *extra])
+
+
+@pytest.mark.parametrize("before, rows, result, line", [
+    ("2", [("1", []), ("2", [])], 0, "PASS boots              no hop, 0 boots since " + "2" * 12),
+    # a reboot during the sync, or after it
+    ("2", [("1", []), ("2", []), ("3", [])], 1, "FAIL boots              no hop, 1 boot since " + "2" * 12),
+    ("", [("1", []), ("2", [])], 1, "FAIL boots"),
+])
+def test_a_sync_has_no_boot(tmp_path, capsys, before, rows, result, line):
+    d, graph, manifest = sync_evidence(tmp_path)
+    (d / "avc.txt").write_text(boots(*rows))
+    assert run_sync_check(d, graph, manifest, before=before * 32) == result
+    assert line in capsys.readouterr().out
+
+
+def test_no_job_hops_and_then_syncs(tmp_path):
+    # Should one come: it needs one boot per hop and none for the sync, and
+    # until the checks count that they refuse, which is red.
+    d, graph, manifest = sync_evidence(tmp_path)
+    assert run_sync_check(d, graph, manifest, "--start", "v2.7.8", before="1" * 32) == 2
+
+
+def test_checks_pass_after_a_sync(tmp_path, capsys):
+    d, graph, manifest = sync_evidence(tmp_path)
+    assert run_sync_check(d, graph, manifest) == 0, capsys.readouterr().out
+    out = capsys.readouterr().out
+    for line in ("PASS no-reboot", "PASS cluster-sync", "PASS cluster-release",
+                 "PASS release            the node runs v2.8.0",
+                 "the cluster's ReleaseManifest has the versions of the cluster patch's"):
+        assert line in out, line
+
+
+def test_a_sync_has_no_boot_that_is_not_checked(tmp_path, capsys):
+    # No hop came before the sync: a denial of any boot of the node fails.
+    d, graph, manifest = sync_evidence(tmp_path)
+    (d / "avc.txt").write_text(
+        "## boot -1 %s audit-lines=120\n%s\n## boot 0 %s audit-lines=80\n%s\n"
+        % ("1" * 32, AVC_OTHER, "2" * 32, AVC_ALLOWED))
+    assert run_sync_check(d, graph, manifest) == 1
+    assert "FAIL avc" in capsys.readouterr().out
+
+
+def test_the_checks_of_a_sync_take_the_arguments_of_the_job():
+    # The sync has its own arguments: the image release as the version, the
+    # cluster patch and its manifest. It names no start release, so the checks
+    # of a hop (its history, its boots) do not run for it. The boot to count
+    # from is the same argument for every job, after the block.
+    with open(os.path.join(VM, "after-install.sh"), encoding="utf-8") as fh:
+        script = fh.read()
+    start = script.index('if [ "$VM_JOB" = sync ]; then\n    # The node still runs')
+    block = script[start:script.index('elif [ "$VM_JOB" != fresh ]; then', start)]
+    assert 'CHECK_ARGS=(--version "$VM_START" --cluster-patch "$VM_CANDIDATE"' in block
+    assert '--patch-manifest "$VM_SYNC_MANIFEST"' in block
+    for word in ("--start", "--digest", "boot-before.txt", "boot-candidate"):
+        assert word not in block, word
+    assert len([line for line in block.splitlines() if "--" in line and "boot" in line]) == 0
+    assert '\nfi\n# The boots since then' in script[start:]
+    assert '\nCHECK_ARGS+=(--boot-before "$(cat "$EVIDENCE_DIR/boot-before.txt"' in script[start:]
+
+
+def test_the_same_evidence_fails_the_checks_of_a_plain_node(tmp_path, capsys):
+    # Without --cluster-patch the cluster's imageTag must be the image's.
+    d, graph, _ = sync_evidence(tmp_path)
+    assert node_checks.main(["check", str(d), "--version", IMAGE_RELEASE,
+                             "--graph", str(graph), "--graph-url", GRAPH_URL]) == 1
+    assert "FAIL manifest" in capsys.readouterr().out
+
+
+def _state(change):
+    return lambda d: edit(d, "state.json", change)
+
+
+@pytest.mark.parametrize("change, label", [
+    # the node rebooted
+    (lambda d: (d / "boot-after-sync.txt").write_text("f" * 36 + "\n"), "FAIL no-reboot"),
+    (lambda d: (d / "boot-before-sync.txt").unlink(), "FAIL no-reboot"),
+    # the node was cordoned
+    (lambda d: edit(d, "nodes.json", lambda n: n["items"][0]["spec"].update(
+        unschedulable=True)), "FAIL node"),
+    # the node reports the cluster patch as its own release
+    (lambda d: edit(d, "nodes.json", lambda n: n["items"][0]["metadata"]["annotations"]
+                    .update({"k4all.magesgate.com/release": PATCH})), "FAIL node"),
+    # the cluster's release did not move
+    (lambda d: edit(d, "releasemanifest.json", lambda rm: rm["spec"]["osImage"].update(
+        imageTag=IMAGE_RELEASE)), "FAIL manifest"),
+    # a component is not at the version of the cluster patch's manifest
+    (lambda d: edit(d, "releasemanifest.json", lambda rm: rm["spec"]["components"]
+                    ["k4all-operator"].update(version="v0.7.1")), "FAIL manifest"),
+    (lambda d: edit(d, "releasemanifest.json", lambda rm: rm["status"]["components"]
+                    ["k4all-operator"].update(installedVersion="v0.7.1")), "FAIL components"),
+    (lambda d: edit(d, "operator-deploy.json", lambda o: o["spec"]["template"]["spec"]
+                    ["containers"][0].update(image="ghcr.io/gpillon/k4all-operator:v0.7.1")),
+     "FAIL manifest"),
+    # the state of the sync
+    (_state(lambda s: s["clusterSync"].update(phase="SYNC")), "FAIL cluster-sync"),
+    (_state(lambda s: s["clusterSync"].update(hold={"reason": "components"})),
+     "FAIL cluster-sync"),
+    (_state(lambda s: s["clusterSync"].update(applied=False)), "FAIL cluster-sync"),
+    (_state(lambda s: s["clusterSync"].update(release="v2.8.0")), "FAIL cluster-sync"),
+    (_state(lambda s: s.pop("clusterSync")), "FAIL cluster-sync"),
+    (_state(lambda s: s["history"][-1].update(result="ok")), "FAIL cluster-sync"),
+    (_state(lambda s: s.update(current=PATCH)), "FAIL cluster-sync"),
+    # what the admin reads
+    (lambda d: edit(d, "status.json", lambda s: s.pop("cluster")), "FAIL cluster-release"),
+    (lambda d: edit(d, "status.json", lambda s: s["cluster"].update(release=IMAGE_RELEASE)),
+     "FAIL cluster-release"),
+    # the plan still offers the cluster patch, or does not name it
+    (lambda d: (d / "plan.txt").write_text(
+        "v2.8.0 -> v2.8.1  [cluster patch] manifest sync, no reboot\n"), "FAIL up-to-date"),
+    (lambda d: (d / "plan.txt").write_text(
+        "v2.8.0 is already the latest reachable release\n"), "FAIL up-to-date"),
+    (lambda d: (d / "plan.txt").write_text(
+        "v2.8.0 is already the latest reachable release; the cluster runs v2.8.0\n"),
+     "FAIL up-to-date"),
+    # the node itself moved
+    (lambda d: edit(d, "status.json", lambda s: s.update(version=PATCH)), "FAIL release"),
+])
+def test_sync_checks_fail(tmp_path, capsys, change, label):
+    d, graph, manifest = sync_evidence(tmp_path)
+    change(d)
+    assert run_sync_check(d, graph, manifest) == 1
+    assert label in capsys.readouterr().out
+
+
+def test_a_sync_check_needs_the_manifest_of_the_cluster_patch(tmp_path, capsys):
+    d, graph, manifest = sync_evidence(tmp_path)
+    manifest.unlink()
+    assert run_sync_check(d, graph, manifest) == 1
+    assert "no manifest of the cluster patch v2.8.1" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("sync, line", [
+    ({"release": PATCH, "phase": "DONE", "applied": True}, "SYNCED"),
+    ({"release": PATCH, "phase": "SYNC", "applied": False}, "phase=SYNC applied=False"),
+    ({"release": PATCH, "phase": "SYNC", "hold": {"reason": "timeout"}}, "HOLD: timeout"),
+    ({"release": PATCH, "phase": "PREFLIGHT", "waiting": "node w is behind"},
+     "WAITING: node w is behind"),
+    ({"release": "v2.8.0", "phase": "DONE"}, "NOSYNC"),
+    (None, "NOSYNC"),
+])
+def test_the_state_of_a_sync_in_one_line(sync, line, capsys, monkeypatch):
+    state = {"current": IMAGE_RELEASE}
+    if sync is not None:
+        state["clusterSync"] = sync
+    assert node_checks.sync_state(state, PATCH) == line
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(state)))
+    assert node_checks.main(["sync-state", PATCH]) == 0
+    assert capsys.readouterr().out == line + "\n"
+
+
+def test_the_fresh_and_hop_graph_lists_no_cluster_patch():
+    # A node of those jobs must not find a cluster patch to sync: its plan
+    # ends at the candidate ("is already the latest reachable release").
+    data = releases_yaml()
+    last = data["releases"][-1]["version"]
+    published = published_graph(data)
+    published["clusterPatches"] = [{"version": "v9.9.9", "imageRelease": last}]
+    candidate = next_patch(last)
+    graph, _ = vm_graph.test_graph(ku, published, with_candidate(data, candidate, last),
+                                   candidate, DIGEST)
+    assert "clusterPatches" not in graph
+
+
+# --- vm-test.yaml: the sync job ------------------------------------------------
+def vm_test_workflow():
+    with open(os.path.join(REPO, ".github", "workflows", "vm-test.yaml"),
+              encoding="utf-8") as fh:
+        return yaml.safe_load(fh)
+
+
+def test_the_sync_inputs_are_on_both_triggers():
+    doc = vm_test_workflow()
+    on = doc.get("on", doc.get(True))      # YAML 1.1 reads `on` as true
+    for trigger, default in (("workflow_call", "artifact"), ("workflow_dispatch", "release")):
+        inputs = on[trigger]["inputs"]
+        assert inputs["sync_from"]["default"] == "", trigger
+        assert inputs["sync_assets"]["default"] == default, trigger
+        assert inputs["sync_run_id"]["default"] == "", trigger
+    assert on["workflow_dispatch"]["inputs"]["sync_assets"]["options"] == ["artifact", "release"]
+
+
+def test_a_sync_run_has_one_job_and_today_s_runs_have_none():
+    steps = {s.get("name"): s for s in vm_test_workflow()["jobs"]["plan"]["steps"]}
+    sync = steps["The graph and the manifest of the sync"]
+    plan = steps["The test graph and the start releases"]
+    assert sync["if"] == "inputs.sync_from != ''" and plan["if"] == "inputs.sync_from == ''"
+    assert 'job: "sync"' in sync["run"] and "vm-graph.py sync" in sync["run"]
+    assert sync["run"].count("job:") == 1
+    assert 'job: "sync"' not in plan["run"]
+    outputs = vm_test_workflow()["jobs"]["plan"]["outputs"]
+    assert outputs["matrix"] == "${{ steps.plan.outputs.matrix || steps.sync.outputs.matrix }}"
+
+
+def test_the_sync_job_installs_the_iso_of_the_image_release():
+    steps = {s.get("name"): s for s in vm_test_workflow()["jobs"]["vm"]["steps"]}
+    iso = steps["The ISO to install"]
+    assert iso["env"]["SYNC_RELEASE"] == "${{ inputs.iso_release || inputs.sync_from }}"
+    assert 'elif [ "$JOB" = sync ]; then' in iso["run"]
+    assert 'fetch-iso.sh release "$SYNC_RELEASE"' in iso["run"]
+    install = steps["Install, ${{ matrix.job }}, check"]
+    assert install["env"]["VM_SYNC_MANIFEST"].endswith("/graph/k4all-release.yaml")
+    assert install["env"]["VM_SYNC_ASSETS"] == "${{ inputs.sync_assets }}"
+    # the known failed units are those of the release the ISO installs
+    assert "matrix.start" in install["env"]["INSTALLED_RELEASE"]
+
+
+# --- run_hop when the SSH session of the hop ends -------------------------------
+@pytest.mark.parametrize("ssh, boot, phase, lost", [
+    (255, "boot-0", "REBOOT", True),
+    (1, "boot-0", "REBOOT", False),         # the tool said it itself
+    (255, "boot-1", "REBOOT", False),       # it did reboot
+    (255, "", "REBOOT", False),             # it does not answer
+    (255, "boot-0", "STAGE", False),
+])
+def test_a_session_lost_before_the_reboot_is_not_a_failed_hop(tmp_path, ssh, boot, phase, lost):
+    # The tool of a dead session never reboots the node: it stays in REBOOT.
+    with open(os.path.join(VM, "after-install.sh"), encoding="utf-8") as fh:
+        script = fh.read()
+    state = {"phase": phase, "current": "v2.7.7", "pending": [],
+             "hop": {"from": "v2.7.7", "to": "v2.7.8"}}
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    (tmp_path / "ticks").touch()
+    harness = "\n".join([
+        "set -euo pipefail", "FAILED=0", "LOST=", "HOP_TIMEOUT=3", 'T="$EVIDENCE_DIR"',
+        'sleep() { echo >>"$T/ticks"; }', 'date() { wc -l <"$T/ticks"; }',
+        'status_field() { echo v2.7.7; }', "point_at_test_graph() { :; }",
+        'plan_with_test_graph() { echo "v2.7.7 -> v2.7.8  [patch]" >"$T/$1"; }',
+        'vm() { case "$*" in', '*boot_id*) if [ -e "$T/ran" ]; then echo "%s"; else echo boot-0; fi ;;' % boot,
+        '*state.json*) cat "$T/state.json" ;;', '*" run "*) touch "$T/ran"; return %d ;;' % ssh,
+        "esac; }",
+        *(shell_function(script, name) for name in ("say", "failure", "hop_state", "run_hop")),
+        'rc=0; run_hop || rc=$?; echo "LOST=$LOST"; exit "$rc"', ""])
+    proc = subprocess.run(
+        ["bash", "-c", harness], capture_output=True, text=True, check=False,
+        env=dict(os.environ, EVIDENCE_DIR=str(tmp_path), VM_START="v2.7.7", VM_CANDIDATE="v2.7.8"))
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    words = "the session was lost before the reboot"
+    assert (words in proc.stdout) is lost
+    assert ("no COMMIT within 3s" in proc.stdout) is not lost
+    assert ("LOST=" + words in proc.stdout) is lost
+
+
+# --- run_sync against a node that answers as the tool does -----------------------
+# A stand-in for the node of the sync test: what `vm ...` gives in
+# after-install.sh. K4ALL_TAKES says which tool the node has:
+#   itself   the tool takes any cluster patch by itself (k4all-upgrade as
+#            the first tool with cluster patches has it);
+#   by-name  a prerelease cluster patch is taken only with `--to` (the
+#            rehearsal of one: no cluster syncs it by itself).
+# The lines and the exit codes are the tool's (cmd_plan, cmd_run).
+FAKE_NODE = r"""
+import json, os, sys
+home, patch, mode = os.environ["FAKE_HOME"], os.environ["FAKE_PATCH"], os.environ["K4ALL_TAKES"]
+argv = " ".join(sys.argv[1:]).split()
+with open(os.path.join(home, "calls.txt"), "a") as fh:
+    fh.write(" ".join(argv) + "\n")
+state = os.path.join(home, "state.json")
+synced = os.path.exists(state)
+if argv[:2] == ["cat", "/proc/sys/kernel/random/boot_id"]:
+    print("0f0e0d0c-0b0a-0908-0706-050403020100")
+elif argv[:3] == ["sudo", "cat", "/var/lib/k4all/upgrade/state.json"]:
+    print(open(state).read() if synced else "NOSTATE")
+elif argv[:4] == ["sudo", "k4all-upgrade", "status", "--json"]:
+    print(json.dumps({"version": "v2.8.0"}))
+elif argv[:2] == ["sudo", "k4all-upgrade"] and argv[2] in ("plan", "run"):
+    to = argv[argv.index("--to") + 1] if "--to" in argv else "latest"
+    assert to in ("latest", patch), argv
+    takes = to == patch or mode == "itself" or "-" not in patch
+    if synced:
+        line = "v2.8.0 is already the latest reachable release; the cluster runs %s" % patch
+    elif takes:
+        line = "v2.8.0 -> %s  [cluster patch] manifest sync, no reboot" % patch
+    else:
+        line = "v2.8.0 is already the latest reachable release"
+    if argv[2] == "plan":
+        print(line)
+    elif takes and not synced:
+        assert "--yes" in argv
+        with open(state, "w") as fh:
+            json.dump({"phase": "IDLE", "current": "v2.8.0", "hop": None, "hold": None,
+                       "clusterSync": {"release": patch, "imageRelease": "v2.8.0",
+                                       "from": "v2.8.0", "mode": "run", "phase": "DONE",
+                                       "applied": True, "waiting": None, "hold": None}}, fh)
+else:
+    sys.exit("the stand-in does not know: %r" % (argv,))
+"""
+
+
+def shell_function(script, name):
+    """The text of the function ``name`` of a shell script."""
+    start = script.index("\n%s() {" % name) + 1
+    line_end = script.index("\n", start)
+    if script[start:line_end].rstrip().endswith("}"):       # a one-liner
+        return script[start:line_end + 1]
+    return script[start:script.index("\n}\n", start) + 3]
+
+
+def run_sync_on(tmp_path, candidate, takes, change=None):
+    """(exit code of run_sync, its output, the commands the node got)."""
+    with open(os.path.join(VM, "after-install.sh"), encoding="utf-8") as fh:
+        script = fh.read()
+    functions = "".join(shell_function(script, name) for name in (
+        "say", "failure", "status_field", "plan_with_test_graph", "sync_state", "run_sync"))
+    if change:
+        functions = change(functions)
+    home = tmp_path / "node"
+    home.mkdir()
+    (home / "node.py").write_text(FAKE_NODE)
+    harness = "\n".join([
+        "set -euo pipefail", "FAILED=0", "GRAPH_SERVED=false", "KC=kubectl",
+        "GRAPH_URL=http://10.0.2.2:8099/upgrade-graph.json", "HOP_TIMEOUT=5",
+        'vm() { python3 "$FAKE_HOME/node.py" "$@"; }',
+        "cluster() { echo '{}'; }", "graph_gets() { echo 0; }",
+        "point_at_test_graph() { :; }", functions,
+        'rc=0; run_sync || rc=$?; exit "$rc"', ""])
+    env = dict(os.environ, HERE=VM, EVIDENCE_DIR=str(tmp_path), VM_START="v2.8.0",
+               VM_CANDIDATE=candidate, FAKE_HOME=str(home), FAKE_PATCH=candidate,
+               K4ALL_TAKES=takes)
+    result = subprocess.run(["bash", "-c", harness], env=env, capture_output=True,
+                            text=True, check=False)
+    calls = [line for line in (home / "calls.txt").read_text().splitlines()
+             if " plan" in line or " run" in line]
+    return result.returncode, result.stdout + result.stderr, calls
+
+
+@pytest.mark.parametrize("takes", ["itself", "by-name"])
+def test_a_final_cluster_patch_is_found_by_the_tool_itself(tmp_path, takes):
+    # As on every cluster: the commands name nothing. Naming it here would
+    # hide a tool that no longer finds a cluster patch by itself.
+    rc, out, calls = run_sync_on(tmp_path, "v2.8.1", takes)
+    assert rc == 0, out
+    assert calls == ["sudo k4all-upgrade plan", "sudo k4all-upgrade run --yes"]
+    assert "synced v2.8.1, same boot" in out
+    assert (tmp_path / "boot-before.txt").read_text() == BOOT + "\n"      # what the checks count from
+    assert (tmp_path / "plan-before-sync.txt").read_text() == (
+        "v2.8.0 -> v2.8.1  [cluster patch] manifest sync, no reboot\n")
+
+
+@pytest.mark.parametrize("takes", ["itself", "by-name"])
+@pytest.mark.parametrize("candidate", ["v2.8.1-rc.1", "v2.9.3-beta.2"])
+def test_a_prerelease_cluster_patch_is_asked_for_by_name(tmp_path, takes, candidate):
+    # The rehearsal of a cluster patch. No cluster takes a prerelease by
+    # itself, whichever tool the image release has.
+    rc, out, calls = run_sync_on(tmp_path, candidate, takes)
+    assert rc == 0, out
+    assert calls == ["sudo k4all-upgrade plan --to %s" % candidate,
+                     "sudo k4all-upgrade run --yes --to %s" % candidate]
+    assert "synced %s, same boot" % candidate in out
+    assert "k4all-upgrade run --yes --to %s (the sync of %s)" % (candidate, candidate) in out
+
+
+def test_without_the_name_a_rehearsal_finds_nothing_to_sync(tmp_path):
+    # What the job did before: the plain commands, for a prerelease too.
+    def unnamed(functions):
+        assert functions.count('*-*) to=(--to "$VM_CANDIDATE") ;;') == 1
+        return functions.replace('*-*) to=(--to "$VM_CANDIDATE") ;;', "*-*) ;;")
+    rc, out, calls = run_sync_on(tmp_path, "v2.8.1-rc.1", "by-name", unnamed)
+    assert rc == 1 and calls == ["sudo k4all-upgrade plan"]
+    assert "the plan has no line 'v2.8.0 -> v2.8.1-rc.1  [cluster patch]" in out
+    # the tool that takes it by itself hid this
+    other = tmp_path / "other"
+    other.mkdir()
+    assert run_sync_on(other, "v2.8.1-rc.1", "itself", unnamed)[0] == 0
+
+
+def test_the_sync_script_marks_what_waits_for_the_tool():
+    with open(os.path.join(VM, "after-install.sh"), encoding="utf-8") as fh:
+        script = fh.read()
+    assert "run_sync || FAILED=1" in script
+    assert ('local step="$VM_START -> $VM_CANDIDATE  [cluster patch] manifest sync, '
+            'no reboot"') in script
+    # the exit codes of `run --yes` for a sync: synced, not yet, HOLD
+    assert "vm sudo k4all-upgrade run --yes" in script
+    for code in ("0) break ;;", "3)", "1)"):
+        assert code in script, code
+    assert '--cluster-patch "$VM_CANDIDATE"' in script
+    assert "boot-before-sync.txt" in script and "boot-after-sync.txt" in script

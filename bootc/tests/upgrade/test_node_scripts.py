@@ -687,6 +687,7 @@ def worker_join(tmp_path):
              '[ "$1 $2" = "/usr/local/bin/k4all-upgrade check-endpoint" ]'
              ' && exit %d\nexit 0\n' % (log, 0 if endpoint_ok else 1))
         fake("sleep", "exit 0\n")
+        fake("id", "echo 0\n")
         fake("hostname", "echo Kube-Worker-26BKN\n")
         fake("systemctl", "exit %d\n" % (0 if kubelet_active else 3))
         # the Node authorizer: only the kubelet's own Node

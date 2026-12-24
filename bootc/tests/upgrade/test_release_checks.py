@@ -1305,23 +1305,35 @@ def needs(job):
     return [value] if isinstance(value, str) else value
 
 
+# The two jobs that publish a GitHub release: of a release with an image,
+# and of a cluster patch (k4all#300), which has its own VM test (the sync).
+# A caller of vm-test.yaml gates the first unless it is named here.
+RELEASE_JOBS = ("release", "release-cluster-patch")
+RELEASE_JOB_OF = {"vm-sync": "release-cluster-patch"}
+
+
 def gate_problems(build, vm_test):
     """How a VM test job that fails, is cancelled or is skipped could still
-    let the release job of ``build`` run."""
+    let a release job of ``build`` run."""
     import re
     problems = []
     callers = [name for name, job in build["jobs"].items() if job.get("uses") == VM_TEST]
-    if not callers:
-        problems.append("no job calls vm-test.yaml")
-    release = build["jobs"]["release"]
-    for name in callers:
-        if name not in needs(release):
-            problems.append("release does not need %s" % name)
-    # Without a status function in the if, GitHub adds success(): every job
-    # in needs, and every job those need, must have succeeded. With any of
-    # them, success() included, it adds nothing.
-    if re.search(r"\b(always|failure|cancelled|success)\s*\(", str(release.get("if", "")), re.I):
-        problems.append("release has a status function in its if")
+    for release_name in RELEASE_JOBS:
+        release = build["jobs"][release_name]
+        gates = [name for name in callers
+                 if RELEASE_JOB_OF.get(name, "release") == release_name]
+        if not gates:
+            problems.append("no job calls vm-test.yaml" if release_name == "release" else
+                            "no job calls vm-test.yaml for %s" % release_name)
+        for name in gates:
+            if name not in needs(release):
+                problems.append("%s does not need %s" % (release_name, name))
+        # Without a status function in the if, GitHub adds success(): every
+        # job in needs, and every job those need, must have succeeded. With
+        # any of them, success() included, it adds nothing.
+        if re.search(r"\b(always|failure|cancelled|success)\s*\(",
+                     str(release.get("if", "")), re.I):
+            problems.append("%s has a status function in its if" % release_name)
     # A failure under continue-on-error counts as a success for needs.
     jobs = [("release needs", name, build["jobs"][name]) for name in callers]
     jobs += [("vm-test.yaml", name, job) for name, job in vm_test["jobs"].items()]
@@ -1348,11 +1360,19 @@ def _no_vm_test(build, vm_test):
     del build["jobs"]["vm-test"]
 
 
-def _release_if(prefix):
+def _release_if(prefix, job="release"):
     def change(build, vm_test):
-        release = build["jobs"]["release"]
+        release = build["jobs"][job]
         release["if"] = "%s && %s" % (prefix, release["if"])
     return change
+
+
+def _drop_sync_need(build, vm_test):
+    build["jobs"]["release-cluster-patch"]["needs"].remove("vm-sync")
+
+
+def _no_vm_sync(build, vm_test):
+    del build["jobs"]["vm-sync"]
 
 
 def _job_continues(build, vm_test):
@@ -1372,6 +1392,11 @@ def _step_continues(build, vm_test):
     (_release_if("(success() || failure())"), "release has a status function in its if"),
     (_job_continues, "vm-test.yaml: vm has continue-on-error"),
     (_step_continues, "vm-test.yaml: vm has continue-on-error"),
+    # the release of a cluster patch, behind its own VM test, the sync
+    (_drop_sync_need, "release-cluster-patch does not need vm-sync"),
+    (_no_vm_sync, "no job calls vm-test.yaml for release-cluster-patch"),
+    (_release_if("!cancelled()", "release-cluster-patch"),
+     "release-cluster-patch has a status function in its if"),
 ])
 def test_a_release_that_escapes_the_vm_test_is_found(change, problem):
     build, vm_test = workflow(), vm_test_workflow()
@@ -1408,6 +1433,22 @@ def test_the_vm_summary_lists_the_tests_that_passed():
 """
 
 
+def test_the_vm_summary_counts_the_sync_of_a_cluster_patch():
+    """build.yaml calls vm-test.yaml as vm-sync for a cluster patch: its one
+    job is the only test of the real host path, and it has no test graph."""
+    assert vm_summary(*OTHER_JOBS,
+                      vm_job("vm-sync / sync from v2.8.0", number=9)) == """\
+### VM tests: 1 of 1 passed
+
+| VM test | Result |
+|---|---|
+| [sync from v2.8.0](https://github.com/o/r/actions/runs/1/job/9) | passed |
+"""
+    failed = vm_summary(vm_job("vm-sync / sync from v2.8.0", "failure"))
+    assert failed.startswith("### VM tests: 0 of 1 passed\n")
+    assert "**failure**" in failed
+
+
 def test_the_vm_summary_says_which_did_not_pass():
     text = vm_summary(GRAPH_OK, vm_job("vm-test / fresh", "failure"),
                       vm_job("vm-test / hop from v2.7.2", "cancelled"),
@@ -1440,10 +1481,11 @@ def test_the_vm_summary_refuses_what_is_not_a_job_list():
 def test_the_run_summary_names_the_vm_tests_and_gates_nothing():
     jobs = workflow()["jobs"]
     job = jobs["vm-summary"]
-    assert needs(job) == ["vm-test"]
+    # the VM tests of a release with an image, and the sync of a cluster patch
+    assert needs(job) == ["vm-test", "vm-sync"]
     # also after a red VM test: that is when it is read
-    assert "!cancelled()" in job["if"]
-    assert "needs.vm-test.result != 'skipped'" in job["if"]
+    assert job["if"] == ("${{ !cancelled() && (needs.vm-test.result != 'skipped' "
+                         "|| needs.vm-sync.result != 'skipped') }}")
     assert job["permissions"] == {"contents": "read", "actions": "read"}
     script = job["steps"][-1]["run"]
     assert "release-checks.py vm-summary" in script and "GITHUB_STEP_SUMMARY" in script

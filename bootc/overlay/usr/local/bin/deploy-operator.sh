@@ -24,6 +24,46 @@ export KUBECONFIG
 MAX_WAIT=300
 INTERVAL=5
 
+LAST_ERROR=""   # the last die()
+REPORTED=""     # set when the login prompt already says why
+
+die() {
+    LAST_ERROR="$1"
+    echo "ERROR: $1" >&2
+    exit 1
+}
+
+# The end of the script. Without it the node has a cluster in which nothing
+# is installed, and only the journal would know why. The unit has no retry of
+# its own: it runs again at the next boot, until it succeeds.
+finish() {
+    local rc="$1" failed="$2"
+    if [ "$rc" -eq 0 ]; then
+        clear_first_boot_error
+        return 0
+    fi
+    [ -z "$REPORTED" ] || return 0
+    report_first_boot_error "The k4all-operator is not set up, and without it nothing is installed in the cluster: ${LAST_ERROR:-this command failed: $failed}
+Fix the cause, then: systemctl restart fck8s-operator-deploy (a reboot tries again too).
+The log: journalctl -u fck8s-operator-deploy"
+}
+trap 'finish "$?" "$BASH_COMMAND"' EXIT
+# The unit's TimeoutStartSec: without this trap the exit status that finish
+# sees is the one of the last command, often 0.
+trap 'die "it was stopped before it was done (the unit has 10 minutes)"' TERM
+
+# apply_file FILE [OPTION...]: kubectl apply, with the API server's own words
+# in the error when it refuses the object.
+apply_file() {
+    local file="$1" out
+    shift
+    if ! out=$(kubectl apply "$@" -f "$file" 2>&1); then
+        echo "$out" >&2
+        die "the cluster did not accept $file: $(tail -n 10 <<<"$out")"
+    fi
+    echo "$out"
+}
+
 # =========================================================================
 # Wait for the API server to become ready
 # =========================================================================
@@ -34,8 +74,7 @@ wait_for_api_server() {
         sleep "$INTERVAL"
         elapsed=$((elapsed + INTERVAL))
         if [ "$elapsed" -ge "$MAX_WAIT" ]; then
-            echo "ERROR: API server not ready after ${MAX_WAIT}s"
-            exit 1
+            die "the API server is not ready after ${MAX_WAIT}s"
         fi
     done
     echo "API server is ready."
@@ -47,10 +86,9 @@ wait_for_api_server() {
 apply_cluster_config() {
     echo "Applying ClusterConfig CR from $CONFIG_YAML ..."
     if [ ! -f "$CONFIG_YAML" ]; then
-        echo "ERROR: $CONFIG_YAML not found"
-        exit 1
+        die "$CONFIG_YAML not found"
     fi
-    kubectl apply --validate=ignore -f "$CONFIG_YAML"
+    apply_file "$CONFIG_YAML" --validate=ignore
     echo "ClusterConfig CR applied."
 }
 
@@ -161,10 +199,9 @@ update_topolvm_after_pool_rename() {
 create_release_manifest_cr() {
     echo "Creating ReleaseManifest CR ..."
     if [ ! -f "$RELEASE_MANIFEST" ]; then
-        echo "ERROR: $RELEASE_MANIFEST not found"
-        exit 1
+        die "$RELEASE_MANIFEST not found"
     fi
-    kubectl apply -f "$RELEASE_MANIFEST"
+    apply_file "$RELEASE_MANIFEST"
     echo "ReleaseManifest CR applied."
 }
 
@@ -183,12 +220,11 @@ deploy_operator() {
         echo "WARNING: k4all-operator source not found in release manifest"
         echo "Attempting to apply baked-in operator manifests..."
         if [ -f /usr/local/share/k4all-operator-install.yaml ]; then
-            kubectl apply -f /usr/local/share/k4all-operator-install.yaml
+            apply_file /usr/local/share/k4all-operator-install.yaml
             echo "Baked-in operator manifests applied."
             return
         fi
-        echo "ERROR: No operator manifests available"
-        exit 1
+        die "no operator manifests available"
     fi
 
     # Resolve "latest" version from GitHub API
@@ -214,18 +250,17 @@ deploy_operator() {
 
     echo "Downloading operator manifest from: $source_url"
     if curl -sfL "$source_url" -o "$OPERATOR_INSTALL_YAML"; then
-        kubectl apply -f "$OPERATOR_INSTALL_YAML"
+        apply_file "$OPERATOR_INSTALL_YAML"
         rm -f "$OPERATOR_INSTALL_YAML"
         echo "k4all-operator deployed successfully."
     else
         echo "WARNING: Failed to download operator manifest from release"
         echo "Attempting to apply baked-in operator manifests..."
         if [ -f /usr/local/share/k4all-operator-install.yaml ]; then
-            kubectl apply -f /usr/local/share/k4all-operator-install.yaml
+            apply_file /usr/local/share/k4all-operator-install.yaml
             echo "Baked-in operator manifests applied as fallback."
         else
-            echo "ERROR: No operator manifests available"
-            exit 1
+            die "no operator manifests available"
         fi
     fi
 }
@@ -234,6 +269,14 @@ deploy_operator() {
 # Main
 # =========================================================================
 echo "=== K4All Operator Deployment ==="
+
+# From k4all-operator v0.8.0 the API server refuses a new ClusterConfig with
+# keepalived. The restore and phase 3 stop before this step, but phase 3 runs
+# once: a file changed after it, on a node whose operator is not deployed
+# yet, is caught here, before anything is applied.
+refuse_keepalived "$CONFIG_YAML" \
+    "Set spec.cluster.ha.type in $CONFIG_YAML to kubevip or none, then: systemctl restart fck8s-operator-deploy (a reboot tries again too)." \
+    || { REPORTED=1; exit 1; }
 
 wait_for_api_server
 

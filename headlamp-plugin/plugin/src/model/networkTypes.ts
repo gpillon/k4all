@@ -39,8 +39,12 @@ export const LAST_CONFIRMED_SPEC_ANNOTATION = 'network.k4all.magesgate.com/last-
 /** On what the operator makes from bridges and networks (NNCPs, NADs, test pods). */
 export const NETWORK_MANAGED_LABEL = 'network.k4all.magesgate.com/managed';
 
-/** The bridge features.ovsBridge makes on every node. */
-export const LEGACY_BRIDGE_NAME = 'ovs-bridge';
+/**
+ * The main bridge: the one on the nodes' main interface. The name is fixed,
+ * the scripts of the nodes know it. k4all-operator v0.8.0 keeps it as the
+ * NetworkBridge of this name; before, the installation made it with none.
+ */
+export const MAIN_BRIDGE_NAME = 'ovs-bridge';
 
 // --------------------------------------------------- names the operator sets
 //
@@ -62,6 +66,12 @@ export const NODE_REASONS = {
   removing: 'Removing',
   /** The bridge was on the node before k4all managed it. */
   adopted: 'Adopted',
+  /**
+   * The node has the bridge of k4all's installation, and k4all takes it over
+   * when the node's turn comes (phase Adopted, an operator that has the
+   * take-over). Adopted alone is then a bridge k4all did not make there.
+   */
+  waitsForTakeOver: 'WaitsForTakeOver',
   /** nmstate has not reported the node's network. */
   unreported: 'Unreported',
   /** nmstate is not installed on the cluster. */

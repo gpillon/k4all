@@ -117,6 +117,12 @@ def test_the_files_the_work_before_the_reboot_uses_count(files):
                                    "k4all-upgrade.yaml.default changed"]
 
 
+def test_a_policy_that_is_not_yaml_is_an_error_that_names_it(files):
+    # the command prints a ValueError; a YAMLError was a traceback
+    with pytest.raises(ValueError, match="k4all-upgrade.yaml.default"):
+        pre_reboot.fingerprint(dict(files, **{POLICY: "mode: [auto\n"}))
+
+
 def test_a_here_document_keeps_its_comment_lines():
     old = {pre_reboot.TOOL: "", BACKUP: "cat <<EOF\n# one\nEOF\n# note\n"}
     assert changes(old, dict(old, **{BACKUP: "cat <<EOF\n# two\nEOF\n"})) == [

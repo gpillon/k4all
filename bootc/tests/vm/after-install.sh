@@ -11,16 +11,27 @@
 #          guest (QEMU user networking: the host is 10.0.2.2 from the guest).
 #   hopped: the node hopped from VM_START to the candidate already, through the
 #          operator (the lab). VM_BOOT_BEFORE is its boot before the hop.
+#   sync:  the node installed from the ISO of VM_START, the image release
+#          of the cluster patch VM_CANDIDATE, syncs it (k4all#300): it reads
+#          the graph that lists the cluster patch and the manifest that
+#          graph pins, and must not reboot. This host serves both to the
+#          guest; with VM_SYNC_ASSETS=release the node reads the cluster
+#          patch's own GitHub release, by tag URL, and nothing is served.
 #
 # Then all wait for the cluster to settle, save the evidence in
 # EVIDENCE_DIR (collect.sh) and run node-checks.py on it.
 #
 # Environment:
-#   VM_JOB               fresh | hop | hopped
+#   VM_JOB               fresh | hop | hopped | sync
 #   VM_CANDIDATE         the release under test (vX.Y.Z)
 #   VM_CANDIDATE_DIGEST  its image's multi-arch index digest (sha256:...)
-#   VM_START             hop, hopped: the release the node is installed from
-#   VM_GRAPH             the test graph (vm-graph.py graph)
+#   VM_START             hop, hopped, sync: the release the node is installed from
+#   VM_GRAPH             the test graph (vm-graph.py graph); sync: the graph
+#                        that lists the cluster patch
+#   VM_SYNC_MANIFEST     sync: the manifest of the cluster patch
+#   VM_SYNC_ASSETS       sync: artifact (default: this host serves the graph
+#                        and the manifest) | release (the GitHub release
+#                        VM_CANDIDATE of GITHUB_REPOSITORY, by tag URL)
 #   VM_NODES             (default 1) the nodes the cluster must have
 #   CLUSTER_SSH_HOST     (default SSH_HOST) the control plane, when this node is
 #                        a worker (the lab's clusters)
@@ -28,7 +39,8 @@
 #   GRAPH_PORT           (default 8099) the graph server's port on this host
 #   GRAPH_SERVER_LOG     the log of a graph server that runs already, for all
 #                        nodes of a lab's cluster (default: start one, here)
-#   HOP_TIMEOUT          (default 5400 s) from `k4all-upgrade run` to COMMIT
+#   HOP_TIMEOUT          (default 5400 s) from `k4all-upgrade run` to COMMIT,
+#                        or to the end of the sync
 #   SETTLE_TIMEOUT       (default 1800 s) components final, pods ready
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -36,6 +48,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${VM_JOB:?}" "${VM_CANDIDATE:?}" "${VM_GRAPH:?}" "${EVIDENCE_DIR:?}"
 VM_CANDIDATE_DIGEST="${VM_CANDIDATE_DIGEST:-}"
 VM_START="${VM_START:-}"
+VM_SYNC_MANIFEST="${VM_SYNC_MANIFEST:-}"
+VM_SYNC_ASSETS="${VM_SYNC_ASSETS:-artifact}"
 INSTALL_RESULT="${INSTALL_RESULT:-0}"
 GRAPH_PORT="${GRAPH_PORT:-8099}"
 HOP_TIMEOUT="${HOP_TIMEOUT:-5400}"
@@ -44,6 +58,13 @@ SETTLE_TIMEOUT="${SETTLE_TIMEOUT:-1800}"
 GUEST_HOST_IP="${GUEST_HOST_IP:-10.0.2.2}"
 GUEST_HOST_BIND="${GUEST_HOST_BIND:-127.0.0.1}"
 GRAPH_URL="http://${GUEST_HOST_IP}:${GRAPH_PORT}/upgrade-graph.json"
+# false: the node reads a graph this host does not serve, so the graph
+# server's log cannot say that it was read.
+GRAPH_SERVED=true
+if [ "$VM_JOB" = sync ] && [ "$VM_SYNC_ASSETS" = release ]; then
+    GRAPH_URL="https://github.com/${GITHUB_REPOSITORY:-gpillon/k4all}/releases/download/${VM_CANDIDATE}/upgrade-graph.json"
+    GRAPH_SERVED=false
+fi
 mkdir -p "$EVIDENCE_DIR"
 
 vm() { "$HERE/vm-ssh.sh" "$@"; }
@@ -51,6 +72,7 @@ cluster() { SSH_HOST="${CLUSTER_SSH_HOST:-${SSH_HOST:-127.0.0.1}}" "$HERE/vm-ssh
 KC="sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl"
 say() { echo "$(date -u +%T) $*"; }
 FAILED=0
+LOST=""     # why a red run says nothing about the release
 failure() { echo "✗ $*"; FAILED=1; }
 
 # The status field FIELD of `k4all-upgrade status --json` ("" when unknown).
@@ -64,15 +86,30 @@ status_field() {
 GRAPH_LOG="${GRAPH_SERVER_LOG:-$EVIDENCE_DIR/graph-server.log}"
 if [ -z "${GRAPH_SERVER_LOG:-}" ]; then
     GRAPH_DIR="$(mktemp -d)"
-    cp "$VM_GRAPH" "$GRAPH_DIR/upgrade-graph.json"
+    if [ "$VM_JOB" = sync ] && [ "$GRAPH_SERVED" = true ]; then
+        # The graph as the release job built it, but for the manifest's URL: the
+        # release is not published yet, so this host serves the manifest too.
+        # The sha256 stays, and the node checks the file against it. The tool
+        # takes an http:// manifest only when graphUrl is http:// too, as it is
+        # here; a node with the default graphUrl takes https only.
+        : "${VM_SYNC_MANIFEST:?VM_SYNC_MANIFEST is needed for a sync}" "${VM_START:?VM_START is needed for a sync}"
+        cp "$VM_SYNC_MANIFEST" "$GRAPH_DIR/k4all-release.yaml"
+        python3 "$HERE/vm-graph.py" sync "$VM_GRAPH" "$VM_CANDIDATE" "$VM_START" "$VM_SYNC_MANIFEST" \
+            --manifest-url "http://${GUEST_HOST_IP}:${GRAPH_PORT}/k4all-release.yaml" \
+            -o "$GRAPH_DIR/upgrade-graph.json"
+    else
+        cp "$VM_GRAPH" "$GRAPH_DIR/upgrade-graph.json"
+    fi
     python3 -m http.server "$GRAPH_PORT" --bind "$GUEST_HOST_BIND" --directory "$GRAPH_DIR" \
         >"$GRAPH_LOG" 2>&1 &
     GRAPH_PID=$!
     trap 'kill "$GRAPH_PID" 2>/dev/null || true' EXIT
     sleep 1
     kill -0 "$GRAPH_PID" 2>/dev/null || { cat "$GRAPH_LOG"; echo "✗ the graph server did not start"; exit 1; }
+    cp "$GRAPH_DIR/upgrade-graph.json" "$EVIDENCE_DIR/test-graph.json"
+else
+    cp "$VM_GRAPH" "$EVIDENCE_DIR/test-graph.json"
 fi
-cp "$VM_GRAPH" "$EVIDENCE_DIR/test-graph.json"
 
 # A server for all nodes has their requests too: count this node's only.
 graph_gets() {
@@ -96,7 +133,9 @@ plan_with_test_graph() {
     before=$(graph_gets)
     vm sudo k4all-upgrade plan "$@" >"$EVIDENCE_DIR/$file" 2>&1 || true
     sed 's/^/    /' "$EVIDENCE_DIR/$file"
-    if [ "$(graph_gets)" -gt "$before" ]; then
+    if [ "$GRAPH_SERVED" != true ]; then
+        say "k4all-upgrade plan ran with graphUrl $GRAPH_URL (not served here)"
+    elif [ "$(graph_gets)" -gt "$before" ]; then
         say "k4all-upgrade plan read the test graph ($GRAPH_URL)"
     else
         failure "k4all-upgrade plan did not read the test graph ($GRAPH_URL)"
@@ -180,7 +219,15 @@ run_hop() {
         sleep 20
     done
     if [ "$last" != COMMITTED ]; then
-        failure "no COMMIT within ${HOP_TIMEOUT}s"
+        # 255 is ssh's own: the tool ended with its session, and nobody is
+        # left to reboot the node.
+        if [ "$rc" = 255 ] && [[ $last == phase=REBOOT\ * ]] \
+                && [ "$(vm cat /proc/sys/kernel/random/boot_id || true)" = "$boot0" ]; then
+            LOST="the session was lost before the reboot (ssh exit 255, phase REBOOT, still boot $boot0)"
+            failure "$LOST"
+        else
+            failure "no COMMIT within ${HOP_TIMEOUT}s"
+        fi
         vm sudo k4all-upgrade status || true
         return 1
     fi
@@ -189,6 +236,99 @@ run_hop() {
         failure "the node committed $VM_CANDIDATE without a reboot"
     fi
     say "committed $VM_CANDIDATE"
+}
+
+# --- sync (a cluster patch, k4all#300) ----------------------------------------
+# What this reads of k4all-upgrade is ticket M3 of k4all#300: the plan line
+# of a cluster patch, `run --yes` and its exit codes, and `clusterSync` in
+# state.json.
+
+# The state of the sync, in one line (node-checks.py sync-state): SYNCED,
+# HOLD: ..., WAITING: ..., NOSYNC, or the phase.
+sync_state() {
+    local out
+    out=$(vm "sudo cat /var/lib/k4all/upgrade/state.json 2>/dev/null || echo NOSTATE") || { echo SSHDOWN; return; }
+    [ "$out" = NOSTATE ] && { echo NOSYNC; return; }
+    python3 "$HERE/node-checks.py" sync-state "$VM_CANDIDATE" <<<"$out"
+}
+
+run_sync() {
+    local version boot0 boot1 rc deadline state
+    local step="$VM_START -> $VM_CANDIDATE  [cluster patch] manifest sync, no reboot"
+    # A final cluster patch is found by the tool itself, as on every
+    # cluster: the commands name nothing, and this proves it. A prerelease
+    # one (v2.8.1-rc.1, the rehearsal of one) is taken only by name.
+    local -a to=()
+    case "$VM_CANDIDATE" in
+        *-*) to=(--to "$VM_CANDIDATE") ;;
+    esac
+    version=$(status_field version)
+    if [ "$version" != "$VM_START" ]; then
+        failure "the node runs '$version', not the image release $VM_START"
+        return 1
+    fi
+    point_at_test_graph || return 1
+    say "plan on the node (the tool of $VM_START):"
+    plan_with_test_graph plan-before-sync.txt "${to[@]}" || return 1
+    # The plan of the sync node with a cluster patch ahead is this one line.
+    if ! grep -qF -- "$step" "$EVIDENCE_DIR/plan-before-sync.txt"; then
+        failure "the plan has no line '$step'"
+        return 1
+    fi
+    if grep -q "is already the latest reachable release" "$EVIDENCE_DIR/plan-before-sync.txt"; then
+        failure "the plan says there is nothing to do before the sync of $VM_CANDIDATE"
+        return 1
+    fi
+    boot0=$(vm cat /proc/sys/kernel/random/boot_id)
+    echo "$boot0" | tee "$EVIDENCE_DIR/boot-before-sync.txt" >"$EVIDENCE_DIR/boot-before.txt"
+    cluster "$KC" get nodes -o json >"$EVIDENCE_DIR/nodes-before-sync.json" 2>/dev/null || true
+
+    # `run --yes` on the sync node syncs in the foreground: 0 synced, 1 HOLD,
+    # 3 it cannot start yet and nothing changed (a component of the fresh
+    # install is not ready: again in a while), 2 an error.
+    deadline=$(( $(date +%s) + HOP_TIMEOUT ))
+    : >"$EVIDENCE_DIR/run.txt"
+    while :; do
+        say "k4all-upgrade run --yes ${to[*]} (the sync of $VM_CANDIDATE)"
+        rc=0
+        vm sudo k4all-upgrade run --yes "${to[@]}" >"$EVIDENCE_DIR/run-last.txt" 2>&1 || rc=$?
+        cat "$EVIDENCE_DIR/run-last.txt"
+        { echo "--- exit $rc"; cat "$EVIDENCE_DIR/run-last.txt"; } >>"$EVIDENCE_DIR/run.txt"
+        rm -f "$EVIDENCE_DIR/run-last.txt"
+        case "$rc" in
+            0) break ;;
+            3)
+                if [ "$(date +%s)" -ge "$deadline" ]; then
+                    failure "the sync could not start within ${HOP_TIMEOUT}s (exit 3)"
+                    vm sudo k4all-upgrade status || true
+                    return 1
+                fi
+                say "the sync cannot start yet: again in 60s"
+                sleep 60 ;;
+            1)
+                failure "the sync is in HOLD (exit 1)"
+                vm sudo k4all-upgrade status || true
+                return 1 ;;
+            *)
+                failure "k4all-upgrade run --yes failed (exit $rc)"
+                vm sudo k4all-upgrade status || true
+                return 1 ;;
+        esac
+    done
+    state=$(sync_state)
+    say "sync: $state"
+    if [ "$state" != SYNCED ]; then
+        failure "k4all-upgrade run ended with 0 and the state of the sync is: $state"
+        vm sudo k4all-upgrade status || true
+        return 1
+    fi
+    boot1=$(vm cat /proc/sys/kernel/random/boot_id)
+    echo "$boot1" >"$EVIDENCE_DIR/boot-after-sync.txt"
+    if [ "$boot1" != "$boot0" ]; then
+        failure "the node rebooted during the sync (boot $boot0, then $boot1)"
+        return 1
+    fi
+    say "synced $VM_CANDIDATE, same boot ($boot0)"
 }
 
 # --- the cluster settles -------------------------------------------------
@@ -227,6 +367,9 @@ elif [ "$VM_JOB" = hopped ]; then
     [ "$(cat "$EVIDENCE_DIR/boot-candidate.txt")" != "$VM_BOOT_BEFORE" ] \
         || failure "the node has not rebooted since before the hop"
     plan_with_test_graph plan-after-hop.txt || FAILED=1
+elif [ "$VM_JOB" = sync ]; then
+    : "${VM_START:?VM_START is needed for a sync}"
+    run_sync || FAILED=1
 else
     # The install is over: no boot may come after this one.
     vm cat /proc/sys/kernel/random/boot_id >"$EVIDENCE_DIR/boot-before.txt" || FAILED=1
@@ -238,14 +381,25 @@ say "collecting the evidence in $EVIDENCE_DIR"
 "$HERE/collect.sh" "$EVIDENCE_DIR" >/dev/null || failure "collect.sh failed"
 
 CHECK_ARGS=(--version "$VM_CANDIDATE" --nodes "${VM_NODES:-1}" --graph "$VM_GRAPH" --graph-url "$GRAPH_URL"
-            --allow "$HERE/avc-allow.txt" --known-units "$HERE/known-failed-units.txt"
-            # The boots since then are counted: one per hop, none without.
-            --boot-before "$(cat "$EVIDENCE_DIR/boot-before.txt" 2>/dev/null || true)")
-if [ "$VM_JOB" != fresh ]; then
+            --allow "$HERE/avc-allow.txt" --known-units "$HERE/known-failed-units.txt")
+if [ "$VM_JOB" = sync ]; then
+    # The node still runs the image release; the cluster runs the cluster
+    # patch. The boot ids are read again from the node, after the cluster
+    # settled.
+    vm cat /proc/sys/kernel/random/boot_id >"$EVIDENCE_DIR/boot-after-sync.txt" 2>/dev/null || true
+    CHECK_ARGS=(--version "$VM_START" --cluster-patch "$VM_CANDIDATE"
+                --patch-manifest "$VM_SYNC_MANIFEST" --nodes "${VM_NODES:-1}"
+                --graph "$VM_GRAPH" --graph-url "$GRAPH_URL"
+                --allow "$HERE/avc-allow.txt" --known-units "$HERE/known-failed-units.txt")
+elif [ "$VM_JOB" != fresh ]; then
     CHECK_ARGS+=(--start "$VM_START" --digest "$VM_CANDIDATE_DIGEST")
 fi
+# The boots since then are counted: one per hop, none for an install or a sync.
+CHECK_ARGS+=(--boot-before "$(cat "$EVIDENCE_DIR/boot-before.txt" 2>/dev/null || true)")
 echo ""
 echo "━━━ CHECKS (${VM_JOB}${VM_START:+ from $VM_START} to $VM_CANDIDATE) ━━━"
 python3 "$HERE/node-checks.py" check "$EVIDENCE_DIR" "${CHECK_ARGS[@]}" \
     | tee "$EVIDENCE_DIR/checks.txt" || FAILED=1
+[ -z "$LOST" ] || echo "✗ $LOST: this says nothing about $VM_CANDIDATE, run it again" \
+    | tee -a "$EVIDENCE_DIR/checks.txt"
 exit "$FAILED"
