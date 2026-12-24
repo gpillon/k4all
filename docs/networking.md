@@ -135,9 +135,12 @@ use that answer. A router that only trusts addresses it gave by DHCP (on
 MikroTik, an interface with `arp=reply-only`) needs a static ARP entry for
 each address of MetalLB's pools, or ARP turned back on.
 
-With Cilium and a dedicated ingress IP, MetalLB serves the LoadBalancer
-Services without a class, and Cilium's LB IPAM only those with one of
-Cilium's classes (from v2.8.0). See
+With Cilium, a Service without a class is MetalLB's while k4all runs MetalLB,
+that is, while the ingress has a dedicated IP (from v2.8.0). Cilium's LB IPAM
+then serves only the Services with one of its classes, such as
+`io.cilium/l2-announcer`. This also holds on kube-vip clusters, where Traefik's
+address is kube-vip's but MetalLB is installed all the same. A Service without
+a class that has only a CiliumLoadBalancerIPPool stays `<pending>`. See
 [Ingress: Traefik](upgrades.md#ingress-traefik-v240).
 
 ## Pods that start late after a boot, with Cilium

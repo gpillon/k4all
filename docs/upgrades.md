@@ -3013,27 +3013,36 @@ pull.
 - From v2.6.0 the release manifest no longer lists `ingress-nginx`. Every
   cluster has passed v2.4.0, a mandatory stop, which uninstalled it; the
   cluster's ReleaseManifest keeps its `management: Removed` entry.
-- **With Cilium and a dedicated IP for Traefik, LoadBalancer Services without
-  a class are MetalLB's** (from v2.8.0, #176). Before, any
-  CiliumLoadBalancerIPPool made MetalLB and Cilium's LB IPAM rewrite the same
-  Services without end, and requests to them failed: Services of yours
-  without a class, and Traefik's own on a cluster without kube-vip. While
-  k4all runs MetalLB, it now sets Cilium's `defaultLBServiceIPAM: none`, so
-  such a pool is safe. Without a dedicated IP nothing changes.
-  - A Service that should get its address from a Cilium pool needs
-    `loadBalancerClass: io.cilium/l2-announcer`, with
-    `networking.cni.cilium.l2announcements` on, or
-    `io.cilium/bgp-control-plane`, with Cilium's BGP control plane on. The
-    class cannot be added to a LoadBalancer Service: create it again.
-  - **Before the upgrade, look for Services without a class that use a Cilium
-    pool:** they end with no address. Give them the class, or make a MetalLB
-    IPAddressPool with an L2Advertisement. `k4all-ingress-pool` serves only
-    Services that ask for its address.
+- **With Cilium and MetalLB, a Service without a class is MetalLB's** (#176,
+  from v2.8.0). While k4all runs MetalLB (the ingress has a dedicated IP),
+  Cilium's LB IPAM serves only the LoadBalancer Services with one of its
+  classes, such as `io.cilium/l2-announcer`. This also holds on kube-vip
+  clusters, where Traefik's address is kube-vip's but MetalLB is installed all
+  the same. Without a dedicated IP nothing changes.
+  - Before, any CiliumLoadBalancerIPPool made MetalLB and Cilium rewrite the
+    address of the same Services more than a hundred times a second, and
+    requests to them failed: your Services without a class, and Traefik's on a
+    cluster without kube-vip. Now such a pool does no harm.
+  - **Before the upgrade, look for Services without a class that use a
+    CiliumLoadBalancerIPPool.** They end with no address
+    (`EXTERNAL-IP <pending>`). If the first command shows no pool, there is
+    nothing to do. The second lists the Services without a class:
 
     ```bash
     kubectl get ciliumloadbalancerippools
     kubectl get svc -A -o json | jq -r '.items[] | select(.spec.type == "LoadBalancer" and .spec.loadBalancerClass == null) | "\(.metadata.namespace)/\(.metadata.name)"'
     ```
+
+  - Give such a Service a MetalLB IPAddressPool, with an L2Advertisement for
+    it. `k4all-ingress-pool` does not do: it serves only Services that ask for
+    its address. Or delete the Service and create it again with
+    `loadBalancerClass: io.cilium/l2-announcer`, which needs
+    `networking.cni.cilium.l2announcements: true` and works on the old release
+    too. The class cannot be added to an existing LoadBalancer Service.
+  - If you missed one: it stays `<pending>` after the upgrade until you do one
+    of the two. While MetalLB has no pool at all, no Event says why.
+  - Do not set `defaultLBServiceIPAM: lbipam` in `componentOverrides.cilium`
+    to get the old way back: the two then rewrite the Services again.
   - The pods of cilium-operator are replaced once.
-  - Where Cilium is `Unmanaged`, set the value yourself and restart
-    cilium-operator.
+  - Where Cilium is `Unmanaged`, set `defaultLBServiceIPAM: none` yourself and
+    restart cilium-operator.
