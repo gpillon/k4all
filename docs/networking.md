@@ -143,6 +143,70 @@ address is kube-vip's but MetalLB is installed all the same. A Service without
 a class that has only a CiliumLoadBalancerIPPool stays `<pending>`. See
 [Ingress: Traefik](upgrades.md#ingress-traefik-v240).
 
+## Secondary networks: `features.ovsCni` on a running cluster
+
+`features.ovsCni` installs Multus and the OVS CNI, which give pods and VMs
+their secondary networks.
+
+### Turned on, with Cilium
+
+The Cilium agents that run still put Multus's configuration aside, so a new
+pod gets no secondary network, and no error says so. The agents must restart
+first, then Multus. The status of the component `cilium` in the ReleaseManifest
+has the commands; from k4all-operator v0.8.0 they end with the restart of
+Multus. With an older operator, run this after them:
+
+```bash
+kubectl -n kube-system rollout restart ds/kube-multus-ds
+```
+
+Until Multus has restarted after the agents (the last two commands), pods and
+VMs get no secondary network; those that asked for one before then must be
+made again.
+
+### Turned off: no new pod starts
+
+From v0.8.0 the operator refuses to turn `features.ovsCni` off on a cluster
+where Multus is installed. Multus and OVS CNI stay installed and managed, the
+ClusterConfig gets the condition `SecondaryNetworks` with reason `Refused`, and
+setting the field back to `true` clears it. An earlier operator removed Multus
+and left its CNI configuration on every node, where no new pod could start
+afterwards.
+
+In that state the pods that run go on, the node is Ready and the
+ReleaseManifest too. New pods stay in `ContainerCreating`, with `plugin
+type="multus" failed (add)` and `error waiting for pod: Unauthorized` in their
+events. **Do not reboot or upgrade such a node before the repair:** after a
+reboot most pods do not start, CoreDNS, Traefik and the k4all-operator among
+them.
+
+A node is in this state when the first command finds the file and the second,
+on a control plane, says `NotFound`:
+
+```bash
+ls /etc/cni/net.d/00-multus.conflist
+kubectl -n kube-system get ds kube-multus-ds
+```
+
+The repair, on each such node, before or after a reboot:
+
+```bash
+sudo rm /etc/cni/net.d/00-multus.conflist
+```
+
+The pods start by themselves within a minute, with no other reboot. If you
+want the secondary networks back, and the node has not rebooted, set
+`features.ovsCni` to `true` again instead: Multus writes its files again and
+the pods start. After the `rm`, a pod that had a secondary network comes back
+with `eth0` only, while its annotation `network-status` can still list `net1`.
+When Multus is there again, delete such a pod so that it is made again.
+
+### Multus's memory
+
+From k4all v2.8.0 Multus has a memory limit of 200Mi. With the 50Mi of before,
+its pods could be killed at their start. The upgrade restarts them once, one
+node at a time. Pods and VMs that run keep their secondary network.
+
 ## Pods that start late after a boot, with Cilium
 
 After a cold start of a node, Cilium can refuse some pods for a moment. Their
