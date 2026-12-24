@@ -142,7 +142,7 @@ spec:
     # ReleaseManifest sync keeps that entry on clusters that have it.
     traefik:
       type: helm
-      # Chart 42 with Traefik 3.7, from the Helm index: a git tag of the
+      # Chart 43 with Traefik 3.8, from the Helm index: a git tag of the
       # chart can carry another version's Chart.yaml. k4all's own routes
       # (Headlamp, Argo CD) use the traefik class. Its Ingress-NGINX
       # provider still serves users' Ingresses of class "nginx" with their
@@ -157,7 +157,15 @@ spec:
       # labels, so the pods restart once; the same CRDs as 42.4.0. The Helm
       # index is consistent; the git tag v42.4.3 carries 42.4.2's Chart.yaml
       # (traefik-helm-chart#2130).
-      version: "42.4.3"
+      # 43.3.1 (k4all v2.8.0): Traefik v3.8.2, with the fixes of four more
+      # advisories (3.8.1). With these values the chart changes only the
+      # image, the labels and where Traefik may read pods (its own
+      # namespace, no longer the cluster). Its CRDs only gain optional
+      # fields, which a cluster installed earlier does not get: Helm leaves
+      # a chart's CRDs alone at an upgrade. Traefik logs a warning about
+      # post-quantum key exchange at each configuration update: it is not an
+      # error. The pods restart once.
+      version: "43.3.1"
       repo: "https://traefik.github.io/charts"
       chart: traefik
       namespace: traefik
@@ -167,6 +175,17 @@ spec:
         nodeSelector:
           kubernetes.io/os: linux
           node-role.kubernetes.io/control-plane: ""
+        # Traefik reads a request, body included, for 60 s by default: a
+        # longer upload is cut (k4all#228). HTTPS gets 12 h from the
+        # operator's hook (k4all-operator#138); plain HTTP gets the same
+        # here, for object stores published without TLS.
+        ports:
+          web:
+            transport:
+              respondingTimeouts:
+                readTimeout: 12h
+        # No kubernetesGateway: Traefik 3.8 needs the Gateway API CRDs of
+        # 1.7 for it, and Cilium pins 1.6 (gateway-api above).
         providers:
           kubernetesIngressNGINX:
             enabled: true
@@ -674,6 +693,9 @@ spec:
         # v0.9.1 (k4all v2.7.5): built against Velero 1.18 and KubeVirt 1.7;
         # tested with Velero 1.19.0 and KubeVirt 1.9.1 on amd64, a VM backed
         # up and restored.
+        # v0.10.0 (k4all v2.8.0): built against Velero 1.19 and KubeVirt
+        # 1.10; a restore into another namespace also moves the namespaces
+        # in a VM's dataVolumeTemplates. Velero's server restarts once.
         initContainers:
           - name: velero-plugin-for-aws
             image: docker.io/velero/velero-plugin-for-aws:v1.15.0
@@ -699,7 +721,7 @@ spec:
               - name: plugins
                 mountPath: /target
           - name: kubevirt-velero-plugin
-            image: quay.io/kubevirt/kubevirt-velero-plugin:v0.9.1
+            image: quay.io/kubevirt/kubevirt-velero-plugin:v0.10.0
             imagePullPolicy: IfNotPresent
             resources:
               requests:
@@ -1170,14 +1192,22 @@ spec:
     # --- Virtualization ---
     kubevirt:
       type: manifest
-      # 1.9 supports Kubernetes 1.34-1.36; 1.37 needs 1.10. One minor at a
-      # time, latest patch to latest patch. Was "latest": pinned so stable.txt
-      # cannot jump a minor on its own.
-      version: "v1.9.1"
+      # Upstream tests 1.10 with Kubernetes 1.34-1.37. One minor at a time,
+      # latest patch to latest patch, and never back: KubeVirt has no
+      # downgrade. Was "latest": pinned so stable.txt cannot jump a minor on
+      # its own.
+      # v1.10.0 (k4all v2.8.0): upstream asks for the feature gate
+      # MigrationStallDetection to be off during this step (kubevirt#18303);
+      # k4all never sets it, and the operator refuses the step while it is
+      # on. The gate VGPULiveMigration is now MDevVGPULiveMigration. VMs
+      # move to the new virt-launcher as below, each asking 20 MiB more
+      # memory (kubevirt#18388).
+      version: "v1.10.0"
       upgradePath:
         - version: "v1.6.6"
         - version: "v1.7.4"
         - version: "v1.8.4"
+        - version: "v1.9.1"
       sources:
         - "https://github.com/kubevirt/kubevirt/releases/download/{{ version }}/kubevirt-operator.yaml"
         - "https://github.com/kubevirt/kubevirt/releases/download/{{ version }}/kubevirt-cr.yaml"
@@ -1224,7 +1254,7 @@ spec:
 
     virtctl:
       type: binary
-      version: "v1.9.1"   # same tag as kubevirt
+      version: "v1.10.0"   # same tag as kubevirt
       source: "https://github.com/kubevirt/kubevirt/releases/download/{{ version }}/virtctl-{{ version }}-linux-{{ arch }}"
       installPath: /var/opt/k4all/bin
       featureGate: virt
@@ -1234,9 +1264,14 @@ spec:
 
     cdi:
       type: manifest
-      version: "v1.66.1"
+      # v1.67.0 (k4all v2.8.0): the CDI CR loses spec.config
+      # .dataVolumeTTLSeconds (deprecated upstream, set by nothing of
+      # k4all): a cluster where an admin set it loses the setting. CDI's
+      # containers get a read-only root filesystem.
+      version: "v1.67.0"
       upgradePath:
         - version: "v1.65.0"
+        - version: "v1.66.1"
       sources:
         - "https://github.com/kubevirt/containerized-data-importer/releases/download/{{ version }}/cdi-operator.yaml"
         - "https://github.com/kubevirt/containerized-data-importer/releases/download/{{ version }}/cdi-cr.yaml"
@@ -1367,7 +1402,7 @@ spec:
     # k4all-operator's version.
     k4all-metadata:
       type: manifest
-      version: "v0.7.5"   # same tag as k4all-operator
+      version: "v0.8.0-rc.3"   # same tag as k4all-operator
       image: "ghcr.io/gpillon/k4all-metadata:{{ version }}"
       featureGate: virtMetadata
       dependsOn:
@@ -1660,7 +1695,23 @@ spec:
       # into the NodeConfig status. Such a pod never holds a drain. CRD
       # changes are additive only: the four kinds, and status.network and
       # status.firewall of NodeConfig.
-      version: "v0.7.5"
+      # v0.8.0 (k4all v2.8.0): KubeVirt does not go to 1.10 while the gate
+      # MigrationStallDetection is on, and gets that gate afterwards only when
+      # no VM runs on an older virt-launcher; VGPULiveMigration is written as
+      # MDevVGPULiveMigration (k4all-operator#148, k4all-operator#155).
+      # keepalived is no value of spec.cluster.ha.type any more
+      # (k4all-operator#149). A ClusterUpgrade takes cluster patches: the sync
+      # node applies the release manifest, and no node is cordoned
+      # (k4all-operator#158). A change of the CNI or of features.ovsBridge on
+      # a running cluster is refused (k4all-operator#153), and so is turning
+      # features.ovsCni off (k4all-operator#170). A NetworkBridge or a
+      # ClusterNetwork that something uses is not removed: its delete waits
+      # (k4all-operator#156, k4all-operator#165). A bridge without an uplink
+      # keeps its pods, and stays out of Cilium's devices
+      # (k4all-operator#173). While k4all runs MetalLB, Cilium's LB IPAM
+      # leaves it the Services without a class (k4all-operator#163). One CRD
+      # change is not additive: keepalived leaves the ClusterConfig CRD.
+      version: "v0.8.0-rc.3"
       versionUrl: "https://api.github.com/repos/gpillon/k4all-operator/releases"
       source: "https://github.com/gpillon/k4all-operator/releases/download/{{ version }}/install.yaml"
       namespace: k4all-operator-system
