@@ -576,11 +576,17 @@ DENIED, LABELS = BOOTC_PROBE[::2], BOOTC_PROBE[1::2]
 
 @pytest.mark.parametrize("rows,why", [
     (BOOTC_PROBE, None),
-    ([DENIED[0], LABELS[1]], None),                 # the journal keeps some records twice
+    ([DENIED[0], LABELS[1]], None),                 # each of the two is in one copy only
     ([*DENIED, *map(unknown, LABELS)], "a label that is not on it"),
     ([*BOOTC_PROBE, unknown(LABELS[0])], "a label that is not on it"),
     ([*BOOTC_PROBE, unknown(LABELS[0], "").replace("system_u:object_r::s0", "")], "a label that is not on it"),
     (DENIED, "no record names the label"),
+    # The kernel's own copy is limited in rate, and may lose one record of a pair:
+    # so on 5 of 14 nodes of the lab's hops. The other copy is whole.
+    ([*BOOTC_PROBE[:3], *BOOTC_PROBE[:2]], None),
+    # A second chcon, whose label is lost.
+    ([*BOOTC_PROBE, DENIED[0]], "more denials than records"),
+    ([DENIED[1], LABELS[1], DENIED[1]], "more denials than records"),
 ])
 @pytest.mark.parametrize("boot", ["-1", "0"])
 def test_a_denied_label_is_allowed_only_when_the_boot_names_bootc_s_alone(tmp_path, capsys, rows, why, boot):

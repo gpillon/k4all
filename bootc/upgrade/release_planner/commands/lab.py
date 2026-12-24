@@ -96,8 +96,9 @@ def sync_components(result):
 
 
 def drains_blocked(result):
-    return ["Drain blocked: %s" % check["text"] for check in result.get("checks") or []
-            if check.get("name") == "drain-blocked"]
+    names = {"drain-blocked": "Drain blocked", "approval-wait": "Waited for an approval"}
+    return ["%s: %s" % (names[check["name"]], check["text"]) for check in result.get("checks") or []
+            if check.get("name") in names]
 
 
 def differences(result, asked):

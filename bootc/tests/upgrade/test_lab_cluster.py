@@ -117,7 +117,8 @@ elif "get clusterupgrade" in args:
                                      "message": "a budget"}]
         elif broken("sequential") and status["polls"] in (3, 4, 5):
             # the last with another message: the same budget still holds it
-            status["conditions"] = [{"type": "Blocked", "status": "True", "reason": "DrainBlocked"}]
+            status["conditions"] = [{"type": "Blocked", "status": "True",
+                                     "reason": "WaitingForApproval" if broken("approval") else "DrainBlocked"}]
             status["nodes"] = [{"name": "b", "blockers": [
                 {"severity": "Blocks", "kind": "EvictionRefused", "message": "needs 1 healthy pods, poll %d" % status["polls"],
                  "object": {"kind": "PodDisruptionBudget", "namespace": "x", "name": "two"}}]}]
@@ -427,6 +428,16 @@ def test_a_drain_that_a_budget_held_for_a_while_is_in_the_result(lab):
     assert drain_blocked(lab) == [{
         "node": "cluster", "name": "drain-blocked", "result": "PASS",
         "text": "3 s (+/- 1 s, limit 900 s) DrainBlocked: b: EvictionRefused x/two: needs 1 healthy pods, poll 3"}]
+
+
+def test_a_wait_for_an_approval_is_not_a_blocked_drain(lab):
+    for name in ("sequential", "approval"):
+        (lab / name).touch()
+    assert hop(lab).returncode == 0
+    rows = {c["name"]: (c["result"], c["text"]) for c in result(lab)["checks"]}
+    assert rows["drain-blocked"] == ("PASS", "none seen, with a look every 1 s")
+    assert rows["approval-wait"] == ("PASS", "3 s (+/- 1 s, limit 900 s) WaitingForApproval: "
+                                             "b: EvictionRefused x/two: needs 1 healthy pods, poll 3")
 
 
 @pytest.mark.parametrize("env,seconds", [({"BLOCKED_LIMIT": "3"}, "3"), ({"HOP_TIMEOUT": "4"}, "2")])

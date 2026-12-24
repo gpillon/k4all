@@ -625,15 +625,29 @@ def check_boots(rep, d, start, version, before):
     return since[hops - 1] if 0 < hops <= len(since) else ""
 
 
+def events(rows):
+    """How many events these records are. The journal has each one from the audit
+    system, and most again from the kernel, which drops some when there are many."""
+    kernel = sum(" kernel: " in x for x in rows)
+    return max(kernel, len(rows) - kernel)
+
+
 def allowed_denials(denials, labels, rules):
     """(the DENIALS of a boot that the allow-list has, why it does not count for some).
     A mac_admin denial does not say which label was refused: it is allowed only when
-    LABELS, the boot's records of unknown labels, are there and all on the list."""
+    LABELS, the boot's records of unknown labels, are all on the list and enough."""
     allowed = [x for x in denials if any(r.search(x) for r in rules)]
     nameless = [x for x in allowed if "{ mac_admin }" in x]
-    if not nameless or labels and all(any(r.search(x) for r in rules) for x in labels):
+    if not nameless:
         return allowed, ""
-    why = "the boot has a label that is not on it" if labels else "no record names the label"
+    if not labels:
+        why = "no record names the label"
+    elif not all(any(r.search(x) for r in rules) for x in labels):
+        why = "the boot has a label that is not on it"
+    elif events(nameless) > events(labels):
+        why = "more denials than records that name the label"
+    else:
+        return allowed, ""
     return [x for x in allowed if x not in nameless], " (%s)" % why
 
 

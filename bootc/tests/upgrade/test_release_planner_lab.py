@@ -107,10 +107,12 @@ def test_a_hop_says_when_a_drain_was_blocked(tmp_path):
                                   ("WARN", "30 s, still so at the end of the hop, DrainBlocked: w: y"))]
     result = dict(PASSED, scenario="hop", version="v2.7.7", start="v2.7.6", path=["v2.7.7"], nodes=3,
                   size="lab-3node", download_seconds=1, install_seconds=1, hop_seconds=1500,
-                  checks=checks + [{"node": "cluster", "name": "pdb", "result": "PASS", "text": "fine"}])
+                  checks=checks + [{"node": "cluster", "name": "approval-wait", "result": "PASS", "text": "9 s"},
+                                   {"node": "cluster", "name": "pdb", "result": "PASS", "text": "fine"}])
     proc, _ = report(tmp_path, [job(name="hop")], result, name="hop", version="v2.7.7", start="v2.7.6")
     for check in checks:
         assert "- Drain blocked: %s\n" % check["text"] in proc.stdout
+    assert "- Waited for an approval: 9 s\n" in proc.stdout
     assert "fine" not in proc.stdout
 
 
