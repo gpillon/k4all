@@ -135,32 +135,79 @@ def next_patch(version):
     return "v%d.%d.%d" % (major, minor, patch + 1)
 
 
-def test_starts_are_the_previous_release_and_min_from():
-    data = releases_yaml()
-    published = published_graph(data, upto="v2.7.2")
-    assert vm_graph.start_releases(ku, published, data, "v2.7.3") == ["v2.7.2"]
-    # a candidate after the last release, whose minFrom is the release
-    # before that one: two start releases
-    last, before = data["releases"][-1]["version"], data["releases"][-2]["version"]
-    candidate = next_patch(last)
-    later = with_candidate(data, candidate, before)
-    published = published_graph(data)
-    assert vm_graph.start_releases(ku, published, later, candidate) == [before, last]
+def release_list(*rows):
+    """A releases.yaml of (version, kind, minFrom) rows. A test of a candidate
+    that depends on its place builds its list: the real one ends with a patch
+    today and with a minor tomorrow."""
+    return {"releases": [{"version": version, "kind": kind, "minFrom": min_from,
+                          "kubernetes": "1.36.8", "crio": "1.36", "fedora": 45,
+                          "syncManifest": True, "notes": version}
+                         for version, kind, min_from in rows]}
 
 
-def test_the_lab_hops_from_the_newest_release_and_from_min_from():
-    data = releases_yaml()
-    last, before = data["releases"][-1]["version"], data["releases"][-2]["version"]
-    candidate = next_patch(last)
-    graph = published_graph(with_candidate(data, candidate, before))
-    assert vm_graph.lab_hops(ku, graph, candidate, "both") == [
-        {"name": "hop-from-" + last, "start": last}, {"name": "hop-from-" + before, "start": before}]
+MINOR_27 = ("v2.7.0", "minor", "v2.6.9")
+PATCHES_27 = [("v2.7.1", "patch", "v2.7.0"), ("v2.7.2", "patch", "v2.7.0")]
+MINOR_28 = ("v2.8.0", "minor", "v2.7.2")
+
+# the list, whose last entry is the candidate, and the releases it is tried from:
+# the newest one before it, then its minFrom when that is another one
+CANDIDATES = {
+    "a patch after a patch": (
+        [MINOR_27, *PATCHES_27, ("v2.7.3", "patch", "v2.7.1")], ["v2.7.2", "v2.7.1"]),
+    "a patch after a patch, from it alone": (
+        [MINOR_27, *PATCHES_27, ("v2.7.3", "patch", "v2.7.2")], ["v2.7.2"]),
+    "a patch right after a minor": (
+        [MINOR_27, *PATCHES_27, MINOR_28, ("v2.8.1", "patch", "v2.8.0")], ["v2.8.0"]),
+    "a patch, with a minor in the middle": (
+        [MINOR_27, *PATCHES_27, MINOR_28, ("v2.8.1", "patch", "v2.8.0"),
+         ("v2.8.2", "patch", "v2.8.0")], ["v2.8.1", "v2.8.0"]),
+    "a minor from the last patch": ([MINOR_27, *PATCHES_27, MINOR_28], ["v2.7.2"]),
+    "a minor from an older patch": (
+        [MINOR_27, *PATCHES_27, ("v2.8.0", "minor", "v2.7.1")], ["v2.7.2", "v2.7.1"]),
+}
+candidates = pytest.mark.parametrize("rows,starts", list(CANDIDATES.values()),
+                                     ids=list(CANDIDATES))
+
+
+@candidates
+def test_starts_are_the_previous_release_and_min_from(rows, starts):
+    published, candidate = published_graph(release_list(*rows[:-1])), rows[-1][0]
+    data = release_list(*rows)
+    assert vm_graph.start_releases(ku, published, data, candidate) == starts[::-1]
+    # and the candidate can be reached from each of them
+    vm_graph.test_graph(ku, published, data, candidate, DIGEST, starts=starts)
+
+
+@candidates
+def test_the_lab_hops_from_the_newest_release_and_from_min_from(rows, starts, capsys):
+    graph, candidate = published_graph(release_list(*rows)), rows[-1][0]
+    hops = vm_graph.lab_hops(ku, graph, candidate, "both")
+    said = capsys.readouterr().err
+    if len(starts) == 2:
+        assert hops == [{"name": "hop-from-" + v, "start": v} for v in starts]
+        assert said == ""
+    else:
+        # one hop, not two equal ones, and the log says why
+        assert hops == [{"name": "hop", "start": starts[0]}]
+        assert "one hop, from " + starts[0] in said
     # one job, and the artifact name that everybody knows
-    assert vm_graph.lab_hops(ku, graph, candidate) == [{"name": "hop", "start": last}]
-    assert vm_graph.lab_hops(ku, graph, candidate, before) == [{"name": "hop", "start": before}]
-    # minFrom is the newest one before it: one hop, not two equal ones
-    same = published_graph(with_candidate(data, candidate, last))
-    assert vm_graph.lab_hops(ku, same, candidate, "both") == [{"name": "hop", "start": last}]
+    assert vm_graph.lab_hops(ku, graph, candidate) == [{"name": "hop", "start": starts[0]}]
+    assert vm_graph.lab_hops(ku, graph, candidate, starts[-1]) == \
+        [{"name": "hop", "start": starts[-1]}]
+
+
+def test_the_lab_hops_refuse_a_patch_that_skips_a_minor():
+    graph = published_graph(release_list(MINOR_27, *PATCHES_27, MINOR_28,
+                                         ("v2.8.1", "patch", "v2.7.2")))
+    with pytest.raises(ValueError, match="skips minor release v2.8.0"):
+        vm_graph.lab_hops(ku, graph, "v2.8.1", "both")
+
+
+@pytest.mark.parametrize("start", ["", "both"])
+def test_the_lab_has_a_hop_into_the_last_release_of_the_real_list(start):
+    data = releases_yaml()
+    last = data["releases"][-1]["version"]
+    assert vm_graph.lab_hops(ku, published_graph(data), last, start)
 
 
 def test_graph_script_writes_the_graph(tmp_path):
