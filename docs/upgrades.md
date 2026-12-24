@@ -566,6 +566,13 @@ Don't unmask it.
    minutes at most, and restarts its Cilium agent if `cilium-config` changed.
    The log says when it waits. Up to v2.7.6 it waited the whole 5 minutes, with nothing in
    the log, when the release left Cilium as it was (#273).
+   Do not install another k4all-operator by hand, for example v0.8.0 on a
+   cluster that is still on v2.7.x: it comes with the k4all release. A sync
+   waits until the operator that runs is the one its release pins. On v2.7.x
+   that is an older one, so the sync of a hop to another v2.7 release, or
+   `sudo k4all-upgrade sync-manifest`, waits 45 minutes
+   (`componentsTimeoutMinutes`) and then stops with `k4all-operator <version>
+   not running after 45 minutes`.
 8. **Commit.** The annotation is removed and the next hop starts.
 
 The state of the upgrade is in `/var/lib/k4all/upgrade/state.json`.
@@ -1002,12 +1009,15 @@ sudo k4all-upgrade status
 sudo bootc status --json | jq .status.staged    # null: no downloaded image waits
 ```
 
-A healthy hop also shows `phase REBOOT` for a while, so do step 1 first.
+A healthy hop also shows `phase REBOOT` for a while, so do step 1 first. A
+staged image is an object with the new release (`"version"`) and
+`"downloadOnly": true`. The node can still show Ready for about a minute after
+the tool stopped.
 
 | `status` shows | The staged image | Do this |
 |---|---|---|
 | a phase before REBOOT (`STAGE`, `PRE_REBOOT`...), no HOLD | any | A below |
-| `phase REBOOT`, no HOLD, and the node is NotReady | not `null` | B below |
+| `phase REBOOT`, no HOLD, and the node is NotReady, or it soon will be | not `null` | B below |
 | `HOLD: the node rebooted but is still on <old release>` | not `null`: the node did **not** reboot, the message is wrong | B below |
 | the same HOLD, or `phase REBOOT` on the old release | `null`: the node was rebooted by hand, and that dropped the image | C below |
 
