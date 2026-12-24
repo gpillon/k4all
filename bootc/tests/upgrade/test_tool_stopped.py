@@ -395,6 +395,42 @@ def test_a_boot_id_that_stays_does_not_reboot_the_node_again(monkeypatch, node):
     assert st["phase"] == "DONE" and st["current"] == "v2.3.1"
 
 
+def test_a_reboot_by_hand_is_not_told_that_resume_reboots(monkeypatch, node):
+    """The node was rebooted by hand and runs the old release, in another
+    boot than the one that saved REBOOT, and the unit has not run yet: its
+    work, and it ends in the HOLD that says what happened. "`resume`
+    REBOOTS the node" is for the boot in which the reboot did not come."""
+    stopped_before_the_reboot(monkeypatch, node)
+    node.plain_reboot()
+    assert status(node)[-1] == UNIT
+    assert run_cli(node, "resume", "--boot") == 1
+    assert node.reboots == 1, "the one by hand"
+    assert state(node)["hold"]["reason"].startswith(
+        "the node rebooted but is still on v2.3.0: that reboot did not apply")
+
+
+def test_status_does_not_promise_a_reboot_it_cannot_tell(monkeypatch, node):
+    """The release of the node cannot be read: `resume` does not reboot a
+    node it cannot see on the old release, it ends in a HOLD with the
+    error. `status` said "it REBOOTS the node" there."""
+    stopped_before_the_reboot(monkeypatch, node)
+
+    def fails(*args, **kwargs):
+        raise ku.UpgradeError("bootc status --json failed (rc=1): boom")
+    monkeypatch.setattr(ku, "current_version", fails)
+    lines = status(node)
+    assert lines[0].startswith("Release:   unknown (bootc status --json failed")
+    assert lines[-1] == (
+        "Stopped:   the upgrade is not running: no k4all-upgrade works on "
+        "this hop. The release this node runs cannot be read (the line "
+        "Release: above), so `sudo k4all-upgrade resume` cannot tell whether "
+        "the reboot came: it ends in a HOLD with that error. Fix that first")
+    assert run_cli(node, "resume") == 1
+    assert node.reboots == 0
+    hold = state(node)["hold"]
+    assert hold["phase"] == "REBOOT" and "bootc status --json failed" in hold["reason"]
+
+
 def test_the_release_that_cannot_be_read_does_not_reboot_the_node(monkeypatch,
                                                                   node):
     stopped_before_the_reboot(monkeypatch, node)

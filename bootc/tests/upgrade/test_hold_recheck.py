@@ -267,6 +267,63 @@ def test_the_mark_follows_the_cause(held_for_its_drain):
     assert state(host)["hold"] is None and state(host)["waiting"] == SWITCH
 
 
+def test_a_late_cause_in_place_of_an_early_one_gets_the_mark(make_host):
+    """The other direction: on HOLD for a staged deployment, then that is
+    gone and the drain would refuse a pod. The new HOLD is one that a wait
+    does not end."""
+    host = make_host(version="v2.3.0", kubernetes="1.35.10", role="control")
+    host.node_count = 2
+    write_graph(host, GRAPH[:2])
+    publish_graph(host, GRAPH[:2])
+    host.staged = dict(FOREIGN)
+    host.clock = SATURDAY
+    assert run_cli(host, "run", "--to", "v2.3.1", "--yes") == 1
+    assert state(host)["hold"]["reason"] == STAGED
+    assert "afterWaits" not in state(host)["hold"]
+    host.staged = None
+    host.pods = [{"metadata": {"name": "debug", "namespace": "default"},
+                  "spec": {"nodeName": "k4all-node-1"}}]
+    assert run_cli(host, "resume") == 0
+    hold = state(host)["hold"]
+    assert "declare no controller" in hold["reason"] and hold["afterWaits"] is True
+    assert hold["at"] == "2026-11-21T02:45:00"
+    host.annotations[ku.ANNOTATION_CNI_SWITCH] = "x"
+    assert run_cli(host, "resume") == 0
+    assert state(host)["hold"] == hold, "a wait in front of it proves nothing"
+
+
+def test_a_budget_that_blocks_the_drain_is_a_late_cause(make_host):
+    host = make_host(version="v2.3.0", kubernetes="1.35.10", role="control")
+    host.node_count = 2
+    write_graph(host, GRAPH[:2])
+    publish_graph(host, GRAPH[:2])
+    labels = {"cnpg.io/cluster": "app-pg", "role": "primary"}
+    host.pdbs = [{"metadata": {"namespace": "db", "name": "app-pg-primary",
+                               "generation": 1},
+                  "spec": {"minAvailable": 1,
+                           "selector": {"matchLabels": labels}},
+                  "status": {"observedGeneration": 1, "disruptionsAllowed": 0,
+                             "currentHealthy": 1, "desiredHealthy": 1,
+                             "expectedPods": 1}}]
+    host.pods = [{"metadata": {"namespace": "db", "name": "app-pg-1",
+                               "labels": labels, "ownerReferences": [{
+                                   "apiVersion": "apps/v1", "kind": "Cluster",
+                                   "name": "x", "uid": "u", "controller": True}]},
+                  "spec": {"nodeName": "k4all-node-1"},
+                  "status": {"phase": "Running", "conditions": [
+                      {"type": "Ready", "status": "True"}]}}]
+    assert run_cli(host, "run", "--to", "v2.3.1", "--yes") == 1
+    hold = state(host)["hold"]
+    assert "allows no disruption" in hold["reason"] and hold["afterWaits"] is True
+    host.annotations[ku.ANNOTATION_CNI_SWITCH] = "x"
+    host.pdbs = []
+    assert run_cli(host, "resume") == 0
+    assert state(host)["hold"] == hold
+    del host.annotations[ku.ANNOTATION_CNI_SWITCH]
+    assert run_cli(host, "resume") == 0
+    assert state(host)["hold"] is None and switches(host)
+
+
 # --- the operator's plan and a graph that cannot be fetched -----------------------
 def test_a_graph_that_cannot_be_fetched_keeps_the_held_plan(held):
     """One failed fetch, and the graph in the image does not list the target

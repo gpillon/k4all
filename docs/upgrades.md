@@ -1053,6 +1053,9 @@ It is the last line of `status`, and it says what goes on with the hop:
   kubelet you started again and that you uncordoned. To give the hop up
   instead: `sudo systemctl reboot`, then
   `sudo k4all-upgrade clear-hold --abandon`.
+  When the release the node runs cannot be read (the line `Release:` says
+  `unknown`), the line says that instead: `resume` cannot tell whether the
+  reboot came, and ends in a HOLD with that error. Fix it first.
 - **After the reboot:** `Stopped:   no k4all-upgrade works on this hop now.
   The unit k4all-upgrade-resume goes on with it after the reboot: ...`. On
   a healthy hop this line shows for the first moments after the boot, until
