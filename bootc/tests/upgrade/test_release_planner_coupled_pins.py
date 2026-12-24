@@ -257,6 +257,20 @@ def test_a_place_that_does_not_have_the_minor_is_red(check, package):
     assert_red(check({"crio_package": package}), "ARG CRIO_PACKAGE (%s)" % package)
 
 
+@pytest.mark.parametrize("baseurl", [
+    "v1.36/rpm/ https://example.org/v1.37", "v1.37/rpm/\n  https://example.org/v1.36"],
+    ids=["one-line", "next-line"])
+def test_every_url_of_a_setting_counts(check, baseurl):
+    # dnf takes a list of URLs, on one line or on more
+    assert_red(check(dict(CRIO, kubernetes="1.37.0", gpgkey="v1.37", baseurl=baseurl)),
+               "wants the minor 1.37 in: %s baseurl (v1.36)\n" % KUBERNETES_REPO)
+
+
+def test_a_comment_inside_a_setting_does_not_count(check):
+    assert_green(check(dict(CRIO, kubernetes="1.37.0", gpgkey="v1.37",
+                            baseurl="v1.37/rpm/\n# https://example.org/v1.36")), "kubernetes")
+
+
 def test_a_minor_is_compared_whole(check):
     # 1.3 is not 1.36
     assert_red(check({"kubernetes": "1.3.0"}), "wants the minor 1.3 in: ")

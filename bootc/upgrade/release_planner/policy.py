@@ -22,7 +22,11 @@ BUILD_ARG = re.compile(r"^ARG[ \t]+(\w+)=(\S+)", re.M)
 # The minor that a build argument ends with (1.36, cri-o1.36), and the stream
 # in a URL of a package repository (.../stable:/v1.36/rpm/).
 ARG_MINOR = re.compile(r"(?<![\d.])(\d+\.\d+)$")
-STREAM = re.compile(r"^(\w+)[ \t]*=.*/(v(\d+\.\d+))/", re.M)
+STREAM = re.compile(r"/(v(\d+\.\d+))(?=/)")
+# A setting of a .repo file with the lines that continue it, which are indented.
+# A comment starts its line with # or ;.
+SETTING = re.compile(r"^(\w+)[ \t]*=(.*(?:\n(?:[ \t]+.*|[#;].*))*)", re.M)
+REPO_COMMENT = re.compile(r"^[ \t]*[#;].*", re.M)
 
 # One entry of the policy, with every default filled in.
 Entry = collections.namedtuple(
@@ -244,7 +248,9 @@ def read_minors(components, pin):
     if pin.startswith(ARG):
         minor = ARG_MINOR.search(text)
         return {(pin, text, minor and minor.group(1))}
-    return {("%s %s" % (pin, key), stream, minor) for key, stream, minor in STREAM.findall(text)}
+    return {("%s %s" % (pin, key), stream, minor)
+            for key, value in SETTING.findall(text)
+            for stream, minor in STREAM.findall(REPO_COMMENT.sub("", value))}
 
 
 def read_pins(components, entry):
