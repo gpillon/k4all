@@ -4,8 +4,9 @@ format): CRD changes that are not additive and that a human accepted for one
 minor release. `chart-pins` asks here which ones count in a pull request.
 
 An entry comes with the pull request that moves its pin. That one is of a minor
-when its change fragment says `class: minor`, or when it adds the minor itself
-to releases.yaml: a release commit deletes the fragments of what it ships.
+when its change fragment says `class: minor`, or when it adds the next minor
+itself to releases.yaml: a release commit deletes the fragments of what it
+ships. When it adds a release, that alone decides, not the fragment.
 After the merge the entry waits on main, and the pull request that lists its
 release removes it; when that one moved the pin too, the next one does. What
 tells these apart is the base branch: an entry it has too was checked when it
@@ -106,6 +107,27 @@ def _not_minor(repo, number):
     return None
 
 
+def _next_minors(released):
+    """The releases that may be the first minor after ``released``."""
+    major, minor = release_key(released)[:2]
+    return ["v%d.%d.0" % (major, minor + 1), "v%d.0.0" % (major + 1)]
+
+
+def _listed_not_minor(listed, minors, following):
+    """Why the release that a pull request adds is not the next minor, and what
+    to do, or None. minors: those of releases.yaml. following: _next_minors."""
+    if not MINOR.fullmatch(listed):
+        return ("this pull request releases %s, a patch, which cannot ship such a change: "
+                "take the move out of it" % listed)
+    if listed not in following:
+        return ("this pull request releases %s, which is not the next minor: that is %s"
+                % (listed, " or ".join(following)))
+    if listed not in minors:
+        return ("%s does not say that %s is a minor: list it under `releases:` with "
+                "`kind: minor`" % (RELEASES, listed))
+    return None
+
+
 class Acceptances:
     """The acceptances in pull request ``number``.
 
@@ -120,8 +142,9 @@ class Acceptances:
         newest, minors = _releases(repo)
         # the release that this pull request lists, or None
         self._listed = newest if release_key(newest) > release_key(self._released) else None
-        self._lists_minor = self._listed in minors
-        self._not_minor = None if self._lists_minor else _not_minor(repo, number)
+        self._following = _next_minors(self._released)
+        self._not_minor = (_listed_not_minor(self._listed, minors, self._following)
+                           if self._listed else _not_minor(repo, number))
         self._pinned = pinned
         known = {self._key(entry) for entry in self._base}
         self._waiting = [entry for entry in entries if self._key(entry) in known]
@@ -168,8 +191,7 @@ class Acceptances:
         return left, red, lines
 
     def _entry_for(self, component, version, changes, entry):
-        major, minor = release_key(self._released)[:2]
-        release = self._listed if self._lists_minor else "v%d.%d.0" % (major, minor + 1)
+        release = self._listed if self._listed in self._following else self._following[0]
         return {"component": component, "version": version,
                 "release": entry.release if entry else release,
                 "crdChanges": list(changes),
@@ -183,10 +205,15 @@ class Acceptances:
             return ""
         rows = textwrap.indent(
             yaml.safe_dump(self._to_add, sort_keys=False, width=float("inf")), "  ")
-        how = ("This pull request releases %s, a minor, which can ship these CRD changes. Put "
-               % self._listed if self._lists_minor else
-               "A patch cannot ship these CRD changes. For a minor release, give this pull "
-               "request a change fragment with `class: minor` and put ")
+        if not self._listed:
+            how = ("A patch cannot ship these CRD changes. For a minor release, give this pull "
+                   "request a change fragment with `class: minor` and put ")
+        elif self._not_minor:
+            how = ("Only the next minor can ship these CRD changes, and %s. In the pull request "
+                   "of a minor, put " % self._not_minor)
+        else:
+            how = ("This pull request releases %s, a minor, which can ship these CRD changes. "
+                   "Put " % self._listed)
         return ("\n%sthis under `acceptances:` in `%s`, in place of `[]` or of the entry for the "
                 "same move (CONTRIBUTING.md):\n\n```yaml\n%s```\n" % (how, ACCEPTANCES, rows))
 

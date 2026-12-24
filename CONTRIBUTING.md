@@ -131,8 +131,9 @@ moves a version itself, with the release commit or a branch that it collects,
 do this, in this order:
 
 1. In the release pull request, add the minor to `releases.yaml` with
-   `kind: minor`. That makes it the pull request of a minor, so the entries
-   count without a change fragment of its own number.
+   `kind: minor`. It must be the next one: after v2.8.x that is v2.9.0 or
+   v3.0.0. That makes it the pull request of a minor, so the entries count
+   without a change fragment of its own number.
 2. In the same pull request, add an entry for each such move, as above, with
    `release:` set to that minor. An entry for another release is red.
 3. Put the output of `acceptances --notes vX.Y.0` into its release notes, while

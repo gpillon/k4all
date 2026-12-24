@@ -382,14 +382,75 @@ def test_a_cluster_patch_release_accepts_nothing(minor):
     assert any("only in a minor" in reason for reason in red(minor.check()))
 
 
-@pytest.mark.parametrize("version, kind", [
-    ("v2.8.0", "patch"), ("v2.8.0", None), ("v2.8.1", "minor")])
-def test_a_release_is_a_minor_by_its_version_and_its_kind(minor, version, kind):
-    path = minor.repo / RELEASES
+def list_as(pr, version, kind, key="releases"):
+    """The release that the pull request adds is ``version``, with ``kind``."""
+    path = pr.repo / RELEASES
     doc = yaml.safe_load(path.read_text())
-    doc["releases"][-1] = {"version": version, "kind": kind}
+    doc["releases"].pop()
+    entry = {"version": version, "kind": kind}
+    doc.setdefault(key, []).append({k: v for k, v in entry.items() if v is not None})
     path.write_text(yaml.safe_dump(doc))
-    assert any("only in a minor" in reason for reason in red(minor.check()))
+
+
+def refusal(proc):
+    """The one reason why the acceptance does not count, with the text above
+    the printed entry. The accepted change is red too."""
+    reasons = red(proc)
+    assert any(COLOR in reason for reason in reasons)
+    [why] = [reason for reason in reasons if "only in a minor" in reason]
+    [how] = [line for line in proc.stdout.splitlines() if "under `acceptances:`" in line]
+    return why, how
+
+
+# With a fragment too: the listed release decides.
+@pytest.mark.parametrize("release_class", [None, "minor"])
+@pytest.mark.parametrize("version, kind, key", [
+    ("v2.8.0", "patch", "releases"), ("v2.8.0", None, "releases"), ("v3.0.0", None, "releases"),
+    ("v2.8.0", None, "clusterPatches")])
+def test_a_minor_without_its_kind_is_told_to_say_it(minor, version, kind, key, release_class):
+    minor.fragment(release_class)
+    minor.entries(minor.repo, dict(ENTRY, release=version))
+    list_as(minor, version, kind, key)
+    for text in refusal(minor.check()):
+        assert version in text and "`kind: minor`" in text and "fragment" not in text
+
+
+def test_the_entry_printed_for_a_minor_without_its_kind_names_it(minor):
+    minor.entries(minor.repo)
+    list_as(minor, "v3.0.0", None)
+    [block] = re.findall(r"```yaml\n(.*?)```", minor.check().stdout, re.DOTALL)
+    assert yaml.safe_load(block)[0]["release"] == "v3.0.0"
+
+
+@pytest.mark.parametrize("version, kind", [("v2.7.9", "patch"), ("v2.8.1", "minor")])
+def test_a_patch_is_told_to_leave_the_move_out(minor, version, kind):
+    list_as(minor, version, kind)
+    for text in refusal(minor.check()):
+        assert version + ", a patch" in text and "take the move out" in text
+        assert "fragment" not in text
+
+
+@pytest.mark.parametrize("release_class", [None, "minor"])
+@pytest.mark.parametrize("version", ["v2.9.0", "v3.1.0", "v4.0.0", "v9.0.0"])
+def test_a_minor_that_is_not_the_next_one_accepts_nothing(minor, version, release_class):
+    minor.fragment(release_class)
+    minor.entries(minor.repo, dict(ENTRY, release=version))
+    list_as(minor, version, "minor")
+    for text in refusal(minor.check()):
+        assert version in text and "v2.8.0 or v3.0.0" in text and "fragment" not in text
+
+
+@pytest.mark.parametrize("version", ["v2.8.0", "v3.0.0"])
+def test_the_next_minor_and_the_next_major_accept(minor, version):
+    minor.entries(minor.repo, dict(ENTRY, release=version))
+    list_as(minor, version, "minor")
+    assert red(minor.check()) == []
+
+
+def test_the_next_minor_counts_from_the_base_not_from_what_is_added_with_it(minor):
+    minor.releases(minor.repo, "v2.7.7", "v2.7.8", "v2.8.0", "v2.9.0")
+    minor.entries(minor.repo, dict(ENTRY, release="v2.9.0"))
+    assert "v2.8.0 or v3.0.0" in refusal(minor.check())[0]
 
 
 def test_a_minor_that_main_already_lists_makes_no_later_pull_request_a_minor(minor):
