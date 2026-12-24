@@ -392,6 +392,22 @@ def test_a_release_is_a_minor_by_its_version_and_its_kind(minor, version, kind):
     assert any("only in a minor" in reason for reason in red(minor.check()))
 
 
+def test_a_minor_that_main_already_lists_makes_no_later_pull_request_a_minor(minor):
+    # or every pull request up to the next patch could accept for v2.9.0
+    minor.releases(minor.base, "v2.7.7", "v2.7.8", "v2.8.0")
+    minor.entries(minor.repo, dict(ENTRY, release="v2.9.0"))
+    reasons = red(minor.check())
+    assert any(COLOR in reason for reason in reasons)
+    assert any("only in a minor" in reason for reason in reasons)
+
+
+def test_a_minor_older_than_the_newest_release_makes_no_minor(minor):
+    minor.releases(minor.repo, "v2.6.0", "v2.7.7", "v2.7.8")
+    reasons = red(minor.check())
+    assert any(COLOR in reason for reason in reasons)
+    assert any("only in a minor" in reason for reason in reasons)
+
+
 def test_a_minor_carries_no_acceptance_for_another_release(minor):
     minor.entries(minor.repo, dict(ENTRY, release="v2.9.0"))
     reasons = red(minor.check())
