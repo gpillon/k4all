@@ -1408,6 +1408,22 @@ def test_the_vm_summary_lists_the_tests_that_passed():
 """
 
 
+def test_the_vm_summary_counts_the_sync_of_a_cluster_patch():
+    """build.yaml calls vm-test.yaml as vm-sync for a cluster patch: its one
+    job is the only test of the real host path, and it has no test graph."""
+    assert vm_summary(*OTHER_JOBS,
+                      vm_job("vm-sync / sync from v2.8.0", number=9)) == """\
+### VM tests: 1 of 1 passed
+
+| VM test | Result |
+|---|---|
+| [sync from v2.8.0](https://github.com/o/r/actions/runs/1/job/9) | passed |
+"""
+    failed = vm_summary(vm_job("vm-sync / sync from v2.8.0", "failure"))
+    assert failed.startswith("### VM tests: 0 of 1 passed\n")
+    assert "**failure**" in failed
+
+
 def test_the_vm_summary_says_which_did_not_pass():
     text = vm_summary(GRAPH_OK, vm_job("vm-test / fresh", "failure"),
                       vm_job("vm-test / hop from v2.7.2", "cancelled"),
