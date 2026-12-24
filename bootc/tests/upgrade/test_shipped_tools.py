@@ -23,6 +23,9 @@ from test_graph import missing_tag, shipped_tool
 
 RELEASES_YAML = os.path.join(REPO, "bootc", "upgrade", "releases.yaml")
 FIRST_TOOL = "v2.2.4"       # the bridge release: the first k4all-upgrade
+# The first release whose tool syncs cluster patches, and so reads
+# `clusterSync` in the state file (k4all#300).
+FIRST_SYNC_TOOL = "v2.8.0"
 CFG = {"graphUrl": "https://example.invalid/upgrade-graph.json",
        "image": "ghcr.io/gpillon/k4all-bootc"}
 SHA = "ab" * 32
@@ -96,6 +99,10 @@ def published_tags():
     working tree's."""
     return [r["version"] for r in repo_releases()
             if ku.parse_version(r["version"]) >= ku.parse_version(FIRST_TOOL)]
+
+
+def knows_the_cluster_sync(tag):
+    return ku.parse_version(tag) >= ku.parse_version(FIRST_SYNC_TOOL)
 
 
 def tool_of(tag, tmp_path):
@@ -226,8 +233,10 @@ def test_a_published_tool_gives_the_same_answers_with_the_list(tag, tmp_path):
 
 # --- the state file after a cluster patch sync (k4all#300, "The state file") --
 # A tool reads state.json of a newer tool after a rollback by hand
-# (ADR-0004). `clusterSync` is a key it does not know, and the history has
-# an entry with a result it does not know.
+# (ADR-0004). For a tool before v2.8.0 `clusterSync` is a key it does not
+# know, and the history has an entry with a result it does not know: it
+# must read the file as if neither were there. A tool from v2.8.0 on knows
+# the key, and must read it.
 def synced_states():
     """(plain, with): state files as the tool of this tree writes them
     around a cluster patch sync, and the same without the sync."""
@@ -287,11 +296,12 @@ def reads_of(tool, state):
     return got
 
 
-@pytest.mark.parametrize("tag", published_tags())
+@pytest.mark.parametrize("tag", [
+    tag for tag in published_tags() if not knows_the_cluster_sync(tag)])
 def test_a_published_tool_ignores_the_cluster_sync_of_a_state_file(tag, tmp_path):
     tool = tool_of(tag, tmp_path)
-    if tag == repo_releases()[-1]["version"] and hasattr(tool, "cluster_sync_of"):
-        pytest.skip("%s has no tag yet: the tool of this tree knows the key" % tag)
+    assert not hasattr(tool, "cluster_sync_of"), \
+        "%s is before %s and knows the key" % (tag, FIRST_SYNC_TOOL)
     for name, plain, with_sync in synced_states():
         before, after = reads_of(tool, plain), reads_of(tool, with_sync)
         assert before["active"] is False, name
@@ -301,12 +311,42 @@ def test_a_published_tool_ignores_the_cluster_sync_of_a_state_file(tag, tmp_path
             assert after[what] == before[what], "%s: %s" % (name, what)
 
 
-def test_the_tool_of_this_tree_does_read_the_cluster_sync():
-    """So the test above would catch a published tool that did."""
+def reads_the_cluster_sync(tool):
+    """A tool that knows `clusterSync` shows a sync on HOLD as a HOLD on
+    the Node, where the same file without the key shows nothing."""
     name, plain, with_sync = synced_states()[2]
     assert name == "on hold"
-    assert reads_of(ku, with_sync) != reads_of(ku, plain)
+    assert hasattr(tool, "cluster_sync_of")
+    before, after = reads_of(tool, plain), reads_of(tool, with_sync)
+    assert before["active"] is False and after != before
+    assert isinstance(before["report", None], dict), before["report", None]
+    assert before["report", None].get(tool.ANNOTATION_PHASE) is None
+    assert after["report", None][tool.ANNOTATION_PHASE] == "HOLD"
+
+
+def test_a_published_tool_from_the_first_that_syncs_reads_the_cluster_sync(
+        tmp_path):
+    """Not a parameter per tag: until v2.8.0 is in the graph there is none,
+    and an empty set of parameters would be a skip. A release that is in
+    the graph with no tag yet (the release being prepared) is read from
+    this tree, as everywhere in this file."""
+    for tag in published_tags():
+        if knows_the_cluster_sync(tag):
+            reads_the_cluster_sync(tool_of(tag, tmp_path))
+
+
+def test_the_tool_of_this_tree_does_read_the_cluster_sync():
+    """So the test of the older tools would catch one that did."""
+    reads_the_cluster_sync(ku)
+    _, _, with_sync = synced_states()[2]
     assert ku.node_report(with_sync, "bootstrap")[ku.ANNOTATION_PHASE] == "HOLD"
+
+
+def test_every_published_tool_is_in_one_of_the_two_tests():
+    older = [t for t in published_tags() if not knows_the_cluster_sync(t)]
+    newer = [t for t in published_tags() if knows_the_cluster_sync(t)]
+    assert older + newer == published_tags(), "the graph is in version order"
+    assert older[0] == FIRST_TOOL and "v2.7.8" in older
 
 
 def test_the_test_runs_every_release_from_the_first_tool():
