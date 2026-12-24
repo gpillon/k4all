@@ -529,7 +529,10 @@ hardest to upgrade:
   time, red after more than 180. Good hops had 45 seconds at most. Each time counts by
   itself, whatever the number of nodes or hops. It counts from the first look that saw it
   to the last one, so it may have been up to two looks longer; the line has both numbers,
-  as in "for 28 to 54 s". A look is 12 to 15 seconds
+  as in "for 28 to 54 s", or "for 20 s or more" when the first look already saw it.
+  `ceph-hop` is also red when the list of the nodes is empty ("the nodes could not be
+  read"), because its limits count them. The list is the lab's own file `nodes`, written
+  when the cluster is created. A look is 12 to 15 seconds
   after the last one, so a shorter state may not be seen: a green `ceph-hop` does not
   say that there was none. Each mon is asked for its own state too, so one that is
   outside the quorum is not taken for a lost quorum. The line names the looks in which a

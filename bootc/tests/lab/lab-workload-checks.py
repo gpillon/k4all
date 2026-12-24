@@ -111,7 +111,9 @@ NO_QUORUM_LIMIT = 60    # seconds, for each node and hop: 180 for one hop of 3 n
 # to come back. Good hops of three nodes had 45 s at most at a time, and 65 s in all. So
 # each time counts by itself: neither more nodes nor a path of more hops give one more
 # time, and the sum has no limit. What counts is the time from the first look that saw it
-# to the last one: it was surely that long, and up to two looks (26 to 52 s) longer.
+# to the last one, with no good look in between. It may have been up to two looks (26 to
+# 52 s) longer. Looks without an answer in between may hide that it was over for a while,
+# and one good look makes two times of it.
 DEGRADED_WARN, DEGRADED_LIMIT = 60, 180     # seconds
 TOLD = 10               # looks in an election that the line names, with no limit on them
 # Says how fast the nodes' machine is, or that a node's clock was off after its boot,
@@ -559,10 +561,14 @@ def spells(looks, until):
 
 
 def degraded_spells(samples, until):
-    """[(seconds at least, at most, first look)] of each time CephFS was degraded."""
+    """[(seconds from the first look that saw it to the last, seconds between the good
+    looks around them, first look)] of each time CephFS was degraded. Without a good
+    look before it nobody saw when it began: the second number is then infinite."""
     looks = [(when(row["at"]), "FS_DEGRADED" in row["ceph"]["checks"] if row.get("ceph") else None) for row in samples]
     # The last look of a spell may be one without an answer, which proves nothing.
-    return [(seconds(first, max(at for at, bad in looks if bad and first <= at <= last)), most, first)
+    good = min((at for at, bad in looks if bad is False), default=until)
+    return [(seconds(first, max(at for at, bad in looks if bad and first <= at <= last)),
+             most if good < first else float("inf"), first)
             for first, last, _, most in spells(looks, until)]
 
 
@@ -681,8 +687,9 @@ def judge_ceph_hop(samples, nodes, since, until, hops=1, sync=False):
     degraded = degraded_spells(samples, until)
     if degraded:
         least, most, first = max(degraded)
-        told.append("FS_DEGRADED %s for %d to %d s from %s" % (
-            "once," if len(degraded) == 1 else "%d times, the longest" % len(degraded), least, most, clock(first)))
+        told.append("FS_DEGRADED %s for %d%s %s" % (
+            "once," if len(degraded) == 1 else "%d times, the longest" % len(degraded), least,
+            " s or more, from before the first look at" if most == float("inf") else " to %d s from" % most, clock(first)))
     for least, _, first in [] if sync else degraded:
         if least > DEGRADED_LIMIT:
             problems.setdefault("FS_DEGRADED for more than %d s" % DEGRADED_LIMIT, " from " + clock(first))

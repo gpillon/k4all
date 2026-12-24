@@ -316,6 +316,12 @@ NO_MDS = look("HEALTH_WARN", FS_DEGRADED="1 filesystem is degraded")
     # each node may have its own: the sum has no limit, and the longest is told
     ([look()] + ([NO_MDS] * 7 + [look()]) * 6, "PASS", "FS_DEGRADED 6 times, the longest for 60 to 80 s from "),
     ([look()] + [NO_MDS, look()] + [NO_MDS] * 9 + [look()], "WARN", "FS_DEGRADED 2 times, the longest for 80 to 100 s from "),
+    # nobody saw when it began
+    ([NO_MDS] * 3 + [look()], "PASS", "FS_DEGRADED once, for 20 s or more, from before the first look at "),
+    ([None] + [NO_MDS] * 3 + [look()], "PASS", "FS_DEGRADED once, for 20 s or more, from before the first look at "),
+    ([NO_MDS] * 3 + [look()] + [NO_MDS] * 3 + [look()], "PASS",
+     "FS_DEGRADED 2 times, the longest for 20 s or more, from before the first look at "),
+    ([NO_MDS] * 8 + [look()], "WARN", "FS_DEGRADED for more than 60 s from "),
     # a look without an answer ends no spell, and is no proof that it went on
     ([look()] + [NO_MDS] * 6 + [None] * 4 + [look()], "PASS", "FS_DEGRADED once, for 50 to 110 s from "),
     ([look()] + [NO_MDS] * 4 + [None] * 2 + [NO_MDS] * 2 + [look()], "WARN", "FS_DEGRADED once, for 70 to 90 s from "),
