@@ -2432,15 +2432,45 @@ def start_next_hop(state):
     state["rollbacks"] = 0
 
 
-def put_on_hold(host, state, reason, code=None):
+def put_on_hold(host, state, reason, code=None, recheck=False):
+    """``recheck``: the hop's own preflight refused it and nothing has
+    started, so the hold is looked at again (Upgrader.recheck_hold)."""
     state["hold"] = {"reason": reason, "phase": state.get("phase"),
                      "at": host.now().isoformat(timespec="seconds")}
     if code:
         state["hold"]["code"] = code
+    if recheck:
+        state["hold"]["recheck"] = True
     save_state(host, state)
     host.log("HOLD: %s" % reason)
-    host.log("Fix the cause, then run: k4all-upgrade clear-hold && "
-             "k4all-upgrade resume")
+    if recheck:
+        host.log("Fix the cause: %s" % hold_looked_at_again(state))
+    else:
+        host.log("Fix the cause, then run: k4all-upgrade clear-hold && "
+                 "k4all-upgrade resume")
+
+
+def held_before_start(state):
+    """The hold of a hop that its own preflight refused: nothing was
+    downloaded, drained or changed for it, so whoever owns the plan may
+    look again, and the hop starts when the cause is gone. Every other HOLD
+    stays until `clear-hold`: something was done, or a person must decide
+    (a plan that no path reaches any more)."""
+    hold = (state or {}).get("hold") or {}
+    return bool(_active(state) and hold.get("recheck")
+                and state.get("phase") == "PREFLIGHT" and state.get("hop"))
+
+
+def hold_looked_at_again(state):
+    """Who looks again at a hold of PREFLIGHT, as said next to it."""
+    mode = (state or {}).get("mode")
+    if mode == "auto":
+        return ("the timer looks again inside the window, or now: "
+                "`k4all-upgrade resume`")
+    if mode == "operator":
+        return ("the agent looks again every minute while upgrade-target "
+                "asks for it")
+    return "`k4all-upgrade resume` looks again"
 
 
 # =========================================================================
@@ -4468,7 +4498,7 @@ class Upgrader:
             raise UpgradeError("cannot scale the k4all-operator back to %s "
                                "replicas" % hop.get("operatorReplicas"))
 
-    def hold(self, state, reason, code=None):
+    def hold(self, state, reason, code=None, recheck=False):
         """HOLD keeps the node paused, except when nothing was rebooted yet:
         then the cluster is unchanged and the operator may run again, so its
         replicas come back and the pause annotation goes. If the hop goes on
@@ -4476,8 +4506,36 @@ class Upgrader:
         if state.get("phase") in HOLD_RESUMES_OPERATOR and state.get("hop"):
             self.resume_operator(state["hop"])
             self.annotate(None)
-        put_on_hold(self.host, state, reason, code)
+        put_on_hold(self.host, state, reason, code, recheck)
         self.report(state)
+
+    def recheck_hold(self, state):
+        """Look again at a hold of PREFLIGHT (held_before_start). True when
+        its cause is gone: the hold is lifted and the caller drives the hop
+        on. Quiet while nothing changed: the agent asks every minute.
+
+        A preflight that cannot reach its checks now (NotYet: bootc is busy,
+        another node's turn) proves nothing, and the hold stays."""
+        if not held_before_start(state):
+            return False
+        host, hold = self.host, state["hold"]
+        try:
+            self.preflight(state)
+        except NotYet:
+            return False
+        except UpgradeError as exc:
+            if str(exc) != hold.get("reason"):
+                # still held, for another reason: the date stays
+                host.log("HOLD: %s (before: %s)" % (exc, hold.get("reason")))
+                hold["reason"] = str(exc)
+                self._save(state)
+                self.report(state)
+            return False
+        host.log("the cause of the HOLD is gone (on hold since %s: %s): the "
+                 "hop goes on" % (hold.get("at"), hold.get("reason")))
+        state["hold"] = None
+        self._save(state)
+        return True
 
     # --- PRE_REBOOT ------------------------------------------------------
     def pre_reboot(self, state):
@@ -6398,7 +6456,8 @@ class Upgrader:
                 self.hold(state, str(exc))
                 return state
             except UpgradeError as exc:
-                self.hold(state, str(exc))
+                # refused by its own preflight: nothing has started
+                self.hold(state, str(exc), recheck=phase == "PREFLIGHT")
                 return state
             self._save(state)
 
@@ -6953,6 +7012,11 @@ def _print_upgrade(state, version):
         print("Failed:    %s: %s" % (name, failed[name] or "no message"))
     if state.get("hold"):
         print("HOLD:      %s" % state["hold"]["reason"])
+        print("Since:     %s (%s)%s"
+              % (state["hold"].get("at") or "unknown",
+                 state["hold"].get("phase") or "unknown phase",
+                 "; " + hold_looked_at_again(state)
+                 if held_before_start(state) else ""))
     elif state.get("waiting"):
         print("Waiting:   %s%s" % (state["waiting"], how_it_goes_on(state)))
     if state.get("abandoned"):
@@ -7214,11 +7278,15 @@ def cmd_auto(host, cfg, args, upgrader):
     if _active(state):
         # A plan started by the timer continues between hops; anything else
         # (a manual run, a phase after a reboot) belongs to `resume`.
-        if not state.get("hold") and state.get("mode") == "auto" \
-                and state["phase"] in ("IDLE", "PREFLIGHT"):
-            # a hop that waited (NotYet) starts only inside the window
+        if state.get("mode") == "auto" \
+                and state["phase"] in ("IDLE", "PREFLIGHT") \
+                and (not state.get("hold") or held_before_start(state)):
+            # a hop that waited (NotYet) or was refused by its preflight
+            # starts only inside the window
             if state["phase"] == "PREFLIGHT" and not in_window(
                     host.now(), cfg["window"]):
+                return 0
+            if state.get("hold") and not upgrader.recheck_hold(state):
                 return 0
             upgrader.drive(state)
         return 0
@@ -7334,9 +7402,15 @@ def cmd_resume(host, cfg, args, upgrader):
     if not _active(state):
         return resume_cluster_sync(host, args, upgrader, state)
     if state.get("hold"):
-        host.log("on hold: %s" % state["hold"]["reason"])
-        return 0
-    if _parked(state):
+        # By hand, a hold of PREFLIGHT is looked at again, under the rules
+        # of whoever owns the plan. At boot nothing starts a hop.
+        if args.boot or not held_before_start(state) \
+                or not _may_retry_parked(host, cfg, upgrader, state) \
+                or not upgrader.recheck_hold(state):
+            if state.get("hold"):
+                host.log("on hold: %s" % state["hold"]["reason"])
+            return 0
+    elif _parked(state):
         if args.boot:
             if state.get("waiting"):
                 host.log("a hop waits: %s%s" % (state["waiting"],
@@ -7500,7 +7574,8 @@ def _close_stale_plan(host, state, why):
         state["history"].append({"from": state.get("current"),
                                  "to": state.get("target"), "result": why,
                                  "at": host.now().isoformat(timespec="seconds")})
-        state.update({"hop": None, "pending": [], "phase": "DONE"})
+        state.update({"hop": None, "pending": [], "phase": "DONE",
+                      "hold": None})
         save_state(host, state)
 
 
@@ -7616,7 +7691,7 @@ def cmd_agent(host, cfg, args, upgrader):
             save_state(host, state)
     problem = done = waiting = cluster_done = None
     if (raw is None or not str(raw).strip()) and operator_driven(state) \
-            and _parked(state):
+            and (_parked(state) or held_before_start(state)):
         # The operator gave the hop up (ClusterUpgrade cancelled) while it
         # waited: forget it, so that nothing starts it later.
         _close_stale_plan(host, state, "target removed")
@@ -7635,7 +7710,9 @@ def cmd_agent(host, cfg, args, upgrader):
         # node and the Node says SYNC until it ends.
         return 1 if agent_interrupted_sync(host, upgrader, state, raw) \
             == "hold" else 0
-    if raw is not None and str(raw).strip() and _agent_may_start(state):
+    kept = False
+    if raw is not None and str(raw).strip() \
+            and (_agent_may_start(state) or held_before_start(state)):
         try:
             target = parse_target(raw)
             current = current_version(host, timeout=BOOTC_STATUS_QUICK)
@@ -7660,8 +7737,16 @@ def cmd_agent(host, cfg, args, upgrader):
                     done = target
                 else:
                     rel = check_single_hop(graph, current, target)
-                    return _agent_start_hop(host, cfg, upgrader, state,
-                                            current, rel)
+                    if not (held_before_start(state) and operator_driven(state)
+                            and same_target(state["hop"]["to"], rel.version)):
+                        return _agent_start_hop(host, cfg, upgrader, state,
+                                                current, rel)
+                    # The hop it still asks for was refused by its preflight:
+                    # one quiet look, and no new plan every minute.
+                    if upgrader.recheck_hold(state):
+                        upgrader.drive(state)
+                        return 1 if state.get("hold") else 0
+                    kept = True
             elif answer == "done":
                 done = cluster_done = value
             elif answer == "wait":
@@ -7675,7 +7760,8 @@ def cmd_agent(host, cfg, args, upgrader):
             problem = str(exc)
             if not problem.startswith("upgrade-target"):
                 problem = "upgrade-target %s: %s" % (str(raw).strip(), problem)
-        _close_stale_plan(host, state, "superseded")
+        if not kept:
+            _close_stale_plan(host, state, "superseded")
         if state and (done or problem) and state.get("abandoned"):
             state.pop("abandoned")
             save_state(host, state)

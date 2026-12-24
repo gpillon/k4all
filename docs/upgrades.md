@@ -729,6 +729,30 @@ sudo k4all-upgrade clear-hold
 sudo k4all-upgrade resume
 ```
 
+`status` also says since when, and in which phase:
+
+```text
+HOLD:      another deployment is already staged (quay.io/someone/else:1); remove it before upgrading
+Since:     2026-12-19T00:21:10 (PREFLIGHT); the agent looks again every minute while upgrade-target asks for it
+```
+
+A HOLD of PREFLIGHT is looked at again (from v2.8.0). The preflight of a
+hop refused it before anything started: nothing was downloaded, drained or
+changed. So the hop needs no `clear-hold`. Whoever owns the plan runs the
+preflight again, and the hop starts once the cause is gone:
+
+- the timer, inside the window, for its own plan;
+- the agent, every minute, while the k4all-operator's `upgrade-target`
+  still asks for that hop. When the target is gone the plan is closed, and
+  another target takes its place;
+- `sudo k4all-upgrade resume`, for a plan of `run`, and at any time for the
+  other two, under the same rules.
+
+Every other HOLD stays until `clear-hold`: a HOLD in a later phase, where
+something was done, and a plan that no path reaches any more, which needs
+your decision. Before v2.8.0 no HOLD was looked at again: a HOLD of
+PREFLIGHT whose cause was gone still stopped the next hop.
+
 To give up the remaining hops instead, run
 `sudo k4all-upgrade clear-hold --abandon`. A HOLD after the reboot keeps
 the k4all-operator paused (annotation `upgrade-in-progress`). A HOLD before
