@@ -120,8 +120,13 @@ LATER, NEVER = WORKLOADS.LATER, WORKLOADS.NEVER
     # KubeVirt is updated with the first node: it may move the guest before its node's drain
     ([vmi()], [vmim(None)], console(), "WARN", "b -> w (KubeVirt's update); no drain had to move it"),
     ([vmi()], [vmim(), vmim("")], console(), "WARN", "b -> w (cause unknown)"),
-    ([vmi()], [vmim(phase="Failed"), vmim()], console(), NEVER, "a migration of the guest failed: b -> w (a drain): no"),
-    ([vmi()], [vmim(), vmim(None, phase="Failed")], console(), NEVER, "failed: b -> w (KubeVirt's update): no"),
+    # KubeVirt's roll-out ended one, and the next one worked: the guest never stopped
+    ([vmi()], [vmim(phase="Failed"), vmim()], console(), "WARN",
+     "b -> w (a drain); before that a migration failed: b -> w (a drain): no; up"),
+    ([vmi()], [vmim(), vmim(None, phase="Failed")], console(), LATER,
+     "the last migration of the guest failed: b -> w (KubeVirt's update): no"),
+    ([vmi()], [vmim(phase="Failed")], console(), LATER, "the last migration of the guest failed"),
+    ([vmi(uid="u2")], [vmim(phase="Failed"), vmim()], console(OTHER_BOOT), NEVER, "started again and not migrated"),
     ([vmi()], [vmim(), vmim(phase="Running")], console(), LATER, "has not ended"),
     # KubeVirt says Running of a guest that hangs since its migration
     ([vmi()], [vmim()], "", LATER, "says nothing on its console"),
@@ -190,6 +195,12 @@ def test_kubevirt_and_cdi_have_finished_their_own_update(kubevirt, cdi, want):
     assert (code, level) == ((LATER, "FAIL") if want else (0, "PASS")) and want in text, text
 
 
+def test_a_line_that_the_migration_cut_is_no_failed_round():
+    cut = console().rstrip("\n").rsplit("\n", 1)[-1]
+    assert cut.endswith("disk=ok")
+    assert WORKLOADS.spoken(cut[:-1]) == [] and len(WORKLOADS.spoken(cut)) == 1
+
+
 def test_a_guest_whose_boot_before_the_hop_is_unknown_is_not_green():
     code, level, text = WORKLOADS.judge_guest(
         vmi(), None, {"items": [vmi()]}, {"items": [vmim()]}, WORKLOADS.spoken(console()), NOW)
@@ -218,23 +229,30 @@ REBOOT = look("HEALTH_WARN", mons=2, up=2, pgs=["active+undersized+degraded", "a
               MON_DOWN="1/3 mons down, quorum a,b", OSD_DOWN="1 osds down", OSD_HOST_DOWN="1 host (1 osds) down",
               PG_DEGRADED="Degraded data redundancy", OSD_FLAGS="1 host have flags set",
               OSDMAP_FLAGS="noout flag(s) set", RECENT_CRASH="1 daemons have recently crashed")
+FAILOVER = look("HEALTH_ERR", mons=2, up=2, MDS_ALL_DOWN="1 filesystem is offline", FS_DEGRADED="x", MON_DOWN="x",
+                MDS_INSUFFICIENT_STANDBY="x")
 PEERING = look("HEALTH_WARN", pgs=["peering", "stale+active+clean"], PG_AVAILABILITY="Reduced data availability")
 
 
 @pytest.mark.parametrize("looks,want", [
     ([look()] * 3, ""),
     ([look()] + [REBOOT] * 12 + [look()] * 2, ""),
-    # placement groups agree anew, 20 and 30 s long
-    ([look(), PEERING, PEERING, PEERING, look()], ""),
-    ([look()] + [PEERING] * 5 + [look()], "PG_AVAILABILITY for more than 30 s from "),
-    ([look()] + [look(pgs=["unknown"])] * 5, "placement groups unknown for more than 30 s"),
-    ([look()] + [look(pgs=[])] * 5, "no placement group known for more than 30 s"),
+    # placement groups agree anew, and a mgr that left goes on showing it for a while
+    ([look()] + [PEERING] * 7 + [look()], ""),
+    ([look()] + [PEERING] * 8 + [look()], "PG_AVAILABILITY for more than 60 s from "),
+    ([look()] + [look(pgs=["unknown"])] * 8, "placement groups unknown for more than 60 s"),
+    ([look()] + [look(pgs=[])] * 8, "no placement group known for more than 60 s"),
+    # the MDS was drained: until the mons' next tick no other has its place
+    ([look(), FAILOVER, look()], ""),
+    ([look()] + [FAILOVER] * 8 + [look()], "MDS_ALL_DOWN for more than 60 s from "),
+    ([look(), look("HEALTH_ERR", MDS_ALL_DOWN="x", PG_DAMAGED="x"), look()], "HEALTH_ERR (MDS_ALL_DOWN, PG_DAMAGED) at "),
     ([look(), look(pgs=["down"]), look()], "placement groups down at "),
     ([look(), look(pgs=["active+clean+inconsistent"]), look()], "placement groups active+clean+inconsistent"),
     ([look(), look("HEALTH_ERR", MON_DOWN="x"), look()], "HEALTH_ERR (MON_DOWN) at "),
     ([look(), look("HEALTH_WARN"), look()], "HEALTH_WARN (no reason given)"),
     # not what a reboot does, and named
-    ([look(), look("HEALTH_WARN", SLOW_OPS="4 slow ops", MON_DOWN="x"), look()], "SLOW_OPS (4 slow ops) at "),
+    ([look(), look("HEALTH_WARN", OSD_NEARFULL="1 nearfull osd(s)", MON_DOWN="x"), look()],
+     "OSD_NEARFULL (1 nearfull osd(s)) at "),
     ([look(), look("HEALTH_WARN", OSDMAP_FLAGS="noout,norecover flag(s) set"), look()], "OSDMAP_FLAGS (noout,norecover"),
     ([look(), look("HEALTH_WARN", mons=1, MON_DOWN="x"), look()], "1 of 3 mons in quorum"),
     ([look(), look("HEALTH_WARN", up=1, OSD_DOWN="x"), look()], "1 of 3 OSDs up"),
@@ -252,6 +270,13 @@ def test_only_what_one_reboot_does_to_ceph_is_accepted_during_the_hop(looks, wan
     code, level, text = WORKLOADS.judge_ceph_hop(samples(looks), 3, since, NOW)
     assert (code, level) == ((NEVER, "FAIL") if want else (0, "PASS")), text
     assert want in text
+
+
+@pytest.mark.parametrize("name", ["SLOW_OPS", "MON_CLOCK_SKEW", "OSD_SLOW_PING_TIME_BACK"])
+def test_a_ceph_that_is_slow_during_the_hop_is_told_and_is_no_verdict(name):
+    looks = [look(), look("HEALTH_WARN", MON_DOWN="x", **{name: "why"})] + [look()] * 2
+    code, level, text = WORKLOADS.judge_ceph_hop(samples(looks), 3, NOW - datetime.timedelta(seconds=30), NOW)
+    assert (code, level) == (0, "WARN") and name + " (why)" in text and "MON_DOWN 10 s" in text
 
 
 def test_the_ceph_of_the_hop_is_summed_up_with_how_long_each_warning_lasted():
