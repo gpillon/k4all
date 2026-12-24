@@ -229,7 +229,8 @@ def joined(node):
 def by_hand(node):
     code = json.loads((node.root / "etc/k4all-config.json").read_text())["autoJoin"]
     script = node.root / "tmp/by-hand.sh"
-    script.write_text('"%s/var/opt/k4all/bin/join_cluster.sh" "%s"\n' % (node.root, code))
+    # the node's own path: Node.run moves it below the root
+    script.write_text('/var/opt/k4all/bin/join_cluster.sh "%s"\n' % code)
     return node.run(str(script))
 
 
@@ -287,7 +288,7 @@ def test_after_the_clean_up_the_join_is_the_admins(control):
     kubeadm_join(control, 1)
     assert control.run(JOIN).returncode == 3
     assert joins(control) == 0 and "nothing any more" in control.stopped()
-    assert by_hand(control).returncode != 0
+    assert by_hand(control).returncode == 1
     assert state(control) == "half", "a join with an old token changes nothing"
     kubeadm_join(control, 0, ["kubelet.conf", "admin.conf"])
     assert by_hand(control).returncode == 0
@@ -297,7 +298,7 @@ def test_after_the_clean_up_the_join_is_the_admins(control):
 def test_a_control_plane_in_the_cluster_is_never_told_to_reset(control):
     (control.root / "etc/kubernetes/kubelet.conf").touch()
     proc = by_hand(control)
-    assert proc.returncode != 0 and "in a cluster already" in proc.stderr
+    assert proc.returncode == 1 and "in a cluster already" in proc.stderr
     assert joins(control) == 0 and state(control) is None and control.stopped() is None
 
 
