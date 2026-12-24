@@ -121,11 +121,11 @@ check_command "kubelet"
 check_command "kubectl"
 check_command "crio" "CRI-O is installed (crio binary)"
 
-info "2. PACKAGES - Networking, firewall, HA"
+info "2. PACKAGES - Networking, firewall"
 check_command "ovs-vsctl" "Open vSwitch is installed"
 check_command "nmcli" "NetworkManager is installed"
 check_command "firewall-cmd" "firewalld is installed"
-check_command "keepalived"
+check "keepalived is not in the image (gone from v2.8.0)" "! command -v keepalived"
 
 info "3. PACKAGES - Tools"
 for cmd in helm jq yq lvm openssl curl git python3; do

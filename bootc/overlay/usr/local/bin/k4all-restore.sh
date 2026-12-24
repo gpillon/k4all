@@ -145,7 +145,6 @@ restore_selinux_contexts() {
         /etc/kubernetes
         /var/lib/kubelet
         /etc/NetworkManager/system-connections
-        /etc/keepalived
         /root
         /etc/login_data
         /var/lib/etcd
@@ -471,6 +470,20 @@ if [ "$BACKUP_MARKER_VAL" != "$RESTORE_MARKER" ]; then
     exit 1
 fi
 
+# A cluster on keepalived cannot come back on a k4all without it. The HA type
+# of the saved node config says so, and not network/keepalived.conf: a node
+# moved to kube-vip keeps that file, and older backups have it. Nothing is
+# restored, and fck8s-k8s-setup-ph3 requires this unit: the first boot stops
+# here instead of making a new cluster.
+# shellcheck source=SCRIPTDIR/k4all-utils
+source /usr/local/bin/k4all-utils
+BACKUP_CONFIG="$WORK_DIR/config/k4all-config.yaml"
+[ -f "$BACKUP_CONFIG" ] || BACKUP_CONFIG="$WORK_DIR/config/k4all-config.json"   # k4all 1.x
+if ! refuse_keepalived "the node config in the backup $(basename "$ARCHIVE")" "$BACKUP_CONFIG"; then
+    err "Nothing was restored. Restore this backup with the k4all v2.7.8 ISO, move the API address to kube-vip there, and make a new backup. For a new install without it, delete $ARCHIVE and reboot."
+    exit 1
+fi
+
 BACKUP_NODE_TYPE="$(jq -r '.node_type' "$WORK_DIR/metadata/backup-info.json")"
 BACKUP_HOSTNAME="$(jq -r '.hostname' "$WORK_DIR/metadata/backup-info.json")"
 BACKUP_VERSION="$(jq -r '.k4all_version' "$WORK_DIR/metadata/backup-info.json")"
@@ -506,12 +519,6 @@ if [ -d "$WORK_DIR/network/nm-connections" ]; then
     log "  + NetworkManager connections"
     disable_conflicting_nm_profiles "$WORK_DIR/network/nm-connections" \
         /etc/NetworkManager/system-connections "$WORK_DIR/network/active-connections.txt"
-fi
-
-if [ -f "$WORK_DIR/network/keepalived.conf" ]; then
-    mkdir -p /etc/keepalived
-    cp -f "$WORK_DIR/network/keepalived.conf" /etc/keepalived/keepalived.conf
-    log "  + keepalived config"
 fi
 
 # --- Restore Kubernetes PKI ---
