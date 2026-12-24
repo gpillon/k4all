@@ -123,7 +123,10 @@ def registry_check(tmp_path, graph, with_key, plain=lambda doc: doc):
 
 
 def test_the_registry_check_counts_the_same_releases(tmp_path):
-    plain, key = registry_check(tmp_path, GRAPH, with_unknown_key)
+    # with the empty list that build-graph.py always writes: from v2.8.0 on the
+    # check wants it
+    plain, key = registry_check(tmp_path, GRAPH, with_unknown_key,
+                                plain=lambda doc: dict(doc, clusterPatches=[]))
     assert plain.returncode == 0, plain.stderr
     assert "(%d releases)" % len(GRAPH["releases"]) in key.stdout
     assert (key.returncode, key.stdout.replace("/key/", "/plain/"), key.stderr) == answer(plain)
@@ -160,7 +163,7 @@ def test_each_track_starts_at_the_same_release(tmp_path, latest):
 @pytest.mark.parametrize("candidate, code", [
     ("", 0),
     (LAST, 0),              # an entry of `releases` that is not a tag yet
-    (CLUSTER_PATCH, 1),     # not a tag, and no entry of `releases`
+    (next_patch(CLUSTER_PATCHES[-1]["version"]), 1),    # not a tag, and no entry
 ])
 def test_the_kind_e2e_tests_the_same_manifests(tmp_path, candidate, code):
     published = tmp_path / "published.json"

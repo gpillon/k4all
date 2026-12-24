@@ -16,7 +16,9 @@ import subprocess
 import pytest
 import yaml
 
-from conftest import REPO, ku
+from conftest import REPO, ku, release
+from planner import UPGRADE  # noqa: F401 (puts release_planner on the path)
+from release_planner import cluster_patches
 
 BOOTC = os.path.join(REPO, "bootc")
 BIN = os.path.join(BOOTC, "overlay", "usr", "local", "bin")
@@ -114,15 +116,41 @@ def test_the_bridge_digest_comes_from_index_digest():
     assert 'sha256:*) ;;' in workflow, "an empty digest fails the release job"
 
 
+def last_sync(doc):
+    """(version, notes) of the newest release of releases.yaml that syncs its
+    ReleaseManifest: a release with an image that says so, or a cluster patch,
+    which is nothing else (k4all#300). A blocked one syncs nowhere."""
+    syncs = [(rel.key, rel.version, rel.notes) for rel in ku.load_graph(doc)
+             if rel.sync_manifest and not rel.blocked]
+    syncs += [(patch.key, patch.version, patch.notes)
+              for patch in cluster_patches.read(doc)[0] if not patch.blocked]
+    return max(syncs)[1:]
+
+
 def test_the_pinned_operator_comes_with_a_sync():
     # Clusters get a new operator only through a ReleaseManifest sync (a
     # patch may carry one: v2.6.1). The newest release that syncs names the
     # operator the image pins; a pin bumped without a sync fails here.
-    graph = ku.load_graph(yaml.safe_load(read(BOOTC, "upgrade", "releases.yaml")))
-    last_sync = [r for r in graph if r.sync_manifest][-1]
+    version, notes = last_sync(yaml.safe_load(read(BOOTC, "upgrade", "releases.yaml")))
     pinned = release_components()["k4all-operator"]["version"]
-    assert "operator %s" % pinned in " ".join(last_sync.notes.split()), \
-        (last_sync.version, pinned)
+    assert "operator %s" % pinned in " ".join(notes.split()), (version, pinned)
+
+
+@pytest.mark.parametrize("patches, version", [
+    ([], "v2.8.0"),
+    ([("v2.8.1", False), ("v2.8.2", False)], "v2.8.2"),
+    ([("v2.8.1", False), ("v2.8.2", True)], "v2.8.1"),
+    ([("v2.8.1", False), ("v2.8.2", False), ("v2.8.4", False)], "v2.8.4"),
+])
+def test_a_cluster_patch_brings_an_operator_too(patches, version):
+    doc = {"releases": [
+        release("v2.8.0", "minor", "v2.7.8", "1.36.8", "1.36", 45, syncManifest=True,
+                notes="of v2.8.0"),
+        release("v2.8.3", "patch", "v2.8.0", "1.36.8", "1.36", 45, syncManifest=True,
+                blocked=True)],
+        "clusterPatches": [{"version": v, "imageRelease": "v2.8.0", "blocked": blocked,
+                            "notes": "of " + v, "more": 1} for v, blocked in patches]}
+    assert last_sync(doc) == (version, "of " + version)
 
 
 def test_release_manifest_pins_every_component():

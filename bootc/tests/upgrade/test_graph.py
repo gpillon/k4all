@@ -12,6 +12,8 @@ import pytest
 import yaml
 
 from conftest import LADDER, REPO, ku, release, run_cli, write_graph
+from planner import UPGRADE  # noqa: F401 (puts release_planner on the path)
+from release_planner import cluster_patches
 
 RELEASES_YAML = os.path.join(REPO, "bootc", "upgrade", "releases.yaml")
 
@@ -129,11 +131,13 @@ def test_agreed_ladder_is_valid(ladder):
     assert ku.validate_graph(ladder) == []
 
 
-def skipped_syncs(releases):
+def skipped_syncs(releases, patches=()):
     """(patch, skipped) pairs: a patch without syncManifest that a node can
     reach straight from before an earlier patch of its stream that syncs.
     The sync applies the target image's manifest, so the skipped changes
-    (a new operator, say) would wait for some later release that syncs."""
+    (a new operator, say) would wait for some later release that syncs.
+    ``patches``: the cluster patches. Every node patch after one syncs,
+    whatever its minFrom, exit patches included (k4all#300)."""
     found = []
     for rel in releases:
         if rel.kind != "patch" or rel.sync_manifest:
@@ -143,6 +147,8 @@ def skipped_syncs(releases):
                     and stream_of(other) == stream_of(rel) \
                     and rel.min_from_key < other.key < rel.key:
                 found.append((rel.version, other.version))
+        found += [(rel.version, patch.version) for patch in patches
+                  if stream_of(patch) == stream_of(rel) and patch.key < rel.key]
     return found
 
 
@@ -150,10 +156,17 @@ def stream_of(rel):
     return ku.stream_of(rel.version)
 
 
-def test_repo_graph_never_skips_a_manifest_sync():
+def repo_graph():
+    """(releases, cluster patches) of releases.yaml."""
     with open(RELEASES_YAML, encoding="utf-8") as fh:
-        releases = ku.load_graph(yaml.safe_load(fh))
-    assert skipped_syncs(releases) == []
+        doc = yaml.safe_load(fh)
+    patches, problems = cluster_patches.read(doc)
+    assert problems == []
+    return ku.load_graph(doc), patches
+
+
+def test_repo_graph_never_skips_a_manifest_sync():
+    assert skipped_syncs(*repo_graph()) == []
 
 
 def test_a_patch_that_skips_a_sync_is_found():
@@ -562,20 +575,37 @@ def image_tag(spec):
     return tag
 
 
-def pin_decreases(releases, manifests, pin=component_version):
+def syncs_after(releases, patches=()):
+    """{release or cluster patch a cluster may run: the later ones whose
+    manifest a sync can apply to it}. A cluster patch is synced on its image
+    release, unless it is blocked. A cluster on one hops as its image release
+    does, and no sync goes back to an older release (k4all#300)."""
+    reach = reachable(releases)
+    syncing = {rel.version for rel in releases if rel.sync_manifest}
+    after = {}
+    for rel in releases:
+        nodes = {rel.version} | reach[rel.version]
+        after[rel.version] = (reach[rel.version] & syncing) | {
+            patch.version for patch in patches
+            if not patch.blocked and patch.image_release in nodes}
+    for patch in patches:
+        after[patch.version] = {version for version in after[patch.image_release]
+                                if ku.parse_version(version) > patch.key}
+    return after
+
+
+def pin_decreases(releases, manifests, pin=component_version, patches=()):
     """(from, sync, component, pinned, synced) for every component version
     of release ``from``'s manifest that a later manifest sync, at release
-    ``sync``, would move down. ``manifests`` maps each release to the
-    spec.components of its release manifest. ``pin`` reads the value to
-    compare from a component (image_tag: its own image's tag); a component
-    with none on the ``from`` side is not compared."""
-    reach = reachable(releases)
-    by_version = {r.version: r for r in releases}
+    ``sync``, would move down. ``manifests`` maps each release, and each of
+    the cluster patches ``patches``, to the spec.components of its release
+    manifest. ``pin`` reads the value to compare from a component (image_tag:
+    its own image's tag); a component with none on the ``from`` side is not
+    compared."""
+    after = syncs_after(releases, patches)
     found = []
-    for start in releases:
-        for sync in sorted(reach[start.version], key=ku.parse_version):
-            if not by_version[sync].sync_manifest:
-                continue
+    for start in sorted(list(releases) + list(patches), key=lambda r: r.key):
+        for sync in sorted(after[start.version], key=ku.parse_version):
             for name, spec in manifests[start.version].items():
                 new = manifests[sync].get(name)
                 if new is None or "Removed" in (spec.get("management"),
@@ -594,15 +624,17 @@ RELEASE_MANIFEST_PATH = "bootc/overlay/usr/local/share/k4all-release.yaml"
 RELEASE_MANIFEST = os.path.join(REPO, RELEASE_MANIFEST_PATH)
 
 
-def release_manifests(releases):
-    """{release: spec.components of its release manifest}, from its tag.
+def release_manifests(releases, patches=()):
+    """{release: spec.components of its release manifest}, from its tag; the
+    same for the cluster patches ``patches``.
 
     The newest release of the graph may have no tag yet (the release being
     prepared): it gets the working tree's manifest. Any other release must
     be tagged before the graph lists it (missing_tag)."""
-    newest = releases[-1].version
+    listed = sorted(list(releases) + list(patches), key=lambda r: r.key)
+    newest = listed[-1].version
     out = {}
-    for rel in releases:
+    for rel in listed:
         proc = subprocess.run(
             ["git", "-C", REPO, "show",
              "%s:%s" % (rel.version, RELEASE_MANIFEST_PATH)],
@@ -745,6 +777,86 @@ def test_a_blocked_release_still_counts_where_clusters_run_it():
         ("v2.6.1", "v2.6.2", "k4all-operator", "v0.6.0", "v0.5.9")]
 
 
+def with_cluster_patches(blocked=(), node_patch_syncs=True):
+    """v2.8.0, its cluster patches v2.8.1 and v2.8.2, the node patch v2.8.3,
+    and v2.8.4, a cluster patch of v2.8.3."""
+    releases = graph([
+        release("v2.8.0", "minor", "v2.7.8", "1.36.8", "1.36", 45, syncManifest=True),
+        release("v2.8.3", "patch", "v2.8.0", "1.36.9", "1.36", 45,
+                syncManifest=node_patch_syncs)])
+    patches, problems = cluster_patches.read({
+        "releases": [rel.to_dict() for rel in releases],
+        "clusterPatches": [{"version": v, "imageRelease": image, "blocked": v in blocked,
+                            "notes": "n", "unknown": 1}
+                           for v, image in (("v2.8.1", "v2.8.0"), ("v2.8.2", "v2.8.0"),
+                                            ("v2.8.4", "v2.8.3"))]})
+    assert problems == []
+    return releases, patches
+
+
+def operators(*pins):
+    return {"v2.8.%d" % z: components(k4all_operator=pin) for z, pin in enumerate(pins)}
+
+
+@pytest.mark.parametrize("blocked, after", [
+    ((), {"v2.8.0": {"v2.8.1", "v2.8.2", "v2.8.3", "v2.8.4"},
+          "v2.8.1": {"v2.8.2", "v2.8.3", "v2.8.4"}, "v2.8.2": {"v2.8.3", "v2.8.4"},
+          "v2.8.3": {"v2.8.4"}, "v2.8.4": set()}),
+    # nobody syncs a blocked one, and a cluster on it takes the next
+    (("v2.8.2",), {"v2.8.0": {"v2.8.1", "v2.8.3", "v2.8.4"},
+                   "v2.8.1": {"v2.8.3", "v2.8.4"}, "v2.8.2": {"v2.8.3", "v2.8.4"},
+                   "v2.8.3": {"v2.8.4"}, "v2.8.4": set()}),
+])
+def test_a_cluster_patch_is_a_sync_and_a_start(blocked, after):
+    assert syncs_after(*with_cluster_patches(blocked)) == after
+
+
+@pytest.mark.parametrize("pins, blocked, found", [
+    (("v0.8.0", "v0.8.1", "v0.8.2", "v0.8.2", "v0.8.3"), (), []),
+    # a cluster patch that takes back what the one before it brought
+    (("v0.8.0", "v0.8.1", "v0.8.0", "v0.8.1", "v0.8.1"), (), [("v2.8.1", "v2.8.2")]),
+    # a node patch cut without the cluster patches' pins
+    (("v0.8.0", "v0.8.1", "v0.8.2", "v0.8.0", "v0.8.2"), (),
+     [("v2.8.1", "v2.8.3"), ("v2.8.2", "v2.8.3")]),
+    # a blocked one is no sync, and still a start: clusters may run it
+    (("v0.8.1", "v0.8.1", "v0.8.0", "v0.8.1", "v0.8.1"), ("v2.8.2",), []),
+    (("v0.8.0", "v0.8.1", "v0.8.2", "v0.8.1", "v0.8.2"), ("v2.8.2",), [("v2.8.2", "v2.8.3")]),
+])
+def test_the_pins_of_cluster_patches_never_go_down(pins, blocked, found):
+    releases, patches = with_cluster_patches(blocked)
+    decreases = pin_decreases(releases, operators(*pins), patches=patches)
+    assert [row[:2] for row in decreases] == found
+
+
+def test_a_node_patch_after_a_cluster_patch_syncs():
+    assert skipped_syncs(*with_cluster_patches()) == []
+    assert skipped_syncs(*with_cluster_patches(node_patch_syncs=False)) == [
+        ("v2.8.3", "v2.8.1"), ("v2.8.3", "v2.8.2")]
+
+
+def test_an_exit_patch_after_a_cluster_patch_syncs_whatever_its_minfrom():
+    # v2.8.3 synced after v2.8.1 and v2.8.2, and v2.8.5 accepts nothing older:
+    # the rule is the same, so that nobody has to read the minFroms
+    releases, patches = with_cluster_patches()
+    exit_patch = release("v2.8.5", "patch", "v2.8.3", "1.36.9", "1.36", 45)
+    ladder = [rel.to_dict() for rel in releases]
+    assert skipped_syncs(graph(ladder + [exit_patch]), patches[:2]) == [
+        ("v2.8.5", "v2.8.1"), ("v2.8.5", "v2.8.2")]
+    assert skipped_syncs(graph(ladder + [dict(exit_patch, syncManifest=True)]), patches) == []
+
+
+def test_a_cluster_patch_being_prepared_has_the_working_tree_manifest():
+    # not the node patch before it, which has a tag of its own
+    releases = graph([release("v2.6.0", "minor", "v2.5.0", "1.36.6", "1.36", 45)])
+    patches, _ = cluster_patches.read({"releases": [releases[0].to_dict()], "clusterPatches": [
+        {"version": "v2.6.99", "imageRelease": "v2.6.0"}]})
+    with open(RELEASE_MANIFEST, encoding="utf-8") as fh:
+        tree = yaml.safe_load(fh)["spec"]["components"]
+    manifests = release_manifests(releases, patches)
+    assert manifests["v2.6.99"] == tree
+    assert manifests["v2.6.0"]["k4all-operator"]["version"] == "v0.5.0"
+
+
 def exit_patch_ladder(exit_min_from):
     """The 2.6 stream, where every patch syncs, frozen by v2.7.0, and v2.6.6:
     an exit patch with v2.6.5's manifest, which v2.7.0 needs (minFrom)."""
@@ -794,9 +906,9 @@ def test_the_check_sees_every_hop_the_planner_takes(ladder):
 
 
 def test_pinned_versions_never_go_down_on_the_repo_graph():
-    with open(RELEASES_YAML, encoding="utf-8") as fh:
-        releases = ku.load_graph(yaml.safe_load(fh))
-    found = pin_decreases(releases, release_manifests(releases))
+    releases, patches = repo_graph()
+    found = pin_decreases(releases, release_manifests(releases, patches),
+                          patches=patches)
     assert found == [], (
         "a manifest sync moves these pins down, as (from, sync, component, "
         "pinned, synced); see docs/adr/0010: %s" % found)
@@ -806,9 +918,9 @@ def test_pinned_images_never_go_down_on_the_repo_graph():
     # A component's own image tag (rook-ceph's Ceph image, the cephcsi build
     # of ceph-csi-drivers, #121) is a pin the version does not cover: the
     # cephcsi tag can go down while ceph-csi-drivers stays 1.1.0.
-    with open(RELEASES_YAML, encoding="utf-8") as fh:
-        releases = ku.load_graph(yaml.safe_load(fh))
-    found = pin_decreases(releases, release_manifests(releases), pin=image_tag)
+    releases, patches = repo_graph()
+    found = pin_decreases(releases, release_manifests(releases, patches), pin=image_tag,
+                          patches=patches)
     assert found == [], (
         "a manifest sync moves these image tags down, as (from, sync, "
         "component, pinned, synced); see docs/adr/0010: %s" % found)

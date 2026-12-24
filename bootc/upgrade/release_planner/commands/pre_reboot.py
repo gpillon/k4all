@@ -12,13 +12,15 @@ repository. Prints one JSON object:
 cannot be skipped, so every release after it has a minFrom that names it or a
 newer one (ADR-0012). Exit 0 with either answer. Exit 1, and no answer, when
 one of the two sides cannot be read (no such tag, no upgrade tool, or one
-that does not parse).
+that does not parse), when releases.yaml cannot be read, or when the release is a cluster patch: its tag is on
+main and has the host changes that no image has shipped yet, so they would look
+like nothing new.
 """
 
 import json
 import subprocess
 
-from release_planner import REPO, error, pre_reboot
+from release_planner import REPO, cluster_patches, error, pre_reboot
 
 HELP = "tell whether the work before the reboot changed since a release"
 
@@ -30,6 +32,17 @@ def add_arguments(parser):
 
 
 def run(args):
+    try:
+        patches = cluster_patches.of_repo(args.repo)
+    except ValueError as exc:
+        error(str(exc))
+        return 1
+    for patch in patches:
+        if patch.version == args.since:
+            error("%s is a cluster patch, with no image and no upgrade tool of its own: "
+                  "compare with a node patch or a minor (its image release is %s)"
+                  % (patch.version, patch.image_release))
+            return 1
     try:
         changed = pre_reboot.changed_since(args.repo, args.since)
     except (LookupError, ValueError, SyntaxError, OSError,

@@ -63,11 +63,13 @@ RELEASES = [
 TAGS = "v2.7.5\nv2.7.6\nv2.7.7-rc.1\nv2.7.10\n"
 
 
-def select(tmp_path, candidate=None, tags=TAGS, listed=("v2.7.6", "v2.7.7")):
+def select(tmp_path, candidate=None, tags=TAGS, listed=("v2.7.6", "v2.7.7"),
+           published=None, patches=()):
     releases = tmp_path / "releases.json"
-    releases.write_text(json.dumps(RELEASES))
+    releases.write_text(json.dumps(published or RELEASES))
     graph = tmp_path / "releases.yaml"
-    graph.write_text(yaml.safe_dump({"releases": [{"version": v} for v in listed]}))
+    graph.write_text(yaml.safe_dump({"releases": [{"version": v} for v in listed],
+                                     "clusterPatches": list(patches)}))
     args = ["kind-manifests", "--releases", releases, "--graph", graph]
     if candidate is not None:
         args += ["--candidate", candidate]
@@ -104,3 +106,43 @@ def test_a_candidate_it_cannot_test_is_refused(tmp_path, candidate, why):
     assert proc.returncode == 1
     assert why in proc.stderr
     assert proc.stdout == ""
+
+
+# --- kind-manifests, with cluster patches (k4all#300) ----------------------------
+WITH_PATCHES = {
+    "tags": "v2.8.0\nv2.8.1\nv2.8.2\n",
+    "listed": ("v2.8.0", "v2.8.5"),
+    "published": [{"tagName": tag, "isDraft": False, "isPrerelease": dark}
+                  for tag, dark in (("v2.8.2", True), ("v2.8.1", False), ("v2.8.0", False))],
+    "patches": [
+        {"version": "v2.8.1", "imageRelease": "v2.8.0", "notes": "n", "gates": {"lab": "passed"}},
+        {"version": "v2.8.2", "imageRelease": "v2.8.0", "notes": "n", "blocked": True},
+        {"version": "v2.8.3", "imageRelease": "v2.8.0", "notes": "n"},
+        {"version": "v2.8.4", "imageRelease": "v2.8.0", "notes": "n", "blocked": True},
+        {"version": "v2.8.6", "notes": "no imageRelease"}],
+}
+
+
+@pytest.mark.parametrize("candidate, expected", [
+    # Latest is a cluster patch: its tag has the manifest that clusters run
+    ("", "from=v2.8.1\nto=\n"),
+    # a cluster patch that is not tagged yet, and a node patch after them. A
+    # failed candidate stays a prerelease, so v2.8.2 is no start
+    ("v2.8.3", "from=v2.8.1\nto=\n"),
+    ("v2.8.5", "from=v2.8.1\nto=\n"),
+    ("v2.8.1", "from=v2.8.0\nto=v2.8.1\n"),
+])
+def test_a_cluster_patch_is_a_release_with_a_manifest(tmp_path, candidate, expected):
+    proc = select(tmp_path, candidate, **WITH_PATCHES)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == expected
+
+
+@pytest.mark.parametrize("candidate, why", [
+    ("v2.8.4", "v2.8.4 is a blocked cluster patch"),
+    ("v2.8.6", "neither a tag nor an entry of releases.yaml"),     # no reader can use it
+])
+def test_a_cluster_patch_that_nobody_would_get_is_no_candidate(tmp_path, candidate, why):
+    proc = select(tmp_path, candidate, **WITH_PATCHES)
+    assert proc.returncode == 1 and proc.stdout == ""
+    assert why in proc.stderr
