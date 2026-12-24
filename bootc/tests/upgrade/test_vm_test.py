@@ -580,8 +580,27 @@ AVC_HOSTNAMED = ('2026-12-09T01:16:37+00:00 kube-bootstrap-x audit[2475]: AVC av
                  'dev="tmpfs" ino=777 scontext=system_u:system_r:systemd_hostnamed_t:s0 '
                  'tcontext=system_u:object_r:init_var_run_t:s0 tclass=file permissive=0')
 
+# bootc's SELinux probe on a node that k4all-upgrade's agent upgrades: the four
+# records of one of its chcon, from the lab's hop to v2.8.0 (run 51521223874).
+_PROBE = "2026-12-24T06:28:10+00:00 kube-bootstrap-x "
+_MAC_ADMIN = ('avc:  denied  { mac_admin } for  pid=19686 comm="chcon" capability=33  '
+              'scontext=system_u:system_r:unconfined_service_t:s0 '
+              'tcontext=system_u:system_r:unconfined_service_t:s0 tclass=capability2 permissive=0')
+_BAD_LABEL = 'op=setxattr invalid_context="system_u:object_r:invalid_bootcinstall_testlabel_t:s0"'
+BOOTC_PROBE = [_PROBE + "audit[19686]: AVC " + _MAC_ADMIN,
+               _PROBE + "audit: SELINUX_ERR " + _BAD_LABEL,
+               _PROBE + "kernel: audit: type=1400 audit(1798093690.041:5102): " + _MAC_ADMIN,
+               _PROBE + "kernel: audit: type=1401 audit(1798093690.041:5102): " + _BAD_LABEL]
+
 
 @pytest.mark.parametrize("line,allowed", [
+    *((line, True) for line in BOOTC_PROBE),
+    (BOOTC_PROBE[0].replace("{ mac_admin }", "{ mac_override }"), False),
+    (BOOTC_PROBE[0].replace("scontext=system_u:system_r:unconfined_service_t",
+                            "scontext=system_u:system_r:container_t"), False),
+    (BOOTC_PROBE[0].replace('comm="chcon"', 'comm="cp"'), False),
+    (BOOTC_PROBE[1].replace("invalid_bootcinstall_testlabel_t", "k4all_missing_t"), False),
+    (BOOTC_PROBE[1].replace("op=setxattr", "op=security_compute_sid"), False),
     (AVC_ALLOWED, True),
     (AVC_ALLOWED.replace("qemu-kvm", "qemu-img"), True),
     (AVC_HOSTNAMED, True),
@@ -591,6 +610,77 @@ AVC_HOSTNAMED = ('2026-12-09T01:16:37+00:00 kube-bootstrap-x audit[2475]: AVC av
 def test_allow_list(line, allowed):
     rules = node_checks.load_allow(os.path.join(VM, "avc-allow.txt"))
     assert any(r.search(line) for r in rules) is allowed
+
+
+def unknown(line, label="k4all_missing_t"):
+    return line.replace("invalid_bootcinstall_testlabel_t", label)
+
+
+@pytest.mark.parametrize("change,result", [
+    (lambda line: line, "PASS"),
+    (lambda line: line.replace("unconfined_service_t", "container_t"), "WARN"),
+    (lambda line: line.replace("mac_admin", "sys_admin"), "WARN"),
+])
+def test_only_bootc_s_own_probe_is_no_warning(tmp_path, capsys, change, result):
+    d, graph = evidence(tmp_path, hop=True)
+    (d / "avc.txt").write_text(boots(("1", [change(x) for x in BOOTC_PROBE]), ("2", [])))
+    assert run_hop_check(d, graph) == 0
+    out = capsys.readouterr().out
+    [row] = [x for x in out.splitlines() if "avc " in x and "boot -1" in x]
+    assert row.startswith(result + " avc")
+    assert "2 denials" in row and "selinux-label" not in out
+
+
+@pytest.mark.parametrize("fails,result", [(False, "WARN"), (True, "FAIL")])
+@pytest.mark.parametrize("boot", ["-1", "0"])       # before the candidate, and gated
+def test_a_label_the_policy_does_not_know_is_shown(tmp_path, capsys, monkeypatch, fails, result, boot):
+    monkeypatch.setattr(node_checks, "UNKNOWN_LABEL_FAILS", fails)
+    d, graph = evidence(tmp_path, hop=True)
+    rows = [BOOTC_PROBE[1], unknown(BOOTC_PROBE[1]), unknown(BOOTC_PROBE[3]), unknown(BOOTC_PROBE[1], "other_t")]
+    (d / "avc.txt").write_text(boots(("1", rows if boot == "-1" else []), ("2", rows if boot == "0" else [])))
+    assert run_hop_check(d, graph) == int(fails)
+    out = capsys.readouterr().out
+    [row] = [x for x in out.splitlines() if "selinux-label" in x]
+    assert row.startswith(result + " selinux-label ") and "boot %s (" % boot in row
+    assert "3 records" in row
+    assert "system_u:object_r:k4all_missing_t:s0, system_u:object_r:other_t:s0" in row
+    assert "testlabel" not in row and rows[1] in out
+    # they are no denials: a gated boot fails for those only
+    assert not [x for x in out.splitlines() if x.startswith("FAIL avc")]
+
+
+DENIED, LABELS = BOOTC_PROBE[::2], BOOTC_PROBE[1::2]
+
+
+@pytest.mark.parametrize("rows,why", [
+    (BOOTC_PROBE, None),
+    ([DENIED[0], LABELS[1]], None),                 # each of the two is in one copy only
+    ([*DENIED, *map(unknown, LABELS)], "a label that is not on it"),
+    ([*BOOTC_PROBE, unknown(LABELS[0])], "a label that is not on it"),
+    ([*BOOTC_PROBE, unknown(LABELS[0], "").replace("system_u:object_r::s0", "")], "a label that is not on it"),
+    (DENIED, "no record names the label"),
+    # The kernel's own copy is limited in rate, and may lose one record of a pair:
+    # so on 5 of 14 nodes of the lab's hops. The other copy is whole.
+    ([*BOOTC_PROBE[:3], *BOOTC_PROBE[:2]], None),
+    # A second chcon, whose label is lost.
+    ([*BOOTC_PROBE, DENIED[0]], "more denials than records"),
+    ([DENIED[1], LABELS[1], DENIED[1]], "more denials than records"),
+])
+@pytest.mark.parametrize("boot", ["-1", "0"])
+def test_a_denied_label_is_allowed_only_when_the_boot_names_bootc_s_alone(tmp_path, capsys, rows, why, boot):
+    """The denial does not say which label. As without the rule: red on a gated boot."""
+    d, graph = evidence(tmp_path, hop=True)
+    (d / "avc.txt").write_text(boots(("1", rows if boot == "-1" else []), ("2", rows if boot == "0" else [])))
+    assert run_hop_check(d, graph) == int(bool(why) and boot == "0")
+    [row] = [x for x in capsys.readouterr().out.splitlines() if " avc " in x and "boot %s (" % boot in x]
+    assert row.startswith("PASS" if not why else "FAIL" if boot == "0" else "WARN")
+    assert (" 0 allowed" in row) == bool(why) and (why or "") in row
+
+
+def test_a_label_of_another_boot_says_nothing_about_a_denial(tmp_path):
+    d, graph = evidence(tmp_path, hop=True)
+    (d / "avc.txt").write_text(boots(("1", LABELS), ("2", DENIED)))
+    assert run_hop_check(d, graph) == 1
 
 
 def test_avc_check_needs_audit_records(tmp_path, capsys):

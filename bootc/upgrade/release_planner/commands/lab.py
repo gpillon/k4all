@@ -129,6 +129,12 @@ def sync_components(result):
         "NOT TESTED: %s" % check["text"] for check in found if check["result"] == "WARN"]
 
 
+def drains_blocked(result):
+    names = {"drain-blocked": "Drain blocked", "approval-wait": "Waited for an approval"}
+    return ["%s: %s" % (names[check["name"]], check["text"]) for check in result.get("checks") or []
+            if check.get("name") in names]
+
+
 def differences(result, asked):
     """What of the result is not what was asked for."""
     return ["%s %s, not %s" % (key, result.get(key) or "missing", value or "none")
@@ -155,6 +161,7 @@ def decide(jobs, name, result, asked):
             lines.append("No golden disks: %s" % result["golden"]["reason"])
         if "hop_seconds" in result:
             lines.append(hop_time(result))
+            lines += drains_blocked(result)
         if "sync_seconds" in result:
             lines.append(sync_time(result))
             if result["sync_seconds"] is not None:
@@ -162,6 +169,7 @@ def decide(jobs, name, result, asked):
         if result.get("hop"):
             # A sync that began on an older release: the hop before it.
             lines.append("First " + hop_time(result["hop"]))
+            lines += drains_blocked(result["hop"])
         lines += workloads(result)
         if result.get("fault") not in (None, "none"):
             lines.append("Broken on purpose: fault %s. It must turn red: %s"

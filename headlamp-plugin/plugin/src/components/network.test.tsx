@@ -22,6 +22,7 @@ import {
   nodeNetworkState,
   releaseManifestV270,
 } from '../model/fixtures';
+import { ciliumRestartCommand } from '../model/networkCilium';
 import { buildNetworkPatch, newNetworkObject } from '../model/networkConfirm';
 import {
   CILIUM_DEVICE_LINE,
@@ -642,7 +643,7 @@ describe('a bridge that waits for a Cilium k4all does not manage', () => {
     expect(notice.getByText('Bridge br-work waits for Cilium on node-1 and node-2')).toBeTruthy();
     expect(notice.getByText(/k4all does not manage Cilium on this cluster/)).toBeTruthy();
     expect(notice.getByText(/^Add br-work to Cilium's devices/)).toBeTruthy();
-    expect(notice.getByText(/rollout restart deploy\/cilium-operator/)).toBeTruthy();
+    expect(notice.getByText(ciliumRestartCommand('kube-system'))).toBeTruthy();
     expect(notice.getByText(`k4all-operator: ${WAITS}`)).toBeTruthy();
     fireEvent.click(notice.getByRole('button', { name: "I added it to Cilium's devices" }));
     const dialog = within(

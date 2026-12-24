@@ -63,7 +63,9 @@ grab_cluster events.txt get events -A --sort-by=.lastTimestamp
 
 # The AVC denials of each boot in the journal, with the number of audit and
 # kernel records of that boot (0 would mean the check sees nothing). k4all
-# nodes run no auditd: journald keeps the audit records (no ausearch).
+# nodes run no auditd: journald keeps the audit records (no ausearch). A label
+# that the policy does not know has a second record, invalid_context: the denial
+# itself (mac_admin) does not name the label.
 grab boots.txt journalctl --list-boots --no-pager
 : >"$OUT/avc.txt"
 rm -f "$OUT/avc.txt.err"
@@ -73,7 +75,7 @@ for boot in $(awk '$2 ~ /^[0-9a-f]{32}$/ { print $2 }' "$OUT/boots.txt"); do
     vm sudo journalctl -b "$boot" -q --no-pager -o short-iso _TRANSPORT=audit _TRANSPORT=kernel \
         >"$OUT/.records" 2>/dev/null || echo "boot $index $boot: exit $?" >>"$OUT/avc.txt.err"
     echo "## boot $index $boot audit-lines=$(wc -l <"$OUT/.records")" >>"$OUT/avc.txt"
-    grep -E 'avc: +denied' "$OUT/.records" >>"$OUT/avc.txt" || true
+    grep -E 'avc: +denied|invalid_context=' "$OUT/.records" >>"$OUT/avc.txt" || true
 done
 rm -f "$OUT/.records"
 

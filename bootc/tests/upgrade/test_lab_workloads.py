@@ -568,6 +568,17 @@ def test_a_hop_with_ceph_and_a_guest(world):
     assert alive(world) == []
 
 
+def test_a_blocked_drain_is_one_line_of_a_hop_with_ceph_and_a_guest(world):
+    (world / "sequential").touch()
+    proc = ceph_hop(world)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    got = result(world)
+    [row] = [c for c in got["checks"] if c["name"] == "drain-blocked"]
+    assert row["result"] == "PASS" and "DrainBlocked: b: EvictionRefused x/two" in row["text"]
+    assert {"ceph-hop": "PASS", "kubevirt": "PASS", "guest": "PASS", "memory": "PASS"}.items() \
+        <= cluster_checks(got).items()
+
+
 @pytest.mark.parametrize("fault,red,want", [
     ("ceph-unhealthy", "ceph", "HEALTH_WARN: OSD_DOWN"),
     ("lost-vmi", "guest", "the guest is lost"),

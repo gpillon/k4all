@@ -129,6 +129,26 @@ def test_each_hop_is_compared_with_its_own_start(tmp_path):
         assert ("start v2.7.2, not v2.7.5" in proc.stdout) is swapped
 
 
+def test_each_hop_of_a_run_has_its_own_blocked_drains_next_to_the_workloads(tmp_path):
+    names, args = {"hop-from-v2.7.5": "v2.7.5", "hop-from-v2.7.2": "v2.7.2"}, []
+    (tmp_path / "jobs.json").write_text(json.dumps({"jobs": [job(name=name) for name in names]}))
+    for name, start in names.items():
+        checks = [{"node": "cluster", "name": check, "result": "PASS", "text": "%s of %s" % (check, start)}
+                  for check in ("drain-blocked", "ceph-hop", "memory")]
+        (tmp_path / name).write_text(json.dumps(dict(
+            PASSED, scenario="hop", size="lab-3node", workloads="ceph-vm", start=start, hop_seconds=60,
+            checks=checks)))
+        args += ["--job", name, "--start", start, "--result", tmp_path / name]
+    proc = run("lab", "--jobs", tmp_path / "jobs.json", *args, "--scenario", "hop", "--version", "v2.7.6",
+               "--size", "lab-3node", "--workloads", "ceph-vm", "--fault", "none")
+    assert proc.returncode == 0, proc.stdout
+    sections = proc.stdout.split("## Lab test ")[1:]
+    assert [section.split(":")[0] for section in sections] == list(names)
+    for section, start in zip(sections, names.values()):
+        for line in ("Drain blocked: drain-blocked", "ceph-hop: PASS ceph-hop", "memory: PASS memory"):
+            assert section.count(line) == 1 and "- %s of %s\n" % (line, start) in section
+
+
 def test_a_failed_test_names_its_failures(tmp_path):
     proc, output = report(tmp_path, [job(conclusion="failure")], FAILED)
     assert proc.returncode == 1
@@ -171,6 +191,21 @@ def test_the_report_knows_what_every_fault_must_turn_red():
     [table] = [node.value for node in ast.parse(source).body if isinstance(node, ast.Assign)
                and node.targets[0].id == "MUST_BE_RED"]
     assert set(ast.literal_eval(table)) == set(faults) - {"none"}
+
+
+def test_a_hop_says_when_a_drain_was_blocked(tmp_path):
+    checks = [{"node": "cluster", "name": "drain-blocked", "result": level, "text": text}
+              for level, text in (("PASS", "12 s (+/- 10 s, limit 900 s) DrainBlocked: b: x"),
+                                  ("WARN", "30 s, still so at the end of the hop, DrainBlocked: w: y"))]
+    result = dict(PASSED, scenario="hop", version="v2.7.7", start="v2.7.6", path=["v2.7.7"], nodes=3,
+                  size="lab-3node", download_seconds=1, install_seconds=1, hop_seconds=1500,
+                  checks=checks + [{"node": "cluster", "name": "approval-wait", "result": "PASS", "text": "9 s"},
+                                   {"node": "cluster", "name": "pdb", "result": "PASS", "text": "fine"}])
+    proc, _ = report(tmp_path, [job(name="hop")], result, name="hop", version="v2.7.7", start="v2.7.6")
+    for check in checks:
+        assert "- Drain blocked: %s\n" % check["text"] in proc.stdout
+    assert "- Waited for an approval: 9 s\n" in proc.stdout
+    assert "fine" not in proc.stdout
 
 
 # GitHub's docs disagree on the conclusion of a job nobody took in 24 hours.
