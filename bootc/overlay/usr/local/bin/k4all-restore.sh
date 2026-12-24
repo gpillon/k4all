@@ -27,7 +27,7 @@ NC='\033[0m'
 
 log()  { echo -e "${GREEN}[k4all-restore]${NC} $1"; }
 warn() { echo -e "${YELLOW}[k4all-restore WARN]${NC} $1"; }
-err()  { echo -e "${RED}[k4all-restore ERROR]${NC} $1" >&2; }
+err()  { LAST_ERROR="$1"; echo -e "${RED}[k4all-restore ERROR]${NC} $1" >&2; }
 
 # ========================================================================
 # Helpers
@@ -448,6 +448,43 @@ if [ -f "$RESTORE_DONE" ]; then
     exit 0
 fi
 
+# shellcheck source=SCRIPTDIR/k4all-utils
+source /usr/local/bin/k4all-utils
+
+ARCHIVE=""
+WORK_DIR=""
+LAST_ERROR=""        # the last err()
+RESTORE_STARTED=""   # set before the first write to the node
+REPORTED=""          # set when the login prompt already says why
+
+# The end of the script. fck8s-k8s-setup-ph3 and fck8s-auto-join require this
+# unit, so a restore that fails stops the first boot: say so at the login
+# prompt, with what to do. The unit runs again at every boot until it succeeds.
+finish() {
+    local rc="$1" failed="$2" todo
+    [ -z "$WORK_DIR" ] || rm -rf "$WORK_DIR"
+    if [ "$rc" -eq 0 ]; then
+        clear_first_boot_error
+        return 0
+    fi
+    if [ -f /opt/k4all/k8s-setup-init.done ] || [ -f /opt/k4all/auto-join.done ]; then
+        # Moving the archive away is not enough: find_backup_archive then
+        # takes one of the node's own backups.
+        todo="This node was set up without this backup, and every boot tries the restore again. To keep the node as it is: touch $RESTORE_DONE"
+    elif [ -n "$REPORTED" ]; then
+        return 0
+    elif [ -n "$RESTORE_STARTED" ]; then
+        todo="A part of the backup is already on this node: do not delete the backup to go on without it. Fix the cause and reboot (every boot tries the restore again), or install the node again."
+    else
+        todo="Nothing was restored. Fix the cause and reboot (every boot tries the restore again). For a new install without the backup, delete it from $RESTORE_DIR and reboot."
+    fi
+    echo "[k4all-restore] $todo" >&2
+    report_first_boot_error "The restore of the backup ${ARCHIVE##*/} failed: ${LAST_ERROR:-this command failed: $failed}
+$todo
+The log: journalctl -u fck8s-restore"
+}
+trap 'finish "$?" "$BASH_COMMAND"' EXIT
+
 ARCHIVE="$(find_backup_archive || true)"
 
 if [ -z "$ARCHIVE" ]; then
@@ -460,7 +497,6 @@ fi
 log "Found backup archive: $ARCHIVE"
 
 WORK_DIR="$(mktemp -d /tmp/k4all-restore.XXXXXX)"
-trap 'rm -rf "$WORK_DIR"' EXIT
 
 tar -xzf "$ARCHIVE" -C "$WORK_DIR"
 
@@ -473,14 +509,14 @@ fi
 # A cluster on keepalived cannot come back on a k4all without it. The HA type
 # of the saved node config says so, and not network/keepalived.conf: a node
 # moved to kube-vip keeps that file, and older backups have it. Nothing is
-# restored, and fck8s-k8s-setup-ph3 requires this unit: the first boot stops
-# here instead of making a new cluster.
-# shellcheck source=SCRIPTDIR/k4all-utils
-source /usr/local/bin/k4all-utils
+# restored, and the first boot stops here instead of making a new cluster.
 BACKUP_CONFIG="$WORK_DIR/config/k4all-config.yaml"
 [ -f "$BACKUP_CONFIG" ] || BACKUP_CONFIG="$WORK_DIR/config/k4all-config.json"   # k4all 1.x
-if ! refuse_keepalived "the node config in the backup $(basename "$ARCHIVE")" "$BACKUP_CONFIG"; then
-    err "Nothing was restored. Restore this backup with the k4all v2.7.8 ISO, move the API address to kube-vip there, and make a new backup. For a new install without it, delete $ARCHIVE and reboot."
+if ! refuse_keepalived "the node config in the backup $(basename "$ARCHIVE")" \
+    "Nothing was restored. Restore this backup with the k4all v2.7.8 ISO, move the API address to kube-vip there, and make a new backup. For a new install without it, delete $ARCHIVE and reboot." \
+    "$BACKUP_CONFIG"; then
+    REPORTED=1
+    LAST_ERROR="its ha.type is keepalived"
     exit 1
 fi
 
@@ -489,6 +525,8 @@ BACKUP_HOSTNAME="$(jq -r '.hostname' "$WORK_DIR/metadata/backup-info.json")"
 BACKUP_VERSION="$(jq -r '.k4all_version' "$WORK_DIR/metadata/backup-info.json")"
 
 log "Restoring backup from: ${BACKUP_HOSTNAME} (${BACKUP_NODE_TYPE} node, K4All ${BACKUP_VERSION})"
+
+RESTORE_STARTED=1
 
 # --- Restore configuration files ---
 log "Restoring K4All configuration files..."

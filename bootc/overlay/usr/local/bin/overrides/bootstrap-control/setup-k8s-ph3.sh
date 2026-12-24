@@ -24,7 +24,9 @@ fi
 source /usr/local/bin/k4all-utils
 # keepalived would leave the API address without a holder: stop here, and
 # kubeadm init (fck8s-k8s-setup-init requires this unit) does not run.
-refuse_keepalived "/etc/k4all-config.yaml"
+refuse_keepalived "/etc/k4all-config.yaml" \
+  "Set spec.cluster.ha.type in /etc/k4all-config.yaml to kubevip or none and reboot, or install this node again."
+clear_first_boot_error
 
 # The node's address goes into the certificates and the HA settings below
 # (control-plane-utils reads it when sourced): a boot without network waits
