@@ -8,6 +8,8 @@
                    [--graph-url URL] [--digest D] [--allow FILE]
                    [--known-units FILE] [--boot-before BOOT_ID]
                    [--nodes N]
+                   [--cluster-patch P --patch-manifest FILE]
+    node-checks.py sync-state P < state.json
 
 settled: exit 0 once the cluster in DIR (releasemanifest.json, pods.json)
 has settled: every component in a final state, every pod Running and ready,
@@ -25,12 +27,26 @@ exit 1 when one fails. --start S: the node hopped from S (the hop job).
 URL: the node's graphUrl must be it.
 --nodes N: the cluster has N nodes, no fewer and no more.
 --boot-before: the boot the node ran before its first hop, or, without --start,
-at the end of its install. Since then it must have booted once per hop of its
-history from S to V, no more: one more is a crash, or a reboot nobody asked for. Only the AVC denials of the
-candidate's first boot and the later ones fail the check; the others are printed.
+at the end of its install or before its sync. Since then it must have booted
+once per hop of its history from S to V, no more: one more is a crash, or a
+reboot nobody asked for. Only the AVC denials of V's first boot and the later
+ones fail the check; the others are printed.
+--cluster-patch P: the cluster synced the cluster patch P (the sync job,
+k4all#300). V is then its image release, which the node still runs: the
+node did not reboot (boot-before-sync.txt and boot-after-sync.txt in DIR are
+the same boot) and is not cordoned, the cluster's ReleaseManifest has P as
+its imageTag and the versions of --patch-manifest, the manifest of P, and
+k4all-upgrade says the sync of P is done.
 --allow: the AVC denials accepted; --known-units: the failed units only
 reported (WARN), each with its reason in the file. A line "before vX.Y.Z:
 REGEX" of either file applies only when --version is older than vX.Y.Z.
+
+sync-state: the state of the sync of the cluster patch P in k4all-upgrade's
+state.json (stdin), in one line: SYNCED, HOLD: why, WAITING: why, NOSYNC
+when the file knows no sync of P, or its phase.
+
+The sync is ticket M3 of k4all#300: `plan` and `status --json` as the tool
+prints them after a sync, and `clusterSync` and the history of state.json.
 """
 
 import argparse
@@ -179,7 +195,49 @@ def cmd_settled(args):
 # ---------------------------------------------------------------------------
 # check
 # ---------------------------------------------------------------------------
-def check_status(rep, d, version, start):
+def sync_state(state, patch):
+    """The state of the sync of the cluster patch ``patch`` in ``state``
+    (k4all-upgrade's state.json), in one line."""
+    # state.json has "clusterSync": {"release", "imageRelease", "from",
+    # "mode", "phase" (PREFLIGHT, SYNC or DONE), "applied", "waiting",
+    # "hold", "at"}, next to syncPending (k4all#300, the state of a sync).
+    sync = (state or {}).get("clusterSync") or {}
+    if not same_version(sync.get("release"), patch):
+        return "NOSYNC"
+    if sync.get("hold"):
+        hold = sync["hold"]
+        return "HOLD: %s" % ((hold.get("reason") if isinstance(hold, dict) else None) or hold)
+    if sync.get("phase") == "DONE":
+        return "SYNCED"
+    if sync.get("waiting"):
+        return "WAITING: %s" % sync["waiting"]
+    return "phase=%s applied=%s" % (sync.get("phase"), sync.get("applied"))
+
+
+def cmd_sync_state(args):
+    try:
+        state = json.loads(sys.stdin.read())
+    except ValueError:
+        print("UNREADABLE")
+        return 0
+    print(sync_state(state if isinstance(state, dict) else {}, args.patch))
+    return 0
+
+
+def plan_is_done(plan, patch=""):
+    """True when `k4all-upgrade plan` has nothing left to do. After the sync
+    of the cluster patch ``patch`` the sync node says so in one line:
+    "v2.8.0 is already the latest reachable release; the cluster runs
+    v2.8.1"."""
+    lines = [line for line in plan.splitlines()
+             if "is already the latest reachable release" in line]
+    if not lines:
+        return False
+    return not patch or any(line.rstrip().endswith("; the cluster runs %s" % patch)
+                            for line in lines)
+
+
+def check_status(rep, d, version, start, patch=""):
     status = read_json(os.path.join(d, "status.json"))
     if status is None:
         rep.fail("upgrade-status", "no k4all-upgrade status --json")
@@ -224,7 +282,7 @@ def check_status(rep, d, version, start):
         rep.detail(["readiness: %s" % json.dumps(readiness, sort_keys=True)])
 
     plan = read(os.path.join(d, "plan.txt"), "")
-    if "is already the latest reachable release" in plan:
+    if plan_is_done(plan, patch):
         rep.ok("up-to-date", plan.strip().splitlines()[0])
     else:
         rep.fail("up-to-date", "k4all-upgrade plan: %s" % (plan.strip() or "no output"))
@@ -351,8 +409,10 @@ def check_components(rep, d, version):
         rep.ok("conditions", "none of %s is True" % ", ".join(BAD_CONDITIONS))
 
 
-def check_manifest(rep, d, version):
-    """The cluster's ReleaseManifest is the image's (the booted release's)."""
+def check_manifest(rep, d, version, patch="", patch_manifest=""):
+    """The cluster's ReleaseManifest is the image's (the booted release's).
+    After the sync of the cluster patch ``patch`` it is ``patch_manifest``,
+    the manifest of the cluster patch; the image's stays ``version``'s."""
     rm = read_json(os.path.join(d, "releasemanifest.json")) or {}
     text = read(os.path.join(d, "image-release.yaml"))
     if not text:
@@ -363,11 +423,24 @@ def check_manifest(rep, d, version):
     spec = rm.get("spec") or {}
     bad = []
     tag = (spec.get("osImage") or {}).get("imageTag")
-    if not same_version(tag, version):
+    if not same_version(tag, patch or version):
         bad.append("spec.osImage.imageTag %s" % tag)
     if not same_version((image_spec.get("osImage") or {}).get("imageTag"), version):
         bad.append("the image's own imageTag is %s"
                    % (image_spec.get("osImage") or {}).get("imageTag"))
+    source = "image"
+    if patch:
+        # From the sync on the cluster follows the cluster patch's manifest.
+        source = "cluster patch"
+        text = read(patch_manifest) if patch_manifest else None
+        if not text:
+            rep.fail("manifest", "no manifest of the cluster patch %s (%s)"
+                     % (patch, patch_manifest or "no --patch-manifest"))
+            return
+        image_spec = (yaml.safe_load(text) or {}).get("spec") or {}
+        if not same_version((image_spec.get("osImage") or {}).get("imageTag"), patch):
+            bad.append("the cluster patch's manifest is stamped %s"
+                       % (image_spec.get("osImage") or {}).get("imageTag"))
     comps = spec.get("components") or {}
     image_comps = image_spec.get("components") or {}
     for name in sorted(image_comps):
@@ -376,11 +449,11 @@ def check_manifest(rep, d, version):
         if name not in comps:
             bad.append("%s: not in the cluster's manifest" % name)
         elif want != have:
-            bad.append("%s: %s, the image says %s" % (name, have, want))
+            bad.append("%s: %s, the %s says %s" % (name, have, source, want))
     for name in sorted(set(comps) - set(image_comps)):
         mgmt = (comps[name] or {}).get("management")
         if mgmt not in ("Removed", "Unmanaged"):
-            bad.append("%s: not in the image's manifest, management %s" % (name, mgmt))
+            bad.append("%s: not in the %s's manifest, management %s" % (name, source, mgmt))
     operator = read_json(os.path.join(d, "operator-deploy.json")) or {}
     images = [c.get("image", "") for c in ((((operator.get("spec") or {})
               .get("template") or {}).get("spec") or {}).get("containers") or [])]
@@ -391,8 +464,61 @@ def check_manifest(rep, d, version):
         rep.fail("manifest", "; ".join(bad))
     else:
         rep.ok("manifest", "the cluster's ReleaseManifest has the versions of "
-               "the image's (%d components, osImage %s, operator %s)"
-               % (len(image_comps), tag, want_op))
+               "the %s's (%d components, osImage %s, operator %s)"
+               % (source, len(image_comps), tag, want_op))
+
+
+def check_sync(rep, d, patch):
+    """The cluster synced the cluster patch ``patch`` and no node paid for
+    it: the same boot, and k4all-upgrade says the sync is done."""
+    before = (read(os.path.join(d, "boot-before-sync.txt"), "") or "").strip()
+    after = (read(os.path.join(d, "boot-after-sync.txt"), "") or "").strip()
+    if not before or not after:
+        rep.fail("no-reboot", "no boot id from before the sync (%s) or after it (%s)"
+                 % (before or "missing", after or "missing"))
+    elif before != after:
+        rep.fail("no-reboot", "the node rebooted: boot %s before the sync, %s after"
+                 % (before, after))
+    else:
+        rep.ok("no-reboot", "the same boot before and after the sync (%s)" % before)
+
+    state = read_json(os.path.join(d, "state.json")) or {}
+    found = sync_state(state, patch)
+    sync = state.get("clusterSync") or {}
+    problems = []
+    if found != "SYNCED":
+        problems.append("clusterSync of %s: %s" % (patch, found))
+    # `applied` turns true when the sync wrote the manifest.
+    elif sync.get("applied") is not True:
+        problems.append("clusterSync is DONE with applied=%s" % sync.get("applied"))
+    # The sync adds a history entry with result "synced".
+    last = (state.get("history") or [{}])[-1]
+    if last.get("result") != "synced":
+        problems.append("last entry of the history: %s" % last)
+    for key in ("hop", "pending"):
+        if state.get(key):
+            problems.append("%s is set: %s" % (key, state[key]))
+    for key in ("current", "target"):
+        # For the tools that read these after a rollback by hand a release
+        # is an image (ADR-0004): they never name a cluster patch.
+        if same_version(state.get(key), patch):
+            problems.append("%s names the cluster patch" % key)
+    if problems:
+        rep.fail("cluster-sync", "; ".join(problems))
+    else:
+        rep.ok("cluster-sync", "the sync of %s is done (%s)"
+               % (patch, json.dumps(sync, sort_keys=True)))
+
+    # `status --json` has "cluster": {"release", "syncNode"}: the release
+    # the cluster runs, which is the cluster patch from the sync on.
+    cluster = (read_json(os.path.join(d, "status.json")) or {}).get("cluster")
+    release = cluster.get("release") if isinstance(cluster, dict) else None
+    if same_version(release, patch):
+        rep.ok("cluster-release", "k4all-upgrade status: the cluster runs %s (sync node %s)"
+               % (release, cluster.get("syncNode")))
+    else:
+        rep.fail("cluster-release", "k4all-upgrade status --json does not say the "
+                 "cluster runs %s: cluster=%s" % (patch, json.dumps(cluster, sort_keys=True)))
 
 
 def check_pods(rep, d):
@@ -687,11 +813,16 @@ def check_image_prune(rep, d, version):
 
 def cmd_check(args):
     d, rep = args.dir, Report()
-    check_status(rep, d, args.version, args.start)
+    if args.cluster_patch and args.start:
+        print("--cluster-patch and --start do not go together")
+        return 2
+    check_status(rep, d, args.version, args.start, args.cluster_patch)
     check_config(rep, d, args.graph_url)
     check_node(rep, d, args.version, args.graph, args.nodes)
     check_components(rep, d, args.version)
-    check_manifest(rep, d, args.version)
+    check_manifest(rep, d, args.version, args.cluster_patch, args.patch_manifest)
+    if args.cluster_patch:
+        check_sync(rep, d, args.cluster_patch)
     check_pods(rep, d)
     gate_from = check_boots(rep, d, args.start, args.version, args.boot_before or "") \
         if args.start or args.boot_before is not None else ""
@@ -723,9 +854,15 @@ def main(argv=None):
     p.add_argument("--known-units", default="")
     p.add_argument("--boot-before")
     p.add_argument("--nodes", type=int, default=0)
+    p.add_argument("--cluster-patch", default="")
+    p.add_argument("--patch-manifest", default="")
+    p = sub.add_parser("sync-state")
+    p.add_argument("patch")
     args = parser.parse_args(argv)
     if args.command == "units":
         return cmd_units(args)
+    if args.command == "sync-state":
+        return cmd_sync_state(args)
     return cmd_settled(args) if args.command == "settled" else cmd_check(args)
 
 

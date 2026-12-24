@@ -25,6 +25,10 @@ fi
 # If kubelet/admin configs exist, assume already joined
 if [ -f "/etc/kubernetes/kubelet.conf" ] || [ -f "/etc/kubernetes/admin.conf" ]; then
   log "Kubernetes config present; assuming already joined."
+  # Joined by hand after a failure: the join's endpoint check took the error
+  # away, and the console's message goes too. After a join that stopped
+  # halfway the error is still there, and stays.
+  [ -e "$FIRST_BOOT_ERROR_FILE" ] || clear_first_boot_error
   touch "$DONE_FILE"
   exit 0
 fi
@@ -75,10 +79,16 @@ log "Attempting to join cluster..."
 # Retry join a few times in case the control plane isn't ready yet
 if retry_command "/var/opt/k4all/bin/join_cluster.sh '$AUTOJOIN'" 5 15; then
   log "Join successful."
+  clear_first_boot_error
   touch "$DONE_FILE"
   exit 0
 else
   log "Join failed."
+  # The endpoint's check in join_cluster.sh reports its own error, and
+  # removes it when the endpoint is good.
+  [ -e "$FIRST_BOOT_ERROR_FILE" ] || report_first_boot_error "This node could not join the cluster (the step fck8s-auto-join).
+It is tried again by itself, and at every boot. If the join command has expired, make a new one with generate_join.sh on a control plane, and run here: /var/opt/k4all/bin/join_cluster.sh '<the new one>'
+The log: journalctl -u fck8s-auto-join"
   exit 1
 fi
 

@@ -133,6 +133,268 @@ reaches nodes only through the next release from main.
 5. Publish that release. It becomes Latest, and its `upgrade-graph.json` is
    the first one that gives nodes v2.6.9.
 
+### Cutting a cluster patch
+
+A cluster patch has no OS image and no ISO. `releases.yaml` decides what a
+build does: a version listed in `clusterPatches` is a cluster patch, and its
+build makes no image. The shape of the tag decides nothing. A version in both
+lists stops the build.
+
+The release of a cluster patch has three assets:
+
+- `k4all-release.yaml`, the release manifest of the tag, stamped with the
+  version. The upgrade graph pins it by its sha256;
+- `upgrade-graph.json`, with the new entry of `clusterPatches`;
+- `k4all-bridge.sh`, as in every release.
+
+The steps, with v2.8.1 on the image release v2.8.0 as the example:
+
+1. On main, in one pull request: add the entry to `clusterPatches` in
+   `releases.yaml` (`version: v2.8.1`, `imageRelease: v2.8.0`, `notes`), and
+   add `docs/release-notes/v2.8.1.md`. The release manifest of main at the
+   tag is what ships, all of it.
+2. Tag `v2.8.1` on main and push the tag.
+3. The build (`.github/workflows/build.yaml`, section 5) checks the cut
+   first, and each check stops it with a message:
+   - the tag is on main;
+   - the version is not in `releases` too, and its entry is not blocked;
+   - the image release is in `releases`, is not blocked, and is a published
+     GitHub release;
+   - no change of the release manifest whose fragment says `class: node` or
+     `class: minor` waits on main. The release planner answers this
+     (`release-planner.py classify --track cluster`). When one waits, the
+     next release must be a node patch or the minor. When the planner is
+     red or a fact is missing, repair that and re-run the job;
+   - every older cluster patch of the graph before (the Latest release's)
+     is still in the new graph, with the same `imageRelease`, `manifest` and
+     `manifestSha256`.
+4. The VM test `vm-sync / sync from v2.8.0` installs v2.8.0 from its ISO,
+   gives the node the new graph and syncs. It passes when the node did not
+   reboot, the cluster's ReleaseManifest says `v2.8.1`, the components are at
+   the versions of the new manifest, and `k4all-upgrade status` says the
+   cluster runs v2.8.1.
+5. The job `release-cluster-patch` then publishes, in this order: a draft
+   with the three assets; the release, published but not Latest; and, as its
+   last step, "Make it Latest", when the tag is the highest release. Until
+   that last step no node reads the new graph: nodes read the graph of the
+   Latest release.
+
+Only the run that the push of the tag starts publishes the release. A
+dispatch of the workflow with the version of a cluster patch stops in the
+first step of `release-cluster-patch`, before anything is created, and the
+step that publishes asks GitHub for the tag (`--tag` with `--verify-tag`).
+
+A published `k4all-release.yaml` is never uploaded again, by the job or by
+hand: its sha256 is in the graph, and in the graph of every later release. A
+rerun of the job for a published release changes no asset. It only runs
+"Make it Latest" again, when that step is what failed.
+
+`release-cluster-patch` publishes the graph that `cluster-patch` built and
+that the VM test synced. "Re-run failed jobs" keeps that graph, for as long
+as the run has its artifact (14 days). So the job first checks that the
+graph is still the one to publish: the graph of the Latest release is the
+one it was built on, and each digest and each manifest sha256 still matches.
+When another release went out in between, the job stops and says so. Then
+choose "Re-run all jobs": the graph is built again and the VM test syncs it.
+
+### Blocking a cluster patch
+
+Set `blocked: true` on its entry in `releases.yaml`, on main. Never delete
+the entry: the next release's build fails when a cluster patch of the graph
+before is gone or changed.
+
+The block reaches the nodes with the graph of the next Latest release, so it
+is as fast as that release. A cluster that has not synced the blocked cluster
+patch never will; it takes the next one that is not blocked. A cluster that
+already runs it stays on it. The fix ships as the next cluster patch, which
+needs no image and no ISO.
+
+The stop that needs no release: make the release before the bad one Latest
+again (`gh release edit <the release before> --latest`). Its graph does not
+list the bad cluster patch.
+
+### Rehearsing a release
+
+A rehearsal runs a release's build without a release that clusters read.
+The convention:
+
+- The rehearsal build of a release with an image, `vX.Y.Z`, is a dispatch
+  on the branch `test/vX.Y.Z`:
+  `gh workflow run build.yaml --ref test/vX.Y.Z -f version=vX.Y.Z -f build_iso=true`.
+  It pushes the image `vX.Y.Z`, keeps the ISOs as artifacts of the run for 3
+  days, and publishes no GitHub release.
+- The rehearsal of a cluster patch is a prerelease tag, `vX.Y.Z-rc.N`, on a
+  `test/` branch. Its entry of `clusterPatches` lives only on that branch,
+  never on main. A prerelease is a version with the suffix `-alpha`, `-beta`
+  or `-rc`: the build has one rule for it. A tag with any other suffix
+  (`v2.8.1-hotfix`) is not a rehearsal, and its build stops when the tag is
+  not on main.
+
+To rehearse the cluster patch v2.8.1 on v2.8.0, before v2.8.0 is tagged:
+
+1. Make `test/v2.8.0`: the commit of the newest candidate, `v2.8.0-rc.N`,
+   plus the v2.8.0 entry of `releases.yaml`. The node of the VM test runs
+   the upgrade tool of that commit, so the candidate must have a tool that
+   syncs a cluster patch asked for by name (`k4all-upgrade run --to`). Run
+   the rehearsal build on it and wait for a green run: the ISO of a red run
+   is not installed.
+
+   ```bash
+   gh workflow run build.yaml --ref test/v2.8.0 -f version=v2.8.0 -f build_iso=true
+   ```
+
+2. Branch `test/v2.8.1` from `test/v2.8.0`. On it, move one component in
+   `bootc/overlay/usr/local/share/k4all-release.yaml`, and add the entry
+   `version: v2.8.1-rc.1`, `imageRelease: v2.8.0`, `notes` to
+   `clusterPatches` in `releases.yaml`. Push the branch. A release notes
+   file is not needed: the build says that there is none and goes on.
+3. Run the build once without a release. `cluster-patch` and `vm-sync` run,
+   `release-cluster-patch` is skipped, and nothing is published:
+
+   ```bash
+   gh workflow run build.yaml --ref test/v2.8.1 -f version=v2.8.1-rc.1
+   ```
+
+4. When that run is green, tag the branch and push the tag:
+
+   ```bash
+   git tag v2.8.1-rc.1 origin/test/v2.8.1 && git push origin v2.8.1-rc.1
+   ```
+
+5. The build takes the path of a cluster patch, with four differences. The
+   image release needs no GitHub release. Its ISO is the newest one that a
+   dispatch on `test/v2.8.0` kept and that ended green: when there is none,
+   or it is older than 3 days, the build says which dispatch to run again.
+   The VM test stops when that ISO is not the ISO of v2.8.0 (a dispatch with
+   another `version`). The check of the changes that wait on main does not
+   run, because the manifest is the branch's. And the VM test asks the tool
+   for the cluster patch by name (`--to v2.8.1-rc.1`): no cluster takes a
+   prerelease cluster patch by itself. For a final cluster patch the VM
+   test names nothing, as a real cluster.
+6. The release is a prerelease, and never Latest. No cluster reads its
+   graph by itself. A test cluster can, when its nodes run the image release
+   that the entry names (here the image `v2.8.0` of the rehearsal build):
+   set the tag's URL,
+   `https://github.com/gpillon/k4all/releases/download/v2.8.1-rc.1/upgrade-graph.json`,
+   in both places, `graphUrl` in `/etc/k4all-upgrade.yaml` on the nodes and
+   `spec.graphUrl` of the ClusterUpgrade, and run
+   `k4all-upgrade run --to v2.8.1-rc.1` on the sync node. A cluster on a
+   candidate (`v2.8.0-rc.N`) is not served by this graph: it does not list
+   that release.
+
+A second rehearsal, `v2.8.1-rc.2`, replaces the entry of the first one, or
+gives it `blocked: true`. The graph before is the Latest release's, which
+never lists a rehearsal, so the build has no manifest for `v2.8.1-rc.1`.
+
+A rehearsal leaves on GitHub: the tag, the prerelease with its three assets,
+the branch, and its runs (the dispatch and the tag's), each with its artifact
+`cluster-patch` (kept 14 days). It pushes no image. Remove it before the real release is tagged: a leftover rc
+tag that is newer than the latest final release makes the release automation
+wait for ever.
+
+```bash
+gh release delete v2.8.1-rc.1 --cleanup-tag --yes
+git push origin --delete test/v2.8.1
+
+# The runs of the rehearsal: each keeps its artifact and its logs.
+gh run list --workflow build.yaml --limit 200 --json databaseId,headBranch,event \
+  > /dev/shm/runs.json
+gh run delete <id>      # each run that the check below names
+```
+
+A run that failed before it made a release leaves no release, so `gh release
+delete` fails and the tag stays. Delete the tag by itself:
+
+```bash
+git push origin --delete v2.8.1-rc.1
+```
+
+Then check. Nothing is left when this ends with 0. It names each tag,
+release, branch and run that is still there:
+
+```bash
+gh release list --limit 1000 --json tagName,isDraft,isPrerelease > /dev/shm/releases.json
+git ls-remote origin \
+  | python3 bootc/upgrade/release-path.py leftovers v2.8.1-rc \
+      --github-releases /dev/shm/releases.json \
+      --runs /dev/shm/runs.json --branch test/v2.8.1
+```
+
+The rehearsal build of the image release is another rehearsal, with its own
+leftovers: the branch `test/v2.8.0`, its runs, and the image tags `v2.8.0`,
+`v2.8.0-amd64` and `v2.8.0-arm64`, which the real build of v2.8.0 writes
+over.
+
+### When the upload of a release stalls
+
+The step that uploads the assets of a release can stall: for v2.7.8 it
+uploaded 11 of 18 assets in two minutes and then hung. The steps that write
+to a GitHub release have a timeout, so the job fails instead of waiting for
+hours: 30 minutes, and 60 for the second upload of the ISOs to a published
+release.
+
+What to do depends on what was created:
+
+- **A final release, and every cluster patch.** Nothing was published: the
+  release is a draft until every asset is there. Re-run the failed jobs of
+  the run. The re-run first deletes from the draft the assets that did not
+  finish uploading (GitHub keeps them in the state `starter`, and refuses a
+  new upload with the same name), then uploads everything again.
+  `bootc/upgrade/clear-stale-assets.sh <version>` is that first step, and it
+  can be run by hand. It never touches a published release.
+- **A prerelease with an image** (`vX.Y.Z-rc.N` on the image path). The
+  release action publishes a prerelease as soon as it creates it, so the
+  prerelease is there with the assets that finished. A re-run finds a
+  published release: it builds no graph and no bridge, clears nothing, and
+  only uploads the ISOs again, with an hour for that step. An asset left in
+  the state `starter` still holds its name. The clean way out is to delete
+  the prerelease and keep its tag, then re-run the failed jobs: the job
+  then builds and uploads everything.
+
+  ```bash
+  gh release delete vX.Y.Z-rc.N --yes      # no --cleanup-tag: the tag stays
+  ```
+
+  No cluster reads a prerelease by default: it is never Latest.
+
+### Before the v2.8.0 tag
+
+v2.8.0 is the first release that this build cuts with two paths, and no run
+has used the workflow before the merge. Run these first, the cheapest first:
+
+1. On the release commit, on your machine, one minute:
+
+   ```bash
+   python3 bootc/upgrade/release-path.py decide v2.8.0
+   VERSION=v2.8.0 bootc/upgrade/release-graph.sh /dev/shm/g.json
+   ```
+
+   The first must print `path=image`. The second must end with "each of the
+   0 cluster patches of the graph before is there". This is the check that
+   `release-pins` runs on the tag.
+2. The build that the merge to main starts by itself. It is the first proof
+   that GitHub accepts the workflow. In the `version` job, the step "Which
+   path this build takes" prints `path=image`. `build-image` (twice) and
+   `push-manifest` are green. `cluster-patch`, `vm-sync`,
+   `release-cluster-patch`, `build-iso` and `release` are skipped. A second
+   merge cancels this run: let one run finish.
+3. The rehearsal build of v2.8.0, with `test/v2.8.0` on the merged main:
+   `gh workflow run build.yaml --ref test/v2.8.0 -f version=v2.8.0 -f build_iso=true`.
+   `fresh` and the hops are green, and `vm-summary` is written. It does not
+   run the steps that only a tag runs.
+4. The rehearsal of a cluster patch, as above (`v2.8.1-rc.1` on
+   `test/v2.8.1`): first the dispatch, which publishes nothing, then the
+   tag. It runs `release-graph.sh`, `bridge-script.sh` and
+   `clear-stale-assets.sh` on a runner for the first time. Look at "Build
+   upgrade graph and bridge script" in `cluster-patch`, at "Clear what a
+   stalled upload left in the draft" (it says the release has no draft), and
+   at the prerelease: three assets, not Latest. Then remove the rehearsal
+   and run `leftovers`.
+5. Two steps stay unproven until the real tag, because only a tag of the
+   image path runs them: the check of the graph in `release-pins`, and the
+   graph step of `release`. Steps 1 and 4 prove their scripts. At the real
+   tag, look at `release-pins` in the first two minutes.
+
 ## Automatic or on command
 
 The policy is `/etc/k4all-upgrade.yaml`. When that file is missing,
@@ -351,7 +613,11 @@ that was the pass. It keeps:
 - the images of the static pods, and the images a release ships in
   `/usr/local/share/k4all-images`: those of the booted OS deployment and of the
   one a rollback boots;
-- the images CRI-O pins, and `localhost/` images.
+- the images CRI-O pins, and `localhost/` images;
+- every `docker.io/library/busybox` image. The k4all-operator starts short-lived
+  pods with it on a node (the firewall after a boot, a move of the API address, a
+  CNI switch), also when the node reaches no registry. An operator that runs with
+  another `--node-runner-image` needs that image pinned, as below.
 
 **Every removal assumes that the image can be pulled again.** Know these cases:
 
@@ -1075,7 +1341,9 @@ What v2.8.0 does with what is left of keepalived:
   kickstart with `--ha=keepalived` or `cluster.ha.type: keepalived` stops with
   a kickstart error, and a node whose `/etc/k4all-config.yaml` says it stops
   at its first boot, before `kubeadm init`, and says why at the login prompt
-  (the log: `journalctl -u fck8s-k8s-setup-ph3`).
+  (the log: `journalctl -u fck8s-k8s-setup-ph3`). A file that gets it after
+  that step is refused by the one that creates the ClusterConfig
+  (`fck8s-operator-deploy`).
 - **A backup of a cluster with keepalived is not restored.** When the node
   config in the backup says `ha.type: keepalived`, the installer does not
   offer its restore, and the first boot restores nothing, makes no new
@@ -1120,6 +1388,29 @@ boot; on the bootstrap node the one that refreshes the dashboard's routes is
 among them. Do not only move the archive out of `/var/opt/k4all/restore`: the
 next boot would then restore the newest of the node's own backups in
 `/var/opt/k4all/backups`, over the running node.
+
+### The operator is not set up (from v2.8.0)
+
+The last step of the bootstrap node's first boot, `fck8s-operator-deploy`,
+installs the k4all-operator and creates the ClusterConfig and the
+ReleaseManifest from the node's files. When it fails, for example because the
+API server refuses a value of `/etc/k4all-config.yaml`, the node has a cluster
+in which nothing is installed. The reason, in the API server's words, is at
+the login prompt, at SSH logins and in `k4all-upgrade status`. Fix the cause
+and run `systemctl restart fck8s-operator-deploy`; a reboot tries again too.
+
+The steps before it say the same way that they do not go on:
+
+- `kubeadm init` (`fck8s-k8s-setup-init`) failed. It is tried again every 30
+  seconds, at most ten times in ten minutes, and at every boot. A try that stopped halfway leaves
+  files that the next one refuses; the message has the command to start over.
+- No node is Ready and schedulable after 10 minutes
+  (`fck8s-node-ready-and-schedulable`). The step waits on, and the first boot
+  goes on by itself.
+- A worker's automatic join failed (`fck8s-auto-join`). It is tried again by
+  itself.
+
+A message goes away when its step succeeds.
 
 ## Operator-driven upgrades (from v2.4.0)
 
