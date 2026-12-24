@@ -53,6 +53,9 @@ OPERATOR = "ghcr.io/gpillon/k4all-operator:v0.8.0"
 @pytest.mark.parametrize("change,text", [
     (put("events.json", events((5, "NodeNotSchedulable", "Node", "w"))), "NodeNotSchedulable of w"),
     (put("events.json", events((5, "Evicted", "Pod", "p"))), "Evicted of p"),
+    # without a time nobody can say that it is the hop's
+    (put("events.json", {"items": events((5, "Pulled", "Pod", "p"))["items"] + [
+        {"reason": "NodeNotSchedulable", "involvedObject": {"name": "w"}, "message": "m"}]}), "NodeNotSchedulable of w"),
     (put("events.json", events((5, "TaintManagerEviction", "Pod", "p"))), "TaintManagerEviction of p"),
     (both(pod("t", "docker.io/traefik:v3.9.0", "new", "traefik"), before=[pod("t", "docker.io/traefik:v3.9.0", "old", "traefik")]),
      None),      # traefik's namespace is not in this manifest: see below

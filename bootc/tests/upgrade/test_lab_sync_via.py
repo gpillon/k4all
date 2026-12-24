@@ -131,6 +131,16 @@ def test_a_request_that_goes_wrong_is_red_and_says_why(world, says, env, want): 
     assert got["sync_seconds"] is None and runs(world) == [] and cluster.alive(world) == []
 
 
+@pytest.mark.parametrize("target,current,seen,code", [
+    (PATCH, PATCH, 1, 0), (PATCH, IMAGE, 1, 10),        # Succeeded, and the cluster is not there
+    (IMAGE, IMAGE, 1, 10), (PATCH, PATCH, 0, 10)])      # the hop's own Succeeded
+def test_an_old_succeeded_is_not_the_end_of_the_sync(tmp_path, target, current, seen, code):
+    doc = base.clusterupgrade(current)
+    doc["spec"]["targetRelease"] = target
+    doc["status"]["observedGeneration"] = seen
+    assert tool("operator-state", write(tmp_path, {"clusterupgrade.json": doc}), "--patch", PATCH).returncode == code
+
+
 def test_a_tool_on_hold_that_the_operator_never_reports_is_red(world):  # noqa: F811
     write(world, {"operator-says": "syncing", "tool.json": dict(
         json.loads((world / "tool.json").read_text()), **{"agent interrupted": TOOL["agent hold"]})})
