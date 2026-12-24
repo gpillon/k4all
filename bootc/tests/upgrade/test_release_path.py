@@ -1151,6 +1151,24 @@ def test_a_rerun_clears_the_draft_before_it_uploads(name, create):
     assert "GH_TOKEN" in clear["env"]
 
 
+def test_a_push_cancels_only_the_build_before_it_on_the_same_branch():
+    # Every push to main starts a build. The one before it is superseded;
+    # a tag's build, a dispatch (the rehearsal build with the ISOs) and the
+    # nightly build are never cancelled and never wait: their group is
+    # their own run.
+    concurrency = workflow()["concurrency"]
+    assert concurrency["cancel-in-progress"] is True
+    assert concurrency["group"] == (
+        "build-${{ github.event_name == 'push' && github.ref_type == 'branch' "
+        "&& github.ref || github.run_id }}")
+    # no job and no called workflow has a group that could meet this one
+    for name in ("build.yaml", "checks.yaml", "vm-test.yaml"):
+        doc = workflow(name)
+        assert name == "build.yaml" or "concurrency" not in doc, name
+        for job_name, job in doc["jobs"].items():
+            assert "concurrency" not in job, (name, job_name)
+
+
 def test_no_new_run_script_expands_an_expression():
     # ${{ }} in a run script is expanded before the shell parses it.
     jobs = workflow()["jobs"]

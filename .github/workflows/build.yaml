@@ -20,6 +20,14 @@ on:
         required: false
         default: ""
 
+# A push to a branch cancels the build of the push before it on that branch:
+# its image is replaced by the new one anyway. Nothing else is ever
+# cancelled or made to wait: the build of a tag, a dispatch and the nightly
+# build each have a group of their own (their run id).
+concurrency:
+  group: build-${{ github.event_name == 'push' && github.ref_type == 'branch' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 env:
   IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/k4all-bootc
   # :latest is frozen. Nodes installed from local builds track it with
