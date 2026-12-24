@@ -845,6 +845,21 @@ def test_headlamp_reads_the_hosted_clusters_cloister_lists():
     assert values["config"]["watchPlugins"] is True
 
 
+def test_headlamp_says_whether_the_chart_binds_its_service_account():
+    """From chart 0.47 the default (null) makes an upgrade read the binding of
+    the cluster, and fail when it is not the one it expects."""
+    values = release_components()["headlamp"]["values"]
+    assert values["clusterRoleBinding"] == {"create": True}
+
+
+def test_cert_manager_passes_through_every_minor():
+    """Upstream supports one minor at a time (helm goes through each step)."""
+    comp = release_components()["cert-manager"]
+    minors = [int(version.split(".")[1]) for version in
+              [step["version"] for step in comp["upgradePath"]] + [comp["version"]]]
+    assert minors == list(range(minors[0], minors[-1] + 1))
+
+
 def test_the_hangar_plugin_volume_has_room_for_its_remote_desktop_client():
     # Hangar 0.3.0's plugin folder holds IronRDP's web client (about 5 MB)
     # and unpacks to about 7 MiB; the next IronRDP builds grow it. An

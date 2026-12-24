@@ -60,9 +60,14 @@ spec:
       # allows any destination while its Service is missing, L2
       # announcements no longer stop after a mass Service removal, Envoy
       # v1.39.6; none of its chart changes is a value k4all sets.
-      version: "1.20.5"
+      # 1.20.6 (k4all v2.8.1): two Services no longer share an id after an
+      # agent restart, and service traffic is no longer cut for a moment
+      # while an agent starts; a malformed CIDR in a policy no longer
+      # crashes the agent. Images only: the chart's templates and values are
+      # those of 1.20.5. The agents, Envoy and the operator restart once.
+      version: "1.20.6"
       upgradePath:
-        - version: "1.19.11"
+        - version: "1.19.12"
       repo: "quay.io/cilium/charts/cilium"
       namespace: kube-system
       # Gateway API CRDs must exist before the Cilium operator starts,
@@ -420,13 +425,22 @@ spec:
     # keyrings that every OSD start left readable by everyone on the node;
     # the same 21 CRDs, with new fields, and the same bundled chart. With it
     # Ceph v20.2.5.
+    # 1.21.5 (k4all v2.8.1): two high advisories, GHSA-9955-2rcm-hw79 (the
+    # log of ceph-volume on the node held each OSD's key, readable by every
+    # local user) and GHSA-j2pg-5qw9-w5c6 (a bucket claim could act on a
+    # bucket that is not its own); the same CRDs and storage versions. The
+    # bundled ceph-csi-operator chart is 1.1.1, but its values still name
+    # the image v1.1.0, so every install from Rook's chart runs that one;
+    # only Rook's plain manifests name v1.1.1. With it Ceph v20.2.6 (a Swift
+    # TempURL could read another user's objects): Rook restarts the Ceph
+    # daemons one at a time.
     rook-ceph:
       type: helm
-      version: "1.21.4"
+      version: "1.21.5"
       repo: "https://charts.rook.io/release"
       chart: rook-ceph
       namespace: rook-ceph
-      image: "quay.io/ceph/ceph:v20.2.5"
+      image: "quay.io/ceph/ceph:v20.2.6"
       values:
         resources:
           requests:
@@ -467,9 +481,10 @@ spec:
     # it on in both): the unprivileged controller plugins wrote their log
     # files on a hostPath SELinux does not let them write, and exited at
     # their first error line (#122). They log to their container's output.
+    # 1.1.2 (k4all v2.8.1): with k4all's values it renders what 1.1.0 did.
     ceph-csi-drivers:
       type: helm
-      version: "1.1.0"
+      version: "1.1.2"
       repo: "https://ceph.github.io/ceph-csi-operator"
       chart: ceph-csi-drivers
       namespace: rook-ceph
@@ -802,10 +817,23 @@ spec:
     # --- Certificates ---
     cert-manager:
       type: helm
-      # 1.21 is tested on Kubernetes 1.33-1.36; no release supports 1.37 yet.
+      # 1.22 is tested on Kubernetes 1.34-1.37.
       # Upstream: one minor at a time, latest patch of each. installCRDs is
       # deprecated from 1.15 (crds.enabled); never set both.
-      version: "v1.21.3"
+      # From 1.22 a Certificate with algorithm ECDSA and no size gets a P-384
+      # key at its next issuance, not a P-256 one, and one with an ECDSA or
+      # Ed25519 key and no usages asks for "digital signature" alone; the
+      # upgrade itself issues none of k4all's own Certificates again (a few
+      # of a user's it can: upstream lists them). The webhook refuses more
+      # (duplicate dnsNames or ipAddresses, a renewBefore under 5 minutes),
+      # and a certificate with a wrong PEM label is no longer read. The
+      # Certificates of k4all's own components (the engine of Cloister) are
+      # RSA, with distinct names, from self-signed Issuers: nothing changes
+      # for them. TopoLVM as k4all sets it (no pod webhook) and the consoles
+      # have none.
+      # The last step of 1.21 stays in the path: it accepts the P-384 keys of
+      # 1.22, so it is the version to go back to.
+      version: "v1.22.0"
       repo: "https://charts.jetstack.io"
       chart: cert-manager
       namespace: cert-manager
@@ -818,6 +846,7 @@ spec:
         - version: "v1.18.6"
         - version: "v1.19.6"   # never v1.19.0
         - version: "v1.20.5"
+        - version: "v1.21.4"
       dependsOn:
         - calico
         - cilium
@@ -826,11 +855,23 @@ spec:
     # --- Dashboard ---
     headlamp:
       type: helm
-      version: "0.46.0"
+      # From chart 0.47 the container's root filesystem is read-only: Headlamp
+      # writes to an emptyDir on /tmp, and a plugin copied by hand into the
+      # running container is refused. Each plugin below has a mount of its
+      # own.
+      version: "0.47.0"
       repo: "https://kubernetes-sigs.github.io/headlamp/"
       chart: headlamp
       namespace: headlamp
       values:
+        # Written out, and as it was before chart 0.47, whose default (null)
+        # makes no binding on a new cluster, and on an upgrade reads the
+        # binding from the cluster and fails when it does not name the pod's
+        # ServiceAccount (operators up to v0.6.1 shared its name,
+        # headlamp-admin). The operator gives that ServiceAccount the same
+        # rights in any case (headlamp-pod-admin).
+        clusterRoleBinding:
+          create: true
         config:
           oidc:
             clientID: ""
@@ -1151,7 +1192,9 @@ spec:
       type: manifest
       # Pinned: without a versionUrl "latest" is never resolved, so each install
       # would get whatever release is current and the args patch could break.
-      version: "v0.9.1"
+      # v0.9.2 (k4all v2.8.1): rebuilt with newer Go and libraries, for their
+      # advisories; the manifest changes only the image.
+      version: "v0.9.2"
       source: "https://github.com/kubernetes-sigs/metrics-server/releases/download/{{ version }}/components.yaml"
       namespace: kube-system
       dependsOn:
