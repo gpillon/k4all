@@ -1161,7 +1161,26 @@ left, and the node may have an etcd member that does not run. While such a
 member votes, a cluster that went from one control plane to two has no quorum
 without it. The node says so at the login prompt, also after a reboot.
 
-Clean up in this order: `kubeadm reset` removes the etcd member only when it
+**First look whether the node is joined after all.** On a control plane that
+works, run `kubectl get nodes`. If the node is `Ready` with the role
+`control-plane`, do not reset it. k4all checks the same at each boot, on the
+node's own API server, and then takes the message away; it cannot while that
+API server does not answer. On the node:
+
+```bash
+sudo rm -f /opt/k4all/control-join.state
+sudo k4all-upgrade kube-vip-manifest --write --save-ha
+sudo reboot
+```
+
+The second command is what a plain `kubeadm join` leaves out and
+`join_cluster.sh` does: in a cluster with kube-vip this node then holds the
+API address too. It changes nothing in a cluster without kube-vip. A plain
+`kubeadm join` also leaves the node's control-plane taint, which k4all removes
+(`kubectl taint nodes <name> node-role.kubernetes.io/control-plane:NoSchedule-`),
+and no kubeconfig for `root` and `core`.
+
+If it is not joined, clean up in this order: `kubeadm reset` removes the etcd member only when it
 can read the node's data from the cluster, and it wipes the node's etcd data
 in any case.
 
@@ -1183,12 +1202,12 @@ node that failed is the line with that node's address; it may have no name
 answer, etcd has lost its quorum: start the failed node again, with its kubelet
 and its etcd, before anything else, and do not reset it.
 
-**2. Clean the node that failed:** `kubeadm reset --force`.
+**2. Clean the node that failed:** `sudo kubeadm reset --force`.
 
 **3. Join again.** On the control plane that works, `kubectl delete node
 <name>` if the node is listed, then `generate_join.sh control`. Run the
-`join_cluster.sh` command it prints on the node: it is
-`/var/opt/k4all/bin/join_cluster.sh`.
+`join_cluster.sh` command it prints on the node, as
+`sudo /var/opt/k4all/bin/join_cluster.sh <code>`.
 
 ## Operator-driven upgrades (from v2.4.0)
 

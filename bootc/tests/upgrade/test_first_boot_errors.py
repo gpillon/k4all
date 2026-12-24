@@ -9,6 +9,8 @@ test_no_keepalived.py), with fakes for kubeadm, kubectl and the join.
 import base64
 import json
 import os
+import subprocess
+import time
 
 import pytest
 
@@ -226,6 +228,27 @@ def joined(node):
     return (node.root / "opt/k4all/auto-join.done").exists()
 
 
+def is_joined(node, answer="Ready"):
+    """The files of a join that worked, and the node's own API server."""
+    kubernetes = node.root / "etc/kubernetes"
+    for name in STOPPED["the control plane's label"]:
+        (kubernetes / name).parent.mkdir(exist_ok=True)
+        (kubernetes / name).write_text("x\n")
+    (kubernetes / "manifests/kube-apiserver.yaml").write_text(
+        "    - --advertise-address=192.0.2.11\n    - --secure-port=6443\n")
+    (node.root / "var/lib/etcd/member").mkdir(parents=True, exist_ok=True)
+    labels = {} if answer == "no role" else {"node-role.kubernetes.io/control-plane": ""}
+    status = "Unknown" if answer == "not Ready" else "True"
+    fake(node.bin, "kubectl", """\
+        echo "kubectl $*" >> "%s"
+        case "$*" in *"--server=https://192.0.2.11:6443 get node node-1 "*) ;; *) exit 1 ;; esac
+        [ "%s" != "no answer" ] || exit 1
+        echo '%s'
+        """ % (node.calls, answer, json.dumps(
+            {"metadata": {"labels": labels},
+             "status": {"conditions": [{"type": "Ready", "status": status}]}})))
+
+
 def by_hand(node):
     code = json.loads((node.root / "etc/k4all-config.json").read_text())["autoJoin"]
     script = node.root / "tmp/by-hand.sh"
@@ -298,10 +321,181 @@ def test_after_the_clean_up_the_join_is_the_admins(control):
 def test_a_control_plane_in_the_cluster_is_never_told_to_reset(control):
     (control.root / "etc/kubernetes/kubelet.conf").touch()
     proc = by_hand(control)
-    assert proc.returncode == 1 and "in a cluster already" in proc.stderr
+    assert proc.returncode == 4 and "in a cluster already" in proc.stderr
     assert joins(control) == 0 and state(control) is None and control.stopped() is None
 
 
 def test_systemd_does_not_start_a_half_join_again():
     assert "\nRestartPreventExitStatus=3\n" in \
         read(BOOTC, "systemd", "fck8s-auto-join.service")
+
+
+def set_state(node, text):
+    (node.root / "opt/k4all/control-join.state").write_text(text + "\n")
+
+
+# --- the state file is not believed when the node has joined since --------------------
+@pytest.mark.parametrize("was", [
+    "half",         # after kubeadm reset, a plain `kubeadm join`
+    "started",      # a power cut between kubeadm's success and the script's rm
+])
+def test_a_control_plane_that_joined_since_is_done(control, was):
+    set_state(control, was)
+    is_joined(control)
+    proc = control.run(JOIN)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert joined(control) and state(control) is None and control.stopped() is None
+    assert joins(control) == 0 and "is joined" in proc.stdout
+
+
+@pytest.mark.parametrize("answer", ["no answer", "not Ready", "no role"])
+def test_a_node_that_cannot_tell_keeps_the_message(control, monkeypatch, answer):
+    monkeypatch.setenv("JOINED_WAIT", "0")
+    set_state(control, "half")
+    is_joined(control, answer)
+    assert control.run(JOIN).returncode == 3
+    said = control.stopped()
+    assert said.index("do NOT reset it") < said.index("remove this node's etcd member")
+    assert state(control) == "half" and not joined(control)
+
+
+def test_the_check_waits_for_the_nodes_own_api_server(control, monkeypatch):
+    monkeypatch.setenv("JOINED_WAIT", "20")
+    set_state(control, "half")
+    is_joined(control)
+    good = (control.bin / "kubectl").read_text()
+    is_joined(control, "no answer")
+    (control.root / "tmp/good").write_text(good)
+    fake(control.bin, "sleep", 'cp "%s" "%s"' % (control.root / "tmp/good",
+                                                control.bin / "kubectl"))
+    assert control.run(JOIN).returncode == 0
+    assert joined(control)
+
+
+def test_a_join_by_hand_on_a_node_that_joined_since_does_nothing(control):
+    set_state(control, "half")
+    is_joined(control)
+    assert by_hand(control).returncode == 4
+    assert joins(control) == 0 and state(control) is None
+
+
+@pytest.mark.parametrize("role", ["control", "worker"])
+def test_a_join_by_hand_as_core_runs_as_root(control, role):
+    # As core, kubeadm (with sudo) worked, and the removal of the state did not.
+    control.install(os.path.join(BIN, "overrides", role, "join_cluster.sh"),
+                    "var/opt/k4all/bin/join_cluster.sh").chmod(0o755)
+    fake(control.bin, "id", '[ -n "$AS_ROOT" ] && echo 0 || echo 1000')
+    fake(control.bin, "sudo", """\
+        [ -n "$AS_ROOT" ] || echo "as root: $*" >> "%s"
+        AS_ROOT=1 exec "$@"
+        """ % control.calls)
+    fake(control.bin, "systemctl", "exit 0")
+    kubeadm_join(control, 0, ["kubelet.conf", "admin.conf"])
+    if role == "control":
+        set_state(control, "half")
+    proc = by_hand(control)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    whole = [c for c in control.ran() if c.startswith("as root: ")]
+    assert len(whole) == 1 and "join_cluster.sh" in whole[0], "all of it, not some steps"
+    assert joins(control) == 1 and state(control) is None
+
+
+# --- what counts as left over ---------------------------------------------------------
+def test_empty_directories_are_not_left_by_a_join(control):
+    # the kubelet's package has an empty manifests directory
+    for name in ("etc/kubernetes/manifests", "etc/kubernetes/pki", "var/lib/etcd/member"):
+        (control.root / name).mkdir(parents=True)
+    kubeadm_join(control, 1)
+    assert control.run(JOIN).returncode == 1
+    assert joins(control) == 5 and state(control) is None
+
+
+@pytest.mark.parametrize("name", ["etc/kubernetes/manifests/etcd.yaml",
+                                  "var/lib/etcd/member/snap/db"])
+def test_a_file_in_each_directory_of_a_join_counts(control, name):
+    kubeadm_join(control, 1, ["../../" + name])
+    assert control.run(JOIN).returncode == 3
+    assert joins(control) == 1 and "/" + os.path.dirname(name).split("/member")[0] in \
+        control.stopped()
+
+
+def test_a_half_join_that_was_not_cleaned_is_not_called_joined(control):
+    kubeadm_join(control, 1, STOPPED["the control plane's label"])
+    assert control.run(JOIN).returncode == 3
+    proc = by_hand(control)
+    assert proc.returncode == 1 and "in a cluster already" not in proc.stderr
+    assert "stopped halfway" in control.stopped() and state(control) == "half"
+
+
+# --- one join at a time ---------------------------------------------------------------
+@pytest.mark.parametrize("unit_first", [False, True])
+def test_the_unit_and_a_join_by_hand_do_not_meet(control, unit_first):
+    """While a good join by hand is halfway, the unit neither calls it half
+    nor starts a second kubeadm, nor calls the node joined."""
+    marks = control.root / "tmp"
+    # The first kubeadm to run writes files, waits for the test, then ends well.
+    # With unit_first the unit is past its first checks and between two tries.
+    kubernetes = control.root / "etc/kubernetes"
+    fake(control.bin, "kubeadm", """\
+        echo "kubeadm $*" >> "%s"
+        if [ ! -e "%s/hand" ]; then exit 1; fi
+        mkdir -p "%s/pki"; echo x > "%s/pki/ca.crt"; echo x > "%s/admin.conf"
+        touch "%s/halfway"
+        for i in $(seq 200); do [ -e "%s/go" ] && break; /bin/sleep 0.05; done
+        echo x > "%s/kubelet.conf"
+        """ % (control.calls, marks, *[kubernetes] * 3, marks, marks, kubernetes))
+    fake(control.bin, "sleep", """\
+        touch "%s/between"
+        for i in $(seq 200); do [ -e "%s/halfway" ] && break; /bin/sleep 0.05; done
+        """ % (marks, marks))
+    env = dict(os.environ, PATH="%s:%s" % (control.bin, os.environ["PATH"]))
+
+    def start(script, name):
+        return subprocess.Popen(["bash", str(control.install(script, "tmp/" + name))],
+                                env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+
+    def wait_for(name):
+        deadline = time.monotonic() + 15
+        while not (marks / name).exists():
+            assert time.monotonic() < deadline, name
+            time.sleep(0.02)
+
+    code = json.loads((control.root / "etc/k4all-config.json").read_text())["autoJoin"]
+    hand_script = marks / "hand-source.sh"
+    hand_script.write_text('exec bash /var/opt/k4all/bin/join_cluster.sh "%s"\n' % code)
+    unit = start(JOIN, "unit.sh") if unit_first else None
+    if unit_first:
+        wait_for("between")
+    (marks / "hand").touch()
+    hand = start(str(hand_script), "hand.sh")
+    wait_for("halfway")
+    unit = unit or start(JOIN, "unit.sh")
+    time.sleep(0.5)
+    assert unit.poll() is None, "it waits"
+    assert not joined(control) and control.stopped() is None
+    (marks / "go").touch()
+    out = hand.communicate(timeout=20)[0]
+    assert hand.returncode == 0, out
+    out = unit.communicate(timeout=20)[0]
+    assert unit.returncode == 0, out
+    assert joins(control) == (2 if unit_first else 1), "no second kubeadm meanwhile"
+    assert joined(control) and state(control) is None and control.stopped() is None
+
+
+def test_a_join_by_hand_that_starts_between_two_tries_is_not_half(control):
+    # The unit's try has just failed; a join by hand holds the lock already.
+    root = control.root
+    join(control, 0, """\
+        [ ! -e "{r}/tmp/second" ] || exit 4
+        touch "{r}/tmp/second"
+        mkdir -p "{r}/run/k4all" "{r}/etc/kubernetes/pki"
+        exec 9>"{r}/run/k4all/control-join.lock"; flock 9
+        echo started > "{r}/opt/k4all/control-join.state"
+        echo x > "{r}/etc/kubernetes/pki/ca.crt"
+        ( /bin/sleep 1; echo x > "{r}/etc/kubernetes/kubelet.conf"
+          rm "{r}/opt/k4all/control-join.state" ) >/dev/null 2>&1 &
+        exit 1""".format(r=root))
+    proc = control.run(JOIN)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert joined(control) and control.stopped() is None

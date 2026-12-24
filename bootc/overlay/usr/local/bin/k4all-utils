@@ -71,17 +71,77 @@ control_join_is_half() {
     esac
 }
 
+# One join at a time on a control plane, whoever starts it: join_cluster.sh
+# holds this lock from its start to its end, and auto-join.sh takes it to read
+# the state and the files, which mean nothing in the middle of a join. It ends
+# with the process that holds it (file descriptor 9). A plain `kubeadm join`
+# does not take it: control_plane_is_joined is for that.
+CONTROL_JOIN_LOCK="/run/k4all/control-join.lock"
+
+control_join_lock() {
+    mkdir -p "${CONTROL_JOIN_LOCK%/*}"
+    exec 9>"$CONTROL_JOIN_LOCK"
+    flock -n 9 && return 0
+    echo "Another join is running on this node: waiting for it to end." >&2
+    flock 9
+}
+
+control_join_unlock() {
+    exec 9>&-
+}
+
+# control_plane_is_joined: is this node a control plane of the cluster now,
+# whatever the state file says? 0: yes. 1: no, files of a join are missing.
+# 2: cannot tell, or not yet. It asks the API server of this node itself, at
+# the address in its manifest, never the cluster's endpoint: that API server
+# answers only when the etcd member next to it works and votes (a learner
+# refuses the reads). And the Node must be Ready and have the label, which
+# kubeadm sets after the etcd member and the kubelet.
+control_plane_is_joined() {
+    local file manifest=/etc/kubernetes/manifests/kube-apiserver.yaml address port
+    for file in /etc/kubernetes/{admin,kubelet}.conf "$manifest" \
+            /etc/kubernetes/manifests/etcd.yaml /var/lib/etcd/member; do
+        [ -e "$file" ] || return 1
+    done
+    address=$(sed -n 's/^ *- --advertise-address=//p' "$manifest")
+    port=$(sed -n 's/^ *- --secure-port=//p' "$manifest")
+    [ -n "$address" ] || return 2
+    case "$address" in *:*) address="[$address]" ;; esac
+    kubectl --kubeconfig=/etc/kubernetes/admin.conf --request-timeout=5s \
+            --server="https://$address:${port:-6443}" \
+            get node "$(kubelet_node_name)" -o json 2>/dev/null \
+        | jq -e '(.metadata.labels | has("node-role.kubernetes.io/control-plane"))
+                 and any(.status.conditions[]; .type == "Ready" and .status == "True")' \
+            >/dev/null 2>&1 || return 2
+}
+
+# wait_control_plane_is_joined SECONDS: the same, for a boot, where the static
+# pods take a while. It waits only when every file of a join is there.
+wait_control_plane_is_joined() {
+    local rc end=$((SECONDS + $1))
+    while true; do
+        rc=0
+        control_plane_is_joined || rc=$?
+        [ "$rc" = 2 ] && [ "$SECONDS" -lt "$end" ] || return "$rc"
+        sleep 10
+    done
+}
+
 report_half_control_join() {
-    local left message
+    local left message name
     echo half > "$CONTROL_JOIN_STATE"
     left=$(control_join_leftovers | paste -sd ' ')
+    name=$(kubelet_node_name)
     message="The join of this node as a control plane stopped halfway, and is not tried again by itself.
-Left on this node: ${left:-nothing any more}. Its etcd member may be left in the cluster.
-Do this in order:
+First, on a control plane that works: kubectl get nodes. If it shows $name Ready with the role control-plane, this node is joined: do NOT reset it. Run here:
+  sudo rm -f $CONTROL_JOIN_STATE
+  sudo k4all-upgrade kube-vip-manifest --write --save-ha   (changes nothing in a cluster without kube-vip)
+  sudo reboot
+If not, clean up in this order. Left on this node: ${left:-nothing any more}. Its etcd member may be left in the cluster.
 1. On a control plane that works: remove this node's etcd member, if there is one.
-2. On this node: kubeadm reset --force
-3. On that control plane: kubectl delete node $(hostname | tr '[:upper:]' '[:lower:]') (if it is listed), then generate_join.sh control
-4. On this node: /var/opt/k4all/bin/join_cluster.sh '<the new join command>'
+2. On this node: sudo kubeadm reset --force
+3. On that control plane: kubectl delete node $name (if it is listed), then generate_join.sh control
+4. On this node: sudo /var/opt/k4all/bin/join_cluster.sh '<the new join command>'
 The commands: https://github.com/gpillon/k4all/blob/main/docs/upgrades.md#a-control-plane-whose-join-stopped-halfway
 The log: journalctl -u fck8s-auto-join, or the output of join_cluster.sh"
     echo "ERROR: $message" >&2

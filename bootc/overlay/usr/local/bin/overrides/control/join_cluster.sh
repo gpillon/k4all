@@ -7,7 +7,13 @@ if [ "$#" -ne 1 ]; then
     exit 1
 fi
 
+# As root: the files of the join are root's. As core, whose sudo asks nothing,
+# kubeadm worked and the steps after it did not.
+[ "$(id -u)" = 0 ] || exec sudo bash "$0" "$@"
+
 source /usr/local/bin/k4all-utils
+# Until this script ends: the unit's try and a join by hand never overlap.
+control_join_lock
 # Use the join command provided as the argument
 JOIN_COMMAND=$(echo "$1" | base64 -d)
 
@@ -27,11 +33,18 @@ fi
 sudo /usr/local/bin/k4all-node-ip || true
 
 # Not on a node that is joined already: kubeadm would refuse, and that is no
-# join that stopped halfway, which the message below says to reset.
+# join that stopped halfway, which the message below says to reset. The state
+# of an earlier join may be out of date: a plain `kubeadm join` does not know
+# it. Exit status 4 tells auto-join.sh.
 LAST_JOIN=$(cat "$CONTROL_JOIN_STATE" 2>/dev/null)
+if [ -n "$LAST_JOIN" ] && control_plane_is_joined; then
+    rm -f "$CONTROL_JOIN_STATE"
+    clear_first_boot_error
+    LAST_JOIN=""
+fi
 if [ -z "$LAST_JOIN" ] && [ -f /etc/kubernetes/kubelet.conf ]; then
     echo "ERROR: this node is in a cluster already (/etc/kubernetes/kubelet.conf): nothing was done." >&2
-    exit 1
+    exit 4
 fi
 
 # Run the join command
