@@ -125,6 +125,9 @@ def sync_time(result):
         WAYS.get(result.get("via"), "nobody knows how"))
 
 
+SAID = {"no-drain": "No drain: %(result)s %(text)s", "images": "NOT TESTED: images %(text)s"}
+
+
 def sync_components(result):
     """What the sync changed and the lab looked at, and what it did not: a green
     test says nothing about a component that this cluster does not have."""
@@ -132,7 +135,9 @@ def sync_components(result):
              if check.get("node") == "cluster" and check.get("name") == "component"]
     lines = ["Compared: %s" % check["text"] for check in found if check["result"] == "PASS"]
     return (lines or ["NOT TESTED: the sync compared no component"]) + [
-        "NOT TESTED: %s" % check["text"] for check in found if check["result"] == "WARN"]
+        "NOT TESTED: %s" % check["text"] for check in found if check["result"] == "WARN"] + [
+        SAID[check["name"]] % check for check in result.get("checks") or []
+        if check.get("node") == "cluster" and check.get("name") in SAID]
 
 
 def drains_blocked(result):

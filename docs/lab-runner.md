@@ -608,6 +608,9 @@ refused with `timer`, before a lab is used: the tool takes one only by its name.
 | `image` (each node) | the same image and deployment as before the sync, and it is the image release's; nothing staged |
 | `release`, `node` | every node still runs the image release |
 | `cluster-release` | the ReleaseManifest and `k4all-upgrade status` name the cluster patch |
+| `operator-release` | the ClusterUpgrade says `currentRelease` = the cluster patch and `nodeRelease` = the image release |
+| `no-drain` | since the sync started no node was cordoned and no pod evicted, by the events of the cluster; and every pod of a component that the cluster patch does not change is the same pod with the same restarts. It says how many were replaced, by component. A WARN: events older than an hour are gone; a pod of no component that is known was replaced |
+| `images` | always a WARN: the images that no check compared, by name |
 | `cluster-sync` (control plane) | the tool's state: this sync is done and applied |
 | `sync-status` (each node) | no sync in progress and no HOLD |
 | `sync-asked` | on the control plane, the way of `via` started the sync, and no other: by the `mode` in the tool's state |
@@ -632,6 +635,9 @@ What the checks do not see:
   [`lab-sync-checks.py`](../bootc/tests/lab/lab-sync-checks.py)). The line of any
   other component says so. The Helm values and the digests of the images are not
   compared;
+- an eviction that somebody asks the API for leaves no event: `no-drain` sees it only
+  as a pod that is gone. Beside a component that changed, in the same namespace, a
+  replaced pod is no failure: Rook, for one, makes the pods of other components;
 - a node installed from an ISO has the tag and the digest of one architecture,
   not the graph's index digest: there the image is known by its tag.
 

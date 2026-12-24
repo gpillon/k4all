@@ -5,6 +5,7 @@ real tool of this tree says on the fake host of its own tests (TOOL)."""
 
 import contextlib
 import copy
+import datetime
 import hashlib
 import io
 import json
@@ -142,11 +143,13 @@ def pods(cert_manager="v1.22.0"):
     images = {"a": "quay.io/calico/node:v3.33.1", "o": "ghcr.io/gpillon/k4all-operator:v0.8.0",
               "c": "quay.io/jetstack/cert-manager-controller:" + cert_manager,
               "t": "docker.io/traefik:v3.9.0"}
-    return {"items": [{"metadata": {"namespace": "x", "name": name},
+    # a new version is a new pod, under a new name
+    return {"items": [{"metadata": {"namespace": "x", "name": name + "-" + version, "uid": name + version},
                        "spec": {"nodeName": "b", "containers": [{"image": image}]},
                        "status": {"phase": "Running", "podIP": "10.100.0.9",
-                                  "containerStatuses": [{"ready": True, "image": image}]}}
-                      for name, image in images.items()]}
+                                  "containerStatuses": [{"ready": True, "image": image, "restartCount": 1}]}}
+                      for name, image in images.items()
+                      for version in [cert_manager if name == "c" else "1"]]}
 
 
 def nodes(release=IMAGE):
@@ -377,8 +380,25 @@ def test_the_image_of_an_iso_is_known_by_its_tag(tmp_path, ref, fine):
 # ---------------------------------------------------------------------------
 # The cluster's checks
 # ---------------------------------------------------------------------------
+def events(*rows):
+    """[(seconds after the sync started, reason, kind, name)]"""
+    return {"items": [{"reason": reason, "lastTimestamp": when(seconds), "message": "m",
+                       "involvedObject": {"kind": kind, "namespace": "x", "name": name}}
+                      for seconds, reason, kind, name in rows]}
+
+
+def when(seconds):
+    return datetime.datetime.fromtimestamp(SINCE + seconds, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def clusterupgrade(current=PATCH, node=IMAGE):
+    return {"metadata": {"generation": 1}, "spec": {"targetRelease": IMAGE}, "status": {
+        "phase": "Succeeded", "observedGeneration": 1, "currentRelease": current, "nodeRelease": node}}
+
+
 def cluster_facts():
-    return {"releasemanifest-before.json": live(OLD), "releasemanifest.json": live(NEW),
+    return {"pods-before.json": pods("v1.21.3"), "events.json": events((60, "Pulled", "Pod", "c")),
+            "clusterupgrade.json": clusterupgrade(), "releasemanifest-before.json": live(OLD), "releasemanifest.json": live(NEW),
             "clusterconfig.json": {"status": {}}, "nodes.json": nodes(), "pods.json": pods(),
             "pdbs.json": {"items": []}}
 
@@ -386,7 +406,7 @@ def cluster_facts():
 def check_cluster(tmp_path, facts):
     (tmp_path / "patch.yaml").write_bytes(MANIFEST)
     return tool("cluster", write(tmp_path / "c", facts), "--patch", PATCH, "--image", IMAGE, "--nodes", 2,
-                "--manifest", tmp_path / "patch.yaml")
+                "--manifest", tmp_path / "patch.yaml", "--since", SINCE)
 
 
 def test_a_cluster_after_a_good_sync(tmp_path):
@@ -579,8 +599,12 @@ OPERATOR = cluster.OPERATOR.replace("v2.7.7", IMAGE).replace(
     '"release": "%s", "nodes"' % IMAGE, '"release": "v2.8.0" if broken("older") and not broken("hopped") or '
     'broken("no-check") else "v2.8.1", "nodes"')
 assert 'broken("no-check")' in OPERATOR
+OPERATOR = OPERATOR.replace('currentRelease="%s", message=""' % IMAGE,
+                            'currentRelease="v2.8.1" if broken("synced") else "v2.8.0", message=""')
+assert 'if broken("synced") else "v2.8.0", message' in OPERATOR
 for _what, _file in (("releasemanifest", '"synced.json" if broken("synced") else "image.json"'),
-                     ("clusterconfig", '"config.json"'), ("pods", '"pods.json"')):
+                     ("clusterconfig", '"config.json"'), ("events", '"events.json"'),
+                     ("pods", '"pods.json" if broken("synced") else "pods-before.json"')):
     OPERATOR = OPERATOR.replace("answer = None\n", 'answer = None\nif "get %s" in args:\n'
                                 "    print(open(os.path.join(C, %s)).read()); sys.exit()\n" % (_what, _file), 1)
 
@@ -589,6 +613,8 @@ for _what, _file in (("releasemanifest", '"synced.json" if broken("synced") else
 # (internal/clusterupgrade/clusterstep.go). What the sync node's agent has done by
 # then is the real tool's state.
 OPERATOR = OPERATOR.replace("answer = None\n", r'''answer = None
+if broken("synced"):
+    status.update(currentRelease="v2.8.1", nodeRelease="v2.8.0")
 if cu["spec"].get("targetRelease") == "v2.8.1" and "get clusterupgrade" in args:
     said = open(C + "/operator-says").read().split()
     if len(said) > 1:
@@ -712,7 +738,8 @@ def world(lab):
                                      if k not in after or k == "bootc-before.json"})
     write(lab, {"graph.json": graph(), "image.json": live(OLD), "synced.json": live(NEW),
                 "config.json": {"spec": {"networking": {"cni": {"type": "calico"}}}},
-                "pods.json": pods(), "answers": "done", "operator-says": "unseen asked syncing done", "timer-says": "none none interrupted done",
+                "pods.json": pods(), "pods-before.json": pods("v1.21.3"),
+                "events.json": events((60, "Pulled", "Pod", "c")), "answers": "done", "operator-says": "unseen asked syncing done", "timer-says": "none none interrupted done",
                 "tool.json": {case: TOOL[case] for case in [*CODES, "interrupted"] + [
                     "%s %s" % (way, case) for way in ("agent", "auto")
                     for case in ("done", "hold", "wait", "sha", "interrupted")]}})
@@ -743,7 +770,7 @@ def test_a_cluster_is_synced_on_its_image_release(world):
     assert isinstance(got["sync_seconds"], int)
     names = {(c["node"], c["name"]) for c in got["checks"]}
     assert {("cluster", n) for n in ("start", "sync", "readiness-after", "evidence", "cluster-release",
-                                     "nodes", "pdb", "component", "components", "conditions")} <= names
+                                     "nodes", "pdb", "component", "components", "conditions", "no-drain", "operator-release", "images")} <= names
     for node in ("control", "worker1"):
         assert {(node, n) for n in ("boots", "no-reboot", "image", "release", "sync-status", "manifest", "avc", "systemd",
                                     "pods", "graph", "evidence")} <= names
@@ -752,7 +779,8 @@ def test_a_cluster_is_synced_on_its_image_release(world):
     assert "exit 0" in (out / "evidence" / "cluster" / "run.txt").read_text()
     for name in ("sync-graph.json", "k4all-release.yaml", "evidence/control/boot-before-sync.txt",
                  "evidence/control/boot-after-sync.txt", "evidence/worker1/sync-start.txt",
-                 "evidence/worker1/bootc-before.json", "evidence/cluster/releasemanifest-before.json"):
+                 "evidence/worker1/bootc-before.json", "evidence/cluster/releasemanifest-before.json",
+                 "evidence/cluster/pods-before.json", "evidence/cluster/events.json"):
         assert (out / name).stat().st_size, name
     assert cluster.alive(world) == []
 

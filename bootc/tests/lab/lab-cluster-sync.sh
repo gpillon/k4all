@@ -95,7 +95,7 @@ serve() { # GRAPH
     # The hop's server: every node reads it already.
     cp "$1" "$CLUSTER_DIR/graph/www/.new"
     mv "$CLUSTER_DIR/graph/www/.new" "$CLUSTER_DIR/graph/www/upgrade-graph.json"
-    say "every node reads the graph with the cluster patch"
+    say "the lab's graph has the cluster patch from now on"
 }
 
 settled() {
@@ -132,6 +132,8 @@ before() {
     done
     save releasemanifest-before get releasemanifest k4all \
         || { verdict FAIL start "the ReleaseManifest could not be read"; return 1; }
+    save pods-before get pods -A \
+        || { verdict FAIL start "the pods could not be read"; return 1; }
 }
 
 sync_state() {
@@ -355,8 +357,10 @@ check() {
     save nodes get nodes || true
     save pods get pods -A || true
     save pdbs get poddisruptionbudgets -A || true
+    save events get events -A || true
+    save clusterupgrade get clusterupgrade k4all || true
     checks cluster "$FACTS" --patch "$PATCH" --image "$IMAGE" --nodes "$(nodes | wc -l)" \
-        --manifest "$CLUSTER_DIR/sync/k4all-release.yaml" \
+        --manifest "$CLUSTER_DIR/sync/k4all-release.yaml" --since "$(cat "$OUT/evidence/control/sync-start.txt")" \
         >"$FACTS/.checks" 2>&1 || rc=1
     tee -a "$FACTS/checks.txt" <"$FACTS/.checks"
     rm -f "${FACTS:?}/.checks"
