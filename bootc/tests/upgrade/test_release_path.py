@@ -148,12 +148,32 @@ def test_decide_prints_the_outputs_of_the_version_job(tmp_path):
     assert result.stdout == ""
 
 
-def test_the_repo_graph_gives_today_no_cluster_patch():
-    # main lists no cluster patch: every tag cut from it builds an image.
+def repo_releases(patches=()):
+    """The repository's releases with a list of cluster patches of the
+    test's own. The repository's own list is not asked for: these tests run
+    also on the commit that adds a cluster patch, and on a rehearsal branch,
+    where the release job needs them green."""
     with open(RELEASES_YAML, encoding="utf-8") as fh:
-        assert yaml.safe_load(fh)["clusterPatches"] == []
-    result = run("decide", "v2.8.0")
-    assert result.stdout == "path=image\nimage_release=\n"
+        data = yaml.safe_load(fh)
+    return dict(data, clusterPatches=list(patches))
+
+
+def test_a_graph_without_cluster_patches_builds_an_image_for_every_tag(tmp_path):
+    path = write(tmp_path, "releases.yaml", yaml.safe_dump(repo_releases()))
+    for version in ("v2.8.0", "v2.8.1", "v2.9.0", "v2.8.1-rc.1"):
+        result = run("decide", version, "--releases", path)
+        assert result.stdout == "path=image\nimage_release=\n", version
+
+
+def test_the_cluster_patches_of_the_repository_take_the_cluster_patch_path():
+    # Whatever the repository lists today: none on main until the first one.
+    with open(RELEASES_YAML, encoding="utf-8") as fh:
+        data = yaml.safe_load(fh)
+    assert isinstance(data["clusterPatches"], list)
+    for entry in data["clusterPatches"]:
+        result = run("decide", entry["version"])
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "path=cluster-patch\nimage_release=%s\n" % entry["imageRelease"]
 
 
 # --- cut-from -----------------------------------------------------------------
@@ -523,21 +543,26 @@ def digests():
 def test_without_cluster_patches_the_graph_is_the_one_built_before(tmp_path, previous):
     # The release job built its graph with build-graph.py, --image and the
     # digests. With clusterPatches: [] the script must write those bytes.
+    # The source is the repository's releases with an empty list of its own
+    # (repo_releases): the repository may list a cluster patch.
+    source_graph = repo_releases()
+    source_file = write(tmp_path, "source.yaml", yaml.safe_dump(source_graph))
     old = subprocess.run(
-        [sys.executable, BUILD_GRAPH, RELEASES_YAML, "--image",
+        [sys.executable, BUILD_GRAPH, source_file, "--image",
          "ghcr.io/gpillon/k4all-bootc", "--require-digests"] + digests(),
         capture_output=True, check=False)
     assert old.returncode == 0, old.stderr
     result, out = release_graph(tmp_path, previous, "--require-digests", *digests(),
-                                version="v2.8.0")
+                                releases=source_graph, version="v2.8.0")
     assert result.returncode == 0, result.stderr
     assert out.read_bytes() == old.stdout
     doc = json.loads(old.stdout)
     assert doc["clusterPatches"] == [] and len(doc["releases"]) > 20
     # and the check before the ISOs builds the same graph, without digests
-    old = subprocess.run([sys.executable, BUILD_GRAPH, RELEASES_YAML, "--image",
+    old = subprocess.run([sys.executable, BUILD_GRAPH, source_file, "--image",
                           "ghcr.io/gpillon/k4all-bootc"], capture_output=True, check=False)
-    result, out = release_graph(tmp_path, previous, name="early.json", version="v2.8.0")
+    result, out = release_graph(tmp_path, previous, name="early.json",
+                                releases=source_graph, version="v2.8.0")
     assert result.returncode == 0, result.stderr
     assert out.read_bytes() == old.stdout
 
