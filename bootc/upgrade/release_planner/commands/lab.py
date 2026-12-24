@@ -11,7 +11,8 @@ file ($GITHUB_OUTPUT):
   no-lab   no lab runner took the job: GitHub drops it after 24 hours in the
            queue. It says nothing about the release: run it again
   error    neither: the job never queued, or the lab left no answer (it was
-           switched off, the job ran into its timeout, the redaction refused)
+           switched off, the job ran into its timeout, the redaction refused),
+           or its answer is of another test than the one asked for
 
 Exit 0 for passed only. A runner took the job when the job names one: a job
 nobody took has "started_at" too, so that field proves nothing.
@@ -30,6 +31,9 @@ def add_arguments(parser):
     parser.add_argument("--job", required=True, metavar="NAME", help="the lab job's name")
     parser.add_argument("--result", required=True, metavar="FILE",
                         help="the result.json of the lab job")
+    parser.add_argument("--version", required=True, help="the release under test")
+    parser.add_argument("--start", required=True, help="a hop's start release, else empty")
+    parser.add_argument("--fault", required=True, help="what was broken on purpose, or none")
     parser.add_argument("--output", metavar="FILE", help="add outcome=... to this file")
 
 
@@ -67,8 +71,21 @@ def install_time(result):
                            minutes(result, "download_seconds")))
 
 
-def decide(jobs, name, result):
-    """(outcome, red reasons, other lines)"""
+def hop_time(result):
+    path = " -> ".join([str(result.get("start"))] + (result.get("path") or []))
+    if result["hop_seconds"] is None:
+        return "The hop %s did not end" % path
+    return "%s through the ClusterUpgrade in %d minutes" % (path, minutes(result, "hop_seconds"))
+
+
+def differences(result, asked):
+    """What of the result is not what was asked for."""
+    return ["%s %s, not %s" % (key, result.get(key) or "missing", value or "none")
+            for key, value in asked.items() if (result.get(key) or "") != value]
+
+
+def decide(jobs, name, result, asked):
+    """(outcome, red reasons, other lines). ASKED: {field of the result: value}"""
     job = next((job for job in jobs if job["name"] == name), None)
     if job is None or job.get("conclusion") == "skipped":
         return "error", ["The lab job never queued: a job before it failed"], []
@@ -83,6 +100,13 @@ def decide(jobs, name, result):
                                                minutes(result, "seconds")))
         if "install_seconds" in result:
             lines.append(install_time(result))
+        if "hop_seconds" in result:
+            lines.append(hop_time(result))
+        if result.get("fault") not in (None, "none"):
+            lines.append("Broken on purpose: fault %s" % result["fault"])
+        wrong = differences(result, asked)
+        if wrong:
+            return "error", ["The result is of another test: %s" % "; ".join(wrong)], lines
     conclusion = job.get("conclusion")
     if result and result["passed"] and conclusion == "success":
         return "passed", [], ["The test passed"] + lines
@@ -101,7 +125,9 @@ def run(args):
     try:
         with open(args.jobs, encoding="utf-8") as fh:
             jobs = json.load(fh)["jobs"]
-        outcome, red, lines = decide(jobs, args.job, read_result(args.result))
+        asked = {"scenario": args.job, "version": args.version, "start": args.start,
+                 "fault": args.fault}
+        outcome, red, lines = decide(jobs, args.job, read_result(args.result), asked)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         outcome, red, lines = "error", ["could not check: the run's jobs: %r" % exc], []
     print(verdict.markdown([("Lab test: %s" % outcome, red, lines)]))

@@ -7,6 +7,10 @@ if [ "$#" -ne 1 ]; then
     exit 1
 fi
 
+# As root: the files of the join are root's. As core, whose sudo asks nothing,
+# kubeadm worked and the steps after it did not.
+[ "$(id -u)" = 0 ] || exec sudo bash "$0" "$@"
+
 source /usr/local/bin/k4all-utils
 KUBELET_CONF="${KUBELET_CONF:-/etc/kubernetes/kubelet.conf}"
 KUBELET_CLIENT_CERT="${KUBELET_CLIENT_CERT:-/var/lib/kubelet/pki/kubelet-client-current.pem}"

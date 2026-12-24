@@ -1,0 +1,35 @@
+# lab-hop.sh, LAB_FAULT=stuck-pdb: one pod on the node @NODE@, and a budget that
+# never lets it go.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: k4all-lab-fault
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stuck
+  namespace: k4all-lab-fault
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: stuck}
+  template:
+    metadata:
+      labels: {app: stuck}
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: "@NODE@"
+      containers:
+        - name: pause
+          image: registry.k8s.io/pause:3.10
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: stuck
+  namespace: k4all-lab-fault
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: stuck}
