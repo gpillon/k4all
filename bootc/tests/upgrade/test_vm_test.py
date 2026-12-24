@@ -738,16 +738,21 @@ def sync_evidence(tmp_path):
     edit(d, "clusterconfig.json",
          lambda cc: cc.update(spec={"networking": {"cni": {"type": "calico"}}}))
     (d / "cni-switch.txt").write_text("K4ALL-RESULT %s\n" % json.dumps(CNI_CHECK))
+    # The node ran the image release from its install on: every boot counts
+    (d / "avc.txt").write_text(
+        "## boot -1 %s audit-lines=120\n## boot 0 %s audit-lines=80\n%s\n"
+        % ("1" * 32, "2" * 32, AVC_ALLOWED))
     return d, graph, manifest
 
 
 def run_sync_check(d, graph, manifest):
+    # As after-install.sh calls it for a sync: no start release, and no boot
+    # to count from. The sync's own check compares the two boot ids.
     return node_checks.main([
         "check", str(d), "--version", IMAGE_RELEASE, "--cluster-patch", PATCH,
         "--patch-manifest", str(manifest), "--graph", str(graph), "--graph-url", GRAPH_URL,
         "--allow", os.path.join(VM, "avc-allow.txt"),
-        "--known-units", os.path.join(VM, "known-failed-units.txt"),
-        "--gate-from-boot", "2" * 32])
+        "--known-units", os.path.join(VM, "known-failed-units.txt")])
 
 
 def test_checks_pass_after_a_sync(tmp_path, capsys):
@@ -758,6 +763,31 @@ def test_checks_pass_after_a_sync(tmp_path, capsys):
                  "PASS release            the node runs v2.8.0",
                  "the cluster's ReleaseManifest has the versions of the cluster patch's"):
         assert line in out, line
+
+
+def test_a_sync_has_no_boot_that_is_not_checked(tmp_path, capsys):
+    # No hop came before the sync: a denial of any boot of the node fails.
+    d, graph, manifest = sync_evidence(tmp_path)
+    (d / "avc.txt").write_text(
+        "## boot -1 %s audit-lines=120\n%s\n## boot 0 %s audit-lines=80\n%s\n"
+        % ("1" * 32, AVC_OTHER, "2" * 32, AVC_ALLOWED))
+    assert run_sync_check(d, graph, manifest) == 1
+    assert "FAIL avc" in capsys.readouterr().out
+
+
+def test_the_checks_of_a_sync_take_the_arguments_of_the_job():
+    # The sync has its own arguments: the image release as the version, the
+    # cluster patch and its manifest. It names no start release and no boot,
+    # so the checks of a hop (its history, its boots) do not run for it.
+    with open(os.path.join(VM, "after-install.sh"), encoding="utf-8") as fh:
+        script = fh.read()
+    start = script.index('if [ "$VM_JOB" = sync ]; then\n    # The node still runs')
+    block = script[start:script.index('elif [ "$VM_JOB" = hop ]; then', start)]
+    assert 'CHECK_ARGS=(--version "$VM_START" --cluster-patch "$VM_CANDIDATE"' in block
+    assert '--patch-manifest "$VM_SYNC_MANIFEST"' in block
+    for word in ("--start", "--digest", "boot-before-hop", "boot-candidate"):
+        assert word not in block, word
+    assert len([line for line in block.splitlines() if "--" in line and "boot" in line]) == 0
 
 
 def test_the_same_evidence_fails_the_checks_of_a_plain_node(tmp_path, capsys):
