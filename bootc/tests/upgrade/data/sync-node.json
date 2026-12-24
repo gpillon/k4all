@@ -1,0 +1,275 @@
+{
+  "about": "The sync node of a cluster patch: Node sets and the answer. Shared by copy between k4all (k4all-upgrade, sync_node) and k4all-operator (syncNode): both must give these answers. nodeType is the annotation k4all.magesgate.com/node-type (absent: none); controlPlaneLabel is the label node-role.kubernetes.io/control-plane; ready is the Node condition Ready; deleting is a deletionTimestamp. syncNode null: no sync node now, a wait.",
+  "cases": [
+    {
+      "name": "one bootstrap Node, Ready",
+      "nodes": [
+        {
+          "name": "boot",
+          "ready": true,
+          "nodeType": "bootstrap",
+          "controlPlaneLabel": true
+        },
+        {
+          "name": "cp-1",
+          "ready": true,
+          "nodeType": "control",
+          "controlPlaneLabel": true
+        },
+        {
+          "name": "w-1",
+          "ready": true,
+          "nodeType": "worker"
+        }
+      ],
+      "syncNode": "boot"
+    },
+    {
+      "name": "the bootstrap Node is not Ready: it is not passed by",
+      "nodes": [
+        {
+          "name": "boot",
+          "ready": false,
+          "nodeType": "bootstrap",
+          "controlPlaneLabel": true
+        },
+        {
+          "name": "cp-1",
+          "ready": true,
+          "nodeType": "control",
+          "controlPlaneLabel": true
+        },
+        {
+          "name": "w-1",
+          "ready": true,
+          "nodeType": "worker"
+        }
+      ],
+      "syncNode": null
+    },
+    {
+      "name": "no bootstrap Node: the first Ready control plane by name",
+      "nodes": [
+        {
+          "name": "cp-2",
+          "ready": true,
+          "nodeType": "control",
+          "controlPlaneLabel": true
+        },
+        {
+          "name": "cp-1",
+          "ready": true,
+          "nodeType": "control",
+          "controlPlaneLabel": true
+        },
+        {
+          "name": "w-1",
+          "ready": true,
+          "nodeType": "worker"
+        }
+      ],
+      "syncNode": "cp-1"
+    },
+    {
+      "name": "no bootstrap Node, the first control plane by name is not Ready",
+      "nodes": [
+        {
+          "name": "cp-1",
+          "ready": false,
+          "nodeType": "control",
+          "controlPlaneLabel": true
+        },
+        {
+          "name": "cp-2",
+          "ready": true,
+          "nodeType": "control",
+          "controlPlaneLabel": true
+        },
+        {
+          "name": "w-1",
+          "ready": true,
+          "nodeType": "worker"
+        }
+      ],
+      "syncNode": "cp-2"
+    },
+    {
+      "name": "no candidate is Ready",
+      "nodes": [
+        {
+          "name": "cp-1",
+          "ready": false,
+          "nodeType": "control",
+          "controlPlaneLabel": true
+        },
+        {
+          "name": "cp-2",
+          "ready": false,
+          "nodeType": "control",
+          "controlPlaneLabel": true
+        },
+        {
+          "name": "w-1",
+          "ready": true,
+          "nodeType": "worker"
+        }
+      ],
+      "syncNode": null
+    },
+    {
+      "name": "two Nodes annotated bootstrap: the first Ready one by name",
+      "nodes": [
+        {
+          "name": "boot-b",
+          "ready": true,
+          "nodeType": "bootstrap",
+          "controlPlaneLabel": true
+        },
+        {
+          "name": "boot-a",
+          "ready": false,
+          "nodeType": "bootstrap",
+          "controlPlaneLabel": true
+        },
+        {
+          "name": "cp-1",
+          "ready": true,
+          "nodeType": "control",
+          "controlPlaneLabel": true
+        }
+      ],
+      "syncNode": "boot-b"
+    },
+    {
+      "name": "two Nodes annotated bootstrap, both Ready",
+      "nodes": [
+        {
+          "name": "boot-b",
+          "ready": true,
+          "nodeType": "bootstrap",
+          "controlPlaneLabel": true
+        },
+        {
+          "name": "boot-a",
+          "ready": true,
+          "nodeType": "bootstrap",
+          "controlPlaneLabel": true
+        },
+        {
+          "name": "cp-1",
+          "ready": true,
+          "nodeType": "control",
+          "controlPlaneLabel": true
+        }
+      ],
+      "syncNode": "boot-a"
+    },
+    {
+      "name": "no annotation, the label decides",
+      "nodes": [
+        {
+          "name": "cp-9",
+          "ready": true,
+          "controlPlaneLabel": true
+        },
+        {
+          "name": "w-1",
+          "ready": true
+        }
+      ],
+      "syncNode": "cp-9"
+    },
+    {
+      "name": "a control plane by its annotation alone (it registered again and lost its labels)",
+      "nodes": [
+        {
+          "name": "cp-1",
+          "ready": true,
+          "nodeType": "control"
+        },
+        {
+          "name": "w-1",
+          "ready": true,
+          "nodeType": "worker"
+        }
+      ],
+      "syncNode": "cp-1"
+    },
+    {
+      "name": "the annotation says worker and the label says control plane: a control plane",
+      "nodes": [
+        {
+          "name": "a-node",
+          "ready": true,
+          "nodeType": "worker",
+          "controlPlaneLabel": true
+        },
+        {
+          "name": "cp-1",
+          "ready": true,
+          "nodeType": "control",
+          "controlPlaneLabel": true
+        }
+      ],
+      "syncNode": "a-node"
+    },
+    {
+      "name": "the bootstrap Node is being deleted: it exists, and is not passed by",
+      "nodes": [
+        {
+          "name": "boot",
+          "ready": true,
+          "nodeType": "bootstrap",
+          "controlPlaneLabel": true,
+          "deleting": true
+        },
+        {
+          "name": "cp-1",
+          "ready": true,
+          "nodeType": "control",
+          "controlPlaneLabel": true
+        }
+      ],
+      "syncNode": null
+    },
+    {
+      "name": "a control plane being deleted is not Ready; the next one syncs",
+      "nodes": [
+        {
+          "name": "cp-1",
+          "ready": true,
+          "nodeType": "control",
+          "controlPlaneLabel": true,
+          "deleting": true
+        },
+        {
+          "name": "cp-2",
+          "ready": true,
+          "nodeType": "control",
+          "controlPlaneLabel": true
+        }
+      ],
+      "syncNode": "cp-2"
+    },
+    {
+      "name": "workers only",
+      "nodes": [
+        {
+          "name": "w-1",
+          "ready": true,
+          "nodeType": "worker"
+        },
+        {
+          "name": "w-2",
+          "ready": true
+        }
+      ],
+      "syncNode": null
+    },
+    {
+      "name": "no Node",
+      "nodes": [],
+      "syncNode": null
+    }
+  ]
+}
