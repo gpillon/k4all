@@ -68,9 +68,11 @@ The error names the endpoint, says where it was looked up and what that
 said, and says what to do. On the bootstrap node k4all checks again by
 itself: the step waits a minute, then systemd starts it again 30 seconds
 later, and the first boot goes on once the name resolves, with nothing left
-to restart. On the other nodes the automatic join (`fck8s-auto-join`, with
-the join command given at the install) tries again by itself too. A join by
-hand does not: once the name resolves, run `join_cluster.sh` again. The error
+to restart. On the other nodes, on a 2.x install, the join is run with
+`join_cluster.sh`, by hand or by the tool that installs the node, and does not
+try again: once the name resolves, run it again. Only the automatic join
+(`fck8s-auto-join`) tries again by itself, and it exists only where
+`/etc/k4all-config.json` carries `autoJoin` (k4all 1.x installs). The error
 stays in `status`, the motd and the console until a join works.
 
 ### What to do
