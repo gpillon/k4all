@@ -34,7 +34,8 @@ jobs:
           set -euo pipefail
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
           mkdir "$RUNNER_TEMP/old"
-          git archive HEAD^1 bootc/Containerfile bootc/overlay/usr/local/share/k4all-release.yaml |
+          git archive HEAD^1 bootc/Containerfile bootc/overlay/usr/local/share/k4all-release.yaml \
+            bootc/overlay/etc/yum.repos.d |
             tar -x -C "$RUNNER_TEMP/old"
           python3 bootc/upgrade/release-planner.py coupled-pins --old "$RUNNER_TEMP/old" |
             tee -a "$GITHUB_STEP_SUMMARY"

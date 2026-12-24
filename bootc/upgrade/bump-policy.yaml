@@ -54,6 +54,13 @@
 #              chart's application: they move with the chart, when its
 #              application does. The check chart-pins wants the tag and the
 #              digest that the pinned chart itself uses.
+#   minorPins  the places that have only the major.minor of the version: they
+#              move with a new minor, in the same pull request, and stay for a
+#              patch. The bump never edits them. In the node image:
+#                ARG NAME             a build argument that ends with it. It is
+#                                     under notBumped too, with the reason
+#                a .repo file         in bootc/overlay/etc/yum.repos.d/: every
+#                                     URL with a stream (/v1.36/)
 #
 # notBumped: the pins for which no update is looked for, each with its reason.
 # A pin that is in neither list fails the tests.
@@ -269,6 +276,10 @@ components:
     # A new patch also needs its entry in bootc/upgrade/releases.yaml.
     source: github:kubernetes/kubernetes
     pins: [ARG KUBERNETES_VERSION]
+    minorPins:
+      - ARG CRIO_PACKAGE
+      - ARG CRIO_MINOR
+      - bootc/overlay/etc/yum.repos.d/kubernetes.repo
 
   yq:
     source: github:mikefarah/yq

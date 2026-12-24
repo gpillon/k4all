@@ -6,7 +6,8 @@ A change is one that came to main since the track's last release: the commits
 of one merged pull request, or a commit that came without one. Its class is
 what its change fragment says. Only one kind of change needs no fragment: a
 bump of the release bot that touches the release manifest and not the host is
-of class cluster.
+of class cluster. Not when it had a fragment and that was deleted: the
+fragment may have said another class.
 
 A cluster patch ships main's whole release manifest: there is no filtered one
 (k4all#300, R-11). So a manifest change of class node or minor that no node
@@ -80,8 +81,9 @@ def _pre_reboot(facts, since):
     return doc["changes"]
 
 
-def _class_of(repo, name, number, author, areas):
-    """(Fragment or None, red reason or None) of one change."""
+def _class_of(repo, name, number, author, areas, changed):
+    """(Fragment or None, red reason or None) of one change. ``changed``: the
+    paths of all the changes."""
     if number is None:
         return None, ("%s touches %s and came without a pull request, so nobody "
                       "classified it" % (name, described(areas))) if areas else None
@@ -93,6 +95,11 @@ def _class_of(repo, name, number, author, areas):
         problems = fragments.contradictions(fragment, areas)
         return fragment, "%s: %s" % (name, "; ".join(problems)) if problems else None
     if author == RELEASE_BOT and set(areas) == {"manifest"}:
+        path = fragments.path_of(number)
+        if path in changed:
+            return None, ("%s touches %s, and its change fragment `%s` was deleted: put it "
+                          "back in a new pull request, unless the release that deleted it is "
+                          "about to be the Latest one" % (name, described(areas), path))
         return fragments.Fragment("cluster", False), None
     if areas:
         return None, ("%s has no change fragment, and touches %s: add `%s` in a new pull "
@@ -130,6 +137,7 @@ def classify(track, facts):
     result["since"] = since
 
     classes = set()
+    changed = {path for *_, paths in before + changes for path in paths}
     for change in before + changes:
         name, number, author, paths = change
         areas = fragments.touched(facts.repo, paths)
@@ -137,14 +145,14 @@ def classify(track, facts):
             if "host" in areas and number:
                 result["later"].append(number)
             continue
-        fragment, problem = _class_of(facts.repo, name, number, author, areas)
+        fragment, problem = _class_of(facts.repo, name, number, author, areas, changed)
         later = track == "cluster" and fragment and fragment.release_class != "cluster"
         if later:
             result["later"].append(number)
             result["waitsFor"].append(_held_by(number, fragment.release_class))
-        elif problem:
+        if problem:
             result["red"].append(problem)
-        elif fragment and change not in before:
+        elif not later and fragment and change not in before:
             result["included"].append(number)
             classes.add(fragment.release_class)
         if track == "node" and fragment and fragment.pre_reboot:

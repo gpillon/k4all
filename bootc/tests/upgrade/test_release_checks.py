@@ -1,5 +1,6 @@
 """bootc/upgrade/release-checks.py: the guards of the release workflow."""
 
+import hashlib
 import http.server
 import importlib.machinery
 import importlib.util
@@ -216,6 +217,176 @@ def test_the_graph_command_fails_on_a_file_it_cannot_read(tmp_path):
     assert proc.returncode == 1 and "cannot read" in proc.stderr
 
 
+# --- graph: cluster patches (k4all#300) -----------------------------------------
+MANIFEST = b"kind: ReleaseManifest\nspec:\n  osImage:\n    imageTag: v2.8.1\n"
+MANIFEST_URL = "https://example.invalid/v2.8.1/k4all-release.yaml"
+
+
+def cluster_graph(patches, releases=None):
+    releases = releases or [
+        entry("v2.8.0", minFrom="v2.7.8", indexDigest="sha256:aaa"),
+        entry("v2.8.3", kind="patch", minFrom="v2.8.0", indexDigest="sha256:bbb")]
+    return {"schema": 1, "image": IMAGE, "releases": releases,
+            "clusterPatches": patches}
+
+
+def cluster_patch(version="v2.8.1", image_release="v2.8.0", **extra):
+    data = {"version": version, "imageRelease": image_release,
+            "manifest": MANIFEST_URL,
+            "manifestSha256": hashlib.sha256(MANIFEST).hexdigest(),
+            "blocked": False, "notes": "n"}
+    data.update(extra)
+    return {key: value for key, value in data.items() if value is not None}
+
+
+def assets(files):
+    """A reader of manifest URLs over {url: bytes}; it notes what it read."""
+    def read(url):
+        read.asked.append(url)
+        if url not in files:
+            raise LookupError("HTTP 404")
+        return files[url]
+    read.asked = []
+    return read
+
+
+def patch_errors(patches, files=None, read=None, releases=None):
+    return checks.cluster_patch_errors(
+        cluster_graph(patches, releases), checks.load_tool(), files,
+        read or assets({MANIFEST_URL: MANIFEST}))
+
+
+def test_a_graph_from_before_cluster_patches_has_nothing_to_check():
+    doc = {"image": IMAGE, "releases": [entry("v2.3.0", indexDigest="sha256:aaa")]}
+    assert checks.cluster_patch_errors(doc, checks.load_tool(), read=assets({})) == []
+    assert patch_errors([]) == []
+
+
+@pytest.mark.parametrize("change", [
+    lambda doc: doc.pop("clusterPatches"),
+    lambda doc: doc.update(clusterPatches=None),
+])
+def test_a_graph_with_v2_8_0_has_the_list(change):
+    """build-graph.py writes it from v2.8.0 on, also when it is empty: a
+    graph that lost it would pass as one with nothing to check."""
+    doc = cluster_graph([])
+    change(doc)
+    errors = checks.cluster_patch_errors(doc, checks.load_tool(), read=assets({}))
+    assert errors == ["the graph lists v2.8.0 or a later release and has no "
+                      "clusterPatches list: build-graph.py always writes it"]
+
+
+@pytest.mark.parametrize("url", ["file:///etc/hostname", "ftp://example.invalid/x",
+                                 "/etc/hostname"])
+def test_a_manifest_that_is_no_http_url_is_not_read(url):
+    read = assets({url: MANIFEST})
+    errors = patch_errors([cluster_patch(manifest=url)], read=read)
+    assert errors == ["cluster patch v2.8.1: its manifest %s is not an http(s) "
+                      "URL" % url]
+    assert read.asked == []
+
+
+def test_a_manifest_argument_without_a_file_is_an_error_not_a_traceback(tmp_path):
+    path = tmp_path / "upgrade-graph.json"
+    path.write_text(json.dumps(cluster_graph([])))
+    env = fake_docker(tmp_path, {IMAGE + ":v2.8.0": index("sha256:aaa"),
+                                 IMAGE + ":v2.8.3": index("sha256:bbb")})
+    for argument in ("v2.8.1", "v2.8.1="):
+        proc = run("graph", str(path), "--manifest", argument, env=env)
+        assert proc.returncode == 1 and "Traceback" not in proc.stderr
+        assert "--manifest: write each one as VERSION=FILE" in proc.stderr
+
+
+def test_a_cluster_patch_with_the_sha256_of_its_published_manifest_passes():
+    read = assets({MANIFEST_URL: MANIFEST})
+    assert patch_errors([cluster_patch()], read=read) == []
+    assert read.asked == [MANIFEST_URL]
+
+
+def test_a_published_manifest_that_changed_fails():
+    # build-graph.py copies an older entry's sha256 from the graph before
+    errors = patch_errors([cluster_patch()],
+                          read=assets({MANIFEST_URL: MANIFEST + b"# again\n"}))
+    assert len(errors) == 1
+    assert "cluster patch v2.8.1: manifestSha256 is" in errors[0]
+    assert "every node would refuse it" in errors[0]
+
+
+def test_a_manifest_that_cannot_be_read_fails():
+    errors = patch_errors([cluster_patch()], read=assets({}))
+    assert errors == ["cluster patch v2.8.1: cannot read its manifest %s: "
+                      "HTTP 404" % MANIFEST_URL]
+
+
+def test_the_manifest_of_the_release_being_built_is_read_from_its_file(tmp_path):
+    # its asset is uploaded after the graph is checked
+    path = tmp_path / "k4all-release.yaml"
+    path.write_bytes(MANIFEST)
+    read = assets({})
+    assert patch_errors([cluster_patch()], {"v2.8.1": str(path)}, read) == []
+    assert read.asked == []
+    path.write_bytes(MANIFEST + b"\n")
+    errors = patch_errors([cluster_patch()], {"v2.8.1": str(path)}, read)
+    assert len(errors) == 1 and "manifestSha256 is" in errors[0]
+    errors = patch_errors([cluster_patch()], {"v2.8.1": str(tmp_path / "none")}, read)
+    assert len(errors) == 1 and "cannot read" in errors[0]
+    errors = patch_errors([cluster_patch()], {"v2.8.2": str(path)})
+    assert errors == ["--manifest v2.8.2: the graph lists no such cluster patch"]
+
+
+def test_a_blocked_cluster_patch_needs_no_manifest_and_none_is_read():
+    read = assets({})
+    assert patch_errors([cluster_patch(blocked=True, manifest=None,
+                                       manifestSha256=None)], read=read) == []
+    assert patch_errors([cluster_patch(blocked=True)], read=read) == []
+    assert read.asked == []
+
+
+@pytest.mark.parametrize("patch, message", [
+    (cluster_patch(manifest=None), "cluster patch v2.8.1: it has no manifest"),
+    (cluster_patch(manifestSha256=None), "it has no manifestSha256"),
+    (cluster_patch(manifestSha256="sha256:abc"), "it has no manifestSha256"),
+    ({"version": "v2.8.1"}, "is missing imageRelease"),
+    ("v2.8.1", "a cluster patch must be an object"),
+    (cluster_patch("v2.8.3"), "it is also in releases"),
+    (cluster_patch(imageRelease="v2.8.9"), "its image release v2.8.9 is not in releases"),
+])
+def test_an_entry_a_node_would_drop_fails(patch, message):
+    errors = patch_errors([patch])
+    assert len(errors) == 1 and message in errors[0], errors
+    assert "a node's upgrade tool does the same" in errors[0]
+
+
+def test_a_cluster_patch_that_breaks_a_rule_of_the_graph_fails():
+    # built on v2.8.0 although v2.8.3 came before it
+    errors = patch_errors([cluster_patch("v2.8.4")],
+                          read=assets({MANIFEST_URL: MANIFEST}))
+    assert len(errors) == 1 and "its image release must be v2.8.3" in errors[0]
+
+
+def test_the_graph_command_checks_the_cluster_patches(tmp_path, server, monkeypatch):
+    monkeypatch.setitem(_Server.files, "/v2.8.1/k4all-release.yaml", MANIFEST)
+    env = fake_docker(tmp_path, {IMAGE + ":v2.8.0": index("sha256:aaa"),
+                                 IMAGE + ":v2.8.3": index("sha256:bbb")})
+    env["no_proxy"] = "*"
+    built = tmp_path / "k4all-release.yaml"
+    built.write_bytes(b"kind: ReleaseManifest\n")
+    path = tmp_path / "upgrade-graph.json"
+    published = cluster_patch(manifest=server + "/v2.8.1/k4all-release.yaml")
+    being_built = cluster_patch(
+        "v2.8.2", manifest=server + "/v2.8.2/k4all-release.yaml",
+        manifestSha256=hashlib.sha256(built.read_bytes()).hexdigest())
+    path.write_text(json.dumps(cluster_graph([published, being_built])))
+    proc = run("graph", str(path), "--manifest", "v2.8.2=%s" % built, env=env)
+    assert proc.returncode == 0, proc.stderr
+    assert "(2 releases)" in proc.stdout and "(2 cluster patches)" in proc.stdout
+    # without its file the one being built is asked of the server: not there
+    proc = run("graph", str(path), env=env)
+    assert proc.returncode == 1
+    assert "cluster patch v2.8.2: cannot read its manifest" in proc.stderr
+    assert "HTTP 404" in proc.stderr
+
+
 # --- latest -------------------------------------------------------------------
 @pytest.mark.parametrize("version,tags,latest", [
     ("v2.6.1", TAGS, "true"),
@@ -389,13 +560,29 @@ def test_every_notes_file_is_named_after_a_release_of_the_graph():
     import yaml
     with open(os.path.join(REPO, "bootc", "upgrade", "releases.yaml"),
               encoding="utf-8") as fh:
-        versions = {rel["version"] for rel in yaml.safe_load(fh)["releases"]}
+        graph = yaml.safe_load(fh)
     notes = os.path.join(REPO, "docs", "release-notes")
     names = sorted(os.listdir(notes)) if os.path.isdir(notes) else []
-    stray = [name for name in names
-             if name != "README.md" and (not name.endswith(".md")
-                                         or name[:-len(".md")] not in versions)]
-    assert stray == [], stray
+    assert stray_notes(names, graph) == []
+
+
+def stray_notes(names, graph):
+    """The files of docs/release-notes that no release of ``graph`` owns: a
+    release with an image, or a cluster patch (k4all#300)."""
+    versions = {rel["version"] for rel in graph["releases"]}
+    versions |= {patch["version"] for patch in graph.get("clusterPatches") or []}
+    return [name for name in names
+            if name != "README.md" and (not name.endswith(".md")
+                                        or name[:-len(".md")] not in versions)]
+
+
+def test_a_cluster_patch_has_notes_too():
+    graph = {"releases": [{"version": "v2.8.0"}],
+             "clusterPatches": [{"version": "v2.8.1", "imageRelease": "v2.8.0"}]}
+    names = ["README.md", "v2.8.0.md", "v2.8.1.md", "v2.8.2.md", "v2.8.1.txt"]
+    assert stray_notes(names, graph) == ["v2.8.2.md", "v2.8.1.txt"]
+    assert stray_notes(names, {"releases": graph["releases"]}) == [
+        "v2.8.1.md", "v2.8.2.md", "v2.8.1.txt"]
 
 
 def workflow():
