@@ -987,6 +987,32 @@ def test_golden_disks_whose_api_only_remembers_are_not_used(world):
     assert "has not reported since the start" in got["golden"]["reason"]
 
 
+@pytest.mark.parametrize("found,why", [
+    ("golden-not-ready", "not ready, or being deleted"), ("golden-no-copy", "could not give this VM a copy"),
+    ("golden-stuck", "what it had begun to make went away late"),
+    ("mount", "cannot be mounted"), ("read", "cannot be read"), (None, "there are no golden disks of")])
+def test_a_job_without_the_golden_disks_of_its_lab_installs_and_says_why(world, monkeypatch, found, why):
+    # the launcher's word is the serial of a disk (runner/kubevirt/launcher.sh)
+    monkeypatch.setenv("LAB_GOLDEN_NOTES", str(world / "virtio-golden-"))
+    if found == "mount":
+        (world / "no-device").touch()
+        (world / "bin" / "mount").write_text("#!/bin/bash\necho 'bad superblock' >&2; exit 32\n")
+        (world / "bin" / "mount").chmod(0o755)
+        (world / "bin" / "sudo").write_text('#!/bin/bash\nexec "$@"\n')
+        (world / "bin" / "sudo").chmod(0o755)
+    elif found == "read":
+        directory, _ = golden_set(world)
+        (directory / "golden.json").write_text('{"files": {"x": 1}}')     # no key: not ours
+    elif found:
+        (world / ("virtio-" + found)).touch()
+    proc = ceph_hop(world)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    got = result(world)
+    assert got["golden"]["used"] is False and why in got["golden"]["reason"]
+    assert got["golden"]["set"] == SET and len(calls(world, "install")) == 3
+    assert len([line for line in proc.stdout.splitlines() if "a fresh install: " in line and why in line]) == 1
+
+
 @pytest.mark.parametrize("env", [{"LAB_FRESH": "true"}, {"LAB_FAULT": "no-join"}])
 def test_golden_disks_can_be_left_aside(world, env):
     golden_set(world)

@@ -90,7 +90,7 @@ The 2.x upgrade path:
 | v2.7.6 | node patch with a ReleaseManifest sync, from v2.7.2 (`minFrom`, so v2.7.3 to v2.7.5 can be skipped): Fedora's package updates; k4all-operator v0.7.4: hosted clusters with Cloister 0.1.3 behind `features.cloister` (off by default, [cloister.md](cloister.md)), the Galleria application store 0.1.1 behind `features.galleria` (off by default), MetalLB announcing from control-plane nodes on clusters of control planes only (`networking.loadBalancer.announceFromControlPlane`, [networking.md](networking.md)), CDI's upload proxy published through Traefik (k4all-operator#138); Hangar 0.3.1; the k4all addon 0.5.0 with the Cloister, Galleria and MetalLB settings |
 | v2.7.7 | node patch with a ReleaseManifest sync, from v2.7.2 (`minFrom`, so v2.7.3 to v2.7.6 can be skipped): Kubernetes 1.36.8, so the hop runs kubeadm (CVE-2026-126533, CVE-2026-124275); Fedora's package updates, with crun and runc fixed (CVE-2026-133553, CVE-2026-151720); the QEMU guest agent on nodes that are VMs, without the calls that run commands or touch files (#274); no 5-minute wait for Cilium after a sync that leaves it as it was (#273); Rook 1.21.4 with Ceph v20.2.5, Argo CD 3.6.7 (two critical advisories fixed, GHSA-32j2-vqvw-hj3m and GHSA-43vj-mr2c-f2gw), Velero's chart 12.2.6, Cellar 0.1.1, Cloister 0.1.5 with its hosted clusters in Headlamp's list ([cloister.md](cloister.md)); k4all-operator v0.7.5 and the k4all addon 0.6.0 with the Network page: bridges, VLAN networks, connectivity tests and firewall openings on the nodes ([headlamp-plugin.md](headlamp-plugin.md#network-v277), #282); a control plane that joins gets the cluster's HA settings in its `/etc/k4all-config.yaml` |
 | v2.7.8 | node patch with a ReleaseManifest sync, from v2.7.2 (`minFrom`, so v2.7.3 to v2.7.7 can be skipped): v2.7.7's release manifest and versions, unchanged; the preflight of a hop into v2.8.0 or later waits while the node finds keepalived, which k4all does not support from v2.8.0 ([keepalived](#keepalived-not-supported-from-v280)); every later release takes nodes from v2.7.8 on |
-| v2.8.0 (next) | minor, from v2.7.8 (`minFrom`); Kubernetes stays on 1.36: keepalived is gone ([keepalived](#keepalived-not-supported-from-v280)); KubeVirt 1.10, CDI 1.67 and Traefik 3.8; k4all-operator v0.8.0, which refuses a change of the CNI on a running cluster; the first release that later cluster patches can build on (new component versions with no OS image and no reboot, [ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md)) |
+| v2.8.0 | minor, from v2.7.8 (`minFrom`); Kubernetes stays on 1.36: keepalived is gone ([keepalived](#keepalived-not-supported-from-v280)); KubeVirt 1.10, CDI 1.67 and Traefik 3.8; k4all-operator v0.8.0, which refuses a change of the CNI on a running cluster; the first release that later cluster patches can build on (new component versions with no OS image and no reboot, [ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md)) |
 | v2.8.1 (planned) | the first cluster patch: the components that need no minor, which are Cilium, Rook with Ceph, cert-manager, Headlamp and metrics-server |
 | v2.9.0 (planned) | Kubernetes 1.37 and CRI-O 1.37, once Cilium and TopoLVM support 1.37 |
 
@@ -2692,10 +2692,10 @@ change too: a drain and a reboot.
 
 `cpuManagerPolicy: static` is not enough for a VM with dedicated CPUs
 (`dedicatedCpuPlacement: true`). Such a VM also needs KubeVirt's
-`CPUManager` feature gate (#111). On KubeVirt 1.9 (k4all v2.7.x) that gate is
-Alpha and off by default. Without it, virt-handler never labels the nodes
-`cpumanager=true`, and the VM stays `ErrorUnschedulable` ("didn't match Pod's
-node affinity/selector").
+`CPUManager` feature gate (#111). On KubeVirt 1.9 (k4all v2.7.x) and 1.10
+(v2.8.0) that gate is Alpha and off by default. Without it, virt-handler never
+labels the nodes `kubevirt.io/cpumanager=true`, and the VM stays
+`ErrorUnschedulable` ("didn't match Pod's node affinity/selector").
 
 Turn the gate on in one of two ways:
 
@@ -2713,8 +2713,13 @@ Turn the gate on in one of two ways:
   ```
 
 virt-handler labels the nodes within about a minute, and the VM then
-schedules, pinned. Turning the gate on restarts neither KubeVirt's infra nor
-running VMs.
+schedules, pinned. KubeVirt picks the node by that label on its own. Up to
+KubeVirt 1.9 the nodes also had a label `cpumanager` without the prefix. From
+1.10 (v2.8.0) nothing writes it: nodes that had it keep its last value, new
+nodes never get it. In a `nodeSelector` or an affinity of your own, use
+`kubevirt.io/cpumanager: "true"`.
+
+Turning the gate on restarts neither KubeVirt's infra nor running VMs.
 
 ### The rollout
 

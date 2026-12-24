@@ -348,7 +348,7 @@ A recorded "this does not matter for k4all" for a security advisory that affects
 _Avoid_: ignore, waiver, exception, suppression, dismissal
 
 **Acceptance**:
-A recorded "this may ship in the next minor release" for the CRD changes of one component update that are not additive: the component, the version, the minor release, each change, a reason and who decided, reviewed in the pull request that moves the version. It never counts in a patch, and the release commit of its minor removes it. It is not an **Acknowledgement**, which is about a security advisory, nor a **Hold**, which keeps an update out.
+A recorded "this may ship in the next minor release" for the CRD changes of one component update that are not additive: the component, the version, the minor release, each change, a reason and who decided, reviewed in the pull request that moves the version. It never counts in a patch, and the release commit of its minor removes it, or the next pull request when the release moves the version itself. It is not an **Acknowledgement**, which is about a security advisory, nor a **Hold**, which keeps an update out.
 _Avoid_: waiver, exception, override, allowlist
 
 **Lab runner**:
