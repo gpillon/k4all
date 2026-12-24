@@ -92,7 +92,7 @@ can_start() {
         echo "the operator gets the graph of this lab"
         return 10
     fi
-    checks can-start "$FACTS" --image "$IMAGE" --nodes "$(nodes | wc -l)" --graph-url "$OPERATOR_URL"
+    checks can-start "$FACTS" --patch "$PATCH" --image "$IMAGE" --nodes "$(nodes | wc -l)" --graph-url "$OPERATOR_URL"
 }
 
 # before: what the checks compare with. Nothing is synced when one is missing.

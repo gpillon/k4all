@@ -461,7 +461,14 @@ What the checks do not see:
   not the graph's index digest: there the image is known by its tag.
 
 To see it red, use `fault` = `wrong-sha256`: the nodes get a graph with another
-sha256 of the manifest, and the test must end with the tool's refusal.
+sha256 of the manifest, and the test must end with the tool's refusal. Only the
+sync itself fetches the manifest: `k4all-upgrade plan` does not see the fault, and
+a tool before v2.8.0 knows no cluster patch. So with a hop first the refusal comes
+after the install and the hop, about 45 minutes; from the ISO of the image release
+it comes right after the install.
+
+A prerelease cluster patch (v2.8.1-rc.1, the rehearsal of one) is synced only by
+its name. The scenario always names the cluster patch, so it needs no other input.
 
 The artifact `lab-sync` has what `lab-hop` has. `evidence/cluster/run.txt` has
 every answer of the tool, `evidence/NAME/*-before*` the facts from before the

@@ -6,7 +6,8 @@ manifest and no OS image (docs/upgrades.md).
 
     lab-sync-checks.py plan GRAPH PATCH [--from START] -o OUT.json [--hop-graph FILE]
     lab-sync-checks.py manifest FILE GRAPH PATCH
-    lab-sync-checks.py can-start DIR --image R --nodes N --graph-url URL
+    lab-sync-checks.py can-start DIR --patch P --image R --nodes N
+                       --graph-url URL
     lab-sync-checks.py sync-state PATCH < state.json
     lab-sync-checks.py node DIR --patch P --image R --nodes N --graph GRAPH
                        --graph-url URL --graph-reads COUNT [--sync-node]
@@ -27,7 +28,8 @@ manifest: a cluster on the image release that reads GRAPH syncs PATCH with FILE
 (sync_graph of vm-graph.py, as in the VM test).
 
 can-start: exit 0 once every node and the cluster run R and the operator has
-read the graph; else 10, and what is missing.
+read the graph; else 10, and what is missing. 12 when the cluster runs PATCH
+already: nobody asked for it yet, and it does not go back.
 
 sync-state: k4all-upgrade's state.json in one line. Exit 0 when PATCH is synced,
 10 while it goes on, 12 on HOLD, 13 when it knows no sync of PATCH.
@@ -242,6 +244,9 @@ def cmd_can_start(args):
     waits = nodes_not_on(uc.items(args.dir, "nodes.json"), args.image, args.nodes)
     waits += [p for node in uc.items(args.dir, "nodes.json") for p in node_problems(node)]
     cluster = stamp(facts(args.dir, "releasemanifest.json"))
+    if nc.same_version(cluster, args.patch):
+        print("the cluster synced before the scenario asked: it runs %s already" % cluster)
+        return HELD
     if not nc.same_version(cluster, args.image):
         waits.append("the cluster runs %s, not %s" % (cluster, args.image))
     _, _, status = uc.upgrade(args.dir)
@@ -626,7 +631,7 @@ def main(argv=None):
     p.add_argument("--start", required=True)
     p.add_argument("--seconds", type=int)
     p.add_argument("--hop", action="store_true")
-    for name in ("node", "cluster", "result"):
+    for name in ("can-start", "node", "cluster", "result"):
         sub.choices[name].add_argument("--patch", required=True)
     args = parser.parse_args(argv)
     if args.command not in ("plan", "manifest"):

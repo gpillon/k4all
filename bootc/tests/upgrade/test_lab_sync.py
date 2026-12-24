@@ -1,22 +1,26 @@
 """The sync scenario of the lab runner (lab-sync.sh, lab-cluster-sync.sh,
 lab-sync-graph.sh, lab-sync-checks.py), offline: the real scripts between the
-stand-ins of test_lab_cluster.py. What k4all-upgrade answers is in
-data/lab-sync-tool.json, which says from which commit it was recorded."""
+stand-ins of test_lab_cluster.py. What k4all-upgrade answers there is what the
+real tool of this tree says on the fake host of its own tests (TOOL)."""
 
+import contextlib
 import copy
 import hashlib
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 
 import pytest
 import yaml
 
+import test_cluster_sync as host_sync
 import test_lab_cluster as cluster
 import test_lab_workflow as workflow
-from conftest import HANG, REPO
+from conftest import HANG, REPO, FakeHost, ku, publish_graph, run_cli, write_graph
 from planner import run as planner
 
 LAB = os.path.join(REPO, "bootc", "tests", "lab")
@@ -29,10 +33,66 @@ K = "k4all.magesgate.com/"
 BOOT = "01234567-89ab-cdef-0123-456789abcdef"
 DIGEST = "sha256:" + 64 * "8"
 SINCE = 1798077600      # 2026-12-24T02:00:00Z
-with open(os.path.join(REPO, "bootc", "tests", "upgrade", "data", "lab-sync-tool.json"),
-          encoding="utf-8") as _fh:
-    TOOL = json.load(_fh)
 lab = cluster.lab       # the fixture
+
+
+class Tool(dict):
+    """{case: what k4all-upgrade says there}: the answer of `run --yes --to PATCH`
+    with its exit code, then state.json, `status` and `plan`."""
+
+    def __missing__(self, case):
+        with tempfile.TemporaryDirectory() as root:
+            self[case] = self.ask(case, os.path.join(root, "root"))
+        return self[case]
+
+    def ask(self, case, root, patch=PATCH):
+        role = "worker" if case == "worker" else "bootstrap"
+        host = FakeHost(root, version=IMAGE, kubernetes="1.36.8", role=role)
+        write_graph(host, host_sync.GRAPH)
+        host.write(ku.CONFIG_FILE, "mode: manual\n")
+        host.write(ku.IMAGE_RELEASE_MANIFEST, yaml.safe_dump(host_sync.manifest(IMAGE)))
+        host.release_manifest = host_sync.manifest(IMAGE)
+        host._refresh_status()
+        host.annotations.update({ku.ANNOTATION_RELEASE: IMAGE, ku.ANNOTATION_NODE_TYPE: role})
+        if role != "worker":
+            host.labels[ku.LABEL_CONTROL_PLANE] = ""
+        publish_graph(host, host_sync.GRAPH, [host_sync.patch(host, patch)])
+        if case == "wait":
+            host.extra_nodes = [host_sync.other("worker-2", START)]
+        if case == "sha":
+            host.urls[host_sync.URL % patch] = b"other"
+        if case in ("hold", "held_again"):
+            host.component_status = {"traefik": {"state": "Failed", "message": "helm upgrade failed"}}
+        said = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            if case.startswith("interrupted"):
+                self.interrupt(host, patch)
+            if case == "held_again":
+                run_cli(host, "run", "--yes", "--to", patch)
+            if case not in ("before", "interrupted"):
+                start = len(host.logs)
+                code = run_cli(host, "run", "--yes", "--to", patch)
+                said["run"] = {"rc": code, "log": host.logs[start:]}
+        said.update({"state.json": ku.load_state(host),
+                     "status.json": json.loads(host_sync.printed(host, "status", "--json")[1]),
+                     "status.txt": host_sync.printed(host, "status")[1],
+                     "plan.txt": host_sync.printed(host, "plan")[1]})
+        return json.loads(json.dumps(said))
+
+    @staticmethod
+    def interrupt(host, patch):
+        """The tool dies while it waits for the components."""
+        with pytest.MonkeyPatch.context() as change:
+            def die(*_args, **_kwargs):
+                raise KeyboardInterrupt
+            change.setattr(ku.Upgrader, "_wait_components", die)
+            with pytest.raises(KeyboardInterrupt):
+                run_cli(host, "run", "--yes", "--to", patch)
+
+
+TOOL = Tool()
+# Every case that a stand-in of the node plays, with the tool's exit code.
+CODES = {"done": 0, "hold": 1, "held_again": 1, "interrupted_again": 2, "wait": 3, "sha": 3}
 
 
 def manifest(version, **components):
@@ -215,7 +275,7 @@ def state_with(**sync):
     (put("plan.txt", "v2.8.0 is already the latest reachable release\n"), "up-to-date",
      "is already the latest"),
     (without("status.txt"), "sync-status", "could not be read"),
-    (put("status.txt", TOOL["hold"]["status.txt"]), "sync-status", "k4all-upgrade status: Cluster: "),
+    (lambda facts: facts.update({"status.txt": TOOL["hold"]["status.txt"]}), "sync-status", "k4all-upgrade status: Cluster: "),
     (edit("state.json", lambda s: s.update(history=[])), "cluster-sync", "last entry of the history"),
     (put("status.json", ""), "release", None),
     (put("upgrade-config.yaml", "mode: auto\n"), "upgrade-config", "mode auto"),
@@ -362,15 +422,16 @@ def test_a_phase_in_work_is_the_one_of_a_hop_or_a_sync_that_started(tmp_path, ph
     (GRAPH_URL, IMAGE, OLD, 0),
     ("https://example.invalid/before.json", IMAGE, OLD, "has not read the graph"),
     (GRAPH_URL, START, OLD, "b runs v2.7.8, not v2.8.0"),
-    # synced before the scenario asked: said, and not taken for its own sync
-    (GRAPH_URL, IMAGE, NEW, "the cluster runs v2.8.1, not v2.8.0")])
+    (GRAPH_URL, IMAGE, manifest("v2.8.2"), "the cluster runs v2.8.2, not v2.8.0"),
+    # no wait helps: it does not go back
+    (GRAPH_URL, IMAGE, NEW, "the cluster synced before the scenario asked")])
 def test_the_sync_waits_for_the_graph_and_the_image_release(tmp_path, url, release, stamped, want):
     proc = tool("can-start", write(tmp_path / "c", {
         "nodes.json": nodes(release), "releasemanifest.json": live(stamped),
         "clusterupgrade.json": {"status": {"graphUrl": url, "conditions": [
             {"type": "GraphAvailable", "status": "True"}]}}}),
-        "--image", IMAGE, "--nodes", 2, "--graph-url", GRAPH_URL)
-    assert proc.returncode == (want and 10), proc.stdout + proc.stderr
+        "--patch", PATCH, "--image", IMAGE, "--nodes", 2, "--graph-url", GRAPH_URL)
+    assert proc.returncode == (want and (12 if stamped is NEW else 10)), proc.stdout + proc.stderr
     assert not want or want in proc.stdout
 
 
@@ -442,12 +503,40 @@ def test_the_manifest_is_the_one_the_graph_names(tmp_path, data, text):
     assert (proc.returncode == 0) is (not text) and text in proc.stderr
 
 
+def test_the_manifest_of_a_rehearsal_is_accepted(tmp_path):
+    rc = "v2.8.1-rc.1"
+    data = yaml.safe_dump(manifest(rc)).encode()
+    assert plan(tmp_path, graph(version=rc, manifestSha256=hashlib.sha256(data).hexdigest()),
+                patch=rc).returncode == 0
+    for text, code in ((data, 0), (data + b"#", 1)):
+        (tmp_path / "m.yaml").write_bytes(text)
+        proc = tool("manifest", tmp_path / "m.yaml", tmp_path / "sync.json", rc)
+        assert proc.returncode == code, proc.stderr
+
+
 def test_a_manifest_of_another_release_is_refused(tmp_path):
     data = yaml.safe_dump(OLD).encode()
     assert plan(tmp_path, graph(manifestSha256=hashlib.sha256(data).hexdigest())).returncode == 0
     (tmp_path / "m.yaml").write_bytes(data)
     proc = tool("manifest", tmp_path / "m.yaml", tmp_path / "sync.json", PATCH)
     assert proc.returncode == 1 and "the manifest is not the ReleaseManifest of v2.8.1" in proc.stderr
+
+
+@pytest.mark.parametrize("case,code", list(CODES.items()))
+def test_the_exit_codes_of_the_real_tool(case, code):
+    assert TOOL[case]["run"]["rc"] == code, TOOL[case]["run"]["log"]
+
+
+def test_the_real_tool_syncs_a_prerelease_that_is_named(tmp_path):
+    said = TOOL.ask("done", str(tmp_path / "root"), "v2.8.1-rc.1")
+    assert said["run"]["rc"] == 0 and said["state.json"]["clusterSync"]["mode"] == "run"
+    assert said["plan.txt"].rstrip().endswith("; the cluster runs v2.8.1-rc.1")
+
+
+def test_the_real_tool_sees_a_wrong_sha256_only_when_it_syncs():
+    # so the fault cannot end red before a hop (docs/lab-runner.md)
+    assert "v2.8.0 -> v2.8.1  [cluster patch]" in TOOL["sha"]["plan.txt"]
+    assert "not applied" in "".join(TOOL["sha"]["run"]["log"]) and TOOL["sha"]["state.json"] is None
 
 
 @pytest.mark.parametrize("said,code", [("done", 0), ("hold", 12), ("interrupted", 10), ("before", 13)])
@@ -474,7 +563,7 @@ case "$*" in
     cat "$C/state.json" 2>/dev/null || echo null
     [ ! -e "$C/state.next" ] || { mv "$C/state.next" "$C/state.json"; touch "$C/synced"; }
     exit ;;
-*boot_id*) [ ! -e "$C/no-boot-$SSH_HOST" ] || exit 255; echo %s; exit ;;
+*boot_id*) [ ! -e "$C/no-boot-$SSH_HOST" ] || exit 255; [ ! -e "$C/empty-boot-$SSH_HOST" ] || exit 0; echo %s; exit ;;
 *"bootc status"*) cat "$C/facts-$SSH_HOST/bootc-before.json"; exit ;;
 *"date -u"*) echo %d; exit ;;
 esac
@@ -539,7 +628,7 @@ def world(lab):
                                      if k not in after or k == "bootc-before.json"})
     write(lab, {"graph.json": graph(), "image.json": live(OLD), "synced.json": live(NEW),
                 "config.json": {"spec": {"networking": {"cni": {"type": "calico"}}}},
-                "pods.json": pods(), "tool.json": TOOL, "answers": "done"})
+                "pods.json": pods(), "tool.json": {case: TOOL[case] for case in [*CODES, "interrupted"]}, "answers": "done"})
     (lab / "manifest").write_bytes(MANIFEST)
     return lab
 
@@ -621,6 +710,7 @@ def test_the_sync_is_waited_for_as_the_tool_reports_it(world, answers, tries):
 
 @pytest.mark.parametrize("answers,env,want", [
     ("hold", {}, "ended with 1: HOLD: components failed after the sync: traefik"),
+    ("held_again", {}, "ended with 1: HOLD: components failed after the sync: traefik"),
     ("interrupted_again", {}, "ended with 2: .*has started on this node and has not ended"),
     ("liar", {}, "ended with 0, and its state says: no sync of v2.8.1"),
     ("wait", {"SYNC_TIMEOUT": "3"}, "not over after 3s: node worker-2 reports v2.7.8"),
@@ -644,6 +734,8 @@ def test_a_wrong_sha256_is_refused_by_the_tool_and_ends_red(world):
 @pytest.mark.parametrize("broken,env,want", [
     ("other-release", {"START_TIMEOUT": "2"}, "cluster: FAIL can-start .*b runs v2.7.8, not v2.8.0"),
     ("no-boot-" + WORKER1, {}, "cluster: FAIL start .*worker1: its boot"),
+    ("empty-boot-" + WORKER1, {}, "cluster: FAIL start .*worker1: its boot"),
+    ("synced", {}, "cluster: FAIL can-start .*the cluster synced before the scenario asked"),
     ("blocker", {}, "cluster: FAIL readiness-after .*PDBNeverAllows"),
     ("no-read-" + WORKER1, {}, "worker1: FAIL graph "),
 ])
@@ -652,6 +744,8 @@ def test_what_else_goes_wrong_is_named(world, broken, env, want):
     assert sync(world, **env).returncode == 1
     got = cluster.result(world)
     assert any(re.search(want, line) for line in got["failures"]), got
+    # without the facts from before, or with another's sync, nothing is synced
+    assert len(runs(world)) == ("FAIL start" not in want and "can-start" not in want)
 
 
 def test_a_node_that_rebooted_is_named(world):
@@ -771,11 +865,9 @@ def test_the_report_of_a_green_sync_names_what_it_did_not_compare(tmp_path):
 
 
 def test_the_tool_of_this_tree_still_says_what_the_scenario_reads():
-    """lab-sync-tool.json is a recording: this one fails when the tool changes."""
+    """The words that lab-cluster-sync.sh and lab-sync-checks.py look for."""
     with open(os.path.join(REPO, "bootc/overlay/usr/local/bin/k4all-upgrade"), encoding="utf-8") as fh:
         text = fh.read()
-    if "def try_cluster_sync" not in text:
-        pytest.skip("the tool of this tree cannot sync a cluster patch yet (#323)")
     for said in (" cannot be synced yet: ", ": not applied", " is on hold", " is being synced",
                  " waits: ", "; the cluster runs %s", 'step["patch"], "run"'):
         assert said in text, said
