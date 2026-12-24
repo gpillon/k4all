@@ -375,7 +375,10 @@ gh workflow run lab.yaml -f scenario=hop -f size=lab-3node -f version=v2.7.7 -f 
    readiness report, with a trial eviction of every pod. A finding that blocks
    ends the test here, because the hop would never end;
 4. it sets `spec.targetRelease` and waits until the ClusterUpgrade has Succeeded.
-   A node that is in HOLD, or that waits 15 minutes for an approval, ends the test;
+   A node that is in HOLD, or that waits 15 minutes for an approval or a blocked
+   drain, ends the test. Each time a drain was blocked is a line `drain-blocked` in
+   the checks and in the report, with the reason and how long. A short one is
+   normal: a budget lets the pods of a node go one by one;
 5. it runs the node checks on every node: the release, the digest of the image,
    one boot per hop and no other (the check `boots`), and what a fresh install has to pass. Then the
    cluster: a second readiness report, every node Ready and not cordoned, and no

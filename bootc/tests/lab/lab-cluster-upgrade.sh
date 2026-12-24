@@ -123,6 +123,24 @@ state() {
     return "$rc"
 }
 
+# One line in checks.txt for each time a drain was blocked: the first message,
+# and how long. The same reason, node and object are one spell, until a look that
+# says something else or gets no answer. It adds no failure: hop() has its own at
+# BLOCKED_LIMIT.
+SPELL="" SPELL_START=0
+spell_over() { # RESULT [TEXT]
+    [ -n "$SPELL" ] || return 0
+    verdict "$1" drain-blocked \
+        "$((SECONDS - SPELL_START)) s (+/- $POLL s, limit $BLOCKED_LIMIT s)${2:-} $SPELL"
+    SPELL=""
+}
+spell() { # RC TEXT: what state() said
+    if [ "$1" != 11 ] || [ "$(cut -d: -f1-3 <<<"$2")" != "$(cut -d: -f1-3 <<<"$SPELL")" ]; then
+        spell_over PASS
+    fi
+    if [ "$1" = 11 ] && [ -z "$SPELL" ]; then SPELL=$2 SPELL_START=$SECONDS; fi
+}
+
 hop() {
     local name start rc=0 deadline text last="" blocked=""
     until_done "$START_TIMEOUT" can_start || rc=$?
@@ -137,6 +155,7 @@ hop() {
     done <"$CLUSTER_DIR/nodes"
 
     start=$SECONDS
+    trap 'spell_over WARN ", still so at the end of the hop,"' EXIT
     deadline=$((SECONDS + HOP_TIMEOUT))
     say "targetRelease $VERSION"
     patch_upgrade "{\"spec\": {\"targetRelease\": \"$VERSION\"}}" \
@@ -145,6 +164,7 @@ hop() {
         rc=0; text=$(state) || rc=$?
         [ "$text" = "$last" ] || say "$text"
         last=$text
+        case "$rc" in 0 | 10 | 11) spell "$rc" "$text" ;; esac
         [ "$rc" = 11 ] || blocked=""
         case "$rc" in
             0) break ;;

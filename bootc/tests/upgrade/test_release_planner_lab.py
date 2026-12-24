@@ -101,6 +101,19 @@ def test_a_test_that_was_broken_on_purpose_says_so(tmp_path, passed):
     assert "Broken on purpose: fault no-join" in proc.stdout
 
 
+def test_a_hop_says_when_a_drain_was_blocked(tmp_path):
+    checks = [{"node": "cluster", "name": "drain-blocked", "result": level, "text": text}
+              for level, text in (("PASS", "12 s (+/- 10 s, limit 900 s) DrainBlocked: b: x"),
+                                  ("WARN", "30 s, still so at the end of the hop, DrainBlocked: w: y"))]
+    result = dict(PASSED, scenario="hop", version="v2.7.7", start="v2.7.6", path=["v2.7.7"], nodes=3,
+                  size="lab-3node", download_seconds=1, install_seconds=1, hop_seconds=1500,
+                  checks=checks + [{"node": "cluster", "name": "pdb", "result": "PASS", "text": "fine"}])
+    proc, _ = report(tmp_path, [job(name="hop")], result, name="hop", version="v2.7.7", start="v2.7.6")
+    for check in checks:
+        assert "- A drain was blocked: %s\n" % check["text"] in proc.stdout
+    assert "fine" not in proc.stdout
+
+
 # GitHub's docs disagree on the conclusion of a job nobody took in 24 hours.
 @pytest.mark.parametrize("conclusion", ["cancelled", "failure"])
 def test_no_lab_was_on(tmp_path, conclusion):

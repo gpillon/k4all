@@ -95,6 +95,11 @@ def sync_components(result):
         "NOT TESTED: %s" % check["text"] for check in found if check["result"] == "WARN"]
 
 
+def drains_blocked(result):
+    return ["A drain was blocked: %s" % check["text"] for check in result.get("checks") or []
+            if check.get("name") == "drain-blocked"]
+
+
 def differences(result, asked):
     """What of the result is not what was asked for."""
     return ["%s %s, not %s" % (key, result.get(key) or "missing", value or "none")
@@ -119,6 +124,7 @@ def decide(jobs, name, result, asked):
             lines.append(install_time(result))
         if "hop_seconds" in result:
             lines.append(hop_time(result))
+            lines += drains_blocked(result)
         if "sync_seconds" in result:
             lines.append(sync_time(result))
             if result["sync_seconds"] is not None:
