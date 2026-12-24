@@ -310,9 +310,9 @@ k4all-operator refuses more than 80 %. Reserved CPUs must exist on every
 node (each node's CPU count is shown).
 
 VMs with dedicated CPUs (`dedicatedCpuPlacement`) need more than the static
-CPU manager: KubeVirt's `CPUManager` gate too, which KubeVirt 1.9 leaves
-off. Without it those VMs stay unschedulable. From addon 0.2.1, with
-Virtualization on, the CPU manager row says so while the gate is off, and
+CPU manager: KubeVirt's `CPUManager` gate too, which KubeVirt 1.9 and
+1.10 leave off. Without it those VMs stay unschedulable. From addon 0.2.1,
+with Virtualization on, the CPU manager row says so while the gate is off, and
 links to the gates of the Virtualization page (`#feature-gates`), where you
 turn it on.
 

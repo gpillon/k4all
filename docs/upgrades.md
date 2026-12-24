@@ -2090,9 +2090,9 @@ change too: a drain and a reboot.
 
 `cpuManagerPolicy: static` is not enough for a VM with dedicated CPUs
 (`dedicatedCpuPlacement: true`). Such a VM also needs KubeVirt's
-`CPUManager` feature gate (#111). On KubeVirt 1.9 (k4all v2.7.x) that gate is
-Alpha and off by default. Without it, virt-handler never labels the nodes
-`cpumanager=true`, and the VM stays `ErrorUnschedulable` ("didn't match Pod's
+`CPUManager` feature gate (#111). On KubeVirt 1.9 (k4all v2.7.x) and 1.10
+(v2.8.0) that gate is Alpha and off by default. Without it, virt-handler never
+labels the nodes `cpumanager=true`, and the VM stays `ErrorUnschedulable` ("didn't match Pod's
 node affinity/selector").
 
 Turn the gate on in one of two ways:
