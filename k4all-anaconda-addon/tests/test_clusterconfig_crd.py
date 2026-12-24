@@ -117,8 +117,8 @@ def test_the_installer_accepts_every_field_of_the_crd():
 
 def test_the_fields_refused_at_install_are_fields_of_the_crd():
     paths = {path for path, _ in _walk_crd(_crd_spec_schema())}
-    # ingress.nginx leaves the CRD with k4all-operator v0.8.0; the installer
-    # keeps its message, which says what to set instead.
+    # ingress.nginx is to leave the CRD in a later k4all-operator. With the
+    # field there or gone, the installer says what to set instead.
     assert set(REFUSED_AT_INSTALL) - {"ingress.nginx"} <= paths
 
 
