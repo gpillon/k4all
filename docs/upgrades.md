@@ -662,6 +662,21 @@ Nothing is cordoned. In managed mode the operator's request is
 `upgrade-target: <cluster patch>` on that Node, and the node answers
 `upgrade-done: <cluster patch>` once the components have settled.
 
+A prerelease (`v2.8.1-rc.1`) is the rehearsal of a cluster patch. No
+cluster takes one by itself: the timer and `run` with no `--to` skip it,
+`plan` does not show it, and it is never "the newest". It is synced only
+where it is asked for by name: `run --to v2.8.1-rc.1`, or a ClusterUpgrade
+whose target is that version. A cluster on a prerelease gets the release
+itself (`v2.8.1`) like any other cluster patch, and the next prerelease
+only by name. That holds while the upgrade graph still lists the
+prerelease the cluster runs: without its entry every cluster patch waits,
+also one asked for by name ("the cluster runs v2.8.1-rc.1, a release the
+upgrade graph does not list"). So a rehearsal's entry stays in its graph,
+blocked or not, until no cluster runs it. A prerelease may be built on a prerelease image
+(`v2.8.1-rc.1` on nodes of `v2.8.0-rc.2`): that is how a cluster patch is
+rehearsed before the release it follows. A cluster patch that is no
+prerelease is never built on one.
+
 ### Why a cluster patch waits
 
 A sync starts only when all of this holds. Until then it waits: nothing
@@ -675,20 +690,45 @@ Cluster:   v2.8.0; cluster patch v2.8.1 waits: node worker-2 reports v2.7.8, eve
 - **Every node runs the image release** and is Ready. One node that is
   behind, off, or has not reported yet holds cluster patches for the whole
   cluster.
-- **Nothing else large is in work.** No node is in an upgrade hop (also
-  while it only downloads its image), none is taking new node settings, no
-  bridge or network of the Network page is being rolled out or waits to be
-  confirmed, and no change of the CNI is in work.
+- **Nothing else large is in work.** No node is in an upgrade hop that has
+  started (also while it only downloads its image) or that is on HOLD, none
+  is asked for a hop by the k4all-operator, none is taking new node
+  settings, no bridge or network of the Network page is being rolled out or
+  waits to be confirmed, and no change of the CNI is in work. A hop that
+  only waits before its start (`upgrade-phase: PREFLIGHT`) holds nothing:
+  it has changed nothing, and it may itself wait for the sync node.
 - **The cluster is healthy enough.** The API server answers, and the
   k4all-operator's readiness check has nothing that blocks (Ceph not
   healthy, say).
+- **The k4all-operator applies components.** While a CNI is half removed,
+  or two CNIs are present, it leaves every component as it is
+  (ReleaseManifest `Ready` False, reason `ComponentsHeld`). A sync would
+  never end then. The wait shows the operator's own message.
 - **No sync is owed and no plan is open** on the sync node (see HOLD below).
-- **The manifest can be fetched** and passes its checks.
+- **The manifest can be fetched** and passes its checks. A redirect that
+  leaves https is not followed, and a file larger than 4 MiB is not read.
 - **The upgrade graph lists the cluster's release.** A cluster that runs a
   release the graph does not know is left alone.
 
+A bridge or network that was rolled out past a node (the node is not
+Ready, or does not report its network) waits for that node, and no timer
+ends that wait. The message names the object and the node, and the two ways
+out: bring the node back, or remove the Node object of a node that is gone
+for good.
+
+When the timer's sync waits, `status` also says when the reason was seen
+and what looks again, because the timer looks only inside its window:
+
+```text
+Waiting:   cluster patch v2.8.1, seen 2027-01-16 02:00; the timer tries again inside the window, or now: `k4all-upgrade resume`
+```
+
 An upgrade hop waits in the same way, in its PREFLIGHT, while a change of
-the CNI or a rollout of the node network is in work.
+the CNI or a rollout of the node network is in work. A rollout that passed
+by the very node of the hop does not hold that hop. A hop that syncs the
+ReleaseManifest also waits there while the k4all-operator holds the
+components: before the reboot, where nothing has started, and not after
+it, where the sync would wait 45 minutes and end in a HOLD.
 
 ### A cluster patch sync on HOLD
 
@@ -701,6 +741,17 @@ and the Node shows `upgrade-phase: HOLD`.
 sudo k4all-upgrade resume                 # try again
 sudo k4all-upgrade clear-hold --abandon   # or forget the sync
 ```
+
+When the k4all-operator asks for the cluster patch (managed mode),
+`clear-hold --abandon` also takes its request off the Node, as it does for a
+hop: the Node shows `upgrade-phase: ABANDONED`, and the sync is not started
+again until the operator asks again.
+
+In mode auto the timer does not know about the abandon: at its next pass
+inside the window it takes the same cluster patch again, and the same hop
+after an abandoned hop. To keep it away, set `mode: manual` in
+`/etc/k4all-upgrade.yaml` before the abandon, or wait for a graph that
+blocks that release.
 
 `resume` reads the upgrade graph first. When the manifest was already
 written, the cluster is on the cluster patch, and `resume` only waits for
@@ -730,7 +781,11 @@ manifest was written.
 
 A hop that pauses the k4all-operator on another node while the sync waits
 for the components is not a failure. The sync goes on waiting, and that
-time does not count toward `componentsTimeoutMinutes`.
+time does not count toward `componentsTimeoutMinutes`. This wait ends only
+when that hop does. The Node of the sync node says so in `upgrade-message`,
+and `status` shows it: `cluster patch v2.8.1 is being synced, and waits:
+the hop of node worker-2 pauses the k4all-operator, ...`. When that hop is
+on HOLD, fix it there.
 
 No sync moves the cluster's release back. `k4all-upgrade sync-manifest`, and
 the sync of a hop back into the image release after a `bootc rollback` by
@@ -759,6 +814,42 @@ If the HOLD says `the node rebooted but is still on` the old release, read
 sudo k4all-upgrade clear-hold
 sudo k4all-upgrade resume
 ```
+
+`status` also says since when, and in which phase:
+
+```text
+HOLD:      another deployment is already staged (quay.io/someone/else:1); remove it before upgrading
+Since:     2026-12-19T00:21:10 (PREFLIGHT); the agent looks again every minute while upgrade-target asks for it
+```
+
+A HOLD of PREFLIGHT is looked at again (from v2.8.0). The preflight of a
+hop refused it before anything started: nothing was downloaded, drained or
+changed. So the hop needs no `clear-hold`. Whoever owns the plan runs the
+preflight again, and the hop starts once the cause is gone:
+
+- the timer, inside the window, for its own plan;
+- the agent, every minute, while the k4all-operator's `upgrade-target`
+  still asks for that hop. When the target is gone the plan is closed, and
+  another target takes its place. A graph that cannot be fetched for a
+  while changes nothing: the plan and its HOLD stay as they are. The agent
+  also takes over a plan of the timer or of `run` that is on HOLD in
+  PREFLIGHT when an `upgrade-target` arrives, as it takes over one that
+  waits: the plan is the operator's from then on, with no entry in the
+  history for the one it replaced;
+- `sudo k4all-upgrade resume`, for a plan of `run`, and at any time for the
+  other two, under the same rules.
+
+When the cause is gone and the preflight then meets a wait (another node
+has to go first, a CNI switch is in work), the HOLD ends and the hop waits:
+the Node and `status` show what it waits for now, not the old cause. Two
+cases keep the HOLD: bootc is busy, so nothing could be checked; and a HOLD
+for the drain this node runs itself (a budget that allows no disruption, a
+pod with no controller), which the preflight checks after its waits.
+
+Every other HOLD stays until `clear-hold`: a HOLD in a later phase, where
+something was done, and a plan that no path reaches any more, which needs
+your decision. Before v2.8.0 no HOLD was looked at again: a HOLD of
+PREFLIGHT whose cause was gone still stopped the next hop.
 
 To give up the remaining hops instead, run
 `sudo k4all-upgrade clear-hold --abandon`. A HOLD after the reboot keeps

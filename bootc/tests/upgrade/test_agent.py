@@ -718,6 +718,28 @@ def test_abandon_with_the_apiserver_down_removes_the_target_later(node):
     assert state(host)["abandoned"]["targetRemoved"]
 
 
+@pytest.mark.parametrize("api_down", [False, True])
+def test_the_target_never_goes_without_abandoned_on_the_node(node, api_down):
+    """The k4all-operator reads a target that is gone, with no ABANDONED on
+    the Node, as a step that ended well. So the removal and ABANDONED are
+    one patch: no moment between the two, and nothing for a crash to split.
+    Also when the agent removes the target later (the API was down)."""
+    host = node(mode="managed")
+    foreign_stage(host)
+    host.annotations[TARGET] = "v2.5.0"
+    agent(host)
+    host.apiserver_up = not api_down
+    run_cli(host, "clear-hold", "--abandon")
+    host.apiserver_up = True
+    if api_down:
+        agent(host)
+    removal, = [p for p in host.patches if TARGET in p and p[TARGET] is None]
+    assert removal[PHASE] == "ABANDONED"
+    assert "v2.4.0->v2.5.0 abandoned" in removal[MESSAGE]
+    for patch in host.patches[:host.patches.index(removal)]:
+        assert patch.get(PHASE) != "ABANDONED" or TARGET not in patch
+
+
 def test_abandon_keeps_a_target_the_operator_changed(node):
     host = node(mode="managed")
     foreign_stage(host)
