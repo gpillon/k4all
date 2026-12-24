@@ -643,8 +643,10 @@ def load_cluster_patches(data, releases, warn=None, need_manifest=True):
         if why:
             warn("cluster patch %s: %s: dropped" % (patch.version, why))
             continue
-        patch.image_blocked = bool(
-            node_releases[patch.image_release_key].blocked)
+        # The release planner reads the cluster patches with this function
+        # and gives it releases that carry their key only.
+        patch.image_blocked = bool(getattr(
+            node_releases[patch.image_release_key], "blocked", False))
         seen.add(patch.key)
         patches.append(patch)
     return sorted(patches, key=lambda p: p.key)

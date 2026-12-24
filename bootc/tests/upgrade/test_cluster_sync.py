@@ -190,6 +190,21 @@ def test_a_blocked_release_blocks_its_cluster_patches():
         "cluster patch v2.8.1 is blocked with its image release v2.8.0")
 
 
+def test_the_loader_reads_releases_that_carry_their_key_only():
+    """The release planner reads the cluster patches with this function
+    (release_planner/cluster_patches.py) and gives it each release as an
+    object with its key and nothing else. A release it says nothing about
+    is not a blocked one."""
+    import types
+    releases = [types.SimpleNamespace(key=ku.parse_version(rel["version"]))
+                for rel in GRAPH]
+    said = []
+    patches = ku.load_cluster_patches({"clusterPatches": [entry(C)]}, releases,
+                                      warn=said.append)
+    assert [p.version for p in patches] == [C] and said == []
+    assert patches[0].image_blocked is False and patches[0].withdrawn() is None
+
+
 def test_no_command_syncs_a_cluster_patch_of_a_blocked_release(cluster):
     host = cluster(graph=BLOCKED_IMAGE)
     assert run_cli(host, "auto") == 0
