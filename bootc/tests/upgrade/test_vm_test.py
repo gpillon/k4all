@@ -797,6 +797,78 @@ def _newer_release(doc):
                                 minFrom="v2.8.0"))
 
 
+class TakesAPrereleaseOnlyByName:
+    """k4all-upgrade with the rule "a prerelease cluster patch is taken only
+    by name": its entries say `prerelease`, and next_cluster_patch, what a
+    cluster takes by itself, skips them. A tool that has the rule already
+    answers the same through this."""
+
+    def __init__(self, tool):
+        self._tool = tool
+
+    def __getattr__(self, name):
+        return getattr(self._tool, name)
+
+    def load_cluster_patches(self, *args, **kwargs):
+        patches = self._tool.load_cluster_patches(*args, **kwargs)
+        for patch in patches:
+            patch.prerelease = "-" in patch.version
+        return patches
+
+    def next_cluster_patch(self, patches, image_release, cluster_release):
+        return self._tool.next_cluster_patch(
+            [p for p in patches if not p.prerelease], image_release, cluster_release)
+
+
+def rehearsal_manifest_bytes(patch):
+    return yaml.safe_dump(dict(PATCH_MANIFEST, spec=dict(
+        PATCH_MANIFEST["spec"], osImage={"imageTag": patch}))).encode()
+
+
+@pytest.mark.parametrize("tool", [ku, TakesAPrereleaseOnlyByName(ku)],
+                         ids=["the tool of this tree", "only by name"])
+@pytest.mark.parametrize("patch", ["v2.8.1-rc.1", "v2.8.3-beta.2"])
+def test_the_sync_graph_of_a_rehearsal_is_one_the_tool_takes_by_name(tool, patch):
+    # The rehearsal of a cluster patch. No cluster takes a prerelease by
+    # itself, so "the patch the tool chooses" is none: the sync job names it
+    # (run_sync, `--to`), and the graph must pass for it all the same.
+    manifest = rehearsal_manifest_bytes(patch)
+    doc = sync_graph_doc(manifest, version=patch)
+    assert vm_graph.sync_graph(tool, doc, patch, IMAGE_RELEASE, manifest) == doc
+    served = vm_graph.sync_graph(tool, doc, patch, IMAGE_RELEASE, manifest,
+                                 "http://10.0.2.2:8099/k4all-release.yaml")
+    assert served["clusterPatches"][0]["manifest"] == "http://10.0.2.2:8099/k4all-release.yaml"
+
+
+@pytest.mark.parametrize("tool", [ku, TakesAPrereleaseOnlyByName(ku)],
+                         ids=["the tool of this tree", "only by name"])
+def test_the_sync_graph_of_a_rehearsal_still_refuses_what_cannot_sync(tool):
+    patch = "v2.8.1-rc.1"
+    manifest = rehearsal_manifest_bytes(patch)
+    blocked = sync_graph_doc(manifest, version=patch, blocked=True)
+    with pytest.raises(ValueError, match="v2.8.1-rc.1 is blocked"):
+        vm_graph.sync_graph(tool, blocked, patch, IMAGE_RELEASE, manifest)
+    ahead = sync_graph_doc(manifest, version=patch)
+    _newer_release(ahead)
+    with pytest.raises(ValueError, match=r"a node on v2.8.0 has a hop ahead \(v2.8.2\)"):
+        vm_graph.sync_graph(tool, ahead, patch, IMAGE_RELEASE, manifest)
+    other = rehearsal_manifest_bytes("v2.8.1")
+    with pytest.raises(ValueError, match="manifestSha256 of v2.8.1-rc.1 is "):
+        vm_graph.sync_graph(tool, sync_graph_doc(manifest, version=patch), patch,
+                            IMAGE_RELEASE, other)
+
+
+@pytest.mark.parametrize("tool", [ku, TakesAPrereleaseOnlyByName(ku)],
+                         ids=["the tool of this tree", "only by name"])
+def test_a_final_cluster_patch_is_still_the_one_the_tool_chooses(tool):
+    # A rehearsal next to it changes nothing: a cluster takes the final one.
+    manifest = patch_manifest_bytes()
+    doc = sync_graph_doc(manifest)
+    doc["clusterPatches"].append(dict(doc["clusterPatches"][0], version="v2.8.2"))
+    with pytest.raises(ValueError, match="a cluster on v2.8.0 would sync v2.8.2, not v2.8.1"):
+        vm_graph.sync_graph(tool, doc, PATCH, IMAGE_RELEASE, manifest)
+
+
 @pytest.mark.parametrize("change, message", [
     (lambda doc: doc["clusterPatches"].clear(), "lists no cluster patch v2.8.1"),
     (lambda doc: doc["clusterPatches"][0].update(blocked=True), "v2.8.1 is blocked"),
