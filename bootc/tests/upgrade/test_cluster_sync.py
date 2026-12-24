@@ -664,6 +664,125 @@ def test_a_cluster_without_the_node_network_has_none_in_work(cluster):
     assert cluster_release(host) == C
 
 
+# --- components that the k4all-operator holds -----------------------------------------
+HELD = ("components are left as they are: calico, cilium (two CNIs are "
+        "present); see the CNISwitch condition")
+
+
+def hold_components(host, message=HELD):
+    """The operator's answer while a CNI is half removed or two are there."""
+    host.release_manifest.setdefault("status", {})["conditions"] = [
+        {"type": "Ready", "status": "False", "reason": "ComponentsHeld",
+         "message": message}]
+
+
+def apply_components(host):
+    host.release_manifest["status"]["conditions"] = [
+        {"type": "Ready", "status": "True",
+         "reason": "AllComponentsReconciled", "message": ""}]
+
+
+def test_components_that_the_operator_holds_hold_the_cluster_patch(cluster):
+    """The sync would wait for them until its deadline and end in a HOLD."""
+    host = cluster()
+    hold_components(host)
+    assert waits(host) == ("the k4all-operator holds the components, so a "
+                           "ReleaseManifest sync would not end: %s" % HELD)
+    # the operator applies components again: the next pass syncs
+    apply_components(host)
+    assert run_cli(host, "auto") == 0
+    assert cluster_release(host) == C and sync_of(host)["phase"] == "DONE"
+
+
+def test_run_does_not_start_a_sync_onto_held_components(cluster):
+    host = cluster(mode="manual")
+    hold_components(host)
+    assert run_cli(host, "run", "--yes") == 3
+    assert nothing_changed(host) and sync_of(host) is None
+    assert logged(host, "the k4all-operator holds the components")
+
+
+def test_a_hop_that_syncs_waits_before_its_reboot_for_held_components(cluster):
+    """Not 45 minutes after the reboot, in a HOLD: nothing has started."""
+    host = cluster(version="v2.7.8", mode="manual", patches=())
+    hold_components(host)
+    assert run_cli(host, "run", "--to", R, "--yes") == 3
+    assert state(host) is None, "a run that cannot start leaves no plan"
+    assert host.reboots == 0 and host.staged is None
+    assert logged(host, "not yet: the k4all-operator holds the components, "
+                        "so a ReleaseManifest sync would not end: %s" % HELD)
+    # it is a wait: the same command starts the hop once the operator
+    # applies components again
+    apply_components(host)
+    assert run_cli(host, "run", "--to", R, "--yes") == 0
+    assert state(host)["phase"] == "REBOOT"
+
+
+def test_the_timer_keeps_a_hop_waiting_for_held_components(cluster):
+    host = cluster(version="v2.7.8", patches=())
+    host.write(ku.CONFIG_FILE, "mode: auto\nautoAllow: minor\n")
+    hold_components(host)
+    assert run_cli(host, "auto") == 0
+    held = state(host)
+    assert held["phase"] == "PREFLIGHT" and held["hold"] is None
+    assert held["waiting"].startswith("the k4all-operator holds the components")
+    assert host.reboots == 0 and host.staged is None
+    apply_components(host)
+    assert run_cli(host, "auto") == 0
+    assert state(host)["phase"] == "REBOOT" and not state(host).get("waiting")
+
+
+@pytest.mark.parametrize("role, release_", [
+    ("control", R),             # the bootstrap node syncs, not this one
+    ("bootstrap", "v2.7.9"),    # this hop syncs no ReleaseManifest
+])
+def test_a_hop_that_syncs_nothing_does_not_wait_for_them(cluster, role, release_):
+    graph = [GRAPH[0], release("v2.7.9", "patch", "v2.7.8", "1.36.8", "1.36", 45),
+             dict(GRAPH[1], minFrom="v2.7.8")]
+    host = cluster(version="v2.7.8", role=role, mode="manual", graph=graph,
+                   patches=())
+    if role == "control":
+        host.extra_nodes = [other("kube-bootstrap-1", R, "bootstrap")]
+    hold_components(host)
+    assert run_cli(host, "run", "--to", release_, "--yes") == 0
+    assert state(host)["phase"] == "REBOOT"
+
+
+def test_a_releasemanifest_that_cannot_be_read_does_not_stop_the_preflight(cluster):
+    """The cluster has none before its first sync; the sync says so itself."""
+    host = cluster(version="v2.7.8", mode="manual", patches=())
+    host.release_manifest = None
+    assert run_cli(host, "run", "--to", R, "--yes") == 0
+    assert state(host)["phase"] == "REBOOT"
+
+
+def test_held_components_are_waited_for_and_never_read_as_applied():
+    cr = {"metadata": {"generation": 7},
+          "spec": {"components": {"traefik": {"version": "39.0.1"}}},
+          "status": {"components": {"traefik": {
+              "state": "Installed", "installedVersion": "39.0.1"}},
+              "conditions": [{"type": "Ready", "status": "False",
+                              "observedGeneration": 7,
+                              "reason": "ComponentsHeld", "message": HELD}]}}
+    assert ku.components_settled(cr) == (
+        False, [], ["(operator holds components: %s)" % HELD])
+    assert ku.components_held(cr) == HELD
+    assert "ComponentsHeld" not in ku.RECONCILE_ENDED_REASONS
+    assert not ku.component_checked(cr, "traefik", 6)
+    # Ready True, or another reason: not held
+    for cond in ({"status": "True", "reason": "ComponentsHeld"},
+                 {"status": "False", "reason": "ComponentsUpgrading"}):
+        cr["status"]["conditions"] = [dict(cond, type="Ready", message=HELD)]
+        assert ku.components_held(cr) is None
+    assert ku.components_held(None) is None and ku.components_held({}) is None
+    # a long message is one bounded line
+    cr["status"]["conditions"] = [{"type": "Ready", "status": "False",
+                                   "reason": "ComponentsHeld",
+                                   "message": "a\n" * 2000}]
+    assert len(ku.components_held(cr)) <= ku.MESSAGE_MAX
+    assert "\n" not in ku.components_held(cr)
+
+
 def test_a_sync_is_owed_or_a_plan_is_open_on_this_node(cluster):
     """Precondition 4 reads the state file of the node that runs the check."""
     host = cluster()

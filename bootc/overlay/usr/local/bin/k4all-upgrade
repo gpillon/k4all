@@ -914,6 +914,24 @@ RECONCILE_ENDED_REASONS = (
     "ComponentsUpgrading", "UninstallRefused")
 
 
+# The reason k4all-operator (v0.8.0 on) gives Ready False while it leaves
+# every component as it is: a CNI is half removed, or two CNIs are present.
+# Its message names the held components. It is not one of
+# RECONCILE_ENDED_REASONS: a held component is not an applied one.
+COMPONENTS_HELD_REASON = "ComponentsHeld"
+
+
+def components_held(cr):
+    """The k4all-operator's message while it holds the components of the
+    ReleaseManifest ``cr``, one bounded line; None when it does not."""
+    for cond in ((cr or {}).get("status") or {}).get("conditions") or []:
+        if isinstance(cond, dict) and cond.get("type") == "Ready" \
+                and cond.get("status") != "True" \
+                and cond.get("reason") == COMPONENTS_HELD_REASON:
+            return short_message(cond.get("message")) or "no message"
+    return None
+
+
 def uninstall_refusals(cr):
     """[(component, reason)]: the uninstalls k4all-operator refuses."""
     observed = (((cr or {}).get("status") or {}).get("components")) or {}
@@ -969,6 +987,9 @@ def components_settled(cr):
         if cond.get("type") == "Ready" and cond.get("status") != "True" \
                 and cond.get("reason") == "UpgradeInProgress":
             waiting.append("(operator paused: %s)" % cond.get("message", ""))
+    held = components_held(cr)
+    if held:
+        waiting.append("(operator holds components: %s)" % held)
     return (not failed and not waiting), failed, waiting
 
 
@@ -4134,6 +4155,12 @@ class Upgrader:
         other = self._other_change_in_work(kc, nodes)
         if other:
             raise NotYet(other)
+        # Before the reboot, not 45 minutes after it: the sync of this hop
+        # would wait for components that the k4all-operator holds.
+        if hop.get("syncManifest") and role == "bootstrap":
+            held = self._components_held(kc)
+            if held:
+                raise NotYet(held)
         # The order of the nodes and the drain from outside are "not yet",
         # not a HOLD: they pass once another node has moved or someone has
         # drained this one.
@@ -5602,6 +5629,29 @@ class Upgrader:
         why, error = self._network_in_work(kc)
         return why or error
 
+    def _components_held(self, kc):
+        """Why a ReleaseManifest sync would not end now: the k4all-operator
+        holds the components, and says which and why. None when it does
+        not, and when that cannot be told (no admin kubeconfig, no
+        ReleaseManifest yet, a read that fails): the sync says so itself
+        then. It ends when the operator applies components again, so it is
+        a wait for a hop and for a cluster patch."""
+        if kc != ADMIN_KUBECONFIG:
+            return None
+        got = kubectl(self.host, kc, ["get", "releasemanifest",
+                                      RELEASE_MANIFEST_NAME, "-o", "json",
+                                      "--ignore-not-found"], check=False)
+        if got.returncode != 0 or not got.stdout.strip():
+            return None
+        try:
+            held = components_held(json.loads(got.stdout))
+        except ValueError:
+            return None
+        if not held:
+            return None
+        return ("the k4all-operator holds the components, so a "
+                "ReleaseManifest sync would not end: %s" % held)
+
     def cluster_sync_waits(self, state, patch, mode):
         """Why the sync of ``patch`` cannot start now, None when it can: the
         preconditions of k4all#300. Each one is a wait, also the checks that
@@ -5633,7 +5683,8 @@ class Upgrader:
         me = self._node_name()
         why = nodes_not_on(nodes, release) \
             or upgrade_in_work(nodes, me, patch.version) \
-            or self._other_change_in_work(kc, nodes)
+            or self._other_change_in_work(kc, nodes) \
+            or self._components_held(kc)
         if why:
             return why
         if mode == "operator":

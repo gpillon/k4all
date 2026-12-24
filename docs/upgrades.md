@@ -654,13 +654,20 @@ Cluster:   v2.8.0; cluster patch v2.8.1 waits: node worker-2 reports v2.7.8, eve
 - **The cluster is healthy enough.** The API server answers, and the
   k4all-operator's readiness check has nothing that blocks (Ceph not
   healthy, say).
+- **The k4all-operator applies components.** While a CNI is half removed,
+  or two CNIs are present, it leaves every component as it is
+  (ReleaseManifest `Ready` False, reason `ComponentsHeld`). A sync would
+  never end then. The wait shows the operator's own message.
 - **No sync is owed and no plan is open** on the sync node (see HOLD below).
 - **The manifest can be fetched** and passes its checks.
 - **The upgrade graph lists the cluster's release.** A cluster that runs a
   release the graph does not know is left alone.
 
 An upgrade hop waits in the same way, in its PREFLIGHT, while a change of
-the CNI or a rollout of the node network is in work.
+the CNI or a rollout of the node network is in work. A hop that syncs the
+ReleaseManifest also waits there while the k4all-operator holds the
+components: before the reboot, where nothing has started, and not after
+it, where the sync would wait 45 minutes and end in a HOLD.
 
 ### A cluster patch sync on HOLD
 
