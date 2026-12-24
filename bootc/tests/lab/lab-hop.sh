@@ -96,6 +96,7 @@ else
     RC=1
 fi
 limited "$LOGS_TIMEOUT" cluster logs "$OUT" || true
+limited 300 workloads logs "$OUT" || true
 
 mkdir -p "$OUT/evidence/cluster"
 "$HERE/lab-workload-checks.py" memory "$OUT/evidence/cluster" --since "$BEGAN" \

@@ -75,7 +75,7 @@ readiness() {
         fi
         if [ "$rc" != 10 ]; then
             answer=$text
-            say "$answer"
+            if [ "$rc" = 0 ]; then say "$answer"; else say "$(not_yet <<<"$answer")"; fi
             cp "$FACTS/clusterupgrade.json" "$FACTS/readiness-$when.json"
         fi
         if [ "$rc" = 0 ] || [ "$SECONDS" -ge "$deadline" ]; then break; fi
