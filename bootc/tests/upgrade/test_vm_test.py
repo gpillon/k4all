@@ -339,6 +339,13 @@ def test_checks_pass_after_a_hop(tmp_path, capsys):
         capsys.readouterr().out
 
 
+@pytest.mark.parametrize("count,result", [("1", 0), ("3", 1)])
+def test_checks_count_the_nodes_of_the_cluster(tmp_path, capsys, count, result):
+    d, graph = evidence(tmp_path)
+    assert run_check(d, graph, "--nodes", count) == result
+    assert ("1 nodes in the cluster, expected 3" in capsys.readouterr().out) == bool(result)
+
+
 def test_avc_of_a_gated_boot_fails(tmp_path, capsys):
     d, graph = evidence(tmp_path)
     assert node_checks.main(["check", str(d), "--version", "v2.7.3", "--graph",

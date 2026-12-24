@@ -44,6 +44,18 @@ def test_a_green_lab_run_passes(tmp_path):
     assert "smoke of v2.7.6, 15 minutes" in proc.stdout
 
 
+def test_an_install_says_how_long_it_took(tmp_path):
+    result = dict(PASSED, scenario="install", size="lab-2node", nodes=2, seconds=3000,
+                  download_seconds=600, install_seconds=1260)
+    proc, _ = report(tmp_path, [job()], result)
+    assert "install of v2.7.6, 50 minutes" in proc.stdout
+    assert "2 nodes (lab-2node) installed, joined and Ready in 21 minutes" in proc.stdout
+    assert "after 10 minutes of downloads" in proc.stdout
+    proc, _ = report(tmp_path, [job(conclusion="failure")],
+                     dict(result, passed=False, failures=["x"], install_seconds=None))
+    assert "The nodes were never all Ready" in proc.stdout
+
+
 def test_a_failed_test_names_its_failures(tmp_path):
     proc, output = report(tmp_path, [job(conclusion="failure")], FAILED)
     assert proc.returncode == 1
@@ -59,6 +71,13 @@ def test_no_lab_was_on(tmp_path, conclusion):
     assert output == "outcome=no-lab\n"
     assert "No lab took the job" in proc.stdout and "24 h" in proc.stdout
     assert "The test failed" not in proc.stdout
+
+
+def test_no_lab_names_the_size_nobody_offered(tmp_path):
+    labels = ["self-hosted", "k4all-lab", "lab-3node"]
+    proc, output = report(tmp_path, [job(conclusion="cancelled", labels=labels, **NOBODY)])
+    assert output == "outcome=no-lab\n"
+    assert "no lab that offers lab-3node was on" in proc.stdout
 
 
 @pytest.mark.parametrize("fields,result", [

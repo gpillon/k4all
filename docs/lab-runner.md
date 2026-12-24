@@ -19,6 +19,12 @@ This page is for lab owners. The recipe is in
 | `lab-3node` | 3 | about 12 | about 48 GiB | about 400 GB |
 | `lab-2node` | 2 | about 8 | about 32 GiB | about 280 GB |
 
+The label says which jobs your lab takes. Each nested node of a cluster gets 4
+vCPU, 12 GiB and a thin disk of 100 GB; the rest is for the VM itself, which
+keeps the nodes' disks in its cache. The smoke job asks for no size: every lab
+takes it. A job that asks for a size no lab offers waits, and ends after 24
+hours as [no-lab](#the-result-of-a-run).
+
 The VM needs nested virtualization: turn it on in the hypervisor and give
 the VM the host's CPU type. It also needs direct HTTPS access to the internet
 (no proxy). Nothing has to reach the VM from the internet.
@@ -97,7 +103,9 @@ Whenever the VM is off, the loop resets it and starts it. To take your lab
 away, stop the loop and shut the VM down.
 
 Then a maintainer starts the **Lab** workflow (Actions > Lab > Run workflow).
-Its smoke job installs one node from the Latest release and checks it.
+Its scenario `smoke` installs one node from the Latest release and checks it.
+Try it first. The scenario `install` makes a cluster: see
+[The install scenario](#the-install-scenario).
 
 Build the template again when GitHub's runner is too old to connect, or when
 the recipe changes.
@@ -179,10 +187,8 @@ recipe, then its disk becomes the VolumeSnapshot `k4all-lab-template`.
      --from-literal=github_app_installation_id=INSTALLATION_ID \
      --from-file=github_app_private_key=KEY.pem
    ```
-3. Install ARC with Argo CD or with `helm`, see below. Look at
-   [`arc-runners.yaml`](../bootc/tests/lab/runner/kubevirt/arc-runners.yaml)
-   before: a later change of the labels does not reach GitHub, you would have
-   to delete the scale set and install it again.
+3. Decide [what your lab offers](#what-your-lab-offers), then install ARC with
+   Argo CD or with `helm`, see below.
 
 **With Argo CD** (k4all can install it). Two Applications,
 [`argocd-controller.yaml`](../bootc/tests/lab/runner/kubevirt/argocd-controller.yaml)
@@ -217,6 +223,34 @@ helm install k4all-lab $CHARTS/gha-runner-scale-set --version 0.15.1 \
 
 A pod with `listener` in its name now runs in `k4all-lab-arc`: the lab is on.
 
+### What your lab offers
+
+The labels of the scale set say which sizes your lab takes.
+[`arc-runners.yaml`](../bootc/tests/lab/runner/kubevirt/arc-runners.yaml) offers
+both, `lab-3node` and `lab-2node`, for the VM of `vm.yaml` as it is. If you made
+the VM smaller, offer `lab-2node` only, else jobs for three nodes come and fail
+at the check of the size:
+
+- with Argo CD, in your copy of `argocd-runners.yaml`, next to `maxRunners`:
+  `scaleSetLabels: [self-hosted, k4all-lab, lab-2node]`;
+- with `helm`, add
+  `--set-json 'scaleSetLabels=["self-hosted","k4all-lab","lab-2node"]'` to
+  every install and upgrade.
+
+The cluster needs memory of its own next to the VM. Measured on a node with 78
+GiB, 20 threads and one rotating volume, which used 7 GiB without a job: while
+three nodes were installed, at least 26 GiB stayed free, etcd waited 34 ms for
+a flush on average (1 ms when idle, 36 ms with two nodes), and it kept its
+leader.
+
+ARC does not send a later change of the labels to GitHub. While no job runs,
+delete the scale set and install it again:
+
+```bash
+kubectl -n k4all-lab delete autoscalingrunnerset k4all-lab
+# Argo CD: refresh and Sync k4all-lab-runners. Or helm uninstall and install
+```
+
 ### Keep it going
 
 - **Build the template again at least every 55 days**, and when the recipe
@@ -228,11 +262,17 @@ A pod with `listener` in its name now runs in `k4all-lab-arc`: the lab is on.
 
   ```bash
   kubectl -n argocd patch application k4all-lab-runners --type json -p \
-    '[{"op": "add", "path": "/spec/sources/0/helm/valuesObject", "value": {"maxRunners": 0}}]'
+    '[{"op": "replace", "path": "/spec/sources/0/helm/valuesObject/maxRunners", "value": 0}]'
   ```
 
-  and sync. To turn it on again, apply `argocd-runners.yaml` and sync. With
-  helm:
+  and sync. To turn it on again:
+
+  ```bash
+  kubectl -n argocd patch application k4all-lab-runners --type json -p \
+    '[{"op": "replace", "path": "/spec/sources/0/helm/valuesObject/maxRunners", "value": 1}]'
+  ```
+
+  and sync. With helm:
 
   ```bash
   helm upgrade k4all-lab $CHARTS/gha-runner-scale-set --version 0.15.1 \
@@ -283,12 +323,42 @@ addresses in every lab: `10.213.77.0/24`
 ([`network.env`](../bootc/tests/lab/network.env)). A job stops when your
 network uses that range.
 
+## The install scenario
+
+`install` with a size installs one control plane and two workers (`lab-3node`)
+or one (`lab-2node`) from the ISOs of a release, the Latest or the one in
+`version`, and nobody touches them:
+
+1. it downloads the bootstrap and the worker ISO, as they are published;
+2. it installs all nodes at the same time and waits until the control plane is
+   healthy and the workers have finished their first boot;
+3. it joins the workers one after the other, as the README says:
+   `generate_join.sh` on the control plane, `join_cluster.sh` on the worker;
+4. when all nodes are Ready, it runs the node checks of the VM test on each.
+
+From a checkout inside a runner VM, `lab-cluster.sh` does the same by hand and
+leaves the nodes on:
+
+```bash
+export CLUSTER_DIR=$HOME/cluster GH_TOKEN=...
+sudo bootc/tests/lab/lab-network.sh up
+bootc/tests/lab/lab-cluster.sh up v2.7.6 lab-2node
+bootc/tests/lab/lab-cluster.sh ssh worker1 sudo k4all-upgrade status
+bootc/tests/lab/lab-cluster.sh down
+```
+
+The artifact `lab-install` has a directory per node, green or red: `nodes/NAME`
+with the consoles and the log of the install, and `evidence/NAME` with the
+journal and what the checks read. A node that does not answer has its consoles
+only. The scenario stops itself after 4 hours at most, because a job that
+GitHub stops uploads nothing. To see it red, start it with `fault` = `no-join`.
+
 ## The result of a run
 
 The **report** job of the workflow runs on a GitHub runner and tells apart:
 
 - **passed** and **failed**: a lab ran the test;
-- **no-lab**: no lab took the job. GitHub drops a job after 24 hours in the
+- **no-lab**: no lab took the job, or none that offers its size. GitHub drops a job after 24 hours in the
   queue. It says nothing about the release;
 - **error**: a lab took the job and left no clear answer, for example because
   it was switched off.

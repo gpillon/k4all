@@ -13,8 +13,10 @@ controllerServiceAccount:
 
 # Public: it is a part of the runner's name in every log.
 runnerScaleSetName: k4all-lab
-# What the workflows ask for in runs-on. For a VM of 32 GiB (vm.yaml), take
-# lab-3node out.
+# What the workflows ask for in runs-on. A lab offers every size that its VM
+# (vm.yaml) can hold: these two for its 12 vCPU and 48 GiB. For a VM of 32 GiB
+# leave lab-3node out, on your cluster and not here: docs/lab-runner.md,
+# "What your lab offers".
 scaleSetLabels: [self-hosted, k4all-lab, lab-3node, lab-2node]
 
 # One VM at a time: the next job waits. 0 pauses the lab.
