@@ -178,6 +178,103 @@ def test_a_cluster_on_a_blocked_cluster_patch_stays_and_is_offered_the_next():
 BLOCKED_IMAGE = [GRAPH[0], dict(GRAPH[1], blocked=True)]
 
 
+# --- a prerelease is taken only by name -----------------------------------------------
+RC = "v2.8.1-rc.1"
+
+
+def test_a_prerelease_is_never_the_newest_cluster_patch():
+    """A rehearsal entry that reached a graph real clusters read is not
+    synced by them."""
+    assert chosen([entry(RC)]) == (None, None)
+    assert chosen([entry("v2.8.1"), entry("v2.8.2-rc.1")]) == ("v2.8.1", None), \
+        "the next one that is no prerelease takes over"
+    assert chosen([entry("v2.8.1"), entry("v2.8.2-rc.1")], runs="v2.8.1") \
+        == (None, None)
+    # a cluster that runs a prerelease: the next prerelease is by name too,
+    # the release itself follows
+    assert chosen([entry(RC), entry("v2.8.1-rc.2")], runs=RC) == (None, None)
+    assert chosen([entry(RC), entry("v2.8.1-rc.2"), entry("v2.8.1")], runs=RC) \
+        == ("v2.8.1", None)
+    # with nothing but a prerelease ahead, an unlisted release is no wait
+    assert chosen([entry(RC)], runs="v2.8.0-rc.9") == (None, None)
+    patches = ku.load_cluster_patches(
+        {"clusterPatches": [entry(RC), entry("v2.8.1")]},
+        ku.load_graph({"releases": GRAPH}))
+    assert [p.prerelease for p in patches] == [True, False]
+    assert ku.next_cluster_patch(patches[:1], R, R) is None
+    assert ku.next_cluster_patch(patches, R, R).version == "v2.8.1"
+
+
+def test_a_prerelease_is_never_what_may_be_ahead(cluster):
+    """`run` on a cluster whose release cannot be read ends with 3 when a
+    cluster patch may be ahead. A prerelease never is."""
+    host = cluster(mode="manual", patches=(RC,))
+    host.release_manifest = None
+    assert run_cli(host, "run", "--yes") == 0
+    assert logged(host, "v2.8.0 is already the latest reachable release")
+
+
+@pytest.mark.parametrize("mode", ["auto", "manual", "managed"])
+def test_no_cluster_takes_a_prerelease_by_itself(cluster, mode):
+    host = cluster(mode=mode, patches=(RC,))
+    assert run_cli(host, "auto") == 0
+    assert run_cli(host, "agent") == 0
+    assert run_cli(host, "resume") == 0
+    assert nothing_changed(host) and sync_of(host) is None
+    assert MESSAGE not in host.annotations and PHASE not in host.annotations
+    rc, text = printed(host, "plan")
+    assert (rc, text) == (0, "v2.8.0 is already the latest reachable release\n")
+    rc, text = printed(host, "status")
+    assert "rc" not in text
+    if mode == "manual":
+        assert run_cli(host, "run", "--yes") == 0
+        assert nothing_changed(host)
+
+
+def test_run_syncs_a_prerelease_that_is_asked_for_by_name(cluster):
+    """The rehearsal: `run --to` names it."""
+    host = cluster(mode="manual", patches=(RC, "v2.8.1-rc.2"))
+    rc, text = printed(host, "plan", "--to", RC)
+    assert rc == 0 and text.startswith(
+        "v2.8.0 -> v2.8.1-rc.1  [cluster patch] manifest sync, no reboot")
+    assert run_cli(host, "run", "--yes", "--to", RC) == 0
+    assert cluster_release(host) == RC
+    assert sync_of(host)["release"] == RC and sync_of(host)["phase"] == "DONE"
+    # the next prerelease is not taken by itself either
+    assert run_cli(host, "run", "--yes") == 0
+    assert run_cli(host, "auto") == 0
+    assert cluster_release(host) == RC
+    assert run_cli(host, "run", "--yes", "--to", "v2.8.1-rc.2") == 0
+    assert cluster_release(host) == "v2.8.1-rc.2"
+
+
+def test_the_release_follows_its_prerelease_by_itself(cluster):
+    host = cluster(mode="manual", patches=(RC, C))
+    assert run_cli(host, "run", "--yes", "--to", RC) == 0
+    assert cluster_release(host) == RC
+    host.write(ku.CONFIG_FILE, "mode: auto\n")
+    assert run_cli(host, "auto") == 0
+    assert cluster_release(host) == C
+
+
+def test_a_prerelease_on_hold_is_left_to_the_one_who_asked(cluster):
+    """Its sync was asked for by hand and is on hold: the timer's pass finds
+    no cluster patch of its own, and neither drops that one nor tries it."""
+    host = cluster(mode="auto", patches=(RC,))
+    host.operator_adopts = False        # the new operator never comes up
+    assert run_cli(host, "run", "--yes", "--to", RC) == 1
+    on_hold = sync_of(host)
+    assert on_hold["release"] == RC and on_hold["hold"]
+    host.operator_adopts = True
+    lines = len(host.logs)
+    assert run_cli(host, "auto") == 0
+    assert sync_of(host) == on_hold and len(host.logs) == lines
+    # `resume` by hand tries it again, by its name
+    host._refresh_status()
+    assert run_cli(host, "resume") == 0
+    assert cluster_release(host) == RC
+
+
 def test_a_blocked_release_blocks_its_cluster_patches():
     """k4all#300, section 1, on the node too: build-graph.py publishes no
     such graph, but a cluster without internet reads a copy somebody keeps
@@ -559,8 +656,11 @@ def test_an_api_server_that_is_not_ready_holds_it(cluster):
     # a node in auto or manual mode sets none of the three while it
     # downloads its image: the pause gate comes at the end of STAGE
     ({PHASE: "STAGE"}, "node worker-2 is in an upgrade (phase STAGE)"),
-    ({PHASE: "PREFLIGHT"}, "node worker-2 is in an upgrade (phase PREFLIGHT)"),
+    ({PHASE: "BACKUP"}, "node worker-2 is in an upgrade (phase BACKUP)"),
+    # a hop on hold, also one that PREFLIGHT refused
     ({PHASE: "HOLD"}, "node worker-2 is in an upgrade (phase HOLD)"),
+    # a hop the operator asked for and that waits in PREFLIGHT: its request
+    ({PHASE: "PREFLIGHT", TARGET: "v2.8.3"}, "node worker-2 is asked for v2.8.3"),
     # a sync in work on another control plane
     ({PHASE: "SYNC"}, "node worker-2 is in an upgrade (phase SYNC)"),
     ({TARGET: C}, "node worker-2 is asked for v2.8.1"),
@@ -579,6 +679,10 @@ def test_one_large_thing_at_a_time(cluster, annotations, why):
 
 @pytest.mark.parametrize("annotations", [
     {PHASE: "ABANDONED", MESSAGE: "hop abandoned"},
+    # a hop that has not started: it changed nothing on its node
+    {PHASE: "PREFLIGHT", MESSAGE: "waiting: run the upgrade on the bootstrap "
+                                  "node first"},
+    {PHASE: "IDLE"},
     {ku.ANNOTATION_NS_TARGET: "abc", ku.ANNOTATION_NS_APPLIED: "abc"},
     {ku.ANNOTATION_CNI_SWITCH: ""},
     {DONE: R},
@@ -622,6 +726,18 @@ NETWORK_STATES = [
                                 ("b", "Pending", "NodesBusy"),
                                 ("c", "Pending", "WaitsForCilium")]),
      "NetworkBridge br1 is being rolled out (it is on a, not yet on every node)"),
+    # a node passed by: the message names it and the two ways out
+    (network("br1", "Pending", [("a", "Ready", None),
+                                ("b", "Pending", "NotReady")]),
+     "NetworkBridge br1 is on a and passed by node b, which is not Ready or "
+     "does not report its network. Bring it back, or remove the Node object "
+     "of a node that is gone for good"),
+    (network("br1", "Pending", [("a", "Ready", None), ("d", "Ready", None),
+                                ("c", "Pending", "Unreported"),
+                                ("b", "Pending", "NotReady")]),
+     "NetworkBridge br1 is on a, d and passed by node b, c, which is not "
+     "Ready or does not report its network. Bring them back, or remove the "
+     "Node object of a node that is gone for good"),
     # it waits for the upgrade itself: holding on it would be a deadlock
     (network("br1", "Pending", [("a", "Ready", None),
                                 ("b", "Pending", "NodesBusy"),
@@ -646,6 +762,50 @@ def test_which_network_state_holds(obj, why):
     assert ku.network_holds("NetworkBridge", obj) == why
 
 
+@pytest.mark.parametrize("nodes, why", [
+    # the rollout waits for the node of the hop alone: it cannot hold its
+    # own hop
+    ([("a", "Ready", None), ("me", "Pending", "NotReady")], None),
+    ([("a", "Ready", None), ("me", "Pending", "Unreported")], None),
+    # another node was passed by too: that one holds, and only it is named
+    ([("a", "Ready", None), ("me", "Pending", "NotReady"),
+      ("b", "Pending", "NotReady")],
+     "NetworkBridge br1 is on a and passed by node b, which is not Ready or "
+     "does not report its network. Bring it back, or remove the Node object "
+     "of a node that is gone for good"),
+    # the rollout is in work on another node
+    ([("a", "Ready", None), ("me", "Pending", "NotReady"),
+      ("b", "Pending", "WaitsForTurn")],
+     "NetworkBridge br1 is being rolled out (it is on a, not yet on every "
+     "node)"),
+    # this node waits its turn: not passed by
+    ([("a", "Ready", None), ("me", "Pending", "WaitsForTurn")],
+     "NetworkBridge br1 is being rolled out (it is on a, not yet on every "
+     "node)"),
+])
+def test_the_node_of_a_hop_is_never_passed_by_for_that_hop(nodes, why):
+    obj = network("br1", "Pending", nodes)
+    assert ku.network_holds("NetworkBridge", obj, hop_node="me") == why
+    # for a cluster patch sync, and for every other node, it holds
+    assert ku.network_holds("NetworkBridge", obj) is not None
+    assert ku.network_holds("NetworkBridge", obj, hop_node="z") is not None
+
+
+def test_a_hop_is_not_held_by_a_rollout_that_passed_its_own_node_by(cluster):
+    """The hop gives its own Node's name, and only a hop does."""
+    passed = [network("ovs-bridge", "Pending", [
+        ("worker-2", "Ready", None), ("k4all-node-1", "Pending", "NotReady")])]
+    host = cluster()
+    host.network_bridges = passed
+    assert waits(host).startswith("NetworkBridge ovs-bridge is on worker-2 and "
+                                  "passed by node k4all-node-1")
+    host = cluster(graph=GRAPH + [NODE_PATCH], patches=())
+    host.network_bridges = passed
+    run_cli(host, "auto")
+    assert state(host).get("waiting") is None
+    assert [c for c in host.calls if c[:2] == ["bootc", "switch"]]
+
+
 @pytest.mark.parametrize("kind", ["network_bridges", "cluster_networks"])
 def test_a_node_network_rollout_holds_the_cluster_patch(cluster, kind):
     host = cluster()
@@ -662,6 +822,125 @@ def test_a_cluster_without_the_node_network_has_none_in_work(cluster):
     host.network_bridges = host.cluster_networks = None
     assert run_cli(host, "auto") == 0
     assert cluster_release(host) == C
+
+
+# --- components that the k4all-operator holds -----------------------------------------
+HELD = ("components are left as they are: calico, cilium (two CNIs are "
+        "present); see the CNISwitch condition")
+
+
+def hold_components(host, message=HELD):
+    """The operator's answer while a CNI is half removed or two are there."""
+    host.release_manifest.setdefault("status", {})["conditions"] = [
+        {"type": "Ready", "status": "False", "reason": "ComponentsHeld",
+         "message": message}]
+
+
+def apply_components(host):
+    host.release_manifest["status"]["conditions"] = [
+        {"type": "Ready", "status": "True",
+         "reason": "AllComponentsReconciled", "message": ""}]
+
+
+def test_components_that_the_operator_holds_hold_the_cluster_patch(cluster):
+    """The sync would wait for them until its deadline and end in a HOLD."""
+    host = cluster()
+    hold_components(host)
+    assert waits(host) == ("the k4all-operator holds the components, so a "
+                           "ReleaseManifest sync would not end: %s" % HELD)
+    # the operator applies components again: the next pass syncs
+    apply_components(host)
+    assert run_cli(host, "auto") == 0
+    assert cluster_release(host) == C and sync_of(host)["phase"] == "DONE"
+
+
+def test_run_does_not_start_a_sync_onto_held_components(cluster):
+    host = cluster(mode="manual")
+    hold_components(host)
+    assert run_cli(host, "run", "--yes") == 3
+    assert nothing_changed(host) and sync_of(host) is None
+    assert logged(host, "the k4all-operator holds the components")
+
+
+def test_a_hop_that_syncs_waits_before_its_reboot_for_held_components(cluster):
+    """Not 45 minutes after the reboot, in a HOLD: nothing has started."""
+    host = cluster(version="v2.7.8", mode="manual", patches=())
+    hold_components(host)
+    assert run_cli(host, "run", "--to", R, "--yes") == 3
+    assert state(host) is None, "a run that cannot start leaves no plan"
+    assert host.reboots == 0 and host.staged is None
+    assert logged(host, "not yet: the k4all-operator holds the components, "
+                        "so a ReleaseManifest sync would not end: %s" % HELD)
+    # it is a wait: the same command starts the hop once the operator
+    # applies components again
+    apply_components(host)
+    assert run_cli(host, "run", "--to", R, "--yes") == 0
+    assert state(host)["phase"] == "REBOOT"
+
+
+def test_the_timer_keeps_a_hop_waiting_for_held_components(cluster):
+    host = cluster(version="v2.7.8", patches=())
+    host.write(ku.CONFIG_FILE, "mode: auto\nautoAllow: minor\n")
+    hold_components(host)
+    assert run_cli(host, "auto") == 0
+    held = state(host)
+    assert held["phase"] == "PREFLIGHT" and held["hold"] is None
+    assert held["waiting"].startswith("the k4all-operator holds the components")
+    assert host.reboots == 0 and host.staged is None
+    apply_components(host)
+    assert run_cli(host, "auto") == 0
+    assert state(host)["phase"] == "REBOOT" and not state(host).get("waiting")
+
+
+@pytest.mark.parametrize("role, release_", [
+    ("control", R),             # the bootstrap node syncs, not this one
+    ("bootstrap", "v2.7.9"),    # this hop syncs no ReleaseManifest
+])
+def test_a_hop_that_syncs_nothing_does_not_wait_for_them(cluster, role, release_):
+    graph = [GRAPH[0], release("v2.7.9", "patch", "v2.7.8", "1.36.8", "1.36", 45),
+             dict(GRAPH[1], minFrom="v2.7.8")]
+    host = cluster(version="v2.7.8", role=role, mode="manual", graph=graph,
+                   patches=())
+    if role == "control":
+        host.extra_nodes = [other("kube-bootstrap-1", R, "bootstrap")]
+    hold_components(host)
+    assert run_cli(host, "run", "--to", release_, "--yes") == 0
+    assert state(host)["phase"] == "REBOOT"
+
+
+def test_a_releasemanifest_that_cannot_be_read_does_not_stop_the_preflight(cluster):
+    """The cluster has none before its first sync; the sync says so itself."""
+    host = cluster(version="v2.7.8", mode="manual", patches=())
+    host.release_manifest = None
+    assert run_cli(host, "run", "--to", R, "--yes") == 0
+    assert state(host)["phase"] == "REBOOT"
+
+
+def test_held_components_are_waited_for_and_never_read_as_applied():
+    cr = {"metadata": {"generation": 7},
+          "spec": {"components": {"traefik": {"version": "39.0.1"}}},
+          "status": {"components": {"traefik": {
+              "state": "Installed", "installedVersion": "39.0.1"}},
+              "conditions": [{"type": "Ready", "status": "False",
+                              "observedGeneration": 7,
+                              "reason": "ComponentsHeld", "message": HELD}]}}
+    assert ku.components_settled(cr) == (
+        False, [], ["(operator holds components: %s)" % HELD])
+    assert ku.components_held(cr) == HELD
+    assert "ComponentsHeld" not in ku.RECONCILE_ENDED_REASONS
+    assert not ku.component_checked(cr, "traefik", 6)
+    # Ready True, or another reason: not held
+    for cond in ({"status": "True", "reason": "ComponentsHeld"},
+                 {"status": "False", "reason": "ComponentsUpgrading"}):
+        cr["status"]["conditions"] = [dict(cond, type="Ready", message=HELD)]
+        assert ku.components_held(cr) is None
+    assert ku.components_held(None) is None and ku.components_held({}) is None
+    # a long message is one bounded line
+    cr["status"]["conditions"] = [{"type": "Ready", "status": "False",
+                                   "reason": "ComponentsHeld",
+                                   "message": "a\n" * 2000}]
+    assert len(ku.components_held(cr)) <= ku.MESSAGE_MAX
+    assert "\n" not in ku.components_held(cr)
 
 
 def test_a_sync_is_owed_or_a_plan_is_open_on_this_node(cluster):
@@ -787,6 +1066,23 @@ def test_a_file_that_is_not_the_manifest_of_the_cluster_patch_is_not_applied(
     publish_graph(host, GRAPH, [patch(host, doc=doc)])
     assert waits(host) == ("the manifest of cluster patch v2.8.1 %s: not "
                            "applied" % why)
+
+
+def test_a_file_that_fails_a_check_does_not_stay_on_disk(cluster):
+    """Its sha256 is the graph's, so it passed the first check."""
+    host = cluster(patches=())
+    publish_graph(host, GRAPH, [patch(host, doc=patch_manifest("v2.8.2"))])
+    assert waits(host).endswith("is stamped v2.8.2, not v2.8.1: not applied")
+    assert not host.exists(ku.CLUSTER_PATCH_MANIFEST)
+
+
+def test_a_manifest_that_is_too_large_is_not_read(cluster, monkeypatch):
+    assert 1 << 20 <= ku.CLUSTER_PATCH_MAX_BYTES <= 16 << 20
+    monkeypatch.setattr(ku, "CLUSTER_PATCH_MAX_BYTES", 64)
+    host = cluster()
+    assert waits(host) == ("cannot fetch the manifest of cluster patch v2.8.1 "
+                           "(%s): it is larger than 64 bytes" % (URL % C))
+    assert not host.exists(ku.CLUSTER_PATCH_MANIFEST)
 
 
 HTTP_MANIFEST = "http://10.0.2.2:8000/k4all-release.yaml"
@@ -1221,14 +1517,74 @@ def test_run_says_latest_where_no_cluster_patch_can_be_ahead(cluster):
 
 
 def test_resume_by_hand_asks_who_the_sync_node_is(cluster):
-    """The sync node may have changed since the sync was written down."""
+    """The sync node may have changed since the sync was written down. Then
+    the record is dropped, not kept as a wait: the sync node syncs the
+    cluster patch, and nothing would ever take the wait off this node."""
     host = cluster(role="control", mode="manual")
     host.extra_nodes = [other("kube-bootstrap-0", node_type="bootstrap")]
     interrupted(host, phase="PREFLIGHT", waiting="node worker-2 reports v2.7.8")
     assert run_cli(host, "resume") == 0
+    assert nothing_changed(host) and sync_of(host) is None
+    assert logged(host, "cluster patch v2.8.1 is not synced by this node: node "
+                        "kube-bootstrap-0 syncs cluster patches, not this node")
+    assert state(host)["history"] == [], "it had not started"
+    assert not [line for line in status_lines(host) if "waits" in line]
+
+
+def test_a_former_sync_node_drops_its_interrupted_sync(cluster):
+    """Its `run` was interrupted, and another node is the sync node now. The
+    wait stayed on the Node and in `status`, also after the real sync node
+    had synced the cluster patch."""
+    host = cluster(role="control", mode="manual")
+    host.extra_nodes = [other("kube-bootstrap-0", node_type="bootstrap")]
+    interrupted(host)
+    host.annotations[PHASE] = "SYNC"
+    assert run_cli(host, "agent") == 0
+    assert nothing_changed(host) and sync_of(host) is None
+    entry, = state(host)["history"]
+    assert (entry["to"], entry["result"]) == (C, "dropped")
+    assert entry["reason"] == ("node kube-bootstrap-0 syncs cluster patches, "
+                               "not this node")
+    assert PHASE not in host.annotations and MESSAGE not in host.annotations
+    lines = len(host.logs)
+    assert run_cli(host, "agent") == 0 and len(host.logs) == lines
+
+
+def test_a_sync_node_that_is_not_ready_is_still_a_wait(cluster):
+    """Only "another node is the sync node" drops the record."""
+    host = cluster(role="control", mode="manual")
+    host.extra_nodes = [other("kube-bootstrap-0", node_type="bootstrap",
+                              ready=False)]
+    interrupted(host, phase="PREFLIGHT", mode="auto", waiting="x")
+    assert run_cli(host, "resume") == 0
+    assert sync_of(host)["waiting"] == "nodes not Ready: kube-bootstrap-0"
+
+
+def test_an_interrupted_sync_says_that_it_waits_for_the_graph(cluster):
+    """It stays at SYNC until the graph says whether its cluster patch still
+    stands. One log line per agent pass was all that said so."""
+    host = interrupted(cluster(mode="manual"))
+    host.annotations[PHASE] = "SYNC"
+    graph = host.urls.pop(ku.DEFAULT_CONFIG["graphUrl"])
+    assert run_cli(host, "agent") == 0
     assert nothing_changed(host)
-    assert sync_of(host)["waiting"] == ("node kube-bootstrap-0 syncs cluster "
-                                        "patches, not this node")
+    assert sync_of(host)["phase"] == "SYNC" and sync_of(host)["waiting"] == \
+        "the upgrade graph cannot be fetched"
+    assert host.annotations[PHASE] == "SYNC"
+    assert host.annotations[MESSAGE] == ("waiting: cluster patch v2.8.1 waits: "
+                                         "the upgrade graph cannot be fetched")
+    assert status_lines(host)[1].endswith(
+        "cluster patch v2.8.1 is being synced, and waits: the upgrade graph "
+        "cannot be fetched")
+    lines = len(host.logs)
+    assert run_cli(host, "agent") == 0
+    assert [line for line in host.logs[lines:] if "cluster patch" in line] == [], \
+        "said once"
+    host.urls[ku.DEFAULT_CONFIG["graphUrl"]] = graph
+    assert run_cli(host, "agent") == 0
+    assert cluster_release(host) == C and sync_of(host)["phase"] == "DONE"
+    assert sync_of(host)["waiting"] is None
+    assert MESSAGE not in host.annotations and PHASE not in host.annotations
 
 
 def test_resume_by_hand_waits_for_a_cluster_release_the_graph_lists(cluster):
@@ -1347,6 +1703,8 @@ def test_the_time_a_hop_pauses_the_operator_does_not_count(cluster):
     paused = {"since": None}
     real_sleep = host.sleep
 
+    seen = {}
+
     def sleep(seconds):
         real_sleep(seconds)
         if host.applied_manifests and paused["since"] is None:
@@ -1356,9 +1714,15 @@ def test_the_time_a_hop_pauses_the_operator_does_not_count(cluster):
         elif paused["since"] and host.clock - paused["since"] >= \
                 datetime.timedelta(minutes=120) and host.extra_nodes[0][
                     "metadata"]["annotations"].get(ku.ANNOTATION_IN_PROGRESS):
+            # What the Node and `status` said during the pause: this wait
+            # has no end of its own, so it must not be a silent one.
+            seen["node"] = dict(host.annotations)
+            seen["status"] = ku.cluster_line(state(host), R, C)
             host.extra_nodes = [other("worker-2")]
             host.components_after_sync = "Installed"
             host._refresh_status()
+        elif "node" in seen and "after" not in seen:
+            seen["after"] = dict(host.annotations)
     host.sleep = sleep
     started = host.clock
     assert run_cli(host, "auto") == 0
@@ -1366,6 +1730,16 @@ def test_the_time_a_hop_pauses_the_operator_does_not_count(cluster):
     assert sync_of(host)["phase"] == "DONE" and sync_of(host)["hold"] is None
     assert logged(host, "the hop of node worker-2 pauses the k4all-operator: "
                         "the sync waits for it")
+    said = ("cluster patch v2.8.1 waits: the hop of node worker-2 pauses the "
+            "k4all-operator, and the sync goes on when that hop ends")
+    assert seen["node"][PHASE] == "SYNC"
+    assert seen["node"][MESSAGE] == "waiting: " + said
+    assert seen["status"] == ("Cluster:   v2.8.1 (cluster patch); cluster patch "
+                              "v2.8.1 is being synced, and waits: the hop of "
+                              "node worker-2 pauses the k4all-operator, and "
+                              "the sync goes on when that hop ends")
+    assert sync_of(host)["waiting"] is None
+    assert MESSAGE not in host.annotations and PHASE not in host.annotations
 
 
 def test_without_a_pause_the_timeout_still_ends_in_hold(cluster):
@@ -1451,6 +1825,26 @@ def test_status_says_why_a_cluster_patch_waits(cluster):
     assert status_lines(host)[1] == (
         "Cluster:   v2.8.0; cluster patch v2.8.1 waits: node worker-2 reports "
         "v2.7.8, every node must run v2.8.0")
+
+
+def test_status_says_when_a_wait_was_seen_and_what_looks_again(cluster):
+    """The timer looks only inside its window: a reason seen on Saturday is
+    in `status` all week, also when its cause is gone."""
+    host = cluster()
+    host.extra_nodes = [other("worker-2", "v2.7.8")]
+    run_cli(host, "auto")
+    host.extra_nodes = [other("worker-2")]
+    host.clock = TUESDAY
+    assert run_cli(host, "auto") == 0 and nothing_changed(host)
+    lines = status_lines(host)
+    assert lines[1].startswith("Cluster:   v2.8.0; cluster patch v2.8.1 waits: "
+                               "node worker-2 reports v2.7.8")
+    assert ("Waiting:   cluster patch v2.8.1, seen %s; the timer tries again "
+            "inside the window, or now: `k4all-upgrade resume`"
+            % sync_of(host)["at"][:16].replace("T", " ")) in lines
+    assert run_cli(host, "resume") == 0
+    assert cluster_release(host) == C
+    assert not [line for line in status_lines(host) if line.startswith("Waiting:")]
 
 
 def test_status_on_another_control_plane_names_the_node_that_syncs(cluster):

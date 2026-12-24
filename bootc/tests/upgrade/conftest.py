@@ -292,9 +292,12 @@ class FakeHost(ku.Host):
     def log(self, message):
         self.logs.append(message)
 
-    def fetch(self, url, timeout=20):
+    def fetch(self, url, timeout=20, limit=None):
         if url in self.urls:
-            return self.urls[url]
+            data = self.urls[url]
+            if limit is not None and len(data) > limit:
+                raise ValueError("it is larger than %d bytes" % limit)
+            return data
         raise OSError("offline")
 
     # --- the node simulated -------------------------------------------
@@ -309,6 +312,17 @@ class FakeHost(ku.Host):
         if meta is None:
             raise AssertionError("unknown image %s" % ref)
         return version, meta
+
+    def boot_id(self):
+        """As the kernel's: another one after every reboot."""
+        return "boot-%d" % self.reboots
+
+    def plain_reboot(self):
+        """A reboot that the hop did not make: the node boots what it ran,
+        and bootc drops an image that was only downloaded."""
+        self.reboots += 1
+        self.kubelet_running = True
+        self.staged = None
 
     def reboot_now(self):
         """What happens when bootc applies the staged deployment."""
