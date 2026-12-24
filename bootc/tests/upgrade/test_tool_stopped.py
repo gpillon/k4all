@@ -217,6 +217,63 @@ def test_the_boot_id_is_the_kernels(tmp_path):
     assert ku.BOOT_ID_FILE == "/proc/sys/kernel/random/boot_id"
 
 
+# --- the HOLD of an older tool, and the image applied by hand ------------------------
+def held_by_an_older_tool(monkeypatch, node):
+    """A tool before v2.8.0 was stopped before its reboot, and its `resume`
+    wrote the HOLD that was false."""
+    stopped_before_the_reboot(monkeypatch, node)
+    st = state(node)
+    del st["hop"]["rebootFromBoot"]
+    ku.save_state(node, st)
+    assert run_cli(node, "resume") == 1
+    assert state(node)["hold"]["phase"] == "REBOOT"
+
+
+def test_the_image_applied_by_hand_ends_the_hold_of_an_older_tool(monkeypatch,
+                                                                  node):
+    """The lab's way out, 3 of 3: `sudo bootc upgrade --from-downloaded
+    --apply`. The node boots the new release with the HOLD "still on the
+    old one" in its state file: `k4all-upgrade-resume` lifts it at boot and
+    runs the checks after the reboot. It needed `clear-hold`, then `resume`,
+    by hand."""
+    held_by_an_older_tool(monkeypatch, node)
+    node.reboot_now()               # bootc applies the staged image
+    assert run_cli(node, "resume", "--boot") == 0
+    st = state(node)
+    assert st["phase"] == "DONE" and st["current"] == "v2.3.1"
+    assert st["hold"] is None and st["history"][-1]["result"] == "ok"
+    assert any(line.startswith("the node now runs v2.3.1, so the HOLD is over "
+                               "(it was: the node rebooted but is still on "
+                               "v2.3.0)") for line in node.logs)
+    assert ku.ANNOTATION_IN_PROGRESS not in node.annotations
+
+
+def test_that_hold_stays_while_the_node_runs_the_old_release(monkeypatch, node):
+    held_by_an_older_tool(monkeypatch, node)
+    for boot in (False, True):
+        assert run_cli(node, "resume", *(["--boot"] if boot else [])) == 0
+        assert node.logs[-1] == "on hold: the node rebooted but is still on v2.3.0"
+        assert state(node)["hold"] and state(node)["phase"] == "REBOOT"
+    node.plain_reboot()
+    assert run_cli(node, "resume", "--boot") == 0
+    assert state(node)["hold"]
+
+
+@pytest.mark.parametrize("change", [
+    {"reason": "node booted v2.9.9 instead of v2.3.1"},
+    {"reason": "the node did not become healthy", "code": "x"},
+    {"phase": "SYNC"},
+])
+def test_no_other_hold_is_lifted(monkeypatch, node, change):
+    held_by_an_older_tool(monkeypatch, node)
+    node.reboot_now()
+    st = state(node)
+    st["hold"].update(change)
+    ku.save_state(node, st)
+    assert run_cli(node, "resume", "--boot") == 0
+    assert state(node)["hold"] and state(node)["phase"] == "REBOOT"
+
+
 # --- the phases before REBOOT ------------------------------------------------------
 def test_stopped_while_it_downloads(monkeypatch, node):
     killed_in(monkeypatch, node, "stage", "run", "--yes")

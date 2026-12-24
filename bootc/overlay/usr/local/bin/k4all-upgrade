@@ -4889,8 +4889,7 @@ class Upgrader:
         if parse_version(booted) == parse_version(hop["from"]):
             if not hop.get("rebootFromBoot"):
                 # a state file of a tool before v2.8.0: as it always was
-                raise UpgradeError("the node rebooted but is still on %s"
-                                   % hop["from"])
+                raise UpgradeError(STILL_ON_THE_OLD_RELEASE + hop["from"])
             # It did reboot, and not into the new image. The image was
             # downloaded with --download-only: only the hop's own reboot
             # applies it, and any other reboot drops it. A retry must stage
@@ -4898,7 +4897,7 @@ class Upgrader:
             # made to be repeated.
             state["phase"] = "STAGE"
             raise UpgradeError(
-                "the node rebooted but is still on %s: that reboot did not "
+                STILL_ON_THE_OLD_RELEASE + "%s: that reboot did not "
                 "apply the image of %s (a reboot that the hop did not make "
                 "drops the downloaded image). To try the hop again, which "
                 "downloads the image again: `k4all-upgrade clear-hold && "
@@ -7484,6 +7483,38 @@ def resume_cluster_sync(host, args, upgrader, state):
     return 1 if outcome == "hold" else 0
 
 
+STILL_ON_THE_OLD_RELEASE = "the node rebooted but is still on "
+
+
+def reboot_hold_is_over(host, state):
+    """True, with the HOLD lifted, when the hop is on HOLD at REBOOT for
+    "the node rebooted but is still on <the old release>" and the node now
+    boots the hop's new release: the reason is plainly gone.
+
+    How a node gets there: the tool of a release before v2.8.0 was stopped
+    just before its reboot, its `resume` wrote that HOLD (wrongly: the node
+    had not rebooted), and the admin applied the downloaded image by hand
+    (`bootc upgrade --from-downloaded --apply`). The node then boots the
+    new release with the HOLD of the old tool in its state file, and the
+    checks after the reboot are still to run. No other HOLD is touched."""
+    hold, hop = state.get("hold") or {}, state.get("hop") or {}
+    if state.get("phase") != "REBOOT" or hold.get("phase") != "REBOOT" \
+            or not str(hold.get("reason", "")).startswith(STILL_ON_THE_OLD_RELEASE):
+        return False
+    try:
+        booted = current_version(host)
+        if parse_version(booted) != parse_version(hop["to"]):
+            return False
+    except (UpgradeError, ValueError, KeyError):
+        return False
+    host.log("the node now runs %s, so the HOLD is over (it was: %s): the "
+             "hop goes on with its checks after the reboot"
+             % (booted, hold.get("reason")))
+    state["hold"] = None
+    save_state(host, state)
+    return True
+
+
 def cmd_resume(host, cfg, args, upgrader):
     """Continue a hop past its reboot; at boot (--boot) nothing else.
 
@@ -7503,7 +7534,7 @@ def cmd_resume(host, cfg, args, upgrader):
     state = load_state(host)
     if not _active(state):
         return resume_cluster_sync(host, args, upgrader, state)
-    if state.get("hold"):
+    if state.get("hold") and not reboot_hold_is_over(host, state):
         host.log("on hold: %s" % state["hold"]["reason"])
         return 0
     if _parked(state):

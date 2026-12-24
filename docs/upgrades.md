@@ -944,7 +944,27 @@ saves with the phase REBOOT.
 window before the reboot it gives a wrong answer: `resume` ends in
 `HOLD: the node rebooted but is still on v2.7.8`, although the node did not
 reboot, and `clear-hold && resume` gives the same HOLD again. `status`
-shows `phase REBOOT` and nothing else. The way out there:
+shows `phase REBOOT` and nothing else. Two ways out there, both seen in the
+lab.
+
+While the node has not been rebooted since, finish the hop's reboot by
+hand:
+
+```bash
+sudo bootc upgrade --from-downloaded --apply    # reboots into the new release
+```
+
+The node boots the new release, and from v2.8.0 `k4all-upgrade-resume`
+goes on at boot with the checks after the reboot, also when `resume` had
+already written that HOLD: the new tool sees that the node runs the new
+release and lifts it. On a new release before v2.8.0, run
+`sudo k4all-upgrade clear-hold` and then `sudo k4all-upgrade resume` after
+the boot. This skips two things the tool does just before its reboot: the
+pods are stopped by the shutdown, not one by one, and the kubelet's CPU
+manager checkpoint is not checked (it matters on a hop that changes
+Kubernetes on a node with dedicated CPUs).
+
+Or give the hop up and start again:
 
 ```bash
 sudo systemctl reboot                      # the node comes back on the old release
