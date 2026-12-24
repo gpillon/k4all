@@ -3108,6 +3108,11 @@ def cluster_patches_of(graph, release):
             and p.image_release_key == key]
 
 
+class NotTheSyncNode(str):
+    """Why a cluster patch sync cannot start on this node, when the reason
+    is that another node is the sync node: not a wait to keep."""
+
+
 def cluster_sync_message(sync):
     return ("the sync of cluster patch %s has started on this node and has "
             "not ended. `k4all-upgrade resume` goes on with it"
@@ -5789,9 +5794,11 @@ class Upgrader:
         # The timer and `run` ask this before they come here; `resume` by
         # hand does not, and the sync node may have changed since.
         syncer, no_syncer = sync_node(nodes)
-        if syncer != me:
-            return ("node %s syncs cluster patches, not this node" % syncer
-                    if syncer else "no node can sync it now (%s)" % no_syncer)
+        if syncer and syncer != me:
+            return NotTheSyncNode("node %s syncs cluster patches, not this "
+                                  "node" % syncer)
+        if not syncer:
+            return "no node can sync it now (%s)" % no_syncer
         mine = [n for n in nodes if _name_of(n) == me]
         verdict = drain_readiness(mine[0], host.utcnow(), [patch.version]) \
             if mine else {"state": "missing"}
@@ -5959,6 +5966,14 @@ class Upgrader:
                                        "the cluster runs %s" % cluster)
             return state, "done"
         why = why or self.cluster_sync_waits(state, patch, mode)
+        if isinstance(why, NotTheSyncNode):
+            # Not a wait of this node: the sync node syncs the cluster
+            # patch. A record kept here would stay on the Node and in
+            # `status` for ever, also after that node has synced it.
+            host.log("cluster patch %s is not synced by this node: %s"
+                     % (patch.version, why))
+            self.drop_cluster_sync(state, "dropped", str(why))
+            return state, "waiting"
         doc = None
         if not why:
             try:
@@ -6035,8 +6050,19 @@ class Upgrader:
             return self._run_cluster_sync(state, None)
         graph = self.graph_loader()
         if not getattr(graph, "published", False):
-            host.log("cluster patch %s: the upgrade graph cannot be fetched; "
-                     "nothing changed" % sync["release"])
+            why = "the upgrade graph cannot be fetched"
+            if sync.get("hold") or sync.get("phase") != CLUSTER_SYNC_SYNC:
+                host.log("cluster patch %s: %s; nothing changed"
+                         % (sync["release"], why))
+            elif sync.get("waiting") != why:
+                # An interrupted sync stays at SYNC until the graph says
+                # whether its cluster patch still stands: said on the Node
+                # and in `status`, and logged once.
+                sync["waiting"] = why
+                self._save(state)
+                host.log("cluster patch %s: %s; the sync that was "
+                         "interrupted goes on when it can be"
+                         % (sync["release"], why))
             return state, "hold" if sync.get("hold") else "waiting"
         patch = find_cluster_patch(graph, sync["release"])
         if patch is None or patch.withdrawn():
@@ -7852,8 +7878,9 @@ def agent_interrupted_sync(host, upgrader, state, target):
         host.log("Nothing is rolled back. To go on with it, run: "
                  "k4all-upgrade resume")
         return "hold"
-    host.log("agent: the sync of cluster patch %s was interrupted: it goes on"
-             % sync["release"])
+    if not sync.get("waiting"):     # else said already: it waits (the graph)
+        host.log("agent: the sync of cluster patch %s was interrupted: it "
+                 "goes on" % sync["release"])
     _, outcome = upgrader.resume_cluster_sync(state)
     return outcome
 

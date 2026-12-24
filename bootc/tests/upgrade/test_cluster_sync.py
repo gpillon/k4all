@@ -1517,14 +1517,74 @@ def test_run_says_latest_where_no_cluster_patch_can_be_ahead(cluster):
 
 
 def test_resume_by_hand_asks_who_the_sync_node_is(cluster):
-    """The sync node may have changed since the sync was written down."""
+    """The sync node may have changed since the sync was written down. Then
+    the record is dropped, not kept as a wait: the sync node syncs the
+    cluster patch, and nothing would ever take the wait off this node."""
     host = cluster(role="control", mode="manual")
     host.extra_nodes = [other("kube-bootstrap-0", node_type="bootstrap")]
     interrupted(host, phase="PREFLIGHT", waiting="node worker-2 reports v2.7.8")
     assert run_cli(host, "resume") == 0
+    assert nothing_changed(host) and sync_of(host) is None
+    assert logged(host, "cluster patch v2.8.1 is not synced by this node: node "
+                        "kube-bootstrap-0 syncs cluster patches, not this node")
+    assert state(host)["history"] == [], "it had not started"
+    assert not [line for line in status_lines(host) if "waits" in line]
+
+
+def test_a_former_sync_node_drops_its_interrupted_sync(cluster):
+    """Its `run` was interrupted, and another node is the sync node now. The
+    wait stayed on the Node and in `status`, also after the real sync node
+    had synced the cluster patch."""
+    host = cluster(role="control", mode="manual")
+    host.extra_nodes = [other("kube-bootstrap-0", node_type="bootstrap")]
+    interrupted(host)
+    host.annotations[PHASE] = "SYNC"
+    assert run_cli(host, "agent") == 0
+    assert nothing_changed(host) and sync_of(host) is None
+    entry, = state(host)["history"]
+    assert (entry["to"], entry["result"]) == (C, "dropped")
+    assert entry["reason"] == ("node kube-bootstrap-0 syncs cluster patches, "
+                               "not this node")
+    assert PHASE not in host.annotations and MESSAGE not in host.annotations
+    lines = len(host.logs)
+    assert run_cli(host, "agent") == 0 and len(host.logs) == lines
+
+
+def test_a_sync_node_that_is_not_ready_is_still_a_wait(cluster):
+    """Only "another node is the sync node" drops the record."""
+    host = cluster(role="control", mode="manual")
+    host.extra_nodes = [other("kube-bootstrap-0", node_type="bootstrap",
+                              ready=False)]
+    interrupted(host, phase="PREFLIGHT", mode="auto", waiting="x")
+    assert run_cli(host, "resume") == 0
+    assert sync_of(host)["waiting"] == "nodes not Ready: kube-bootstrap-0"
+
+
+def test_an_interrupted_sync_says_that_it_waits_for_the_graph(cluster):
+    """It stays at SYNC until the graph says whether its cluster patch still
+    stands. One log line per agent pass was all that said so."""
+    host = interrupted(cluster(mode="manual"))
+    host.annotations[PHASE] = "SYNC"
+    graph = host.urls.pop(ku.DEFAULT_CONFIG["graphUrl"])
+    assert run_cli(host, "agent") == 0
     assert nothing_changed(host)
-    assert sync_of(host)["waiting"] == ("node kube-bootstrap-0 syncs cluster "
-                                        "patches, not this node")
+    assert sync_of(host)["phase"] == "SYNC" and sync_of(host)["waiting"] == \
+        "the upgrade graph cannot be fetched"
+    assert host.annotations[PHASE] == "SYNC"
+    assert host.annotations[MESSAGE] == ("waiting: cluster patch v2.8.1 waits: "
+                                         "the upgrade graph cannot be fetched")
+    assert status_lines(host)[1].endswith(
+        "cluster patch v2.8.1 is being synced, and waits: the upgrade graph "
+        "cannot be fetched")
+    lines = len(host.logs)
+    assert run_cli(host, "agent") == 0
+    assert [line for line in host.logs[lines:] if "cluster patch" in line] == [], \
+        "said once"
+    host.urls[ku.DEFAULT_CONFIG["graphUrl"]] = graph
+    assert run_cli(host, "agent") == 0
+    assert cluster_release(host) == C and sync_of(host)["phase"] == "DONE"
+    assert sync_of(host)["waiting"] is None
+    assert MESSAGE not in host.annotations and PHASE not in host.annotations
 
 
 def test_resume_by_hand_waits_for_a_cluster_release_the_graph_lists(cluster):
