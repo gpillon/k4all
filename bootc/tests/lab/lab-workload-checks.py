@@ -6,6 +6,7 @@ lab-workloads.sh (kubectl's own answers) and lab-sampler.sh saved in DIR.
     lab-workload-checks.py setup DIR --nodes N --since T
     lab-workload-checks.py ceph DIR --nodes N --since T
     lab-workload-checks.py guest-ready DIR
+    lab-workload-checks.py kubevirt DIR
     lab-workload-checks.py guest DIR
     lab-workload-checks.py ceph-hop DIR --nodes N --since T
     lab-workload-checks.py memory DIR --since T
@@ -18,13 +19,17 @@ HEALTH_WARN that only says that something crashed or was slow before: a WARN her
 
 guest-ready: the guest runs, can migrate, and its console speaks; and Ceph
 answers the sampler, which ceph-hop needs later.
-guest: after the hop. guest-before.json and console-before.txt are from before,
+kubevirt: after the hop, KubeVirt and CDI (kubevirt.json, cdi.json) have finished
+their own update, and no guest still waits to be moved to a new virt-launcher.
+guest: after that. guest-before.json and console-before.txt are from before,
 vmis.json and vmims.json from now, console.log is all it ever wrote. The guest must
 have moved, not started again:
   - the same VirtualMachineInstance (a new start makes a new one), Running;
   - the same boot, which the guest says itself, on its console;
-  - a migration that a drain asked for (KubeVirt writes the drained node on it)
-    has succeeded. One that KubeVirt's own update asked for does not count;
+  - at least one migration, and every one there was has succeeded. Each is listed
+    with its cause: a drain (KubeVirt writes the drained node on it), or KubeVirt's
+    own update, which moves every guest once more. Another cause is a WARN, and so
+    is a guest that no drain had to move, because the update had moved it before;
   - it was never silent for more than SILENCE seconds, from its start until now;
   - it read back from its disk on Ceph all that it wrote.
 
@@ -52,7 +57,7 @@ LATER, NEVER = 10, 1
 # What the operator's gate lets go on 3 nodes: cephHealthAllowlist in its
 # internal/readiness/rules/ceph.yaml. All of it is history.
 HISTORY = {"RECENT_CRASH", "RECENT_MGR_MODULE_CRASH", "BLUESTORE_SLOW_OP_ALERT"}
-BY_DRAIN = "kubevirt.io/evacuationMigration"
+BY_DRAIN, BY_UPDATE = "kubevirt.io/evacuationMigration", "kubevirt.io/workloadUpdateMigration"
 # Why Ceph may be in HEALTH_WARN while one node is drained and reboots.
 EXPECTED = HISTORY | {
     "MON_DOWN", "OSD_DOWN", "OSD_HOST_DOWN",    # its own; how many is counted below
@@ -217,20 +222,63 @@ def cmd_guest_ready(args):
 
 
 def moves(vmims, vmi_name):
-    """[(drained node or "", source, target)] of the migrations that succeeded, oldest
-    first, and the number of those that go on."""
-    done, active = [], 0
+    """[{cause, phase, text}] of the guest's migrations, oldest first."""
+    found = []
     for item in sorted(vmims.get("items") or [], key=lambda i: i["metadata"].get("creationTimestamp") or ""):
         if (item.get("spec") or {}).get("vmiName") != vmi_name:
             continue
-        status = item.get("status") or {}
+        marks, status = item["metadata"].get("annotations") or {}, item.get("status") or {}
         state = status.get("migrationState") or {}
-        if status.get("phase") == "Succeeded":
-            done.append(((item["metadata"].get("annotations") or {}).get(BY_DRAIN) or "",
-                         state.get("sourceNode"), state.get("targetNode")))
-        elif status.get("phase") != "Failed":
-            active += 1
-    return done, active
+        cause = "drain" if marks.get(BY_DRAIN) else "update" if BY_UPDATE in marks else "unknown"
+        text = "%s -> %s (%s)" % (state.get("sourceNode"), state.get("targetNode"), {
+            "drain": "a drain", "update": "KubeVirt's update", "unknown": "cause unknown"}[cause])
+        if status.get("phase") == "Failed" and state.get("failureReason"):
+            text += ": " + state["failureReason"]
+        found.append({"cause": cause, "phase": status.get("phase"), "text": text})
+    return found
+
+
+def rollout_problems(name, item, observed, target):
+    """Why the KubeVirt or CDI resource ITEM has not finished its own update."""
+    status = item.get("status") or {}
+    if not status:
+        return ["%s could not be read" % name]
+    problems = []
+    if status.get("phase") != "Deployed":
+        problems.append("is %s" % status.get("phase"))
+    if not status.get(target) or status.get(observed) != status[target]:
+        problems.append("goes from %s to %s" % (status.get(observed), status.get(target)))
+    for kind, good in (("Available", "True"), ("Progressing", "False"), ("Degraded", "False")):
+        now_so = next((c for c in status.get("conditions") or [] if c.get("type") == kind), {})
+        if now_so.get("status") != good:
+            problems.append("%s is %s (%s)" % (kind, now_so.get("status") or "not known",
+                                               now_so.get("message") or now_so.get("reason") or "no reason given"))
+    return ["%s %s" % (name, ", ".join(problems))] if problems else []
+
+
+def judge_kubevirt(kubevirt, cdi):
+    """(exit code, level, text)"""
+    problems = rollout_problems("KubeVirt", kubevirt, "observedKubeVirtVersion", "targetKubeVirtVersion")
+    status = kubevirt.get("status") or {}
+    if not problems:
+        # KubeVirt counts them once its own update is over, and moves them then.
+        old = status.get("outdatedVirtualMachineInstanceWorkloads")
+        if status.get("observedDeploymentID") != status.get("targetDeploymentID"):
+            problems.append("KubeVirt still rolls out")
+        elif old != 0:
+            problems.append("KubeVirt has not said if a guest has an old virt-launcher" if old is None
+                            else "%d guests still have the old virt-launcher" % old)
+    problems += rollout_problems("CDI", cdi, "observedVersion", "targetVersion")
+    if problems:
+        return LATER, "FAIL", "; ".join(problems)
+    return 0, "PASS", "KubeVirt %s and CDI %s are rolled out, no guest has an old virt-launcher" % (
+        status["observedKubeVirtVersion"], cdi["status"]["observedVersion"])
+
+
+def cmd_kubevirt(args):
+    code, level, text = judge_kubevirt(load(args.dir, "kubevirt.json"), load(args.dir, "cdi.json"))
+    line(level, "kubevirt", text)
+    return code
 
 
 def judge_guest(before, words_before, vmis, vmims, said, until):
@@ -260,23 +308,28 @@ def judge_guest(before, words_before, vmis, vmims, said, until):
     longest, start = max(quiet, default=(0, None))
     if quiet and longest > SILENCE and quiet[-1][0] != longest:
         return NEVER, "FAIL", "the guest stood still: silent for %d s from %s" % (longest, clock(start))
-    done, active = moves(vmims, vmi["metadata"]["name"])
+    moved = moves(vmims, vmi["metadata"]["name"])
+    failed = [move["text"] for move in moved if move["phase"] == "Failed"]
+    if failed:
+        return NEVER, "FAIL", "a migration of the guest failed: %s" % ", ".join(failed)
     problems = []
     if phase != "Running":
         problems.append("the guest is %s" % phase)
-    if active:
+    if any(move["phase"] != "Succeeded" for move in moved):
         problems.append("a migration has not ended")
     if "items" not in vmims:
         problems.append("the migrations could not be read")
-    elif not any(drained for drained, _, _ in done):
-        problems.append("no drain has migrated the guest (%d other migrations)" % len(done))
+    elif not moved:
+        problems.append("nothing has migrated the guest")
     if not said or longest > SILENCE:
         problems.append("the guest says nothing on its console: it does not run")
     if problems:
         return LATER, "FAIL", "; ".join(problems)
-    path = ", ".join("%s -> %s%s" % (source, target, "" if drained else " (not by a drain)")
-                     for drained, source, target in done)
-    return 0, "PASS", ("migrated live and never stopped: %s; up for %s s, wrote and read back %d "
+    path, causes = ", ".join(move["text"] for move in moved), {move["cause"] for move in moved}
+    if "drain" not in causes:
+        path += "; no drain had to move it"
+    level = "WARN" if "unknown" in causes or "drain" not in causes else "PASS"
+    return 0, level, ("migrated live and never stopped: %s; up for %s s, wrote and read back %d "
                        "times, silent for %d s at most (%d lines not saved)"
                        % (path, said[-1]["up"], said[-1]["n"], longest,
                           said[-1]["n"] - len({line["n"] for line in said})))
@@ -435,14 +488,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     for name, run in (("setup", cmd_setup), ("ceph", cmd_ceph), ("guest-ready", cmd_guest_ready),
-                      ("guest", cmd_guest), ("ceph-hop", cmd_ceph_hop), ("memory", cmd_memory),
+                      ("kubevirt", cmd_kubevirt), ("guest", cmd_guest), ("ceph-hop", cmd_ceph_hop), ("memory", cmd_memory),
                       ("sample", cmd_sample)):
         p = sub.add_parser(name)
         p.set_defaults(run=run)
         p.add_argument("dir")
         if name in ("setup", "ceph", "ceph-hop"):
             p.add_argument("--nodes", type=int, required=True)
-        if name not in ("guest-ready", "guest", "sample"):
+        if name not in ("guest-ready", "kubevirt", "guest", "sample"):
             p.add_argument("--since", required=True)
         if name == "sample":
             p.add_argument("answers")

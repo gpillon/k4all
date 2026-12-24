@@ -79,11 +79,12 @@ def vmi(uid="u1", phase="Running"):
 
 
 def vmim(drained="b", phase="Succeeded", name="guest", target="w"):
+    """DRAINED: the node, None: KubeVirt's own update, "": who knows."""
     marks = {"kubevirt.io/evacuationMigration": drained} if drained else {
-        "kubevirt.io/workloadUpdateMigration": ""}
+        "kubevirt.io/workloadUpdateMigration": ""} if drained is None else {}
     return {"metadata": {"annotations": marks, "creationTimestamp": SINCE}, "spec": {"vmiName": name},
             "status": {"phase": phase, "migrationState": {
-                "sourceNode": "b", "targetNode": target, "startTimestamp": SINCE,
+                "sourceNode": "b", "targetNode": target, "failureReason": "no" if phase == "Failed" else "", "startTimestamp": SINCE,
                 "endTimestamp": "2026-12-24T01:00:42Z"}}}
 
 
@@ -105,19 +106,22 @@ LATER, NEVER = WORKLOADS.LATER, WORKLOADS.NEVER
 
 
 @pytest.mark.parametrize("now,moved,said,code,want", [
-    ([vmi()], [vmim()], console(), 0, "migrated live and never stopped: b -> w; up for 310 s, wrote and "
+    ([vmi()], [vmim()], console(), 0, "migrated live and never stopped: b -> w (a drain); up for 310 s, wrote and "
      "read back 31 times, silent for 10 s at most (0 lines not saved)"),
     # after a hop that also updated KubeVirt
-    ([vmi()], [vmim(), vmim(None, target="x")], console(), 0, "b -> w, b -> x (not by a drain)"),
+    ([vmi()], [vmim(), vmim(None, target="x")], console(), 0, "b -> w (a drain), b -> x (KubeVirt's update); up"),
     ([], [vmim()], "", NEVER, "lost: it has no VirtualMachineInstance"),
     ([vmi(phase="Succeeded")], [], "", NEVER, "lost: it was shut down"),
     # its VirtualMachine started it again on another node: it runs, and was not migrated
     ([vmi(uid="u2")], [], console(OTHER_BOOT), NEVER, "started again and not migrated"),
     ([vmi()], [vmim()], console() + console(OTHER_BOOT, times=[0]), NEVER, "has booted again"),
-    ([vmi()], [], console(), LATER, "no drain has migrated the guest"),
-    ([vmi()], [vmim(None)], console(), LATER, "no drain has migrated the guest (1 other"),
-    ([vmi()], [vmim(phase="Failed")], console(), LATER, "no drain has migrated the guest"),
-    ([vmi()], [vmim(name="another")], console(), LATER, "no drain has migrated the guest"),
+    ([vmi()], [], console(), LATER, "nothing has migrated the guest"),
+    ([vmi()], [vmim(name="another")], console(), LATER, "nothing has migrated the guest"),
+    # KubeVirt is updated with the first node: it may move the guest before its node's drain
+    ([vmi()], [vmim(None)], console(), "WARN", "b -> w (KubeVirt's update); no drain had to move it"),
+    ([vmi()], [vmim(), vmim("")], console(), "WARN", "b -> w (cause unknown)"),
+    ([vmi()], [vmim(phase="Failed"), vmim()], console(), NEVER, "a migration of the guest failed: b -> w (a drain): no"),
+    ([vmi()], [vmim(), vmim(None, phase="Failed")], console(), NEVER, "failed: b -> w (KubeVirt's update): no"),
     ([vmi()], [vmim(), vmim(phase="Running")], console(), LATER, "has not ended"),
     # KubeVirt says Running of a guest that hangs since its migration
     ([vmi()], [vmim()], "", LATER, "says nothing on its console"),
@@ -145,7 +149,45 @@ def test_a_migrated_guest_is_told_from_one_that_was_started_again(now, moved, sa
         vmi(), WORKLOADS.newest(WORKLOADS.spoken(console(times=range(300, 250, -10)))),
         {} if now is None else {"items": now},
         {} if moved is None else {"items": moved}, WORKLOADS.spoken(said), NOW)
-    assert got == code and want in text and level == ("FAIL" if code else "PASS"), text
+    assert want in text and (got, level) == (
+        (0, code) if code == "WARN" else (code, "FAIL" if code else "PASS")), text
+
+
+def rollout(version="v1.10.0", kind="KubeVirt", phase="Deployed", observed=None, outdated=0, deployment="b",
+            **conditions):
+    """The KubeVirt or CDI resource."""
+    name = "KubeVirtVersion" if kind == "KubeVirt" else "Version"
+    good = dict({"Available": "True", "Progressing": "False", "Degraded": "False"}, **conditions)
+    status = {"phase": phase, "target" + name: version, "observed" + name: observed or version,
+              "conditions": [{"type": k, "status": v, "message": "m"} for k, v in good.items() if v]}
+    if kind == "KubeVirt":
+        status.update(outdatedVirtualMachineInstanceWorkloads=outdated, targetDeploymentID="b",
+                      observedDeploymentID=deployment)
+    return {"spec": {"configuration": {"developerConfiguration": {"useEmulation": True}}}, "status": status}
+
+
+CDI = rollout("v1.67.0", "CDI")
+
+
+@pytest.mark.parametrize("kubevirt,cdi,want", [
+    (rollout(), CDI, ""),
+    (rollout(phase="Deploying", observed="v1.9.1", Progressing="True"), CDI,
+     "KubeVirt is Deploying, goes from v1.9.1 to v1.10.0, Progressing is True (m)"),
+    (rollout(Available="False"), CDI, "KubeVirt Available is False (m)"),
+    (rollout(Degraded="True"), CDI, "KubeVirt Degraded is True (m)"),
+    (rollout(Progressing=None), CDI, "Progressing is not known"),
+    (rollout(deployment="a"), CDI, "KubeVirt still rolls out"),
+    # it waits for its own migration of the guest
+    (rollout(outdated=1), CDI, "1 guests still have the old virt-launcher"),
+    (rollout(outdated=None), CDI, "has not said"),
+    (rollout(), rollout("v1.67.0", "CDI", observed="v1.66.1", phase="Upgrading"),
+     "CDI is Upgrading, goes from v1.66.1 to v1.67.0"),
+    ({}, CDI, "KubeVirt could not be read"),
+    (rollout(), {}, "CDI could not be read"),
+])
+def test_kubevirt_and_cdi_have_finished_their_own_update(kubevirt, cdi, want):
+    code, level, text = WORKLOADS.judge_kubevirt(kubevirt, cdi)
+    assert (code, level) == ((LATER, "FAIL") if want else (0, "PASS")) and want in text, text
 
 
 def test_a_guest_whose_boot_before_the_hop_is_unknown_is_not_green():
@@ -413,7 +455,8 @@ true) [ ! -e "$C/golden-broken" ] ;;
     esac ;;
 *"get cephcluster"*) [ -e "$C/osd-down" ] && cat "$C/ceph-warn" || cat "$C/ceph" ;;
 *"get deployments"*) cat "$C/osds" ;;
-*"get kubevirt"*) echo '{"status": {"phase": "Deployed"}, "spec": {"configuration": {"developerConfiguration": {"useEmulation": true}}}}' ;;
+*"get kubevirt"*) [ -e "$C/hopped" ] && cat "$C/kubevirt-after" || cat "$C/kubevirt" ;;
+*"get cdi"*) cat "$C/cdi" ;;
 *"get vmim"*) cat "$C/vmims" ;;
 *"get vmi "*)
     if grep -q "evictionStrategy: \"None\"" "$C/applied" && [ -e "$C/hopped" ]; then cat "$C/vmis-lost"
@@ -455,7 +498,8 @@ def world(lab, monkeypatch):  # noqa: F811
     monkeypatch.setenv("LAB_GOLDEN_DEVICE", str(lab / "no-device"))
     for name, facts in (("ceph", ceph()), ("ceph-warn", ceph("HEALTH_WARN", ["OSD_DOWN"])), ("osds", osds()),
                         ("vmis", {"items": [vmi()]}), ("vmis-lost", {"items": [vmi(phase="Succeeded")]}),
-                        ("vmims", {"items": [vmim()]})):
+                        ("vmims", {"items": [vmim()]}), ("kubevirt", rollout("v1.9.1")),
+                        ("kubevirt-after", rollout("v1.10.0")), ("cdi", rollout("v1.67.0", "CDI"))):
         (lab / name).write_text(json.dumps(facts))
     (lab / "console").write_text(fresh_console())
     (lab / "look").write_text(json.dumps(look()))
@@ -481,7 +525,7 @@ def test_a_hop_with_ceph_and_a_guest(world):
     got = result(world)
     assert (got["passed"], got["workloads"]) == (True, "ceph-vm")
     assert {"guest-before": "PASS", "ceph": "PASS", "guest": "PASS"}.items() <= cluster_checks(got).items()
-    assert {"ceph-hop": "PASS", "memory": "PASS"}.items() <= cluster_checks(got).items()
+    assert {"ceph-hop": "PASS", "kubevirt": "PASS", "memory": "PASS"}.items() <= cluster_checks(got).items()
     [seen] = [c["text"] for c in got["checks"] if c["name"] == "ceph-hop"]
     assert "never less than 2 mons and 2 OSDs of 3" in seen and "MON_DOWN" in seen
     assert got["least_memory_mb"] > 0
@@ -535,6 +579,13 @@ def test_what_went_wrong_during_the_hop_only_is_red(world, name, text, red, want
     assert ceph_hop(world).returncode == 1
     [failure] = result(world)["failures"]
     assert failure.startswith("cluster: FAIL %s " % red) and want in failure
+
+
+def test_a_kubevirt_that_does_not_finish_its_update_is_red_by_name(world):
+    (world / "kubevirt-after").write_text(json.dumps(rollout(observed="v1.9.1", Progressing="True")))
+    assert ceph_hop(world, KUBEVIRT_TIMEOUT="2").returncode == 1
+    [failure] = result(world)["failures"]
+    assert failure.startswith("cluster: FAIL kubevirt ") and "goes from v1.9.1 to v1.10.0" in failure
 
 
 def test_a_ceph_that_cannot_be_watched_ends_before_the_hop(world):

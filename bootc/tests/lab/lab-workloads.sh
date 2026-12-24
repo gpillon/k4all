@@ -3,7 +3,8 @@
 #                               the lab's cluster, and wait until both are healthy
 # lab-workloads.sh guest OUT    start the guest that the hop must migrate
 # lab-workloads.sh check OUT    after the hop: Ceph is healthy and always
-#                               served, the guest was migrated and runs
+#                               served, KubeVirt has finished its own update, the
+#                               guest was migrated and runs
 # lab-workloads.sh fault OUT    LAB_FAULT=ceph-unhealthy: stop one OSD and look
 #                               at Ceph once more. Else nothing
 #
@@ -22,10 +23,11 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${CLUSTER_DIR:?}"
-[ $# = 2 ] || { sed -n '2,8p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+[ $# = 2 ] || { sed -n '2,10p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 [ "${LAB_WORKLOADS:-none}" = ceph-vm ] || exit 0
 SETUP_TIMEOUT="${SETUP_TIMEOUT:-3000}"      # seconds
-GUEST_TIMEOUT="${GUEST_TIMEOUT:-600}"       # until it runs, or was migrated
+GUEST_TIMEOUT="${GUEST_TIMEOUT:-400}"       # until it runs, or was migrated
+KUBEVIRT_TIMEOUT="${KUBEVIRT_TIMEOUT:-600}" # to finish its own update after the hop
 CEPH_TIMEOUT="${CEPH_TIMEOUT:-600}"         # to recover from the last reboot
 POLL="${POLL:-10}"
 FACTS="$2/evidence/cluster"
@@ -68,6 +70,11 @@ guest_facts() {
     # shellcheck disable=SC2086 # GUEST is an option and its value
     { save vmis $GUEST get vmi && save vmims $GUEST get vmim; } || true
 }
+kubevirt_state() {
+    rm -f "$FACTS/kubevirt.json" "$FACTS/cdi.json"
+    { save kubevirt -n kubevirt get kubevirt kubevirt && save cdi get cdi cdi; } || true
+    checks kubevirt "$FACTS"
+}
 guest_ready() { guest_facts; checks guest-ready "$FACTS"; }
 guest_state() { guest_facts; checks guest "$FACTS"; }
 
@@ -104,6 +111,8 @@ check() {
     done <"$CLUSTER_DIR/nodes" >"$FACTS/memory.txt"
     SINCE=$(on control date -u +%FT%TZ)
     conclude "$CEPH_TIMEOUT" ceph_state || rc=1
+    # A release may move KubeVirt itself, which then migrates every guest once more.
+    conclude "$KUBEVIRT_TIMEOUT" kubevirt_state || rc=1
     conclude "$GUEST_TIMEOUT" guest_state || rc=1
     # Last: from before the first drain until Ceph has recovered from the last one.
     checks ceph-hop "$FACTS" --nodes "$NODES" --since "$WATCHED" | tee -a "$FACTS/checks.txt" || rc=1
@@ -122,5 +131,5 @@ fault() {
 case "$1" in
     setup) SINCE=$(on control date -u +%FT%TZ); setup ;;
     guest | check | fault) "$1" ;;
-    *) sed -n '2,8p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
+    *) sed -n '2,10p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
 esac

@@ -470,7 +470,10 @@ hardest to upgrade:
   list. Never HEALTH_ERR, never fewer than two mons or two OSDs, no placement group
   down, none inactive for more than 30 seconds, and no minute that nobody saw;
 - KubeVirt in software emulation, with a small guest whose data disk is on Ceph.
-  A drain must have migrated it live. It must be the same
+  After the hop KubeVirt and CDI get 10 minutes to finish an update of their own
+  (`kubevirt`), which migrates every guest once more. Then the guest must have been
+  migrated live, and no migration may have failed; `guest` lists them with their
+  causes, a drain or KubeVirt's update. It must be the same
   VirtualMachineInstance, with the same boot id, which the guest writes on its
   console every 10 seconds, and never silent for more than 45 seconds from its start
   to the end of the test. It writes new bytes to its disk each time, and must read

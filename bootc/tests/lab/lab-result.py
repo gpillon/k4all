@@ -24,7 +24,7 @@ group:
   checks            [{node, name, result, text}]: node is control, worker1,
                     worker2 or cluster; result is PASS, WARN or FAIL. The hop
                     has the cluster check "memory", and with workloads "ceph",
-                    "ceph-hop" (Ceph during the hop) and "guest"
+                    "ceph-hop" (Ceph during the hop), "kubevirt" and "guest"
 
   a hop only:
   start             the release the nodes were installed from
@@ -45,7 +45,7 @@ group:
   least_memory_mb   the least free memory of the machine that ran the nodes,
                     looked at every 10 s; null when it was not recorded
   migrations        [{by, seconds}] of the guest, those that succeeded: by is
-                    drain, or other (KubeVirt's own update)
+                    drain, update (KubeVirt's own) or unknown
 """
 
 import argparse
@@ -105,7 +105,8 @@ def migrations(out):
             seconds = seconds_between(state["startTimestamp"], state["endTimestamp"])
         except (KeyError, AttributeError, ValueError):
             seconds = None
-        rows.append({"by": "drain" if marks.get("kubevirt.io/evacuationMigration") else "other",
+        rows.append({"by": "drain" if marks.get("kubevirt.io/evacuationMigration") else
+                     "update" if "kubevirt.io/workloadUpdateMigration" in marks else "unknown",
                      "seconds": seconds})
     return rows
 
