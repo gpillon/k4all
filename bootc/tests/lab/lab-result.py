@@ -9,7 +9,7 @@ A job on another machine reads it from the run's artifact lab-SCENARIO
 (`release-planner.py lab` does). The fields, all always there but the last
 group:
 
-  scenario          install | hop
+  scenario          install | hop | sync (which adds fields: lab-sync.sh)
   version           the release under test; for a hop, the candidate
   fault             what was broken on purpose, or none
   size, nodes       lab-3node | lab-2node, and how many nodes that is
