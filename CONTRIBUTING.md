@@ -42,6 +42,14 @@ release. Otherwise it is `false`.
 A pull request that fits two classes takes the later one in the table. To get
 the release manifest part out sooner, split the pull request.
 
+A cluster patch ships the whole release manifest of `main`. So while a `node`
+or `minor` change that touches the release manifest waits on `main`, no cluster
+patch is cut: the next release is the node patch or the minor that ships it. A
+`node` or `minor` change that touches only the host stops nothing.
+`release-planner.py classify --track cluster` names the pull requests that the
+cluster track waits for, and the weekly watch shows them. One more reason to
+split a pull request that changes both.
+
 The `change-fragment` check says what is missing or does not match the diff:
 `class: cluster` with a host change, or `preReboot: true` without one. For now
 it only warns.
