@@ -4,8 +4,8 @@ the Latest release's upgrade graph has for it (k4all#300).
 
 A node applies only the file with that sha256. When the asset changed or is
 gone, the clusters that did not sync it yet wait, and nothing else says so. The
-asset of a blocked one is not looked at: nothing reads it, and its release may
-never have been published.
+asset of one that is blocked, itself or with its image release, is not looked
+at: nothing reads it, and its release may never have been published.
 Facts: manifests.json, written by watch-facts/manifests.sh: {release, graph,
 assets: {URL: the sha256 of the asset, null when there is none}}; a URL that
 could not be fetched is not in it.
@@ -42,8 +42,8 @@ def check(facts):
            for problem in problems]
     lines, compared = [], 0
     for patch in patches:
-        if patch.blocked:
-            lines.append("%s is blocked: its manifest is not checked" % patch.version)
+        if patch.withdrawn():
+            lines.append("%s: its manifest is not checked" % patch.withdrawn())
             continue
         problem = _problem(patch, assets)
         if problem:

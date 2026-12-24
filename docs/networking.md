@@ -68,9 +68,10 @@ The error names the endpoint, says where it was looked up and what that
 said, and says what to do. On the bootstrap node k4all checks again by
 itself: the step waits a minute, then systemd starts it again 30 seconds
 later, and the first boot goes on once the name resolves, with nothing left
-to restart. On the other nodes nothing runs the join again by itself: once
-the name resolves, run `join_cluster.sh` again. Its error stays in
-`status`, the motd and the console until then.
+to restart. On the other nodes the automatic join (`fck8s-auto-join`, with
+the join command given at the install) tries again by itself too. A join by
+hand does not: once the name resolves, run `join_cluster.sh` again. The error
+stays in `status`, the motd and the console until a join works.
 
 ### What to do
 

@@ -3,6 +3,7 @@ reader, and the commands whose answer depends on them. The kind e2e and the
 watch's check of the manifests have their tests in test_release_planner_kind.py
 and test_release_planner_manifests.py."""
 
+import datetime
 import json
 import subprocess
 
@@ -11,7 +12,9 @@ import yaml
 
 from conftest import ku, release
 from planner import run
-from release_planner import cluster_patches
+from release_planner import cluster_patches, versions
+from release_planner.facts import Facts
+from release_planner.watch_checks import manifests
 
 SHA = "ab" * 32
 
@@ -90,6 +93,56 @@ def test_the_planner_reads_an_entry_as_a_node_does(entry, published):
     assert ([p.to_dict() for p in patches], problems) == ([p.to_dict() for p in node], warnings)
     if published:
         assert len(patches) == 4 and len(problems) == 1
+
+
+def test_the_tool_gets_the_key_and_blocked_of_each_release(monkeypatch):
+    # the tool takes a release without `blocked` as not blocked, and says nothing
+    given = []
+    load = versions.tool().load_cluster_patches
+    monkeypatch.setattr(versions.tool(), "load_cluster_patches",
+                        lambda doc, releases, **options: (
+                            given.extend(releases), load(doc, releases, **options))[1])
+    cluster_patches.read(graph())
+    assert [(rel.key, rel.blocked) for rel in given] == [
+        (rel.key, rel.blocked) for rel in ku.load_graph(graph())]
+    assert [rel.blocked for rel in given] == [False, True, False]
+
+
+def blocked_image_release():
+    """v2.8.0 was blocked after its cluster patch v2.8.4, which was not."""
+    return {"releases": [release("v2.8.0", "minor", "v2.7.8", "1.36.8", "1.36", 45,
+                                 syncManifest=True, blocked=True)],
+            "clusterPatches": [patch("v2.8.4")]}
+
+
+def test_a_blocked_release_withdraws_its_cluster_patches():
+    assert [bool(p.withdrawn()) for p in cluster_patches.read(graph())[0]] == [
+        False, True, False, False]
+    doc = blocked_image_release()
+    [one], problems = cluster_patches.read(doc, published=True)
+    [node] = ku.load_cluster_patches(doc, ku.load_graph(doc))
+    assert one.withdrawn() == node.withdrawn()
+    assert problems == [] and not one.blocked
+    assert one.withdrawn() == "cluster patch v2.8.4 is blocked with its image release v2.8.0"
+
+
+def test_every_command_takes_the_answer_of_the_reader(tmp_path):
+    # the entry of v2.8.4 does not say blocked: only withdrawn() does
+    doc, path = blocked_image_release(), tmp_path / "graph.json"
+    why = "v2.8.4 is blocked with its image release v2.8.0"
+    proc = install(tmp_path, "v2.8.4", doc)
+    assert (proc.returncode, proc.stdout) == (1, "") and why in proc.stderr
+    proc = run("manifest-urls", "--graph", path)
+    assert (proc.returncode, proc.stdout) == (0, ""), proc.stderr
+    (tmp_path / "published.json").write_text(json.dumps(
+        [{"tagName": "v2.8.0", "isDraft": False, "isPrerelease": False}]))
+    proc = run("kind-manifests", "--releases", tmp_path / "published.json", "--graph", path,
+               "--candidate", "v2.8.4", stdin="v2.8.0\n")
+    assert (proc.returncode, proc.stdout) == (1, "") and why in proc.stderr
+    (tmp_path / "manifests.json").write_text(json.dumps(
+        {"release": "v2.8.4", "graph": doc, "assets": {}}))
+    red, [line] = manifests.check(Facts(str(tmp_path), datetime.date(2027, 3, 7), str(tmp_path)))
+    assert red == [] and why in line
 
 
 def test_a_list_of_another_kind_is_a_reason_too():
@@ -178,7 +231,7 @@ def test_a_graph_from_before_the_cluster_patches_works(tmp_path):
     # the image release was blocked after it, and the cluster patch was not
     ("v2.8.4", {"doc": {"releases": [{"version": "v2.8.0", "blocked": True}],
                         "clusterPatches": [patch("v2.8.4")]}},
-     "v2.8.0, the image release of v2.8.4, is blocked"),
+     "v2.8.4 is blocked with its image release v2.8.0"),
     ("v2.8.6", {"releases": [github("v2.8.6", *NO_ISOS)]}, "v2.8.5 is not published"),
     ("v2.8.6", {"releases": [github("v2.8.5", *isos("v2.8.5"), draft=True)]},
      "v2.8.5 is not published"),
