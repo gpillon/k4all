@@ -9,7 +9,8 @@ version, and what it checks when a cluster patch is cut (k4all#300, section 7).
                     [--releases releases.yaml]
     release-path.py stamp VERSION [MANIFEST] -o OUT
     release-path.py image-manifest IMAGE_RELEASE -o OUT [--rehearsal]
-    release-path.py carried NEW.json PREVIOUS.json [--version VERSION]
+    release-path.py before PREVIOUS.json --version VERSION -o OUT
+    release-path.py carried NEW.json PREVIOUS.json
     release-path.py sync-iso IMAGE_RELEASE --github-releases FILE
                     [--rehearsal --artifacts FILE]
     release-path.py body VERSION --image-release V --repository OWNER/REPO
@@ -54,14 +55,20 @@ image-manifest
              origin/test/IMAGE_RELEASE, where the rehearsal build of that
              release is dispatched. build-graph.py compares the kube-vip pin
              with it.
+before       Writes to OUT the graph before the release VERSION: the graph
+             PREVIOUS.json, the Latest release's, without the cluster
+             patches newer than VERSION. For the highest release, which is
+             every release cut from main, that is all of PREVIOUS.json. An
+             exit patch of a frozen stream is cut from a branch that cannot
+             list the cluster patches of the streams after it (their image
+             releases are not in its graph), and its graph never becomes
+             the Latest release's: nothing of it follows those entries.
 carried      Fails when a cluster patch of the graph before (PREVIOUS.json)
              is not in NEW.json, or is there with another `imageRelease`,
              `manifest` or `manifestSha256`: clusters were offered those
-             bytes. A bad cluster patch is blocked, never deleted. With
-             --version only the cluster patches older than VERSION are
-             asked for: an exit patch of a frozen stream is cut from a
-             branch that does not list the cluster patches of the streams
-             after it, and its graph never becomes the Latest release's.
+             bytes. A bad cluster patch is blocked, never deleted.
+             build-graph.py refuses most of this itself; this is the check
+             of what it wrote.
 sync-iso     Where the VM sync test takes the bootstrap ISO of IMAGE_RELEASE
              from. Prints `iso_source=release` when it is a published GitHub
              release. With --rehearsal and no such release: `iso_source=
@@ -367,18 +374,28 @@ def patches_by_version(tool, doc):
             if isinstance(entry, dict) and entry.get("version")}
 
 
-def carried_problems(tool, new, previous, release=None):
+def graph_before(tool, previous, release):
+    """``previous`` (a published graph) as the graph before ``release``:
+    without the cluster patches newer than it. Entries this cannot read stay:
+    build-graph.py is the one that judges them."""
+    entries = previous.get("clusterPatches") if isinstance(previous, dict) else None
+    if not isinstance(entries, list) or not tool.is_version(release):
+        return previous
+    limit = tool.parse_version(release)
+
+    def newer(entry):
+        version = entry.get("version") if isinstance(entry, dict) else None
+        return tool.is_version(version) and tool.parse_version(version) > limit
+    return dict(previous, clusterPatches=[e for e in entries if not newer(e)])
+
+
+def carried_problems(tool, new, previous):
     """Why the graph ``new`` cannot follow the graph ``previous``: a cluster
-    patch that clusters were offered is gone or names other bytes. With
-    ``release``, the version ``new`` is built for, only the cluster patches
-    older than it are asked for."""
+    patch that clusters were offered is gone or names other bytes."""
     problems = []
     now = patches_by_version(tool, new)
-    limit = tool.parse_version(release) if release and tool.is_version(release) else None
     for version, before in sorted(patches_by_version(tool, previous).items(),
                                   key=lambda item: tool.parse_version(item[0])):
-        if limit is not None and tool.parse_version(version) > limit:
-            continue
         entry = now.get(version)
         if entry is None:
             problems.append(
@@ -560,7 +577,11 @@ def main(argv=None):
                        help="fail when an older cluster patch changed or is gone")
     p.add_argument("new")
     p.add_argument("previous")
-    p.add_argument("--version", default="", help="the version the graph is built for")
+    p = sub.add_parser("before",
+                       help="write the graph before a release")
+    p.add_argument("previous")
+    p.add_argument("--version", required=True)
+    p.add_argument("-o", "--output", required=True)
     p = sub.add_parser("sync-iso", help="print where the image release's ISO is")
     p.add_argument("image_release")
     p.add_argument("--github-releases", required=True, metavar="FILE")
@@ -618,10 +639,22 @@ def run(args):
             fh.write(text)
         print("%s: the release manifest of %s, from %s"
               % (args.output, args.image_release, ref))
+    elif args.command == "before":
+        tool = load_tool()
+        previous = load_json(args.previous)
+        doc = graph_before(tool, previous, args.version)
+        with open(args.output, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, indent=2)
+            fh.write("\n")
+        dropped = (len(patches_by_version(tool, previous))
+                   - len(patches_by_version(tool, doc)))
+        if dropped:
+            print("%s: the graph before %s, without %d cluster patches newer "
+                  "than it" % (args.output, args.version, dropped))
     elif args.command == "carried":
         tool = load_tool()
         previous = load_json(args.previous)
-        problems = carried_problems(tool, load_json(args.new), previous, args.version)
+        problems = carried_problems(tool, load_json(args.new), previous)
         for problem in problems:
             error("%s: %s" % (args.new, problem))
         if problems:

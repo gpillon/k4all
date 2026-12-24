@@ -82,9 +82,9 @@ GRAPH_DIR="$(mktemp -d)"
 if [ "$VM_JOB" = sync ] && [ "$GRAPH_SERVED" = true ]; then
     # The graph as the release job built it, but for the manifest's URL: the
     # release is not published yet, so this host serves the manifest too.
-    # The sha256 stays, and the node checks the file against it. To check
-    # against M3 of k4all#300: the tool takes a manifest URL that is http://
-    # on this host, as it takes the graph's.
+    # The sha256 stays, and the node checks the file against it. The tool
+    # takes an http:// manifest only when graphUrl is http:// too, as it is
+    # here; a node with the default graphUrl takes https only.
     : "${VM_SYNC_MANIFEST:?VM_SYNC_MANIFEST is needed for a sync}" "${VM_START:?VM_START is needed for a sync}"
     cp "$VM_SYNC_MANIFEST" "$GRAPH_DIR/k4all-release.yaml"
     python3 "$HERE/vm-graph.py" sync "$VM_GRAPH" "$VM_CANDIDATE" "$VM_START" "$VM_SYNC_MANIFEST" \

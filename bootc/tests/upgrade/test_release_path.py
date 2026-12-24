@@ -416,20 +416,47 @@ def test_an_older_cluster_patch_that_is_gone_or_changed_fails(change, message):
     assert len(problems) == 1 and problems[0].startswith(message), problems
 
 
-def test_an_exit_patch_does_not_carry_the_cluster_patches_after_it():
+def test_the_graph_before_an_exit_patch_has_no_cluster_patch_after_it():
     # v2.8.9 is cut from the 2.8 stream's branch after v2.9.1 went out: its
-    # graph is never Latest's, and its branch does not know v2.9.1.
-    releases = RELEASES + [dict(RELEASES[1], version="v2.9.0", minFrom="v2.8.3")]
-    before = graph(patch("v2.8.1"), patch("v2.9.1", "v2.9.0"), releases=releases)
-    after = graph(patch("v2.8.1"))
-    problems = rp.carried_problems(ku, after, before)
-    assert len(problems) == 1 and problems[0].startswith("cluster patch v2.9.1 is in")
-    assert rp.carried_problems(ku, after, before, "v2.8.9") == []
-    # the ones before it are asked for as ever
-    problems = rp.carried_problems(ku, graph(), before, "v2.8.9")
-    assert len(problems) == 1 and problems[0].startswith("cluster patch v2.8.1 is in")
-    # and a build that is no version asks for all of them
-    assert len(rp.carried_problems(ku, graph(), before, "main")) == 2
+    # branch cannot list v2.9.1 (v2.9.0 is not in its graph), and its graph
+    # is never the Latest release's.
+    latest = graph(patch("v2.8.1"), patch("v2.9.1", "v2.9.0"), patch("v2.8.2"))
+    before = rp.graph_before(ku, latest, "v2.8.9")
+    assert [entry["version"] for entry in before["clusterPatches"]] == ["v2.8.1", "v2.8.2"]
+    assert before["releases"] == latest["releases"] and len(latest["clusterPatches"]) == 3
+    # for the highest release, which is every release cut from main, the
+    # graph before is the Latest release's, all of it
+    assert rp.graph_before(ku, latest, "v2.9.2") == latest
+    assert rp.graph_before(ku, latest, "v2.9.1") == latest      # a rerun of Latest
+    # a candidate of v2.9.1 comes before it
+    assert len(rp.graph_before(ku, latest, "v2.9.1-rc.1")["clusterPatches"]) == 2
+
+
+@pytest.mark.parametrize("previous", [
+    {"schema": 1, "releases": []}, {"clusterPatches": None}, {"clusterPatches": "x"}, []])
+def test_a_graph_before_without_a_list_stays_as_it_is(previous):
+    assert rp.graph_before(ku, previous, "v2.8.9") == previous
+
+
+def test_the_graph_before_keeps_what_it_cannot_read():
+    # build-graph.py is the one that judges an entry of the graph before.
+    entries = [{"version": "nonsense"}, {"imageRelease": "v2.8.0"}, "text", patch("v2.9.1")]
+    before = rp.graph_before(ku, {"clusterPatches": entries}, "v2.8.9")
+    assert before["clusterPatches"] == entries[:3]
+    # and a build that is no release keeps everything
+    assert rp.graph_before(ku, {"clusterPatches": entries}, "main")["clusterPatches"] == entries
+
+
+def test_the_before_command(tmp_path):
+    latest = write(tmp_path, "latest.json", graph(patch("v2.8.1"), patch("v2.9.1", "v2.9.0")))
+    out = tmp_path / "before.json"
+    result = run("before", latest, "--version", "v2.8.9", "-o", str(out))
+    assert result.returncode == 0, result.stderr
+    assert "without 1 cluster patches newer than it" in result.stdout
+    assert json.loads(out.read_text())["clusterPatches"] == [patch("v2.8.1")]
+    result = run("before", latest, "--version", "v2.9.2", "-o", str(out))
+    assert result.returncode == 0 and result.stdout == ""
+    assert json.loads(out.read_text()) == graph(patch("v2.8.1"), patch("v2.9.1", "v2.9.0"))
 
 
 def test_a_blocked_entry_that_never_had_a_manifest_asks_for_none():
@@ -446,19 +473,27 @@ def test_the_carried_command(tmp_path):
     assert "each of the 1 cluster patches of the graph before is there" in result.stdout
     result = run("carried", gone, before)
     assert result.returncode == 1
-    assert run("carried", gone, before, "--version", "v2.8.0").returncode == 0
-    assert run("carried", gone, before, "--version", "v2.8.2").returncode == 1
     assert "is blocked (blocked: true in releases.yaml), never deleted" in result.stderr
 
 
 # --- release-graph.sh: one way to build the graph of a release ------------------
-def release_graph(tmp_path, previous, *args, releases=None, name="out.json"):
+def asset_patch(version, image_release="v2.8.0", **extra):
+    """An entry of a published graph, as build-graph.py takes it from the
+    graph before: its manifest is the asset of its own release."""
+    return patch(version, image_release, manifest=(
+        "https://github.com/gpillon/k4all/releases/download/%s/k4all-release.yaml"
+        % version), **extra)
+
+
+def release_graph(tmp_path, previous, *args, releases=None, name="out.json", version=None):
     out = tmp_path / name
     env = dict(os.environ, PREVIOUS_GRAPH=write(tmp_path, "previous-%s" % name, previous),
                GITHUB_REPOSITORY="gpillon/k4all",
                IMAGE_NAME="ghcr.io/gpillon/k4all-bootc")
     env.pop("GITHUB_ACTIONS", None)
     env.pop("VERSION", None)
+    if version:
+        env["VERSION"] = version
     if releases is not None:
         env["RELEASES_YAML"] = write(tmp_path, "releases-%s.yaml" % name,
                                      yaml.safe_dump(releases))
@@ -493,7 +528,8 @@ def test_without_cluster_patches_the_graph_is_the_one_built_before(tmp_path, pre
          "ghcr.io/gpillon/k4all-bootc", "--require-digests"] + digests(),
         capture_output=True, check=False)
     assert old.returncode == 0, old.stderr
-    result, out = release_graph(tmp_path, previous, "--require-digests", *digests())
+    result, out = release_graph(tmp_path, previous, "--require-digests", *digests(),
+                                version="v2.8.0")
     assert result.returncode == 0, result.stderr
     assert out.read_bytes() == old.stdout
     doc = json.loads(old.stdout)
@@ -501,16 +537,26 @@ def test_without_cluster_patches_the_graph_is_the_one_built_before(tmp_path, pre
     # and the check before the ISOs builds the same graph, without digests
     old = subprocess.run([sys.executable, BUILD_GRAPH, RELEASES_YAML, "--image",
                           "ghcr.io/gpillon/k4all-bootc"], capture_output=True, check=False)
-    result, out = release_graph(tmp_path, previous, name="early.json")
+    result, out = release_graph(tmp_path, previous, name="early.json", version="v2.8.0")
     assert result.returncode == 0, result.stderr
     assert out.read_bytes() == old.stdout
 
 
 def test_the_graph_script_carries_an_older_cluster_patch(tmp_path):
     releases = source([source_patch("v2.8.1")])
-    result, out = release_graph(tmp_path, graph(patch("v2.8.1")), releases=releases)
+    result, out = release_graph(tmp_path, graph(asset_patch("v2.8.1")), releases=releases,
+                                version="v2.8.2")
     assert result.returncode == 0, result.stderr
-    assert json.loads(out.read_text())["clusterPatches"] == [patch("v2.8.1")]
+    assert json.loads(out.read_text())["clusterPatches"] == [asset_patch("v2.8.1")]
+
+
+def test_the_graph_script_refuses_a_manifest_that_is_not_the_release_s_asset(tmp_path):
+    # build-graph.py takes from the graph before only the URL of the asset
+    # of the cluster patch's own release, in this repository.
+    releases = source([source_patch("v2.8.1")])
+    result, _ = release_graph(tmp_path, graph(patch("v2.8.1")), releases=releases)
+    assert result.returncode == 1
+    assert "not its release's own asset" in result.stderr
 
 
 def test_the_graph_script_fails_without_the_manifest_of_an_older_one(tmp_path):
@@ -523,9 +569,47 @@ def test_the_graph_script_fails_without_the_manifest_of_an_older_one(tmp_path):
 
 
 def test_the_graph_script_fails_when_an_older_one_is_gone(tmp_path):
-    result, _ = release_graph(tmp_path, graph(patch("v2.8.1")), releases=source())
+    for version in (None, "v2.8.3"):
+        result, _ = release_graph(tmp_path, graph(asset_patch("v2.8.1")), releases=source(),
+                                  version=version)
+        assert result.returncode == 1
+        assert ("cluster patch v2.8.1: the graph of the release before published it and "
+                "releases.yaml does not list it") in result.stderr
+
+
+def test_the_graph_script_builds_an_exit_patch_after_a_later_cluster_patch(tmp_path):
+    # The 2.8 stream is frozen, v2.9.1 is out, and v2.8.9 fixes the hop to
+    # v2.9.0. Its branch lists the cluster patches of its own stream only.
+    branch = source([source_patch("v2.8.1")], RELEASES + [
+        dict(RELEASES[2], version="v2.8.9", minFrom="v2.8.3")])
+    latest = graph(asset_patch("v2.8.1"), asset_patch("v2.9.1", "v2.9.0"))
+    result, out = release_graph(tmp_path, latest, releases=branch, version="v2.8.9")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(out.read_text())["clusterPatches"] == [asset_patch("v2.8.1")]
+    # Without the version the graph before is Latest's as it is, and the
+    # build stops on the cluster patch the branch cannot list.
+    result, _ = release_graph(tmp_path, latest, releases=branch, name="all.json")
     assert result.returncode == 1
-    assert "cluster patch v2.8.1 is in the graph before and not in this one" in result.stderr
+    assert "cluster patch v2.9.1: the graph of the release before published it" in result.stderr
+
+
+def test_a_second_rehearsal_blocks_or_replaces_the_first(tmp_path):
+    # The graph before is the Latest release's: it never lists a rehearsal,
+    # so it has no manifest for v2.8.1-rc.1 when v2.8.1-rc.2 is built.
+    text = manifest_text("v2.8.1-rc.2")
+    args = ["--manifest", "v2.8.1-rc.2=" + write(tmp_path, "k4all-release.yaml", text),
+            "--manifest", "v2.8.0=" + write(tmp_path, "image.yaml", manifest_text("v2.8.0"))]
+    both = source([source_patch("v2.8.1-rc.1"), source_patch("v2.8.1-rc.2")])
+    result, _ = release_graph(tmp_path, graph(), *args, releases=both, version="v2.8.1-rc.2")
+    assert result.returncode == 1
+    assert "no manifest for cluster patch v2.8.1-rc.1" in result.stderr
+    blocked = source([source_patch("v2.8.1-rc.1", blocked=True), source_patch("v2.8.1-rc.2")])
+    result, out = release_graph(tmp_path, graph(), *args, releases=blocked,
+                                version="v2.8.1-rc.2")
+    assert result.returncode == 0, result.stderr
+    first, second = json.loads(out.read_text())["clusterPatches"]
+    assert first["blocked"] is True and "manifest" not in first
+    assert second["manifestSha256"] == hashlib.sha256(text.encode()).hexdigest()
 
 
 def test_the_graph_script_pins_the_manifest_being_released(tmp_path):
@@ -534,11 +618,11 @@ def test_the_graph_script_pins_the_manifest_being_released(tmp_path):
     image = write(tmp_path, "image-release.yaml", manifest_text("v2.8.0"))
     releases = source([source_patch("v2.8.1"), source_patch("v2.8.2")])
     result, out = release_graph(
-        tmp_path, graph(patch("v2.8.1")), "--manifest", "v2.8.2=" + manifest,
-        "--manifest", "v2.8.0=" + image, releases=releases)
+        tmp_path, graph(asset_patch("v2.8.1")), "--manifest", "v2.8.2=" + manifest,
+        "--manifest", "v2.8.0=" + image, releases=releases, version="v2.8.2")
     assert result.returncode == 0, result.stderr
     first, second = json.loads(out.read_text())["clusterPatches"]
-    assert first == patch("v2.8.1")
+    assert first == asset_patch("v2.8.1")
     assert second["manifestSha256"] == hashlib.sha256(text.encode()).hexdigest()
     assert second["manifest"] == ("https://github.com/gpillon/k4all/releases/download/"
                                   "v2.8.2/k4all-release.yaml")
@@ -1203,7 +1287,8 @@ def test_the_release_job_builds_the_graph_with_the_same_script():
         script = fh.read()
     for argument in ('--image "$IMAGE"', '--repository "$REPOSITORY"',
                      '--previous-graph "$PREVIOUS"', "--require-manifests",
-                     'release-path.py" carried "$OUT" "$PREVIOUS" --version "${VERSION:-}"',
+                     'release-path.py" before "$PREVIOUS" --version "$VERSION" -o "$BEFORE"',
+                     'release-path.py" carried "$OUT" "$PREVIOUS"',
                      "releases/latest/download/upgrade-graph.json"):
         assert argument in script, argument
 

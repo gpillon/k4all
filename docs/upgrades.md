@@ -233,6 +233,10 @@ To rehearse the cluster patch v2.8.1 on v2.8.0, before v2.8.0 is tagged:
    set in both places: `graphUrl` in `/etc/k4all-upgrade.yaml` on the nodes,
    and `spec.graphUrl` of the ClusterUpgrade.
 
+A second rehearsal, `v2.8.1-rc.2`, replaces the entry of the first one, or
+gives it `blocked: true`. The graph before is the Latest release's, which
+never lists a rehearsal, so the build has no manifest for `v2.8.1-rc.1`.
+
 A rehearsal leaves on GitHub: the tag, the prerelease with its three assets,
 the branch, and the run with its artifact `cluster-patch` (kept 14 days). It
 pushes no image. Remove it before the real release is tagged: a leftover rc

@@ -22,8 +22,8 @@
 # Environment: GITHUB_REPOSITORY (default gpillon/k4all), IMAGE_NAME (default
 # ghcr.io/<owner>/k4all-bootc), PREVIOUS_GRAPH (default: downloaded),
 # RELEASES_YAML (default: the releases.yaml next to this script), VERSION
-# (the release being built: only the cluster patches older than it must be
-# carried, see `release-path.py carried`; default: all of them).
+# (the release being built: the graph before it has no cluster patch newer
+# than it, see `release-path.py before`; default: the graph as it is).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT=${1:?usage: release-graph.sh OUT [build-graph.py arguments...]}
@@ -40,7 +40,13 @@ if [ -z "$PREVIOUS" ]; then
     curl -fsSL --retry 5 -o "$PREVIOUS" "$URL"
 fi
 
+if [ -n "${VERSION:-}" ]; then
+    BEFORE="$(mktemp -d)/graph-before.json"
+    python3 "$HERE/release-path.py" before "$PREVIOUS" --version "$VERSION" -o "$BEFORE"
+    PREVIOUS=$BEFORE
+fi
+
 python3 "$HERE/build-graph.py" "${RELEASES_YAML:-$HERE/releases.yaml}" \
     --image "$IMAGE" --repository "$REPOSITORY" \
     --previous-graph "$PREVIOUS" --require-manifests "$@" -o "$OUT"
-python3 "$HERE/release-path.py" carried "$OUT" "$PREVIOUS" --version "${VERSION:-}"
+python3 "$HERE/release-path.py" carried "$OUT" "$PREVIOUS"
