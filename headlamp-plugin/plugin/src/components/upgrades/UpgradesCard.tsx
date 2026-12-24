@@ -102,8 +102,10 @@ export function UpgradeSummary({ cu }: { cu: ClusterUpgradeObject }) {
         <Box sx={{ mt: 0.75 }}>
           <Typography variant="body2" color="text.secondary">
             {upgradeTitle(cu, view)}
-            {view.hopIndex > 0 &&
-              ` · hop ${view.hopIndex} of ${view.path.length} · ${view.nodesDone} of ${view.nodesTotal} nodes done`}
+            {view.clusterStep
+              ? ` · cluster patch ${view.clusterStep}, no reboot`
+              : view.hopIndex > 0 &&
+                ` · hop ${view.hopIndex} of ${view.path.length} · ${view.nodesDone} of ${view.nodesTotal} nodes done`}
           </Typography>
           <LinearProgress
             variant="determinate"
@@ -115,11 +117,15 @@ export function UpgradeSummary({ cu }: { cu: ClusterUpgradeObject }) {
         </Box>
       ) : (
         <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-          {view.current ? `The cluster runs k4all ${view.current}. ` : ''}
+          {view.current
+            ? `The cluster runs k4all ${view.current}${
+                view.nodeRelease ? ` on nodes with the image of ${view.nodeRelease}` : ''
+              }. `
+            : ''}
           {latest
             ? `${view.available.length} newer release${
                 view.available.length === 1 ? '' : 's'
-              }, latest ${latest.version}${
+              }, latest ${latest.version}${latest.clusterPatch ? ', a cluster patch' : ''}${
                 latest.kubernetes ? ` (Kubernetes ${latest.kubernetes}` : ''
               }${
                 latest.kubernetes && latest.fedora

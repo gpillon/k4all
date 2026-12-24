@@ -8,6 +8,9 @@
  *   Failed condition;
  * - node order, drain timer, hop and node durations, reboot/downtime estimate;
  * - nodeGuidance: what to do about a node, by its machine-readable reason;
+ * - cluster patches (operator v0.8.0): the cluster step of a path, which
+ *   reboots no node, its state on the node that runs it, and the cluster's
+ *   release next to the nodes';
  * - the spec changes the page sends (start with its pre-approvals, pause,
  *   resume, stop, settings).
  */
@@ -46,6 +49,10 @@ import {
   Hop,
   NODE_RELEASE_ANNOTATION,
   NODE_TYPE_ANNOTATION,
+  NODE_UPGRADE_MESSAGE_ANNOTATION,
+  NODE_UPGRADE_PHASE_ANNOTATION,
+  NODE_UPGRADE_REASON_ANNOTATION,
+  NODE_UPGRADE_TARGET_ANNOTATION,
   NodeConfigObject,
   NodeLike,
   NodeUpgradeStatus,
@@ -116,6 +123,8 @@ export interface PlannedHop {
   from: string;
   release: ReleaseInfo;
   kind: 'minor' | 'patch';
+  /** The cluster step: only the cluster's components change, no node reboots. */
+  clusterPatch: boolean;
   changes: HopChange[];
 }
 
@@ -127,8 +136,9 @@ export interface Plan {
 
 /**
  * The hops to target, exactly as the operator plans them
- * (status.availableReleases[target].path, from currentRelease), each with
- * what it changes, starting from status.currentReleaseInfo.
+ * (status.availableReleases[target].path, from the nodes' release), each
+ * with what it changes, starting from status.currentReleaseInfo. A target
+ * that is a cluster patch ends the path with the cluster step.
  */
 export function releasePlan(cu: ClusterUpgradeObject, target: string): Plan {
   const status = cu.status ?? {};
@@ -150,14 +160,17 @@ export function releasePlan(cu: ClusterUpgradeObject, target: string): Plan {
   }
   const byVersion = new Map(available.map(r => [normalizeRelease(r.version), r]));
   const hops: PlannedHop[] = [];
-  let from = current;
+  // Hops start from the nodes' release; a cluster patch from the cluster's.
+  let from = status.nodeRelease || current;
   let prev: ReleaseFacts = status.currentReleaseInfo ?? {};
   for (const version of path) {
     const info = byVersion.get(normalizeRelease(version)) ?? { version };
+    const clusterPatch = info.clusterPatch === true;
     hops.push({
-      from,
+      from: clusterPatch && hops.length === 0 ? current : from,
       release: info,
       kind: releaseKind(info, from),
+      clusterPatch,
       changes: hopChanges(prev, info),
     });
     prev = {
@@ -168,6 +181,16 @@ export function releasePlan(cu: ClusterUpgradeObject, target: string): Plan {
     from = normalizeRelease(version);
   }
   return { hops };
+}
+
+/** The hops of a plan that reboot the nodes: all but the cluster step. */
+export function nodeHops(plan: Plan): PlannedHop[] {
+  return plan.hops.filter(h => !h.clusterPatch);
+}
+
+/** A plan that is a cluster patch alone: no node drains or reboots. */
+export function isClusterOnly(plan: Plan | null | undefined): boolean {
+  return !!plan && plan.hops.length > 0 && nodeHops(plan).length === 0;
 }
 
 function plain(v: string | undefined): string | undefined {
@@ -446,7 +469,15 @@ export interface UpgradeView {
   tone: Tone;
   busy: boolean;
   label: string;
+  /** The cluster's release (before operator v0.8.0, the oldest among the nodes). */
   current?: string;
+  /**
+   * The nodes' release, when it is not the cluster's: the cluster runs a
+   * cluster patch of it, and the nodes are not behind.
+   */
+  nodeRelease?: string;
+  /** The cluster patch being synced or waited for, when the path is at its cluster step. */
+  clusterStep?: string;
   /** The graph's entry for the current release (Kubernetes, Fedora, CRI-O). */
   currentInfo?: ReleaseInfo;
   target?: string;
@@ -484,6 +515,76 @@ export function sortedReleases(releases: ReleaseInfo[] | undefined): ReleaseInfo
     .sort((a, b) => cmp(versionKey(a.version)!, versionKey(b.version)!));
 }
 
+/**
+ * The cluster patch the path is at: its first step that is not done, when
+ * that is the cluster step; undefined for a hop, and without a target.
+ */
+export function activeClusterPatch(
+  cu: Pick<ClusterUpgradeObject, 'spec' | 'status'>
+): string | undefined {
+  const next = (cu.status?.path ?? []).find(h => h.phase !== 'Done');
+  const running = ['Progressing', 'Paused', 'Failed'].includes(cu.status?.phase ?? '');
+  return running && cu.spec?.targetRelease && next?.clusterPatch ? next.release : undefined;
+}
+
+export interface ClusterStep {
+  release: string;
+  /** The node that runs the sync: the one that was asked, else the bootstrap node. */
+  node?: string;
+  /**
+   * waiting: nothing changed yet, it starts by itself; syncing; held: the
+   * sync stopped (HOLD); rejected: the node refused the request.
+   */
+  state: 'waiting' | 'syncing' | 'held' | 'rejected';
+  /** Why it waits, or what the node says. */
+  message?: string;
+}
+
+/**
+ * The cluster step under way, from the node that syncs: upgrade-phase,
+ * upgrade-message and upgrade-reason, as status.nodes has them, else from
+ * the Node itself. Anything but SYNC and HOLD is a wait.
+ */
+export function clusterStep(cu: ClusterUpgradeObject, nodes: NodeLike[] = []): ClusterStep | null {
+  const release = activeClusterPatch(cu);
+  if (!release) {
+    return null;
+  }
+  const annotations = (n: NodeLike | undefined) => n?.metadata.annotations ?? {};
+  const asked = nodes.find(n => annotations(n)[NODE_UPGRADE_TARGET_ANNOTATION] === release);
+  const statusNodes = cu.status?.nodes ?? [];
+  const name =
+    asked?.metadata.name ??
+    statusNodes.find(n => n.role === 'bootstrap')?.name ??
+    nodes.find(n => annotations(n)[NODE_TYPE_ANNOTATION] === 'bootstrap')?.metadata.name;
+  const st = statusNodes.find(n => n.name === name);
+  const own = annotations(nodes.find(n => n.metadata.name === name));
+  const phase = st?.hostPhase || own[NODE_UPGRADE_PHASE_ANNOTATION];
+  const reason = st?.reason || own[NODE_UPGRADE_REASON_ANNOTATION];
+  const said = st?.message || own[NODE_UPGRADE_MESSAGE_ANNOTATION] || undefined;
+  if (phase === 'HOLD') {
+    return {
+      release,
+      node: name,
+      state: reason === 'TargetRejected' ? 'rejected' : 'held',
+      message: said,
+    };
+  }
+  if (phase === 'SYNC') {
+    return { release, node: name, state: 'syncing', message: said };
+  }
+  const blocked = findUpgradeCondition(cu, CONDITION_BLOCKED);
+  const operatorSays =
+    (blocked?.status === 'True' ? blocked.message : undefined) || cu.status?.message || undefined;
+  return {
+    release,
+    node: name,
+    state: 'waiting',
+    // Once asked, the node knows best why it does not start.
+    message: asked ? said ?? operatorSays : operatorSays ?? said,
+  };
+}
+
 export function upgradeView(cu: ClusterUpgradeObject): UpgradeView {
   const status = cu.status ?? {};
   const spec = cu.spec ?? {};
@@ -491,10 +592,13 @@ export function upgradeView(cu: ClusterUpgradeObject): UpgradeView {
   const path = status.path ?? [];
   const nodes = status.nodes ?? [];
   const hopIdx = path.findIndex(h => h.phase === 'InProgress');
-  const hopsDone = path.filter(h => h.phase === 'Done').length;
-  const nodesDone = hopIdx >= 0 ? nodes.filter(n => n.phase === 'Done').length : 0;
-  const total = path.length * Math.max(nodes.length, 1);
-  const done = hopsDone * Math.max(nodes.length, 1) + nodesDone;
+  const step = clusterStep(cu);
+  // The cluster step is one step of its own, not one per node: no node takes part.
+  const nodesDone = hopIdx >= 0 && !step ? nodes.filter(n => n.phase === 'Done').length : 0;
+  const weight = (h: Hop) => (h.clusterPatch ? 1 : Math.max(nodes.length, 1));
+  const sum = (hops: Hop[]) => hops.reduce((all, h) => all + weight(h), 0);
+  const total = sum(path);
+  const done = sum(path.filter(h => h.phase === 'Done')) + nodesDone;
   const generation = cu.metadata.generation;
   const observed = status.observedGeneration;
   const graphCond = findUpgradeCondition(cu, CONDITION_GRAPH_AVAILABLE);
@@ -502,6 +606,11 @@ export function upgradeView(cu: ClusterUpgradeObject): UpgradeView {
   const succeeded = findUpgradeCondition(cu, CONDITION_SUCCEEDED);
   const base = {
     current: status.currentRelease || undefined,
+    nodeRelease:
+      status.nodeRelease && status.nodeRelease !== status.currentRelease
+        ? status.nodeRelease
+        : undefined,
+    clusterStep: step?.release,
     currentInfo: status.currentReleaseInfo,
     target: spec.targetRelease || undefined,
     latest: available[available.length - 1],
@@ -536,11 +645,14 @@ export function upgradeView(cu: ClusterUpgradeObject): UpgradeView {
         return make('stopping', 'warning', 'Stopping', true);
       }
       if (!spec.paused) {
-        return make('progressing', 'info', 'Upgrading', true);
+        return step?.state === 'waiting'
+          ? make('progressing', 'warning', 'Cluster patch waits')
+          : make('progressing', 'info', 'Upgrading', true);
       }
       // Paused with a node still mid-hop: it finishes first. Without one
       // (e.g. the graph cannot be read), nothing moves: paused.
-      return nodes.some(n => n.phase === 'Draining' || n.phase === 'Upgrading')
+      return step?.state === 'syncing' ||
+        nodes.some(n => n.phase === 'Draining' || n.phase === 'Upgrading')
         ? make('pausing', 'warning', 'Pausing', true)
         : make('paused', 'warning', 'Paused');
     case 'Paused':
@@ -617,7 +729,12 @@ export function shownNodePhase(
   if (node.phase !== 'Done' || cu.status?.currentHop) {
     return node.phase;
   }
-  const target = cu.spec?.targetRelease;
+  let target = cu.spec?.targetRelease;
+  const path = cu.status?.path ?? [];
+  if (path[path.length - 1]?.clusterPatch) {
+    // The nodes' part of a path to a cluster patch ends at its last hop.
+    target = path.filter(h => !h.clusterPatch).pop()?.release;
+  }
   return target && reached(node.release, target) ? 'Done' : undefined;
 }
 
@@ -913,6 +1030,58 @@ export function nodeGuidance(node: NodeUpgradeStatus, spec: ClusterUpgradeSpec):
 }
 
 /**
+ * What to do about a cluster step that stopped: a held sync, a refused
+ * request, and a fix of an earlier hop that could not be put back. A wait
+ * needs nothing: it goes on by itself.
+ */
+export function clusterStepGuidance(cu: ClusterUpgradeObject, step: ClusterStep): Guidance[] {
+  const node = step.node ?? 'the bootstrap node';
+  const onNode = `on ${node}`;
+  const quoted = step.message ? ` k4all-upgrade says: "${step.message}"` : '';
+  const out: Guidance[] = [];
+  if (step.state === 'held') {
+    out.push({
+      node,
+      severity: 'warning',
+      title: `The sync of ${step.release} is on hold`,
+      text:
+        `It stopped on ${node} and waits for you.${quoted} ` +
+        'No node was drained or rebooted, and nothing is rolled back: some components may already be the new ones. ' +
+        'Find the cause with the first command, fix it, then run the second: the sync goes on where it stopped. ' +
+        'A newer cluster patch, or an upgrade to a newer node release, also takes over from a held one.',
+      commands: [
+        { command: 'sudo k4all-upgrade status', where: onNode },
+        { command: 'sudo k4all-upgrade clear-hold && sudo k4all-upgrade resume', where: onNode },
+      ],
+      retry: false,
+    });
+  }
+  if (step.state === 'rejected') {
+    out.push({
+      node,
+      severity: 'warning',
+      title: `${node} refused the cluster patch ${step.release}`,
+      text:
+        `Nothing changed.${quoted} ` +
+        'The node takes a cluster patch only when its upgrade graph lists it, not blocked, for the release the node runs. ' +
+        'The ClusterUpgrade graph and the graph in /etc/k4all-upgrade.yaml on the node must be the same.',
+      commands: [{ command: 'sudo k4all-upgrade plan', where: onNode }],
+      retry: false,
+    });
+  }
+  for (const n of cu.status?.nodes ?? []) {
+    const g = n.reason === 'RestoreFailed' ? nodeGuidance(n, cu.spec ?? {}) : null;
+    if (g) {
+      out.push({
+        ...g,
+        text: g.text.replace('the next node does not start', 'the cluster patch does not start'),
+      });
+    }
+  }
+  return out;
+}
+
+/**
  * Whether Retry does something: the operator runs again a node that failed
  * with reason DrainTimeout or Abandoned, and tries a failed restore again
  * (reason RestoreFailed, whatever the node's phase), and nothing else.
@@ -1014,18 +1183,26 @@ export function intentOps(cu: ClusterUpgradeObject, intent: UpgradeIntent): Json
 /** The spec changes an intent makes, in words, for the review. */
 export function describeUpgradeChanges(
   before: ClusterUpgradeSpec,
-  after: ClusterUpgradeSpec
+  after: ClusterUpgradeSpec,
+  /** The way to the new target, when known: a cluster patch reboots nothing. */
+  plan?: Plan
 ): ChangeItem[] {
   const items: ChangeItem[] = [];
   if ((before.targetRelease ?? '') !== (after.targetRelease ?? '')) {
+    const clusterOnly = isClusterOnly(plan);
+    const endsWithClusterPatch = !clusterOnly && !!plan?.hops.some(h => h.clusterPatch);
     items.push({
       key: 'spec.targetRelease',
       label: 'Target release',
       from: before.targetRelease || 'none',
       to: after.targetRelease || 'none',
-      severity: after.targetRelease ? 'danger' : 'warning',
-      consequence: after.targetRelease
-        ? 'k4all-operator starts moving the nodes to this release, one node at a time. Every node reboots once per hop.'
+      severity: after.targetRelease && !clusterOnly ? 'danger' : 'warning',
+      consequence: clusterOnly
+        ? "k4all-operator asks the bootstrap node to apply this release's manifest. The operator and the components update; no node drains or reboots."
+        : after.targetRelease
+        ? `k4all-operator starts moving the nodes to this release, one node at a time. Every node reboots once per hop.${
+            endsWithClusterPatch ? ' The cluster patch at the end reboots none.' : ''
+          }`
         : 'The upgrade stops after the node in progress. Nodes already upgraded stay on their release.',
     });
   }

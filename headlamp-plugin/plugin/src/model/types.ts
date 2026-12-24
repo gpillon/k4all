@@ -671,6 +671,7 @@ export const NODE_TYPE_ANNOTATION = 'k4all.magesgate.com/node-type';
 export const NODE_UPGRADE_PHASE_ANNOTATION = 'k4all.magesgate.com/upgrade-phase';
 export const NODE_UPGRADE_MESSAGE_ANNOTATION = 'k4all.magesgate.com/upgrade-message';
 export const NODE_UPGRADE_TARGET_ANNOTATION = 'k4all.magesgate.com/upgrade-target';
+export const NODE_UPGRADE_REASON_ANNOTATION = 'k4all.magesgate.com/upgrade-reason';
 
 export type ClusterUpgradePhase = 'Idle' | 'Paused' | 'Progressing' | 'Succeeded' | 'Failed';
 export type HopPhase = 'Done' | 'InProgress' | 'Pending';
@@ -859,6 +860,12 @@ export interface RemediationRecordStatus {
 export interface Hop {
   release: string;
   kind?: 'minor' | 'patch' | string;
+  /**
+   * The cluster step of a path, always its last one (operator v0.8.0): the
+   * bootstrap node applies the release's manifest, no node reboots. Its kind
+   * is patch.
+   */
+  clusterPatch?: boolean;
   phase: HopPhase | string;
   /** When the hop became InProgress. */
   startedAt?: string;
@@ -878,8 +885,14 @@ export interface ReleaseInfo {
   /** CRI-O minor of the image. */
   crio?: string;
   /**
-   * Only in availableReleases: the hops from currentRelease to this release,
-   * as the operator plans them; empty when the graph has no way there.
+   * A cluster patch (operator v0.8.0): it changes the cluster's components
+   * and has no OS image, so no node drains or reboots for it. Its kind is patch.
+   */
+  clusterPatch?: boolean;
+  /**
+   * Only in availableReleases: the hops from the nodes' release to this
+   * release, as the operator plans them, then the cluster patch itself when
+   * the release is one; empty when the graph has no way there.
    */
   path?: string[];
 }
@@ -908,8 +921,13 @@ export interface NodeUpgradeStatus {
 export interface ClusterUpgradeStatus {
   phase?: ClusterUpgradePhase | string;
   message?: string;
-  /** The oldest release among the nodes. */
+  /**
+   * The cluster's release: the one whose manifest it last synced, a cluster
+   * patch included. Before operator v0.8.0, the oldest release among the nodes.
+   */
   currentRelease?: string;
+  /** The oldest release among the nodes, their OS image; hops start from it (operator v0.8.0). */
+  nodeRelease?: string;
   /** The graph's entry for currentRelease (Kubernetes, CRI-O, Fedora). */
   currentReleaseInfo?: ReleaseInfo;
   /** Release of the hop in progress. */

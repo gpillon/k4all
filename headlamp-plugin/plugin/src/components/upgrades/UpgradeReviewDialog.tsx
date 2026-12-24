@@ -32,6 +32,7 @@ import React from 'react';
 import {
   approvalKey,
   Choice,
+  clusterOnlyReport,
   initialSelection,
   mergePreApproval,
   readinessView,
@@ -51,6 +52,8 @@ import {
   DEFAULT_DRAIN_TIMEOUT_MINUTES,
   drainBehaviour,
   estimate,
+  isClusterOnly,
+  nodeHops,
   normalizeRelease,
   Plan,
   ReleaseFacts,
@@ -89,7 +92,7 @@ function describeFacts(f: ReleaseFacts): string {
     .join(', ');
 }
 
-function StartPlan(props: {
+interface StartPlanProps {
   data: UpgradeReviewData;
   nodes: NodeLike[];
   nodeConfigs: NodeConfigObject[];
@@ -101,7 +104,9 @@ function StartPlan(props: {
   confirm?: { value: boolean; set: (v: boolean) => void };
   timeoutError?: string;
   plan: Plan;
-}) {
+}
+
+function StartPlan(props: StartPlanProps) {
   const { data } = props;
   const status = data.base.status ?? {};
   const current = status.currentRelease ?? '';
@@ -109,7 +114,11 @@ function StartPlan(props: {
   const facts: ReleaseFacts = status.currentReleaseInfo ?? {};
   const plan = props.plan;
   const order = upgradeOrder(status.nodes, props.nodes, props.nodeConfigs);
-  const est = estimate(plan.hops.length, order, data.desired.drain);
+  const hops = nodeHops(plan).length;
+  const clusterOnly = isClusterOnly(plan);
+  // The cluster step a path ends with, after hops of the nodes.
+  const lastStep = !clusterOnly ? plan.hops.find(h => h.clusterPatch)?.release : undefined;
+  const est = estimate(hops, order, data.desired.drain);
   const last = plan.hops[plan.hops.length - 1]?.release;
   const k8sMinor = plan.hops.some(h => h.changes.some(changesKubernetesMinor));
 
@@ -120,19 +129,29 @@ function StartPlan(props: {
           {current} → {target}
           {plan.hops.length > 0 && (
             <Typography component="span" color="text.secondary" sx={{ ml: 1 }}>
-              in {plan.hops.length} hop{plan.hops.length === 1 ? '' : 's'}
+              {clusterOnly
+                ? 'cluster patch, no reboot'
+                : `in ${hops} hop${hops === 1 ? '' : 's'}${lastStep ? ' and a cluster patch' : ''}`}
             </Typography>
           )}
         </Typography>
         <Typography variant="body2" color="text.secondary">
-          {describeFacts(facts) && last
+          {!clusterOnly && describeFacts(facts) && last
             ? `From ${describeFacts(facts)} to ${describeFacts({
                 kubernetes: last.kubernetes ?? facts.kubernetes,
                 crio: last.crio ?? facts.crio,
                 fedora: last.fedora ?? facts.fedora,
               })}. `
             : ''}
-          Every node finishes a hop before any node starts the next.
+          {clusterOnly
+            ? 'The operator and the components of the cluster update. The nodes keep their OS image: none is drained or rebooted.'
+            : 'Every node finishes a hop before any node starts the next.'}
+          {lastStep &&
+            ` The nodes reboot for ${nodeHops(plan)
+              .map(h => h.release.version)
+              .join(', ')}. The last step, ${
+              lastStep.version
+            }, changes only the cluster's components, with no reboot.`}
         </Typography>
       </Box>
 
@@ -146,13 +165,54 @@ function StartPlan(props: {
       {plan.hops.length > 0 && (
         <Section icon="mdi:map-marker-path" title="Path">
           <PlanTimeline hops={plan.hops} nodes={est.nodes} />
-          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-            The hops k4all-operator plans on the upgrade graph: every minor release is a stop, and a
-            release line's latest patch comes before the next minor.
-          </Typography>
+          {!clusterOnly && (
+            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
+              The hops k4all-operator plans on the upgrade graph: every minor release is a stop, and
+              a release line's latest patch comes before the next minor.
+            </Typography>
+          )}
         </Section>
       )}
 
+      {clusterOnly ? (
+        <ClusterPatchSection />
+      ) : (
+        <NodesPlan {...props} order={order} est={est} k8sMinor={k8sMinor} />
+      )}
+    </Stack>
+  );
+}
+
+/** What a cluster patch alone does: nothing to the nodes, so no order and no drain. */
+function ClusterPatchSection() {
+  return (
+    <Section icon="mdi:package-variant-closed" title="What happens">
+      <Stack spacing={0.75}>
+        <Typography variant="body2">
+          The bootstrap node applies the manifest of this release: k4all-operator first, then the
+          other components. It starts when every node is Ready and no other large change is in work,
+          and waits until then.
+        </Typography>
+        <Typography variant="body2" color="text.secondary">
+          The pods of the components that change restart, so this page can go away for a moment.
+          There is no rollback: if the sync fails it stops and waits for you.
+        </Typography>
+      </Stack>
+    </Section>
+  );
+}
+
+/** What the hops do to the nodes: their order, the drain with its options, the reboots. */
+function NodesPlan(
+  props: StartPlanProps & {
+    order: ReturnType<typeof upgradeOrder>;
+    est: ReturnType<typeof estimate>;
+    k8sMinor: boolean;
+  }
+) {
+  const { order, est, k8sMinor } = props;
+  return (
+    <>
       <Section icon="mdi:server-outline" title="Node order">
         <NodeOrder order={order} />
         <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
@@ -201,7 +261,7 @@ function StartPlan(props: {
         )}
       </Section>
 
-      {plan.hops.length > 0 && (
+      {props.plan.hops.length > 0 && (
         <Section icon="mdi:restart" title="Reboots and downtime">
           <Stack spacing={0.75}>
             <Typography variant="body2">
@@ -228,7 +288,7 @@ function StartPlan(props: {
           </Stack>
         </Section>
       )}
-    </Stack>
+    </>
   );
 }
 
@@ -245,10 +305,13 @@ function PreApproveSection(props: {
   now: number;
   onCheck: () => void;
   checking: boolean;
+  /** The release is a cluster patch alone: no fix to choose, only the cluster's findings. */
+  clusterOnly: boolean;
 }) {
   const view = readinessView(props.report, {
     release: props.release,
     headlampNode: props.headlampNode,
+    clusterOnly: props.clusterOnly,
   });
   const setChoice = (key: string, choice: Choice) =>
     props.setSelection({ ...props.selection, [key]: choice });
@@ -264,21 +327,27 @@ function PreApproveSection(props: {
           onCheck={props.onCheck}
           checking={props.checking}
         />
-        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} alignItems={{ sm: 'center' }}>
-          <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
-            Choose a fix for what stops a drain, or fix it yourself before its node; pick fixes for
-            what would disrupt. They are written as approvals for {props.release}, with the upgrade.
-            A fix in mode auto needs no answer; the modes are in Settings → Upgrades.
-          </Typography>
-          <Button
-            size="small"
-            variant="outlined"
-            disabled={!hasSafe}
-            onClick={() => props.setSelection(safeSelection(props.report, props.selection))}
+        {!props.clusterOnly && (
+          <Stack
+            direction={{ xs: 'column', sm: 'row' }}
+            spacing={1.5}
+            alignItems={{ sm: 'center' }}
           >
-            Approve all safe fixes
-          </Button>
-        </Stack>
+            <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
+              Choose a fix for what stops a drain, or fix it yourself before its node; pick fixes
+              for what would disrupt. They are written as approvals for {props.release}, with the
+              upgrade. A fix in mode auto needs no answer; the modes are in Settings → Upgrades.
+            </Typography>
+            <Button
+              size="small"
+              variant="outlined"
+              disabled={!hasSafe}
+              onClick={() => props.setSelection(safeSelection(props.report, props.selection))}
+            >
+              Approve all safe fixes
+            </Button>
+          </Stack>
+        )}
         <ReadinessBody
           view={view}
           controls={selectControls(props.selection, setChoice)}
@@ -327,10 +396,15 @@ export function UpgradeReviewDialog({
   const [confirmD, setConfirmD] = React.useState(false);
   const [selection, setSelection] = React.useState<Selection>({});
   const release = data?.desired.targetRelease ?? '';
-  const report =
+  const plan =
+    data?.intent.kind === 'start' ? releasePlan(data.base, data.desired.targetRelease ?? '') : null;
+  const clusterOnly = isClusterOnly(plan);
+  const fullReport =
     readiness && data?.intent.kind === 'start'
       ? liveReport ?? data.base.status?.readiness ?? null
       : null;
+  // No answer is written for what a node's drain would do: nothing drains.
+  const report = fullReport && clusterOnly ? clusterOnlyReport(fullReport, release) : fullReport;
 
   React.useEffect(() => {
     if (data) {
@@ -372,8 +446,6 @@ export function UpgradeReviewDialog({
     timeout.trim() === '' || !Number.isInteger(timeoutNumber) || timeoutNumber < 1
       ? 'A whole number of minutes, 1 or more.'
       : undefined;
-  const plan =
-    data?.intent.kind === 'start' ? releasePlan(data.base, data.desired.targetRelease ?? '') : null;
   const preApproval = report
     ? { answers: selectionAnswers(report, selection), shown: shownOptions(report) }
     : undefined;
@@ -467,9 +539,10 @@ export function UpgradeReviewDialog({
                   replaces its target; a node in the middle of a hop finishes it first.
                 </Alert>
               )}
-            {data.intent.kind === 'start' && report && (
+            {data.intent.kind === 'start' && fullReport && (
               <PreApproveSection
-                report={report}
+                report={fullReport}
+                clusterOnly={clusterOnly}
                 release={release}
                 approvals={data.desired.approvals}
                 selection={selection}
@@ -525,7 +598,11 @@ export function UpgradeReviewDialog({
             {isStart && !optionsChanged && (
               <FormControlLabel
                 control={<Checkbox checked={ack} onChange={e => setAck(e.target.checked)} />}
-                label="I understand that every node reboots once per hop and that workloads are interrupted as described."
+                label={
+                  clusterOnly
+                    ? "I understand that the cluster's components update, that their pods restart, and that there is no rollback."
+                    : 'I understand that every node reboots once per hop and that workloads are interrupted as described.'
+                }
               />
             )}
           </Stack>

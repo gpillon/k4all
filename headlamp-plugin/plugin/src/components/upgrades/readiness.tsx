@@ -304,6 +304,8 @@ export interface FindingViewProps {
   binding?: Binding;
   /** Where a failed fix (RemediationFailed) is looked up: the records and the report. */
   context?: FailedFixContext;
+  /** It is about a cluster patch alone: no node drains. */
+  clusterPatch?: boolean;
 }
 
 /** Why Accept on a finding that blocks needs a confirmation. */
@@ -661,7 +663,7 @@ function FailedFixBody(props: {
 /** One finding: its kind, object, message, what to do, and its fixes. */
 export function FindingView(props: FindingViewProps) {
   const { finding: f, node, controls, binding } = props;
-  const advice = findingAdvice(f, node || undefined);
+  const advice = findingAdvice(f, node || undefined, props.clusterPatch);
   const choices = findingChoices(f);
   const failed = node ? failedFix(f, node, props.context) : undefined;
   // A failed fix is answered as the finding it answered is, the fix among its options.
@@ -893,7 +895,7 @@ export function FindingView(props: FindingViewProps) {
 }
 
 /** Info findings, folded. */
-function InfoFold(props: { findings: Finding[]; node: string }) {
+function InfoFold(props: { findings: Finding[]; node: string; clusterPatch?: boolean }) {
   if (props.findings.length === 0) {
     return null;
   }
@@ -912,6 +914,7 @@ function InfoFold(props: { findings: Finding[]; node: string }) {
               finding={f}
               node={props.node}
               controls={{ kind: 'view' }}
+              clusterPatch={props.clusterPatch}
             />
           ))}
         </Stack>
@@ -928,6 +931,8 @@ export function FindingList(props: {
   approvals?: AnyApproval[];
   binding?: Binding;
   context?: FailedFixContext;
+  /** The findings are about a cluster patch alone: no node drains. */
+  clusterPatch?: boolean;
 }) {
   const main = props.findings.filter(f => f.severity !== 'Info');
   const info = props.findings.filter(f => f.severity === 'Info');
@@ -942,9 +947,10 @@ export function FindingList(props: {
           approvals={props.approvals}
           binding={props.binding}
           context={props.context}
+          clusterPatch={props.clusterPatch}
         />
       ))}
-      <InfoFold findings={info} node={props.node} />
+      <InfoFold findings={info} node={props.node} clusterPatch={props.clusterPatch} />
     </Stack>
   );
 }
@@ -1086,7 +1092,11 @@ export function ReadinessHeader(props: {
           {' · '}
           <Ago at={view.checkedAt} now={props.now} prefix="checked" />
           {' · '}
-          {view.dryRun ? 'with dry-run evictions' : 'without dry-run evictions (a static check)'}
+          {view.clusterOnly
+            ? 'a cluster patch drains no node'
+            : view.dryRun
+            ? 'with dry-run evictions'
+            : 'without dry-run evictions (a static check)'}
         </Typography>
       </Box>
       {props.onCheck && (
@@ -1132,11 +1142,14 @@ export function ReadinessBody(props: {
       {view.otherRelease && (
         <Alert severity="info">
           This report is for {view.otherRelease}, not {props.release}: k4all-operator checks the
-          target release, or the newest one while no upgrade runs. What each drain does is the same;
-          the number of hops can differ.{props.onCheck ? ' Check again for a fresh one.' : ''}
+          target release, or the newest one while no upgrade runs.{' '}
+          {view.clusterOnly
+            ? 'A cluster patch drains no node, so only what it says about the whole cluster is shown.'
+            : 'What each drain does is the same; the number of hops can differ.'}
+          {props.onCheck ? ' Check again for a fresh one.' : ''}
         </Alert>
       )}
-      {props.headlampUnknown && (
+      {props.headlampUnknown && !view.clusterOnly && (
         <Typography variant="body2" color="text.secondary">
           Where this page runs is unknown (your user may not list pods in the <Mono>headlamp</Mono>{' '}
           namespace): it is gone for a while when that node drains. Follow the upgrade then with{' '}
@@ -1148,7 +1161,12 @@ export function ReadinessBody(props: {
           <Typography variant="overline" color="text.secondary">
             The whole cluster
           </Typography>
-          <FindingList findings={view.cluster} node="" controls={() => ({ kind: 'view' })} />
+          <FindingList
+            findings={view.cluster}
+            node=""
+            controls={() => ({ kind: 'view' })}
+            clusterPatch={view.clusterOnly}
+          />
         </Box>
       )}
       {view.nodes.map((card, i) => (
@@ -1163,7 +1181,11 @@ export function ReadinessBody(props: {
       ))}
       {view.nodes.length === 0 && (
         <Typography variant="body2" color="text.secondary">
-          The report lists no node.
+          {!view.clusterOnly
+            ? 'The report lists no node.'
+            : view.cluster.length === 0
+            ? 'Nothing about the cluster holds or disrupts the cluster patch.'
+            : 'No node is listed: a cluster patch drains and reboots none.'}
         </Typography>
       )}
     </Stack>
