@@ -509,6 +509,19 @@ def test_many_looks_in_an_election_do_not_fill_the_line():
     assert text.count("(a electing)") == 10
 
 
+@pytest.mark.parametrize("looks", [[look()] * 3, [look(up=0, inside=0)] * 3, []])
+def test_a_list_of_nodes_that_could_not_be_read_is_red_and_says_so(tmp_path, capsys, looks):
+    # without the nodes, no limit is known, and a Ceph without OSDs would be all of it
+    rows = samples(looks)
+    (tmp_path / "samples.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    since = at(20)[:19] + "Z"
+    assert WORKLOADS.main(["ceph-hop", str(tmp_path), "--nodes", "0", "--since", since]) == NEVER
+    assert capsys.readouterr().out.startswith("FAIL ceph-hop           the nodes could not be read")
+    # of a sync it is a WARN, as all of ceph-sync
+    code, level, text = WORKLOADS.judge_ceph_sync(rows, 0, WORKLOADS.when(since), NOW, True)
+    assert (code, level) == (0, "WARN") and "the nodes could not be read" in text
+
+
 def test_a_path_of_two_hops_has_the_time_of_two():
     looks = samples([look()] + [NO_QUORUM, look()] * 19)
     args = looks, 3, NOW - datetime.timedelta(seconds=380), NOW

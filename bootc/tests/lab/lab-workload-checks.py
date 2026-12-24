@@ -650,6 +650,8 @@ def in_election(row):
 
 def judge_ceph_hop(samples, nodes, since, until, hops=1, sync=False):
     """(exit code, level, text). SYNC: for ceph-sync, which has no limit for FS_DEGRADED."""
+    if nodes < 1:       # every limit counts them, and 0 OSDs would be all of them
+        return NEVER, "FAIL", "the nodes could not be read: the lab's list of them is empty, so Ceph was not judged"
     samples = [row for row in samples if since <= when(row.get("at")) <= until]
     rows = [(when(row["at"]), row["ceph"]) for row in samples if row.get("ceph")]
     if not rows:
