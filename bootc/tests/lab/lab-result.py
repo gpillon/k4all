@@ -21,6 +21,8 @@ group:
   download_seconds  the ISOs; null when it did not get there, or needed none
   install_seconds   from the first installer's start until every node is Ready;
                     null when they never were, or when nothing was installed
+  install_stalls    the installs that stood still at Switch Root, and what was
+                    done (a key, a new start), one line each; [] when none did
   checks            [{node, name, result, text}]: node is control, worker1,
                     worker2 or cluster; result is PASS, WARN or FAIL. The hop
                     has the cluster checks "memory", "drain-blocked" and
@@ -155,7 +157,8 @@ def main(argv=None):
     result = {"scenario": args.scenario, "version": args.version, "fault": args.fault,
               "size": args.size,
               "nodes": len(nodes), "passed": passed, "seconds": args.seconds,
-              "failures": [] if passed else failures, "checks": checks}
+              "failures": [] if passed else failures, "checks": checks,
+              "install_stalls": lines(args.state, "stalls")}
     for what in ("download", "install") + (("boot", "workloads", "hop") if args.start else ()):
         result[what + "_seconds"] = int(times[what]) if what in times else None
     if args.start:

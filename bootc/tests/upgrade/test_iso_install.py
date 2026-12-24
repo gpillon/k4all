@@ -13,6 +13,7 @@ SCRIPT = os.path.join(REPO, "bootc", "tests", "test-iso-install.sh")
 # The install (-kernel) fills the disk and ends, or hangs; the boot stays on.
 QEMU = r"""
 echo $$ >>"$C/qemu.pids"
+echo "$*" >>"$C/qemu.log"
 case "$*" in
 *-kernel*) [ -z "${HANG:-}" ] || exec sleep 60
            all="$*"; disk="${all#*file=}"; truncate -s 20M "${disk%%,*}" ;;
@@ -53,9 +54,9 @@ def host(tmp_path):
 def install(host, **env):
     return subprocess.run(
         [SCRIPT, str(host / "x.iso")], capture_output=True, text=True, check=False, timeout=60,
-        env=dict(os.environ, PATH="%s:%s" % (host / "bin", os.environ["PATH"]), C=str(host),
-                 WORK_DIR=str(host / "work"), KEEP_WORK_DIR="true", NET_TAP="t", NET_MAC="m",
-                 SSH_HOST="127.0.0.1", SSH_PORT="1", GUEST_HOST_IP="127.0.0.1", **env))
+        env=dict(dict(os.environ, PATH="%s:%s" % (host / "bin", os.environ["PATH"]), C=str(host),
+                      WORK_DIR=str(host / "work"), KEEP_WORK_DIR="true", NET_TAP="t", NET_MAC="m",
+                      SSH_HOST="127.0.0.1", SSH_PORT="1", GUEST_HOST_IP="127.0.0.1"), **env))
 
 
 def alive(host):
@@ -82,3 +83,19 @@ def test_an_install_that_hangs_leaves_no_vm(host):
     proc = install(host, INSTALL_TIMEOUT="20", HANG="1")
     assert proc.returncode == 1 and "did not finish" in proc.stdout
     assert alive(host) == []
+
+
+def test_the_installer_of_a_lab_has_a_monitor_and_nothing_else_changes(host):
+    # lab-cluster.sh starts it so. Without the monitor no key reaches a stalled installer.
+    (host / "ready").touch()
+    logs, lab = [], os.path.join(REPO, "bootc", "tests", "lab", "qemu")
+    for env in ({}, {"LAB_QEMU": str(host / "bin" / "qemu-system-x86_64"),
+                     "PATH": "%s:%s:%s" % (lab, host / "bin", os.environ["PATH"])}):
+        (host / "work").mkdir(exist_ok=True)
+        (host / "qemu.log").write_text("")
+        proc = install(host, NODE_ROLE="worker", CLUSTER_TIMEOUT="20", **env)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        logs.append((host / "qemu.log").read_text().splitlines())
+    (setup, boot), (lab_setup, lab_boot) = logs
+    assert lab_boot == boot
+    assert lab_setup == setup + " -monitor unix:%s/monitor.sock,server=on,wait=off" % (host / "work")

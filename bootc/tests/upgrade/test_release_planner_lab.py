@@ -64,6 +64,17 @@ def test_an_install_says_how_long_it_took(tmp_path):
     assert "The nodes were never all Ready" in proc.stdout
 
 
+def test_an_install_that_stood_still_shows_in_a_green_run(tmp_path):
+    result = dict(PASSED, scenario="install", size="lab-2node", nodes=2, download_seconds=600,
+                  install_seconds=1260, install_stalls=["worker1: the install stood still"])
+    proc, output = report(tmp_path, [job(name="install")], result, name="install", size="lab-2node")
+    assert output == "outcome=passed\n"
+    assert "Not a clean install: worker1: the install stood still" in proc.stdout
+    proc, _ = report(tmp_path, [job(name="install")], dict(result, install_stalls=[]), name="install",
+                     size="lab-2node")
+    assert "Not a clean install" not in proc.stdout
+
+
 def test_a_hop_says_where_it_went_and_how_long_it_took(tmp_path):
     result = dict(PASSED, scenario="hop", version="v2.7.7", start="v2.7.1", size="lab-3node",
                   path=["v2.7.2", "v2.7.7"], nodes=3, seconds=6000, download_seconds=600,

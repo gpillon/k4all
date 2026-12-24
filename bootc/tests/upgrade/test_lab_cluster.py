@@ -23,11 +23,54 @@ CONTROL, WORKER1, WORKER2 = "10.213.77.11", "10.213.77.21", "10.213.77.22"
 JOIN = ("kubeadm join 10.213.77.11:6443 --token abcdef.0123456789abcdef "
         "--discovery-token-ca-cert-hash sha256:" + "ab" * 32)
 
-# $C is the world: "calls", "joined" (addresses), and what is broken.
+# The end of a real installer's console that stood still (lab run 51604168292, worker2),
+# and what a good one (worker1 of the same run) writes next. Both ask the terminal for
+# its size, and no serial port of these VMs answers.
+SWITCH_ROOT = ("         Starting \x1b[0;1;39minitrd-switch-root.service\x1b[0m - Switch Root...\r\r\r\n"
+               "\x1b[18t\x1b7\x1b[32766;32766H\x1b[6n\x1b8")
+GOES_ON = ("\x1b[!p\x1b]104\x1b\\\x1b[0m\x1b[?7h\x1b[1G\x1b[0J[\x1b[0;32m  OK  \x1b[0m] Stopped "
+           "\x1b[0;1;39minitrd-switch-root.service\x1b[0m - Switch Root.\r\r\r\n")
+
+# QEMU's monitor. $C/wakes-ADDRESS: that install goes on when it gets a key.
+MONITOR = r"""#!/usr/bin/env python3
+import os, socket
+C, ip = os.environ["C"], os.environ["SSH_HOST"]
+os.chdir(os.environ["WORK_DIR"])
+server = socket.socket(socket.AF_UNIX)
+server.bind("monitor.sock")
+server.listen()
+while True:
+    conn, _ = server.accept()
+    conn.sendall(b"QEMU 8.2.2 monitor - type 'help' for more information\r\n(qemu) ")
+    while True:
+        command = conn.recv(100).decode().strip()
+        if not command:
+            break
+        open(os.path.join(C, "calls"), "a").write("monitor %s %s\n" % (ip, command))
+        conn.sendall(command.encode() + b"\r\nRIP=ffffffff HLT=1\r\n(qemu) ")
+        if command.startswith("sendkey") and os.path.exists(os.path.join(C, "wakes-" + ip)):
+            open("install-serial.log", "ab").write(open(os.path.join(C, "wakes-" + ip), "rb").read())
+            open("woken", "w").close()
+"""
+
+# $C is the world: "calls", "joined" (addresses), and what is broken. console-ADDRESS is
+# the console of its install; while stalls-ADDRESS has a line, an install takes it
+# and stands still.
 FAKES = {
     "test-iso-install.sh": r"""
 echo "install $NODE_ROLE $NET_TAP $SSH_HOST $(basename "$1")" >>"$C/calls"
 echo "console of $SSH_HOST" >"$WORK_DIR/boot-serial.log"
+[ ! -e "$C/console-$SSH_HOST" ] || cat "$C/console-$SSH_HOST" >"$WORK_DIR/install-serial.log"
+[ ! -e "$WORK_DIR/disk.qcow2" ] || echo "$SSH_HOST" >>"$C/old-disks"
+touch "$WORK_DIR/disk.qcow2"
+if [ -s "$C/stalls-$SSH_HOST" ]; then
+    sed -i 1d "$C/stalls-$SSH_HOST"
+    echo $$ >>"$C/vms"
+    [ -e "$C/no-monitor" ] || "$C/monitor" &
+    until [ -e "$WORK_DIR/woken" ]; do command sleep 0.05; done
+    command sleep 1
+fi
+[ ! -e "$C/slow-$SSH_HOST" ] || { command sleep 1; cat "$C/slow-$SSH_HOST" >>"$WORK_DIR/install-serial.log"; }
 [ ! -e "$C/install-fails-$SSH_HOST" ] || { echo "no disk"; exit 1; }
 INSTALL_RESULT=$([ -e "$C/unhealthy-$SSH_HOST" ] && echo 1 || echo 0) bash -c "$AFTER_INSTALL"
 echo $$ >>"$C/vms"
@@ -182,6 +225,8 @@ def lab(tmp_path):
     (tmp_path / "overlay").symlink_to(os.path.join(REPO, "bootc", "overlay"))
     (tmp_path / "operator").write_text(OPERATOR)
     (tmp_path / "operator").chmod(0o755)
+    (tmp_path / "monitor").write_text(MONITOR)
+    (tmp_path / "monitor").chmod(0o755)
     (tmp_path / "clock").write_text(CLOCK)
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin" / "timeout").write_text(TIMEOUT)
@@ -285,6 +330,120 @@ def test_what_goes_wrong_is_named_and_no_vm_stays(lab, broken, env, want):
     assert proc.returncode == 1
     assert any(want in line for line in result(lab)["failures"]), result(lab)
     wait_until(lambda: alive(lab) == [])
+
+
+def stall(lab, ip, times, console=SWITCH_ROOT):
+    (lab / ("console-" + ip)).write_bytes(console.encode())
+    (lab / ("stalls-" + ip)).write_text("once\n" * times)
+
+
+def stalling(lab, **env):
+    return install(lab, **dict({"STALL_SECONDS": "5", "NUDGE_SECONDS": "3"}, **env))
+
+
+@pytest.mark.parametrize("console", [SWITCH_ROOT, SWITCH_ROOT.split("\x1b[18t")[0]])
+@pytest.mark.parametrize("monitor", [True, False])
+def test_an_install_that_stands_still_at_switch_root_is_started_again_and_says_so(
+        lab, console, monitor):
+    stall(lab, WORKER2, 1, console)
+    if not monitor:
+        (lab / "no-monitor").touch()
+    proc = stalling(lab)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    # only that node, on a new disk, and the VM that stood still is off
+    assert sorted(calls(lab, "install")) == [
+        "bootstrap lab-control %s bootstrap.iso" % CONTROL,
+        "worker lab-worker1 %s worker.iso" % WORKER1] + 2 * [
+        "worker lab-worker2 %s worker.iso" % WORKER2]
+    assert not (lab / "old-disks").exists()
+    wait_until(lambda: alive(lab) == [])
+    # one key, and only that node got it
+    keys = [call for call in calls(lab, "monitor") if "sendkey" in call]
+    assert keys == ([WORKER2 + " sendkey ret"] if monitor else [])
+    got = result(lab)
+    assert got["passed"] is True and got["failures"] == []
+    [nudge, retry] = got["install_stalls"]
+    assert nudge.startswith("worker2: ") and "Switch Root for 5s" in nudge
+    assert ("a key was sent" if monitor else "no key could be sent") in nudge
+    assert re.fullmatch(r"worker2: .*started again on a new disk \(1 of 1\)", retry)
+    for line in (nudge, retry):
+        assert proc.stdout.count("WARN " + line) == 1
+    # what it looked like stays beside the good install's
+    kept = lab / "out" / "nodes" / "worker2"
+    assert (kept / "install-serial-stalled-1.log").read_bytes() == console.encode()
+    assert (kept / "node-stalled-1.log").exists()
+    assert ("HLT=1" in (kept / "monitor-stalled-1.log").read_text()) == monitor
+
+
+def test_an_install_that_a_key_wakes_goes_on_and_says_so(lab):
+    stall(lab, WORKER2, 1)
+    (lab / ("wakes-" + WORKER2)).write_bytes(GOES_ON.encode())
+    proc = stalling(lab, NUDGE_SECONDS="600")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert len(calls(lab, "install")) == 3
+    [nudge, moved] = result(lab)["install_stalls"]
+    assert "a key was sent" in nudge and "went on after the key" in moved
+    assert "WARN " + moved in proc.stdout
+
+
+def test_the_echo_of_the_key_is_not_an_install_that_goes_on(lab):
+    stall(lab, WORKER2, 1)
+    (lab / ("wakes-" + WORKER2)).write_bytes(b"^M\r\n")
+    stalling(lab, NUDGE_SECONDS="1")
+    [_, retry] = result(lab)["install_stalls"]
+    assert "started again" in retry
+
+
+def test_an_install_that_stands_still_again_is_red_and_named(lab):
+    stall(lab, WORKER1, 5)
+    proc = stalling(lab)
+    assert proc.returncode == 1
+    assert len([call for call in calls(lab, "install") if WORKER1 in call]) == 2
+    got = result(lab)
+    [failure] = got["failures"]
+    assert failure.startswith("worker1: ") and "Switch Root" in failure and "again" in failure
+    assert len([line for line in got["install_stalls"] if "started again" in line]) == 1
+    wait_until(lambda: alive(lab) == [])
+
+
+@pytest.mark.parametrize("before,after,limit", [
+    (SWITCH_ROOT + GOES_ON, "", "5"),   # past the line, and quiet for long: installs are
+    ("[  OK  ] Reached target Basic System.\r\n", "", "5"),
+    (SWITCH_ROOT, GOES_ON, "600"),      # at the line for less than the limit
+])
+def test_an_install_that_only_takes_its_time_is_left_alone(lab, before, after, limit):
+    (lab / ("console-" + WORKER1)).write_bytes(before.encode())
+    (lab / ("slow-" + WORKER1)).write_bytes(after.encode())
+    proc = install(lab, STALL_SECONDS=limit)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert len(calls(lab, "install")) == 3 and calls(lab, "monitor") == []
+    assert "WARN" not in proc.stdout and result(lab)["install_stalls"] == []
+    assert not list((lab / "out").rglob("*stalled*"))
+
+
+def test_an_install_that_fails_for_another_reason_is_not_started_again(lab):
+    (lab / ("install-fails-" + WORKER2)).touch()
+    (lab / ("console-" + WORKER2)).write_bytes(SWITCH_ROOT.encode())
+    assert stalling(lab).returncode == 1
+    assert len(calls(lab, "install")) == 3
+    assert result(lab)["failures"] == ["worker2: the install or the first boot failed"]
+    assert result(lab)["install_stalls"] == []
+
+
+@pytest.mark.parametrize("name,directory,monitor", [
+    ("k4all-install", "w", True), ("k4all-boot", "w", False),
+    ("k4all-install", "w" * 120, False)])       # QEMU would not start with such a path
+def test_only_the_installer_s_vm_gets_a_monitor(tmp_path, name, directory, monitor):
+    real = tmp_path / "real"
+    real.write_text('#!/bin/bash\nprintf "%s\\n" "$@"\n')
+    real.chmod(0o755)
+    args = ["-name", name, "-append", "a b  c", "-serial", "file:x"]
+    work = "/%s" % directory
+    proc = subprocess.run([os.path.join(TESTS, "lab", "qemu", "qemu-system-x86_64")] + args,
+                          capture_output=True, text=True, check=True,
+                          env=dict(os.environ, LAB_QEMU=str(real), WORK_DIR=work))
+    assert proc.stdout.splitlines() == args + (
+        ["-monitor", "unix:%s/monitor.sock,server=on,wait=off" % work] if monitor else [])
 
 
 def test_a_red_node_does_not_hide_the_others(lab):
