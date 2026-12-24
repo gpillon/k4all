@@ -109,7 +109,8 @@ def test_a_scenario_ends_before_github_ends_the_job(scenario, steps):
     assert sum(map(int, limits)) / 60 + 30 <= job["timeout-minutes"]
 
 
-def graph_step(tmp_path, scenario="hop", version="v2.7.7", start="", url="", assets=()):
+def graph_step(tmp_path, scenario="hop", version="v2.7.7", start="", url="", assets=(),
+               digests=True):
     """Runs the step that finds the graph, with ASSETS as what GitHub serves."""
     [step] = [step for step in yaml.safe_load(WORKFLOWS["lab.yaml"])["jobs"]["release"]["steps"]
               if step.get("id") == "graph"]
@@ -118,6 +119,9 @@ def graph_step(tmp_path, scenario="hop", version="v2.7.7", start="", url="", ass
     entries = [{"version": v, "kind": "patch", "minFrom": "v2.7.2", "kubernetes": "1.36.7",
                 "crio": "1.36", "fedora": 45, "syncManifest": True, "blocked": False, "notes": "",
                 "indexDigest": "sha256:" + 64 * v[-1]} for v in ("v2.7.5", "v2.7.6", "v2.7.7")]
+    if not digests:
+        for entry in entries:
+            del entry["indexDigest"]
     (tmp_path / "web").mkdir()
     for number, (address, upto) in enumerate(dict(assets).items()):
         (tmp_path / "web" / str(number)).write_text(json.dumps(
@@ -155,6 +159,15 @@ def test_a_candidate_is_found_with_and_without_a_release(tmp_path, args, digest)
     proc, output, found = graph_step(tmp_path, **args)
     assert proc.returncode == 0, proc.stderr
     assert output == ["version=v2.7.7", "start=v2.7.6"] and found == digest
+
+
+@pytest.mark.parametrize("scenario", ["smoke", "install"])
+def test_a_release_whose_graph_has_no_digest_can_still_be_installed(tmp_path, scenario):
+    # v2.6.0 and older: only a hop needs the digest, and a release before it
+    proc, output, _ = graph_step(tmp_path, scenario=scenario, version="v2.7.5", digests=False,
+                                 assets={OWN.replace("v2.7.7", "v2.7.5"): "v2.7.5"})
+    assert proc.returncode == 0, proc.stderr
+    assert output == ["version=v2.7.5", "start="]
 
 
 @pytest.mark.parametrize("args", [

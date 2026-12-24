@@ -135,15 +135,15 @@ def graph_upto(tool, graph, candidate, start=""):
     """(the graph up to the candidate, start, path, digest). Raises ValueError."""
     version = tool.normalize_version(candidate)
     key = tool.parse_version(version)
-    entries = [e for e in graph.get("releases", [])
-               if tool.parse_version(tool.normalize_version(e["version"])) <= key]
+    entries = [dict(e, version=tool.normalize_version(e["version"]))
+               for e in graph.get("releases", []) if tool.parse_version(e["version"]) <= key]
     graph = dict(graph, releases=entries)
     releases = {r.version: r for r in tool.load_graph(graph)}
     if version not in releases:
         raise ValueError("%s is not in the graph" % version)
     if releases[version].blocked:
         raise ValueError("%s is blocked in the graph" % version)
-    [entry] = [e for e in entries if tool.normalize_version(e["version"]) == version]
+    [entry] = [e for e in entries if e["version"] == version]
     if not DIGEST_RE.match(entry.get("indexDigest") or ""):
         raise ValueError("%s: not an index digest: %r" % (version, entry.get("indexDigest")))
     errors = tool.validate_graph(list(releases.values()))

@@ -174,6 +174,19 @@ def test_graph_upto_ends_at_the_candidate(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["path"] == ["v2.7.2", "v2.7.7"]
 
 
+def test_graph_upto_writes_each_version_with_its_v(tmp_path, capsys):
+    # The lab finds the candidate's digest by its name, and a check without a
+    # digest compares no image.
+    published = published_graph(releases_yaml())
+    for entry in published["releases"]:
+        entry["version"] = entry["version"].lstrip("v")
+    pub, out = tmp_path / "published.json", tmp_path / "graph.json"
+    pub.write_text(json.dumps(published))
+    assert vm_graph.main(["upto", str(pub), "2.7.6", "-o", str(out)]) == 0
+    assert json.loads(capsys.readouterr().out)["path"] == ["v2.7.6"]
+    assert json.loads(out.read_text())["releases"][-1]["version"] == "v2.7.6"
+
+
 @pytest.mark.parametrize("candidate,start,change,error", [
     ("v9.9.9", "", lambda entry: None, "v9.9.9 is not in the graph"),
     ("v2.7.6", "", lambda entry: entry.pop("indexDigest"), "not an index digest"),
@@ -309,6 +322,17 @@ def test_known_failed_units_only_warn(tmp_path, capsys, units, result, label):
     (d / "failed-units.txt").write_text(units)
     assert run_check(d, graph) == result
     assert label in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("lost", [
+    lambda d: (d / "failed-units.txt").unlink(),
+    lambda d: (d / "failed-units.txt.err").write_text("exit 255\n"),   # collect.sh: ssh failed
+])
+def test_failed_units_that_could_not_be_read_fail(tmp_path, capsys, lost):
+    d, graph = evidence(tmp_path)
+    lost(d)
+    assert run_check(d, graph) == 1
+    assert "FAIL systemd" in capsys.readouterr().out
 
 
 def test_a_known_failure_fixed_in_a_release_fails_from_that_release(tmp_path, capsys):

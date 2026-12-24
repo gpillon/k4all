@@ -109,7 +109,12 @@ jobs:
           else
             echo "::error::the release has no upgrade graph"; exit 1
           fi
-          [ "$SCENARIO" = hop ] || START=""
+          if [ "$SCENARIO" != hop ]; then
+            # As it is: the graphs up to v2.6.0 have no digest, which upto wants.
+            mv graph/found.json graph/upgrade-graph.json
+            { echo "version=${VERSION}"; echo "start="; } | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
           PLAN="$(python3 bootc/tests/vm/vm-graph.py upto graph/found.json "$VERSION" \
             --from "$START" -o graph/upgrade-graph.json)"
           echo "$PLAN"

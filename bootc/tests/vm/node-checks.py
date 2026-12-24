@@ -486,8 +486,12 @@ def check_avc(rep, d, allow_path, gate_from, version=""):
 
 
 def check_units(rep, d, known_path, version=""):
-    failed = [x.strip() for x in (read(os.path.join(d, "failed-units.txt"), "") or "").splitlines()
-              if x.strip()]
+    text = read(os.path.join(d, "failed-units.txt"))
+    # An empty file is also what collect.sh leaves when the command failed.
+    if text is None or os.path.exists(os.path.join(d, "failed-units.txt.err")):
+        rep.fail("systemd", "the failed units could not be read")
+        return
+    failed = [x.strip() for x in text.splitlines() if x.strip()]
     rules = load_allow(known_path, version) if known_path else []
     known = [x for x in failed if any(r.search(x) for r in rules)]
     other = [x for x in failed if x not in known]

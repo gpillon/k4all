@@ -98,7 +98,8 @@ if "patch clusterupgrade" in args:
 elif "annotate clusterupgrade" in args:
     status["checks"] += 1
     found = [{"severity": "Blocks", "kind": "PDBNeverAllows", "message": "allows none",
-              "object": {"namespace": "x", "name": "stuck"}}] if broken("blocker") else []
+              "object": {"namespace": "x", "name": "stuck"}}] if broken("blocker") or (
+                  broken("late-blocker") and cu["spec"].get("targetRelease")) else []
     status["readiness"] = {"checkedAt": "check-%d" % status["checks"], "dryRun": True,
                            "release": "v2.7.7", "nodes": [{"name": n, "findings": found} for n in names]}
 elif "get clusterupgrade" in args:
@@ -385,6 +386,7 @@ def test_a_cluster_hops_to_the_candidate_through_the_operator(lab):
     ("held", {"BLOCKED_LIMIT": "1"}, "hop .*DrainBlocked: a budget"),
     ("slow", {"HOP_TIMEOUT": "2"}, "hop .*not over after 2s: Progressing: draining w"),
     ("slow", {"UPGRADE_TIMEOUT": "6"}, "hop: not done after 6s"),
+    ("late-blocker", {}, "readiness-after.*b: PDBNeverAllows x/stuck"),
     ("cordoned", {}, "nodes .*b: cordoned"),
     ("red-" + WORKER1, {}, "worker1: FAIL pods"),
 ])
@@ -395,7 +397,7 @@ def test_a_hop_that_goes_wrong_is_red_and_says_why(lab, broken, env, want):
     got = result(lab)
     assert got["passed"] is False
     assert any(re.search(want, line) for line in got["failures"]), got
-    ended = broken in ("cordoned", "red-" + WORKER1)
+    ended = broken in ("late-blocker", "cordoned", "red-" + WORKER1)
     assert (got["hop_seconds"] is not None) is ended
     # nothing is asked of the cluster when the hop could not end
     target = [c for c in calls(lab, "ssh") if "targetRelease" in c]
@@ -418,6 +420,23 @@ def test_a_hop_can_be_broken_on_purpose(lab):
 def test_a_service_that_fails_at_boot_can_be_left_on_a_worker(lab):
     assert hop(lab, LAB_FAULT="failed-unit").returncode == 0
     assert "ExecStart=/usr/bin/false" in (lab / ("fault-" + WORKER1)).read_text()
+
+
+def test_a_hop_without_the_digest_of_the_candidate_is_not_checked(lab):
+    # node-checks.py compares no image without one, and would be green
+    (lab / "state").mkdir()
+    (lab / "state" / "nodes").write_text("control\n")
+    (lab / "state" / "graph").mkdir()
+    (lab / "state" / "graph" / "pid").write_text("0")
+    graph = json.loads(json.dumps(GRAPH))
+    del graph["releases"][1]["indexDigest"]
+    (lab / "graph.json").write_text(json.dumps(graph))
+    proc = subprocess.run(
+        [lab / "tests" / "lab" / "lab-cluster.sh", "check", "v2.7.7", lab / "graph.json", lab / "out",
+         "v2.7.6"], capture_output=True, text=True, check=False, timeout=HANG,
+        env=dict(os.environ, C=str(lab), CLUSTER_DIR=str(lab / "state")))
+    assert proc.returncode == 1 and calls(lab, "check") == []
+    assert "digest" in (lab / "state" / "failures").read_text()
 
 
 def test_a_candidate_that_the_start_cannot_reach_installs_nothing(lab):

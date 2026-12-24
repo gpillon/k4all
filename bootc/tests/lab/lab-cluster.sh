@@ -208,6 +208,8 @@ check() { # VERSION GRAPH OUT [START]
     if [ -n "${4:-}" ]; then
         job=hopped
         digest=$(jq -r --arg v "$1" '.releases[] | select(.version == $v) | .indexDigest' "$2")
+        # Without one the node checks would compare no image, and pass.
+        [[ $digest == sha256:* ]] || { failure "the graph has no digest of $1"; return 1; }
     fi
     for name in $(nodes); do
         ip=$(address "$name")
