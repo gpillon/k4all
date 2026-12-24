@@ -232,32 +232,63 @@ The convention:
 
 To rehearse the cluster patch v2.8.1 on v2.8.0, before v2.8.0 is tagged:
 
-1. Run the rehearsal build of v2.8.0 on `test/v2.8.0`, as above, and wait
-   for its ISOs.
-2. Branch `test/v2.8.1` from `test/v2.8.0`. On it, change the release
-   manifest, and add the entry `version: v2.8.1-rc.1`, `imageRelease:
-   v2.8.0` to `clusterPatches`.
-3. Tag `v2.8.1-rc.1` on that branch and push the branch and the tag.
-4. The build takes the path of a cluster patch, with three differences. The
+1. Make `test/v2.8.0`: the commit of the newest candidate, `v2.8.0-rc.N`,
+   plus the v2.8.0 entry of `releases.yaml`. The node of the VM test runs
+   the upgrade tool of that commit, so the candidate must have a tool that
+   syncs a cluster patch asked for by name (`k4all-upgrade run --to`). Run
+   the rehearsal build on it and wait for a green run: the ISO of a red run
+   is not installed.
+
+   ```bash
+   gh workflow run build.yaml --ref test/v2.8.0 -f version=v2.8.0 -f build_iso=true
+   ```
+
+2. Branch `test/v2.8.1` from `test/v2.8.0`. On it, move one component in
+   `bootc/overlay/usr/local/share/k4all-release.yaml`, and add the entry
+   `version: v2.8.1-rc.1`, `imageRelease: v2.8.0`, `notes` to
+   `clusterPatches` in `releases.yaml`. Push the branch. A release notes
+   file is not needed: the build says that there is none and goes on.
+3. Run the build once without a release. `cluster-patch` and `vm-sync` run,
+   `release-cluster-patch` is skipped, and nothing is published:
+
+   ```bash
+   gh workflow run build.yaml --ref test/v2.8.1 -f version=v2.8.1-rc.1
+   ```
+
+4. When that run is green, tag the branch and push the tag:
+
+   ```bash
+   git tag v2.8.1-rc.1 origin/test/v2.8.1 && git push origin v2.8.1-rc.1
+   ```
+
+5. The build takes the path of a cluster patch, with four differences. The
    image release needs no GitHub release. Its ISO is the newest one that a
    dispatch on `test/v2.8.0` kept and that ended green: when there is none,
    or it is older than 3 days, the build says which dispatch to run again.
    The VM test stops when that ISO is not the ISO of v2.8.0 (a dispatch with
    another `version`). The check of the changes that wait on main does not
-   run, because the manifest is the branch's.
-5. The release is a prerelease, and never Latest. Test clusters read its
-   graph by the tag's URL,
+   run, because the manifest is the branch's. And the VM test asks the tool
+   for the cluster patch by name (`--to v2.8.1-rc.1`): no cluster takes a
+   prerelease cluster patch by itself. For a final cluster patch the VM
+   test names nothing, as a real cluster.
+6. The release is a prerelease, and never Latest. No cluster reads its
+   graph by itself. A test cluster can, when its nodes run the image release
+   that the entry names (here the image `v2.8.0` of the rehearsal build):
+   set the tag's URL,
    `https://github.com/gpillon/k4all/releases/download/v2.8.1-rc.1/upgrade-graph.json`,
-   set in both places: `graphUrl` in `/etc/k4all-upgrade.yaml` on the nodes,
-   and `spec.graphUrl` of the ClusterUpgrade.
+   in both places, `graphUrl` in `/etc/k4all-upgrade.yaml` on the nodes and
+   `spec.graphUrl` of the ClusterUpgrade, and run
+   `k4all-upgrade run --to v2.8.1-rc.1` on the sync node. A cluster on a
+   candidate (`v2.8.0-rc.N`) is not served by this graph: it does not list
+   that release.
 
 A second rehearsal, `v2.8.1-rc.2`, replaces the entry of the first one, or
 gives it `blocked: true`. The graph before is the Latest release's, which
 never lists a rehearsal, so the build has no manifest for `v2.8.1-rc.1`.
 
 A rehearsal leaves on GitHub: the tag, the prerelease with its three assets,
-the branch, and the run with its artifact `cluster-patch` (kept 14 days). It
-pushes no image. Remove it before the real release is tagged: a leftover rc
+the branch, and its runs (the dispatch and the tag's), each with its artifact
+`cluster-patch` (kept 14 days). It pushes no image. Remove it before the real release is tagged: a leftover rc
 tag that is newer than the latest final release makes the release automation
 wait for ever.
 
@@ -352,7 +383,8 @@ has used the workflow before the merge. Run these first, the cheapest first:
    `fresh` and the hops are green, and `vm-summary` is written. It does not
    run the steps that only a tag runs.
 4. The rehearsal of a cluster patch, as above (`v2.8.1-rc.1` on
-   `test/v2.8.1`). It runs `release-graph.sh`, `bridge-script.sh` and
+   `test/v2.8.1`): first the dispatch, which publishes nothing, then the
+   tag. It runs `release-graph.sh`, `bridge-script.sh` and
    `clear-stale-assets.sh` on a runner for the first time. Look at "Build
    upgrade graph and bridge script" in `cluster-patch`, at "Clear what a
    stalled upload left in the draft" (it says the release has no draft), and
