@@ -22,6 +22,25 @@ if [ -f "$DONE_FILE" ]; then
   exit 0
 fi
 
+# The files below mean nothing while a join by hand runs: wait for its end.
+control_join_lock
+
+# A control plane whose join stopped halfway has these files too, and is not
+# joined. The state file alone does not say so: the node may have joined since
+# (a plain `kubeadm join`, a power cut right after a good one). Exit status 3:
+# the unit fails, and systemd does not start it again.
+if control_join_is_half; then
+  if ! wait_control_plane_is_joined "${JOINED_WAIT:-300}"; then
+    report_half_control_join
+    exit 3
+  fi
+  rm -f "$CONTROL_JOIN_STATE"
+  clear_first_boot_error
+  touch "$DONE_FILE"
+  log "This control plane is joined (its own API server says Ready): $CONTROL_JOIN_STATE was out of date. If it was not join_cluster.sh that joined it, run: k4all-upgrade kube-vip-manifest --write --save-ha"
+  exit 0
+fi
+
 # If kubelet/admin configs exist, assume already joined
 if [ -f "/etc/kubernetes/kubelet.conf" ] || [ -f "/etc/kubernetes/admin.conf" ]; then
   log "Kubernetes config present; assuming already joined."
@@ -32,6 +51,9 @@ if [ -f "/etc/kubernetes/kubelet.conf" ] || [ -f "/etc/kubernetes/admin.conf" ];
   touch "$DONE_FILE"
   exit 0
 fi
+
+# join_cluster.sh takes the lock itself.
+control_join_unlock
 
 if ! command -v jq >/dev/null 2>&1; then
   log "jq not installed; cannot read config. Exiting."
@@ -75,9 +97,22 @@ if [ ! -x "/var/opt/k4all/bin/join_cluster.sh" ]; then
   exit 0
 fi
 
+# join_is_over RC: after a try that failed with RC, is there nothing left to
+# try? A join by hand did it meanwhile (4), or one stopped halfway.
+join_is_over() {
+  [ "$1" != 4 ] || return 0
+  half_join
+}
+half_join() { (control_join_lock; control_join_is_half); }
+
 log "Attempting to join cluster..."
-# Retry join a few times in case the control plane isn't ready yet
-if retry_command "/var/opt/k4all/bin/join_cluster.sh '$AUTOJOIN'" 5 15; then
+# Retry join a few times in case the control plane isn't ready yet, but never
+# on top of a control plane's join that stopped halfway.
+if retry_command "/var/opt/k4all/bin/join_cluster.sh '$AUTOJOIN' || join_is_over \$?" 5 15; then
+  if half_join; then
+    log "The join stopped halfway: not trying again."   # join_cluster.sh reported it
+    exit 3
+  fi
   log "Join successful."
   clear_first_boot_error
   touch "$DONE_FILE"
@@ -87,7 +122,7 @@ else
   # The endpoint's check in join_cluster.sh reports its own error, and
   # removes it when the endpoint is good.
   [ -e "$FIRST_BOOT_ERROR_FILE" ] || report_first_boot_error "This node could not join the cluster (the step fck8s-auto-join).
-It is tried again by itself, and at every boot. If the join command has expired, make a new one with generate_join.sh on a control plane, and run here: /var/opt/k4all/bin/join_cluster.sh '<the new one>'
+It is tried again by itself, and at every boot. If the join command has expired (a control plane's after 2 hours, a worker's after a day), make a new one with generate_join.sh on a control plane, and run here: sudo /var/opt/k4all/bin/join_cluster.sh '<the new one>'
 The log: journalctl -u fck8s-auto-join"
   exit 1
 fi

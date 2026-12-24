@@ -4,12 +4,16 @@
 #                                    control plane and the workers of SIZE
 #                                    (lab-3node: two, lab-2node: one). Exit 0
 #                                    when all have joined and are Ready
-# lab-cluster.sh check VERSION GRAPH OUT
+# lab-cluster.sh serve GRAPH         serve the upgrade graph GRAPH to the nodes,
+#                                    until `down`, and make every node read it,
+#                                    in mode manual: none upgrades by itself
+# lab-cluster.sh check VERSION GRAPH OUT [START]
 #                                    wait until the cluster settles, then the
-#                                    VM test's node checks on every node
+#                                    VM test's node checks on every node. START:
+#                                    it hopped from there (lab-cluster-upgrade.sh)
 # lab-cluster.sh ssh NAME CMD...     run CMD on a node
 # lab-cluster.sh logs OUT            save each node's logs, whatever works
-# lab-cluster.sh down                switch the nodes off
+# lab-cluster.sh down                switch the nodes and the graph server off
 #
 # The nodes are nested VMs on the private bridge (lab-network.sh up, before).
 # They stay on after `up`: a scenario puts its own steps between these. Each
@@ -19,7 +23,8 @@
 # first), "times" (WHAT SECONDS), "failures" (one a line), and a directory per
 # node with its disk, disk.qcow2, and its logs. A node is a
 # test-iso-install.sh that keeps its VM: its pid is in NAME/pid, and NAME/up
-# appears when it can be used.
+# appears when it can be used. "graph" is the graph server's directory. A hop
+# leaves the boot of each node before it in NAME/boot-before.
 #
 # The published ISOs have no way to give a worker its cluster. So the join is
 # the README's, over SSH: generate_join.sh here, join_cluster.sh there.
@@ -39,6 +44,7 @@ export MEM_MB="${NODE_MEM_MB:-12288}" SMP="${NODE_CPUS:-4}" DISK_SIZE="${NODE_DI
 JOIN_TIMEOUT="${JOIN_TIMEOUT:-600}"     # seconds, for the command on one worker
 READY_TIMEOUT="${READY_TIMEOUT:-900}"   # from the last join to all Ready
 POLL="${POLL:-10}"
+GRAPH_BIND="${GRAPH_BIND:-$LAB_HOST_IP}" GRAPH_PORT="${GRAPH_PORT:-8099}"
 KC="sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl"
 
 say() { echo "$(date -u +%T) $*"; }
@@ -177,26 +183,57 @@ up() { # VERSION SIZE
     say "$(nodes | wc -l) nodes of $1 are Ready after $((SECONDS - start)) s"
 }
 
-check() { # VERSION GRAPH OUT
-    local name ip bad=0
+serve() { # GRAPH
+    local dir="$CLUSTER_DIR/graph" name
+    mkdir -p "$dir/www"
+    cp "$1" "$dir/www/upgrade-graph.json"
+    setsid python3 -m http.server "$GRAPH_PORT" --bind "$GRAPH_BIND" --directory "$dir/www" \
+        >"$dir/server.log" 2>&1 </dev/null &
+    echo $! >"$dir/pid"
+    until curl -fsS -o /dev/null "http://$GRAPH_BIND:$GRAPH_PORT/upgrade-graph.json" 2>/dev/null; do
+        alive graph || { failure "the graph server did not start"; cat "$dir/server.log"; return 1; }
+        sleep 0.2
+    done
+    for name in $(nodes); do
+        printf 'mode: manual\ngraphUrl: http://%s:%s/upgrade-graph.json\n' "$LAB_HOST_IP" "$GRAPH_PORT" \
+            | on "$name" "sudo tee /etc/k4all-upgrade.yaml >/dev/null" \
+            || { failure "$name: cannot write /etc/k4all-upgrade.yaml"; return 1; }
+    done
+    say "every node reads the graph of this lab, mode manual"
+}
+
+check() { # VERSION GRAPH OUT [START]
+    local name ip rc bad=0 job=fresh digest=""
+    [ -e "$CLUSTER_DIR/graph/pid" ] || serve "$2" || return 1
+    if [ -n "${4:-}" ]; then
+        job=hopped
+        digest=$(jq -r --arg v "$1" '.releases[] | select(.version == $v) | .indexDigest' "$2")
+        # Without one the node checks would compare no image, and pass.
+        [[ $digest == sha256:* ]] || { failure "the graph has no digest of $1"; return 1; }
+    fi
     for name in $(nodes); do
         ip=$(address "$name")
         say "checking $name"
+        rc=0
         SSH_HOST=$ip SSH_PORT=22 CLUSTER_SSH_HOST=$(address control) VM_NODES=$(nodes | wc -l) \
             GUEST_HOST_IP=$LAB_HOST_IP GUEST_HOST_BIND=$LAB_HOST_IP \
-            INSTALL_RESULT=0 VM_JOB=fresh VM_CANDIDATE=$1 VM_GRAPH=$2 \
-            EVIDENCE_DIR="$3/evidence/$name" "$TESTS/vm/after-install.sh" || bad=1
-        # Its checks say why. Without any, it ended before them.
-        if [ "$bad" = 1 ] && ! grep -qs '^FAIL ' "$3/evidence/$name/checks.txt" \
-                && ! grep -qs '^PASS: ' "$3/evidence/$name/checks.txt"; then
-            failure "$name: the node checks did not run"
-        fi
+            GRAPH_PORT=$GRAPH_PORT GRAPH_SERVER_LOG="$CLUSTER_DIR/graph/server.log" \
+            INSTALL_RESULT=0 VM_JOB=$job VM_CANDIDATE=$1 VM_GRAPH=$2 \
+            VM_START=${4:-} VM_CANDIDATE_DIGEST=$digest \
+            VM_BOOT_BEFORE=$(cat "$CLUSTER_DIR/$name/boot-before" 2>/dev/null || true) \
+            EVIDENCE_DIR="$3/evidence/$name" "$TESTS/vm/after-install.sh" || rc=1
+        [ "$rc" = 1 ] || continue
+        bad=1
+        # Its checks say why, unless a step before them failed.
+        grep -qs '^FAIL ' "$3/evidence/$name/checks.txt" \
+            || failure "$name: a step before the node checks failed, see the job's log"
     done
     return "$bad"
 }
 
 logs() { # OUT
     local name
+    cp "$CLUSTER_DIR/graph/server.log" "$1/graph-server.log" 2>/dev/null || true
     for name in $(nodes); do
         mkdir -p "$1/nodes/$name"
         cp "$CLUSTER_DIR/$name"/*.log "$1/nodes/$name/" 2>/dev/null || true
@@ -215,7 +252,7 @@ logs() { # OUT
 
 down() {
     local name pid
-    for name in $(nodes); do
+    for name in $(nodes 2>/dev/null) graph; do
         pid=$(cat "$CLUSTER_DIR/$name/pid" 2>/dev/null) || continue
         # The session: test-iso-install.sh and its QEMU.
         kill -- "-$pid" 2>/dev/null || true
@@ -227,8 +264,8 @@ down() {
 COMMAND="${1:-}"
 [ $# = 0 ] || shift
 case "$COMMAND $#" in
-    "up 2" | "check 3" | "logs 1" | "down 0") "$COMMAND" "$@" ;;
+    "up 2" | "serve 1" | "check 3" | "check 4" | "logs 1" | "down 0") "$COMMAND" "$@" ;;
     "ssh 0" | "ssh 1") echo "ssh NAME CMD..." >&2; exit 2 ;;
     ssh\ *) on "$@" ;;
-    *) sed -n '2,16p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
+    *) sed -n '2,22p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
 esac

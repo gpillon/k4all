@@ -513,7 +513,8 @@ def test_a_control_plane_writes_kube_vip_after_its_join():
     # Review 2: only after a join that worked
     assert 'if sudo bash -c "$JOIN_COMMAND" && [ -f /etc/kubernetes/kubelet.conf ]' \
         in text
-    assert text.rindex('if [ "$JOINED" = true ]', 0, write) > join
+    failed = text.index('if [ "$JOINED" != true ]', join)
+    assert failed < text.index("exit 1", failed) < write
 
 
 def test_a_join_saves_the_ha_settings_on_the_node(control_plane):
