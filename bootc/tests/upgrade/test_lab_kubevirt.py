@@ -35,6 +35,7 @@ case "$1 $2" in
     [ ! -e "$C/refuse" ] || { echo "admission webhook denied it" >&2; exit 1; }
     touch "$C/vm" "$C/disk" ;;
 "get volumesnapshot")
+    [ "$3" != k4all-lab-golden ] || { cat "$C/golden" 2>/dev/null; exit 0; }
     [ -e "$C/template" ] || { echo "not found" >&2; exit 1; }
     cat "$C/template" ;;
 "get vm")
@@ -54,7 +55,8 @@ case "$1 $2" in
         *) echo "uid-1/$PHASE" ;;
     esac ;;
 "delete vm,pvc")
-    [ "$3" = "$(cat "$C/name")" ] && rm -f "$C/vm" "$C/disk" ;;
+    [ "$3" = "$(cat "$C/name")" ] && rm -f "$C/vm" "$C/disk"
+    echo "$4" >"$C/deleted" ;;
 *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 """
@@ -77,6 +79,7 @@ def launch(cluster, *phases, **env):
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
         env=dict(os.environ, C=str(cluster), PATH="%s:%s" % (cluster / "bin", os.environ["PATH"]),
                  POD_NAME=POD, POD_UID=UID, VM_YAML=os.path.join(KUBEVIRT, "vm.yaml"),
+                 GOLDEN_YAML=os.path.join(KUBEVIRT, "golden-disk.yaml"),
                  ACTIONS_RUNNER_INPUT_JITCONFIG="SjFU", **dict({"POLL": "0.05"}, **env)))
 
 
@@ -105,6 +108,29 @@ def test_a_job_gets_a_vm_with_a_new_disk_and_nothing_of_it_stays(cluster):
     assert volumes["root"]["persistentVolumeClaim"]["claimName"] == disk["metadata"]["name"] == VM
     # ARC names the Secret of the one-job config like the pod
     assert volumes["jit"]["secret"]["secretName"] == POD
+
+
+def test_a_job_gets_its_own_copy_of_the_golden_disks(cluster):
+    # not ready: the VM would wait for it for ever
+    for ready, disks in (("false", 1), ("true", 2)):
+        (cluster / "golden").write_text(ready)
+        proc = launch(cluster, "Running", "Succeeded")
+        out, _ = proc.communicate(timeout=20)
+        assert proc.returncode == 0, out
+        docs = list(yaml.safe_load_all((cluster / "created.yaml").read_text()))
+        claims = [doc for doc in docs if doc["kind"] == "PersistentVolumeClaim"]
+        [vm] = [doc for doc in docs if doc["kind"] == "VirtualMachine"]
+        assert len(claims) == disks
+        used = {volume["persistentVolumeClaim"]["claimName"]
+                for volume in vm["spec"]["template"]["spec"]["volumes"] if "persistentVolumeClaim" in volume}
+        assert used == {claim["metadata"]["name"] for claim in claims}
+        assert "@" not in json.dumps(docs)
+        assert {disk["name"] for disk in vm["spec"]["template"]["spec"]["domain"]["devices"]["disks"]} \
+            == {volume["name"] for volume in vm["spec"]["template"]["spec"]["volumes"]}
+    copy = claims[1]
+    assert copy["metadata"]["ownerReferences"][0]["uid"] == UID
+    assert copy["spec"]["dataSource"]["name"] == "k4all-lab-golden"
+    assert (cluster / "deleted").read_text() == VM + "-golden\n"
 
 
 def test_the_cluster_removes_the_vm_and_the_disk_of_a_launcher_that_was_killed(cluster):
@@ -244,7 +270,7 @@ def test_arc_starts_the_launcher_of_this_folder():
     [volume] = spec["volumes"]
     [generated] = manifests("kustomization.yaml")[0]["configMapGenerator"]
     assert volume["configMap"]["name"] == generated["name"]
-    assert generated["files"] == ["launcher.sh", "vm.yaml"]
+    assert generated["files"] == ["launcher.sh", "vm.yaml", "golden-disk.yaml"]
     [mount] = runner["volumeMounts"]
     assert runner["command"] == [mount["mountPath"] + "/launcher.sh"]
     assert spec["serviceAccountName"] == only("rbac.yaml", "ServiceAccount")["metadata"]["name"]
@@ -328,6 +354,7 @@ case "$1 $2" in
 "create secret") cp "${5#--from-file=userdata=}" "$C/userdata"; echo "secret" >>"$C/log" ;;
 "create -f") cat >"$C/doc"; grep -E '^(kind|  name):' "$C/doc" | paste - - | awk '{ print "create", $2, $4 }' >>"$C/log" ;;
 "get vmi") echo "$PHASE" ;;
+"get volumesnapshot") [ ! -e "$C/golden" ] || cat "$C/golden" ;;
 "logs -l") cat "$C/console" ;;
 "wait "*)
     echo "$1 $2" >>"$C/log"
@@ -338,7 +365,7 @@ esac
 """
 
 
-def build(tmp_path, console="", phase="Succeeded", mode="jit", **env):
+def build(tmp_path, console="", phase="Succeeded", mode="jit", command=(), **env):
     (tmp_path / "bin").mkdir()
     for name, text in (("kubectl", BUILD_KUBECTL), ("curl", "#!/bin/bash\necho '%s "
                        "*ubuntu-24.04-server-cloudimg-amd64.img'\n" % ("a" * 64))):
@@ -349,7 +376,7 @@ def build(tmp_path, console="", phase="Succeeded", mode="jit", **env):
     (tmp_path / "settings.env").write_text(
         "LAB_SIZE=lab-3node\nLAB_REGISTRATION=%s\nLAB_WORDS=hypervisor7\n" % mode)
     proc = subprocess.run(
-        [os.path.join(KUBEVIRT, "build-template.sh"), tmp_path / "settings.env"],
+        command or [os.path.join(KUBEVIRT, "build-template.sh"), tmp_path / "settings.env"],
         capture_output=True, text=True, timeout=30, check=False,
         env=dict(os.environ, C=str(tmp_path), PHASE=phase, POLL="0.05",
                  PATH="%s:%s" % (tmp_path / "bin", os.environ["PATH"]), **env))
@@ -401,6 +428,45 @@ def test_a_cluster_that_makes_no_snapshot_keeps_the_template_it_has(tmp_path):
 def test_a_template_of_another_registration_mode_is_refused(tmp_path):
     proc, log = build(tmp_path, mode="persistent")
     assert proc.returncode != 0 and "LAB_REGISTRATION=jit" in proc.stderr and log == []
+
+
+GOLDEN = [os.path.join(KUBEVIRT, "build-golden.sh"), "v2.7.7/lab-3node/ceph-vm", "v2.7.2/lab-3node/ceph-vm"]
+
+
+@pytest.mark.parametrize("before", [False, True])
+def test_golden_disks_replace_the_ones_before_when_all_are_there(tmp_path, before):
+    if before:
+        (tmp_path / "golden").write_text("k4all-lab-golden")
+    proc, log = build(tmp_path, "k4all-lab-golden: exit 0\n", command=GOLDEN, LAB_REF="v2.8.0")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    log = [re.sub(r"k4all-lab-golden-\d{14}", "BUILD", line).replace('"', "") for line in log]
+    assert log == [
+        "secret", "create DataVolume BUILD", "create VirtualMachine BUILD",
+        "create PersistentVolumeClaim BUILD-golden"] + before * ["create PersistentVolumeClaim BUILD-old"] + [
+        "delete vm BUILD", "create VolumeSnapshot BUILD", "wait volumesnapshot/BUILD",
+        "delete volumesnapshot k4all-lab-golden", "create VolumeSnapshot k4all-lab-golden",
+        "wait volumesnapshot/k4all-lab-golden", "delete vm,datavolume,pvc,volumesnapshot,secret BUILD"]
+    userdata = (tmp_path / "userdata").read_text()
+    subprocess.run(["bash", "-n", tmp_path / "userdata"], check=True)
+    assert "lab-golden.sh make %s %s\n" % tuple(GOLDEN[1:]) in userdata and "'v2.8.0'" in userdata
+
+
+def test_golden_disks_stay_when_one_set_could_not_be_made(tmp_path):
+    proc, log = build(tmp_path, "k4all-lab-golden: exit 1\n", command=GOLDEN)
+    assert proc.returncode != 0 and "FAIL" in proc.stdout
+    assert "delete volumesnapshot k4all-lab-golden" not in log
+
+
+def test_a_golden_set_is_named_in_full(tmp_path):
+    proc, log = build(tmp_path, command=[GOLDEN[0], "v2.7.7; reboot"])
+    assert proc.returncode != 0 and log == []
+
+
+def test_the_golden_disks_of_a_job_are_as_large_as_they_were_made():
+    [claim] = manifests("golden-disk.yaml")
+    with open(GOLDEN[0], encoding="utf-8") as fh:
+        [size] = re.findall(r"storage: (\S+)", fh.read())
+    assert claim["spec"]["resources"]["requests"]["storage"] == size
 
 
 # ---------------------------------------------------------------------------
