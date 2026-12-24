@@ -175,6 +175,10 @@ def test_a_graph_from_before_the_cluster_patches_works(tmp_path):
     ("v2.8.7", {"doc": {"releases": [{"version": "v2.8.5"}],
                         "clusterPatches": [patch("v2.8.7", "v2.8.6")]}},
      "v2.8.6 is not in releases"),
+    # the image release was blocked after it, and the cluster patch was not
+    ("v2.8.4", {"doc": {"releases": [{"version": "v2.8.0", "blocked": True}],
+                        "clusterPatches": [patch("v2.8.4")]}},
+     "v2.8.0, the image release of v2.8.4, is blocked"),
     ("v2.8.6", {"releases": [github("v2.8.6", *NO_ISOS)]}, "v2.8.5 is not published"),
     ("v2.8.6", {"releases": [github("v2.8.5", *isos("v2.8.5"), draft=True)]},
      "v2.8.5 is not published"),

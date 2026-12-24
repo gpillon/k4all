@@ -8,8 +8,8 @@ its image release is installed, and then the cluster patch synced.
 
 --graph is the release's own upgrade-graph.json. --releases is what GitHub's
 API gives for repos/OWNER/REPO/releases. Exit 1, and nothing printed, when the
-graph does not have the release or has it blocked, or when what to install is
-not published or has no ISO.
+graph does not have the release, or has it or its image release blocked, or
+when what to install is not published or has no ISO.
 """
 
 import json
@@ -42,6 +42,9 @@ def choose(release, graph):
     blocked, install, sync = known[release]
     if blocked:
         raise ValueError("%s is blocked in the graph" % release)
+    if known[install][0]:
+        raise ValueError("%s, the image release of %s, is blocked in the graph"
+                         % (install, release))
     return install, sync
 
 
