@@ -42,6 +42,13 @@ describe('the attachments of a bridge', () => {
       )
     ).toEqual(['ovs-bridge']);
     expect(attachmentBridges(nad('d', 'not json'))).toEqual([]);
+    // field by field: one of another type names nothing and hides no other
+    expect(attachmentBridges(nad('g', { master: 0, bridge: 'br-data', plugins: {} }))).toEqual([
+      'br-data',
+    ]);
+    expect(
+      attachmentBridges(nad('h', { plugins: ['x', null, { master: ['a'] }, { bridge: 'br-b' }] }))
+    ).toEqual(['br-b']);
     // on the bridge's own interface
     expect(attachmentBridges(nad('e', { type: 'macvlan', master: 'ovs-bridge' }))).toEqual([
       'ovs-bridge',
@@ -103,6 +110,12 @@ describe('bridgeUse', () => {
       unread: [],
     });
     expect(isInUse(bridgeUse('br-none', lists))).toBe(false);
+    // a network whose delete is held stays on its bridge
+    const held = {
+      ...lists.networks[1],
+      status: { conditions: [{ type: 'InUse', status: 'True', message: 'a pod' }] },
+    };
+    expect(bridgeUse('ovs-bridge', { ...lists, networks: [held] }).networks).toEqual(['going']);
   });
 });
 

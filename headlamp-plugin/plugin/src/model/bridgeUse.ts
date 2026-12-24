@@ -3,7 +3,7 @@
  * before it removes a NetworkBridge (network_inuse.go), read by the same
  * rules, so that the page can show it before it sends the delete:
  *
- *   - a ClusterNetwork on the bridge;
+ *   - a ClusterNetwork on the bridge, also one that is being deleted and held;
  *   - a NetworkAttachmentDefinition k4all did not make that names it, as its
  *     bridge, as the master of a macvlan, ipvlan or vlan, or by its resource;
  *   - a VirtualMachine whose spec names an attachment on it, running or not;
@@ -15,6 +15,10 @@
  *
  * Removing the bridge under them leaves their interface dead, and it does
  * not come back with the bridge.
+ *
+ * A held delete is not refused: it waits, it cannot be taken back, and the
+ * object goes by itself with its last user. Taking the finalizer off by hand
+ * removes it from the nodes at once.
  */
 
 import {
@@ -33,7 +37,7 @@ export const POD_DEFAULT_NETWORK_ANNOTATION = 'v1.multus-cni.io/default-network'
 export const ATTACHMENT_RESOURCE_ANNOTATION = 'k8s.v1.cni.cncf.io/resourceName';
 const OVS_CNI_RESOURCE = 'ovs-cni.network.kubevirt.io/';
 
-/** NetworkBridge condition: True while the operator holds a delete, with what uses the bridge. */
+/** Condition of a bridge or a network: True while the operator holds its delete, with what uses it. */
 export const CONDITION_IN_USE = 'InUse';
 
 type Meta = ObjectMeta & { namespace?: string };
@@ -56,8 +60,13 @@ export interface BridgeUse {
   attachments: string[];
   machines: string[];
   pods: string[];
-  /** The kinds the user may not list, or that could not be read. */
+  /** The kinds the user may not list, or that could not be read: never the same as none. */
   unread: string[];
+  /**
+   * The user may not list pods, and no attachment names the bridge: only a
+   * pod whose attachment was deleted can be on it, and is not seen.
+   */
+  podsUnseen?: boolean;
 }
 
 export const NO_BRIDGE_USE: BridgeUse = {
@@ -154,6 +163,7 @@ export function bridgeUse(
     pods: PodLike[];
     machines: MachineLike[];
     unread?: string[];
+    podsUnseen?: boolean;
   }
 ): BridgeUse {
   const on = lists.attachments.filter(n => attachmentBridges(n).includes(bridge));
@@ -161,7 +171,7 @@ export function bridgeUse(
   const uses = (refs: string[]) => refs.some(r => through.has(r));
   return {
     networks: lists.networks
-      .filter(n => n.spec?.bridge === bridge && !n.metadata.deletionTimestamp)
+      .filter(n => n.spec?.bridge === bridge && (!n.metadata.deletionTimestamp || heldMessage(n)))
       .map(n => n.metadata.name)
       .sort(),
     attachments: on
@@ -179,6 +189,7 @@ export function bridgeUse(
       .map(fullName)
       .sort(),
     unread: lists.unread ?? [],
+    ...(lists.podsUnseen ? { podsUnseen: true } : {}),
   };
 }
 
@@ -186,12 +197,12 @@ export function isInUse(u: BridgeUse): boolean {
   return u.networks.length + u.attachments.length + u.machines.length + u.pods.length > 0;
 }
 
-/** The operator holds the delete of the bridge: what it says uses it. */
-export function heldMessage(bridge: NetworkBridgeObject): string | undefined {
-  const c = bridge.status?.conditions?.find(
-    x => x.type === CONDITION_IN_USE && x.status === 'True'
-  );
-  return c && bridge.metadata.deletionTimestamp
-    ? c.message || 'Something uses the bridge.'
-    : undefined;
+/**
+ * The operator holds the delete of the bridge or the network: what it says
+ * uses it. Undefined with an operator that does not hold it: for a bridge
+ * before v0.8.0, for a network also where only bridges are held.
+ */
+export function heldMessage(o: NetworkBridgeObject | ClusterNetworkObject): string | undefined {
+  const c = o.status?.conditions?.find(x => x.type === CONDITION_IN_USE && x.status === 'True');
+  return c && o.metadata.deletionTimestamp ? c.message || 'something uses it' : undefined;
 }

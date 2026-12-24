@@ -140,20 +140,28 @@ export function useRawObjects(enabled: boolean): RawObjects {
 }
 
 /**
- * What uses a bridge now, asked right before it is deleted. A kind that is
- * not served (404: no Multus, no KubeVirt) has nothing; one that cannot be
- * read is named in unread. The VMs are read only when an attachment names the
- * bridge. Without one only a pod left over from a deleted attachment can be on
- * it: pods that the user may not read are then not named, or a user without
- * them could delete no bridge at all.
+ * What uses a bridge now, asked right before it is deleted. An error is not
+ * an empty list: a kind that cannot be read is named in unread. "No such
+ * kind" (404: no Multus, no KubeVirt) counts as none only when its
+ * CustomResourceDefinition is not there either, as for the operator: an API
+ * server that still starts answers the same. The VMs are read only when an
+ * attachment names the bridge. Without one only a pod left over from a deleted
+ * attachment can be on it: a user who may not list pods is then told
+ * (podsUnseen), and can still delete a bridge.
  */
 export async function readBridgeUse(bridge: string): Promise<BridgeUse> {
   const unread: string[] = [];
-  const read = async <T>(path: string, what: string): Promise<T[]> => {
+  const statusOf = (err: unknown) => (err as { status?: number })?.status;
+  const absent = (crd: string) =>
+    ApiProxy.request(`/apis/apiextensions.k8s.io/v1/customresourcedefinitions/${crd}`).then(
+      () => false,
+      err => statusOf(err) === 404
+    );
+  const read = async <T>(path: string, what: string, crd?: string): Promise<T[]> => {
     try {
       return await listItems<T>(path);
     } catch (err) {
-      if ((err as { status?: number })?.status !== 404) {
+      if (!(statusOf(err) === 404 && crd && (await absent(crd)))) {
         unread.push(what);
       }
       return [];
@@ -161,15 +169,33 @@ export async function readBridgeUse(bridge: string): Promise<BridgeUse> {
   };
   const [networks, attachments] = await Promise.all([
     read<ClusterNetworkObject>(NETWORK_PATHS.clusternetworks, 'networks'),
-    read<AttachmentDefinitionObject>(NETWORK_PATHS.attachments, 'NetworkAttachmentDefinitions'),
+    read<AttachmentDefinitionObject>(
+      NETWORK_PATHS.attachments,
+      'NetworkAttachmentDefinitions',
+      'network-attachment-definitions.k8s.cni.cncf.io'
+    ),
   ]);
-  const [pods, machines] = hasAttachment(bridge, attachments)
-    ? await Promise.all([
-        read<PodLike>(NETWORK_PATHS.pods, 'pods'),
-        read<MachineLike>(NETWORK_PATHS.machines, 'virtual machines'),
-      ])
-    : [await listItems<PodLike>(NETWORK_PATHS.pods).catch(() => []), []];
-  return bridgeUse(bridge, { networks, attachments, pods, machines, unread });
+  const attachable = hasAttachment(bridge, attachments);
+  let podsUnseen = false;
+  const readPods = async (): Promise<PodLike[]> => {
+    try {
+      return await listItems<PodLike>(NETWORK_PATHS.pods);
+    } catch (err) {
+      if (!attachable && statusOf(err) === 403) {
+        podsUnseen = true;
+      } else {
+        unread.push('pods');
+      }
+      return [];
+    }
+  };
+  const [pods, machines] = await Promise.all([
+    readPods(),
+    attachable
+      ? read<MachineLike>(NETWORK_PATHS.machines, 'virtual machines', 'virtualmachines.kubevirt.io')
+      : [],
+  ]);
+  return bridgeUse(bridge, { networks, attachments, pods, machines, unread, podsUnseen });
 }
 
 // ------------------------------------------------------------------ writes

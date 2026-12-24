@@ -216,17 +216,23 @@ export function NetworksTab(props: { data: NetworkPageData; actions: NetworkActi
                           ))}
                     </TableCell>
                     <TableCell sx={{ maxWidth: 320 }}>
-                      <PhasePill view={r.view} />
+                      {heldMessage(r.object) ? (
+                        <TonePill tone="warning" label="In use, not removed" />
+                      ) : (
+                        <PhasePill view={r.view} />
+                      )}
                       <RolloutNote
                         rollout={r.rollout}
-                        message={r.view.state === 'up' ? undefined : r.message}
+                        message={
+                          r.view.state === 'up' || heldMessage(r.object) ? undefined : r.message
+                        }
                       />
                     </TableCell>
                     <TableCell>
                       <RowActions
                         name={r.name}
                         what="network"
-                        disabled={!data.canEdit}
+                        disabled={!data.canEdit || !!heldMessage(r.object)}
                         onUse={r.workloadAccess ? () => actions.useNetwork(r.name) : undefined}
                         onTest={() => actions.newTest({ network: r.name })}
                         testDisabled={!data.canTest}

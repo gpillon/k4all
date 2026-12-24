@@ -183,9 +183,22 @@ describe('readBridgeUse', () => {
     answer({ ...lists, pods: [pod, left] });
     expect((await readBridgeUse('br-data')).pods).toEqual(['vms/virt-launcher-db']);
     expect(request.mock.calls.some(c => /virtualmachines/.test(String(c[0])))).toBe(false);
-    // a user who may not list pods can still delete a bridge with no attachment
+    // a user who may not list pods is told, and can still delete a bridge with no attachment
     answer({ ...lists, pods: 403 });
+    expect(await readBridgeUse('br-data')).toMatchObject({ unread: [], podsUnseen: true });
+    // any other error is not an empty list
+    answer({ ...lists, pods: 500 });
+    expect((await readBridgeUse('br-data')).unread).toEqual(['pods']);
+  });
+
+  it('takes "no such kind" as none only when its CRD is not there', async () => {
+    const lists = { clusternetworks: [], pods: [] };
+    answer(lists);
     expect((await readBridgeUse('br-data')).unread).toEqual([]);
+    for (const crd of [[], 403]) {
+      answer({ ...lists, 'network-attachment-definitions.k8s.cni.cncf.io': crd });
+      expect((await readBridgeUse('br-data')).unread).toEqual(['NetworkAttachmentDefinitions']);
+    }
   });
 
   it('names what the user may not read', async () => {

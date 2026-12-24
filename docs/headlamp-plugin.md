@@ -650,9 +650,19 @@ no confirmation timer: the dialog says what it removes. A bridge that is
 in use cannot be deleted: the dialog lists the networks, the
 NetworkAttachmentDefinitions, the virtual machines and the pods on it. When
 something takes the bridge after the delete was sent, k4all-operator (from
-v0.8.0) keeps the bridge, and the page says what holds it. A delete cannot be
-taken back: the bridge goes as soon as nothing uses it. Neither the page nor
-the operator can see a plain pod whose attachment was deleted while it ran.
+v0.8.0) keeps the bridge, and the page says what holds it. The delete then
+waits. It cannot be taken back: the bridge goes by itself as soon as nothing
+uses it. Do not take the finalizer off the object by hand: the bridge is then
+removed at once, under what uses it. Neither the page nor the operator can see
+a plain pod whose attachment was deleted while it ran.
+
+Before you delete a network, delete the VMs and pods that are attached to it,
+or take them off the network. An operator that holds the delete of a network
+waits for the running ones, and the page says which. Any other operator
+deletes the network under them.
+
+An edit of a bridge's nodes or uplink has no such check: a node that leaves
+the bridge loses it, also under the VMs and pods attached there.
 
 ### The bridge on the main interface
 

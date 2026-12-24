@@ -918,8 +918,12 @@ recommended path never involves it: a bridge on free NICs.
   right before the delete is sent. A list the user may not read stops the
   delete with an operator before v0.8.0, which does not look itself
   (capability `bridgeInUse`). The main bridge also asks for its name. A
-  bridge that is deleted and held by the operator (condition `InUse`) shows
-  the operator's message on every tab.
+  bridge or a network that is deleted and held by the operator (condition
+  `InUse`) shows the operator's message on every tab (`HeldDeletes`); without
+  the condition nothing is said. An error is not an empty list: "no such
+  kind" counts as none only when the CustomResourceDefinition is not there.
+  A user who may not list pods can still delete a bridge that no attachment
+  names, and is told that a leftover pod is not seen.
   Lists that do not answer in 30 seconds are said to be unknown, with "Look
   again"; nothing is sent. An Adopted node with the reason
   `WaitsForTakeOver` has the bridge of the installation, which k4all takes

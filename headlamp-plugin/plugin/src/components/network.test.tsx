@@ -704,6 +704,32 @@ describe('a bridge that waits for a Cilium k4all does not manage', () => {
 });
 
 describe('networks', () => {
+  it('shows what holds a delete when the operator says it, and nothing when it does not', () => {
+    const fx = networkLab();
+    const net = fx.networks.find(n => n.metadata.name === 'workloads')!;
+    net.metadata.deletionTimestamp = '2026-12-19T10:00:00Z';
+    const without = show(pageData(fx), 'networks');
+    expect(screen.queryByText(/the delete waits/)).toBeNull();
+    expect(screen.queryByText('In use, not removed')).toBeNull();
+    without.unmount();
+    const message = 'the network is not removed: the pod vms/web is attached to it';
+    net.status!.conditions = [{ type: 'InUse', status: 'True', reason: 'NetworkInUse', message }];
+    show(pageData(fx), 'networks');
+    expect(screen.getByText('Network workloads: the delete waits, it is in use')).toBeTruthy();
+    expect(screen.getAllByText(new RegExp(message))).toHaveLength(1);
+    const row = rowOf(screen.getByRole('table', { name: 'Networks' }), 'workloads');
+    expect(row.getByText('In use, not removed')).toBeTruthy();
+    const del = row.getByRole('button', { name: 'Delete network workloads' }) as HTMLButtonElement;
+    expect(del.disabled).toBe(true);
+  });
+
+  it('says before a delete what happens to attached VMs and pods, with any operator', () => {
+    show(pageData(networkLab()), 'networks');
+    fireEvent.click(screen.getByRole('button', { name: 'Delete network workloads' }));
+    expect(screen.getByText(/that holds the delete waits for the running ones/)).toBeTruthy();
+    expect(screen.getByText(/Any other operator deletes the network under them/)).toBeTruthy();
+  });
+
   it('lists the networks with access and state', () => {
     show(pageData(networkLab()), 'networks');
     const table = screen.getByRole('table', { name: 'Networks' });
@@ -1374,6 +1400,20 @@ describe('bridges', () => {
       expect(screen.getByText(/Virtual machines: vms\/db/)).toBeTruthy();
       expect(screen.getByText(/vms\/pod-9 and 2 more/)).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+    });
+
+    it('says the order when networks and pods are on it, and what is not seen', async () => {
+      api.readBridgeUse.mockResolvedValue({ ...NO_BRIDGE_USE, networks: ['lan'], pods: ['a/b'] });
+      const both = show(pageData(taken()), 'bridges');
+      openDelete();
+      expect(await screen.findByText(/and the networks only after them/)).toBeTruthy();
+      both.unmount();
+      api.readBridgeUse.mockResolvedValue({ ...NO_BRIDGE_USE, podsUnseen: true });
+      show(pageData(taken(), { rm: operator('v0.7.5') }), 'bridges');
+      openDelete();
+      expect(await screen.findByText(/You may not list pods/)).toBeTruthy();
+      confirmName();
+      expect(deleteButton().disabled).toBe(false);
     });
 
     it('does not send the delete when something took the bridge while the dialog was open', async () => {

@@ -72,11 +72,16 @@ function UseList({ use }: { use: BridgeUse }) {
     ['Virtual machines', use.machines],
     ['Pods', use.pods],
   ];
+  const workloads = use.pods.length + use.machines.length > 0;
   return (
     <Alert severity="warning">
       <AlertTitle>The bridge is in use</AlertTitle>
-      Without it their interface is dead, and it does not come back with the bridge. Delete them, or
-      take them off the bridge, first.
+      Without it their interface is dead, and it does not come back with the bridge.{' '}
+      {workloads && use.networks.length > 0
+        ? 'Delete the pods and virtual machines, or take them off the bridge, first, and the networks only after them.'
+        : workloads
+        ? 'Delete them, or take them off the bridge, first.'
+        : 'Delete them first.'}
       <Box component="ul" sx={{ m: 0, mt: 1, pl: 2.5 }}>
         {kinds
           .filter(([, names]) => names.length > 0)
@@ -188,6 +193,12 @@ export function DeleteDialog(props: {
               {request.operatorHolds
                 ? 'k4all-operator looks itself. While something uses the bridge it holds the delete. A delete cannot be taken back: the bridge goes as soon as its last user goes.'
                 : 'Ask someone who can read them to delete the bridge.'}
+            </Alert>
+          )}
+          {use?.podsUnseen && !stopped && (
+            <Alert severity="warning">
+              You may not list pods. Nothing can be attached to the bridge now, but a pod whose
+              attachment was deleted while it ran can still be on it, and is not seen here.
             </Alert>
           )}
           {!stopped && (

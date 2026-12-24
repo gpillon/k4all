@@ -41,7 +41,7 @@ import { ConfirmBanner } from './ConfirmBanner';
 import { DeleteDialog, DeleteRequest } from './DeleteDialog';
 import { FirewallDialog } from './FirewallDialog';
 import { FirewallTab } from './FirewallTab';
-import { HeldBridges } from './HeldBridges';
+import { HeldDeletes } from './HeldDeletes';
 import { NetworkDialog, UseNetworkDialog } from './NetworkDialog';
 import { ChangeRequest, NetworkReviewDialog, useNetworkSave } from './NetworkReview';
 import { NetworkActions, NetworkPageData } from './pageData';
@@ -157,7 +157,9 @@ export function NetworkPageView(props: {
           blocked: on.length
             ? `Bridge ${name} carries ${on.length === 1 ? 'the network' : 'the networks'} ${on.join(
                 ', '
-              )}. Delete ${on.length === 1 ? 'it' : 'them'} first.`
+              )}. Delete ${
+                on.length === 1 ? 'it' : 'them'
+              } first, after the VMs and pods that are attached.`
             : undefined,
           consequences: [
             `k4all-operator removes the bridge from ${
@@ -200,7 +202,8 @@ export function NetworkPageView(props: {
           what: 'network',
           consequences: [
             'k4all-operator removes the interface of the network from every node and deletes its attachment definitions.',
-            'VMs and pods that are attached keep their interface until they restart; after that they do not start until the attachment is taken out of them.',
+            'Delete the VMs and pods that are attached first, or take them off the network. An operator that holds the delete waits for the running ones, and the delete cannot be taken back.',
+            'Any other operator deletes the network under them: they keep their interface until they restart, and do not start again until the attachment is taken out of them.',
           ],
           risk: n ? networkRisk(n, null, data.inventory) : undefined,
         },
@@ -239,7 +242,7 @@ export function NetworkPageView(props: {
         />
       )}
       {data.support.manage && <CiliumNotice data={data} />}
-      <HeldBridges bridges={data.bridges} />
+      <HeldDeletes bridges={data.bridges} networks={data.networks} />
       <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 3 }}>
         <Tabs
           value={tab}
