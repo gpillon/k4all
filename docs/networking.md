@@ -10,11 +10,14 @@ in this order:
 
 | Setting | Endpoint |
 |---|---|
-| `ha.type: kubevip` or `keepalived` | the VIP, `ha.apiControlEndpoint` |
+| `ha.type: kubevip` | the VIP, `ha.apiControlEndpoint` |
 | `customApiEndPoint` (`--custom-api-endpoint`) | that name or address |
 | `apiEndPointUseHostName: true` (`--api-hostname=true`) | the bootstrap node's name, `hostname -f` |
 | `apiEndPointUseHostName: short` (the installer's *Use short hostname*) | `hostname` |
 | none of these (the default) | none: the bootstrap node's address |
+
+From v2.8.0 `ha.type: keepalived` is not supported: a cluster that has it
+moves to kube-vip first, as in [Keepalived to kube-vip](https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip).
 
 The endpoint goes into the API server's certificates and every kubeconfig
 at the installation, so it does not change later.
