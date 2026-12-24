@@ -28,22 +28,21 @@ def choose(release, graph):
     """(the release to install, the cluster patch or ""). ValueError."""
     tool = versions.tool()
     release = tool.normalize_version(release)
-    # {version: (blocked, install, sync)}
-    known = {tool.normalize_version(entry["version"]):
-             (entry.get("blocked"), tool.normalize_version(entry["version"]), "")
-             for entry in graph["releases"]}
+    # {version: (why it cannot be taken or None, install, sync)}
+    known = {}
+    for entry in graph["releases"]:
+        version = tool.normalize_version(entry["version"])
+        known[version] = ("%s is blocked" % version if entry.get("blocked") else None,
+                          version, "")
     patches, problems = cluster_patches.read(graph, published=True)
-    known.update({patch.version: (patch.blocked, patch.image_release, patch.version)
+    known.update({patch.version: (patch.withdrawn(), patch.image_release, patch.version)
                   for patch in patches})
     if release not in known:
         raise ValueError("%s is not in the graph%s"
                          % (release, " (%s)" % "; ".join(problems) if problems else ""))
-    blocked, install, sync = known[release]
-    if blocked:
-        raise ValueError("%s is blocked in the graph" % release)
-    if known[install][0]:
-        raise ValueError("%s, the image release of %s, is blocked in the graph"
-                         % (install, release))
+    why, install, sync = known[release]
+    if why:
+        raise ValueError("%s in the graph" % why)
     return install, sync
 
 
