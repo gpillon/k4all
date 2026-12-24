@@ -28,7 +28,8 @@ An image counts as used when
   a rollback boots the old deployment's /etc;
 - an OS deployment ships it (/usr/local/share/k4all-images), the booted one
   or the one a rollback boots;
-- it was built here (localhost/...): no registry has it.
+- it was built here (localhost/...): no registry has it;
+- it is of the repository of the k4all-operator's runner image (RUNNER_IMAGE).
 
 Every other image is taken to be one that can be pulled again.
 
@@ -69,6 +70,16 @@ NODE_USER = "system:node:"
 QUIET_PHASES = (None, "IDLE", "DONE", "PREFLIGHT")
 _IMAGE_LINE = re.compile(
     r"""^[ \t-]*(?:image|reference):[ \t]*["']?([^\s"'#]+)""", re.M)
+
+
+# The image of the k4all-operator's runner pods (the node's firewall, a move of
+# the API address, a step of a CNI switch): DefaultNodeRunnerImage in the
+# operator's internal/controller/node_runner.go. Nothing has it between two of
+# those pods, and the next one may come while no registry is in reach. The
+# operator names it in its binary only, so no node can read it there. The
+# repository alone, whatever the tag or digest: the pin moves with the
+# operator, and the image is 2 MiB.
+RUNNER_IMAGE = "docker.io/library/busybox"
 
 
 class Skip(Exception):
@@ -230,7 +241,8 @@ def shipped_archives():
 def kept(image, shipped):
     """An image that stays although nothing uses it now."""
     return bool(image.get("pinned")) or any(
-        n.startswith("localhost/") or archive_names(n) & shipped
+        n.startswith("localhost/") or re.split("[:@]", n)[0] == RUNNER_IMAGE
+        or archive_names(n) & shipped
         for n in names(image))
 
 
