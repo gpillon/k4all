@@ -24,9 +24,11 @@ import {
 } from '@mui/material';
 import React from 'react';
 import { useHistory, useLocation } from 'react-router-dom';
+import { readBridgeUse } from '../../api/networkApi';
 import { bridgeRows, pendingChanges } from '../../model/network';
 import { bridgeRisk, networkRisk } from '../../model/networkRisk';
 import { isTestDone } from '../../model/networkTests';
+import { MAIN_BRIDGE_NAME, NODE_REASONS } from '../../model/networkTypes';
 import { vipNotices } from '../../model/networkVip';
 import { whereText } from '../../model/nodeSelection';
 import { LiveStatusBar } from '../common/live';
@@ -39,6 +41,7 @@ import { ConfirmBanner } from './ConfirmBanner';
 import { DeleteDialog, DeleteRequest } from './DeleteDialog';
 import { FirewallDialog } from './FirewallDialog';
 import { FirewallTab } from './FirewallTab';
+import { HeldDeletes } from './HeldDeletes';
 import { NetworkDialog, UseNetworkDialog } from './NetworkDialog';
 import { ChangeRequest, NetworkReviewDialog, useNetworkSave } from './NetworkReview';
 import { NetworkActions, NetworkPageData } from './pageData';
@@ -61,7 +64,7 @@ export const NETWORK_TABS = [
 export type NetworkTabId = (typeof NETWORK_TABS)[number]['id'];
 
 type Open =
-  | { kind: 'bridge'; name?: string; nic?: string }
+  | { kind: 'bridge'; name?: string; nic?: string; main?: boolean }
   | { kind: 'network'; name?: string; bridge?: string }
   | { kind: 'use'; name: string; created?: boolean }
   | { kind: 'test'; network?: string; bridge?: string; iface?: string }
@@ -131,27 +134,56 @@ export function NetworkPageView(props: {
 
   const actions: NetworkActions = {
     newBridge: nic => setOpen({ kind: 'bridge', nic }),
+    addMainBridge: () => setOpen({ kind: 'bridge', main: true }),
     editBridge: name => setOpen({ kind: 'bridge', name }),
     deleteBridge: name => {
       const b = bridge(name);
       const on = data.networks.filter(n => n.spec?.bridge === name).map(n => n.metadata.name);
       const risk = b ? bridgeRisk(b, null, data.inventory, data.nodeInfos) : undefined;
+      const main = name === MAIN_BRIDGE_NAME;
+      const adopted = (b?.status?.nodes ?? []).filter(n => n.phase === 'Adopted');
+      const takenOver = adopted.filter(n => n.reason === NODE_REASONS.waitsForTakeOver);
+      const stays = adopted.filter(n => n.reason !== NODE_REASONS.waitsForTakeOver);
+      const names = (nodes: { name: string }[]) => nodes.map(n => n.name).join(', ');
       setOpen({
         kind: 'delete',
         request: {
           resource: 'networkbridges',
           name,
           what: 'bridge',
+          check: () => readBridgeUse(name),
+          operatorHolds: data.holdsBridgeInUse,
+          typed: main,
           blocked: on.length
             ? `Bridge ${name} carries ${on.length === 1 ? 'the network' : 'the networks'} ${on.join(
                 ', '
-              )}. Delete ${on.length === 1 ? 'it' : 'them'} first.`
+              )}. Delete ${
+                on.length === 1 ? 'it' : 'them'
+              } first, after the VMs and pods that are attached.`
             : undefined,
           consequences: [
             `k4all-operator removes the bridge from ${
               b ? whereText(b.spec?.nodeSelector, data.nodeInfos) : 'every node'
             }, one node at a time, and gives its NICs back: they become free again.`,
             "Where the bridge carries the node's main address, the address goes back onto the NIC.",
+            ...(main
+              ? [
+                  'Each node loses its main address for a moment, up to about a second, when its turn comes.',
+                  "VMs and pods can then no longer attach to the nodes' own network. The bridge does not come back by itself: add it again here.",
+                ]
+              : []),
+            ...(takenOver.length
+              ? [
+                  `On ${names(takenOver)} the bridge is the one of k4all's installation, and ` +
+                    'k4all-operator has not taken it over yet. It does that first, then removes it.',
+                ]
+              : []),
+            ...(stays.length
+              ? [
+                  `On ${names(stays)} the bridge was there before k4all managed it (Adopted). ` +
+                    'k4all-operator removes only what it made or took over: there the bridge stays.',
+                ]
+              : []),
           ],
           risk,
           vip: risk && vipNotices(risk, data.cc?.spec?.cluster?.ha, data.nodeKinds),
@@ -170,7 +202,8 @@ export function NetworkPageView(props: {
           what: 'network',
           consequences: [
             'k4all-operator removes the interface of the network from every node and deletes its attachment definitions.',
-            'VMs and pods that are attached keep their interface until they restart; after that they do not start until the attachment is taken out of them.',
+            'Delete the VMs and pods that are attached first, or take them off the network. An operator that holds the delete waits for the running ones, and the delete cannot be taken back.',
+            'Any other operator deletes the network under them: they keep their interface until they restart, and do not start again until the attachment is taken out of them.',
           ],
           risk: n ? networkRisk(n, null, data.inventory) : undefined,
         },
@@ -209,6 +242,7 @@ export function NetworkPageView(props: {
         />
       )}
       {data.support.manage && <CiliumNotice data={data} />}
+      <HeldDeletes bridges={data.bridges} networks={data.networks} />
       <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 3 }}>
         <Tabs
           value={tab}
@@ -314,6 +348,7 @@ export function NetworkPageView(props: {
           data={data}
           bridge={open.name ? bridge(open.name) : undefined}
           nic={open.nic}
+          main={open.main}
           onClose={() => setOpen(null)}
           onReview={review}
         />
