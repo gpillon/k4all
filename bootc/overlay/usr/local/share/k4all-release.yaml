@@ -934,9 +934,13 @@ spec:
         # hosted cluster reach the node ports of their own API server. The
         # k4all addon 0.6.0: the Network page, for the node network of
         # k4all-operator v0.7.5.
+        # k4all v2.8.0: the k4all addon 0.7.0 (cluster patches on the
+        # Upgrades page, the CNI that runs and its switch where the operator
+        # has it, the bridge on the main interface on the Network page only,
+        # no delete of a bridge in use).
         initContainers:
           - name: k4all-plugin
-            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.6.0
+            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.7.0
             imagePullPolicy: IfNotPresent
             command:
               - sh
