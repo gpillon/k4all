@@ -11,6 +11,6 @@ resources:
   - networkpolicy.yaml
 configMapGenerator:
   - name: k4all-lab-launcher
-    files: [launcher.sh, vm.yaml]
+    files: [launcher.sh, vm.yaml, golden-disk.yaml]
 generatorOptions:
   disableNameSuffixHash: true       # arc-runners.yaml names it

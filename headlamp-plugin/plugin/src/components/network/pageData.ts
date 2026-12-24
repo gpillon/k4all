@@ -6,6 +6,7 @@
 
 import type { NetworkPermissions } from '../../api/networkApi';
 import { capabilities, operatorVersion } from '../../model/capabilities';
+import { secondaryNetworksOn } from '../../model/cni';
 import { buildInventory, NetworkSupport, networkSupport, NodeInventory } from '../../model/network';
 import { CiliumInfo, ciliumOf } from '../../model/networkCilium';
 import { isTestDone } from '../../model/networkTests';
@@ -49,7 +50,7 @@ export interface NetworkPageData {
   support: NetworkSupport;
   /** The lists have not answered yet. */
   loading: boolean;
-  /** features.ovsCni is on: NetworkAttachmentDefinitions can be made. */
+  /** Secondary networks are on: NetworkAttachmentDefinitions can be made. */
   attachmentsAvailable: boolean;
   /** Bridges and networks can be changed: the kinds are served and the user may. */
   canEdit: boolean;
@@ -153,7 +154,7 @@ export function buildPageData(input: NetworkPageInput): NetworkPageData {
     fromNmstate: inventory.some(i => i.source === 'nmstate'),
     support,
     loading: input.served.bridges === null || input.served.networks === null,
-    attachmentsAvailable: input.cc?.spec?.features?.ovsCni?.enabled === true,
+    attachmentsAvailable: secondaryNetworksOn(input.cc),
     canEdit: support.manage && input.perms.edit,
     canTest: support.tests && input.perms.test,
     canFirewall: support.firewall && input.perms.firewall,

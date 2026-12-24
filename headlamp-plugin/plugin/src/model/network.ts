@@ -1105,6 +1105,23 @@ export function canAddMainBridge(rows: BridgeRow[]): boolean {
   );
 }
 
+/**
+ * The main bridge as the installation made it: with no NetworkBridge, or with
+ * one that found the bridge there on a node (Adopted). k4all-operator changes
+ * nothing on it there.
+ */
+export function isInstalledMainBridge(name: string, bridge?: NetworkBridgeObject): boolean {
+  if (name !== MAIN_BRIDGE_NAME) {
+    return false;
+  }
+  return (
+    !bridge ||
+    !!bridge.status?.nodes?.some(
+      n => n.phase === 'Adopted' && n.reason !== NODE_REASONS.waitsForTakeOver
+    )
+  );
+}
+
 // ----------------------------------------------------------- network rows
 
 export interface NetworkRow {

@@ -64,6 +64,8 @@ spec:
               bootOrder: 1
             - name: jit
               disk: {bus: virtio}
+            # The golden disks. launcher.sh leaves this out when the lab has none.
+            - {name: golden, serial: golden, disk: {bus: virtio}}   # golden
           interfaces:
             - name: default
               masquerade: {}
@@ -84,6 +86,7 @@ spec:
         - name: root
           persistentVolumeClaim:
             claimName: "@VM@"
+        - {name: golden, persistentVolumeClaim: {claimName: "@VM@-golden"}}  # golden
         - name: jit
           secret:
             secretName: "@POD_NAME@"        # ARC's, for this job only

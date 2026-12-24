@@ -8,7 +8,7 @@
 # k4all-<kind>-<version>-x86_64.iso.zst, or its parts .zst.part-aa, -ab...
 # when it is above 2000 MiB. The ISO is decompressed into OUT_DIR, the parts
 # are deleted, and the ISO's path is the last line of the output.
-# release needs gh (GH_TOKEN) and GITHUB_REPOSITORY (default gpillon/k4all).
+# release uses gh with a GH_TOKEN, and curl without one, and GITHUB_REPOSITORY (default gpillon/k4all).
 set -euo pipefail
 MODE=${1:?release or dir}
 SRC=${2:?}
@@ -22,8 +22,17 @@ case "$MODE" in
         DL="$OUT/download"
         mkdir -p "$DL"
         echo "downloading the $KIND ISO of $SRC from $REPO" >&2
-        gh release download "$SRC" --repo "$REPO" --dir "$DL" --clobber \
-            --pattern "k4all-${KIND}-${SRC}-x86_64.iso.zst*" >&2
+        if [ -n "${GH_TOKEN:-}" ]; then
+            gh release download "$SRC" --repo "$REPO" --dir "$DL" --clobber \
+                --pattern "k4all-${KIND}-${SRC}-x86_64.iso.zst*" >&2
+        else
+            curl -fsSL --retry 5 "https://api.github.com/repos/$REPO/releases/tags/$SRC" \
+                | jq -r --arg name "k4all-${KIND}-${SRC}-x86_64.iso.zst" \
+                    '.assets[] | select(.name | startswith($name)) | .browser_download_url' \
+                | while read -r url; do
+                    curl -fsSL --retry 5 -o "$DL/${url##*/}" "$url"
+                done
+        fi
         SRC_DIR="$DL"
         ;;
     dir)

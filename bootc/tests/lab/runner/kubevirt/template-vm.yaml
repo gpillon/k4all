@@ -51,6 +51,9 @@ spec:
               bootOrder: 1
             - name: cloudinit
               disk: {bus: virtio}
+            # The next two, and their volumes, for build-golden.sh only.
+            - {name: golden, serial: golden, disk: {bus: virtio}}   # golden
+            - {name: old, serial: golden-old, disk: {bus: virtio}}  # golden-old
           interfaces:
             - name: default
               masquerade: {}
@@ -66,6 +69,8 @@ spec:
         - name: root
           dataVolume:
             name: "@VM@"
+        - {name: golden, persistentVolumeClaim: {claimName: "@VM@-golden"}}  # golden
+        - {name: old, persistentVolumeClaim: {claimName: "@VM@-old"}}        # golden-old
         - name: cloudinit
           cloudInitNoCloud:
             secretRef:
