@@ -40,12 +40,13 @@ ceph-hop: Ceph from T until now, in samples.jsonl: what a reboot of one node doe
 to it (EXPECTED, PASSING) and nothing else, and no time that nobody saw. That it was
 slow (SLOW) is a WARN. Mons without a quorum pass as an election, for as long as
 PASSING, and are told in the line. A quorum of too few mons is red at once. What passes has a limit
-for all of the hop too, or of the N hops of a path.
+for all of the hop too, or of the N hops of a path. CephFS that stays degraded is a WARN
+after DEGRADED_WARN seconds at a time, and red after DEGRADED_LIMIT.
 After the sync of a cluster patch no node was away. guest --sync wants the same guest,
 which need not have moved; a silence before its last lines, and any migration that is not
 KubeVirt's own update, are WARNs. kubevirt --sync warns too. ceph-rollout: Rook has
 restarted every daemon with the versions of the ReleaseManifest; exit 10 and a WARN until
-then. ceph-sync: ceph-hop's limits, and RESTART_LIMIT, for the time of the sync, all
+then. ceph-sync: ceph-hop's limits but for FS_DEGRADED, and RESTART_LIMIT, for the time of the sync, all
 of them untested: a WARN, never red.
 memory: the free memory of the machine that runs the nodes, from T until now.
 
@@ -95,8 +96,8 @@ PASSING = {"PG_AVAILABILITY", "MDS_ALL_DOWN", "FS_WITH_FAILED_MDS", "MDS_ESTIMAT
 PASSING_LIMIT = 60      # seconds
 # In a hop each node goes once and comes back once. So all the passing states of a hop
 # together may take the limit once for each node; what comes and goes for longer is no
-# reboot. The states of EXPECTED have no limit: they last as long as the node is away,
-# and the check "ceph" wants them gone at the end.
+# reboot. The states of EXPECTED have no limit, but for FS_DEGRADED: they last as long
+# as the node is away, and the check "ceph" wants them gone at the end.
 # The same for the time without a quorum: the mons elect a leader when one goes, about
 # 5 s, and when one is back. How often has no limit: the good hop to v2.8.0 (run
 # 51590146096) had 11 elections, 54 s in all and 10 s the longest, because Rook
@@ -106,6 +107,12 @@ PASSING_LIMIT = 60      # seconds
 # the cases and over 180 s in 0.04 %. A quorum that is there in one look of four for five
 # minutes, 216 s, is still red.
 NO_QUORUM_LIMIT = 60    # seconds, for each node and hop: 180 for one hop of 3 nodes
+# CephFS is degraded until another MDS has taken over, which does not wait for the node
+# to come back. Good hops of three nodes had 45 s at most at a time, and 65 s in all. So
+# each time counts by itself: neither more nodes nor a path of more hops give one more
+# time, and the sum has no limit. What counts is the time from the first look that saw it
+# to the last one: it was surely that long, and up to two looks (26 to 52 s) longer.
+DEGRADED_WARN, DEGRADED_LIMIT = 60, 180     # seconds
 # Says how fast the nodes' machine is, or that a node's clock was off after its boot,
 # and not that something was lost: a WARN here. One that stays keeps Ceph from
 # HEALTH_OK, and the check "ceph" is red.
@@ -550,6 +557,14 @@ def spells(looks, until):
     return found
 
 
+def degraded_spells(samples, until):
+    """[(seconds at least, at most, first look)] of each time CephFS was degraded."""
+    looks = [(when(row["at"]), "FS_DEGRADED" in row["ceph"]["checks"] if row.get("ceph") else None) for row in samples]
+    # The last look of a spell may be one without an answer, which proves nothing.
+    return [(seconds(first, max(at for at, bad in looks if bad and first <= at <= last)), most, first)
+            for first, last, _, most in spells(looks, until)]
+
+
 def no_quorum(row):
     """True, False, or None when no mon answered."""
     if row.get("ceph"):
@@ -618,8 +633,8 @@ def quorum_views(ceph):
                      for who, count, names in views)
 
 
-def judge_ceph_hop(samples, nodes, since, until, hops=1):
-    """(exit code, level, text)"""
+def judge_ceph_hop(samples, nodes, since, until, hops=1, sync=False):
+    """(exit code, level, text). SYNC: for ceph-sync, which has no limit for FS_DEGRADED."""
     samples = [row for row in samples if since <= when(row.get("at")) <= until]
     rows = [(when(row["at"]), row["ceph"]) for row in samples if row.get("ceph")]
     if not rows:
@@ -641,6 +656,16 @@ def judge_ceph_hop(samples, nodes, since, until, hops=1):
         told.append("%d times without a quorum, %d s in all" % (len(lost), total))
     told += ["at %s the quorum was, by %s" % (clock(at), quorum_views(ceph))
              for at, ceph in rows if quorum_views(ceph)]
+    degraded = degraded_spells(samples, until)
+    if degraded:
+        least, most, first = max(degraded)
+        told.append("FS_DEGRADED %s for %d to %d s from %s" % (
+            "once," if len(degraded) == 1 else "%d times, the longest" % len(degraded), least, most, clock(first)))
+    for least, _, first in [] if sync else degraded:
+        if least > DEGRADED_LIMIT:
+            problems.setdefault("FS_DEGRADED for more than %d s" % DEGRADED_LIMIT, " from " + clock(first))
+        elif least > DEGRADED_WARN:
+            slow.setdefault("FS_DEGRADED for more than %d s" % DEGRADED_WARN, " from " + clock(first))
     words, replaced = mon_words(samples, nodes)
     told = ([replaced] if replaced else []) + told + [words]
     looks = [(when(row["at"]), ceph_faults(row["ceph"], nodes)[1] if row.get("ceph") else None) for row in samples]
@@ -679,7 +704,7 @@ def cmd_ceph_hop(args):
 
 def judge_ceph_sync(samples, nodes, since, until, changed):
     """(0, PASS or WARN, text). CHANGED: the cluster patch changes Rook or Ceph."""
-    _, level, text = judge_ceph_hop(samples, nodes, since, until)
+    _, level, text = judge_ceph_hop(samples, nodes, since, until, sync=True)
     level, notes = "WARN" if level == "FAIL" else level, []
     rows = [(when(row["at"]), row["ceph"]) for row in samples if row.get("ceph") and since <= when(row["at"]) <= until]
     for name in ("MON_DOWN", "OSD_DOWN"):

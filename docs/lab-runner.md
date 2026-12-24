@@ -524,7 +524,12 @@ hardest to upgrade:
   100 seconds. In a simulation at the pace of real runs the samples of such a hop say
   more than 120 seconds in 19 % of the cases, and more than 180 in 0.04 %. Rook
   replaces a mon when a node is away for more than about 10 minutes; it is a WARN, and
-  the line names both mons and how long each was away. A look is 12 to 15 seconds
+  the line names both mons and how long each was away. CephFS may be degraded
+  (`FS_DEGRADED`) while another MDS takes over: a WARN after more than 60 seconds at a
+  time, red after more than 180. Good hops had 45 seconds at most. Each time counts by
+  itself, whatever the number of nodes or hops. It counts from the first look that saw it
+  to the last one, so it may have been up to two looks longer; the line has both numbers,
+  as in "for 28 to 54 s". A look is 12 to 15 seconds
   after the last one, so a shorter state may not be seen: a green `ceph-hop` does not
   say that there was none. Each mon is asked for its own state too, so one that is
   outside the quorum is not taken for a lost quorum. Slow operations or a clock skew
@@ -655,7 +660,7 @@ this yet, so only what is surely wrong is red:
 | `guest` | another guest or another boot than before the sync, shut down, a round of its disk that failed, or silent at the end | silent for more than 45 s in between; a migration that failed or is not KubeVirt's own update |
 | `ceph-rollout` | never | a daemon without the Rook and Ceph versions of the cluster patch after 30 minutes. `component` is then red for its image |
 | `kubevirt` | never | KubeVirt or CDI has not finished its own update after 20 minutes |
-| `ceph-sync` | never | what `ceph-hop` would make red; a mon or an OSD away for more than 300 s at a time; any warning of Ceph when the cluster patch does not change Rook or Ceph |
+| `ceph-sync` | never | what `ceph-hop` would make red, but for `FS_DEGRADED`; a mon or an OSD away for more than 300 s at a time; any warning of Ceph when the cluster patch does not change Rook or Ceph |
 
 The limits of `ceph-sync` are proposals: the first good runs must show what is normal,
 and then they can turn red.

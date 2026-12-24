@@ -301,6 +301,38 @@ def test_only_what_one_reboot_does_to_ceph_is_accepted_during_the_hop(looks, wan
     assert want in text
 
 
+NO_MDS = look("HEALTH_WARN", FS_DEGRADED="1 filesystem is degraded")
+
+
+@pytest.mark.parametrize("looks,level,want", [
+    ([look()] * 3, "PASS", None),
+    ([look()] + [NO_MDS] + [look()], "PASS", "FS_DEGRADED once, for 0 to 20 s from "),
+    ([look()] + [NO_MDS] * 7 + [look()], "PASS", "FS_DEGRADED once, for 60 to 80 s from "),
+    ([look()] + [NO_MDS] * 8 + [look()], "WARN", "FS_DEGRADED for more than 60 s from "),
+    ([look()] + [NO_MDS] * 19 + [look()], "WARN", "FS_DEGRADED once, for 180 to 200 s from "),
+    ([look()] + [NO_MDS] * 20 + [look()], "FAIL", "FS_DEGRADED for more than 180 s from "),
+    # it is not over at the end
+    ([look()] + [NO_MDS] * 20, "FAIL", "FS_DEGRADED once, for 190 to 200 s from "),
+    # each node may have its own: the sum has no limit, and the longest is told
+    ([look()] + ([NO_MDS] * 7 + [look()]) * 6, "PASS", "FS_DEGRADED 6 times, the longest for 60 to 80 s from "),
+    ([look()] + [NO_MDS, look()] + [NO_MDS] * 9 + [look()], "WARN", "FS_DEGRADED 2 times, the longest for 80 to 100 s from "),
+    # a look without an answer ends no spell, and is no proof that it went on
+    ([look()] + [NO_MDS] * 6 + [None] * 4 + [look()], "PASS", "FS_DEGRADED once, for 50 to 110 s from "),
+    ([look()] + [NO_MDS] * 4 + [None] * 2 + [NO_MDS] * 2 + [look()], "WARN", "FS_DEGRADED once, for 70 to 90 s from "),
+])
+def test_a_cephfs_that_stays_degraded_is_a_warning_and_then_red(looks, level, want):
+    since = NOW - datetime.timedelta(seconds=10 * (len(looks) - 1))
+    for hops in (1, 2):     # each spell by itself: a longer path gives it no more time
+        code, got, text = WORKLOADS.judge_ceph_hop(samples(looks), 3, since, NOW, hops)
+        assert (code, got) == (NEVER if level == "FAIL" else 0, level), text
+        assert want in text if want else "FS_DEGRADED" not in text, text
+
+
+def test_the_longest_time_that_cephfs_was_degraded_in_a_real_hop_passes():
+    _, _, text = WORKLOADS.judge_ceph_hop(*real_samples("13:58:00", "14:12:00", 51590146096))
+    assert "FS_DEGRADED once, for 12 to 62 s from 13:59:03" in text and "FS_DEGRADED for more" not in text
+
+
 @pytest.mark.parametrize("name", ["SLOW_OPS", "MON_CLOCK_SKEW", "OSD_SLOW_PING_TIME_BACK"])
 def test_a_ceph_that_is_slow_during_the_hop_is_told_and_is_no_verdict(name):
     looks = [look(), look("HEALTH_WARN", MON_DOWN="x", **{name: "why"})] + [look()] * 2
