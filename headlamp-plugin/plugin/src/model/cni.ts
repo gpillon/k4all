@@ -16,6 +16,7 @@ import {
   CONDITION_MAIN_BRIDGE,
   CONDITION_SECONDARY_NETWORKS,
   Finding,
+  OVS_BRIDGE_INSTALLED_ANNOTATION,
   REASON_REFUSED,
 } from './types';
 
@@ -110,6 +111,15 @@ export function mainBridgeRefusal(
     message: c.message || 'features.ovsBridge.enabled only says what the install started with.',
     putBack: cc?.spec?.features?.ovsBridge?.enabled !== true,
   };
+}
+
+/**
+ * The installation made the main bridge: the operator's note, or, with an
+ * operator that writes none, the field.
+ */
+export function installedWithMainBridge(cc: ClusterConfigObject | null | undefined): boolean {
+  const note = cc?.metadata.annotations?.[OVS_BRIDGE_INSTALLED_ANNOTATION];
+  return note ? note === 'true' : cc?.spec?.features?.ovsBridge?.enabled === true;
 }
 
 /**

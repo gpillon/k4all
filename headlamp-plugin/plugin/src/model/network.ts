@@ -924,6 +924,8 @@ export interface BridgeRow {
   name: string;
   /** A NetworkBridge describes it; false for a bridge found on the nodes only. */
   managed: boolean;
+  /** The bridge on the nodes' main interface that the installation makes (MAIN_BRIDGE_NAME). */
+  main: boolean;
   /** Deleted, and not gone from the nodes yet. */
   deleting: boolean;
   object?: NetworkBridgeObject;
@@ -1031,6 +1033,7 @@ export function bridgeRows(
       return {
         name,
         managed: true,
+        main: name === MAIN_BRIDGE_NAME,
         deleting: !!b.metadata.deletionTimestamp,
         object: b,
         description: b.spec?.description,
@@ -1059,6 +1062,7 @@ export function bridgeRows(
         row = {
           name: i.name,
           managed: false,
+          main: i.name === MAIN_BRIDGE_NAME,
           deleting: false,
           uplinks: [],
           mtu: i.mtu,
@@ -1085,6 +1089,20 @@ export function bridgeRows(
     }
   }
   return [...rows, ...[...found.values()].sort((a, b) => a.name.localeCompare(b.name))];
+}
+
+/**
+ * "Add the bridge on the main interface" is offered: no bridge is on the
+ * main interface of a node, or asks for it, and the name is free.
+ */
+export function canAddMainBridge(rows: BridgeRow[]): boolean {
+  return !rows.some(
+    r =>
+      r.main ||
+      r.carriesNodeAddress.length > 0 ||
+      r.object?.spec?.uplink?.defaultRoute ||
+      r.object?.spec?.nodes?.some(n => n.uplink?.defaultRoute)
+  );
 }
 
 /**

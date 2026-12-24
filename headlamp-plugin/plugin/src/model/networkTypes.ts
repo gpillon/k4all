@@ -42,8 +42,9 @@ export const NETWORK_MANAGED_LABEL = 'network.k4all.magesgate.com/managed';
 /**
  * The main bridge: the one on the nodes' main interface. The name is fixed,
  * the scripts of the nodes know it. The installation makes it with no
- * NetworkBridge; one made by hand with this name is Adopted, and k4all
- * leaves the bridge as it is.
+ * NetworkBridge; one made by hand for it is Adopted, and k4all leaves the
+ * bridge as it is. On a cluster installed without it, the NetworkBridge of
+ * this name makes it, and it is a bridge as any other.
  */
 export const MAIN_BRIDGE_NAME = 'ovs-bridge';
 

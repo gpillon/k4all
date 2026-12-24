@@ -129,11 +129,11 @@ work as in 0.6.0, but for the delete of a bridge (below).
   and puts the setting back. No text promises a change node by node any more.
   Where the operator can switch the CNI (`status.cniSwitch`), the report, the
   approval and the progress of the switch.
-- **The bridge on the main interface** (`ovs-bridge`) is chosen at
-  installation and cannot be changed or removed in this version. The switch in
-  Settings, which promised a change, is gone. A change of the field made in
-  another way is refused, and Settings sets it back. The Network page shows
-  the bridge, read only.
+- **The bridge on the main interface** (`ovs-bridge`): the switch in Settings,
+  which promised a change, is gone. The bridge that the installation made
+  cannot be changed or removed in this version: the Network page shows it as
+  Adopted, read only. On a cluster installed without it, the Network page can
+  add it, and then edit and delete it.
 - **OVS secondary networks** cannot be turned off once Multus is installed: the
   operator refuses it on a running cluster (condition `SecondaryNetworks`). The
   card shows the reason and turns the switch back on. With an operator before

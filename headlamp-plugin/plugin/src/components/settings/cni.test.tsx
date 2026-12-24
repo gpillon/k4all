@@ -182,13 +182,43 @@ describe('the main bridge in Settings', () => {
     return cc;
   };
 
-  it('is one line that links to the Network page, and does not say it can be changed there', () => {
-    render(<FeaturesSection {...props(withFlag(true))} />);
-    expect(screen.getByText(/It cannot be added,\s+changed or removed here/)).toBeTruthy();
+  /** A NetworkBridge ovs-bridge whose nodes are in this phase. */
+  const bridges = (phase: string) => [
+    { metadata: { name: 'ovs-bridge' }, status: { nodes: [{ name: 'cp-1', phase }] } },
+  ];
+
+  it('is a link to the Network page where k4all made it', () => {
+    render(<FeaturesSection {...props(withFlag(true))} bridges={bridges('Ready')} />);
     expect(screen.queryByRole('checkbox', { name: /bridge/i })).toBeNull();
+    expect(screen.getByText(/with every other bridge/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Network page' }));
     expect(Router.createRouteURL).toHaveBeenCalledWith('k4all-network');
     expect(history.push).toHaveBeenCalledWith('/route/k4all-network');
+  });
+
+  it('is only shown on the Network page where a NetworkBridge found it (Adopted)', () => {
+    render(<FeaturesSection {...props(withFlag(true))} bridges={bridges('Adopted')} />);
+    expect(screen.getByText(/is shown on the[^]*cannot be changed or removed/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Network page' })).toBeTruthy();
+    expect(screen.queryByText(/with every other bridge/)).toBeNull();
+  });
+
+  it('of the installation has no link, by the note of the operator before the field', () => {
+    const noted = (on: boolean, note: string) => {
+      const cc = withFlag(on);
+      cc.metadata.annotations = { 'k4all.magesgate.com/ovs-bridge-installed': note };
+      return cc;
+    };
+    for (const cc of [withFlag(true), noted(false, 'true')]) {
+      const view = render(<FeaturesSection {...props(cc)} />);
+      expect(screen.getByText(/installation made .* cannot be changed or removed/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Network page' })).toBeNull();
+      view.unmount();
+    }
+    // installed without it: nothing to say of it
+    render(<FeaturesSection {...props(noted(true, 'false'))} />);
+    expect(screen.queryByText(/installation made/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Network page' })).toBeTruthy();
   });
 
   it('shows the refusal of a changed flag and sets it back', () => {

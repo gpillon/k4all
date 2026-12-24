@@ -166,6 +166,8 @@ export function buildPageData(input: NetworkPageInput): NetworkPageData {
 /** What the tabs can ask the page to open. */
 export interface NetworkActions {
   newBridge: (nic?: string) => void;
+  /** The bridge on the main interface, by its fixed name. */
+  addMainBridge: () => void;
   editBridge: (name: string) => void;
   deleteBridge: (name: string) => void;
   newNetwork: (bridge?: string) => void;

@@ -393,8 +393,8 @@ export const FIELDS = {
     mode: 'install',
     help: "Whether the installation puts the node's main interface on the Open vSwitch bridge ovs-bridge.",
     why:
-      'It only says what the install starts with. The main bridge of a running cluster cannot be ' +
-      'changed or removed in this version.',
+      'It only says what the install starts with. The bridge that the installation made ' +
+      'cannot be changed or removed in this version.',
   },
   cniType: {
     path: ['networking', 'cni', 'type'],

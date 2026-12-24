@@ -28,6 +28,7 @@ import React from 'react';
 import { heldMessage } from '../../model/bridgeUse';
 import {
   bridgeRows,
+  canAddMainBridge,
   INTERFACE_TYPE_LABEL,
   isFreeNic,
   isInstalledMainBridge,
@@ -259,6 +260,16 @@ export function BridgesTab(props: { data: NetworkPageData; actions: NetworkActio
       <TabIntro
         action={
           <Stack direction="row" spacing={1}>
+            {data.inventory.length > 0 && canAddMainBridge(rows) && (
+              <Button
+                variant="outlined"
+                startIcon={<Icon icon="mdi:bridge" />}
+                disabled={!data.canEdit}
+                onClick={actions.addMainBridge}
+              >
+                Add the bridge on the main interface
+              </Button>
+            )}
             <Button
               variant="contained"
               startIcon={<Icon icon="mdi:plus" />}
@@ -303,6 +314,8 @@ export function BridgesTab(props: { data: NetworkPageData; actions: NetworkActio
                       <Typography variant="caption" color="text.secondary">
                         {isInstalledMainBridge(r.name, r.object)
                           ? 'Main bridge, made by the installation: it cannot be changed or removed in this version'
+                          : r.main
+                          ? "Main bridge, on the nodes' main interface"
                           : r.managed
                           ? r.description
                           : 'Found on the nodes; no NetworkBridge describes it'}

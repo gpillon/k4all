@@ -379,6 +379,8 @@ export const CONDITION_POD_NETWORK_OVERLAP = 'PodNetworkOverlap';
  */
 export const CONDITION_CNI_SWITCH = 'CNISwitch';
 export const CONDITION_MAIN_BRIDGE = 'MainBridge';
+/** On the ClusterConfig, from operator v0.8.0: features.ovsBridge.enabled as it was installed. */
+export const OVS_BRIDGE_INSTALLED_ANNOTATION = 'k4all.magesgate.com/ovs-bridge-installed';
 export const CONDITION_SECONDARY_NETWORKS = 'SecondaryNetworks';
 export const REASON_REFUSED = 'Refused';
 export const CONDITION_KUBEVIRT_SETTINGS = 'KubeVirtSettings';

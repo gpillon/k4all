@@ -87,7 +87,7 @@ Non-goals (and why):
 - **Install-time settings** (pod/service networks, API endpoint, HA,
   firewalld, proxy): shown read-only, see 4. The CNI is one of them, except
   on an operator that has the switch (4.1). The bridge on the main interface
-  cannot be changed on a running cluster; the Network page shows it.
+  is on the Network page, read only when the installation made it.
 - **What a console owns**: Ceph day-2 (OSDs, pools, mon/mgr counts) is
   Cairn's, gates k4all does not list and the other KubeVirt settings are
   Hangar's. The pages show them and link there.
@@ -290,8 +290,10 @@ Every row carries an apply badge: **Live** (the operator applies it),
   installed operator, and "Removal refused" with the operator's reason for
   each component whose status message starts with `uninstall refused: `,
   and "Waiting" for `waiting: `. Below the cards, one line
-  says that the bridge on the main interface is the installation's, with a
-  link to the Network page. When
+  about the bridge on the main interface, by its NetworkBridge: a link to
+  the Network page where k4all made it; "shown there, cannot be changed" where
+  it is Adopted; no link where there is none and the installation made the
+  bridge. When
   someone changed `features.ovsBridge.enabled`, the condition `MainBridge`
   (False, `Refused`) shows its message there, with a button that sets the
   field back in the draft. The card of OVS secondary networks does the same
@@ -905,11 +907,14 @@ recommended path never involves it: a bridge on free NICs.
   node), or not touched. Bridges no NetworkBridge describes are listed as
   **Adopted**, read only; networks can go on them.
 
-  **The main bridge**, `ovs-bridge` on the nodes' main interface, is made by
-  the installation, and k4all-operator does not change or remove it: Adopted,
-  with no Edit (`isInstalledMainBridge`). A NetworkBridge made by hand with
-  that name finds the bridge there and is Adopted too; its Delete says that
-  the bridge stays. The page offers no way to add the main bridge.
+  **The main bridge** is `ovs-bridge`, on the nodes' main interface. The one
+  that the installation made is Adopted, with no Edit
+  (`isInstalledMainBridge`): k4all-operator does not change or remove it. A
+  NetworkBridge made by hand for it is Adopted too, and its Delete says that
+  the bridge stays. On a cluster installed without it, **Add the bridge on
+  the main interface** opens the dialog with the name and the uplink fixed,
+  and the bridge is then one as any other. It is offered when no bridge has,
+  or asks for, the main interface of a node.
 
   **Delete** first reads what uses the bridge (`readBridgeUse`,
   `src/model/bridgeUse.ts`), by the operator's own rules: networks on it,

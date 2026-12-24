@@ -64,7 +64,7 @@ export const NETWORK_TABS = [
 export type NetworkTabId = (typeof NETWORK_TABS)[number]['id'];
 
 type Open =
-  | { kind: 'bridge'; name?: string; nic?: string }
+  | { kind: 'bridge'; name?: string; nic?: string; main?: boolean }
   | { kind: 'network'; name?: string; bridge?: string }
   | { kind: 'use'; name: string; created?: boolean }
   | { kind: 'test'; network?: string; bridge?: string; iface?: string }
@@ -134,6 +134,7 @@ export function NetworkPageView(props: {
 
   const actions: NetworkActions = {
     newBridge: nic => setOpen({ kind: 'bridge', nic }),
+    addMainBridge: () => setOpen({ kind: 'bridge', main: true }),
     editBridge: name => setOpen({ kind: 'bridge', name }),
     deleteBridge: name => {
       const b = bridge(name);
@@ -174,7 +175,7 @@ export function NetworkPageView(props: {
             ...(main && !installed
               ? [
                   'Each node loses its main address for a moment, up to about a second, when its turn comes.',
-                  "VMs and pods can then no longer attach to the nodes' own network. The bridge does not come back by itself.",
+                  "VMs and pods can then no longer attach to the nodes' own network. The bridge does not come back by itself: add it again here.",
                 ]
               : []),
             ...(takenOver.length
@@ -353,6 +354,7 @@ export function NetworkPageView(props: {
           data={data}
           bridge={open.name ? bridge(open.name) : undefined}
           nic={open.nic}
+          main={open.main}
           onClose={() => setOpen(null)}
           onReview={review}
         />

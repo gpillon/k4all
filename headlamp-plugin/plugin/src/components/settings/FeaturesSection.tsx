@@ -24,7 +24,12 @@ import React from 'react';
 import { useHistory } from 'react-router-dom';
 import { CapabilityId } from '../../model/capabilities';
 import { featureOffConsequence } from '../../model/changes';
-import { mainBridgeRefusal, Refusal, secondaryNetworksRefusal } from '../../model/cni';
+import {
+  installedWithMainBridge,
+  mainBridgeRefusal,
+  Refusal,
+  secondaryNetworksRefusal,
+} from '../../model/cni';
 import {
   belongsTo,
   componentActivation,
@@ -35,6 +40,8 @@ import {
   groupNotices,
 } from '../../model/components';
 import { FIELDS } from '../../model/fields';
+import { isInstalledMainBridge } from '../../model/network';
+import { MAIN_BRIDGE_NAME, NetworkBridgeObject } from '../../model/networkTypes';
 import { getIn, Path, setIn, setPruned } from '../../model/objects';
 import { emulationMode } from '../../model/settings';
 import { ComponentSpec, ComponentStatus } from '../../model/types';
@@ -364,13 +371,25 @@ export function FeatureCard(props: FeatureCardProps) {
 }
 
 /**
- * The bridge on the main interface is the installation's: here one line, and
- * the link to the nodes' bridges. And, when someone changed features.ovsBridge.enabled, the
- * operator's refusal.
+ * The bridge on the main interface: one line, by what the cluster has. The
+ * Network page changes it only where a NetworkBridge made it; the one of the
+ * installation stays as it is. And, when someone changed
+ * features.ovsBridge.enabled, the operator's refusal.
  */
-function MainBridgeLine(props: SectionProps) {
+function MainBridgeLine(props: SectionProps & { bridges: NetworkBridgeObject[] }) {
   const history = useHistory();
   const refusal = mainBridgeRefusal(props.cc);
+  const bridge = props.bridges.find(b => b.metadata.name === MAIN_BRIDGE_NAME);
+  const page = (
+    <Link
+      component="button"
+      type="button"
+      variant="body2"
+      onClick={() => history?.push(Router.createRouteURL('k4all-network'))}
+    >
+      Network page
+    </Link>
+  );
   return (
     <Stack spacing={1}>
       {refusal && (
@@ -383,17 +402,20 @@ function MainBridgeLine(props: SectionProps) {
         />
       )}
       <Typography variant="body2" color="text.secondary">
-        The bridge on the nodes&apos; main interface is chosen at installation. It cannot be added,
-        changed or removed here. The bridges of the nodes are on the{' '}
-        <Link
-          component="button"
-          type="button"
-          variant="body2"
-          onClick={() => history?.push(Router.createRouteURL('k4all-network'))}
-        >
-          Network page
-        </Link>
-        .
+        {!bridge && installedWithMainBridge(props.cc) ? (
+          "The bridge that the installation made on the nodes' main interface cannot be changed or removed in this version."
+        ) : !bridge ? (
+          <>The bridges of the nodes are on the {page}.</>
+        ) : isInstalledMainBridge(MAIN_BRIDGE_NAME, bridge) ? (
+          <>
+            The bridge on the nodes&apos; main interface is shown on the {page}; it cannot be
+            changed or removed in this version.
+          </>
+        ) : (
+          <>
+            The bridge on the nodes&apos; main interface is on the {page}, with every other bridge.
+          </>
+        )}
       </Typography>
     </Stack>
   );
@@ -403,6 +425,8 @@ export function FeaturesSection(
   props: SectionProps & {
     components: Record<string, ComponentSpec>;
     statuses?: Record<string, ComponentStatus>;
+    /** The NetworkBridges; none where the operator does not serve them. */
+    bridges?: NetworkBridgeObject[];
   }
 ) {
   return (
@@ -426,7 +450,7 @@ export function FeaturesSection(
         <FeatureCard {...props} def={GALLERIA_FEATURE} />
       </Grid>
       <Grid item xs={12}>
-        <MainBridgeLine {...props} />
+        <MainBridgeLine {...props} bridges={props.bridges ?? []} />
       </Grid>
     </Grid>
   );
