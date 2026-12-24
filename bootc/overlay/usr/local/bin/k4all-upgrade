@@ -512,6 +512,190 @@ def auto_allowed(path, current, allow):
 
 
 # =========================================================================
+# Cluster patches
+# =========================================================================
+# A cluster patch is a release with no OS image: a version, notes and a
+# ReleaseManifest (ADR-0012, k4all#300). The graph lists them next to
+# `releases`, in `clusterPatches`; the tools up to v2.7.8 never read that
+# list. A node never hops to one: the cluster syncs its manifest.
+#
+# The oldest release a cluster patch may be built on. Every cluster crosses
+# v2.8.0, a minor, and the tools before it do not know a cluster patch.
+CLUSTER_PATCH_FLOOR = "v2.8.0"
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+class ClusterPatch:
+    """One entry of the graph's `clusterPatches`.
+
+    ``image_release`` is the node release whose OS image it keeps. The
+    published graph adds ``manifest``, the URL of its k4all-release.yaml,
+    and ``manifest_sha256``; the graph in an image has neither. Fields this
+    tool does not know are ignored: the release automation may add one
+    without a new minor."""
+
+    FIELDS = ("version", "imageRelease")
+
+    def __init__(self, data):
+        if not isinstance(data, dict):
+            raise ValueError("a cluster patch must be an object, got %r"
+                             % (data,))
+        missing = [f for f in self.FIELDS if data.get(f) in (None, "")]
+        if missing:
+            raise ValueError("cluster patch %s is missing %s"
+                             % (data.get("version", "?"), ", ".join(missing)))
+        for field in self.FIELDS:
+            if not is_version(data[field]):
+                raise ValueError("cluster patch %s: %s %r is not a release "
+                                 "version" % (data.get("version", "?"), field,
+                                              data[field]))
+        self.version = normalize_version(data["version"])
+        self.image_release = normalize_version(data["imageRelease"])
+        self.blocked = bool(data.get("blocked", False))
+        self.manifest = str(data.get("manifest") or "").strip()
+        self.manifest_sha256 = str(data.get("manifestSha256") or "").strip().lower()
+        self.notes = data.get("notes", "")
+        self.key = parse_version(self.version)
+        self.image_release_key = parse_version(self.image_release)
+
+    def to_dict(self):
+        out = {"version": self.version, "imageRelease": self.image_release}
+        if self.manifest:
+            out["manifest"] = self.manifest
+        if self.manifest_sha256:
+            out["manifestSha256"] = self.manifest_sha256
+        out["blocked"] = self.blocked
+        if self.notes:
+            out["notes"] = self.notes
+        return out
+
+    def __repr__(self):
+        return "ClusterPatch(%s)" % self.version
+
+
+def load_cluster_patches(data, releases, warn=None, need_manifest=True):
+    """The cluster patches of a graph document, oldest first.
+
+    An entry this tool cannot use is dropped, and ``warn`` gets one line
+    about it: one bad cluster patch must not stop hops, so this never
+    raises. Broken are: no version, no image release, an image release
+    that ``releases`` does not list or that is not older than the entry, a
+    version that is also in ``releases`` or twice in the list, and, with
+    ``need_manifest`` (a published graph), no manifest or no sha256 of it.
+    A blocked entry may have no manifest: its release job may never have
+    run. That is not a broken entry, and nothing is said about it."""
+    warn = warn or (lambda message: None)
+    entries = data.get("clusterPatches") if isinstance(data, dict) else None
+    if entries is None:
+        return []
+    if not isinstance(entries, list):
+        warn("the upgrade graph's clusterPatches is not a list: no cluster "
+             "patch is read")
+        return []
+    node_releases = {rel.key for rel in releases}
+    patches, seen = [], set()
+    for entry in entries:
+        try:
+            patch = ClusterPatch(entry)
+        except ValueError as exc:
+            warn("%s: dropped" % exc)
+            continue
+        why = None
+        if patch.key in node_releases:
+            why = "it is also in releases"
+        elif patch.key in seen:
+            why = "it appears twice"
+        elif patch.image_release_key not in node_releases:
+            why = "its image release %s is not in releases" % patch.image_release
+        elif patch.image_release_key >= patch.key:
+            why = ("its image release %s is not older than it"
+                   % patch.image_release)
+        elif not patch.blocked and need_manifest:
+            if not patch.manifest:
+                why = "it has no manifest"
+            elif not _SHA256_RE.match(patch.manifest_sha256):
+                why = "it has no manifestSha256 (64 hex digits)"
+        if why:
+            warn("cluster patch %s: %s: dropped" % (patch.version, why))
+            continue
+        seen.add(patch.key)
+        patches.append(patch)
+    return sorted(patches, key=lambda p: p.key)
+
+
+def validate_cluster_patches(releases, patches):
+    """Violations of the rules of a cluster patch (k4all#300, section 1),
+    for build-graph.py: a node drops the entries it cannot use and goes on,
+    the release job refuses the graph.
+
+    Its image release is the newest release before it that is not blocked,
+    in its own X.Y stream, and CLUSTER_PATCH_FLOOR or later. No minFrom
+    names a cluster patch: it is always skippable. When a release is
+    blocked after a cluster patch was built on it, that cluster patch is
+    blocked with it: it keeps its image release, so "the newest release
+    that is not blocked" is not asked of a blocked cluster patch. The floor
+    and the stream are."""
+    errors = []
+    floor = parse_version(CLUSTER_PATCH_FLOOR)
+    by_key = {patch.key: patch for patch in patches}
+    for rel in releases:
+        if rel.min_from_key in by_key:
+            errors.append("%s: minFrom %s is a cluster patch; a cluster patch "
+                          "is always skippable, name a release with an image"
+                          % (rel.version, rel.min_from))
+    by_release = {rel.key: rel for rel in releases}
+    for patch in patches:
+        if patch.image_release_key < floor:
+            errors.append("cluster patch %s: its image release %s is older "
+                          "than %s, the first release whose upgrade tool "
+                          "knows a cluster patch"
+                          % (patch.version, patch.image_release,
+                             CLUSTER_PATCH_FLOOR))
+        if stream_of(patch.version) != stream_of(patch.image_release):
+            errors.append("cluster patch %s: its image release %s is in "
+                          "another stream"
+                          % (patch.version, patch.image_release))
+        if patch.blocked:
+            continue
+        image = by_release.get(patch.image_release_key)
+        if image is not None and image.blocked:
+            # not "its image release must be <an older one>": its manifest
+            # was built and tested on this one
+            errors.append("cluster patch %s: its image release %s is "
+                          "blocked. A cluster patch keeps its image release "
+                          "and is blocked with it: give it blocked: true"
+                          % (patch.version, patch.image_release))
+            continue
+        before = [r for r in releases if not r.blocked and r.key < patch.key]
+        newest = max(before, key=lambda r: r.key) if before else None
+        if newest is None or newest.key != patch.image_release_key:
+            errors.append("cluster patch %s: its image release must be %s, "
+                          "the newest release before it that is not blocked, "
+                          "not %s"
+                          % (patch.version,
+                             newest.version if newest else "one",
+                             patch.image_release))
+    return errors
+
+
+def next_cluster_patch(patches, image_release, cluster_release):
+    """The cluster patch to sync on a cluster whose nodes run
+    ``image_release`` and whose ReleaseManifest is ``cluster_release``'s:
+    the newest one that is not blocked, is built on that image release, and
+    is newer than the cluster's release. None when there is none.
+
+    The ones in between are skipped: each carries the whole manifest. A
+    blocked one is skipped and the next that is not blocked takes over; a
+    cluster that already runs a blocked one stays on it."""
+    image_key = parse_version(image_release)
+    cluster_key = parse_version(cluster_release)
+    usable = [p for p in patches
+              if not p.blocked and p.image_release_key == image_key
+              and p.key > cluster_key]
+    return max(usable, key=lambda p: p.key) if usable else None
+
+
+# =========================================================================
 # Policy
 # =========================================================================
 def merge_config(user):
@@ -5625,20 +5809,52 @@ HOOKS_BEFORE_MINOR = {
 # =========================================================================
 # Graph loading
 # =========================================================================
+class Graph(list):
+    """The releases of an upgrade graph, oldest first: a list, as every
+    reader of the graph takes it. Next to them, what the same document says
+    of cluster patches, so that one fetch answers for both.
+
+    ``published`` is True for the graph fetched from graphUrl, False for
+    the copy in the image, whose cluster patches have no manifest: a node
+    that reads only that copy never syncs one."""
+
+    def __init__(self, releases=(), cluster_patches=(), published=False):
+        super().__init__(releases)
+        self.cluster_patches = list(cluster_patches)
+        self.published = published
+
+
+def _graph_of(host, data, published):
+    """The Graph of the document ``data``. A cluster patch that cannot be
+    used is logged and left out; the releases are read as before."""
+    releases = load_graph(data)
+
+    def warn(message):
+        host.log("WARNING: upgrade graph: %s" % message)
+    try:
+        patches = load_cluster_patches(data, releases, warn=warn,
+                                       need_manifest=published)
+    except Exception as exc:  # pylint: disable=broad-except
+        # never the reason a node reads its image's graph, or plans no hop
+        warn("cannot read clusterPatches (%s): no cluster patch is read" % exc)
+        patches = []
+    return Graph(releases, patches, published)
+
+
 def load_best_graph(host, cfg):
     """The published graph (with digests) when reachable, else the copy
     shipped in the image."""
     try:
         data = json.loads(host.fetch(cfg["graphUrl"]).decode())
-        releases = load_graph(data)
-        if releases:
-            return releases
+        graph = _graph_of(host, data, True)
+        if graph:
+            return graph
     except Exception as exc:  # pylint: disable=broad-except
         host.log("cannot fetch %s (%s); using the graph in the image"
                  % (cfg["graphUrl"], exc))
     if not host.exists(LOCAL_GRAPH_FILE):
         raise UpgradeError("no upgrade graph available")
-    return load_graph(json.loads(host.read(LOCAL_GRAPH_FILE)))
+    return _graph_of(host, json.loads(host.read(LOCAL_GRAPH_FILE)), False)
 
 
 def load_config(host):

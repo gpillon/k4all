@@ -1,0 +1,10 @@
+[Unit]
+Description=K4All - Remove the container images a hop leaves behind
+Documentation=https://github.com/gpillon/k4all/blob/main/docs/upgrades.md#disk-space-and-old-images
+After=crio.service kubelet.service
+# Only on a node that has joined a cluster.
+ConditionPathExists=/etc/kubernetes/kubelet.conf
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/k4all-image-prune

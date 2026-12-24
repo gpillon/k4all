@@ -4,7 +4,7 @@ pins of two trees in, reasons out. Nothing here reads a file."""
 
 import collections
 
-from release_planner.policy import read_places
+from release_planner.policy import read_minors, read_places
 
 # What a change did to the places of some pins. old, new: {(place, version, digest)}.
 Change = collections.namedtuple("Change", "old new")
@@ -55,10 +55,35 @@ def _same_digest(change):
             if before.get((place, digest), version) != version}
 
 
+def _other_minors(entry, pins, new):
+    """Why the places of ``minorPins`` do not have the minor of the entry's
+    version, or None. pins: the places of that version."""
+    versions = _versions(pins)
+    if len(versions) != 1:
+        return None     # _apart says it
+    minor = ".".join(versions.pop().split(".")[:2])
+    wrong = []
+    for pin in entry.minor_pins:
+        places = read_minors(new, pin)
+        wrong += ["%s (%s)" % (place, text) for place, text, found in places if found != minor]
+        if not places:
+            wrong.append("%s (not found)" % pin)
+    if not wrong:
+        return None
+    return "%s wants the minor %s in: %s" % (_listed(pins), minor, ", ".join(sorted(wrong)))
+
+
 def _check_entry(entry, old, new):
     """(red, warnings, whether its version moved, its coupled pins changed)."""
     pins, app = _change(old, new, entry.pins), _change(old, new, entry.app_pins)
+    minors = Change(*(set().union(*(read_minors(tree, pin) for pin in entry.minor_pins))
+                      for tree in (old, new)))
     red, warnings = [], []
+    why = _other_minors(entry, pins.new, new)
+    if why and (pins.old != pins.new or minors.old != minors.new):
+        red.append("%s moved in part: %s" % (entry.name, why))
+    elif why:
+        warnings.append("%s: %s. This change did not touch them" % (entry.name, why))
     for change, names in ((pins, entry.pins), (app, entry.app_pins)):
         why = _apart(change, names, new) if names else None
         if why and change.old != change.new:
@@ -76,8 +101,9 @@ def _check_entry(entry, old, new):
         warnings.append("%s: the chart moved to %s and its image did not: %s. Right only if "
                         "the new chart has the same application version"
                         % (entry.name, _listed(pins.new), _listed(app.new)))
-    coupled = len(pins.new | app.new) > 1
-    return red, warnings, _moved(pins), coupled and (pins.old != pins.new or app.old != app.new)
+    coupled = len(pins.new | app.new | minors.new) > 1
+    return red, warnings, _moved(pins), coupled and any(
+        change.old != change.new for change in (pins, app, minors))
 
 
 def check(policy, old, new):

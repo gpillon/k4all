@@ -127,13 +127,19 @@ request has to remove it.
 
 Some versions are written in more than one place, or belong together: KubeVirt
 and virtctl, a console and its Headlamp plugin image, TopoLVM's chart and its
-image. [`bootc/upgrade/bump-policy.yaml`](bootc/upgrade/bump-policy.yaml) says
+image, the Kubernetes minor with CRI-O and the package repository. [`bootc/upgrade/bump-policy.yaml`](bootc/upgrade/bump-policy.yaml) says
 which. Move them in the same pull request.
 
 The `coupled-pins` check fails when a version moved in one place only, and names
 the places that did not move. It warns, and passes, when the diff cannot tell
 whether the other part had to move, for example Cilium without cilium-cli:
 check that there is nothing newer to take.
+
+A new Kubernetes minor (`KUBERNETES_VERSION` in `bootc/Containerfile`) needs the
+same minor in `CRIO_PACKAGE` and `CRIO_MINOR` there, and in every URL of
+`bootc/overlay/etc/yum.repos.d/kubernetes.repo`. A Kubernetes patch moves alone.
+Both also need their entry in `bootc/upgrade/releases.yaml`: the unit tests
+check that, not `coupled-pins`.
 
 The cluster track's bot moves versions in the release manifest, never the
 comments. So a comment quotes an exact version that its component pins only in

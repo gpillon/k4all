@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 
 import pytest
@@ -13,6 +14,7 @@ from planner import run
 MANIFEST = "bootc/overlay/usr/local/share/k4all-release.yaml"
 CONTAINERFILE = "bootc/Containerfile"
 POLICY = "bootc/upgrade/bump-policy.yaml"
+KUBERNETES_REPO = "bootc/overlay/etc/yum.repos.d/kubernetes.repo"
 
 SIDECAR = "ghcr.io/topolvm/topolvm-with-sidecar"
 EXAMPLE = "ghcr.io/example/example"
@@ -33,10 +35,14 @@ ENTRIES = {
     "cilium-cli": {"source": "github:cilium/cilium-cli", "group": "cilium",
                    "pins": ["cilium-cli.version"]},
     "metallb": {"source": "github:metallb/metallb", "pins": ["metallb.version"]},
+    "kubernetes": {"source": "github:kubernetes/kubernetes", "pins": ["ARG KUBERNETES_VERSION"],
+                   "minorPins": ["ARG CRIO_PACKAGE", "ARG CRIO_MINOR", KUBERNETES_REPO]},
 }
 BASE = {"kubevirt": "v1.9.1", "virtctl": "v1.9.1", "example": "1.0.0", "plugin": "v1.0.0",
         "copy": "v1.0.0", "topolvm": "17.3.1", "sidecar": "0.42.1" + DIGEST,
-        "cilium": "1.20.5", "cilium_cli": "v0.20.3", "metallb": "v0.16.2"}
+        "cilium": "1.20.5", "cilium_cli": "v0.20.3", "metallb": "v0.16.2",
+        "kubernetes": "1.36.8", "crio_package": "cri-o1.36", "crio_minor": "1.36",
+        "baseurl": "v1.36", "gpgkey": "v1.36"}
 
 
 def write_tree(path, pins, policy=None):
@@ -55,7 +61,13 @@ def write_tree(path, pins, policy=None):
     }
     for name, text in {
             MANIFEST: yaml.safe_dump({"spec": {"components": components}}),
-            CONTAINERFILE: "FROM x\nARG EXAMPLE_IMAGE=%s:%s\n" % (EXAMPLE, pins["copy"]),
+            CONTAINERFILE: "FROM x\nARG EXAMPLE_IMAGE=%s:%s\n" % (EXAMPLE, pins["copy"])
+            + "ARG KUBERNETES_VERSION=%(kubernetes)s\nARG CRIO_PACKAGE=%(crio_package)s\n"
+              "ARG CRIO_MINOR=%(crio_minor)s\n" % pins,
+            KUBERNETES_REPO: "[kubernetes]\n# was https://pkgs.k8s.io/core:/stable:/v1.30/rpm/\n"
+            "baseurl=https://pkgs.k8s.io/core:/stable:/%(baseurl)s/rpm/\nenabled=1\n"
+            "gpgkey=https://pkgs.k8s.io/core:/stable:/%(gpgkey)s/rpm/repodata/repomd.xml.key\n"
+            % pins,
             POLICY: yaml.safe_dump({"components": policy or ENTRIES})}.items():
         os.makedirs(os.path.dirname(path / name), exist_ok=True)
         (path / name).write_text(text)
@@ -206,6 +218,122 @@ def test_a_warning_is_an_annotation_in_a_workflow(check):
     assert proc.stderr.startswith("::warning title=Coupled pins::")
 
 
+# --- places that have only the minor of a version ---------------------------------------
+
+CRIO = {"crio_package": "cri-o1.37", "crio_minor": "1.37"}
+STREAM = {"baseurl": "v1.37", "gpgkey": "v1.37"}
+
+
+def test_kubernetes_moved_to_a_new_minor_with_crio_and_the_repository_is_green(check):
+    assert_green(check(dict(CRIO, **STREAM, kubernetes="1.37.0")),
+                 "Coupled pins changed: kubernetes.")
+
+
+def test_a_kubernetes_patch_inside_the_minor_moves_alone(check):
+    # what the policy lets a bot do: CRI-O's patch is not pinned
+    assert_green(check({"kubernetes": "1.36.9"}), "Coupled pins changed: kubernetes.")
+
+
+@pytest.mark.parametrize("moved, left", [
+    (STREAM, ["ARG CRIO_PACKAGE (cri-o1.36)", "ARG CRIO_MINOR (1.36)"]),
+    (CRIO, [KUBERNETES_REPO + " baseurl (v1.36)", KUBERNETES_REPO + " gpgkey (v1.36)"]),
+    (dict(STREAM, crio_package="cri-o1.37"), ["ARG CRIO_MINOR (1.36)"]),
+    (dict(STREAM, crio_minor="1.37"), ["ARG CRIO_PACKAGE (cri-o1.36)"]),
+    (dict(CRIO, baseurl="v1.37"), [KUBERNETES_REPO + " gpgkey (v1.36)"]),
+], ids=["crio", "repository", "crio-minor", "crio-package", "gpgkey"])
+def test_kubernetes_moved_to_a_new_minor_without_a_place_is_red_and_names_it(check, moved, left):
+    proc = check(dict(moved, kubernetes="1.37.0"))
+    assert_red(proc, "kubernetes moved in part: ARG KUBERNETES_VERSION (1.37.0) wants the "
+                     "minor 1.37 in: " + ", ".join(sorted(left)) + "\n")
+
+
+@pytest.mark.parametrize("moved", [CRIO, STREAM], ids=["crio", "repository"])
+def test_what_follows_kubernetes_moved_alone_is_red(check, moved):
+    assert_red(check(moved), "ARG KUBERNETES_VERSION (1.36.8) wants the minor 1.36 in: ")
+
+
+@pytest.mark.parametrize("package", ["cri-o", "cri-o1.36.9", "cri-o11.36"])
+def test_a_place_that_does_not_have_the_minor_is_red(check, package):
+    assert_red(check({"crio_package": package}), "ARG CRIO_PACKAGE (%s)" % package)
+
+
+@pytest.mark.parametrize("baseurl", [
+    "v1.36/rpm/ https://example.org/v1.37", "v1.37/rpm/\n  https://example.org/v1.36"],
+    ids=["one-line", "next-line"])
+def test_every_url_of_a_setting_counts(check, baseurl):
+    # dnf takes a list of URLs, on one line or on more
+    assert_red(check(dict(CRIO, kubernetes="1.37.0", gpgkey="v1.37", baseurl=baseurl)),
+               "wants the minor 1.37 in: %s baseurl (v1.36)\n" % KUBERNETES_REPO)
+
+
+def test_a_comment_inside_a_setting_does_not_count(check):
+    assert_green(check(dict(CRIO, kubernetes="1.37.0", gpgkey="v1.37",
+                            baseurl="v1.37/rpm/\n# https://example.org/v1.36")), "kubernetes")
+
+
+def test_a_minor_is_compared_whole(check):
+    # 1.3 is not 1.36
+    assert_red(check({"kubernetes": "1.3.0"}), "wants the minor 1.3 in: ")
+
+
+def test_a_place_with_the_minor_that_is_gone_is_red(check, tmp_path):
+    check({"kubernetes": "1.36.9"})
+    os.remove(tmp_path / "new" / KUBERNETES_REPO)
+    assert_red(run("coupled-pins", "--old", tmp_path / "old", "--repo", tmp_path / "new"),
+               "%s (not found)" % KUBERNETES_REPO)
+
+
+def test_a_minor_that_was_already_apart_only_warns(check):
+    assert_warns(check(dict(CRIO, metallb="v0.16.3"), old=CRIO),
+                 "ARG CRIO_MINOR (1.37)", "This change did not touch them")
+
+
+def test_the_repair_of_a_minor_is_green(check):
+    assert_green(check(old=CRIO), "kubernetes")
+
+
+@pytest.mark.parametrize("pin", ["CRIO_MINOR", "metallb.version", "bootc/overlay/etc/other.repo"])
+def test_a_minor_pin_that_nothing_reads_is_refused(check, pin):
+    policy = dict(ENTRIES, kubernetes=dict(ENTRIES["kubernetes"], minorPins=[pin]))
+    assert_red(check(policy=policy), "could not check", "minorPins: %s" % pin)
+
+
+# --- the repository's own files ---------------------------------------------------------
+
+@pytest.fixture
+def real(tmp_path):
+    """The check on an edit of the repository's own files: {file: [(old text,
+    new text)]}."""
+    def real(edits):
+        for path in (MANIFEST, CONTAINERFILE, KUBERNETES_REPO, POLICY):
+            (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+            with open(os.path.join(REPO, path), encoding="utf-8") as fh:
+                text = fh.read()
+            for old, new in edits.get(path, []):
+                assert re.search(old, text, re.M), old
+                text = re.sub(old, new, text, flags=re.M)
+            (tmp_path / path).write_text(text)
+        return run("coupled-pins", "--old", REPO, "--repo", tmp_path)
+    return real
+
+
+NEW_KUBERNETES = (r"^ARG KUBERNETES_VERSION=.*", "ARG KUBERNETES_VERSION=9.99.0")
+NEW_CRIO = [(r"^ARG CRIO_PACKAGE=.*", "ARG CRIO_PACKAGE=cri-o9.99"),
+            (r"^ARG CRIO_MINOR=.*", "ARG CRIO_MINOR=9.99")]
+NEW_STREAM = [(r"/v[\d.]+/", "/v9.99/")]
+
+
+def test_the_real_files_of_a_new_kubernetes_minor_move_together(real):
+    assert_green(real({CONTAINERFILE: [NEW_KUBERNETES] + NEW_CRIO, KUBERNETES_REPO: NEW_STREAM}),
+                 "Coupled pins changed: kubernetes.")
+
+
+def test_the_real_files_of_a_new_kubernetes_minor_that_were_left_are_red(real):
+    assert_red(real({CONTAINERFILE: [NEW_KUBERNETES]}),
+               "ARG CRIO_PACKAGE", "ARG CRIO_MINOR", KUBERNETES_REPO + " baseurl",
+               KUBERNETES_REPO + " gpgkey")
+
+
 # --- what cannot be checked, and the output ------------------------------------------
 
 @pytest.mark.parametrize("tree, name", [
@@ -249,3 +377,7 @@ def test_the_workflow_reports_on_every_pull_request():
     [job] = doc["jobs"].values()
     assert job["name"] == "coupled-pins"
     assert "if" not in job and not any("if" in step for step in job["steps"])
+    # every file with pins, from the base branch too
+    [archive] = [step["run"] for step in job["steps"] if "git archive" in step.get("run", "")]
+    for path in (CONTAINERFILE, MANIFEST, os.path.dirname(KUBERNETES_REPO)):
+        assert path in archive

@@ -35,6 +35,10 @@ grab image-release.yaml cat /usr/local/share/k4all-release.yaml
 grab etc-release.yaml sudo cat /etc/k4all-release.yaml
 grab bootc-status.json sudo bootc status --json
 grab selinux.txt getenforce
+# k4all-image-prune (v2.8.0): the unit as the timer starts it (it is idle, or
+# takes its first look: nothing goes on the first day). Before the failed units.
+grab image-prune-timer.txt systemctl is-enabled k4all-image-prune.timer
+grab image-prune-unit.txt "sudo systemctl start k4all-image-prune.service; systemctl show -p Result -p ExecMainStatus k4all-image-prune.service; sudo journalctl -q --no-pager -o cat -u k4all-image-prune.service"
 grab failed-units.txt sudo systemctl --failed --no-legend --plain
 grab os-release.txt cat /etc/os-release
 
@@ -47,6 +51,11 @@ grab_cluster nodes.json get nodes -o json
 grab_cluster nodes.txt get nodes -o wide
 grab_cluster version.json version -o json
 grab_cluster pods.json get pods -A -o json
+# What it would remove at once, in a unit's environment (PATH, no HOME, its
+# SELinux domain), next to what the pods and the static pods name.
+grab image-prune.txt sudo systemd-run --quiet --wait --pipe /usr/local/bin/k4all-image-prune --now --dry-run
+grab static-images.txt "sudo sh -c 'grep -rhs image: /etc/kubernetes/manifests /sysroot/ostree/deploy/*/deploy/*/etc/kubernetes/manifests'"
+grab node-user.txt sudo kubectl --kubeconfig /etc/kubernetes/kubelet.conf auth whoami -o "jsonpath={.status.userInfo.username}"
 grab_cluster pods.txt get pods -A -o wide
 grab_cluster events.txt get events -A --sort-by=.lastTimestamp
 
