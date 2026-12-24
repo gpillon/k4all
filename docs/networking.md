@@ -154,7 +154,7 @@ What `clean` removes, and nothing else:
 |---|---|---|
 | In `/etc/cni/net.d` | its configuration (`10-calico.conflist`), `calico-kubeconfig` | its configuration (`05-cilium.conflist`), the files it renamed to `*.cilium_bak` |
 | Multus | the generated `00-multus.conf*` that names the old CNI: Multus writes it again from the new one | the same |
-| Binaries and state | `/opt/cni/bin/calico`, `/opt/cni/bin/calico-ipam`, `/var/lib/calico`, `/var/log/calico` | `/opt/cni/bin/cilium-cni`, `/var/opt/k4all/bin/cilium` (the CLI) |
+| Binaries and state | `/opt/cni/bin/calico`, `/opt/cni/bin/calico-ipam`, `/var/lib/calico`, `/var/log/calico` | `/opt/cni/bin/cilium-cni`, `/var/opt/k4all/bin/cilium` (the CLI, which is only on the node where the operator installed it) |
 | firewalld, when it runs | the CNI's ports and interfaces that `k4all-cni-firewalld` opened, from the same tables, in the running firewall and in the permanent configuration, without a reload | the same |
 
 It never touches the other CNI, the bridge `ovs-bridge`, Multus's own files
