@@ -330,6 +330,8 @@ export interface KindInfo {
   label: string;
   /** What it means and what to do, in a sentence or two. */
   advice: string;
+  /** Another advice for some objects of the kind; undefined: advice. */
+  adviceFor?: (f: Finding) => string | undefined;
   commands?: (f: Finding, node?: string) => Command[];
   links?: DocLink[];
 }
@@ -447,7 +449,16 @@ export const FINDING_KINDS: Record<string, KindInfo> = {
     label: 'Room on the other nodes',
     advice:
       'What moves off this node, against what the other schedulable nodes have free (CPU, memory, devices). ' +
-      'Short: some pods stay Pending until the node is back.',
+      'Short: some pods stay Pending until the node is back. A pod that is preempted on another node stays ' +
+      'Pending longer: until room frees on that node.',
+    // One finding per VM is a VM that the drain may preempt on its own, other
+    // node (operator v0.7.2). Nothing gives it its room back (k4all#226).
+    adviceFor: f =>
+      f.object.kind === 'VirtualMachine' || f.object.kind === 'VirtualMachineInstance'
+        ? 'A pod that has to leave the drained node may take the room of this VM, which runs on another node. ' +
+          'The VM then stays down until room frees on its own node, for example when that pod moves away: the ' +
+          'drained node coming back does not start it again. After the upgrade you may have to free the room by hand.'
+        : undefined,
   },
   AllReplicasHere: {
     label: 'All replicas here',
@@ -553,7 +564,7 @@ export function findingAdvice(f: Finding, node?: string): FindingAdvice {
   return {
     label: info.label,
     unknown: false,
-    advice: info.advice,
+    advice: info.adviceFor?.(f) ?? info.advice,
     commands: info.commands?.(f, node) ?? [],
     links: info.links ?? [],
   };
