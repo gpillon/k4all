@@ -189,6 +189,14 @@ hand: its sha256 is in the graph, and in the graph of every later release. A
 rerun of the job for a published release changes no asset. It only runs
 "Make it Latest" again, when that step is what failed.
 
+`release-cluster-patch` publishes the graph that `cluster-patch` built and
+that the VM test synced. "Re-run failed jobs" keeps that graph, for as long
+as the run has its artifact (14 days). So the job first checks that the
+graph is still the one to publish: the graph of the Latest release is the
+one it was built on, and each digest and each manifest sha256 still matches.
+When another release went out in between, the job stops and says so. Then
+choose "Re-run all jobs": the graph is built again and the VM test syncs it.
+
 ### Blocking a cluster patch
 
 Set `blocked: true` on its entry in `releases.yaml`, on main. Never delete

@@ -28,6 +28,7 @@ SCRIPT = os.path.join(UPGRADE, "release-path.py")
 RELEASE_GRAPH = os.path.join(UPGRADE, "release-graph.sh")
 CLEAR_STALE = os.path.join(UPGRADE, "clear-stale-assets.sh")
 BRIDGE_SCRIPT = os.path.join(UPGRADE, "bridge-script.sh")
+GRAPH_BEFORE = os.path.join(UPGRADE, "graph-before.sh")
 BUILD_GRAPH = os.path.join(UPGRADE, "build-graph.py")
 RELEASES_YAML = os.path.join(UPGRADE, "releases.yaml")
 MANIFEST = os.path.join(REPO, "bootc", "overlay", "usr", "local", "share",
@@ -1209,8 +1210,10 @@ def test_the_three_assets_that_the_vm_synced_are_the_ones_released():
     jobs = workflow()["jobs"]
     upload = step(jobs["cluster-patch"], "Upload the assets of the cluster patch")
     assert upload["with"]["name"] == "cluster-patch"
+    # the fourth file is not an asset: the graph before, for the check below
     assert upload["with"]["path"].split() == [
-        "out/k4all-release.yaml", "out/upgrade-graph.json", "out/k4all-bridge.sh"]
+        "out/k4all-release.yaml", "out/upgrade-graph.json", "out/k4all-bridge.sh",
+        "out/graph-before.json"]
     release = jobs["release-cluster-patch"]
     download = step(release, "Download the assets the VM test synced")
     assert download["with"] == {"name": "cluster-patch", "path": "assets"}
@@ -1222,6 +1225,92 @@ def test_the_three_assets_that_the_vm_synced_are_the_ones_released():
     for part in release["steps"]:
         for word in ("build-graph.py", "release-graph.sh", "release-path.py stamp"):
             assert word not in (part.get("run") or ""), part.get("name")
+
+
+def test_a_late_rerun_does_not_publish_a_graph_built_on_another_latest():
+    # "Re-run failed jobs" runs only the release job, with the artifact of
+    # the first attempt (14 days). The graph in it follows the Latest
+    # release of that day.
+    jobs = workflow()["jobs"]
+    build = step(jobs["cluster-patch"], "Build upgrade graph and bridge script")
+    assert build["env"]["GRAPH_BEFORE"] == "out/graph-before.json"
+    release = jobs["release-cluster-patch"]
+    names = [part.get("name") for part in release["steps"]]
+    check = step(release, "The graph is still the one to publish")
+    assert check["if"] == UNPUBLISHED
+    assert (names.index("Download the assets the VM test synced")
+            < names.index("The graph is still the one to publish")
+            < names.index("Clear what a stalled upload left in the draft")
+            < names.index("Create the release as a draft"))
+    script = check["run"]
+    assert script.startswith("set -euo pipefail\n")
+    assert 'bootc/upgrade/graph-before.sh "$RUNNER_TEMP/graph-before-now.json"' in script
+    assert ("release-path.py unchanged \\\n  assets/graph-before.json "
+            '"$RUNNER_TEMP/graph-before-now.json"') in script
+    # and the digests and the sha256 are read again, as in the job that built it
+    built = step(jobs["cluster-patch"],
+                 "Check the upgrade graph against the registry and the manifests")
+    assert built["run"].strip().replace("out/", "assets/") in script
+    assert "VERSION" in release["env"]
+
+
+def test_the_graph_before_that_changed_stops_the_release(tmp_path):
+    then = {"schema": 1, "releases": [{"version": "v2.8.0"}], "clusterPatches": []}
+    assert rp.unchanged_problem(then, json.loads(json.dumps(then))) is None
+    now = dict(then, clusterPatches=[{"version": "v2.8.1", "imageRelease": "v2.8.0"}])
+    problem = rp.unchanged_problem(then, now)
+    assert "it lists v2.8.1 now" in problem
+    assert "Run all the jobs of this run again, not only the failed ones" in problem
+    # a blocked entry, a new digest: the same versions, another graph
+    now = dict(then, releases=[{"version": "v2.8.0", "blocked": True}])
+    assert "the same versions, with other fields" in rp.unchanged_problem(then, now)
+    assert rp.unchanged_problem(then, []) is not None
+    result = run("unchanged", write(tmp_path, "then.json", then),
+                 write(tmp_path, "now.json", then))
+    assert result.returncode == 0, result.stderr
+    result = run("unchanged", write(tmp_path, "then.json", then),
+                 write(tmp_path, "now2.json", now))
+    assert result.returncode == 1 and "the graph before changed" in result.stderr
+    result = run("unchanged", write(tmp_path, "then.json", then),
+                 str(tmp_path / "missing.json"))
+    assert result.returncode == 1
+
+
+def graph_before(tmp_path, previous, version=None, name="before.json"):
+    out = tmp_path / name
+    env = {key: value for key, value in os.environ.items()
+           if key not in ("GITHUB_ACTIONS", "VERSION")}
+    env["PREVIOUS_GRAPH"] = write(tmp_path, "latest-%s" % name, previous)
+    if version:
+        env["VERSION"] = version
+    result = subprocess.run(["bash", GRAPH_BEFORE, str(out)], env=env,
+                            capture_output=True, text=True, check=False)
+    return result, out
+
+
+def test_the_graph_before_is_the_same_file_in_both_jobs(tmp_path):
+    # graph-before.sh is what release-graph.sh builds on, and what the
+    # release job reads again: the same Latest graph gives the same bytes.
+    previous = graph(patch("v2.8.1"), patch("v2.9.1", "v2.9.0"))
+    first, one = graph_before(tmp_path, previous, "v2.8.2", "one.json")
+    second, two = graph_before(tmp_path, previous, "v2.8.2", "two.json")
+    assert first.returncode == 0 and second.returncode == 0, first.stderr + second.stderr
+    assert one.read_bytes() == two.read_bytes()
+    assert [entry["version"] for entry in json.loads(one.read_text())["clusterPatches"]] \
+        == ["v2.8.1"]
+    assert first.stdout == ""                   # what it says goes to stderr
+    assert rp.unchanged_problem(json.loads(one.read_text()), json.loads(two.read_text())) is None
+    # a cluster patch published in between is seen
+    later = graph(patch("v2.8.1"), patch("v2.8.2"))
+    third, three = graph_before(tmp_path, later, "v2.8.2", "three.json")
+    assert third.returncode == 0, third.stderr
+    assert "it lists v2.8.2 now" in rp.unchanged_problem(
+        json.loads(one.read_text()), json.loads(three.read_text()))
+    # without VERSION: the Latest graph as it is
+    fourth, four = graph_before(tmp_path, previous, None, "four.json")
+    assert fourth.returncode == 0 and json.loads(four.read_text()) == previous
+    with open(RELEASE_GRAPH, encoding="utf-8") as fh:
+        assert '"$HERE/graph-before.sh" "$PREVIOUS"' in fh.read()
 
 
 def test_the_vm_sync_test_gets_the_cluster_patch_and_its_image_release():
@@ -1420,12 +1509,16 @@ def test_the_release_job_builds_the_graph_with_the_same_script():
         script = fh.read()
     for argument in ('--image "$IMAGE"', '--repository "$REPOSITORY"',
                      '--previous-graph "$PREVIOUS"', "--require-manifests",
-                     'release-path.py" before "$PREVIOUS" --version "$VERSION" -o "$BEFORE"',
-                     'release-path.py" carried "$OUT" "$PREVIOUS"',
+                     '"$HERE/graph-before.sh" "$PREVIOUS"',
+                     'release-path.py" carried "$OUT" "$PREVIOUS"'):
+        assert argument in script, argument
+    with open(GRAPH_BEFORE, encoding="utf-8") as fh:
+        script = fh.read()
+    for argument in ('release-path.py" before "$LATEST" --version "$VERSION" -o "$OUT"',
                      "releases/latest/download/upgrade-graph.json"):
         assert argument in script, argument
 
 
 def test_the_scripts_of_the_workflow_are_executable():
-    for path in (SCRIPT, RELEASE_GRAPH, CLEAR_STALE, BRIDGE_SCRIPT):
+    for path in (SCRIPT, RELEASE_GRAPH, CLEAR_STALE, BRIDGE_SCRIPT, GRAPH_BEFORE):
         assert os.stat(path).st_mode & stat.S_IXUSR, path

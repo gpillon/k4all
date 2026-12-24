@@ -11,6 +11,7 @@ version, and what it checks when a cluster patch is cut (k4all#300, section 7).
     release-path.py image-manifest IMAGE_RELEASE -o OUT [--rehearsal]
     release-path.py before PREVIOUS.json --version VERSION -o OUT
     release-path.py carried NEW.json PREVIOUS.json
+    release-path.py unchanged THEN.json NOW.json
     release-path.py sync-iso IMAGE_RELEASE --github-releases FILE
                     [--rehearsal --artifacts FILE]
     release-path.py body VERSION --image-release V --repository OWNER/REPO
@@ -75,6 +76,11 @@ carried      Fails when a cluster patch of the graph before (PREVIOUS.json)
              bytes. A bad cluster patch is blocked, never deleted.
              build-graph.py refuses most of this itself; this is the check
              of what it wrote.
+unchanged    Fails when the two graphs differ. The release job of a cluster
+             patch asks it of the graph before that its graph was built on
+             (THEN.json) and the graph before as it is now (NOW.json): a job
+             run again days later must not publish a graph that follows a
+             Latest release that is no longer the Latest one.
 sync-iso     Where the VM sync test takes the bootstrap ISO of IMAGE_RELEASE
              from. Prints `iso_source=release` when it is a published GitHub
              release. With --rehearsal and no such release: `iso_source=
@@ -423,6 +429,25 @@ def carried_problems(tool, new, previous):
     return problems
 
 
+def unchanged_problem(then, now):
+    """Why a graph built on the graph before ``then`` cannot be published
+    when the graph before is ``now``; None when they are the same."""
+    if then == now:
+        return None
+    def versions(doc):
+        return sorted(str(entry.get("version")) for key in ("releases", "clusterPatches")
+                      for entry in ((doc.get(key) if isinstance(doc, dict) else None) or [])
+                      if isinstance(entry, dict))
+    was, is_now = versions(then), versions(now)
+    what = ("it lists %s now" % ", ".join(sorted(set(is_now) - set(was)))
+            if set(is_now) - set(was) else "it lists the same versions, with other fields")
+    return ("the graph before changed since the graph of this release was "
+            "built and tested (%s): the Latest release is another one, or its "
+            "graph was replaced. Run all the jobs of this run again, not only "
+            "the failed ones, so that the graph is built on it and the VM test "
+            "syncs what is published" % what)
+
+
 # --- sync-iso -----------------------------------------------------------------
 def sync_iso(image_release, github_releases, rehearsal=False, artifacts=None):
     """{"iso_source": ..., ...}: where the VM sync test takes the bootstrap
@@ -594,6 +619,9 @@ def main(argv=None):
     p.add_argument("previous")
     p.add_argument("--version", required=True)
     p.add_argument("-o", "--output", required=True)
+    p = sub.add_parser("unchanged", help="fail when the graph before changed")
+    p.add_argument("then")
+    p.add_argument("now")
     p = sub.add_parser("sync-iso", help="print where the image release's ISO is")
     p.add_argument("image_release")
     p.add_argument("--github-releases", required=True, metavar="FILE")
@@ -674,6 +702,12 @@ def run(args):
         print("%s: each of the %d cluster patches of the graph before is "
               "there, with the same manifest and sha256"
               % (args.new, len(patches_by_version(tool, previous))))
+    elif args.command == "unchanged":
+        problem = unchanged_problem(load_json(args.then), load_json(args.now))
+        if problem:
+            error(problem)
+            return 1
+        print("the graph before is the one the graph of this release was built on")
     elif args.command == "sync-iso":
         artifacts = load_json(args.artifacts) if args.artifacts else []
         if isinstance(artifacts, dict):

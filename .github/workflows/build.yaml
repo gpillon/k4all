@@ -779,6 +779,10 @@ jobs:
         # As the release job of a release with an image does, plus the
         # manifest of this cluster patch: its URL and its sha256 go in the
         # graph. The image of every listed release must be in the registry.
+        env:
+          # Kept with the assets: the release job publishes only while the
+          # graph before is still this one.
+          GRAPH_BEFORE: out/graph-before.json
         run: |
           set -euo pipefail
           bootc/upgrade/release-graph.sh out/upgrade-graph.json \
@@ -828,6 +832,7 @@ jobs:
             out/k4all-release.yaml
             out/upgrade-graph.json
             out/k4all-bridge.sh
+            out/graph-before.json
           if-no-files-found: error
           retention-days: 14
 
@@ -904,6 +909,32 @@ jobs:
         with:
           name: cluster-patch
           path: assets
+
+      - name: Log in to GHCR
+        if: steps.published.outputs.published == 'false'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: The graph is still the one to publish
+        # This job can run days after the cluster-patch job built the graph
+        # ("Re-run failed jobs"; the artifact lives 14 days). It publishes
+        # only what would be built now: the graph before (the Latest
+        # release's) is the one the graph was built on, and each digest and
+        # each manifest sha256 is still the registry's and the asset's.
+        # Otherwise: run all the jobs again, so that the VM test syncs the
+        # new graph.
+        if: steps.published.outputs.published == 'false'
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          bootc/upgrade/graph-before.sh "$RUNNER_TEMP/graph-before-now.json"
+          python3 bootc/upgrade/release-path.py unchanged \
+            assets/graph-before.json "$RUNNER_TEMP/graph-before-now.json"
+          python3 bootc/upgrade/release-checks.py graph assets/upgrade-graph.json \
+            --manifest "${VERSION}=assets/k4all-release.yaml"
 
       - name: Release body
         # bootc/upgrade/release-body-cluster-patch.md (no ISO table, no
