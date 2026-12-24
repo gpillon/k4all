@@ -10,7 +10,9 @@
 Prints one JSON object:
 
   track, since    the track, and the release it starts from
-  class           cluster | node | minor; null when there is nothing to ship
+  class           cluster | node | minor; null when there is nothing to ship.
+                  A pull request that collected others in its branch counts
+                  with the latest class among them and its own
   preReboot       whether the work before the reboot changed: the pre-reboot
                   detector or a fragment says so. null when unknown. When true,
                   every release AFTER this node patch needs a minFrom that names
@@ -28,7 +30,8 @@ Prints one JSON object:
                   when the exit code is 0; with nothing to ship `class` is null
   red             the red reasons: a change nobody classified, a fragment that
                   is not valid or contradicts the diff, a `class: cluster` pull
-                  request with one of a later class inside, a missing fact
+                  request with one of a later class inside, a wrong fragment
+                  inside any pull request, a missing fact
 
 Exit 1 when there is a red reason; then `class` and `included` leave out what
 is red. Exit 3 when nothing is red and the cluster track waits: no cluster
