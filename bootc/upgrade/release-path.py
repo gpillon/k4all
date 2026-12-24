@@ -28,7 +28,9 @@ decide       Prints `path=cluster-patch` and `image_release=vX.Y.Z` when
              nothing. An entry that is broken in any other way still takes
              the cluster patch path, where the checks refuse it: a number
              meant as a cluster patch never builds an image. Fails when
-             VERSION is in both lists.
+             VERSION is in both lists, and when `clusterPatches` is not a
+             list of mappings: a list this cannot read answers for no
+             version.
 cut-from     Where a cluster patch is cut from. `--on-main`: the commit is
              on main. Stdin: the remote branches that hold the commit, as
              `git branch -r --contains` prints them. Prints `rehearsal=true`
@@ -158,6 +160,14 @@ def entries_of(data, key):
         return []
     if not isinstance(entries, list):
         raise ValueError("%s of releases.yaml is not a list" % key)
+    if key == "clusterPatches":
+        bad = [entry for entry in entries if not isinstance(entry, dict)]
+        if bad:
+            # `- v2.8.1` would be read as "no cluster patch", and its tag
+            # would build an image and eight ISOs.
+            raise ValueError(
+                "clusterPatches of releases.yaml has an entry that is not a "
+                "mapping (%r): write it as `- version: ...`" % (bad[0],))
     return [entry for entry in entries if isinstance(entry, dict)]
 
 

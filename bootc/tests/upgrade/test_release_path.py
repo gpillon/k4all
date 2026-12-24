@@ -135,6 +135,22 @@ def test_a_list_that_is_not_a_list_has_no_path():
         rp.decide(ku, data, "v2.8.1")
 
 
+@pytest.mark.parametrize("entries", [
+    ["v2.8.1"], [source_patch("v2.8.1"), "v2.8.2"], [None], [["v2.8.1"]]])
+def test_a_list_with_an_entry_that_is_not_a_mapping_has_no_path(entries, tmp_path):
+    # `- v2.8.1` read as "no cluster patch" would build an image for its tag.
+    data = source()
+    data["clusterPatches"] = entries
+    for version in ("v2.8.1", "v2.8.2", "v2.8.3", "main"):
+        with pytest.raises(ValueError, match="an entry that is not a mapping"):
+            rp.decide(ku, data, version)
+    result = run("decide", "v2.8.1", "--releases",
+                 write(tmp_path, "releases.yaml", yaml.safe_dump(data)))
+    assert result.returncode == 1 and result.stdout == ""
+    assert rp.cut_problems(ku, data, "v2.8.1", PUBLISHED)[0].startswith(
+        "clusterPatches of releases.yaml has an entry that is not a mapping")
+
+
 def test_decide_prints_the_outputs_of_the_version_job(tmp_path):
     path = write(tmp_path, "releases.yaml", yaml.safe_dump(source([source_patch("v2.8.1")])))
     result = run("decide", "v2.8.1", "--releases", path)
