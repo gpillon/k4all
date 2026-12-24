@@ -22,6 +22,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LAB_GOLDEN="${LAB_GOLDEN:-/var/lib/k4all-lab/golden}"
 DEVICE="${LAB_GOLDEN_DEVICE:-/dev/disk/by-label/k4all-golden}"
+# Why the launcher attached none, as the serial of another disk (launcher.sh).
+NOTES="${LAB_GOLDEN_NOTES:-/dev/disk/by-id/virtio-golden-}"
 REPO="${GITHUB_REPOSITORY:-gpillon/k4all}"
 : "${CLUSTER_DIR:?}"
 
@@ -36,17 +38,23 @@ key() { # SET
 }
 
 use() { # SET
-    local dir disk name keyfile="$CLUSTER_DIR/golden-key.json" found="$CLUSTER_DIR/golden.json"
-    if [ ! -d "$LAB_GOLDEN" ] && [ -e "$DEVICE" ]; then
+    local dir disk name why="" keyfile="$CLUSTER_DIR/golden-key.json" found="$CLUSTER_DIR/golden.json"
+    if [ -d "$LAB_GOLDEN" ]; then :
+    elif [ -e "$DEVICE" ]; then
         sudo mkdir -p "$LAB_GOLDEN"
-        sudo mount -o ro "$DEVICE" "$LAB_GOLDEN"
+        sudo mount -o ro "$DEVICE" "$LAB_GOLDEN" || why="the disk with the golden disks cannot be mounted"
+    elif [ -e "$NOTES"not-ready ]; then why="the golden disks of the lab are not ready, or being deleted"
+    elif [ -e "$NOTES"no-copy ]; then why="the lab could not give this VM a copy of its golden disks"
+    elif [ -e "$NOTES"stuck ]; then
+        why="the lab could not give this VM a copy of its golden disks, and what it had begun to make went away late"
     fi
-    if key "$1" >"$keyfile"; then
-        rules find "$LAB_GOLDEN" "$1" "$keyfile" >"$found" || true
-    else
-        jq -n --arg set "$1" '{used: false, set: $set, built: null,
-            reason: "cannot tell which ISOs the release has"}' >"$found"
+    if [ -n "$why" ]; then :
+    elif ! key "$1" >"$keyfile"; then why="cannot tell which ISOs the release has"
+    elif ! rules find "$LAB_GOLDEN" "$1" "$keyfile" >"$found" && [ ! -s "$found" ]; then
+        why="the golden disks of $1 cannot be read"
     fi
+    [ -z "$why" ] || jq -n --arg set "$1" --arg why "$why" \
+        '{used: false, set: $set, built: null, reason: $why}' >"$found"
     if [ "$(jq .used "$found")" != true ]; then
         say "a fresh install: $(jq -r .reason "$found")"
         return 1
