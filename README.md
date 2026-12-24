@@ -141,7 +141,8 @@ is complete, all `fck8s-*` services should be `loaded active exited`, and
 - A first boot that stopped on a check says why in `k4all-upgrade status`
   (`Install:   STOPPED: …`), at SSH logins and on the console: for example
   an API endpoint name that the network's DNS does not have
-  ([docs/networking.md](docs/networking.md)).
+  ([docs/networking.md](docs/networking.md)), or a restore that failed
+  ([docs/upgrades.md](docs/upgrades.md#a-restore-that-fails-from-v280)).
 
 _Feel free to contribute by opening an issue_ :)
 
