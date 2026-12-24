@@ -1402,7 +1402,7 @@ spec:
     # k4all-operator's version.
     k4all-metadata:
       type: manifest
-      version: "v0.7.5"   # same tag as k4all-operator
+      version: "v0.8.0-rc.3"   # same tag as k4all-operator
       image: "ghcr.io/gpillon/k4all-metadata:{{ version }}"
       featureGate: virtMetadata
       dependsOn:
@@ -1695,7 +1695,23 @@ spec:
       # into the NodeConfig status. Such a pod never holds a drain. CRD
       # changes are additive only: the four kinds, and status.network and
       # status.firewall of NodeConfig.
-      version: "v0.7.5"
+      # v0.8.0 (k4all v2.8.0): KubeVirt does not go to 1.10 while the gate
+      # MigrationStallDetection is on, and gets that gate afterwards only when
+      # no VM runs on an older virt-launcher; VGPULiveMigration is written as
+      # MDevVGPULiveMigration (k4all-operator#148, k4all-operator#155).
+      # keepalived is no value of spec.cluster.ha.type any more
+      # (k4all-operator#149). A ClusterUpgrade takes cluster patches: the sync
+      # node applies the release manifest, and no node is cordoned
+      # (k4all-operator#158). A change of the CNI or of features.ovsBridge on
+      # a running cluster is refused (k4all-operator#153), and so is turning
+      # features.ovsCni off (k4all-operator#170). A NetworkBridge or a
+      # ClusterNetwork that something uses is not removed: its delete waits
+      # (k4all-operator#156, k4all-operator#165). A bridge without an uplink
+      # keeps its pods, and stays out of Cilium's devices
+      # (k4all-operator#173). While k4all runs MetalLB, Cilium's LB IPAM
+      # leaves it the Services without a class (k4all-operator#163). One CRD
+      # change is not additive: keepalived leaves the ClusterConfig CRD.
+      version: "v0.8.0-rc.3"
       versionUrl: "https://api.github.com/repos/gpillon/k4all-operator/releases"
       source: "https://github.com/gpillon/k4all-operator/releases/download/{{ version }}/install.yaml"
       namespace: k4all-operator-system

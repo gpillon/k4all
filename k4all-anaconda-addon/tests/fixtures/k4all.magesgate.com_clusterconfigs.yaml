@@ -5,7 +5,8 @@
 # release manifest pins a newer k4all-operator: then copy the new one here
 #   git -C <k4all-operator clone> show <tag>:config/crd/bases/k4all.magesgate.com_clusterconfigs.yaml
 # and set the version.
-# k4all-operator: v0.7.5
+# Now the CRD of the candidate v0.8.0-rc.3: copy it again with the release.
+# k4all-operator: v0.8.0
 ---
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
@@ -86,9 +87,12 @@ spec:
                         type: string
                       type:
                         default: none
+                        description: |-
+                          How the control planes share the API address: not at all, or with
+                          kube-vip. keepalived is not supported from k4all v2.8.0: see
+                          https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip.
                         enum:
                         - none
-                        - keepalived
                         - kubevip
                         type: string
                     type: object
@@ -580,6 +584,10 @@ spec:
                               KubeVirt CR (set by Hangar or the admin), which stay; a gate removed
                               from this list is removed from the CR only if k4all had added it.
                               HotplugVolumes turns DeclarativeHotplugVolumes off: list one of them.
+                              MigrationStallDetection must be off while KubeVirt goes to 1.10: until
+                              then the operator refuses that upgrade, and afterwards it turns the gate
+                              on only once no VM runs on an older virt-launcher. VGPULiveMigration is
+                              written as MDevVGPULiveMigration, its name from KubeVirt 1.10.
                             items:
                               type: string
                             maxItems: 64
