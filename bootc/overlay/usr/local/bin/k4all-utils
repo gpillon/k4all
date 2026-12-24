@@ -4,6 +4,28 @@
 K4ALL_CONFIG_FILE="/etc/k4all-config.yaml"
 KUBECONFIG=/etc/kubernetes/admin.conf
 
+# keepalived left k4all in v2.8.0. The installer refuses it in the same words
+# (KEEPALIVED_GONE of com_k4all_installer/constants.py).
+KEEPALIVED_GONE="keepalived is not supported from k4all v2.8.0: use kube-vip (ha.type kubevip) or no HA (none). To move a cluster from keepalived to kube-vip: https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip"
+
+# refuse_keepalived WHERE [CONFIG]: returns 1, with the error in the journal
+# and on the console, when the node config CONFIG (default: this node's; the
+# YAML, or the JSON of k4all 1.x) has the HA type keepalived. WHERE says
+# whose config it is.
+refuse_keepalived() {
+    local where="$1" config="${2:-$K4ALL_CONFIG_FILE}" ha_type="" message
+    [ -f "$config" ] || return 0
+    case "$config" in
+        *.json) ha_type=$(jq -r '.cluster.ha.type // ""' "$config" 2>/dev/null) || true ;;
+        *) ha_type=$(yq e '.spec.cluster.ha.type // ""' "$config" 2>/dev/null) || true ;;
+    esac
+    [ "$ha_type" = "keepalived" ] || return 0
+    message="ERROR: $where has ha.type keepalived. $KEEPALIVED_GONE"
+    echo "$message" >&2
+    { echo "$message" > "${K4ALL_CONSOLE:-/dev/console}"; } 2>/dev/null || true
+    return 1
+}
+
 # Release manifest: user copy with fallback to base image copy
 K4ALL_RELEASE_FILE="/etc/k4all-release.yaml"
 K4ALL_RELEASE_BASE="/usr/local/share/k4all-release.yaml"
@@ -736,16 +758,6 @@ remove_tagged_block() {
   sed -i "/#### ${start_tag} ####/,/#### ${end_tag} ####/d" "$file_path"
 }
 
-
-get_ip() {
-    local ha_type
-    ha_type=$(yq e '.spec.cluster.ha.type' "$K4ALL_CONFIG_FILE" 2>/dev/null)
-    if [ "$ha_type" = "keepalived" ]; then
-        yq e '.spec.cluster.ha.apiControlEndpoint' "$K4ALL_CONFIG_FILE"
-    else
-        hostname -I | awk '{print $1}'
-    fi
-}
 
 # Function to get the current FQDN
 get_fqdn() {

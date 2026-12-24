@@ -55,7 +55,7 @@ export interface Condition {
 // ---------------------------------------------------------------- ClusterConfig
 
 export type CNIType = 'calico' | 'cilium';
-export type HAType = 'none' | 'keepalived' | 'kubevip';
+export type HAType = 'none' | 'kubevip';
 export type EmulationMode = 'true' | 'false' | 'auto';
 
 export interface CiliumConfig {

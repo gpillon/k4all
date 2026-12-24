@@ -21,7 +21,7 @@ disk (the first fixed disk of at least 10 GiB). Back up your data first.**
 - Traefik as ingress controller (it replaced ingress-nginx in v2.4.0), MetalLB,
   cert-manager
 - Headlamp dashboard and metrics-server
-- HA control plane with kube-vip or keepalived (optional)
+- HA control plane with kube-vip (optional)
 - KubeVirt with [Hangar](https://github.com/kalik1/hangar), a virtual machine
   console in the dashboard (optional; it replaced kubevirt-manager in v2.7.0),
   with its guest bridge for the VMs' guest agent and files
@@ -148,9 +148,10 @@ _Feel free to contribute by opening an issue_ :)
 ## Multi-node
 
 Install the bootstrap node first. Then install control-plane or worker nodes
-from their ISOs. To join by hand, run `generate_join.sh` on the bootstrap
-node; it prints a base64 code to use with `join_cluster.sh`. Multi-node is
-less tested than single-node.
+from their ISOs. To join by hand, run `generate_join.sh` on a control plane
+(the bootstrap node or any other); it prints a base64 code to use with
+`join_cluster.sh` on the new node. Multi-node is less tested than
+single-node.
 
 ## Building
 

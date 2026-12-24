@@ -170,7 +170,6 @@
                             <property name="can_focus">False</property>
                             <items>
                               <item translatable="yes">None (single node)</item>
-                              <item translatable="yes">Keepalived</item>
                               <item translatable="yes">KubeVIP</item>
                             </items>
                             <property name="active">0</property>

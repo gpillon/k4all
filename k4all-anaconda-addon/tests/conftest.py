@@ -49,10 +49,33 @@ sys.modules["dasbus.typing"] = dasbus.typing
 pykickstart = types.ModuleType("pykickstart")
 pykickstart.options = types.ModuleType("pykickstart.options")
 
+pykickstart.errors = types.ModuleType("pykickstart.errors")
+
+class MockKickstartError(Exception):
+    """pykickstart.errors.KickstartError: what Anaconda reads of it."""
+    def __init__(self, msg="", lineno=None):
+        super().__init__()
+        self.message = msg
+        self.lineno = lineno
+    def __str__(self):
+        return self.message
+
+class MockKickstartParseError(MockKickstartError):
+    pass
+
+pykickstart.errors.KickstartError = MockKickstartError
+pykickstart.errors.KickstartParseError = MockKickstartParseError
+
+class _Parser(argparse.ArgumentParser):
+    """As pykickstart's: a bad option is a KickstartParseError."""
+    lineno = None
+    def error(self, message):
+        raise MockKickstartParseError(message, lineno=self.lineno)
+
 class MockKSOptionParser:
     """Mock for pykickstart.options.KSOptionParser that delegates to argparse."""
     def __init__(self, prog="", version=None, description=""):
-        self._parser = argparse.ArgumentParser(
+        self._parser = _Parser(
             prog=prog, description=description, add_help=False
         )
     def add_argument(self, *args, **kwargs):
@@ -60,12 +83,13 @@ class MockKSOptionParser:
         kwargs.pop("version", None)
         self._parser.add_argument(*args, **kwargs)
     def parse_args(self, args=None, lineno=None):
-        ns, _ = self._parser.parse_known_args(args or [])
-        return ns
+        self._parser.lineno = lineno
+        return self._parser.parse_args(args or [])
 
 pykickstart.options.KSOptionParser = MockKSOptionParser
 sys.modules["pykickstart"] = pykickstart
 sys.modules["pykickstart.options"] = pykickstart.options
+sys.modules["pykickstart.errors"] = pykickstart.errors
 
 # =============================================================================
 # Mock: pyanaconda

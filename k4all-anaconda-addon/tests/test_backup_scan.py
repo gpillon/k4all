@@ -6,9 +6,10 @@ import tarfile
 from types import SimpleNamespace
 
 from com_k4all_installer import backup_scan
+from com_k4all_installer.constants import KEEPALIVED_GONE
 
 
-def make_backup(path, marker="K4ALL_BACKUP_V2"):
+def make_backup(path, marker="K4ALL_BACKUP_V2", files=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     info = json.dumps({"marker": marker, "hostname": "node", "node_type": "bootstrap",
                        "k4all_version": "1.8.0"}).encode()
@@ -16,6 +17,10 @@ def make_backup(path, marker="K4ALL_BACKUP_V2"):
         ti = tarfile.TarInfo("./metadata/backup-info.json")
         ti.size = len(info)
         tf.addfile(ti, io.BytesIO(info))
+        for name, text in (files or {}).items():
+            ti = tarfile.TarInfo("./" + name)
+            ti.size = len(text)
+            tf.addfile(ti, io.BytesIO(text.encode()))
     return path
 
 
@@ -132,6 +137,29 @@ def test_only_k4all_backups_validate(tmp_path):
 
     assert backup_scan.validate_backup(str(good))["hostname"] == "node"
     assert backup_scan.validate_backup(str(bad)) is None
+
+
+def test_a_backup_of_a_keepalived_cluster_is_marked_refused(tmp_path):
+    # Before the disks are touched; k4all-restore.sh refuses it too.
+    def refused(**files):
+        path = make_backup(tmp_path / "k4all-backup-n.tar.gz", files={
+            {"yaml": "config/k4all-config.yaml", "json": "config/k4all-config.json",
+             "conf": "network/keepalived.conf"}[k]: v for k, v in files.items()})
+        return backup_scan.validate_backup(str(path))["refused"]
+
+    yaml_of = "spec: {{cluster: {{ha: {{type: {}}}}}}}\n".format
+    json_of = '{{"cluster": {{"ha": {{"type": "{}"}}}}}}'.format
+    assert KEEPALIVED_GONE in refused(json=json_of("keepalived"))
+    assert refused(json=json_of("none")) == ""
+    assert refused() == ""
+    if backup_scan.yaml is None:
+        return
+    assert KEEPALIVED_GONE in refused(yaml=yaml_of("keepalived"))
+    # a cluster moved to kube-vip keeps keepalived's file
+    assert refused(yaml=yaml_of("kubevip"), conf="vrrp_instance VI_1 {}") == ""
+    # the YAML counts when both are there, as in k4all-migrate-config.sh
+    assert refused(yaml=yaml_of("kubevip"), json=json_of("keepalived")) == ""
+    assert refused(yaml="spec: [") == ""
 
 
 def test_scan_finds_the_backup_on_an_lv_and_restores_the_vg_state(tmp_path):

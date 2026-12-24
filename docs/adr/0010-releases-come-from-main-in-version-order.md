@@ -37,6 +37,21 @@ patch:
   then a release from main lists it in `releases.yaml` and raises the
   `minFrom`.
 
+## Cluster patches
+
+Amended on 2026-12-24, for [ADR-0016](0016-a-cluster-patch-is-a-pinned-manifest-the-sync-node-applies.md).
+
+- Cluster patches come from main in version order and share the patch numbers
+  of their stream. In the check below they count as releases that sync, and as
+  releases a cluster can come from.
+- A node patch that comes after a cluster patch must sync. Otherwise a cluster
+  that skipped the cluster patch would not get its pins in that stream.
+- This holds for an exit patch too, against the rule above. An exit patch that
+  follows a cluster patch carries that cluster patch's manifest and has
+  `syncManifest: true`. It is built from the tag of the image release, not
+  from the cluster patch's: that tag is on main, and has host changes that
+  were never released.
+
 ## Minors stay light
 
 A minor syncs its manifest only when that sync is what makes it a minor: the

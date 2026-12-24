@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 
 import pytest
+from pykickstart.errors import KickstartParseError
 
 from com_k4all_installer.constants import (
     ANY_KEY, REFUSED_AT_INSTALL, cluster_config_schema,
@@ -116,7 +117,9 @@ def test_the_installer_accepts_every_field_of_the_crd():
 
 def test_the_fields_refused_at_install_are_fields_of_the_crd():
     paths = {path for path, _ in _walk_crd(_crd_spec_schema())}
-    assert set(REFUSED_AT_INSTALL) <= paths
+    # ingress.nginx is to leave the CRD in a later k4all-operator. With the
+    # field there or gone, the installer says what to set instead.
+    assert set(REFUSED_AT_INSTALL) - {"ingress.nginx"} <= paths
 
 
 def _crd_rules():
@@ -131,6 +134,10 @@ def _crd_rules():
             found["listMapKeys"] = schema["x-kubernetes-list-map-keys"]
         if found:
             rules[path] = found
+    # k4all has no keepalived from v2.8.0: the installer refuses it whether
+    # the CRD still lists it (for the clusters that had it) or not.
+    ha = rules["cluster.ha.type"]
+    ha["enum"] = [value for value in ha["enum"] if value != "keepalived"]
     return rules
 
 
@@ -256,6 +263,6 @@ def test_the_installer_refuses_what_a_cel_rule_refuses(message):
     path, value = CEL_EXAMPLES[message]
     body = copy.deepcopy(VALID)
     _set(body, path, value)
-    with pytest.raises(ValueError) as err:
+    with pytest.raises(KickstartParseError) as err:
         _finalize(body)
     assert message in str(err.value)

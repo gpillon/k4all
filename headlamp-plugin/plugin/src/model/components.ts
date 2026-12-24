@@ -4,6 +4,7 @@
  * internal/engine/deps.go, v0.4.0): keep the two in sync.
  */
 
+import { isKeepalived } from './networkVip';
 import { compareSemver, parseSemver, sameVersion } from './semver';
 import {
   ClusterConfigSpec,
@@ -338,7 +339,9 @@ export function componentActivation(
     return {
       active: false,
       notUsed: true,
-      reason: `Not used: control plane HA is ${config.cluster?.ha?.type || 'none'}.`,
+      reason: isKeepalived(config.cluster?.ha)
+        ? 'Not used: control plane HA is keepalived, which is not supported from k4all v2.8.0.'
+        : `Not used: control plane HA is ${config.cluster?.ha?.type || 'none'}.`,
     };
   }
   if (spec.management === 'Unmanaged') {

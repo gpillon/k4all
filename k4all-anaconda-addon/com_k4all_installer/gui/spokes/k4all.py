@@ -36,6 +36,9 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalSpoke):
     _ROLE_IDX = {"": -1, "bootstrap": 1, "control": 2, "worker": 3}
     _IDX_ROLE = {0: "", 1: "bootstrap", 2: "control", 3: "worker"}
 
+    _HA_IDX = {"none": 0, "kubevip": 1}
+    _IDX_HA = {0: "none", 1: "kubevip"}
+
     _API_HOST_IDX = {"false": 0, "true": 1, "short": 2}
     _IDX_API_HOST = {0: "false", 1: "true", 2: "short"}
 
@@ -112,8 +115,7 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalSpoke):
         return cni_map.get(self._cni_combo.get_active(), "calico") if self._cni_combo else "calico"
 
     def _current_ha(self):
-        ha_map = {0: "none", 1: "keepalived", 2: "kubevip"}
-        return ha_map.get(self._ha_combo.get_active(), "none") if self._ha_combo else "none"
+        return self._IDX_HA.get(self._ha_combo.get_active(), "none") if self._ha_combo else "none"
 
     # --- Signal handlers ---
 
@@ -256,7 +258,7 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalSpoke):
             self._cni_combo.set_active({"calico": 0, "cilium": 1}.get(cni, 0))
 
             ha = self._k4all_module.HaType
-            self._ha_combo.set_active({"none": 0, "keepalived": 1, "kubevip": 2}.get(ha, 0))
+            self._ha_combo.set_active(self._HA_IDX.get(ha, 0))
 
             self._virt_check.set_active(self._k4all_module.VirtEnabled)
             self._argocd_check.set_active(self._k4all_module.ArgocdEnabled)
@@ -312,8 +314,7 @@ class K4AllSpoke(FirstbootSpokeMixIn, NormalSpoke):
             cni_map = {0: "calico", 1: "cilium"}
             self._k4all_module.SetCniType(cni_map.get(self._cni_combo.get_active(), "calico"))
 
-            ha_map = {0: "none", 1: "keepalived", 2: "kubevip"}
-            self._k4all_module.SetHaType(ha_map.get(self._ha_combo.get_active(), "none"))
+            self._k4all_module.SetHaType(self._IDX_HA.get(self._ha_combo.get_active(), "none"))
 
             self._k4all_module.SetVirtEnabled(self._virt_check.get_active())
             self._k4all_module.SetArgocdEnabled(self._argocd_check.get_active())

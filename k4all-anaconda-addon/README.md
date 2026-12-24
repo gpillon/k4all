@@ -46,10 +46,15 @@ Add the following to your kickstart file:
 |--------|--------|---------|-------------|
 | `--role` | bootstrap, control, worker | bootstrap | Node role in the cluster |
 | `--cni` | calico, cilium | calico | The cluster's CNI: a bootstrap node only. A control plane or a worker joins the cluster's CNI and keeps none in its `/etc/k4all-config.yaml` |
-| `--ha` | none, keepalived, kubevip | none | High availability type |
+| `--ha` | none, kubevip | none | High availability type. `keepalived` is refused from k4all v2.8.0: see [Keepalived to kube-vip](https://github.com/gpillon/k4all/wiki/Keepalived-to-kube-vip) |
 | `--virt` | flag | off | Enable KubeVirt virtualization |
 | `--argocd` | flag | off | Enable ArgoCD GitOps |
 | `--firewalld` | flag | off | Enable firewalld (the CNI's ports open, and its interfaces go in the default zone, once the CNI runs on the node: `k4all-cni-firewalld`) |
+
+A refused option or value is a kickstart error with the line of the `%addon`
+section, before any disk step. From k4all v2.8.0 the `--ingress-nginx*`
+options and `--ingress-default=nginx` are refused: use `--ingress-traefik`,
+`--no-ingress-traefik`, `--ingress-traefik-ip` and `--ingress-default=traefik`.
 
 The JSON body allows fine-grained configuration that will be merged with defaults.
 It takes every field of the ClusterConfig of the k4all-operator the release

@@ -283,10 +283,18 @@ class K4AllStorageSpoke(FirstbootSpokeMixIn, NormalSpoke):
                 self._restore_check.set_active(False)
             return
 
-        if self._restore_check:
-            self._restore_check.set_sensitive(True)
-
         idx = self._backup_combo.get_active() if self._backup_combo else -1
+        refused = ""
+        if 0 <= idx < len(self._found_backups):
+            refused = self._found_backups[idx]["info"].get("refused", "")
+        if self._restore_check:
+            self._restore_check.set_sensitive(not refused)
+            if refused:
+                self._restore_check.set_active(False)
+        if refused:
+            self._backup_details.set_text(refused)
+            return
+
         if 0 <= idx < len(self._found_backups):
             b = self._found_backups[idx]
             info = b["info"]
