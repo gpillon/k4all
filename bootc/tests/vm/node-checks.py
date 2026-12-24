@@ -24,9 +24,9 @@ exit 1 when one fails. --start S: the node hopped from S (the hop job).
 --graph G: the test graph (the Kubernetes version of the release); its
 URL: the node's graphUrl must be it.
 --nodes N: the cluster has N nodes, no fewer and no more.
---boot-before: with --start, the boot the node ran before its first hop. Since
-then it must have booted once per hop of its history from S to V, no more: one
-more is a crash, or a reboot nobody asked for. Only the AVC denials of the
+--boot-before: the boot the node ran before its first hop, or, without --start,
+at the end of its install. Since then it must have booted once per hop of its
+history from S to V, no more: one more is a crash, or a reboot nobody asked for. Only the AVC denials of the
 candidate's first boot and the later ones fail the check; the others are printed.
 --allow: the AVC denials accepted; --known-units: the failed units only
 reported (WARN), each with its reason in the file. A line "before vX.Y.Z:
@@ -470,28 +470,28 @@ def hops_done(d, start, version):
 
 
 def check_boots(rep, d, start, version, before):
-    """One boot per hop since BEFORE. Returns the candidate's first boot, or
+    """One boot per hop since BEFORE; none without START. Returns the candidate's first boot, or
     "" when it cannot be told: then every boot is gated."""
     ids = [b[1] for b in parse_avc(read(os.path.join(d, "avc.txt"), ""))]
     # boot_id of /proc is a UUID with dashes; journalctl lists it without.
     before = before.strip().replace("-", "").lower()
-    path = hops_done(d, start, version)
+    path = hops_done(d, start, version) if start else [version]
     if path is None:
         rep.fail("boots", "the node's history has no hops from %s to %s" % (start, version))
         return ""
     if before not in ids:
-        rep.fail("boots", "the boot before the hop (%s) is not in the journal"
+        rep.fail("boots", "the boot to count from (%s) is not in the journal"
                  % (before or "unknown"))
         return ""
     since, hops = ids[ids.index(before) + 1:], len(path) - 1
-    text = "%d hop%s (%s), %d boot%s since %s: %s" % (
-        hops, "s"[:hops != 1], " -> ".join(path), len(since), "s"[:len(since) != 1],
+    text = "%s, %d boot%s since %s: %s" % (
+        "%d hop%s (%s)" % (hops, "s"[:hops != 1], " -> ".join(path)) if hops else "no hop", len(since), "s"[:len(since) != 1],
         before[:12], ", ".join(x[:12] for x in since) or "none")
     if len(since) == hops:
         rep.ok("boots", text)
     else:
-        rep.fail("boots", text + ": a hop has one boot, no more and no less")
-    return since[hops - 1] if len(since) >= hops else ""
+        rep.fail("boots", text + ": not one boot per hop")
+    return since[hops - 1] if 0 < hops <= len(since) else ""
 
 
 def check_avc(rep, d, allow_path, gate_from, version=""):
@@ -693,8 +693,8 @@ def cmd_check(args):
     check_components(rep, d, args.version)
     check_manifest(rep, d, args.version)
     check_pods(rep, d)
-    gate_from = check_boots(rep, d, args.start, args.version, args.boot_before) \
-        if args.start else ""
+    gate_from = check_boots(rep, d, args.start, args.version, args.boot_before or "") \
+        if args.start or args.boot_before is not None else ""
     check_avc(rep, d, args.allow, gate_from, args.version)
     check_units(rep, d, args.known_units, args.version)
     check_cni_switch(rep, d, args.version)
@@ -721,7 +721,7 @@ def main(argv=None):
     p.add_argument("--digest", default="")
     p.add_argument("--allow", default="")
     p.add_argument("--known-units", default="")
-    p.add_argument("--boot-before", default="")
+    p.add_argument("--boot-before")
     p.add_argument("--nodes", type=int, default=0)
     args = parser.parse_args(argv)
     if args.command == "units":

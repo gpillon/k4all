@@ -317,9 +317,31 @@ def test_a_hopped_node_has_read_the_graph_itself_and_has_rebooted(tmp_path, read
                  VM_GRAPH=str(tmp_path / "graph.json"), GRAPH_SERVER_LOG=str(log),
                  EVIDENCE_DIR=str(tmp_path / "e")))
     assert proc.returncode == result, proc.stdout + proc.stderr
-    assert (tmp_path / "e" / "boot-before-hop.txt").read_text() == "boot-0\n"
+    assert (tmp_path / "e" / "boot-before.txt").read_text() == "boot-0\n"
     assert "'--start', 'v2.7.6'" in proc.stdout and "'--boot-before', 'boot-0'" in proc.stdout
     assert (tmp_path / "e" / "boot-candidate.txt").read_text() == boot + "\n"
+
+
+def test_an_installed_node_gives_the_boot_it_was_installed_with(tmp_path):
+    shutil.copy(os.path.join(TESTS, "vm", "after-install.sh"), tmp_path)
+    log = tmp_path / "server.log"
+    log.touch()
+    for name, text in (
+            ("vm-ssh.sh", 'case "$*" in *boot_id*) echo boot-0 ;; *"k4all-upgrade plan"*) '
+                          'echo \'%s - - [x] "GET /upgrade-graph.json HTTP/1.1" 200 -\' >>%s ;; esac'
+             % (WORKER1, log)),
+            ("collect.sh", "true")):
+        (tmp_path / name).write_text("#!/bin/bash\n%s\n" % text)
+        (tmp_path / name).chmod(0o755)
+    (tmp_path / "node-checks.py").write_text("import sys; print(sys.argv)")
+    (tmp_path / "graph.json").write_text("{}")
+    proc = subprocess.run(
+        [tmp_path / "after-install.sh"], capture_output=True, text=True, check=False, timeout=HANG,
+        env=dict(os.environ, SSH_HOST=WORKER1, VM_JOB="fresh", VM_CANDIDATE="v2.7.7",
+                 VM_GRAPH=str(tmp_path / "graph.json"), GRAPH_SERVER_LOG=str(log),
+                 EVIDENCE_DIR=str(tmp_path / "e")))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "'--boot-before', 'boot-0'" in proc.stdout and "--start" not in proc.stdout
 
 
 def test_the_nodes_stay_on_for_a_scenario_until_it_ends_them(lab):

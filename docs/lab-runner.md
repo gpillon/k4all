@@ -376,7 +376,7 @@ gh workflow run lab.yaml -f scenario=hop -f size=lab-3node -f version=v2.7.7 -f 
 4. it sets `spec.targetRelease` and waits until the ClusterUpgrade has Succeeded.
    A node that is in HOLD, or that waits 15 minutes for an approval, ends the test;
 5. it runs the node checks on every node: the release, the digest of the image,
-   one boot per hop and no other (`boots`), and what a fresh install has to pass. Then the
+   one boot per hop and no other (the check `boots`), and what a fresh install has to pass. Then the
    cluster: a second readiness report, every node Ready and not cordoned, and no
    PodDisruptionBudget that would hold the next drain.
 

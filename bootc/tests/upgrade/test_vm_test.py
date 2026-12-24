@@ -342,6 +342,19 @@ def test_a_hop_without_the_boot_before_it_fails(tmp_path, capsys):
     assert "FAIL boots" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("before,rows,want", [
+    ("2", [("1", []), ("2", [])], "PASS boots              no hop, 0 boots since " + "2" * 12),
+    ("1", [("1", []), ("2", [])], "FAIL boots              no hop, 1 boot since " + "1" * 12),
+    ("9", [("1", []), ("2", [])], "FAIL boots"),
+    ("", [("1", []), ("2", [])], "FAIL boots"),
+])
+def test_an_install_has_no_boot_after_its_own(tmp_path, capsys, before, rows, want):
+    d, graph = evidence(tmp_path)
+    (d / "avc.txt").write_text(boots(*rows))
+    assert run_check(d, graph, "--boot-before", before * 32) == int(want.startswith("FAIL"))
+    assert want in capsys.readouterr().out
+
+
 TWO_HOPS = [{"from": "v2.7.1", "to": "v2.7.2", "result": "ok"},
             {"from": "v2.7.2", "to": "v2.7.3", "result": "replanned"},
             {"from": "v2.7.2", "to": "v2.7.3", "result": "ok"}]
@@ -679,7 +692,7 @@ def run_check_of(d, graph, version):
                              "--graph-url", GRAPH_URL,
                              "--allow", os.path.join(VM, "avc-allow.txt"),
                              "--known-units", os.path.join(VM, "known-failed-units.txt"),
-                             "--gate-from-boot", "2" * 32])
+                             "--boot-before", "2" * 32])
 
 
 @pytest.mark.parametrize("version", ["v2.8.0", "v2.8.0-rc.1", "v2.9.0"])
