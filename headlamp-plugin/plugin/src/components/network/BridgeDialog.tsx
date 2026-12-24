@@ -45,6 +45,7 @@ import {
   bridgeFormOf,
   bridgeSpecOf,
   copyNicsToAll,
+  mainBridgeForm,
   newBridgeForm,
   setNoUplink,
   setPerNode,
@@ -121,6 +122,8 @@ export function BridgeDialog(props: {
   bridge?: NetworkBridgeObject;
   /** Creating from a free NIC of the topology. */
   nic?: string;
+  /** Adding the main bridge: its name and its uplink are fixed. */
+  main?: boolean;
   onClose: () => void;
   onReview: (request: ChangeRequest) => void;
 }) {
@@ -128,7 +131,11 @@ export function BridgeDialog(props: {
   const history = useHistory();
   const nodes = data.nodeInfos;
   const [form, setForm] = React.useState<BridgeForm>(() =>
-    bridge ? bridgeFormOf(bridge, nodes) : newBridgeForm(data.inventory, props.nic)
+    bridge
+      ? bridgeFormOf(bridge, nodes)
+      : props.main
+      ? mainBridgeForm(data.inventory)
+      : newBridgeForm(data.inventory, props.nic)
   );
   const [touched, setTouched] = React.useState(false);
   const editing = bridge?.metadata.name;
@@ -141,7 +148,12 @@ export function BridgeDialog(props: {
     ...validateBridgeForm(form, { ...ctx, existing: data.bridges.map(b => b.metadata.name) }),
     ...(refused ? [refused.issue] : []),
   ];
-  const rows = bridgeMapRows(form, { ...ctx, nodeKinds: data.nodeKinds, bridge, more: refused?.rows });
+  const rows = bridgeMapRows(form, {
+    ...ctx,
+    nodeKinds: data.nodeKinds,
+    bridge,
+    more: refused?.rows,
+  });
   const show = (field: string) => (touched || editing ? firstError(issues, field) : undefined);
   const maxNics = Math.max(0, ...rows.filter(r => r.included).map(r => r.picked.length));
   const free = anyFreeNic(data.inventory);
@@ -174,7 +186,13 @@ export function BridgeDialog(props: {
 
   return (
     <Dialog open onClose={props.onClose} maxWidth="lg" fullWidth>
-      <DialogTitle>{editing ? `Edit bridge ${editing}` : 'New bridge'}</DialogTitle>
+      <DialogTitle>
+        {editing
+          ? `Edit bridge ${editing}`
+          : props.main
+          ? 'Add the bridge on the main interface'
+          : 'New bridge'}
+      </DialogTitle>
       <DialogContent dividers>
         <Stack spacing={2.5}>
           <Typography variant="body2" color="text.secondary">
@@ -186,7 +204,7 @@ export function BridgeDialog(props: {
             <TextField
               label="Name"
               value={form.name}
-              disabled={!!editing}
+              disabled={!!editing || props.main}
               onChange={e => setForm({ ...form, name: e.target.value })}
               onBlur={() => setTouched(true)}
               error={!!show('name')}
@@ -242,7 +260,7 @@ export function BridgeDialog(props: {
               value={form.uplinkMode}
               onChange={e => setForm({ ...form, uplinkMode: e.target.value as UplinkMode })}
             >
-              {UPLINK_CHOICES.map(c => (
+              {UPLINK_CHOICES.filter(c => !props.main || c.mode === 'defaultRoute').map(c => (
                 <FormControlLabel
                   key={c.mode}
                   value={c.mode}

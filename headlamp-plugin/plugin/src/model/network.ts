@@ -17,7 +17,7 @@ import {
   ClusterNetworkSpec,
   CONFIRM_TIMEOUT_ANNOTATION,
   LAST_CONFIRMED_SPEC_ANNOTATION,
-  LEGACY_BRIDGE_NAME,
+  MAIN_BRIDGE_NAME,
   NetworkBridgeObject,
   NetworkConfirmation,
   NetworkNodeStatus,
@@ -555,7 +555,11 @@ export function nodePhaseView(
   const view = phaseView(status?.phase ?? fallbackPhase, confirm);
   const why = status ? reasonView(nodeReasonOf(status)) : undefined;
   // "Applying · being applied" says nothing more.
-  if (!why || why === REASON_VIEW.Applying || !['pending', 'applying', 'failed', 'rolledBack'].includes(view.state)) {
+  if (
+    !why ||
+    why === REASON_VIEW.Applying ||
+    !['pending', 'applying', 'failed', 'rolledBack'].includes(view.state)
+  ) {
     return view;
   }
   return { ...view, label: `${view.label} · ${why.label}`, icon: why.icon };
@@ -917,8 +921,10 @@ export interface BridgeRow {
   name: string;
   /** A NetworkBridge describes it; false for a bridge found on the nodes only. */
   managed: boolean;
-  /** The bridge of features.ovsBridge. */
-  legacy: boolean;
+  /** The bridge on the nodes' main interface that the installation makes (MAIN_BRIDGE_NAME). */
+  main: boolean;
+  /** Deleted, and not gone from the nodes yet. */
+  deleting: boolean;
   object?: NetworkBridgeObject;
   description?: string;
   /** One line per distinct uplink: "eno2 + eno3 (bond-br-data, LACP)" or "node-3: eno4". */
@@ -1024,7 +1030,8 @@ export function bridgeRows(
       return {
         name,
         managed: true,
-        legacy: false,
+        main: name === MAIN_BRIDGE_NAME,
+        deleting: !!b.metadata.deletionTimestamp,
         object: b,
         description: b.spec?.description,
         uplinks: [uplinkText(name, b.spec?.uplink), ...overrides],
@@ -1052,7 +1059,8 @@ export function bridgeRows(
         row = {
           name: i.name,
           managed: false,
-          legacy: i.name === LEGACY_BRIDGE_NAME,
+          main: i.name === MAIN_BRIDGE_NAME,
+          deleting: false,
           uplinks: [],
           mtu: i.mtu,
           carriesNodeAddress: [],
@@ -1078,6 +1086,20 @@ export function bridgeRows(
     }
   }
   return [...rows, ...[...found.values()].sort((a, b) => a.name.localeCompare(b.name))];
+}
+
+/**
+ * "Add the bridge on the main interface" is offered: no bridge is on the
+ * main interface of a node, or asks for it, and the name is free.
+ */
+export function canAddMainBridge(rows: BridgeRow[]): boolean {
+  return !rows.some(
+    r =>
+      r.main ||
+      r.carriesNodeAddress.length > 0 ||
+      r.object?.spec?.uplink?.defaultRoute ||
+      r.object?.spec?.nodes?.some(n => n.uplink?.defaultRoute)
+  );
 }
 
 // ----------------------------------------------------------- network rows

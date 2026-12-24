@@ -12,6 +12,7 @@
 
 import { ApiProxy } from '@kinvolk/headlamp-plugin/lib';
 import React from 'react';
+import { BridgeUse, bridgeUse, hasAttachment, MachineLike, PodLike } from '../model/bridgeUse';
 import { classifyError } from '../model/errors';
 import {
   buildNetworkPatch,
@@ -46,6 +47,8 @@ export const NETWORK_PATHS = {
   policies: '/apis/nmstate.io/v1/nodenetworkconfigurationpolicies',
   enactments: '/apis/nmstate.io/v1beta1/nodenetworkconfigurationenactments',
   attachments: '/apis/k8s.cni.cncf.io/v1/network-attachment-definitions',
+  pods: '/api/v1/pods',
+  machines: '/apis/kubevirt.io/v1/virtualmachines',
 };
 
 export const POLL_MS = 5000;
@@ -134,6 +137,37 @@ export function useRawObjects(enabled: boolean): RawObjects {
       0
     ),
   };
+}
+
+/**
+ * What uses a bridge now, asked right before it is deleted. A kind that is
+ * not served (404: no Multus, no KubeVirt) has nothing; one that cannot be
+ * read is named in unread. The pods and the VMs are read only when
+ * something can be attached to the bridge.
+ */
+export async function readBridgeUse(bridge: string): Promise<BridgeUse> {
+  const unread: string[] = [];
+  const read = async <T>(path: string, what: string): Promise<T[]> => {
+    try {
+      return await listItems<T>(path);
+    } catch (err) {
+      if ((err as { status?: number })?.status !== 404) {
+        unread.push(what);
+      }
+      return [];
+    }
+  };
+  const [networks, attachments] = await Promise.all([
+    read<ClusterNetworkObject>(NETWORK_PATHS.clusternetworks, 'networks'),
+    read<AttachmentDefinitionObject>(NETWORK_PATHS.attachments, 'NetworkAttachmentDefinitions'),
+  ]);
+  const [pods, machines] = hasAttachment(bridge, attachments)
+    ? await Promise.all([
+        read<PodLike>(NETWORK_PATHS.pods, 'pods'),
+        read<MachineLike>(NETWORK_PATHS.machines, 'virtual machines'),
+      ])
+    : [[], []];
+  return bridgeUse(bridge, { networks, attachments, pods, machines, unread });
 }
 
 // ------------------------------------------------------------------ writes

@@ -24,9 +24,11 @@ import {
 } from '@mui/material';
 import React from 'react';
 import { useHistory, useLocation } from 'react-router-dom';
+import { readBridgeUse } from '../../api/networkApi';
 import { bridgeRows, pendingChanges } from '../../model/network';
 import { bridgeRisk, networkRisk } from '../../model/networkRisk';
 import { isTestDone } from '../../model/networkTests';
+import { MAIN_BRIDGE_NAME } from '../../model/networkTypes';
 import { vipNotices } from '../../model/networkVip';
 import { whereText } from '../../model/nodeSelection';
 import { LiveStatusBar } from '../common/live';
@@ -39,6 +41,7 @@ import { ConfirmBanner } from './ConfirmBanner';
 import { DeleteDialog, DeleteRequest } from './DeleteDialog';
 import { FirewallDialog } from './FirewallDialog';
 import { FirewallTab } from './FirewallTab';
+import { HeldBridges } from './HeldBridges';
 import { NetworkDialog, UseNetworkDialog } from './NetworkDialog';
 import { ChangeRequest, NetworkReviewDialog, useNetworkSave } from './NetworkReview';
 import { NetworkActions, NetworkPageData } from './pageData';
@@ -61,7 +64,7 @@ export const NETWORK_TABS = [
 export type NetworkTabId = (typeof NETWORK_TABS)[number]['id'];
 
 type Open =
-  | { kind: 'bridge'; name?: string; nic?: string }
+  | { kind: 'bridge'; name?: string; nic?: string; main?: boolean }
   | { kind: 'network'; name?: string; bridge?: string }
   | { kind: 'use'; name: string; created?: boolean }
   | { kind: 'test'; network?: string; bridge?: string; iface?: string }
@@ -131,17 +134,23 @@ export function NetworkPageView(props: {
 
   const actions: NetworkActions = {
     newBridge: nic => setOpen({ kind: 'bridge', nic }),
+    addMainBridge: () => setOpen({ kind: 'bridge', main: true }),
     editBridge: name => setOpen({ kind: 'bridge', name }),
     deleteBridge: name => {
       const b = bridge(name);
       const on = data.networks.filter(n => n.spec?.bridge === name).map(n => n.metadata.name);
       const risk = b ? bridgeRisk(b, null, data.inventory, data.nodeInfos) : undefined;
+      const main = name === MAIN_BRIDGE_NAME;
+      const adopted = (b?.status?.nodes ?? []).filter(n => n.phase === 'Adopted').map(n => n.name);
       setOpen({
         kind: 'delete',
         request: {
           resource: 'networkbridges',
           name,
           what: 'bridge',
+          check: () => readBridgeUse(name),
+          operatorHolds: data.holdsBridgeInUse,
+          typed: main,
           blocked: on.length
             ? `Bridge ${name} carries ${on.length === 1 ? 'the network' : 'the networks'} ${on.join(
                 ', '
@@ -152,6 +161,20 @@ export function NetworkPageView(props: {
               b ? whereText(b.spec?.nodeSelector, data.nodeInfos) : 'every node'
             }, one node at a time, and gives its NICs back: they become free again.`,
             "Where the bridge carries the node's main address, the address goes back onto the NIC.",
+            ...(main
+              ? [
+                  'Each node loses its main address for a moment, up to about a second, when its turn comes.',
+                  "VMs and pods can then no longer attach to the nodes' own network. The bridge does not come back by itself: add it again here.",
+                ]
+              : []),
+            ...(adopted.length
+              ? [
+                  `On ${adopted.join(
+                    ', '
+                  )} the bridge was there before k4all took it over (Adopted). ` +
+                    'k4all-operator removes only what it made: a bridge made by hand stays.',
+                ]
+              : []),
           ],
           risk,
           vip: risk && vipNotices(risk, data.cc?.spec?.cluster?.ha, data.nodeKinds),
@@ -209,6 +232,7 @@ export function NetworkPageView(props: {
         />
       )}
       {data.support.manage && <CiliumNotice data={data} />}
+      <HeldBridges bridges={data.bridges} />
       <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 3 }}>
         <Tabs
           value={tab}
@@ -314,6 +338,7 @@ export function NetworkPageView(props: {
           data={data}
           bridge={open.name ? bridge(open.name) : undefined}
           nic={open.nic}
+          main={open.main}
           onClose={() => setOpen(null)}
           onReview={review}
         />

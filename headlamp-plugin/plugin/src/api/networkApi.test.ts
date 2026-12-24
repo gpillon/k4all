@@ -16,13 +16,18 @@ import { useK4allDiscovery } from './discovery';
 import {
   confirmNetworkChange,
   NETWORK_PATHS,
+  readBridgeUse,
   sendNetworkChange,
   undoNetworkChange,
   useWaitingNetworkLists,
 } from './networkApi';
 
 vi.mock('@kinvolk/headlamp-plugin/lib', () => ({ ApiProxy: { request: vi.fn() } }));
-vi.mock('./clusterObjects', () => ({ usePolled: vi.fn() }));
+vi.mock('./clusterObjects', () => ({
+  usePolled: vi.fn(),
+  listItems: async (path: string) =>
+    ((await vi.mocked(ApiProxy.request)(path)) as { items?: unknown[] }).items ?? [],
+}));
 vi.mock('./discovery', () => ({ useK4allDiscovery: vi.fn() }));
 
 const request = vi.mocked(ApiProxy.request);
@@ -71,7 +76,10 @@ function serve(obj: object, opts: { beforePatch?: () => void } = {}) {
   };
 }
 
-beforeEach(() => request.mockReset());
+// in braces: vitest calls what a hook returns as its cleanup, and this returns the mock
+beforeEach(() => {
+  request.mockReset();
+});
 
 describe('sendNetworkChange', () => {
   it('keeps an annotation the operator wrote after the dialog opened', async () => {
@@ -129,6 +137,52 @@ describe('sendNetworkChange', () => {
       null
     );
     expect(request).not.toHaveBeenCalled();
+  });
+});
+
+describe('readBridgeUse', () => {
+  const answer = (lists: Record<string, unknown[] | number>) =>
+    request.mockImplementation((async (url: string) => {
+      const found = lists[url.split('/').pop()!] ?? 404;
+      if (typeof found === 'number') {
+        throw Object.assign(new Error('no'), { status: found });
+      }
+      return { items: found };
+    }) as never);
+  const nad = {
+    metadata: { namespace: 'vms', name: 'lan' },
+    spec: { config: '{"type":"ovs","bridge":"ovs-bridge"}' },
+  };
+  const pod = {
+    metadata: {
+      namespace: 'vms',
+      name: 'web',
+      annotations: { 'k8s.v1.cni.cncf.io/networks': 'lan' },
+    },
+  };
+
+  it('reads the pods and the VMs when something can be attached, and takes a 404 as none', async () => {
+    answer({ clusternetworks: [], 'network-attachment-definitions': [nad], pods: [pod] });
+    expect(await readBridgeUse('ovs-bridge')).toEqual({
+      networks: [],
+      attachments: ['vms/lan'],
+      machines: [],
+      pods: ['vms/web'],
+      unread: [],
+    });
+  });
+
+  it('does not read the pods of the cluster for a bridge with no attachment', async () => {
+    answer({ clusternetworks: [], 'network-attachment-definitions': [nad], pods: [pod] });
+    await readBridgeUse('br-data');
+    expect(request.mock.calls.map(c => c[0]).filter(u => /pods|virtualmachines/.test(u))).toEqual(
+      []
+    );
+  });
+
+  it('names what the user may not read', async () => {
+    answer({ clusternetworks: [], 'network-attachment-definitions': [nad], pods: 403 });
+    expect((await readBridgeUse('ovs-bridge')).unread).toEqual(['pods']);
   });
 });
 

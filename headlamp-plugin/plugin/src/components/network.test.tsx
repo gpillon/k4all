@@ -11,6 +11,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { NO_BRIDGE_USE } from '../model/bridgeUse';
 import {
   attachmentDefinitions,
   clusterConfigV270,
@@ -55,6 +56,7 @@ const api = vi.hoisted(() => ({
   undoNetworkChange: vi.fn(),
   sendNetworkChange: vi.fn(),
   declareCiliumDevice: vi.fn(),
+  readBridgeUse: vi.fn(),
 }));
 const snack = vi.hoisted(() => ({ enqueueSnackbar: vi.fn() }));
 
@@ -196,6 +198,7 @@ beforeEach(() => {
   api.confirmNetworkChange.mockResolvedValue({});
   api.undoNetworkChange.mockResolvedValue('restored');
   api.declareCiliumDevice.mockResolvedValue({});
+  api.readBridgeUse.mockResolvedValue(NO_BRIDGE_USE);
 });
 
 describe('topology', () => {
@@ -553,8 +556,18 @@ describe('keep the change or it is undone', () => {
     cleanup();
 
     const waits = bridge([
-      { name: 'node-1', phase: 'Pending', reason: 'WaitsForCilium', message: 'waits for Cilium: x' },
-      { name: 'node-2', phase: 'Pending', reason: 'WaitsForCilium', message: 'waits for Cilium: x' },
+      {
+        name: 'node-1',
+        phase: 'Pending',
+        reason: 'WaitsForCilium',
+        message: 'waits for Cilium: x',
+      },
+      {
+        name: 'node-2',
+        phase: 'Pending',
+        reason: 'WaitsForCilium',
+        message: 'waits for Cilium: x',
+      },
     ]);
     banner(waits, true);
     expect(screen.getByText('node-1, node-2: waits for Cilium: x')).toBeTruthy();
@@ -983,7 +996,10 @@ describe('bridges', () => {
   /** New bridge on the main interface of the single-node lab, whose control plane has this HA. */
   function mainInterfaceDialog(ha: { type: string; interface?: string }) {
     const data = pageData(networkSingleNode());
-    data.cc!.spec!.cluster = { ...data.cc!.spec!.cluster, ha: { ...ha, apiControlEndpoint: '192.168.6.100' } };
+    data.cc!.spec!.cluster = {
+      ...data.cc!.spec!.cluster,
+      ha: { ...ha, apiControlEndpoint: '192.168.6.100' },
+    };
     show(data, 'bridges');
     fireEvent.click(screen.getByRole('button', { name: 'New bridge' }));
     const dialog = within(screen.getByRole('dialog', { name: 'New bridge' }));
@@ -1022,7 +1038,10 @@ describe('bridges', () => {
 
   it('blocks the main interface of a control plane whose API address cannot follow', () => {
     for (const [ha, why] of [
-      [{ type: 'keepalived' }, /refuses the main interface of k4all-1 \(control plane\): keepalived/],
+      [
+        { type: 'keepalived' },
+        /refuses the main interface of k4all-1 \(control plane\): keepalived/,
+      ],
       [{ type: 'kubevip', interface: 'ens18' }, /set cluster\.ha\.interface to auto/],
     ] as const) {
       const dialog = mainInterfaceDialog(ha);
@@ -1293,6 +1312,141 @@ describe('bridges', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'Review' }));
     expect(api.createNetworkObject).not.toHaveBeenCalled();
     expect(dialog.getByText(/15 characters/)).toBeTruthy();
+  });
+
+  describe('the main bridge', () => {
+    /** The lab with its management bridge under the main bridge's name, k4all's own. */
+    const taken = (): NetworkFixture =>
+      JSON.parse(JSON.stringify(networkLab()).replace(/br-mgmt/g, 'ovs-bridge'));
+    const operator = (version: string) => {
+      const rm = releaseManifestV270();
+      rm.status!.components!['k4all-operator'].installedVersion = version;
+      return rm;
+    };
+    const openDelete = () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Delete bridge ovs-bridge' }));
+    const confirmName = () =>
+      fireEvent.change(screen.getByLabelText('Type ovs-bridge to confirm'), {
+        target: { value: 'ovs-bridge' },
+      });
+    const deleteButton = () => screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement;
+
+    it("is k4all's own: named, with its state, and it can be edited and deleted", () => {
+      show(pageData(taken()), 'bridges');
+      const row = rowOf(screen.getByRole('table', { name: 'Bridges' }), 'ovs-bridge');
+      expect(row.getByText("Main bridge, on the nodes' main interface")).toBeTruthy();
+      expect(row.queryByText(/Adopted/)).toBeNull();
+      expect(row.getByText('carries it')).toBeTruthy();
+      expect(row.getByRole('button', { name: 'Edit bridge ovs-bridge' })).toBeTruthy();
+      expect(row.getByRole('button', { name: 'Delete bridge ovs-bridge' })).toBeTruthy();
+      // it is there: nothing to add
+      expect(
+        screen.queryByRole('button', { name: 'Add the bridge on the main interface' })
+      ).toBeNull();
+    });
+
+    it('is deleted after its name is typed and the check finds nothing', async () => {
+      show(pageData(taken()), 'bridges');
+      openDelete();
+      expect(screen.getByText(/loses its main address for a moment/)).toBeTruthy();
+      await waitFor(() => expect(api.readBridgeUse).toHaveBeenCalledWith('ovs-bridge'));
+      expect(deleteButton().disabled).toBe(true);
+      confirmName();
+      await waitFor(() => expect(deleteButton().disabled).toBe(false));
+      fireEvent.click(deleteButton());
+      await waitFor(() =>
+        expect(api.deleteNetworkObject).toHaveBeenCalledWith('networkbridges', 'ovs-bridge')
+      );
+      expect(api.readBridgeUse).toHaveBeenCalledTimes(2);
+    });
+
+    it('shows what uses it, and has no way to delete it', async () => {
+      api.readBridgeUse.mockResolvedValue({
+        ...NO_BRIDGE_USE,
+        attachments: ['vms/lan'],
+        machines: ['vms/db'],
+        pods: Array.from({ length: 12 }, (_, i) => `vms/pod-${i}`),
+      });
+      show(pageData(taken()), 'bridges');
+      openDelete();
+      expect(await screen.findByText('The bridge is in use')).toBeTruthy();
+      expect(screen.getByText(/did not make: vms\/lan/)).toBeTruthy();
+      expect(screen.getByText(/Virtual machines: vms\/db/)).toBeTruthy();
+      expect(screen.getByText(/vms\/pod-9 and 2 more/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+    });
+
+    it('does not send the delete when something took the bridge while the dialog was open', async () => {
+      api.readBridgeUse
+        .mockResolvedValueOnce(NO_BRIDGE_USE)
+        .mockResolvedValueOnce({ ...NO_BRIDGE_USE, pods: ['vms/late'] });
+      show(pageData(taken()), 'bridges');
+      openDelete();
+      confirmName();
+      await waitFor(() => expect(deleteButton().disabled).toBe(false));
+      fireEvent.click(deleteButton());
+      expect(await screen.findByText(/vms\/late/)).toBeTruthy();
+      expect(api.deleteNetworkObject).not.toHaveBeenCalled();
+    });
+
+    it('with a list it cannot read, deletes only where the operator looks itself', async () => {
+      api.readBridgeUse.mockResolvedValue({ ...NO_BRIDGE_USE, unread: ['pods'] });
+      const old = show(pageData(taken(), { rm: operator('v0.7.5') }), 'bridges');
+      openDelete();
+      expect(await screen.findByText(/Could not read the pods/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+      old.unmount();
+      show(pageData(taken(), { rm: operator('v0.8.0') }), 'bridges');
+      openDelete();
+      expect(await screen.findByText(/k4all-operator looks itself/)).toBeTruthy();
+      confirmName();
+      await waitFor(() => expect(deleteButton().disabled).toBe(false));
+    });
+
+    it('says what holds a delete (condition InUse), on every tab', () => {
+      const fx = taken();
+      const b = fx.bridges.find(x => x.metadata.name === 'ovs-bridge')!;
+      b.metadata.deletionTimestamp = '2026-12-19T10:00:00Z';
+      const message = 'the bridge is not removed: the pod vms/web is attached to it';
+      b.status!.conditions = [{ type: 'InUse', status: 'True', reason: 'BridgeInUse', message }];
+      const topology = show(pageData(fx));
+      expect(screen.getByText(new RegExp(message))).toBeTruthy();
+      topology.unmount();
+      show(pageData(fx), 'bridges');
+      const row = rowOf(screen.getByRole('table', { name: 'Bridges' }), 'ovs-bridge');
+      expect(row.getByText('In use, not removed')).toBeTruthy();
+      expect(
+        (row.getByRole('button', { name: 'Delete bridge ovs-bridge' }) as HTMLButtonElement)
+          .disabled
+      ).toBe(true);
+    });
+
+    it('is added with its fixed name, on the main interface, confirmed or undone', async () => {
+      show(pageData(networkSingleNode()), 'bridges');
+      fireEvent.click(screen.getByRole('button', { name: 'Add the bridge on the main interface' }));
+      const dialog = within(
+        screen.getByRole('dialog', { name: 'Add the bridge on the main interface' })
+      );
+      const name = dialog.getByLabelText('Name') as HTMLInputElement;
+      expect([name.value, name.disabled]).toEqual(['ovs-bridge', true]);
+      expect(dialog.queryByRole('radio', { name: /Choose NICs/ })).toBeNull();
+      fireEvent.click(dialog.getByRole('button', { name: 'Review' }));
+      const apply = await screen.findByRole('button', { name: 'Apply changes' });
+      fireEvent.click(apply);
+      await waitFor(() => expect(api.createNetworkObject).toHaveBeenCalledTimes(2));
+      const body = api.createNetworkObject.mock.calls[1][1];
+      expect(body.metadata.name).toBe('ovs-bridge');
+      expect(body.metadata.annotations[CONFIRM_TIMEOUT_ANNOTATION]).toBe('2m');
+      expect(body.spec).toEqual({ uplink: { defaultRoute: true } });
+    });
+
+    it('is not offered next to a bridge that carries the main address already', () => {
+      // br-mgmt has it in the lab
+      show(pageData(networkLab()), 'bridges');
+      expect(
+        screen.queryByRole('button', { name: 'Add the bridge on the main interface' })
+      ).toBeNull();
+    });
   });
 
   it('does not delete a bridge that carries networks', () => {

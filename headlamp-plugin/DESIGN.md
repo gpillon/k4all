@@ -896,9 +896,28 @@ recommended path never involves it: a bridge on free NICs.
   after and what happens: gets the bridge, uplink changes (rebuilt),
   unchanged, bridge removed (its NICs become free, and its networks leave
   with it: the node addresses it loses are listed, with a warning item per
-  node), or not touched. The legacy bridge of `features.ovsBridge` and
-  bridges no NetworkBridge describes are listed as **Adopted**, read only;
-  networks can go on them.
+  node), or not touched. Bridges no NetworkBridge describes are listed as
+  **Adopted**, read only; networks can go on them.
+
+  **The main bridge** is the NetworkBridge named `ovs-bridge`, on the nodes'
+  main interface. k4all-operator v0.8.0 makes it once and takes the bridge
+  of the installation over; the page only follows the object. With the
+  object, it is a bridge as any other: its state, Edit, Delete. Without it
+  (an older operator) the bridge on the nodes is Adopted, read only.
+  **Add the bridge on the main interface** opens the dialog with the name
+  and the uplink fixed. It is offered when no bridge has, or asks for, the
+  main interface of a node.
+
+  **Delete** first reads what uses the bridge (`readBridgeUse`,
+  `src/model/bridgeUse.ts`), by the operator's own rules: networks on it,
+  NetworkAttachmentDefinitions k4all did not make that name it, VMs whose
+  spec names an attachment on it, and pods attached through one. With one of
+  them there is no Delete button, only the list. The lists are read again
+  right before the delete is sent. A list the user may not read stops the
+  delete with an operator before v0.8.0, which does not look itself
+  (capability `bridgeInUse`). The main bridge also asks for its name. A
+  bridge that is deleted and held by the operator (condition `InUse`) shows
+  the operator's message on every tab.
 - **Interfaces**: the inventory as a table, filtered by node, type, "free
   NICs only".
 - **Tests**: run a NetworkTest on a network (its gateway is a target
@@ -1175,6 +1194,7 @@ release's spec version) in one table, `src/model/capabilities.ts`:
 | `guestBridge` | v0.7.0 (k4all v2.7.2) | the guest bridge switch on the Virtualization page (3.8) |
 | `nfs` | v0.7.0 (k4all v2.7.2) | NFS storage, the NFS servers and Probe now, the default StorageClass on the Storage page (3.10); NFS in the Overview |
 | `upgradeReadiness` | v0.7.0 (k4all v2.7.2) | the readiness report, live blockers, records, Check again, approvals, Put back now, `confirmDisruptions`, Settings → Upgrades, the rollout's blockers and approvals (3.11) |
+| `bridgeInUse` | v0.8.0 (k4all v2.8.0) | a list of a bridge's users that the user may not read does not stop a delete: the operator holds it itself (3.12) |
 | `nodeNetwork` | v0.7.5 (k4all v2.7.7) | words why the Network page cannot manage bridges and networks; the page itself is gated on the kinds being served (3.12) |
 | `clusterPatches` | v0.8.0 (k4all v2.8.0) | the sentence on cluster patches in "How upgrades run"; everything else about them follows the fields of the ClusterUpgrade (3.2) |
 | `virtUninstallGuard` | v0.5.7 (k4all v2.6.6) | turning Virtualization off is reviewed as "uninstalls once nothing runs on them" (the operator keeps KubeVirt and kubevirt-manager while VMs exist, CDI while DataVolumes or PVCs made by CDI exist); older operators are reviewed as deleting KubeVirt and CDI from under running VMs |
@@ -1503,7 +1523,7 @@ therefore wrapped in `K4allLive` (`src/api/live.tsx`, logic in
 | Settings → Upgrades (remediation modes); the rollout's Apply fix and Accept | `patch` on `clusterconfigs` |
 | Ingresses on the nginx class | `list,watch` on `ingresses` (`networking.k8s.io`); "Switch to traefik": `patch` on `ingresses`, and on `services` for backend-protocol HTTPS |
 | v2.7.0 pages | `list` on `kubevirts` (`kubevirt.io`), `storageclasses`, `storageprofiles` (`cdi.kubevirt.io`), `cephclusters` (`ceph.rook.io`); `get` on the kubevirt-manager leftovers; saving and Pause / Resume: `patch` on `clusterconfigs` |
-| Network page (3.12) | `list` on `networkbridges`, `clusternetworks`, `networktests`, `firewallrules`; `list` on nmstate's `nodenetworkstates`, `nodenetworkconfigurationpolicies`, `nodenetworkconfigurationenactments` and on `network-attachment-definitions` (`k8s.cni.cncf.io`). Changes: `create,patch,delete` on the four k4all kinds (Keep the change and Undo now are patches; undoing an object never confirmed is a delete) |
+| Network page (3.12) | `list` on `networkbridges`, `clusternetworks`, `networktests`, `firewallrules`; `list` on nmstate's `nodenetworkstates`, `nodenetworkconfigurationpolicies`, `nodenetworkconfigurationenactments` and on `network-attachment-definitions` (`k8s.cni.cncf.io`). Before a bridge is deleted: `list` on `pods` and `virtualmachines` (`kubevirt.io`). Changes: `create,patch,delete` on the four k4all kinds (Keep the change and Undo now are patches; undoing an object never confirmed is a delete) |
 | Optional | `list` pods in `k4all-operator-system` (the operator's node, last in the plan), `list` pods and `get` pods/proxy in `hangar-system` (the disks Ceph would take), `get` the ConfigMap `kube-system/kubelet-config` (what a cleared kubelet field goes back to), `list` pods in `headlamp` (the node this page runs on, 3.11); without them the pages say "unknown" or give the rule |
 
 The plugin asks the API server (SelfSubjectAccessReview via
