@@ -289,6 +289,151 @@ Don't unmask it.
 The state of the upgrade is in `/var/lib/k4all/upgrade/state.json`.
 `k4all-upgrade-resume.service` continues after every reboot.
 
+## Cluster patches (from v2.8.0)
+
+A cluster patch is a release with no OS image. It changes the cluster's
+ReleaseManifest and nothing on the nodes: the k4all-operator and the
+components update, and no node drains or reboots. The decision is
+[ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md).
+
+A cluster patch belongs to one node release, its image release. `v2.8.1` can
+be a cluster patch of `v2.8.0`: the nodes stay on v2.8.0 and the cluster
+moves to v2.8.1. So a cluster has two releases:
+
+- the release of each node, which `k4all-upgrade status` shows as
+  `Release:`, and the Node shows in its `release` annotation. A cluster
+  patch never changes it;
+- the cluster's release, `spec.osImage.imageTag` of the cluster's
+  ReleaseManifest. `status` shows it as `Cluster:` on a control plane.
+
+```text
+Release:   v2.8.0
+Cluster:   v2.8.1 (cluster patch, synced 2027-01-16)
+```
+
+Each cluster patch carries the whole manifest, so the newest one is enough:
+the ones in between are skipped. A cluster patch that is blocked in the
+upgrade graph is skipped too, and the next one that is not blocked takes
+over. A cluster that already runs a blocked one stays on it.
+
+Hops come first. When a node release is ahead that the node may take, the
+node hops, and no cluster patch of the release it leaves is synced: the sync
+of the newer release carries its versions.
+
+### Who syncs it
+
+One node syncs a cluster patch: the sync node. It is the bootstrap node.
+When no Node of the cluster is a bootstrap node (the Node of a lost machine
+was deleted), it is the first Ready control plane by name. A bootstrap node
+that exists and is not Ready is not passed by: the cluster patch waits for
+it.
+
+The sync node fetches the manifest from the URL in the upgrade graph, into
+`/var/lib/k4all/upgrade/cluster-patch/`. It checks the file before it
+applies it: its sha256 is the one in the graph, it is a ReleaseManifest for
+that cluster patch, and it does not move kube-vip. A file that fails a
+check is not applied. A node that reads only the graph in its image (the
+graph cannot be fetched) never syncs a cluster patch: that graph has no
+manifest.
+
+### The three modes
+
+| | Timer (`mode: auto`) | Command line | k4all-operator (`mode: managed`) |
+|---|---|---|---|
+| Who starts it | the timer on the sync node, inside the window | `sudo k4all-upgrade run` on the sync node | you, in the Upgrades page; the operator then asks the sync node |
+| What allows it | `autoAllow: patch` is enough: a cluster patch is a patch | your command | the ClusterUpgrade's target and your approvals |
+| When it cannot start | it waits and tries again at its next pass in the window | `run` ends with exit code 3 and "the sync cannot start yet; nothing changed" | the ClusterUpgrade waits, with its message |
+
+`k4all-upgrade plan` shows a cluster patch as its own line, after the hops:
+
+```text
+v2.8.0 -> v2.8.1  [cluster patch] manifest sync, no reboot
+```
+
+On another control plane the line ends with `: node <name> syncs it`. A
+worker cannot read the cluster's release and shows its own hops only. When
+nothing is ahead, `plan` says `v2.8.0 is already the latest reachable
+release; the cluster runs v2.8.1`.
+
+`run` with no `--to` runs the hops to the newest release, then syncs that
+release's newest cluster patch. `run --to v2.8.1` runs the hops to v2.8.0,
+if any, then syncs v2.8.1. `run --to v2.8.0` runs hops only. After hops the
+sync may have to wait for the other nodes: `sudo k4all-upgrade resume` on
+the sync node tries again.
+
+During the sync the Node of the sync node shows `upgrade-phase: SYNC`.
+Nothing is cordoned. In managed mode the operator's request is
+`upgrade-target: <cluster patch>` on that Node, and the node answers
+`upgrade-done: <cluster patch>` once the components have settled.
+
+### Why a cluster patch waits
+
+A sync starts only when all of this holds. Until then it waits: nothing
+changed, nothing is on HOLD, and the next pass tries again. `status` on the
+sync node says why:
+
+```text
+Cluster:   v2.8.0; cluster patch v2.8.1 waits: node worker-2 reports v2.7.8, every node must run v2.8.0
+```
+
+- **Every node runs the image release** and is Ready. One node that is
+  behind, off, or has not reported yet holds cluster patches for the whole
+  cluster.
+- **Nothing else large is in work.** No node is in an upgrade hop (also
+  while it only downloads its image), none is taking new node settings, no
+  bridge or network of the Network page is being rolled out or waits to be
+  confirmed, and no change of the CNI is in work.
+- **The cluster is healthy enough.** The API server answers, and the
+  k4all-operator's readiness check has nothing that blocks (Ceph not
+  healthy, say).
+- **No sync is owed and no plan is open** on the sync node (see HOLD below).
+- **The manifest can be fetched** and passes its checks.
+- **The upgrade graph lists the cluster's release.** A cluster that runs a
+  release the graph does not know is left alone.
+
+An upgrade hop waits in the same way, in its PREFLIGHT, while a change of
+the CNI or a rollout of the node network is in work.
+
+### A cluster patch sync on HOLD
+
+Once the sync has started, a failure is a HOLD of the sync. Nothing is
+rolled back: the node did not change, and the operator does not move
+components back. `status` shows the reason and the components that failed,
+and the Node shows `upgrade-phase: HOLD`.
+
+```bash
+sudo k4all-upgrade resume                 # try again
+sudo k4all-upgrade clear-hold --abandon   # or forget the sync
+```
+
+`resume` reads the upgrade graph first. When the manifest was already
+written, the cluster is on the cluster patch, and `resume` only waits for
+its components again. When it was not, and the cluster patch is blocked now,
+`resume` drops it and applies nothing.
+
+A HOLD of a sync does not need you on every cluster. A newer cluster patch
+of the same image release takes over by itself, and so does a hop to a
+newer node release. The timer also drops a held sync whose cluster patch was
+blocked before its manifest was written.
+
+A hop that pauses the k4all-operator on another node while the sync waits
+for the components is not a failure. The sync goes on waiting, and that
+time does not count toward `componentsTimeoutMinutes`.
+
+No sync moves the cluster's release back. `k4all-upgrade sync-manifest`, and
+the sync of a hop back into the image release after a `bootc rollback` by
+hand, apply nothing when the cluster already runs a newer release: the
+cluster keeps its cluster patch.
+
+### Clusters without internet
+
+Nothing more is built for them. The manifest's URL is in the upgrade graph.
+Keep your own copy of the graph, with your own URLs for the manifests, and
+point `graphUrl` to it in two places: `/etc/k4all-upgrade.yaml` on the
+nodes, and `spec.graphUrl` of the ClusterUpgrade for managed mode. Leave
+each `manifestSha256` as it is: it still binds the manifest you serve to
+the graph. Component images are not part of this, as today.
+
 ## When something goes wrong (HOLD)
 
 `k4all-upgrade status` shows the reason. Fix the cause, then:
@@ -318,6 +463,10 @@ sudo k4all-upgrade sync-manifest
 
 When the manifest reached the cluster some other way, `sudo k4all-upgrade
 clear-hold --sync-done` forgets the sync instead.
+
+While that sync is owed, no cluster patch is synced either. The HOLD of a
+cluster patch sync is another thing, with its own rules: see
+[A cluster patch sync on HOLD](#a-cluster-patch-sync-on-hold).
 
 ## Disk space and old images
 
