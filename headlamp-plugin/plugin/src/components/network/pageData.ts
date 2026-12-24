@@ -5,7 +5,7 @@
  */
 
 import type { NetworkPermissions } from '../../api/networkApi';
-import { operatorVersion } from '../../model/capabilities';
+import { capabilities, operatorVersion } from '../../model/capabilities';
 import { buildInventory, NetworkSupport, networkSupport, NodeInventory } from '../../model/network';
 import { CiliumInfo, ciliumOf } from '../../model/networkCilium';
 import { isTestDone } from '../../model/networkTests';
@@ -30,6 +30,8 @@ export interface NetworkPageData {
   cni?: string;
   /** Cilium, when it is the CNI: whether k4all manages it, and its namespace. */
   cilium?: CiliumInfo;
+  /** The operator itself keeps a deleted bridge that something uses. */
+  holdsBridgeInUse: boolean;
   /** Node names, in name order. */
   nodes: string[];
   /** The nodes with their labels, in name order: what node selectors match. */
@@ -138,6 +140,7 @@ export function buildPageData(input: NetworkPageInput): NetworkPageData {
     cc: input.cc,
     cni,
     cilium: ciliumOf(cni, input.rm),
+    holdsBridgeInUse: capabilities(input.rm).bridgeInUse,
     nodes,
     nodeInfos: nodeInfosOf(input.nodes, nodes),
     nodeKinds,
@@ -162,6 +165,8 @@ export function buildPageData(input: NetworkPageInput): NetworkPageData {
 /** What the tabs can ask the page to open. */
 export interface NetworkActions {
   newBridge: (nic?: string) => void;
+  /** The bridge on the main interface, by its fixed name. */
+  addMainBridge: () => void;
   editBridge: (name: string) => void;
   deleteBridge: (name: string) => void;
   newNetwork: (bridge?: string) => void;

@@ -68,9 +68,10 @@ The error names the endpoint, says where it was looked up and what that
 said, and says what to do. On the bootstrap node k4all checks again by
 itself: the step waits a minute, then systemd starts it again 30 seconds
 later, and the first boot goes on once the name resolves, with nothing left
-to restart. On the other nodes nothing runs the join again by itself: once
-the name resolves, run `join_cluster.sh` again. Its error stays in
-`status`, the motd and the console until then.
+to restart. On the other nodes the automatic join (`fck8s-auto-join`, with
+the join command given at the install) tries again by itself too. A join by
+hand does not: once the name resolves, run `join_cluster.sh` again. The error
+stays in `status`, the motd and the console until a join works.
 
 ### What to do
 
@@ -95,6 +96,15 @@ the name resolves, run `join_cluster.sh` again. Its error stays in
 A cluster that already runs with a name as its endpoint is not checked
 again at an upgrade. A node that joins it later checks the name before its
 join.
+
+### When the control plane that holds the API address goes away
+
+With kube-vip one control plane holds the API address. When it reboots or
+stops, the address is away for about 15 to 20 seconds: another control plane
+takes it only when kube-vip's lease has run out. The other control planes
+still answer on their own addresses. A change of the main bridge moves the
+address too: see
+[The bridge on the main interface](headlamp-plugin.md#the-bridge-on-the-main-interface).
 
 ## LoadBalancer addresses from the control plane
 
@@ -124,6 +134,22 @@ MetalLB answers ARP for the address; the router of the network must then
 use that answer. A router that only trusts addresses it gave by DHCP (on
 MikroTik, an interface with `arp=reply-only`) needs a static ARP entry for
 each address of MetalLB's pools, or ARP turned back on.
+
+With Cilium, a Service without a class is MetalLB's while k4all runs MetalLB,
+that is, while the ingress has a dedicated IP (from v2.8.0). Cilium's LB IPAM
+then serves only the Services with one of its classes, such as
+`io.cilium/l2-announcer`. This also holds on kube-vip clusters, where Traefik's
+address is kube-vip's but MetalLB is installed all the same. A Service without
+a class that has only a CiliumLoadBalancerIPPool stays `<pending>`. See
+[Ingress: Traefik](upgrades.md#ingress-traefik-v240).
+
+## Pods that start late after a boot, with Cilium
+
+After a cold start of a node, Cilium can refuse some pods for a moment. Their
+events show `unable to create endpoint` and
+`[429] putEndpointIdTooManyRequests`: Cilium limits how many pods it connects at a
+time. The kubelet tries again, and the pods come up by themselves, in a
+minute or two. There is nothing to do.
 
 ## The CNI on a node: `k4all-cni-switch` (from v2.8.0)
 

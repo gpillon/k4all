@@ -96,7 +96,7 @@ def test_the_planner_reads_an_entry_as_a_node_does(entry, published):
 
 
 def test_the_tool_gets_the_key_and_blocked_of_each_release(monkeypatch):
-    # on the call, so that it holds for a tool that does not read `blocked` too
+    # the tool takes a release without `blocked` as not blocked, and says nothing
     given = []
     load = versions.tool().load_cluster_patches
     monkeypatch.setattr(versions.tool(), "load_cluster_patches",
@@ -118,7 +118,10 @@ def blocked_image_release():
 def test_a_blocked_release_withdraws_its_cluster_patches():
     assert [bool(p.withdrawn()) for p in cluster_patches.read(graph())[0]] == [
         False, True, False, False]
-    [one], problems = cluster_patches.read(blocked_image_release(), published=True)
+    doc = blocked_image_release()
+    [one], problems = cluster_patches.read(doc, published=True)
+    [node] = ku.load_cluster_patches(doc, ku.load_graph(doc))
+    assert one.withdrawn() == node.withdrawn()
     assert problems == [] and not one.blocked
     assert one.withdrawn() == "cluster patch v2.8.4 is blocked with its image release v2.8.0"
 

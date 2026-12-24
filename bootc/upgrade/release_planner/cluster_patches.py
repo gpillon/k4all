@@ -31,22 +31,7 @@ def read(doc, published=False):
                 for entry in doc["releases"]]
     patches = tool.load_cluster_patches(doc, releases, warn=problems.append,
                                         need_manifest=published)
-    if not hasattr(tool.ClusterPatch, "withdrawn"):
-        _add_withdrawn(patches, releases)
     return patches, problems
-
-
-def _add_withdrawn(patches, releases):
-    """What the tool's reader does itself from #323 on; remove this then."""
-    blocked = {release.key for release in releases if release.blocked}
-    for patch in patches:
-        why = None
-        if patch.blocked:
-            why = "cluster patch %s is blocked" % patch.version
-        elif patch.image_release_key in blocked:
-            why = ("cluster patch %s is blocked with its image release %s"
-                   % (patch.version, patch.image_release))
-        patch.withdrawn = lambda why=why: why
 
 
 def load(path, published=False):

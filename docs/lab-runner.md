@@ -104,8 +104,9 @@ away, stop the loop and shut the VM down.
 
 Then a maintainer starts the **Lab** workflow (Actions > Lab > Run workflow).
 Its scenario `smoke` installs one node from the Latest release and checks it.
-Try it first. The scenario `install` makes a cluster: see
-[The install scenario](#the-install-scenario).
+Try it first. The scenarios `install` and `hop` make a cluster: see
+[The install scenario](#the-install-scenario) and
+[The hop scenario](#the-hop-scenario).
 
 Build the template again when GitHub's runner is too old to connect, or when
 the recipe changes.
@@ -353,7 +354,59 @@ journal and what the checks read. A node that does not answer has its consoles
 only. The scenario stops itself after 4 hours at most, because a job that
 GitHub stops uploads nothing. To see it red, start it with `fault` = `no-join`.
 
+## The hop scenario
+
+`hop` tests an upgrade as an administrator does it in Headlamp: through the
+operator's ClusterUpgrade, never with `k4all-upgrade run`. `version` is the
+candidate, `start` the release to install (empty: the newest one before the
+candidate; v2.7.2 or later, the first with a readiness report):
+
+```bash
+gh workflow run lab.yaml -f scenario=hop -f size=lab-3node -f version=v2.7.7 -f start=v2.7.6
+```
+
+1. a GitHub runner finds the upgrade graph, cuts off what is newer than the
+   candidate, and checks that the start release reaches it;
+2. the lab installs the cluster from the ISOs of the start release, as above.
+   The runner VM serves the graph for the whole hop: every node (mode `manual`)
+   and the ClusterUpgrade (`spec.graphUrl`) read that one;
+3. it checks that every node runs the start release, and asks the operator for a
+   readiness report, with a trial eviction of every pod. A finding that blocks
+   ends the test here, because the hop would never end;
+4. it sets `spec.targetRelease` and waits until the ClusterUpgrade has Succeeded.
+   A node that is in HOLD, or that waits 15 minutes for an approval, ends the test;
+5. it runs the node checks on every node: the release, the digest of the image,
+   one boot per hop and no other (the check `boots`), and what a fresh install has to pass. Then the
+   cluster: a second readiness report, every node Ready and not cordoned, and no
+   PodDisruptionBudget that would hold the next drain.
+
+**A candidate that is not a release yet** needs its image, under its version as
+the tag, and a graph with the image's digest:
+
+- `graph` empty: the published graph, plus the candidate's entry in
+  `releases.yaml` of the branch you start the workflow from, plus the digest
+  that the tag has now. Start it from the candidate's branch (`--ref`). A
+  download of the release's own graph that fails is treated as "no release" too:
+  the log of the job Release says which graph it took;
+- `graph` = the https URL of a graph that has the candidate, for example the
+  asset `upgrade-graph.json` of a prerelease. Never put a token in the URL: the
+  public log prints it.
+
+To see it red, use `fault`: `stuck-pdb` must end before the hop, `failed-unit`
+after it, in the node checks of one worker. A scenario refuses a fault that it
+does not have.
+
+The artifact `lab-hop` has what `lab-install` has, and `evidence/cluster` with
+the ClusterUpgrade, the readiness reports and the budgets. `graph-server.log`
+says which node read the graph, and when.
+
 ## The result of a run
+
+Each artifact has a `result.json`, which a job on a GitHub runner can read:
+`passed` is the verdict, `version` the release under test. For a cluster it also
+has every check of every node and the times, and for a hop the start release, the
+candidate's digest and the path. All fields:
+[`lab-result.py`](../bootc/tests/lab/lab-result.py).
 
 The **report** job of the workflow runs on a GitHub runner and tells apart:
 
@@ -361,4 +414,5 @@ The **report** job of the workflow runs on a GitHub runner and tells apart:
 - **no-lab**: no lab took the job, or none that offers its size. GitHub drops a job after 24 hours in the
   queue. It says nothing about the release;
 - **error**: a lab took the job and left no clear answer, for example because
-  it was switched off.
+  it was switched off, or `result.json` is not of the scenario, version, start and
+  fault that were asked for.

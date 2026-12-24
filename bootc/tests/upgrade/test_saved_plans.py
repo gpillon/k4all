@@ -310,7 +310,7 @@ def test_the_graph_is_read_once_per_hop(make_host):
     loads = []
     upgrader = ku.Upgrader(host, ku.load_config(host),
                            graph_loader=lambda: loads.append(1) or
-                           ku.load_graph({"releases": GRAPH}))
+                           ku.Graph(ku.load_graph({"releases": GRAPH})))
     host.clock = NEXT_SATURDAY
     upgrader.drive(state(host))
     assert len(loads) == 1

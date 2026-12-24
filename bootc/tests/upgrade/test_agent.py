@@ -16,7 +16,7 @@ import subprocess
 import pytest
 import yaml
 
-from conftest import ku, release, run_cli, write_graph
+from conftest import ku, publish_graph, release, run_cli, write_graph
 
 GRAPH = [
     release("v2.2.4", "patch", "v2.0.0-beta1", "1.35.6", "1.32", 43),
@@ -368,6 +368,8 @@ def test_target_equal_to_the_release_is_done_at_once(node):
 ])
 def test_illegal_target_holds_without_doing_anything(node, value, why):
     host = node(mode="managed")
+    # A target is unknown only against the published graph (k4all#300).
+    publish_graph(host, GRAPH)
     host.annotations[TARGET] = value
     assert agent(host) == 0
     assert host.annotations[PHASE] == "HOLD"
@@ -377,6 +379,24 @@ def test_illegal_target_holds_without_doing_anything(node, value, why):
     assert state(host) is None
     assert not commands(host, ["bootc", "switch"])
     assert DONE not in host.annotations
+
+
+def test_a_target_the_image_graph_does_not_list_waits_while_the_graph_cannot_be_fetched(node):
+    """The node is offline and reads the graph in its image, which may be
+    older than the release the operator asks for: not a rejection."""
+    host = node(mode="managed")
+    host.annotations[TARGET] = "v2.9.9"
+    assert agent(host) == 0
+    assert PHASE not in host.annotations and REASON not in host.annotations
+    assert host.annotations[MESSAGE] == (
+        "waiting: the upgrade graph cannot be fetched, and the graph in this "
+        "image does not list v2.9.9")
+    assert state(host) is None and DONE not in host.annotations
+    # once the graph answers, it is the rejection of an unknown release
+    publish_graph(host, GRAPH)
+    assert agent(host) == 0
+    assert host.annotations[REASON] == "TargetRejected"
+    assert "not in the upgrade graph" in host.annotations[MESSAGE]
 
 
 def test_upgrade_done_goes_away_with_the_target(node):

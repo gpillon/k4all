@@ -24,7 +24,7 @@ import {
   speedText,
   vlanText,
 } from './network';
-import { ClusterNetworkObject, LEGACY_BRIDGE_NAME, NetworkBridgeObject } from './networkTypes';
+import { ClusterNetworkObject, MAIN_BRIDGE_NAME, NetworkBridgeObject } from './networkTypes';
 import { labelsFor, natural, NodeInfo, selectorMatches } from './nodeSelection';
 import { NodeInterface } from './types';
 
@@ -229,7 +229,7 @@ export function buildNodeTopology(
         ? phaseViewOf('adopted', 'Linux bridge')
         : obj
         ? nodePhaseView(status, obj.status?.phase, confirmStateOf(obj, status))
-        : phaseViewOf('adopted', i.name === LEGACY_BRIDGE_NAME ? 'Adopted (legacy)' : 'Adopted');
+        : phaseViewOf('adopted', i.name === MAIN_BRIDGE_NAME ? 'Adopted (legacy)' : 'Adopted');
     elements.push({
       id: `bridge:${i.name}`,
       kind: 'bridge',
