@@ -30,7 +30,7 @@ START_TIMEOUT="${START_TIMEOUT:-1200}"      # seconds until the VM runs
 # snapshot that is no good.
 GOLDEN_TIMEOUT="${GOLDEN_TIMEOUT:-180}"
 # Until that VM is gone. It never ran and gets no time to shut down: more than
-# this is a disk or a node that hangs, and a person must look.
+# this is a disk or a node that hangs, and a person must look. The log says so.
 GONE_TIMEOUT="${GONE_TIMEOUT:-120}"
 RUN_TIMEOUT="${RUN_TIMEOUT:-36000}"         # more than any job's timeout-minutes
 MAX_DAYS=55     # GitHub refuses a runner 63 days after a newer one is out
@@ -99,21 +99,27 @@ create() {
 }
 # Only for a VM that never ran: two with the same config lose the job. And only
 # when it is gone: a lab has no memory for two, and each job would leave disks.
+# It waits for that as long as for a job. To fail sooner makes ARC try again, up
+# to 5 times, each with more disks. This pod holds the lab's only place.
 without_golden() { # WHY
-    local since rest
+    local since waited rest note=golden-no-copy
     say "WARNING: $1, with a copy of the golden disks $GOLDEN: another VM, without them"
     drop || { say "FAIL: could not delete the first VM"; end 1; }
     since=$SECONDS
     until rest=$(remains) && [ -z "$rest" ]; do
-        if [ $((SECONDS - since)) -ge "$GONE_TIMEOUT" ]; then
-            rest=${rest//$'\n'/, }
-            say "FAIL: no second VM: after $GONE_TIMEOUT s there is still ${rest:-no answer about the first}"
+        waited=$((SECONDS - since)) rest=${rest//$'\n'/, }
+        rest=${rest:-no answer about the first VM}
+        if [ "$waited" -ge "$RUN_TIMEOUT" ]; then
+            say "giving up: no second VM, after $RUN_TIMEOUT s still there: $rest"
             end 1
+        elif [ "$waited" -ge "$GONE_TIMEOUT" ] && [ "$note" != golden-stuck ]; then
+            say "FAIL: no second VM, and no other job, until these are gone (after $GONE_TIMEOUT s): $rest"
+            note=golden-stuck
         fi
         pause
     done
     say "the first VM and its disks are gone, after $((SECONDS - since)) s"
-    VM="$VM-b" COPY='' NOTE=golden-no-copy
+    VM="$VM-b" COPY='' NOTE=$note
     create || { say "FAIL: could not create the VM"; end 1; }
 }
 if ! create; then

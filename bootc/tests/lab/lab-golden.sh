@@ -45,6 +45,8 @@ use() { # SET
         sudo mount -o ro "$DEVICE" "$LAB_GOLDEN" || why="the disk with the golden disks cannot be mounted"
     elif [ -e "$NOTES"not-ready ]; then why="the golden disks of the lab are not ready, or being deleted"
     elif [ -e "$NOTES"no-copy ]; then why="the lab could not give this VM a copy of its golden disks"
+    elif [ -e "$NOTES"stuck ]; then
+        why="the lab could not give this VM a copy of its golden disks, and what it had begun to make went away late"
     fi
     if [ -n "$why" ]; then :
     elif ! key "$1" >"$keyfile"; then why="cannot tell which ISOs the release has"

@@ -931,6 +931,7 @@ def test_golden_disks_whose_api_only_remembers_are_not_used(world):
 
 @pytest.mark.parametrize("found,why", [
     ("golden-not-ready", "not ready, or being deleted"), ("golden-no-copy", "could not give this VM a copy"),
+    ("golden-stuck", "what it had begun to make went away late"),
     ("mount", "cannot be mounted"), ("read", "cannot be read"), (None, "there are no golden disks of")])
 def test_a_job_without_the_golden_disks_of_its_lab_installs_and_says_why(world, monkeypatch, found, why):
     # the launcher's word is the serial of a disk (runner/kubevirt/launcher.sh)

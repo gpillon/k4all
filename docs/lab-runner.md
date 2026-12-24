@@ -287,9 +287,18 @@ kubevirt/build-golden.sh v2.7.7/lab-3node/ceph-vm v2.7.2/lab-3node/ceph-vm
   one without golden disks. A hop then installs, and its log and its result say
   why. Each job loses these 3 minutes until you repair or delete the snapshot:
   look for `WARNING` in the launcher's log.
-- When the first VM is not gone after 120 s, there is no second one: the launcher
-  ends with `FAIL` and the names of what is still there. ARC may start it again,
-  so [pause the lab](#keep-it-going) and look at those objects.
+- When the first VM or a disk of it is not gone after 120 s, the launcher's log has
+  one `FAIL` line with the names of what is still there. The launcher waits on, and
+  no other job starts: it holds the lab's only place. Look at those objects
+  (`kubectl -n k4all-lab describe`) and repair what holds them. When they are gone,
+  the job goes on by itself. Or cancel the job. Nothing else ends the wait before
+  10 hours (`RUN_TIMEOUT` in `launcher.sh`; the pod has no limit of its own). After
+  that the launcher fails, and ARC may start it again.
+- A VM with golden disks in the phase `Unknown` (`kubectl -n k4all-lab get vmi`) may
+  hold a job, so nothing replaces it. It holds the lab until KubeVirt knows its
+  phase again, for 10 hours at most. Look at the node and at the `virt-handler` pod
+  on it. If the VM is lost, delete it: `kubectl -n k4all-lab delete vm NAME`. The
+  launcher then ends, and you start the job again.
 - To take golden disks out of use without deleting them:
   `kubectl -n k4all-lab label volumesnapshot NAME app.kubernetes.io/name-`.
 - `build-golden.sh` deletes the snapshots before it only when the new one is

@@ -301,6 +301,22 @@ def test_the_second_vm_waits_until_the_first_and_its_disks_are_gone(cluster, sta
     acts = [call.split()[0] for call in (cluster / "calls").read_text().splitlines()
             if call.startswith(("create", "delete"))]
     assert acts == ["create", *5 * ["delete"], "create", "delete"]
+    assert "FAIL" not in out and note(vms(cluster)[1]) == "golden-no-copy"
+
+
+def test_the_job_goes_on_when_the_first_vm_is_gone_late(cluster):
+    # the launcher stays: it holds the lab's only place, so nothing piles up
+    (cluster / "golden").write_text(NEW + " true\n")
+    (cluster / "refuse-golden").touch()
+    (cluster / "stays").write_text("claim/.*-golden$")
+    (cluster / "rounds").write_text("60")
+    proc = launch(cluster, "Running", "Succeeded", GONE_TIMEOUT="1")
+    out, _ = proc.communicate(timeout=HANG)
+    assert proc.returncode == 0 and (cluster / "objects").read_text() == "", out
+    [fail] = [line for line in out.splitlines() if "FAIL" in line]
+    assert "persistentvolumeclaim/%s-golden" % VM in fail
+    # and the job can tell
+    assert [note(vm) for vm in vms(cluster)] == [None, "golden-stuck"]
 
 
 @pytest.mark.parametrize("stays,names", [
@@ -316,22 +332,27 @@ def test_no_second_vm_next_to_what_stays_of_the_first(cluster, stays, names):
     else:
         (cluster / "stays").write_text(stays)
         (cluster / "rounds").write_text("1000000")
-    proc = launch(cluster, "Running", "Succeeded", GOLDEN_TIMEOUT="1", GONE_TIMEOUT="2")
+    proc = launch(cluster, "Running", "Succeeded", GOLDEN_TIMEOUT="1", GONE_TIMEOUT="2", RUN_TIMEOUT="6")
     out, _ = proc.communicate(timeout=HANG)
     assert proc.returncode == 1 and len(vms(cluster)) == 1, out
     [fail] = [line for line in out.splitlines() if "FAIL" in line]
-    assert "after 2 s" in fail and set(re.findall(r"[a-z.]+/[^ ,]+", fail)) == set(names)
+    [last] = [line for line in out.splitlines() if "giving up" in line]
+    assert "after 2 s" in fail and "after 6 s" in last
+    for line in (fail, last):
+        assert set(re.findall(r"[a-z.]+/[^ ,]+", line)) == set(names)
 
 
-def test_a_cancelled_job_does_not_wait_for_the_first_vm_to_go(cluster):
+@pytest.mark.parametrize("limit", ["120", "0"])
+def test_a_cancelled_job_does_not_wait_for_the_first_vm_to_go(cluster, limit):
     (cluster / "golden").write_text(NEW + " true\n")
     (cluster / "refuse-golden").touch()
     (cluster / "vmi-stays").touch()
-    proc = launch(cluster, "Running", POLL="%d" % (2 * HANG))
+    proc = launch(cluster, "Running", GONE_TIMEOUT=limit, POLL="%d" % (2 * HANG))
     wait_until(lambda: waits(proc.pid))
     proc.send_signal(signal.SIGTERM)
     out, _ = proc.communicate(timeout=HANG)
     assert proc.returncode == 143 and len(vms(cluster)) == 1, out
+    assert ("FAIL" in out) is (limit == "0")
 
 
 def test_the_limits_of_golden_disks_are_on_purpose():
@@ -339,7 +360,8 @@ def test_the_limits_of_golden_disks_are_on_purpose():
     # bad snapshot holds every job. The reasons are beside them.
     with open(os.path.join(KUBEVIRT, "launcher.sh"), encoding="utf-8") as fh:
         limits = dict(re.findall(r'^(\w+)="\$\{\w+:-(\d+)\}"', fh.read(), re.M))
-    assert (limits["GOLDEN_TIMEOUT"], limits["GONE_TIMEOUT"], limits["START_TIMEOUT"]) == ("180", "120", "1200")
+    assert [limits[name + "_TIMEOUT"] for name in ("GOLDEN", "GONE", "START", "RUN")] == [
+        "180", "120", "1200", "36000"]
 
 
 def test_a_slow_copy_of_the_golden_disks_is_used(cluster):
@@ -410,10 +432,10 @@ def test_a_job_cancelled_after_the_fall_back_leaves_nothing(cluster):
 
 def test_the_job_knows_every_word_of_the_launcher():
     with open(os.path.join(KUBEVIRT, "launcher.sh"), encoding="utf-8") as fh:
-        words = set(re.findall(r"NOTE=golden-(\S+)", fh.read()))
+        words = set(re.findall(r"(?:NOTE|note)=golden-(\S+)", fh.read()))
     with open(os.path.join(RECIPE, "..", "lab-golden.sh"), encoding="utf-8") as fh:
         read = set(re.findall(r'"\$NOTES"([a-z-]+)', fh.read()))
-    assert words == read == {"not-ready", "no-copy"}
+    assert words == read == {"not-ready", "no-copy", "stuck"}
     # what a virtio disk can hold
     assert all(len("golden-" + word) <= 20 for word in words)
 
