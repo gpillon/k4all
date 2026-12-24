@@ -1145,10 +1145,50 @@ The steps before it say the same way that they do not go on:
 - No node is Ready and schedulable after 10 minutes
   (`fck8s-node-ready-and-schedulable`). The step waits on, and the first boot
   goes on by itself.
-- A worker's automatic join failed (`fck8s-auto-join`). It is tried again by
-  itself.
+- The automatic join of a worker or a control plane failed
+  (`fck8s-auto-join`). It is tried again by itself, except on a control plane
+  whose join stopped halfway (below).
 
 A message goes away when its step succeeds.
+
+#### A control plane whose join stopped halfway
+
+`kubeadm join` of a control plane first checks, then writes certificates and
+manifests on the node, then adds the node to the cluster's etcd. A join that
+fails in the checks (the endpoint, an expired token) changed nothing and is
+tried again. One that fails later is not: kubeadm refuses to start on what is
+left, and the node may have an etcd member that does not run. While such a
+member votes, a cluster that went from one control plane to two has no quorum
+without it. The node says so at the login prompt, also after a reboot.
+
+Clean up in this order: `kubeadm reset` removes the etcd member only when it
+can read the node's data from the cluster, and it wipes the node's etcd data
+in any case.
+
+**1. Remove the etcd member**, from a control plane that works:
+
+```bash
+kubectl -n kube-system get pods -l component=etcd -o wide
+kubectl -n kube-system exec <etcd-pod> -- etcdctl \
+  --cacert /etc/kubernetes/pki/etcd/ca.crt --cert /etc/kubernetes/pki/etcd/peer.crt \
+  --key /etc/kubernetes/pki/etcd/peer.key member list
+kubectl -n kube-system exec <etcd-pod> -- etcdctl \
+  --cacert /etc/kubernetes/pki/etcd/ca.crt --cert /etc/kubernetes/pki/etcd/peer.crt \
+  --key /etc/kubernetes/pki/etcd/peer.key member remove <member-id>
+```
+
+`<etcd-pod>` is the etcd pod of a control plane that works. The member of the
+node that failed is the line with that node's address; it may have no name
+(`unstarted`). No such line: there is nothing to remove. When the API does not
+answer, etcd has lost its quorum: start the failed node again, with its kubelet
+and its etcd, before anything else, and do not reset it.
+
+**2. Clean the node that failed:** `kubeadm reset --force`.
+
+**3. Join again.** On the control plane that works, `kubectl delete node
+<name>` if the node is listed, then `generate_join.sh control`. Run the
+`join_cluster.sh` command it prints on the node: it is
+`/var/opt/k4all/bin/join_cluster.sh`.
 
 ## Operator-driven upgrades (from v2.4.0)
 

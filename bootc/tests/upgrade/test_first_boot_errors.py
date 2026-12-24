@@ -13,11 +13,12 @@ import os
 import pytest
 
 from test_no_keepalived import Node, config
-from test_restore_scripts import BIN, YQ, fake
+from test_restore_scripts import BIN, BOOTC, YQ, fake, read
 
 INIT = os.path.join(BIN, "overrides", "bootstrap", "setup-k8s-init.sh")
 READY = os.path.join(BIN, "node-ready-and-schedulable.sh")
 JOIN = os.path.join(BIN, "overrides", "control-worker", "auto-join.sh")
+CONTROL_JOIN = os.path.join(BIN, "overrides", "control", "join_cluster.sh")
 RESET = "kubeadm reset --force"
 
 pytestmark = pytest.mark.skipif(
@@ -182,3 +183,124 @@ def test_a_join_by_hand_takes_the_message_away_and_a_half_one_does_not(joining, 
         assert joining.stopped() is None
     else:
         assert "could not join" in joining.stopped()
+
+
+# --- a control plane's join ---------------------------------------------------------
+# What kubeadm 1.36 leaves on the node when it stops after each step.
+PREPARED = ["pki/ca.crt", "admin.conf", "manifests/kube-apiserver.yaml"]
+STOPPED = {
+    "the certificates": ["pki/ca.crt"],
+    "the kubelet's start": PREPARED + ["bootstrap-kubelet.conf"],
+    "the etcd member": PREPARED + ["bootstrap-kubelet.conf", "manifests/etcd.yaml"],
+    "the control plane's label": PREPARED + ["kubelet.conf", "manifests/etcd.yaml"],
+}
+
+
+@pytest.fixture
+def control(joining):
+    """The real join_cluster.sh of a control plane, below the test's root."""
+    (joining.root / "etc/node-type").write_text("control\n")
+    joining.install(CONTROL_JOIN, "var/opt/k4all/bin/join_cluster.sh").chmod(0o755)
+    fake(joining.root / "usr/local/bin", "k4all-node-ip", "exit 0")
+    fake(joining.bin, "sudo", 'exec "$@"')
+    return joining
+
+
+def kubeadm_join(node, rc, files=()):
+    kubernetes = node.root / "etc/kubernetes"
+    fake(node.bin, "kubeadm", 'echo "kubeadm $*" >> "%s"\n' % node.calls + "".join(
+        'mkdir -p "%s"; echo x > "%s"\n' % ((kubernetes / name).parent, kubernetes / name)
+        for name in files) + "exit %d\n" % rc)
+
+
+def joins(node):
+    return len([c for c in node.ran() if c.startswith("kubeadm join")])
+
+
+def state(node):
+    path = node.root / "opt/k4all/control-join.state"
+    return path.read_text().strip() if path.exists() else None
+
+
+def joined(node):
+    return (node.root / "opt/k4all/auto-join.done").exists()
+
+
+def by_hand(node):
+    code = json.loads((node.root / "etc/k4all-config.json").read_text())["autoJoin"]
+    script = node.root / "tmp/by-hand.sh"
+    script.write_text('"%s/var/opt/k4all/bin/join_cluster.sh" "%s"\n' % (node.root, code))
+    return node.run(str(script))
+
+
+def test_a_control_plane_that_joins_is_done(control):
+    kubeadm_join(control, 0, STOPPED["the control plane's label"])
+    proc = control.run(JOIN)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert joins(control) == 1 and joined(control)
+    assert state(control) is None and control.stopped() is None
+
+
+def test_a_join_that_wrote_nothing_is_tried_again(control):
+    kubeadm_join(control, 1)            # the token, the endpoint, a preflight check
+    assert control.run(JOIN).returncode == 1, "systemd starts the unit again"
+    assert joins(control) == 5 and not joined(control)
+    assert state(control) is None
+    assert "could not join the cluster" in control.stopped()
+    kubeadm_join(control, 0, ["kubelet.conf"])
+    assert control.run(JOIN).returncode == 0
+    assert joined(control) and control.stopped() is None
+
+
+@pytest.mark.parametrize("after", STOPPED)
+def test_a_half_join_is_not_done_and_not_tried_again(control, after):
+    kubeadm_join(control, 1, STOPPED[after])
+    assert control.run(JOIN).returncode == 3
+    assert joins(control) == 1 and not joined(control)
+    said = control.stopped()
+    assert "stopped halfway" in said and "/etc/kubernetes/pki" in said
+    member, reset = said.index("remove this node's etcd member"), said.index(RESET)
+    assert member < reset, "reset first can wipe a member that still votes"
+
+    # the next boot: /run is empty, the state is not
+    for path in (control.root / "run").rglob("*"):
+        if path.is_file():
+            path.unlink()
+    assert control.run(JOIN).returncode == 3
+    assert joins(control) == 1 and not joined(control) and control.stopped() == said
+
+
+@pytest.mark.parametrize("files,rc", [(["pki/ca.crt"], 3), ([], 0)])
+def test_a_join_that_a_power_cut_ended(control, files, rc):
+    (control.root / "opt/k4all/control-join.state").write_text("started\n")
+    for name in files:
+        (control.root / "etc/kubernetes" / name).parent.mkdir(exist_ok=True)
+        (control.root / "etc/kubernetes" / name).touch()
+    kubeadm_join(control, 0, ["kubelet.conf"])
+    assert control.run(JOIN).returncode == rc
+    assert joins(control) == (0 if rc else 1)
+
+
+def test_after_the_clean_up_the_join_is_the_admins(control):
+    # kubeadm reset cleans the node, and cannot say whether the member is gone.
+    (control.root / "opt/k4all/control-join.state").write_text("half\n")
+    kubeadm_join(control, 1)
+    assert control.run(JOIN).returncode == 3
+    assert joins(control) == 0 and "nothing any more" in control.stopped()
+    assert by_hand(control).returncode != 0
+    assert state(control) == "half", "a join with an old token changes nothing"
+    kubeadm_join(control, 0, ["kubelet.conf", "admin.conf"])
+    assert by_hand(control).returncode == 0
+    assert state(control) is None and control.stopped() is None
+
+
+def test_a_control_plane_in_the_cluster_is_never_told_to_reset(control):
+    (control.root / "etc/kubernetes/kubelet.conf").touch()
+    proc = by_hand(control)
+    assert proc.returncode != 0 and "in a cluster already" in proc.stderr
+    assert joins(control) == 0 and state(control) is None and control.stopped() is None
+
+
+def test_systemd_does_not_start_a_half_join_again():
+    assert "\nRestartPreventExitStatus=3\n" in \
+        read(BOOTC, "systemd", "fck8s-auto-join.service")

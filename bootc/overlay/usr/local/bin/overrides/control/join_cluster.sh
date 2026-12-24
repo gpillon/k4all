@@ -26,11 +26,36 @@ fi
 # picks (later from ovs-bridge or the CNI's interfaces).
 sudo /usr/local/bin/k4all-node-ip || true
 
+# Not on a node that is joined already: kubeadm would refuse, and that is no
+# join that stopped halfway, which the message below says to reset.
+LAST_JOIN=$(cat "$CONTROL_JOIN_STATE" 2>/dev/null)
+if [ -z "$LAST_JOIN" ] && [ -f /etc/kubernetes/kubelet.conf ]; then
+    echo "ERROR: this node is in a cluster already (/etc/kubernetes/kubelet.conf): nothing was done." >&2
+    exit 1
+fi
+
 # Run the join command
+echo started > "$CONTROL_JOIN_STATE"
 JOINED=false
 if sudo bash -c "$JOIN_COMMAND" && [ -f /etc/kubernetes/kubelet.conf ]; then
     JOINED=true
 fi
+
+# A join that failed is not a join: the caller (auto-join.sh, or a user) must
+# know. It may be tried again only when kubeadm wrote nothing.
+if [ "$JOINED" != true ]; then
+    if control_join_is_half; then
+        report_half_control_join
+    else
+        rm -f "$CONTROL_JOIN_STATE"
+        # The clean-up after a half join: the next one is still the admin's.
+        [ "$LAST_JOIN" != half ] || echo half > "$CONTROL_JOIN_STATE"
+        echo "ERROR: the join failed before it changed anything: see kubeadm's error above." >&2
+    fi
+    exit 1
+fi
+rm -f "$CONTROL_JOIN_STATE"
+clear_first_boot_error
 
 setup_kubeconfig_for_user "root" "/root"
 setup_kubeconfig_for_user "core" "/home/core"
@@ -46,16 +71,11 @@ kubectl --kubeconfig=/etc/kubernetes/admin.conf taint nodes $(hostnamectl --stat
 # On an HA kube-vip cluster this control plane holds the VIP too: kube-vip's
 # static pod, written after the join (kubeadm join wants the manifest
 # directory empty, and admin.conf exists only now).
-# Only after a join that worked: rc 0 and kubelet.conf there.
 # --save-ha: the installer asks for the HA settings on the bootstrap node
 # only, and k4all-upgrade needs them in this node's k4all-config.yaml when
 # the API does not answer.
-if [ "$JOINED" = true ]; then
-    /usr/local/bin/k4all-upgrade kube-vip-manifest --write --save-ha \
-        || echo "WARNING: kube-vip not written; run 'k4all-upgrade kube-vip-manifest --write'"
-else
-    echo "WARNING: the join did not work: kube-vip not written"
-fi
+/usr/local/bin/k4all-upgrade kube-vip-manifest --write --save-ha \
+    || echo "WARNING: kube-vip not written; run 'k4all-upgrade kube-vip-manifest --write'"
 
 echo "Node has been successfully joined to the cluster as a control plane node."
 echo "You can now deploy applications and services to the cluster."

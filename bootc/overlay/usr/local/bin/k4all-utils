@@ -40,6 +40,54 @@ clear_first_boot_error() {
     agetty --reload >/dev/null 2>&1 || true
 }
 
+# `kubeadm join` of a control plane that stops halfway leaves files here, and
+# from its etcd step on a member in the cluster's etcd. A second try on top is
+# refused by kubeadm's preflight or adds to the mess, so k4all never makes one
+# by itself. join_cluster.sh of a control plane keeps the state in this file:
+# "started" while kubeadm runs (a power cut leaves it), "half" once it stopped
+# halfway; it goes when a join works, or fails before it wrote anything.
+CONTROL_JOIN_STATE="/opt/k4all/control-join.state"
+
+# control_join_leftovers: what a kubeadm join wrote on this node, one path a
+# line. kubeadm (1.36) writes nothing in its preflight, and its first files
+# before it changes anything in the cluster: no file here, no change there.
+control_join_leftovers() {
+    local path
+    for path in /etc/kubernetes/pki /etc/kubernetes/manifests /var/lib/etcd \
+            /etc/kubernetes/{admin,super-admin,controller-manager,scheduler}.conf \
+            /etc/kubernetes/{bootstrap-kubelet,kubelet}.conf; do
+        [ -z "$(find "$path" -type f -print -quit 2>/dev/null)" ] || echo "$path"
+    done
+}
+
+# control_join_is_half: true when the last join of this control plane stopped
+# halfway. "half" stays after a clean-up of this node alone: the etcd member
+# may still be in the cluster, so the next join is the admin's.
+control_join_is_half() {
+    case "$(cat "$CONTROL_JOIN_STATE" 2>/dev/null)" in
+        half) return 0 ;;
+        started) [ -n "$(control_join_leftovers)" ] ;;
+        *) return 1 ;;
+    esac
+}
+
+report_half_control_join() {
+    local left message
+    echo half > "$CONTROL_JOIN_STATE"
+    left=$(control_join_leftovers | paste -sd ' ')
+    message="The join of this node as a control plane stopped halfway, and is not tried again by itself.
+Left on this node: ${left:-nothing any more}. Its etcd member may be left in the cluster.
+Do this in order:
+1. On a control plane that works: remove this node's etcd member, if there is one.
+2. On this node: kubeadm reset --force
+3. On that control plane: kubectl delete node $(hostname | tr '[:upper:]' '[:lower:]') (if it is listed), then generate_join.sh control
+4. On this node: /var/opt/k4all/bin/join_cluster.sh '<the new join command>'
+The commands: https://github.com/gpillon/k4all/blob/main/docs/upgrades.md#a-control-plane-whose-join-stopped-halfway
+The log: journalctl -u fck8s-auto-join, or the output of join_cluster.sh"
+    echo "ERROR: $message" >&2
+    report_first_boot_error "$message"
+}
+
 # refuse_keepalived WHERE TODO [CONFIG]: returns 1, with the error in the
 # journal and at the login prompt, when the node config CONFIG (default: this
 # node's; the YAML, or the JSON of k4all 1.x) has the HA type keepalived.
