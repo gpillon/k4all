@@ -224,6 +224,91 @@ def test_a_published_tool_gives_the_same_answers_with_the_list(tag, tmp_path):
             assert plain["saved"], name
 
 
+# --- the state file after a cluster patch sync (k4all#300, "The state file") --
+# A tool reads state.json of a newer tool after a rollback by hand
+# (ADR-0004). `clusterSync` is a key it does not know, and the history has
+# an entry with a result it does not know.
+def synced_states():
+    """(plain, with): state files as the tool of this tree writes them
+    around a cluster patch sync, and the same without the sync."""
+    hop = {"from": "v2.7.8", "to": IMAGE_RELEASE, "result": "ok",
+           "at": "2027-01-10T02:40:00"}
+    synced = {"from": IMAGE_RELEASE, "to": later(1), "result": "synced",
+              "at": "2027-01-16T02:31:07"}
+    base = {"schema": 1, "mode": "auto", "target": IMAGE_RELEASE,
+            "current": IMAGE_RELEASE, "pending": [], "image": CFG["image"],
+            "hop": None, "phase": "DONE", "rollbacks": 0, "hold": None,
+            "history": [hop], "updatedAt": "2027-01-16T02:31:07"}
+    sync = {"release": later(1), "imageRelease": IMAGE_RELEASE,
+            "from": IMAGE_RELEASE, "mode": "auto", "phase": "SYNC",
+            "applied": False, "waiting": None, "hold": None,
+            "at": "2027-01-16T02:31:07"}
+    pairs = []
+    for name, change, history in (
+            ("waiting", {"phase": "PREFLIGHT", "waiting": "nodes not Ready: w"}, [hop]),
+            ("running", {}, [hop]),
+            ("on hold", {"applied": True, "hold": {
+                "reason": "components failed after the sync: traefik",
+                "phase": "SYNC", "at": "2027-01-16T03:20:00"}}, [hop]),
+            ("done", {"phase": "DONE", "applied": True}, [hop, synced])):
+        pairs.append((name, dict(base, history=[hop]),
+                      dict(base, history=history, clusterSync=dict(sync, **change))))
+    # a node that never hopped: its state file starts with the sync
+    fresh = dict(base, target=None, history=[])
+    pairs.append(("done, no plan before", fresh, dict(
+        fresh, history=[synced],
+        clusterSync=dict(sync, phase="DONE", applied=True))))
+    return pairs
+
+
+def reads_of(tool, state):
+    """What a tool makes of a state file, wherever it reads one outside a
+    plan of its own."""
+    import contextlib
+    import io
+    got = {"active": bool(tool._active(state))}
+    for target in (None, IMAGE_RELEASE, later(1)):
+        got["report", target] = outcome(tool.node_report, json.loads(
+            json.dumps(state)), "bootstrap", None, None, target)
+    for name in ("_agent_may_start", "_parked", "operator_driven"):
+        if hasattr(tool, name):
+            got[name] = outcome(getattr(tool, name), state)
+    if hasattr(tool, "refuse_while_sync_pending"):
+        got["refusal"] = outcome(tool.refuse_while_sync_pending, state)
+    for booted in ("v2.7.8", IMAGE_RELEASE):
+        if hasattr(tool, "uncommitted_release_line"):
+            got["line", booted] = outcome(tool.uncommitted_release_line,
+                                          state, booted)
+        if hasattr(tool, "_print_upgrade"):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                tool._print_upgrade(json.loads(json.dumps(state)), booted)
+            got["status", booted] = out.getvalue()
+    return got
+
+
+@pytest.mark.parametrize("tag", published_tags())
+def test_a_published_tool_ignores_the_cluster_sync_of_a_state_file(tag, tmp_path):
+    tool = tool_of(tag, tmp_path)
+    if tag == repo_releases()[-1]["version"] and hasattr(tool, "cluster_sync_of"):
+        pytest.skip("%s has no tag yet: the tool of this tree knows the key" % tag)
+    for name, plain, with_sync in synced_states():
+        before, after = reads_of(tool, plain), reads_of(tool, with_sync)
+        assert before["active"] is False, name
+        # the tool does answer: errors on both sides would compare equal
+        assert isinstance(before["report", IMAGE_RELEASE], dict), name
+        for what in before:
+            assert after[what] == before[what], "%s: %s" % (name, what)
+
+
+def test_the_tool_of_this_tree_does_read_the_cluster_sync():
+    """So the test above would catch a published tool that did."""
+    name, plain, with_sync = synced_states()[2]
+    assert name == "on hold"
+    assert reads_of(ku, with_sync) != reads_of(ku, plain)
+    assert ku.node_report(with_sync, "bootstrap")[ku.ANNOTATION_PHASE] == "HOLD"
+
+
 def test_the_test_runs_every_release_from_the_first_tool():
     tags = published_tags()
     assert tags[0] == FIRST_TOOL and len(tags) >= 21
