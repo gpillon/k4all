@@ -111,6 +111,7 @@ export type CapabilityId = keyof typeof CAPABILITY_SINCE;
 /** The k4all release that first pins an operator with the capability, for the UI. */
 export const CAPABILITY_RELEASE: Partial<Record<CapabilityId, string>> = {
   clusterUpgrade: 'v2.4.0',
+  activeCNI: 'v2.8.0',
   virtUninstallGuard: 'v2.6.6',
   virtSettings: 'v2.7.0',
   nodeSettings: 'v2.7.0',
@@ -125,7 +126,6 @@ export const CAPABILITY_RELEASE: Partial<Record<CapabilityId, string>> = {
   cloister: 'v2.7.6',
   galleria: 'v2.7.6',
   nodeNetwork: 'v2.7.7',
-  activeCNI: 'v2.8.0',
 };
 
 export type Capabilities = Record<CapabilityId, boolean> & {
