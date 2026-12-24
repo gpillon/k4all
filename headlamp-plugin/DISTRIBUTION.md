@@ -134,8 +134,8 @@ it says what is missing and shows the topology read only.
     Overview count down, with **Keep the change** and **Undo now**.
   - A bridge on a control plane's main interface: the review says that
     k4all moves the cluster's API address with it (kube-vip); with
-    keepalived, or an interface set by hand, the form refuses it and says
-    what to do instead.
+    keepalived (not supported from k4all v2.8.0), or an interface set by
+    hand, the form refuses it and says what to do instead.
   - Where k4all does not manage Cilium, a bridge that takes the nodes'
     address waits; the page shows the steps, and **I added it to Cilium's
     devices** writes `network.k4all.magesgate.com/cilium-device-added`.
@@ -223,9 +223,9 @@ For k4all v2.7.3 (k4all-operator v0.7.1). With k4all-operator v0.7.0
 the Retry of a failed fix stays as in 0.3.0; the rest needs no operator
 change.
 
-- Components: kube-vip with control plane HA `none` (or `keepalived`) is
-  Off, "Not used: control plane HA is none.", and no longer under Needs
-  attention. With HA `kubevip` it stays Unmanaged with an info pill: the
+- Components: kube-vip with control plane HA `none` (or `keepalived`, which
+  k4all v2.8.0 no longer supports) is Off, "Not used: control plane HA is
+  none.", and no longer under Needs attention. With HA `kubevip` it stays Unmanaged with an info pill: the
   release keeps it Unmanaged by design, since each control plane writes
   its static pod (k4all#190). A component the user set Unmanaged keeps
   its warning.
