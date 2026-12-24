@@ -52,6 +52,10 @@ SKIPPED_MESSAGE = "disabled by ClusterConfig feature gate"
 BAD_CONDITIONS = ("DowngradeRefused", "ValuesDropRefused", "MigrationsAhead",
                   "PodNetworkOverlap")
 AVC_RE = re.compile(r"avc: +denied")
+# The per-node step of a CNI switch is in every image from v2.8.0
+# (k4all#311); its result is one line that starts with the marker.
+CNI_SWITCH_FROM = (2, 8, 0)
+CNI_SWITCH_MARKER = "K4ALL-RESULT "
 
 
 class Report:
@@ -511,6 +515,52 @@ def cmd_units(args):
     return 0
 
 
+def check_cni_switch(rep, d, version):
+    """`k4all-cni-switch check` on a node nobody switched: it answers, it
+    names the CNI of the ClusterConfig and no other, nothing of another CNI
+    is left on the node, and no switch is noted there. From v2.8.0: older
+    images do not have the tool."""
+    tested = version_key(version)
+    if tested is None or tested < CNI_SWITCH_FROM:
+        return
+    result = None
+    for line in (read(os.path.join(d, "cni-switch.txt"), "") or "").splitlines():
+        if CNI_SWITCH_MARKER in line:
+            try:
+                result = json.loads(line.split(CNI_SWITCH_MARKER, 1)[1])
+            except ValueError:
+                result = None
+    if not isinstance(result, dict) or result.get("version") != 1:
+        why = " ".join((read(os.path.join(d, "cni-switch.txt.err"), "") or "").split())
+        rep.fail("cni-switch", "`k4all-cni-switch check` gave no result of version 1%s"
+                 % (": " + why[-300:] if why else ""))
+        return
+    if result.get("error"):
+        rep.fail("cni-switch", "`k4all-cni-switch check` refused: %s: %s"
+                 % (result["error"], result.get("message")))
+        return
+    cc = read_json(os.path.join(d, "clusterconfig.json")) or {}
+    want = ((((cc.get("spec") or {}).get("networking") or {}).get("cni") or {})
+            .get("type")) or (cc.get("status") or {}).get("activeCNI")
+    found = result.get("cni") or []
+    problems = []
+    if len(found) != 1:
+        problems.append("the node has the CNI configuration of %s"
+                        % (" and ".join(found) or "no CNI"))
+    elif want and found != [want]:
+        problems.append("the node runs %s, the ClusterConfig says %s" % (found[0], want))
+    if result.get("leftovers"):
+        problems.append("left of another CNI: %s" % ", ".join(result["leftovers"]))
+    if (result.get("switch") or {}).get("id"):
+        problems.append("a CNI switch is noted on the node (%s)" % result["switch"]["id"])
+    if not result.get("bootID"):
+        problems.append("no boot id")
+    if problems:
+        rep.fail("cni-switch", "; ".join(problems))
+    else:
+        rep.ok("cni-switch", "the node runs %s, nothing of another CNI is left" % found[0])
+
+
 def check_image(rep, d, version, digest):
     status = read_json(os.path.join(d, "bootc-status.json")) or {}
     booted = (status.get("status") or {}).get("booted") or {}
@@ -603,6 +653,7 @@ def cmd_check(args):
     check_pods(rep, d)
     check_avc(rep, d, args.allow, args.gate_from_boot, args.version)
     check_units(rep, d, args.known_units, args.version)
+    check_cni_switch(rep, d, args.version)
     check_image(rep, d, args.version, args.digest)
     check_image_prune(rep, d, args.version)
     print("%s: %d check(s) failed" % ("FAIL" if rep.failed else "PASS", rep.failed))
