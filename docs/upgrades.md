@@ -314,7 +314,9 @@ Cluster:   v2.8.1 (cluster patch, synced 2027-01-16)
 Each cluster patch carries the whole manifest, so the newest one is enough:
 the ones in between are skipped. A cluster patch that is blocked in the
 upgrade graph is skipped too, and the next one that is not blocked takes
-over. A cluster that already runs a blocked one stays on it.
+over. A cluster that already runs a blocked one stays on it. A node release
+that is blocked blocks its cluster patches with it: its clusters get none
+until the next node release.
 
 Hops come first. When a node release is ahead that the node may take, the
 node hops, and no cluster patch of the release it leaves is synced: the sync
@@ -329,8 +331,8 @@ that exists and is not Ready is not passed by: the cluster patch waits for
 it.
 
 The sync node fetches the manifest from the URL in the upgrade graph, into
-`/var/lib/k4all/upgrade/cluster-patch/`. It checks the file before it
-applies it: its sha256 is the one in the graph, it is a ReleaseManifest for
+`/var/lib/k4all/upgrade/cluster-patch/`. The URL must be `https`. It checks
+the file before it applies it: its sha256 is the one in the graph, it is a ReleaseManifest for
 that cluster patch, and it does not move kube-vip. A file that fails a
 check is not applied. A node that reads only the graph in its image (the
 graph cannot be fetched) never syncs a cluster patch: that graph has no
@@ -432,7 +434,9 @@ Keep your own copy of the graph, with your own URLs for the manifests, and
 point `graphUrl` to it in two places: `/etc/k4all-upgrade.yaml` on the
 nodes, and `spec.graphUrl` of the ClusterUpgrade for managed mode. Leave
 each `manifestSha256` as it is: it still binds the manifest you serve to
-the graph. Component images are not part of this, as today.
+the graph. Serve the manifests over `https`. A manifest on plain `http` is
+fetched only when `graphUrl` in `/etc/k4all-upgrade.yaml` is plain `http`
+too. Component images are not part of this, as today.
 
 ## When something goes wrong (HOLD)
 
