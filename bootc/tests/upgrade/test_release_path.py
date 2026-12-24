@@ -973,13 +973,29 @@ def test_a_draft_with_every_asset_uploaded_loses_none(fake_gh, tmp_path):
 
 
 # --- leftovers: a rehearsal is removed before the real tag -----------------------
+def gh_runs(*runs):
+    """What `gh run list --json databaseId,headBranch,event` prints."""
+    return [{"databaseId": number, "headBranch": branch, "event": event}
+            for number, branch, event in runs]
+
+
 def test_a_removed_rehearsal_leaves_nothing(tmp_path):
-    tags = "1111\trefs/tags/v2.7.8\n2222\trefs/tags/v2.8.0\n"
-    assert rp.leftovers("v2.8.1-rc", rp.read_tags(tags), PUBLISHED) == []
+    refs = ("1111\trefs/tags/v2.7.8\n2222\trefs/tags/v2.8.0\n3333\trefs/heads/main\n"
+            "4444\trefs/heads/test/v2.8.0\n5555\tHEAD\n")
+    assert rp.read_refs(refs) == ({"v2.7.8", "v2.8.0"}, {"main", "test/v2.8.0"})
+    runs = gh_runs((7, "main", "push"), (8, "test/v2.8.0", "workflow_dispatch"),
+                   (9, "v2.8.0", "push"))
+    assert rp.leftovers("v2.8.1-rc", {"v2.7.8", "v2.8.0"}, PUBLISHED, runs=runs,
+                        branch="test/v2.8.1", branches={"main", "test/v2.8.0"}) == []
     github = write(tmp_path, "github.json", PUBLISHED)
-    result = run("leftovers", "v2.8.1-rc", "--github-releases", github, stdin=tags)
+    result = run("leftovers", "v2.8.1-rc", "--github-releases", github, stdin=refs)
     assert result.returncode == 0, result.stderr
-    assert "nothing is left of v2.8.1-rc*" in result.stdout
+    assert "nothing is left of v2.8.1-rc*: no tag, no GitHub release" in result.stdout
+    result = run("leftovers", "v2.8.1-rc", "--github-releases", github, "--branch",
+                 "test/v2.8.1", "--runs", write(tmp_path, "runs.json", runs), stdin=refs)
+    assert result.returncode == 0, result.stderr
+    assert ("no tag, no GitHub release, no branch test/v2.8.1, no run of build.yaml"
+            in result.stdout)
 
 
 def test_what_a_rehearsal_left_is_named(tmp_path):
@@ -995,6 +1011,31 @@ def test_what_a_rehearsal_left_is_named(tmp_path):
                  write(tmp_path, "tags.json", {"Tags": ["v2.8.1-rc.1"]}), stdin=tags)
     assert result.returncode == 1
     assert result.stderr.count("the rehearsal v2.8.1-rc* left") == 3
+
+
+def test_the_runs_and_the_branch_of_a_rehearsal_are_left_too(tmp_path):
+    # A run keeps its artifact cluster-patch for 14 days, and its logs. A
+    # run that made no release leaves its tag: `gh release delete` has
+    # nothing to delete, and the tag is found here.
+    refs = "1111\trefs/tags/v2.8.1-rc.2\n2222\trefs/heads/test/v2.8.1\n3333\trefs/heads/main\n"
+    runs = gh_runs((31, "v2.8.1-rc.1", "push"), (32, "test/v2.8.1", "workflow_dispatch"),
+                   (33, "main", "push"), (34, "v2.8.1", "push"))
+    tags, branches = rp.read_refs(refs)
+    found = rp.leftovers("v2.8.1-rc", tags, PUBLISHED, runs=runs, branch="test/v2.8.1",
+                         branches=branches)
+    assert found == [
+        "the tag v2.8.1-rc.2",
+        "the branch test/v2.8.1",
+        "the run 31 of build.yaml on v2.8.1-rc.1 (gh run delete 31)",
+        "the run 32 of build.yaml on test/v2.8.1 (gh run delete 32)"]
+    # without the branch only the runs of the tags are the rehearsal's
+    assert rp.leftovers("v2.8.1-rc", set(), PUBLISHED, runs=runs, branches=branches) == [
+        "the run 31 of build.yaml on v2.8.1-rc.1 (gh run delete 31)"]
+    result = run("leftovers", "v2.8.1-rc", "--github-releases",
+                 write(tmp_path, "github.json", PUBLISHED), "--branch", "test/v2.8.1",
+                 "--runs", write(tmp_path, "runs.json", runs), stdin=refs)
+    assert result.returncode == 1
+    assert result.stderr.count("the rehearsal v2.8.1-rc* left") == 4
 
 
 # --- build.yaml: the two paths --------------------------------------------------

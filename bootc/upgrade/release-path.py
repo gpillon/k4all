@@ -18,8 +18,8 @@ version, and what it checks when a cluster patch is cut (k4all#300, section 7).
                     [--notes-dir DIR]
     release-path.py draft VERSION < releases (API)
     release-path.py stale-assets < assets (API)
-    release-path.py leftovers PREFIX --github-releases FILE
-                    [--image-tags FILE] < tags
+    release-path.py leftovers PREFIX --github-releases FILE [--runs FILE]
+                    [--branch NAME] [--image-tags FILE] < refs
 
 decide       Prints `path=cluster-patch` and `image_release=vX.Y.Z` when
              releases.yaml, as it is in this checkout, lists VERSION in
@@ -100,10 +100,13 @@ stale-assets Prints `ID<TAB>NAME<TAB>STATE` for each asset that is not
              `uploaded` (stdin: the asset list of one release, from GitHub's
              API). An upload that stalls leaves the asset in state `starter`:
              the release object does not show it, and its name is taken.
-leftovers    Fails when a rehearsal left something: a tag (stdin, as `git
-             ls-remote --tags` prints them), a GitHub release or an image
-             tag (FILE: a JSON list of tags) whose name starts with PREFIX,
-             for example v2.8.1-rc.
+leftovers    Fails when a rehearsal left something whose name starts with
+             PREFIX, for example v2.8.1-rc: a tag (stdin, as `git ls-remote`
+             prints the refs), a GitHub release, a run of build.yaml for
+             such a tag, which holds the artifact cluster-patch (--runs: `gh
+             run list --json databaseId,headBranch,event`), or an image tag
+             (--image-tags: a JSON list of tags). With --branch NAME also
+             that branch, and the runs on it.
 
 Versions compare as k4all-upgrade compares them.
 """
@@ -538,30 +541,50 @@ def stale_assets(assets):
 
 
 # --- leftovers ----------------------------------------------------------------
-def read_tags(text):
-    """Tag names from `git tag -l` or `git ls-remote --tags` output."""
-    tags = set()
+def read_refs(text):
+    """(tags, branches) from `git ls-remote` output; a bare name (`git tag
+    -l`) is a tag."""
+    tags, branches = set(), set()
     for line in text.splitlines():
         fields = line.split()
         if not fields:
             continue
         name = fields[-1]
-        if name.startswith("refs/tags/"):
-            name = name[len("refs/tags/"):]
         if name.endswith("^{}"):
             name = name[:-len("^{}")]
-        tags.add(name)
-    return tags
+        if name.startswith("refs/heads/"):
+            branches.add(name[len("refs/heads/"):])
+        elif name.startswith("refs/tags/"):
+            tags.add(name[len("refs/tags/"):])
+        elif not name.startswith("refs/") and name != "HEAD":
+            tags.add(name)
+    return tags, branches
 
 
-def leftovers(prefix, tags, github_releases, image_tags=()):
-    """What a rehearsal named ``prefix``... left behind."""
+def read_tags(text):
+    """Tag names from `git tag -l` or `git ls-remote --tags` output."""
+    return read_refs(text)[0]
+
+
+def leftovers(prefix, tags, github_releases, image_tags=(), runs=(), branch="",
+              branches=()):
+    """What a rehearsal named ``prefix``... left behind. ``branch``: its
+    test/ branch, which goes with it."""
     found = ["the tag %s" % name for name in sorted(tags) if name.startswith(prefix)]
     for rel in github_releases if isinstance(github_releases, list) else []:
         name = rel.get("tagName", "") if isinstance(rel, dict) else ""
         if name.startswith(prefix):
             found.append("the GitHub release %s (%s)" % (name, "a draft" if rel.get("isDraft")
                          else "a prerelease" if rel.get("isPrerelease") else "published"))
+    if branch and branch in branches:
+        found.append("the branch %s" % branch)
+    for run in runs if isinstance(runs, list) else []:
+        head = str(run.get("headBranch") or "") if isinstance(run, dict) else ""
+        if head.startswith(prefix) or (branch and head == branch):
+            # A run keeps its artifacts (cluster-patch: 14 days) and its
+            # logs, which name the rehearsal.
+            found.append("the run %s of build.yaml on %s (gh run delete %s)"
+                         % (run.get("databaseId"), head, run.get("databaseId")))
     found += ["the image tag %s" % name for name in sorted(image_tags)
               if isinstance(name, str) and name.startswith(prefix)]
     return found
@@ -639,6 +662,8 @@ def main(argv=None):
     p.add_argument("prefix")
     p.add_argument("--github-releases", required=True, metavar="FILE")
     p.add_argument("--image-tags", metavar="FILE")
+    p.add_argument("--runs", metavar="FILE")
+    p.add_argument("--branch", default="")
     args = parser.parse_args(argv)
 
     try:
@@ -736,14 +761,19 @@ def run(args):
         image_tags = load_json(args.image_tags) if args.image_tags else []
         if isinstance(image_tags, dict):        # skopeo list-tags
             image_tags = image_tags.get("Tags") or []
-        found = leftovers(args.prefix, read_tags(sys.stdin.read()),
-                          load_json(args.github_releases), image_tags)
+        tags, branches = read_refs(sys.stdin.read())
+        runs = load_json(args.runs) if args.runs else []
+        found = leftovers(args.prefix, tags, load_json(args.github_releases),
+                          image_tags, runs, args.branch, branches)
         for item in found:
             error("the rehearsal %s* left %s" % (args.prefix, item))
         if found:
             return 1
-        print("nothing is left of %s*: no tag, no GitHub release%s"
-              % (args.prefix, ", no image tag" if args.image_tags else ""))
+        print("nothing is left of %s*: no tag, no GitHub release%s%s%s"
+              % (args.prefix,
+                 ", no branch %s" % args.branch if args.branch else "",
+                 ", no run of build.yaml" if args.runs else "",
+                 ", no image tag" if args.image_tags else ""))
     return 0
 
 

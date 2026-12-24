@@ -263,12 +263,34 @@ wait for ever.
 gh release delete v2.8.1-rc.1 --cleanup-tag --yes
 git push origin --delete test/v2.8.1
 
-# Nothing is left when this ends with 0:
-gh release list --limit 1000 --json tagName,isDraft,isPrerelease > /tmp/releases.json
-git ls-remote --tags origin \
-  | python3 bootc/upgrade/release-path.py leftovers v2.8.1-rc \
-      --github-releases /tmp/releases.json
+# The runs of the rehearsal: each keeps its artifact and its logs.
+gh run list --workflow build.yaml --limit 200 --json databaseId,headBranch,event \
+  > /dev/shm/runs.json
+gh run delete <id>      # each run that the check below names
 ```
+
+A run that failed before it made a release leaves no release, so `gh release
+delete` fails and the tag stays. Delete the tag by itself:
+
+```bash
+git push origin --delete v2.8.1-rc.1
+```
+
+Then check. Nothing is left when this ends with 0. It names each tag,
+release, branch and run that is still there:
+
+```bash
+gh release list --limit 1000 --json tagName,isDraft,isPrerelease > /dev/shm/releases.json
+git ls-remote origin \
+  | python3 bootc/upgrade/release-path.py leftovers v2.8.1-rc \
+      --github-releases /dev/shm/releases.json \
+      --runs /dev/shm/runs.json --branch test/v2.8.1
+```
+
+The rehearsal build of the image release is another rehearsal, with its own
+leftovers: the branch `test/v2.8.0`, its runs, and the image tags `v2.8.0`,
+`v2.8.0-amd64` and `v2.8.0-arm64`, which the real build of v2.8.0 writes
+over.
 
 ### When the upload of a release stalls
 
