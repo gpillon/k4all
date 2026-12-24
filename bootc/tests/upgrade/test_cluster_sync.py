@@ -178,6 +178,94 @@ def test_a_cluster_on_a_blocked_cluster_patch_stays_and_is_offered_the_next():
 BLOCKED_IMAGE = [GRAPH[0], dict(GRAPH[1], blocked=True)]
 
 
+# --- a prerelease is taken only by name -----------------------------------------------
+RC = "v2.8.1-rc.1"
+
+
+def test_a_prerelease_is_never_the_newest_cluster_patch():
+    """A rehearsal entry that reached a graph real clusters read is not
+    synced by them."""
+    assert chosen([entry(RC)]) == (None, None)
+    assert chosen([entry("v2.8.1"), entry("v2.8.2-rc.1")]) == ("v2.8.1", None), \
+        "the next one that is no prerelease takes over"
+    assert chosen([entry("v2.8.1"), entry("v2.8.2-rc.1")], runs="v2.8.1") \
+        == (None, None)
+    # a cluster that runs a prerelease: the next prerelease is by name too,
+    # the release itself follows
+    assert chosen([entry(RC), entry("v2.8.1-rc.2")], runs=RC) == (None, None)
+    assert chosen([entry(RC), entry("v2.8.1-rc.2"), entry("v2.8.1")], runs=RC) \
+        == ("v2.8.1", None)
+    # with nothing but a prerelease ahead, an unlisted release is no wait
+    assert chosen([entry(RC)], runs="v2.8.0-rc.9") == (None, None)
+    patches = ku.load_cluster_patches(
+        {"clusterPatches": [entry(RC), entry("v2.8.1")]},
+        ku.load_graph({"releases": GRAPH}))
+    assert [p.prerelease for p in patches] == [True, False]
+    assert ku.next_cluster_patch(patches[:1], R, R) is None
+    assert ku.next_cluster_patch(patches, R, R).version == "v2.8.1"
+
+
+@pytest.mark.parametrize("mode", ["auto", "manual", "managed"])
+def test_no_cluster_takes_a_prerelease_by_itself(cluster, mode):
+    host = cluster(mode=mode, patches=(RC,))
+    assert run_cli(host, "auto") == 0
+    assert run_cli(host, "agent") == 0
+    assert run_cli(host, "resume") == 0
+    assert nothing_changed(host) and sync_of(host) is None
+    assert MESSAGE not in host.annotations and PHASE not in host.annotations
+    rc, text = printed(host, "plan")
+    assert (rc, text) == (0, "v2.8.0 is already the latest reachable release\n")
+    rc, text = printed(host, "status")
+    assert "rc" not in text
+    if mode == "manual":
+        assert run_cli(host, "run", "--yes") == 0
+        assert nothing_changed(host)
+
+
+def test_run_syncs_a_prerelease_that_is_asked_for_by_name(cluster):
+    """The rehearsal: `run --to` names it."""
+    host = cluster(mode="manual", patches=(RC, "v2.8.1-rc.2"))
+    rc, text = printed(host, "plan", "--to", RC)
+    assert rc == 0 and text.startswith(
+        "v2.8.0 -> v2.8.1-rc.1  [cluster patch] manifest sync, no reboot")
+    assert run_cli(host, "run", "--yes", "--to", RC) == 0
+    assert cluster_release(host) == RC
+    assert sync_of(host)["release"] == RC and sync_of(host)["phase"] == "DONE"
+    # the next prerelease is not taken by itself either
+    assert run_cli(host, "run", "--yes") == 0
+    assert run_cli(host, "auto") == 0
+    assert cluster_release(host) == RC
+    assert run_cli(host, "run", "--yes", "--to", "v2.8.1-rc.2") == 0
+    assert cluster_release(host) == "v2.8.1-rc.2"
+
+
+def test_the_release_follows_its_prerelease_by_itself(cluster):
+    host = cluster(mode="manual", patches=(RC, C))
+    assert run_cli(host, "run", "--yes", "--to", RC) == 0
+    assert cluster_release(host) == RC
+    host.write(ku.CONFIG_FILE, "mode: auto\n")
+    assert run_cli(host, "auto") == 0
+    assert cluster_release(host) == C
+
+
+def test_a_prerelease_on_hold_is_left_to_the_one_who_asked(cluster):
+    """Its sync was asked for by hand and is on hold: the timer's pass finds
+    no cluster patch of its own, and neither drops that one nor tries it."""
+    host = cluster(mode="auto", patches=(RC,))
+    host.operator_adopts = False        # the new operator never comes up
+    assert run_cli(host, "run", "--yes", "--to", RC) == 1
+    on_hold = sync_of(host)
+    assert on_hold["release"] == RC and on_hold["hold"]
+    host.operator_adopts = True
+    lines = len(host.logs)
+    assert run_cli(host, "auto") == 0
+    assert sync_of(host) == on_hold and len(host.logs) == lines
+    # `resume` by hand tries it again, by its name
+    host._refresh_status()
+    assert run_cli(host, "resume") == 0
+    assert cluster_release(host) == RC
+
+
 def test_a_blocked_release_blocks_its_cluster_patches():
     """k4all#300, section 1, on the node too: build-graph.py publishes no
     such graph, but a cluster without internet reads a copy somebody keeps

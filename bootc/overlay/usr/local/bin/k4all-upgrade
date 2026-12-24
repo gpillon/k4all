@@ -567,6 +567,11 @@ class ClusterPatch:
         self.notes = data.get("notes", "")
         self.key = parse_version(self.version)
         self.image_release_key = parse_version(self.image_release)
+        # A prerelease (v2.8.1-rc.1) is the rehearsal of a cluster patch.
+        # No cluster takes it by itself: it is synced only where it is
+        # asked for by name (`run --to`, the k4all-operator's
+        # upgrade-target), and it is never "the newest one".
+        self.prerelease = self.key[3] != (1,)
         # Set by load_cluster_patches, which knows the releases.
         self.image_blocked = False
 
@@ -710,12 +715,15 @@ def validate_cluster_patches(releases, patches):
 def next_cluster_patch(patches, image_release, cluster_release):
     """The cluster patch to sync on a cluster whose nodes run
     ``image_release`` and whose ReleaseManifest is ``cluster_release``'s:
-    the newest one that is not blocked, is built on that image release, and
-    is newer than the cluster's release. None when there is none.
+    the newest one that is not blocked, is no prerelease, is built on that
+    image release, and is newer than the cluster's release. None when there
+    is none.
 
     The ones in between are skipped: each carries the whole manifest. A
     blocked one is skipped and the next that is not blocked takes over; a
-    cluster that already runs a blocked one stays on it. None too when one
+    cluster that already runs a blocked one stays on it. A prerelease is
+    skipped in the same way: it is taken only by name, never from here, also
+    by a cluster that already runs one. None too when one
     of the two releases is not a version (`latest`, the stamp of an image
     that CI did not build): nobody can tell what is newer than that."""
     if not is_version(str(image_release or "")) \
@@ -724,8 +732,8 @@ def next_cluster_patch(patches, image_release, cluster_release):
     image_key = parse_version(image_release)
     cluster_key = parse_version(cluster_release)
     usable = [p for p in patches
-              if not p.withdrawn() and p.image_release_key == image_key
-              and p.key > cluster_key]
+              if not p.withdrawn() and not p.prerelease
+              and p.image_release_key == image_key and p.key > cluster_key]
     return max(usable, key=lambda p: p.key) if usable else None
 
 
@@ -3010,12 +3018,14 @@ def cluster_sync_hold_line(sync):
 
 def cluster_patches_of(graph, release):
     """The cluster patches of ``graph`` that a cluster whose nodes run
-    ``release`` may take: built on that release, and not blocked."""
+    ``release`` may take by itself: built on that release, not blocked, and
+    no prerelease (that one is taken only by name)."""
     if not is_version(str(release or "")):
         return []
     key = parse_version(release)
     return [p for p in getattr(graph, "cluster_patches", None) or []
-            if not p.withdrawn() and p.image_release_key == key]
+            if not p.withdrawn() and not p.prerelease
+            and p.image_release_key == key]
 
 
 def cluster_sync_message(sync):

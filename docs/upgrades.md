@@ -634,6 +634,14 @@ Nothing is cordoned. In managed mode the operator's request is
 `upgrade-target: <cluster patch>` on that Node, and the node answers
 `upgrade-done: <cluster patch>` once the components have settled.
 
+A prerelease (`v2.8.1-rc.1`) is the rehearsal of a cluster patch. No
+cluster takes one by itself: the timer and `run` with no `--to` skip it,
+`plan` does not show it, and it is never "the newest". It is synced only
+where it is asked for by name: `run --to v2.8.1-rc.1`, or a ClusterUpgrade
+whose target is that version. A cluster on a prerelease gets the release
+itself (`v2.8.1`) like any other cluster patch, and the next prerelease
+only by name.
+
 ### Why a cluster patch waits
 
 A sync starts only when all of this holds. Until then it waits: nothing

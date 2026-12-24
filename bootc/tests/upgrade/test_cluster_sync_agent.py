@@ -68,6 +68,18 @@ def test_the_agent_syncs_the_cluster_patch_the_operator_asks_for(managed):
     assert logged(host, "the cluster is now on v2.8.1")
 
 
+def test_the_agent_syncs_a_prerelease_the_operator_asks_for_by_name(managed):
+    """The rehearsal of a cluster patch: upgrade-target names v2.8.1-rc.1.
+    No cluster takes a prerelease by itself (test_cluster_sync.py)."""
+    rc = "v2.8.1-rc.1"
+    host = managed(target=rc, patches=(rc,))
+    assert agent(host) == 0
+    assert cluster_release(host) == rc
+    assert sync_of(host)["phase"] == "DONE" and sync_of(host)["release"] == rc
+    assert host.annotations[DONE] == rc
+    assert host.annotations[RELEASE] == R
+
+
 def test_the_node_reports_sync_and_then_done(managed):
     host = managed()
     agent(host)
