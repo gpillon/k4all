@@ -238,6 +238,19 @@ def test_the_fragment_of_a_bot_bump_counts(main):
     assert cluster["included"] == [] and cluster["later"] == [290]
 
 
+@pytest.mark.parametrize("patched", [None, []])
+def test_a_bot_bump_whose_fragment_was_deleted_is_not_of_class_cluster(main, patched):
+    # Somebody made it `class: node`. The release commit of the node patch
+    # deleted that, and the node patch is not Latest yet, or was blocked.
+    path = "bootc/upgrade/changes/290.yaml"
+    repo = main([change(290, MANIFEST, path, author=BOT), change(295, path, "docs/x.md")],
+                patched=patched)
+    cluster = repo.classify("cluster")
+    assert cluster["mayCut"] is False and cluster["included"] == []
+    [reason] = cluster["red"]
+    assert "#290" in reason and path in reason and "deleted" in reason
+
+
 # --- fragments that say the wrong thing ---------------------------------------
 @pytest.mark.parametrize("paths, text, cluster_red", [
     ([HOST], fragment("cluster"), 0),               # a host change never blocks it
@@ -252,6 +265,14 @@ def test_a_wrong_fragment_is_red_and_names_the_pull_request(main, paths, text, c
     assert "#290" in reason
     cluster = repo.classify("cluster")
     assert len(cluster["red"]) == cluster_red and cluster["included"] == []
+
+
+def test_a_waiting_change_with_a_wrong_fragment_is_red_too(main):
+    # 3 says that nobody has to repair anything
+    cluster = main([change(290, MANIFEST)], {290: fragment("node", True)}).classify("cluster")
+    [reason] = cluster["red"]
+    assert "#290" in reason and "preReboot" in reason
+    assert [held["pullRequest"] for held in cluster["waitsFor"]] == [290]
 
 
 def test_a_direct_commit_to_the_host_is_red_and_named(main):
