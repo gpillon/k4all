@@ -296,6 +296,18 @@ def test_a_commit_that_deletes_fragments_carries_none(main):
     assert cluster["red"] == [] and cluster["included"] == [295]
 
 
+def test_a_fragment_inside_that_was_deleted_later_is_red(main):
+    # The release commit #299 of a node patch deleted both. The node patch was
+    # blocked, and only the fragment that the red message named came back (#300).
+    repo = main([change(295, MANIFEST, carried(290), carried(295)),
+                 change(299, HOST, carried(290), carried(295), carried(299)),
+                 change(300, carried(295))],
+                {295: fragment("cluster"), 299: fragment("node")})
+    cluster = repo.classify("cluster")
+    [reason] = cluster["red"]
+    assert "#295" in reason and carried(290) in reason and "deleted" in reason
+
+
 def test_a_fragment_of_a_listed_change_speaks_for_that_change_only(main):
     # #295 corrected the fragment of #290, which came to main by itself
     repo = main([change(290, MANIFEST), change(295, MANIFEST, carried(290), carried(295))],

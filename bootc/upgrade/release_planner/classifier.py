@@ -85,12 +85,15 @@ def _pre_reboot(facts, since):
     return doc["changes"]
 
 
-def _later_inside(repo, change, listed):
+def _later_inside(repo, change, every):
     """Why ``change`` is not of class cluster, as texts: the fragments in its
-    diff of pull requests that are not ``listed`` themselves. One that a
-    release commit deleted says nothing. The tree is read, so a later pull
-    request can correct a fragment."""
+    diff of pull requests that are not in ``every`` themselves. One that
+    ``change`` deleted says nothing; one that a later change deleted may have
+    said another class. The tree is read, so a later pull request can correct
+    a fragment."""
     name, number, _, paths = change
+    listed = {other for _, other, _, _ in every}
+    after = {path for *_, more in every[every.index(change) + 1:] for path in more}
     problems = []
     for path in sorted(set(paths)):
         inner = fragments.number_of(path)
@@ -101,7 +104,10 @@ def _later_inside(repo, change, listed):
         except fragments.FragmentError as exc:
             problems.append(str(exc))
             continue
-        if fragment and fragment.release_class != "cluster":
+        if fragment is None and path in after:
+            problems.append("it is of class cluster, but the fragment `%s` in its diff was "
+                            "deleted later: put it back in a new pull request" % path)
+        elif fragment and fragment.release_class != "cluster":
             problems.append(
                 "it is of class cluster, but its diff has the fragment of #%d, which says "
                 "`class: %s`: in a new pull request, give %s that class, or correct the "
@@ -119,11 +125,10 @@ def _class_of(repo, change, areas, every):
         fragment = fragments.load(repo, number)
     except fragments.FragmentError as exc:
         return None, "%s: %s" % (name, exc)
-    listed = {other for _, other, _, _ in every}
     if fragment:
         problems = fragments.contradictions(fragment, areas)
         if fragment.release_class == "cluster" and "manifest" in areas:
-            problems += _later_inside(repo, change, listed)
+            problems += _later_inside(repo, change, every)
         return fragment, "%s: %s" % (name, "; ".join(problems)) if problems else None
     if author == RELEASE_BOT and set(areas) == {"manifest"}:
         path = fragments.path_of(number)
@@ -131,7 +136,7 @@ def _class_of(repo, change, areas, every):
             return None, ("%s touches %s, and its change fragment `%s` was deleted: put it "
                           "back in a new pull request, unless the release that deleted it is "
                           "about to be the Latest one" % (name, described(areas), path))
-        problems = _later_inside(repo, change, listed)
+        problems = _later_inside(repo, change, every)
         return (fragments.Fragment("cluster", False),
                 "%s: %s" % (name, "; ".join(problems)) if problems else None)
     if areas:
