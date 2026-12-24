@@ -127,22 +127,47 @@ describe('describeChanges', () => {
     ]);
   });
 
-  it('flags a CNI switch and the OVS bridge as dangerous (operator v0.8.0)', () => {
-    const items = describeChanges(
-      base(),
-      setIn(
-        setIn(base(), ['networking', 'cni', 'type'], 'cilium'),
-        ['features', 'ovsBridge', 'enabled'],
-        false
-      ),
-      components()
-    );
-    expect(items.map(i => [i.key, i.severity])).toEqual([
-      ['features.ovsBridge.enabled', 'danger'],
-      ['networking.cni.type', 'danger'],
-    ]);
-    expect(items[1].consequence).toMatch(/migrates the pod network/);
-    expect(needsAcknowledgement(items)).toBe(true);
+  describe('the CNI and the main bridge', () => {
+    const cni = (type: string) => setIn(base(), ['networking', 'cni', 'type'], type);
+    const bridge = (on: boolean) => setIn(base(), ['features', 'ovsBridge', 'enabled'], on);
+
+    it('is dangerous, and promises no change node by node', () => {
+      const items = describeChanges(
+        base(),
+        setIn(cni('cilium'), ['features', 'ovsBridge', 'enabled'], false),
+        components()
+      );
+      expect(items.map(i => [i.key, i.severity])).toEqual([
+        ['features.ovsBridge.enabled', 'danger'],
+        ['networking.cni.type', 'danger'],
+      ]);
+      expect(items[0].consequence).toMatch(/only says what the install starts with/);
+      expect(items[1].consequence).toMatch(/no change node by node/);
+      expect(needsAcknowledgement(items)).toBe(true);
+    });
+
+    it('is harmless when it puts back what the operator refused', () => {
+      const [type] = describeChanges(cni('cilium'), base(), components(), undefined, {
+        activeCNI: 'calico',
+      });
+      expect(type).toMatchObject({ key: 'networking.cni.type', to: 'calico', severity: 'info' });
+      expect(type.consequence).toMatch(/runs calico/);
+      const [flag] = describeChanges(bridge(false), bridge(true), components(), undefined, {
+        mainBridgePutBack: true,
+      });
+      expect(flag).toMatchObject({ key: 'features.ovsBridge.enabled', to: 'on', severity: 'info' });
+      expect(flag.consequence).toMatch(/Nothing changes on the nodes/);
+    });
+
+    it('asks for a report, and stops nothing, on an operator with the switch', () => {
+      const [item] = describeChanges(base(), cni('cilium'), components(), undefined, {
+        activeCNI: 'calico',
+        cniSwitch: true,
+      });
+      expect(item.severity).toBe('warning');
+      expect(item.consequence).toMatch(/stops nothing by itself/);
+      expect(item.consequence).toMatch(/only when you approve it/);
+    });
   });
 
   it('notes the move of legacy nginx settings to the traefik key', () => {
@@ -390,7 +415,9 @@ describe('acknowledgementLabel', () => {
   });
 
   it('keeps the generic words for the OVS bridge and for other dangers', () => {
-    expect(acknowledgementLabel([off('ovsBridge')])).toBe('I understand the consequences listed above.');
+    expect(acknowledgementLabel([off('ovsBridge')])).toBe(
+      'I understand the consequences listed above.'
+    );
     expect(acknowledgementLabel([{ ...off('virt'), key: 'cni.type' }])).toBe(
       'I understand the consequences listed above.'
     );

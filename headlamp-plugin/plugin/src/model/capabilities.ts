@@ -22,14 +22,11 @@ export const CAPABILITY_SINCE = {
   /** ClusterUpgrade: node upgrades driven from the cluster (k4all v2.4.0). */
   clusterUpgrade: 'v0.4.0',
   /**
-   * Switching spec.networking.cni.type on a running cluster. Planned for
-   * v0.6.0 until the k4all v2.7.0 spec moved it to v0.7.0 (D1), then for
-   * v0.7.0 until the k4all v2.7.2 decisions moved it to v0.8.0: v0.6.x and
-   * v0.7.x do not have it.
+   * status.activeCNI is what the cluster runs; before, a copy of the spec.
+   * This does not say that the operator can change the CNI: no version does.
+   * The switch shows itself by its view, status.cniSwitch (model/cni.ts).
    */
-  cniSwitch: 'v0.8.0',
-  /** Turning spec.features.ovsBridge.enabled on and off on a running cluster (with the CNI switch). */
-  ovsBridgeToggle: 'v0.8.0',
+  activeCNI: 'v0.8.0',
   /**
    * Turning virt off keeps KubeVirt, CDI and kubevirt-manager while VMs and
    * their disks exist ("uninstall refused: ..."); before, they were deleted
@@ -128,6 +125,7 @@ export const CAPABILITY_RELEASE: Partial<Record<CapabilityId, string>> = {
   cloister: 'v2.7.6',
   galleria: 'v2.7.6',
   nodeNetwork: 'v2.7.7',
+  activeCNI: 'v2.8.0',
 };
 
 export type Capabilities = Record<CapabilityId, boolean> & {

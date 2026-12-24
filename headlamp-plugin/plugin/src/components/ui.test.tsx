@@ -18,9 +18,11 @@ import { ReviewDialog } from './review/ReviewDialog';
 import { SaveFlow } from './review/useSaveFlow';
 import { FeaturesSection } from './settings/FeaturesSection';
 import { IngressSection } from './settings/IngressSection';
+import { InstallTimeSection } from './settings/InstallTimeSection';
 import { NetworkingSection } from './settings/NetworkingSection';
 
 vi.mock('@iconify/react', () => ({ Icon: () => null }));
+vi.mock('../api/k4allApi', () => ({}));
 
 /** The fixtures' operator, v0.3.0: no optional capability. */
 const OLD_OPERATOR: Capabilities = capabilitiesOf('v0.3.0');
@@ -203,51 +205,27 @@ describe('the Virtualization switch', () => {
   });
 });
 
-describe('settings that need k4all-operator v0.8.0', () => {
+describe('the CNI and the main bridge', () => {
   const components = releaseManifest().spec!.components!;
 
-  it('keeps the OVS bridge and the CNI read-only with an older operator', () => {
-    const draft = defaultClusterConfig().spec!;
-    render(<FeaturesSection {...sectionProps(draft)} components={components} />);
-    expect(screen.queryByRole('checkbox', { name: 'OVS bridge on every node' })).toBeNull();
-    expect(screen.getByText('Coming with k4all-operator v0.8.0')).toBeTruthy();
-    render(<NetworkingSection {...sectionProps(draft)} nodeConfigs={[]} />);
-    expect(screen.queryByRole('combobox', { name: 'CNI' })).toBeNull();
-    expect(screen.getAllByText('Coming with k4all-operator v0.8.0')).toHaveLength(2);
-  });
-
-  it('keeps them read-only with k4all-operator v0.5.0, v0.6.0 and v0.7.0 (k4all v2.4.0, v2.7.0, v2.7.2)', () => {
-    // None can switch the CNI of a running cluster: a cni.type change
-    // would re-create every pod network. Plugin 0.1.1 unlocked both with
-    // v0.5.0; 0.1.2 waited for v0.6.0, which the v2.7.0 spec left without
-    // them; 0.2.x waited for v0.7.0, which the v2.7.2 decisions left without them.
-    for (const version of ['v0.5.0', 'v0.6.0', 'v0.7.0']) {
+  it('has no control for either with any operator, and no promise of one', () => {
+    for (const version of ['v0.5.0', 'v0.7.5', 'v0.8.0']) {
       const draft = defaultClusterConfig().spec!;
       const caps = capabilitiesOf(version);
-      const features = render(
-        <FeaturesSection {...sectionProps(draft, vi.fn(), caps)} components={components} />
+      const view = render(
+        <>
+          <FeaturesSection {...sectionProps(draft, vi.fn(), caps)} components={components} />
+          <NetworkingSection {...sectionProps(draft, vi.fn(), caps)} nodeConfigs={[]} />
+          <InstallTimeSection spec={draft} />
+        </>
       );
-      expect(screen.queryByRole('checkbox', { name: 'OVS bridge on every node' })).toBeNull();
-      const networking = render(
-        <NetworkingSection {...sectionProps(draft, vi.fn(), caps)} nodeConfigs={[]} />
-      );
+      expect(screen.queryByRole('checkbox', { name: /bridge/i })).toBeNull();
       expect(screen.queryByRole('combobox', { name: 'CNI' })).toBeNull();
-      expect(screen.getAllByText('Coming with k4all-operator v0.8.0')).toHaveLength(2);
-      features.unmount();
-      networking.unmount();
+      expect(screen.queryByText(/v0\.8\.0/)).toBeNull();
+      expect(screen.queryByText(/migrates|one node at a time/)).toBeNull();
+      expect(screen.getByRole('button', { name: 'Network page' })).toBeTruthy();
+      view.unmount();
     }
-  });
-
-  it('turns them into controls once the operator has the capability', () => {
-    const draft = defaultClusterConfig().spec!;
-    const update = vi.fn();
-    const caps = capabilitiesOf('v0.8.0');
-    render(<FeaturesSection {...sectionProps(draft, update, caps)} components={components} />);
-    fireEvent.click(screen.getByRole('checkbox', { name: 'OVS bridge on every node' }));
-    expect(applied(update, draft).features?.ovsBridge?.enabled).toBe(false);
-    render(<NetworkingSection {...sectionProps(draft, update, caps)} nodeConfigs={[]} />);
-    expect(screen.getByRole('combobox', { name: 'CNI' })).toBeTruthy();
-    expect(screen.queryByText('Coming with k4all-operator v0.8.0')).toBeNull();
   });
 });
 

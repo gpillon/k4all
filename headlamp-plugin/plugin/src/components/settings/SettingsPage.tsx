@@ -75,6 +75,7 @@ function SettingsEditor({ data }: { data: K4allData }) {
     disabled: editor.disabled,
     issues,
     status: editor.status,
+    cc: state.latest ?? state.base,
     caps,
   };
 
@@ -155,7 +156,7 @@ function SettingsEditor({ data }: { data: K4allData }) {
         <NetworkingSection {...sectionProps} nodeConfigs={data.nodeConfigs} />
       )}
       {tab === 'upgrades' && <UpgradesSection {...sectionProps} />}
-      {tab === 'install' && <InstallTimeSection spec={base} caps={caps} />}
+      {tab === 'install' && <InstallTimeSection spec={base} />}
 
       <UnsavedBar editor={editor} blocking={blocking} />
 

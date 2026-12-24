@@ -20,6 +20,7 @@ import React from 'react';
 import { useHistory } from 'react-router-dom';
 import { useK4allData, useNow } from '../../api/hooks';
 import { Capabilities, capabilities } from '../../model/capabilities';
+import { activeCNI, activeCNILabel } from '../../model/cni';
 import {
   buildRows,
   ComponentRow,
@@ -226,11 +227,16 @@ function NginxIngressNote() {
   );
 }
 
-function IngressPanel(props: { cc: ClusterConfigObject; controller: IngressController }) {
+function IngressPanel(props: {
+  cc: ClusterConfigObject;
+  controller: IngressController;
+  caps: Capabilities;
+}) {
   const history = useHistory();
   const spec = props.cc.spec ?? {};
   const traefik = effectiveIngress(spec, props.controller);
   const ciliumIP = spec.ingress?.cilium?.dedicatedIP;
+  const active = activeCNI(props.cc, props.caps);
   return (
     <Panel
       title="Ingress"
@@ -258,7 +264,9 @@ function IngressPanel(props: { cc: ClusterConfigObject; controller: IngressContr
           <Chip
             size="small"
             variant="outlined"
-            label={`CNI: ${spec.networking?.cni?.type ?? 'unknown'}`}
+            label={`CNI: ${
+              active ? activeCNILabel(active) : spec.networking?.cni?.type ?? 'unknown'
+            }`}
           />
         </Stack>
         {props.controller === 'traefik' && <NginxIngressNote />}
@@ -489,7 +497,11 @@ function OverviewContent({ data, now }: { data: ReturnType<typeof useK4allData>;
           <FeaturesPanel cc={cc} caps={capabilities(rm)} />
         </Grid>
         <Grid item xs={12} md={6} lg={3}>
-          <IngressPanel cc={cc} controller={activeIngress(rm.spec?.components, cc.spec)} />
+          <IngressPanel
+            cc={cc}
+            controller={activeIngress(rm.spec?.components, cc.spec)}
+            caps={capabilities(rm)}
+          />
         </Grid>
         <Grid item xs={12} md={6} lg={3}>
           <ReleasePanel
