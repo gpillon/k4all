@@ -3,12 +3,14 @@
 # ask for afterwards, in OUT/evidence/cluster:
 #
 # samples.jsonl  the free memory of this machine, which runs the nodes, and Ceph's
-#                health, mons, OSDs and placement groups
+#                health, mons, OSDs and placement groups, and what each mon says
+#                of itself
 # console.log    all that the guest wrote on its console, with the nodes' times
 #
 # Ceph and the guest only once lab-workloads.sh has made CLUSTER_DIR/sample-workloads.
 # Every node is asked at once (lab-look.sh): one of them may reboot, and its answer
-# is then missing. lab-workload-checks.py reads and judges all of it.
+# is then missing. lab-workload-checks.py reads and judges all of it. Each look also
+# keeps the logs of the mons and MDS on their node (lab-keep-ceph-logs.sh).
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${CLUSTER_DIR:?}"
@@ -16,8 +18,8 @@ FACTS="${1:?}/evidence/cluster" ANSWERS="$CLUSTER_DIR/answers"
 mkdir -p "$FACTS"
 
 look() { # NAME
-    timeout -k 2 15 "$HERE/lab-cluster.sh" ssh "$1" sudo sh -s <"$HERE/lab-look.sh" \
-        >"$ANSWERS/$1"
+    timeout -k 2 15 "$HERE/lab-cluster.sh" ssh "$1" sudo sh -s \
+        < <(cat "$HERE/lab-keep-ceph-logs.sh" "$HERE/lab-look.sh") >"$ANSWERS/$1"
 }
 
 while :; do

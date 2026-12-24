@@ -57,7 +57,8 @@ GRAPH_BIND="${GRAPH_BIND:-$LAB_HOST_IP}" GRAPH_PORT="${GRAPH_PORT:-8099}"
 KC="sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl"
 
 say() { echo "$(date -u +%T) $*"; }
-failure() { say "FAIL $*"; echo "$*" >>"$CLUSTER_DIR/failures"; }
+# A failure while golden disks are tried is no verdict: an install follows.
+failure() { say "${TRYING:-FAIL} $*"; echo "$*" >>"$CLUSTER_DIR/failures"; }
 nodes() { cat "$CLUSTER_DIR/nodes"; }
 address() { "$HERE/lab-network.sh" node "$1" | cut -d' ' -f3; }
 on() { # NAME CMD...
@@ -127,7 +128,7 @@ wait_booted() {
 }
 
 from_golden() { # VERSION SIZE: exit 1 when it takes an install
-    local name start=$SECONDS
+    local name start=$SECONDS TRYING="golden disks:"
     "$HERE/lab-golden.sh" use "$1/$2/$WORKLOADS" || return 1
     for name in $(nodes); do start_node "$name" golden "$HERE/lab-node.sh"; done
     if wait_installed && wait_booted; then
