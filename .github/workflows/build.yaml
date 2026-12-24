@@ -20,6 +20,14 @@ on:
         required: false
         default: ""
 
+# A push to a branch cancels the build of the push before it on that branch:
+# its image is replaced by the new one anyway. Nothing else is ever
+# cancelled or made to wait: the build of a tag, a dispatch and the nightly
+# build each have a group of their own (their run id).
+concurrency:
+  group: build-${{ github.event_name == 'push' && github.ref_type == 'branch' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 env:
   IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/k4all-bootc
   # :latest is frozen. Nodes installed from local builds track it with
@@ -47,6 +55,10 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
       is_tag: ${{ steps.version.outputs.is_tag }}
+      # image, or cluster-patch for a version that releases.yaml lists in
+      # clusterPatches; then image_release is the release whose image it keeps.
+      path: ${{ steps.path.outputs.path }}
+      image_release: ${{ steps.path.outputs.image_release }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -89,6 +101,20 @@ jobs:
           git ls-remote --tags --refs origin \
             | python3 bootc/upgrade/release-checks.py new-version "$VERSION"
 
+      - name: Which path this build takes
+        # A version that releases.yaml, as it is in this commit, lists in
+        # clusterPatches is a cluster patch (k4all#300): it has no image and
+        # no ISO, and its jobs are under "5." below. Every other build takes
+        # the path it always took. The list decides, never the tag's shape;
+        # a version in both lists stops here.
+        id: path
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          python3 bootc/upgrade/release-path.py decide "$VERSION" | tee -a "$GITHUB_OUTPUT"
+
       - name: Check the cephcsi builds the release runs
         # The operator runs the cephcsi image of ceph-csi-drivers, or its
         # -rocky9 build where a node's CPU is below x86-64-v3 (#121): both
@@ -122,6 +148,21 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@v4
 
+      - name: Check the upgrade graph before the ISOs
+        # The graph the release job will publish, built here from the same
+        # script and inputs, without the digests of images that do not exist
+        # yet: a cluster patch whose manifest the graph before does not
+        # give, or one that is gone or changed (k4all#300), stops a tag in
+        # minutes, not after the ISOs. A cluster patch builds its graph in
+        # its own job (cluster-patch).
+        if: needs.version.outputs.is_tag == 'true' && needs.version.outputs.path != 'cluster-patch'
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          bootc/upgrade/release-graph.sh "$RUNNER_TEMP/upgrade-graph.json"
+
       - name: Check every pin of the release manifest
         # Whenever the release job below publishes a final release: a tag
         # push, or a dispatch on a tag ref.
@@ -136,8 +177,11 @@ jobs:
   # ------------------------------------------------------------------
   # 1. Build the bootc OCI image (per arch) — always runs
   # ------------------------------------------------------------------
+  # Always, but for a cluster patch, which has no image (k4all#300). The
+  # jobs 2 to 4 need this one, so they are skipped with it.
   build-image:
     needs: [test, version]
+    if: needs.version.outputs.path != 'cluster-patch'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -401,11 +445,13 @@ jobs:
       candidate_digest: ${{ needs.push-manifest.outputs.digest }}
       iso_source: artifact
 
-  # Which VM tests passed, in the run summary. It only tells, and no job needs
-  # it: a summary that cannot be written stops no release.
+  # Which VM tests passed, in the run summary: those of a release with an
+  # image (vm-test), or the sync of a cluster patch (vm-sync, section 5). It
+  # only tells, and no job needs it: a summary that cannot be written stops
+  # no release.
   vm-summary:
-    needs: vm-test
-    if: ${{ !cancelled() && needs.vm-test.result != 'skipped' }}
+    needs: [vm-test, vm-sync]
+    if: ${{ !cancelled() && (needs.vm-test.result != 'skipped' || needs.vm-sync.result != 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -476,12 +522,15 @@ jobs:
 
       - name: Build upgrade graph and bridge script
         if: steps.published.outputs.published == 'false'
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           python3 -m pip install --user pyyaml
-          # every listed release must already be in the registry
-          python3 bootc/upgrade/build-graph.py bootc/upgrade/releases.yaml \
-            --image "${IMAGE_NAME}" --resolve-digests --require-digests \
-            -o isos/upgrade-graph.json
+          # every listed release must already be in the registry; the
+          # cluster patches keep the manifest and the sha256 that the graph
+          # of the Latest release gives them (release-graph.sh)
+          bootc/upgrade/release-graph.sh isos/upgrade-graph.json \
+            --resolve-digests --require-digests
           # indexDigest, never digest: k4all-upgrade up to v2.6.0 stops in
           # HOLD on a release named by digest (see build-graph.py)
           BRIDGE_DIGEST=$(jq -r '.releases[] | select(.version == "v2.2.4") | .indexDigest' isos/upgrade-graph.json)
@@ -532,8 +581,27 @@ jobs:
           python3 bootc/upgrade/release-checks.py body "$VERSION" \
             --repository "$GITHUB_REPOSITORY" --isos isos > release-body.md
 
+      - name: Clear what a stalled upload left in the draft
+        # The release step makes a draft, uploads every asset at once and
+        # publishes at the end. An upload that stalls (v2.7.8: seven 2 GB
+        # parts) leaves its asset in state "starter": the release object
+        # does not list it, and its name is taken. A rerun of this job
+        # finds that draft: the unfinished assets go first, so the upload
+        # does not depend on how the release step treats a name that is
+        # taken. Only a draft is touched, never a published release.
+        if: steps.published.outputs.published == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: bootc/upgrade/clear-stale-assets.sh "$VERSION"
+
       - name: Create GitHub Release
         if: steps.published.outputs.published == 'false'
+        # v2.7.7's 18 assets took 9 minutes. The action has no timeout of
+        # its own: without this one a stalled upload holds the job for six
+        # hours. After a timeout the release is still a draft: run the
+        # failed job again.
+        timeout-minutes: 30
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.version.outputs.version }}
@@ -550,8 +618,403 @@ jobs:
 
       - name: Upload the ISOs again to the published release
         # isos/ holds only the ISOs here: no graph and no bridge were built.
+        # 60 minutes: gh sends five files at a time, not all at once as the
+        # release action does, and no tag run has ever timed this step. The
+        # workflow of a tag cannot be changed once the tag is cut.
         if: steps.published.outputs.published == 'true'
+        timeout-minutes: 60
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.version.outputs.version }}
         run: gh release upload "$VERSION" isos/k4all-* --clobber --repo "$GITHUB_REPOSITORY"
+
+  # ------------------------------------------------------------------
+  # 5. A cluster patch (k4all#300) — a version listed in clusterPatches
+  # ------------------------------------------------------------------
+  # A release with no OS image: a version, notes and a ReleaseManifest. The
+  # jobs 1 to 4 are skipped. These three check the cut, build the three
+  # assets (k4all-release.yaml, upgrade-graph.json, k4all-bridge.sh), sync
+  # them on a node in a VM, and release them on a tag. A dispatch with the
+  # version of a cluster patch runs the first two and publishes nothing.
+  #
+  # A rehearsal is a version with a suffix (v2.8.1-rc.1) cut on a test/
+  # branch: its release is a prerelease, which is never Latest, so no
+  # cluster reads it unless its graphUrl names the tag (docs/upgrades.md).
+
+  # 5a. The checks at cut time, and the assets
+  cluster-patch:
+    needs: version
+    if: needs.version.outputs.path == 'cluster-patch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # the ISO artifacts of the rehearsal build of the image release
+      actions: read
+    outputs:
+      rehearsal: ${{ steps.cut.outputs.rehearsal }}
+      iso_source: ${{ steps.iso.outputs.iso_source }}
+      iso_release: ${{ steps.iso.outputs.iso_release }}
+      iso_run_id: ${{ steps.iso.outputs.iso_run_id }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      IMAGE_RELEASE: ${{ needs.version.outputs.image_release }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          # With the branches and the tags: where the cut comes from, and
+          # the release manifest of the image release (git show <tag>:...).
+          fetch-depth: 0
+
+      - name: Where the cluster patch is cut from
+        # From main (ADR-0010), or, for a prerelease, from a test/ branch: a
+        # rehearsal. Anything else stops here. What a prerelease is has one
+        # rule, the version job's (-alpha, -beta, -rc): the GitHub release
+        # is a prerelease by the same answer, so a rehearsal is never
+        # published as a normal release.
+        id: cut
+        env:
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          ARGS=()
+          if git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            ARGS+=(--on-main)
+          fi
+          if [ "$PRERELEASE" = true ]; then ARGS+=(--prerelease); fi
+          git branch -r --contains HEAD \
+            | python3 bootc/upgrade/release-path.py cut-from "$VERSION" "${ARGS[@]}" \
+            | tee -a "$GITHUB_OUTPUT"
+
+      - name: The checks of a cluster patch at cut time
+        # Not in both lists, not blocked, built on a release that is in the
+        # graph, is not blocked and (but for a rehearsal) is published.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REHEARSAL: ${{ steps.cut.outputs.rehearsal }}
+        run: |
+          set -euo pipefail
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 \
+            --json tagName,isDraft,isPrerelease > "$RUNNER_TEMP/github-releases.json"
+          ARGS=()
+          if [ "$REHEARSAL" = true ]; then ARGS=(--rehearsal); fi
+          python3 bootc/upgrade/release-path.py cut-checks "$VERSION" \
+            --github-releases "$RUNNER_TEMP/github-releases.json" "${ARGS[@]}"
+
+      - name: Is the cluster patch already published?
+        # A rerun for a published release cuts nothing: R-11 is a check of
+        # the cut, and main has moved on since.
+        id: published
+        run: |
+          set -euo pipefail
+          PUBLISHED=$(python3 bootc/upgrade/release-checks.py published "$VERSION" \
+            < "$RUNNER_TEMP/github-releases.json")
+          echo "published=${PUBLISHED}" >> "$GITHUB_OUTPUT"
+
+      - name: "R-11: no node or minor change of the release manifest waits on main"
+        # A cluster patch ships the whole release manifest of main. So none
+        # is cut while a change of the manifest whose fragment says `class:
+        # node` or `class: minor` waits on main (k4all#300, R-11). The check
+        # is the release planner's (its R-25), not this workflow's. The step
+        # goes by the exit code of classify, never by its --verdict file,
+        # which carries only "red": 0 a cluster patch may be cut, 3 it
+        # waits, 1 something is red or a fact is missing (so `|| true` on
+        # the facts hides nothing), 2 a usage error. Everything but 0 stops
+        # the cut.
+        # Not for a rehearsal, whose manifest is its test/ branch's, and not
+        # for a rerun of a published release.
+        if: steps.cut.outputs.rehearsal != 'true' && steps.published.outputs.published != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          FACTS="${RUNNER_TEMP:-.}/r11-facts"
+          mkdir -p "$FACTS"
+          bash bootc/upgrade/watch-facts/classify.sh "$FACTS" || true
+          rc=0
+          python3 bootc/upgrade/release-planner.py classify --track cluster \
+            --today "$(date -u +%F)" --facts "$FACTS" || rc=$?
+          case "$rc" in
+            0) ;;
+            3) echo "::error::R-11: no cluster patch is cut now. A change of the release manifest whose fragment says class: node or class: minor waits on main (waitsFor, above): the next release must be a node patch or the minor."
+               exit 1 ;;
+            1) echo "::error::R-11 could not be answered: release-planner.py classify --track cluster is red or a fact is missing (see its output above). Repair that, then re-run this job. No cluster patch is cut until it answers."
+               exit 1 ;;
+            2) echo "::error::R-11 could not be asked: release-planner.py classify refused its arguments (exit 2, a usage error). This step of build.yaml and the planner's command do not match."
+               exit 1 ;;
+            *) echo "::error::R-11 could not be answered: release-planner.py classify --track cluster ended with ${rc}, which is none of its exit codes. No cluster patch is cut."
+               exit 1 ;;
+          esac
+
+      - name: Stamp the release manifest
+        # A line edit, not yq: a rerun writes the same bytes, and the
+        # sha256 of this file is in the graph.
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 bootc/upgrade/release-path.py stamp "$VERSION" -o out/k4all-release.yaml
+          sha256sum out/k4all-release.yaml
+
+      - name: The release manifest of the image release
+        # build-graph.py compares the kube-vip pin with it: the host writes
+        # kube-vip from the node's own files, a sync never moves it. In a
+        # rehearsal the image release may have no tag yet: its manifest is
+        # then the one of the branch test/<image release>.
+        env:
+          REHEARSAL: ${{ steps.cut.outputs.rehearsal }}
+        run: |
+          set -euo pipefail
+          ARGS=()
+          if [ "$REHEARSAL" = true ]; then ARGS=(--rehearsal); fi
+          python3 bootc/upgrade/release-path.py image-manifest "$IMAGE_RELEASE" \
+            -o "$RUNNER_TEMP/image-release.yaml" "${ARGS[@]}"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build upgrade graph and bridge script
+        # As the release job of a release with an image does, plus the
+        # manifest of this cluster patch: its URL and its sha256 go in the
+        # graph. The image of every listed release must be in the registry.
+        env:
+          # Kept with the assets: the release job publishes only while the
+          # graph before is still this one.
+          GRAPH_BEFORE: out/graph-before.json
+        run: |
+          set -euo pipefail
+          bootc/upgrade/release-graph.sh out/upgrade-graph.json \
+            --resolve-digests --require-digests \
+            --manifest "${VERSION}=out/k4all-release.yaml" \
+            --manifest "${IMAGE_RELEASE}=${RUNNER_TEMP}/image-release.yaml"
+          # the bridge script, as the release job stamps it
+          bootc/upgrade/bridge-script.sh out/upgrade-graph.json out/k4all-bridge.sh
+          jq -c '.clusterPatches[]' out/upgrade-graph.json
+
+      - name: Check the upgrade graph against the registry and the manifests
+        # Each indexDigest is the registry's; each manifestSha256 is the
+        # sha256 of its manifest: the published asset of an older cluster
+        # patch, the file just stamped for this one.
+        run: |
+          python3 bootc/upgrade/release-checks.py graph out/upgrade-graph.json \
+            --manifest "${VERSION}=out/k4all-release.yaml"
+
+      - name: Where the VM test takes the ISO of the image release from
+        # The published release, or, for a rehearsal whose image release is
+        # not published, the ISO artifact of its rehearsal build on the
+        # branch test/<image release>.
+        id: iso
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REHEARSAL: ${{ steps.cut.outputs.rehearsal }}
+        run: |
+          set -euo pipefail
+          ARGS=()
+          if [ "$REHEARSAL" = true ]; then
+            gh api --paginate \
+                "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=isos-bootstrap-amd64&per_page=100" \
+                --jq '.artifacts[]' | jq -s . > "$RUNNER_TEMP/artifacts.json"
+            # The builds on the branch of the image release: only the ISO of
+            # a dispatch that ended green is installed.
+            gh api --paginate \
+                "repos/${GITHUB_REPOSITORY}/actions/workflows/build.yaml/runs?branch=test/${IMAGE_RELEASE}&event=workflow_dispatch&per_page=100" \
+                --jq '.workflow_runs[]' | jq -s . > "$RUNNER_TEMP/runs.json"
+            ARGS=(--rehearsal --artifacts "$RUNNER_TEMP/artifacts.json"
+                  --runs "$RUNNER_TEMP/runs.json")
+          fi
+          python3 bootc/upgrade/release-path.py sync-iso "$IMAGE_RELEASE" \
+            --github-releases "$RUNNER_TEMP/github-releases.json" "${ARGS[@]}" \
+            | tee -a "$GITHUB_OUTPUT"
+
+      - name: Upload the assets of the cluster patch
+        # The VM test syncs these files, and the release job publishes
+        # these same bytes.
+        uses: actions/upload-artifact@v4
+        with:
+          name: cluster-patch
+          path: |
+            out/k4all-release.yaml
+            out/upgrade-graph.json
+            out/k4all-bridge.sh
+            out/graph-before.json
+          if-no-files-found: error
+          retention-days: 14
+
+  # 5b. The sync, on a node in a VM — gates the release of a cluster patch
+  # Skipped for every other build: a release with an image has nothing to
+  # sync that its own hop and fresh tests (vm-test) do not sync already.
+  # The node is installed from the ISO of the image release, reads the graph
+  # and the manifest built above, and syncs: no reboot, no cordon, the
+  # components at the manifest's versions (vm-test.yaml, job sync).
+  vm-sync:
+    needs: [version, cluster-patch]
+    if: needs.version.outputs.path == 'cluster-patch'
+    uses: ./.github/workflows/vm-test.yaml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      candidate_version: ${{ needs.version.outputs.version }}
+      sync_from: ${{ needs.version.outputs.image_release }}
+      sync_assets: artifact
+      iso_source: ${{ needs.cluster-patch.outputs.iso_source }}
+      iso_release: ${{ needs.cluster-patch.outputs.iso_release }}
+      iso_run_id: ${{ needs.cluster-patch.outputs.iso_run_id }}
+
+  # 5c. The GitHub release of a cluster patch — only on tags
+  # First a draft with the three assets, then published, not as Latest:
+  # nodes read the graph of the Latest release, so nothing reads this one
+  # yet. "Make it Latest" is the last step, alone (k4all#300, R-10): the
+  # release automation switches that one step.
+  release-cluster-patch:
+    needs: [version, test, release-pins, cluster-patch, vm-sync]
+    if: needs.version.outputs.path == 'cluster-patch' && needs.version.outputs.is_tag == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      IMAGE_RELEASE: ${{ needs.version.outputs.image_release }}
+    steps:
+      - name: The tag of this run is the version
+        # A release is published only by the run of its own tag. A dispatch
+        # on a tag ref with another version would make the release action
+        # create that version's tag on the default branch.
+        run: |
+          if [ "$GITHUB_REF_TYPE" != tag ] || [ "$GITHUB_REF_NAME" != "$VERSION" ]; then
+            echo "::error::this run is on the ${GITHUB_REF_TYPE} ${GITHUB_REF_NAME} and builds ${VERSION}: the release of a cluster patch is published only by the run of its own tag. Push the tag ${VERSION}."
+            exit 1
+          fi
+
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Is the release already published?
+        # A published k4all-release.yaml is never uploaded again: its
+        # sha256 is in the graphs that list it. A rerun for a published
+        # release keeps its three assets and its notes, and still runs the
+        # last step.
+        id: published
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          PUBLISHED=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 \
+              --json tagName,isDraft \
+            | python3 bootc/upgrade/release-checks.py published "$VERSION")
+          echo "published=${PUBLISHED}" >> "$GITHUB_OUTPUT"
+          if [ "$PUBLISHED" = true ]; then
+            echo "::notice::${VERSION} is already published: its k4all-release.yaml, upgrade-graph.json, k4all-bridge.sh and notes stay as they are."
+          fi
+
+      - name: Download the assets the VM test synced
+        uses: actions/download-artifact@v4
+        with:
+          name: cluster-patch
+          path: assets
+
+      - name: Log in to GHCR
+        if: steps.published.outputs.published == 'false'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: The graph is still the one to publish
+        # This job can run days after the cluster-patch job built the graph
+        # ("Re-run failed jobs"; the artifact lives 14 days). It publishes
+        # only what would be built now: the graph before (the Latest
+        # release's) is the one the graph was built on, and each digest and
+        # each manifest sha256 is still the registry's and the asset's.
+        # Otherwise: run all the jobs again, so that the VM test syncs the
+        # new graph.
+        if: steps.published.outputs.published == 'false'
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          bootc/upgrade/graph-before.sh "$RUNNER_TEMP/graph-before-now.json"
+          python3 bootc/upgrade/release-path.py unchanged \
+            assets/graph-before.json "$RUNNER_TEMP/graph-before-now.json"
+          python3 bootc/upgrade/release-checks.py graph assets/upgrade-graph.json \
+            --manifest "${VERSION}=assets/k4all-release.yaml"
+
+      - name: Release body
+        # bootc/upgrade/release-body-cluster-patch.md (no ISO table, no
+        # image: it names the release that has the ISOs), then
+        # docs/release-notes/<version>.md. The release step reads the file:
+        # the notes never go through a ${{ }} expression.
+        if: steps.published.outputs.published == 'false'
+        run: |
+          set -euo pipefail
+          python3 bootc/upgrade/release-path.py body "$VERSION" \
+            --image-release "$IMAGE_RELEASE" \
+            --repository "$GITHUB_REPOSITORY" > release-body.md
+
+      - name: Clear what a stalled upload left in the draft
+        if: steps.published.outputs.published == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bootc/upgrade/clear-stale-assets.sh "$VERSION"
+
+      - name: Create the release as a draft
+        # A draft until its three assets are there: a published release
+        # with a missing manifest would be offered and could not be synced.
+        if: steps.published.outputs.published == 'false'
+        timeout-minutes: 10
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.version.outputs.version }}
+          name: "K4All ${{ needs.version.outputs.version }}"
+          draft: true
+          prerelease: ${{ needs.version.outputs.prerelease }}
+          make_latest: false
+          generate_release_notes: true
+          body_path: release-body.md
+          fail_on_unmatched_files: true
+          files: |
+            assets/k4all-release.yaml
+            assets/upgrade-graph.json
+            assets/k4all-bridge.sh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish the release, not as Latest
+        if: steps.published.outputs.published == 'false'
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          # --verify-tag checks nothing without --tag: with both, gh stops
+          # when the tag is not in the repository.
+          gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --tag "$VERSION" --verify-tag \
+            --draft=false --prerelease="$PRERELEASE" --latest=false
+
+      - name: Is this the highest release?
+        # Also for a release that is already published: a rerun after the
+        # last step failed must still run it. A version with a suffix (a
+        # rehearsal, a release candidate) is never the highest release.
+        id: latest
+        run: |
+          set -euo pipefail
+          LATEST=$(git ls-remote --tags --refs origin \
+            | python3 bootc/upgrade/release-checks.py latest "$VERSION")
+          echo "make_latest=${LATEST}" >> "$GITHUB_OUTPUT"
+          echo "${VERSION} becomes Latest: ${LATEST}"
+
+      - name: Make it Latest
+        # The last step, and nothing else in it (R-10): from here on every
+        # node reads this release's graph.
+        if: steps.latest.outputs.make_latest == 'true'
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --latest

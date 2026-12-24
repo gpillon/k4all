@@ -10,6 +10,10 @@ For a minor release, `release-planner.py acceptances --notes <tag>` prints the
 section on the CRD changes that were accepted for it (see "CRD changes in a
 minor" in [CONTRIBUTING.md](../../CONTRIBUTING.md)).
 
+A cluster patch has notes too, named the same way. Its body starts with
+`bootc/upgrade/release-body-cluster-patch.md`, which has no ISO table and
+names the release that has the ISOs (`release-path.py body`).
+
 Without a file the release is published without notes, and the job warns.
 A file whose name is not a release of `bootc/upgrade/releases.yaml` fails the
 checks. A published release keeps its body: to change it later, use
