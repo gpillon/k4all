@@ -69,7 +69,7 @@ say "golden disks: ${GOLDEN:-none}"
 [ -z "$NOTE" ] || say "WARNING: the lab has golden disks, but none that is ready and stays"
 
 create() {
-    START=$SECONDS
+    local rc
     RAN=
     UNSEEN=     # no answer since the last look at a VM that did not run yet
     LAST=
@@ -78,6 +78,9 @@ create() {
       [ -z "$COPY" ] || { echo ---; cat "$GOLDEN_YAML"; }; } \
         | sed -e "s|@VM@|$VM|g" -e "s|@POD_NAME@|$POD_NAME|g" -e "s|@POD_UID@|$POD_UID|g" \
             -e "s|@TEMPLATE@|$TEMPLATE|g" -e "s|@GOLDEN@|$GOLDEN|g" -e "s|@NOTE@|$NOTE|g" | k create -f -
+    rc=$?
+    START=$SECONDS      # the API's time is not the VM's
+    return "$rc"
 }
 # Only for a VM that never ran: two with the same config lose the job. Its
 # successor has another name, because the first may take a while to go.

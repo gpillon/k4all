@@ -36,6 +36,7 @@ case "$1 $2" in
     cat "$C/created.yaml" >>"$C/all-created.yaml"
     grep -q -- '-golden"$' "$C/created.yaml" && touch "$C/with-golden" || rm -f "$C/with-golden"
     awk '/^  name:/ { gsub("\"", ""); print $2 }' "$C/created.yaml" >>"$C/objects"
+    [ ! -e "$C/slow-create" ] || { sleep 3; echo 3 >"$C/seconds"; }
     [ ! -e "$C/refuse" ] || { echo "admission webhook denied it" >&2; exit 1; }
     [ ! -e "$C/refuse-golden" ] || [ ! -e "$C/with-golden" ] || { echo "exceeded quota" >&2; exit 1; }
     touch "$C/vm" "$C/disk" ;;
@@ -212,6 +213,16 @@ def test_a_lab_without_golden_disks_sees_nothing_of_them(cluster):
         "{range .items[*]}{.metadata.name} {.status.readyToUse}{NL}{end}",
         "create -f -", *GET_VM, *GET_VM,
         "delete vm,pvc %s --ignore-not-found --wait=false" % VM]
+
+
+@pytest.mark.parametrize("golden", ["", NEW + " true\n"])
+def test_the_time_to_start_begins_when_the_vm_is_there(cluster, golden):
+    # an API that is slow to create it takes nothing from the VM's time
+    (cluster / "golden").write_text(golden)
+    (cluster / "slow-create").touch()
+    out, _ = (proc := launch(cluster, "Running", "Succeeded")).communicate(timeout=HANG)
+    assert proc.returncode == 0, out
+    assert int(re.search(r"VM: Running, after (\d+) s", out).group(1)) < 3, out
 
 
 @pytest.mark.parametrize("snapshots,gone,want", [
