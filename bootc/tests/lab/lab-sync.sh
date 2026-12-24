@@ -31,7 +31,8 @@
 # machine's free memory. Default none: then none of this runs.
 #
 # LAB_FAULT, to see it red: wrong-sha256 = the graph has another sha256 of the
-# manifest; the tool must refuse it.
+# manifest; the tool must refuse it. hold (with LAB_WORKLOADS=ceph-vm) = an OSD stops
+# before the sync; the operator's check must hold the sync (lab-cluster-sync.sh).
 #
 # Every step has its limit, and none goes past SCENARIO_TIMEOUT, which leaves
 # time for the logs: a job that GitHub stops uploads nothing.

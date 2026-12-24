@@ -7,6 +7,7 @@ import copy
 import datetime
 import hashlib
 import json
+import re
 
 import pytest
 import yaml
@@ -237,6 +238,56 @@ def test_a_ceph_that_never_comes_up_ends_before_the_sync(world):  # noqa: F811
     assert ceph_sync(world, SETUP_TIMEOUT="2").returncode == 1
     assert runs(world) == []
     assert any("Ceph or KubeVirt is not ready" in f for f in cluster.result(world)["failures"])
+
+
+# ---------------------------------------------------------------------------
+# A real blocker
+# ---------------------------------------------------------------------------
+FOUND = "the k4all-operator found 1 thing that stops the sync"
+
+
+@pytest.mark.parametrize("via,start,want", [("command", "", FOUND), ("command", START, FOUND), ("timer", "", FOUND),
+                                            ("operator", "", "CephNotHealthy: .*held by the cluster")])
+def test_a_sick_ceph_holds_the_sync_whoever_asks(world, via, start, want):  # noqa: F811
+    write(ceph_world(world), {"operator-says": "unseen held", "answers": "blocked", "timer-says": "none blocked\n"})
+    proc = ceph_sync(world, start, LAB_VIA=via, LAB_FAULT="hold", HOLD_WATCH="3")
+    assert proc.returncode == 1
+    got, checks = cluster.result(world), said(world)
+    [failure] = got["failures"]
+    assert failure.startswith("cluster: FAIL sync ") and "held, as it must be" in failure, got["failures"]
+    assert checks["held"]["result"] == "PASS" and re.search(want, checks["held"]["text"]), checks["held"]
+    assert "still runs v2.8.0" in checks["held"]["text"]
+    assert got["sync_seconds"] is None and got["fault"] == "hold"
+    specs = [c for c in cluster.calls(world, "ssh") if "targetRelease" in c and PATCH in c]
+    # the operator checks for the cluster patch and, when it is not the one asked, asks no node
+    assert len(specs) == 1 and ("paused" in specs[0]) is (via != "operator")
+    assert len(runs(world)) == (via == "command")
+
+
+@pytest.mark.parametrize("via,says,want", [
+    ("command", {"answers": "done"}, "k4all-upgrade run ended with 0"),
+    ("command", {"answers": "wait"}, "for another reason: node worker-2"),
+    ("operator", {"operator-says": "held syncing"}, "the sync started"),
+    ("operator", {"operator-says": "blocked"}, "for another reason: ClusterStepWaiting"),
+    ("timer", {"timer-says": "none interrupted\n"}, "the sync started"),
+    ("timer", {"timer-says": "none\n"}, "nobody said that it is held"),
+])
+def test_a_sync_that_the_blocker_does_not_hold_is_red_by_another_name(world, via, says, want):  # noqa: F811
+    write(ceph_world(world), says)
+    assert ceph_sync(world, LAB_VIA=via, LAB_FAULT="hold", HOLD_WATCH="3", ASKED_TIMEOUT="5").returncode == 1
+    failures = cluster.result(world)["failures"]
+    assert any(f.startswith("cluster: FAIL held ") and want in f for f in failures), failures
+    assert not any("held, as it must be" in f for f in failures)
+
+
+def test_without_the_operator_s_verdict_nothing_is_asked(world):  # noqa: F811
+    # Ceph never warns: the lab broke nothing
+    ssh = ceph_world(world) / "tests" / "vm" / "vm-ssh.sh"
+    ssh.write_text(ssh.read_text().replace('touch "$C/osd-down"', "true"))
+    assert ceph_sync(world, LAB_FAULT="hold", HEALTH_TIMEOUT="3").returncode == 1
+    assert runs(world) == []
+    [failure] = cluster.result(world)["failures"]
+    assert "FAIL held" in failure and "Ceph is still HEALTH_OK" in failure
 
 
 def test_the_report_has_ceph_and_the_guest_of_a_sync(tmp_path):

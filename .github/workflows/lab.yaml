@@ -69,9 +69,9 @@ on:
         type: boolean
         default: false
       fault:
-        description: Break it on purpose to see it red. Install, hop and sync, no-join = the last worker never joins. Hop, stuck-pdb = a budget that never lets a pod go; failed-unit = a service that fails at boot. With ceph-vm, ceph-unhealthy = an OSD stops after the hop; lost-vmi = a guest that a drain shuts down. Sync, wrong-sha256 = the graph has another sha256 of the manifest
+        description: Break it on purpose to see it red. Install, hop and sync, no-join = the last worker never joins. Hop, stuck-pdb = a budget that never lets a pod go; failed-unit = a service that fails at boot. With ceph-vm, ceph-unhealthy = an OSD stops after the hop; lost-vmi = a guest that a drain shuts down. Sync, wrong-sha256 = the graph has another sha256 of the manifest; with ceph-vm, hold = an OSD stops before the sync, which the operator must hold
         type: choice
-        options: [none, no-join, stuck-pdb, failed-unit, ceph-unhealthy, lost-vmi, wrong-sha256]
+        options: [none, no-join, stuck-pdb, failed-unit, ceph-unhealthy, lost-vmi, wrong-sha256, hold]
         default: none
 
 permissions:
@@ -127,7 +127,7 @@ jobs:
           set -euo pipefail
           case "$SCENARIO $FAULT" in
             *" none" | "install no-join" | "hop no-join" | "hop stuck-pdb" | "hop failed-unit" \
-              | "hop ceph-unhealthy" | "hop lost-vmi" | "sync no-join" | "sync wrong-sha256") ;;
+              | "hop ceph-unhealthy" | "hop lost-vmi" | "sync no-join" | "sync wrong-sha256" | "sync hold") ;;
             *) echo "::error::the scenario ${SCENARIO} has no fault ${FAULT}"; exit 1 ;;
           esac
           if [ "$SCENARIO" = sync ] && [ -z "$VERSION_ASKED" ]; then

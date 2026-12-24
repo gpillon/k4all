@@ -36,6 +36,7 @@ MUST_BE_RED = {
     "failed-unit": "systemd on the last worker, after the hop",
     "ceph-unhealthy": "ceph the second time, after every other check",
     "lost-vmi": "guest, after the hop",
+    "hold": "sync, which the operator's check of Ceph holds; the check held is a PASS",
     "wrong-sha256": "sync, which the tool refuses, and no check runs after it",
 }
 

@@ -25,6 +25,10 @@
 # asked for; until then a wait is told and is no end. A HOLD, or a manifest that the
 # tool refuses, ends it.
 #
+# LAB_FAULT=hold, on a cluster with Ceph: an OSD stops first. An unhealthy Ceph is the one
+# thing that the operator's check for a cluster patch finds and the tool does not look at
+# itself. Whoever asks, the sync must be held for that reason (`held`), and `sync` is red.
+#
 # CLUSTER_DIR/sync/k4all-release.yaml is the manifest of PATCH. OUT/evidence/NAME
 # gets what the checks read (collect.sh, and *-before* and sync-start.txt from
 # before the sync), OUT/evidence/cluster the cluster's side, run.txt with every
@@ -51,6 +55,8 @@ case "$VIA" in      # the operator looks every 30 s, the agent every minute
 esac
 REPORT_TIMEOUT="${REPORT_TIMEOUT:-300}"     # for the operator to say what the tool says
 CHECKED_TIMEOUT="${CHECKED_TIMEOUT:-120}"   # for the operator's check before the timer
+HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-600}"     # until Rook says that an OSD is down
+HOLD_WATCH="${HOLD_WATCH:-120}"             # that a sync on hold stays there: two looks of the agent
 TIMER_WINDOW='window: {days: [Mon, Tue, Wed, Thu, Fri, Sat, Sun], start: "00:00", durationMinutes: 1440}'
 SETTLE_TIMEOUT="${SETTLE_TIMEOUT:-1800}"
 COLLECT_TIMEOUT="${COLLECT_TIMEOUT:-600}"
@@ -263,9 +269,19 @@ timer_shows() { # the timer of the control plane, as systemd says it, in timer.t
     TIMER_FIRED=$(sed -n 's/^LastTriggerUSec=@\([0-9]*\).*/\1/p' "$FACTS/timer.txt")
 }
 
+auto_mode() {
+    local name
+    for name in $(nodes); do
+        printf 'mode: auto\ngraphUrl: %s\n%s\n' "$GRAPH_URL" "$TIMER_WINDOW" \
+            | on "$name" "sudo tee /etc/k4all-upgrade.yaml >/dev/null" \
+            || { WHY="$name: cannot write /etc/k4all-upgrade.yaml"; return 1; }
+    done
+    say "every node is in mode auto: waiting for the timer of the control plane"
+}
+
 # timer_ends: mode auto on every node, and wait for the control plane's timer.
 timer_ends() {
-    local asked=$SECONDS began="" name since state text shown="" checked
+    local asked=$SECONDS began="" since state text shown="" checked
     timer_shows
     [ "$TIMER_ACTIVE" = active ] \
         || { WHY="k4all-upgrade.timer is ${TIMER_ACTIVE:-unknown} on the control plane"; return 1; }
@@ -277,13 +293,8 @@ timer_ends() {
     until { save clusterupgrade get clusterupgrade k4all && keep_check; } \
             || [ $((SECONDS - checked)) -ge "$CHECKED_TIMEOUT" ]; do sleep "$POLL"; done
     since=$(on control date -u +%s </dev/null) || { WHY="the control plane does not say the time"; return 1; }
-    for name in $(nodes); do
-        printf 'mode: auto\ngraphUrl: %s\n%s\n' "$GRAPH_URL" "$TIMER_WINDOW" \
-            | on "$name" "sudo tee /etc/k4all-upgrade.yaml >/dev/null" \
-            || { WHY="$name: cannot write /etc/k4all-upgrade.yaml"; return 1; }
-    done
+    auto_mode || return 1
     asked=$SECONDS
-    say "every node is in mode auto: waiting for the timer of the control plane"
     while :; do
         state=0; text=$(sync_state) || state=$?
         [ "$text" = "$shown" ] || say "$text"
@@ -312,6 +323,84 @@ timer_ends() {
     verdict PASS sync-timer "k4all-upgrade.timer fired $((TIMER_FIRED - since)) s after the lab set mode auto; nobody started its unit"
 }
 
+ceph_warns() {
+    save cephcluster -n rook-ceph get cephcluster rook-ceph || { echo "the cluster does not answer"; return 10; }
+    jq -r '.status.ceph | if .health == "HEALTH_OK" then "Ceph is still HEALTH_OK" else "Ceph says \(.health)" end' "$FACTS/cephcluster.json"
+    jq -e '.status.ceph.health != "HEALTH_OK"' "$FACTS/cephcluster.json" >/dev/null || return 10
+}
+
+# operator_found: the operator's check for PATCH has a blocker. It checks for a
+# prerelease only when targetRelease names it, and paused it asks no node.
+operator_found() {
+    save clusterupgrade get clusterupgrade k4all || { echo "the cluster does not answer"; return 10; }
+    jq -e --arg p "$PATCH" --arg was "$CHECKED" '.status.readiness | .release == $p and .checkedAt != $was
+        and (.summary.blocks // 0) > 0' "$FACTS/clusterupgrade.json" >/dev/null \
+        || { echo "the operator has reported no blocker for $PATCH"; return 10; }
+}
+
+operator_holds() {
+    local rc=0 said
+    save clusterupgrade get clusterupgrade k4all || { echo "the cluster does not answer"; return 10; }
+    said=$(checks operator-state "$FACTS" --patch "$PATCH") || rc=$?
+    echo "$said"
+    case "$rc" in 11) return 0 ;; 10) return 10 ;; *) return 1 ;; esac
+}
+
+timer_holds() {
+    local said
+    said=$(sync_state) || true
+    echo "$said"
+    [[ $said != "WAITING: "* ]] || return 0
+    ! started || return 1
+    return 10
+}
+
+# hold_ends: break Ceph, ask, and see the sync held for it. WHY is the reason; exit 1
+# with WHY when it is not held.
+hold_ends() {
+    local rc=0 CHECKED watch
+    say "one OSD stops, on purpose (LAB_FAULT)"
+    kc "-n rook-ceph scale deployment rook-ceph-osd-0 --replicas=0" >/dev/null \
+        || { WHY="the OSD could not be stopped"; return 1; }
+    until_done "$HEALTH_TIMEOUT" ceph_warns || { WHY="$LAST, and nothing is there to hold a sync"; return 1; }
+    if [ "$VIA" = operator ]; then
+        kc "patch clusterupgrade k4all --type merge -p '{\"spec\": {\"targetRelease\": \"$PATCH\"}}'" >/dev/null \
+            || { WHY="the API server refused targetRelease $PATCH"; return 1; }
+        until_done "$ASKED_TIMEOUT" operator_holds || rc=$?
+        WHY=$LAST
+    else
+        save clusterupgrade get clusterupgrade k4all || true
+        CHECKED=$(jq -r '.status.readiness.checkedAt // ""' "$FACTS/clusterupgrade.json" 2>/dev/null || true)
+        kc "patch clusterupgrade k4all --type merge -p '{\"spec\": {\"paused\": true, \"targetRelease\": \"$PATCH\"}}'" \
+            >/dev/null || { WHY="the API server refused targetRelease $PATCH"; return 1; }
+        kc annotate clusterupgrade k4all --overwrite k4all.magesgate.com/check-readiness=now >/dev/null || true
+        until_done "$HEALTH_TIMEOUT" operator_found || { WHY=$LAST; return 1; }
+        cp "$FACTS/clusterupgrade.json" "$FACTS/readiness-sync.json"
+        if [ "$VIA" = command ]; then
+            run_tool "$SYNC_TIMEOUT" || rc=$?
+            [ "$rc" = 3 ] || { WHY="k4all-upgrade run ended with $rc: $(tail -1 "$FACTS/run-last.txt")"; return 1; }
+            rc=0 WHY=$(sed -n 's/^.*cannot be synced yet: //p' "$FACTS/run-last.txt" | tail -1)
+        else
+            auto_mode || return 1
+            until_done "$ASKED_TIMEOUT" timer_holds || rc=$?
+            WHY=$LAST
+        fi
+    fi
+    [ "$rc" != 124 ] || { WHY="nobody said that it is held in ${ASKED_TIMEOUT}s: $WHY"; return 1; }
+    [ "$rc" = 0 ] || { WHY="the sync started or ended: $WHY"; return 1; }
+    [[ $WHY == *Ceph* ]] || { WHY="held for another reason: $WHY"; return 1; }
+    watch=$SECONDS
+    until [ $((SECONDS - watch)) -ge "$HOLD_WATCH" ]; do
+        sleep "$POLL"
+        [ "$VIA" != operator ] || operator_holds >/dev/null || [ $? = 10 ] || { WHY="it was held, and then ended: $WHY"; return 1; }
+        sync_state >/dev/null || true
+        ! started || { WHY="it was held, and then the sync started: $WHY"; return 1; }
+    done
+    save releasemanifest get releasemanifest k4all \
+        && [ "$(jq -r .spec.osImage.imageTag "$FACTS/releasemanifest.json")" = "$IMAGE" ] \
+        || { WHY="it was held, and the cluster does not say that it runs $IMAGE: $WHY"; return 1; }
+}
+
 sync() {
     local rc=0 how
     until_done "$START_TIMEOUT" can_start || rc=$?
@@ -321,6 +410,13 @@ sync() {
     fi
     before || return 1
     verdict PASS start "$(nodes | wc -l) nodes and the cluster, each on $IMAGE"
+    if [ "${LAB_FAULT:-}" = hold ]; then
+        WHY="it was never asked for"
+        hold_ends || { verdict FAIL held "$WHY"; return 1; }
+        verdict PASS held "asked by $VIA, and the cluster still runs $IMAGE ${HOLD_WATCH} s later: $WHY"
+        verdict FAIL sync "held, as it must be (LAB_FAULT=hold)"
+        return 1
+    fi
     START=$SECONDS WAITED=0 WHY="it never started"
     case "$VIA" in
         command) how="by k4all-upgrade run on the control plane"; sync_ends || rc=1 ;;

@@ -665,6 +665,20 @@ a tool before v2.8.0 knows no cluster patch. So with a hop first the refusal com
 after the install and the hop, about 45 minutes; from the ISO of the image release
 it comes right after the install.
 
+`fault` = `hold` (with `workloads` = `ceph-vm`) tests a real blocker. The operator's check
+for a cluster patch looks at the cluster only: a node that is not Ready, and a Ceph that
+is not healthy. A PodDisruptionBudget holds a drain and never a sync, and the tool itself
+refuses a node that is not Ready before it reads the operator's word. So an OSD stops
+after the image release is healthy, and the sync is asked for by `via`. The line `held`
+is a PASS when the sync is held for Ceph and the cluster still runs the image release two
+minutes later, and `sync` is then red, as with every fault. When `held` is red the blocker
+did not hold the sync, or something else did.
+
+The operator checks for a new release every 30 minutes, and for a prerelease never by
+itself: only when `targetRelease` names it. With `command` and `timer`, `hold` therefore
+sets `targetRelease` together with `paused: true` and asks for a check: a paused operator
+reports, writes its verdict on the sync node, and asks no node.
+
 A prerelease cluster patch (v2.8.1-rc.1, the rehearsal of one) is synced only by
 its name. With `command` and `operator` the scenario names the cluster patch, so it needs no other input.
 

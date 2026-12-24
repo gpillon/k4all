@@ -23,6 +23,7 @@ case "$FAULT" in
     no-join) [ "$SCENARIO" != smoke ] || no "$FAULT is not for the scenario smoke" ;;
     stuck-pdb | failed-unit) [ "$SCENARIO" = hop ] || no "$FAULT is for the scenario hop" ;;
     wrong-sha256) [ "$SCENARIO" = sync ] || no "$FAULT is for the scenario sync" ;;
+    hold) [ "$SCENARIO $WORKLOADS" = "sync ceph-vm" ] || no "$FAULT is for the scenario sync with the workloads ceph-vm" ;;
     ceph-unhealthy | lost-vmi) [ "$SCENARIO $WORKLOADS" = "hop ceph-vm" ] || no "$FAULT is for the scenario hop with the workloads ceph-vm" ;;
     *) no "no such fault: $FAULT" ;;
 esac

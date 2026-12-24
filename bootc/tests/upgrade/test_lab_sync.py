@@ -60,6 +60,8 @@ class Tool(dict):
         host.annotations.update({ku.ANNOTATION_RELEASE: IMAGE, ku.ANNOTATION_NODE_TYPE: role})
         if role != "worker":
             host.labels[ku.LABEL_CONTROL_PLANE] = ""
+        if case == "blocked":       # what the operator writes for the sync node
+            host.annotations[ku.ANNOTATION_DRAIN_READINESS] = host_sync.verdict(host, patch)
         if way == "agent":
             host.annotations[ku.ANNOTATION_TARGET] = patch
         publish_graph(host, host_sync.GRAPH, [host_sync.patch(host, patch)])
@@ -596,7 +598,8 @@ OPERATOR = cluster.OPERATOR.replace("v2.7.7", IMAGE).replace(
     '"v2.7.5" if broken("other-release") else "v2.7.6"',
     '"v2.7.8" if broken("other-release") or broken("older") and not broken("hopped") else "v2.8.0"').replace(
     # on the image release the newest that is available is the cluster patch
-    '"release": "%s", "nodes"' % IMAGE, '"release": "v2.8.0" if broken("older") and not broken("hopped") or '
+    '"release": "%s", "nodes"' % IMAGE, '"summary": {"blocks": int(broken("osd-down"))}, '
+    '"release": "v2.8.0" if broken("older") and not broken("hopped") or '
     'broken("no-check") else "v2.8.1", "nodes"')
 assert 'broken("no-check")' in OPERATOR
 OPERATOR = OPERATOR.replace('currentRelease="%s", message=""' % IMAGE,
@@ -615,6 +618,10 @@ for _what, _file in (("releasemanifest", '"synced.json" if broken("synced") else
 OPERATOR = OPERATOR.replace("answer = None\n", r'''answer = None
 if broken("synced"):
     status.update(currentRelease="v2.8.1", nodeRelease="v2.8.0")
+if cu["spec"].get("paused") and "get clusterupgrade" in args:
+    status.update(phase="Paused", observedGeneration=cu["metadata"]["generation"])
+    json.dump(cu, open(path, "w"))
+    print(json.dumps(cu)); sys.exit()
 if cu["spec"].get("targetRelease") == "v2.8.1" and "get clusterupgrade" in args:
     said = open(C + "/operator-says").read().split()
     if len(said) > 1:
@@ -742,7 +749,7 @@ def world(lab):
                 "events.json": events((60, "Pulled", "Pod", "c")), "answers": "done", "operator-says": "unseen asked syncing done", "timer-says": "none none interrupted done",
                 "tool.json": {case: TOOL[case] for case in [*CODES, "interrupted"] + [
                     "%s %s" % (way, case) for way in ("agent", "auto")
-                    for case in ("done", "hold", "wait", "sha", "interrupted")]}})
+                    for case in ("done", "hold", "wait", "sha", "interrupted")] + ["blocked", "auto blocked"]}})
     (lab / "manifest").write_bytes(MANIFEST)
     return lab
 

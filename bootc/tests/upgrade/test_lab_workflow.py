@@ -209,6 +209,7 @@ def test_every_choice_of_the_workflow_is_known_to_the_scripts():
     for key in ("workloads", "fault"):
         for value in inputs[key]["options"]:
             args = ["sync", "lab-2node", "none", value] if value == "wrong-sha256" else \
+                ["sync", "lab-3node", "ceph-vm", value] if value == "hold" else \
                 ["hop", "lab-3node", "ceph-vm", value] if key == "fault" else \
                 ["hop", "lab-3node", value, "none"]
             subprocess.run([os.path.join(LAB, "lab-inputs.sh"), *args], check=True)
