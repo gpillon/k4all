@@ -55,6 +55,8 @@ PLAN=$("$HERE/../vm/vm-graph.py" upto "$GRAPH" "$VERSION" --from "${START:-}" \
 START=$(jq -r .start <<<"$PLAN")
 GRAPH="$CLUSTER_DIR/graph.json"
 export INSTALLED_RELEASE="$START"
+LAB_HOPS=$(jq ".path | length" <<<"$PLAN")
+export LAB_HOPS
 echo "$START -> $(jq -r '.path | join(" -> ")' <<<"$PLAN"), $(jq -r .digest <<<"$PLAN")"
 
 break_it() { # on the last worker
@@ -96,6 +98,7 @@ else
     RC=1
 fi
 limited "$LOGS_TIMEOUT" cluster logs "$OUT" || true
+limited 300 workloads logs "$OUT" || true
 
 mkdir -p "$OUT/evidence/cluster"
 "$HERE/lab-workload-checks.py" memory "$OUT/evidence/cluster" --since "$BEGAN" \

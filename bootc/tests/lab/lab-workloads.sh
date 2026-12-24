@@ -7,6 +7,8 @@
 #                               guest was migrated and runs
 # lab-workloads.sh fault OUT    LAB_FAULT=ceph-unhealthy: stop one OSD and look
 #                               at Ceph once more. Else nothing
+# lab-workloads.sh logs OUT     the logs of Ceph's mons and MDS, as far as each
+#                               node answers: ceph-logs/NODE.txt.gz
 #
 # For a cluster that lab-cluster.sh made with LAB_WORKLOADS=ceph-vm: each node has
 # a blank disk, which Rook takes. With another LAB_WORKLOADS this does nothing.
@@ -24,7 +26,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${CLUSTER_DIR:?}"
-[ $# = 2 ] || { sed -n '2,10p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+[ $# = 2 ] || { sed -n '2,12p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 [ "${LAB_WORKLOADS:-none}" = ceph-vm ] || exit 0
 SETUP_TIMEOUT="${SETUP_TIMEOUT:-3000}"      # seconds
 GUEST_TIMEOUT="${GUEST_TIMEOUT:-400}"       # until it runs, or was migrated
@@ -43,7 +45,7 @@ checks() { "$HERE/lab-workload-checks.py" "$@"; }
 conclude() {
     local rc=0
     until_done "$@" || rc=$?
-    [ "$rc" != 124 ] || say "still so after $1 s"
+    [ "$rc" != 124 ] || say "still so after $1 s: $(tail -1 <<<"$LAST_TEXT")"
     tail -1 <<<"$LAST_TEXT" >>"$FACTS/checks.txt"
     [ "$rc" = 0 ]       # not 124: that would be a limit of lab-hop.sh
 }
@@ -116,7 +118,8 @@ check() {
     conclude "$KUBEVIRT_TIMEOUT" kubevirt_state || rc=1
     conclude "$GUEST_TIMEOUT" guest_state || rc=1
     # Last: from before the first drain until Ceph has recovered from the last one.
-    checks ceph-hop "$FACTS" --nodes "$NODES" --since "$WATCHED" | tee -a "$FACTS/checks.txt" || rc=1
+    checks ceph-hop "$FACTS" --nodes "$NODES" --since "$WATCHED" \
+        --hops "${LAB_HOPS:-1}" | tee -a "$FACTS/checks.txt" || rc=1
     return "$rc"
 }
 
@@ -129,8 +132,18 @@ fault() {
     conclude "$CEPH_TIMEOUT" ceph_state
 }
 
+logs() {
+    local name
+    mkdir -p "$FACTS/ceph-logs"
+    while read -r name; do
+        timeout "${CEPH_LOG_LIMIT:-90}" "$HERE/lab-cluster.sh" ssh "$name" sudo sh -s collect \
+            <"$HERE/lab-keep-ceph-logs.sh" | gzip >"$FACTS/ceph-logs/$name.txt.gz" \
+            || say "$name: not all logs of its mon and MDS"
+    done <"$CLUSTER_DIR/nodes"
+}
+
 case "$1" in
     setup) SINCE=$(on control date -u +%FT%TZ); setup ;;
-    guest | check | fault) "$1" ;;
-    *) sed -n '2,10p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
+    guest | check | fault | logs) "$1" ;;
+    *) sed -n '2,12p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
 esac
