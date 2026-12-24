@@ -33,8 +33,9 @@ release carries it, and MANIFEST is the manifest of PATCH. It fails unless a
 cluster on IMAGE_RELEASE that reads GRAPH syncs PATCH with MANIFEST: PATCH
 is listed, is not blocked and keeps the image of IMAGE_RELEASE; its
 manifestSha256 is MANIFEST's and MANIFEST is stamped PATCH; PATCH is the
-cluster patch k4all-upgrade chooses; and no hop is ahead of the node, which
-would come first. With --manifest-url the graph is written with that URL as
+cluster patch k4all-upgrade chooses, or a prerelease, which it takes only by
+name (the sync job names it); and no hop is ahead of the node, which would
+come first. With --manifest-url the graph is written with that URL as
 the manifest of PATCH, same sha256: the URL the runner serves MANIFEST at.
 """
 
@@ -211,10 +212,15 @@ def sync_graph(tool, graph, patch, image_release, manifest_bytes,
         raise ValueError("the manifest is not the ReleaseManifest of %s "
                          "(kind %s, spec.osImage.imageTag %s)"
                          % (patch, manifest.get("kind"), tag))
-    chosen = tool.next_cluster_patch(patches, image_release, image_release)
-    if chosen is None or chosen.version != patch:
-        raise ValueError("a cluster on %s would sync %s, not %s"
-                         % (image_release, chosen.version if chosen else "nothing", patch))
+    # A prerelease (v2.8.1-rc.1, the rehearsal of a cluster patch) is taken
+    # only by name: no cluster chooses it, and the sync job names it (`--to`).
+    # By name the tool takes a listed one that is newer than what the cluster
+    # runs, and the loader above lists none that is not.
+    if not getattr(entry, "prerelease", False):
+        chosen = tool.next_cluster_patch(patches, image_release, image_release)
+        if chosen is None or chosen.version != patch:
+            raise ValueError("a cluster on %s would sync %s, not %s"
+                             % (image_release, chosen.version if chosen else "nothing", patch))
     # Hops come first: with a hop ahead the node would take it, and the sync
     # of that release would carry its pins.
     try:
