@@ -625,6 +625,18 @@ def check_boots(rep, d, start, version, before):
     return since[hops - 1] if 0 < hops <= len(since) else ""
 
 
+def allowed_denials(denials, labels, rules):
+    """(the DENIALS of a boot that the allow-list has, why it does not count for some).
+    A mac_admin denial does not say which label was refused: it is allowed only when
+    LABELS, the boot's records of unknown labels, are there and all on the list."""
+    allowed = [x for x in denials if any(r.search(x) for r in rules)]
+    nameless = [x for x in allowed if "{ mac_admin }" in x]
+    if not nameless or labels and all(any(r.search(x) for r in rules) for x in labels):
+        return allowed, ""
+    why = "the boot has a label that is not on it" if labels else "no record names the label"
+    return [x for x in allowed if x not in nameless], " (%s)" % why
+
+
 def check_avc(rep, d, allow_path, gate_from, version=""):
     mode = (read(os.path.join(d, "selinux.txt"), "") or "").strip()
     if mode == "Enforcing":
@@ -634,7 +646,8 @@ def check_avc(rep, d, allow_path, gate_from, version=""):
     lost = read(os.path.join(d, "avc.txt.err"))
     if lost is not None:
         rep.fail("avc", "the audit records could not be read: %s" % "; ".join(lost.split("\n")).strip("; "))
-    boots = parse_avc(read(os.path.join(d, "avc.txt"), ""))
+    records = read(os.path.join(d, "avc.txt"), "")
+    boots, labels = parse_avc(records), parse_avc(records, LABEL_RE)
     if not boots:
         rep.fail("avc", "no boot in avc.txt")
         return
@@ -642,7 +655,7 @@ def check_avc(rep, d, allow_path, gate_from, version=""):
     first_gated = [b[1] for b in boots].index(gate_from) if gate_from else 0
     for pos, (index, boot_id, count, denials) in enumerate(boots):
         gated = pos >= first_gated
-        allowed = [x for x in denials if any(r.search(x) for r in rules)]
+        allowed, why = allowed_denials(denials, labels[pos][3], rules)
         other = [x for x in denials if x not in allowed]
         text = "boot %s (%s)%s: %d audit/kernel lines, %d denials, %d allowed" % (
             index, boot_id[:12], "" if gated else ", before the candidate, not gated",
@@ -650,9 +663,9 @@ def check_avc(rep, d, allow_path, gate_from, version=""):
         if gated and count == 0:
             rep.fail("avc", text + ": no audit records at all, the check sees nothing")
         elif gated and other:
-            rep.fail("avc", text + ", %d not on the allow-list" % len(other))
+            rep.fail("avc", text + ", %d not on the allow-list%s" % (len(other), why))
         elif other:
-            rep.warn("avc", text + ", %d not on the allow-list" % len(other))
+            rep.warn("avc", text + ", %d not on the allow-list%s" % (len(other), why))
         else:
             rep.ok("avc", text)
         rep.detail(denials)

@@ -558,7 +558,7 @@ def test_only_bootc_s_own_probe_is_no_warning(tmp_path, capsys, change, result):
 def test_a_label_the_policy_does_not_know_is_shown(tmp_path, capsys, monkeypatch, fails, result, boot):
     monkeypatch.setattr(node_checks, "UNKNOWN_LABEL_FAILS", fails)
     d, graph = evidence(tmp_path, hop=True)
-    rows = [*BOOTC_PROBE, unknown(BOOTC_PROBE[1]), unknown(BOOTC_PROBE[3]), unknown(BOOTC_PROBE[1], "other_t")]
+    rows = [BOOTC_PROBE[1], unknown(BOOTC_PROBE[1]), unknown(BOOTC_PROBE[3]), unknown(BOOTC_PROBE[1], "other_t")]
     (d / "avc.txt").write_text(boots(("1", rows if boot == "-1" else []), ("2", rows if boot == "0" else [])))
     assert run_hop_check(d, graph) == int(fails)
     out = capsys.readouterr().out
@@ -566,9 +566,36 @@ def test_a_label_the_policy_does_not_know_is_shown(tmp_path, capsys, monkeypatch
     assert row.startswith(result + " selinux-label ") and "boot %s (" % boot in row
     assert "3 records" in row
     assert "system_u:object_r:k4all_missing_t:s0, system_u:object_r:other_t:s0" in row
-    assert "testlabel" not in row and rows[4] in out
+    assert "testlabel" not in row and rows[1] in out
     # they are no denials: a gated boot fails for those only
     assert not [x for x in out.splitlines() if x.startswith("FAIL avc")]
+
+
+DENIED, LABELS = BOOTC_PROBE[::2], BOOTC_PROBE[1::2]
+
+
+@pytest.mark.parametrize("rows,why", [
+    (BOOTC_PROBE, None),
+    ([DENIED[0], LABELS[1]], None),                 # the journal keeps some records twice
+    ([*DENIED, *map(unknown, LABELS)], "a label that is not on it"),
+    ([*BOOTC_PROBE, unknown(LABELS[0])], "a label that is not on it"),
+    (DENIED, "no record names the label"),
+])
+@pytest.mark.parametrize("boot", ["-1", "0"])
+def test_a_denied_label_is_allowed_only_when_the_boot_names_bootc_s_alone(tmp_path, capsys, rows, why, boot):
+    """The denial does not say which label. As without the rule: red on a gated boot."""
+    d, graph = evidence(tmp_path, hop=True)
+    (d / "avc.txt").write_text(boots(("1", rows if boot == "-1" else []), ("2", rows if boot == "0" else [])))
+    assert run_hop_check(d, graph) == int(bool(why) and boot == "0")
+    [row] = [x for x in capsys.readouterr().out.splitlines() if " avc " in x and "boot %s (" % boot in x]
+    assert row.startswith("PASS" if not why else "FAIL" if boot == "0" else "WARN")
+    assert (" 0 allowed" in row) == bool(why) and (why or "") in row
+
+
+def test_a_label_of_another_boot_says_nothing_about_a_denial(tmp_path):
+    d, graph = evidence(tmp_path, hop=True)
+    (d / "avc.txt").write_text(boots(("1", LABELS), ("2", DENIED)))
+    assert run_hop_check(d, graph) == 1
 
 
 def test_avc_check_needs_audit_records(tmp_path, capsys):
