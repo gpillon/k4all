@@ -30,7 +30,7 @@ chart major, a new component upgrade path step, or a pin whose policy says
 `line: none`. A version counts when it is at least 7 days old; its date is
 the one of the project's GitHub release where the policy names one. The chart,
 the tag in the registry and the images pinned by digest must be 7 days old too,
-as far as fetch-upstream.py can read their dates. Those of a Helm index and of
+and one of them without a date is an error. The dates of a Helm index and of
 ghcr.io are what the publisher wrote. What a manifest from GitHub is made of has
 no date here.
 

@@ -97,19 +97,31 @@ class Candidates:
         return TOO_YOUNG if version.date > self.newest_date else "its chart or image is " + TOO_YOUNG
 
     def _taken(self, key):
-        """What the source and the registries say about each thing that the pins
-        take at the version ``key``."""
+        """(source, row) of each thing that the pins take at the version ``key``:
+        what the source or the registry says about it. What is not there is left
+        out."""
         row = self.rows[key]
-        yield row
+        yield self.entry.source, row
         for variant in self.entry.variants:
-            yield self.tags.get(str(row["version"]) + variant, {})
+            yield self.entry.source, self.tags.get(str(row["version"]) + variant)
         for pin, rows in self.images.items():
-            yield rows.get(key if pin in self.entry.pins else parse(row.get("appVersion")), {})
+            yield "oci:" + pin, rows.get(key if pin in self.entry.pins
+                                         else parse(row.get("appVersion")))
+
+    def _dates(self, key):
+        """When each of those was made or pushed. CheckError when one does not
+        say: it may be of today."""
+        for source, row in self._taken(key):
+            if row:
+                date = read_date(row.get("date"))
+                if date is None:
+                    raise CheckError("%s: no date for %s" % (source, row["version"]))
+                yield date
 
     def version(self, key):
         """The Version ``key``, dated by its GitHub release where the policy
-        names a repository. CheckError without a date. A date that the source
-        of something else does not give is not known here."""
+        names a repository. CheckError without a date of the release, or of
+        something that the pins take."""
         row, release = self.rows[key], None
         date = read_date(row.get("date"))
         if self.releases is not None:
@@ -128,8 +140,7 @@ class Candidates:
         notes = (release or row).get("url")
         if not notes and self.entry.notes:
             notes = self.entry.notes.replace("{version}", number(key))
-        dates = [date] + [read_date(each.get("date")) for each in self._taken(key)]
-        return Version(key, date, max(filter(None, dates)), row.get("appVersion"), notes)
+        return Version(key, date, max([date, *self._dates(key)]), row.get("appVersion"), notes)
 
     def app(self, key):
         """The application's version of the chart ``key``, for appPins."""

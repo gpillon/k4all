@@ -149,7 +149,7 @@ def test_a_chart_pushed_again_is_as_young_as_its_push(upstream):
 PLUGIN = "ghcr.io/kalik1/hangar-headlamp-plugin"
 
 
-@pytest.mark.parametrize("pushed, usable", [(OLD, True), (YOUNG, False), (None, True)])
+@pytest.mark.parametrize("pushed, usable", [(OLD, True), (YOUNG, False)])
 def test_an_image_pinned_by_digest_has_its_own_age(upstream, pushed, usable):
     upstream.edit(MANIFEST, PLUGIN + ":0.3.0", PLUGIN + ":0.3.0@sha256:" + "d" * 64)
     upstream.release("kalik1/hangar", "v0.3.1", OLD)
@@ -157,6 +157,50 @@ def test_an_image_pinned_by_digest_has_its_own_age(upstream, pushed, usable):
     upstream.add("oci:" + PLUGIN, "0.3.1", pushed, digest="sha256:" + "e" * 64)
     doc = upstream.bump()
     assert doc["errors"] == [] and bool(doc["inLine"]) is usable
+
+
+# Without its date nobody knows how old something is. That is no "old enough",
+# or a source that stops giving dates would turn the rule off without a word.
+@pytest.mark.parametrize("date", [None, "", "yesterday", "2026-10-01", 1764547200, "0000-00-00T00:00:00Z"])
+def test_a_chart_without_a_date_is_an_error(upstream, date):
+    upstream.cilium("1.20.6", OLD)
+    source = "oci:quay.io/cilium/charts/cilium"
+    upstream.sources[source]["versions"][-1]["date"] = date
+    doc = upstream.bump()
+    assert doc["inLine"] == doc["notYet"] == []
+    assert doc["errors"] == [{"name": "cilium", "error": source + ": no date for 1.20.6"}]
+
+
+def test_an_image_pinned_by_digest_without_a_date_is_an_error(upstream):
+    upstream.edit(MANIFEST, PLUGIN + ":0.3.0", PLUGIN + ":0.3.0@sha256:" + "d" * 64)
+    upstream.release("kalik1/hangar", "v0.3.1", OLD)
+    for version, day, letter in (("0.3.0", OLD, "d"), ("0.3.1", None, "e")):
+        upstream.add("oci:" + PLUGIN, version, day, digest="sha256:" + letter * 64)
+    doc = upstream.bump()
+    assert doc["inLine"] == []
+    assert doc["errors"] == [{"name": "hangar", "error": "oci:%s: no date for 0.3.1" % PLUGIN}]
+
+
+def test_a_variant_without_a_date_is_an_error(upstream):
+    path = upstream.repo / POLICY
+    doc = yaml.safe_load(path.read_text())
+    doc["components"]["cilium"]["variants"] = ["-rocky9"]
+    path.write_text(yaml.safe_dump(doc))
+    upstream.cilium("1.20.6", OLD)
+    upstream.add("oci:quay.io/cilium/charts/cilium", "1.20.6-rocky9", None)
+    [error] = upstream.bump()["errors"]
+    assert error["error"] == "oci:quay.io/cilium/charts/cilium: no date for 1.20.6-rocky9"
+
+
+def test_what_is_not_there_yet_has_no_date_to_miss(upstream):
+    # the release is of today, and its variant comes in an hour
+    path = upstream.repo / POLICY
+    doc = yaml.safe_load(path.read_text())
+    doc["components"]["cilium"]["variants"] = ["-rocky9"]
+    path.write_text(yaml.safe_dump(doc))
+    upstream.cilium("1.20.6", YOUNG)
+    doc = upstream.bump()
+    assert doc["errors"] == [] and [each["to"] for each in doc["notYet"]] == ["1.20.6"]
 
 
 def test_an_image_of_the_application_has_its_own_age(upstream):
