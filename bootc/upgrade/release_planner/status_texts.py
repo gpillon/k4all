@@ -163,11 +163,12 @@ EN = {
             "do": "Merge it for a yes. Close it for a no: the next update run asks again.",
             "go": "Open the pull request"},
         "candidate-ready": {
-            "title": "Release {version} is ready",
-            "say": ("It is built and published, but users do not get it yet: a person has to say "
-                    "that it is the newest one.",),
-            "do": "Open the release, press the pencil, and choose \"Set as the latest release\".",
-            "go": "Open the release"},
+            "title": "Release {version} is built, and waits for you",
+            "say": ("It is published, but users do not get it yet: a person has to make it the "
+                    "newest release.",),
+            "do": "Follow the steps in the docs, in their order: first the test in the lab, on the "
+                  "published files. Only when it passed, make it the newest release.",
+            "go": "Open the steps"},
         "candidate-big": {
             "title": "Release {version} is ready, and it is a big one",
             "say": ("It is built and published, but users do not get it yet: a big release always "

@@ -816,7 +816,7 @@ def test_without_its_fact_the_candidate_is_read_from_its_build(page):
     page.builds["v2.8.1"] = page.a_build()
     page.releases.append(page.a_release("v2.8.1", "2026-12-25", prerelease=True))
     item = page.make().item("candidate-ready")
-    assert item["link"] == WEB + "/releases/tag/v2.8.1"
+    assert item["link"].endswith("/docs/upgrades.md#cutting-a-cluster-patch")
     # nothing says whether the lab is needed, or was asked
     assert {"name": "lab", "from": None, "result": "not-known"} in item["tests"]
 
@@ -862,6 +862,17 @@ def test_the_last_releases(page):
     text = text_of(page)
     assert "Made by the bot." in text and "Made by hand." in text
     assert "Changed: Kubernetes 1.36.8." in text
+
+
+def test_a_release_that_is_made_the_newest_by_hand_goes_through_the_lab_first(page):
+    orange_candidate_ready(page)
+    page.make()
+    link = page.item("candidate-ready")["link"]
+    path, heading = link.removeprefix(WEB + "/blob/main/").split("#")
+    with open(os.path.join(REPO, path), encoding="utf-8") as fh:
+        headings = re.findall(r"^#+ (.*)$", fh.read(), re.M)
+    assert heading in {each.lower().replace(" ", "-") for each in headings}
+    assert "first the test in the lab" in text_of(page)
 
 
 def test_a_candidate_that_the_graph_does_not_have_is_not_promised(page):

@@ -127,6 +127,8 @@ STEPS = ("built", "tested", "lab", "thursday", "out")
 AT = {"building": 0, "testing": 1, "lab": 2, "waiting": 3}
 STOPPED = ("build", "tests", "lab", "no-lab", "publish")
 
+STEPS_BY_HAND = site.OURS + "/blob/main/docs/upgrades.md#cutting-a-cluster-patch"
+
 ACCEPT = re.compile(re.escape(site.OURS) + r"/pull/\d+")
 ANSWER = re.compile(re.escape(site.OURS) + r"/issues/new\?.+")
 
@@ -528,7 +530,6 @@ class State:
         if found is None or found["version"] is None:
             return found
         version, step, stopped = found["version"], found["step"], found["stopped"]
-        published = any(each["tag"] == version for each in self.releases)
         page = "%s/releases/tag/%s" % (site.OURS, version)
         promotion, kind = self._machine_of("promotion"), self.graph.get(version, (None,))[0]
         works = promotion["result"] not in ("not-built", "off")
@@ -555,8 +556,9 @@ class State:
             self._item("candidate-big", "candidate:" + version,
                        site.OURS + "/actions/workflows/promotion.yaml", tests=tests, **data)
         elif step == "waiting" and not by_itself:
-            self._item("candidate-ready", "candidate:" + version, page if published else None,
-                       tests=tests, **data)
+            # by hand, with the lab first: the docs have the steps, in their order
+            self._item("candidate-ready", "candidate:" + version, STEPS_BY_HAND, tests=tests,
+                       **data)
         else:
             self._item("candidate-runs", "candidate:" + version, tests=tests, **data)
         return candidate
