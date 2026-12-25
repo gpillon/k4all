@@ -68,10 +68,17 @@ SECRET = re.compile(
     r"(?![\w-]|\.\w)", re.I)
 
 
+# Letters that nobody sees: control characters, and those that turn the
+# direction of a text or have no width.
+UNSEEN = re.compile("[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f\\u00ad\\u061c\\u200b-\\u200f"
+                    "\\u2028-\\u202e\\u2060-\\u206f\\ufeff]")
+
+
 def without_secrets(value):
-    """``value``, with every private address and name in its texts replaced."""
+    """``value``, with every private address and name in its texts replaced, and
+    without the letters that could hide one."""
     if isinstance(value, str):
-        return SECRET.sub(REMOVED, value)
+        return SECRET.sub(REMOVED, UNSEEN.sub("", value))
     if isinstance(value, list):
         return [without_secrets(each) for each in value]
     if isinstance(value, dict):
@@ -151,7 +158,7 @@ body{margin:0;background:var(--page);color:var(--text);
 font:1rem/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-wrap:anywhere}
 header,main,footer{max-width:46rem;margin:0 auto;padding:1rem}
 header{display:flex;flex-wrap:wrap;gap:.25rem 1rem;align-items:baseline;padding-bottom:0}
-header p{margin:0;font-weight:700}
+header>p{margin:0;font-weight:700}
 nav{display:flex;gap:1rem}
 nav a[aria-current]{color:var(--text);font-weight:700;text-decoration:none}
 a{color:var(--link)}
@@ -195,19 +202,22 @@ summary{cursor:pointer;padding:.4rem 0}
 """
 
 # Looks at the clock of the reader: nothing else can tell that a page is old
-# when the job that makes it stopped. A time that cannot be read is old too.
+# when the job that makes it stopped. A time that cannot be read is old too. A
+# page from the future shows that this clock is behind, so it cannot tell.
 SCRIPT = """(function () {
   var root = document.documentElement;
   var made = Date.parse(root.getAttribute("data-made"));
   function get(id) { return document.getElementById(id); }
   function look() {
     var hours = (Date.now() - made) / 36e5, age = get("age"), answer = get("answer");
+    if (hours < -1) { age.textContent = age.getAttribute("data-clock"); }
     if (!(hours <= %d)) {
       root.className = "old";
       get("old").hidden = false;
+      document.title = root.getAttribute("data-old");
       if (answer) { answer.textContent = answer.getAttribute("data-old"); }
     }
-    if (hours >= 0) {
+    if (hours >= -1) {
       age.textContent = hours < 2 ? age.getAttribute("data-new")
         : hours < 48 ? age.getAttribute("data-hours").replace("{n}", Math.floor(hours))
         : age.getAttribute("data-days").replace("{n}", Math.floor(hours / 24));
@@ -256,11 +266,13 @@ def page(texts, made, title, content, pages=(), current=None):
         tag("header", tag("p", texts["site"]), tag("nav", links) if links[1:] else None,
             tag("div", made_at(texts, made), " ",
                 tag("span", id="age", data_new=texts["ageNew"], data_hours=texts["ageHours"],
-                    data_days=texts["ageDays"]), class_="quiet")),
+                    data_days=texts["ageDays"], data_clock=texts["wrongClock"]),
+                tag("noscript", tag("p", texts["madeNote"])), class_="quiet")),
         tag("main", old, content),
         tag("footer",
             tag("p", texts["madeNote"]),
             tag("p", texts["about"], " ", tag("a", texts["aboutLink"], href=RUNS))),
         tag("script", Html(SCRIPT)))
-    return "<!doctype html>\n%s\n" % tag("html", head, body, lang=texts["lang"],
-                                         data_made=made.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    return "<!doctype html>\n%s\n" % tag(
+        "html", head, body, lang=texts["lang"], data_made=made.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        data_old="%s: %s" % (texts["site"], texts["oldAnswer"]))

@@ -7,11 +7,13 @@
 # succeeded; what is missing is "not known" on the page, and exit 1 here.
 #
 # Runs in a checkout with the history and the tags. Environment: GH_TOKEN with
-# read access to contents, actions, issues and pull requests; GITHUB_REPOSITORY.
+# read access to contents, actions, checks, issues and pull requests;
+# GITHUB_REPOSITORY.
 set -uo pipefail
 
 mkdir -p "$1" && facts="$(cd "$1" && pwd)" && cd "$(dirname "$0")/../.." || exit 1
 repository="repos/${GITHUB_REPOSITORY:-gpillon/k4all}"
+work="$(mktemp -d)" && trap 'rm -rf "${work}"' EXIT || exit 1
 status=0
 
 # get PATH: an answer of the API
@@ -48,35 +50,56 @@ workflows() {
 }
 
 issues() {
-  # the API lists pull requests with the issues
+  # the API lists pull requests with the issues. bot: track-issue.sh wrote it
   get "issues?state=open&labels=ready-for-human&per_page=100" |
-    jq -e '[.[] | select(.pull_request | not) | {number, title, body}]'
+    jq -e '[.[] | select(.pull_request | not) |
+            {number, title, body, bot: (.user.login == "github-actions[bot]")}]'
 }
 
+# The open pull request of the bot: how a person can stop it, and its checks.
+# changesAsked: the last word of somebody who can write here is "changes
+# requested"; a comment takes nothing back.
 pulls() {
-  local open checks number head
+  local open number head pull checks reviews commit found='[]'
   open="$(get "pulls?state=open&base=main&head=${GITHUB_REPOSITORY%%/*}:bot/cluster-track")" ||
     return 1
-  checks='{}'
   while read -r number head; do
-    checks="$(get "commits/${head}/check-runs?per_page=100" | jq -e --arg number "${number}" \
-      --argjson checks "${checks}" \
-      '$checks + {($number): [.check_runs[] | {name, conclusion}]}')" || return 1
+    pull="$(get "pulls/${number}")" && commit="$(get "commits/${head}")" &&
+      checks="$(get "commits/${head}/check-runs?filter=latest&per_page=100")" &&
+      reviews="$(get "pulls/${number}/reviews?per_page=100")" || return 1
+    found="$(jq -en --argjson found "${found}" --argjson pull "${pull}" --argjson checks "${checks}" \
+      --argjson reviews "${reviews}" --argjson commit "${commit}" '
+      ["CONTRIBUTOR", "FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR", "MANNEQUIN", "NONE"] as $outsiders |
+      $found + [$pull | {
+        number, title, draft, labels: [.labels[].name], state: .mergeable_state,
+        committed: $commit.commit.committer.date,
+        changesAsked: ([$reviews[]
+          | select(.state != "COMMENTED" and (.author_association | IN($outsiders[]) | not))]
+          | group_by(.user.login) | any(.[]; last.state == "CHANGES_REQUESTED")),
+        checks: [$checks.check_runs[] | {id, name, app: .app.slug, status, conclusion,
+                                         completed: .completed_at}]}]')" || return 1
   done < <(jq -r '.[] | "\(.number) \(.head.sha)"' <<< "${open}")
-  jq -e --argjson checks "${checks}" \
-    '[.[] | {number, title, autoMerge: (.auto_merge != null),
-             checks: $checks[.number | tostring]}]' <<< "${open}"
+  jq . <<< "${found}"
 }
+
+# What the name of a run of the lab says (run-name in lab.yaml), or null. No
+# other word of the name is kept: somebody wrote the version by hand.
+lab_test='(capture("^Lab: (?<scenario>smoke|install|hop|sync) of "
+  + "(?<version>v[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.]+)?|the newest release)"
+  + "(?<graph>, with another graph)?(, broken on purpose: (?<fault>[a-z0-9-]+))?$")
+  | {scenario, version: (if .version == "the newest release" then "latest" else .version end),
+     graph: (.graph != null), fault}) // null'
 
 # runs WORKFLOW: since when it is on main, and its last runs there. A run of
 # another branch is somebody's experiment.
 runs() {
-  local since
+  local since test=''
   since="$(git log --first-parent -m --diff-filter=A --format=%cI -1 -- ".github/workflows/$1")"
   [ -n "${since}" ] || return 1
+  if [ "$1" = lab.yaml ]; then test="+ {test: (.display_title | ${lab_test})}"; fi
   get "actions/workflows/$1/runs?branch=main&per_page=50" | jq -e --arg since "${since}" \
-    '{since: $since,
-      runs: [.workflow_runs[] | {id, created_at, event, status, conclusion}]}'
+    "{since: \$since,
+      runs: [.workflow_runs[] | {id, created_at, event, status, conclusion} ${test}]}"
 }
 
 # build TAG: the newest build that the push of the tag started
@@ -86,8 +109,41 @@ build() {
     jq -e '.workflow_runs[0]')" || return 1
   id="$(jq -r .id <<< "${run}")"
   get "actions/runs/${id}/jobs?per_page=100" | jq -e --argjson run "${run}" \
-    '{id: $run.id, status: $run.status, conclusion: $run.conclusion,
+    '{id: $run.id, started: $run.run_started_at, status: $run.status, conclusion: $run.conclusion,
       bot: ($run.actor.type == "Bot"), jobs: [.jobs[] | {name, status, conclusion}]}'
+}
+
+# What the last page could not read, and since when: a gap that lasts is another
+# thing than one of today. The page is in the artifact of its run.
+previous() {
+  local run id
+  run="$(get "actions/workflows/status-page.yaml/runs?branch=main&status=success&per_page=1" |
+    jq -er '.workflow_runs[0].id // "none"')" || return 1
+  if [ "${run}" != none ]; then
+    id="$(get "actions/runs/${run}/artifacts?name=status-page" |
+      jq -er '[.artifacts[] | select(.expired | not) | .id][0] // "none"')" || return 1
+  fi
+  if [ "${id:-none}" = none ]; then
+    echo '{"unread": {}}'
+    return
+  fi
+  gh api "${repository}/actions/artifacts/${id}/zip" > "${work}/page.zip" ||
+    return 1
+  python3 -I -c 'import sys, zipfile
+sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read("status.json"))' "${work}/page.zip" |
+    jq -e '{unread: (.unread // {})}'
+}
+
+# What the promotion would do with the release that waits, on its next Thursday
+# at 07:37 (k4all#254). Its own programs say it, and they only read.
+promotion() {
+  local at
+  at="$(date -u -d 'thursday 07:37' +%s)" || return 1
+  [ "${at}" -gt "$(date +%s)" ] || at=$((at + 7 * 24 * 3600))
+  bash bootc/upgrade/promote-facts.sh "${work}/promote" >&2 || true
+  python3 bootc/upgrade/release-planner.py promote --facts "${work}/promote" --kind schedule \
+    --now "$(date -u -d "@${at}" +%FT%TZ)" --output "${work}/decision.json" >&2
+  jq -e '{action, version, red}' "${work}/decision.json"
 }
 
 keep releases.json releases
@@ -95,6 +151,7 @@ keep tags.json tags
 keep workflows.json workflows
 keep issues.json issues
 keep pulls.json pulls
+keep previous.json previous
 
 # MACHINES of release_planner/status.py. A workflow that is not in the
 # repository is not built yet, and has no fact.
@@ -127,14 +184,19 @@ if [ -e "${facts}/releases.json" ]; then
   for tag in ${above} $(head -5 <<< "${below}"); do
     keep "builds/${tag}.json" build "${tag}"
   done
-  for tag in ${below}; do
+  for tag in ${above} ${below}; do
     for path in bootc/Containerfile bootc/overlay/usr/local/share/k4all-release.yaml; do
       keep "tags/${tag}/${path}" git show "${tag}:${path}"
     done
   done
 fi
 
-# The new versions of the components. A test replaces it.
+# STATUS_PROMOTION and STATUS_UPSTREAM: a test puts another command there.
+if [ -e bootc/upgrade/promote-facts.sh ] || [ -n "${STATUS_PROMOTION:-}" ]; then
+  keep promotion.json ${STATUS_PROMOTION:-promotion}
+fi
+
+# The new versions of the components.
 ${STATUS_UPSTREAM:-bash bootc/upgrade/watch-facts/upstream.sh "${facts}"} ||
   { echo "status-facts: no upstream.json" >&2; status=1; }
 exit "${status}"

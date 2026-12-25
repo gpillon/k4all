@@ -9,14 +9,17 @@ Everything that goes on is an item, and its kind gives its colour (KINDS):
 
   green   goes on by itself, nothing to know
   yellow  goes on by itself, and there is something to know
-  orange  ready, and waits for the maintainer's yes
-  red     cannot go on without a person
+  orange  waits for the maintainer: a yes, or a step that only a person can do
+  red     went wrong, or stopped, and cannot go on without a person
 
-The page has the worst colour of its items. A fact that is missing is an item
-too, so it is never green. commands/status_page.py documents the facts and
-the state.
+The page has the worst colour of its items, and is never greener than what it
+knows. So a fact that is missing is an item too, and an item is green only when
+the facts say that something happens: a test that runs, a decision that is
+made. "Nobody said no" is not green. commands/status_page.py documents the
+facts and the state.
 """
 
+import collections
 import datetime
 import os
 import re
@@ -39,24 +42,35 @@ KINDS = {
     # --- cannot go on without a person ---
     "stopped": "red",               # the next release: a test failed, no lab is on, ...
     "security": "red",
-    "weekly-failed": "red",         # the release that users have fails its weekly test
+    "lab-release": "red",           # the release that users have fails a test in the lab
+    "weekly-failed": "red",         # the same, in the weekly test
     "run-failed": "red",            # a red run that left no question
     "late": "red",                  # did not run when it should
     "off": "red",
     "published-files": "red",
-    "end-of-life": "red",
+    "end-of-life-over": "red",
     "pull-failed": "red",           # the bot's pull request fails a check
     "own-work": "red",              # somebody works in the bot's pull request
-    "by-hand": "red",               # an update that the bot cannot prepare
     "refused": "red",               # an update whose package does not fit
     "unchecked": "red",             # the watch or the update run could not check
     "asked": "red",                 # any other reason of a red track
-    # --- ready, waits for a yes ---
+    "not-known-long": "red",        # not read for UNREAD_HOURS
+    "updates-not-known-long": "red",
+    # --- waits for the maintainer ---
+    "withdrawn": "orange",          # the release that users have is blocked
+    "candidate-lab": "orange",      # nothing says that a lab tested it: a person starts that
     "candidate-ready": "orange",    # tested, and nothing promotes it by itself yet
     "candidate-big": "orange",      # tested, and a minor always waits for the maintainer
     "pull": "orange",               # the bot's pull request, green, not merged by itself
+    "pull-held": "orange",          # a person stopped it
+    "pull-stuck": "orange",         # nothing happens in it
     "decision": "orange",           # an update that is a bigger step
     "decisions": "orange",          # the same, when only the issue knows how many
+    "by-hand": "orange",            # an update that the bot cannot prepare
+    "by-hands": "orange",           # the same, when only the issue knows it
+    "system-by-hand": "orange",     # needs a new image, and a person makes those
+    "end-of-life": "orange",        # from the warning until the date
+    "lab-other": "orange",          # another release failed the last test in the lab
     # --- goes on, and there is something to know ---
     "not-known": "yellow",
     "candidate-not-known": "yellow",
@@ -64,9 +78,9 @@ KINDS = {
     "needs-lab": "yellow",          # the bot takes it, and a lab must be on
     "asks-soon": "yellow",          # a bigger step, not 7 days old yet
     "hold-ends": "yellow",          # a hold with HOLD_ENDS_DAYS or less to go
-    "system-by-hand": "yellow",     # needs a new image, and a person starts those
     "answered": "yellow",           # an open issue whose reasons are all gone
-    "lab-failed": "yellow",         # people break some of these runs on purpose
+    "no-result": "yellow",          # the last run was cancelled, or ran out of time
+    "lab-failed": "yellow",         # a test of no release, or nobody knows of what
     # --- goes on by itself ---
     "candidate-runs": "green",
     "pull-runs": "green",
@@ -80,6 +94,15 @@ NOT_KNOWN = ("not-known", "candidate-not-known", "updates-not-known")
 HOLD_ENDS_DAYS = 14
 HISTORY = 5             # releases on the page
 AI_LIMIT = 400          # characters
+TEXT_LIMIT = 300        # of any other text from outside; the longest reason of a hold has 204
+
+# How long something may take, in hours. After that it is not green any more.
+UNREAD_HOURS = 24       # a fact that could not be read
+BUILD_HOURS = 6         # the build of a release; the longest took two
+LAB_HOURS = 10          # a test in the lab: lab.yaml stops it after nine and a half
+CHECKS_START_HOURS = 1  # until the checks of a pull request are there
+CHECKS_HOURS = 3        # until they end; kind-e2e stops after one and a half
+MERGE_HOURS = 2         # until the bot merges it
 
 # What runs by itself: (its key, its workflow). One that is not in the
 # repository is not built yet.
@@ -93,17 +116,19 @@ LATE_DAYS = {"promotion": 8, "vm-weekly": 8}
 # What a red reason of a track's issue is about, by the words that the planner
 # writes. The first that matches counts. One that is not here is "asked".
 REASONS = (
-    ("unchecked", r"could not (check|make)\b"),
+    ("unchecked", r"could not check the updates of (?P<name>\S+): |could not (check|make)\b"),
     ("security", r".*\. Ship the fix, or, if it does not matter"),
     ("decision", r"(?P<name>\S+) .* needs a decision: "),
     ("late", r"The [\w ]+ did not run for \d+ days"),
     ("end-of-life", r"(?P<product>Kubernetes|Fedora) (?P<version>[\d.]+) reaches end of life on "
                     r"(?P<end>\d{4}-\d\d-\d\d)"),
     ("published-files", r".*\bin the graph of |the graph of "),
-    ("own-work", r"#\d+ has work that is not the bot's"),
+    ("own-work", r"#(?P<number>\d+) has work that is not the bot's"),
     ("refused", r".* is left to a human, it does not pass the chart pin check: "),
     ("by-hand", r"(?P<name>\S+) .* is left to a human: "),
+    ("waits-for-lab", r"\S+ (is waiting for a lab: it )?has no result of the check "),
 )
+MOVE = re.compile(r"(?:^|, )(\S+)(?: \(upgrade path step\))? \S+ → ")
 MARKER = re.compile(r"^<!-- k4all-track: (\S+) -->\s*$", re.M)
 
 # Why bumps.py calls an update out of line, as codes.
@@ -120,14 +145,28 @@ EXPECTED = {"minor": ("code", "install", "upgrade"), "node": ("code", "install",
             "cluster": ("code", "sync")}
 RESULTS = {"success": "passed", "failure": "failed", "timed_out": "failed", "cancelled": "failed",
            "startup_failure": "failed", "action_required": "failed", "skipped": "not-needed",
-           "neutral": "passed", None: "running"}
+           "neutral": "not-needed", None: "running"}
+
+# The checks that GitHub holds a merge into main for, all of them jobs of GitHub
+# Actions; the bot merges when each of them is `success` (k4all#256).
+REQUIRED = ("lint-and-test", "chart-pins", "coupled-pins", "kind-e2e")
+ACTIONS = "github-actions"
+HOLD = "hold"           # the label with which a person stops the merge
+
+# The test in the lab that a release of each kind needs. It is the one of the
+# published files, on several computers.
+LAB_TEST = {"cluster": "sync", "node": "hop", "minor": "hop"}
+SCENARIOS = ("smoke", "install", "hop", "sync")
 
 STEPS = ("built", "tested", "lab", "thursday", "out")
 # Where a candidate is, and the step that this is on the page.
 AT = {"building": 0, "testing": 1, "lab": 2, "waiting": 3}
 STOPPED = ("build", "tests", "lab", "no-lab", "publish")
 
-STEPS_BY_HAND = site.OURS + "/blob/main/docs/upgrades.md#cutting-a-cluster-patch"
+# The steps of a release that a person makes.
+DOCS = site.OURS + "/blob/main/docs/upgrades.md"
+STEPS_OF = {"cluster": DOCS + "#cutting-a-cluster-patch"}
+STEPS_OF_ANY = DOCS + "#how-releases-are-cut"
 
 ACCEPT = re.compile(re.escape(site.OURS) + r"/pull/\d+")
 ANSWER = re.compile(re.escape(site.OURS) + r"/issues/new\?.+")
@@ -135,6 +174,10 @@ ANSWER = re.compile(re.escape(site.OURS) + r"/issues/new\?.+")
 # What a fact raises that is not there, or not in its format.
 BROKEN = (FactError, PolicyError, PinError, EntryError, AttributeError, IndexError, KeyError,
           OSError, OverflowError, TypeError, ValueError, yaml.YAMLError)
+
+# good: True, False, or None when it ended without a result, or runs. test: what
+# a run of the lab tested, or None.
+Run = collections.namedtuple("Run", "time good number test")
 
 
 # --- small rules -----------------------------------------------------------------------
@@ -202,12 +245,36 @@ def _iso(date):
     return date.isoformat() if date else None
 
 
+def _time(time):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _lab_test(given):
+    """What a run of the lab tested, {scenario, version, fault, graph}, or None:
+    its name does not say it. version: "latest" is the one of that day."""
+    if not isinstance(given, dict) or given.get("scenario") not in SCENARIOS \
+            or not isinstance(given.get("version"), str) \
+            or not isinstance(given.get("graph"), bool) \
+            or not isinstance(given.get("fault", 0), (str, type(None))):
+        return None
+    if given["version"] != "latest" and not versions.tool().is_version(given["version"]):
+        return None
+    return given
+
+
+def _on_purpose(run):
+    """Whether a run of the lab was broken on purpose. It cannot pass."""
+    return bool(run.test and run.test["fault"])
+
+
 class State:
     """Reads the facts one by one. Afterwards ``doc`` is the state."""
 
     def __init__(self, facts, now):
         self.facts, self.now, self.today = facts, now, now.date()
         self.items, self.missing = [], []
+        # {what could not be read: since when}: of the last page, and of this one
+        self.before, self.unread = self._optional(self._previous), {}
         self.policy = self._optional(lambda: load_policy(facts.repo_path(POLICY))) or []
         self.links = places(self.policy)
         # these have a package with numbers of its own
@@ -217,13 +284,19 @@ class State:
         self.graph = self._read("graph", self._graph) or {}
         self.issues = self._read("issues", self._issues)
         self.workflows = self._read("workflows", self._workflows) or {}
+        self.lab, self.lab_now = [], []     # its runs that ended, the newest first; that run
         self.machines = [self._machine(key, file) for key, file in MACHINES]
         self._updates()
+        self.pulls = self._read("pulls", self._pulls)
         self._pull()
+        self.decision = None        # what the promotion does with the candidate
         self.candidate = self._candidate()
+        self._lab()
+        latest = self._latest()
+        if latest and self._withdrawn(latest["tag"]):
+            self._item("withdrawn", "withdrawn:" + latest["tag"], STEPS_OF_ANY,
+                       version=latest["tag"])
         self._questions()
-        if self.missing:
-            self._item("not-known", "not-known", facts=self.missing)
         self._attach()
         self.doc = site.without_secrets(self._doc())
 
@@ -244,6 +317,8 @@ class State:
         return found
 
     def _item(self, kind, name, /, link=None, machine=None, tests=None, **data):
+        # a link is checked, and never cut
+        data = {key: value if key == "news" else _cut(value) for key, value in data.items()}
         item = {"id": name, "kind": kind, "colour": KINDS[kind], "machine": machine,
                 "data": data, "link": self.links.safe(link), "tests": tests, "choices": {},
                 "ai": None}
@@ -256,17 +331,61 @@ class State:
     def _machine_of(self, key):
         return next(machine for machine in self.machines if machine["key"] == key)
 
+    def _hours_since(self, text):
+        """How many hours ago a time was; for one that nobody can use, for ever."""
+        time = self._optional(read_time, text)
+        hours = (self.now - time).total_seconds() / 3600 if time else -float("inf")
+        return hours if hours > -1 else float("inf")
+
+    # --- what could not be read ---
+    def _previous(self):
+        """{what the last page could not read: since when}."""
+        found = {}
+        for what, since in self.facts.json("previous.json")["unread"].items():
+            time = self._optional(read_time, since)
+            if time and time <= self.now:
+                found[what] = time
+        return found
+
+    def _not_known(self, asked):
+        """An item for the facts, and one for the sources of new versions, that
+        could not be read; when it lasts, a red one. asked: {what: (since when
+        a track says the same, the link of its issue, its items)}."""
+        for kind, start, names in (("not-known", "", self.missing),
+                                   ("updates-not-known", "update:", sorted(self.unknown))):
+            new, lasts = [], []
+            for name in names:
+                times = [(self.before or {}).get(start + name),
+                         asked.get(start + name, (None,))[0], self.now]
+                since = min(time for time in times if time)
+                self.unread[start + name] = _time(since)
+                old = self.now - since >= datetime.timedelta(hours=UNREAD_HOURS)
+                (lasts if old else new).append((name, since))
+            if self.before is None and kind == "not-known" and (self.missing or self.unknown):
+                new.append(("previous", self.now))
+            for given, found in ((kind, new), (kind + "-long", lasts)):
+                if not found:
+                    continue
+                about = [asked[start + name] for name, _ in found if start + name in asked]
+                item = self._item(given, given, about[0][1] if about else site.RUNS,
+                                  since=_iso(min(since for _, since in found).date()), **{
+                                      "names" if start else "facts": [name for name, _ in found]})
+                for _, _, items in about:
+                    items.append(item)
+
     # --- the facts ---
     def _releases(self):
-        """[{tag, key, date, latest, candidate}] of the published final versions,
-        the newest first. A candidate is a prerelease: users do not get it."""
+        """[{tag, key, time, date, latest, candidate}] of the published final
+        versions, the newest first. A candidate is a prerelease: users do not get
+        it."""
         found = []
         for row in self.facts.json("releases.json"):
             key = versions.release_key(row["tagName"])
             if key and not row["isDraft"]:
+                time = read_time(row["publishedAt"])
                 found.append({"tag": row["tagName"], "key": key, "latest": row["isLatest"],
-                              "candidate": row["isPrerelease"],
-                              "date": _iso(read_time(row["publishedAt"]).date())})
+                              "candidate": row["isPrerelease"], "time": time,
+                              "date": _iso(time.date())})
         if len([each for each in found if each["latest"]]) != 1:
             raise FactError("not one Latest release")
         return sorted(found, key=lambda each: each["key"], reverse=True)
@@ -284,18 +403,25 @@ class State:
                       for patch in cluster_patches.read(doc)[0]})
         return found
 
+    def _withdrawn(self, tag):
+        return self.graph.get(tag, (None, False))[1]
+
     def _issues(self):
-        """[{number, body}]."""
+        """[{number, body, tracks}]. tracks: the ones that the bot wrote it for;
+        anybody can write the line with the marker."""
         issues = self.facts.json("issues.json")
         if not isinstance(issues, list):
             raise FactError("not a list")
-        return [{"number": int(issue["number"]), "body": (issue["body"] or "").replace("\r", "")}
-                for issue in issues]
+        found = []
+        for issue in issues:
+            body = (issue["body"] or "").replace("\r", "")
+            found.append({"number": int(issue["number"]), "body": body,
+                          "tracks": MARKER.findall(body) if issue["bot"] is True else []})
+        return found
 
-    def _issue_of(self, key):
-        """The open issue of a track, or None."""
-        return next((issue for issue in self.issues or [] if key in MARKER.findall(issue["body"])),
-                    None)
+    def _issues_of(self, key):
+        """The open issues of a track."""
+        return [issue for issue in self.issues or [] if key in issue["tracks"]]
 
     def _workflows(self):
         """{file: whether it is switched on}."""
@@ -307,21 +433,28 @@ class State:
 
     # --- the machines ---
     def _runs(self, key):
-        """(the runs that count, the newest first; since when it is on main;
-        whether it runs now)."""
+        """([Run], the newest first; since when it is on main). good is None, and
+        not False, for a run that ended without a result; one that nobody needed
+        is left out. running: the ones that did not end."""
         doc = self.facts.json("runs-%s.json" % key)
-        since, runs, running = read_time(doc["since"]).date(), [], False
+        since, runs, running = read_time(doc["since"]).date(), [], []
         for run in doc["runs"]:
-            time = read_time(run["created_at"])
+            time, done = read_time(run["created_at"]), run["conclusion"]
             if run["event"] not in last_runs.EVENTS or (
                     key == "cluster"
                     and not last_runs.cluster_track_is_due(run["event"], time.date())):
                 continue
+            found = Run(time, done == "success" if done in last_runs.DONE else None,
+                        int(run["id"]), _lab_test(run.get("test")) if key == "lab" else None)
             if run["status"] != "completed":
-                running = True
-            elif run["conclusion"] in last_runs.DONE:
-                runs.append((time, run["conclusion"] == "success", int(run["id"])))
-        return sorted(runs, reverse=True), since, running
+                running.append(found)
+                if run["status"] == "in_progress" \
+                        and self.now - time < datetime.timedelta(hours=LAB_HOURS):
+                    self.lab_now += [found] if key == "lab" else []
+            elif done != "skipped":
+                runs.append(found)
+        order = {"key": lambda run: (run.time, run.number), "reverse": True}
+        return sorted(runs, **order), since, bool(running)
 
     def _schedule(self, file):
         """The cron of a workflow; None when only a person starts it."""
@@ -339,7 +472,7 @@ class State:
     def _machine(self, key, file):
         """What is known of one machine, and its item when something is wrong."""
         machine = {"key": key, "result": "not-built", "colour": None, "last": None,
-                   "next": None, "byHand": False, "running": False}
+                   "unfinished": None, "next": None, "byHand": False, "running": False}
         if not os.path.exists(self.facts.repo_path(".github/workflows/" + file)):
             return machine
         page = "%s/actions/workflows/%s" % (site.OURS, file)
@@ -359,23 +492,102 @@ class State:
         if found is None:
             return dict(machine, result="not-known", colour="yellow")
         runs, since, machine["running"] = found
-        time, good, number = runs[0] if runs else (None, True, None)
-        machine["last"] = last = _iso(time and time.date())
-        run = "%s/actions/runs/%s" % (site.OURS, number)
-        if self._is_late(key, max([since] + [each[0].date() for each in runs])):
+        if key == "lab":
+            self.lab = runs
+        done = [run for run in runs if run.good is not None]
+        last = done[0] if done else None
+        machine["last"] = date = _iso(last and last.time.date())
+        if self._is_late(key, max([since] + [run.time.date() for run in done])):
             machine.update(result="late", colour="red")
-            self._item("late", "late:" + key, page, key, last=last)
-        elif good:
-            machine.update(result="fine" if runs else "never", colour="green")
-        elif self._issue_of(key):
+            self._item("late", "late:" + key, page, key, last=date)
+        elif not last or last.good:
+            machine.update(result="fine" if last else "never", colour="green")
+        elif self._issues_of(key):
             machine["result"] = "asked"     # its colour is the one of what it asks
+        elif _on_purpose(last):
+            machine.update(result="on-purpose", colour="green")
         else:
-            kind = {"vm-weekly": "weekly-failed", "lab": "lab-failed"}.get(key, "run-failed")
-            machine.update(result="failed", colour=KINDS[kind])
-            # without the list of issues nobody knows whether it asked something
-            self._item(kind, "failed:" + key, run, key, last=last,
-                       asked=None if self.issues is None else False)
+            machine.update(result="failed", colour="red")
+            data, kind = {"last": date}, "run-failed"
+            if key == "vm-weekly":
+                latest, kind = self._latest(), "weekly-failed"
+                data.update(before=not latest or last.time < latest["time"],
+                            version=latest and latest["tag"])
+            if key != "lab":        # _lab() has the ones of the lab
+                # without the list of issues nobody knows whether it asked something
+                self._item(kind, "failed:" + key, _run_page(last), key, **data,
+                           asked=None if self.issues is None else False)
+        if runs and runs[0].good is None:
+            machine["unfinished"] = _iso(runs[0].time.date())
+            machine["colour"] = max(machine["colour"] or "green", "yellow", key=COLOURS.index)
+            self._item("no-result", "no-result:" + key, _run_page(runs[0]), key,
+                       last=machine["unfinished"])
         return machine
+
+    # --- the lab ---
+    def _tested(self, run):
+        """The version that a run of the lab tested, or None: not known, or not
+        the published files, or broken on purpose."""
+        if not run.test or run.test["fault"] or run.test["graph"]:
+            return None
+        if run.test["version"] != "latest":
+            return run.test["version"]
+        latest = self._latest()
+        return latest["tag"] if latest and run.time >= latest["time"] else None
+
+    def _lab_of(self, tag, kind):
+        """What the tests in the lab say of a published release: passed, failed,
+        running, or None: nothing. ``kind`` says which test it needs, and the
+        newest of each counts."""
+        release = next((each for each in self.releases if each["tag"] == tag), None)
+        if release is None:
+            return None
+        newest = {}
+        for run in self.lab:
+            if run.good is not None and self._tested(run) == tag and run.time >= release["time"]:
+                newest.setdefault(run.test["scenario"], run)
+        if not all(run.good for run in newest.values()):
+            return "failed"
+        needed = LAB_TEST.get(kind)
+        if any(self._tested(run) == tag and run.test["scenario"] == needed
+               for run in self.lab_now):
+            return "running"
+        return "passed" if needed in newest else None
+
+    def _failed_in_the_lab(self, tag):
+        """The newest test of a release that failed, and was not good since."""
+        newest = {}
+        for run in self.lab:
+            if run.good is not None and self._tested(run) == tag:
+                newest.setdefault(run.test["scenario"], run)
+        return next((run for run in newest.values() if not run.good), None)
+
+    def _lab(self):
+        """The items of the tests in the lab: of the release that users have, and
+        of the last test. The next release has its own item."""
+        latest, machine, found = self._latest(), self._machine_of("lab"), []
+        failed = latest and self._failed_in_the_lab(latest["tag"])
+        if failed:
+            found.append(self._item("lab-release", "failed:lab:" + latest["tag"],
+                                    _run_page(failed), "lab", version=latest["tag"],
+                                    last=_iso(failed.time.date())))
+        last = next((run for run in self.lab if run.good is not None and not _on_purpose(run)),
+                    None)
+        stopped = [item for item in self._of("stopped") if item["data"]["why"] == "lab"]
+        if last and not last.good and last != failed:
+            version = self._tested(last)
+            if stopped and version == stopped[0]["data"]["version"]:
+                found += stopped        # one failure, told once
+            else:
+                known = version and versions.release_key(version)
+                found.append(self._item(
+                    "lab-other" if known else "lab-failed", "failed:lab", _run_page(last), "lab",
+                    version=version, last=_iso(last.time.date())))
+        if found:
+            colours = [item["colour"] for item in found]
+            if machine["result"] != "failed":       # an older one failed
+                colours.append(machine["colour"])
+            machine["colour"] = max(colours, key=COLOURS.index)
 
     # --- the updates ---
     def _updates(self):
@@ -383,11 +595,13 @@ class State:
         found = self._read("upstream", lambda: bump.decide(self.facts, "upstream.json"))
         self.updates_known = found is not None
         self.unknown = {error["name"] for error in found["errors"]} if found else set()
+        self.offered = set()        # what a run of the bot would take now
         if found is None:
             return
         rows = []       # (kind, the update of bumps.py, what this kind adds)
         for group in found["inLine"]:
             kind = self._kind_in_line(group)
+            self.offered |= {update["name"] for update in group["updates"]}
             following = self._machine_of("cluster" if group["track"] == "cluster" else "node")
             rows += [(kind, update, {"next": following["next"]}) for update in group["updates"]]
         for update in found["outOfLine"]:
@@ -402,9 +616,6 @@ class State:
                 names = update["why"].removeprefix("moves with ").split(", ")
                 rows.append(("together", update, {"with": names}))
         self._add_updates(rows)
-        if found["errors"]:
-            self._item("updates-not-known", "updates-not-known",
-                       names=[error["name"] for error in found["errors"]])
 
     def _holds(self):
         return load_holds(self.facts.repo_path(HOLDS), {entry.name for entry in self.policy})
@@ -448,6 +659,9 @@ class State:
                                   "from": update["from"], "to": update["to"]})
             link = None
             if "since" in data:
+                # ``released`` is the date of the version that is named, and
+                # ``since`` the one that counts for the 14 days
+                data["first"] = data["since"] if data["since"] != data["released"] else None
                 data["since"] = min([data["since"]] + [more["since"] for _, more in others])
             if kind == "decision":
                 data["redFrom"] = min([data["redFrom"]] + [more["redFrom"] for _, more in others])
@@ -456,6 +670,8 @@ class State:
                 link = "%s/blob/main/%s" % (site.OURS, HOLDS)
             elif kind == "by-hand":
                 link = "%s/blob/main/%s" % (site.OURS, POLICY)
+            elif kind == "system-by-hand":
+                link = STEPS_OF_ANY
             elif kind in ("on-hold", "hold-ends"):
                 link = "%s/blob/main/%s" % (site.OURS, HOLDS)
             # with the version: a choice, or a text, is about this one alone
@@ -463,27 +679,66 @@ class State:
 
     # --- the pull request of the bot ---
     def _pull(self):
-        pulls = self._read("pulls", self._pulls)
-        for number, title, merges, tests in pulls or []:
-            results = {test["result"] for test in tests}
-            if "failed" in results:
-                kind = "pull-failed"
-            elif merges or not tests or results & {"running", "not-known"}:
-                kind = "pull-runs"
-            else:
-                kind = "pull"
-            link = "%s/pull/%d" % (site.OURS, number)
-            item = self._item(kind, "pull:%d" % number, link, tests=tests, what=title,
-                              merges=merges)
+        for pull in self.pulls or []:
+            kind, why = self._pull_kind(pull)
+            link = "%s/pull/%d" % (site.OURS, pull["number"])
+            item = self._item(kind, "pull:%d" % pull["number"], link, tests=pull["tests"],
+                              what=pull["title"], why=why, stops=pull["stops"])
             if kind == "pull":
                 item["choices"]["accept"] = link
+
+    def _pull_kind(self, pull):
+        """(kind, why). Green only while something happens: its checks run, or
+        are about to start, or the bot is about to merge it."""
+        required = {test["result"] for test in pull["tests"] if test["name"] in REQUIRED}
+        if any(test["result"] == "failed" for test in pull["tests"]):
+            return "pull-failed", None
+        if pull["stops"]:
+            return "pull-held", None
+        if pull["conflict"]:
+            return "pull-stuck", "conflict"
+        if required == {"passed"}:
+            if not self._optional(self._bot_merges):
+                return "pull", None
+            if self._hours_since(pull["ended"]) < MERGE_HOURS:
+                return "pull-runs", "merges"
+            return "pull-stuck", "open"
+        limit = CHECKS_START_HOURS if "not-run" in required else CHECKS_HOURS
+        if required <= {"passed", "running", "not-run"} \
+                and self._hours_since(pull["committed"]) < limit:
+            return "pull-runs", "testing"
+        return "pull-stuck", "tests"
+
+    def _bot_merges(self):
+        """Whether the bot merges by itself: the switch of k4all#256."""
+        with open(self.facts.repo_path(POLICY), encoding="utf-8") as fh:
+            return yaml.safe_load(fh)["autoMerge"] == "bot-owned"
 
     def _pulls(self):
         pulls = self.facts.json("pulls.json")
         if not isinstance(pulls, list):
             raise FactError("not a list")
-        return [(int(pull["number"]), str(pull["title"]).removeprefix("chore(pins): "),
-                 pull["autoMerge"] is True, _checks(pull["checks"])) for pull in pulls]
+        found = []
+        for pull in pulls:
+            newest = {}
+            for check in sorted(pull["checks"], key=lambda check: check["id"]):
+                # another program can use the name of a check
+                if check["name"] not in REQUIRED or check["app"] == ACTIONS:
+                    newest[check["name"]] = check
+            names = list(REQUIRED) + [name for name in newest if name not in REQUIRED]
+            tests = [{"name": _name(name), "from": None,
+                      "result": _check(newest[name]) if name in newest else "not-run"}
+                     for name in names]
+            held = {"label": any(label.lower() == HOLD for label in pull["labels"]),
+                    "draft": pull["draft"] is not False,
+                    "changes": pull["changesAsked"] is not False}
+            ends = [str(newest[name]["completed"]) for name in REQUIRED if name in newest]
+            found.append({"number": int(pull["number"]), "tests": tests,
+                          "title": str(pull["title"]).removeprefix("chore(pins): "),
+                          "stops": [why for why, there in held.items() if there],
+                          "conflict": pull["state"] == "dirty", "committed": pull["committed"],
+                          "ended": max(ends, default=None)})
+        return found
 
     # --- the next release ---
     def _build(self, tag):
@@ -492,7 +747,7 @@ class State:
 
     def _checked_build(self, tag):
         build = self.facts.json("builds/%s.json" % tag)
-        return dict(build, id=int(build["id"]), jobs=[
+        return dict(build, id=int(build["id"]), started=read_time(build["started"]), jobs=[
             {"name": str(job["name"]), "status": job["status"], "conclusion": job["conclusion"]}
             for job in build["jobs"]])
 
@@ -523,45 +778,89 @@ class State:
         when that is not known."""
         if self.releases is None:
             return None
-        if os.path.exists(os.path.join(self.facts.directory, "candidate.json")):
-            found = self._read("candidate", self._given_candidate)
-        else:
-            found = self._read("tags", self._found_candidate)
+        given = os.path.exists(os.path.join(self.facts.directory, "candidate.json"))
+        found = self._read("candidate", self._given_candidate) if given \
+            else self._read("tags", self._found_candidate)
         if found is None or found["version"] is None:
             return found
         version, step, stopped = found["version"], found["step"], found["stopped"]
-        page = "%s/releases/tag/%s" % (site.OURS, version)
-        promotion, kind = self._machine_of("promotion"), self.graph.get(version, (None,))[0]
-        works = promotion["result"] not in ("not-built", "off")
-        by_itself = works and kind in ("cluster", "node")
+        name, kind = "candidate:" + version, self.graph.get(version, (None,))[0]
+        works = self._machine_of("promotion")["result"] not in ("not-built", "off")
+        run, item = found["run"], "candidate-runs"
+        lab = _lab_result(step, stopped, found["lab"])
+        if step is None:
+            item = "candidate-not-known"
+        elif step == "waiting" and not stopped:
+            seen = self._lab_of(version, kind)
+            if seen and (seen == "failed" or lab == "not-known"):
+                lab = seen
+            self.decision = self._optional(self._decided, version) if works else None
+            if self.decision == "promote" and lab == "not-known":
+                lab = "passed"      # it looked at the result
+            step, stopped, item = self._after_its_tests(kind, lab, works, given)
+            if stopped == "lab":
+                run = _run_page(self._failed_in_the_lab(version))
+            elif stopped == "held":
+                run = site.OURS + "/actions/workflows/promotion.yaml"
+        by_itself = works and kind in ("cluster", "node") and item != "candidate-ready"
         candidate = {"version": version, "step": step, "stopped": stopped, "byItself": by_itself,
-                     "steps": step and _steps(step, stopped, found["lab"])}
-        if step is None or (step == "waiting" and works and kind is None and not stopped):
-            self._item("candidate-not-known", "candidate:" + version, page, version=version)
+                     "steps": step and _steps(step, stopped, lab, item == "candidate-lab")}
+        if item == "candidate-not-known":
+            self._item(item, name, "%s/releases/tag/%s" % (site.OURS, version), version=version)
             return candidate
         tests = self._tests(version)
-        if tests is not None or found["lab"] is not None:
-            tests = (tests or []) + [{"name": "lab", "from": None,
-                                      "result": _lab_result(step, stopped, found["lab"])}]
-        data = {"version": version, "step": step, "next": promotion["next"] if by_itself else None}
+        if tests is not None or lab != "not-known":
+            tests = (tests or []) + [{"name": "lab", "from": None, "result": lab}]
+        data = {"version": version, "step": step}
         if stopped:
-            run = self.links.safe(found["run"]) or site.OURS + "/actions/workflows/build.yaml"
-            self._item("stopped", "candidate:" + version, run, tests=tests, why=stopped, **data)
-            lab = self._machine_of("lab")
-            if stopped == "lab" and self._of("lab-failed"):
-                # one failure, told once
-                self.items.remove(self._of("lab-failed")[0])
-                lab["colour"] = "red"
-        elif step == "waiting" and works and not by_itself:
-            self._item("candidate-big", "candidate:" + version,
-                       site.OURS + "/actions/workflows/promotion.yaml", tests=tests, **data)
-        elif step == "waiting" and not by_itself:
-            # by hand, with the lab first: the docs have the steps, in their order
-            self._item("candidate-ready", "candidate:" + version, STEPS_BY_HAND, tests=tests,
+            self._item("stopped", name, self.links.safe(run)
+                       or site.OURS + "/actions/workflows/build.yaml", tests=tests, why=stopped,
+                       **data)
+        elif item == "candidate-runs":
+            self._item(item, name, tests=tests, **data,
+                       next=self._machine_of("promotion")["next"] if by_itself else None)
+        elif item == "candidate-big":
+            self._item(item, name, site.OURS + "/actions/workflows/promotion.yaml", tests=tests,
                        **data)
         else:
-            self._item("candidate-runs", "candidate:" + version, tests=tests, **data)
+            # by hand, with the lab first: the docs have the steps, in their order
+            self._item(item, name, STEPS_OF.get(kind, STEPS_OF_ANY), tests=tests, **data)
         return candidate
+
+    def _after_its_tests(self, kind, lab, works, given):
+        """(step, stopped, kind of item) of a release whose build is green. It is
+        green only when the lab tested it, or did not need to, and the promotion
+        takes it. ``given``: candidate.json says so."""
+        if lab == "failed":
+            return "lab", "lab", "stopped"
+        if self.decision == "refuse" or (self.decision == "nothing" and kind != "minor"):
+            return "waiting", "held", "stopped"
+        if lab == "running":
+            return "lab", None, "candidate-runs"
+        if lab not in ("passed", "not-needed"):
+            return "lab", None, "candidate-lab"
+        if not works or self.decision == "lab":
+            return "waiting", None, "candidate-ready"
+        if kind is None:
+            return "waiting", None, "candidate-not-known"
+        if kind == "minor":
+            return "waiting", None, "candidate-big"
+        if self.decision == "promote":
+            return "waiting", None, "candidate-runs"
+        if self._issues_of("promotion"):
+            return "waiting", "held", "stopped"
+        return "waiting", None, "candidate-runs" if given else "candidate-not-known"
+
+    def _decided(self, version):
+        """What the promotion does with ``version`` on its next day: promote,
+        nothing, refuse, or lab: it has no result of the lab."""
+        doc = self.facts.json("promotion.json")
+        if doc["version"] != version or doc["action"] not in ("promote", "stay", "nothing"):
+            raise FactError("no decision about %s" % version)
+        if doc["action"] != "stay":
+            return doc["action"]
+        waits = [reason for reason in doc["red"] if "is waiting for a lab: " in reason]
+        return "lab" if waits else "refuse"
 
     def _given_candidate(self):
         """candidate.json, checked."""
@@ -601,7 +900,9 @@ class State:
         failed = [job["name"] for job in build["jobs"] if _result(job["conclusion"]) == "failed"]
         if build.get("status") != "completed":
             testing = any(job["name"].startswith("vm-") for job in build["jobs"])
-            return dict(found, step="testing" if testing else "building")
+            slow = self.now - build["started"] > datetime.timedelta(hours=BUILD_HOURS)
+            return dict(found, step="testing" if testing else "building",
+                        stopped="slow" if slow else None)
         if build.get("conclusion") == "success":
             published = any(each["tag"] == version for each in self.releases)
             return dict(found, step="waiting", stopped=None if published else "publish")
@@ -613,55 +914,100 @@ class State:
 
     # --- the issues of the tracks ---
     def _questions(self):
+        """The items of the issues, the ones of what could not be read, and the
+        colours of the machines that ask."""
+        asks, unread = {}, {}
         for machine in self.machines:
-            issue = self._issue_of(machine["key"])
-            if issue:
-                self._question(machine, issue)
+            for issue in self._issues_of(machine["key"]):
+                asks.setdefault(machine["key"], []).append(
+                    self._question(machine, issue, unread))
+        self._not_known(unread)
+        for machine in self.machines:
             if machine["result"] == "asked":
-                # an update that the bot cannot prepare has another link
-                link = "%s/issues/%d" % (site.OURS, issue["number"])
-                colours = [item["colour"] for item in self.items if item["link"] == link]
-                machine["colour"] = max(colours, key=COLOURS.index, default="red")
-                if any(item["machine"] == machine["key"] for item in self._of("answered")):
+                items = [item for about in asks[machine["key"]] for item in about]
+                machine["colour"] = max((item["colour"] for item in items), key=COLOURS.index,
+                                        default="red")
+                if items and all(item["kind"] == "answered" for item in items):
                     machine["result"] = "answered"
 
-    def _question(self, machine, issue):
-        """The items of an issue. It is as old as the last run of its track, so
-        an update that was decided since is not asked again, and one that still
-        waits is asked by its own item."""
+    def _question(self, machine, issue, unread):
+        """What an issue is about: its items. It is as old as the last run of its
+        track, so what was done since is not asked again: the page looks at the
+        thing itself, where it can."""
         link, key = "%s/issues/%d" % (site.OURS, issue["number"]), machine["key"]
         name = "issue:%d:" % issue["number"]
         reasons = re.findall(r"^- (.*\S)", issue["body"], re.M)
-        waiting = {item["data"]["name"]: item for item in self._of("decision")}
-        by_hand = {item["data"]["name"] for item in self._of("by-hand")}
-        runs_known = not any(fact.startswith("runs-") for fact in self.missing)
-        counts, gone, open_ = {}, 0, 0
+        about, counts, updates, gone = [], {}, [], 0
         for reason in reasons:
             kind, found = reason_kind(reason)
             if kind == "end-of-life":
-                open_ += 1
-                self._item(kind, name + found["product"].lower(), link, key, **found)
-            elif kind in ("decision", "by-hand") and self.updates_known \
-                    and found["name"] not in self.unknown:
-                if found["name"] in waiting:
-                    waiting[found["name"]]["link"] = link
-                    open_ += 1
-                elif found["name"] in by_hand:
-                    open_ += 1
-                else:
-                    gone += 1
-            elif kind == "late" and runs_known:
-                open_, gone = (open_ + 1, gone) if self._of("late", "off") else (open_, gone + 1)
-            else:
-                kind = {"decision": "decisions", "by-hand": "asked", "late": "asked"}.get(kind, kind)
+                over = datetime.date.fromisoformat(found["end"]) < self.today
+                about.append(self._item(kind + "-over" if over else kind,
+                                        name + found["product"].lower(), link, key, **found))
+                continue
+            if kind == "unchecked" and found["name"] in self.unknown:
+                # not known here either, so it lasts since that run
+                self._remember(unread, "update:" + found["name"], machine, link, about)
+                continue
+            names = MOVE.findall(reason.partition(" is left to a human")[0])
+            items = self._still(kind, found, names, link, key)
+            if items is None:
+                kind = {"decision": "decisions", "by-hand": "by-hands", "late": "asked",
+                        "waits-for-lab": "asked"}.get(kind, kind)
                 counts[kind] = counts.get(kind, 0) + 1
+                updates += names if kind == "refused" else []
+            elif items:
+                about += items
+            else:
+                gone += 1
         if not reasons:
             counts["asked"] = 0
         for kind, count in counts.items():
-            self._item(kind, name + kind, link, key, count=count)
-        if gone and not open_ and not counts:
-            self._item("answered", name + "answered", link, key, count=gone,
-                       last=machine["last"], next=machine["next"])
+            more = {"names": updates} if kind == "refused" else {}
+            about.append(self._item(kind, name + kind, link, key, count=count, **more))
+        if "refused" in counts:
+            # the bot does not take these: no line may say that it does
+            self.items = [item for item in self.items if not (
+                item["kind"] in ("next-update", "needs-lab") and item["data"]["name"] in updates)]
+        if gone and not about:
+            about.append(self._item("answered", name + "answered", link, key, count=gone,
+                                    last=machine["last"], next=machine["next"]))
+        return about
+
+    def _remember(self, unread, what, machine, link, about):
+        since = self._optional(lambda: read_time(machine["last"] + "T00:00:00Z"))
+        unread[what] = (since, link, about)
+
+    def _still(self, kind, found, names, link, key):
+        """The items that a reason of an issue is about; [] when it is done, and
+        None when nothing here can tell."""
+        if key == "promotion":
+            if self.decision == "promote":
+                return []
+            held = [item for item in self._of("stopped") if item["data"]["why"] == "held"]
+            for item in held:
+                item["link"] = link
+            if held:
+                return held
+        if kind == "waits-for-lab":
+            return self._of("candidate-lab", "candidate-ready") or None
+        if kind in ("decision", "by-hand") and self.updates_known \
+                and found["name"] not in self.unknown:
+            items = [item for item in self._of(kind) if item["data"]["name"] == found["name"]]
+            for item in items if kind == "decision" else ():
+                item["link"] = link
+            return items
+        if kind == "unchecked" and found["name"] and self.updates_known:
+            return []
+        if kind == "refused" and names and self.updates_known \
+                and not set(names) & (self.unknown | self.offered):
+            return []
+        if kind == "own-work" and self.pulls is not None \
+                and int(found["number"]) not in [pull["number"] for pull in self.pulls]:
+            return []
+        if kind == "late" and not any(fact.startswith("runs-") for fact in self.missing):
+            return self._of("late", "off")
+        return None
 
     # --- what others add ---
     def _attach(self):
@@ -708,16 +1054,22 @@ class State:
     def _history(self):
         if self.releases is None:
             return None
-        given = [each for each in self.releases if not each["candidate"]
-                 and each["key"] <= self._latest()["key"]]
-        tags, rows = [each["tag"] for each in given] + [None], []
+        # the ones that users got, and the ones that were taken back
+        given = [each for each in self.releases if self._withdrawn(each["tag"]) or (
+            not each["candidate"] and each["key"] <= self._latest()["key"])]
+        rows = []
         for at, release in enumerate(given[:HISTORY]):
-            build = self._build(release["tag"])
+            tag, build = release["tag"], self._build(release["tag"])
+            kind = self.graph.get(tag, (None,))[0]
+            before = next((each["tag"] for each in given[at + 1:]
+                           if not self._withdrawn(each["tag"])), None)
+            tests, lab = self._tests(tag), self._lab_of(tag, kind)
+            if tests is not None and lab:
+                tests.append({"name": "lab", "from": None, "result": lab})
             rows.append({
-                "version": release["tag"], "date": release["date"],
-                "kind": self.graph.get(release["tag"], (None,))[0],
-                "changes": self._changes(release["tag"], tags[at + 1]),
-                "tests": self._tests(release["tag"]),
+                "version": tag, "date": release["date"], "kind": kind,
+                "withdrawn": self._withdrawn(tag), "changes": self._changes(tag, before),
+                "tests": tests,
                 "by": build and ("bot" if build.get("bot") is True else "hand")})
         return rows
 
@@ -736,14 +1088,15 @@ class State:
             answer = "look" if "yellow" in colours else "nothing"
         latest = self._latest()
         return {
-            "format": FORMAT, "made": self.now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "format": FORMAT, "made": _time(self.now),
             "oldAfterHours": site.OLD_AFTER_HOURS,
             "colour": max(colours, key=COLOURS.index, default="green"), "answer": answer,
             "items": self.items,
             "latest": latest and {"version": latest["tag"], "date": latest["date"]},
             "candidate": self.candidate, "machines": self.machines, "history": self._history(),
             "otherIssues": None if self.issues is None else len(
-                [issue for issue in self.issues if not MARKER.search(issue["body"])]),
+                [issue for issue in self.issues if not issue["tracks"]]),
+            "unread": self.unread,
         }
 
 
@@ -752,33 +1105,60 @@ def _result(conclusion):
         or isinstance(conclusion, str) else "not-known"
 
 
+def _name(text):
+    """The name of a check, which its own workflow chose."""
+    return _short(site.without_secrets(" ".join(str(text).split())), 80)
+
+
 def _checks(rows):
-    """[{name, from, result}] of the checks of a pull request."""
-    return [{"name": _short(site.without_secrets(" ".join(str(row["name"]).split())), 80),
-             "from": None, "result": _result(row["conclusion"])} for row in rows]
+    """[{name, from, result}] of checks as {name, conclusion}."""
+    return [{"name": _name(row["name"]), "from": None, "result": _result(row["conclusion"])}
+            for row in rows]
+
+
+def _check(run):
+    """The result of a check run of GitHub."""
+    if run["status"] != "completed":
+        return "running"
+    return _result(run["conclusion"]) if run["conclusion"] else "not-known"
+
+
+def _run_page(run):
+    return "%s/actions/runs/%d" % (site.OURS, run.number)
+
+
+def _cut(value):
+    """``value`` with no text in it longer than a line or two."""
+    if isinstance(value, str):
+        return _short(value, TEXT_LIMIT)
+    if isinstance(value, list):
+        return [_cut(each) for each in value]
+    if isinstance(value, dict):
+        return {key: _cut(each) for key, each in value.items()}
+    return value
 
 
 def _short(text, limit):
     return text if len(text) <= limit else text[:limit - 1].rsplit(" ", 1)[0] + "…"
 
 
-def _steps(step, stopped, lab):
-    """[{step, mark}] of a candidate."""
+def _steps(step, stopped, lab, waits):
+    """[{step, mark}] of a candidate. lab: the result of its test there; waits:
+    nobody started that test, as far as is known."""
     marks = []
     for at, name in enumerate(STEPS):
         mark = "done" if at < AT[step] else "next"
         if at == AT[step]:
-            mark = "stopped" if stopped else "now"
-        if name == "lab" and at != AT[step] and lab is False:
-            mark = "not-needed"
-        elif name == "lab" and at < AT[step] and lab is None:
-            mark = "not-known"
+            mark = "stopped" if stopped else "waits" if waits else "now"
+        elif name == "lab" and (lab == "not-needed" or at < AT[step]):
+            mark = {"passed": "done", "not-needed": "not-needed"}.get(lab, "not-known")
         marks.append({"step": name, "mark": mark})
     return marks
 
 
 def _lab_result(step, stopped, lab):
-    if lab is None:
+    """The result of the test in the lab, from candidate.json."""
+    if lab is None or step is None:
         return "not-known"
     if not lab:
         return "not-needed"

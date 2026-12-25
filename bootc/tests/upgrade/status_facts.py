@@ -65,13 +65,21 @@ def a_run(day, conclusion="success", event="schedule", number=1001):
             "status": "completed" if conclusion else "in_progress"}
 
 
-def an_issue(track, *reasons, number=289):
+def a_lab_run(day, conclusion="success", version="v2.8.1", scenario="sync", fault=None,
+              graph=False, number=1777):
+    """A run of the lab whose name says what it tested."""
+    return dict(a_run(day, conclusion, "workflow_dispatch", number), test={
+        "scenario": scenario, "version": version, "fault": fault, "graph": graph})
+
+
+def an_issue(track, *reasons, number=289, bot=True):
     """The issue of a red track, as release-planner.py issue writes it."""
     body = ("<!-- k4all-track: %s -->\nThe %s of the release automation is red and needs a human:"
             "\n\n%s\nLast red run: %s/actions/runs/1001\n\nThe next red run updates this issue, "
             "and the next green run closes it.\n"
             % (track, track, "".join("- %s\n" % reason for reason in reasons), WEB))
-    return {"number": number, "title": "Release automation: the %s is red" % track, "body": body}
+    return {"number": number, "title": "Release automation: the %s is red" % track, "body": body,
+            "bot": bot}
 
 
 def write_pins(root, pins):
@@ -116,7 +124,9 @@ class Status:
             for job in VM_JOBS]) for tag in self.tags}
         self.tag_pins = {"v2.7.7": dict(PINS, kubernetes="1.36.7", topolvm="17.3.0"),
                          "v2.7.8": dict(PINS, topolvm="17.3.0"), "v2.8.0": dict(PINS)}
-        self.candidate = self.choices = self.ai = None
+        self.candidate = self.promotion = self.choices = self.ai = None
+        self.unread = {}        # what the last page could not read, and since when
+        self.bot_merges = False
         self.missing = []       # facts that could not be fetched
 
     # --- what a test says about the world --------------------------------------
@@ -132,7 +142,8 @@ class Status:
                 "isPrerelease": prerelease, "isDraft": draft}
 
     @staticmethod
-    def a_build(conclusion="success", jobs=VM_JOBS, bot=False, number=77, **results):
+    def a_build(conclusion="success", jobs=VM_JOBS, bot=False, number=77,
+                started="2026-12-25T16:10:00Z", **results):
         """results: {a word of the job's name: its conclusion}."""
         rows = []
         for name in jobs:
@@ -140,7 +151,7 @@ class Status:
             rows.append({"name": name, "conclusion": result,
                          "status": "completed" if result else "in_progress"})
         return {"id": number, "status": "completed" if conclusion else "in_progress",
-                "conclusion": conclusion, "bot": bot, "jobs": rows}
+                "started": started, "conclusion": conclusion, "bot": bot, "jobs": rows}
 
     def upstream(self, name, version, day, app=None, url=None):
         """A new version of a component, out since ``day``."""
@@ -160,21 +171,46 @@ class Status:
         self.holds.append({"component": component, "version": version, "expires": expires,
                            "reason": reason})
 
-    def a_pull(self, title="chore(pins): cert-manager v1.21.4", merges=False, **results):
-        self.pulls = [{"number": 401, "title": title, "autoMerge": merges, "checks": [
-            {"name": name, "conclusion": results.get(name.replace("-", "_"), "success")}
-            for name in CHECKS]}]
+    def a_pull(self, title="chore(pins): cert-manager v1.21.4", merges=False,
+               committed="2026-12-25T15:20:00Z", done="2026-12-25T16:00:00Z", state="clean",
+               draft=False, labels=(), changes=False, **results):
+        """results: {a check: its conclusion}; None while it runs, "" when it
+        never started. committed: its last commit; done: when the checks ended."""
+        self.bot_merges = merges
+        checks = []
+        for name in CHECKS:
+            result = results.get(name.replace("-", "_"), "success")
+            if result != "":
+                checks.append({"id": len(checks), "name": name, "app": "github-actions",
+                               "status": "completed" if result else "in_progress",
+                               "conclusion": result, "completed": done if result else None})
+        self.pulls = [{"number": 401, "title": title, "draft": draft, "labels": list(labels),
+                       "changesAsked": changes, "committed": committed, "state": state,
+                       "checks": checks}]
+
+    def a_published_patch(self):
+        """v2.8.1 is built and tested, and a prerelease: users do not get it."""
+        self.a_patch()
+        self.releases.append(self.a_release("v2.8.1", "2026-12-25", prerelease=True))
+        self.builds["v2.8.1"] = self.a_build(jobs=("test / lint-and-test",
+                                                   "vm-sync / sync from v2.8.0", "release"))
 
     def promotes_on_thursday(self):
         self.crons["promotion"] = "37 7 * * 4"
         self.runs["promotion"] = [a_run("2026-12-24")]
+
+    def thursday_will(self, action, *red, version="v2.8.1"):
+        """The decision of release-planner.py promote (k4all#254)."""
+        self.promotion = {"action": action, "version": version, "red": list(red), "lines": []}
 
     # --- the files ---------------------------------------------------------------
     def write(self):
         for root in (self.repo, self.facts):
             shutil.rmtree(root, ignore_errors=True)
         write(self.repo / "bootc/upgrade/bump-policy.yaml",
-              yaml.safe_dump({"components": self.policy}, sort_keys=False))
+              yaml.safe_dump(dict(
+                  {"autoMerge": "bot-owned"} if self.bot_merges else {},
+                  components=self.policy), sort_keys=False))
         write(self.repo / HOLDS, yaml.safe_dump({"holds": self.holds}))
         write(self.repo / RELEASES, yaml.safe_dump(self.graph))
         write_pins(self.repo, self.pins)
@@ -187,7 +223,8 @@ class Status:
             "workflows": [{"path": ".github/workflows/%s.yaml" % name,
                            "state": "disabled_inactivity" if name in self.off else "active"}
                           for name in self.crons],
-            "candidate": self.candidate, "choices": self.choices, "ai": self.ai}
+            "candidate": self.candidate, "promotion": self.promotion,
+            "previous": {"unread": self.unread}, "choices": self.choices, "ai": self.ai}
         facts.update({"runs-" + key: {"since": self.since.get(key, "2026-06-01T10:00:00+02:00"),
                                       "runs": runs} for key, runs in self.runs.items()})
         facts.update({"builds/" + tag: build for tag, build in self.builds.items()})
@@ -239,8 +276,9 @@ def all_green(status):
     status.upstream("metrics-server", "v0.9.2", "2026-12-23")
     status.upstream("topolvm", "17.4.0", "2026-12-02", "0.43.0")
     status.hold("topolvm", "17.4.0", "2027-02-15", "planned for a later cluster patch")
-    status.a_patch()
-    status.candidate = {"version": "v2.8.1", "step": "waiting", "lab": False, "stopped": None}
+    status.a_published_patch()
+    status.runs["lab"] = [a_lab_run("2026-12-25T10:00:00Z")]
+    status.thursday_will("promote")
 
 
 def four_colours(status):
@@ -253,8 +291,9 @@ def four_colours(status):
     status.runs["watch"] = [a_run("2026-12-20", "failure")]
     status.issues = [an_issue(
         "watch",
-        "Kubernetes 1.36 reaches end of life on 2027-04-28, within 4 months or past: plan the "
-        "next minor release",
+        "runc 1.3.1 (v2.8.0) is affected by CVE-2026-1 (critical), fixed in 1.3.2: "
+        "https://github.com/opencontainers/runc. Ship the fix, or, if it does not matter for k4all, "
+        "acknowledge it",
         "topolvm 17.3.1 → 17.4.0 (component minor) needs a decision: the first newer version")]
     new = "%s/issues/new?title=%s&labels=decision"
     status.choices = {"update:traefik:43.3.0": {
@@ -267,12 +306,8 @@ def four_colours(status):
 
 def stopped_in_the_lab(status):
     status.promotes_on_thursday()
-    status.a_patch()
-    status.builds["v2.8.1"] = status.a_build(jobs=("test / lint-and-test",
-                                                   "vm-sync / sync from v2.8.0"))
-    status.runs["lab"] = [a_run("2026-12-23", "failure", "workflow_dispatch", 1777)]
-    status.candidate = {"version": "v2.8.1", "step": "lab", "lab": True, "stopped": "lab",
-                        "run": WEB + "/actions/runs/1777"}
+    status.a_published_patch()
+    status.runs["lab"] = [a_lab_run("2026-12-25T10:00:00Z", "failure")]
 
 
 def too_old(status):
@@ -282,7 +317,7 @@ def too_old(status):
     status.runs["lab"] = [a_run("2026-12-21", event="workflow_dispatch")]
     status.runs["promotion"] = [a_run("2026-12-17")]
     status.releases = [status.a_release("v2.7.7", "2026-12-18", latest=True)]
-    status.tags, status.candidate = ["v2.7.7"], None
+    status.tags, status.promotion = ["v2.7.7"], None
 
 
 SCENARIOS = (all_green, four_colours, stopped_in_the_lab, too_old)

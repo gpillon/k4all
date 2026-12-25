@@ -23,6 +23,7 @@ EN = {
     "ageNew": "less than 2 hours ago",
     "ageHours": "{n} hours ago",
     "ageDays": "{n} days ago",
+    "wrongClock": "The clock of this device is wrong: compare the date yourself.",
     "madeNote": "A new page comes every 12 hours. If this one is more than a day old, something is "
                 "broken: do not trust it.",
     "oldTitle": "This page is too old. Do not trust it.",
@@ -38,14 +39,14 @@ EN = {
     "question": "Does it need you?",
     "yes": "Yes: {counts}.",
     "counts": {"red": ("1 thing is stopped", "{count} things are stopped"),
-               "orange": ("1 thing waits for your yes", "{count} things wait for your yes")},
+               "orange": ("1 thing waits for you", "{count} things wait for you")},
     "answers": {"nothing": "No. Everything goes on by itself.",
                 "look": ("No. 1 thing is worth a look.", "No. {count} things are worth a look."),
                 "not-known": "Not known: some facts could not be read."},
 
     # --- the colours: (symbol, words) ---
     "colours": {"red": ("✕", "Stopped: only you can move it"),
-                "orange": ("?", "Ready: waits for your yes"),
+                "orange": ("?", "Waits for you"),
                 "yellow": ("!", "Goes on by itself, but have a look"),
                 "green": ("✓", "Goes on by itself")},
     "noColour": "–",
@@ -63,7 +64,7 @@ EN = {
     "today": "How to say yes or no today: for a yes, make a pull request that changes the "
              "version, and merge it. For \"not now\", add the update to the list of updates on "
              "hold, with a reason and an end date.",
-    "todayIssue": "Open the question on GitHub",
+    "todayIssue": "Open the ticket on GitHub",
     "todayHolds": "Open the list of updates on hold",
     "go": "Open it on GitHub",
 
@@ -87,15 +88,29 @@ EN = {
             "title": ("1 security problem in the release that users have",
                       "{count} security problems in the release that users have"),
             "say": ("The weekly check found it. It is serious enough not to wait.",),
-            "do": "Open the question. For each problem, ship the repaired version, or write down "
-                  "why it does not matter for k4all.",
-            "go": "Open the question on GitHub"},
+            "do": ("Open the ticket. For each problem, ship the repaired version, or write down "
+                   "why it does not matter for k4all.", "{again}"),
+            "go": "Open the ticket on GitHub"},
+        "lab-release": {
+            "title": "Release {version} failed a test in the lab",
+            "say": ("It is the release that users have. The test ran on {last}, on a cluster of "
+                    "several computers.",),
+            "do": "Open the run: its summary says what went wrong. Start the same test again "
+                  "once. If it fails again, repair the problem and make the next release.",
+            "go": "Open the run"},
         "weekly-failed": {
             "title": "The newest release failed its weekly test",
             "say": ("The test of {last} installed the release that users have, and it went wrong. "
                     "k4all did not change since, so something outside did: a download, for example.",),
             "do": "Open the run: its summary says which step failed. If a second try fails too, "
                   "new installations are probably broken.",
+            "go": "Open the run"},
+        # the same, when it ran before the newest release was there
+        "weekly-before": {
+            "title": "The weekly test of {last} failed",
+            "say": ("It tested the release before {version}.",),
+            "do": ("Open the run: its summary says which step failed.",
+                   "Start it again, to test {version}."),
             "go": "Open the run"},
         "run-failed": {
             "title": "{machine} ended with an error",
@@ -106,22 +121,23 @@ EN = {
             "title": "{machine} did not run when it should",
             "say": ("Its last run was on {last}.", "{never}",
                     "Nobody looked since then, so this page may miss something."),
-            "do": "Open it on GitHub and press \"Run workflow\".", "go": "Open the job"},
+            "do": ("Open it on GitHub and press \"Run workflow\".", "{form}"),
+            "go": "Open the job"},
         "off": {
             "title": "{machine} is switched off",
             "say": ("GitHub does that after a long quiet time, or a person did it.",),
             "do": "Open it on GitHub and press \"Enable workflow\".", "go": "Open the job"},
-        "end-of-life": {
-            "title": "{product} {version} gets no more fixes after {end}",
-            "say": ("Every k4all release is built on it. A new {product} needs a big release, and "
-                    "that takes time.",),
-            "do": "Plan the next big release, with a newer {product}.",
-            "go": "Open the question on GitHub"},
+        "end-of-life-over": {
+            "title": "{product} {version} gets no more fixes since {end}",
+            "say": ("Every k4all release is built on it, so a new security problem in it stays "
+                    "open.",),
+            "do": "Make the next big release, with a newer {product}.",
+            "go": "Open the ticket on GitHub"},
         "published-files": {
             "title": "A published file is not right",
             "say": ("Clusters that still need it wait, and nothing tells their owners.",),
-            "do": "Open the question: it names the file, and says how to put it back.",
-            "go": "Open the question on GitHub"},
+            "do": ("Open the ticket: it names the file, and says how to put it back.", "{again}"),
+            "go": "Open the ticket on GitHub"},
         "pull-failed": {
             "title": "The prepared updates failed a test",
             "say": ("The bot put them in one pull request: {what}",),
@@ -132,36 +148,65 @@ EN = {
             "title": "A person changed the pull request of the bot",
             "say": ("So the bot leaves it alone, and prepares no other updates.",),
             "do": "Merge it or close it. The next update run then makes a new one.",
-            "go": "Open the question on GitHub"},
-        "by-hand": {
-            "title": "{update}",
-            "say": ("{what}", "You have {from} now.",
-                    "This update needs more than a new number, so the bot cannot prepare it."),
-            "do": "Make a pull request with the new version. The rules of the bot say what else "
-                  "it needs: look for {key} there.",
-            "go": "Open the rules of the bot"},
+            "go": "Open the ticket on GitHub"},
         "refused": {
-            "title": ("1 update does not fit", "{count} updates do not fit"),
+            "title": ("1 update does not fit: {names}", "{count} updates do not fit: {names}"),
             "say": ("The new package refuses our settings, or takes something away.",),
-            "do": "Open the question: it says what does not fit.",
-            "go": "Open the question on GitHub"},
+            "do": ("Open the ticket: it says what does not fit.", "{again}"),
+            "go": "Open the ticket on GitHub"},
         "unchecked": {
             "title": ("{machine} could not check 1 thing",
                       "{machine} could not check {count} things"),
             "say": ("What it could not read may hide a problem.",),
-            "do": "Open the question: it says what could not be read. Often a second run is "
-                  "enough.",
-            "go": "Open the question on GitHub"},
+            "do": ("Open the ticket: it says what could not be read. Often a second run is "
+                   "enough.", "{again}"),
+            "go": "Open the ticket on GitHub"},
+        "not-known-long": {
+            "title": "Some facts could not be read for more than a day",
+            "say": ("Not known since {since}: {missing}.",),
+            "do": "Open the job that makes this page: its last run says what it could not read.",
+            "go": "Open the job"},
+        "updates-not-known-long": {
+            "title": "Not known since {since}: is there anything new for {names}?",
+            "say": ("The place that lists the versions gives no answer.",
+                    "So nobody sees a new version, or a repaired security problem."),
+            "do": "Look whether that place has moved. If so, write the new address into the rules "
+                  "of the bot.",
+            "go": "Open it on GitHub"},
         "asked": {
             "title": "{machine} asks for you",
             "say": ("It stopped on something that this page has no words for.",),
-            "do": "Open the question on GitHub and read it.", "go": "Open the question on GitHub"},
+            "do": ("Open the ticket on GitHub and read it.", "{again}"),
+            "go": "Open the ticket on GitHub"},
 
+        "withdrawn": {
+            "title": "The release that users have is withdrawn",
+            "say": ("Somebody marked {version} as not good, so no cluster takes it any more. The "
+                    "ones that have it stay on it.",),
+            "do": "Make the next release: the steps are in the docs.", "go": "Open the steps"},
         "pull": {
             "title": "The bot has prepared updates",
             "say": ("One pull request moves them together: {what}",),
             "do": "Merge it for a yes. Close it for a no: the next update run asks again.",
             "go": "Open the pull request"},
+        "pull-held": {
+            "title": "A person stopped the prepared updates",
+            "say": ("The bot put them in one pull request: {what}", "{stopped}"),
+            "do": "Take that back when they may go on. Or close the pull request: the next update "
+                  "run then makes a new one.",
+            "go": "Open the pull request"},
+        "pull-stuck": {
+            "title": "The prepared updates do not move",
+            "say": ("The bot put them in one pull request: {what}", "{stuck}"),
+            "do": "Open it and look. Or close it: the next update run then makes a new one.",
+            "go": "Open the pull request"},
+        "candidate-lab": {
+            "title": "Release {version} waits for its test in the lab",
+            "say": ("It is published, but users do not get it yet. Nothing here says that it was "
+                    "tested on a cluster of several computers, and a person starts that test.",),
+            "do": "Follow the steps in the docs, in their order: first the test in the lab, on the "
+                  "published files.",
+            "go": "Open the steps"},
         "candidate-ready": {
             "title": "Release {version} is built, and waits for you",
             "say": ("It is published, but users do not get it yet: a person has to make it the "
@@ -178,18 +223,54 @@ EN = {
             "go": "Open the Thursday release on GitHub"},
         "decision": {
             "title": "{update}",
-            "say": ("{what}", "You have {from} now. The new version is out since {since}.",
-                    "{whys}", "These newer versions wait too: {also}.",
+            "say": ("{what}", "You have {from} now. The new version is out since {released}.",
+                    "{line}", "{whys}", "These newer versions wait too: {also}.",
                     "You said \"not now\" until {ended}. That time is over.",
-                    "Nobody decided for 14 days, so the weekly check is red from {overdueFrom} on.",
+                    "Nobody decided for 14 days, so the weekly check is red since {overdueFrom}.",
                     "If nobody decides, the weekly check turns red on {askUntil}."),
             "do": "Read what is new, then choose."},
+        "by-hand": {
+            "title": "{update}",
+            "say": ("{what}", "You have {from} now. The new version is out since {released}.",
+                    "This update needs more than a new number, so the bot cannot prepare it."),
+            "do": "Make a pull request with the new version. The rules of the bot say what else "
+                  "it needs: look for {key} there.",
+            "go": "Open the rules of the bot"},
+        "by-hands": {
+            "title": ("The bot cannot prepare 1 update", "The bot cannot prepare {count} updates"),
+            "say": ("It needs more than a new number, so a person has to bring it.",
+                    "Whether that is done is not known here now: the list of new versions could "
+                    "not be read."),
+            "do": "Open the ticket: it says which one, and what it needs. Make a pull request with "
+                  "the new version.",
+            "go": "Open the ticket on GitHub"},
+        "system-by-hand": {
+            "title": "{update}",
+            "say": ("{what}", "You have {from} now. The new version is out since {released}.",
+                    "It belongs to the system of the computers, and nothing makes a new system "
+                    "release by itself yet."),
+            "do": "Make the next system release: the steps are in the docs. One release takes all "
+                  "of these.",
+            "go": "Open the steps"},
+        "end-of-life": {
+            "title": "{product} {version} gets no more fixes after {end}",
+            "say": ("Every k4all release is built on it. A new {product} needs a big release, and "
+                    "that takes time.",),
+            "do": "Plan the next big release, with a newer {product}.",
+            "go": "Open the ticket on GitHub"},
+        "lab-other": {
+            "title": "Release {version} failed a test in the lab",
+            "say": ("It is not the release that users get now. The test ran on {last}.",),
+            "do": "Open the run: its summary says what went wrong. If it does not matter any more, "
+                  "test the newest release: this page looks at the last test.",
+            "go": "Open the run"},
         "decisions": {
-            "title": ("1 update waits for your yes", "{count} updates wait for your yes"),
+            "title": ("1 update waits for your decision",
+                      "{count} updates wait for your decision"),
             "say": ("Which ones is not known here now: the list of new versions could not be "
                     "read.",),
-            "do": "Open the question: it lists them, and says how to decide.",
-            "go": "Open the question on GitHub"},
+            "do": "Open the ticket: it lists them, and says how to decide.",
+            "go": "Open the ticket on GitHub"},
 
         "not-known": {
             "title": "Some facts could not be read",
@@ -213,26 +294,24 @@ EN = {
                               "yes: this page asks you from {counts} on.")},
         "hold-ends": {
             "title": "{update}",
-            "say": ("{what}", "It is out since {since}. Your \"not now\" ends on {until}, and "
+            "say": ("{what}", "It is out since {released}. Your \"not now\" ends on {until}, and "
                               "then this page asks you again.",
-                    "Your reason was: {reason}"),
+                    "{line}", "Your reason was: {reason}"),
             "go": "Open the list of updates on hold"},
-        "system-by-hand": {
-            "title": "{update}",
-            "say": ("{what}", "You have {from} now. It belongs to the system of the computers, so "
-                              "it comes with the next system release. A person still starts "
-                              "that one.")},
         "answered": {
-            "title": "{machine} still has an open question, but it is answered",
-            "say": (("It asked about 1 thing on {last}. That is decided or done now.",
-                     "It asked about {count} things on {last}. All of them are decided or done "
-                     "now."),
-                    "Its next run, on {next}, closes the question."),
-            "go": "Open the question on GitHub"},
+            "title": ("{machine} asked you about 1 thing. It is done",
+                      "{machine} asked you about {count} things. All are done"),
+            "say": ("Its next run, on {next}, closes the ticket if it finds nothing new.",),
+            "go": "Open the ticket on GitHub"},
+        "no-result": {
+            "title": "{machine} of {last} ended without a result",
+            "say": ("Somebody stopped it, or it took too long. So nobody knows what it would have "
+                    "found.", "{nextRun}"),
+            "go": "Open the run"},
         "lab-failed": {
-            "title": "The last test in the lab failed",
-            "say": ("A person started it, on {last}. Some of these tests fail on purpose, to see "
-                    "that a problem is noticed.",),
+            "title": "A test in the lab failed on {last}",
+            "say": ("A person started it. Its name does not say that it tested a release.",
+                    "If you broke it on purpose, there is nothing to do. If not, open the run."),
             "go": "Open the run"},
 
         "candidate-runs": {
@@ -251,18 +330,34 @@ EN = {
             "note": "waits for {with}"},
         "too-new": {
             "group": "Too new: a version has to be 7 days old first", "title": "{update}",
-            "note": "counts from {counts} on"},
+            "note": "can be used from {counts}"},
         "on-hold": {
             "group": "You said \"not now\"", "title": "{update}",
             "hint": "This page asks you again when the time is over. To say yes earlier, make a "
                     "pull request that changes the version.",
             "go": "Open the list of updates on hold",
-            "note": ("out since {since}, not now until {until}", "{what}",
+            "note": ("out since {released}, not now until {until}", "{what}", "{line}",
                      "Your reason: {reason}")},
     },
 
     "never": "It never ran.",
-    "noQuestion": "It left no question for you, so the job itself is broken.",
+    "noQuestion": "It left no ticket for you, so the job itself is broken.",
+    "line": "The first version of this line is out since {first}.",
+    "nextRun": "The next one is on {next}.",
+    # what one repairs is only seen by the next run of the same job
+    "again": {"watch": "Then start the weekly check again: it closes the ticket.",
+              "cluster": "Then start the update run again: it closes the ticket.",
+              "node": "Then start the system release again: it closes the ticket.",
+              "promotion": "The Thursday release closes the ticket when it finds nothing wrong."},
+    # the forms on GitHub that ask for something
+    "form": {"promotion": "It asks for a version. With the dry run on it changes nothing, and "
+                          "that is enough here."},
+    # how a person stopped the pull request of the bot, and why it does not move
+    "held": {"label": "It has the label \"hold\".", "draft": "It is a draft.",
+             "changes": "A review asks for changes."},
+    "stuck": {"conflict": "It does not fit the newest code any more, so nobody can merge it.",
+              "tests": "Not all of its tests gave a result.",
+              "open": "All its tests passed some hours ago, and it is still open."},
     "stepNow": {"building": "it is being built", "testing": "it is being tested",
                 "lab": "it is being tested in the lab", "waiting": "all tests passed; users get it "
                                                                    "on {next}"},
@@ -279,6 +374,12 @@ EN = {
         "lab": ("The test in the lab, on a real cluster of several computers, failed.",
                 "Open the run: its summary says what went wrong. Start the test again once. If it "
                 "fails again, repair the problem and make the next release."),
+        "held": ("It is built and published, but the Thursday release does not take it: a check is "
+                 "missing or red.",
+                 "Open it: it says which check. Repair that, or make the next release."),
+        "slow": ("Its build runs for more than 6 hours, and that is too long.",
+                 "Open the run and look which job does not end. Stop it, and start that job "
+                 "again."),
         "no-lab": ("It needs a test in the lab, and no lab is on.",
                    "Switch a lab on, and start the test in the lab again."),
         "publish": ("It is built and tested, but publishing it failed.",
@@ -288,17 +389,18 @@ EN = {
 
     # --- what users have, and the next release ---
     "latestTitle": "What users have now",
-    "latest": "k4all {version}, since {date}.",
+    "latest": "k4all {version}, published on {date}.",
     "notes": "What is in it",
     "notKnown": "Not known.",
     "noCandidate": "No new release is on its way.",
     "candidateNotKnown": "Is a new release on its way? Not known.",
     "candidate": "On its way: {version}",
     "steps": {"built": "Built", "tested": "Tested", "lab": "Tested in the lab",
-              "thursday": "Waits for Thursday", "yes": "Waits for your yes",
+              "thursday": "Waits for Thursday", "yes": "Waits for you to make it the newest",
               "out": "Users get it"},
     "marks": {"done": ("✓", "done"), "now": ("▸", "now"), "next": ("·", "not yet"),
-              "stopped": ("✕", "stopped here"), "not-needed": ("–", "not needed"),
+              "stopped": ("✕", "stopped here"), "waits": ("?", "waits for you"),
+              "not-needed": ("–", "not needed"),
               "not-known": ("?", "not known")},
 
     # --- the machines: (name, what it does) ---
@@ -312,13 +414,15 @@ EN = {
         "vm-weekly": ("The weekly test", "installs and upgrades the release that users have"),
         "lab": ("The lab", "tests on a cluster of several computers"),
     },
-    "results": {"fine": "went well", "asked": "asks for you",
-                "answered": "asked for you, and that is answered",
-                "failed": "ended with an error", "late": "did not run when it should", "off": "is switched off",
-                "never": "has not run yet", "not-built": "Not built yet: a person does this.",
-                "not-known": "Not known.", "running": "Runs right now."},
-    "last": "Last run: {last}, {result}.",
-    "state": "It {result}.",
+    "last": "Last run: {last}.",
+    "results": {"fine": "It went well.", "asked": "It asks for you.",
+                "answered": "It asked you something, and that is done.",
+                "failed": "It ended with an error.", "late": "It did not run when it should.",
+                "on-purpose": "It was broken on purpose, and the test saw that.",
+                "off": "It is switched off.", "never": "It has not run yet.",
+                "not-built": "Not automatic yet: you do this by hand.",
+                "not-known": "Not known.", "running": "It runs right now."},
+    "unfinished": "The one of {unfinished} ended without a result.",
     "next": "Next: {next}.",
     "nextNotKnown": "Next: not known.",
     "byHand": "It runs when a person starts it.",
@@ -336,7 +440,8 @@ EN = {
     "changesNotKnown": "What changed: not known.",
     "by": {"bot": "Made by the bot.", "hand": "Made by hand."},
     "byNotKnown": "Made by the bot or by hand: not known.",
-    "labNote": "Tests in the lab are not listed here yet: nothing says which release they tested.",
+    "withdrawn": "Withdrawn: no cluster takes it any more.",
+    "labNote": "A test in the lab is listed only when its run says which release it tested.",
     "otherIssues": ("1 more ticket on GitHub is marked for a person. It is not a problem that "
                     "these checks found.",
                     "{count} more tickets on GitHub are marked for a person. They are not "
@@ -351,6 +456,9 @@ EN = {
         "chart-pins": "the new packages fit our settings",
         "coupled-pins": "parts that belong together moved together",
         "kind-e2e": "a small test cluster runs with it",
+        "change-fragment": "the note for the release text is there",
+        "release pins (report only)": "every file that it names can be downloaded",
+        "test": "our own web pages", "helm-template": "our own web pages can be installed",
     },
     "testResults": {"passed": ("✓", "passed"), "failed": ("✕", "failed"),
                     "running": ("▸", "running"), "not-run": ("–", "not done"),
@@ -360,13 +468,14 @@ EN = {
     "facts": {
         "releases": "the list of releases", "tags": "the versions that were started",
         "graph": "what kind of release each one is", "candidate": "how far the next release is",
-        "issues": "the open questions", "pulls": "the pull request of the bot",
+        "issues": "the open tickets", "pulls": "the pull request of the bot",
         "upstream": "the new versions of the parts", "holds": "your \"not now\" list",
         "workflows": "whether each job is switched on",
         "runs-watch": "the runs of the weekly check", "runs-cluster": "the update runs",
         "runs-node": "the runs of the system release",
         "runs-promotion": "the runs of the Thursday release",
         "runs-vm-weekly": "the runs of the weekly test", "runs-lab": "the tests in the lab",
+        "previous": "since when that is so",
     },
 
     # a version, where a package has numbers of its own

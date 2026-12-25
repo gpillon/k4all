@@ -12,7 +12,11 @@ name: Status page
 #   publish   the only job that may write, and only to GitHub Pages. It runs on
 #             main alone, and not while GitHub Pages is off
 # The page is always in the artifact status-page of the run too: index.html, and
-# status.json for programs.
+# status.json for programs. The next run reads there what this one could not
+# read, and since when.
+#
+# No other job looks whether this one still runs. The page does: a small script
+# in it says that it is too old.
 
 on:
   workflow_run:
@@ -40,7 +44,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      actions: read         # the runs
+      actions: read         # the runs, and the artifact of the last page
       issues: read          # the questions of the tracks
       pull-requests: read   # the pull request of the cluster track
       checks: read          # and its tests
@@ -62,7 +66,9 @@ jobs:
           bash bootc/upgrade/status-facts.sh facts || echo "::warning::a fact is missing"
 
       - name: Make the page
+        # Red when there is no page: nothing else would tell.
         run: |
+          set -o pipefail
           python3 bootc/upgrade/release-planner.py status-page --facts facts \
             --now "$(date -u +%FT%TZ)" --output site | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -73,6 +79,7 @@ jobs:
           path: site/
           retention-days: 14
           overwrite: true
+          if-no-files-found: error
 
       - name: Is GitHub Pages on
         id: pages

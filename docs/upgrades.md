@@ -124,8 +124,10 @@ the security advisories, and turns red for a critical one: see
 The status page says in plain words what the release automation is doing, and what waits for a
 maintainer. The newest run of
 [Status page](https://github.com/gpillon/k4all/actions/workflows/status-page.yaml) has it as a
-file, and once GitHub Pages is on it is at <https://gpillon.github.io/k4all/>. The rules of its
-colours are in `bootc/upgrade/release_planner/status.py`, its sentences in `status_texts.py`.
+file, and once GitHub Pages is on it is at <https://gpillon.github.io/k4all/>. No other job
+watches the one that makes it: when that stops, the page itself says after 26 hours that it is too
+old. The rules of its colours are in `bootc/upgrade/release_planner/status.py`, its sentences in
+`status_texts.py`.
 
 A minor syncs the ReleaseManifest only when the sync is what makes it a
 minor. The decision and the check are in

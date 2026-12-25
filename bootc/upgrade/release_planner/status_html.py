@@ -10,9 +10,10 @@ from release_planner import site
 from release_planner.site import tag
 
 # The facts of an item that are days. Everything else is shown as it is.
-DAYS = ("counts", "end", "ended", "last", "next", "redFrom", "released", "since", "until")
+DAYS = ("counts", "end", "ended", "first", "last", "next", "redFrom", "released", "since", "until")
 # These have tests: when nothing is known of them, the page says that.
-TESTED = ("stopped", "candidate-ready", "candidate-big", "pull", "pull-failed")
+TESTED = ("stopped", "candidate-lab", "candidate-ready", "candidate-big", "pull", "pull-failed",
+          "pull-held", "pull-stuck")
 FEW = 3         # so many green lines are not folded
 NAMED = 5       # so many changes of a release are named
 
@@ -80,6 +81,8 @@ class Words:
         words["next"] = self.day(data.get("next"), weekday=True)
         if item["machine"]:
             words["machine"] = texts["machines"][item["machine"]][0]
+            words["again"] = texts["again"].get(item["machine"])
+            words["form"] = texts["form"].get(item["machine"])
         if "to" in data:
             words.update(self._update(data))
         if "names" in data:
@@ -97,8 +100,15 @@ class Words:
         if item["kind"] == "late":
             words["never"] = None if data["last"] else texts["never"]
         if item["kind"] == "pull-runs":
-            words["merges" if data["merges"] else "testing"] = \
-                texts["merges" if data["merges"] else "testing"]
+            words[data["why"]] = texts[data["why"]]     # merges or testing
+        if item["kind"] == "pull-stuck":
+            words["stuck"] = texts["stuck"][data["why"]]
+        if item["kind"] == "pull-held":
+            words["stopped"] = " ".join(texts["held"][stop] for stop in data["stops"])
+        if item["kind"] == "no-result":
+            following = next(each["next"] for each in self.state["machines"]
+                             if each["key"] == item["machine"])
+            words["nextRun"] = fill(texts["nextRun"], {"next": self.day(following, weekday=True)})
         return words
 
     def _update(self, data):
@@ -109,6 +119,7 @@ class Words:
             "update": "%s %s" % (name, to), "to": to, "what": what, "key": data["name"],
             "from": self.version(data["from"], app.get("from"), data["package"]),
             "also": listed(texts, [version.removeprefix("v") for version in data["also"]]),
+            "line": fill(texts["line"], {"first": self.day(data.get("first"))}),
             "whys": " ".join(texts["why"][why] for why in data.get("why", ())),
             "overdueFrom": self.day(data["redFrom"]) if data.get("overdue") else None,
             "askUntil": None if data.get("overdue") else self.day(data.get("redFrom")),
@@ -174,10 +185,11 @@ def _ai(item, texts):
 
 def _card(item, words, texts):
     """A red, orange or yellow item."""
-    kind, facts = texts["kinds"][item["kind"]], words.of(item)
+    name = "weekly-before" if item["data"].get("before") else item["kind"]
+    kind, facts = texts["kinds"][name], words.of(item)
     title = fill(kind["title"], facts)
     choices, link, go = item["choices"], item["link"], kind.get("go", texts["go"])
-    do = [fill(kind["do"], facts)] if "do" in kind else []
+    do = fill_all(kind.get("do", ()), facts)
     if item["kind"] == "decision":
         go = texts["todayHolds" if "/blob/" in link else "todayIssue"]
         if len(choices) < 3:
@@ -198,7 +210,7 @@ def _card(item, words, texts):
         [tag("p", text) for text in fill_all(kind["say"], facts)],
         tag("p", tag("a", texts["news"], href=news)) if news else None,
         _ai(item, texts), tests,
-        tag("p", tag("strong", texts["do"]), " ", " ".join(filter(None, do))) if do else None,
+        tag("p", tag("strong", texts["do"]), " ", " ".join(do)) if do else None,
         _buttons(item, title, texts),
         tag("p", tag("a", go, href=link)) if link else None,
         class_="card " + item["colour"])
@@ -274,13 +286,12 @@ def _latest(state, words, texts):
 
 def _machine(machine, words, texts):
     name, what = texts["machines"][machine["key"]]
-    result, said = texts["results"][machine["result"]], []
-    if machine["result"] in ("not-built", "not-known"):
-        said.append(result)
-    elif machine["last"] and machine["result"] != "off":
-        said.append(texts["last"].format(last=words.day(machine["last"]), result=result))
-    else:
-        said.append(texts["state"].format(result=result))
+    said = []
+    if machine["last"] and machine["result"] not in ("off", "not-known"):
+        said.append(texts["last"].format(last=words.day(machine["last"])))
+    said.append(texts["results"][machine["result"]])
+    if machine["unfinished"]:
+        said.append(texts["unfinished"].format(unfinished=words.day(machine["unfinished"])))
     if machine["running"]:
         said.append(texts["results"]["running"])
     if machine["next"]:
@@ -292,6 +303,21 @@ def _machine(machine, words, texts):
                tag("span", what, class_="quiet"), tag("br"), " ".join(said))
 
 
+def _changes(changes, words):
+    """The names of what changed. A part can have two numbers, of its package and
+    of the application in it: they are one name."""
+    found = {}
+    for each in changes:
+        name = words.component(each["name"])[0]
+        found.setdefault(name, {})["package" if each["package"] else "app"] = each["to"]
+    names = []
+    for name, numbers in found.items():
+        package, app = numbers.get("package"), numbers.get("app")
+        version = words.version(package, app, package=True) if package else words.version(app)
+        names.append("%s %s" % (name, version))
+    return names
+
+
 def _release(release, words, texts):
     version, changes = release["version"], release["changes"]
     if changes is None:
@@ -299,15 +325,14 @@ def _release(release, words, texts):
     elif not changes:
         changed = texts["nothingChanged"]
     else:
-        names = ["%s %s" % (words.component(each["name"])[0],
-                            words.version(each["to"], package=each["package"]))
-                 for each in changes]
+        names = _changes(changes, words)
         said = listed(texts, names) if len(names) <= NAMED + 1 else texts["more"].format(
             first=", ".join(names[:NAMED]), count=len(names) - NAMED)
         changed = texts["changed"].format(changes=said)
     return tag(
         "article",
         tag("h3", texts["historyDate"].format(version=version, date=words.day(release["date"]))),
+        tag("p", tag("strong", texts["withdrawn"])) if release["withdrawn"] else None,
         tag("p", texts["releaseKinds"][release["kind"]]) if release["kind"] else None,
         tag("p", changed),
         _tests(release["tests"], texts),

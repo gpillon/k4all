@@ -15,24 +15,40 @@ Facts (status-facts.sh fetches them; no fact stops the others):
     releases.json    [{tagName, publishedAt, isDraft, isPrerelease, isLatest}]
     tags.json        the tags that begin with v
     workflows.json   [{path, state}]
-    issues.json      the open ready-for-human issues, [{number, title, body}]
-    pulls.json       the open pull request of the cluster track,
-                     [{number, title, autoMerge, checks: [{name, conclusion}]}]
+    issues.json      the open ready-for-human issues, [{number, title, body, bot}];
+                     bot: github-actions[bot] wrote it. Only those are the
+                     questions of a track: anybody can write the marker line
+    pulls.json       the open pull request of the cluster track, [{number, title,
+                     draft, labels, changesAsked, committed, state, checks}].
+                     committed: the time of its last commit; state: GitHub's
+                     mergeable_state; checks: [{id, name, app, status,
+                     conclusion, completed}]
     upstream.json    of fetch-upstream.py
     runs-KEY.json    {since, runs: [{id, created_at, event, status, conclusion}]};
-                     KEY as in MACHINES of release_planner/status.py
-    builds/TAG.json  the build of a release: {id, status, conclusion, bot,
-                     jobs: [{name, status, conclusion}]}
+                     KEY as in MACHINES of release_planner/status.py. A run of the
+                     lab has "test" too, what its name says: {scenario, version
+                     ("latest": the one of that day), fault (null: none), graph
+                     (whether it had another upgrade graph)}, or null
+    builds/TAG.json  the build of a release: {id, started, status, conclusion,
+                     bot, jobs: [{name, status, conclusion}]}
     tags/TAG/...     the files with the pins of a release, at their own paths
+    previous.json    {"unread": ...} of the last status.json: what that page could
+                     not read, and since when. A gap of a day is red
 
-and three that nothing fetches yet. Without them the page is complete:
+and four that need not be there. Without them the page is complete:
 
-    candidate.json   the release on its way: {"version": "v2.8.1" or null,
-                     "step": building | testing | lab | waiting,
-                     "lab": whether it needs the lab (null: not known),
+    promotion.json   what `promote` decides about the release that waits, for its
+                     next Thursday (k4all#254): {action, version, red}. Only
+                     "promote" makes the page say when users get that release
+    candidate.json   the release on its way, from a program that knows:
+                     {"version": "v2.8.1" or null, "step": building | testing |
+                     lab (it is tested there now) | waiting,
+                     "lab": whether it needs the lab, and at "waiting" that it
+                     passed there (null: not known, and the page asks for it),
                      "stopped": null | build | tests | lab | no-lab | publish,
                      "run": the run to look at}.
-                     Without it the page looks at the tags and their builds
+                     Without it the page looks at the tags, their builds and the
+                     runs of the lab
     choices.json     {item id: {accept, later, no, tests}} for orange items: the
                      link to a pull request, two links to a prefilled new
                      issue, and the checks [{name, conclusion}]. A button is
@@ -42,7 +58,8 @@ and three that nothing fetches yet. Without them the page is complete:
 
 The state has the items with their colours (release_planner/status.py has the
 rules), the release that users have, the one on its way, the machines, and the
-last releases. "format" grows when a program that reads it would break.
+last releases. "unread" is for the next page. "format" grows when a program that
+reads it would break.
 """
 
 import json
