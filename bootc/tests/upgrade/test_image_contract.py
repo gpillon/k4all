@@ -127,13 +127,35 @@ def last_sync(doc):
     return max(syncs)[1:]
 
 
+def withdrawn_sync(doc):
+    """(version, notes) of the release that brought main's pins and was then
+    withdrawn: the newest one that syncs, while it is blocked and no release
+    after it, one that does not sync too, is not blocked. None otherwise."""
+    rows = [(rel.key, rel.version, rel.notes, rel.sync_manifest, rel.blocked)
+            for rel in ku.load_graph(doc)]
+    rows += [(patch.key, patch.version, patch.notes, True, patch.blocked)
+             for patch in cluster_patches.read(doc)[0]]
+    for _, version, notes, syncs, blocked in sorted(rows, reverse=True):
+        if not blocked:
+            return None
+        if syncs:
+            return version, notes
+    return None
+
+
 def test_the_pinned_operator_comes_with_a_sync():
     # Clusters get a new operator only through a ReleaseManifest sync (a
     # patch may carry one: v2.6.1). The newest release that syncs names the
     # operator the image pins; a pin bumped without a sync fails here.
-    version, notes = last_sync(yaml.safe_load(read(BOOTC, "upgrade", "releases.yaml")))
+    # When that release is withdrawn, main still has its pins, and `blocked:
+    # true` must be able to go in alone, at once (k4all#368): until the next
+    # release the pin may also be the one that the withdrawn release names.
+    # The next release must name the pin again.
+    doc = yaml.safe_load(read(BOOTC, "upgrade", "releases.yaml"))
+    syncs = [sync for sync in (last_sync(doc), withdrawn_sync(doc)) if sync]
     pinned = release_components()["k4all-operator"]["version"]
-    assert "operator %s" % pinned in " ".join(notes.split()), (version, pinned)
+    assert any("operator %s" % pinned in " ".join(notes.split())
+               for _, notes in syncs), ([version for version, _ in syncs], pinned)
 
 
 @pytest.mark.parametrize("patches, version", [
@@ -151,6 +173,43 @@ def test_a_cluster_patch_brings_an_operator_too(patches, version):
         "clusterPatches": [{"version": v, "imageRelease": "v2.8.0", "blocked": blocked,
                             "notes": "of " + v, "more": 1} for v, blocked in patches]}
     assert last_sync(doc) == (version, "of " + version)
+
+
+@pytest.mark.parametrize("later, last, withdrawn", [
+    # (version, syncs, blocked), after v2.8.0; v2.8.3 and v2.8.4 have an image
+    ([("v2.8.1", True, False)], "v2.8.1", None),
+    ([("v2.8.1", True, True)], "v2.8.0", "v2.8.1"),
+    ([("v2.8.3", True, True)], "v2.8.0", "v2.8.3"),
+    ([("v2.8.1", True, False), ("v2.8.2", True, True)], "v2.8.1", "v2.8.2"),
+    # two of them: main has the pins of the newest one
+    ([("v2.8.1", True, True), ("v2.8.2", True, True)], "v2.8.0", "v2.8.2"),
+    # the next release is there: it names the pin, or the test is red
+    ([("v2.8.1", True, True), ("v2.8.2", True, False)], "v2.8.2", None),
+    ([("v2.8.1", True, True), ("v2.8.3", True, False)], "v2.8.3", None),
+    # also when it does not sync: no cluster would get the pinned operator
+    ([("v2.8.1", True, True), ("v2.8.3", False, False)], "v2.8.0", None),
+    ([("v2.8.1", True, True), ("v2.8.3", False, True)], "v2.8.0", "v2.8.1"),
+    ([("v2.8.1", True, True), ("v2.8.3", False, True), ("v2.8.4", False, False)],
+     "v2.8.0", None),
+    # a withdrawn release that syncs nothing brought no pin
+    ([("v2.8.3", False, True)], "v2.8.0", None),
+])
+def test_a_withdrawn_release_may_still_name_the_operator(later, last, withdrawn):
+    images = [release("v2.8.0", "minor", "v2.7.8", "1.36.8", "1.36", 45,
+                      syncManifest=True, notes="of v2.8.0")]
+    patches = []
+    for version, syncs, blocked in later:
+        if version in ("v2.8.3", "v2.8.4"):
+            images.append(release(version, "patch", "v2.8.0", "1.36.8", "1.36", 45,
+                                  syncManifest=syncs, blocked=blocked,
+                                  notes="of " + version))
+        else:
+            patches.append({"version": version, "imageRelease": "v2.8.0",
+                            "blocked": blocked, "notes": "of " + version})
+    doc = {"releases": images, "clusterPatches": patches}
+    assert last_sync(doc) == (last, "of " + last)
+    assert withdrawn_sync(doc) == (
+        (withdrawn, "of " + withdrawn) if withdrawn else None)
 
 
 def test_release_manifest_pins_every_component():
