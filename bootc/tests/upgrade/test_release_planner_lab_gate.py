@@ -833,6 +833,19 @@ def test_it_never_starts_one_blindly(waiting, gone):
     assert proc.returncode == 1 and writes == [] and "could not check" in proc.stdout
 
 
+@pytest.mark.parametrize("fields", [
+    {"head_branch": "x"}, {"event": "schedule"}, {"title": OWN.replace("v2.8.1", "v2.7.8")},
+    {"status": "in_progress", "conclusion": None}])
+def test_what_another_run_left_is_not_even_fetched(waiting, fields):
+    waiting.lab_run("v2.8.1", "failed", **fields)
+    github = GitHub(waiting)
+    left = API + "actions/runs/501/artifacts?name=check-result-lab"
+    assert {left, "lab.json 501"} <= set(github.api)
+    github.api.update({left: None, "lab.json 501": None})
+    proc, _ = github.script("promote-facts.sh", waiting.path / "fetched")
+    assert proc.returncode == 0, proc.stderr
+
+
 def test_a_start_that_github_refuses_is_red(waiting):
     github = Starts(waiting)
     github.api["start"] = None
