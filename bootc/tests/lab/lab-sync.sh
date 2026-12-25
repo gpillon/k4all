@@ -139,7 +139,7 @@ for name in sync-graph.json hop-graph.json k4all-release.yaml; do
 done
 
 "$HERE/lab-result.py" "$OUT" "$CLUSTER_DIR" --scenario sync --version "$VERSION" \
-    --size "$SIZE" --fault "${LAB_FAULT:-none}" --exit-code "$RC" --seconds "$SECONDS"
+    --size "$SIZE" --fault "${LAB_FAULT:-none}" --exit-code "$RC" --seconds "$SECONDS" || RC=1
 ARGS=(--graph "$FACTS/sync-graph.json" --patch "$VERSION" --start "$START" --via "$LAB_VIA" --workloads "$LAB_WORKLOADS")
 [ "$START" = "$IMAGE" ] || ARGS+=(--hop)
 TOOK=$(awk '$1 == "sync" { print $2 }' "$CLUSTER_DIR/times" 2>/dev/null || true)

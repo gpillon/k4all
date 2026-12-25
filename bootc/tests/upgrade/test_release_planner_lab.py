@@ -197,10 +197,12 @@ def test_a_result_of_another_test_is_no_answer(tmp_path, change, passed):
 
 
 @pytest.mark.parametrize("passed", [True, False])
-def test_a_test_that_was_broken_on_purpose_says_so(tmp_path, passed):
+def test_a_test_that_was_broken_on_purpose_says_so_and_never_passes(tmp_path, passed):
     result = dict(PASSED if passed else FAILED, scenario="install", fault="no-join", size="lab-3node")
-    proc, _ = report(tmp_path, [job(name="install", conclusion="success" if passed else "failure")],
-                     result, name="install", fault="no-join")
+    proc, output = report(tmp_path, [job(name="install", conclusion="success" if passed else "failure")],
+                          result, name="install", fault="no-join")
+    assert proc.returncode == 1 and output == "outcome=failed\n"
+    assert ("The fault no-join broke nothing" in proc.stdout) is passed
     assert "Broken on purpose: fault no-join. It must turn red: the start of the cluster" in proc.stdout
 
 

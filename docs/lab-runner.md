@@ -567,8 +567,12 @@ hardest to upgrade:
   limit. Slow operations or a clock skew
   that pass are a WARN: they tell of the lab, not of the release;
 - KubeVirt in software emulation, with a small guest whose data disk is on Ceph.
-  After the hop KubeVirt and CDI get 20 minutes to finish an update of their own
-  (`kubevirt`), which migrates every guest once more. Then the guest must have been
+  It prefers the bootstrap node, which the operator drains first. KubeVirt's own update
+  starts only once that node has the new release, so a drain has to move the guest at
+  least once. When the scheduler puts it elsewhere, the update may move it before its
+  node is drained: `guest` is then a WARN, "no drain had to move it". After the hop
+  KubeVirt and CDI get 20 minutes to finish an update of their own (`kubevirt`), which
+  migrates every guest once more. Then the guest must have been
   migrated live, and its last migration must be a good one; `guest` lists them with
   their causes, a drain or KubeVirt's update. One that failed before is a WARN. It must be the same
   VirtualMachineInstance, with the same boot id, which the guest writes on its
@@ -585,13 +589,17 @@ In the job's log, `waiting: ceph: ...` is a try that is made again, and no verdi
 
 To see it red, use `fault`: `stuck-pdb` must end before the hop, `failed-unit`
 after it, in the node checks of one worker. A scenario refuses a fault that it
-does not have. With `ceph-vm` there are two more, and each must turn exactly one
-check red:
+does not have. A run with a fault, of any scenario, is never green. When the check that
+the fault is for was good, the job fails with "the fault NAME broke nothing". When that check
+gave no verdict, because the run ended before it, the line is "the fault NAME proved
+nothing", next to the line with the reason. Why the check is red is not looked at: read its
+line. With `ceph-vm` there are two more, and each must turn exactly one check red:
 
 - `ceph-unhealthy`: after all checks of the hop, one OSD stops, and Ceph is
   looked at once more. `ceph` passes the first time and fails the second;
-- `lost-vmi`: the hop starts with a guest that a drain shuts down. Only `guest`
-  fails.
+- `lost-vmi`: the hop starts with a guest that a drain shuts down, and that nothing
+  starts again. Only `guest` fails. Its volume is `ReadWriteOnce`, so it cannot migrate:
+  KubeVirt's update leaves such a guest where it is, whatever the order of the nodes.
 
 The artifact `lab-hop` has what `lab-install` has, and `evidence/cluster` with
 the ClusterUpgrade, the readiness reports and the budgets. `graph-server.log`
@@ -742,7 +750,8 @@ refuses a node that is not Ready before it reads the operator's word. So an OSD 
 after the image release is healthy, and the sync is asked for by `via`. The line `held`
 is a PASS when the sync is held for Ceph and the cluster still runs the image release two
 minutes later, and `sync` is then red, as with every fault. When `held` is red the blocker
-did not hold the sync, or something else did.
+did not hold the sync, or something else did: there is then no verdict of `sync`, and a
+second line says that the fault proved nothing.
 
 The fault never starts the OSD again: the cluster stays broken until the job deletes its
 VMs. So `hold` is only for a cluster that is thrown away.
@@ -774,7 +783,7 @@ memory, and the guest's migrations. A sync has its golden disks too. All fields:
 
 The **report** job of the workflow runs on a GitHub runner and tells apart:
 
-- **passed** and **failed**: a lab ran the test;
+- **passed** and **failed**: a lab ran the test. A test with a `fault` never passes;
 - **no-lab**: no lab took the job, or none that offers its size. GitHub drops a job after 24 hours in the
   queue. It says nothing about the release;
 - **error**: a lab took the job and left no clear answer, for example because

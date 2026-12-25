@@ -374,6 +374,98 @@ def test_a_node_that_never_joins_ends_red_with_the_logs_of_every_node(lab):
     assert alive(lab) == []
 
 
+def test_an_install_whose_fault_broke_nothing_is_red(lab):
+    script = lab / "tests" / "lab" / "lab-cluster.sh"
+    text = script.read_text()
+    assert text.count('[ "${LAB_FAULT:-}" = no-join ]') == 1
+    script.write_text(text.replace('[ "${LAB_FAULT:-}" = no-join ]', "false"))
+    proc = install(lab, "lab-2node", LAB_FAULT="no-join")
+    assert proc.returncode == 1, proc.stdout
+    assert result(lab)["failures"] == ["the fault no-join broke nothing: the join of the last worker is not red"]
+
+
+FAULTS = {"no-join": None, "stuck-pdb": ("cluster", "readiness-before"), "failed-unit": ("worker2", "systemd"),
+          "ceph-unhealthy": ("cluster", "ceph"), "lost-vmi": ("cluster", "guest"),
+          "hold": ("cluster", "sync"), "wrong-sha256": ("cluster", "sync")}
+
+
+def write_result(tmp_path, fault, lines, code=1, failures="", times=""):
+    """lab-result.py, after a scenario that ended with CODE. LINES: {node: its checks.txt}"""
+    (tmp_path / "state").mkdir()
+    for name, text in (("nodes", "control\nworker1\nworker2\n"), ("failures", failures), ("times", times)):
+        (tmp_path / "state" / name).write_text(text)
+    for node, text in lines.items():
+        (tmp_path / "out" / "evidence" / node).mkdir(parents=True)
+        (tmp_path / "out" / "evidence" / node / "checks.txt").write_text(text)
+    (tmp_path / "out").mkdir(exist_ok=True)
+    proc = subprocess.run([os.path.join(REPO, "bootc", "tests", "lab", "lab-result.py"), tmp_path / "out", tmp_path / "state",
+                           "--scenario", "hop", "--version", "v2.7.7", "--size", "lab-3node", "--exit-code", str(code),
+                           "--seconds", "1", "--fault", fault], capture_output=True, text=True, check=False, timeout=HANG)
+    return proc.returncode, json.loads((tmp_path / "out" / "result.json").read_text())
+
+
+def test_every_fault_of_the_workflow_has_a_check_that_it_must_turn_red():
+    with open(os.path.join(REPO, ".github", "workflows", "lab.yaml"), encoding="utf-8") as fh:
+        faults = yaml.safe_load(fh)[True]["workflow_dispatch"]["inputs"]["fault"]["options"]
+    assert set(FAULTS) == set(faults) - {"none"}
+
+
+@pytest.mark.parametrize("fault", FAULTS)
+def test_a_fault_that_broke_nothing_is_red_and_says_so(tmp_path, fault):
+    checks = {node: "".join("PASS %-18s fine\n" % name for name in ("systemd", "ceph", "guest", "sync", "readiness-before"))
+              for node in ("control", "worker1", "worker2", "cluster")}
+    code, got = write_result(tmp_path, fault, checks, code=0, times="install 5\n")
+    assert code == 1 and got["passed"] is False
+    [failure] = got["failures"]
+    assert failure.startswith("the fault %s broke nothing: " % fault), failure
+    assert (FAULTS[fault] or ("", "the join of the last worker"))[1] + " is not red" in failure
+
+
+@pytest.mark.parametrize("fault", FAULTS)
+def test_a_fault_that_did_its_work_has_its_own_line_only(tmp_path, fault):
+    node, name = FAULTS[fault] or ("", "")
+    lines = {node: "PASS %-18s fine\nFAIL %-18s broken\n" % (name, name)} if node else {}
+    code, got = write_result(tmp_path, fault, lines, failures="" if node else "not 3 Ready nodes within 9s: x\n")
+    assert code == 1 and got["passed"] is False
+    assert got["failures"] == ["%s: FAIL %-18s broken" % (node, name) if node else "not 3 Ready nodes within 9s: x"]
+
+
+@pytest.mark.parametrize("fault,lines,failures,want", [
+    # Ceph was sick after the hop, and well once the OSD should have stopped
+    ("ceph-unhealthy", {"cluster": "FAIL ceph sick\nPASS ceph fine\n"}, "", "broke nothing: ceph is not red"),
+    # another node's unit, another check, and a cluster that never came to its nodes
+    ("failed-unit", {"worker1": "FAIL systemd x\n", "worker2": "PASS systemd fine\n"}, "",
+     "broke nothing: systemd is not red"),
+    ("lost-vmi", {"cluster": "FAIL hop x\n"}, "", "proved nothing: there is no verdict of guest"),
+    ("no-join", {}, "cannot fetch the worker ISO of v2.7.7\n",
+     "proved nothing: there is no verdict of the join of the last worker"),
+    # the OSD stopped, and the sync was not held: that fault did break something
+    ("hold", {"cluster": "FAIL held the sync started\n"}, "", "proved nothing: there is no verdict of sync"),
+])
+def test_another_red_is_not_the_fault_s(tmp_path, fault, lines, failures, want):
+    code, got = write_result(tmp_path, fault, lines, failures=failures)
+    assert code == 1 and len(got["failures"]) == 2, got["failures"]
+    assert got["failures"][-1] == "the fault %s %s" % (fault, want)
+
+
+def test_a_job_that_left_nothing_has_a_result_all_the_same(tmp_path):
+    for fault in FAULTS:
+        out = tmp_path / fault
+        out.mkdir()
+        proc = subprocess.run([os.path.join(REPO, "bootc", "tests", "lab", "lab-result.py"), out, tmp_path / "no-state",
+                               "--scenario", "hop", "--version", "v2.7.7", "--size", "lab-3node", "--exit-code", "1",
+                               "--seconds", "1", "--fault", fault], capture_output=True, text=True, check=False, timeout=HANG)
+        [failure] = json.loads((out / "result.json").read_text())["failures"]
+        assert proc.returncode == 1 and failure.startswith("the fault %s proved nothing: " % fault), proc.stderr
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_without_a_fault_the_scenario_s_exit_code_is_the_verdict(tmp_path, code):
+    assert write_result(tmp_path, "none", {"cluster": "PASS guest fine\n"}, code=code)[0] == 0
+    got = json.loads((tmp_path / "out" / "result.json").read_text())
+    assert got["passed"] is (code == 0) and got["failures"] == ([] if code == 0 else ["see the job's log"])
+
+
 @pytest.mark.parametrize("broken,env,want", [
     ("install-fails-" + WORKER2, {}, "worker2: the install or the first boot failed"),
     ("unhealthy-" + CONTROL, {}, "control: its checks after the install failed"),
@@ -752,7 +844,9 @@ def test_a_hop_that_goes_wrong_is_red_and_says_why(lab, broken, env, want):
 
 
 def test_a_hop_can_be_broken_on_purpose(lab):
-    assert hop(lab, LAB_FAULT="stuck-pdb").returncode == 0      # the stand-in has no drain
+    assert hop(lab, LAB_FAULT="stuck-pdb").returncode == 1      # the stand-in has no drain
+    assert result(lab)["failures"] == [
+        "the fault stuck-pdb broke nothing: readiness-before is not red"]
     applied = list(yaml.safe_load_all((lab / "applied").read_text()))
     assert [doc["kind"] for doc in applied] == ["Namespace", "Deployment", "PodDisruptionBudget"]
     [_, deployment, budget] = applied
@@ -762,7 +856,9 @@ def test_a_hop_can_be_broken_on_purpose(lab):
 
 
 def test_a_service_that_fails_at_boot_can_be_left_on_a_worker(lab):
-    assert hop(lab, LAB_FAULT="failed-unit").returncode == 0
+    assert hop(lab, LAB_FAULT="failed-unit").returncode == 1    # nor a boot
+    # and its node checks have no systemd
+    assert result(lab)["failures"] == ["the fault failed-unit proved nothing: there is no verdict of systemd"]
     assert result(lab)["fault"] == "failed-unit"
     assert "ExecStart=/usr/bin/false" in (lab / ("fault-" + WORKER1)).read_text()
 

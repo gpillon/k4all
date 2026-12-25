@@ -1,8 +1,9 @@
 # The guest of the lab's cluster (lab-workloads.sh guest): small enough for
 # software emulation inside a nested node. A drain must migrate it live. Its
 # disk "data" is on Ceph, which both nodes of a migration open at once.
-# @EVICTION@ and @RUN@: LiveMigrate and Always; LAB_FAULT=lost-vmi sets None and
-# Once, so that a drain shuts it down and nothing starts it again.
+# @EVICTION@, @RUN@ and @ACCESS@: LiveMigrate, Always and ReadWriteMany.
+# LAB_FAULT=lost-vmi sets None, Once and ReadWriteOnce, so that nothing can migrate
+# it, a drain shuts it down and nothing starts it again.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -15,7 +16,7 @@ metadata:
   namespace: k4all-lab-guest
 spec:
   storageClassName: ceph-rbd
-  accessModes: [ReadWriteMany]
+  accessModes: ["@ACCESS@"]
   volumeMode: Block
   resources:
     requests:
@@ -31,6 +32,17 @@ spec:
   template:
     spec:
       evictionStrategy: "@EVICTION@"
+      # On the bootstrap node, which the operator always drains first. KubeVirt's own
+      # update comes later, with the new release on that node, and moves each guest too:
+      # one that waits on the last node has then left it before its drain. Only
+      # preferred, or it could not migrate at all.
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - {key: node-role.kubernetes.io/control-plane, operator: Exists}
       terminationGracePeriodSeconds: 30
       domain:
         cpu:

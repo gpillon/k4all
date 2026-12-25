@@ -30,5 +30,5 @@ limited "$UP_TIMEOUT" cluster up "$VERSION" "$SIZE" \
 limited "$LOGS_TIMEOUT" cluster logs "$OUT" || true
 
 "$HERE/lab-result.py" "$OUT" "$CLUSTER_DIR" --scenario install --version "$VERSION" \
-    --size "$SIZE" --fault "${LAB_FAULT:-none}" --exit-code "$RC" --seconds "$((SECONDS - START))"
+    --size "$SIZE" --fault "${LAB_FAULT:-none}" --exit-code "$RC" --seconds "$((SECONDS - START))" || RC=1
 exit "$RC"

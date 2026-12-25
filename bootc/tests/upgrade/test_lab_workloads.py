@@ -74,10 +74,10 @@ def test_ceph_is_healthy_as_the_operator_would_say(cluster, disks, want):
 # ---------------------------------------------------------------------------
 # The guest
 # ---------------------------------------------------------------------------
-def vmi(uid="u1", phase="Running"):
+def vmi(uid="u1", phase="Running", migrates="True"):
     return {"metadata": {"name": "guest", "uid": uid},
             "status": {"phase": phase, "nodeName": "w",
-                       "conditions": [{"type": "LiveMigratable", "status": "True"}]}}
+                       "conditions": [{"type": "LiveMigratable", "status": migrates}]}}
 
 
 def vmim(drained="b", phase="Succeeded", name="guest", target="w"):
@@ -618,8 +618,7 @@ def test_the_guest_is_on_ceph_and_moves_in_a_drain():
         text = fh.read()
     _, claim, vm = yaml.safe_load_all(text)
     spec = vm["spec"]["template"]["spec"]
-    # two nodes open the volume at once in a migration
-    assert claim["spec"]["accessModes"] == ["ReadWriteMany"] and claim["spec"]["volumeMode"] == "Block"
+    assert claim["spec"]["accessModes"] == ["@ACCESS@"] and claim["spec"]["volumeMode"] == "Block"
     assert claim["spec"]["storageClassName"] == "ceph-rbd"
     assert {"name": "data", "persistentVolumeClaim": {"claimName": "data"}} in spec["volumes"]
     assert spec["domain"]["devices"]["disks"][1]["name"] == "data"      # /dev/vdb
@@ -627,6 +626,38 @@ def test_the_guest_is_on_ceph_and_moves_in_a_drain():
     script = spec["volumes"][2]["cloudInitNoCloud"]["userData"]
     subprocess.run(["sh", "-n"], input=script, text=True, check=True)
     assert "k4all-lab-guest boot=$boot up=${up%.*} n=$n bad=$bad disk=$disk" in script
+
+
+def test_the_guest_starts_on_the_node_that_is_drained_first():
+    # the bootstrap node, the only control plane of lab-3node: its drain is over before any
+    # node has the new release, and so before KubeVirt's update can move the guest
+    with open(os.path.join(LAB, "workload-guest.yaml"), encoding="utf-8") as fh:
+        vm = list(yaml.safe_load_all(fh))[2]["spec"]["template"]["spec"]
+    # preferred, never required: a migration must find another node
+    assert vm["affinity"] == {"nodeAffinity": {"preferredDuringSchedulingIgnoredDuringExecution": [
+        {"weight": 100, "preference": {"matchExpressions": [
+            {"key": "node-role.kubernetes.io/control-plane", "operator": "Exists"}]}}]}}
+    assert "nodeSelector" not in vm
+
+
+@pytest.mark.parametrize("status,stays,want", [
+    ("True", False, "PASS guest-before       runs on w and can migrate"),
+    ("False", False, "the guest cannot migrate: why"),
+    (None, False, "the guest cannot migrate: KubeVirt has not said"),
+    # LAB_FAULT=lost-vmi: KubeVirt's update would move it to a node that is done
+    ("False", True, "PASS guest-before       runs on w and cannot migrate: a drain shuts it down"),
+    ("True", True, "KubeVirt does not say that the guest cannot migrate"),
+    (None, True, "KubeVirt does not say that the guest cannot migrate"),
+])
+def test_a_guest_that_must_be_lost_is_one_that_cannot_migrate(tmp_path, capsys, status, stays, want):
+    guest = vmi()
+    guest["status"]["conditions"] = [{"type": "LiveMigratable", "status": status, "message": "why"}] if status else []
+    (tmp_path / "vmis.json").write_text(json.dumps({"items": [guest]}))
+    (tmp_path / "console.log").write_text(console())
+    (tmp_path / "samples.jsonl").write_text(json.dumps({"at": SINCE, "memory_mb": 1, "ceph": look()}) + "\n")
+    code = WORKLOADS.main(["guest-ready", str(tmp_path)] + ["--stays"] * stays)
+    said = capsys.readouterr().out
+    assert want in said and code == (0 if "PASS" in want else LATER), said
 
 
 # ---------------------------------------------------------------------------
@@ -744,7 +775,10 @@ true) [ ! -e "$C/golden-broken" ] ;;
 *"get cdi"*) cat "$C/cdi" ;;
 *"get vmim"*) cat "$C/vmims" ;;
 *"get vmi "*)
-    if grep -q "evictionStrategy: \"None\"" "$C/applied" && [ -e "$C/hopped" ]; then cat "$C/vmis-lost"
+    # KubeVirt's own update saves a guest that can migrate, before its node's drain
+    stays() { grep -q '^  accessModes: \["ReadWriteOnce"\]' "$C/applied"; }
+    if stays && [ -e "$C/hopped" ]; then cat "$C/vmis-lost"
+    elif stays; then cat "$C/vmis-stays"
     else cat "$C/vmis"; fi ;;
 *"get nodes -o json"*) "$(dirname "$0")/vm-ssh.real" "$@" | sed 's/"status": {"conditions"/"status": {"nodeInfo": {"bootID": "boot-now"}, "conditions"/g' ;;
 *"get pods -A -o json"*) echo '{"items": [{"metadata": {"namespace": "n", "name": "p"}, "spec": {"nodeName": "b"}, "status": {"phase": "Running", "containerStatuses": [{"ready": true, "state": {"running": {"startedAt": "2026-12-24T01:00:00Z"}}}]}}]}' ;;
@@ -783,6 +817,7 @@ def world(lab, monkeypatch):  # noqa: F811
     monkeypatch.setenv("LAB_GOLDEN_DEVICE", str(lab / "no-device"))
     for name, facts in (("ceph", ceph()), ("ceph-warn", ceph("HEALTH_WARN", ["OSD_DOWN"])), ("osds", osds()),
                         ("vmis", {"items": [vmi()]}), ("vmis-lost", {"items": [vmi(phase="Succeeded")]}),
+                        ("vmis-stays", {"items": [vmi(migrates="False")]}),
                         ("vmims", {"items": [vmim()]}), ("kubevirt", rollout("v1.9.1")),
                         ("kubevirt-after", rollout("v1.10.0")), ("cdi", rollout("v1.67.0", "CDI"))):
         (lab / name).write_text(json.dumps(facts))
@@ -823,7 +858,10 @@ def test_a_hop_with_ceph_and_a_guest(world):
     [patch] = [c for c in calls(world, "ssh") if "patch clusterconfig" in c]
     assert json.loads(patch.split("-p '")[1].rstrip("'"))["spec"]["features"] == {
         "rook": {"enabled": True}, "virt": {"enabled": True, "emulation": "true"}}
-    guest = list(yaml.safe_load_all((world / "applied").read_text()))[2]["spec"]
+    _, claim, guest = yaml.safe_load_all((world / "applied").read_text())
+    # two nodes open the volume at once in a migration
+    assert claim["spec"]["accessModes"] == ["ReadWriteMany"]
+    guest = guest["spec"]
     assert guest["runStrategy"] == "Always"
     assert guest["template"]["spec"]["evictionStrategy"] == "LiveMigrate"
     assert alive(world) == []
@@ -862,6 +900,24 @@ def test_an_unhealthy_ceph_and_a_lost_guest_are_red_after_the_hop(world, fault, 
     assert [line for line in lines if line[1] == "FAIL"] == [(red, "FAIL")]
     if fault == "ceph-unhealthy":
         assert ("ceph", "PASS") in lines and lines[-2:] == [("ceph", "FAIL"), ("memory", "PASS")]
+    else:
+        # KubeVirt moves no guest that cannot migrate, the operator lets None go, and
+        # nothing starts it again
+        _, claim, guest = yaml.safe_load_all((world / "applied").read_text())
+        assert claim["spec"]["accessModes"] == ["ReadWriteOnce"]
+        assert guest["spec"]["runStrategy"] == "Once"
+        assert guest["spec"]["template"]["spec"]["evictionStrategy"] == "None"
+
+
+def test_a_guest_that_outlives_the_fault_is_red(world):
+    # run 51725294348: KubeVirt's update had moved it before its node's drain, and all was green
+    ssh = world / "tests" / "vm" / "vm-ssh.sh"
+    ssh.write_text(ssh.read_text().replace('cat "$C/vmis-lost"', 'cat "$C/vmis"'))
+    proc = ceph_hop(world, LAB_FAULT="lost-vmi")
+    assert proc.returncode == 1, proc.stdout
+    got = result(world)
+    assert cluster_checks(got)["guest"] == "PASS" and got["passed"] is False
+    assert got["failures"] == ["the fault lost-vmi broke nothing: guest is not red"]
 
 
 @pytest.mark.parametrize("name,text,red,want", [

@@ -5,7 +5,7 @@ lab-workloads.sh (kubectl's own answers) and lab-sampler.sh saved in DIR.
 
     lab-workload-checks.py setup DIR --nodes N --since T
     lab-workload-checks.py ceph DIR --nodes N --since T
-    lab-workload-checks.py guest-ready DIR
+    lab-workload-checks.py guest-ready DIR [--stays]
     lab-workload-checks.py kubevirt DIR
     lab-workload-checks.py guest DIR [--sync]
     lab-workload-checks.py ceph-rollout DIR
@@ -20,7 +20,8 @@ ceph: Ceph is healthy, with an OSD on each of N nodes, by what Rook saw after T
 HEALTH_WARN that only says that something crashed or was slow before: a WARN here.
 
 guest-ready: the guest runs, can migrate, and its console speaks; and Ceph
-answers the sampler, which ceph-hop needs later.
+answers the sampler, which ceph-hop needs later. --stays: it is one that must be lost
+in a drain, and KubeVirt says that it cannot migrate.
 kubevirt: after the hop, KubeVirt and CDI (kubevirt.json, cdi.json) have finished
 their own update, and no guest still waits to be moved to a new virt-launcher.
 guest: after that. guest-before.json and console-before.txt are from before,
@@ -173,11 +174,6 @@ def clock(moment):
     return moment.strftime("%H:%M:%S")
 
 
-def is_true(status, kind):
-    return any(c.get("type") == kind and c.get("status") == "True"
-               for c in status.get("conditions") or [])
-
-
 def ceph_problems(cluster, osds, nodes, since):
     """(problems, Ceph's own warnings that do not count)"""
     status = cluster.get("status") or {}
@@ -261,9 +257,12 @@ def cmd_guest_ready(args):
     problems = []
     if status.get("phase") != "Running":
         problems.append("the guest is %s" % (status.get("phase") or "not there"))
-    elif not is_true(status, "LiveMigratable"):
-        why = [c.get("message") for c in status.get("conditions") or [] if c.get("type") == "LiveMigratable"]
-        problems.append("the guest cannot migrate: %s" % (why[0] if why else "KubeVirt has not said"))
+    else:
+        said = next((c for c in status.get("conditions") or [] if c.get("type") == "LiveMigratable"), {})
+        if args.stays and said.get("status") != "False":
+            problems.append("KubeVirt does not say that the guest cannot migrate: no drain is sure to shut it down")
+        elif not args.stays and said.get("status") != "True":
+            problems.append("the guest cannot migrate: %s" % (said.get("message") or "KubeVirt has not said"))
     if not words:
         problems.append("the guest says nothing on its console")
     elif words["bad"] or words["disk"] != "ok":
@@ -274,7 +273,8 @@ def cmd_guest_ready(args):
     if problems:
         line("FAIL", "guest-before", "; ".join(problems))
         return LATER
-    line("PASS", "guest-before", "runs on %s and can migrate" % status.get("nodeName"))
+    line("PASS", "guest-before", "runs on %s and %s" % (status.get("nodeName"), (
+        "cannot migrate: a drain shuts it down" if args.stays else "can migrate")))
     return 0
 
 
@@ -826,6 +826,8 @@ def main(argv=None):
         p.add_argument("dir")
         if name in ("guest", "kubevirt"):
             p.add_argument("--sync", action="store_true")
+        if name == "guest-ready":
+            p.add_argument("--stays", action="store_true")
         if name in ("setup", "ceph", "ceph-hop", "ceph-sync"):
             p.add_argument("--nodes", type=int, required=True)
         if name not in ("guest-ready", "kubevirt", "guest", "ceph-rollout", "sample"):

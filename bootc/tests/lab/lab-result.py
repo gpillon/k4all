@@ -15,7 +15,11 @@ group:
   version           the release under test; for a hop, the candidate
   fault             what was broken on purpose, or none
   size, nodes       lab-3node | lab-2node, and how many nodes that is
-  passed            the verdict: true only when every step and check was good
+  passed            the verdict: true only when every step and check was good. With
+                    a fault never, and the exit code is then 1. When what it must
+                    turn red (MUST_BE_RED) is not, a line of failures says so: it
+                    "broke nothing" when that check was good, and "proved nothing"
+                    when it gave no verdict, as in a run that ended before it
   failures          why not, one line each; [] when passed
   seconds           the whole scenario
   download_seconds  the ISOs; null when it did not get there, or needed none
@@ -65,6 +69,18 @@ import re
 import sys
 
 CHECK_RE = re.compile(r"^(PASS|WARN|FAIL) +([\w-]+) +(.*)$")
+# The check that each fault of lab-inputs.sh must turn red, and where: on the cluster
+# or on the last worker. no-join has none: the nodes are never all Ready. The text of
+# the red is not looked at: that check can be red for another reason too.
+MUST_BE_RED = {
+    "no-join": None,
+    "stuck-pdb": ("cluster", "readiness-before"),
+    "failed-unit": ("last", "systemd"),
+    "ceph-unhealthy": ("cluster", "ceph"),
+    "lost-vmi": ("cluster", "guest"),
+    "hold": ("cluster", "sync"),
+    "wrong-sha256": ("cluster", "sync"),
+}
 
 
 def lines(*path):
@@ -130,6 +146,24 @@ def least_memory(out):
     return min((mb for mb in found if mb), default=None)
 
 
+def not_by_the_fault(fault, nodes, times, checks, failures):
+    """[] when what FAULT must turn red is red, else a line that says so. Of a check
+    that ran twice (ceph) the last one counts: the fault came between."""
+    if not MUST_BE_RED[fault]:
+        what = "the join of the last worker"
+        result = "FAIL" if any(re.match(r"not \d+ Ready nodes", line) for line in failures) \
+            else "PASS" if "install" in times else None
+    else:
+        node, what = MUST_BE_RED[fault]
+        node = node if node == "cluster" else nodes[-1] if nodes else None
+        result = next((check["result"] for check in reversed(checks)
+                       if (check["node"], check["name"]) == (node, what)), None)
+    if result == "FAIL":
+        return []
+    return ["the fault %s %s" % (fault, "broke nothing: %s is not red" % what if result else
+                                 "proved nothing: there is no verdict of %s" % what)]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("out")
@@ -156,7 +190,10 @@ def main(argv=None):
             checks.append(dict(zip(("node", "result", "name", "text"), (node,) + match.groups())))
             if match.group(1) == "FAIL":
                 failures.append("%s: %s" % (node, line))
-    passed = args.exit_code == 0
+    broken = args.fault != "none"
+    if broken:
+        failures += not_by_the_fault(args.fault, nodes, times, checks, failures)
+    passed = args.exit_code == 0 and not broken
     if not passed and not failures:
         failures = ["see the job's log"]
     result = {"scenario": args.scenario, "version": args.version, "fault": args.fault,
@@ -182,6 +219,7 @@ def main(argv=None):
                          if r.get("version") == args.version), None))
     with open(os.path.join(args.out, "result.json"), "w", encoding="utf-8") as fh:
         json.dump(result, fh, indent=2)
+    return int(broken)
 
 
 if __name__ == "__main__":
