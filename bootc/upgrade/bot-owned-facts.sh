@@ -5,7 +5,6 @@
 # bot as it is on GitHub, in the directory DIR:
 #   pull.json      the pull request into main, or null when none is open
 #   checks.json    the check runs of its last commit
-#   reviews.json   its reviews, oldest first
 #   comments.json  its comments
 #   commits.json   {base, commits}: from the commit of main that the branch was
 #                  made on to the head, with GitHub's word on each signature
@@ -14,7 +13,11 @@
 #   main-changed   the files that changed on main since, each ended by a NUL
 #   main/          the policy, with the switch, and the releases of main now
 #   rules.json     what GitHub enforces on main
-#   tags.json      the version tags; latest.json: the tag of the Latest release
+#   tags.json      {version tag: when it was made}; latest.json: the tag of the
+#                  Latest release
+#   reviews.json   its reviews, oldest first; labels.json: the names of its
+#                  labels. They come last: between this look and the merge a
+#                  person's stop comes too late.
 # With "checks" only the first two, to wait for the checks.
 #
 # Everything belongs to the one head in pull.json, by its SHA: a push in the
@@ -52,8 +55,8 @@ save() {
 pull() {
   gh api "repos/{owner}/{repo}/pulls?state=open&base=main&head=${GITHUB_REPOSITORY_OWNER:?}:${BRANCH}" |
     jq '[.[] | {number, author: .user.login, draft, base: .base.ref, head: .head.sha,
-                headRef: .head.ref, headRepo: .head.repo.full_name, baseRepo: .base.repo.full_name,
-                labels: [.labels[].name]}] | .[0]'
+                headRef: .head.ref, headRepo: .head.repo.full_name,
+                baseRepo: .base.repo.full_name}] | .[0]'
 }
 
 checks() {
@@ -64,6 +67,11 @@ checks() {
 reviews() {
   gh api --paginate "repos/{owner}/{repo}/pulls/${number}/reviews?per_page=100" |
     jq -s '[.[][] | {author: .user.login, association: .author_association, state}]'
+}
+
+labels() {
+  gh api --paginate "repos/{owner}/{repo}/issues/${number}/labels?per_page=100" |
+    jq -s '[.[][].name]'
 }
 
 comments() {
@@ -81,8 +89,12 @@ commits() {
 
 rules() { gh api "repos/{owner}/{repo}/rules/branches/main" | jq .; }
 
+# In a place of their own: a tag of this checkout stays as it is.
 tags() {
-  git ls-remote --tags --refs origin 'v*' | sed 's#^.*refs/tags/##' | jq -R . | jq -s .
+  git fetch --quiet --no-tags --prune origin "+refs/tags/v*:refs/bot-owned/tags/v*" &&
+    TZ=UTC git for-each-ref refs/bot-owned/tags \
+      --format='%(refname:lstrip=3) %(creatordate:format-local:%Y-%m-%dT%H:%M:%SZ)' |
+    jq -R 'split(" ") | {(.[0]): .[1]}' | jq -s add
 }
 
 latest() { gh api "repos/{owner}/{repo}/releases/latest" | jq .tag_name; }
@@ -106,7 +118,6 @@ head="$(jq -r '.head // empty' "${facts}/pull.json")"
 save checks.json checks
 [ "${2:-}" != checks ] || exit "$status"
 
-save reviews.json reviews
 save comments.json comments
 save rules.json rules
 save tags.json tags
@@ -124,4 +135,6 @@ fragment="${head}:bootc/upgrade/changes/${number}.yaml"
 if git cat-file -e "$fragment" 2>/dev/null; then
   save head/fragment.yaml git cat-file blob "$fragment"
 fi
+save reviews.json reviews
+save labels.json labels
 exit "$status"

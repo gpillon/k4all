@@ -184,6 +184,12 @@ def test_the_cluster_track_runs_every_monday_and_the_watch_before_it():
     assert crons["release-watch.yaml"][2:] == ["*", "*", "0"]
 
 
+def test_a_second_run_of_the_cluster_track_waits_for_the_first():
+    # it must not cut the merge in the middle
+    assert yaml.safe_load(WORKFLOWS["cluster-track.yaml"])["concurrency"] == {
+        "group": "cluster-track", "cancel-in-progress": False}
+
+
 def test_the_default_token_of_the_cluster_track_writes_only_the_issue():
     workflow = yaml.safe_load(WORKFLOWS["cluster-track.yaml"])
     assert workflow["permissions"] == {"contents": "read"}
@@ -205,8 +211,7 @@ def test_the_cluster_track_does_not_tag():
     # P0 of k4all#230: no track publishes. It only reads the tags, and which
     # release is Latest
     for name, text in texts_of_the_bot().items():
-        text = re.sub(r"git ls-remote --tags --refs origin .*|repos/\{owner\}/\{repo\}/releases/latest",
-                      "", text)
+        text = text.replace("repos/{owner}/{repo}/releases/latest", "")
         assert not re.search(r"git tag|push.*tags|--tags|gh release|/releases(?!\.yaml)", text), name
 
 

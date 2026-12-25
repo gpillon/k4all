@@ -48,10 +48,12 @@ class Pull(Upstream):
         self.argocd("10.20.12", "v3.6.6", OLD)
         self.switch = "bot-owned"
         self.graph = {"releases": [{"version": "2.8.0"}, {"version": "2.7.8"}]}
-        self.latest, self.tags = "v2.8.0", ["v2.7.8", "v2.8.0", "v2.9.0-rc.1", "v3"]
+        self.latest = "v2.8.0"
+        self.tags = dict.fromkeys(["v2.7.8", "v2.8.0", "v2.9.0-rc.1", "v3"], "2026-11-01T00:00:00Z")
         self.pull = {"number": 300, "author": BOT, "draft": False, "base": "main", "head": HEAD,
                      "headRef": "bot/cluster-track", "headRepo": "gpillon/k4all",
-                     "baseRepo": "gpillon/k4all", "labels": ["cluster"]}
+                     "baseRepo": "gpillon/k4all"}
+        self.labels = ["cluster"]
         self.checks = [self.check(i, name) for i, name in enumerate(CHECKS)]
         self.reviews = []
         self.commits = [self.commit(HEAD, BASE)]
@@ -88,6 +90,7 @@ class Pull(Upstream):
         for name, doc in (("pull", self.pull), ("commits", {"base": BASE, "commits": self.commits}),
                           ("rules", self.rules), ("comments", self.comments),
                           ("checks", self.checks), ("reviews", self.reviews),
+                          ("labels", self.labels),
                           ("tags", self.tags), ("latest", self.latest),
                           ("upstream", {"sources": self.sources})):
             (facts / (name + ".json")).write_text(json.dumps(doc))
@@ -431,6 +434,11 @@ def test_a_required_check_that_is_not_green(pull, name, conclusion, why):
     assert pull.confirm()[0]["merge"] is False
 
 
+def test_a_check_that_ended_without_a_word_is_not_green(pull):
+    pull.checks[-1] = dict(pull.check(3, "kind-e2e", None), status="completed")
+    assert pull.refused(owned=True) == ["the required check kind-e2e is red (unknown)"]
+
+
 def test_the_newest_run_of_a_check_counts_as_for_github(pull):
     pull.checks.append(pull.check(7, "kind-e2e", "failure"))
     pull.checks.insert(0, pull.check(8, "kind-e2e"))
@@ -449,23 +457,24 @@ def test_other_checks_do_not_matter(pull):
     assert pull.judge()[0]["merge"] is True
 
 
-@pytest.mark.parametrize("change, written, over", [
-    (lambda pull: None, HEAD, True),
-    (lambda pull: pull.checks.pop(), HEAD, False),
-    (lambda pull: pull.checks.append(pull.check(9, "kind-e2e", None)), HEAD, False),
+@pytest.mark.parametrize("change, written, code", [
+    (lambda pull: None, HEAD, 0),
+    (lambda pull: pull.checks.pop(), HEAD, 1),
+    (lambda pull: pull.checks.append(pull.check(9, "kind-e2e", None)), HEAD, 1),
     # a red one is an end too, once the others have ended
-    (lambda pull: pull.checks.append(pull.check(9, "kind-e2e", "failure")), HEAD, True),
+    (lambda pull: pull.checks.append(pull.check(9, "kind-e2e", "failure")), HEAD, 0),
     (lambda pull: pull.checks.__setitem__(slice(2, 4), [pull.check(8, "kind-e2e", "failure")]),
-     HEAD, False),
-    # nothing to wait for: not what this run pushed, or nothing pushed at all
-    (lambda pull: pull.checks.clear(), OTHER, True),
-    (lambda pull: pull.checks.clear(), "", True),
-    (lambda pull: setattr(pull, "pull", None), HEAD, True),
+     HEAD, 1),
+    # this run pushed nothing: nothing to wait for
+    (lambda pull: pull.checks.clear(), "", 0),
+    # GitHub shows something else than what it pushed: true, or not yet up to date
+    (lambda pull: pull.checks.clear(), OTHER, 3),
+    (lambda pull: setattr(pull, "pull", None), HEAD, 3),
 ])
-def test_when_the_wait_is_over(pull, change, written, over):
+def test_when_the_wait_is_over(pull, change, written, code):
     change(pull)
     proc = run("bot-owned", "ended", "--facts", pull.facts(), "--written", written)
-    assert proc.returncode == (0 if over else 1) and proc.stdout and not proc.stderr
+    assert proc.returncode == code and proc.stdout and not proc.stderr
 
 
 @pytest.mark.parametrize("name", ["pull.json", "checks.json"])
@@ -485,8 +494,8 @@ def review(state, author="gpillon", association="OWNER"):
 
 
 @pytest.mark.parametrize("change, how", [
-    ({"labels": ["cluster", "hold"]}, "it has the label `hold`"),
-    ({"labels": ["Hold"]}, "it has the label `hold`"),
+    (["cluster", "hold"], "it has the label `hold`"),
+    (["Hold"], "it has the label `hold`"),
     ({"draft": True}, "it is a draft"),
     ({"draft": None}, "it is a draft"),
     ([review("CHANGES_REQUESTED")], "`gpillon` asked for changes"),
@@ -501,6 +510,8 @@ def review(state, author="gpillon", association="OWNER"):
 def test_a_person_stops_it(pull, change, how):
     if isinstance(change, dict):
         pull.pull.update(change)
+    elif isinstance(change[0], str):
+        pull.labels = change
     else:
         pull.reviews = change
     decision, red, text = pull.judge()
@@ -522,12 +533,13 @@ def test_a_person_stops_it(pull, change, how):
 ])
 def test_what_does_not_stop_it(pull, reviews):
     pull.reviews = reviews
+    pull.labels = ["on hold", "do-not-merge", "hold it"]    # only the exact name counts
     pull.comments = [{"id": 1, "author": "gpillon", "body": "hold on, do not merge"}]
     assert pull.judge()[0]["merge"] is True
 
 
 def test_a_red_check_is_red_also_when_a_person_stopped_it(pull):
-    pull.pull["labels"] = ["hold"]
+    pull.labels = ["hold"]
     pull.checks.pop()
     pull.main_changed = [POLICY]
     decision, red, _ = pull.judge()
@@ -536,13 +548,57 @@ def test_a_red_check_is_red_also_when_a_person_stopped_it(pull):
 
 
 # --- a release on its way ---------------------------------------------------------------------
+# TODAY is 2026-12-22, and NOW 10 o'clock.
 @pytest.mark.parametrize("tags", [["v2.8.1"], ["v2.9.0", "v2.9.0-rc.1"], ["v2.8.10"]])
-def test_no_merge_while_a_release_is_on_its_way(pull, tags):
-    # a candidate that waits for its promotion, or a tag without a release yet
-    pull.tags += tags
+@pytest.mark.parametrize("tagged", ["2026-12-14T10:00:00Z", "2026-12-22T09:59:00Z"])
+def test_no_merge_while_a_release_is_on_its_way(pull, tags, tagged):
+    # a candidate that waits for its promotion, or a tag without a release yet:
+    # nothing is wrong, so it is not red
+    pull.tags.update(dict.fromkeys(tags, tagged))
+    decision, red, text = pull.judge()
+    assert (decision["owned"], decision["merge"], red) == (True, False, [])
+    why = "the release %s is on its way" % tags[0]
+    assert "#300 waits: " + why in text
+    # and nothing starts the track after the promotion
+    for said in (text, decision["text"]):
+        assert why in said and "v2.8.0" in said and "start the cluster track again" in said
+    assert "waits for a release" in decision["text"] and "by hand" not in decision["text"]
+    decision, red, _ = pull.confirm()
+    assert (decision["merge"], red) == (False, []) and why in decision["comment"]["body"]
+
+
+def test_a_release_that_hangs_is_red(pull):
+    # the promotion is every Thursday and wants 24 hours: 8 days are the longest
+    # that a release waits when nothing is wrong
+    pull.tags["v2.8.1"] = "2026-12-14T09:59:59Z"
     [reason] = pull.refused(owned=True)
-    assert "the release %s is on its way" % tags[0] in reason and "v2.8.0" in reason
-    assert pull.confirm()[0]["merge"] is False
+    assert "the release v2.8.1 was tagged more than 8 days ago" in reason
+    assert "start the cluster track again" in reason
+    decision, red, _ = pull.confirm()
+    assert decision["merge"] is False and len(red) == 1
+    # one more that is only on its way changes nothing in that
+    pull.tags["v2.8.2"] = TODAY + "T00:00:00Z"
+    decision, red, text = pull.judge()
+    assert red == ["#300 waits for a human: " + reason] and "v2.8.2 is on its way" in text
+
+
+@pytest.mark.parametrize("change, how", [
+    (lambda pull: setattr(pull, "switch", "report-only"), "merges nothing by itself yet"),
+    (lambda pull: setattr(pull, "labels", ["hold"]), "Somebody stopped this"),
+])
+def test_a_release_that_hangs_is_no_news_when_nothing_would_merge(pull, change, how):
+    pull.tags["v2.8.1"] = "2026-12-01T00:00:00Z"
+    change(pull)
+    decision, red, _ = pull.judge()
+    assert (decision["merge"], red) == (False, [])
+    assert how in decision["text"] and "v2.8.1" in decision["text"]
+
+
+@pytest.mark.parametrize("date", [None, "", "now"])
+def test_a_tag_without_a_date_could_not_be_checked(pull, date):
+    pull.tags["v2.8.1"] = date
+    decision, [reason], _ = pull.judge()
+    assert decision["merge"] is False and "could not check #300: " in reason
 
 
 @pytest.mark.parametrize("graph", [
@@ -551,14 +607,14 @@ def test_no_merge_while_a_release_is_on_its_way(pull, tags):
      "clusterPatches": [{"version": "2.8.1", "imageRelease": "2.8.0", "blocked": True}]},
 ])
 def test_a_release_that_was_given_up_is_not_on_its_way(pull, graph):
-    pull.tags.append("v2.8.1")
+    pull.tags["v2.8.1"] = "2026-12-01T00:00:00Z"
     pull.graph = graph
     assert pull.judge()[0]["merge"] is True
 
 
 @pytest.mark.parametrize("latest, tags", [
-    (None, ["v2.8.0"]), ("v2.8.0", []), ("release", ["release"]), ("v2.8.0", None),
-    ("headlamp-plugin-v0.2.0", ["v2.8.0"])])
+    (None, {"v2.8.0": OLD}), ("v2.8.0", {}), ("release", {"release": OLD}), ("v2.8.0", None),
+    ("headlamp-plugin-v0.2.0", {"v2.8.0": OLD})])
 def test_releases_that_cannot_be_read_are_never_a_yes(pull, latest, tags):
     pull.latest, pull.tags = latest, tags
     decision, [reason], _ = pull.judge()
@@ -569,7 +625,8 @@ def test_releases_that_cannot_be_read_are_never_a_yes(pull, latest, tags):
 # The last one is an error that no reader of a fact knows about (RecursionError).
 @pytest.mark.parametrize("text", [None, "[1]", "{", "[" * 100000], ids=["none", "other", "cut", "deep"])
 @pytest.mark.parametrize("name", ["commits.json", "diff", "main-changed", "rules.json",
-                                  "checks.json", "reviews.json", "tags.json", "latest.json",
+                                  "checks.json", "reviews.json", "labels.json", "tags.json",
+                                  "latest.json",
                                   "upstream.json", "head/manifest.yaml", "base/" + MANIFEST,
                                   "base/" + POLICY, "main/" + POLICY, "main/" + RELEASES])
 def test_a_fact_that_is_not_there_is_never_a_yes(pull, name, text):
@@ -587,7 +644,7 @@ def test_a_fact_that_is_not_there_is_never_a_yes(pull, name, text):
     assert decision["merge"] is False and red
     if text is None:
         # also when nothing merges yet, or a person stopped it: nobody would look
-        pull.switch, pull.pull["labels"] = "report-only", ["hold"]
+        pull.switch, pull.labels = "report-only", ["hold"]
         assert any("could not check #300: " in reason for reason in pull.judge(facts)[1])
 
 
@@ -686,12 +743,22 @@ def test_a_verdict_about_something_else_does_nothing(pull, told, why, merge):
 
 @pytest.mark.parametrize("changes", [
     {"headRepo": "somebody/k4all"}, {"headRef": "main"}, {"author": "gpillon"},
-    {"base": "dev/bootc"}, None])
+    {"base": "dev/bootc"}])
 def test_a_pull_request_that_is_not_the_bots_any_more(pull, changes):
-    pull.pull = changes and dict(pull.pull, **changes)
+    pull.pull.update(changes)
     decision, red, _ = pull.confirm()
     assert (decision["merge"], decision["number"], decision["comment"]) == (False, None, None)
     assert len(red) == 1 and "did nothing, because" in red[0]
+
+
+@pytest.mark.parametrize("merge", [True, False])
+def test_a_person_who_was_faster_is_no_fault(pull, merge):
+    # merged or closed by hand after the verdict
+    pull.pull = None
+    decision, red, text = pull.confirm(merge=merge, text=None if merge else MARKER + "x")
+    assert (decision["merge"], decision["number"], decision["comment"], red) == \
+        (False, None, None, [])
+    assert "#300 is no longer open: somebody merged or closed it" in text
 
 
 @pytest.mark.parametrize("told", [
@@ -812,6 +879,7 @@ def test_the_texts_say_how_to_stop_it_and_what_the_yes_does_not_say(monkeypatch)
     body = cluster_track.body([], [], [], [], RUN_URL)
     for text in (docs, body):
         assert "label `%s`" % bot_owned.HOLD in text and "draft" in text and "review" in text
+        assert "only a label with exactly this name counts" in text
         assert cluster_track.NO_PROOF in text
 
 
@@ -998,8 +1066,12 @@ class Merging(GitHub):
             (tree / name).write_text(text)
         self.commit(tree, "bot/cluster-track")
 
-    def tag(self, name):
-        self.git(self.origin, "tag", name, "main")
+    def tag(self, name, when=None):
+        """An annotated tag on main, as the releases have, made at ``when``."""
+        subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=me@example.org", "tag",
+                        "--force", "-m", "x", name, "main"], cwd=self.origin, check=True,
+                       capture_output=True, env=dict(
+                           self.env, GIT_COMMITTER_DATE="%d +0100" % (when or time.time())))
 
     def track(self, patch=1, **options):
         """One whole run."""
@@ -1099,14 +1171,44 @@ def test_it_waits_for_the_checks_of_the_commit_that_it_pushed(merging):
     assert merging.saved("slept") == 3 and merging.pull()["merged"] is True
 
 
+def test_all_pages_of_what_github_lists_are_read(merging):
+    # GitHub's pages have 30 or 100, and these have two
+    merging.save(page=2)
+    merging.track()
+    assert merging.pull()["merged"] is True
+    merging.git(merging.path / "seed", "pull", "--quiet", merging.origin, "main")
+    merging.run(1)
+    said = [{"user": {"login": name}, "author_association": "OWNER", "state": state}
+            for name, state in (("a", "COMMENTED"), ("b", "APPROVED"), ("c", "CHANGES_REQUESTED"))]
+    labels = [{"name": name} for name in ("cluster", "x", "hold")]
+    for stop in ({"reviews": said}, {"reviews": [], "labels": labels}):
+        merging.pull(**stop)
+        merging.track()
+        assert len(merging.merges()) == 1 and "Somebody stopped" in merging.saved("comments")[0]
+
+
+@pytest.mark.parametrize("old", ["no pull request", "its old head"])
+def test_the_first_answer_after_the_push_can_be_an_old_one(merging, old):
+    track = Run(merging)
+    track.job("pull-request")
+    opened = merging.pulls()
+    main = merging.git(merging.origin, "rev-parse", "main").strip()
+    merging.save(checks={}, pulls=[] if old == "no pull request" else [dict(opened[0], sha=main)],
+                 later=[{"pulls": opened, "checks": dict.fromkeys(CHECKS, "")},
+                        {"checks": dict.fromkeys(CHECKS, "success")}])
+    for name in ("bot-owned", "merge", "report"):
+        track.job(name)
+    assert merging.pull().get("merged") is True and merging.issue() is None
+
+
 def test_the_wait_ends_when_somebody_pushes(merging):
     merging.save(checks={})
     track = Run(merging)
     track.job("pull-request")
     merging.push_to_the_branch()
     track.job("bot-owned")
-    assert "slept" not in merging.saved("pulls")[0] and track.decision()["merge"] is False
-    assert json.loads(merging.state.read_text()).get("slept") is None
+    # once it said so twice, a minute apart
+    assert merging.saved("slept") == 1 and track.decision()["merge"] is False
 
 
 def test_a_merge_that_github_refuses_reaches_the_issue(merging):
@@ -1122,6 +1224,25 @@ def test_a_merge_that_github_refuses_reaches_the_issue(merging):
     assert merging.pull()["merged"] is True and merging.issue() is None
     [said] = merging.saved("comments")
     assert "merged this by itself" in said
+
+
+def test_an_answer_that_got_lost_is_no_refusal(merging):
+    # GitHub merged it, and then its answer did not come
+    merging.save(lost="non-200 OK status code: 502 Bad Gateway")
+    track = merging.track()
+    assert results(track) == ["success"] * 4 and "Merged #300" in track.jobs["merge"]["log"]
+    assert merging.pull()["merged"] is True
+    assert merging.issue() is None and merging.saved("comments") == []
+
+
+def test_a_person_who_merges_it_first(merging):
+    track = Run(merging)
+    track.job("pull-request")
+    track.job("bot-owned")
+    merging.pull(state="closed", merged=True)
+    for name in ("merge", "report"):
+        assert track.job(name) == "success"
+    assert merging.merges() == [] and merging.issue() is None
 
 
 def test_what_could_not_be_checked_reaches_the_issue(merging):
@@ -1260,6 +1381,38 @@ def test_a_persons_commit_on_the_branch(merging):
     assert len(merging.saved("comments")) == 1
 
 
+def test_only_the_commit_that_this_run_pushed(merging):
+    # another one, though it is the bot's too, signed, green and with the same lines
+    track = Run(merging)
+    track.job("pull-request")
+    pushed = merging.git(merging.origin, "rev-parse", "bot/cluster-track")
+    merging.env["GIT_COMMITTER_DATE"] = "2026-12-01T00:00:00Z"
+    merging.run(1)
+    del merging.env["GIT_COMMITTER_DATE"]
+    assert merging.git(merging.origin, "rev-parse", "bot/cluster-track") != pushed
+    assert merging.git(merging.origin, "diff", pushed.strip(), "bot/cluster-track") == ""
+    track.job("bot-owned")
+    assert track.decision()["merge"] is False and track.decision()["owned"] is False
+    assert "not one that this run of the cluster track made" in track.jobs["bot-owned"]["log"]
+
+
+def test_a_pull_request_to_another_branch_is_not_it(merging):
+    merging.run(1)
+    mine = merging.pull()
+    merging.save(pulls=[dict(mine, number=400, base="dev/bootc"), mine])
+    track = merging.track()
+    assert track.decision()["number"] == 300 and merging.pull()["merged"] is True
+
+
+def test_the_label_is_the_last_thing_that_it_reads(merging):
+    # the time between this and the merge is the time in which `hold` comes too late
+    merging.track()
+    calls = merging.saved("calls")
+    merge = [call[:2] for call in calls].index(["pr", "merge"])
+    assert [call[1].rpartition("/")[2].partition("?")[0] for call in calls[merge - 2:merge]] == \
+        ["reviews", "labels"]
+
+
 def test_a_push_between_the_verdict_and_the_merge(merging):
     track = Run(merging)
     track.job("pull-request")
@@ -1302,12 +1455,19 @@ def test_main_moves_while_the_checks_run(merging, path, merges):
 
 
 def test_a_release_on_its_way_holds_the_merge(merging):
-    merging.tag("v99.0.0")
+    merging.tag("v99.0.0", time.time() - 7 * 86400)
+    assert results(merging.track()) == ["success"] * 4
+    assert merging.merges() == [] and merging.issue() is None
+    assert "the release v99.0.0 is on its way" in merging.saved("comments")[0]
+    # tagged again, and it hangs: what counts is the date of the tag, not of its commit
+    merging.tag("v99.0.0", time.time() - 9 * 86400)
     merging.track()
-    assert "the release v99.0.0 is on its way" in merging.issue() and merging.merges() == []
+    assert "the release v99.0.0 was tagged more than 8 days ago" in merging.issue()
+    assert merging.merges() == []
     merging.save(latest="v99.0.0")      # promoted
     merging.track()
     assert merging.pull()["merged"] is True and merging.issue() is None
+    assert "merged this by itself" in merging.saved("comments")[0]
 
 
 def test_commits_that_github_did_not_sign(merging):

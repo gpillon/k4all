@@ -76,7 +76,7 @@ def decide(bump, pulls):
     if bump["title"]:
         decision.update(action="update", stopAutoMerge=pull["autoMerge"])
     elif not bump["red"]:
-        stopped = stops(pull, pull["reviews"])
+        stopped = stops(pull["draft"], pull["labels"], pull["reviews"])
         if stopped:
             return decision, [], ["Nothing is left to move, but somebody stopped #%d (%s): it "
                                   "stays open until a person closes it"

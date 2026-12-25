@@ -182,7 +182,8 @@ green, and nobody stopped it.
 That says who wrote the lines, not that the new versions are good. Nobody has
 read upstream's change: what stands between a bad upstream release and `main` is
 its age of 7 days and the required checks. The age is the youngest of upstream's
-release, the chart, and the images that are pinned by digest. The dates of a
+release, the chart, and the images that are pinned by digest; one of them
+without a date is an error, and nothing of that component moves. The dates of a
 Helm index and of ghcr.io are what the publisher wrote. For a component that is a
 manifest or a program from GitHub only the release has a date: files that were
 replaced under it, and the images that a manifest names, have none that we read.
@@ -208,12 +209,17 @@ It looks at all but upstream's versions once more right before the merge, and
 GitHub merges only the commit that was judged. GitHub's auto-merge is not used,
 so there is no yes that stays behind. In every other case the pull request waits
 for a human and one comment on it says why. The run is then red, with its issue,
-unless a person stopped the merge. A new attempt of an old run never merges:
-start the cluster track itself again.
+unless a person stopped the merge or merged it first. A new attempt of an old run
+never merges: start the cluster track itself again.
+
+A release on its way always holds the merge, and that is red only when its tag is
+older than 8 days: a promotion takes no longer when nothing is wrong. Nothing
+starts the cluster track after the promotion. Start it by hand, or the pull
+request waits for the next run, up to two weeks.
 
 To stop a merge, do one of these on the pull request:
 
-- add the label `hold`;
+- add the label `hold` (only a label with exactly this name counts);
 - make it a draft;
 - ask for changes in a review, as somebody who can write to this repository.
 

@@ -34,6 +34,11 @@ planner() {
     tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 }
 field() { jq -j "$1" "$WORK/decision.json"; }
+# Its answer can get lost after GitHub merged it.
+merged() {
+  [ "$(gh api "repos/{owner}/{repo}/pulls/${NUMBER}" --jq 'select(.merged) | .head.sha')" = \
+    "$(field .head)" ]
+}
 
 mkdir "$WORK/facts"
 # what could not be fetched is a reason of the planner
@@ -47,7 +52,7 @@ if [ "$(field .merge)" = true ]; then
   field .message > "$WORK/message"
   if GH_TOKEN="${BOT_TOKEN:?}" gh pr merge "$NUMBER" --merge \
       --match-head-commit "$(field .head)" --subject "$(field .subject)" \
-      --body-file "$WORK/message" > "$WORK/answer" 2>&1; then
+      --body-file "$WORK/message" > "$WORK/answer" 2>&1 || merged; then
     echo "Merged #${NUMBER}." | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
   else
     cat "$WORK/answer"

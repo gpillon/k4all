@@ -610,7 +610,7 @@ def test_an_unreadable_list_of_pull_requests_is_no_decision(tmp_path, text):
 # --- bot-pull-request.sh -----------------------------------------------------------
 GH = r"""#!/usr/bin/env python3
 # A GitHub with the pull requests of $STATE: enough of `gh` for the scripts.
-import json, os, subprocess, sys, tempfile
+import json, os, subprocess, sys, tempfile, urllib.parse
 path = os.environ["STATE"]
 state = json.load(open(path))
 args = sys.argv[1:]
@@ -660,9 +660,9 @@ if args[:2] == ["pr", "merge"]:
                  open(args[9]).read(), **who).strip()
     git("update-ref", "refs/heads/main", merged)
     git("update-ref", "-d", "refs/heads/" + p["ref"])
-    p.update(state="closed", merged=True)
+    p.update(state="closed", merged=True, sha=head)
     save()
-    sys.exit()
+    sys.exit(state.get("lost"))      # merged, and the answer got lost
 if args[0] == "issue":
     state["calls"].append(args[:3])
     [mine] = state["issues"] or [None]
@@ -679,13 +679,14 @@ if args[0] == "issue":
     save()
     sys.exit()
 assert args.pop(0) == "api"
-method, fields, jq, url = "GET", {}, None, None
+method, fields, jq, url, every_page = "GET", {}, None, None, False
 while args:
     arg = args.pop(0)
     if arg == "-X": method = args.pop(0)
     elif arg == "-f":
         key, _, value = args.pop(0).partition("="); fields[key] = value
     elif arg == "--jq": jq = args.pop(0)
+    elif arg == "--paginate": every_page = True
     elif arg == "--input":
         args.pop(0); fields = json.load(sys.stdin)
     elif not arg.startswith("--"): url = arg
@@ -703,12 +704,16 @@ def shown(p):
     repo = {"full_name": "gpillon/k4all"}
     return dict({"user": {"login": BOT}, "draft": False, "auto_merge": None, "labels": []}, **dict(
         p, base={"ref": p.get("base", "main"), "repo": repo},
-        head={"sha": git("rev-parse", "refs/heads/" + p["ref"]).strip(), "ref": p["ref"],
+        head={"sha": p.get("sha") or git("rev-parse", "refs/heads/" + p["ref"]).strip(), "ref": p["ref"],
               "repo": repo}))
-parts = url.partition("?")[0].split("/")[3:]
+parts, asked = url.partition("?")[0].split("/")[3:], urllib.parse.parse_qs(url.partition("?")[2])
 out = {}
 if method == "GET" and parts == ["pulls"]:
-    out = [shown(p) for p in state["pulls"] if p["state"] == "open" and url.endswith(":" + p["ref"])]
+    out = [shown(p) for p in state["pulls"] if p["state"] == "open"
+           and asked["head"] == ["gpillon:" + p["ref"]]
+           and p.get("base", "main") in asked.get("base", [p.get("base", "main")])]
+elif method == "GET" and parts[0] == "pulls" and not parts[2:]:
+    out = shown(number_of(parts[1]))
 elif method == "GET" and parts[0] == "pulls" and parts[2:] == ["commits"]:
     ref = state["pulls"][-1]["ref"]
     out = [commit(sha) for sha in git("log", "--format=%H", "main.." + ref).split()]
@@ -725,6 +730,8 @@ elif method == "GET" and parts[0] == "compare":
 elif method == "GET" and parts[:2] == ["rules", "branches"]:
     out = [{"type": "required_status_checks", "parameters": {"required_status_checks": [
         {"context": each} for each in state["required"]]}}]
+elif method == "GET" and parts[0] == "issues" and parts[2:] == ["labels"]:
+    out = number_of(parts[1]).get("labels", [])
 elif method == "GET" and parts[2:] == ["comments"]:
     out = [{"id": i, "user": {"login": BOT}, "body": body} for i, body in enumerate(state["comments"])]
 elif method == "POST" and parts == ["git", "trees"]:
@@ -759,12 +766,20 @@ elif method == "PATCH":
 else:
     sys.exit("gh: no answer for %s %s" % (method, url))
 save()
+# state["page"]: how much a page has; the next ones only come with --paginate
+key = "check_runs" if "check_runs" in out else None
+rows, page = out[key] if key else out, state.get("page", 100)
+if method == "GET" and isinstance(rows, list):
+    pages = [rows[i:i + page] for i in range(0, len(rows), page)] or [[]]
+    pages = [{key: each} if key else each for each in pages[:None if every_page else 1]]
+else:
+    pages = [out]
 if "--silent" not in sys.argv:
     if jq is None:
-        print(json.dumps(out))
+        print("".join(map(json.dumps, pages)))
     else:
-        done = subprocess.run(["jq", "-r", jq], input=json.dumps(out), text=True, check=True,
-                              capture_output=True)
+        done = subprocess.run(["jq", "-r", jq], input="".join(map(json.dumps, pages)), text=True,
+                              check=True, capture_output=True)
         print(done.stdout, end="")
 """
 

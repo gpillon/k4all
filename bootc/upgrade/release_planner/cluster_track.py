@@ -170,8 +170,9 @@ def body(groups, left, held, unchecked, run_url):
     if unchecked:
         parts.append("Could not be checked, so not here either: %s. The run says why."
                      % ", ".join(unchecked))
-    parts.append("**To stop the bot from merging this**, add the label `hold`, make it a draft, or "
-                 "ask for changes in a review. That lasts until you take it back, also when the "
+    parts.append("**To stop the bot from merging this**, add the label `hold` (only a label with "
+                 "exactly this name counts), make it a draft, or ask for changes in a review. That "
+                 "lasts until you take it back, also when the "
                  "next run updates this. A comment does not stop it, and closing it does not last: "
                  "the next run opens a new one.")
     parts.append("The bot merges only what it wrote itself ([bot-owned](%s)). %s" % (DOCS, NO_PROOF))

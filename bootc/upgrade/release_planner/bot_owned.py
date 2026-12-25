@@ -11,7 +11,7 @@ does not know is a reason: only what the bot writes is described here.
 import itertools
 import re
 
-from release_planner import classifier, fragments, one_line
+from release_planner import classifier, fragments, in_flight, one_line
 from release_planner.cluster_patches import RELEASES
 from release_planner.cluster_track import DOCS, cell, moves
 from release_planner.manifest_edit import apply, read_move
@@ -212,14 +212,14 @@ def wrong_checks(runs):
 
 
 # --- what a person says --------------------------------------------------------------
-def stops(pull, reviews):
+def stops(draft, labels, reviews):
     """How a person stopped the merge: with the label, a draft, or a review that
     asks for changes, of somebody who can write here. It counts until a person
     takes it back. reviews: oldest first."""
     found = []
-    if any(label.lower() == HOLD for label in pull["labels"]):
+    if any(label.lower() == HOLD for label in labels):
         found.append("it has the label `%s`" % HOLD)
-    if pull["draft"] is not False:
+    if draft is not False:
         found.append("it is a draft")
     last = {}       # a comment takes nothing back
     for review in reviews:
@@ -229,12 +229,24 @@ def stops(pull, reviews):
                     for author, state in last.items() if state == "CHANGES_REQUESTED"]
 
 
+# --- a release on its way ------------------------------------------------------------
+def held(release, latest):
+    """Why nothing merges while ``release`` (in_flight.Release) waits to become
+    the Latest one. The same text in each run, so the track's issue says it
+    once."""
+    if release.hangs:
+        return ("the release %s was tagged more than %d days ago, and Latest is still %s: promote "
+                "it or block it in `%s`, then start the cluster track again"
+                % (release.tag, in_flight.NORMAL.days, latest, RELEASES))
+    return ("the release %s is on its way, and Latest is still %s. After its promotion start the "
+            "cluster track again, or this waits for the next run, up to two weeks"
+            % (release.tag, latest))
+
+
 # --- what the job with the bot's key was told --------------------------------------------
 def wrong_told(told, pull):
     """Why the verdict ``told`` is not about ``pull``, the open pull request that
     GitHub shows now, or about a pull request of the bot."""
-    if pull is None:
-        return ["the bot has no open pull request"]
     wrong = []
     if told["number"] != pull["number"]:
         wrong.append("the bot's open pull request is #%d" % pull["number"])
@@ -247,8 +259,8 @@ def wrong_told(told, pull):
 # --- the texts -------------------------------------------------------------------------
 MARKER = "<!-- k4all: bot-owned -->\n"
 ABOUT = "\n\n[When the release bot merges by itself](%s)\n" % DOCS
-MERGED = (MARKER + "This no longer waits for a human: the release bot wrote every changed line, the "
-          "required checks were green, and it merged this by itself." + ABOUT)
+MERGED = (MARKER + "This no longer waits: the release bot wrote every changed line, the required "
+          "checks were green, and it merged this by itself." + ABOUT)
 REPORT_ONLY = ("This waits for a human: the release bot merges nothing by itself yet "
                "(`autoMerge: report-only` in `%s`). " % POLICY)
 
@@ -263,21 +275,26 @@ def listed(reasons):
     return "\n".join("- " + one_line(reason) for reason in short(reasons))
 
 
-def waits(reasons, stopped, merges):
-    """The comment that says why the pull request waits for a human. stopped: how
-    a person stopped it. merges: whether the bot merges anything by itself."""
+def waits(reasons, on_the_way, stopped, merges):
+    """The comment that says why the pull request waits. on_the_way: the
+    releases that it waits for, when nothing is wrong. stopped: how a person
+    stopped it. merges: whether the bot merges anything by itself."""
+    only_a_release, reasons = not reasons, reasons + on_the_way
     if stopped:
         text = ("Somebody stopped this:\n\n%s\n\nThe release bot leaves it open, keeps it up to "
                 "date, and does not merge it until a person takes that back." % listed(stopped))
         if reasons:
             text += "\n\nThis would keep it open too:\n\n" + listed(reasons)
+    elif merges and only_a_release:
+        text = ("This waits for a release and not for a human. Nothing is wrong:\n\n"
+                + listed(reasons))
     elif merges:
         text = ("This waits for a human. The release bot did not merge it:\n\n%s\n\nMerge it by "
                 "hand, or start the cluster track again: it makes a new commit and looks again. "
                 "Close it when somebody else's work is in it: the next run then opens a new one."
                 % listed(reasons))
     elif reasons:
-        text = REPORT_ONLY + "This it would not merge in any case:\n\n" + listed(reasons)
+        text = REPORT_ONLY + "Otherwise it would not merge it now either:\n\n" + listed(reasons)
     else:
         text = (REPORT_ONLY + "It wrote every changed line and the required checks are green, so "
                 "it would have merged this.")
