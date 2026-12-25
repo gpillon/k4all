@@ -122,6 +122,7 @@ def test_every_plain_download_of_the_tests_is_tried_again():
 def test_one_broken_connection_does_not_lose_the_iso(tmp_path, token):
     # run 51371435829: the hop from v2.7.2 ended 25 seconds after it began
     env = fakes(tmp_path, sleep="", zstd='while [ "$1" != -o ]; do shift; done; cat > "$2"', gh="""
+case "$*" in *--clobber*) ;; *) [ $n = 1 ] || { echo 'already exists' >&2; exit 1; } ;; esac
 while [ "$1" != --dir ]; do shift; done
 [ $n -gt 1 ] || { echo half > "$2/k4all-bootstrap-v2.8.0-x86_64.iso.zst.part-aa"
                   echo 'read: connection reset by peer' >&2; exit 1; }
