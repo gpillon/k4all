@@ -794,7 +794,8 @@ def world(lab, monkeypatch):  # noqa: F811
 
 
 def ceph_hop(world, **env):
-    env = dict({"LAB_WORKLOADS": "ceph-vm", "SETUP_TIMEOUT": "20", "GUEST_TIMEOUT": "2",
+    # GUEST_TIMEOUT: time for the sampler, which has a pace of its own, to look at Ceph
+    env = dict({"LAB_WORKLOADS": "ceph-vm", "SETUP_TIMEOUT": "20", "GUEST_TIMEOUT": "20",
                 "READINESS_TIMEOUT": "20",
                 "CEPH_TIMEOUT": "2", "FAULT_SETTLE": "0"}, **env)
     return hop(world, "lab-3node", **env)
@@ -1009,7 +1010,7 @@ def test_a_hop_starts_from_golden_disks_and_installs_nothing(world):
     proc = ceph_hop(world)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     got = result(world)
-    assert got["golden"] == {"used": True, "set": SET, "reason": "",
+    assert got["golden"] == {"used": True, "set": SET, "reason": "", "warn": False,
                              "built": time.strftime("%Y-%m-%d", time.gmtime())}
     assert isinstance(got["boot_seconds"], int)
     # the hop's one boot is counted from the cold start, not from the install
@@ -1029,6 +1030,14 @@ def test_a_hop_starts_from_golden_disks_and_installs_nothing(world):
     assert alive(world) == []
 
 
+def warned(got, proc):
+    """One line of the log says why the job installs, a WARN when a set should have worked."""
+    [line] = [line for line in proc.stdout.splitlines() if "a fresh install: " in line]
+    assert got["golden"]["reason"] in line
+    assert (" WARN " in line) is got["golden"]["warn"], line
+    return got["golden"]["warn"]
+
+
 def test_golden_disks_that_do_not_start_are_no_failure_of_the_release(world):
     golden_set(world)
     (world / "golden-broken").touch()
@@ -1037,6 +1046,7 @@ def test_golden_disks_that_do_not_start_are_no_failure_of_the_release(world):
     got = result(world)
     assert got["golden"]["used"] is False and "did not start" in got["golden"]["reason"]
     assert got["install_seconds"] is not None and got["boot_seconds"] is None and got["failures"] == []
+    assert warned(got, proc)
 
 
 def test_golden_disks_that_cannot_be_copied_are_not_reported_as_used(world):
@@ -1048,7 +1058,7 @@ def test_golden_disks_that_cannot_be_copied_are_not_reported_as_used(world):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     got = result(world)
     assert got["golden"]["used"] is False and "no copy" in got["golden"]["reason"]
-    assert len(calls(world, "install")) == 3
+    assert len(calls(world, "install")) == 3 and warned(got, proc)
 
 
 def test_the_second_disk_does_not_move_the_network_card(world):
@@ -1073,11 +1083,17 @@ def test_golden_disks_whose_api_only_remembers_are_not_used(world):
     assert "has not reported since the start" in got["golden"]["reason"]
 
 
-@pytest.mark.parametrize("found,why", [
-    ("golden-not-ready", "not ready, or being deleted"), ("golden-no-copy", "could not give this VM a copy"),
-    ("golden-stuck", "what it had begun to make went away late"),
-    ("mount", "cannot be mounted"), ("read", "cannot be read"), (None, "there are no golden disks of")])
-def test_a_job_without_the_golden_disks_of_its_lab_installs_and_says_why(world, monkeypatch, found, why):
+@pytest.mark.parametrize("found,why,warn", [
+    ("golden-not-ready", "not ready, or being deleted", True),
+    ("golden-no-copy", "could not give this VM a copy", True),
+    ("golden-stuck", "what it had begun to make went away late", True),
+    ("mount", "cannot be mounted", True), ("read", "cannot be read", True),
+    ("half", "are half-written", True), ("stale", "are stale: other isos", True), ("damaged", "are damaged", True),
+    ("old", "are too old: 200 days", True), ("no-key", "cannot tell which ISOs the release has", True),
+    # nothing is broken: the lab has no such set
+    ("no-set-no-key", "cannot tell which ISOs the release has", False),
+    ("other-set", "there are no golden disks of", False), (None, "there are no golden disks of", False)])
+def test_a_job_without_the_golden_disks_of_its_lab_installs_and_says_why(world, monkeypatch, found, why, warn):
     # the launcher's word is the serial of a disk (runner/kubevirt/launcher.sh)
     monkeypatch.setenv("LAB_GOLDEN_NOTES", str(world / "virtio-golden-"))
     if found == "mount":
@@ -1089,6 +1105,23 @@ def test_a_job_without_the_golden_disks_of_its_lab_installs_and_says_why(world, 
     elif found == "read":
         directory, _ = golden_set(world)
         (directory / "golden.json").write_text('{"files": {"x": 1}}')     # no key: not ours
+    elif found == "other-set":
+        golden_set(world, "v2.7.6/lab-3node/none")
+    elif found in ("half", "stale", "damaged", "old", "no-key", "no-set-no-key"):
+        directory, _ = golden_set(world)
+        seal = json.loads((directory / "golden.json").read_text())
+        if found == "half":
+            (directory / "golden.json").unlink()
+        elif found == "old":
+            (directory / "golden.json").write_text(json.dumps(dict(seal, builtAt=time.time() - 200.5 * 86400)))
+        elif found == "stale":
+            (world / "assets").write_text(ASSETS.replace("a" * 64, "e" * 64))
+        elif found == "damaged":
+            (directory / "worker1.data.qcow2").unlink()
+        else:
+            (world / "assets").write_text("")
+        if found == "no-set-no-key":
+            shutil.rmtree(directory)
     elif found:
         (world / ("virtio-" + found)).touch()
     proc = ceph_hop(world)
@@ -1096,7 +1129,7 @@ def test_a_job_without_the_golden_disks_of_its_lab_installs_and_says_why(world, 
     got = result(world)
     assert got["golden"]["used"] is False and why in got["golden"]["reason"]
     assert got["golden"]["set"] == SET and len(calls(world, "install")) == 3
-    assert len([line for line in proc.stdout.splitlines() if "a fresh install: " in line and why in line]) == 1
+    assert warned(got, proc) is warn
 
 
 @pytest.mark.parametrize("env", [{"LAB_FRESH": "true"}, {"LAB_FAULT": "no-join"}])

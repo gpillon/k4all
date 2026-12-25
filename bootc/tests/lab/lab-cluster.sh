@@ -141,7 +141,7 @@ wait_booted() {
 }
 
 from_golden() { # VERSION SIZE: exit 1 when it takes an install
-    local name start=$SECONDS TRYING="golden disks:"
+    local name why start=$SECONDS TRYING="golden disks:"
     "$HERE/lab-golden.sh" use "$1/$2/$WORKLOADS" || return 1
     for name in $(nodes); do start_node "$name" golden "$HERE/lab-node.sh"; done
     if wait_installed && wait_booted; then
@@ -152,9 +152,9 @@ from_golden() { # VERSION SIZE: exit 1 when it takes an install
         return 0
     fi
     # Bad disks say nothing about a release.
-    say "the golden disks do not start: a fresh install"
-    jq --arg why "they did not start: $(paste -sd ';' "$CLUSTER_DIR/failures")" \
-        '.used = false | .reason = $why' "$CLUSTER_DIR/golden.json" >"$CLUSTER_DIR/golden.json.new"
+    why="they did not start: $(paste -sd ';' "$CLUSTER_DIR/failures")"
+    say "WARN a fresh install: the golden disks: $why"
+    jq --arg why "$why" '.used = false | .warn = true | .reason = $why' "$CLUSTER_DIR/golden.json" >"$CLUSTER_DIR/golden.json.new"
     mv "$CLUSTER_DIR/golden.json.new" "$CLUSTER_DIR/golden.json"
     down
     : >"$CLUSTER_DIR/failures"

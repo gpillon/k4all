@@ -723,7 +723,10 @@ mkdir -p "$1"; cp "$C/facts-$SSH_HOST"/* "$1/"
 """
 CURL = r"""#!/bin/bash
 case "${@: -1}" in https://*) ;; *) exec /usr/bin/curl "$@" ;; esac
-while [ "$1" != -o ]; do shift; done
+# Only the manifest is fetched into a file. Anything else is no call of this world.
+url=${@: -1}
+while [ $# -gt 0 ] && [ "$1" != -o ]; do shift; done
+[ $# -gt 1 ] || { echo "the stand-in for curl does not know $url" >&2; exit 22; }
 cp "$C/manifest" "$2"
 """
 
@@ -762,6 +765,12 @@ def sync(world, start="", **env):
 
 def runs(world):
     return [c for c in cluster.calls(world, "ssh") if "k4all-upgrade run" in c]
+
+
+def test_an_unknown_call_of_curl_ends_at_once(world):
+    proc = subprocess.run([world / "bin" / "curl", "-fsSL", "https://api.github.com/x"], capture_output=True,
+                          text=True, check=False, timeout=30, env=dict(os.environ, C=str(world)))
+    assert proc.returncode == 22 and "does not know https://api.github.com/x" in proc.stderr
 
 
 def test_a_cluster_is_synced_on_its_image_release(world):
@@ -916,7 +925,7 @@ def graph_step(tmp_path, version=PATCH, start="", doc=None, fault="none", asked=
     for path in ("bootc", ".github"):
         (tmp_path / path).symlink_to(os.path.join(REPO, path))
     write(tmp_path / "web", {"graph": doc or graph(), "manifest": MANIFEST.decode()})
-    workflow.script(tmp_path / "curl", 'url="${@: -1}"\nwhile [ "$1" != -o ]; do shift; done\n'
+    workflow.script(tmp_path / "curl", 'url="${@: -1}"\nwhile [ $# -gt 1 ] && [ "$1" != -o ]; do shift; done\n'
                     'case "$url" in %s) cp web/graph "$2" ;; %s) cp web/manifest "$2" ;; *) exit 22 ;; esac\n'
                     % (RAW, MANIFEST_URL))
     proc = subprocess.run(
@@ -981,11 +990,14 @@ def test_the_report_says_what_was_synced(tmp_path):
 
 def test_the_report_of_a_sync_has_the_hop_before_it(tmp_path):
     hop = {"start": START, "path": [IMAGE], "hop_seconds": 1500, "checks": [
-        {"node": "cluster", "name": "drain-blocked", "result": "PASS", "text": "12 s"}]}
+        {"node": "cluster", "name": "drain-blocked", "result": "PASS", "text": "12 s"},
+        {"node": "cluster", "name": "ceph-rollout", "result": "WARN", "text": "osd-0 has Rook v1"},
+        {"node": "cluster", "name": "ceph", "result": "PASS", "text": "HEALTH_OK"}]}
     proc = report(tmp_path, hop=hop)
     assert proc.returncode == 0, proc.stderr
     assert "First %s -> %s through the ClusterUpgrade in 25 minutes" % (START, IMAGE) in proc.stdout
     assert proc.stdout.count("- Drain blocked: 12 s\n") == 1
+    assert "- In that hop, ceph-rollout: WARN osd-0 has Rook v1\n" in proc.stdout and "HEALTH_OK" not in proc.stdout
     assert "First" not in report(tmp_path, hop=None).stdout
 
 

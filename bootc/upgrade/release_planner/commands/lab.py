@@ -110,8 +110,8 @@ def workloads(result):
     lines = ["%s: %s %s" % (check["name"], check["result"], check["text"])
              for check in result.get("checks") or []
              if check.get("node") == "cluster"
-             and check.get("name") in ("memory", "ceph", "ceph-hop", "ceph-rollout", "ceph-sync", "kubevirt",
-                                      "guest")]
+             and check.get("name") in ("memory", "ceph", "ceph-hop", "ceph-rollout", "ceph-settled", "ceph-sync",
+                                      "kubevirt", "guest")]
     return lines
 
 
@@ -174,7 +174,11 @@ def decide(jobs, name, result, asked):
             lines += ["Not a clean install: %s" % line
                       for line in result.get("install_stalls") or []]
         if (result.get("golden") or {}).get("reason"):
-            lines.append("No golden disks: %s" % result["golden"]["reason"])
+            # Each job pays for a set that is no good with an install, and is green.
+            # Without its word (an older result) better one warning too many.
+            lines.append("%s: %s" % (
+                "WARN, the golden disks should have worked and did not"
+                if result["golden"].get("warn", True) else "No golden disks", result["golden"]["reason"]))
         if "hop_seconds" in result:
             lines.append(hop_time(result))
             lines += drains_blocked(result)
@@ -186,6 +190,9 @@ def decide(jobs, name, result, asked):
             # A sync that began on an older release: the hop before it.
             lines.append("First " + hop_time(result["hop"]))
             lines += drains_blocked(result["hop"])
+            # What failed is in the failures. From golden disks that hop had Ceph.
+            lines += ["In that hop, %s" % line for line in workloads(result["hop"])
+                      if line.split()[1] == "WARN"]
         lines += workloads(result)
         if result.get("fault") not in (None, "none"):
             lines.append("Broken on purpose: fault %s. It must turn red: %s"

@@ -7,7 +7,7 @@
 #                             LAB_GOLDEN_OLD, installs and saves the others
 #
 # Golden disks: the disks of a whole cluster that was installed, joined, settled
-# and shut down cleanly. A hop starts from them in place of an install.
+# and shut down cleanly. A hop or a sync starts from them in place of an install.
 # SET is RELEASE/SIZE/WORKLOADS, as v2.7.7/lab-3node/ceph-vm; lab-golden.py has
 # the rules. Each node keeps its name, its certificates and its address, which
 # the private bridge gives it again: a set is one cluster, never two at once.
@@ -16,7 +16,9 @@
 # with the file system label k4all-golden (runner/kubevirt/build-golden.sh). No
 # job writes it: what one job leaves must not decide the result of another.
 #
-# use leaves CLUSTER_DIR/golden.json, what it found, for lab-result.py. make
+# use leaves CLUSTER_DIR/golden.json, what it found, for lab-result.py. When it
+# used none, its "warn" says whether one should have worked: then the line in the
+# job's log is a WARN, because each job pays for it with an install. make
 # deletes nothing: LAB_GOLDEN is new each time, and what it left out is not there.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -30,6 +32,17 @@ REPO="${GITHUB_REPOSITORY:-gpillon/k4all}"
 say() { echo "$(date -u +%T) $*"; }
 rules() { "$HERE/lab-golden.py" "$@"; }
 
+copies() { # DIR: the nodes' disks, as copies on write of the set in DIR
+    local name disk
+    while read -r name; do
+        mkdir -p "$CLUSTER_DIR/$name" || return 1
+        for disk in "$1/$name".*.qcow2; do
+            qemu-img create -q -f qcow2 -F qcow2 -b "$disk" \
+                "$CLUSTER_DIR/$name/$(basename "${disk#"$1/$name."}")" || return 1
+        done
+    done <"$CLUSTER_DIR/nodes"
+}
+
 key() { # SET
     local path="repos/$REPO/releases/tags/${1%%/*}" list='.assets[] | "\(.name) \(.digest)"'
     # gh does not work without a token, and the owner of a lab may have none.
@@ -38,39 +51,33 @@ key() { # SET
 }
 
 use() { # SET
-    local dir disk name why="" keyfile="$CLUSTER_DIR/golden-key.json" found="$CLUSTER_DIR/golden.json"
+    local why="" warn=true keyfile="$CLUSTER_DIR/golden-key.json" found="$CLUSTER_DIR/golden.json"
     if [ -d "$LAB_GOLDEN" ]; then :
     elif [ -e "$DEVICE" ]; then
-        sudo mkdir -p "$LAB_GOLDEN"
-        sudo mount -o ro "$DEVICE" "$LAB_GOLDEN" || why="the disk with the golden disks cannot be mounted"
+        { sudo mkdir -p "$LAB_GOLDEN" && sudo mount -o ro "$DEVICE" "$LAB_GOLDEN"; } \
+            || why="the disk with the golden disks cannot be mounted"
     elif [ -e "$NOTES"not-ready ]; then why="the golden disks of the lab are not ready, or being deleted"
     elif [ -e "$NOTES"no-copy ]; then why="the lab could not give this VM a copy of its golden disks"
     elif [ -e "$NOTES"stuck ]; then
         why="the lab could not give this VM a copy of its golden disks, and what it had begun to make went away late"
     fi
     if [ -n "$why" ]; then :
-    elif ! key "$1" >"$keyfile"; then why="cannot tell which ISOs the release has"
+    elif ! key "$1" >"$keyfile"; then
+        why="cannot tell which ISOs the release has"
+        [ -d "$LAB_GOLDEN/$1" ] || warn=false       # there is no set to check
     elif ! rules find "$LAB_GOLDEN" "$1" "$keyfile" >"$found" && [ ! -s "$found" ]; then
         why="the golden disks of $1 cannot be read"
     fi
-    [ -z "$why" ] || jq -n --arg set "$1" --arg why "$why" \
-        '{used: false, set: $set, built: null, reason: $why}' >"$found"
+    [ -z "$why" ] || jq -n --arg set "$1" --arg why "$why" --argjson warn "$warn" \
+        '{used: false, set: $set, built: null, reason: $why, warn: $warn}' >"$found"
+    if [ "$(jq .used "$found")" = true ] && ! copies "$(jq -r .dir "$found")"; then
+        jq -c '.used = false | .warn = true | .reason = "no copy of them could be made"' "$found" >"$found.new"
+        mv "$found.new" "$found"
+    fi
     if [ "$(jq .used "$found")" != true ]; then
-        say "a fresh install: $(jq -r .reason "$found")"
+        say "$(jq -r '(if .warn then "WARN " else "" end) + "a fresh install: " + .reason' "$found")"
         return 1
     fi
-    dir=$(jq -r .dir "$found")
-    while read -r name; do
-        mkdir -p "$CLUSTER_DIR/$name"
-        for disk in "$dir/$name".*.qcow2; do
-            qemu-img create -q -f qcow2 -F qcow2 -b "$disk" \
-                "$CLUSTER_DIR/$name/$(basename "${disk#"$dir/$name."}")" || {
-                jq -c '.used = false | .reason = "no copy of them could be made"' "$found" >"$found.new"
-                mv "$found.new" "$found"
-                return 1
-            }
-        done
-    done <"$CLUSTER_DIR/nodes"
     say "golden disks of $1, built $(jq -r .built "$found")"
 }
 

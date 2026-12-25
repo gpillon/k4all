@@ -255,11 +255,13 @@ kubectl -n k4all-lab delete autoscalingrunnerset k4all-lab
 
 ### Golden disks
 
-A hop starts with a cluster of an older release. To download and install it takes
+A hop starts with a cluster of an older release, and a sync with one of its image
+release or an older one. To download and install it takes
 about 25 minutes of each job, and Ceph and KubeVirt take more. **Golden disks**
 save that: the disks of such a cluster, installed, joined, settled and shut down
-cleanly. They are optional. A job that finds none for its start release installs
-it, and says so.
+cleanly. They are optional. `hop` and `sync` look for the set of their start release,
+size and workloads. One that finds none installs the release, and says so. A set is a
+cluster and knows nothing of scenarios: the same one serves a hop and a sync.
 
 You make them, not the jobs. A job's VM is thrown away with its disks, and what
 one job writes must not decide the result of another. Name all the sets your lab
@@ -270,23 +272,24 @@ kubectl apply -k kubevirt       # before the first time: the launcher that hands
 kubevirt/build-golden.sh v2.7.7/lab-3node/ceph-vm v2.7.2/lab-3node/ceph-vm
 ```
 
-- Useful are the newest release and the `minFrom` of the next one. Run it again
+- Useful are the newest release and the `minFrom` of the next one. For the syncs of
+  a cluster patch it is its image release: `v2.8.0/lab-3node/ceph-vm` for v2.8.1. Run it again
   after each release: it copies the sets that are still good, installs the
   others, and drops those you do not name.
 - [Pause the lab](#keep-it-going) before: it starts a VM of the size of a job.
 - They become a VolumeSnapshot `k4all-lab-golden-TIME`. The newest one that is ready
   and not being deleted counts. Each job gets a thin copy of it as a second disk,
   and its nodes write to copies of those.
-- **Every** job gets that disk, also `smoke`, `install` and a hop with `fresh=true`:
+- **Every** job gets that disk, also `smoke`, `install` and a job with `fresh=true`:
   the launcher makes the VM before it can know the job. The copy takes no space
   until something writes to it, and nothing does. But its 500 GiB count in full
   against what TopoLVM hands out (the pool times its `overprovision-ratio`).
 - No job depends on it. When the VM does not run within 180 s (`GOLDEN_TIMEOUT` in
   [`launcher.sh`](../bootc/tests/lab/runner/kubevirt/launcher.sh); it takes about
   11), the launcher deletes it, waits until it and its disks are gone, and makes
-  one without golden disks. A hop then installs, and its log and its result say
-  why. Each job loses these 3 minutes until you repair or delete the snapshot:
-  look for `WARNING` in the launcher's log.
+  one without golden disks. A hop or a sync then installs, with a
+  [WARN](#when-a-job-installs-all-the-same). Each job loses these 3 minutes until you
+  repair or delete the snapshot: look for `WARNING` in the launcher's log.
 - When the first VM or a disk of it is not gone after 120 s, the launcher's log has
   one `FAIL` line with the names of what is still there. The launcher waits on, and
   no other job starts: it holds the lab's only place. Look at those objects
@@ -336,6 +339,30 @@ sudo bootc/tests/lab/lab-network.sh up
 sudo CLUSTER_DIR=/root/golden-work bootc/tests/lab/lab-golden.sh make v2.7.7/lab-3node/ceph-vm
 sudo bootc/tests/lab/lab-network.sh down
 ```
+
+#### When a job installs all the same
+
+The job stays green: golden disks say nothing about a release. But a set that is no good
+costs each job about 40 minutes, so a hop or a sync that should have had one says it: the line
+`a fresh install: REASON` in the job's log has `WARN` in front, `golden.warn` in
+`result.json` is true, and the run's report has "WARN, the golden disks should have
+worked and did not".
+
+| Reason | |
+|---|---|
+| the golden disks of the lab are not ready, or being deleted | WARN |
+| the lab could not give this VM a copy of its golden disks (and: what it had begun to make went away late) | WARN |
+| the disk with the golden disks cannot be mounted | WARN |
+| the set cannot be read, is half-written, is damaged (a file is missing or has another size), is stale (other `format` or `isos`), or is too old | WARN |
+| cannot tell which ISOs the release has, and the set is there | WARN |
+| no copy of them could be made (`qemu-img`, in the VM) | WARN |
+| they did not start: and what did not come up | WARN |
+| there are no golden disks of the set: no snapshot in this lab, or none of this start release, size and workloads | no WARN |
+| cannot tell which ISOs the release has, and there is no such set | no WARN |
+
+The first two come from the launcher, which cannot know the job: they are a WARN also when
+the snapshot has no set for it. A job that looks for none says nothing, and its
+`golden` is null: `smoke`, `install`, `fresh=true` and `fault` = `no-join`.
 
 ### Keep it going
 
@@ -620,7 +647,8 @@ refused with `timer`, before a lab is used: the tool takes one only by its name.
    version that is not a cluster patch or is blocked, a start release that does
    not reach the image release, a manifest that does not have the sha256 of the
    graph;
-2. the lab installs the cluster from the ISOs of `start`. When `start` is not
+2. the lab starts the cluster from its [golden disks](#golden-disks) of `start`, or
+   installs it from the ISOs, as a hop does (`fresh=true`: always). When `start` is not
    the image release, the steps and all the checks of the hop scenario take the
    cluster there. Then the image release needs no ISO, only its digest in the
    graph. A red check of the hop makes the run red, and the sync still runs; a hop that
@@ -655,7 +683,13 @@ refused with `timer`, before a lab is used: the tool takes one only by its name.
 
 With `workloads` = `ceph-vm` (and `lab-3node`) the cluster gets Rook/Ceph and the guest
 of the hop scenario before the sync, on the image release: after the hop, if there is
-one. In a sync no node goes away. When the cluster patch changes Rook or Ceph, Rook restarts
+one. Golden disks have Ceph and KubeVirt already, so there a hop goes with them: it starts
+when both are healthy, and its checks wait until Rook, Ceph and KubeVirt are done with it
+(`ceph-rollout`, `ceph` and `kubevirt` in `hop`; only `ceph` can be red, and the run's
+report has the WARNs). The guest comes after it
+all the same, and what Ceph does during the hop is for the hop scenario to judge.
+
+In a sync no node goes away. When the cluster patch changes Rook or Ceph, Rook restarts
 the mons, mgr, MDS and OSDs one by one; else nothing may touch Ceph. No lab has shown
 this yet, so only what is surely wrong is red:
 
@@ -664,6 +698,7 @@ this yet, so only what is surely wrong is red:
 | `ceph` | not HEALTH_OK, or an OSD missing, 10 minutes after Rook is done | an old crash or slow operation in its history |
 | `guest` | another guest or another boot than before the sync, shut down, a round of its disk that failed, or silent at the end | silent for more than 45 s in between; a migration that failed or is not KubeVirt's own update |
 | `ceph-rollout` | never | a daemon without the Rook and Ceph versions of the cluster patch after 30 minutes. `component` is then red for its image |
+| `ceph-settled` | never | `ceph-rollout` or `ceph` did not get there. Else it says how long after the end of the sync, at most, every daemon had its version and Ceph was healthy: the sync may be over before Rook is done with the daemons. The time includes the wait for Rook's next look at Ceph |
 | `kubevirt` | never | KubeVirt or CDI has not finished its own update after 20 minutes |
 | `ceph-sync` | never | what `ceph-hop` would make red, but for `FS_DEGRADED`; a mon or an OSD away for more than 300 s at a time; any warning of Ceph when the cluster patch does not change Rook or Ceph |
 
@@ -697,8 +732,8 @@ To see it red, use `fault` = `wrong-sha256`: the nodes get a graph with another
 sha256 of the manifest, and the test must end with the tool's refusal. Only the
 sync itself fetches the manifest: `k4all-upgrade plan` does not see the fault, and
 a tool before v2.8.0 knows no cluster patch. So with a hop first the refusal comes
-after the install and the hop, about 45 minutes; from the ISO of the image release
-it comes right after the install.
+after the start and the hop, about 45 minutes with an install; on the image release
+it comes right after the start.
 
 `fault` = `hold` (with `workloads` = `ceph-vm`) tests a real blocker. The operator's check
 for a cluster patch looks at the cluster only: a node that is not Ready, and a Ceph that
@@ -733,7 +768,7 @@ Each artifact has a `result.json`, which a job on a GitHub runner can read:
 `passed` is the verdict, `version` the release under test. For a cluster it also
 has every check of every node and the times, and for a hop the start release, the
 candidate's digest, the path, the golden disks it used or why not, the least free
-memory, and the guest's migrations. All fields:
+memory, and the guest's migrations. A sync has its golden disks too. All fields:
 [`lab-result.py`](../bootc/tests/lab/lab-result.py), and those of a sync
 [`lab-sync.sh`](../bootc/tests/lab/lab-sync.sh).
 
