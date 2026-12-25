@@ -36,7 +36,9 @@ graph        Fails when an entry of the upgrade graph has `digest`, or has
              changed after it was published shows. A blocked one may have
              no manifest, and its asset is not read.
 latest       Prints true when VERSION is a release (not a prerelease) and
-             no release tag is higher, false otherwise: the make_latest of
+             no release tag is higher, false otherwise. Fails when VERSION
+             is not one of the tags: the list is empty or not this
+             repository's, and says nothing. This is the make_latest of
              its GitHub release. softprops/action-gh-release otherwise
              makes Latest whichever release it writes last.
 body         Prints the GitHub release body of VERSION: release-body.md
@@ -1170,6 +1172,12 @@ def main(argv=None, lookup=None):
                   % (args.path, len(doc["clusterPatches"])))
     elif args.command == "latest":
         tags = read_tags(sys.stdin.read())
+        if args.version not in tags:
+            # `git ls-remote` failed, or asked another repository. With no
+            # tag to compare with, every version would be the highest.
+            error("%s is not in the list of tags (%d tags): cannot tell "
+                  "whether it is the highest release" % (args.version, len(tags)))
+            return 1
         latest = is_latest(args.version, tags, load_tool().parse_version)
         print("true" if latest else "false")
     elif args.command == "body":
