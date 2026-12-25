@@ -133,6 +133,12 @@ EN = {
                     "open.",),
             "do": "Make the next big release, with a newer {product}.",
             "go": "Open the ticket on GitHub"},
+        "changed-files": {
+            "title": "The files of the release that users have are not the tested ones",
+            "say": ("Somebody changed them after the tests, and users get them now.",),
+            "do": "If the change is a mistake, take the release back. If it is right, write that "
+                  "down. The steps are in the docs.",
+            "go": "Open it on GitHub"},
         "published-files": {
             "title": "A published file is not right",
             "say": ("Clusters that still need it wait, and nothing tells their owners.",),
@@ -479,6 +485,7 @@ EN = {
         "runs-watch": "the runs of the weekly check", "runs-cluster": "the update runs",
         "runs-node": "the runs of the system release",
         "runs-promotion": "the runs of the Thursday release",
+        "promotion": "what the Thursday release does next",
         "runs-vm-weekly": "the runs of the weekly test", "runs-lab": "the tests in the lab",
         "previous": "since when that is so",
     },

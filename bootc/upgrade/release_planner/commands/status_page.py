@@ -39,7 +39,9 @@ and four that need not be there. Without them the page is complete:
 
     promotion.json   what `promote` decides about the release that waits, for its
                      next Thursday (k4all#254): {action, version, red}. Only
-                     "promote" makes the page say when users get that release
+                     "promote" makes the page say when users get that release,
+                     and only it knows that somebody changed the files of the
+                     Latest one. Not known when the promotion runs without it
     candidate.json   the release on its way, from a program that knows:
                      {"version": "v2.8.1" or null, "step": building | testing |
                      lab (it is tested there now) | waiting,

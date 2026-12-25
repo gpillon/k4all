@@ -1148,6 +1148,8 @@ def test_what_each_check_of_the_watch_says_without_its_facts_is_understood(tmp_p
     ("waits-for-lab", "v2.8.1 is waiting for a lab: it has no result of the check lab (the release "
                       "on several nodes, in a lab)"),
     ("late", "The promotion did not run for 8 days or more: it never ran"),
+    ("changed-files", "the Latest release v2.8.0 does not have the assets that were tested before "
+                      "its promotion (promotion-x.json): a. Nodes read it now."),
     ("asked", "something that nobody wrote yet"),
 ])
 def test_what_a_red_reason_is_about(kind, reason):
@@ -1419,6 +1421,10 @@ NO_LAB = "v2.8.1 is waiting for a lab: it has no result of the check lab (x)"
     # the lab is not all that is missing: a test in the lab would not be enough
     ([NO_LAB, "the check kind-e2e is not green: failed (x)"], "stopped"),
     (["v2.8.1 has no result of the check vm-sync (x)", NO_LAB], "stopped"),
+    # not read is no refusal, and it hides none; the page itself sees no test in the lab
+    (["could not check: HTTP 500"], "candidate-lab"),
+    ([NO_LAB, "could not check: HTTP 500"], "candidate-lab"),
+    (["could not check: HTTP 500", "the check code is not green: failed (x)"], "stopped"),
     ([], "stopped")])
 def test_a_release_waits_for_the_lab_only_when_nothing_else_is_wrong(page, red, kind):
     page.promotes_on_thursday()
@@ -1426,6 +1432,75 @@ def test_a_release_waits_for_the_lab_only_when_nothing_else_is_wrong(page, red, 
     page.thursday_will("stay", *red)
     page.make()
     assert page.kinds() == [kind]
+
+
+@pytest.mark.parametrize("red, kind", [
+    (["could not check: HTTP 500"], "candidate-not-known"),
+    ([NO_LAB, "could not check: HTTP 500"], "candidate-not-known"),
+    # it did not see the result of a test that a person started
+    ([NO_LAB], "candidate-ready")])
+def test_the_lab_passed_and_the_thursday_release_does_not_say_yes(page, red, kind):
+    page.promotes_on_thursday()
+    page.a_published_patch()
+    page.runs["lab"].insert(0, a_lab_run("2026-12-25T10:00:00Z"))
+    page.thursday_will("stay", *red)
+    page.make()
+    assert page.kinds() == [kind]
+
+
+CHANGED = ("the Latest release v2.8.0 does not have the assets that were tested before its "
+           "promotion (promotion-20261224T073700Z.json): k4all-release.yaml. Nodes read it now. Take "
+           "the promotion back or, if the change is right, leave a new record")
+
+
+def test_a_changed_file_of_the_release_that_users_have_is_red_at_once(page):
+    page.promotes_on_thursday()
+    page.thursday_will("stay", CHANGED, version=None)
+    page.make()
+    assert page.kinds("red") == page.kinds() == ["changed-files"]
+    assert "The files of the release that users have are not the tested ones" in text_of(page)
+    # the ticket says the same: told once, with the link to it
+    page.issues = [an_issue("promotion", CHANGED)]
+    page.runs["promotion"] = [a_run("2026-12-24", "failure")]
+    page.make()
+    assert page.kinds() == ["changed-files"]
+    assert page.item("changed-files")["link"] == WEB + "/issues/289"
+    # repaired since then
+    page.thursday_will("nothing", version=None)
+    page.make()
+    assert page.kinds() == ["answered"]
+    # only the ticket knows it
+    page.promotion = None
+    page.make()
+    assert page.kinds() == ["changed-files", "not-known"]
+
+
+def test_a_changed_file_does_not_hide_the_next_release(page):
+    page.promotes_on_thursday()
+    page.a_published_patch()
+    page.thursday_will("stay", NO_LAB, CHANGED)
+    page.make()
+    assert page.kinds() == ["candidate-lab", "changed-files"]
+
+
+@pytest.mark.parametrize("promotion", [
+    None, {"action": "stay", "version": None, "red": ["could not check: HTTP 500"]},
+    {"action": "nothing", "version": None}, {"action": "nothing", "version": None, "red": "x"}])
+def test_what_the_thursday_release_could_not_check_is_not_known(page, promotion):
+    page.promotes_on_thursday()
+    page.promotion = promotion
+    page.make()
+    assert page.kinds() == ["not-known"]
+    assert page.item("not-known")["data"]["facts"] == ["promotion"]
+
+
+def test_a_refusal_without_a_name_is_a_refusal(page):
+    # two releases wait, and the promotion takes neither
+    page.promotes_on_thursday()
+    page.a_published_patch()
+    page.thursday_will("stay", "v2.8.1 and v2.8.2 are both candidates", version=None)
+    page.make()
+    assert page.kinds() == ["stopped"]
 
 
 @pytest.mark.parametrize("decision, kinds", [

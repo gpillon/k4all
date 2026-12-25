@@ -48,6 +48,7 @@ KINDS = {
     "late": "red",                  # did not run when it should
     "off": "red",
     "published-files": "red",
+    "changed-files": "red",         # users read files that nobody tested
     "end-of-life-over": "red",
     "pull-failed": "red",           # the bot's pull request fails a check
     "own-work": "red",              # somebody works in the bot's pull request
@@ -131,6 +132,7 @@ REASONS = (
     ("own-work", r"#(?P<number>\d+) has work that is not the bot's"),
     ("refused", r".* is left to a human, it does not pass the chart pin check: "),
     ("by-hand", r"(?P<name>\S+) .* is left to a human: "),
+    ("changed-files", r"the Latest release \S+ does not have the assets that were tested before "),
     ("waits-for-lab", r"\S+ (is waiting for a lab: it )?has no result of the check "),
 )
 MOVE = re.compile(r"(?:^|, )(\S+)(?: \(upgrade path step\))? \S+ → ")
@@ -172,6 +174,7 @@ STOPPED = ("build", "tests", "lab", "no-lab", "publish")
 DOCS = site.OURS + "/blob/main/docs/upgrades.md"
 STEPS_OF = {"cluster": DOCS + "#cutting-a-cluster-patch"}
 STEPS_OF_ANY = DOCS + "#how-releases-are-cut"
+STEPS_OF_PROMOTION = DOCS + "#promoting-a-candidate"
 
 ACCEPT = re.compile(re.escape(site.OURS) + r"/pull/\d+")
 ANSWER = re.compile(re.escape(site.OURS) + r"/issues/new\?.+")
@@ -296,6 +299,7 @@ class State:
         self._pull()
         self.decision = None        # what the promotion does with the candidate
         self.candidate = self._candidate()
+        self._users_files()
         self._lab()
         latest = self._latest()
         if latest and self._withdrawn(latest["tag"]):
@@ -863,14 +867,41 @@ class State:
         """What the promotion does with ``version`` on its next day: promote;
         nothing, as it was published less than 24 hours before, or is a minor;
         refuse; or lab: only the result of the lab is missing."""
-        doc = self.facts.json("promotion.json")
-        if doc["version"] != version or doc["action"] not in ("promote", "stay", "nothing"):
+        action, about, red, _ = self._promotion()
+        if about is None and red:
+            return "refuse"     # more than one waits, and it takes none
+        if about != version:
             raise FactError("no decision about %s" % version)
-        if doc["action"] != "stay":
-            return doc["action"]
+        if action != "stay":
+            return action
         # the lab is all that it waits for, only when no other check is missing or red
-        others = [reason for reason in doc["red"] if "is waiting for a lab: " not in reason]
-        return "lab" if doc["red"] and not others else "refuse"
+        others = [reason for reason in red if "is waiting for a lab: " not in reason]
+        if others and all(reason_kind(reason)[0] == "unchecked" for reason in others):
+            raise FactError(others[0])
+        return "lab" if red and not others else "refuse"
+
+    def _promotion(self):
+        """(action, version, red reasons about that version, whether the files of
+        the Latest release were changed) of promotion.json."""
+        doc = self.facts.json("promotion.json")
+        if doc["action"] not in ("promote", "stay", "nothing") or not isinstance(doc["red"], list):
+            raise FactError("no decision")
+        red = [reason for reason in doc["red"] if reason_kind(reason)[0] != "changed-files"]
+        return doc["action"], doc["version"], red, len(red) < len(doc["red"])
+
+    def _users_files(self):
+        """Whether the files that users read are the ones that were tested: the
+        promotion compares them whenever it promotes nothing (k4all#254)."""
+        self.files_known = False
+        if self._machine_of("promotion")["result"] in ("not-built", "off"):
+            return
+        _, _, red, changed = self._optional(self._promotion) or (None, None, [], None)
+        self.files_known = changed is not None
+        # with a release on its way, the item of that one says so
+        if not (self.candidate or {}).get("version") and (red or not self.files_known):
+            self.missing.append("promotion")
+        if changed:
+            self._item("changed-files", "changed-files", STEPS_OF_PROMOTION)
 
     def _given_candidate(self):
         """candidate.json, checked."""
@@ -991,6 +1022,11 @@ class State:
     def _still(self, kind, found, names, link, key):
         """The items that a reason of an issue is about; [] when it is done, and
         None when nothing here can tell."""
+        if kind == "changed-files":
+            items = self._of(kind)
+            for item in items:
+                item["link"] = link
+            return items if items or self.files_known else None
         if key == "promotion":
             if self.decision == "promote":
                 return []

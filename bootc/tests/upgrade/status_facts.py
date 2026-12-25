@@ -198,6 +198,8 @@ class Status:
     def promotes_on_thursday(self):
         self.crons["promotion"] = "37 7 * * 4"
         self.runs["promotion"] = [a_run("2026-12-24")]
+        if self.promotion is None:
+            self.thursday_will("nothing", version=None)
 
     def thursday_will(self, action, *red, version="v2.8.1"):
         """The decision of release-planner.py promote (k4all#254)."""
