@@ -579,7 +579,26 @@ gh workflow run lab.yaml --repo %(repository)s %(lab)s
 ```
 
 **If one of the two is red, stop: never do step 4.** docs/upgrades.md says what to
-do then. If both are green, do this by hand, in this order, in a checkout of main:
+do then.
+
+**Then look at a dry run of the promotion.** It changes nothing. It finds what
+the steps below do not look for: a bad release that was blocked after
+%(version)s was built.
+
+```bash
+gh workflow run promotion.yaml --repo %(repository)s -f version=%(version)s
+```
+
+Open the run at https://github.com/%(repository)s/actions/workflows/promotion.yaml
+and read the lines of its summary, not its colour. "is waiting for a lab" may be
+there for now. Any other red line comes first: do what it says.
+
+**Then look at the clock.** Do not start while clusters sync by themselves, or in
+the hours before. By default that is on Saturday, 02:30 to 04:30 in the local
+time of each node, and nodes installed from our ISOs have UTC. Around the world
+that is from Friday 12:30 UTC to Saturday 16:30 UTC.
+
+If both are green, do this by hand, in this order, in a checkout of main:
 
 1. Is it still the highest tag? This must print `true`:
 
@@ -600,16 +619,14 @@ do then. If both are green, do this by hand, in this order, in a checkout of mai
 
 3. Leave the record of the promotion on the release. With it, a release that
    somebody takes back later is never promoted again by the schedule. If GitHub
-   says that the file exists, go on.
+   says that the file exists, go on. After any other error stop: without the
+   record, do not go on.
 
    ```bash
    echo '{"version": "%(version)s", "run": "by hand"}' > promotion.json && gh release upload %(version)s promotion.json --repo %(repository)s
    ```
 
-4. Make it Latest. Not while clusters sync by themselves, and not in the hours
-   before. By default that is on Saturday, 02:30 to 04:30 in the local time of
-   each node, and nodes installed from our ISOs have UTC. Around the world that
-   is from Friday 12:30 UTC to Saturday 16:30 UTC. The first line takes the notice
+4. Make it Latest. Not in the hours above. The first line takes the notice
    "In test" out of its text.
 
    ```bash
@@ -624,6 +641,8 @@ do then. If both are green, do this by hand, in this order, in a checkout of mai
    gh api repos/%(repository)s/releases/latest --jq .tag_name
    curl -fsSL https://github.com/%(repository)s/releases/latest/download/upgrade-graph.json | sha256sum
    ```
+
+To take it back: docs/upgrades.md, "To take a promotion back".
 """
 
 

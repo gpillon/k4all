@@ -57,7 +57,8 @@ halfway. The schedule cannot tell which, and never promotes it; a dispatch by
 name does, and leaves another record.
 
 A Latest release has to have the assets of its newest record. If not, a
-promotion went wrong, and it stays red until somebody repairs it.
+promotion went wrong, and it stays red until somebody repairs it, whatever else
+waits or is red.
 
 The record is on the release because it then lasts as long as the release,
 everybody can see it, and nobody needs another permission: a workflow's artifact
@@ -109,6 +110,7 @@ NEEDED_ASSETS = {
 }
 GRAPH = "upgrade-graph.json"
 RECORD = re.compile(r"promotion(-[0-9TZ-]+)?\.json")
+RECORD_BY_HAND = "promotion.json"
 PASSED = "passed"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
@@ -415,10 +417,13 @@ def _decide(facts, name, kind, now, decision):
     # whether nodes should have it.
     lost = [entry.tag for entry in waiting if not entry.prerelease]
     if lost:
+        # Without a record it would look like a candidate that waits for a person.
         red.append("%s is newer than the Latest release %s, and is neither a prerelease nor "
-                   "Latest. If somebody took it back: gh release edit %s --prerelease, and set "
-                   "`blocked: true` for it in releases.yaml on main. If not, make it Latest by hand"
-                   % (" and ".join(lost), latest.tag, lost[0]))
+                   "Latest. If somebody took it back: leave the record `%s` on it if it has none, "
+                   "then gh release edit %s --prerelease, and set `blocked: true` for it in "
+                   "releases.yaml on main (docs/upgrades.md, \"To take a promotion back\"). If "
+                   "nobody did, make it Latest by hand"
+                   % (" and ".join(lost), latest.tag, RECORD_BY_HAND, lost[0]))
         return False
     if not waiting:
         lines.append("The Latest release is %s, and no candidate waits" % latest.tag)
@@ -443,7 +448,8 @@ def _decide(facts, name, kind, now, decision):
         if not asked:
             red.append("%s, and was taken back, or that promotion stopped halfway: a human "
                        "decides. Set `blocked: true` for it in releases.yaml on main. Or, to make "
-                       "it Latest: %s" % (before, by_hand))
+                       "it Latest: %s, or by hand (docs/upgrades.md, \"Cutting a cluster patch\")"
+                       % (before, by_hand))
             return False
         lines.append(before + ". It goes on because it was asked for by name")
     overtaken = _overtaken(candidate, releases, entries.get(version), tags)
@@ -488,14 +494,14 @@ def _decide(facts, name, kind, now, decision):
 def _changed_since(facts, latest):
     """Why the Latest release is not what was promoted, or None."""
     assets, records = read_assets(facts, latest)
-    if not records:
+    # A person's record has no sha256, and can have any text in it.
+    if not records or records[-1] == RECORD_BY_HAND:
         return None
     name = "%s/records/%s" % (latest, records[-1])
     record = facts.json(name)
-    if not isinstance(record, dict) or not isinstance(record.get("assets", {}), dict):
+    if not isinstance(record, dict) or not isinstance(record.get("assets"), dict):
         raise FactError("%s is not the record of a promotion" % name)
-    # a person's record has no sha256
-    other = other_assets(record["assets"], assets) if "assets" in record else []
+    other = other_assets(record["assets"], assets)
     if not other:
         return None
     return ("the Latest release %s does not have the assets that were tested before its promotion "
@@ -514,12 +520,18 @@ def decide(facts, name, kind, now):
     red, ready = decision["red"], False
     try:
         ready = _decide(facts, name, kind, now, decision)
-        if not ready and not red:
-            # A green verdict closes the issue, also the one of a promotion
-            # that went wrong and that nobody repaired.
-            red += filter(None, [_changed_since(facts, decision["latest"])])
     except FactError as exc:
         red.append("could not check: %s" % exc)
+    if decision["latest"] and (red or not ready):
+        # A promotion that went wrong and that nobody repaired. A green verdict
+        # closes the issue, and a red one replaces its text: neither may lose
+        # it. A candidate that is promoted now repairs it.
+        try:
+            why = _changed_since(facts, decision["latest"])
+        except FactError as exc:
+            why = "could not check: %s" % exc
+        if why and why not in red:
+            red.append(why)
     if not red:
         decision["action"] = "promote" if ready else "nothing"
     if decision["action"] != "promote":

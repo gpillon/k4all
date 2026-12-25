@@ -1746,6 +1746,8 @@ def test_the_steps_that_make_it_latest_are_in_order_and_the_same_in_the_docs():
     commands = [
         "gh workflow run lab.yaml --repo gpillon/k4all -f scenario=sync -f size=lab-3node "
         "-f version=v2.8.1",
+        # finds what the steps do not look for; a dispatch is a dry run by itself
+        "gh workflow run promotion.yaml --repo gpillon/k4all -f version=v2.8.1",
         # not `origin`: it can be a fork, without the new tags
         "git ls-remote --tags --refs https://github.com/gpillon/k4all "
         "| python3 bootc/upgrade/release-checks.py latest v2.8.1",
@@ -1778,9 +1780,19 @@ def test_the_steps_that_make_it_latest_are_in_order_and_the_same_in_the_docs():
             "days": ["Sat"], "start": "02:30", "durationMinutes": 120}
         assert "02:30 to 04:30 in the local time of each node" in where
         assert "Friday 12:30 UTC" in where and "Saturday 16:30 UTC" in where
+        # Before the first step: a record without a promotion stops the schedule.
+        assert where.index("Saturday 16:30 UTC") < where.index(commands[2])
+        assert "after any other error stop" in where.lower()
+        assert "https://github.com/gpillon/k4all/actions/workflows/promotion.yaml" in where
+        assert "the lines of its summary, not its colour" in where
+        # the build leaves results: a missing one is not normal any more
+        assert '"is waiting for a lab" may be there for now' in where
+        assert "To take it back" in where[where.index(commands[-1]):]
     # a red lab run: before the steps, and with the way out in the docs
     assert text.index("wait until all of it is green") < text.index(commands[0])
     assert text.index("If one of the two is red, stop: never do step 4") < text.index(commands[1])
+    assert 'docs/upgrades.md, "To take a promotion back"' in text
+    assert "**To take a promotion back**" in docs
     assert "3. Leave the record" in text and "4. Make it Latest" in text
     assert "If not, do step 4 again" in text and "after step 5" in text
     assert "docs/upgrades.md says what to do then" in text
@@ -1800,7 +1812,7 @@ def test_the_steps_of_a_release_with_an_image_differ_only_where_the_class_does()
     # every other command is the same
     commands = [[line for line in text.splitlines() if re.match(r" *(&& )?(gh|git|curl|echo) ", line)
                  and "lab.yaml" not in line] for text in (image, patch)]
-    assert commands[0] == commands[1] and len(commands[0]) == 8
+    assert commands[0] == commands[1] and len(commands[0]) == 9
     with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
         assert lab in " ".join(fh.read().replace("\\\n", " ").split())
 
