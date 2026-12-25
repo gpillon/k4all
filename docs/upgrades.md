@@ -290,7 +290,7 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
 
 7. When the lab run and the whole run of the tag are green, `promotion.yaml` makes
    the release Latest on Thursday, at 07:37 UTC. It leaves a minor to you, and a
-   release that moves Cilium, also with a new k4all-operator only. For that one it
+   release that moves Cilium, also with a new k4all-operator or image only. For that one it
    opens an issue: test it on a cluster with Cilium first. The
    next command says what it would do, and changes nothing. With `-f dry_run=false`
    it promotes the release now, with the same checks: for one of these, or for one
@@ -490,7 +490,8 @@ not:
 - it is not a minor. A minor waits for the maintainer, and the run is not red
   for that;
 - it does not move Cilium, which no automatic test runs: not its version or its values
-  in the release manifest, and not with a k4all-operator that has changes about Cilium.
+  in the release manifest, and not with a k4all-operator or an image that has changes
+  about Cilium.
   Such a release waits for a person too, and the run is not red when all else is green
   ([why, and what to do](lab-runner.md#a-release-that-moves-cilium-waits-for-a-person));
 - it was not promoted before: it has no asset `promotion.json` or

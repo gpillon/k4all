@@ -23,8 +23,8 @@ writes one JSON object:
            says so, or null. needsPerson: nothing goes on by itself. untested: the
            components that the candidate moves, that no automatic test runs as it
            changes them, and for which a person is needed in the end, also with a
-           green test. Today Cilium, and k4all-operator when the new one changes
-           something about Cilium. So green with needsPerson says: test these, then
+           green test. Today Cilium, and k4all-operator or "image" when the new one
+           changes something about Cilium. So green with needsPerson says: test these, then
            promote it by hand. why is the reason for state, or for needsPerson, as it
            is in red, in person or in lines, or null: every other one in red is not
            about the lab

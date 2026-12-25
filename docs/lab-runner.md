@@ -983,11 +983,16 @@ needed and is not enough when, since the Latest release,
   somewhere, in the name of a file or in its change. The operator sets Cilium's values, so a new
   one can restart every agent with other settings, as in v2.6.4 and v2.7.1. Tests, `docs/` and
   Markdown files do not count. A comparison that cannot be read, has 300 files (GitHub lists no
-  more) or does not show the change of a file does count.
+  more) or does not show the change of a file does count; or
+- it has an image, and k4all's own files in it, `bootc/overlay`, changed something about Cilium:
+  its name, or `lxc+`, the interfaces of its pods. Those scripts open the firewall for Cilium and
+  restart its agents: v2.7.4 let `lxc+` through, and v2.6.5 changed the list of ports. The image is
+  compared with the one that a cluster on the Latest release runs. The rules are those of the
+  operator. The release manifest is left out, because its entries are the first point.
 
 The schedule does not promote such a release. That is not red, but on the first Thursday it opens
 the `ready-for-human` issue of the promotion, "the promotion waits for a person", with the reason
-and the names of the operator's files. The field `lab` of the decision has `needsPerson`, and
+and the names of the files, five at most. The field `lab` of the decision has `needsPerson`, and
 names the parts in `untested`. Test it on a cluster with Cilium, then promote it by its name. That
 closes the issue:
 
@@ -995,10 +1000,11 @@ closes the issue:
 gh workflow run promotion.yaml --repo gpillon/k4all -f version=vX.Y.Z -f dry_run=false
 ```
 
-The rule is `NEEDS_PERSON` and `OPERATOR` in `lab_gate.py`, next to `NEEDS_LAB`. It can ask once
-too often: of the last 15 releases until v2.8.1 it finds nine, and for two of them, v2.7.5 and
-v2.7.6, Cilium was only in a comment or in a line beside the change. It does not see a new part of
-Cilium with a name of its own, such as `hubble`. No lab run ends the wait: none has Cilium
+The rule is `NEEDS_PERSON`, `OPERATOR` and `OVERLAY` in `lab_gate.py`, next to `NEEDS_LAB`. It
+asks often: of the last 15 releases until v2.8.1 it finds twelve. For three of them, v2.6.6, v2.7.5
+and v2.7.6, Cilium was only in a comment or in a line beside the change. It does not see a change
+for Cilium that never says its name, such as one in the operator's code for all charts, or in the
+packages of the image. No lab run ends the wait: none has Cilium
 ([#408](https://github.com/gpillon/k4all/issues/408)).
 
 ## The result of a run

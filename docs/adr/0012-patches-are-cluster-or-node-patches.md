@@ -104,8 +104,8 @@ release that waits as a candidate the lab test in CI replaces the round by hand
   Argo CD), and a hop that starts from a cluster patch. It is a decision for each release,
   and no gate.
 - Cilium is a gate. No automatic test runs it, so a release that moves `cilium` or
-  `cilium-cli`, or brings a k4all-operator with changes about Cilium, is not promoted by
-  itself, also when the lab is green: a person gets an issue, tests it on a cluster with
+  `cilium-cli`, or brings a k4all-operator or an image with changes about Cilium, is not
+  promoted by itself, also when the lab is green: a person gets an issue, tests it on a cluster with
   Cilium and promotes it by hand. This ends when a lab can run Cilium
   ([#408](https://github.com/gpillon/k4all/issues/408)).
 - Nobody reads the report of a green lab test any more. So what a person had to read there

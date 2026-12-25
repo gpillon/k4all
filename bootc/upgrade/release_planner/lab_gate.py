@@ -38,6 +38,8 @@ Facts, written by promote-facts.sh for each candidate TAG:
                       of its two tags: {from, to, status, files: [{filename,
                       previous_filename, patch}]}. A gap is no red reason here: a
                       person looks
+  TAG/image.json      the same of k4all's own tags, for a release with an image: from
+                      the release whose image a cluster on Latest runs
 """
 
 import collections
@@ -68,7 +70,11 @@ NEEDS_PERSON = {"cilium": "Cilium", "cilium-cli": "Cilium"}
 # k4all-operator sets the values of Cilium. A new one can change them, and the
 # manifest then only says that there is a new operator. So what changed between its
 # two tags is searched for this word, in any case. What is ASIDE changes no cluster.
-OPERATOR, ABOUT = "k4all-operator", re.compile("cilium", re.IGNORECASE)
+# The same for the image's own files: they open the firewall for Cilium, and restart its
+# agents. There a pod's interface can be the only word, "lxc+". The release manifest is
+# one of them, and its entries are compared above.
+OPERATOR, ABOUT = "k4all-operator", re.compile(r"cilium|lxc[+*.]", re.IGNORECASE)
+IMAGE, OVERLAY = "image", "bootc/overlay/"
 ASIDE = re.compile(r"(_test\.go|\.md)$|(^|/)(tests?|testdata|docs)/")
 MOST_FILES = 300                # GitHub lists no more, and does not say that there are more
 NAMED = 5                       # files in the reason
@@ -398,12 +404,32 @@ def _why_waiting(found, kind, version):
             % (last, found.tries, by_hand(kind, version)))
 
 
-def _of_the_operator(facts, version, old, new):
-    """What the new k4all-operator says about Cilium, or None when it says nothing
-    new. ``old`` and ``new``: the versions. What is not known is not nothing."""
-    which = "%s %s -> %s" % (OPERATOR, old, new)
+def _in_the_operator(path):
+    return not ASIDE.search(path)
+
+
+def _in_the_image(path):
+    return path.startswith(OVERLAY) and path != policy.MANIFEST and not ASIDE.search(path)
+
+
+def _image_of(facts, version, latest):
+    """The release whose image a cluster on ``latest`` runs, by the graph of the
+    candidate ``version``. FactError."""
     try:
-        compared = facts.json("%s/operator.json" % version)
+        return next((row["imageRelease"] for row in facts.json("%s/%s" % (version, GRAPH)).get(
+            "clusterPatches") or [] if row["version"] == latest), latest)
+    except (KeyError, TypeError, AttributeError):
+        raise FactError("%s/%s is not an upgrade graph" % (version, GRAPH)) from None
+
+
+def _about_cilium(facts, name, part, counts, repository, old, new):
+    """What a new ``part`` of the release says about Cilium, or None when it says
+    nothing new. ``name``: GitHub's comparison of its tags ``old`` and ``new``, of
+    which only the files count that ``counts`` takes. What is not known is not
+    nothing."""
+    which = "%s %s -> %s" % (repository, old, new)
+    try:
+        compared = facts.json(name)
         files = [(file["filename"], file.get("previous_filename") or "", file.get("patch"))
                  for file in compared["files"]]
         if (compared["from"], compared["to"], compared["status"]) != (old, new, "ahead") \
@@ -412,19 +438,19 @@ def _of_the_operator(facts, version, old, new):
         found = [name if patch or ABOUT.search(name + before)
                  else "%s (GitHub does not show its change)" % name
                  for name, before, patch in files
-                 if not (ASIDE.search(name) and (not before or ASIDE.search(before)))
+                 if (counts(name) or before and counts(before))
                  and (not patch or ABOUT.search("\n".join((name, before, patch))))]
     except (FactError, KeyError, TypeError, AttributeError, ValueError):
-        return ("has an operator that may change something about Cilium (%s: GitHub's comparison of "
-                "the two cannot be used)" % which)
+        return ("has an %s that may change something about Cilium (%s: GitHub's comparison of "
+                "the two cannot be used)" % (part, which))
     if not found:
         return None
     more = " and %d more" % len(found[NAMED:]) if found[NAMED:] else ""
-    return "has an operator that changes something about Cilium (%s: %s%s)" % (
-        which, ", ".join(found[:NAMED]), more)
+    return "has an %s that changes something about Cilium (%s: %s%s)" % (
+        part, which, ", ".join(found[:NAMED]), more)
 
 
-def _for_a_person(facts, version, latest):
+def _for_a_person(facts, version, latest, kind):
     """(the components that the candidate moves and that no automatic test runs as it
     changes them, why only a person may promote it, or None). FactError."""
     before, after = _spec(facts, latest), _spec(facts, version)
@@ -432,9 +458,14 @@ def _for_a_person(facts, version, latest):
     moved = changes(before, after)
     untested = [name for name in moved if name in NEEDS_PERSON]
     whys = ["moves " + " and ".join(sorted({NEEDS_PERSON[name] for name in untested}))] if untested else []
-    said = _of_the_operator(facts, version, old, new) if OPERATOR in moved else None
+    said = _about_cilium(facts, "%s/operator.json" % version, "operator", _in_the_operator,
+                         OPERATOR, old, new) if OPERATOR in moved else None
     if said:
         untested, whys = untested + [OPERATOR], whys + [said]
+    said = _about_cilium(facts, "%s/image.json" % version, IMAGE, _in_the_image, "k4all",
+                         _image_of(facts, version, latest), version) if kind == "node" else None
+    if said:
+        untested, whys = untested + [IMAGE], whys + [said]
     if not whys:
         return [], None
     return untested, (
@@ -453,7 +484,7 @@ def verdict(facts, version, latest, kind, since):
     try:
         found = look(facts, version, kind)
         needed, why = need(facts, version, latest, kind)
-        untested, alone = _for_a_person(facts, version, latest)
+        untested, alone = _for_a_person(facts, version, latest, kind)
     except FactError as exc:
         return Verdict(["could not check: %s" % exc], [], [], None, [], None)
     lines = [alone] if alone else []

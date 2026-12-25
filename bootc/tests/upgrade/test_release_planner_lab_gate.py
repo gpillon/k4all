@@ -520,6 +520,105 @@ def test_the_real_operators(world, tag, names):
     assert not names or ": %s), and" % names in decision["person"][0]
 
 
+# k4all's own files in the image: which interfaces and ports the firewall lets through,
+# and when Cilium's agents start again.
+OWN_FILES = "bootc/overlay/usr/local/"
+
+
+@pytest.mark.parametrize("files, names", [
+    ([{"filename": OWN_FILES + "bin/k4all-utils", "patch": "@@\n+cilium  4244/tcp"}], OWN_FILES + "bin/k4all-utils"),
+    ([{"filename": OWN_FILES + "bin/x", "patch": "@@\n+  nft add element lxc+"}], OWN_FILES + "bin/x"),
+    ([{"filename": OWN_FILES + "bin/x", "patch": "@@\n+  (lxc.*|cali.*)"}], OWN_FILES + "bin/x"),
+    ([{"filename": OWN_FILES + "bin/k4all-upgrade"}],
+     OWN_FILES + "bin/k4all-upgrade (GitHub does not show its change)"),
+    # one that left the image
+    ([{"filename": "old/x", "previous_filename": OWN_FILES + "bin/cilium-x"}],
+     "old/x"),
+    ([{"filename": OWN_FILES + "%d" % n, "patch": "+cilium"} for n in range(6)],
+     ", ".join(OWN_FILES + "%d" % n for n in range(5)) + " and 1 more"),
+])
+def test_an_image_that_changes_what_it_does_for_cilium_waits_for_a_person(world, files, names):
+    world.changed["v2.8.1"] = {"files": files}
+    moving(world, kind="node")
+    code, decision, _ = world.ask()
+    assert (code, decision["red"]) == (NOTHING, [])
+    assert decision["person"] == [
+        "v2.8.1 has an image that changes something about Cilium (k4all v2.8.0 -> v2.8.1: %s), and no "
+        "automatic test runs Cilium: test it on a cluster with Cilium, then promote it by hand: gh workflow "
+        "run promotion.yaml -f version=v2.8.1 -f dry_run=false" % names]
+    assert (decision["lab"]["needsPerson"], decision["lab"]["untested"]) == (True, ["image"])
+    assert world.ask("v2.8.1", kind="dispatch")[0] == PROMOTE
+
+
+def test_what_is_not_in_the_image_or_is_compared_already_waits_for_nobody(world):
+    world.changed["v2.8.1"] = {"files": [{"filename": name, "patch": "+Cilium lxc+"} for name in (
+        "docs/cilium.md", "bootc/tests/vm/cilium.sh", "bootc/upgrade/releases.yaml", "GLOSSARY.md",
+        OWN_FILES + "share/" + MANIFEST, OWN_FILES + "share/README.md")] + [
+            {"filename": OWN_FILES + "bin/x", "patch": "+LXC containers"}, {"filename": "headlamp-plugin/x"}]}
+    moving(world, kind="node")
+    code, decision, report = world.ask()
+    assert (code, decision["person"], decision["lab"]["untested"]) == (PROMOTE, [], [])
+    assert "Cilium" not in report
+
+
+@pytest.mark.parametrize("compared", [
+    None, {"status": "diverged"}, {"status": "identical"}, {"from": "v2.7.8"}, {"to": "v2.8.2"}, {"files": None},
+    {"files": [{"filename": "docs/%d.md" % n, "patch": "+x"} for n in range(300)]}])
+def test_an_image_that_nobody_could_compare_waits_for_a_person(world, compared):
+    world.changed["v2.8.1"] = compared
+    moving(world, kind="node")
+    code, decision, _ = world.ask()
+    assert (code, decision["red"], decision["lab"]["untested"]) == (NOTHING, [], ["image"])
+    (why,) = decision["person"]
+    assert why.startswith("v2.8.1 has an image that may change something about Cilium (k4all v2.8.0 -> v2.8.1: "
+                          "GitHub's comparison of the two cannot be used), and no automatic test runs Cilium: ")
+
+
+def test_a_cluster_patch_has_no_image_and_the_next_image_is_compared_with_the_one_before(world):
+    # main had the change when the cluster patch was tagged, and no node has it yet
+    cilium = {"files": [{"filename": OWN_FILES + "bin/k4all-utils", "patch": "+cilium"}]}
+    world.changed["v2.8.1"] = cilium
+    moving(world)
+    assert world.ask()[0] == PROMOTE
+    world.latest("v2.8.1")
+    world.changed["v2.8.2"] = cilium
+    moving(world, "v2.8.2", kind="node")
+    assert ": %sbin/k4all-utils), and" % OWN_FILES in world.ask()[1]["person"][0]
+    assert "(k4all v2.8.0 -> v2.8.2: " in world.ask()[1]["person"][0]
+    # compared with the cluster patch it says too little
+    world.changed["v2.8.2"] = {"from": "v2.8.1"}
+    assert "cannot be used" in world.ask()[1]["person"][0]
+
+
+def test_cilium_the_operator_and_the_image_are_one_reason(world):
+    world.compared["v2.8.1"] = dict(COMPARED, files=[{"filename": "cilium.go", "patch": "+x"}])
+    world.changed["v2.8.1"] = {"files": [{"filename": OWN_FILES + "x", "patch": "+cilium"}]}
+    moving(world, kind="node", cilium=MOVED, k4all_operator=MOVED)
+    decision = world.ask()[1]
+    assert decision["lab"]["untested"] == ["cilium", "k4all-operator", "image"]
+    (why,) = decision["person"]
+    assert re.match(r"v2\.8\.1 moves Cilium and has an operator that .*\) and has an image that changes ", why)
+
+
+@pytest.mark.parametrize("tag, names", [
+    # the list of Cilium's ports in the firewall, and the interfaces that it lets through
+    ("v2.6.5", "bin/k4all-cni-firewalld, bin/k4all-utils, bin/overrides/bootstrap/k8s-config-bootstrap.yaml, "
+               "bin/setup-k8s-ph2.sh"),
+    ("v2.7.4", "bin/k4all-utils"),
+    # only a line that did not change says it: one question too many
+    ("v2.6.6", "bin/k4all-upgrade"),
+    # too big a change for GitHub to show
+    ("v2.8.0", "bin/k4all-cni-switch, bin/k4all-upgrade (GitHub does not show its change)"),
+    ("v2.7.3", None), ("v2.7.8", None)])
+def test_the_real_images(world, tag, names):
+    world.changed["v2.8.1"] = dict(real("image-comparisons.json")[tag], **{"from": "v2.8.0", "to": "v2.8.1"})
+    moving(world, kind="node")
+    code, decision, _ = world.ask()
+    assert code == (NOTHING if names else PROMOTE), decision
+    assert not names or ": %s), and" % ", ".join(
+        OWN_FILES + name for name in names.split(", ")) in decision["person"][0]
+
+
 @pytest.mark.parametrize("tag", ["v2.8.0", "v2.8.1"])
 def test_nobody_guesses_what_a_release_moves(world, tag):
     moving(world)
