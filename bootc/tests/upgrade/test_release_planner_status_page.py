@@ -934,6 +934,14 @@ def test_a_run_that_was_not_needed_is_no_news(page):
     assert page.state["answer"] == "nothing"
 
 
+def test_a_release_that_is_asked_for_by_hand_is_no_thursday_run(page):
+    # most often it is a dry run, and it is about one release
+    page.promotes_on_thursday()
+    page.runs["promotion"] = [a_run("2026-12-24", event="workflow_dispatch"), a_run("2026-12-17")]
+    page.make()
+    assert page.kinds() == ["late"] and page.machine("promotion")["last"] == "2026-12-17"
+
+
 @pytest.mark.parametrize("key", ["vm-weekly", "promotion"])
 @pytest.mark.parametrize("day, late", [("2026-12-18", False), ("2026-12-17", True)])
 def test_a_weekly_job_is_late_after_eight_days(page, key, day, late):

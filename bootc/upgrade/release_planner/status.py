@@ -112,6 +112,11 @@ MACHINES = (("watch", "release-watch.yaml"), ("cluster", "cluster-track.yaml"),
 # A last run this many days ago is too old. last_runs.py has the watch and the
 # cluster track.
 LATE_DAYS = {"promotion": 8, "vm-weekly": 8}
+# What starts a run that counts, and how one ends that has a result. A fork's
+# branch can be named main, and can add a trigger to its copy of a workflow.
+EVENTS = ("schedule", "workflow_dispatch")
+SCHEDULED = ("promotion",)      # by hand it is about one release, most often a dry run
+RESULT = ("success", "failure")
 
 # What a red reason of a track's issue is about, by the words that the planner
 # writes. The first that matches counts. One that is not here is "asked".
@@ -440,11 +445,11 @@ class State:
         since, runs, running = read_time(doc["since"]).date(), [], []
         for run in doc["runs"]:
             time, done = read_time(run["created_at"]), run["conclusion"]
-            if run["event"] not in last_runs.EVENTS or (
+            if run["event"] not in EVENTS[:1 if key in SCHEDULED else None] or (
                     key == "cluster"
                     and not last_runs.cluster_track_is_due(run["event"], time.date())):
                 continue
-            found = Run(time, done == "success" if done in last_runs.DONE else None,
+            found = Run(time, done == "success" if done in RESULT else None,
                         int(run["id"]), _lab_test(run.get("test")) if key == "lab" else None)
             if run["status"] != "completed":
                 running.append(found)
