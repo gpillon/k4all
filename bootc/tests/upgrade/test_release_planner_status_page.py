@@ -2211,6 +2211,13 @@ def test_a_system_release_that_starts_by_itself_takes_the_merged_ones(page):
     page.merge("2026-12-01", kubernetes="1.36.9")
     page.make()
     assert page.kinds() == ["system"]
+    assert "The next system release brings these Kubernetes 1.36.9" in text_of(page)
+
+
+def test_without_the_graph_one_thing_is_not_known_and_not_three(page):
+    page.graph = "nothing"
+    page.make()
+    assert page.item("not-known")["data"]["facts"] == ["graph"]
 
 
 # --- the bot merges by itself (k4all#256) --------------------------------------------------------
