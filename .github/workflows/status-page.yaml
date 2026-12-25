@@ -24,8 +24,6 @@ on:
     - cron: "23 4 * * *"
     - cron: "23 16 * * *"
   workflow_dispatch:
-  push:   # TEMP(#394)
-    branches: [ra/394-status-page]
 
 permissions:
   contents: read
