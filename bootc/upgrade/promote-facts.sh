@@ -1,13 +1,14 @@
 #!/bin/bash
 # promote-facts.sh OUT
 #
-# The facts of "release-planner.py promote", in the directory OUT
-# (release_planner/promotion.py says what each file has): GitHub's releases,
-# the tags and, for each published prerelease with a final name, its assets, its
-# upgrade graph and the check results that the build of its tag left; for the
-# Latest release its assets and the records of its promotions. A file is there
-# only when its fetch succeeded: the planner turns a gap into a red reason. Exit
-# 1 when something is missing.
+# The facts of "release-planner.py promote" and "lab-due", in the directory OUT
+# (release_planner/promotion.py and lab_gate.py say what each file has):
+# GitHub's releases, the tags and, for each published prerelease with a final
+# name, its assets, its upgrade graph, its manifest, the check results that the
+# build of its tag left, and the lab runs since its publication with their
+# results; for the Latest release its assets, its manifest and the records of
+# its promotions. A file is there only when its fetch succeeded: the planner
+# turns a gap into a red reason. Exit 1 when something is missing.
 #
 # It only reads. Needs gh (GH_TOKEN with contents: read and actions: read),
 # git in a checkout of the repository, and jq.
@@ -57,6 +58,53 @@ results() {
   done
 }
 
+# lab TAG TIME DIR: the runs of lab.yaml since TIME, as DIR/runs.json, and the
+# lab.json of each that may be a test of TAG, as DIR/ID.json: the planner knows
+# which ones count. All of it or nothing: a result that was not fetched is not
+# one that the run did not leave.
+lab() {
+  local run
+  gh api --paginate "repos/$REPOSITORY/actions/workflows/lab.yaml/runs?created=%3E%3D$2&per_page=100" \
+    --jq '.workflow_runs[] | {id, display_title, event, head_branch, status, conclusion,
+          run_attempt, run_started_at, updated_at, html_url}' | jq -s . > "$3/runs.json" || return 1
+  for run in $(jq -r --arg tag "$1" '.[] | select(.status == "completed" and
+      .event == "workflow_dispatch" and .head_branch == "main" and
+      (.display_title | contains($tag))) | .id' "$3/runs.json"); do
+    gh api "repos/$REPOSITORY/actions/runs/$run/artifacts?name=check-result-lab" \
+      --jq '.artifacts[] | select(.expired | not) | .name' > "$WORK/left" || return 1
+    [ -s "$WORK/left" ] || continue
+    rm -rf "$WORK/artifacts"
+    gh run download "$run" --repo "$REPOSITORY" --name check-result-lab \
+      --dir "$WORK/artifacts" || return 1
+    [ ! -f "$WORK/artifacts/lab.json" ] || cp "$WORK/artifacts/lab.json" "$3/$run.json" || return 1
+  done
+}
+
+# all_or_nothing DIR WHAT COMMAND...: the files that the command, which gets one
+# more argument, puts into that directory; as DIR, if it succeeded
+all_or_nothing() {
+  local dir="$OUT/$1" what="$2"
+  shift 2
+  rm -rf "$WORK/dir" && mkdir "$WORK/dir"
+  if "$@" "$WORK/dir"; then
+    mkdir -p "$(dirname "$dir")" && mv "$WORK/dir" "$dir"
+  else
+    echo "promote-facts: no $what" >&2
+    status=1
+  fi
+}
+
+# manifest TAG: the release manifest that TAG publishes. A release with an image
+# has it in the image, and no asset.
+manifest() {
+  if jq -e 'any(.assets[]; .name == "k4all-release.yaml")' "$OUT/$1/release.json" > /dev/null; then
+    gh release download "$1" --repo "$REPOSITORY" --pattern k4all-release.yaml --output -
+  else
+    gh api -H "Accept: application/vnd.github.raw+json" \
+      "repos/$REPOSITORY/contents/bootc/overlay/usr/local/share/k4all-release.yaml?ref=$1"
+  fi
+}
+
 assets() {
   gh api "repos/$REPOSITORY/releases/tags/$1" \
     --jq '{assets: [.assets[] | {name, state, digest, created_at}]}'
@@ -73,6 +121,7 @@ if keep releases.json gh release list --repo "$REPOSITORY" --limit 1000 \
     --json tagName,isDraft,isPrerelease,isLatest,publishedAt; then
   for tag in $(final .isLatest); do
     keep "$tag/release.json" assets "$tag" || continue
+    keep "$tag/k4all-release.yaml" manifest "$tag"
     if jq -e 'any(.assets[]; .name | test("^promotion.*\\.json$"))' "$OUT/$tag/release.json" \
         > /dev/null; then
       gh release download "$tag" --repo "$REPOSITORY" --pattern 'promotion*.json' \
@@ -81,16 +130,12 @@ if keep releases.json gh release list --repo "$REPOSITORY" --limit 1000 \
   done
   # Only what can be a candidate at all; the planner decides.
   for tag in $(final '.isPrerelease and (.isDraft | not)'); do
-    keep "$tag/release.json" assets "$tag"
+    keep "$tag/release.json" assets "$tag" && keep "$tag/k4all-release.yaml" manifest "$tag"
     keep "$tag/upgrade-graph.json" gh release download "$tag" --repo "$REPOSITORY" \
       --pattern upgrade-graph.json --output -
-    rm -rf "$WORK/results" && mkdir "$WORK/results"
-    if results "$tag" "$WORK/results"; then
-      mkdir -p "$OUT/$tag" && mv "$WORK/results" "$OUT/$tag/results"
-    else
-      echo "promote-facts: no results of $tag" >&2
-      status=1
-    fi
+    all_or_nothing "$tag/results" "results of $tag" results "$tag"
+    all_or_nothing "$tag/lab" "lab runs of $tag" lab "$tag" "$(jq -r --arg tag "$tag" \
+      'first(.[] | select(.tagName == $tag and (.isDraft | not))) | .publishedAt' "$OUT/releases.json")"
   done
 fi
 exit "$status"

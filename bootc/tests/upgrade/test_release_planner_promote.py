@@ -2,6 +2,7 @@
 promoted, the two scripts that fetch the facts and change the release, and
 what .github/workflows/promotion.yaml may do."""
 
+import datetime
 import hashlib
 import json
 import os
@@ -37,6 +38,10 @@ CLUSTER, NODE = ("kind-e2e", "lab", "vm-sync"), ("kind-e2e", "lab", "vm-test")
 # The record of a promotion: of the workflow, and of a person.
 RECORD, BY_A_PERSON = "promotion-2026-12-24T073700Z.json", "promotion.json"
 THURSDAY = "2026-12-31T07:37:00Z"
+# The titles of the lab runs that count, as GitHub shows them.
+LAB_TITLES = {
+    "cluster": "Lab: sync %s, fault none, lab-3node, workloads ceph-vm, start default, via operator, graph own",
+    "node": "Lab: hop %s, fault none, lab-3node, workloads ceph-vm, start both, via command, graph own"}
 
 
 def patch(version, **fields):
@@ -58,6 +63,8 @@ class World:
         self.assets, self.results = {}, {}
         self.graphs = {}        # {tag: its upgrade-graph.json}
         self.records = {}       # {tag: {name: (when it was uploaded, what is in it)}}
+        self.manifests = {}     # {tag: its k4all-release.yaml}
+        self.lab = {}           # {tag: [(a run of lab.yaml, its lab.json or None)]}
         self.node("v2.7.8", prerelease=False)
         self.node("v2.8.0", prerelease=False, isLatest=True)
 
@@ -68,6 +75,7 @@ class World:
         self.tags.append(tag)
         self.assets[tag] = dict(ASSETS if assets is None else assets)
         self.graphs[tag] = json.dumps(self.graph)       # what main says when it is built
+        self.manifests[tag] = '{"spec": {}}'
         if GRAPH in self.assets[tag]:
             self.assets[tag][GRAPH] = digest_of(self.graphs[tag])
 
@@ -97,7 +105,35 @@ class World:
             entry["isLatest"] = entry["tagName"] == tag
             entry["isPrerelease"] = entry["isPrerelease"] and not entry["isLatest"]
 
+    def lab_run(self, tag, left="passed", after=20, took=45, title=None, result=None, **fields):
+        """A run of lab.yaml, and what its job `report` left: ``left`` is the word of
+        the result, or None. It began ``after`` minutes after the publication of
+        ``tag`` and took ``took``. ``result``: other fields of the result."""
+        published = next(entry["publishedAt"] for entry in self.releases if entry["tagName"] == tag)
+        kind = "cluster" if any(entry["version"] == tag
+                                for entry in self.graph["clusterPatches"]) else "node"
+        try:
+            began = datetime.datetime.fromisoformat(published) + datetime.timedelta(minutes=after)
+        except (TypeError, ValueError):
+            began = datetime.datetime.fromisoformat("2026-12-29T10:20:00Z")
+        runs = self.lab.setdefault(tag, [])
+        number = 501 + sum(map(len, self.lab.values()))
+        this = dict({"id": number, "display_title": title or LAB_TITLES[kind] % tag,
+                    "event": "workflow_dispatch", "head_branch": "main", "status": "completed",
+                    "conclusion": "success" if left == "passed" else "failure", "run_attempt": 1,
+                    "run_started_at": began.isoformat(),
+                    "updated_at": (began + datetime.timedelta(minutes=took)).isoformat(),
+                    "html_url": "https://github.com/gpillon/k4all/actions/runs/%d" % number}, **fields)
+        files = [GRAPH] + ["k4all-release.yaml"] * (kind == "cluster")
+        runs.append((this, left and dict(
+            {"check": "lab", "version": tag, "result": left, "run": this["html_url"], "attempt": 1,
+             "assets": {name: self.assets[tag][name] for name in files if name in self.assets[tag]},
+             "starts": ["v2.8.0"], "missing": [], "notCompared": []}, **(result or {}))))
+
     def passed(self, tag, check, /, **fields):
+        if check == "lab":
+            self.lab_run(tag, **fields)
+            return
         self.results.setdefault(tag, {})[check] = dict(
             {"check": check, "version": tag, "result": "passed", "assets": dict(self.assets[tag]),
              "run": RUN_URL}, **fields)
@@ -110,7 +146,7 @@ class World:
     def listed(self, tag):
         """The assets of a release, as GitHub's API lists them."""
         return [{"name": name, "state": "uploaded", "digest": digest,
-                 "created_at": "2026-12-23T10:00:00Z"}
+                 "created_at": "2026-12-01T10:00:00Z"}
                 for name, digest in self.assets[tag].items()] + [
                     {"name": name, "state": "uploaded", "digest": sha("f"), "created_at": time}
                     for name, (time, _) in self.records.get(tag, {}).items()]
@@ -129,6 +165,15 @@ class World:
             (self.facts / tag / "release.json").write_text(
                 json.dumps({"assets": self.listed(tag)}))
             (self.facts / tag / GRAPH).write_text(self.graphs[tag])
+            (self.facts / tag / "k4all-release.yaml").write_text(self.manifests[tag])
+            shutil.rmtree(self.facts / tag / "lab", ignore_errors=True)
+            (self.facts / tag / "lab").mkdir()
+            runs = self.lab.get(tag, [])
+            (self.facts / tag / "lab" / "runs.json").write_text(json.dumps([row for row, _ in runs]))
+            for row, left in runs:
+                if left:
+                    (self.facts / tag / "lab" / ("%d.json" % row["id"])).write_text(
+                        left if isinstance(left, str) else json.dumps(left))
             for check, result in self.results.get(tag, {}).items():
                 (results / (check + ".json")).write_text(
                     result if isinstance(result, str) else json.dumps(result))
@@ -221,15 +266,17 @@ def test_until_the_re_tests_exist_nothing_is_promoted(world, candidate):
     lambda world: world.cluster("v2.8.1", checks=["kind-e2e", "vm-sync"]),
     lambda world: world.node("v2.8.1", checks=["kind-e2e", "vm-test"])])
 def test_every_class_waits_for_a_lab(world, make):
-    # fail closed, until #259 says who needs none
     make(world)
     for kind in ("schedule", "dry-run", "dispatch"):
-        (reason,) = stays(world, "v2.8.1 is waiting for a lab", candidate="v2.8.1",
-                          kind=kind)["red"]
-    world.passed("v2.8.1", "lab", result="no-lab")
-    stays(world, "no-lab")
-    world.passed("v2.8.1", "lab")
-    assert world.ask()[0] == PROMOTE
+        (reason,) = stays(world, "v2.8.1 is waiting for a lab since 2026-12-29: ",
+                          candidate="v2.8.1", kind=kind)["red"]
+    # nobody took it for a day: still waiting, since the same day
+    world.lab_run("v2.8.1", "no-lab", took=24 * 60)
+    (reason,) = stays(world, "v2.8.1 is waiting for a lab since 2026-12-29: ")["red"]
+    assert "no lab took it" in reason
+    world.lab_run("v2.8.1", after=25 * 60)
+    code, _, report = world.ask()
+    assert code == PROMOTE and "lab: passed (https://github.com/" in report
 
 
 @pytest.mark.parametrize("result", [
@@ -664,7 +711,7 @@ def test_a_dispatch_promotes_a_minor_when_its_checks_are_green(world):
     assert world.ask("v2.9.0", kind="dispatch")[0] == PROMOTE
     assert world.ask("v2.9.0", kind="dry-run")[0] == PROMOTE
     assert world.ask(kind="dry-run")[0] == NOTHING      # what Thursday would do
-    del world.results["v2.9.0"]["lab"]
+    world.lab.clear()
     stays(world, "waiting for a lab", candidate="v2.9.0", kind="dispatch")
 
 
@@ -1014,16 +1061,27 @@ elif args[0] == "issue":
         with open(option("--body-file")) as fh:
             world["bodies"].append(fh.read())
     save()
+elif args[:3] == ["workflow", "run", "lab.yaml"]:
+    answer("start")
+    assert args[3:] == ["--repo", "gpillon/k4all", "--ref", "main", "--json"], args
+    world["started"].append(json.load(sys.stdin))
+    save()
 elif args[:2] == ["run", "download"]:
     root = option("--dir")
-    for path, text in answer("artifacts").items():
+    found = answer("lab.json " + args[2]) if "--name" in args else answer("artifacts")
+    assert "--name" not in args or option("--name") == "check-result-lab"
+    for path, text in found.items():
         path = os.path.join(root, path)
-        os.makedirs(os.path.dirname(path))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as fh:
             fh.write(text)
 elif args[0] == "api":
     import subprocess
     args = [arg for arg in args[1:] if arg != "--paginate"]
+    if args[0] == "-H":
+        assert args[1] == "Accept: application/vnd.github.raw+json"
+        sys.stdout.write(answer(args[2]))
+        sys.exit()
     doc = json.dumps(answer(args[0]))
     if "--jq" in args:
         doc = subprocess.run(["jq", "-r", option("--jq")], input=doc, text=True,
@@ -1033,6 +1091,7 @@ else:
     sys.exit("unknown: %r" % args)
 """
 API = "repos/gpillon/k4all/"
+LAB_RUNS = API + "actions/workflows/lab.yaml/runs?created=%%3E%%3D%s&per_page=100"
 
 
 class GitHub:
@@ -1049,13 +1108,22 @@ class GitHub:
             if tag in world.assets:
                 api[API + "releases/tags/" + tag] = self.release(world, tag)
                 api["download " + tag] = dict(
-                    {GRAPH: world.graphs[tag]},
+                    {GRAPH: world.graphs[tag], "k4all-release.yaml": world.manifests[tag]},
                     **{name: json.dumps(record)
                        for name, (_, record) in world.records.get(tag, {}).items()})
             api[API + "actions/workflows/build.yaml/runs?branch=%s&event=push&per_page=1" % tag] \
                 = {"workflow_runs": [{"id": number}]}
             api[API + "actions/runs/%d/artifacts?per_page=100" % number] = {"artifacts": [
                 {"name": name, "expired": False} for name in ["cluster-patch"] + names]}
+        for entry in world.releases:
+            runs = world.lab.get(entry["tagName"], [])
+            api.setdefault(LAB_RUNS % entry["publishedAt"], {"workflow_runs": []})[
+                "workflow_runs"] += [row for row, _ in runs]
+            for row, left in runs:
+                api[API + "actions/runs/%d/artifacts?name=check-result-lab" % row["id"]] = {
+                    "artifacts": [{"name": "check-result-lab", "expired": False}] if left else []}
+                api["lab.json %d" % row["id"]] = {
+                    "lab.json": left if isinstance(left, str) else json.dumps(left)}
         api["artifacts"] = {
             "check-result-%s/%s.json" % (check, check): json.dumps(result)
             for results in world.results.values() for check, result in results.items()}
@@ -1103,9 +1171,10 @@ def test_the_facts_are_the_ones_the_planner_reads(world):
     assert proc.returncode == 0, proc.stderr
     fetched = tree(out)
     assert set(fetched) == {"releases.json", "tags.json", "v2.8.0/release.json",
-                            "v2.8.1/release.json", "v2.8.1/upgrade-graph.json",
-                            "v2.8.1/results/kind-e2e.json", "v2.8.1/results/lab.json",
-                            "v2.8.1/results/vm-sync.json"}
+                            "v2.8.0/k4all-release.yaml", "v2.8.1/release.json",
+                            "v2.8.1/k4all-release.yaml", "v2.8.1/upgrade-graph.json",
+                            "v2.8.1/results/kind-e2e.json", "v2.8.1/results/vm-sync.json",
+                            "v2.8.1/lab/runs.json", "v2.8.1/lab/501.json"}
     assert fetched["tags.json"] == world.tags
     world.facts = out
     assert world.ask(write=False)[0] == PROMOTE
@@ -1156,6 +1225,10 @@ def test_a_result_that_expired_is_not_downloaded(world):
      "the results of v2.8.1"),
     (API + "actions/runs/102/artifacts?per_page=100", "the results of v2.8.1"),
     ("artifacts", "the results of v2.8.1"),
+    (LAB_RUNS % "2026-12-29T10:00:00Z", "v2.8.1/lab/runs.json"),
+    # a green test that nobody could read is not one that is missing
+    (API + "actions/runs/501/artifacts?name=check-result-lab", "v2.8.1/lab/runs.json"),
+    ("lab.json 501", "v2.8.1/lab/runs.json"),
 ])
 def test_a_fetch_that_fails_leaves_a_gap_and_the_planner_is_red(world, gone, why):
     world.cluster("v2.8.1")

@@ -197,13 +197,18 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
    (`--to v2.8.1`, `spec.targetRelease`): clusters read the graph of the
    Latest release, and that graph does not list it. The summary of the run
    prints the commands of the next two steps.
-6. Run the lab on the published files. Leave its input `graph` empty: the lab
-   then takes the graph of this release, and the manifest that the graph names
+6. The lab tests the published files. `lab-candidate.yaml` starts that run by
+   itself, within three hours, and keeps trying while no lab is on
+   ([the lab test of a candidate](lab-runner.md#the-lab-test-of-a-candidate)).
+   To start it at once, use these inputs and no other ones: the promotion counts
+   no other run. Leave its input `graph` empty: the lab then takes the graph of
+   this release, and the manifest that the graph names
    ([the sync scenario](lab-runner.md#the-sync-scenario)):
 
    ```bash
-   gh workflow run lab.yaml --repo gpillon/k4all \
-     -f scenario=sync -f size=lab-3node -f version=v2.8.1
+   gh workflow run lab.yaml --repo gpillon/k4all --ref main \
+     -f scenario=sync -f size=lab-3node -f workloads=ceph-vm -f via=operator \
+     -f version=v2.8.1
    ```
 
 7. When the lab run is green, make the release Latest by hand, in this order,
@@ -332,19 +337,19 @@ What works today, and what does not yet
 |---|---|
 | A final cluster patch is published as a candidate | by the release job |
 | A node patch or a minor is published as a candidate | not yet: it becomes Latest at once |
-| The published files are tested again, and leave results | not yet |
+| The published files are tested again on GitHub's runners, and leave results | not yet |
+| The lab tests the candidate by itself, and the promotion reads the result | yes: `lab-candidate.yaml` starts `lab.yaml` ([#259](https://github.com/gpillon/k4all/issues/259)) |
 | `promotion.yaml` decides on Thursday, and by hand | yes. Without results it promotes nothing |
 
 **So for now a candidate is promoted by hand.** On Thursday the promotion is
-red for it, with "no result of the check" and "waiting for a lab", and opens
-its `ready-for-human` issue. The first green run after the promotion closes it.
+red for it, with "no result of the check", and opens its `ready-for-human` issue. The first green run after the promotion closes it.
 The steps by hand are 6 and 7 of
 ["Cutting a cluster patch"](#cutting-a-cluster-patch), for every candidate: the
 lab run, the highest tag, the tested files, the record, Latest, and the check
 afterwards. The summary of the release's run prints them. Look at a dry run of
 the workflow first (below): it also finds a block that the candidate's graph
-does not have. As long as there are no results, "no result" and "waiting for a
-lab" may be red there. Any other reason says what to do first.
+does not have. As long as there are no results, "no result of the check" may be red
+there. Any other reason says what to do first.
 
 **The workflow** (`.github/workflows/promotion.yaml`) runs on Thursday at 07:37
 UTC, about 29 hours before the first default maintenance window opens anywhere.
@@ -359,7 +364,8 @@ not:
 - each check of its class is green, on the assets that are published now:
   `kind-e2e`, `vm-sync` and `lab` for a cluster patch, `kind-e2e`, `vm-test`
   and `lab` for a node patch or a minor. A result that is missing or cannot be
-  read is not green;
+  read is not green. The result of `lab` comes from the lab's own run and from no
+  other place: ["The lab test of a candidate"](lab-runner.md#the-lab-test-of-a-candidate);
 - it was published at least 24 hours ago. Before that nobody has to act: the run
   is not red, also when a check did not end yet;
 - it is not a minor. A minor waits for the maintainer, and the run is not red
@@ -367,6 +373,11 @@ not:
 - it was not promoted before: it has no asset `promotion.json` or
   `promotion-TIME.json`;
 - it is Thursday in UTC. "Re-run" on another day promotes nothing.
+
+"vX.Y.Z is waiting for a lab since DATE" is red, and is no fault of the release: no
+lab has tested it yet, and DATE is the day of its publication. The text says what
+the last lab run did. "The check lab is not green" is a test that failed: see
+"When the lab run is red" above.
 
 It then adds the record of the promotion, the asset `promotion-TIME.json`
 (version, time, run, the sha256 of what was tested), promotes the release, and
@@ -377,7 +388,8 @@ until somebody takes it back or, when the change is right, leaves a new
 `promotion.json` on it (`gh release upload vX.Y.Z promotion.json --clobber`).
 
 The rules are in `release-planner.py promote`; the format of a result is in
-`bootc/upgrade/release_planner/promotion.py`. The weekly watch is red when the
+`bootc/upgrade/release_planner/promotion.py`, and what counts as a lab test in
+`lab_gate.py` next to it. The weekly watch is red when the
 promotion stops running.
 
 A dispatch promotes one release on any day: an urgent one, a minor, or one that

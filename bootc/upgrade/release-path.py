@@ -565,11 +565,13 @@ MAKE_LATEST = """\
 It is a prerelease and not Latest. Clusters read the upgrade graph of the
 Latest release, and that graph does not list %(version)s.
 
-**First the lab run.** Leave its input `graph` empty: the lab then takes the
-graph of this release, and the manifest that the graph names.
+**First the lab run.** lab-candidate.yaml starts it by itself, within three
+hours. To start it now, use these inputs and no other ones: the promotion counts
+no other run. Leave its input `graph` empty: the lab then takes the graph of this
+release, and the manifest that the graph names.
 
 ```bash
-gh workflow run lab.yaml --repo %(repository)s -f scenario=sync -f size=lab-3node -f version=%(version)s
+gh workflow run lab.yaml --repo %(repository)s --ref main -f scenario=sync -f size=lab-3node -f workloads=ceph-vm -f via=operator -f version=%(version)s
 ```
 
 **If the lab run is red, stop: never do step 4.** docs/upgrades.md says what to

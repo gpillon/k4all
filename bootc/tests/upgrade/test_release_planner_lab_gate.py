@@ -1,0 +1,888 @@
+"""The lab test of a candidate (#259): which run of lab.yaml counts for the
+promotion, when a new one starts, and what the workflows hand to each other."""
+
+import json
+import os
+import re
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from conftest import REPO
+from planner import UPGRADE, run
+from test_lab_workflow import WORKFLOWS, script, triggers
+from test_release_planner_promote import (
+    API, GRAPH, LAB_RUNS, LAB_TITLES, NOTHING, PROMOTE, STAY, THURSDAY, GitHub, World, digest_of,
+    promotion, sha, stays, value, verbs, writes_of)
+
+from release_planner import lab_gate, promotion as rules    # planner.py has put it on the path
+from release_planner.facts import FactError, Facts
+
+LAB = os.path.join(REPO, "bootc", "tests", "lab")
+DATA = os.path.join(REPO, "bootc", "tests", "upgrade", "data")
+MANIFEST = "k4all-release.yaml"
+OTHERS = {"cluster": ("kind-e2e", "vm-sync"), "node": ("kind-e2e", "vm-test")}
+SYNC = {"scenario": "sync", "size": "lab-3node", "workloads": "ceph-vm", "via": "operator"}
+HOP = {"scenario": "hop", "size": "lab-3node", "workloads": "ceph-vm", "start": "both"}
+
+
+@pytest.fixture
+def world(tmp_path):
+    return World(tmp_path)
+
+
+@pytest.fixture
+def waiting(world):
+    """v2.8.1, a cluster patch, has everything but its lab test."""
+    world.cluster("v2.8.1", checks=OTHERS["cluster"])
+    return world
+
+
+# --- which run counts ---------------------------------------------------------------
+def test_a_green_lab_test_is_the_last_thing_a_candidate_waits_for(waiting):
+    (reason,) = stays(waiting, "v2.8.1 is waiting for a lab since 2026-12-29: no lab run")["red"]
+    waiting.lab_run("v2.8.1", result={"starts": ["v2.8.0"], "notCompared": [
+        "cilium 1.20.5 -> 1.20.6: not installed on this cluster"]})
+    code, _, report = waiting.ask()
+    assert code == PROMOTE
+    assert "lab: passed (https://github.com/gpillon/k4all/actions/runs/501), sync from v2.8.0" in report
+    # green, and still says what this lab did not see
+    assert "NOT TESTED in the lab: cilium 1.20.5 -> 1.20.6" in report
+
+
+OWN = LAB_TITLES["cluster"] % "v2.8.1"
+
+
+@pytest.mark.parametrize("fields", [
+    {"event": "push"}, {"event": "schedule"}, {"head_branch": "ra/259-lab-gate"},
+    {"head_branch": "v2.8.1"}, {"conclusion": "failure"}, {"conclusion": "cancelled"},
+    {"conclusion": None, "status": "in_progress"},
+    {"title": "Lab"},                                           # from before the run-name
+    {"title": OWN.replace("v2.8.1", "v2.8.10")}, {"title": OWN.replace("v2.8.1", "v2.8.2")},
+    {"title": OWN.replace("v2.8.1", "latest")}, {"title": OWN.replace("sync", "hop")},
+    {"title": OWN.replace("fault none", "fault hold")},
+    {"title": OWN.replace("lab-3node", "lab-2node")},
+    {"title": OWN.replace("ceph-vm", "none")}, {"title": OWN.replace("start default", "start v2.7.2")},
+    {"title": OWN.replace("via operator", "via command")},
+    {"title": OWN.replace("graph own", "graph given")}, {"title": OWN + " "}, {"title": "x " + OWN},
+    {"title": LAB_TITLES["node"] % "v2.8.1"},                   # the test of another class
+    {"run_attempt": 2},                                         # what the first try left
+    {"after": -60 * 24 * 60},                                   # before its files were uploaded
+])
+def test_a_green_result_of_another_run_is_none(waiting, fields):
+    waiting.lab_run("v2.8.1", **fields)
+    for kind in ("schedule", "dispatch", "dry-run"):
+        (reason,) = stays(waiting, "waiting for a lab since 2026-12-29", candidate="v2.8.1",
+                          kind=kind)["red"]
+
+
+@pytest.mark.parametrize("result", [
+    {"check": "vm-sync"}, {"version": "v2.8.0"}, {"version": None}, {"attempt": None},
+    {"result": "Passed"}, {"result": True}, {"result": None}, {"result": "incomplete"},
+    {"result": "no-start"}, {"result": "error"}, {"assets": None}, {"assets": {}},
+    {"assets": {GRAPH: sha("0"), MANIFEST: sha("a")}},
+    {"assets": {MANIFEST: sha("a")}},                           # nobody knows which graph
+])
+def test_a_run_whose_result_is_not_clear_is_none(waiting, result):
+    waiting.lab_run("v2.8.1", result=result)
+    (reason,) = stays(waiting, "waiting for a lab since 2026-12-29")["red"]
+
+
+@pytest.mark.parametrize("name", [GRAPH, MANIFEST])
+def test_a_result_about_files_that_are_not_published_any_more_is_none(waiting, name):
+    waiting.lab_run("v2.8.1")
+    assert waiting.ask()[0] == PROMOTE
+    new = json.dumps(waiting.graph, indent=1)
+    waiting.assets["v2.8.1"][name] = digest_of(new)
+    if name == GRAPH:
+        waiting.graphs["v2.8.1"] = new
+    stays(waiting, "waiting for a lab")
+    assert due(waiting)[0]
+    # and a red one of the old files says nothing either
+    waiting.lab.clear()
+    waiting.lab_run("v2.8.1", "failed", result={"assets": {GRAPH: sha("0"), MANIFEST: sha("0")}})
+    stays(waiting, "waiting for a lab")
+
+
+@pytest.mark.parametrize("left", ["", "{", "[]", "null", '"passed"'])
+def test_a_result_that_cannot_be_read_is_none(waiting, left):
+    waiting.lab_run("v2.8.1")
+    [(entry, _)] = waiting.lab["v2.8.1"]
+    waiting.lab["v2.8.1"] = [(entry, left or " ")]
+    stays(waiting, "waiting for a lab")
+
+
+def test_a_failed_test_is_red_and_not_waiting(world):
+    # also within the 24 hours, and for a minor that waits for the maintainer
+    world.cluster("v2.8.1", checks=OTHERS["cluster"], publishedAt="2026-12-31T00:00:00Z")
+    world.lab_run("v2.8.1", "failed")
+    (reason,) = stays(world, "the check lab is not green: the test failed (https://")["red"]
+    assert "waiting" not in reason and "never starts again by itself" in reason
+
+
+def test_a_failed_test_of_a_minor_is_red_on_the_schedule(world):
+    world.node("v2.9.0", kind="minor", checks=OTHERS["node"])
+    assert world.ask()[0] == NOTHING
+    world.lab_run("v2.9.0", "failed")
+    stays(world, "the check lab is not green")
+
+
+@pytest.mark.parametrize("words, code", [
+    (("passed", "error"), PROMOTE), (("passed", "no-lab"), PROMOTE), (("passed", None), PROMOTE),
+    (("failed", "passed"), PROMOTE),        # a person looked, and started it again
+    (("passed", "failed"), STAY), (("failed", "error"), STAY)])
+def test_the_newest_answer_counts(waiting, words, code):
+    for number, word in enumerate(words):
+        waiting.lab_run("v2.8.1", word, after=60 * (number + 1))
+    waiting.lab["v2.8.1"].reverse()         # whatever the order of the list
+    assert waiting.ask()[0] == code
+
+
+def test_only_the_labs_own_run_speaks_for_the_lab(waiting):
+    # not the build of the tag, whatever an artifact there says
+    for word in ("passed", "failed"):
+        waiting.results["v2.8.1"]["lab"] = {
+            "check": "lab", "version": "v2.8.1", "result": word,
+            "assets": waiting.assets["v2.8.1"], "run": "https://x"}
+        (reason,) = stays(waiting, "waiting for a lab")["red"]
+    # and a lab run speaks for nothing else
+    waiting.lab_run("v2.8.1", result={"check": "kind-e2e"})
+    del waiting.results["v2.8.1"]["kind-e2e"]
+    stays(waiting, "no result of the check kind-e2e", "waiting for a lab")
+
+
+def test_a_release_with_an_image_is_tested_by_a_hop(world):
+    world.node("v2.8.1", checks=OTHERS["node"])
+    world.lab_run("v2.8.1", title=OWN)
+    stays(world, "waiting for a lab")
+    # it says nothing about a manifest: that one is in the image
+    world.lab_run("v2.8.1", result={"starts": ["v2.8.0", "v2.7.0"]})
+    code, _, report = world.ask()
+    assert code == PROMOTE and "hop from v2.8.0 and from v2.7.0" in report
+
+
+@pytest.mark.parametrize("break_it", [
+    lambda lab: (lab / "runs.json").unlink(),
+    lambda lab: (lab / "runs.json").write_text("{}"),
+    lambda lab: (lab / "runs.json").write_text('[{"id": 1}]'),
+    lambda lab: (lab / "runs.json").write_text((lab / "runs.json").read_text().replace("+00:00", "")),
+])
+def test_lab_runs_that_cannot_be_read_are_red_and_start_nothing(waiting, break_it):
+    waiting.lab_run("v2.8.1")
+    waiting.write()
+    break_it(waiting.facts / "v2.8.1" / "lab")
+    stays(waiting, "could not check", write=False)
+    proc, decision = lab_due(waiting, write=False)
+    assert proc.returncode == 1 and decision == {"start": False} and "could not check" in proc.stderr
+
+
+# --- what the promotion says while it waits ---------------------------------------------
+@pytest.mark.parametrize("runs, why", [
+    ([], "no lab run of it began yet"),
+    ([{"left": None, "status": "queued", "conclusion": None}],
+     "a lab run did not end yet (https://github.com/gpillon/k4all/actions/runs/501)"),
+    ([{"left": "no-lab", "took": 24 * 60}], "no lab took it"),
+    ([{"left": "error"}], "it left no clear answer (https://github.com/gpillon/k4all/actions/runs/501). "
+                          "Another one starts by itself"),
+    ([{"left": "incomplete"}], "checks that a release needs are missing"),
+    ([{"left": "no-start"}], "it was red before the candidate had a part in it"),
+    ([{"left": "error"}, {"left": "error", "after": 90}],
+     "try 2, and no other one starts by itself. Look at the run, then: gh workflow run lab.yaml --ref main "
+     "-f scenario=sync -f size=lab-3node -f workloads=ceph-vm -f via=operator -f version=v2.8.1"),
+])
+def test_it_says_since_when_it_waits_and_what_the_last_run_did(waiting, runs, why):
+    for fields in runs:
+        waiting.lab_run("v2.8.1", **fields)
+    (reason,) = stays(waiting, why)["red"]
+    assert reason.startswith("v2.8.1 is waiting for a lab since 2026-12-29: ")
+    # the same words next Thursday: another text is another comment on the issue
+    assert waiting.ask(now="2027-01-07T07:37:00Z")[1]["red"] == [reason]
+
+
+# --- when a run starts ---------------------------------------------------------------------
+def lab_due(world, write=True):
+    """The process, and the decision."""
+    if write:
+        world.write()
+    output = world.path / "due.json"
+    output.unlink(missing_ok=True)
+    proc = run("lab-due", "--facts", world.facts, "--repo", world.repo, "--output", output)
+    assert "Traceback" not in proc.stderr, proc.stderr
+    decision = json.loads(output.read_text())
+    assert decision["start"] is (proc.returncode == 0)
+    return proc, decision
+
+
+def due(world):
+    """(whether one starts, why or why not)"""
+    proc, decision = lab_due(world)
+    assert proc.returncode in (0, 3), proc.stderr
+    assert decision["why"] in proc.stdout
+    return decision["start"], decision["why"]
+
+
+def test_a_cluster_patch_starts_the_sync_through_the_operator(waiting):
+    decision = lab_due(waiting)[1]
+    assert decision["inputs"] == dict(SYNC, version="v2.8.1")
+    assert decision["title"] == LAB_TITLES["cluster"] % "v2.8.1"
+
+
+@pytest.mark.parametrize("tag, kind", [("v2.8.1", "patch"), ("v2.9.0", "minor")])
+def test_a_release_with_an_image_starts_the_hops(world, tag, kind):
+    # a minor too: the maintainer finds it tested
+    world.node(tag, kind=kind)
+    decision = lab_due(world)[1]
+    assert decision["inputs"] == dict(HOP, version=tag)
+    assert decision["title"] == LAB_TITLES["node"] % tag
+
+
+def test_it_does_not_wait_for_the_other_checks(world):
+    world.cluster("v2.8.1", checks=[])
+    assert due(world)[0]
+
+
+NO_LAB = {"left": "no-lab", "took": 24 * 60}
+BY_A_PERSON = {"left": "no-lab", "took": 5, "conclusion": "cancelled"}
+OPEN = {"left": None, "status": "queued", "conclusion": None}
+
+
+@pytest.mark.parametrize("runs, start, why", [
+    ([{}], False, "has a green lab test"),
+    ([{"left": "failed"}], False, "never starts again by itself"),
+    # after a failed one nothing brings a new run but a person
+    ([{"left": "failed"}, {"left": "error"}], False, "never starts again by itself"),
+    ([NO_LAB], True, "no lab took it"),
+    ([NO_LAB] * 5, True, "no lab took it"),                     # a lab that is off for a week
+    ([dict(NO_LAB, left=None, conclusion="cancelled")], True, "no lab took it"),
+    ([{"left": "error"}], True, "no clear answer"),
+    ([{"left": None}], True, "no clear answer"),
+    ([{"left": "no-start"}], True, "before the candidate had a part"),
+    ([{"left": "incomplete"}], True, "are missing"),
+    ([{"left": "error"}, NO_LAB, NO_LAB], True, "no lab took it"),
+    ([{"left": "error"}] * 2, False, "try 2"),
+    ([{"left": "error"}, NO_LAB, {"left": "no-start"}], False, "try 2"),
+    ([{"left": "incomplete"}] * 3, False, "try 3"),
+    ([BY_A_PERSON], True, "no clear answer"),
+    ([BY_A_PERSON] * 2, False, "try 2"),                        # somebody does not want it
+    # one is enough, whoever started it and wherever
+    ([OPEN], False, "did not end yet"), ([NO_LAB, OPEN], False, "did not end yet"),
+    ([{"left": "error"}, dict(OPEN, status="in_progress")], False, "did not end yet"),
+    ([dict(OPEN, head_branch="x", title=OWN.replace("none", "hold"))], False, "did not end yet"),
+    ([dict(OPEN, status="waiting", title="Lab")], False, "did not end yet"),
+    ([dict(OPEN, title=OWN.replace("v2.8.1", "v2.7.8"))], True, "no lab run"),
+    ([dict(OPEN), {"after": 60}], False, "has a green lab test"),
+    # no test of this candidate: they use up none of its tries
+    ([{"left": "error", "head_branch": "x"}] * 3, True, "no lab run"),
+    ([{"left": "failed", "title": OWN.replace("none", "hold")}], True, "no lab run"),
+])
+def test_when_another_run_starts(waiting, runs, start, why):
+    for number, fields in enumerate(runs):
+        waiting.lab_run("v2.8.1", **dict({"after": 20 + number}, **fields))
+    found, said = due(waiting)
+    assert (found, why in said) == (start, True), said
+
+
+@pytest.mark.parametrize("change, why", [
+    (lambda world: None, "no candidate is newer than the Latest release v2.8.0"),
+    (lambda world: world.publish("v2.8.1-rc.1"), "no candidate"),
+    (lambda world: world.cluster("v2.7.9"), "no candidate"),
+    (lambda world: world.cluster("v2.8.1", blocked=True), "no candidate"),
+    (lambda world: world.cluster("v2.8.1", isDraft=True, prerelease=False), "no candidate"),
+    (lambda world: world.cluster("v2.8.1", prerelease=False), "a human is needed first"),
+    (lambda world: (world.cluster("v2.8.1"), world.cluster("v2.8.2")), "a human is needed first"),
+    (lambda world: (world.cluster("v2.8.1"), world.tags.append("v2.8.2")), "v2.8.2 is tagged"),
+    (lambda world: (world.cluster("v2.8.1"), world.promoted_before("v2.8.1")), "promoted before"),
+    (lambda world: world.publish("v2.8.1"), "releases.yaml on main has no entry for v2.8.1"),
+    (lambda world: (world.cluster("v2.8.1"), world.assets["v2.8.1"].pop(MANIFEST)), "no asset"),
+])
+def test_nothing_starts_for_what_the_promotion_would_not_take(world, change, why):
+    change(world)
+    world.lab.clear()
+    start, said = due(world)
+    assert not start and why in said, said
+
+
+@pytest.mark.parametrize("name", ["releases.json", "tags.json", "v2.8.1/release.json"])
+def test_a_missing_fact_starts_nothing(waiting, name):
+    waiting.write()
+    (waiting.facts / name).unlink()
+    proc, decision = lab_due(waiting, write=False)
+    assert proc.returncode == 1 and decision == {"start": False}
+
+
+# --- which release needs the lab ----------------------------------------------------------------
+def in_process(world, kind="schedule"):
+    """The decisions of promote and lab-due, with what a test changed in the rules.
+    None instead of the second one when it cannot check."""
+    from release_planner.commands import lab_due as command
+    world.write()
+    facts = Facts(str(world.facts), None, str(world.repo))
+    decision = rules.decide(facts, "", kind, rules.time_of(THURSDAY))
+    try:
+        return decision, command.decide(facts)
+    except FactError as exc:
+        assert "could not check: %s" % exc in decision["red"]
+        return decision, None
+
+
+@pytest.fixture
+def by_component(world, monkeypatch):
+    """What a cluster patch needs once the maintainer has changed the one word."""
+    monkeypatch.setitem(lab_gate.NEEDS_LAB, "cluster", lab_gate.BY_COMPONENT)
+    (world.repo / "bootc" / "upgrade").mkdir(parents=True)
+    (world.repo / "bootc" / "upgrade" / "bump-policy.yaml").write_text(
+        open(os.path.join(UPGRADE, "bump-policy.yaml"), encoding="utf-8").read())
+    world.versions = {name: {"version": "1.0.0"} for name in (
+        "cert-manager", "metallb", "traefik", "calico", "rook-ceph", "k4all-operator")}
+
+    def cluster(tag="v2.8.1", spec=None, **components):
+        def text(tag, spec):
+            return yaml.safe_dump({"kind": "ReleaseManifest", "spec": dict(
+                {"osImage": {"name": "k4all-bootc", "imageTag": tag}, "components": world.versions},
+                **spec)})
+        world.manifests["v2.8.0"] = text("latest", {})
+        del world.assets["v2.8.0"][MANIFEST]        # it is in the image
+        world.versions = {name: fields for name, fields in dict(world.versions, **{
+            name.replace("_", "-"): fields for name, fields in components.items()}).items() if fields}
+        world.cluster(tag, checks=OTHERS["cluster"])
+        world.manifests[tag] = text(tag, spec or {})
+        world.assets[tag][MANIFEST] = digest_of(world.manifests[tag])
+        for check in OTHERS["cluster"]:
+            world.passed(tag, check)
+        return in_process(world)
+    world.changes = cluster
+    return world
+
+
+NEW = {"version": "1.0.1"}
+
+
+@pytest.mark.parametrize("components", [
+    {"cert_manager": NEW}, {"metallb": NEW}, {"traefik": NEW},
+    {"cert_manager": {"version": "1.0.0", "values": {"x": 1}}, "traefik": NEW, "metallb": NEW}])
+def test_by_component_three_of_them_need_no_lab(by_component, components):
+    promote, start = by_component.changes(**components)
+    assert promote["action"] == "promote", promote["red"]
+    names = sorted(name.replace("_", "-") for name in components)
+    assert "v2.8.1 changes only %s since v2.8.0, and needs no lab" % ", ".join(names) in promote["lines"]
+    assert not start["start"] and "needs no lab" in start["why"]
+
+
+@pytest.mark.parametrize("change, name", [
+    ({"rook_ceph": NEW}, "rook-ceph"),
+    ({"calico": NEW}, "calico"),                                # the policy says nothing of it
+    ({"cert_manager": NEW, "k4all_operator": NEW}, "k4all-operator"),
+    ({"brand_new": NEW}, "brand-new"), ({"traefik": NEW, "metallb": None, "calico": None}, "calico"),
+    ({"traefik": NEW, "spec": {"featureGates": []}}, "spec.featureGates"),
+    ({"spec": {"osImage": {"name": "other", "imageTag": "v2.8.1"}}}, "spec.osImage"),
+    ({}, "nothing"),
+])
+def test_by_component_every_other_change_needs_it(by_component, change, name):
+    promote, start = by_component.changes(**change)
+    assert any("waiting for a lab" in reason for reason in promote["red"])
+    assert start["start"]
+    facts = Facts(str(by_component.facts), None, str(by_component.repo))
+    needed, why = lab_gate.need(facts, "v2.8.1", "v2.8.0", "cluster")
+    assert needed and name in why
+
+
+def test_by_component_a_red_lab_test_counts_all_the_same(by_component):
+    by_component.changes(traefik=NEW)
+    by_component.lab_run("v2.8.1", "failed")
+    promote, start = in_process(by_component)
+    assert promote["action"] == "stay" and "the check lab is not green" in promote["red"][0]
+    assert not start["start"]
+
+
+@pytest.mark.parametrize("tag", ["v2.8.0", "v2.8.1"])
+@pytest.mark.parametrize("text", [None, "", "[]", "spec: {}", "spec: {components: {}, osImage: 1}", "{"])
+def test_by_component_a_manifest_that_cannot_be_read_is_red(by_component, tag, text):
+    by_component.changes(traefik=NEW)
+    path = by_component.facts / tag / MANIFEST
+    path.unlink() if text is None else path.write_text(text)
+    facts = Facts(str(by_component.facts), None, str(by_component.repo))
+    with pytest.raises(FactError):
+        lab_gate.need(facts, "v2.8.1", "v2.8.0", "cluster")
+    (reason,) = rules.decide(facts, "", "schedule", rules.time_of(THURSDAY))["red"]
+    assert "could not check" in reason
+
+
+def test_by_component_another_manifest_than_the_published_one_is_red(by_component):
+    by_component.changes(traefik=NEW)
+    by_component.manifests["v2.8.1"] += "# x\n"
+    promote, start = in_process(by_component)
+    (reason,) = promote["red"]
+    assert start is None and "not the one that the release has now" in reason
+
+
+def test_a_release_with_an_image_always_needs_the_lab(by_component, monkeypatch):
+    by_component.node("v2.8.1", checks=OTHERS["node"])
+    assert "waiting for a lab" in in_process(by_component)[0]["red"][0]
+    # its image can hold anything: the word for a cluster patch is no word for it
+    monkeypatch.setitem(lab_gate.NEEDS_LAB, "node", lab_gate.BY_COMPONENT)
+    assert "could not check" in in_process(by_component)[0]["red"][0]
+
+
+def test_today_every_release_needs_the_lab():
+    # the maintainer decides when this changes: docs/lab-runner.md has the line
+    assert lab_gate.NEEDS_LAB == {"cluster": lab_gate.ALWAYS, "node": lab_gate.ALWAYS}
+    with open(lab_gate.__file__, encoding="utf-8") as fh:
+        [line] = [line for line in fh if line.startswith("NEEDS_LAB")]
+    with open(os.path.join(REPO, "docs", "lab-runner.md"), encoding="utf-8") as fh:
+        assert line in fh.read()
+
+
+def test_today_a_manifest_that_is_missing_stops_nothing(waiting):
+    waiting.lab_run("v2.8.1")
+    waiting.write()
+    (waiting.facts / "v2.8.1" / MANIFEST).unlink()
+    assert waiting.ask(write=False)[0] == PROMOTE
+
+
+# --- lab.yaml: the title --------------------------------------------------------------------------
+LAB_YAML = yaml.safe_load(WORKFLOWS["lab.yaml"])
+INPUTS = LAB_YAML[True]["workflow_dispatch"]["inputs"]
+
+
+def title(**inputs):
+    """The run-name of lab.yaml for a dispatch with these inputs, as GitHub makes it."""
+    assert set(inputs) <= set(INPUTS)
+    values = SimpleNamespace(**dict({name: field["default"] for name, field in INPUTS.items()}, **inputs))
+    return re.sub(r"\$\{\{(.*?)\}\}", lambda match: str(eval(       # our own file
+        match[1].strip().replace("&&", " and ").replace("||", " or "),
+        {"__builtins__": {}}, {"inputs": values})), LAB_YAML["run-name"])
+
+
+@pytest.mark.parametrize("kind, inputs", [("cluster", SYNC), ("node", HOP)])
+def test_github_gives_the_run_the_title_that_the_planner_looks_for(kind, inputs):
+    inputs = dict(inputs, version="v2.8.1")
+    assert lab_gate.inputs_of(kind, "v2.8.1") == inputs
+    assert title(**inputs) == lab_gate.title_of(inputs) == LAB_TITLES[kind] % "v2.8.1"
+    # the defaults of lab.yaml are those of the planner
+    assert {name: INPUTS[name]["default"] for name in lab_gate.DEFAULTS} == lab_gate.DEFAULTS
+    for name, text in inputs.items():
+        assert name == "version" or INPUTS[name].get("type") != "choice" or text in INPUTS[name]["options"]
+    subprocess.run([os.path.join(LAB, "lab-inputs.sh"), inputs["scenario"], inputs["size"],
+                    inputs["workloads"], "none", inputs.get("via", "command")], check=True)
+
+
+@pytest.mark.parametrize("change", [
+    {"fault": "hold"}, {"graph": "https://x/graph.json"}, {"version": "v2.8.2"}, {"version": ""},
+    {"start": "v2.7.2"}, {"size": "lab-2node"}, {"workloads": "none"}, {"via": "command"},
+    {"scenario": "install"}, {"scenario": "smoke"}])
+def test_every_other_dispatch_has_another_title(change):
+    inputs = dict(SYNC, version="v2.8.1", **{"fault": "none"})
+    text = title(**dict(inputs, **change))
+    assert text != LAB_TITLES["cluster"] % "v2.8.1"
+    assert lab_gate.test_of({"event": "workflow_dispatch", "head_branch": "main",
+                             "display_title": text}) != ("cluster", "v2.8.1")
+    # and says what it runs: scenario, version and fault come first
+    values = dict(inputs, **change)
+    assert text.startswith("Lab: %s %s, fault %s," % (
+        values["scenario"], values["version"] or "latest", values["fault"]))
+    assert lab_gate.version_of(text) == (values["version"] or "latest")
+
+
+def test_only_a_cluster_has_a_size_in_its_title():
+    assert "lab-" not in title()
+
+
+# --- lab.yaml: what the job `report` leaves ---------------------------------------------------------
+def real(name):
+    with open(os.path.join(DATA, name), encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+GIVEN, SHA_MANIFEST = "1" * 64, "2" * 64
+OF_THIS = {"graph_sha256": GIVEN}
+
+
+def real_sync(**fields):
+    """The result.json of run 51821197797: the lab test of v2.8.1, by hand."""
+    return dict(real("lab-sync-result-51821197797.json"), **dict(
+        OF_THIS, manifest_sha256=SHA_MANIFEST, **fields))
+
+
+def real_hop(**fields):
+    """The one of run 51784554115, a hop from v2.7.2 to v2.7.8."""
+    return dict(real("lab-hop-result-51784554115.json"), **dict(OF_THIS, **fields))
+
+
+class Report:
+    """The step of the job `report` that says what happened, with a GitHub that
+    knows the run and its jobs. ``results``: the result.json, or None, or for two
+    hops {(name, start): result.json}."""
+
+    def __init__(self, path, inputs, results, run=None, files=None, jobs=None):
+        self.path = path
+        if results is None or "scenario" in results:
+            results = {("sync", "v2.8.0") if inputs["scenario"] == "sync" else
+                       ("hop", results["start"]): results}
+        self.run = dict({
+            "id": 501, "display_title": title(**inputs), "event": "workflow_dispatch",
+            "head_branch": "main", "status": "in_progress", "conclusion": None, "run_attempt": 1,
+            "html_url": "https://github.com/gpillon/k4all/actions/runs/501"}, **(run or {}))
+        answers = {"runs/501": self.run, "runs/501/attempts/1/jobs": {"jobs": [
+            dict({"name": name, "runner_name": "k4all-lab-x", "steps": [],
+                  "conclusion": "success" if result and result["passed"] else "failure"}, **(jobs or {}))
+            for (name, _), result in results.items()]}}
+        for name, answer in answers.items():
+            answers[name] = json.dumps(answer)
+        script(path / "gh", "case \"$2\" in\n" + "".join(
+            "repos/gpillon/k4all/actions/%s) cat <<'EOT'\n%s\nEOT\n;;\n" % item for item in answers.items())
+            + "*) exit 1 ;;\nesac\n")
+        (path / "python3").symlink_to(sys.executable)
+        (path / "bootc").symlink_to(os.path.join(REPO, "bootc"))
+        for (name, _), result in results.items():
+            if result:
+                (path / "result" / ("lab-" + name)).mkdir(parents=True)
+                (path / "result" / ("lab-" + name) / "result.json").write_text(json.dumps(result))
+        [step] = [step for step in LAB_YAML["jobs"]["report"]["steps"] if step.get("id") == "report"]
+        if files is None:
+            files = {"graph": "0" * 64, "given": GIVEN}
+            files.update({"manifest": SHA_MANIFEST} if inputs["scenario"] == "sync" else {})
+        env = dict({name.upper(): str(field["default"]) for name, field in INPUTS.items()},
+                   **{name.upper(): text for name, text in inputs.items()})
+        proc = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=path, capture_output=True, text=True,
+                              check=False, env=dict(os.environ, **dict(
+                                  env, PATH="%s:%s" % (path, os.environ["PATH"]), UNTESTED="",
+                                  HOPS=json.dumps([{"name": n, "start": s} for n, s in results]),
+                                  FILES=json.dumps(files) if files else "",
+                                  GITHUB_OUTPUT=str(path / "out"), GITHUB_STEP_SUMMARY=str(path / "summary"),
+                                  GITHUB_REPOSITORY="gpillon/k4all", GITHUB_RUN_ID="501",
+                                  GITHUB_RUN_ATTEMPT="1")))
+        assert "Traceback" not in proc.stderr, proc.stderr
+        self.code, self.said = proc.returncode, proc.stdout
+        self.outcome = (path / "out").read_text().strip()
+        left = path / "lab.json"
+        self.left = json.loads(left.read_text()) if left.exists() else None
+
+
+def sync_report(path, result, **kwargs):
+    return Report(path, dict(SYNC, version="v2.8.1"), result, **kwargs)
+
+
+def without(result, node, name):
+    return dict(result, checks=[check for check in result["checks"]
+                                if (check["node"], check["name"]) != (node, name)])
+
+
+def turned(result, node, name, level):
+    return dict(result, checks=[
+        dict(check, result=level) if (check["node"], check["name"]) == (node, name) else check
+        for check in result["checks"]])
+
+
+def test_the_real_sync_of_v2_8_1_would_have_been_its_lab_test(tmp_path, waiting):
+    # from the lab's result.json to the promotion, with the workflow's own steps
+    report = sync_report(tmp_path, real_sync())
+    assert (report.code, report.outcome) == (0, "outcome=passed"), report.said
+    left = report.left
+    assert left["notCompared"][0].startswith("cilium 1.20.5 -> 1.20.6: not installed")
+    assert {key: left[key] for key in left if key != "notCompared"} == {
+        "check": "lab", "version": "v2.8.1", "result": "passed", "attempt": 1, "missing": [],
+        "assets": {GRAPH: "sha256:" + "0" * 64, MANIFEST: "sha256:" + SHA_MANIFEST},
+        "run": "https://github.com/gpillon/k4all/actions/runs/501",
+        "scenario": "sync", "size": "lab-3node", "workloads": "ceph-vm", "starts": ["v2.8.0"]}
+    waiting.lab_run("v2.8.1", title=report.run["display_title"])
+    [(entry, _)] = waiting.lab["v2.8.1"]
+    waiting.lab["v2.8.1"] = [(entry, left)]
+    stays(waiting, "waiting for a lab")         # the files of another release
+    waiting.graphs["v2.8.1"] = json.dumps(waiting.graph, indent=1)
+    waiting.assets["v2.8.1"].update({GRAPH: digest_of(waiting.graphs["v2.8.1"]),
+                                     MANIFEST: "sha256:" + SHA_MANIFEST})
+    for check in OTHERS["cluster"]:
+        waiting.passed("v2.8.1", check)
+    left["assets"][GRAPH] = waiting.assets["v2.8.1"][GRAPH]
+    assert waiting.ask()[0] == PROMOTE
+
+
+def test_a_real_hop_would_be_a_lab_test_too(tmp_path):
+    results = {("hop-from-v2.7.7", "v2.7.7"): real_hop(start="v2.7.7"), ("hop-from-v2.7.2", "v2.7.2"): real_hop()}
+    report = Report(tmp_path, dict(HOP, version="v2.7.8"), results)
+    assert (report.code, report.left["result"]) == (0, "passed"), report.said
+    assert report.left["starts"] == ["v2.7.7", "v2.7.2"]
+    # the graph as the release has it, not the shorter one that the lab gets
+    assert report.left["assets"] == {GRAPH: "sha256:" + "0" * 64}
+
+
+def needed(scenario):
+    checks = lab_gate.CHECKS[scenario]
+    return [(node, name) for node in ("control", "worker1", "worker2") for name in checks["node"]] + [
+        (node, name) for node in ("control", "cluster") for name in checks[node]]
+
+
+@pytest.mark.parametrize("place", needed("sync"), ids="-".join)
+def test_a_green_sync_without_a_check_is_no_lab_test(place):
+    assert lab_gate.missing_checks(real_sync()) == []
+    assert lab_gate.missing_checks(without(real_sync(), *place)) == ["%s: %s" % place]
+
+
+@pytest.mark.parametrize("place", needed("hop"), ids="-".join)
+def test_a_green_hop_without_a_check_is_no_lab_test(place):
+    assert lab_gate.missing_checks(real_hop()) == []
+    assert lab_gate.missing_checks(without(real_hop(), *place)) == ["%s: %s" % place]
+
+
+@pytest.mark.parametrize("scenario, change, why", [
+    ("sync", lambda result: without(result, "worker2", "image"), "worker2: image"),
+    # the check of the operator, which the sync is for, was never seen
+    ("sync", lambda result: turned(result, "cluster", "sync-readiness", "WARN"), "cluster: sync-readiness: "),
+    ("sync", lambda result: turned(result, "cluster", "component", "WARN"), "no component"),
+    ("sync", lambda result: dict(result, checks=[]), "cluster: guest"),
+    ("hop", lambda result: dict(result, migrations=[{"by": "update", "seconds": 3}]), "no drain"),
+    ("hop", lambda result: dict(result, migrations=[]), "no drain"),
+    ("hop", lambda result: without(result, "control", "boots"), "control: boots"),
+])
+def test_a_green_run_that_did_not_look_is_a_red_run(tmp_path, scenario, change, why):
+    result = change(real_sync() if scenario == "sync" else real_hop())
+    report = sync_report(tmp_path, result) if scenario == "sync" else Report(
+        tmp_path, dict(HOP, version="v2.7.8"), result)
+    # GitHub's own word for the run is then red too
+    assert (report.code, report.outcome) == (1, "outcome=error")
+    assert report.left["result"] == "incomplete" and any(why in text for text in report.left["missing"])
+    assert "No lab test of v2." in report.said and why in report.said
+
+
+def test_the_second_of_two_hops_counts_as_the_first(tmp_path):
+    results = {("a", "v2.7.7"): real_hop(start="v2.7.7"),
+               ("b", "v2.7.2"): without(real_hop(), "cluster", "guest")}
+    report = Report(tmp_path, dict(HOP, version="v2.7.8"), results)
+    assert (report.code, report.left["result"]) == (1, "incomplete")
+
+
+@pytest.mark.parametrize("field", ["graph_sha256", "manifest_sha256"])
+@pytest.mark.parametrize("text", ["3" * 64, None])
+@pytest.mark.parametrize("passed", [True, False])
+def test_a_lab_that_used_another_file_gave_no_answer(tmp_path, field, text, passed):
+    report = sync_report(tmp_path, dict(real_sync(passed=passed), **{field: text}))
+    assert (report.code, report.left["result"]) == (1, "error")
+    assert "The result is of another test: %s" % field in report.said
+
+
+STARTED = {"node": "cluster", "name": "start", "result": "PASS", "text": "x"}
+
+
+@pytest.mark.parametrize("checks, word", [
+    ([], "no-start"),                                                   # the install, or Ceph on it
+    ([dict(STARTED, result="FAIL")], "no-start"),
+    ([dict(STARTED, name="ceph-rollout")], "no-start"),
+    ([dict(STARTED, node="control")], "no-start"),
+    ([STARTED], "failed"),
+    ([dict(STARTED, name="can-start", result="FAIL")], "failed"),       # with the candidate's graph
+    ([STARTED, dict(STARTED, name="sync", result="FAIL")], "failed"),
+])
+def test_a_test_fails_only_from_where_the_candidate_has_a_part_in_it(tmp_path, checks, word):
+    report = sync_report(tmp_path, real_sync(passed=False, failures=["x"], checks=checks))
+    assert (report.code, report.outcome, report.left["result"]) == (1, "outcome=failed", word)
+
+
+def test_one_hop_that_failed_is_enough(tmp_path):
+    results = {("a", "v2.7.7"): real_hop(start="v2.7.7", passed=False, checks=[]),
+               ("b", "v2.7.2"): real_hop(passed=False, checks=[STARTED])}
+    assert Report(tmp_path, dict(HOP, version="v2.7.8"), results).left["result"] == "failed"
+
+
+@pytest.mark.parametrize("jobs, word", [
+    ({"runner_name": "", "conclusion": "cancelled"}, "no-lab"), ({}, "error")])
+def test_a_run_without_an_answer_says_that_too(tmp_path, jobs, word):
+    report = sync_report(tmp_path, None, jobs=jobs)
+    assert (report.code, report.left["result"], report.left["starts"]) == (1, word, [])
+
+
+@pytest.mark.parametrize("fields", [
+    {"head_branch": "ra/259-lab-gate"}, {"event": "push"}, {"display_title": "Lab"},
+    {"display_title": OWN.replace("graph own", "graph given")}])
+def test_a_run_that_is_no_lab_test_of_a_candidate_leaves_nothing(tmp_path, fields):
+    # and is as green as before
+    report = sync_report(tmp_path, without(real_sync(), "cluster", "guest"), run=fields)
+    assert (report.code, report.left, report.outcome) == (0, None, "outcome=passed")
+
+
+def test_a_run_that_github_does_not_name_is_not_green(tmp_path):
+    report = sync_report(tmp_path, real_sync(), run={"display_title": None})
+    assert (report.code, report.left, report.outcome) == (1, None, "outcome=error")
+
+
+def test_the_last_word_has_a_hosted_job():
+    job = LAB_YAML["jobs"]["report"]
+    assert job["runs-on"] == "ubuntu-24.04" and set(job["permissions"].values()) == {"read"}
+    keeps = [(name, step) for name, job in LAB_YAML["jobs"].items() for step in job["steps"]
+             if (step.get("with") or {}).get("name") == "check-result-lab"]
+    [(name, step)] = keeps
+    # a lab can upload an artifact of any name while its job runs
+    assert name == "report" and step == job["steps"][-1] and step["with"]["overwrite"] is True
+    assert "github.ref == 'refs/heads/main'" in step["if"] and "always()" in step["if"]
+    assert step["with"]["path"] == "lab.json" and "scenario" in job["needs"]
+    # GitHub drops what waits for a lab after a day, and a candidate can wait for weeks
+    assert step["with"]["retention-days"] == 90
+    # nothing that a lab made may come to that path
+    [download] = [step for step in job["steps"] if "download" in step.get("uses", "")]
+    assert download["with"]["path"] == "result"
+
+
+# --- the scripts and the workflow that start it ----------------------------------------------------
+class Starts(GitHub):
+    """The fake GitHub, with lab.yaml: a run that is started gets its title from
+    lab.yaml's own run-name, and is in the list after ``late`` looks."""
+
+    def __init__(self, world, late=0):
+        super().__init__(world)
+        self.api.update(start="", started=[], late=late)
+
+    def look(self):
+        """What GitHub's list shows for each run that was started."""
+        return [{"id": 900 + number, "display_title": title(**inputs), "event": "workflow_dispatch",
+                 "head_branch": "main", "status": "queued", "conclusion": None, "run_attempt": 1,
+                 "run_started_at": THURSDAY, "updated_at": THURSDAY,
+                 "html_url": "https://github.com/gpillon/k4all/actions/runs/%d" % (900 + number)}
+                for number, inputs in enumerate(self.api["started"])]
+
+
+NEWEST = API + "actions/workflows/lab.yaml/runs?branch=main&event=workflow_dispatch&per_page=20"
+
+
+def start_lab(world, kind="start", github=None, listed=None, **env):
+    """lab-start.sh. ``listed``: the titles that the list shows afterwards."""
+    github = github or Starts(world)
+    known = [run for runs in world.lab.values() for run, _ in runs]
+    if listed is None:
+        listed = [LAB_TITLES["cluster"] % "v2.8.1"]
+    github.api[NEWEST] = {"workflow_runs": [
+        {"id": 900 + number, "display_title": text, "html_url": "https://new/%d" % number}
+        for number, text in enumerate(listed)] + known}
+    proc, calls = github.script("lab-start.sh", kind, **dict({"SEEN_WAIT": "0", "SEEN_LIMIT": "0"}, **env))
+    return proc, writes_of(calls), github
+
+
+def test_it_starts_the_lab_test_of_the_candidate_on_main(waiting):
+    proc, writes, github = start_lab(waiting)
+    assert proc.returncode == 0, proc.stderr
+    assert writes == [["gh", "workflow", "run", "lab.yaml", "--repo", "gpillon/k4all", "--ref", "main", "--json"]]
+    assert github.api["started"] == [dict(SYNC, version="v2.8.1")]
+    assert "Started: https://new/0" in proc.stdout
+    # its title is the one that the planner waits for, and the next look finds it
+    waiting.lab["v2.8.1"] = [(run, None) for run in github.look()]
+    proc, writes, _ = start_lab(waiting)
+    assert (proc.returncode, writes) == (0, []) and "one is enough" in proc.stdout
+
+
+@pytest.mark.parametrize("make", [
+    lambda world: None, lambda world: world.lab_run("v2.8.1", **OPEN),
+    lambda world: world.lab_run("v2.8.1"), lambda world: world.lab_run("v2.8.1", "failed"),
+    lambda world: world.block("v2.8.1")])
+def test_a_dry_run_starts_nothing(waiting, make):
+    make(waiting)
+    proc, writes, _ = start_lab(waiting, kind="dry-run")
+    assert (proc.returncode, writes) == (0, []), proc.stderr
+    if not waiting.lab and not waiting.graph["clusterPatches"][0]["blocked"]:
+        assert "nothing was started" in proc.stdout and '"scenario": "sync"' in proc.stdout
+
+
+@pytest.mark.parametrize("make", [
+    lambda world: world.lab_run("v2.8.1", **OPEN), lambda world: world.lab_run("v2.8.1"),
+    lambda world: world.lab_run("v2.8.1", "failed"), lambda world: world.block("v2.8.1")])
+def test_with_nothing_to_start_it_is_green(waiting, make):
+    make(waiting)
+    proc, writes, _ = start_lab(waiting)
+    assert (proc.returncode, writes) == (0, []), proc.stderr
+
+
+@pytest.mark.parametrize("gone", ["releases", "tags", LAB_RUNS % "2026-12-29T10:00:00Z", "lab.json 501"])
+def test_it_never_starts_one_blindly(waiting, gone):
+    # what it could not read may be a run that is going on, or a red result
+    waiting.lab_run("v2.8.1", "failed")
+    github = Starts(waiting)
+    assert gone in github.api
+    github.api[gone] = None
+    proc, writes, _ = start_lab(waiting, github=github)
+    assert proc.returncode == 1 and writes == [] and "could not check" in proc.stdout
+
+
+def test_a_start_that_github_refuses_is_red(waiting):
+    github = Starts(waiting)
+    github.api["start"] = None
+    proc, writes, _ = start_lab(waiting, github=github)
+    assert proc.returncode != 0 and len(writes) == 1 and "Started" not in proc.stdout
+
+
+@pytest.mark.parametrize("listed", [[], ["Lab"], [LAB_TITLES["cluster"] % "v2.8.2"]])
+def test_a_run_that_never_shows_up_is_red(waiting, listed):
+    # the runs before it have its title too
+    waiting.lab_run("v2.8.1", "error")
+    proc, writes, _ = start_lab(waiting, listed=listed)
+    assert proc.returncode == 1 and len(writes) == 1
+    assert "does not list the run" in proc.stderr
+
+
+@pytest.mark.parametrize("kind", ["", "schedule", "dispatch"])
+def test_the_script_guesses_no_kind(waiting, kind):
+    proc, writes, _ = start_lab(waiting, kind=kind)
+    assert proc.returncode != 0 and writes == []
+
+
+CANDIDATE = yaml.safe_load(WORKFLOWS["lab-candidate.yaml"])
+[START] = CANDIDATE["jobs"].values()
+
+
+@pytest.mark.parametrize("facts, kind", [
+    ({"event": "schedule"}, "start"),
+    ({"event": "workflow_dispatch", "dry_run": False}, "start"),
+    ({"event": "workflow_dispatch", "dry_run": True}, "dry-run"),
+    ({"event": "workflow_dispatch", "dry_run": "false"}, "dry-run"),
+    ({"event": "workflow_dispatch", "dry_run": False, "ref": "refs/heads/x"}, "dry-run"),
+    ({"event": "workflow_dispatch", "dry_run": False, "ref": "refs/tags/main"}, "dry-run"),
+    ({"event": "push"}, "dry-run"), ({"event": "pull_request"}, "dry-run"),
+])
+def test_only_main_starts_a_lab_run(facts, kind):
+    [step] = [step for step in START["steps"] if "run" in step]
+    assert value(step["env"]["KIND"], **facts) == kind
+    group = value(CANDIDATE["concurrency"]["group"], **facts)
+    assert group == ("lab-candidate" if kind == "start" else "lab-candidate-dry-run")
+    assert CANDIDATE["concurrency"]["cancel-in-progress"] is False
+    assert 'lab-start.sh "$KIND"' in step["run"] and "${{" not in step["run"]
+
+
+def test_it_runs_by_itself_and_by_hand_and_for_no_pull_request():
+    assert triggers(CANDIDATE) == {"schedule", "workflow_dispatch"}
+    [schedule] = CANDIDATE[True]["schedule"]
+    minute, hour, *days = schedule["cron"].split()
+    # a lab that comes back finds the test on the same day
+    assert int(minute) % 15 and hour == "*/3" and days == ["*", "*", "*"]
+    inputs = CANDIDATE[True]["workflow_dispatch"]["inputs"]
+    assert inputs["dry_run"]["type"] == "boolean" and inputs["dry_run"]["default"] is True
+
+
+def test_the_job_that_starts_it_can_do_little_else():
+    assert CANDIDATE["permissions"] == {"contents": "read"}
+    assert START["permissions"] == {"contents": "read", "actions": "write"}
+    assert START["runs-on"] == "ubuntu-24.04" and "environment" not in START
+    assert "secrets." not in WORKFLOWS["lab-candidate.yaml"]
+    checkout = START["steps"][0]
+    assert checkout["with"] == {"ref": "${{ github.ref }}", "persist-credentials": False}
+    for step in START["steps"]:
+        assert "uses" not in step or re.search(r"@[0-9a-f]{40}$", step["uses"])
+    with open(os.path.join(UPGRADE, "lab-start.sh"), encoding="utf-8") as fh:
+        text = "\n".join(line for line in fh if not line.lstrip().startswith("#"))
+    assert len(re.findall(r"gh workflow", text)) == 1 and "--ref main" in text
+    assert not re.search(r"gh (release|pr|issue|run)|--method|-X |git push", text)
+
+
+def test_nobody_else_starts_the_lab_test():
+    # two places that start it would start it twice
+    for name, text in WORKFLOWS.items():
+        assert name == "lab-candidate.yaml" or "lab-start.sh" not in text
+
+
+def test_a_lab_run_that_was_started_leads_to_the_promotion(waiting):
+    """Published, tested, promoted: with the fake GitHub of the promotion."""
+    proc, _, github = start_lab(waiting)
+    assert proc.returncode == 0
+    [seen] = github.look()
+    waiting.lab_run("v2.8.1", title=seen["display_title"], after=30)
+    proc, writes, said = promotion(waiting)
+    assert proc.returncode == 0, proc.stderr
+    assert verbs(writes) == ["release upload", "release edit"] and said["red"] == []

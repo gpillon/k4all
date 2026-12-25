@@ -330,6 +330,16 @@ def test_the_components_that_need_the_lab():
                    "cilium", "cilium-cli", "multus-cni", "nmstate", "hangar", "cairn"}
 
 
+def test_the_components_that_need_no_lab():
+    # said in as many words: for one without the field nobody has decided, and it needs the lab
+    entries = real_files()[2]["components"]
+    without = {name for name, entry in entries.items() if entry.get("lab") is False}
+    assert without == {"cert-manager", "metallb", "traefik"}
+    from release_planner import policy
+    assert policy.load_without_lab(os.path.join(REPO, policy.POLICY)) == without
+    assert without <= set(real_files()[0]["spec"]["components"])
+
+
 def test_the_coupled_pins():
     entries = real_files()[2]["components"]
     groups = {}

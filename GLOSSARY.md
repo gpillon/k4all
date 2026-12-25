@@ -87,6 +87,10 @@ _Avoid_: release candidate, rc (a rehearsal), dark release, staged release
 Making a candidate the Latest release: it stops being a prerelease, and from then on every node and every operator reads its upgrade graph. It happens on Thursday, when every check of the published files is green, or when the maintainer starts it for one release: the checks are the same. A minor, and a release that was taken back, are promoted only that way. It leaves a record on the release, an asset `promotion-TIME.json`, or `promotion.json` when a person did it by hand. It has its own `ready-for-human` issue, as each track has.
 _Avoid_: publishing (a candidate is already published), release (as a verb), go-live
 
+**Lab test of a candidate**:
+The run of `lab.yaml` that tests the published files of a candidate on several nodes in a lab: a sync for a cluster patch, hops for a release with an image. It starts by itself and is one of the checks that the promotion waits for. Another run in the lab, by hand with other inputs, is a lab run and not this.
+_Avoid_: lab round (the test by hand before it), lab gate
+
 ## Moving a node
 
 **Host**:

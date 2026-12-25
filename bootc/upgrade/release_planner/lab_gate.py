@@ -1,0 +1,409 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The lab test of a candidate (k4all#259): which release needs it, what it
+runs, and which run of lab.yaml is one. Used by `promote`, `lab-due` and `lab`.
+For people: docs/lab-runner.md, "The lab test of a candidate".
+
+The lab's result comes from the lab's own run and from nowhere else. The lab
+machine belongs to somebody else, and every job of a run can upload an artifact
+of any name. So this is who says what:
+
+  GitHub      that the run was started by dispatch on main; its title, which
+              lab.yaml makes of the inputs (run-name): the scenario, the version,
+              the fault, and whether somebody gave a graph; its times, and its
+              conclusion
+  the job     `report` of the run, on a hosted runner, writes the artifact
+              check-result-lab with one file, lab.json (check_result() below), and is
+              green only when the test passed
+  the lab     its own result.json, which that job reads
+
+A run counts for a candidate only when its title is the one of TESTS. A run that
+says `passed` counts only when GitHub says that the whole run was green.
+
+Facts, written by promote-facts.sh for each candidate TAG:
+
+  TAG/lab/runs.json   the runs of lab.yaml since TAG was published, on every
+                      branch, with the names of GitHub's API: [{id,
+                      display_title, event, head_branch, status, conclusion,
+                      run_attempt, run_started_at, updated_at, html_url}]
+  TAG/lab/ID.json     the lab.json of a run that may count, when it left one
+  TAG/release.json    the assets of the release (promotion.py)
+  TAG/k4all-release.yaml, LATEST/k4all-release.yaml
+                      the two release manifests, for BY_COMPONENT only
+"""
+
+import collections
+import datetime
+import hashlib
+import os
+import re
+
+from release_planner import policy
+from release_planner.facts import FactError, read_file
+
+LAB = "lab"
+ALWAYS, BY_COMPONENT = "always", "by component"
+# Which class needs a green lab test. To let a cluster patch that changes only
+# cert-manager, MetalLB or Traefik go without (k4all#230, decision 3), change the
+# word for `cluster` to BY_COMPONENT: that is all. Which components they are is
+# data, `lab: false` in bump-policy.yaml. The maintainer decides when.
+NEEDS_LAB = {"cluster": ALWAYS, "node": ALWAYS}
+
+# What the lab runs for a candidate of each class: inputs of lab.yaml. A cluster
+# patch starts from its image release (the default of `start`). A release with an
+# image hops from the newest release before it and from its minFrom.
+TESTS = {
+    "cluster": {"scenario": "sync", "size": "lab-3node", "workloads": "ceph-vm", "via": "operator"},
+    "node": {"scenario": "hop", "size": "lab-3node", "workloads": "ceph-vm", "start": "both"},
+}
+DEFAULTS = {"workloads": "none", "start": "", "via": "command", "fault": "none", "graph": ""}
+# The run-name of lab.yaml.
+TITLE = ("Lab: %(scenario)s %(version)s, fault %(fault)s, %(size)s, workloads %(workloads)s, "
+         "start %(start)s, via %(via)s, graph %(graph)s")
+
+GRAPH, MANIFEST = "upgrade-graph.json", "k4all-release.yaml"
+# The published files that the lab uses. The image is in the graph, by digest.
+FILES = {"cluster": (GRAPH, MANIFEST), "node": (GRAPH,)}
+
+# What a result says. Only the first two are about the release.
+PASSED, FAILED = "passed", "failed"
+NO_LAB = "no-lab"               # no lab took the job, and GitHub dropped it
+NO_START = "no-start"           # red before the candidate had any part in it
+INCOMPLETE = "incomplete"       # green, and a check that a release needs is not there
+ERROR = "error"                 # no clear answer
+# After the first run without an answer one more starts by itself, and no third.
+TRIES = 2
+# GitHub drops a job after 24 hours in the queue. A run that ended sooner without
+# a lab was cancelled by somebody, and that is a try.
+DROPPED = datetime.timedelta(hours=23)
+
+# The checks of result.json without which a green run is no lab test of a
+# release: `node` on every node, the others where they are named.
+CHECKS = {
+    "sync": {"node": ("evidence", "boots", "no-reboot", "image", "release", "sync-status", "pods",
+                      "systemd"),
+             "control": ("cluster-sync", "sync-asked"),
+             "cluster": ("evidence", "sync", "sync-readiness", "cluster-release",
+                         "operator-release", "components", "no-drain", "nodes", "pdb",
+                         "readiness-after", "ceph", "guest")},
+    "hop": {"node": ("boots", "image", "release", "pods", "systemd"),
+            "control": (),
+            "cluster": ("readiness-before", "hop", "cluster-upgrade", "readiness-after", "nodes",
+                        "pdb", "ceph-hop", "ceph", "guest")},
+}
+NODES = {"lab-3node": ("control", "worker1", "worker2"), "lab-2node": ("control", "worker1")}
+# Here a WARN says that the check did not happen.
+MUST_PASS = {("cluster", "sync-readiness")}
+
+# word: PASSED, FAILED, or None without an answer. run: the run that says so, else
+# the last one that counts. ended: how that one ended. open: a run that did not
+# end yet. tries: the runs without an answer that a lab could have given.
+Look = collections.namedtuple("Look", "word run result ended open tries")
+
+
+# --- the run ----------------------------------------------------------------------
+def title_of(inputs):
+    """The title that GitHub gives a run of lab.yaml with these inputs."""
+    values = dict(DEFAULTS, **inputs)
+    return TITLE % dict(values, start=values["start"] or "default",
+                        version=values["version"] or "latest",
+                        graph="given" if values["graph"] else "own")
+
+
+def inputs_of(kind, version):
+    """The inputs of lab.yaml for the test of the candidate ``version``."""
+    return dict(TESTS[kind], version=version)
+
+
+def by_hand(kind, version):
+    return "gh workflow run lab.yaml --ref main" + "".join(
+        " -f %s=%s" % item for item in inputs_of(kind, version).items())
+
+
+TITLE_RE = re.compile(re.sub(r"%\\?\((\w+)\\?\)s", r"(?P<\1>\\S+)", re.escape(TITLE)))
+
+
+def version_of(title):
+    """The version that a title names, or None for a title that is not one of
+    lab.yaml on main today."""
+    match = TITLE_RE.fullmatch(title)
+    return match and match["version"]
+
+
+def test_of(run):
+    """(kind, version) when ``run``, as GitHub's API gives it, is the lab test of
+    a candidate, else None."""
+    if (run["event"], run["head_branch"]) != ("workflow_dispatch", "main"):
+        return None
+    version = version_of(run["display_title"])
+    return next(((kind, version) for kind in TESTS
+                 if version and run["display_title"] == title_of(inputs_of(kind, version))), None)
+
+
+# --- what the job `report` writes ---------------------------------------------------
+def missing_checks(result):
+    """What a green result.json of a hop or a sync does not have, and a lab test
+    of a release needs: [text]."""
+    found = {}
+    for check in result.get("checks") or []:
+        found.setdefault((check.get("node"), check.get("name")), []).append(check)
+    needed = CHECKS[result["scenario"]]
+    wanted = [(node, name) for node in NODES[result["size"]] for name in needed["node"]]
+    wanted += [(node, name) for node in ("control", "cluster") for name in needed[node]]
+    gone = ["%s: %s" % place for place in wanted if place not in found]
+    gone += ["%s: %s: %s" % (check["node"], check["name"], check.get("text"))
+             for place in wanted if place in MUST_PASS
+             for check in found.get(place, []) if check.get("result") != "PASS"]
+    if result["scenario"] == "hop" and not any(
+            move.get("by") == "drain" for move in result.get("migrations") or []):
+        gone.append("cluster: guest: no drain had to move it")
+    if result["scenario"] == "sync" and not any(
+            check.get("result") == "PASS" for check in found.get(("cluster", "component"), [])):
+        gone.append("cluster: component: no component that the cluster patch changes was compared")
+    return gone
+
+
+def _began(result):
+    """Whether the candidate had a part in what is red. The lab installs an older
+    release, and Ceph and the guest on it. It says `start` when that cluster is
+    ready, and `can-start` when it never was: from then on the cluster reads the
+    candidate's graph."""
+    return any(check.get("node") == "cluster" and (check.get("name"), check.get("result")) in (
+        ("start", "PASS"), ("can-start", "FAIL")) for check in result.get("checks") or [])
+
+
+def not_compared(result):
+    """The components that a sync changes and this lab does not have: a green
+    test says nothing about them."""
+    return [check.get("text") for check in result.get("checks") or []
+            if (check.get("node"), check.get("name"), check.get("result"))
+            == ("cluster", "component", "WARN")]
+
+
+def check_result(run, outcome, results, files):
+    """lab.json for a run that is the lab test of a candidate. ``outcome``: of
+    `lab`. ``results``: the result.json of each lab job, or None. ``files``: {asset:
+    the sha256 of what the lab got}, without what is not known."""
+    kind, version = test_of(run)
+    missing = []
+    if outcome == PASSED:
+        missing = [text for result in results for text in missing_checks(result)]
+        if missing:
+            outcome = INCOMPLETE
+    elif outcome == FAILED:
+        red = [result for result in results if result and not result["passed"]]
+        if red and not any(_began(result) for result in red):
+            outcome = NO_START
+    return {"check": LAB, "version": version, "result": outcome,
+            "assets": {name: "sha256:" + files[name] for name in FILES[kind] if files.get(name)},
+            "run": run["html_url"], "attempt": run["run_attempt"],
+            **{key: TESTS[kind][key] for key in ("scenario", "size", "workloads")},
+            "starts": [result.get("start") for result in results if result],
+            "missing": missing,
+            "notCompared": [text for result in results if result for text in not_compared(result)]}
+
+
+# --- what the runs say ----------------------------------------------------------------
+def _time(text):
+    time = datetime.datetime.fromisoformat(text)
+    if time.tzinfo is None:
+        raise ValueError("%r has no time zone" % text)
+    return time
+
+
+def _read_runs(facts, version):
+    """The runs, the newest first, with their times."""
+    name = "%s/lab/runs.json" % version
+    runs = facts.json(name)
+    try:
+        if not isinstance(runs, list):
+            raise TypeError
+        for run in runs:
+            for key in ("display_title", "event", "head_branch", "status", "html_url"):
+                if not isinstance(run[key], str):
+                    raise TypeError
+            run["began"], run["took"] = _time(run["run_started_at"]), \
+                _time(run["updated_at"]) - _time(run["run_started_at"])
+            run["conclusion"], run["run_attempt"] = run["conclusion"], int(run["run_attempt"])
+        return sorted(runs, key=lambda run: (run["began"], int(run["id"])), reverse=True)
+    except (KeyError, TypeError, ValueError):
+        raise FactError("%s is not a list of runs of GitHub's API" % name) from None
+
+
+def _files(facts, version, kind):
+    """({asset: sha256} of the files that the lab uses, when the newest of them
+    was uploaded). An asset that is not there is a red reason of `promote`."""
+    name = "%s/release.json" % version
+    try:
+        assets = [asset for asset in facts.json(name)["assets"] if asset["name"] in FILES[kind]]
+        return {asset["name"]: asset["digest"] for asset in assets}, max(
+            (_time(asset["created_at"]) for asset in assets), default=None)
+    except (KeyError, TypeError, ValueError):
+        raise FactError("%s is not a release of GitHub's API" % name) from None
+
+
+def _left(facts, version, run):
+    """The lab.json of the run, or None when it left none that can be used."""
+    name = "%s/lab/%s.json" % (version, run["id"])
+    if not os.path.exists(os.path.join(facts.directory, name)):
+        return None
+    try:
+        result = facts.json(name)
+    except FactError:
+        return None
+    if not isinstance(result, dict) or not isinstance(result.get("assets"), dict) or \
+            (result.get("check"), result.get("version")) != (LAB, version) or \
+            result.get("attempt") != run["run_attempt"]:
+        return None
+    return result
+
+
+def _how_it_ended(run, result, files):
+    if result is None:
+        # GitHub keeps no lab job for more than ten hours: this one waited.
+        return NO_LAB if run["took"] >= DROPPED else ERROR
+    word = result.get("result")
+    if word == NO_LAB:
+        return NO_LAB if run["took"] >= DROPPED else ERROR
+    if word in (PASSED, FAILED) and any(result["assets"].get(name) != files.get(name)
+                                        for name in set(files) | set(result["assets"])):
+        return ERROR
+    if word == PASSED:
+        return PASSED if run["conclusion"] == "success" and files else ERROR
+    return word if word in (FAILED, NO_START, INCOMPLETE) else ERROR
+
+
+def look(facts, version, kind):
+    """What the lab says of the candidate: a Look. Of several answers the newest
+    one counts. A run that began before the files of the release were uploaded
+    is about other files. FactError."""
+    runs = _read_runs(facts, version)
+    files, uploaded = _files(facts, version, kind)
+    # One whose title says nothing may be for this version too.
+    unfinished = next((run for run in runs if run["status"] != "completed"
+                       and version_of(run["display_title"]) in (None, version)), None)
+    last, how, tries = None, None, 0
+    for run in runs:
+        if run["status"] != "completed" or test_of(run) != (kind, version) or \
+                (uploaded and run["began"] <= uploaded):
+            continue
+        result = _left(facts, version, run)
+        ended = _how_it_ended(run, result, files)
+        if ended in (PASSED, FAILED):
+            return Look(ended, run, result, ended, unfinished, tries)
+        tries += ended != NO_LAB
+        if last is None:
+            last, how = run, ended
+    return Look(None, last, None, how, unfinished, tries)
+
+
+HOW = {NO_LAB: "no lab took it",
+       NO_START: "it was red before the candidate had a part in it",
+       INCOMPLETE: "it was green, and checks that a release needs are missing",
+       ERROR: "it left no clear answer"}
+
+
+def _why_waiting(found, kind, version):
+    if found.open:
+        return "a lab run did not end yet (%s)" % found.open["html_url"]
+    if found.run is None:
+        return "no lab run of it began yet. lab-candidate.yaml starts one"
+    last = "the last lab run gave no result: %s (%s)" % (HOW[found.ended], found.run["html_url"])
+    if found.tries < TRIES:
+        return last + ". Another one starts by itself"
+    return ("%s. It was try %d, and no other one starts by itself. Look at the run, then: %s"
+            % (last, found.tries, by_hand(kind, version)))
+
+
+def verdict(facts, version, latest, kind, since):
+    """(red reasons, the reasons for what has no result yet, lines) for `promote`.
+    ``since``: the day on which the release was published. A red test counts also
+    when the release needs none."""
+    try:
+        found = look(facts, version, kind)
+        needed, why = need(facts, version, latest, kind)
+    except FactError as exc:
+        return ["could not check: %s" % exc], [], []
+    if found.word == FAILED:
+        return ["the check lab is not green: the test failed (%s). A test that failed never starts "
+                "again by itself" % found.run["html_url"]], [], []
+    if found.word == PASSED:
+        said = "lab: passed (%s), %s from %s" % (
+            found.run["html_url"], TESTS[kind]["scenario"],
+            " and from ".join(str(start) for start in found.result.get("starts") or ["?"]))
+        return [], [], [said] + ["NOT TESTED in the lab: %s" % text
+                                 for text in found.result.get("notCompared") or []]
+    if not needed:
+        return [], [], [why]
+    return [], ["%s is waiting for a lab since %s: %s"
+                % (version, since, _why_waiting(found, kind, version))], []
+
+
+def due(facts, version, latest, kind):
+    """(whether a lab run has to start for the candidate, why or why not).
+    FactError."""
+    found = look(facts, version, kind)
+    needed, why = need(facts, version, latest, kind)
+    if not needed:
+        return False, why
+    files = _files(facts, version, kind)[0]
+    gone = [name for name in FILES[kind] if name not in files]
+    if gone:
+        return False, "%s has no asset %s" % (version, " and no ".join(gone))
+    if found.word == PASSED:
+        return False, "%s has a green lab test of its files (%s)" % (version, found.run["html_url"])
+    if found.word == FAILED:
+        return False, ("the lab test of %s failed (%s), and a test that failed never starts again by "
+                       "itself" % (version, found.run["html_url"]))
+    if found.open:
+        return False, "%s: %s, and one is enough" % (version, _why_waiting(found, kind, version))
+    return found.tries < TRIES, "%s: %s" % (version, _why_waiting(found, kind, version))
+
+
+# --- which release needs it -------------------------------------------------------------
+def _spec(facts, version):
+    """spec of the release manifest of ``version``, without its stamp."""
+    name = "%s/%s" % (version, MANIFEST)
+    path = os.path.join(facts.directory, name)
+    if not os.path.exists(path):
+        raise FactError("no %s: its fetch failed, see the log of the run" % name)
+    try:
+        spec = dict(read_file(path, dict, yaml=True)["spec"])
+        spec["osImage"] = {key: value for key, value in spec["osImage"].items()
+                           if key != "imageTag"}
+        spec["components"] = dict(spec["components"])
+        with open(path, "rb") as fh:
+            digest = "sha256:" + hashlib.sha256(fh.read()).hexdigest()
+    except (KeyError, TypeError, AttributeError, ValueError) as exc:
+        raise FactError("%s is not a release manifest: %s" % (name, exc)) from None
+    listed = {asset.get("name"): asset.get("digest")
+              for asset in facts.json("%s/release.json" % version)["assets"]}
+    if listed.get(MANIFEST, digest) != digest:
+        raise FactError("%s is not the one that the release has now" % name)
+    return spec
+
+
+def changes(before, after):
+    """The components that are not the same in two specs, and every other part
+    of the spec as "spec.NAME"."""
+    old, new = before.pop("components"), after.pop("components")
+    return sorted(name for name in set(old) | set(new) if old.get(name) != new.get(name)) + sorted(
+        "spec." + name for name in set(before) | set(after) if before.get(name) != after.get(name))
+
+
+def need(facts, version, latest, kind):
+    """(whether the candidate needs the lab, why). What a cluster patch changes
+    is counted from the Latest release: what that one has was tested. FactError."""
+    if NEEDS_LAB[kind] == ALWAYS:
+        return True, "every release needs the lab"
+    if NEEDS_LAB[kind] != BY_COMPONENT or kind != "cluster":
+        raise FactError("NEEDS_LAB has no rule for the class %s" % kind)
+    changed = changes(_spec(facts, latest), _spec(facts, version))
+    try:
+        free = policy.load_without_lab(facts.repo_path(policy.POLICY))
+    except policy.PolicyError as exc:
+        raise FactError(str(exc)) from None
+    others = [name for name in changed if name not in free]
+    if others or not changed:
+        return True, "%s changes %s" % (version, ", ".join(others) or "nothing in the manifest")
+    return False, "%s changes only %s since %s, and needs no lab" % (
+        version, ", ".join(changed), latest)

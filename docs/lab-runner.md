@@ -274,9 +274,10 @@ kubevirt/build-golden.sh v2.7.7/lab-3node/ceph-vm v2.7.2/lab-3node/ceph-vm
 ```
 
 - Useful are the newest release and the `minFrom` of the next one. For the syncs of
-  a cluster patch it is its image release: `v2.8.0/lab-3node/ceph-vm` for v2.8.1. Run it again
-  after each release: it copies the sets that are still good, installs the
-  others, and drops those you do not name.
+  a cluster patch it is its image release: `v2.8.0/lab-3node/ceph-vm` for v2.8.1.
+  [The lab makes these by itself](#the-refresh-after-a-promotion). By hand you make other
+  ones: it copies the sets that are still good, installs the others, and drops those you do
+  not name.
 - [Pause the lab](#keep-it-going) before: it starts a VM of the size of a job.
 - They become a VolumeSnapshot `k4all-lab-golden-TIME`. The newest one that is ready
   and not being deleted counts. Each job gets a thin copy of it as a second disk,
@@ -330,6 +331,35 @@ kubevirt/build-golden.sh v2.7.7/lab-3node/ceph-vm v2.7.2/lab-3node/ceph-vm
 - A set is a whole cluster, not a node: its nodes keep their names, certificates
   and addresses, which are the same in every lab. Two copies never meet, because
   each is alone on the private bridge of its VM.
+
+#### The refresh after a promotion
+
+The next test starts from the release that is Latest, so a promotion makes other golden
+disks useful. The CronJob `k4all-lab-golden`
+([`golden-refresh.yaml`](../bootc/tests/lab/runner/kubevirt/golden-refresh.yaml)) looks once
+a day, at 09:41 UTC, two hours after the hour of the promotion. It reads the upgrade graph
+of the Latest release, and wants the sets of the newest release with an image and of its
+`minFrom`, each as `/lab-3node/ceph-vm`. When one is missing it runs `build-golden.sh`.
+
+- It works only while the lab is idle: no VM in the namespace, no job, not
+  [paused](#keep-it-going). It waits up to 11 hours for that.
+- A job that comes during a build goes first: the build is stopped, its VM and its disks go,
+  and it begins again when the lab is idle.
+- It is a thing of the lab: GitHub does not know of it and gives it no credential, and it
+  turns nothing red there. When it fails, the next test installs its cluster and takes
+  longer. `kubectl -n k4all-lab logs job/NAME` says why. It tries again the next day.
+- It knows which sets there are from an annotation that `build-golden.sh` writes on the
+  snapshot. Golden disks from before that have none: the first run makes new ones, and
+  copies what is still good.
+- It does not look at the age of a set: after 180 days a job refuses it, and says so. Then
+  run `build-golden.sh` by hand.
+- `kubectl apply -k kubevirt` installs it, and brings a new version of it. To switch it off:
+  `kubectl -n k4all-lab patch cronjob k4all-lab-golden -p '{"spec": {"suspend": true}}'`.
+  Do that before you build a template or golden disks by hand.
+
+A lab with a plain VM has no such refresh: its golden disks are in the template.
+
+#### Golden disks of a plain VM
 
 With a plain VM, make them inside the VM before you take the template from it,
 as root, from the checkout. They are then a part of the template, whose disk needs
@@ -810,6 +840,81 @@ image release only. To test the cluster patch, start `sync` with its version.
 A `version` that is a cluster patch is not replaced: `smoke`, `install` and `hop` are red
 before a lab is used.
 
+## The lab test of a candidate
+
+A release that waits as a [candidate](upgrades.md#promoting-a-candidate) is promoted only
+after a lab has tested its published files. Nobody has to start that test, and nobody has to
+copy its result ([ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md)).
+
+1. [`lab-candidate.yaml`](../.github/workflows/lab-candidate.yaml) looks every three hours, on
+   a hosted runner, with the code of main. For the one candidate it starts `lab.yaml` on main:
+
+   | The candidate | The run |
+   |---|---|
+   | a cluster patch | `sync`, `lab-3node`, `ceph-vm`, `via` = `operator`, from its image release |
+   | a node patch or a minor | `hop`, `lab-3node`, `ceph-vm`, `start` = `both`: from the newest release before it, and from its `minFrom` when that is another one |
+
+2. A lab takes the job when one is on. The job waits up to 24 hours. After that GitHub drops
+   it, and the next look starts another one, for as long as the release waits.
+3. The job `report` of that run, on a hosted runner, compares what the lab says with what was
+   asked for, and leaves the artifact `check-result-lab`: the version, the sha256 of the
+   published files that the lab used, the scenario, the size and the workloads.
+4. `promotion.yaml` reads it on Thursday. Until then the release "is waiting for a lab since"
+   the day of its publication.
+
+The rules and the table are in one place,
+[`lab_gate.py`](../bootc/upgrade/release_planner/lab_gate.py).
+
+**Which run counts.** A dispatch on main whose title is exactly the one of the table: for
+example `Lab: sync v2.8.1, fault none, lab-3node, workloads ceph-vm, start default, via
+operator, graph own`. GitHub makes the title from the inputs. So a run on a branch, with a
+fault, with a graph of its own or with another start does not count, and is still good for
+everything else. You can start one that counts by hand, with the inputs of the table. A run
+counts only for the files that are published now, and the newest answer counts.
+
+**What is no result.** A run that is green without a check that a release needs is red: a
+sync that compared no component, a sync without the check of the operator before it, a hop in
+which no drain moved the guest, or any check of `CHECKS` in `lab_gate.py` that is not there. What
+is only not installed in the lab (Cilium, when the lab's cluster has Calico) does not stop a
+release: the promotion lists it as "NOT TESTED in the lab".
+
+**When it starts again.**
+
+| The last run | Then |
+|---|---|
+| no lab took it in 24 hours | again, without a limit |
+| no clear answer: the lab was switched off, somebody cancelled the run, a check was missing, or the older release that the test starts from did not come up | once more, and then only by hand |
+| the test failed: the candidate had a part in what is red | never by itself. Read the run. Ship the fix as the next release or, when it was the lab's fault, start it by hand |
+
+The line between the last two is the check `start`: the lab writes it when the cluster of the
+older release, with Ceph and the guest, is ready, right before the candidate comes in. While a
+lab run for the release waits or runs, whoever started it, no other one starts.
+
+**What a lab could do that lies.** The lab is somebody's machine, and its word is the test. It
+can say that a test passed that it never ran, and then this release goes out when its other
+checks are green: those run on GitHub's runners. It can say that a good release failed, or give
+no answer, and hold that release. It can write any artifact of its own run while its job runs.
+
+It cannot speak for another version, another scenario, or a run with a fault: the title of the
+run is GitHub's. It cannot make a red run green: the job `report` ends the run and writes the
+result after it. It cannot give the result of another check: the promotion takes only `lab`
+from a lab run, and `lab` from nowhere else. It cannot start another run, publish or push: its
+job has a token that only reads the repository.
+
+**The lab for some cluster patches only.** The rule can let a cluster patch go without the lab
+that changes nothing but cert-manager, MetalLB or Traefik since the Latest release. It is built
+and switched off: today every release needs the lab. To switch it on, change one word of this
+line in `lab_gate.py`, `ALWAYS` of `cluster` to `BY_COMPONENT` (its test and this line go with
+it):
+
+```python
+NEEDS_LAB = {"cluster": ALWAYS, "node": ALWAYS}
+```
+
+Which components they are is `lab: false` in
+[`bump-policy.yaml`](../bootc/upgrade/bump-policy.yaml). A component without the field needs the
+lab, and so does every other change of the manifest. A release with an image always needs it.
+
 ## The result of a run
 
 Each artifact has a `result.json`, which a job on a GitHub runner can read:
@@ -827,4 +932,5 @@ The **report** job of the workflow runs on a GitHub runner and tells apart:
   queue. It says nothing about the release;
 - **error**: a lab took the job and left no clear answer, for example because
   it was switched off, or `result.json` is not of the scenario, version, start and
-  fault that were asked for.
+  fault that were asked for, or of another graph or manifest than the lab was given. The lab
+  test of a candidate is an error too when it is green without a check that a release needs.

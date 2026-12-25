@@ -26,6 +26,10 @@
 #              entry alone). For parts with version numbers of their own;
 #              places with the same version are `pins` of one entry.
 #   lab        true: a release that moves it needs the multi-node lab.
+#              false: a cluster patch that changes only such components may be
+#              promoted without it, once NEEDS_LAB says so
+#              (release_planner/lab_gate.py). Nothing: nobody decided, so it
+#              needs the lab there.
 #   nodeImage  true: the node image carries a copy. The image build takes it
 #              from the release manifest, so there is no second place to edit
 #              (Traefik's image: the application version of the pinned chart).
@@ -85,6 +89,7 @@ components:
 
   metallb:
     source: github:metallb/metallb
+    lab: false
     pins: [metallb.version]
 
   gateway-api:
@@ -110,6 +115,7 @@ components:
     source: helm:https://traefik.github.io/charts#traefik
     releases: github:traefik/traefik-helm-chart
     line: chart
+    lab: false
     nodeImage: true
     pins: [traefik.version]
 
@@ -197,6 +203,7 @@ components:
   cert-manager:
     source: helm:https://charts.jetstack.io#cert-manager
     releases: github:cert-manager/cert-manager
+    lab: false
     pins: [cert-manager.version]
 
   headlamp:

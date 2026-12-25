@@ -128,6 +128,15 @@ def load_policy(path):
     return entries
 
 
+def load_without_lab(path):
+    """The components of the release manifest that the policy says need no lab:
+    `lab: false`. One that says nothing is not among them. PolicyError."""
+    said = {name for name, fields in _yaml(path)["components"].items()
+            if fields.get("lab") is False}
+    return {pin[:-len(".version")] for entry in load_policy(path) if entry.name in said
+            for pin in entry.pins if pin.endswith(".version")}
+
+
 def load_not_bumped(path):
     """{pin: why the bump never moves it}. PolicyError."""
     doc = _yaml(path)

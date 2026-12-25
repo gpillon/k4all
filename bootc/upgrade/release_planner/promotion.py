@@ -19,6 +19,8 @@ prerelease with a final name, LATEST the Latest release:
   TAG/results/CHECK.json   the check results that the build of TAG left; the
                            directory is empty when it left none
   LATEST/records/          the records of its promotions, when it has any
+  TAG/lab/, and the manifests of TAG and LATEST
+                           for the lab test: release_planner/lab_gate.py
 
 The check result
 ----------------
@@ -30,8 +32,9 @@ One JSON file for each check of the published artifacts, named after it:
    "assets": {"upgrade-graph.json": "sha256:<64 hex digits>", ...},
    "run": "https://github.com/gpillon/k4all/actions/runs/<id>"}
 
-  check     one of CHECKS, `lab`, or another one: a red result counts for every
-            class
+  check     one of CHECKS, or another one: a red result counts for every class.
+            Not `lab`: a build cannot say what a lab did. That result is in the
+            lab's own run, and in no other place (release_planner/lab_gate.py)
   version   the tag of the candidate
   result    `passed` is the only green word. Any other text is red, and shown
   assets    every asset of the release, with the digest that GitHub's API gave
@@ -67,7 +70,7 @@ import hashlib
 import os
 import re
 
-from release_planner import cluster_patches, versions
+from release_planner import cluster_patches, lab_gate, versions
 from release_planner.facts import FactError
 
 TITLE = "Promotion"
@@ -80,15 +83,9 @@ WAIT = datetime.timedelta(hours=24)
 # event of the first one: on Friday the first maintenance windows open.
 THURSDAY = 3
 
-# Which class needs a green result of the lab. k4all#259 replaces this table with
-# the real rule (which components moved). Until then every class needs it: a
-# release never becomes Latest without the lab because nobody could tell.
-NEEDS_LAB = {"cluster": True, "node": True}
-LAB = "lab"
-
-# The other checks that a class needs, and what each one tests. k4all#255 has
-# its place in checks_of(): a release that takes over a candidate of another
-# class needs the checks of both classes.
+# The checks that a class needs next to the lab (NEEDS_LAB of lab_gate.py), and
+# what each one tests. k4all#255 has its place in checks_of(): a release that
+# takes over a candidate of another class needs the checks of both classes.
 CHECKS = {
     "cluster": {
         "kind-e2e": "the operator's end-to-end test, with the published manifest",
@@ -116,10 +113,7 @@ Entry = collections.namedtuple("Entry", "kind minor why")
 
 def checks_of(entry):
     """{check: what it tests} that the candidate of ``entry`` needs."""
-    needed = dict(CHECKS[entry.kind])
-    if NEEDS_LAB[entry.kind]:
-        needed[LAB] = "the release on several nodes, in a lab"
-    return needed
+    return dict(CHECKS[entry.kind])
 
 
 # --- the facts ------------------------------------------------------------------
@@ -284,15 +278,14 @@ def _results(facts, version):
 
 def read_results(facts, version, entry, assets):
     """(red reasons, the reasons for what has no result yet, lines) of the
-    candidate."""
+    candidate, from the build of its tag."""
     red = ["%s has no asset %s" % (version, asset)
            for asset in NEEDED_ASSETS[entry.kind] if asset not in assets]
     missing, lines, needed, found = [], [], checks_of(entry), _results(facts, version)
-    for check in sorted(set(needed) | found):
+    for check in sorted((set(needed) | found) - {lab_gate.LAB}):
         if check not in found:
-            missing.append("%s %s no result of the check %s (%s)" % (
-                version, "is waiting for a lab: it has" if check == LAB else "has",
-                check, needed[check]))
+            missing.append("%s has no result of the check %s (%s)"
+                           % (version, check, needed[check]))
             continue
         try:
             result = facts.json("%s/results/%s.json" % (version, check))
@@ -328,7 +321,7 @@ def _refused(name, releases, latest, entries, tags):
     return None
 
 
-def _above(latest, releases, entries, tags, blocked_on_main):
+def above(latest, releases, entries, tags, blocked_on_main):
     """(the published releases newer than Latest that are not blocked, lines
     about everything else that somebody may take for a candidate)."""
     newer = sorted((entry for entry in releases
@@ -352,7 +345,7 @@ def _above(latest, releases, entries, tags, blocked_on_main):
     return [entry for entry in newer if entry.tag not in blocked], lines
 
 
-def _overtaken(candidate, releases, entry, tags):
+def overtaken(candidate, releases, entry, tags):
     """Why a newer tag of a final release stops the candidate, or None."""
     newer = [tag for tag in tags if (versions.release_key(tag) or candidate.key) > candidate.key]
     if not newer:
@@ -402,7 +395,7 @@ def _decide(facts, name, kind, now, decision):
     if name == latest.tag:
         lines.append("%s is already the Latest release" % name)
         return False
-    waiting, others = _above(latest, releases, entries, tags, blocked)
+    waiting, others = above(latest, releases, entries, tags, blocked)
     lines += others
     refused = _refused(name, releases, latest, entries, tags) if name else None
     if refused:
@@ -443,9 +436,7 @@ def _decide(facts, name, kind, now, decision):
                        "it Latest: %s" % (before, by_hand))
             return False
         lines.append(before + ". It goes on because it was asked for by name")
-    overtaken = _overtaken(candidate, releases, entries.get(version), tags)
-    if overtaken:
-        red.append(overtaken)
+    red += filter(None, [overtaken(candidate, releases, entries.get(version), tags)])
     if version not in entries:
         red.append("releases.yaml on main has no entry for %s that can be used%s"
                    % (version, " (%s)" % "; ".join(problems) if problems else ""))
@@ -456,12 +447,15 @@ def _decide(facts, name, kind, now, decision):
             red.append(lacks)
     decision["assets"] = assets
     decision["latestGraph"] = read_assets(facts, latest.tag)[0].get(GRAPH)
-    results, missing, said = read_results(facts, version, entries[version], assets)
-    red += results
-    lines += said
+    missing, waits = [], []
+    for results, waits_for, said in (
+            read_results(facts, version, entries[version], assets),
+            lab_gate.verdict(facts, version, latest.tag, entries[version].kind, published.date())):
+        red += results
+        missing += waits_for
+        lines += said
     # Nobody has to act on these two, so they are not red, and neither is a
     # check that did not end yet.
-    waits = []
     if entries[version].minor and not asked:
         waits.append("%s is a minor, and a minor waits for the maintainer: start the promotion by "
                      "hand" % version)
@@ -521,6 +515,32 @@ def decide(facts, name, kind, now):
     if decision["action"] != "promote":
         decision["assets"] = {}
     return decision
+
+
+def for_the_lab(facts):
+    """(the candidate, the Latest release, the candidate's kind, why no lab has to
+    test it) for `lab-due`. The last one is None for a candidate that the promotion
+    takes when it is green. FactError."""
+    releases = read_releases(facts)
+    latest = the_latest(releases)
+    tags = read_tags(facts, latest)
+    entries, blocked, problems = read_entries(facts)
+    waiting, _ = above(latest, releases, entries, tags, blocked)
+    if not waiting:
+        return None, latest.tag, None, "no candidate is newer than the Latest release %s" % latest.tag
+    if len(waiting) > 1 or not waiting[0].prerelease:
+        return None, latest.tag, None, (
+            "newer than the Latest release %s: %s. It is not one candidate, so a human is needed first"
+            % (latest.tag, " and ".join(entry.tag for entry in waiting)))
+    (candidate,) = waiting
+    version, entry = candidate.tag, entries.get(candidate.tag)
+    if entry is None:
+        return version, latest.tag, None, "releases.yaml on main has no entry for %s that can be used%s" % (
+            version, " (%s)" % "; ".join(problems) if problems else "")
+    why = overtaken(candidate, releases, entry, tags)
+    if read_assets(facts, version)[1]:
+        why = "%s was promoted before: a human decides" % version
+    return version, latest.tag, entry.kind, why
 
 
 def section(decision):

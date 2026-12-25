@@ -5,6 +5,7 @@ VM test's checks."""
 
 import base64
 import gzip
+import hashlib
 import json
 import os
 import re
@@ -760,6 +761,8 @@ def test_a_cluster_hops_to_the_candidate_through_the_operator(lab):
     assert (got["scenario"], got["fault"], got["version"], got["start"], got["digest"], got["path"],
             got["size"], got["nodes"], got["passed"], got["failures"]) == (
         "hop", "none", "v2.7.7", "v2.7.6", digest, ["v2.7.7"], "lab-2node", 2, True, [])
+    # what the run gave to the lab, and not the one that the nodes read
+    assert got["graph_sha256"] == hashlib.sha256((lab / "graph.json").read_bytes()).hexdigest()
     # no Ceph was asked for, so none is judged
     assert not {"ceph", "ceph-hop", "guest"} & {c["name"] for c in got["checks"]}
     assert got["node_hops"] == 2 * [{"role": "worker", "seconds": 300}]

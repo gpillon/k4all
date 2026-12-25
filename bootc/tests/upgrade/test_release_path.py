@@ -1631,8 +1631,8 @@ def test_the_steps_that_make_it_latest_are_in_order_and_the_same_in_the_docs():
         docs = " ".join(fh.read().replace("\\\n", " ").split())
     # the lab run, the highest tag, the file that the lab used, Latest, the proof
     commands = [
-        "gh workflow run lab.yaml --repo gpillon/k4all -f scenario=sync -f size=lab-3node "
-        "-f version=v2.8.1",
+        "gh workflow run lab.yaml --repo gpillon/k4all --ref main -f scenario=sync -f size=lab-3node "
+        "-f workloads=ceph-vm -f via=operator -f version=v2.8.1",
         # not `origin`: it can be a fork, without the new tags
         "git ls-remote --tags --refs https://github.com/gpillon/k4all "
         "| python3 bootc/upgrade/release-checks.py latest v2.8.1",
