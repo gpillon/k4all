@@ -167,10 +167,12 @@ check_sync() {
     SINCE=$(on control date -u +%FT%TZ)
     conclude "$CEPH_TIMEOUT" ceph_state || { rc=1; settled=""; }
     # This script starts when the sync is over, which does not wait for the daemons.
+    # The time is an upper limit: ceph_state wants a look of Rook at Ceph that is newer
+    # than the last daemon's move, also when Ceph was healthy all the time.
     if [ -n "$settled" ]; then
-        verdict PASS ceph-settled "every daemon moved and Ceph healthy $SECONDS s after the sync was over (+/- $POLL s)"
+        verdict PASS ceph-settled "at most $SECONDS s after the lab saw the end of the sync every daemon had its version and Ceph was healthy, by Rook's next look at it"
     else
-        verdict WARN ceph-settled "not every daemon moved and Ceph healthy $SECONDS s after the sync was over"
+        verdict WARN ceph-settled "not seen in the $SECONDS s after the end of the sync: every daemon with its version, and then a healthy Ceph"
     fi
     conclude "$KUBEVIRT_TIMEOUT" kubevirt_state || true
     conclude "$GUEST_TIMEOUT" guest_state || [ "$(tail -1 <<<"$LAST_TEXT" | cut -d' ' -f1)" != FAIL ] || rc=1

@@ -162,10 +162,12 @@ def ceph_world(world, new=NEW):  # noqa: F811
 
 
 def ceph_sync(world, start="", **env):  # noqa: F811
+    # GUEST_TIMEOUT: the sampler has a pace of its own, and guest-ready wants its first
+    # look at Ceph. With 2 it had half a second, too little on a busy machine.
     if start == START:
         (world / "older").touch()
     return cluster.scenario(world, "sync", PATCH, "lab-3node", START=start, **dict({
-        "LAB_WORKLOADS": "ceph-vm", "SETUP_TIMEOUT": "20", "GUEST_TIMEOUT": "2", "READINESS_TIMEOUT": "20",
+        "LAB_WORKLOADS": "ceph-vm", "SETUP_TIMEOUT": "20", "GUEST_TIMEOUT": "20", "READINESS_TIMEOUT": "20",
         "CEPH_TIMEOUT": "2", "ROLLOUT_TIMEOUT": "2", "KUBEVIRT_TIMEOUT": "2", "FAULT_SETTLE": "0"}, **env))
 
 
@@ -182,7 +184,7 @@ def test_a_sync_with_ceph_and_a_guest(world):  # noqa: F811
                                                       "ceph-sync", "memory", "no-drain")} == dict.fromkeys(
         ("guest-before", "ceph-rollout", "ceph", "kubevirt", "guest", "ceph-sync", "memory", "no-drain"), "PASS")
     assert checks["ceph-settled"]["result"] == "PASS"
-    assert re.search(r"healthy \d+ s after the sync was over", checks["ceph-settled"]["text"])
+    assert re.match(r"at most \d+ s after the lab saw the end of the sync every daemon", checks["ceph-settled"]["text"])
     assert "rook-ceph 2" in checks["no-drain"]["text"] and "never moved" in checks["guest"]["text"]
     assert len([c for c in cluster.calls(world, "qemu-img") if c.endswith("data.qcow2 30G")]) == 3
     assert (world / "out" / "evidence" / "cluster" / "samples.jsonl").stat().st_size
@@ -226,6 +228,8 @@ def test_a_ceph_that_is_not_healthy_at_the_end_is_red(world):  # noqa: F811
     assert ceph_sync(world).returncode == 1
     failures = cluster.result(world)["failures"]
     assert any(f.startswith("cluster: FAIL ceph ") and "OSD_DOWN" in f for f in failures), failures
+    settled = said(world)["ceph-settled"]
+    assert settled["result"] == "WARN" and settled["text"].startswith("not seen in the "), settled
 
 
 def test_a_cluster_patch_that_leaves_ceph_alone(world):  # noqa: F811
@@ -320,7 +324,9 @@ def test_the_report_has_ceph_and_the_guest_of_a_sync(tmp_path):
     result = {"scenario": "sync", "version": PATCH, "start": START, "image": IMAGE, "fault": "none", "via": "command",
               "size": "lab-2node", "nodes": 3, "passed": True, "seconds": 60, "failures": [], "download_seconds": 60,
               "install_seconds": 600, "sync_seconds": 300, "workloads": "ceph-vm", "checks": [
+                  {"node": "cluster", "name": "ceph-settled", "result": "PASS", "text": "at most 90 s after"},
                   {"node": "cluster", "name": "ceph-sync", "result": "WARN", "text": "the limits are untested"}]}
     assert base.report_of(tmp_path, result).returncode == 1      # none was asked for
     proc = base.report_of(tmp_path, result, workloads="ceph-vm")
     assert proc.returncode == 0 and "ceph-sync: WARN the limits are untested" in proc.stdout, proc.stdout
+    assert "ceph-settled: PASS at most 90 s after" in proc.stdout

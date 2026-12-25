@@ -16,9 +16,9 @@
 # with the file system label k4all-golden (runner/kubevirt/build-golden.sh). No
 # job writes it: what one job leaves must not decide the result of another.
 #
-# use leaves CLUSTER_DIR/golden.json, what it found, for lab-result.py. When there
-# is no such set, its "warn" says whether one should have worked: then the line in
-# the job's log is a WARN, because each job pays for it with an install. make
+# use leaves CLUSTER_DIR/golden.json, what it found, for lab-result.py. When it
+# used none, its "warn" says whether one should have worked: then the line in the
+# job's log is a WARN, because each job pays for it with an install. make
 # deletes nothing: LAB_GOLDEN is new each time, and what it left out is not there.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

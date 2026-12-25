@@ -122,6 +122,22 @@ def test_a_ceph_of_golden_disks_that_does_not_come_back_ends_before_the_hop(gold
     assert any("Ceph or KubeVirt is not ready" in f for f in cluster.result(world)["failures"])
 
 
+def test_a_ceph_that_the_hop_leaves_sick_is_red_and_the_sync_still_runs(golden, world):  # noqa: F811
+    sick.ceph_world(world)
+    golden(START + "/lab-3node/ceph-vm")
+    # sick from the end of the hop until its checks have said so
+    ssh = world / "tests" / "vm" / "vm-ssh.inner"
+    text = ssh.read_text()
+    assert text.count('[ -e "$C/osd-down" ]') == 1
+    ssh.write_text(text.replace('[ -e "$C/osd-down" ]',
+                                '[ -e "$C/hopped" ] && ! grep -qs "^FAIL ceph " "$C/out/hop/evidence/cluster/checks.txt"'))
+    assert sick.ceph_sync(world, START).returncode == 1
+    got = cluster.result(world)
+    assert got["hop"]["passed"] is False and got["sync_seconds"] is not None
+    [failure] = got["failures"]
+    assert failure.startswith("hop: cluster: FAIL ceph ") and "OSD_DOWN" in failure
+
+
 def test_an_installed_cluster_hops_without_ceph_as_before(golden, world):  # noqa: F811
     sick.ceph_world(world)
     proc = sick.ceph_sync(world, START)

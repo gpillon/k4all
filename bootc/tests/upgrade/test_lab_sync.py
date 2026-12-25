@@ -925,7 +925,7 @@ def graph_step(tmp_path, version=PATCH, start="", doc=None, fault="none", asked=
     for path in ("bootc", ".github"):
         (tmp_path / path).symlink_to(os.path.join(REPO, path))
     write(tmp_path / "web", {"graph": doc or graph(), "manifest": MANIFEST.decode()})
-    workflow.script(tmp_path / "curl", 'url="${@: -1}"\nwhile [ "$1" != -o ]; do shift; done\n'
+    workflow.script(tmp_path / "curl", 'url="${@: -1}"\nwhile [ $# -gt 1 ] && [ "$1" != -o ]; do shift; done\n'
                     'case "$url" in %s) cp web/graph "$2" ;; %s) cp web/manifest "$2" ;; *) exit 22 ;; esac\n'
                     % (RAW, MANIFEST_URL))
     proc = subprocess.run(

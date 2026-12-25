@@ -708,7 +708,8 @@ def world(lab, monkeypatch):  # noqa: F811
 
 
 def ceph_hop(world, **env):
-    env = dict({"LAB_WORKLOADS": "ceph-vm", "SETUP_TIMEOUT": "20", "GUEST_TIMEOUT": "2",
+    # GUEST_TIMEOUT: time for the sampler, which has a pace of its own, to look at Ceph
+    env = dict({"LAB_WORKLOADS": "ceph-vm", "SETUP_TIMEOUT": "20", "GUEST_TIMEOUT": "20",
                 "READINESS_TIMEOUT": "20",
                 "CEPH_TIMEOUT": "2", "FAULT_SETTLE": "0"}, **env)
     return hop(world, "lab-3node", **env)

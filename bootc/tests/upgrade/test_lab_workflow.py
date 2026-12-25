@@ -129,7 +129,7 @@ def graph_step(tmp_path, scenario="hop", version="v2.7.7", start="", url="", ass
         with open(tmp_path / "web" / "index", "a", encoding="utf-8") as fh:
             fh.write("%s %d\n" % (address, number))
     script(tmp_path / "curl", 'n=$(awk -v u="${@: -1}" \'$1 == u { print $2 }\' "%s/web/index")\n'
-           '[ -n "$n" ] || exit 22\nwhile [ "$1" != -o ]; do shift; done\ncp "%s/web/$n" "$2"\n'
+           '[ -n "$n" ] || exit 22\nwhile [ $# -gt 1 ] && [ "$1" != -o ]; do shift; done\ncp "%s/web/$n" "$2"\n'
            % (tmp_path, tmp_path))
     script(tmp_path / "docker", "echo '{\"digest\": \"sha256:%s\"}'\n" % (64 * "c"))
     base = "https://github.com/gpillon/k4all/releases"

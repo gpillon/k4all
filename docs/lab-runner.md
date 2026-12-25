@@ -344,7 +344,7 @@ sudo bootc/tests/lab/lab-network.sh down
 
 The job stays green: golden disks say nothing about a release. But a set that is no good
 costs each job about 40 minutes, so a hop or a sync that should have had one says it: the line
-`a fresh install: REASON` in the job's log starts with `WARN`, `golden.warn` in
+`a fresh install: REASON` in the job's log has `WARN` in front, `golden.warn` in
 `result.json` is true, and the run's report has "WARN, the golden disks should have
 worked and did not".
 
@@ -687,7 +687,7 @@ this yet, so only what is surely wrong is red:
 | `ceph` | not HEALTH_OK, or an OSD missing, 10 minutes after Rook is done | an old crash or slow operation in its history |
 | `guest` | another guest or another boot than before the sync, shut down, a round of its disk that failed, or silent at the end | silent for more than 45 s in between; a migration that failed or is not KubeVirt's own update |
 | `ceph-rollout` | never | a daemon without the Rook and Ceph versions of the cluster patch after 30 minutes. `component` is then red for its image |
-| `ceph-settled` | never | how long after the end of the sync every daemon had moved and Ceph was healthy: the sync may be over before Rook is done with the daemons. A WARN when `ceph-rollout` or `ceph` did not get there |
+| `ceph-settled` | never | `ceph-rollout` or `ceph` did not get there. Else it says how long after the end of the sync, at most, every daemon had its version and Ceph was healthy: the sync may be over before Rook is done with the daemons. The time includes the wait for Rook's next look at Ceph |
 | `kubevirt` | never | KubeVirt or CDI has not finished its own update after 20 minutes |
 | `ceph-sync` | never | what `ceph-hop` would make red; a mon or an OSD away for more than 300 s at a time; any warning of Ceph when the cluster patch does not change Rook or Ceph |
 
@@ -721,8 +721,8 @@ To see it red, use `fault` = `wrong-sha256`: the nodes get a graph with another
 sha256 of the manifest, and the test must end with the tool's refusal. Only the
 sync itself fetches the manifest: `k4all-upgrade plan` does not see the fault, and
 a tool before v2.8.0 knows no cluster patch. So with a hop first the refusal comes
-after the install and the hop, about 45 minutes; from the ISO of the image release
-it comes right after the install.
+after the start and the hop, about 45 minutes with an install; on the image release
+it comes right after the start.
 
 `fault` = `hold` (with `workloads` = `ceph-vm`) tests a real blocker. The operator's check
 for a cluster patch looks at the cluster only: a node that is not Ready, and a Ceph that
