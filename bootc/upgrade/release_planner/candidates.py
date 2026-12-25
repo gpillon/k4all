@@ -24,11 +24,10 @@ TAKEN_OVER, REPAIRED = "takenOverBy", "fixedBy"
 DOCS = "One candidate at a time"        # the part of docs/upgrades.md
 
 # An entry of releases.yaml. kind: cluster or node. syncs: whether a cluster gets
-# its release manifest. why: why no cluster may take
-# it, or None. image: the image release of a cluster patch. next: the release that
-# TAKEN_OVER or REPAIRED names, field: which of the two. wrong: why that cannot be
-# used, or None.
-Entry = collections.namedtuple("Entry", "kind minor syncs why image next field wrong")
+# its release manifest. why: why no cluster may take it, or None. next: the release
+# that TAKEN_OVER or REPAIRED names, field: which of the two. wrong: why that cannot
+# be used, or None.
+Entry = collections.namedtuple("Entry", "kind minor syncs why next field wrong")
 
 # Why a release cannot be the next one. what: a sentence without its full stop.
 # edit: what to change, or None. wait: what to wait for in its place, "v2.8.2 is
@@ -63,22 +62,29 @@ def entries(doc):
             found[version] = Entry(
                 "node", row.get("kind") == "minor" or tool.parse_version(version)[2] == 0,
                 bool(row.get("syncManifest")),
-                "%s is blocked" % version if row.get("blocked") else None, None,
+                "%s is blocked" % version if row.get("blocked") else None,
                 *_next(row, version))
     patches, problems = cluster_patches.read(doc)
     # what the tool's own object does not have
     rows = {tool.normalize_version(str(row["version"])): row
             for row in doc.get("clusterPatches") or []
             if isinstance(row, dict) and tool.is_version(str(row.get("version")))}
-    found.update({patch.version: Entry("cluster", False, True, patch.withdrawn(), patch.image_release,
+    found.update({patch.version: Entry("cluster", False, True, patch.withdrawn(),
                                        *_next(rows[patch.version], patch.version))
                   for patch in patches if versions.release_key(patch.version)})
     return found, problems
 
 
-def never_latest(doc):
-    """The versions that no cluster ever had, as releases.yaml says."""
-    return {version for version, entry in entries(doc)[0].items() if entry.next}
+def failed(doc):
+    """The versions that failed, as releases.yaml says, and those whose content went
+    out in one that failed. No cluster ever had one, and the release with the repair
+    may take a pin back (ADR-0010)."""
+    listed, found = entries(doc)[0], set()
+    for version in sorted(listed, key=versions.release_key, reverse=True):
+        entry = listed[version]
+        if entry.field == REPAIRED or entry.next in found:
+            found.add(version)
+    return found
 
 
 # --- what is on its way --------------------------------------------------------------
@@ -110,13 +116,6 @@ def on_its_way(latest, known, listed):
 
 
 # --- what a new release may do ---------------------------------------------------------
-def _follow(version, listed):
-    """The release at the end of the line that starts at ``version``."""
-    while version in listed and listed[version].next:
-        version = listed[version].next      # always a newer one
-    return version
-
-
 def _cannot_carry(new, old):
     """Why the content of ``old`` cannot go out in ``new`` as it is, or None. Both
     are Entries."""
@@ -131,9 +130,9 @@ def _latest(old):
     return "%s is Latest" % old
 
 
-def _say(old, version, listed, block="set ", only=False):
+def _say(old, version, listed, block="set "):
     """What to write on the entry of ``old``."""
-    if only or old in listed and _cannot_carry(listed[version], listed[old]):
+    if old in listed and _cannot_carry(listed[version], listed[old]):
         # its content must not be in it as it is
         return "%s`%s: %s` on %s, if that one failed its tests" % (block, REPAIRED, version, old)
     return "%s`%s: %s` on %s (`%s` in its place, if that one failed its tests)" % (
@@ -166,7 +165,7 @@ def _minor(old, version, listed, was_latest, state):
     return Problem(what, ", and ".join(edits), wait)
 
 
-def _blocked(old, version, tagged, listed, was_latest, published):
+def _blocked(old, version, tagged, listed, was_latest):
     """The Problem of ``old``, which is blocked, or None."""
     entry = listed[old]
     if old in was_latest:
@@ -191,10 +190,6 @@ def _blocked(old, version, tagged, listed, was_latest, published):
         # The line ends at a minor that was given up: what it took over is nobody's.
         return Problem("%s names %s as the release that follows it, and not %s"
                        % (old, entry.next, version), _say(old, version, listed))
-    if old == sync_of(version, listed) and old not in published:
-        return Problem("%s takes over %s, and the sync of that one cannot be tested, because it is "
-                       "not published" % (version, old),
-                       _say(old, version, listed, only=True), "%s is published" % old)
     return None
 
 
@@ -266,7 +261,7 @@ def problems(version, latest, tags, listed, was_latest=(), published=()):
         elif _is_minor(old):
             found.append(_minor(old, version, listed, was_latest, state))
         elif old in listed and listed[old].why:
-            found.append(_blocked(old, version, tagged, listed, was_latest, published))
+            found.append(_blocked(old, version, tagged, listed, was_latest))
         else:
             found.append(_not_blocked(old, version, listed, was_latest, state))
     return [problem for problem in found if problem]
@@ -288,19 +283,6 @@ def after_taking_back(version):
         return ("make the next release the next minor, %s, and take the entry of %s out of "
                 "releases.yaml in the same pull request" % (_minor_after(version), version))
     return "set `blocked: true` for %s in releases.yaml on main" % version
-
-
-def sync_of(version, listed):
-    """The cluster patch whose content the node release ``version`` took over as it
-    was, or None. Its sync is then tested too: the gate of its own class. Only the
-    newest one, because each cluster patch has the whole manifest; and not one that
-    failed, because then the repair is in no published manifest."""
-    if version not in listed or listed[version].kind == "cluster":
-        return None
-    taken = [old for old, entry in listed.items()
-             if entry.kind == "cluster" and _follow(old, listed) == version]
-    newest = max(taken, key=versions.release_key, default=None)
-    return newest if newest and listed[newest].field == TAKEN_OVER else None
 
 
 def advice(version, problem, tagged):

@@ -27,7 +27,6 @@ LEVELS = {
     "vm-sync": ("vm", "the update of the components, without a reboot"),
     "vm-test": ("vm", "a new installation, and the updates from older releases"),
     promotion.LAB: ("lab", None),
-    "lab-sync": ("lab", "the update of the components, without a reboot"),
 }
 # The class of a release, by the `path` of the version job.
 KINDS = {"cluster-patch": "cluster", "image": "node"}
@@ -59,13 +58,12 @@ def of_build(jobs, run):
     try:
         build = jobs["version"]["outputs"]
         version, kind = build["version"], KINDS[build["path"]]
-        checks = set(promotion.checks_of(kind, build.get("sync_of"))) - set(promotion.IN_A_LAB)
         assets = json.loads(jobs["published"]["outputs"].get("assets") or "{}")
         if not version or not isinstance(assets, dict):
             raise ValueError("no version, or the assets are not a mapping")
         found = [{"check": check, "version": version, "result": _result(jobs, check, assets),
                   "assets": assets, "run": run}
-                 for check in [LINT] + sorted(checks)]
+                 for check in [LINT] + sorted(promotion.CHECKS[kind])]
         return [dict(one, **_reason(jobs, one["check"], one["result"])) for one in found]
     except (KeyError, TypeError, AttributeError, ValueError) as exc:
         raise ValueError("cannot read the jobs of the build: %r" % exc) from None
@@ -82,14 +80,11 @@ def table(found):
 
 def tested(found):
     """"What was tested", for the text of the release: ``found``, the results
-    [{check, result, run}] of the promotion, with `of` when a result is about the
-    release that it took over. ValueError for a check that has no place there."""
+    [{check, result, run}] of the promotion. ValueError for a check that has no
+    place there."""
     unknown = [one["check"] for one in found if one["check"] not in LEVELS]
     if unknown:
         raise ValueError("no level for the check %s" % " and ".join(unknown))
-    def row(one):
-        level, name = LEVELS[one["check"]]
-        if "of" in one:
-            name += ", tested with %s, whose changes are in this release" % one["of"]
-        return {"level": level, "name": name, "result": one["result"], "link": one["run"]}
-    return release_notes.tests_section([row(one) for one in found])
+    return release_notes.tests_section([
+        dict(zip(("level", "name"), LEVELS[one["check"]]), result=one["result"], link=one["run"])
+        for one in found])

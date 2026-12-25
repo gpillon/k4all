@@ -2067,24 +2067,6 @@ def test_a_rerun_clears_the_draft_before_it_uploads(name):
     assert "GH_TOKEN" in clear["env"]
 
 
-# --- a release that took a cluster patch over (#255) ------------------------------------
-def test_the_steps_name_the_lab_tests_of_both_classes(tmp_path):
-    doc = source([source_patch("v2.8.1"), source_patch("v2.8.2", blocked=True, takenOverBy="v2.8.3")],
-                 [{"version": "v2.8.0"}, {"version": "v2.8.3"}])
-    both = {"v2.8.3": ["scenario=hop", "scenario=sync"], "v2.8.1": ["scenario=sync"],
-            "v2.8.0": ["scenario=hop"]}
-    for version, scenarios in both.items():
-        result = run("make-latest", version, "--repository", "o/r", "--releases",
-                     write(tmp_path, "releases.yaml", yaml.safe_dump(doc)))
-        assert result.returncode == 0, result.stderr
-        labs = [line for line in result.stdout.splitlines() if "lab.yaml" in line]
-        assert [line.split(" -f ")[1] for line in labs] == scenarios
-        # each on the files of the release that it tests
-        assert [line.rsplit("=", 1)[1] for line in labs] == [version, "v2.8.2"][:len(labs)]
-        assert ("took v2.8.2 over" in result.stdout) is (len(labs) == 2)
-        assert "\n\n\n" not in result.stdout
-
-
 def test_a_push_cancels_only_the_build_before_it_on_the_same_branch():
     # Every push to main starts a build. The one before it is superseded;
     # a tag's build, a dispatch (the rehearsal build with the ISOs) and the

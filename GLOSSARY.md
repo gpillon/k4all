@@ -84,7 +84,7 @@ A published release that waits for its promotion: it has its final name, and Git
 _Avoid_: release candidate, rc (a rehearsal), dark release, staged release
 
 **Takeover**:
-An urgent release that does not wait for the candidate: the candidate never becomes Latest, and its content goes out in the new release. The entry of the candidate in `releases.yaml` says so, with `blocked: true` and `takenOverBy`, in the pull request that adds the new release. A node release that takes a cluster patch over passes the tests of both classes. A release that was Latest is never taken over.
+An urgent release that does not wait for the candidate: the candidate never becomes Latest, and its content goes out in the new release. The entry of the candidate in `releases.yaml` says so, with `blocked: true` and `takenOverBy`, in the pull request that adds the new release. The new release passes the tests of its own class, which cover the content of both. A release that was Latest is never taken over.
 _Avoid_: superseding, replacing, skipping a candidate
 
 **Promotion**:

@@ -39,9 +39,10 @@
 #   syncManifest  apply this image's ReleaseManifest to the cluster after
 #                 the hop (bootstrap node)
 #   blocked       true withdraws a release: k4all-upgrade never picks it
-#   takenOverBy   a newer release: this one was published and never became
-#                 Latest, and its content goes out in that one. Only with
-#                 `blocked: true`. Not in the published graph.
+#   takenOverBy   a newer release: this one was tagged and never became Latest,
+#                 and its content goes out in that one, so no pin of that one
+#                 may be older. Only with `blocked: true`. Not in the published
+#                 graph.
 #   fixedBy       the same for one that failed its tests, or whose build did:
 #                 that newer release has the fix. One of the two, never both
 # A new minor is never blocked, also not one that was Latest and was taken

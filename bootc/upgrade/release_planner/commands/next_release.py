@@ -7,12 +7,7 @@ yet. Only one may be. So the new release waits, or its own releases.yaml says th
 it takes the other one over, or has its repair (release_planner/candidates.py).
 
 With --tag it answers for the build of that tag, before anything is built. A
-release that is published already, a rehearsal and an exit patch always pass. With
---output it also adds to that file, for GitHub's outputs:
-
-  sync_of      the cluster patch that this release with an image took over, or
-               empty. Its sync is then tested too
-  sync_image   the image release of that cluster patch
+release that is published already, a rehearsal and an exit patch always pass.
 
 Without --tag it answers for a pull request: for each release that releases.yaml
 prepares, which is one with no tag that is newer than Latest and not blocked. The
@@ -36,7 +31,6 @@ def add_arguments(parser):
                         help="the tag that is built (default: what releases.yaml prepares)")
     parser.add_argument("--repo", default=REPO, metavar="DIR",
                         help="the tree with releases.yaml (default: this one)")
-    parser.add_argument("--output", metavar="FILE", help="add the outputs for the build there")
 
 
 def look(args):
@@ -91,8 +85,4 @@ def run(args):
             print("%s is tagged already: the build of its tag answers" % version)
         if not found and not others:
             print("releases.yaml prepares no release")
-    if args.output and args.tag:
-        sync = candidates.sync_of(args.tag, listed)
-        with open(args.output, "a", encoding="utf-8") as fh:
-            fh.write("sync_of=%s\nsync_image=%s\n" % (sync or "", listed[sync].image if sync else ""))
     return 1 if red else 0

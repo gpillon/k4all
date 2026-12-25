@@ -31,8 +31,8 @@ One JSON file for each check of the published artifacts, named after it:
    "run": "https://github.com/gpillon/k4all/actions/runs/<id>",
    "reason": "<why it is red>"}
 
-  check     one of CHECKS, `lab`, `lab-sync`, or another one: a red result counts
-            for every class
+  check     one of CHECKS, `lab`, or another one: a red result counts for every
+            class
   version   the tag of the candidate
   result    `passed` is the only green word. Any other text is red, and shown
   assets    every asset of the release, with the digest that GitHub's API gave
@@ -92,18 +92,10 @@ THURSDAY = 3
 # release never becomes Latest without the lab because nobody could tell.
 NEEDS_LAB = {"cluster": True, "node": True}
 LAB = "lab"
-# The second gate: what a release with an image needs too when it took a cluster
-# patch over (k4all#255), {check: what it tests}. The first one is a job of the
-# build. No workflow writes the second one yet, k4all#259: such a release waits,
-# and a person who ran both lab tests promotes it by hand.
-SECOND_GATE = {
-    "vm-sync": "the sync of %s, which it took over, from the files of that release",
-    "lab-sync": "the sync of %s, which it took over, on several nodes in a lab. No workflow "
-                "leaves it yet, k4all#259",
-}
-IN_A_LAB = (LAB, "lab-sync")
 
-# The other checks that a class needs, and what each one tests.
+# The other checks that a class needs, and what each one tests. Also for a release
+# that took over a candidate of another class (k4all#255): its hop ends with the
+# sync of its manifest, which has the pins of both.
 CHECKS = {
     "cluster": {
         "kind-e2e": "the operator's end-to-end test, with the published manifest",
@@ -128,14 +120,11 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 Release = collections.namedtuple("Release", "tag key draft prerelease latest published")
 
 
-def checks_of(kind, sync_of):
-    """{check: what it tests} that a candidate needs. ``sync_of``: the cluster patch
-    that it took over (candidates.sync_of), or nothing."""
-    needed = dict(CHECKS[kind])
-    if NEEDS_LAB[kind]:
+def checks_of(entry):
+    """{check: what it tests} that the candidate of ``entry`` needs."""
+    needed = dict(CHECKS[entry.kind])
+    if NEEDS_LAB[entry.kind]:
         needed[LAB] = "the release on several nodes, in a lab"
-    if sync_of:
-        needed.update({check: what % sync_of for check, what in SECOND_GATE.items()})
     return needed
 
 
@@ -301,20 +290,16 @@ def _results(facts, version):
     return {os.path.splitext(name)[0] for name in names}
 
 
-def read_results(facts, version, entries, assets):
+def read_results(facts, version, entry, assets):
     """(red reasons, the reasons for what has no result yet, the green results
-    [{check, result, run}]) of the candidate. A result about a cluster patch that it
-    took over has that one as `of`."""
-    kind = entries[version].kind
+    [{check, result, run}]) of the candidate."""
     red = ["%s has no asset %s" % (version, asset)
-           for asset in NEEDED_ASSETS[kind] if asset not in assets]
-    sync_of = candidates.sync_of(version, entries)
-    needed = checks_of(kind, sync_of)
-    missing, green, found = [], [], _results(facts, version)
+           for asset in NEEDED_ASSETS[entry.kind] if asset not in assets]
+    missing, green, needed, found = [], [], checks_of(entry), _results(facts, version)
     for check in sorted(set(needed) | found):
         if check not in found:
             missing.append("%s %s no result of the check %s (%s)" % (
-                version, "is waiting for a lab: it has" if check in IN_A_LAB else "has",
+                version, "is waiting for a lab: it has" if check == LAB else "has",
                 check, needed[check]))
             continue
         try:
@@ -326,8 +311,6 @@ def read_results(facts, version, entries, assets):
             red.append(why)
         else:
             green.append({key: result[key] for key in ("check", "result", "run")})
-            if sync_of and check in SECOND_GATE:
-                green[-1]["of"] = sync_of
     return red, missing, green
 
 
@@ -510,7 +493,7 @@ def _decide(facts, name, kind, now, decision):
             red.append(lacks)
     decision["assets"] = assets
     decision["latestGraph"] = read_assets(facts, latest.tag)[0].get(GRAPH)
-    results, missing, green = read_results(facts, version, entries, assets)
+    results, missing, green = read_results(facts, version, entries[version], assets)
     red += results
     decision["results"] = green
     lines += ["%(check)s: %(result)s (%(run)s)" % one for one in green]

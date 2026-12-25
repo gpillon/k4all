@@ -197,7 +197,6 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    |---|---|---|
    | `published-kind-e2e` | `kind-e2e` | the release manifest of the tag, which the image has |
    | `published-vm-test` | `vm-test` | the published ISO and the published `upgrade-graph.json`: a fresh install and the hops |
-   | `published-vm-sync` | `vm-sync` | only when v2.8.2 took a cluster patch over: the published graph and manifest of that one |
 
    The job `check-results` leaves one result for each check, as the artifact
    `check-result-CHECK` of the run, also for a check that failed or did not run.
@@ -213,8 +212,6 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
      -f version=v2.8.2
    ```
 
-   When v2.8.2 took a cluster patch over, run the lab for that one too: step 6 of
-   the next section, with its version.
 7. When the lab run and the whole run of the tag are green, make it Latest: step 7
    of the next section, with this version. The summary of the run has the commands
    ready to copy.
@@ -483,24 +480,15 @@ It is red too when v2.8.3 has to wait: re-run it after the promotion of v2.8.2. 
 first job of the build of the tag asks the same questions again. No release and no
 tag with a release is ever deleted: v2.8.2 stays a prerelease.
 
-**The gates of a takeover.** The new release passes the ones of its own class. A node
-patch or a minor that takes a cluster patch over also passes the ones of a cluster
-patch, on the published files of the one that it took over:
+**The tests of a takeover** are the ones of the new release's own class. No test syncs
+v2.8.2 alone any more: no cluster will do that either. When v2.8.3 is a node patch,
+its hop ends with the sync of its own manifest, which has the pins of both. Three
+rules make that enough, and tests hold them:
 
-| v2.8.3 | Checks of the build | Lab |
-|---|---|---|
-| a cluster patch | `kind-e2e`, `vm-sync` | `sync` |
-| a node patch | `kind-e2e`, `vm-test` | `hop` |
-| a node patch with `takenOverBy` on the cluster patch v2.8.2 | `kind-e2e`, `vm-test`, and `vm-sync` for v2.8.2 | `hop` for v2.8.3, `sync` for v2.8.2 (the check `lab-sync`) |
-| a node patch with `fixedBy` on it | `kind-e2e`, `vm-test` | `hop` |
-
-In the last row no published manifest has the repair, so there is nothing to sync
-alone: the sync after the hop tests it.
-
-No workflow leaves the result `lab-sync` yet
-([#259](https://github.com/gpillon/k4all/issues/259)). So the promotion stays red for
-the third row, "waiting for a lab: it has no result of the check lab-sync". Run both
-lab tests, and promote it by hand.
+- v2.8.3 syncs its manifest when v2.8.2 does;
+- no pin of v2.8.3 is older than in v2.8.2. That is not for `fixedBy`: no cluster had
+  the release that failed, and its repair may go back to the older version;
+- the hop tests start from a release before v2.8.2, so they really move those pins.
 
 What a new release cannot do:
 
@@ -513,10 +501,7 @@ What a new release cannot do:
   the changes. Make it a node patch;
 - **take over a release that syncs its manifest, without a sync of its own**, as a
   minor with `syncManifest: false`: a cluster that hops to it would not get the
-  changes. Wait, or cut a node patch;
-- **take over a cluster patch that is not published yet, as a release with an image.**
-  The sync of the cluster patch has to be tested, from its published files. Wait for
-  its build, or write `fixedBy` if that build failed.
+  changes. Wait, or cut a node patch.
 
 **A minor is never blocked.** A node cannot go past a blocked minor, so nobody could
 reach the release after it. When v2.9.0 failed, or something urgent cannot wait for
@@ -587,9 +572,8 @@ not:
   it to the nodes;
 - each check of its class is green, on the assets that are published now:
   `kind-e2e`, `vm-sync` and `lab` for a cluster patch, `kind-e2e`, `vm-test`
-  and `lab` for a node patch or a minor. One that took a cluster patch over needs
-  `vm-sync` and `lab-sync` too. A result that is missing or cannot be read is not
-  green;
+  and `lab` for a node patch or a minor. A result that is missing or cannot be read
+  is not green;
 - it was published at least 24 hours ago. Before that nobody has to act: the run
   is not red, also when a check did not end yet;
 - it is not a minor. A minor waits for the maintainer, and the run is not red

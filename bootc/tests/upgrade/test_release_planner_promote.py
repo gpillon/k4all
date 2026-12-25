@@ -17,7 +17,6 @@ import yaml
 
 from conftest import REPO, release
 from planner import UPGRADE, run
-from release_planner import release_text
 from release_planner.commands import promoted as promoted_command
 from release_planner.release_text import candidate as candidate_text
 from test_lab_workflow import WORKFLOWS, triggers
@@ -494,9 +493,6 @@ def test_a_cluster_patch_is_blocked_with_its_image_release(world):
 
 
 # --- a candidate that took another one over (#255) ----------------------------------
-BOTH = ["lab-sync", "vm-sync"]       # what a cluster patch that it took over adds
-
-
 def took_over(world, checks=NODE, field="takenOverBy"):
     """The cluster patch v2.8.2 waits, and the node patch v2.8.3 takes it over."""
     world.cluster("v2.8.1")
@@ -507,50 +503,22 @@ def took_over(world, checks=NODE, field="takenOverBy"):
 
 
 @pytest.mark.parametrize("kind", ["schedule", "dispatch", "dry-run"])
-def test_a_takeover_of_another_class_needs_the_checks_of_both(world, kind):
-    took_over(world)
-    # the results of v2.8.2 itself do not count: they are not about this release
-    red = stays(world, candidate="v2.8.3", kind=kind)["red"]
-    assert red == [
-        "v2.8.3 is waiting for a lab: it has no result of the check lab-sync (the sync of v2.8.2, "
-        "which it took over, on several nodes in a lab. No workflow leaves it yet, k4all#259)",
-        "v2.8.3 has no result of the check vm-sync (the sync of v2.8.2, which it took over, from the "
-        "files of that release)"]
-    world.passed("v2.8.3", "vm-sync", result="failure")
-    stays(world, "the check vm-sync is not green", candidate="v2.8.3", kind=kind)
-
-
-@pytest.mark.parametrize("kind", ["schedule", "dispatch", "dry-run"])
-def test_one_green_lab_test_is_not_enough_for_a_takeover_of_another_class(world, kind):
-    # The lab knows one test for each release. `lab` is the hop of v2.8.3, and no
-    # lab synced v2.8.2 on several nodes: red until somebody writes lab-sync
-    took_over(world, checks=[*NODE, "vm-sync"])
-    (reason,) = stays(world, candidate="v2.8.3", kind=kind)["red"]
-    assert "is waiting for a lab" in reason and "lab-sync" in reason and "v2.8.2" in reason
-    world.passed("v2.8.3", "lab-sync")
+@pytest.mark.parametrize("field", ["takenOverBy", "fixedBy"])
+def test_a_takeover_needs_the_checks_of_its_own_class(world, kind, field):
+    # its hop ends with the sync of the pins of both
+    took_over(world, field=field)
     code, decision, report = world.ask("v2.8.3", kind=kind)
     assert (code, decision["version"]) == (PROMOTE, "v2.8.3"), report
-    # each says which release it is about, for "What was tested"
-    assert [(one["check"], one.get("of")) for one in decision["results"]] == [
-        ("kind-e2e", None), ("lab", None), ("lab-sync", "v2.8.2"), ("vm-sync", "v2.8.2"),
-        ("vm-test", None)]
-    text = release_text.promoted("## T\n", decision["results"])
-    about = "without a reboot, tested with v2.8.2, whose changes are in this release |"
-    assert [line.split(":")[0] for line in text.splitlines() if about in line] == [
-        "| One node in a virtual machine", "| Several nodes in a lab"]
+    assert [one["check"] for one in decision["results"]] == ["kind-e2e", "lab", "vm-test"]
 
 
 @pytest.mark.parametrize("check", NODE)
-def test_and_none_of_its_own_checks_can_be_missing(world, check):
-    took_over(world, checks=[name for name in NODE if name != check] + BOTH)
+def test_and_every_one_of_them(world, check):
+    took_over(world, checks=[name for name in NODE if name != check])
+    # a result of v2.8.2 is not about this release
+    world.passed("v2.8.2", check)
     (reason,) = stays(world, candidate="v2.8.3")["red"]
     assert "no result of the check %s (" % check in reason
-
-
-def test_the_repair_of_a_failed_one_needs_its_own_checks_only(world):
-    # no published manifest has the repair: the sync after its hop tests it
-    took_over(world, field="fixedBy")
-    assert world.ask("v2.8.3")[0] == PROMOTE
 
 
 @pytest.mark.parametrize("fields, why", [
@@ -558,8 +526,8 @@ def test_the_repair_of_a_failed_one_needs_its_own_checks_only(world):
     ({"takenOverBy": "v2.8.4"}, "v2.8.2 names v2.8.4"),
     ({"takenOverBy": "v2.8.3", "fixedBy": "v2.8.3"}, "has both")])
 def test_what_main_says_of_the_one_before_has_to_be_right(world, fields, why):
-    # else nobody knows whether the checks of the other class are missing
-    took_over(world, checks=[*NODE, *BOTH], field="takenOverBy")
+    # did a cluster have it, and is its content in v2.8.3 as it was?
+    took_over(world)
     (entry,) = [entry for entry in world.graph["clusterPatches"] if entry["version"] == "v2.8.2"]
     del entry["takenOverBy"]
     entry.update(fields)
@@ -571,7 +539,7 @@ def test_what_main_says_of_the_one_before_has_to_be_right(world, fields, why):
 
 
 def test_a_release_that_was_latest_has_no_line_that_says_nobody_has_it(world):
-    took_over(world, checks=[*NODE, *BOTH])
+    took_over(world)
     world.promoted_before("v2.8.2")
     (reason,) = stays(world, "v2.8.2 was Latest before", candidate="v2.8.3")["red"]
     assert "leave only `blocked: true` on v2.8.2" in reason
@@ -582,7 +550,7 @@ def test_a_release_that_was_latest_has_no_line_that_says_nobody_has_it(world):
 
 def test_a_takeover_that_was_slower_than_the_promotion_stops(world):
     # v2.8.3 was built to take v2.8.2 over, from a commit that is not on main
-    took_over(world, checks=[*NODE, *BOTH])
+    took_over(world)
     (entry,) = [entry for entry in world.graph["clusterPatches"] if entry["version"] == "v2.8.2"]
     del entry["takenOverBy"], entry["blocked"]
     world.latest("v2.8.2")

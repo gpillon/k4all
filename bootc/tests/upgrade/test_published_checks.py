@@ -112,8 +112,6 @@ PATCH = {"cluster-patch", "vm-sync", "release-cluster-patch"}
 ALWAYS = {"test", "version", "release-pins"}
 AFTER_IMAGE = {"published", "published-kind-e2e", "published-vm-test", "check-results"}
 AFTER_PATCH = {"published", "published-kind-e2e", "published-vm-sync", "check-results"}
-# A node patch that took the cluster patch v2.8.2 over (#255).
-TOOK_OVER = {"version": "v2.8.3", "sync_of": "v2.8.2", "sync_image": "v2.8.0"}
 
 
 @pytest.mark.parametrize("prerelease", ["false", "true"])       # true: a rehearsal, vX.Y.Z-rc.N
@@ -123,14 +121,6 @@ def test_the_build_of_a_tag_tests_what_it_published(prerelease):
     found = build(prerelease=prerelease, path="cluster-patch")
     assert ran(found) == ALWAYS | PATCH | AFTER_PATCH | {"vm-summary"}
     assert set(found.values()) == {"success", "skipped"}
-
-
-def test_a_takeover_of_another_class_is_tested_as_both():
-    found = build(**TOOK_OVER)
-    assert ran(found) == ALWAYS | IMAGE | AFTER_IMAGE | {"published-vm-sync", "vm-summary"}
-    # also when only its published files are tested again
-    found = build(released="true", **TOOK_OVER)
-    assert ran(found) - {"test", "version", "release-pins"} == AFTER_IMAGE | {"published-vm-sync"}
 
 
 def test_nothing_is_built_when_the_first_job_says_no():
@@ -223,17 +213,14 @@ def test_the_checks_get_the_files_of_the_release_and_their_digests():
     kind, sync, vm = (jobs["published-" + name] for name in ("kind-e2e", "vm-sync", "vm-test"))
     version = "${{ needs.version.outputs.version }}"
     assert (kind["uses"], kind["with"]) == (KIND_E2E, {"candidate_version": version, "assets": ASSETS})
-    # A rehearsal can come before the release of its image: the ISO is then an artifact.
-    # A release that took a cluster patch over tests that one: its files, its image.
+    # a rehearsal can come before the release of its image: the ISO is then an artifact
     assert (sync["uses"], sync["with"]) == (VM_TEST, {
-        "candidate_version": "${{ needs.version.outputs.sync_of || needs.version.outputs.version }}",
-        "assets": "${{ needs.published.outputs.sync_assets || needs.published.outputs.assets }}",
-        "sync_assets": "release",
-        "sync_from": "${{ needs.version.outputs.sync_image || needs.version.outputs.image_release }}",
+        "candidate_version": version, "assets": ASSETS, "sync_assets": "release",
+        "sync_from": "${{ needs.version.outputs.image_release }}",
         "iso_source": "${{ needs.cluster-patch.outputs.iso_source || 'release' }}",
         "iso_release": "${{ needs.cluster-patch.outputs.iso_release }}",
         "iso_run_id": "${{ needs.cluster-patch.outputs.iso_run_id }}",
-        "evidence_name": "published-vm-sync", "graph_artifact": "published-vm-sync-graph"})
+        "evidence_name": "published-vm-test", "graph_artifact": "published-vm-test-graph"})
     assert (vm["uses"], vm["with"]) == (VM_TEST, {
         "candidate_version": version, "assets": ASSETS, "iso_source": "release",
         "graph_source": "release",
@@ -272,13 +259,12 @@ def test_a_release_job_ends_before_the_tests_begin():
 
 # --- the steps --------------------------------------------------------------------
 # gh, curl and sleep: `gh release list` prints $GH_LIST, `gh api` the file
-# $GH_API, or $GH_API.<tag>, once it was asked $GH_FAILS times, curl gives $SERVED/<the end of the URL>.
+# $GH_API once it was asked $GH_FAILS times, curl gives $SERVED/<the end of the URL>.
 FAKES = {"gh": """
 echo "gh $*" >> "$LOG"
 case "$1 $2" in
     "release list") [ -n "$GH_LIST" ] && echo "$GH_LIST" ;;
-    api*) [ "$(grep -c '^gh api' "$LOG")" -gt "${GH_FAILS:-0}" ] &&
-        { cat "$GH_API.${2##*/}" 2>/dev/null || cat "$GH_API"; } ;;
+    api*) [ "$(grep -c '^gh api' "$LOG")" -gt "${GH_FAILS:-0}" ] && cat "$GH_API" ;;
     *) exit 2 ;;
 esac
 """, "curl": """
@@ -332,8 +318,7 @@ def published(**fields):
 
 def test_the_digests_are_read_before_a_check_downloads_anything(tmp_path):
     job = workflow()["jobs"]["published"]
-    assert job["outputs"] == {name: "${{ steps.assets.outputs.%s }}" % name
-                              for name in ("assets", "sync_assets")}
+    assert job["outputs"] == {"assets": "${{ steps.assets.outputs.assets }}"}
     [read] = [part for part in job["steps"] if part.get("id") == "assets"]
     for name in CHECKING:
         assert "published" in needs(workflow()["jobs"][name])
@@ -341,40 +326,13 @@ def test_the_digests_are_read_before_a_check_downloads_anything(tmp_path):
     # GitHub can need a moment until it gives a release that was just published
     for fails, code in ((0, 0), (3, 0), (99, 1)):
         proc, found = shell(tmp_path, read, VERSION="v2.8.1", GH_API=str(tmp_path / "api"),
-                            GH_FAILS=str(fails), SYNC_OF="")
+                            GH_FAILS=str(fails))
         assert proc.returncode == code, proc.stderr
         assert (tmp_path / "log").read_text().startswith("gh api repos/o/r/releases/tags/v2.8.1\n")
         if code == 0:
             assert json.loads(found["assets"]) == {name: digest(text) for name, text in FILES.items()}
         else:
             assert found == {}
-
-
-def test_the_digests_of_what_it_took_over_are_read_too(tmp_path):
-    [read] = [part for part in workflow()["jobs"]["published"]["steps"] if part.get("id") == "assets"]
-    assert read["env"]["SYNC_OF"] == "${{ needs.version.outputs.sync_of }}"
-    (tmp_path / "api").write_text(json.dumps(published(tag_name="v2.8.3")))
-    other = published(tag_name="v2.8.2")
-    other["assets"][0]["digest"] = digest("another")
-    for doc, code in ((other, 0), (published(tag_name="v2.8.1"), 1), ({"message": "Not Found"}, 1)):
-        (tmp_path / "api.v2.8.2").write_text(json.dumps(doc))
-        proc, found = shell(tmp_path, read, VERSION="v2.8.3", GH_API=str(tmp_path / "api"),
-                            SYNC_OF="v2.8.2")
-        assert proc.returncode == code, proc.stderr
-        if code == 0:
-            assert json.loads(found["assets"])["k4all-bridge.sh"] == digest("bridge")
-            assert json.loads(found["sync_assets"])["k4all-bridge.sh"] == digest("another")
-
-
-def test_the_result_of_the_sync_is_one_of_the_release_that_took_over(tmp_path):
-    for outcome, word in (({}, "passed"), ({"published-vm-sync": "failure"}, "failure")):
-        found = run_check_results(tmp_path, build(outcome, **TOOK_OVER), **TOOK_OVER)
-        assert set(found) == {name + ".json" for name in
-                              ("lint-and-test", "kind-e2e", "vm-test", "vm-sync")}
-        sync = found["vm-sync.json"]
-        # the promotion of v2.8.3 reads it with the digests of v2.8.3
-        assert (sync["version"], sync["result"]) == ("v2.8.3", word)
-        assert sync["assets"] == found["vm-test.json"]["assets"]
 
 
 def run_check_results(tmp_path, found, **version):
@@ -385,8 +343,6 @@ def run_check_results(tmp_path, found, **version):
     if found["published"] == "success":
         listed["published"]["outputs"]["assets"] = json.dumps(
             {name: digest(text) for name, text in FILES.items()})
-    for old in (tmp_path / "checkout" / "results").glob("*"):
-        old.unlink()
     [write] = [part for part in job["steps"] if "check-results" in part.get("run", "")]
     assert write["env"]["NEEDS"] == "${{ toJSON(needs) }}"
     proc, _ = shell(tmp_path, write, NEEDS=json.dumps(listed))
@@ -703,11 +659,10 @@ def test_the_tests_before_and_after_the_publishing_keep_their_own_evidence():
             given = job["with"]
             names[name] = (given.get("evidence_name", "vm-test"),
                            given.get("graph_artifact", "vm-test-graph"))
-    # of one build: of an image, of a cluster patch, or of an image that took one over
+    # of one build: of an image, or of a cluster patch
     assert set(names) == {"vm-test", "vm-sync", "published-vm-test", "published-vm-sync"}
-    for one, other in (("vm-test", "published-vm-test"), ("vm-sync", "published-vm-sync"),
-                       ("vm-test", "published-vm-sync"), ("published-vm-test", "published-vm-sync")):
-        assert not set(names[one]) & set(names[other])
+    for before, after in (("vm-test", "published-vm-test"), ("vm-sync", "published-vm-sync")):
+        assert not set(names[before]) & set(names[after])
 
 
 def test_the_model_of_the_conditions_finds_a_missing_status_function():

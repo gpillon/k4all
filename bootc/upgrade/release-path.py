@@ -580,7 +580,7 @@ then takes the graph of this release%(lab_takes)s.
 ```bash
 gh workflow run lab.yaml --repo %(repository)s %(lab)s
 ```
-%(lab_too)s
+
 **If one of the two is red, stop: never do step 4.** docs/upgrades.md says what to
 do then.
 
@@ -666,30 +666,16 @@ MAKE_LATEST_OF = {
 }
 
 
-# For a release with an image that took a cluster patch over (k4all#255).
-LAB_TOO = """
-%(version)s took %(sync_of)s over, so the sync of that one is tested too, with the
-files of its own release:
-
-```bash
-gh workflow run lab.yaml --repo %(repository)s %(lab)s
-```
-"""
-
-
-def make_latest_steps(tool, version, repository, path=CLUSTER_PATCH, sync_of=None):
+def make_latest_steps(tool, version, repository, path=CLUSTER_PATCH):
     """The steps that make the published release ``version`` the Latest one.
-    ``path``: its class, as decide() says. ``sync_of``: the cluster patch that it
-    took over, when that one's sync is tested too. ValueError for a version that is
-    never Latest."""
+    ``path``: its class, as decide() says. ValueError for a version that is never
+    Latest."""
     if not version.startswith("v") or "-" in version or not tool.is_version(version):
         raise ValueError("%r is not a final release (vX.Y.Z): it is never "
                          "the Latest release" % (version,))
     parts = {name: text % version if "%s" in text else text
              for name, text in MAKE_LATEST_OF[path].items()}
-    too = sync_of and LAB_TOO % {"version": version, "repository": repository, "sync_of": sync_of,
-                                 "lab": MAKE_LATEST_OF[CLUSTER_PATCH]["lab"] % sync_of}
-    return MAKE_LATEST % dict(parts, version=version, repository=repository, lab_too=too or "")
+    return MAKE_LATEST % dict(parts, version=version, repository=repository)
 
 
 # --- draft, stale-assets --------------------------------------------------------
@@ -940,12 +926,8 @@ def run(args):
         sys.stdout.write(text)
     elif args.command == "make-latest":
         tool = load_tool()
-        from release_planner import candidates  # pylint: disable=import-outside-toplevel
-        data = load_yaml(args.releases)
-        path, _ = decide(tool, data, args.version)
-        sys.stdout.write(make_latest_steps(
-            tool, args.version, args.repository, path,
-            candidates.sync_of(args.version, candidates.entries(data)[0])))
+        path, _ = decide(tool, load_yaml(args.releases), args.version)
+        sys.stdout.write(make_latest_steps(tool, args.version, args.repository, path))
     elif args.command == "draft":
         releases = json.loads(sys.stdin.read())
         if not isinstance(releases, list):

@@ -20,6 +20,7 @@ from planner import UPGRADE, run
 from release_planner import candidates, cluster_patches
 from test_graph import missing_tag, rp
 from test_release_path import needs, step, workflow
+from test_vm_test import vm_graph
 
 RELEASES = "bootc/upgrade/releases.yaml"
 NOTES = "    notes: >-\n      What it changes, in\n      two lines.\n"
@@ -91,17 +92,14 @@ class Main:
         return facts, repo
 
     def build(self, version, write=True):
-        """(whether its build goes on, the reasons, the outputs)"""
+        """(whether its build goes on, the reasons)"""
         if write:
             self.write()
-        output = self.path / "output"
-        output.write_text("")
         proc = run("next-release", "--facts", self.path / "facts", "--repo", self.path / "repo",
-                   "--tag", version, "--output", output)
+                   "--tag", version)
         assert "Traceback" not in proc.stderr and proc.returncode in (0, 1), proc.stderr
         assert ("error: " in proc.stderr) is (proc.returncode == 1)
-        outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
-        return proc.returncode == 0, proc.stderr, outputs
+        return proc.returncode == 0, proc.stderr
 
     def pull(self):
         """(whether the check of the pull request is green, what it says)"""
@@ -142,7 +140,7 @@ def tagged(main, version):
 def test_a_release_with_nothing_before_it_is_built(main):
     main.cluster("v2.8.2")
     assert main.pull() == (True, "v2.8.2 may be built\n")
-    assert tagged(main, "v2.8.2") == (True, "", {"sync_of": "", "sync_image": ""})
+    assert tagged(main, "v2.8.2") == (True, "")
     # and tested again after it is published
     main.tag("v2.8.2")
     assert main.build("v2.8.2")[0]
@@ -157,7 +155,7 @@ def test_one_that_was_promoted_is_not_in_the_way(main):
 @pytest.mark.parametrize("version", ["v2.8.2-rc.1", "v2.9.0-alpha", "v2.8"])
 def test_a_rehearsal_waits_for_none(main, version):
     main.cluster("v2.8.2").tag("v2.8.2")
-    assert tagged(main, version) == (True, "", {})
+    assert tagged(main, version) == (True, "")
 
 
 def test_an_exit_patch_waits_for_none(main):
@@ -181,8 +179,8 @@ def test_a_second_candidate_is_not_built(main, waits, new, version, published, s
         "error: v2.8.2 %s, and %s does not take it over: in this pull request set `blocked: true` "
         "and `takenOverBy: %s` on v2.8.2 (`fixedBy` in its place, if that one failed its tests), "
         "or merge this after v2.8.2 is Latest\n" % (state, version, version)))
-    goes_on, said, outputs = tagged(main, version)
-    assert not goes_on and outputs == {"sync_of": "", "sync_image": ""}
+    goes_on, said = tagged(main, version)
+    assert not goes_on
     assert said == (
         "error: v2.8.2 %(state)s, and %(new)s does not take it over. Nothing is built. When v2.8.2 "
         "is Latest, re-run the failed jobs of this run. If %(new)s cannot wait: on main, set "
@@ -235,7 +233,7 @@ def test_an_entry_that_never_had_a_tag_goes_out(main, waits, field, by):
     before = main.text
     code, said = main.take_over("v2.10.0")
     assert code == 1 and out in said and main.text == before
-    goes_on, said, _ = tagged(main, "v2.10.0")
+    goes_on, said = tagged(main, "v2.10.0")
     assert not goes_on and "On main, " + out in said
     # its own tag would be the lower one now
     assert "re-run" not in said
@@ -262,7 +260,7 @@ def test_a_cluster_patch_cannot_take_over_a_release_with_an_image(main):
     ("v2.8.3", "takenOverBy", False), ("v2.8.3", "fixedBy", True)])
 def test_and_the_two_lines_do_not_let_it(main, taker, field, green):
     main.node("v2.8.2").tag("v2.8.2").cluster(taker).edit("v2.8.2", field, taker)
-    goes_on, said, _ = tagged(main, taker)
+    goes_on, said = tagged(main, taker)
     assert goes_on is green
     assert green or "v2.8.3 cannot take over v2.8.2: a cluster patch has no image" in said
 
@@ -299,7 +297,7 @@ def test_a_release_below_one_that_is_published_is_not_built(main, given_up):
     assert main.pull() == (False, (
         "error: v2.9.0 is published already and is higher than v2.8.3, so v2.8.3 would never become "
         "Latest (ADR-0010): in this pull request give this release a number above v2.9.0\n"))
-    goes_on, said, _ = tagged(main, "v2.8.3")
+    goes_on, said = tagged(main, "v2.8.3")
     assert not goes_on and "Nothing is built. On main, give this release a number" in said
     assert "re-run" not in said
     assert "delete the tag v2.8.3" in said
@@ -322,9 +320,9 @@ def test_two_builds_that_wait_for_each_other_name_one_way_out(main):
     # v2.8.3 stopped, because v2.8.2 was there first. Then the build of v2.8.2
     # has to start again, before it published anything
     main.cluster("v2.8.2").tag("v2.8.2", published=False).cluster("v2.8.3")
-    goes_on, first, _ = tagged(main, "v2.8.3")
+    goes_on, first = tagged(main, "v2.8.3")
     assert not goes_on and "When v2.8.2 is Latest, re-run the failed jobs of this run" in first
-    goes_on, said, _ = main.build("v2.8.2")
+    goes_on, said = main.build("v2.8.2")
     assert not goes_on and "a number above" not in said and "delete the tag v2.8.2" not in said
     assert ("If the build of v2.8.3 does not run any more, delete that tag, which published nothing, "
             "then re-run the failed jobs of this run") in said
@@ -341,7 +339,7 @@ def test_a_commit_that_is_older_than_the_latest_release_is_not_built(main):
     # its graph would not list the release that the nodes run
     main.node("v2.8.3").latest = "v2.8.2"
     main.tag("v2.8.2")
-    goes_on, said, _ = tagged(main, "v2.8.3")
+    goes_on, said = tagged(main, "v2.8.3")
     assert not goes_on and ("releases.yaml does not list v2.8.2, the Latest release: this commit is "
                             "older than that one, or the entry is gone") in said
     assert "add the entry of v2.8.2" in said
@@ -350,67 +348,42 @@ def test_a_commit_that_is_older_than_the_latest_release_is_not_built(main):
 
 
 # --- a takeover ----------------------------------------------------------------------------
-@pytest.mark.parametrize("make, new, sync", [
+@pytest.mark.parametrize("make, new", [
     # v2.8.3, a node patch, takes the cluster patch v2.8.2 over
     (lambda main: main.cluster("v2.8.2").tag("v2.8.2").node("v2.8.3")
-     .edit("v2.8.2", "takenOverBy", "v2.8.3"), "v2.8.3", "v2.8.2"),
+     .edit("v2.8.2", "takenOverBy", "v2.8.3"), "v2.8.3"),
     (lambda main: main.cluster("v2.8.2").tag("v2.8.2").minor("v2.9.0")
-     .edit("v2.8.2", "takenOverBy", "v2.9.0"), "v2.9.0", "v2.8.2"),
-    # one of its own class: its own tests have all of it
+     .edit("v2.8.2", "takenOverBy", "v2.9.0"), "v2.9.0"),
+    # one of its own class
     (lambda main: main.cluster("v2.8.2").tag("v2.8.2").cluster("v2.8.3")
-     .edit("v2.8.2", "takenOverBy", "v2.8.3"), "v2.8.3", None),
+     .edit("v2.8.2", "takenOverBy", "v2.8.3"), "v2.8.3"),
     (lambda main: main.node("v2.8.2").tag("v2.8.2").node("v2.8.3")
-     .edit("v2.8.2", "takenOverBy", "v2.8.3"), "v2.8.3", None),
-    # one that failed: no published manifest has the repair
+     .edit("v2.8.2", "takenOverBy", "v2.8.3"), "v2.8.3"),
+    # one that is not published, and one that failed
+    (lambda main: main.cluster("v2.8.2").tag("v2.8.2", published=False).node("v2.8.3")
+     .edit("v2.8.2", "takenOverBy", "v2.8.3"), "v2.8.3"),
     (lambda main: main.cluster("v2.8.2").tag("v2.8.2").node("v2.8.3")
-     .edit("v2.8.2", "fixedBy", "v2.8.3"), "v2.8.3", None),
-    # a line of them: the newest cluster patch has the content of all
-    (lambda main: main.cluster("v2.8.2").tag("v2.8.2").cluster("v2.8.3").tag("v2.8.3")
-     .node("v2.8.4").edit("v2.8.2", "takenOverBy", "v2.8.3").edit("v2.8.3", "takenOverBy", "v2.8.4"),
-     "v2.8.4", "v2.8.3"),
-    (lambda main: main.cluster("v2.8.2").tag("v2.8.2").cluster("v2.8.3").tag("v2.8.3")
-     .node("v2.8.4").edit("v2.8.2", "fixedBy", "v2.8.3").edit("v2.8.3", "takenOverBy", "v2.8.4"),
-     "v2.8.4", "v2.8.3"),
-    (lambda main: main.cluster("v2.8.2").tag("v2.8.2").cluster("v2.8.3").tag("v2.8.3")
-     .node("v2.8.4").edit("v2.8.2", "takenOverBy", "v2.8.3").edit("v2.8.3", "fixedBy", "v2.8.4"),
-     "v2.8.4", None),
-    # and one that a node patch took over before this one
+     .edit("v2.8.2", "fixedBy", "v2.8.3"), "v2.8.3"),
+    # a line of them
     (lambda main: main.cluster("v2.8.2").tag("v2.8.2").node("v2.8.3").tag("v2.8.3")
      .node("v2.8.4").edit("v2.8.2", "takenOverBy", "v2.8.3").edit("v2.8.3", "takenOverBy", "v2.8.4"),
-     "v2.8.4", "v2.8.2"),
+     "v2.8.4"),
+    (lambda main: main.cluster("v2.8.2").tag("v2.8.2").cluster("v2.8.3").tag("v2.8.3")
+     .node("v2.8.4").edit("v2.8.2", "takenOverBy", "v2.8.3").edit("v2.8.3", "fixedBy", "v2.8.4"),
+     "v2.8.4"),
     # both name the newest one
     (lambda main: main.cluster("v2.8.2").tag("v2.8.2").cluster("v2.8.3").tag("v2.8.3")
      .node("v2.8.4").edit("v2.8.2", "takenOverBy", "v2.8.4").edit("v2.8.3", "takenOverBy", "v2.8.4"),
-     "v2.8.4", "v2.8.3"),
+     "v2.8.4"),
 ])
-def test_a_release_that_takes_the_other_one_over_is_built(main, make, new, sync):
+def test_a_release_that_takes_the_other_one_over_is_built(main, make, new):
     make(main)
     green, said = main.pull()
     assert green and "%s may be built. It " % new in said
-    goes_on, said, outputs = tagged(main, new)
-    assert goes_on, said
-    assert outputs == {"sync_of": sync or "", "sync_image": "v2.8.0" if sync else ""}
-    # "Re-run all jobs" of the published release tests the same
+    assert tagged(main, new) == (True, "")
+    # "Re-run all jobs" of the published release
     main.tag(new)
-    assert main.build(new) == (True, "", outputs)
-
-
-def test_the_sync_needs_the_files_of_the_one_that_was_taken_over(main):
-    # its build still runs, or failed before the publishing
-    main.cluster("v2.8.2").tag("v2.8.2", published=False).node("v2.8.3")
-    main.edit("v2.8.2", "takenOverBy", "v2.8.3")
-    assert main.pull() == (False, (
-        "error: v2.8.3 takes over v2.8.2, and the sync of that one cannot be tested, because it is not "
-        "published: in this pull request set `fixedBy: v2.8.3` on v2.8.2, if that one failed its tests, "
-        "or merge this after v2.8.2 is published\n"))
-    assert "When v2.8.2 is published, re-run the failed jobs" in tagged(main, "v2.8.3")[1]
-    main.releases["v2.8.2"] = (False, True)
-    assert main.pull()[0]
-    # a cluster patch has all of it in its own files
-    main = Main(main.path)
-    main.cluster("v2.8.2").tag("v2.8.2", published=False).cluster("v2.8.3")
-    main.edit("v2.8.2", "takenOverBy", "v2.8.3")
-    assert main.pull()[0]
+    assert main.build(new) == (True, "")
 
 
 def given_up(main, waits, field="takenOverBy", sync="true"):
@@ -419,12 +392,12 @@ def given_up(main, waits, field="takenOverBy", sync="true"):
     return main.tag("v2.9.0").minor("v2.10.0", sync=sync)
 
 
-@pytest.mark.parametrize("waits, sync_of", [
-    (lambda main: main.cluster("v2.8.2"), "v2.8.2"), (lambda main: main.node("v2.8.2"), "")])
-def test_what_a_minor_took_over_before_it_was_given_up_is_taken_over_again(main, waits, sync_of):
+@pytest.mark.parametrize("waits", [
+    lambda main: main.cluster("v2.8.2"), lambda main: main.node("v2.8.2")])
+def test_what_a_minor_took_over_before_it_was_given_up_is_taken_over_again(main, waits):
     given_up(main, waits)
     green, said = main.pull()
-    # else clusters may never get what is in it, and nobody would test it
+    # else nobody asks whether clusters get what is in it: see the next test
     assert not green and "v2.8.2 names v2.9.0 as the release that follows it, and not v2.10.0" in said
     assert "set `takenOverBy: v2.10.0` on v2.8.2" in said
     # the bot does not correct what a person wrote
@@ -433,8 +406,7 @@ def test_what_a_minor_took_over_before_it_was_given_up_is_taken_over_again(main,
     assert code == 1 and "set `takenOverBy: v2.10.0` on v2.8.2" in said and main.text == before
     assert not tagged(main, "v2.10.0")[0]
     main.text = before.replace("takenOverBy: v2.9.0", "takenOverBy: v2.10.0")
-    goes_on, _, outputs = main.build("v2.10.0")
-    assert goes_on and outputs["sync_of"] == sync_of
+    assert main.build("v2.10.0") == (True, "")
 
 
 def test_and_not_by_a_minor_that_syncs_nothing(main):
@@ -503,7 +475,7 @@ def test_two_lines_that_are_wrong_let_nothing_pass(main, fields, why):
 
 def test_every_reason_is_named_once(main):
     main.cluster("v2.8.2", blocked=True).tag("v2.8.2").cluster("v2.8.3").tag("v2.8.3").node("v2.8.4")
-    goes_on, said, _ = tagged(main, "v2.8.4")
+    goes_on, said = tagged(main, "v2.8.4")
     assert not goes_on
     assert [line.split(" ")[1] for line in said.splitlines()] == ["v2.8.2", "v2.8.3"]
     # v2.8.2 ends at v2.8.3, and only that one is in the way
@@ -516,12 +488,12 @@ def test_every_reason_is_named_once(main):
 # --- a release that is blocked itself, or not listed ------------------------------------------
 def test_a_blocked_release_is_not_built(main):
     main.node("v2.8.2", blocked=True)
-    goes_on, said, _ = tagged(main, "v2.8.2")
+    goes_on, said = tagged(main, "v2.8.2")
     assert not goes_on and "v2.8.2 is blocked. Nothing is built" in said
 
 
 def test_a_release_that_its_own_tag_does_not_list_is_not_built(main):
-    goes_on, said, _ = tagged(main, "v2.8.2")
+    goes_on, said = tagged(main, "v2.8.2")
     assert not goes_on and "releases.yaml does not list v2.8.2" in said
 
 
@@ -587,7 +559,7 @@ def test_a_minor_is_followed_by_the_next_minor_and_leaves_the_list(main, new, mi
         assert blocked is ("is Latest" not in said)
     main.text = without
     main.node(new, *(["minor"] if minor else []))
-    goes_on, said, _ = tagged(main, new)
+    goes_on, said = tagged(main, new)
     assert goes_on is minor
     assert minor or ("v2.9.0 is a minor that never became Latest, and its changes are in v2.9.1 too"
                      in said and "On main, make this release the next minor, v2.10.0" in said)
@@ -626,7 +598,7 @@ def test_a_minor_that_was_taken_back_is_followed_by_the_next_minor(main, known_b
                "v2.10.0: check by hand that no component of v2.10.0 is older than in v2.9.0")
     assert compare in said
     main.tag("v2.10.0", published=False).write()
-    goes_on, said, _ = main.build("v2.10.0")
+    goes_on, said = main.build("v2.10.0")
     assert goes_on and said == "warning: %s\n" % compare
     # a node on either of them gets there
     graph = ku.load_graph(yaml.safe_load(main.text))
@@ -648,7 +620,7 @@ def test_no_patch_follows_a_minor_that_was_taken_back(main, new, listed, words):
     was_promoted(main.node(new), "its record")
     green, said = main.pull()
     assert not green and words in said and "v2.9.0 is Latest" not in said
-    goes_on, said, _ = tagged(main, new)
+    goes_on, said = tagged(main, new)
     assert not goes_on and words in said and "v2.9.0 is Latest" not in said
 
 
@@ -676,8 +648,8 @@ def test_a_fact_that_is_missing_never_lets_a_release_pass(main, name, text):
     main.tag("v2.8.3", published=False).write()
     file = main.path / "facts" / name
     file.unlink() if text is None else file.write_text(text)
-    goes_on, said, outputs = main.build("v2.8.3", write=False)
-    assert not goes_on and outputs == {}
+    goes_on, said = main.build("v2.8.3", write=False)
+    assert not goes_on
     assert "could not check which release is on its way" in said
 
 
@@ -878,17 +850,52 @@ def test_a_published_tool_reads_the_graph_as_before(main, tmp_path, tag):
         assert plans(yaml.safe_load(main.text), need_manifest=False) == (paths, patches)
 
 
+# --- the tests of a takeover are the ones of the new release ---------------------------------------
+@pytest.mark.parametrize("old", ["cluster", "node"])
+def test_the_hops_start_before_the_one_that_was_taken_over(main, tmp_path, old):
+    # No test syncs v2.8.2 alone. The hop into v2.8.3 tests its pins, so it has to
+    # move them: no start has them already, and the only step is the one that syncs.
+    getattr(main, old)("v2.8.2").tag("v2.8.2").node("v2.8.3")
+    latest = {"releases": yaml.safe_load(real_graph())["releases"]}
+    waits = yaml.safe_load(main.text)
+    main.edit("v2.8.2", "takenOverBy", "v2.8.3")
+    listed, own = yaml.safe_load(main.text), published(main, "v2.8.3", tmp_path)
+    for entry in own["releases"]:
+        entry["indexDigest"] = "sha256:" + "ab" * 32
+
+    def starts(graph):
+        return {hop["start"] for hop in vm_graph.lab_hops(ku, graph, "v2.8.3", "both")}
+    # in a VM before the publishing and after it (vm-test.yaml), and in the lab
+    for found in (set(vm_graph.start_releases(ku, latest, listed, "v2.8.3")),
+                  set(vm_graph.start_releases(ku, own, own, "v2.8.3")), starts(own)):
+        assert found == {"v2.8.0"}
+    (hop,) = ku.plan_path(ku.load_graph(own), "v2.8.0", "v2.8.3")
+    assert hop.version == "v2.8.3" and hop.sync_manifest
+    # it is the takeover that says so: a node release that waits would be a start
+    assert ("v2.8.2" in vm_graph.start_releases(ku, waits, waits, "v2.8.3")) is (old == "node")
+
+
 # --- the pins never go down (ADR-0010) -----------------------------------------------------------
-def test_what_no_cluster_had_is_no_start(main):
+def test_only_the_repair_of_one_that_failed_may_go_back(main):
+    # what the check of the pins skips: test_graph.py
     main.cluster("v2.8.2").tag("v2.8.2").cluster("v2.8.3")
-    doc = yaml.safe_load(main.text)
-    assert candidates.never_latest(doc) == set()
-    main.edit("v2.8.2", "fixedBy", "v2.8.3")
-    assert candidates.never_latest(yaml.safe_load(main.text)) == {"v2.8.2"}
-    # a line without the block says nothing: v2.8.2 can still become Latest
+    assert candidates.failed(yaml.safe_load(main.text)) == set()
+    main.edit("v2.8.2", "takenOverBy", "v2.8.3")
+    assert candidates.failed(yaml.safe_load(main.text)) == set()
+    # v2.8.3 went out with the content of v2.8.2, and failed: nobody knows whose fault it was
+    main.tag("v2.8.3").node("v2.8.4").edit("v2.8.3", "fixedBy", "v2.8.4")
+    assert candidates.failed(yaml.safe_load(main.text)) == {"v2.8.2", "v2.8.3"}
+    main.text = main.text.replace("takenOverBy: v2.8.3", "takenOverBy: v2.8.4")
+    assert candidates.failed(yaml.safe_load(main.text)) == {"v2.8.3"}
+
+
+def test_a_line_without_the_block_says_nothing(main):
+    main.cluster("v2.8.2").tag("v2.8.2").cluster("v2.8.3").edit("v2.8.2", "fixedBy", "v2.8.3")
+    assert candidates.failed(yaml.safe_load(main.text)) == {"v2.8.2"}
+    # v2.8.2 can still become Latest
     main.text = main.text.replace("    blocked: true\n", "")
     doc = yaml.safe_load(main.text)
-    assert candidates.never_latest(doc) == set()
+    assert candidates.failed(doc) == set()
     assert candidates.entries(doc)[0]["v2.8.2"].wrong == \
         "v2.8.2 has `fixedBy: v2.8.3`, and is not blocked"
 
@@ -903,11 +910,9 @@ def test_the_repo_graph_has_no_wrong_line():
 def test_the_first_job_of_a_build_asks(main, tmp_path):
     job = workflow()["jobs"]["version"]
     asks = step(job, "One candidate at a time")
-    assert asks["id"] == "next" and asks["if"] == "steps.version.outputs.is_tag == 'true'"
+    assert asks["if"] == "steps.version.outputs.is_tag == 'true'"
     assert asks["env"] == {"GH_TOKEN": "${{ github.token }}",
                            "VERSION": "${{ steps.version.outputs.version }}"}
-    assert {name: job["outputs"][name] for name in ("sync_of", "sync_image")} == {
-        name: "${{ steps.next.outputs.%s }}" % name for name in ("sync_of", "sync_image")}
     # nothing is built without this job: only the unit tests run beside it
     jobs = workflow()["jobs"]
 
@@ -935,15 +940,11 @@ def test_the_step_of_the_build_stops_it(main, tmp_path, taken, code):
         "['--repo', %r])\n" % (os.path.join(UPGRADE, "release-planner.py"), str(repo)))
     runner = tmp_path / "runner"
     (runner / "facts").mkdir(parents=True)
-    output = tmp_path / "github-output"
-    output.write_text("path=image\n")
     proc = subprocess.run(["bash", "-e", "-c", asks], cwd=tmp_path / "tree", env=dict(
-        os.environ, RUNNER_TEMP=str(runner), GITHUB_OUTPUT=str(output), VERSION="v2.8.3"),
+        os.environ, RUNNER_TEMP=str(runner), VERSION="v2.8.3"),
         capture_output=True, text=True, check=False)
     assert proc.returncode == code, proc.stderr
     assert ("Nothing is built" in proc.stderr) is not taken
-    assert output.read_text() == "path=image\n" + (
-        "sync_of=v2.8.2\nsync_image=v2.8.0\n" if taken else "sync_of=\nsync_image=\n")
 
 
 # --- the check of a pull request --------------------------------------------------------------------

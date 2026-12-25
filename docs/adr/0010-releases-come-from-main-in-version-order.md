@@ -79,9 +79,10 @@ release manifest pins must be at most the one in S's.
   (`--to`, a ClusterUpgrade's `targetRelease`) can take others, and so can a
   plan saved before a release was published.
 - A counts even when it does not sync: a cluster installed from A runs A's
-  manifest. A blocked A counts too, because clusters may still run it. Only a
-  candidate that never became Latest does not count: no cluster ever had it, and
-  `releases.yaml` says so with `takenOverBy` or `fixedBy` (k4all#255).
+  manifest. A blocked A counts too, because clusters may still run it. So does a
+  candidate that another release took over (`takenOverBy`, k4all#255): its content
+  goes out in that one. Only a candidate that failed does not count (`fixedBy`): no
+  cluster ever had it, and its repair may go back to the older version.
 - Versions compare as semver. The leading `v` is optional, a prerelease sorts
   before its release, and build metadata does not count. A pin that is not
   semver (`latest`, `master` or empty, as in v2.2.4 and v2.3.0) has nothing

@@ -10,8 +10,7 @@ writes one JSON object:
   latest   the Latest release now, or null when that could not be read
   latestGraph  the sha256 of the upgrade graph that nodes read now
   assets   {asset: sha256} of what was tested, only with `promote`
-  results  [{check, result, run}] of the checks, only with `promote`; `of` is the
-           release that was tested, when this one took it over
+  results  [{check, result, run}] of the checks, only with `promote`
   red      why it stays a prerelease
   lines    what else there is to say
 
@@ -20,9 +19,8 @@ release is published, releases.yaml on main lists it, does not block it, and say
 what became of the ones before it (release_planner/candidates.py), its own upgrade
 graph has every block of main, and every check of its class is green on the assets
 that are published now (release_planner/promotion.py has the checks and the format
-of a result). A release that took one of another class over needs the checks of
-both. With nothing to promote, the Latest release is compared with the record of
-its promotion.
+of a result). With nothing to promote, the Latest release is compared with the
+record of its promotion.
 --candidate asks for one release by its tag. What is no candidate is then
 refused, and is not passed over in silence.
 
