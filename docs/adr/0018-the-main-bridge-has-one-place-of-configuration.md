@@ -12,14 +12,14 @@ change or remove the main bridge.
 The Network page's machinery is to own the main bridge, and the Network page is
 to be the only place to add, change or remove it. v2.8.0 (k4all-operator v0.8.0)
 does not go that far: the main bridge the installation made is shown as Adopted
-and cannot be changed or removed. The take-over is planned for k4all-operator
-v0.8.1. The design is in [#312](https://github.com/gpillon/k4all/issues/312).
+and cannot be changed or removed. The take-over is planned for a later operator
+release. The design is in [#312](https://github.com/gpillon/k4all/issues/312).
 
 - The bridge stays **on by default** at install.
 - `features.ovsBridge.enabled` is the **start state only**: what the install
   begins with. The operator refuses an edit of it on a running cluster and
   points to the Network page. The switch in Settings goes.
-- **Not in v2.8.0**, planned for k4all-operator v0.8.1: the operator creates one
+- **Not in v2.8.0**, planned for a later operator release: the operator creates one
   NetworkBridge, `ovs-bridge`, once: at a fresh install, and on an existing
   cluster that has the bridge. There the machinery then becomes the owner of
   each node's bridge, one node at a time and by itself, in the **take-over**.
