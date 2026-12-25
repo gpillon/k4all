@@ -1,0 +1,8 @@
+# upstream's file names a moving tag, which k4all's patch replaces
+kind: DaemonSet
+metadata: {name: kube-multus-ds}
+spec:
+  template:
+    spec:
+      containers:
+        - {name: kube-multus, image: "ghcr.io/k8snetworkplumbingwg/multus-cni:snapshot"}

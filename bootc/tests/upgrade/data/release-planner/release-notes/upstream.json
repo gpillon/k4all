@@ -1,0 +1,15 @@
+{"sources": {
+  "oci:quay.io/cilium/charts/cilium": {"versions": [
+    {"version": "1.20.5", "date": "2026-11-17T12:00:00Z"},
+    {"version": "1.20.6", "date": "2026-12-14T12:00:00Z"}]},
+  "github:cilium/cilium": {"versions": [
+    {"version": "v1.20.6", "date": "2026-12-14T12:00:00Z", "prerelease": false,
+     "url": "https://github.com/cilium/cilium/releases/tag/v1.20.6"}]},
+  "helm:https://argoproj.github.io/argo-helm#argo-cd": {"versions": [
+    {"version": "10.20.13", "date": "2026-11-24T12:00:00Z", "appVersion": "v3.6.7"},
+    {"version": "10.20.14", "date": "2026-12-14T12:00:00Z", "appVersion": "v3.6.8"}]},
+  "github:argoproj/argo-helm": {"versions": [
+    {"version": "argo-cd-10.20.14", "date": "2026-12-14T12:00:00Z", "prerelease": false,
+     "url": "https://github.com/argoproj/argo-helm/releases/tag/argo-cd-10.20.14"}]},
+  "github:kubevirt/containerized-data-importer": {"error": "HTTP 502"}
+}}
