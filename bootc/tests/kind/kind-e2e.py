@@ -10,6 +10,7 @@ kind-manifests of bootc/upgrade/release-planner.py).
     kind-e2e.py prepare --from RELEASE_MANIFEST --to RELEASE_MANIFEST
                         --config CLUSTER_CONFIG --out DIR
     kind-e2e.py settled --manifest TO.yaml --release STATUS.json --pods PODS.json
+    kind-e2e.py second-address < PODS.json
 
 operator  Prints version= and install=: the k4all-operator the manifest
           pins, and the URL of its install.yaml.
@@ -25,11 +26,17 @@ settled   Prints what is still wrong after the upgrade and fails if anything
           and a rolling update keeps the old pod serving, so the e2e alone
           does not see an image that does not exist. The pods in
           PODS_NOT_IN_KIND may stay not Ready, but their images must pull.
+second-address
+          Prints `IMAGE SOURCE` for each image that its registry refuses to send
+          (429 or 5xx) and that is at a second address too: SOURCE is that
+          address, with the sha256 that the registry named. An image that
+          does not exist is not among them. second-address.sh pulls them.
 """
 
 import argparse
 import json
 import os
+import re
 import sys
 
 OPERATOR = "k4all-operator"
@@ -67,6 +74,17 @@ PODS_NOT_IN_KIND = {
 
 IMAGE_ERRORS = ("ErrImagePull", "ImagePullBackOff", "InvalidImageName",
                 "ErrImageNeverPull")
+
+# Where the same images are, for a registry that refuses. ECR has a limit of data
+# for each address, and the runners of GitHub share theirs with everybody: 5 of
+# the first 206 runs were red for Argo CD's Redis (k4all#398).
+SECOND_ADDRESS = {
+    "ecr-public.aws.com/docker/library/": "docker.io/library/",
+    "public.ecr.aws/docker/library/": "docker.io/library/",
+}
+TAGGED = re.compile(r"[a-z0-9._/-]+:[A-Za-z0-9._-]+")
+# How containerd says it, after the registry told it the tag's sha256.
+REFUSED = re.compile(r"/manifests/(sha256:[0-9a-f]{64})(?:\?\S*)?: (?:429|5\d\d) ")
 
 
 def load_yaml(path):
@@ -206,6 +224,24 @@ def unsettled(manifest, release, pods):
     return problems + [p for p in map(pod_problem, pods.get("items") or []) if p]
 
 
+def second_addresses(pods):
+    """[(image, the same image at its second address)] of what a registry refuses."""
+    found = set()
+    for pod in pods.get("items") or []:
+        status = pod.get("status") or {}
+        for container in ((status.get("initContainerStatuses") or [])
+                          + (status.get("containerStatuses") or [])):
+            waiting = (container.get("state") or {}).get("waiting") or {}
+            refused = REFUSED.search(waiting.get("message") or "")
+            image = container.get("image") or ""
+            for first, second in SECOND_ADDRESS.items():
+                if (refused and waiting.get("reason") in IMAGE_ERRORS and image.startswith(first)
+                        and TAGGED.fullmatch(image)):
+                    name = image[len(first):].rpartition(":")[0]
+                    found.add((image, "%s%s@%s" % (second, name, refused.group(1))))
+    return sorted(found)
+
+
 def prepare(old, new, config, out):
     import yaml
     for name, data in (("from.yaml", filtered(old)), ("to.yaml", filtered(new)),
@@ -228,11 +264,16 @@ def main(argv=None):
     cmd.add_argument("--manifest", required=True)
     cmd.add_argument("--release", required=True)
     cmd.add_argument("--pods", required=True)
+    sub.add_parser("second-address")
     args = parser.parse_args(argv)
 
     try:
         if args.command == "operator":
             print("version=%s\ninstall=%s" % operator_pin(load_yaml(args.manifest)))
+        elif args.command == "second-address":
+            pods = json.loads(sys.stdin.read() or "{}")     # nothing: no answer of kubectl
+            for pair in second_addresses(pods if isinstance(pods, dict) else {}):
+                print("%s %s" % pair)
         elif args.command == "settled":
             problems = unsettled(load_yaml(args.manifest), load_json(args.release),
                                  load_json(args.pods))
