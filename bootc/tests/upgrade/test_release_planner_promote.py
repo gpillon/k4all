@@ -333,6 +333,8 @@ def test_a_result_that_cannot_be_read_is_not_green(world, result):
     ({"result": True}, "format"),
     ({"result": None}, "format"),
     ({"run": None}, "format"),
+    ({"reason": ["429"]}, "format"),
+    ({"reason": None}, "format"),
     ({"assets": {}}, "k4all-release.yaml"),
     ({"assets": None}, "format"),
     ({"assets": ["k4all-release.yaml"]}, "format"),
