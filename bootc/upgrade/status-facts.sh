@@ -195,7 +195,6 @@ promotion() {
 # The changes of the pins on main since the release $1, each with its files.
 merged() {
   local at=0 sha date path to
-  git rev-parse --quiet --verify "$1^{commit}" > /dev/null || return 1
   git log --first-parent -50 --format='%H %cI' "$1..HEAD" -- "${pins[@]}" |
     while read -r sha date; do
       for path in "${pins[@]}"; do

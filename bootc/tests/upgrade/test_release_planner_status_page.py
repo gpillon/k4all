@@ -20,8 +20,8 @@ import yaml
 
 from conftest import REPO
 from planner import UPGRADE, run
-from status_facts import (APPS, CHECKS, MANIFEST, NOW, PINS, SCENARIOS, WEB, Status, a_lab_run,
-                          a_run, an_issue, four_colours, stopped_in_the_lab, write_pins)
+from status_facts import (APPS, CHECKS, MANIFEST, NOW, OLD, PINS, SCENARIOS, WEB, Status,
+                          a_lab_run, a_run, an_issue, four_colours, stopped_in_the_lab, write_pins)
 import test_release_planner_advisories as advisories_tests
 from test_lab_workflow import WORKFLOWS, triggers
 
@@ -2119,6 +2119,16 @@ def test_a_cluster_patch_on_its_way_does_not_bring_a_new_system_either(page):
     assert page.kinds() == ["candidate-lab", "system-soon"]
 
 
+def test_a_merged_update_that_is_due_is_not_said_to_be_90_days_old(page):
+    orange_a_system_update_is_merged_for_two_weeks(page)
+    page.make()
+    assert "They wait since" not in text_of(page) and "It waits since 11 December" in text_of(page)
+    assert "90 days ago" not in text_of(page)
+    page.sources["github:kubernetes/kubernetes"]["versions"][-1]["date"] = "2026-09-26T06:00:00Z"
+    page.make()
+    assert "is from 26 September: 90 days ago, or more" in text_of(page)
+
+
 def test_a_newer_version_than_the_merged_one_is_the_one_that_is_named(page):
     page.upstream("kubernetes", "1.36.9", "2026-11-10")
     page.upstream("kubernetes", "1.36.10", "2026-12-10")
@@ -2161,6 +2171,14 @@ def test_a_release_that_is_ahead_of_main_waits_for_nothing(page):
     page.tag_pins["v2.8.0"]["traefik"] = "42.4.4"
     page.make()
     assert page.kinds() == []
+
+
+def test_an_update_of_main_that_no_merge_brought_is_not_known(page):
+    page.pins["traefik"] = "42.4.4"
+    page.upstream("traefik", "42.4.4", OLD, "v3.7.1")
+    page.make()
+    assert page.kinds() == ["not-known"]
+    assert page.item("not-known")["data"]["facts"] == ["merged"]
 
 
 def test_a_new_part_waits_for_a_release_too(page):
