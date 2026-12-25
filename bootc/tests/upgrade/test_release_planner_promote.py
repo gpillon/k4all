@@ -331,6 +331,9 @@ def test_a_node_patch_has_no_manifest_that_a_build_can_wait_for(world):
     world.node("v2.8.1", checks=NODE)
     world.tags.append("v2.8.2")
     (reason,) = stays(world, "v2.8.2 is tagged")["red"]
+    # with two candidates neither can be promoted: nobody waits for the other build
+    assert "still runs, wait" not in reason and "do not wait for its build" in reason
+    assert "delete its tag" in reason and "tag v2.8.2 again" in reason
     assert "no manifest" not in reason
 
 
@@ -1323,9 +1326,22 @@ def test_the_same_command_changes_the_text_of_the_release(green):
     notes = github.api["notes"]
     assert "In test" not in notes and "not take it yet" not in notes
     assert notes.startswith("## K4All v2.8.1\n\nThe notes, `$(id)` \u00e8 \\n, changed by hand.\n")
-    for check in CLUSTER:
-        assert "| %s | [passed](%s) |" % (check, RUN_URL) in notes
-    assert notes.rstrip().endswith("## What's Changed")
+    # each check, with its run (release_notes.py), and nothing that was not tested
+    tested = notes[notes.index("### What was tested"):notes.index("<!-- /k4all:tested -->")]
+    assert tested.count("| [passed](%s) |" % RUN_URL) == len(CLUSTER) == 3
+    assert "| Unit tests and static checks | not tested |" in tested
+    # byte for byte: gh ends the text with one more line end, and this takes it off
+    assert notes.endswith("\n## What's Changed\n") and not notes.endswith("\n\n")
+
+
+def test_a_text_without_the_marks_does_not_stop_the_promotion(green):
+    # v2.8.1 was published before there were marks, and people correct it by hand
+    body = "## K4All v2.8.1\n\nCorrected by hand.  \n\n### What's Changed\n* a, by @b"
+    github = before(green, **{"body v2.8.1": body})
+    proc, writes, _ = promotion(green, github=github)
+    assert proc.returncode == 0, proc.stderr
+    assert verbs(writes) == ["release upload", "release edit"]
+    assert github.api["notes"].startswith(body + "\n\n<!-- k4all:tested -->\n### What was tested\n")
 
 
 @pytest.mark.parametrize("body", [None, ""])

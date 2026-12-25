@@ -28,7 +28,8 @@ One JSON file for each check of the published artifacts, named after it:
    "version": "v2.8.1",
    "result": "passed",
    "assets": {"upgrade-graph.json": "sha256:<64 hex digits>", ...},
-   "run": "https://github.com/gpillon/k4all/actions/runs/<id>"}
+   "run": "https://github.com/gpillon/k4all/actions/runs/<id>",
+   "reason": "<why it is red>"}
 
   check     one of CHECKS, `lab`, or another one: a red result counts for every
             class
@@ -38,6 +39,8 @@ One JSON file for each check of the published artifacts, named after it:
             before the check downloaded anything. The check has to compare what
             it downloads with it. A record of a promotion does not count
   run       the run to look at
+  reason    may be missing. Why the check is red, when its workflow can tell, for
+            example a download that was refused (k4all#398)
 
 The writer is the build of the tag (build.yaml), on a hosted runner: after the
 checks its job check-results writes the file of each one (`check-results`,
@@ -262,14 +265,16 @@ def why_not_green(check, version, result, assets):
     if not (isinstance(result, dict)
             and all(isinstance(result.get(key), str)
                     for key in ("check", "version", "result", "run"))
-            and isinstance(result.get("assets"), dict)):
+            and isinstance(result.get("assets"), dict)
+            and isinstance(result.get("reason", ""), str)):
         raise FactError("the result of the check %s is not in the format of a check result"
                         % check)
     if (result["check"], result["version"]) != (check, version):
         return "the result of the check %s is the one of %s for %s" % (
             check, result["check"], result["version"])
     if result["result"] != PASSED:
-        return "the check %s is not green: %s (%s)" % (check, result["result"], result["run"])
+        return "the check %s is not green: %s (%s)" % (
+            check, ": ".join(filter(None, [result["result"], result.get("reason")])), result["run"])
     other = other_assets(result["assets"], assets)
     if other:
         return "the check %s did not test the assets that are published now: %s" % (
@@ -371,10 +376,14 @@ def _overtaken(candidate, releases, entry, tags):
     why = "%s is tagged, is newer than %s, and has no published release. " % (tag, version)
     if entry and entry.kind == "cluster":
         # That build has the releases.yaml of its tag: a block now does not help it.
-        why += ("If its build stopped with \"no manifest for cluster patch %s\", make %s Latest by "
-                "hand and re-run the failed jobs of that build (docs/upgrades.md, \"Cutting a "
-                "cluster patch\"). " % (version, version))
-    return why + "If its build still runs, wait for it. If it failed, repair it"
+        return why + (
+            "If its build stopped with \"no manifest for cluster patch %s\", make %s Latest by "
+            "hand and re-run the failed jobs of that build (docs/upgrades.md, \"Cutting a "
+            "cluster patch\"). If its build still runs, wait for it. If it failed, repair it"
+            % (version, version))
+    return why + ("With two candidates neither can be promoted, so do not wait for its build: "
+                  "cancel its run and delete its tag. After the promotion of %s tag %s again"
+                  % (version, tag))
 
 
 def _not_blocked_in(version, graph, blocked):

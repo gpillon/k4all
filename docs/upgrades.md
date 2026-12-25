@@ -172,7 +172,10 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    see "Push no higher tag" in the next section.
 3. The build checks the pins and the graph, builds the image and the ISOs, and
    tests them on nodes in VMs: a fresh install, and the hops from the release
-   before and from `minFrom`. A red test stops here, with nothing published.
+   before and from `minFrom`. A red test stops here, with nothing published. If it
+   is no flake, set `blocked: true` on v2.8.2 all the same, and ship the fix as
+   v2.8.3: the graph of v2.8.3 would offer v2.8.2 to nodes, so its build stops
+   before the ISOs with "v2.8.2 is neither promoted nor blocked".
 4. The job `release` makes a draft with all the files, compares their sha256 with
    the ones of the build, and publishes it as a prerelease, not as Latest. The
    text of the release says that clusters do not take it yet. The summary of the
@@ -188,7 +191,8 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    The job `check-results` leaves one result for each check, as the artifact
    `check-result-CHECK` of the run, also for a check that failed or did not run.
    A red check changes nothing on the release. If it was a flake, choose "Re-run
-   failed jobs": the new result replaces the old one.
+   failed jobs": the new result replaces the old one. GitHub runs a job again for
+   30 days only, so a minor that waits longer keeps the results that it has.
 6. Run the lab on the published files, with these inputs and `graph` empty. It can
    run at the same time as step 5 ([the hop scenario](lab-runner.md#the-hop-scenario)):
 
@@ -368,8 +372,15 @@ higher tag has a published release, v2.8.1 is never made Latest. A release
 with a lower number that is cut in that time, such as a v2.7.9, does not
 become Latest.
 
-The same holds while a node patch or a minor waits. A higher release that is cut in
-that time is built, but then two candidates wait and neither can be promoted.
+The same holds while a node patch or a minor waits. With two candidates neither can
+be promoted. When a higher tag was pushed, do not wait for its build: cancel its run
+and delete its tag (`git push origin :refs/tags/v2.8.3`), promote the one that waits,
+then tag it again. The build of a higher node patch or minor also stops by itself,
+before the ISOs, with "v2.8.2 is neither promoted nor blocked".
+
+Nothing stops the build of a lower number, such as a v2.8.3 while v2.9.0 waits.
+Cancel its run and delete its tag too. After the promotion of v2.9.0 a v2.8.3 never
+becomes Latest, so its changes need a number above v2.9.0.
 
 **When the lab run is red**, never make v2.8.1 Latest. The same holds for a test of
 the published files that is red and is no flake. Set `blocked: true` on
@@ -425,8 +436,8 @@ cut the next release.
 A **candidate** is a release that is published with its final name, but that
 GitHub shows as a prerelease. Nodes and operators read the upgrade graph of the
 Latest release, so none of them sees it yet. Its text says so: "In test: clusters
-do not take it yet". The **promotion** makes it Latest. Do not confuse it with a rehearsal (`vX.Y.Z-rc.N`), which is never
-promoted.
+do not take it yet". The **promotion** makes it Latest. Do not confuse it with a
+rehearsal (`vX.Y.Z-rc.N`), which is never promoted.
 
 What works today, and what does not yet
 ([#254](https://github.com/gpillon/k4all/issues/254)):
@@ -471,11 +482,15 @@ not:
 It then adds the record of the promotion, the asset `promotion-TIME.json`
 (version, time, run, the sha256 of what was tested), and promotes the release. The
 same command changes its text: the notice "In test" goes away, and "What was tested"
-lists the checks with their runs. Then it compares the Latest release, and the
-graph that nodes download, with what was tested. GitHub gets ten minutes to show
-the new release everywhere. A Latest release that does not have the files of its newest record is red every Thursday,
-also when another candidate is red, until somebody takes it back or, when the
-change is right, leaves a new `promotion.json` on it
+says which tests ran, with their runs, and which did not. All other text stays as
+it is, also what somebody changed by hand. If the comments that mark the place are
+gone, "What was tested" comes at the end. A promotion by hand does not write it.
+
+Then the workflow compares the Latest release, and the graph that nodes download,
+with what was tested. GitHub gets ten minutes to show the new release everywhere. A
+Latest release that does not have the files of its newest record is red every
+Thursday, also when another candidate is red, until somebody takes it back or, when
+the change is right, leaves a new `promotion.json` on it
 (`gh release upload vX.Y.Z promotion.json --clobber`).
 
 The rules are in `release-planner.py promote`; the format of a result is in
@@ -645,12 +660,20 @@ to a GitHub release have a timeout, so the job fails instead of waiting for
 hours: 30 minutes.
 
 Nothing was published: every release, a rehearsal too, is a draft until all its
-files are there with the right sha256. Re-run the failed jobs of the run. For a
-release with an image do it within 3 days, as long as the ISOs are kept. The re-run
+files are there with the right sha256. Re-run the failed jobs of the run. The re-run
 first deletes from the draft the assets that did not finish uploading (GitHub keeps
-them in the state `starter`, and refuses a new upload with the same name), then
-uploads everything again. `bootc/upgrade/clear-stale-assets.sh <version>` is that
-first step, and it can be run by hand. It never touches a published release.
+them in the state `starter`, and refuses a new upload with the same name) and those
+that are not the file of this build. Then it uploads what is missing.
+`bootc/upgrade/clear-stale-assets.sh <version>` is that first step, and it can be
+run by hand. It never touches a published release.
+
+The run keeps the ISOs for 3 days. After that choose "Re-run all jobs": it builds the
+image and the ISOs again, which is allowed as long as nothing was published.
+
+GitHub makes the sha256 of a file after its upload. The job waits 12 minutes for it.
+When it stops with "GitHub has no sha256 yet", the files are there: do not delete the
+draft, and re-run the failed jobs later.
+
 ### Before the v2.8.0 tag
 
 v2.8.0 is the first release that this build cuts with two paths, and no run

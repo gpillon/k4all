@@ -1039,6 +1039,27 @@ def test_the_assets_that_did_not_finish_are_the_stale_ones():
         "931187027\tk4all-attended-v2.7.8-aarch64.iso.zst.part-aa\tstarter\n"
         "931187014\tk4all-bootstrap-v2.7.8-aarch64.iso.zst.part-aa\tstarter\n")
     assert run("stale-assets", stdin='{"message": "Not Found"}').returncode == 1
+
+
+def test_a_finished_asset_goes_only_when_it_is_another_file(tmp_path):
+    # what is there with the right sha256 is not uploaded again: 21 GB, and a
+    # sha256 that GitHub has to make once more
+    right, wrong = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+    assets = [{"id": number, "name": name, "state": state, "digest": digest}
+              for number, (name, state, digest) in enumerate([
+                  ("same", "uploaded", right), ("other", "uploaded", wrong),
+                  ("late", "uploaded", None), ("half", "starter", None),
+                  ("not-of-this-build", "uploaded", wrong)])]
+    files = {"same": right, "other": right, "late": right, "half": right}
+    assert [asset["name"] for asset in rp.stale_assets(assets, files)] == ["other", "half"]
+    assert [asset["name"] for asset in rp.stale_assets(assets)] == ["half"]
+    listed = write(tmp_path, "files", "".join(
+        "%s  %s\n" % (digest[len("sha256:"):], name) for name, digest in files.items()))
+    result = run("stale-assets", "--files", listed, stdin=json.dumps(assets))
+    assert result.stdout == "1\tother\tanother sha256\n3\thalf\tstarter\n"
+
+
+def test_the_drafts_of_a_version_are_printed():
     assert run("draft", "v2.7.8", stdin=json.dumps(API_RELEASES)).stdout == "495394146\n"
 
 
@@ -1084,8 +1105,8 @@ def fake_gh(tmp_path):
     env = dict(os.environ, PATH="%s%s%s" % (bin_dir, os.pathsep, os.environ["PATH"]),
                GH_DIR=str(tmp_path), GH_LOG=str(log), GITHUB_REPOSITORY="o/r")
 
-    def clear(version):
-        result = subprocess.run(["bash", CLEAR_STALE, version], capture_output=True,
+    def clear(version, *files):
+        result = subprocess.run(["bash", CLEAR_STALE, version, *files], capture_output=True,
                                 text=True, check=False, env=env)
         return result, [line for line in log.read_text().splitlines() if "DELETE" in line]
     return clear
@@ -1116,6 +1137,26 @@ def test_a_draft_with_every_asset_uploaded_loses_none(fake_gh, tmp_path):
     result, deleted = fake_gh("v2.7.8")
     assert result.returncode == 0 and deleted == []
     assert "has no unfinished asset" in result.stdout
+
+
+@needs_jq
+def test_a_rerun_uploads_only_what_the_draft_does_not_have(fake_gh, tmp_path):
+    built = tmp_path / "isos"
+    built.mkdir()
+    for name in ("k4all-attended-v2.7.8-aarch64.iso.zst.part-ab", "upgrade-graph.json"):
+        (built / name).write_text(name)
+    (tmp_path / "assets-495394146.json").write_text(json.dumps([
+        dict(asset, digest="sha256:" + hashlib.sha256(
+            ("" if asset["name"] == "upgrade-graph.json" else asset["name"]).encode()).hexdigest())
+        for asset in API_ASSETS]))
+    result, deleted = fake_gh("v2.7.8", str(built))
+    assert result.returncode == 0, result.stderr
+    # the two that did not finish, and the graph of the build before
+    assert [line.rsplit("/", 1)[1] for line in deleted] == ["931187027", "931187014", "931187015"]
+    assert "deleting upgrade-graph.json (another sha256" in result.stdout
+    # a folder that is not there is no reason to delete everything, or nothing
+    result, deleted = fake_gh("v2.7.8", str(tmp_path / "gone"))
+    assert result.returncode != 0
 
 
 # --- leftovers: a rehearsal is removed before the real tag -----------------------
@@ -1538,6 +1579,8 @@ def test_a_release_job_ends_with_a_release_that_is_not_latest(name):
     assert create["draft"] is True and create["prerelease"] is True
     assert create["make_latest"] is False
     assert create["fail_on_unmatched_files"] is True
+    # the step before took away what is not right: the rest stays as it is
+    assert create["overwrite_files"] is False
     publish = step(job, PUBLISH)
     assert publish["if"] == UNPUBLISHED
     # gh checks the tag only when --tag is given with --verify-tag
@@ -1557,7 +1600,7 @@ def test_a_release_job_ends_with_a_release_that_is_not_latest(name):
              for call in re.findall(r"\bgh (api .*|[a-z]+ [a-z]+)", part.get("run") or "")]
     assert calls == [
         ("Is the release already published?", "release list"),
-        (SAME_FILES[name], "release view"), (PUBLISH, "release edit"), (BY_HAND, "release view"),
+        (PUBLISH, "release edit"), (BY_HAND, "release view"),
         (BY_HAND, 'api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)'),
         (BY_HAND, "release view")]
 
@@ -1575,8 +1618,26 @@ def test_a_release_with_an_image_uploads_every_file_of_its_build():
 def test_the_two_release_jobs_publish_with_the_same_steps():
     # one that differs would be a difference between the classes by accident
     release, patch = (workflow()["jobs"][name] for name in ("release", "release-cluster-patch"))
-    for name in (PUBLISH, BY_HAND, "Clear what a stalled upload left in the draft"):
+    for name in (PUBLISH, BY_HAND):
         assert step(release, name) == step(patch, name)
+    # these two differ in the files only
+    for name, files in (("Clear what a stalled upload left in the draft", ("isos", "assets")),
+                        (None, ("isos/*", "assets/k4all-bridge.sh assets/k4all-release.yaml "
+                                          "assets/upgrade-graph.json"))):
+        ours, theirs = (step(job, name or SAME_FILES[of])
+                        for job, of in ((release, "release"), (patch, "release-cluster-patch")))
+        assert ours["run"].endswith(" %s" % files[0]) and theirs["run"].endswith(" %s" % files[1])
+        assert ours["run"][:-len(files[0])] == theirs["run"][:-len(files[1])]
+        assert {key: ours.get(key) for key in ("if", "env", "timeout-minutes")} \
+            == {key: theirs.get(key) for key in ("if", "env", "timeout-minutes")}
+
+
+@both_jobs
+def test_what_only_says_how_to_go_on_does_not_stop_the_tests(name):
+    # the release is published by then: red here, nothing would test its files
+    job = workflow()["jobs"][name]
+    assert [part["name"] for part in job["steps"] if "continue-on-error" in part] == [BY_HAND]
+    assert step(job, BY_HAND)["continue-on-error"] is True
 
 
 # gh as the job calls it: it answers from GH_DRAFT, GH_PRERELEASE, GH_ASSETS
@@ -1586,7 +1647,9 @@ echo "$*" >> "$GH_LOG"
 case "$1 $2" in
     "release list") echo "[{\\"tagName\\": \\"$VERSION\\", \\"isDraft\\": $GH_DRAFT}]" ;;
     "release view") case "$*" in *isPrerelease*) echo "$GH_PRERELEASE" ;;
-        *) if [ "$(grep -c "^release view" "$GH_LOG")" -le "${GH_LATE:-0}" ]; then
+        *) asked="$(grep -c "^release view" "$GH_LOG")"
+           if [ "$asked" -le "${GH_DOWN:-0}" ]; then echo "HTTP 502" >&2; exit 1
+           elif [ "$asked" -le "${GH_LATE:-0}" ]; then
                echo "$GH_ASSETS" | sed '1s/^[^ ]*/null/'
            else echo "$GH_ASSETS"; fi ;; esac ;;
     "release edit") ;;
@@ -1680,16 +1743,52 @@ def test_a_draft_with_other_files_than_the_built_ones_is_not_published(tmp_path,
     assert part["if"] == UNPUBLISHED and "continue-on-error" not in part
     out, calls, _, _ = release_run(tmp_path, SAME_FILES[name], code=1, job=name,
                                    assets=digest_lines(OF_JOB[name][2], **other))
-    assert "::error::the draft of %s does not have the" % OF_JOB[name][0] in out
+    assert "::error::the draft of %s does not have the files of this build" % OF_JOB[name][0] in out
+    assert "Delete every draft of" in out
     assert next(iter(other)) in out and "release edit" not in calls
 
 
-@pytest.mark.parametrize("late, code", [(0, 0), (3, 0), (99, 1)])
-def test_a_sha256_that_github_does_not_have_yet_is_asked_again(tmp_path, late, code):
-    out, calls, _, _ = release_run(tmp_path, SAME_FILES["release"], job="release",
+LOOKS = 48      # one every 15 seconds: 12 minutes
+
+
+@both_jobs
+@pytest.mark.parametrize("late, code", [(0, 0), (3, 0), (LOOKS - 1, 0), (99, 1)])
+def test_a_sha256_that_github_does_not_have_yet_is_asked_again(tmp_path, name, late, code):
+    files = OF_JOB[name][2]
+    out, calls, _, _ = release_run(tmp_path, SAME_FILES[name], job=name,
                                    GH_LATE=str(late), code=code)
-    assert calls.count("release view") == min(late + 1, 10)
-    assert ("Nothing was published" in out) is bool(code)
+    assert calls.count("release view") == min(late + 1, LOOKS)
+    if code:    # the files are there, so nobody deletes them
+        assert "::error::GitHub has no sha256 yet of %s" % files[0] in out
+        assert "Nothing was published" in out and "do not delete the draft" in out
+        assert "Delete every draft" not in out
+    # the job and the step have the time for it
+    job = workflow()["jobs"][name]
+    assert LOOKS * 15 / 60 + 5 <= step(job, SAME_FILES[name])["timeout-minutes"]
+    assert sum(part.get("timeout-minutes", 0) for part in job["steps"]) \
+        < job.get("timeout-minutes", 360)
+
+
+@both_jobs
+def test_a_file_that_is_wrong_is_said_at_once(tmp_path, name):
+    # also while GitHub still makes the sha256 of another one
+    files = OF_JOB[name][2]
+    out, calls, _, _ = release_run(
+        tmp_path, SAME_FILES[name], job=name, code=1, GH_LATE="99",
+        assets=digest_lines(files, **{files[-1]: "of another run"}))
+    assert calls.count("release view") == 1
+    assert "does not have the files of this build" in out and "no sha256 yet" not in out
+
+
+@both_jobs
+@pytest.mark.parametrize("down, code", [(2, 0), (99, 1)])
+def test_a_github_that_does_not_answer_is_asked_again(tmp_path, name, down, code):
+    out, calls, _, _ = release_run(tmp_path, SAME_FILES[name], job=name, GH_DOWN=str(down),
+                                   code=code)
+    assert calls.count("release view") == min(down + 1, LOOKS)
+    if code:
+        assert "GitHub does not list the files of the draft" in out
+        assert "Nothing was published" in out and "Delete every draft" not in out
 
 
 @both_jobs
@@ -1937,11 +2036,103 @@ def test_every_step_that_writes_a_release_has_a_timeout(name):
 def test_a_rerun_clears_the_draft_before_it_uploads(name):
     job = workflow()["jobs"][name]
     clear = step(job, "Clear what a stalled upload left in the draft")
-    assert clear["run"] == 'bootc/upgrade/clear-stale-assets.sh "$VERSION"'
+    assert clear["run"] == \
+        'bootc/upgrade/clear-stale-assets.sh "$VERSION" %s' % OF_JOB[name][1]
     assert clear["if"] == UNPUBLISHED       # never on a published release
     names = [part.get("name") for part in job["steps"]]
     assert names.index(clear["name"]) == names.index("Create the release as a draft") - 1
     assert "GH_TOKEN" in clear["env"]
+
+
+# --- one candidate after the other --------------------------------------------------
+def waiting(latest, version, *entries, patches=()):
+    """What `in-order` says with these (version, blocked) in `releases`."""
+    releases = [dict({"version": name}, **({"blocked": True} if blocked else {}))
+                for name, blocked in entries]
+    return rp.not_promoted(ku, source(patches, releases), version, latest)
+
+
+def test_a_release_that_is_neither_promoted_nor_blocked_stops_the_next_one():
+    listed = [("v2.7.8", False), ("v2.8.0", False), ("v2.8.2", False), ("v2.8.3", False),
+              ("v2.9.0", False)]
+    assert waiting("v2.8.0", "v2.8.3", *listed) == ["v2.8.2"]
+    assert waiting("v2.8.0", "v2.9.0", *listed) == ["v2.8.2", "v2.8.3"]
+    # it was promoted, or it is blocked
+    assert waiting("v2.8.2", "v2.8.3", *listed) == []
+    assert waiting("v2.8.0", "v2.8.3", ("v2.8.2", True), *listed[:2], listed[3]) == []
+    # the first of them, an exit patch below Latest, and what is Latest already
+    assert waiting("v2.8.0", "v2.8.2", *listed) == []
+    assert waiting("v2.8.0", "v2.7.9", *listed, ("v2.7.9", False)) == []
+    assert waiting("v2.9.0", "v2.8.3", *listed) == []
+    # as numbers, not as text
+    assert waiting("v2.8.9", "v2.8.11", ("v2.8.10", False), ("v2.8.9", False)) == ["v2.8.10"]
+
+
+def test_a_cluster_patch_that_waits_is_not_its_business():
+    # there the graph has no manifest for it, and says so (build-graph.py)
+    assert waiting("v2.8.0", "v2.8.2", ("v2.8.0", False),
+                   patches=[source_patch("v2.8.1")]) == []
+
+
+def test_the_command_says_what_to_do(tmp_path):
+    listed = write(tmp_path, "releases.yaml", yaml.safe_dump(source(
+        releases=[{"version": name} for name in ("v2.8.0", "v2.8.2", "v2.8.3")])))
+    result = run("in-order", "v2.8.3", "v2.8.0", "--releases", listed)
+    assert result.returncode == 1
+    said = result.stderr
+    assert "v2.8.2 is neither promoted nor blocked" in said
+    assert "Nothing is published" in said
+    for part in ("Delete the tag v2.8.3", "promote", "blocked: true", "tag v2.8.3 again"):
+        assert part in said, part
+    assert run("in-order", "v2.8.2", "v2.8.0", "--releases", listed).returncode == 0
+    # an answer of GitHub that is no release never counts as "nothing waits"
+    for latest in ("", "null", "main"):
+        assert run("in-order", "v2.8.3", latest, "--releases", listed).returncode == 1, latest
+
+
+def test_the_order_is_checked_before_the_isos_for_both_classes(tmp_path):
+    job = workflow()["jobs"]["release-pins"]
+    first = job["steps"][1]
+    assert first["name"] == "No release before this one waits"
+    # not for a rehearsal, and not again for a release that is published
+    assert first["if"] == ("needs.version.outputs.is_tag == 'true' && "
+                           "needs.version.outputs.prerelease == 'false' && "
+                           "needs.version.outputs.released != 'true'")
+    for name in ("build-iso", "release", "release-cluster-patch"):
+        assert "release-pins" in needs(workflow()["jobs"][name]), name
+    # the step itself, on the real releases.yaml: the newest three without a block
+    with open(RELEASES_YAML, encoding="utf-8") as fh:
+        older, waits, newest = sorted((entry["version"] for entry in yaml.safe_load(fh)["releases"]
+                                       if not entry.get("blocked")), key=ku.parse_version)[-3:]
+    gh = tmp_path / "gh"
+    env = dict(os.environ, PATH="%s%s%s" % (tmp_path, os.pathsep, os.environ["PATH"]),
+               VERSION=newest, GITHUB_REPOSITORY="o/r")
+    for answer, code in (("echo " + waits, 0), ("echo " + older, 1), ("exit 1", 1)):
+        gh.write_text('#!/bin/bash\n[ "$*" = "api repos/o/r/releases/latest --jq .tag_name" ] '
+                      "|| exit 2\n%s\n" % answer)
+        gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+        result = subprocess.run(["bash", "-e", "-c", first["run"]], cwd=REPO, env=env,
+                                capture_output=True, text=True, check=False)
+        assert result.returncode == code, (answer, result.stderr)
+        assert ("%s is neither promoted" % waits in result.stderr) is (older in answer)
+    assert first["env"]["GH_TOKEN"] == "${{ github.token }}"
+
+
+def test_nobody_waits_for_a_second_candidate():
+    # with two of them neither can be promoted
+    text = " ".join(rp.make_latest_steps(ku, "v2.8.2", "gpillon/k4all", rp.IMAGE).split())
+    with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
+        docs = " ".join(fh.read().split())
+    assert "stop too: wait for" not in text
+    for where in (text, docs):
+        assert "do not wait for its build" in where
+        assert "ancel its run and delete its tag" in where
+    assert "v2.8.2 is neither promoted nor blocked" in docs
+    # a build that failed before the publishing leaves an entry that is not blocked
+    cutting = docs[docs.index("### Cutting a node patch or a minor"):
+                   docs.index("### Cutting a cluster patch")]
+    third = cutting[cutting.index(" 3. "):cutting.index(" 4. ")]
+    assert "`blocked: true` on v2.8.2" in third and "v2.8.3" in third
 
 
 def test_a_push_cancels_only_the_build_before_it_on_the_same_branch():

@@ -5,7 +5,7 @@ jobs of build.yaml that test the published files."""
 
 import json
 
-from release_planner import promotion
+from release_planner import one_line, promotion, release_notes
 
 # Lint and unit tests read no published file, so no class needs their result.
 # Red, it counts as any other. It is there for "What was tested".
@@ -18,6 +18,15 @@ JOBS = {
     "kind-e2e": "published-kind-e2e",
     "vm-sync": "published-vm-sync",
     "vm-test": "published-vm-test",
+}
+# What each check is in "What was tested" (release_notes.py): its level, and a
+# name where the level alone says too much or too little.
+LEVELS = {
+    LINT: ("checks", None),
+    "kind-e2e": ("kind", None),
+    "vm-sync": ("vm", "the update of the components, without a reboot"),
+    "vm-test": ("vm", "a new installation, and the updates from older releases"),
+    promotion.LAB: ("lab", None),
 }
 # The class of a release, by the `path` of the version job.
 KINDS = {"cluster-patch": "cluster", "image": "node"}
@@ -33,6 +42,15 @@ def _result(jobs, check, assets):
     return promotion.PASSED if assets else "the assets of the release could not be read"
 
 
+def _reason(jobs, check, result):
+    """{"reason": why the check is red}, or {}: the output `reason` of its
+    workflow, when it has one. None has it today (k4all#398)."""
+    if result == promotion.PASSED:
+        return {}
+    reason = ((jobs.get(JOBS[check]) or {}).get("outputs") or {}).get("reason")
+    return {"reason": one_line(reason)[:300]} if reason else {}
+
+
 def of_build(jobs, run):
     """[the result of each check of the release's class], from ``jobs``, the
     `needs` of a job of build.yaml. A check that failed, was cancelled or did not
@@ -43,14 +61,30 @@ def of_build(jobs, run):
         assets = json.loads(jobs["published"]["outputs"].get("assets") or "{}")
         if not version or not isinstance(assets, dict):
             raise ValueError("no version, or the assets are not a mapping")
-        return [{"check": check, "version": version, "result": _result(jobs, check, assets),
-                 "assets": assets, "run": run}
-                for check in [LINT] + sorted(promotion.CHECKS[kind])]
+        found = [{"check": check, "version": version, "result": _result(jobs, check, assets),
+                  "assets": assets, "run": run}
+                 for check in [LINT] + sorted(promotion.CHECKS[kind])]
+        return [dict(one, **_reason(jobs, one["check"], one["result"])) for one in found]
     except (KeyError, TypeError, AttributeError, ValueError) as exc:
         raise ValueError("cannot read the jobs of the build: %r" % exc) from None
 
 
 def table(found):
-    """``found``, [{check, result, run}], as a table in Markdown."""
+    """``found``, what of_build() returns, as a table in Markdown."""
     return "\n".join(["| Check | Result |", "|---|---|"] + [
-        "| %s | [%s](%s) |" % (one["check"], one["result"], one["run"]) for one in found]) + "\n"
+        "| %s | [%s](%s) %s|" % (
+            one["check"], one["result"], one["run"],
+            one["reason"].replace("|", "/") + " " if "reason" in one else "")
+        for one in found]) + "\n"
+
+
+def tested(found):
+    """"What was tested", for the text of the release: ``found``, the results
+    [{check, result, run}] of the promotion. ValueError for a check that has no
+    place there."""
+    unknown = [one["check"] for one in found if one["check"] not in LEVELS]
+    if unknown:
+        raise ValueError("no level for the check %s" % " and ".join(unknown))
+    return release_notes.tests_section([
+        dict(zip(("level", "name"), LEVELS[one["check"]]), result=one["result"], link=one["run"])
+        for one in found])

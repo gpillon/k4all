@@ -5,7 +5,8 @@
 build, or `-` for stdin. For each check of the release's class, and for lint and
 unit tests, it writes DIR/CHECK.json, as release_planner/promotion.py says, and
 prints a table for the summary of the run. A check that failed, was cancelled or
-did not run has a result too, with that word: only `passed` is green.
+did not run has a result too, with that word, and with a reason when its workflow
+has the output `reason`: only `passed` is green.
 
 Exit 0 when the results are written, also the red ones. Exit 1, and nothing
 written, when --needs is not the list of the build's jobs.
@@ -44,5 +45,5 @@ def run(args):
                   encoding="utf-8") as fh:
             json.dump(result, fh, indent=2)
             fh.write("\n")
-    print("### The published files of %s\n\n%s" % (found[0]["version"], results.table(found)))
+    print("### The checks of %s\n\n%s" % (found[0]["version"], results.table(found)))
     return 0
