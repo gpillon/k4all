@@ -17,6 +17,7 @@ import yaml
 
 from conftest import REPO, release
 from planner import UPGRADE, run
+from release_planner.release_text import candidate as candidate_text
 from test_lab_workflow import WORKFLOWS, triggers
 
 RUN_URL = "https://github.com/gpillon/k4all/actions/runs/7"
@@ -154,6 +155,7 @@ class World:
         # only a red verdict opens the issue, and only a promotion has assets
         assert bool(decision["red"]) == (proc.returncode == STAY)
         assert bool(decision["assets"]) == (proc.returncode == PROMOTE)
+        assert bool(decision["results"]) == (proc.returncode == PROMOTE)
         return proc.returncode, decision, proc.stdout
 
 
@@ -178,6 +180,9 @@ def test_a_cluster_patch_with_every_result_green_is_promoted(world, candidate):
     assert (code, decision["version"], decision["latest"]) == (PROMOTE, "v2.8.1", "v2.8.0")
     assert decision["assets"] == world.assets["v2.8.1"] != ASSETS
     assert decision["latestGraph"] == world.assets["v2.8.0"][GRAPH]
+    # what the text of the release says then
+    assert decision["results"] == [
+        {"check": check, "result": "passed", "run": RUN_URL} for check in CLUSTER]
     assert "promote v2.8.1" in report
     assert "vm-sync" in report and RUN_URL in report
 
@@ -996,7 +1001,12 @@ elif args[:2] == ["release", "upload"]:
         release["assets"].append({"name": file, "state": "uploaded", "created_at":
                                   os.environ["NOW"], "digest": "sha256:" + "f" * 64})
     save()
+elif args[:2] == ["release", "view"]:
+    assert args[3:] == ["--repo", "gpillon/k4all", "--json", "body", "--jq", ".body"], args
+    print(answer("body " + args[2]))
 elif args[:2] == ["release", "edit"]:
+    with open(option("--notes-file"), newline="") as fh:
+        world["notes"] = fh.read()
     if os.path.exists(os.environ.get("VERDICT_FILE", "")):
         with open(os.environ["VERDICT_FILE"]) as fh:
             world["said before the edit"] = json.load(fh)["red"]
@@ -1048,6 +1058,7 @@ class GitHub:
             names = ["check-result-" + check for check in world.results.get(tag, {})]
             if tag in world.assets:
                 api[API + "releases/tags/" + tag] = self.release(world, tag)
+                api["body " + tag] = candidate_text("## K4All %s\n\nThe notes.\n" % tag)
                 api["download " + tag] = dict(
                     {GRAPH: world.graphs[tag]},
                     **{name: json.dumps(record)
@@ -1191,7 +1202,8 @@ def before(world, version="v2.8.1", **api):
 
 def writes_of(calls):
     return [call for call in calls if call[0] == "gh" and call[1] != "api" and call[1:3] not in (
-        ["release", "list"], ["release", "download"], ["run", "download"], ["issue", "list"])]
+        ["release", "list"], ["release", "view"], ["release", "download"], ["run", "download"],
+        ["issue", "list"])]
 
 
 def promotion(world, version="v2.8.1", kind="schedule", github=None, env=None, **api):
@@ -1220,8 +1232,9 @@ def test_the_release_becomes_latest_with_one_command_after_its_record(green):
     assert proc.returncode == 0, proc.stderr
     assert verbs(writes) == ["release upload", "release edit"]
     assert os.path.basename(writes[0][4]) == "promotion-2026-12-31T073700Z.json"
-    assert writes[1] == ["gh", "release", "edit", "v2.8.1", "--repo", "gpillon/k4all",
-                         "--tag", "v2.8.1", "--verify-tag", "--prerelease=false", "--latest"]
+    assert writes[1][:-1] == [
+        "gh", "release", "edit", "v2.8.1", "--repo", "gpillon/k4all", "--tag", "v2.8.1",
+        "--verify-tag", "--prerelease=false", "--latest", "--notes-file"]
     assert said["red"] == [] and "v2.8.1 is the Latest release" in proc.stdout
     assert github.api["records"] == [{"version": "v2.8.1", "time": THURSDAY, "run": RUN_URL,
                                       "assets": green.assets["v2.8.1"]}]
@@ -1230,6 +1243,27 @@ def test_the_release_becomes_latest_with_one_command_after_its_record(green):
     green.latest("v2.8.1")
     green.records["v2.8.1"] = {after["name"]: (after["created_at"], github.api["records"][0])}
     assert green.ask(now="2027-01-07T07:37:00Z")[0] == NOTHING
+
+
+def test_the_same_command_changes_the_text_of_the_release(green):
+    github = before(green)
+    body = github.api["body v2.8.1"] = github.api["body v2.8.1"].replace(
+        "The notes.", "The notes, `$(id)` \u00e8 \\n, changed by hand.") + "\n## What's Changed\n"
+    assert "clusters do not take it yet" in body
+    promotion(green, github=github)
+    notes = github.api["notes"]
+    assert "In test" not in notes and "not take it yet" not in notes
+    assert notes.startswith("## K4All v2.8.1\n\nThe notes, `$(id)` \u00e8 \\n, changed by hand.\n")
+    for check in CLUSTER:
+        assert "| %s | [passed](%s) |" % (check, RUN_URL) in notes
+    assert notes.rstrip().endswith("## What's Changed")
+
+
+@pytest.mark.parametrize("body", [None, ""])
+def test_a_text_that_cannot_be_read_stops_the_promotion_before_any_change(green, body):
+    proc, writes, _ = promotion(green, **{"body v2.8.1": body})
+    assert proc.returncode != 0 and writes == []
+    assert "v2.8.1 is not changed" in proc.stderr
 
 
 def test_without_its_record_the_release_does_not_change(green):

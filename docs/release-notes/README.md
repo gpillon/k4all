@@ -14,6 +14,11 @@ A cluster patch has notes too, named the same way. Its body starts with
 `bootc/upgrade/release-body-cluster-patch.md`, which has no ISO table and
 names the release that has the ISOs (`release-path.py body`).
 
+A final release is published before it is promoted. Until then its body says "In
+test" after the title, and it ends with a place for "What was tested". Comments
+mark both (`<!-- k4all:... -->`), and the promotion fills or removes them
+(`release-planner.py release-text`). Leave the comments when you edit a release.
+
 Without a file the release is published without notes, and the job warns.
 A file whose name is not a release of `bootc/upgrade/releases.yaml` fails the
 checks. A published release keeps its body: to change it later, use

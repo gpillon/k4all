@@ -20,7 +20,10 @@ name: Kind e2e
 #   pull request changes neither the release manifest nor this test, the job
 #   ends at "Decide" and reports success;
 # - by hand with a candidate version: the manifest of its tag or, before the
-#   tag, the one of the branch it is dispatched on.
+#   tag, the one of the branch it is dispatched on;
+# - from build.yaml, after it published a release (k4all#254): the
+#   k4all-release.yaml that the release publishes. A release with an image has no
+#   such file, its manifest is in the image: there it is the tag's.
 #
 # A pull request that pins an operator or an addon image not published yet
 # is red until it is: this test pulls them.
@@ -33,12 +36,24 @@ on:
         description: "The release under test (vX.Y.Z): a tag, or an entry of the branch's releases.yaml; empty: the branch's manifest"
         type: string
         default: ""
+  workflow_call:
+    inputs:
+      candidate_version:
+        description: "The published release under test, by its tag"
+        type: string
+        required: true
+      assets:
+        description: 'Its files, {"name": "sha256:..."} (release-planner.py published-assets)'
+        type: string
+        required: true
 
 permissions:
   contents: read
 
+# A call has a group of its own: a dispatch for the same tag must not cancel the
+# build of the release, nor the build the dispatch.
 concurrency:
-  group: kind-e2e-${{ github.ref }}-${{ inputs.candidate_version }}
+  group: kind-e2e-${{ inputs.assets && github.run_id || github.ref }}-${{ inputs.candidate_version }}
   cancel-in-progress: true
 
 env:
@@ -82,6 +97,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE: ${{ inputs.candidate_version }}
+          ASSETS: ${{ inputs.assets }}
         run: |
           set -euo pipefail
           gh release list --limit 100 --json tagName,isDraft,isPrerelease > "$RUNNER_TEMP/releases.json"
@@ -93,7 +109,20 @@ jobs:
           from="$(sed -n 's/^from=//p' "$RUNNER_TEMP/selected")"
           to="$(sed -n 's/^to=//p' "$RUNNER_TEMP/selected")"
           git show "$from:$MANIFEST" > "$RUNNER_TEMP/from.yaml"
-          if [ -n "$to" ]; then
+          published=false
+          if [ -n "$ASSETS" ]; then
+            published="$(jq 'if type == "object" then has("k4all-release.yaml")
+              else error("not the files of a release") end' <<<"$ASSETS")"
+          fi
+          if [ "$published" = true ]; then
+            mkdir -p "$RUNNER_TEMP/published"
+            curl -fsSL --retry 5 -o "$RUNNER_TEMP/published/k4all-release.yaml" \
+              "https://github.com/${GITHUB_REPOSITORY}/releases/download/${CANDIDATE}/k4all-release.yaml"
+            python3 bootc/upgrade/release-planner.py same-files --assets "$ASSETS" \
+              --dir "$RUNNER_TEMP/published" k4all-release.yaml
+            cp "$RUNNER_TEMP/published/k4all-release.yaml" "$RUNNER_TEMP/to.yaml"
+            to="the release $to, as published"
+          elif [ -n "$to" ]; then
             git show "$to:$MANIFEST" > "$RUNNER_TEMP/to.yaml"
           else
             cp "$MANIFEST" "$RUNNER_TEMP/to.yaml"

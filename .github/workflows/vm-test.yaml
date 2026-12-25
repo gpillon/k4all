@@ -32,9 +32,13 @@ name: VM test
 # The test graph is the published graph plus the candidate's entry of the
 # checked-out releases.yaml, with the candidate's index digest
 # (bootc/tests/vm/vm-graph.py). Without hop_from the hops start from the
-# newest published release before the candidate and from its minFrom.
+# newest published release before the candidate and from its minFrom. With
+# graph_source release it is the graph that the candidate itself publishes, as it
+# is.
 #
-# build.yaml calls it after build-iso (same run: iso_source artifact).
+# build.yaml calls it after build-iso (same run: iso_source artifact), and again
+# after the release is published, with its files (k4all#254): `assets` then has
+# their sha256, and a file that is another one is not tested.
 # Runners: ubuntu-24.04 (/dev/kvm, nested, 4 vCPU, 16 GiB), not
 # ubuntu-latest: keep the family of build-iso.
 
@@ -89,6 +93,18 @@ on:
         description: "The name of the artifact with the test graph. A run that calls this workflow twice gives the second call another name: the calls share the run's artifacts"
         type: string
         default: vm-test-graph
+      evidence_name:
+        description: "What the names of the artifacts with the evidence begin with, for the same reason"
+        type: string
+        default: vm-test
+      graph_source:
+        description: "Fresh install and hops: latest (the graph of the Latest release, with the candidate's entry of releases.yaml) or release (the upgrade-graph.json of the GitHub release candidate_version, as it is)"
+        type: string
+        default: latest
+      assets:
+        description: 'The files of the GitHub release candidate_version, {"name": "sha256:..."} (release-planner.py published-assets): the ones that the test downloads must be the same; empty: no comparison'
+        type: string
+        default: ""
   workflow_dispatch:
     inputs:
       candidate_version:
@@ -179,6 +195,7 @@ jobs:
           SYNC_FROM: ${{ inputs.sync_from }}
           SYNC_ASSETS: ${{ inputs.sync_assets }}
           ISO_SOURCE: ${{ inputs.iso_source }}
+          ASSETS: ${{ inputs.assets }}
         run: |
           set -euo pipefail
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
@@ -202,6 +219,10 @@ jobs:
               curl -fsSL --retry 5 -o vm-test/k4all-release.yaml "${BASE}/k4all-release.yaml" ;;
             *) echo "::error::sync_assets must be artifact or release, got '${SYNC_ASSETS}'"; exit 1 ;;
           esac
+          if [ -n "$ASSETS" ]; then
+            python3 bootc/upgrade/release-planner.py same-files --assets "$ASSETS" \
+              --dir vm-test upgrade-graph.json k4all-release.yaml
+          fi
           python3 bootc/tests/vm/vm-graph.py sync vm-test/upgrade-graph.json \
             "$CANDIDATE" "$SYNC_FROM" vm-test/k4all-release.yaml
           jq -c '.clusterPatches[]' vm-test/upgrade-graph.json
@@ -221,6 +242,8 @@ jobs:
           LINEAGE_FROM: ${{ inputs.lineage_from || '[]' }}
           ISO_SOURCE: ${{ inputs.iso_source }}
           ISO_RUN_ID: ${{ inputs.iso_run_id }}
+          GRAPH_SOURCE: ${{ inputs.graph_source || 'latest' }}
+          ASSETS: ${{ inputs.assets }}
           # The top workflow of the run: vm-test.yaml itself on a dispatch of it,
           # the caller (build.yaml) on a call, whatever the caller's event.
           WORKFLOW_REF: ${{ github.workflow_ref }}
@@ -244,30 +267,58 @@ jobs:
               fi ;;
           esac
           mkdir -p vm-test
-          curl -fsSL --retry 5 -o vm-test/published-graph.json \
-            "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/upgrade-graph.json"
           # The index the candidate's tag names now. A digest given (build.yaml:
           # the one it pushed) wins; a different tag means a later push of
           # the same version.
           TAGGED=$(docker buildx imagetools inspect "${IMAGE}:${CANDIDATE}" \
             --format '{{json .Manifest}}' | jq -r .digest) || TAGGED=""
           echo "index digest of ${IMAGE}:${CANDIDATE}: ${TAGGED:-none}"
-          if [ -z "$DIGEST" ]; then
-            DIGEST=$TAGGED
-          elif [ "$DIGEST" != "$TAGGED" ]; then
-            echo "::warning::${IMAGE}:${CANDIDATE} names ${TAGGED:-nothing}, not ${DIGEST}: the test uses ${DIGEST}"
-          fi
+          case "$GRAPH_SOURCE" in
+            latest)
+              curl -fsSL --retry 5 -o vm-test/published-graph.json \
+                "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/upgrade-graph.json"
+              if [ -z "$DIGEST" ]; then
+                DIGEST=$TAGGED
+              elif [ "$DIGEST" != "$TAGGED" ]; then
+                echo "::warning::${IMAGE}:${CANDIDATE} names ${TAGGED:-nothing}, not ${DIGEST}: the test uses ${DIGEST}"
+              fi
+              ENTRIES=bootc/upgrade/releases.yaml
+              PUBLISHED=vm-test/published-graph.json ;;
+            release)
+              # The bytes that nodes read once the candidate is Latest. Its own
+              # entry has the digest, and the tag must name the same image.
+              curl -fsSL --retry 5 -o vm-test/upgrade-graph.json \
+                "https://github.com/${GITHUB_REPOSITORY}/releases/download/${CANDIDATE}/upgrade-graph.json"
+              if [ -n "$ASSETS" ]; then
+                python3 bootc/upgrade/release-planner.py same-files --assets "$ASSETS" \
+                  --dir vm-test upgrade-graph.json
+              fi
+              DIGEST=$(python3 bootc/tests/vm/vm-graph.py upto vm-test/upgrade-graph.json \
+                "$CANDIDATE" -o "$RUNNER_TEMP/upto.json" | jq -r .digest)
+              if [ "$DIGEST" != "$TAGGED" ]; then
+                echo "::error::${IMAGE}:${CANDIDATE} names ${TAGGED:-nothing}, and the graph of the release has ${DIGEST}"
+                exit 1
+              fi
+              ENTRIES=vm-test/upgrade-graph.json
+              PUBLISHED=vm-test/upgrade-graph.json ;;
+            *) echo "::error::graph_source must be latest or release, got '${GRAPH_SOURCE}'"; exit 1 ;;
+          esac
           if [ -z "$HOP_FROM" ]; then
-            HOP_FROM=$(python3 bootc/tests/vm/vm-graph.py starts \
-              vm-test/published-graph.json bootc/upgrade/releases.yaml "$CANDIDATE")
+            HOP_FROM=$(python3 bootc/tests/vm/vm-graph.py starts "$PUBLISHED" "$ENTRIES" "$CANDIDATE")
           fi
           FROM_ARGS=()
           for start in $(jq -r '.[]' <<<"$HOP_FROM") $(jq -r '.[]' <<<"$LINEAGE_FROM"); do
             FROM_ARGS+=(--from "$start")
+            if [ "$GRAPH_SOURCE" = release ]; then
+              # each start reaches the candidate; the graph stays as it is
+              python3 bootc/tests/vm/vm-graph.py upto vm-test/upgrade-graph.json \
+                "$CANDIDATE" --from "$start" -o "$RUNNER_TEMP/upto.json"
+            fi
           done
-          python3 bootc/tests/vm/vm-graph.py graph vm-test/published-graph.json \
-            bootc/upgrade/releases.yaml "$CANDIDATE" "$DIGEST" "${FROM_ARGS[@]}" \
-            -o vm-test/upgrade-graph.json
+          if [ "$GRAPH_SOURCE" = latest ]; then
+            python3 bootc/tests/vm/vm-graph.py graph "$PUBLISHED" "$ENTRIES" \
+              "$CANDIDATE" "$DIGEST" "${FROM_ARGS[@]}" -o vm-test/upgrade-graph.json
+          fi
           jq -c '.releases[-3:][] | {version, kind, minFrom, kubernetes, syncManifest, indexDigest}' \
             vm-test/upgrade-graph.json
           MATRIX=$(jq -cn --argjson starts "$HOP_FROM" --argjson lineage "$LINEAGE_FROM" \
@@ -353,8 +404,11 @@ jobs:
           RELEASE: ${{ inputs.iso_release || inputs.candidate_version }}
           # sync: the image release's ISO; a cluster patch has none
           SYNC_RELEASE: ${{ inputs.iso_release || inputs.sync_from }}
+          # Only the candidate's own ISO is a file of its release.
+          ISO_ASSETS: ${{ matrix.job == 'fresh' && inputs.assets || '' }}
         run: |
           set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
           if [ "$JOB" = hop ]; then
             ISO=$(bootc/tests/vm/fetch-iso.sh release "$START" "$VM_DIR/iso" | tail -1)
           elif [ "$ISO_SOURCE" = artifact ]; then
@@ -407,7 +461,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: vm-test-${{ matrix.id }}
+          name: ${{ inputs.evidence_name || 'vm-test' }}-${{ matrix.id }}
           path: |
             ${{ env.VM_DIR }}/work/evidence/
             ${{ env.VM_DIR }}/work/*.log

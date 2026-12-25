@@ -15,10 +15,9 @@ new-version  Fails when VERSION is already a tag. A build with that
              version pushes the images of a published release again, and
              nodes follow those images by tag.
 published    Prints true when the GitHub release of VERSION is published
-             (not a draft), false otherwise. The release job of a
-             published release keeps the upgrade-graph.json and
-             k4all-bridge.sh it has: built again, the graph would carry
-             what the registry and the code say today.
+             (not a draft), false otherwise. The build of a published
+             release changes no file of it: built again, the graph would
+             carry what the registry and the code say today.
 graph        Fails when an entry of the upgrade graph has `digest`, or has
              an indexDigest that is not the digest of the release's
              multi-arch index in the registry (docker buildx imagetools,
@@ -38,9 +37,9 @@ graph        Fails when an entry of the upgrade graph has `digest`, or has
 latest       Prints true when VERSION is a release (not a prerelease) and
              no release tag is higher, false otherwise. Fails when VERSION
              is not one of the tags: the list is empty or not this
-             repository's, and says nothing. This is the make_latest of
-             its GitHub release. softprops/action-gh-release otherwise
-             makes Latest whichever release it writes last.
+             repository's, and says nothing. The steps that make a release
+             Latest by hand ask it (release-path.py make-latest). No build
+             does that.
 body         Prints the GitHub release body of VERSION: release-body.md
              (next to this script) for VERSION and REPO, then
              docs/release-notes/VERSION.md (or DIR/VERSION.md). With
