@@ -38,6 +38,11 @@ runc is in the image too, but CRI-O uses it only if an admin configures it.
 
 "Known to be exploited" means that the CVE is in CISA's catalog.
 
+What is not red is listed in the summary: of Fedora's kernel updates the newest of
+each severity, so a "high" one does not disappear behind a newer "medium" one. An
+entry of the Kubernetes feed that names no version is listed with its title,
+because it can be about another project.
+
 What cannot be told counts as critical: an advisory with no rating, or one
 that is critical and does not say which versions it affects. A feed, or a CVE
 record, that cannot be fetched or read is red with "could not check", and the

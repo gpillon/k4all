@@ -243,6 +243,32 @@ def test_an_advisory_without_a_cve_record_goes_by_the_rating_of_the_feed(world):
     assert len(about(world.check()[0], "CVE-2026-3865")) == 1
 
 
+ISSUE = "https://github.com/kubernetes/kubernetes/issues/135798"
+
+
+@pytest.mark.parametrize("url, link", [
+    (ISSUE, ISSUE), (None, "https://www.cve.org/CVERecord?id=CVE-2026-3865"),
+    ("https://example.com/x", "https://www.cve.org/CVERecord?id=CVE-2026-3865"),
+    (ISSUE + "#x y", "https://www.cve.org/CVERecord?id=CVE-2026-3865")])
+def test_an_advisory_that_names_no_version_says_its_title(world, url, link):
+    # CVE-2025-14269 is about Headlamp up to 0.38.0, and no CVE record says it
+    def titled(doc):
+        [item] = [item for item in doc["items"] if item["id"] == "CVE-2026-3865"]
+        item.update(summary="Credential caching in Headlamp\nwith `Helm` " + "enabled " * 40, url=url)
+    world.edit("kubernetes", titled)
+    [line] = about(world.check()[1], "CVE-2026-3865")
+    title = line.split("its title is `")[1].split("`")[0]
+    assert title.startswith("Credential caching in Headlamp with 'Helm' enabled")
+    assert len(title) <= 120 and title.endswith("…")
+    # the page of a CVE without a record is empty
+    assert line.endswith("`: " + link)
+
+
+def test_an_advisory_without_a_title_has_none(world):
+    [line] = about(world.check()[1], "CVE-2026-3865")
+    assert "its title" not in line
+
+
 def test_a_record_that_was_not_fetched_is_red(world):
     world.edit("records", lambda doc: doc.pop("CVE-2025-5187"))
     [reason] = new_red(world)
@@ -284,6 +310,21 @@ def test_fedora_rates_a_newer_kernel_urgent(world):
     assert "https://bodhi.fedoraproject.org/updates/FEDORA-2026-90a71a0b18" in reason
     world.ship("kernel-core", "7.3.10-300.fc45")
     assert new_red(world) == []
+
+
+def test_a_high_update_of_the_kernel_stays_behind_a_newer_medium_one(world):
+    # as in Fedora 45: 7.2.13 (high) on a Monday, 7.2.14 (medium) on the Friday
+    def two(doc):
+        medium = [update for update in doc["updates"] if "7.3.10" in str(update["builds"])][0]
+        for number, severity in (("9.0.1", "high"), ("9.0.2", "medium"), ("9.0.0", "high")):
+            update = json.loads(json.dumps(medium).replace("7.3.10", number))
+            update.update(severity=severity, alias="FEDORA-2026-00000000" + number[-1] * 2)
+            doc["updates"].insert(0, update)
+    world.edit("bodhi-kernel", two)
+    lines = about(world.check()[1], "Fedora's security update")
+    # the newest of each rating, and not every one
+    assert [line.split("fixed in ")[1].split("-")[0] for line in lines] == ["9.0.1", "9.0.2"]
+    assert "(high)" in lines[0] and "(medium)" in lines[1]
 
 
 # What cannot be checked
