@@ -2111,6 +2111,14 @@ def test_a_cluster_patch_does_not_bring_a_new_system(page):
     assert page.item("system-soon")["data"]["ready"] == [{"name": "kubernetes", "to": "1.36.9"}]
 
 
+def test_a_cluster_patch_on_its_way_does_not_bring_a_new_system_either(page):
+    page.upstream("kubernetes", "1.36.9", "2026-12-10")
+    page.merge("2026-12-20", kubernetes="1.36.9", traefik="42.4.4")
+    page.a_published_patch()
+    page.make()
+    assert page.kinds() == ["candidate-lab", "system-soon"]
+
+
 def test_a_newer_version_than_the_merged_one_is_the_one_that_is_named(page):
     page.upstream("kubernetes", "1.36.9", "2026-11-10")
     page.upstream("kubernetes", "1.36.10", "2026-12-10")
