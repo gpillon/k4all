@@ -146,7 +146,8 @@ class Words:
         words["alsoYou"] = fill(texts["alsoYou"], facts)
         words["untestedWhy"] = fill(texts["why"], facts) or texts["whyNot"]
         words["untestedDo"] = fill(texts["do"], facts) or texts["doNot"]
-        words["thenDo"] = texts["command"] if data.get("command")             else texts["form"].format(version=data["version"])
+        words["thenDo"] = texts["command"] if data.get("command") \
+            else texts["form"].format(version=data["version"])
 
     def _system(self, data):
         texts, high = self.texts, data["high"]
