@@ -206,8 +206,29 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
      -f scenario=sync -f size=lab-3node -f version=v2.8.1
    ```
 
-7. When the lab run is green, make the release Latest by hand, in this order,
-   in a checkout of main:
+7. When the lab run is green, make the release Latest by hand.
+
+   **First look at a dry run of the promotion.** It changes nothing. It finds
+   what the steps below do not look for: a bad release that was blocked after
+   v2.8.1 was built.
+
+   ```bash
+   gh workflow run promotion.yaml --repo gpillon/k4all -f version=v2.8.1
+   ```
+
+   Open the run at
+   https://github.com/gpillon/k4all/actions/workflows/promotion.yaml and read
+   the lines of its summary, not its colour. "has no result of the check" and
+   "is waiting for a lab" may be there for now. Any other red line comes first:
+   do what it says.
+
+   **Then look at the clock.** Do not start while clusters sync by themselves,
+   or in the hours before: people need time to read the notes first. By default
+   that is on Saturday, 02:30 to 04:30 in the local time of each node, and nodes
+   installed from our ISOs have UTC. Around the world that is from Friday 12:30
+   UTC to Saturday 16:30 UTC: on a Saturday it is safe for all only after that.
+
+   The steps, in this order, in a checkout of main:
    1. Check that it is still the highest tag. This must print `true`:
 
       ```bash
@@ -230,20 +251,18 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
       has the sha256 of all three.
    3. Leave the record of the promotion on the release. With it, a release that
       somebody takes back later is never promoted again by the schedule
-      ("Promoting a candidate"). Only the name of the file counts. If GitHub
-      says that the file exists, go on:
+      ("Promoting a candidate"). Only the name of the file counts:
 
       ```bash
       echo '{"version": "v2.8.1", "run": "by hand"}' > promotion.json \
         && gh release upload v2.8.1 promotion.json --repo gpillon/k4all
       ```
 
-   4. Take the prerelease mark off and make it Latest, in one command. Not while
-      clusters sync it by themselves, and not in the hours before: people need
-      time to read the notes first. By default that is on Saturday, 02:30 to
-      04:30 in the local time of each node, and nodes installed from our ISOs
-      have UTC. Around the world that is from Friday 12:30 UTC to Saturday 16:30
-      UTC: on a Saturday it is safe for all only after that.
+      If GitHub says that the file exists, go on. After any other error stop:
+      without the record, do not go on.
+
+   4. Take the prerelease mark off and make it Latest, in one command. Not in
+      the hours above.
 
       ```bash
       gh release edit v2.8.1 --repo gpillon/k4all --prerelease=false --latest
@@ -259,6 +278,9 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
       curl -fsSL https://github.com/gpillon/k4all/releases/latest/download/upgrade-graph.json \
         | sha256sum
       ```
+
+   To take it back, see "To take a promotion back" in
+   ["Promoting a candidate"](#promoting-a-candidate).
 
 **Push no higher tag between steps 5 and 7.** The build of a release from main
 with a higher number stops with "no manifest for cluster patch v2.8.1": it
@@ -340,11 +362,9 @@ red for it, with "no result of the check" and "waiting for a lab", and opens
 its `ready-for-human` issue. The first green run after the promotion closes it.
 The steps by hand are 6 and 7 of
 ["Cutting a cluster patch"](#cutting-a-cluster-patch), for every candidate: the
-lab run, the highest tag, the tested files, the record, Latest, and the check
-afterwards. The summary of the release's run prints them. Look at a dry run of
-the workflow first (below): it also finds a block that the candidate's graph
-does not have. As long as there are no results, "no result" and "waiting for a
-lab" may be red there. Any other reason says what to do first.
+lab run, a dry run of this workflow, the hours, the highest tag, the tested
+files, the record, Latest, and the check afterwards. The summary of the
+release's run prints them.
 
 **The workflow** (`.github/workflows/promotion.yaml`) runs on Thursday at 07:37
 UTC, about 29 hours before the first default maintenance window opens anywhere.
@@ -373,8 +393,9 @@ It then adds the record of the promotion, the asset `promotion-TIME.json`
 compares the Latest release, and the graph that nodes download, with what was
 tested. GitHub gets ten minutes to show the new release everywhere. A Latest
 release that does not have the files of its newest record is red every Thursday,
-until somebody takes it back or, when the change is right, leaves a new
-`promotion.json` on it (`gh release upload vX.Y.Z promotion.json --clobber`).
+also when another candidate is red, until somebody takes it back or, when the
+change is right, leaves a new `promotion.json` on it
+(`gh release upload vX.Y.Z promotion.json --clobber`).
 
 The rules are in `release-planner.py promote`; the format of a result is in
 `bootc/upgrade/release_planner/promotion.py`. The weekly watch is red when the
