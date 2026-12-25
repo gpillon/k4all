@@ -63,12 +63,6 @@ SECONDS=0
 # shellcheck source=scenario.sh
 . "$HERE/scenario.sh"
 
-within() { # SECONDS TOOL ARGS...: limited, and not past SCENARIO_TIMEOUT
-    local limit=$1 left=$((SCENARIO_TIMEOUT - SECONDS)); shift
-    [ "$left" -gt 0 ] || { echo "$2: no time left after ${SECONDS}s" | tee -a "$CLUSTER_DIR/failures"; return 1; }
-    limited $((limit < left ? limit : left)) "$@"
-}
-
 FACTS="$CLUSTER_DIR/sync"
 PLAN=$("$HERE/lab-sync-graph.sh" "$GRAPH" "$VERSION" "${START:-}" "$FACTS")
 VERSION=$(jq -r .version <<<"$PLAN") START=$(jq -r .start <<<"$PLAN") IMAGE=$(jq -r .image <<<"$PLAN")
@@ -90,6 +84,7 @@ hop() { # the hop scenario's steps after the start; its result in OUT/hop
         && { [ "$have" = none ] || within "$WORKLOADS_TIMEOUT" workloads setup "$OUT/hop"; } \
         && within "$UPGRADE_TIMEOUT" cluster-upgrade hop "$IMAGE" "$OUT/hop" || ended=1
     if [ "$ended" = 0 ]; then
+        [ "$have" = none ] || settle "$OUT/hop"
         within "$CHECK_TIMEOUT" cluster check "$IMAGE" "$graph" "$OUT/hop" "$START" || rc=1
         [ "$have" = none ] || within "$WORKLOADS_CHECK_TIMEOUT" workloads check-hop "$OUT/hop" || rc=1
         within "$CLUSTER_CHECK_TIMEOUT" cluster-upgrade check "$IMAGE" "$OUT/hop" || rc=1
