@@ -1,13 +1,7 @@
 name: Lab
-# TITLE of release_planner/lab_gate.py. The promotion knows by it, and by nothing
-# that a lab says, which run is the lab test of a candidate. What is before the
-# bracket is for people and for the status page (k4all#394).
-run-name: >-
-  Lab: ${{ inputs.scenario }} of ${{ inputs.version || 'the newest release'
-  }}${{ inputs.graph && ', with another graph' || ''
-  }}${{ inputs.fault != 'none' && format(', broken on purpose: {0}', inputs.fault) || '' }}
-  (${{ inputs.scenario != 'smoke' && inputs.size || 'one-node' }}, workloads ${{ inputs.workloads }},
-  start ${{ inputs.start || 'default' }}, via ${{ inputs.via }})
+# For people, for the status page (k4all#394), and for the promotion: it is TITLE of
+# release_planner/lab_gate.py. No lab can write it.
+run-name: "Lab: ${{ inputs.scenario }} of ${{ inputs.version || 'the newest release' }}${{ inputs.graph && ', with another graph' || '' }}${{ inputs.fault != 'none' && format(', broken on purpose: {0}', inputs.fault) || '' }}"
 
 # The tests that need more than a hosted runner has: k4all nodes as nested
 # VMs on a lab runner, a VM that a lab owner lends (docs/lab-runner.md).
@@ -334,6 +328,7 @@ jobs:
           HOPS: ${{ needs.release.outputs.hops }}   # empty when that job failed
           FAULT: ${{ inputs.fault }}
           VIA: ${{ inputs.via }}
+          START: ${{ inputs.start }}
           UNTESTED: ${{ needs.release.outputs.untested }}
           FILES: ${{ needs.release.outputs.files }}
         run: |
@@ -343,7 +338,7 @@ jobs:
             > jobs.json || true
           ARGS=(--scenario "$SCENARIO" --version "$VERSION" --size "$SIZE"
                 --workloads "$WORKLOADS" --fault "$FAULT" --via "$VIA" --files "$FILES"
-                --run run.json --check-result lab.json)
+                --asked-start "$START" --run run.json --check-result lab.json)
           [ -z "$UNTESTED" ] || ARGS+=(--untested "$UNTESTED")
           while read -r name start; do
             ARGS+=(--job "$name" --start "$start" --result "result/lab-$name/result.json")
@@ -351,9 +346,10 @@ jobs:
           python3 bootc/upgrade/release-planner.py lab --jobs jobs.json "${ARGS[@]}" --output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the result for the promotion
-        # Written only for the lab test of a candidate. The promotion reads it when
-        # GitHub says that this whole run was green, so this job, on a hosted
-        # runner, has the last word: a file of this name from a lab is replaced.
+        # Written for every run that has the name of the lab test of a candidate. The
+        # promotion reads it when GitHub says that this whole run was green, so this
+        # job, on a hosted runner, has the last word: a file of this name from a lab
+        # is replaced.
         if: ${{ always() && github.ref == 'refs/heads/main' && hashFiles('lab.json') != '' }}
         uses: actions/upload-artifact@v4
         with:

@@ -18,9 +18,10 @@ failed, error, no-lab and passed that one of them has:
            or its answer is of another test than the one asked for
 
 With --run and --check-result it also writes the check result of the lab, which
-`promote` reads, when the run is the lab test of a candidate
-(release_planner/lab_gate.py). Such a run has to have every check that a release
-needs: without one it is an error, also when the lab says that it passed.
+`promote` reads, when the run has the name of the lab test of a candidate
+(release_planner/lab_gate.py). With the inputs of one, too, it has to have every
+check that a release needs: without one it is an error, also when the lab says that
+it passed.
 
 --files has the sha256 of what the lab got. A lab says what it used: another
 graph or manifest is another test.
@@ -73,6 +74,8 @@ def add_arguments(parser):
     parser.add_argument("--files", metavar="JSON", default="",
                         help="for a hop and a sync, the sha256 of the files: {graph: as the release "
                              "has it, given: as the lab got it, manifest: of the cluster patch}")
+    parser.add_argument("--asked-start", metavar="START", default="",
+                        help="the input `start` of the run, as somebody gave it")
     parser.add_argument("--run", dest="this_run", metavar="FILE", help="the run, as GitHub's API returns it")
     parser.add_argument("--check-result", metavar="FILE",
                         help="write the check result there, for the lab test of a candidate")
@@ -246,21 +249,29 @@ def not_latest(latest, version):
 
 
 def check_result(args, files, outcome, results):
-    """The section about the check result, or None when the run is no lab test of a
-    candidate. Writes --check-result."""
+    """The section about the check result, or None when the run has not the name of
+    the lab test of a candidate. Writes --check-result."""
     title = "The lab test of a candidate"
     try:
         with open(args.this_run, encoding="utf-8") as fh:
             this = json.load(fh)
         if not lab_gate.test_of(this):
             return None
-        said = lab_gate.check_result(this, outcome, results, {
+        inputs = {"size": args.size, "workloads": args.workloads, "via": args.via,
+                  "start": args.asked_start}
+        said = lab_gate.check_result(this, inputs, outcome, results, {
             lab_gate.GRAPH: files.get("graph"), lab_gate.MANIFEST: files.get("manifest")})
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         return title, ["could not check whether this run is one: %r" % exc], []
     with open(args.check_result, "w", encoding="utf-8") as fh:
         json.dump(said, fh, indent=2)
         fh.write("\n")
+    kind = lab_gate.test_of(this)[0]
+    others = ["%s is %r, and the lab test of a candidate has %r" % (key, said[key], text)
+              for key, text in lab_gate.unnamed(kind).items() if said[key] != text]
+    if others:
+        return title, [], ["This run does not count for %s: %s"
+                           % (said["version"], "; ".join(others))]
     red = ["No lab test of %s: it does not have %s" % (said["version"], text)
            for text in said["missing"]]
     return "%s: %s" % (title, said["result"]), red, [

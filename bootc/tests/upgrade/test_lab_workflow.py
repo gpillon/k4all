@@ -213,7 +213,7 @@ def test_each_hop_has_its_own_job_artifact_and_part_of_the_report(tmp_path):
     script(tmp_path / "gh", "echo '{}'\n")
     script(tmp_path / "python3", 'echo "$*" >"%s/args"\n' % tmp_path)
     asked = {"SCENARIO": "scenario", "VERSION": "version", "SIZE": "size", "WORKLOADS": "workloads",
-             "FAULT": "fault", "VIA": "via"}
+             "FAULT": "fault", "VIA": "via", "START": "start"}
     assert step["env"]["FILES"] == "${{ needs.release.outputs.files }}"
     assert jobs["release"]["outputs"]["files"] == "${{ steps.graph.outputs.files }}"
     assert {name: value for name, value in step["env"].items() if name in asked} == {
@@ -226,11 +226,12 @@ def test_each_hop_has_its_own_job_artifact_and_part_of_the_report(tmp_path):
         subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, check=True, stdout=subprocess.DEVNULL,
                        env=dict(os.environ, PATH="%s:%s" % (tmp_path, os.environ["PATH"]), HOPS=hops,
                                 SCENARIO="hop", VERSION="v3", SIZE="s", WORKLOADS="w", FAULT="f", VIA="command", FILES="{}",
+                                START="both",
                                 GITHUB_OUTPUT="o", GITHUB_STEP_SUMMARY=str(tmp_path / "s"),
                                 GITHUB_REPOSITORY="o/r", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1"))
         assert (tmp_path / "args").read_text() == (
             "bootc/upgrade/release-planner.py lab --jobs jobs.json --scenario hop --version v3 --size s "
-            "--workloads w --fault f --via command --files {} --run run.json --check-result lab.json" + "".join(
+            "--workloads w --fault f --via command --files {} --asked-start both --run run.json --check-result lab.json" + "".join(
                 " --job %s --start %s --result result/lab-%s/result.json" % (n, start, n) for n, start in want)
             + " --output o\n")
 

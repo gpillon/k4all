@@ -68,7 +68,8 @@ def run(args):
         red = ["could not check: %s" % exc]
     lines = [] if red else [decision["why"]]
     if decision["start"]:
-        lines.append("It runs: %s" % decision["title"])
+        lines.append("It runs: %s (%s)" % (decision["title"], ", ".join(
+            "%s %s" % item for item in decision["inputs"].items() if item[0] in lab_gate.UNNAMED)))
     print(verdict.markdown([("Lab test of the candidate: %s" % (
         "nothing starts, a fact is missing" if red else
         "start one" if decision["start"] else "nothing to start"), red, lines)]))

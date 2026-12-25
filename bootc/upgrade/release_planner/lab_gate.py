@@ -9,15 +9,17 @@ of any name. So this is who says what:
 
   GitHub      that the run was started by dispatch on main; its title, which
               lab.yaml makes of the inputs (run-name): the scenario, the version,
-              the fault, whether somebody gave a graph, and the others; its times,
-              and its conclusion
+              the fault, and whether somebody gave a graph; its times, and its
+              conclusion
   the job     `report` of the run, on a hosted runner, writes the artifact
-              check-result-lab with one file, lab.json (check_result() below), and is
-              green only when the test passed
+              check-result-lab with one file, lab.json (check_result() below): the
+              other inputs of the run, and what came out. It is green only when
+              the test passed
   the lab     its own result.json, which that job reads
 
-A run counts for a candidate only when its title is the one of TESTS. A run that
-says `passed` counts only when GitHub says that the whole run was green.
+A run counts for a candidate only when its title and its other inputs are those of
+TESTS. A run that says `passed` counts only when GitHub says that the whole run was
+green.
 
 Facts, written by promote-facts.sh for each candidate TAG:
 
@@ -57,12 +59,12 @@ TESTS = {
 }
 DEFAULTS = {"workloads": "none", "start": "", "via": "command", "fault": "none", "graph": ""}
 # The run-name of lab.yaml.
-TITLE = ("Lab: %(scenario)s of %(version)s%(graph)s%(fault)s "
-         "(%(size)s, workloads %(workloads)s, start %(start)s, via %(via)s)")
+TITLE = "Lab: %(scenario)s of %(version)s%(graph)s%(fault)s"
 LATEST = "the newest release"
-TITLE_RE = re.compile(
-    r"Lab: \w+ of (?P<version>v[^\s,]+|%s)(, with another graph)?(, broken on purpose: \S+)? "
-    r"\(\S+, workloads \S+, start \S+, via \S+\)" % LATEST)
+TITLE_RE = re.compile(r"Lab: \w+ of (?P<version>v[^\s,]+|%s)"
+                      r"(, with another graph)?(, broken on purpose: \S+)?" % LATEST)
+# The inputs that the title does not say: lab.json does.
+UNNAMED = ("size", "workloads", "start", "via")
 
 GRAPH, MANIFEST = "upgrade-graph.json", "k4all-release.yaml"
 # The published files that the lab uses. The image is in the graph, by digest.
@@ -109,8 +111,7 @@ def title_of(inputs):
     """The title that GitHub gives a run of lab.yaml with these inputs."""
     values = dict(DEFAULTS, **inputs)
     fault = values["fault"]
-    return TITLE % dict(values, start=values["start"] or "default",
-                        version=values["version"] or LATEST,
+    return TITLE % dict(values, version=values["version"] or LATEST,
                         graph=", with another graph" if values["graph"] else "",
                         fault="" if fault == "none" else ", broken on purpose: " + fault)
 
@@ -118,6 +119,12 @@ def title_of(inputs):
 def inputs_of(kind, version):
     """The inputs of lab.yaml for the test of the candidate ``version``."""
     return dict(TESTS[kind], version=version)
+
+
+def unnamed(kind):
+    """What the lab test of a candidate has for the inputs that no title says."""
+    values = dict(DEFAULTS, **TESTS[kind])
+    return {key: values[key] for key in UNNAMED}
 
 
 def by_hand(kind, version):
@@ -133,8 +140,8 @@ def version_of(title):
 
 
 def test_of(run):
-    """(kind, version) when ``run``, as GitHub's API gives it, is the lab test of
-    a candidate, else None."""
+    """(kind, version) when ``run``, as GitHub's API gives it, has the name of the
+    lab test of a candidate, else None. Its other inputs are in its lab.json."""
     if (run["event"], run["head_branch"]) != ("workflow_dispatch", "main"):
         return None
     version = version_of(run["display_title"])
@@ -182,13 +189,16 @@ def not_compared(result):
             == ("cluster", "component", "WARN")]
 
 
-def check_result(run, outcome, results, files):
-    """lab.json for a run that is the lab test of a candidate. ``outcome``: of
-    `lab`. ``results``: the result.json of each lab job, or None. ``files``: {asset:
-    the sha256 of what the lab got}, without what is not known."""
+def check_result(run, inputs, outcome, results, files):
+    """lab.json for a run with the name of the lab test of a candidate. ``inputs``:
+    {name: text} of the run, for UNNAMED. ``outcome``: of `lab`. ``results``: the
+    result.json of each lab job, or None. ``files``: {asset: the sha256 of what the
+    lab got}, without what is not known. A run with other inputs than those of
+    TESTS is a test for a person: it is not looked at any closer."""
     kind, version = test_of(run)
+    asked = {key: inputs[key] for key in UNNAMED}
     missing = []
-    if outcome == PASSED:
+    if outcome == PASSED and asked == unnamed(kind):
         missing = [text for result in results for text in missing_checks(result)]
         if missing:
             outcome = INCOMPLETE
@@ -199,7 +209,7 @@ def check_result(run, outcome, results, files):
     return {"check": LAB, "version": version, "result": outcome,
             "assets": {name: "sha256:" + files[name] for name in FILES[kind] if files.get(name)},
             "run": run["html_url"], "attempt": run["run_attempt"],
-            **{key: TESTS[kind][key] for key in ("scenario", "size", "workloads")},
+            "scenario": TESTS[kind]["scenario"], **asked,
             "starts": [result.get("start") for result in results if result],
             "missing": missing,
             "notCompared": [text for result in results if result for text in not_compared(result)]}
@@ -290,6 +300,8 @@ def look(facts, version, kind):
                 (uploaded and run["began"] <= uploaded):
             continue
         result = _left(facts, version, run)
+        if result and any(result.get(key) != text for key, text in unnamed(kind).items()):
+            continue        # with fewer nodes, or without Ceph: a test for a person
         ended = _how_it_ended(run, result, files)
         if ended in (PASSED, FAILED):
             return Look(ended, run, result, ended, unfinished, tries)

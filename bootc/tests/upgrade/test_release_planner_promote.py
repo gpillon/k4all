@@ -38,10 +38,13 @@ CLUSTER, NODE = ("kind-e2e", "lab", "vm-sync"), ("kind-e2e", "lab", "vm-test")
 # The record of a promotion: of the workflow, and of a person.
 RECORD, BY_A_PERSON = "promotion-2026-12-24T073700Z.json", "promotion.json"
 THURSDAY = "2026-12-31T07:37:00Z"
-# The titles of the lab runs that count, as GitHub shows them.
-LAB_TITLES = {
-    "cluster": "Lab: sync of %s (lab-3node, workloads ceph-vm, start default, via operator)",
-    "node": "Lab: hop of %s (lab-3node, workloads ceph-vm, start both, via command)"}
+# The lab runs that count: the title, as GitHub shows it, and the other inputs, as
+# the hosted job of the run writes them.
+LAB_TITLES = {"cluster": "Lab: sync of %s", "node": "Lab: hop of %s"}
+LAB_INPUTS = {"cluster": {"scenario": "sync", "size": "lab-3node", "workloads": "ceph-vm", "start": "",
+                          "via": "operator"},
+              "node": {"scenario": "hop", "size": "lab-3node", "workloads": "ceph-vm", "start": "both",
+                       "via": "command"}}
 
 
 def patch(version, **fields):
@@ -127,6 +130,7 @@ class World:
         files = [GRAPH] + ["k4all-release.yaml"] * (kind == "cluster")
         runs.append((this, left and dict(
             {"check": "lab", "version": tag, "result": left, "run": this["html_url"], "attempt": 1,
+             **LAB_INPUTS[kind],
              "assets": {name: self.assets[tag][name] for name in files if name in self.assets[tag]},
              "starts": ["v2.8.0"], "missing": [], "notCompared": []}, **(result or {}))))
 

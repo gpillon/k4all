@@ -859,19 +859,25 @@ copy its result ([ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md)).
    it, and the next look starts another one, for as long as the release waits.
 3. The job `report` of that run, on a hosted runner, compares what the lab says with what was
    asked for, and leaves the artifact `check-result-lab`: the version, the sha256 of the
-   published files that the lab used, the scenario, the size and the workloads.
+   published files that the lab used, and the inputs of the run.
 4. `promotion.yaml` reads it on Thursday. Until then the release "is waiting for a lab since"
    the day of its publication.
 
 The rules and the table are in one place,
 [`lab_gate.py`](../bootc/upgrade/release_planner/lab_gate.py).
 
-**Which run counts.** A dispatch on main whose title is exactly the one of the table: for
-example `Lab: sync of v2.8.1 (lab-3node, workloads ceph-vm, start default, via operator)`.
-GitHub makes the title from the inputs, and a fault or another graph is a part of it. So a run
-on a branch, with a fault, with a graph of its own or with another start does not count, and is
-still good for everything else. You can start one that counts by hand, with the inputs of the table. A run
-counts only for the files that are published now, and the newest answer counts.
+**Which run counts.** A dispatch on main, with the inputs of the table and no other ones:
+
+- GitHub makes the name of the run from the scenario, the version, a graph and a fault:
+  `Lab: sync of v2.8.1`, or `Lab: sync of v2.8.1, broken on purpose: hold`. Only the first one
+  can count.
+- The name does not say the size, the workloads, `start` and `via`. The job `report` knows them
+  from GitHub, and writes them into the result.
+
+So a run on a branch, with a fault, with a graph of its own, on two nodes or without Ceph does
+not count, and is still good for everything else. You can start one that counts by hand, with the
+inputs of the table. A run counts only for the files that are published now, and the newest answer
+counts.
 
 **What is no result.** A run that is green without a check that a release needs is red: a
 sync that compared no component, a sync without the check of the operator before it, a hop in
@@ -896,7 +902,7 @@ can say that a test passed that it never ran, and then this release goes out whe
 checks are green: those run on GitHub's runners. It can say that a good release failed, or give
 no answer, and hold that release. It can write any artifact of its own run while its job runs.
 
-It cannot speak for another version, another scenario, or a run with a fault: the title of the
+It cannot speak for another version, another scenario, or a run with a fault: the name of the
 run is GitHub's. It cannot make a red run green: the job `report` ends the run and writes the
 result after it. It cannot give the result of another check: the promotion takes only `lab`
 from a lab run, and `lab` from nowhere else. It cannot start another run, publish or push: its

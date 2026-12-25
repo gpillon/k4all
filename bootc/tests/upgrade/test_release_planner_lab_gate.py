@@ -15,7 +15,7 @@ from conftest import REPO
 from planner import UPGRADE, run
 from test_lab_workflow import WORKFLOWS, script, triggers
 from test_release_planner_promote import (
-    API, GRAPH, LAB_RUNS, LAB_TITLES, NOTHING, PROMOTE, STAY, THURSDAY, GitHub, World, digest_of,
+    API, GRAPH, LAB_INPUTS, LAB_RUNS, LAB_TITLES, NOTHING, PROMOTE, STAY, THURSDAY, GitHub, World, digest_of,
     promotion, sha, stays, value, verbs, writes_of)
 
 from release_planner import lab_gate, promotion as rules    # planner.py has put it on the path
@@ -65,7 +65,7 @@ def test_a_release_without_the_files_that_the_lab_uses_was_not_tested(waiting):
 
 
 OWN = LAB_TITLES["cluster"] % "v2.8.1"
-ON_PURPOSE = OWN.replace(" (", ", broken on purpose: hold (")
+ON_PURPOSE = OWN + ", broken on purpose: hold"
 
 
 @pytest.mark.parametrize("fields", [
@@ -76,10 +76,10 @@ ON_PURPOSE = OWN.replace(" (", ", broken on purpose: hold (")
     {"title": OWN.replace("v2.8.1", "v2.8.10")}, {"title": OWN.replace("v2.8.1", "v2.8.2")},
     {"title": OWN.replace("v2.8.1", "the newest release")}, {"title": OWN.replace("sync", "hop")},
     {"title": ON_PURPOSE},
-    {"title": OWN.replace("lab-3node", "lab-2node")},
-    {"title": OWN.replace("ceph-vm", "none")}, {"title": OWN.replace("start default", "start v2.7.2")},
-    {"title": OWN.replace("via operator", "via command")},
-    {"title": OWN.replace(" (", ", with another graph (")}, {"title": OWN + " "}, {"title": "x " + OWN},
+    # what no title says
+    {"result": {"size": "lab-2node"}}, {"result": {"workloads": "none"}},
+    {"result": {"start": "v2.7.2"}}, {"result": {"via": "command"}}, {"result": {"via": None}},
+    {"title": OWN + ", with another graph"}, {"title": OWN + " "}, {"title": "x " + OWN},
     {"title": LAB_TITLES["node"] % "v2.8.1"},                   # the test of another class
     {"run_attempt": 2},                                         # what the first try left
     {"after": -60 * 24 * 60},                                   # before its files were uploaded
@@ -290,6 +290,9 @@ OPEN = {"left": None, "status": "queued", "conclusion": None}
     # no test of this candidate: they use up none of its tries
     ([{"left": "error", "head_branch": "x"}] * 3, True, "no lab run"),
     ([{"left": "failed", "title": ON_PURPOSE}], True, "no lab run"),
+    ([{"left": "failed", "result": {"size": "lab-2node"}}], True, "no lab run"),
+    ([{"result": {"workloads": "none"}}, {"left": "error"}], True, "no clear answer"),
+    ([{"left": "error", "result": {"via": "timer"}}] * 2, True, "no lab run"),
 ])
 def test_when_another_run_starts(waiting, runs, start, why):
     for number, fields in enumerate(runs):
@@ -484,26 +487,34 @@ def test_github_gives_the_run_the_title_that_the_planner_looks_for(kind, inputs)
 
 @pytest.mark.parametrize("change", [
     {"fault": "hold"}, {"graph": "https://x/graph.json"}, {"version": "v2.8.2"}, {"version": ""},
-    {"start": "v2.7.2"}, {"size": "lab-2node"}, {"workloads": "none"}, {"via": "command"},
-    {"scenario": "install"}, {"scenario": "smoke"}])
-def test_every_other_dispatch_has_another_title(change):
+    {"scenario": "install"}, {"scenario": "smoke"}, {"scenario": "hop"},
+    {"graph": "https://x/graph.json", "fault": "hold"}])
+def test_the_title_says_scenario_version_graph_and_fault(change):
     inputs = dict(SYNC, version="v2.8.1", **{"fault": "none"})
     text = title(**dict(inputs, **change))
     assert text != LAB_TITLES["cluster"] % "v2.8.1"
     assert lab_gate.test_of({"event": "workflow_dispatch", "head_branch": "main",
                              "display_title": text}) != ("cluster", "v2.8.1")
-    # and says what it runs: scenario, version and fault come first
+    # the form that the status page reads (k4all#394)
     values = dict(inputs, **change)
-    assert text == lab_gate.title_of(values) or change == {"scenario": "smoke"}     # one node
+    assert text == lab_gate.title_of(values)
     said = "%s of %s" % (values["scenario"], values["version"] or "the newest release")
     said += ", with another graph" if "graph" in change else ""
     said += ", broken on purpose: hold" if "fault" in change else ""
-    assert text.partition(" (")[0] == "Lab: " + said
+    assert text == "Lab: " + said
     assert lab_gate.version_of(text) == (values["version"] or "the newest release")
 
 
-def test_only_a_cluster_has_a_size_in_its_title():
-    assert "lab-" not in title()
+def test_the_inputs_that_no_title_says_are_in_the_result():
+    # an input of a new name would be in neither of them
+    in_title = {name for name, text in (("scenario", "smoke"), ("version", "v1.0.0"), ("fault", "hold"),
+                                        ("graph", "https://x")) if title(**{name: text}) != title(
+                                            **({"scenario": "hop"} if name == "scenario" else {}))}
+    assert in_title == {"scenario", "version", "fault", "graph"}
+    # `fresh` installs the older release and takes no golden disks: the same test, only slower
+    assert set(INPUTS) == in_title | set(lab_gate.UNNAMED) | {"fresh"}
+    assert lab_gate.unnamed("cluster") == {key: LAB_INPUTS["cluster"][key] for key in lab_gate.UNNAMED}
+    assert lab_gate.unnamed("node") == {key: LAB_INPUTS["node"][key] for key in lab_gate.UNNAMED}
 
 
 # --- lab.yaml: what the job `report` leaves ---------------------------------------------------------
@@ -602,7 +613,8 @@ def test_the_real_sync_of_v2_8_1_would_have_been_its_lab_test(tmp_path, waiting)
         "check": "lab", "version": "v2.8.1", "result": "passed", "attempt": 1, "missing": [],
         "assets": {GRAPH: "sha256:" + "0" * 64, MANIFEST: "sha256:" + SHA_MANIFEST},
         "run": "https://github.com/gpillon/k4all/actions/runs/501",
-        "scenario": "sync", "size": "lab-3node", "workloads": "ceph-vm", "starts": ["v2.8.0"]}
+        "scenario": "sync", "size": "lab-3node", "workloads": "ceph-vm", "start": "", "via": "operator",
+        "starts": ["v2.8.0"]}
     waiting.lab_run("v2.8.1", title=report.run["display_title"])
     [(entry, _)] = waiting.lab["v2.8.1"]
     waiting.lab["v2.8.1"] = [(entry, left)]
@@ -678,6 +690,25 @@ def test_a_green_run_that_did_not_look_is_a_red_run(tmp_path, scenario, change, 
     assert "No lab test of v2." in report.said and why in report.said
 
 
+@pytest.mark.parametrize("change", [
+    {"size": "lab-2node"}, {"workloads": "none"}, {"via": "command"}, {"start": "v2.8.0"}])
+def test_a_sync_with_other_inputs_is_as_green_as_before_and_does_not_count(tmp_path, waiting, change):
+    # it has the name of a lab test: only this job knows that it is none
+    inputs = dict(SYNC, **dict(change, version="v2.8.1"))
+    result = dict(real_sync(), **{key: text for key, text in change.items() if key != "start"})
+    report = Report(tmp_path, inputs, without(result, "cluster", "guest"))
+    assert (report.code, report.outcome) == (0, "outcome=passed"), report.said
+    assert "does not count for v2.8.1: %s is" % next(iter(change)) in report.said
+    # and it says so in place of anything that a lab left there
+    assert {key: report.left[key] for key in change} == change and report.left["missing"] == []
+    waiting.lab_run("v2.8.1", title=report.run["display_title"])
+    [(entry, usual)] = waiting.lab["v2.8.1"]
+    waiting.lab["v2.8.1"] = [(entry, dict(report.left, assets=usual["assets"]))]
+    stays(waiting, "waiting for a lab since 2026-12-29: no lab run of it began yet")
+    waiting.lab["v2.8.1"] = [(entry, dict(report.left, assets=usual["assets"], **LAB_INPUTS["cluster"]))]
+    assert waiting.ask()[0] == PROMOTE
+
+
 def test_the_second_of_two_hops_counts_as_the_first(tmp_path):
     results = {("a", "v2.7.7"): real_hop(start="v2.7.7"),
                ("b", "v2.7.2"): without(real_hop(), "cluster", "guest")}
@@ -726,7 +757,7 @@ def test_a_run_without_an_answer_says_that_too(tmp_path, jobs, word):
 
 @pytest.mark.parametrize("fields", [
     {"head_branch": "ra/259-lab-gate"}, {"event": "push"}, {"display_title": "Lab"},
-    {"display_title": OWN.replace(" (", ", with another graph (")}])
+    {"display_title": OWN + ", with another graph"}])
 def test_a_run_that_is_no_lab_test_of_a_candidate_leaves_nothing(tmp_path, fields):
     # and is as green as before
     report = sync_report(tmp_path, without(real_sync(), "cluster", "guest"), run=fields)

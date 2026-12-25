@@ -998,6 +998,12 @@ def test_the_cluster_removes_a_build_whose_pod_is_gone(tmp_path):
         "k4all.magesgate.com/lab-golden-sets": " ".join(GOLDEN[1:])}
 
 
+def test_a_build_by_hand_belongs_to_no_pod(tmp_path):
+    # the cluster refuses an owner without a name
+    proc, _ = build(tmp_path, "k4all-lab-golden: exit 0\n", command=GOLDEN)
+    assert proc.returncode == 0 and "ownerReferences" not in (tmp_path / "docs").read_text()
+
+
 def test_the_refresh_has_its_files_and_the_time_it_takes():
     cron = only("golden-refresh.yaml", "CronJob")["spec"]
     job = cron["jobTemplate"]["spec"]
