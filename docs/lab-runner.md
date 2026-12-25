@@ -866,10 +866,10 @@ The rules and the table are in one place,
 [`lab_gate.py`](../bootc/upgrade/release_planner/lab_gate.py).
 
 **Which run counts.** A dispatch on main whose title is exactly the one of the table: for
-example `Lab: sync v2.8.1, fault none, lab-3node, workloads ceph-vm, start default, via
-operator, graph own`. GitHub makes the title from the inputs. So a run on a branch, with a
-fault, with a graph of its own or with another start does not count, and is still good for
-everything else. You can start one that counts by hand, with the inputs of the table. A run
+example `Lab: sync of v2.8.1 (lab-3node, workloads ceph-vm, start default, via operator)`.
+GitHub makes the title from the inputs, and a fault or another graph is a part of it. So a run
+on a branch, with a fault, with a graph of its own or with another start does not count, and is
+still good for everything else. You can start one that counts by hand, with the inputs of the table. A run
 counts only for the files that are published now, and the newest answer counts.
 
 **What is no result.** A run that is green without a check that a release needs is red: a

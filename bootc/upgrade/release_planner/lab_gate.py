@@ -9,8 +9,8 @@ of any name. So this is who says what:
 
   GitHub      that the run was started by dispatch on main; its title, which
               lab.yaml makes of the inputs (run-name): the scenario, the version,
-              the fault, and whether somebody gave a graph; its times, and its
-              conclusion
+              the fault, whether somebody gave a graph, and the others; its times,
+              and its conclusion
   the job     `report` of the run, on a hosted runner, writes the artifact
               check-result-lab with one file, lab.json (check_result() below), and is
               green only when the test passed
@@ -57,8 +57,12 @@ TESTS = {
 }
 DEFAULTS = {"workloads": "none", "start": "", "via": "command", "fault": "none", "graph": ""}
 # The run-name of lab.yaml.
-TITLE = ("Lab: %(scenario)s %(version)s, fault %(fault)s, %(size)s, workloads %(workloads)s, "
-         "start %(start)s, via %(via)s, graph %(graph)s")
+TITLE = ("Lab: %(scenario)s of %(version)s%(graph)s%(fault)s "
+         "(%(size)s, workloads %(workloads)s, start %(start)s, via %(via)s)")
+LATEST = "the newest release"
+TITLE_RE = re.compile(
+    r"Lab: \w+ of (?P<version>v[^\s,]+|%s)(, with another graph)?(, broken on purpose: \S+)? "
+    r"\(\S+, workloads \S+, start \S+, via \S+\)" % LATEST)
 
 GRAPH, MANIFEST = "upgrade-graph.json", "k4all-release.yaml"
 # The published files that the lab uses. The image is in the graph, by digest.
@@ -104,9 +108,11 @@ Look = collections.namedtuple("Look", "word run result ended open tries")
 def title_of(inputs):
     """The title that GitHub gives a run of lab.yaml with these inputs."""
     values = dict(DEFAULTS, **inputs)
+    fault = values["fault"]
     return TITLE % dict(values, start=values["start"] or "default",
-                        version=values["version"] or "latest",
-                        graph="given" if values["graph"] else "own")
+                        version=values["version"] or LATEST,
+                        graph=", with another graph" if values["graph"] else "",
+                        fault="" if fault == "none" else ", broken on purpose: " + fault)
 
 
 def inputs_of(kind, version):
@@ -117,9 +123,6 @@ def inputs_of(kind, version):
 def by_hand(kind, version):
     return "gh workflow run lab.yaml --ref main" + "".join(
         " -f %s=%s" % item for item in inputs_of(kind, version).items())
-
-
-TITLE_RE = re.compile(re.sub(r"%\\?\((\w+)\\?\)s", r"(?P<\1>\\S+)", re.escape(TITLE)))
 
 
 def version_of(title):

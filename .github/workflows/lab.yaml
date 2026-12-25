@@ -1,11 +1,13 @@
 name: Lab
 # TITLE of release_planner/lab_gate.py. The promotion knows by it, and by nothing
-# that a lab says, which run is the lab test of a candidate.
+# that a lab says, which run is the lab test of a candidate. What is before the
+# bracket is for people and for the status page (k4all#394).
 run-name: >-
-  Lab: ${{ inputs.scenario }} ${{ inputs.version || 'latest' }}, fault ${{ inputs.fault }},
-  ${{ inputs.scenario != 'smoke' && inputs.size || 'one-node' }}, workloads ${{ inputs.workloads }},
-  start ${{ inputs.start || 'default' }}, via ${{ inputs.via }},
-  graph ${{ inputs.graph && 'given' || 'own' }}
+  Lab: ${{ inputs.scenario }} of ${{ inputs.version || 'the newest release'
+  }}${{ inputs.graph && ', with another graph' || ''
+  }}${{ inputs.fault != 'none' && format(', broken on purpose: {0}', inputs.fault) || '' }}
+  (${{ inputs.scenario != 'smoke' && inputs.size || 'one-node' }}, workloads ${{ inputs.workloads }},
+  start ${{ inputs.start || 'default' }}, via ${{ inputs.via }})
 
 # The tests that need more than a hosted runner has: k4all nodes as nested
 # VMs on a lab runner, a VM that a lab owner lends (docs/lab-runner.md).

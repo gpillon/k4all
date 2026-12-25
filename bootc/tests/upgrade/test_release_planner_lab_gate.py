@@ -54,6 +54,7 @@ def test_a_green_lab_test_is_the_last_thing_a_candidate_waits_for(waiting):
 
 
 OWN = LAB_TITLES["cluster"] % "v2.8.1"
+ON_PURPOSE = OWN.replace(" (", ", broken on purpose: hold (")
 
 
 @pytest.mark.parametrize("fields", [
@@ -62,12 +63,12 @@ OWN = LAB_TITLES["cluster"] % "v2.8.1"
     {"conclusion": None, "status": "in_progress"},
     {"title": "Lab"},                                           # from before the run-name
     {"title": OWN.replace("v2.8.1", "v2.8.10")}, {"title": OWN.replace("v2.8.1", "v2.8.2")},
-    {"title": OWN.replace("v2.8.1", "latest")}, {"title": OWN.replace("sync", "hop")},
-    {"title": OWN.replace("fault none", "fault hold")},
+    {"title": OWN.replace("v2.8.1", "the newest release")}, {"title": OWN.replace("sync", "hop")},
+    {"title": ON_PURPOSE},
     {"title": OWN.replace("lab-3node", "lab-2node")},
     {"title": OWN.replace("ceph-vm", "none")}, {"title": OWN.replace("start default", "start v2.7.2")},
     {"title": OWN.replace("via operator", "via command")},
-    {"title": OWN.replace("graph own", "graph given")}, {"title": OWN + " "}, {"title": "x " + OWN},
+    {"title": OWN.replace(" (", ", with another graph (")}, {"title": OWN + " "}, {"title": "x " + OWN},
     {"title": LAB_TITLES["node"] % "v2.8.1"},                   # the test of another class
     {"run_attempt": 2},                                         # what the first try left
     {"after": -60 * 24 * 60},                                   # before its files were uploaded
@@ -270,13 +271,13 @@ OPEN = {"left": None, "status": "queued", "conclusion": None}
     # one is enough, whoever started it and wherever
     ([OPEN], False, "did not end yet"), ([NO_LAB, OPEN], False, "did not end yet"),
     ([{"left": "error"}, dict(OPEN, status="in_progress")], False, "did not end yet"),
-    ([dict(OPEN, head_branch="x", title=OWN.replace("none", "hold"))], False, "did not end yet"),
+    ([dict(OPEN, head_branch="x", title=ON_PURPOSE)], False, "did not end yet"),
     ([dict(OPEN, status="waiting", title="Lab")], False, "did not end yet"),
     ([dict(OPEN, title=OWN.replace("v2.8.1", "v2.7.8"))], True, "no lab run"),
     ([dict(OPEN), {"after": 60}], False, "has a green lab test"),
     # no test of this candidate: they use up none of its tries
     ([{"left": "error", "head_branch": "x"}] * 3, True, "no lab run"),
-    ([{"left": "failed", "title": OWN.replace("none", "hold")}], True, "no lab run"),
+    ([{"left": "failed", "title": ON_PURPOSE}], True, "no lab run"),
 ])
 def test_when_another_run_starts(waiting, runs, start, why):
     for number, fields in enumerate(runs):
@@ -453,7 +454,7 @@ def title(**inputs):
     values = SimpleNamespace(**dict({name: field["default"] for name, field in INPUTS.items()}, **inputs))
     return re.sub(r"\$\{\{(.*?)\}\}", lambda match: str(eval(       # our own file
         match[1].strip().replace("&&", " and ").replace("||", " or "),
-        {"__builtins__": {}}, {"inputs": values})), LAB_YAML["run-name"])
+        {"__builtins__": {}}, {"inputs": values, "format": str.format})), LAB_YAML["run-name"])
 
 
 @pytest.mark.parametrize("kind, inputs", [("cluster", SYNC), ("node", HOP)])
@@ -481,9 +482,11 @@ def test_every_other_dispatch_has_another_title(change):
                              "display_title": text}) != ("cluster", "v2.8.1")
     # and says what it runs: scenario, version and fault come first
     values = dict(inputs, **change)
-    assert text.startswith("Lab: %s %s, fault %s," % (
-        values["scenario"], values["version"] or "latest", values["fault"]))
-    assert lab_gate.version_of(text) == (values["version"] or "latest")
+    said = "%s of %s" % (values["scenario"], values["version"] or "the newest release")
+    said += ", with another graph" if "graph" in change else ""
+    said += ", broken on purpose: hold" if "fault" in change else ""
+    assert text.partition(" (")[0] == "Lab: " + said
+    assert lab_gate.version_of(text) == (values["version"] or "the newest release")
 
 
 def test_only_a_cluster_has_a_size_in_its_title():
@@ -695,7 +698,7 @@ def test_a_run_without_an_answer_says_that_too(tmp_path, jobs, word):
 
 @pytest.mark.parametrize("fields", [
     {"head_branch": "ra/259-lab-gate"}, {"event": "push"}, {"display_title": "Lab"},
-    {"display_title": OWN.replace("graph own", "graph given")}])
+    {"display_title": OWN.replace(" (", ", with another graph (")}])
 def test_a_run_that_is_no_lab_test_of_a_candidate_leaves_nothing(tmp_path, fields):
     # and is as green as before
     report = sync_report(tmp_path, without(real_sync(), "cluster", "guest"), run=fields)

@@ -40,8 +40,8 @@ RECORD, BY_A_PERSON = "promotion-2026-12-24T073700Z.json", "promotion.json"
 THURSDAY = "2026-12-31T07:37:00Z"
 # The titles of the lab runs that count, as GitHub shows them.
 LAB_TITLES = {
-    "cluster": "Lab: sync %s, fault none, lab-3node, workloads ceph-vm, start default, via operator, graph own",
-    "node": "Lab: hop %s, fault none, lab-3node, workloads ceph-vm, start both, via command, graph own"}
+    "cluster": "Lab: sync of %s (lab-3node, workloads ceph-vm, start default, via operator)",
+    "node": "Lab: hop of %s (lab-3node, workloads ceph-vm, start both, via command)"}
 
 
 def patch(version, **fields):
