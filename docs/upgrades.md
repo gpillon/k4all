@@ -487,8 +487,12 @@ What a new release cannot do:
   above v2.9.0;
 - **take over a release with an image, as a cluster patch.** It has no image to carry
   the changes. Make it a node patch;
-- **take over one that is not published yet**, when its sync has to be tested. Wait
-  for its build, or write `fixedBy` if that build failed.
+- **take over a release that syncs its manifest, without a sync of its own**, as a
+  minor with `syncManifest: false`: a cluster that hops to it would not get the
+  changes. Wait, or cut a node patch;
+- **take over a cluster patch that is not published yet, as a release with an image.**
+  The sync of the cluster patch has to be tested, from its published files. Wait for
+  its build, or write `fixedBy` if that build failed.
 
 **A minor is never blocked.** A node cannot go past a blocked minor, so nobody could
 reach the release after it. When v2.9.0 failed, or something urgent cannot wait for

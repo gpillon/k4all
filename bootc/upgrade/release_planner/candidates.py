@@ -23,11 +23,12 @@ from release_planner import cluster_patches, versions
 TAKEN_OVER, REPAIRED = "takenOverBy", "fixedBy"
 DOCS = "One candidate at a time"        # the part of docs/upgrades.md
 
-# An entry of releases.yaml. kind: cluster or node. why: why no cluster may take
+# An entry of releases.yaml. kind: cluster or node. syncs: whether a cluster gets
+# its release manifest. why: why no cluster may take
 # it, or None. image: the image release of a cluster patch. next: the release that
 # TAKEN_OVER or REPAIRED names, field: which of the two. wrong: why that cannot be
 # used, or None.
-Entry = collections.namedtuple("Entry", "kind minor why image next field wrong")
+Entry = collections.namedtuple("Entry", "kind minor syncs why image next field wrong")
 
 # Why a release cannot be the next one. what: a sentence without its full stop.
 # edit: what to write in releases.yaml, or None. wait: what to wait for in its
@@ -61,6 +62,7 @@ def entries(doc):
         if versions.release_key(version):
             found[version] = Entry(
                 "node", row.get("kind") == "minor" or tool.parse_version(version)[2] == 0,
+                bool(row.get("syncManifest")),
                 "%s is blocked" % version if row.get("blocked") else None, None,
                 *_next(row, version))
     patches, problems = cluster_patches.read(doc)
@@ -68,7 +70,7 @@ def entries(doc):
     rows = {tool.normalize_version(str(row["version"])): row
             for row in doc.get("clusterPatches") or []
             if isinstance(row, dict) and tool.is_version(str(row.get("version")))}
-    found.update({patch.version: Entry("cluster", False, patch.withdrawn(), patch.image_release,
+    found.update({patch.version: Entry("cluster", False, True, patch.withdrawn(), patch.image_release,
                                        *_next(rows[patch.version], patch.version))
                   for patch in patches if versions.release_key(patch.version)})
     return found, problems
@@ -115,10 +117,14 @@ def _follow(version, listed):
     return version
 
 
-def _carries(new, old):
-    """Whether a release like the Entry ``new`` can have the content of ``old``. A
-    cluster patch has no image, and only a minor brings what a minor brings."""
-    return (new.kind == "node" or old.kind == "cluster") and (new.minor or not old.minor)
+def _cannot_carry(new, old):
+    """Why the content of ``old`` cannot go out in ``new`` as it is, or None. Both
+    are Entries."""
+    if new.kind == "cluster" and old.kind == "node":
+        return "a cluster patch has no image"
+    if old.syncs and not new.syncs:
+        return "it does not sync its manifest"      # as many a minor (ADR-0010)
+    return None
 
 
 def _latest(old):
@@ -127,7 +133,7 @@ def _latest(old):
 
 def _say(old, version, listed, block="set ", only=False):
     """What to write on the entry of ``old``."""
-    if only or old in listed and not _carries(listed[version], listed[old]):
+    if only or old in listed and _cannot_carry(listed[version], listed[old]):
         # its content must not be in it as it is
         return "%s`%s: %s` on %s, if that one failed its tests" % (block, REPAIRED, version, old)
     return "%s`%s: %s` on %s (`%s` in its place, if that one failed its tests)" % (
@@ -171,9 +177,11 @@ def _blocked(old, version, listed, was_latest, older, published):
         return None if end in older else Problem(
             "%s names %s as the release that follows it, not %s" % (old, end, version),
             _say(old, version, listed), None)
-    if entry.field == TAKEN_OVER and not _carries(listed[entry.next], entry):
-        return Problem("%s is a cluster patch, which has no image, so it cannot take over %s"
-                       % (entry.next, old), "make %s a node patch" % entry.next, None)
+    why = entry.field == TAKEN_OVER and _cannot_carry(listed[entry.next], entry)
+    if why:
+        return Problem("%s cannot take over %s: %s" % (entry.next, old, why),
+                       "let a node patch take %s over, or take `blocked` and `%s` off it and wait "
+                       "until it is Latest" % (old, TAKEN_OVER), None)
     if old == sync_of(version, listed) and old not in published:
         return Problem("%s takes over %s, and the sync of that one cannot be tested, because it is "
                        "not published" % (version, old),
@@ -189,8 +197,8 @@ def _not_blocked(old, version, listed, was_latest, state):
     what = "%s %s, and %s does not take it over" % (old, state, version)
     if old not in listed:
         what += ". releases.yaml does not list it"
-    elif not _carries(listed[version], listed[old]):
-        what += ". It cannot: a cluster patch has no image"
+    elif _cannot_carry(listed[version], listed[old]):
+        what += ". It cannot: %s" % _cannot_carry(listed[version], listed[old])
     return Problem(what, _say(old, version, listed, "set `blocked: true` and "),
                    _latest(old))
 

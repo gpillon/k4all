@@ -49,11 +49,11 @@ class Main:
                                       "\nreleases:\n" % (version, image, lines(fields), NOTES))
         return self
 
-    def node(self, version, kind="patch", min_from="v2.8.0", **fields):
+    def node(self, version, kind="patch", min_from="v2.8.0", sync="true", **fields):
         self.text += (
             "\n  - version: %s\n    kind: %s\n    # why this minFrom\n    minFrom: %s\n"
-            '    kubernetes: "1.36.8"\n    crio: "1.36"\n    fedora: 45\n    syncManifest: true\n%s%s'
-            % (version, kind, min_from, lines(fields), NOTES))
+            '    kubernetes: "1.36.8"\n    crio: "1.36"\n    fedora: 45\n    syncManifest: %s\n%s%s'
+            % (version, kind, min_from, sync, lines(fields), NOTES))
         return self
 
     def minor(self, version, **fields):
@@ -237,7 +237,29 @@ def test_and_the_two_lines_do_not_let_it(main, taker, field, green):
     main.node("v2.8.2").tag("v2.8.2").cluster(taker).edit("v2.8.2", field, taker)
     goes_on, said, _ = tagged(main, taker)
     assert goes_on is green
-    assert green or "v2.8.3 is a cluster patch, which has no image, so it cannot take over v2.8.2" in said
+    assert green or "v2.8.3 cannot take over v2.8.2: a cluster patch has no image" in said
+
+
+@pytest.mark.parametrize("waits", [lambda main: main.cluster("v2.8.2"),
+                                   lambda main: main.node("v2.8.2")])
+def test_a_release_that_syncs_nothing_cannot_take_over_one_that_does(main, waits):
+    # as v2.5.0 and v2.6.0: a cluster that hops to it would not get what it took over
+    waits(main).tag("v2.8.2").minor("v2.9.0", sync="false")
+    green, said = main.pull()
+    assert not green and "It cannot: it does not sync its manifest: in this pull request" in said
+    assert "`takenOverBy" not in said and "or merge this after v2.8.2 is Latest" in said
+    main.edit("v2.8.2", "takenOverBy", "v2.9.0")
+    green, said = main.pull()
+    assert not green and "v2.9.0 cannot take over v2.8.2: it does not sync its manifest" in said
+    assert "let a node patch take v2.8.2 over" in said
+    main.text = main.text.replace("takenOverBy", "fixedBy")     # nobody has to get it
+    assert main.pull()[0]
+
+
+def test_what_synced_nothing_can_go_out_in_a_release_that_does_not_either(main):
+    main.node("v2.8.2", sync="false").tag("v2.8.2").node("v2.8.3", sync="false")
+    main.edit("v2.8.2", "takenOverBy", "v2.8.3")
+    assert main.pull()[0]
 
 
 # --- a lower number ----------------------------------------------------------------------
