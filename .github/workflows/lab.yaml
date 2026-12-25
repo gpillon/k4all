@@ -78,6 +78,10 @@ on:
 permissions:
   contents: read
 
+# No job here reads or writes the cache of GitHub Actions: other runs on main use
+# what is in it, and a lab is a machine of somebody else.
+cache-mode: none
+
 jobs:
   release:
     name: Release
