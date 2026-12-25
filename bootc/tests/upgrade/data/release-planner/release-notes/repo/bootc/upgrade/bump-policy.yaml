@@ -1,0 +1,36 @@
+components:
+  cilium:
+    source: oci:quay.io/cilium/charts/cilium
+    releases: github:cilium/cilium
+    moreImages:
+      "1.20": with Hubble on, also `quay.io/cilium/hubble-relay:v{version}`
+      "1.19": with Hubble on, also `quay.io/cilium/hubble-old:v{version}`
+    pins: [cilium.version]
+  metallb:
+    source: github:metallb/metallb
+    moreImages: {"0.16": "this one does not change, so nobody reads it"}
+    pins: [metallb.version]
+  multus-cni:
+    source: github:k8snetworkplumbingwg/multus-cni
+    pins: [multus-cni.version, ghcr.io/k8snetworkplumbingwg/multus-cni]
+  ceph-csi-drivers:
+    source: helm:https://ceph.github.io/ceph-csi-operator#ceph-csi-drivers
+    releases: github:ceph/ceph-csi-operator
+    pins: [ceph-csi-drivers.version]
+  cephcsi:
+    source: oci:quay.io/cephcsi/cephcsi
+    notes: https://example.org/cephcsi/{version}
+    variants: ["-rocky9"]
+    pins: [quay.io/cephcsi/cephcsi]
+  argocd:
+    source: helm:https://argoproj.github.io/argo-helm#argo-cd
+    releases: github:argoproj/argo-helm
+    tagPrefix: argo-cd-
+    line: chart
+    pins: [argocd.version]
+  cdi:
+    source: github:kubevirt/containerized-data-importer
+    pins: [cdi.version]
+  kubernetes:
+    source: github:kubernetes/kubernetes
+    pins: [ARG KUBERNETES_VERSION]

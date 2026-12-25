@@ -1,0 +1,944 @@
+newImages:
+- docker.io/library/traefik:v3.7.20
+- docker.io/rook/ceph:v1.21.3
+- ghcr.io/gpillon/k4all-headlamp-plugin:0.3.0
+- ghcr.io/gpillon/k4all-metadata:v0.7.0
+- ghcr.io/gpillon/k4all-operator:v0.7.0
+- ghcr.io/kalik1/cairn-headlamp-plugin:0.1.2
+- ghcr.io/kalik1/hangar-guest-bridge:0.2.0
+- ghcr.io/kalik1/hangar-headlamp-plugin:0.2.0
+- quay.io/argoproj/argocd:v3.6.3
+- quay.io/cephcsi/cephcsi:v3.18.2
+- quay.io/cephcsi/cephcsi:v3.18.2-rocky9
+- quay.io/cilium/cilium-envoy:v1.39.6-1794557904-dee711ff0e84b106edd0abcdd71961af1b870359@sha256:bdef13043ebaa7b9dcd8e3a86be41080bb5369e017cd759a12daf89e2b8fafe7
+- quay.io/cilium/cilium:v1.20.5@sha256:aa72499f075ad729947ea91b026218aceba24f1a8e4534bf36b8368c7c561526
+- quay.io/cilium/operator-generic:v1.20.5@sha256:c6e7de6665aa9701db86c4fe46828a75a0d167afe084a9ffb5bce34b2c4fa8c4
+- registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.17.0
+- registry.k8s.io/sig-storage/csi-provisioner:v6.3.0
+- registry.k8s.io/sig-storage/csi-resizer:v2.2.1
+- registry.k8s.io/sig-storage/csi-snapshotter:v8.6.0
+- registry.k8s.io/sig-storage/livenessprobe:v2.19.0
+- registry.k8s.io/sig-storage/nfsplugin:v4.13.6
+- registry.k8s.io/sig-storage/snapshot-controller:v8.7.1
+renders:
+  argocd-10.19.1:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: argocd-applicationset-controller
+      namespace: argocd
+    spec:
+      replicas: 1
+      revisionHistoryLimit: 3
+      template:
+        metadata: {}
+        spec:
+          terminationGracePeriodSeconds: 30
+          serviceAccountName: argocd-applicationset-controller
+          automountServiceAccountToken: true
+          containers:
+          - name: applicationset-controller
+            image: quay.io/argoproj/argocd:v3.6.3
+            args:
+            - /usr/local/bin/argocd-applicationset-controller
+            - --metrics-addr=:8080
+            - --probe-addr=:8081
+            - --webhook-addr=:7000
+            env: []
+          affinity:
+            podAntiAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - weight: 100
+                podAffinityTerm:
+                  labelSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: argocd-applicationset-controller
+                  topologyKey: kubernetes.io/hostname
+          nodeSelector:
+            kubernetes.io/os: linux
+          dnsPolicy: ClusterFirst
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: argocd-notifications-controller
+      namespace: argocd
+    spec:
+      replicas: 1
+      revisionHistoryLimit: 3
+      template:
+        metadata: {}
+        spec:
+          terminationGracePeriodSeconds: 30
+          serviceAccountName: argocd-notifications-controller
+          automountServiceAccountToken: true
+          containers:
+          - name: notifications-controller
+            image: quay.io/argoproj/argocd:v3.6.3
+            args:
+            - /usr/local/bin/argocd-notifications
+            - --metrics-port=9001
+            - --namespace=argocd
+            - --argocd-repo-server=argocd-repo-server:8081
+            - --secret-name=argocd-notifications-secret
+            env: []
+            workingDir: /app
+          affinity:
+            podAntiAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - weight: 100
+                podAffinityTerm:
+                  labelSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: argocd-notifications-controller
+                  topologyKey: kubernetes.io/hostname
+          nodeSelector:
+            kubernetes.io/os: linux
+          dnsPolicy: ClusterFirst
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: argocd-repo-server
+      namespace: argocd
+    spec:
+      replicas: 1
+      revisionHistoryLimit: 3
+      template:
+        metadata: {}
+        spec:
+          terminationGracePeriodSeconds: 30
+          serviceAccountName: argocd-repo-server
+          automountServiceAccountToken: true
+          containers:
+          - name: repo-server
+            image: quay.io/argoproj/argocd:v3.6.3
+            args:
+            - /usr/local/bin/argocd-repo-server
+            - --port=8081
+            - --metrics-port=8084
+            env:
+            - name: ARGOCD_REPO_SERVER_NAME
+              value: argocd-repo-server
+            - name: HELM_CACHE_HOME
+              value: /helm-working-dir
+            - name: HELM_CONFIG_HOME
+              value: /helm-working-dir
+            - name: HELM_DATA_HOME
+              value: /helm-working-dir
+          initContainers:
+          - command:
+            - sh
+            - -c
+            args:
+            - /bin/cp --update=none /usr/local/bin/argocd /var/run/argocd/argocd && /bin/ln -sf /var/run/argocd/argocd
+              /var/run/argocd/argocd-cmp-server
+            image: quay.io/argoproj/argocd:v3.6.3
+            name: copyutil
+          affinity:
+            podAntiAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - weight: 100
+                podAffinityTerm:
+                  labelSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: argocd-repo-server
+                  topologyKey: kubernetes.io/hostname
+          nodeSelector:
+            kubernetes.io/os: linux
+          dnsPolicy: ClusterFirst
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: argocd-server
+      namespace: argocd
+    spec:
+      replicas: 1
+      revisionHistoryLimit: 3
+      template:
+        metadata: {}
+        spec:
+          terminationGracePeriodSeconds: 30
+          serviceAccountName: argocd-server
+          automountServiceAccountToken: true
+          containers:
+          - name: server
+            image: quay.io/argoproj/argocd:v3.6.3
+            args:
+            - /usr/local/bin/argocd-server
+            - --port=8080
+            - --metrics-port=8083
+            env:
+            - name: ARGOCD_SERVER_NAME
+              value: argocd-server
+          affinity:
+            podAntiAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - weight: 100
+                podAffinityTerm:
+                  labelSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: argocd-server
+                  topologyKey: kubernetes.io/hostname
+          nodeSelector:
+            kubernetes.io/os: linux
+          dnsPolicy: ClusterFirst
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: argocd-dex-server
+      namespace: argocd
+    spec:
+      replicas: 1
+      revisionHistoryLimit: 3
+      template:
+        metadata: {}
+        spec:
+          terminationGracePeriodSeconds: 30
+          serviceAccountName: argocd-dex-server
+          automountServiceAccountToken: true
+          containers:
+          - name: dex-server
+            image: ghcr.io/dexidp/dex:v2.46.1
+            command:
+            - /shared/argocd-dex
+            args:
+            - rundex
+            env: []
+          initContainers:
+          - name: copyutil
+            image: quay.io/argoproj/argocd:v3.6.3
+            command:
+            - /bin/cp
+            - -f
+            - /usr/local/bin/argocd
+            - /shared/argocd-dex
+          affinity:
+            podAntiAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - weight: 100
+                podAffinityTerm:
+                  labelSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: argocd-dex-server
+                  topologyKey: kubernetes.io/hostname
+          nodeSelector:
+            kubernetes.io/os: linux
+          dnsPolicy: ClusterFirst
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: argocd-redis
+      namespace: argocd
+    spec:
+      replicas: 1
+      revisionHistoryLimit: 3
+      template:
+        metadata: {}
+        spec:
+          terminationGracePeriodSeconds: 30
+          serviceAccountName: default
+          automountServiceAccountToken: true
+          containers:
+          - name: redis
+            image: ecr-public.aws.com/docker/library/redis:8.6.4-alpine
+            args:
+            - --save
+            - ''
+            - --appendonly
+            - 'no'
+            - --requirepass $(REDIS_PASSWORD)
+            env: []
+          nodeSelector:
+            kubernetes.io/os: linux
+          affinity:
+            podAntiAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - weight: 100
+                podAffinityTerm:
+                  labelSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: argocd-redis
+                  topologyKey: kubernetes.io/hostname
+          dnsPolicy: ClusterFirst
+  - apiVersion: apps/v1
+    kind: StatefulSet
+    metadata:
+      name: argocd-application-controller
+      namespace: argocd
+    spec:
+      replicas: 1
+      revisionHistoryLimit: 5
+      serviceName: argocd-application-controller
+      template:
+        metadata: {}
+        spec:
+          terminationGracePeriodSeconds: 30
+          serviceAccountName: argocd-application-controller
+          automountServiceAccountToken: true
+          containers:
+          - args:
+            - /usr/local/bin/argocd-application-controller
+            - --metrics-port=8082
+            image: quay.io/argoproj/argocd:v3.6.3
+            name: application-controller
+            env:
+            - name: ARGOCD_CONTROLLER_REPLICAS
+              value: '1'
+            - name: ARGOCD_APPLICATION_CONTROLLER_NAME
+              value: argocd-application-controller
+            - name: KUBECACHEDIR
+              value: /tmp/kubecache
+            workingDir: /home/argocd
+          affinity:
+            podAntiAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - weight: 100
+                podAffinityTerm:
+                  labelSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: argocd-application-controller
+                  topologyKey: kubernetes.io/hostname
+          nodeSelector:
+            kubernetes.io/os: linux
+          dnsPolicy: ClusterFirst
+  - apiVersion: batch/v1
+    kind: Job
+    metadata:
+      name: argocd-redis-secret-init
+      namespace: argocd
+    spec:
+      ttlSecondsAfterFinished: 60
+      template:
+        metadata: {}
+        spec:
+          containers:
+          - command:
+            - argocd
+            - admin
+            - redis-initial-password
+            image: quay.io/argoproj/argocd:v3.6.3
+            name: secret-init
+          restartPolicy: OnFailure
+          affinity:
+            podAntiAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - weight: 100
+                podAffinityTerm:
+                  labelSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: argocd-redis-secret-init
+                  topologyKey: kubernetes.io/hostname
+          nodeSelector:
+            kubernetes.io/os: linux
+          dnsPolicy: ClusterFirst
+          serviceAccountName: argocd-redis-secret-init
+  cairn-v0.1.2: []
+  cilium-1.20.5:
+  - apiVersion: apps/v1
+    kind: DaemonSet
+    metadata:
+      name: cilium
+      namespace: kube-system
+    spec:
+      template:
+        metadata: {}
+        spec:
+          containers:
+          - name: cilium-agent
+            image: quay.io/cilium/cilium:v1.20.5@sha256:aa72499f075ad729947ea91b026218aceba24f1a8e4534bf36b8368c7c561526
+            command:
+            - cilium-agent
+            args:
+            - --config-dir=/tmp/cilium/config-map
+            env:
+            - name: CILIUM_CLUSTERMESH_CONFIG
+              value: /var/lib/cilium/clustermesh/
+            - name: KUBE_CLIENT_BACKOFF_BASE
+              value: '1'
+            - name: KUBE_CLIENT_BACKOFF_DURATION
+              value: '120'
+          initContainers:
+          - name: config
+            image: quay.io/cilium/cilium:v1.20.5@sha256:aa72499f075ad729947ea91b026218aceba24f1a8e4534bf36b8368c7c561526
+            command:
+            - cilium-dbg
+            - build-config
+            - --k8s-api-server-urls=
+            env: []
+          - name: mount-cgroup
+            image: quay.io/cilium/cilium:v1.20.5@sha256:aa72499f075ad729947ea91b026218aceba24f1a8e4534bf36b8368c7c561526
+            env:
+            - name: CGROUP_ROOT
+              value: /run/cilium/cgroupv2
+            - name: BIN_PATH
+              value: /opt/cni/bin
+            command:
+            - bash
+            - -ec
+            - 'cp /usr/bin/cilium-mount /hostbin/cilium-mount;
+
+              nsenter --cgroup=/hostproc/1/ns/cgroup --mount=/hostproc/1/ns/mnt "${BIN_PATH}/cilium-mount"
+              $CGROUP_ROOT;
+
+              rm /hostbin/cilium-mount
+
+              '
+          - name: apply-sysctl-overwrites
+            image: quay.io/cilium/cilium:v1.20.5@sha256:aa72499f075ad729947ea91b026218aceba24f1a8e4534bf36b8368c7c561526
+            env:
+            - name: BIN_PATH
+              value: /opt/cni/bin
+            command:
+            - bash
+            - -ec
+            - 'cp /usr/bin/cilium-sysctlfix /hostbin/cilium-sysctlfix;
+
+              nsenter --mount=/hostproc/1/ns/mnt "${BIN_PATH}/cilium-sysctlfix";
+
+              rm /hostbin/cilium-sysctlfix
+
+              '
+          - name: mount-bpf-fs
+            image: quay.io/cilium/cilium:v1.20.5@sha256:aa72499f075ad729947ea91b026218aceba24f1a8e4534bf36b8368c7c561526
+            args:
+            - mount | grep "/sys/fs/bpf type bpf" || mount -t bpf bpf /sys/fs/bpf
+            command:
+            - /bin/bash
+            - -c
+            - --
+          - name: clean-cilium-state
+            image: quay.io/cilium/cilium:v1.20.5@sha256:aa72499f075ad729947ea91b026218aceba24f1a8e4534bf36b8368c7c561526
+            command:
+            - /init-container.sh
+            env: []
+          - name: install-cni-binaries
+            image: quay.io/cilium/cilium:v1.20.5@sha256:aa72499f075ad729947ea91b026218aceba24f1a8e4534bf36b8368c7c561526
+            command:
+            - /install-plugin.sh
+          restartPolicy: Always
+          priorityClassName: system-node-critical
+          serviceAccountName: cilium
+          automountServiceAccountToken: true
+          terminationGracePeriodSeconds: 1
+          hostNetwork: true
+          hostUsers: true
+          affinity:
+            podAntiAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchLabels:
+                    k8s-app: cilium
+                topologyKey: kubernetes.io/hostname
+          nodeSelector:
+            kubernetes.io/os: linux
+          tolerations:
+          - operator: Exists
+  - apiVersion: apps/v1
+    kind: DaemonSet
+    metadata:
+      name: cilium-envoy
+      namespace: kube-system
+    spec:
+      template:
+        metadata: {}
+        spec:
+          containers:
+          - name: cilium-envoy
+            image: quay.io/cilium/cilium-envoy:v1.39.6-1794557904-dee711ff0e84b106edd0abcdd71961af1b870359@sha256:bdef13043ebaa7b9dcd8e3a86be41080bb5369e017cd759a12daf89e2b8fafe7
+            command:
+            - /usr/bin/cilium-envoy-starter
+            args:
+            - --
+            - -c /var/run/cilium/envoy/bootstrap-config.json
+            - --base-id 0
+            - --log-level info
+            env: []
+          restartPolicy: Always
+          priorityClassName: system-node-critical
+          serviceAccountName: cilium-envoy
+          automountServiceAccountToken: true
+          terminationGracePeriodSeconds: 1
+          hostNetwork: true
+          hostUsers: true
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                - matchExpressions:
+                  - key: cilium.io/no-schedule
+                    operator: NotIn
+                    values:
+                    - 'true'
+            podAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchLabels:
+                    k8s-app: cilium
+                topologyKey: kubernetes.io/hostname
+            podAntiAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchLabels:
+                    k8s-app: cilium-envoy
+                topologyKey: kubernetes.io/hostname
+          nodeSelector:
+            kubernetes.io/os: linux
+          tolerations:
+          - operator: Exists
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: cilium-operator
+      namespace: kube-system
+    spec:
+      replicas: 2
+      template:
+        metadata: {}
+        spec:
+          containers:
+          - name: cilium-operator
+            image: quay.io/cilium/operator-generic:v1.20.5@sha256:c6e7de6665aa9701db86c4fe46828a75a0d167afe084a9ffb5bce34b2c4fa8c4
+            command:
+            - cilium-operator-generic
+            args:
+            - --config-dir=/tmp/cilium/config-map
+            - --debug=$(CILIUM_DEBUG)
+            env: []
+          hostNetwork: true
+          hostUsers: true
+          restartPolicy: Always
+          priorityClassName: system-cluster-critical
+          serviceAccountName: cilium-operator
+          automountServiceAccountToken: true
+          affinity:
+            podAntiAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchLabels:
+                    io.cilium/app: operator
+                topologyKey: kubernetes.io/hostname
+          nodeSelector:
+            kubernetes.io/os: linux
+          tolerations:
+          - key: node-role.kubernetes.io/control-plane
+            operator: Exists
+          - key: node-role.kubernetes.io/master
+            operator: Exists
+          - key: node-role.kubernetes.io/etcd
+            operator: Exists
+          - key: node.kubernetes.io/not-ready
+            operator: Exists
+          - key: node.cloudprovider.kubernetes.io/uninitialized
+            operator: Exists
+          - key: node.cilium.io/agent-not-ready
+            operator: Exists
+  csi-driver-nfs-4.13.6:
+  - kind: DaemonSet
+    apiVersion: apps/v1
+    metadata:
+      name: csi-nfs-node
+      namespace: csi-nfs
+    spec:
+      revisionHistoryLimit: 10
+      template:
+        metadata: {}
+        spec:
+          hostNetwork: true
+          dnsPolicy: ClusterFirstWithHostNet
+          serviceAccountName: csi-nfs-node-sa
+          priorityClassName: system-cluster-critical
+          nodeSelector:
+            kubernetes.io/os: linux
+          tolerations:
+          - operator: Exists
+          containers:
+          - name: liveness-probe
+            image: registry.k8s.io/sig-storage/livenessprobe:v2.19.0
+            args:
+            - --csi-address=/csi/csi.sock
+            - --probe-timeout=3s
+            - --http-endpoint=localhost:29653
+            - --v=2
+          - name: node-driver-registrar
+            image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.17.0
+            args:
+            - --v=2
+            - --csi-address=/csi/csi.sock
+            - --kubelet-registration-path=$(DRIVER_REG_SOCK_PATH)
+            - --timeout=60s
+            - --http-endpoint=localhost:19809
+            env:
+            - name: DRIVER_REG_SOCK_PATH
+              value: /var/lib/kubelet/plugins/csi-nfsplugin/csi.sock
+          - name: nfs
+            image: registry.k8s.io/sig-storage/nfsplugin:v4.13.6
+            args:
+            - --v=5
+            - --nodeid=$(NODE_ID)
+            - --endpoint=$(CSI_ENDPOINT)
+            - --drivername=nfs.csi.k8s.io
+            - --mount-permissions=0
+            env:
+            - name: CSI_ENDPOINT
+              value: unix:///csi/csi.sock
+  - kind: Deployment
+    apiVersion: apps/v1
+    metadata:
+      name: csi-nfs-controller
+      namespace: csi-nfs
+    spec:
+      replicas: 1
+      revisionHistoryLimit: 10
+      template:
+        metadata: {}
+        spec:
+          hostNetwork: true
+          dnsPolicy: ClusterFirstWithHostNet
+          serviceAccountName: csi-nfs-controller-sa
+          nodeSelector:
+            kubernetes.io/os: linux
+          priorityClassName: system-cluster-critical
+          tolerations:
+          - effect: NoSchedule
+            key: node-role.kubernetes.io/master
+            operator: Exists
+          - effect: NoSchedule
+            key: node-role.kubernetes.io/controlplane
+            operator: Exists
+          - effect: NoSchedule
+            key: node-role.kubernetes.io/control-plane
+            operator: Exists
+          - effect: NoSchedule
+            key: CriticalAddonsOnly
+            operator: Exists
+          containers:
+          - name: csi-provisioner
+            image: registry.k8s.io/sig-storage/csi-provisioner:v6.3.0
+            args:
+            - -v=2
+            - --csi-address=$(ADDRESS)
+            - --leader-election
+            - --leader-election-namespace=csi-nfs
+            - --extra-create-metadata=true
+            - --feature-gates=VolumeAttributesClass=false
+            - --timeout=1200s
+            - --retry-interval-max=30m
+            env:
+            - name: ADDRESS
+              value: /csi/csi.sock
+          - name: csi-resizer
+            image: registry.k8s.io/sig-storage/csi-resizer:v2.2.1
+            args:
+            - -csi-address=$(ADDRESS)
+            - -v=2
+            - -leader-election
+            - --leader-election-namespace=csi-nfs
+            - -handle-volume-inuse-error=false
+            - -feature-gates=VolumeAttributesClass=false
+            env:
+            - name: ADDRESS
+              value: /csi/csi.sock
+          - name: csi-snapshotter
+            image: registry.k8s.io/sig-storage/csi-snapshotter:v8.6.0
+            args:
+            - --v=2
+            - --csi-address=$(ADDRESS)
+            - --leader-election-namespace=csi-nfs
+            - --leader-election
+            - --timeout=1200s
+            - --retry-interval-max=30m
+            env:
+            - name: ADDRESS
+              value: /csi/csi.sock
+          - name: liveness-probe
+            image: registry.k8s.io/sig-storage/livenessprobe:v2.19.0
+            args:
+            - --csi-address=/csi/csi.sock
+            - --probe-timeout=3s
+            - --http-endpoint=localhost:29652
+            - --v=2
+          - name: nfs
+            image: registry.k8s.io/sig-storage/nfsplugin:v4.13.6
+            args:
+            - --v=5
+            - --nodeid=$(NODE_ID)
+            - --endpoint=$(CSI_ENDPOINT)
+            - --drivername=nfs.csi.k8s.io
+            - --mount-permissions=0
+            - --working-mount-dir=/tmp
+            - --default-ondelete-policy=delete
+            - --use-tar-command-in-snapshot=false
+            - --enable-snapshot-compression=true
+            - --max-snapshot-archive-size=0
+            - --max-snapshot-file-size=0
+            - --max-snapshot-files=0
+            env:
+            - name: CSI_ENDPOINT
+              value: unix:///csi/csi.sock
+  hangar-guest-bridge-v0.2.0:
+  - apiVersion: apps/v1
+    kind: DaemonSet
+    metadata:
+      name: hangar-guest-bridge
+      namespace: hangar-system
+    spec:
+      template:
+        metadata: {}
+        spec:
+          containers:
+          - env: []
+            image: ghcr.io/kalik1/hangar-guest-bridge:0.2.0
+            name: bridge
+          nodeSelector:
+            kubernetes.io/os: linux
+          serviceAccountName: hangar-guest-bridge
+          terminationGracePeriodSeconds: 30
+          tolerations:
+          - operator: Exists
+  hangar-node-agent-v0.2.0:
+  - apiVersion: apps/v1
+    kind: DaemonSet
+    metadata:
+      name: hangar-node-agent
+      namespace: hangar-system
+    spec:
+      template:
+        metadata: {}
+        spec:
+          automountServiceAccountToken: false
+          containers:
+          - command:
+            - sh
+            - /scripts/agent.sh
+            - run
+            env: []
+            image: docker.io/library/busybox:1.37.0-musl
+            name: agent
+          - command:
+            - httpd
+            - -f
+            - -p
+            - '8095'
+            - -h
+            - /www
+            image: docker.io/library/busybox:1.37.0-musl
+            name: http
+          hostPID: true
+          serviceAccountName: hangar-node-agent
+          terminationGracePeriodSeconds: 5
+          tolerations:
+          - operator: Exists
+  hangar-v0.2.0: []
+  headlamp-0.46.0:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: headlamp
+      namespace: headlamp
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          serviceAccountName: headlamp
+          automountServiceAccountToken: true
+          hostUsers: true
+          initContainers:
+          - command:
+            - sh
+            - -c
+            - cp -R /plugins/k4all-headlamp-plugin/. /k4all-plugin/
+            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.3.0
+            name: k4all-plugin
+          - command:
+            - sh
+            - -c
+            - cp -R /plugins/hangar-headlamp-plugin/. /hangar-plugin/
+            image: ghcr.io/kalik1/hangar-headlamp-plugin:0.2.0
+            name: hangar-plugin
+          - command:
+            - sh
+            - -c
+            - cp -R /plugins/cairn-headlamp-plugin/. /cairn-plugin/
+            image: ghcr.io/kalik1/cairn-headlamp-plugin:0.1.2
+            name: cairn-plugin
+          containers:
+          - name: headlamp
+            image: ghcr.io/headlamp-k8s/headlamp:v0.46.0
+            env: null
+            args:
+            - -in-cluster
+            - -in-cluster-context-name=main
+            - -plugins-dir=/headlamp/plugins
+            - -session-ttl=86400
+  k4all-operator-v0.7.0:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: k4all-operator-controller-manager
+      namespace: k4all-operator-system
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          affinity:
+            nodeAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - preference:
+                  matchExpressions:
+                  - key: k4all.magesgate.com/draining
+                    operator: NotIn
+                    values:
+                    - 'true'
+                weight: 100
+          containers:
+          - args:
+            - --metrics-bind-address=:8443
+            - --leader-elect
+            - --health-probe-bind-address=:8081
+            command:
+            - /manager
+            env: []
+            image: ghcr.io/gpillon/k4all-operator:v0.7.0
+            name: manager
+          serviceAccountName: k4all-operator-controller-manager
+          terminationGracePeriodSeconds: 10
+          tolerations:
+          - effect: NoSchedule
+            key: node.kubernetes.io/unschedulable
+            operator: Exists
+  rook-ceph-1.21.3:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: ceph-csi-controller-manager
+      namespace: rook-ceph
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          containers:
+          - args:
+            - --leader-elect
+            command:
+            - /manager
+            env:
+            - name: CSI_SERVICE_ACCOUNT_PREFIX
+              value: ''
+            - name: WATCH_NAMESPACE
+              value: ''
+            - name: KUBERNETES_CLUSTER_DOMAIN
+              value: cluster.local
+            image: quay.io/cephcsi/ceph-csi-operator:v1.1.0
+            name: manager
+          nodeSelector: {}
+          priorityClassName: null
+          serviceAccountName: ceph-csi
+          terminationGracePeriodSeconds: 10
+          tolerations: []
+          topologySpreadConstraints: []
+  - kind: Deployment
+    apiVersion: apps/v1
+    metadata:
+      name: rook-ceph-operator
+      namespace: rook-ceph
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          tolerations:
+          - effect: NoExecute
+            key: node.kubernetes.io/unreachable
+            operator: Exists
+            tolerationSeconds: 5
+          containers:
+          - name: rook-ceph-operator
+            image: docker.io/rook/ceph:v1.21.3
+            args:
+            - ceph
+            - operator
+            env:
+            - name: ROOK_CURRENT_NAMESPACE_ONLY
+              value: 'false'
+            - name: ROOK_RECONCILE_CONCURRENT_CLUSTERS
+              value: '1'
+            - name: ROOK_HOSTPATH_REQUIRES_PRIVILEGED
+              value: 'true'
+            - name: ROOK_DISABLE_DEVICE_HOTPLUG
+              value: 'false'
+            - name: ROOK_DISCOVER_DEVICES_INTERVAL
+              value: 60m
+            - name: ROOK_UNREACHABLE_NODE_TOLERATION_SECONDS
+              value: '5'
+          serviceAccountName: rook-ceph-system
+  snapshot-controller-v8.7.1:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: snapshot-controller
+      namespace: kube-system
+    spec:
+      replicas: 1
+      minReadySeconds: 35
+      template:
+        metadata: {}
+        spec:
+          serviceAccountName: snapshot-controller
+          containers:
+          - name: snapshot-controller
+            image: registry.k8s.io/sig-storage/snapshot-controller:v8.7.1
+            args:
+            - --v=2
+            - --leader-election=true
+  traefik-42.4.3:
+  - apiVersion: apps/v1
+    kind: DaemonSet
+    metadata:
+      name: traefik
+      namespace: traefik
+    spec:
+      minReadySeconds: 0
+      template:
+        metadata: {}
+        spec:
+          automountServiceAccountToken: true
+          containers:
+          - args:
+            - --entryPoints.metrics.address=:9100/tcp
+            - --entryPoints.traefik.address=:8080/tcp
+            - --entryPoints.web.address=:8000/tcp
+            - --entryPoints.websecure.address=:8443/tcp
+            - --api.dashboard=true
+            - --ping=true
+            - --metrics.prometheus=true
+            - --metrics.prometheus.entrypoint=metrics
+            - --providers.kubernetescrd
+            - --providers.kubernetescrd.allowEmptyServices=true
+            - --providers.kubernetesingress
+            - --providers.kubernetesingress.allowEmptyServices=true
+            - --providers.kubernetesingress.ingressendpoint.publishedservice=traefik/traefik
+            - --providers.kubernetesingressnginx
+            - --providers.kubernetesingressnginx.controllerClass=k8s.io/ingress-nginx
+            - --providers.kubernetesingressnginx.disableSvcExternalName=false
+            - --providers.kubernetesingressnginx.httpEntryPoint=web
+            - --providers.kubernetesingressnginx.httpsEntryPoint=websecure
+            - --providers.kubernetesingressnginx.ingressClass=nginx
+            - --providers.kubernetesingressnginx.ingressClassByName=false
+            - --providers.kubernetesingressnginx.watchIngressWithoutClass=false
+            - --entryPoints.web.transport.lifeCycle.requestAcceptGraceTimeout=5s
+            - --entryPoints.websecure.http.tls=true
+            - --entryPoints.websecure.transport.lifeCycle.requestAcceptGraceTimeout=5s
+            - --log.level=INFO
+            env:
+            - name: USER
+              value: traefik
+            image: docker.io/traefik:v3.7.20
+            name: traefik
+          hostNetwork: false
+          nodeSelector:
+            kubernetes.io/os: linux
+            node-role.kubernetes.io/control-plane: ''
+          serviceAccountName: traefik
+          terminationGracePeriodSeconds: 60

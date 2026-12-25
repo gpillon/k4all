@@ -15,6 +15,7 @@ PACKAGE_REPOS = "bootc/overlay/etc/yum.repos.d/"
 LINES = ("major.minor", "chart", "none")
 SOURCE = re.compile(r"^(helm:https://[^#\s]+#\S+|oci:[^\s:]+|github:[^/\s]+/[^/\s]+)$")
 FIELDS = {"source", "releases", "tagPrefix", "notes", "line", "group", "lab", "nodeImage", "pins",
+          "moreImages", "imageArgs",
           "appPins", "minorPins", "variants", "final", "byHand"}
 # How the policy names a build argument of the Containerfile.
 ARG = "ARG "
@@ -27,11 +28,14 @@ STREAM = re.compile(r"/(v(\d+\.\d+))(?=/)")
 # A comment starts its line with # or ;.
 SETTING = re.compile(r"^(\w+)[ \t]*=(.*(?:\n(?:[ \t]+.*|[#;].*))*)", re.M)
 REPO_COMMENT = re.compile(r"^[ \t]*[#;].*", re.M)
+# A key of moreImages.
+VERSION_OR_MINOR = re.compile(r"\d+\.\d+(\.\d+)?")
 
 # One entry of the policy, with every default filled in.
 Entry = collections.namedtuple(
     "Entry", "name source releases tag_prefix notes line group lab node_image pins"
-    " app_pins minor_pins variants final track by_hand")
+    " app_pins minor_pins variants final track by_hand more_images"
+    " image_args")
 
 
 class PolicyError(Exception):
@@ -96,6 +100,15 @@ def _entry(name, fields):
     variants = fields.get("variants", [])
     need(_is_texts(variants), "variants is not a list of tag suffixes")
     need(not variants or source.startswith("oci:"), "variants without an oci source")
+    more_images = fields.get("moreImages")
+    need(more_images is None or (isinstance(more_images, dict) and more_images and all(
+        isinstance(key, str) and VERSION_OR_MINOR.fullmatch(key) and isinstance(text, str)
+        for key, text in more_images.items())),
+         'moreImages is not a text for each "X.Y" or "X.Y.Z", in quotes')
+    image_args = fields.get("imageArgs")
+    need(image_args is None or (image_args and _is_texts(image_args) and all(
+        re.fullmatch(r"--[\w-]+", each) for each in image_args)),
+         "imageArgs is not a list of --ARGUMENT")
     final = fields.get("final")
     try:
         final = re.compile(final) if final is not None else None
@@ -105,7 +118,9 @@ def _entry(name, fields):
                  fields.get("group", name), fields.get("lab", False),
                  fields.get("nodeImage", False), tuple(pins), tuple(app_pins), tuple(minor_pins),
                  tuple(variants), final, "node" if args else "cluster",
-                 " ".join(fields.get("byHand", "").split()) or None)
+                 " ".join(fields.get("byHand", "").split()) or None,
+                 {key: " ".join(text.split()) for key, text in (more_images or {}).items()},
+                 tuple(image_args or ()))
 
 
 def load_policy(path):
@@ -192,7 +207,8 @@ def load_components(path):
     return components
 
 
-def _texts(node):
+def texts(node):
+    """Every text in ``node``, and the images that Helm values split."""
     if isinstance(node, str):
         yield node
     elif isinstance(node, (dict, list)):
@@ -201,7 +217,7 @@ def _texts(node):
             # Helm values that split an image
             yield "%s:%s" % (node["repository"], node["tag"])
         for value in (node.values() if isinstance(node, dict) else node):
-            yield from _texts(value)
+            yield from texts(value)
 
 
 def image_uses(node, repository):
@@ -209,7 +225,7 @@ def image_uses(node, repository):
     place."""
     use = re.compile(r"(?<![\w./-])%s:([\w][\w.-]*)(?:@(sha256:[0-9a-f]{64}))?"
                      % re.escape(repository))
-    return [(tag, digest or None) for text in _texts(node) for tag, digest in use.findall(text)]
+    return [(tag, digest or None) for text in texts(node) for tag, digest in use.findall(text)]
 
 
 def read_pin(components, pin):

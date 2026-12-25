@@ -1,0 +1,463 @@
+newImages:
+- docker.io/library/traefik:v3.8.2
+- ghcr.io/gpillon/k4all-headlamp-plugin:0.7.1
+- ghcr.io/gpillon/k4all-metadata:v0.8.0
+- ghcr.io/gpillon/k4all-operator:v0.8.0
+- ghcr.io/kube-vip/kube-vip:v1.3.3
+- quay.io/kubevirt/cdi-apiserver:v1.67.0
+- quay.io/kubevirt/cdi-cloner:v1.67.0
+- quay.io/kubevirt/cdi-controller:v1.67.0
+- quay.io/kubevirt/cdi-importer:v1.67.0
+- quay.io/kubevirt/cdi-operator:v1.67.0
+- quay.io/kubevirt/cdi-uploadproxy:v1.67.0
+- quay.io/kubevirt/cdi-uploadserver:v1.67.0
+- quay.io/kubevirt/kubevirt-velero-plugin:v0.10.0
+- quay.io/kubevirt/virt-operator:v1.10.0
+renders:
+  cdi-v1.67.0:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: cdi-operator
+      namespace: cdi
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          affinity:
+            podAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - podAffinityTerm:
+                  labelSelector:
+                    matchExpressions:
+                    - key: cdi.kubevirt.io
+                      operator: In
+                      values:
+                      - cdi-operator
+                  topologyKey: kubernetes.io/hostname
+                weight: 1
+          containers:
+          - env:
+            - name: DEPLOY_CLUSTER_RESOURCES
+              value: 'true'
+            - name: OPERATOR_VERSION
+              value: v1.67.0
+            - name: CONTROLLER_IMAGE
+              value: quay.io/kubevirt/cdi-controller:v1.67.0
+            - name: IMPORTER_IMAGE
+              value: quay.io/kubevirt/cdi-importer:v1.67.0
+            - name: CLONER_IMAGE
+              value: quay.io/kubevirt/cdi-cloner:v1.67.0
+            - name: OVIRT_POPULATOR_IMAGE
+              value: quay.io/kubevirt/cdi-importer:v1.67.0
+            - name: APISERVER_IMAGE
+              value: quay.io/kubevirt/cdi-apiserver:v1.67.0
+            - name: UPLOAD_SERVER_IMAGE
+              value: quay.io/kubevirt/cdi-uploadserver:v1.67.0
+            - name: UPLOAD_PROXY_IMAGE
+              value: quay.io/kubevirt/cdi-uploadproxy:v1.67.0
+            - name: VERBOSITY
+              value: '1'
+            - name: PULL_POLICY
+              value: IfNotPresent
+            - name: MONITORING_NAMESPACE
+            image: quay.io/kubevirt/cdi-operator:v1.67.0
+            name: cdi-operator
+          nodeSelector:
+            kubernetes.io/os: linux
+          serviceAccountName: cdi-operator
+  cert-manager-v1.21.3:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: cert-manager-cainjector
+      namespace: cert-manager
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          serviceAccountName: cert-manager-cainjector
+          enableServiceLinks: false
+          containers:
+          - name: cert-manager-cainjector
+            image: quay.io/jetstack/cert-manager-cainjector:v1.21.3
+            args:
+            - --v=2
+            - --leader-election-namespace=kube-system
+            env: []
+          nodeSelector:
+            kubernetes.io/os: linux
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: cert-manager
+      namespace: cert-manager
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          serviceAccountName: cert-manager
+          enableServiceLinks: false
+          containers:
+          - name: cert-manager-controller
+            image: quay.io/jetstack/cert-manager-controller:v1.21.3
+            args:
+            - --v=2
+            - --cluster-resource-namespace=$(POD_NAMESPACE)
+            - --leader-election-namespace=kube-system
+            - --acme-http01-solver-image=quay.io/jetstack/cert-manager-acmesolver:v1.21.3
+            - --max-concurrent-challenges=60
+            env: []
+          nodeSelector:
+            kubernetes.io/os: linux
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: cert-manager-webhook
+      namespace: cert-manager
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          serviceAccountName: cert-manager-webhook
+          enableServiceLinks: false
+          containers:
+          - name: cert-manager-webhook
+            image: quay.io/jetstack/cert-manager-webhook:v1.21.3
+            args:
+            - --v=2
+            - --secure-port=10250
+            - --dynamic-serving-ca-secret-namespace=$(POD_NAMESPACE)
+            - --dynamic-serving-ca-secret-name=cert-manager-webhook-ca
+            - --dynamic-serving-dns-names=cert-manager-webhook
+            - --dynamic-serving-dns-names=cert-manager-webhook.$(POD_NAMESPACE)
+            - --dynamic-serving-dns-names=cert-manager-webhook.$(POD_NAMESPACE).svc
+            env: []
+          nodeSelector:
+            kubernetes.io/os: linux
+  - apiVersion: batch/v1
+    kind: Job
+    metadata:
+      name: cert-manager-startupapicheck
+      namespace: cert-manager
+    spec:
+      backoffLimit: 4
+      template:
+        metadata: {}
+        spec:
+          restartPolicy: OnFailure
+          serviceAccountName: cert-manager-startupapicheck
+          enableServiceLinks: false
+          containers:
+          - name: cert-manager-startupapicheck
+            image: quay.io/jetstack/cert-manager-startupapicheck:v1.21.3
+            args:
+            - check
+            - api
+            - --wait=1m
+            - -v
+            env: []
+          nodeSelector:
+            kubernetes.io/os: linux
+  headlamp-0.46.0:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: headlamp
+      namespace: headlamp
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          serviceAccountName: headlamp
+          automountServiceAccountToken: true
+          hostUsers: true
+          initContainers:
+          - command:
+            - sh
+            - -c
+            - cp -R /plugins/k4all-headlamp-plugin/. /k4all-plugin/
+            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.7.1
+            name: k4all-plugin
+          - command:
+            - sh
+            - -c
+            - cp -R /plugins/hangar-headlamp-plugin/. /hangar-plugin/
+            image: ghcr.io/kalik1/hangar-headlamp-plugin:0.3.1
+            name: hangar-plugin
+          - command:
+            - sh
+            - -c
+            - cp -R /plugins/cairn-headlamp-plugin/. /cairn-plugin/
+            image: ghcr.io/kalik1/cairn-headlamp-plugin:0.3.0
+            name: cairn-plugin
+          - command:
+            - sh
+            - -c
+            - cp -R /plugins/cellar-headlamp-plugin/. /cellar-plugin/
+            image: ghcr.io/kalik1/cellar-headlamp-plugin:0.1.1
+            name: cellar-plugin
+          - command:
+            - sh
+            - -c
+            - cp -R /plugins/cloister-headlamp-plugin/. /cloister-plugin/
+            image: ghcr.io/kalik1/cloister-headlamp-plugin:0.1.5
+            name: cloister-plugin
+          - command:
+            - sh
+            - -c
+            - cp -R /plugins/galleria-headlamp-plugin/. /galleria-plugin/
+            image: ghcr.io/kalik1/galleria-headlamp-plugin:0.1.1
+            name: galleria-plugin
+          containers:
+          - name: headlamp
+            image: ghcr.io/headlamp-k8s/headlamp:v0.46.0
+            env: null
+            args:
+            - -in-cluster
+            - -in-cluster-context-name=main
+            - -watch-plugins-changes
+            - -plugins-dir=/headlamp/plugins
+            - -session-ttl=86400
+            - -kubeconfig=/headlamp/cloister/config
+  k4all-operator-v0.8.0:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: k4all-operator-controller-manager
+      namespace: k4all-operator-system
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          affinity:
+            nodeAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - preference:
+                  matchExpressions:
+                  - key: k4all.magesgate.com/draining
+                    operator: NotIn
+                    values:
+                    - 'true'
+                weight: 100
+          containers:
+          - args:
+            - --metrics-bind-address=:8443
+            - --leader-elect
+            - --health-probe-bind-address=:8081
+            command:
+            - /manager
+            env: []
+            image: ghcr.io/gpillon/k4all-operator:v0.8.0
+            name: manager
+          serviceAccountName: k4all-operator-controller-manager
+          terminationGracePeriodSeconds: 10
+          tolerations:
+          - effect: NoSchedule
+            key: node.kubernetes.io/unschedulable
+            operator: Exists
+  kubevirt-v1.10.0:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: virt-operator
+      namespace: kubevirt
+    spec:
+      replicas: 2
+      template:
+        metadata:
+          name: virt-operator
+        spec:
+          affinity:
+            nodeAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - preference:
+                  matchExpressions:
+                  - key: node-role.kubernetes.io/worker
+                    operator: DoesNotExist
+                weight: 100
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                - matchExpressions:
+                  - key: node-role.kubernetes.io/control-plane
+                    operator: Exists
+                - matchExpressions:
+                  - key: node-role.kubernetes.io/master
+                    operator: Exists
+            podAntiAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - podAffinityTerm:
+                  labelSelector:
+                    matchExpressions:
+                    - key: kubevirt.io
+                      operator: In
+                      values:
+                      - virt-operator
+                  topologyKey: kubernetes.io/hostname
+                weight: 1
+          containers:
+          - args:
+            - --port
+            - '8443'
+            - -v
+            - '2'
+            command:
+            - virt-operator
+            env:
+            - name: VIRT_OPERATOR_IMAGE
+              value: quay.io/kubevirt/virt-operator:v1.10.0
+            - name: KUBEVIRT_VERSION
+              value: v1.10.0
+            image: quay.io/kubevirt/virt-operator:v1.10.0
+            name: virt-operator
+          nodeSelector:
+            kubernetes.io/os: linux
+          priorityClassName: kubevirt-cluster-critical
+          serviceAccountName: kubevirt-operator
+          tolerations:
+          - key: CriticalAddonsOnly
+            operator: Exists
+          - effect: NoSchedule
+            key: node-role.kubernetes.io/control-plane
+            operator: Exists
+          - effect: NoSchedule
+            key: node-role.kubernetes.io/master
+            operator: Exists
+  metrics-server-v0.9.1:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: metrics-server
+      namespace: kube-system
+    spec:
+      template:
+        metadata: {}
+        spec:
+          containers:
+          - args:
+            - --cert-dir=/tmp
+            - --secure-port=10250
+            - --kubelet-preferred-address-types=InternalIP,ExternalIP,Hostname
+            - --kubelet-use-node-status-port
+            - --metric-resolution=15s
+            image: registry.k8s.io/metrics-server/metrics-server:v0.9.1
+            name: metrics-server
+          nodeSelector:
+            kubernetes.io/os: linux
+          priorityClassName: system-cluster-critical
+          serviceAccountName: metrics-server
+  traefik-43.3.1:
+  - apiVersion: apps/v1
+    kind: DaemonSet
+    metadata:
+      name: traefik
+      namespace: traefik
+    spec:
+      minReadySeconds: 0
+      template:
+        metadata: {}
+        spec:
+          automountServiceAccountToken: true
+          containers:
+          - args:
+            - --entryPoints.metrics.address=:9100/tcp
+            - --entryPoints.traefik.address=:8080/tcp
+            - --entryPoints.web.address=:8000/tcp
+            - --entryPoints.websecure.address=:8443/tcp
+            - --api.dashboard=true
+            - --ping=true
+            - --metrics.prometheus=true
+            - --metrics.prometheus.entrypoint=metrics
+            - --providers.kubernetescrd
+            - --providers.kubernetescrd.allowEmptyServices=true
+            - --providers.kubernetesingress
+            - --providers.kubernetesingress.allowEmptyServices=true
+            - --providers.kubernetesingress.ingressendpoint.publishedservice=traefik/traefik
+            - --providers.kubernetesingressnginx
+            - --providers.kubernetesingressnginx.controllerClass=k8s.io/ingress-nginx
+            - --providers.kubernetesingressnginx.disableSvcExternalName=false
+            - --providers.kubernetesingressnginx.httpEntryPoint=web
+            - --providers.kubernetesingressnginx.httpsEntryPoint=websecure
+            - --providers.kubernetesingressnginx.ingressClass=nginx
+            - --providers.kubernetesingressnginx.ingressClassByName=false
+            - --providers.kubernetesingressnginx.watchIngressWithoutClass=false
+            - --entryPoints.web.transport.respondingTimeouts.readTimeout=12h
+            - --entryPoints.web.transport.lifeCycle.requestAcceptGraceTimeout=5s
+            - --entryPoints.websecure.http.tls=true
+            - --entryPoints.websecure.transport.lifeCycle.requestAcceptGraceTimeout=5s
+            - --log.level=INFO
+            env:
+            - name: USER
+              value: traefik
+            image: docker.io/traefik:v3.8.2
+            name: traefik
+          hostNetwork: false
+          nodeSelector:
+            kubernetes.io/os: linux
+            node-role.kubernetes.io/control-plane: ''
+          serviceAccountName: traefik
+          terminationGracePeriodSeconds: 60
+  velero-12.2.6:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: velero
+      namespace: velero
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          restartPolicy: Always
+          serviceAccountName: velero-server
+          automountServiceAccountToken: true
+          terminationGracePeriodSeconds: 3600
+          containers:
+          - name: velero
+            image: docker.io/velero/velero:v1.19.0
+            command:
+            - /velero
+            args:
+            - server
+            - --uploader-type=kopia
+            - --features=EnableCSI
+            env:
+            - name: VELERO_SCRATCH_DIR
+              value: /scratch
+            - name: LD_LIBRARY_PATH
+              value: /plugins
+          dnsPolicy: ClusterFirst
+          initContainers:
+          - image: docker.io/velero/velero-plugin-for-aws:v1.15.0
+            name: velero-plugin-for-aws
+          - image: quay.io/kubevirt/kubevirt-velero-plugin:v0.10.0
+            name: kubevirt-velero-plugin
+  - apiVersion: batch/v1
+    kind: Job
+    metadata:
+      name: velero-upgrade-crds
+      namespace: velero
+    spec:
+      backoffLimit: 3
+      template:
+        metadata:
+          name: velero-upgrade-crds
+        spec:
+          serviceAccountName: velero-server-upgrade-crds
+          automountServiceAccountToken: true
+          containers:
+          - name: velero
+            image: docker.io/velero/velero:v1.19.0
+            command:
+            - /velero
+            args:
+            - install
+            - --crds-only
+            - --apply
+          restartPolicy: OnFailure

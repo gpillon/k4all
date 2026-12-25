@@ -1,0 +1,37 @@
+apiVersion: k4all.magesgate.com/v1alpha1
+kind: ReleaseManifest
+spec:
+  components:
+    cilium:
+      type: helm-oci
+      version: "1.20.5"
+      upgradePath:
+        - version: "1.19.11"
+      repo: quay.io/cilium/charts/cilium
+    metallb:
+      type: manifest
+      version: "v0.16.2"
+      source: "https://example.org/metallb/{{ version }}.yaml"
+    multus-cni:
+      type: manifest
+      version: "v4.3.1"
+      source: "https://example.org/multus/{{ version }}.yml"
+      patches:
+        - target: {kind: DaemonSet, name: kube-multus-ds}
+          type: strategic
+          patch: '{"spec":{"template":{"spec":{"containers":[{"name":"kube-multus","image":"ghcr.io/k8snetworkplumbingwg/multus-cni:v4.3.1"}]}}}}'
+    ceph-csi-drivers:
+      type: helm
+      version: "1.1.0"
+      repo: "https://ceph.github.io/ceph-csi-operator"
+      chart: ceph-csi-drivers
+      image: "quay.io/cephcsi/cephcsi:v3.18.2"
+    argocd:
+      type: helm
+      version: "10.20.13"
+      repo: "https://argoproj.github.io/argo-helm"
+      chart: argo-cd
+    cdi:
+      type: manifest
+      version: "v1.67.0"
+      source: "https://example.org/cdi/{{ version }}.yaml"
