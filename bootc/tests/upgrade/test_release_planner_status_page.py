@@ -78,6 +78,8 @@ STUCK = ("v2.8.1 is waiting for a lab since 2026-12-25: the last lab run gave no
 BY_COMMAND = "gh workflow run promotion.yaml -f version=v2.8.1 -f dry_run=false"
 # what `promote --kind schedule` of k4all#259 writes for a cluster patch that moves
 # Cilium, when all its tests are green (the keys that status-facts.sh keeps)
+AGAIN = ("v2.8.1 is waiting for a lab since 2026-12-22: it has a green test (%s/actions/runs/501), "
+         "and a newer one did not end yet (%s/actions/runs/502)" % (WEB, WEB))
 MOVES_CILIUM = {
     "action": "nothing", "version": "v2.8.1", "red": [], "lab": {
         "state": "green", "since": "2026-12-25", "run": WEB + "/actions/runs/501",
@@ -204,6 +206,11 @@ def yellow_misses_the_next_thursday(page):
     page.runs["vm-weekly"].insert(0, a_run("2026-12-27"))
     page.runs["lab"].insert(0, a_lab_run("2026-12-30T12:00:00Z"))
     page.thursday_will("nothing")
+
+
+def yellow_a_person_started_a_second_test(page):
+    orange_waits_three_days_for_the_lab(page)
+    page.thursday_will("stay", AGAIN, lab="waiting", run=WEB + "/actions/runs/502", why=AGAIN)
 
 
 def yellow_an_older_release_waits_too(page):
@@ -454,6 +461,7 @@ COLOUR_RULES = [
     ("yellow", "security-unsure", yellow_nobody_can_tell_whether_a_problem_is_ours),
     ("yellow", "merged", yellow_merged_and_in_no_release),
     ("yellow", "candidate-lab-waits", yellow_waits_more_than_a_day_for_the_lab),
+    ("yellow", "candidate-lab-again", yellow_a_person_started_a_second_test),
     ("yellow", "candidate-early", yellow_misses_the_next_thursday),
     ("yellow", "candidate-overtaken", yellow_an_older_release_waits_too),
     ("yellow", "pull-waits", yellow_a_release_holds_the_pull_request),
@@ -1356,7 +1364,8 @@ def test_the_states_of_the_lab_are_the_ones_of_the_promotion():
         set(status.LAB_STATES)
     # what a person has to test, and how that one promotes it afterwards
     source = inspect.getsource(gate)
-    for words in ("no automatic test runs", BY_COMMAND.replace("v2.8.1", "%s")):
+    for words in ("no automatic test runs", BY_COMMAND.replace("v2.8.1", "%s"),
+                  "%s is waiting for a lab since %s: it has a green test ("):
         assert words in source, words
     # what the page calls these is what they are tested with
     for name, tested in gate.NEEDS_PERSON.items():
@@ -2466,6 +2475,32 @@ def test_a_person_can_begin_before_the_lab_has_a_result(page, state):
     # it does not go on by itself to the end, so it is not green
     assert page.kinds() == ["candidate-lab-waits"]
     assert "it needs a test by you too, on a cluster with Cilium: you can begin now" in text_of(page)
+
+
+@pytest.mark.parametrize("state", ["waiting", "running"])
+@pytest.mark.parametrize("day", ["2026-12-22", "2026-12-25"])
+@pytest.mark.parametrize("untested", [[], ["cilium"]])
+def test_a_second_test_after_a_green_one_is_no_missing_result(page, state, day, untested):
+    yellow_a_person_started_a_second_test(page)
+    page.releases[-1]["publishedAt"] = day + "T06:00:00Z"
+    page.promotion["lab"].update(state=state, untested=untested)
+    page.issues = [an_issue("promotion", AGAIN)]    # told once
+    page.make()
+    # it ends by itself: GitHub drops a test that no lab takes
+    assert page.kinds() == ["candidate-lab-again"] and page.state["answer"] == "look"
+    item, text = page.item("candidate-lab-again"), text_of(page)
+    assert "Release v2.8.1 is tested in the lab a second time" in text
+    assert "It passed the first test" in text and "no result" not in text
+    assert ("you can begin now" in text) is bool(untested)
+    assert {"name": "lab", "from": None, "result": "passed"} in item["tests"]
+    assert item["link"] == WEB + "/actions/runs/502"
+
+
+def test_a_second_test_does_not_hide_another_red_check(page):
+    yellow_a_person_started_a_second_test(page)
+    page.promotion["red"].append("the check vm-sync is not green: x")
+    page.make()
+    assert page.kinds() == ["stopped"]
 
 
 @pytest.mark.parametrize("own", [None, "queued", "in_progress"])

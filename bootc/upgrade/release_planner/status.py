@@ -80,6 +80,7 @@ KINDS = {
     "not-known": "yellow",
     "candidate-not-known": "yellow",
     "candidate-lab-waits": "yellow",    # for its test in the lab, LAB_WAITS hours or more
+    "candidate-lab-again": "yellow",    # it passed there, and a person started a second one
     "candidate-early": "yellow",    # not a day old on the next Thursday: one later
     "candidate-overtaken": "yellow",    # a newer one is on its way
     "updates-not-known": "yellow",
@@ -108,7 +109,8 @@ KINDS = {
 NOT_KNOWN = ("not-known", "candidate-not-known", "updates-not-known")
 # The release on its way has one of these.
 CANDIDATE = ("stopped", "candidate-lab", "candidate-no-lab", "candidate-person", "candidate-ready",
-             "candidate-big", "candidate-not-known", "candidate-lab-waits", "candidate-early",
+             "candidate-big", "candidate-not-known", "candidate-lab-waits", "candidate-lab-again",
+             "candidate-early",
              "candidate-runs", "candidate-overtaken")
 HOLD_ENDS_DAYS = 14
 # The updates of the system image wait for a release that a person makes about
@@ -174,6 +176,8 @@ LAB_STATES = {"waiting": "waits", "running": "running", "red": "failed", "green"
 # How a person promotes a release: the end of decision["lab"]["why"].
 COMMAND = re.compile(r"gh workflow run promotion\.yaml -f version=(?P<version>v\d+\.\d+\.\d+) "
                      r"-f dry_run=false$")
+# Its start, when a test passed and another one did not end yet.
+AGAIN = re.compile(r"v\S+ is waiting for a lab since \S+: it has a green test \(")
 PART = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 # A line of the weekly check about a security problem of the system image that
 # it does not call red (watch_checks/advisories.py).
@@ -245,7 +249,8 @@ Decision = collections.namedtuple("Decision", "action version red lab changed")
 # What it says of the test in the lab. result: a value of LAB_STATES, or stuck: it
 # waits, and nobody starts another one. run: the page of that run, or None.
 # untested: the parts that a person has to test, person: only that is missing now.
-Said = collections.namedtuple("Said", "result run untested person command")
+# again: it passed, and run is a second one that did not end yet.
+Said = collections.namedtuple("Said", "result run untested person command again")
 
 
 # --- small rules -----------------------------------------------------------------------
@@ -1080,6 +1085,8 @@ class State:
         stuck, untested = lab == "stuck", said.untested if said else []
         if lab in ("waits", "stuck"):
             lab = "not-run"
+        if item == "candidate-lab-again":
+            lab = "passed"
         if item == "candidate-not-known":
             self._item(item, name, "%s/releases/tag/%s" % (site.OURS, version), version=version,
                        why="tests" if step is None else "promotion")
@@ -1093,6 +1100,8 @@ class State:
             self._item("stopped", name, self.links.safe(run)
                        or site.OURS + "/actions/workflows/build.yaml", tests=tests, why=stopped,
                        **data)
+        elif item == "candidate-lab-again":
+            self._item(item, name, said.run or LAB_RUNS, tests=tests, untested=untested, **data)
         elif item in ("candidate-runs", "candidate-lab-waits", "candidate-no-lab"):
             # stuck: nobody starts another test in the lab
             self._item(item, name, None if item == "candidate-runs"
@@ -1152,6 +1161,8 @@ class State:
             return "lab", "lab", "stopped"
         if self.decision == "refuse":
             return "waiting", "held", "stopped"
+        if self.lab_said and self.lab_said.again:
+            return "lab", None, "candidate-lab-again"   # that one ends by itself
         if lab not in ("passed", "not-needed"):
             if self.lab_starts:
                 return "lab", None, self._waits_for_the_lab(version, lab == "stuck")
@@ -1198,12 +1209,14 @@ class State:
         if not isinstance(found.lab, dict) or found.version != version:
             raise FactError("it does not say it")
         said, needed = LAB_STATES[found.lab["state"]], found.lab.get("needsPerson") is not False
-        command = COMMAND.search(str(found.lab.get("why")))
+        why = str(found.lab.get("why"))
+        command = COMMAND.search(why)
         return Said("stuck" if said == "waits" and needed else said,
                     self.links.safe(found.lab.get("run")),
                     [name for name in found.lab.get("untested") or [] if PART.fullmatch(name)],
                     said in ("passed", "not-needed") and needed,
-                    command.group() if command and command["version"] == version else None)
+                    command.group() if command and command["version"] == version else None,
+                    said in ("waits", "running") and bool(AGAIN.match(why)))
 
     def _promotion(self):
         """The Decision of promotion.json; red is without the reason for

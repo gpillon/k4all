@@ -322,6 +322,13 @@ EN = {
                     "several computers.", "{noResult}", "{runsNow}", "{alsoYou}",
                     "If there is no result after three days, this page asks you."),
             "go": "Open the last runs of the lab"},
+        "candidate-lab-again": {
+            "title": "Release {version} is tested in the lab a second time",
+            "say": ("It passed the first test. Then a person started another one, and users get the "
+                    "release only after that one ended.",
+                    "If no lab takes it, GitHub stops it after a day, and the first test counts.",
+                    "{alsoYou}"),
+            "go": "Open the second test"},
         "candidate-early": {
             "title": "Release {version} comes a week later",
             "say": ("All its tests passed. But it was published less than a day before the next "
