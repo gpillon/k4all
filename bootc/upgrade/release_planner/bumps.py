@@ -52,7 +52,7 @@ def write_date(date):
     return date.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _rows(sources, source, prefix="", final=None):
+def read_rows(sources, source, prefix="", final=None):
     """{key: row} of the final versions in ``source``. ``final``: what the
     tag of a final version looks like, where its number does not tell."""
     doc = sources.get(source)
@@ -76,15 +76,15 @@ class Candidates:
     def __init__(self, entry, sources, today, digests=None):
         self.entry = entry
         self.digests = digests or {}
-        self.images = {pin: _rows(sources, "oci:" + pin) for pin in self.digests}
+        self.images = {pin: read_rows(sources, "oci:" + pin) for pin in self.digests}
         # A version counts once 7 full days passed at the start of today:
         # only the date is known, so never less than 7 days.
         self.newest_date = (datetime.datetime.combine(today, datetime.time())
                             - datetime.timedelta(days=MINIMUM_AGE_DAYS))
-        self.rows = _rows(sources, entry.source, "" if entry.releases else entry.tag_prefix,
+        self.rows = read_rows(sources, entry.source, "" if entry.releases else entry.tag_prefix,
                           entry.final)
         self.tags = {str(row.get("version")) for row in sources[entry.source]["versions"]}
-        self.releases = (_rows(sources, entry.releases, entry.tag_prefix)
+        self.releases = (read_rows(sources, entry.releases, entry.tag_prefix)
                          if entry.releases else None)
 
     def old_enough(self, version):

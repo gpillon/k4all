@@ -166,11 +166,12 @@ def _app_images(pin, repositories):
     return {repository: set(image_uses(values, repository)) for repository in repositories}
 
 
-def plan(old, new, app_images):
+def plan(old, new, app_images, values=False):
     """The changed pins between two component_pins(), and the charts to pull
     and render and the sources to fetch to check them. ``app_images``:
     {component: the image repositories that its values take from the chart}; a
-    change of such an image is a changed pin too.
+    change of such an image is a changed pin too. With ``values`` so is any
+    other change of what is rendered: k4all's values, the inline manifests.
 
       changes  [{component, old, new}]  render ids; old is null for a
                                         component that was not in the manifest
@@ -189,11 +190,12 @@ def plan(old, new, app_images):
 
     for name, pins in new.items():
         before = old.get(name, [])
-        known = [pin[:3] for pin in before]
+        size = None if values else 3
+        known = [pin[:size] for pin in before]
         for i, pin in enumerate(pins):
             # the component's own version against its own, a step against all
             images = [] if i or not hasattr(pin, "values") else app_images.get(name, [])
-            if pin[:3] in (known if i else known[:1]) and (
+            if pin[:size] in (known if i else known[:1]) and (
                     not images or _app_images(pin, images) == _app_images(before[0], images)):
                 continue
             was = None
