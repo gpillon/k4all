@@ -13,16 +13,19 @@ writes one JSON object:
   results  [{check, result, run}] of the checks, only with `promote`
   lab      the lab test of the candidate, for a program that shows it, or null
            when there is no candidate or it is not known: {state, since, run,
-           needsPerson, why}. state is one of
+           needsPerson, untested, why}. state is one of
              waiting     no lab has tested it. That is no fault of the release
              running     a lab tests it now
              red         the test failed
              green       the test passed
              not-needed  a release that changes only this needs no lab
            since is the day of its publication, run the page of the lab run that
-           says so, or null. needsPerson: nothing goes on by itself. why is the
-           lab's own reason, as it is in red or in lines, or null: every other one
-           in red is not about the lab
+           says so, or null. needsPerson: nothing goes on by itself. untested: the
+           components that the candidate moves, that no automatic test runs, and
+           for which a person is needed in the end, also with a green test. Today
+           Cilium. So green with needsPerson says: test these, then promote it by
+           hand. why is the reason for state, or for needsPerson, as it is in red
+           or in lines, or null: every other one in red is not about the lab
   red      why it stays a prerelease
   lines    what else there is to say
 
@@ -38,10 +41,12 @@ refused, and is not passed over in silence.
 What else holds depends on --kind, what started the run:
 
   schedule  no minor: it waits for the maintainer. Nothing before 24 hours after
-            its publication. Neither is red, also when a result is missing. No
+            its publication. Neither is red, also when a result is missing.
+            Nothing that moves a component that no automatic test runs
+            (`untested`, above): not red either, when all else is green. No
             release that was promoted before and taken back, and nothing on
             another day than Thursday (UTC). With --candidate too
-  dispatch  the maintainer asks for --candidate: none of these four rules
+  dispatch  the maintainer asks for --candidate: none of these five rules
             holds, and every other one does
   dry-run   nothing will change: as a dispatch, but the 24 hours count. Without
             --candidate, what the schedule would do on Thursday

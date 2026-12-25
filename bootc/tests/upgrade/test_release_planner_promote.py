@@ -71,6 +71,8 @@ class World:
         self.manifests = {}     # {tag: its k4all-release.yaml}
         self.lab = {}           # {tag: [(a run of lab.yaml, its lab.json or None)]}
         self.jobs = {}          # {id of a run of lab.yaml that did not end: its jobs}
+        self.components = {name: {"version": "1.0.0"} for name in (     # of the next release
+            "calico", "cilium", "cilium-cli", "cert-manager", "multus-cni", "k4all-operator")}
         self.node("v2.7.8", prerelease=False)
         self.node("v2.8.0", prerelease=False, isLatest=True)
 
@@ -81,7 +83,10 @@ class World:
         self.tags.append(tag)
         self.assets[tag] = dict(ASSETS if assets is None else assets)
         self.graphs[tag] = json.dumps(self.graph)       # what main says when it is built
-        self.manifests[tag] = '{"spec": {}}'
+        self.manifests[tag] = yaml.safe_dump({"kind": "ReleaseManifest", "spec": {
+            "osImage": {"name": "k4all-bootc", "imageTag": tag}, "components": self.components}})
+        if "k4all-release.yaml" in self.assets[tag]:
+            self.assets[tag]["k4all-release.yaml"] = digest_of(self.manifests[tag])
         if GRAPH in self.assets[tag]:
             self.assets[tag][GRAPH] = digest_of(self.graphs[tag])
 
@@ -223,8 +228,8 @@ class World:
             assert lab["state"] in ("waiting", "running", "red", "green", "not-needed")
             fine = lab["state"] in ("green", "not-needed")
             assert fine or proc.returncode != PROMOTE
-            assert fine == (lab["why"] is None)
-            assert fine or lab["why"] in decision["red"] + decision["lines"]
+            assert (fine and not lab["needsPerson"]) == (lab["why"] is None)
+            assert lab["why"] is None or lab["why"] in decision["red"] + decision["lines"]
         return proc.returncode, decision, proc.stdout
 
 
@@ -1271,7 +1276,7 @@ class GitHub:
 
 
 def tree(path):
-    return {str(file.relative_to(path)): json.loads(file.read_text())
+    return {str(file.relative_to(path)): yaml.safe_load(file.read_text())
             for file in path.rglob("*") if file.is_file()}
 
 

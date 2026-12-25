@@ -14,11 +14,12 @@ name: Promotion
 # starts. While one of them is missing, this workflow promotes nothing, on Thursday
 # or by hand.
 #
-# By hand, for an urgent release, a minor, or a release that was taken back: the
-# same checks on any day, without the 24 hours that Thursday waits after a
-# publication. A dispatch is a dry run unless dry_run is turned off, and on
-# another branch than main it always is. "Re-run" on another day than Thursday
-# promotes nothing: a run keeps its event, and the schedule has its day.
+# By hand, for an urgent release, a minor, a release that moves Cilium (no
+# automatic test runs it), or a release that was taken back: the same checks on
+# any day, without the 24 hours that Thursday waits after a publication. A
+# dispatch is a dry run unless dry_run is turned off, and on another branch than
+# main it always is. "Re-run" on another day than Thursday promotes nothing: a run
+# keeps its event, and the schedule has its day.
 #
 # Three jobs:
 #   plan     fetches the facts and decides. It can only read.

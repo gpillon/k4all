@@ -886,7 +886,22 @@ counts.
 sync that compared no component, a sync without the check of the operator before it, a hop in
 which no drain moved the guest, or any check of `CHECKS` in `lab_gate.py` that is not there. What
 is only not installed in the lab (Cilium, when the lab's cluster has Calico) does not stop a
-release: the promotion lists it as "NOT TESTED in the lab".
+release: the promotion lists it as "NOT TESTED in the lab". Cilium itself is the exception:
+
+**A release that moves Cilium waits for a person.** No automatic test runs Cilium: the kind
+test and the lab have Calico. So when a release changes `cilium` or `cilium-cli` in the release
+manifest since the Latest release, a green lab test is needed and is not enough. The schedule
+then does not promote it. That is not red. The report says "it moves Cilium, and no automatic
+test runs Cilium", and the field `lab` of the decision has `needsPerson` and names the parts in
+`untested`. Test it on a cluster with Cilium, then promote it by its name:
+
+```bash
+gh workflow run promotion.yaml --repo gpillon/k4all -f version=vX.Y.Z -f dry_run=false
+```
+
+The list is `NEEDS_PERSON` in `lab_gate.py`, next to `NEEDS_LAB`. A lab run that had Cilium ends
+the wait by itself: the gate looks for `cni: cilium` in its result. No run has that yet, because
+`lab.yaml` has no input for it.
 
 **When it starts again.**
 

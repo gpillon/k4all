@@ -100,7 +100,10 @@ release that waits as a candidate the lab test in CI replaces the round by hand
   or Traefik may go without once the maintainer says so. This is the end that the last
   point above speaks of, component by component. The rule is there, and switched off.
 - A round by hand stays for what this test does not see: a fresh install of several nodes
-  when the installer changes, components that the lab's cluster does not have (Cilium,
-  Multus), and a hop that starts from a cluster patch. It is a decision for each release,
+  when the installer changes, components that the lab's cluster does not have (Multus,
+  Argo CD), and a hop that starts from a cluster patch. It is a decision for each release,
   and no gate.
+- Cilium is a gate. No automatic test runs it, so a release that moves `cilium` or
+  `cilium-cli` is not promoted by itself, also when the lab is green: a person tests it on
+  a cluster with Cilium and promotes it by hand. This ends when a lab run has Cilium.
 - arm64 gets no lab test, as before.

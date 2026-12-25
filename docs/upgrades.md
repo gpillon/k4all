@@ -206,8 +206,8 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    ```
 
 7. When the lab run and the whole run of the tag are green, the promotion makes it
-   Latest on Thursday. It leaves a minor to you: step 7 of the next section, with
-   this version. The summary of the run has the commands ready to copy.
+   Latest on Thursday. It leaves a minor to you, and a release that moves Cilium:
+   step 7 of the next section, with this version. The summary of the run has the commands ready to copy.
 
 **When a test of the published files or the lab is red**, and it is no flake, never
 make v2.8.2 Latest. Set `blocked: true` on it, and ship the fix as v2.8.3.
@@ -289,10 +289,11 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
    ```
 
 7. When the lab run and the whole run of the tag are green, `promotion.yaml` makes
-   the release Latest on Thursday, at 07:37 UTC. It leaves a minor to you. This
-   says what it would do, and changes nothing. With `-f dry_run=false` it promotes
-   the release now, with the same checks: for a minor, or for a release that cannot
-   wait.
+   the release Latest on Thursday, at 07:37 UTC. It leaves a minor to you, and a
+   release that moves Cilium: test that one on a cluster with Cilium first. The
+   next command says what it would do, and changes nothing. With `-f dry_run=false`
+   it promotes the release now, with the same checks: for one of these, or for one
+   that cannot wait.
 
    ```bash
    gh workflow run promotion.yaml --repo gpillon/k4all -f version=v2.8.1
@@ -458,8 +459,8 @@ rehearsal (`vX.Y.Z-rc.N`), which is never promoted.
 | A lab tests them on three nodes, and leaves a result | `lab.yaml`, which `lab-candidate.yaml` starts |
 | The candidate becomes Latest on Thursday | `promotion.yaml` |
 
-**Nobody has to do anything for a release that is green.** A minor waits for the
-maintainer. When the promotion is red it opens its `ready-for-human` issue, and the
+**Nobody has to do anything for a release that is green.** Two kinds wait for the
+maintainer: a minor, and a release that moves Cilium. When the promotion is red it opens its `ready-for-human` issue, and the
 first green run after that closes it.
 
 The steps by hand are only for when the workflow cannot do it. They are in step 7 of
@@ -485,6 +486,9 @@ not:
   is not red, also when a check did not end yet;
 - it is not a minor. A minor waits for the maintainer, and the run is not red
   for that;
+- it does not move Cilium, which no automatic test runs. Such a release waits for a
+  person too, and the run is not red when all else is green
+  ([why, and what to do](lab-runner.md#the-lab-test-of-a-candidate));
 - it was not promoted before: it has no asset `promotion.json` or
   `promotion-TIME.json`;
 - it is Thursday in UTC. "Re-run" on another day promotes nothing.

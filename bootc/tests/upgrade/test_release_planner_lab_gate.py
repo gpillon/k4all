@@ -107,10 +107,9 @@ def test_a_run_whose_result_is_not_clear_is_none(waiting, result):
 def test_a_result_about_files_that_are_not_published_any_more_is_none(waiting, name):
     waiting.lab_run("v2.8.1")
     assert waiting.ask()[0] == PROMOTE
-    new = json.dumps(waiting.graph, indent=1)
-    waiting.assets["v2.8.1"][name] = digest_of(new)
-    if name == GRAPH:
-        waiting.graphs["v2.8.1"] = new
+    published = waiting.graphs if name == GRAPH else waiting.manifests
+    published["v2.8.1"] += "\n"
+    waiting.assets["v2.8.1"][name] = digest_of(published["v2.8.1"])
     stays(waiting, "waiting for a lab")
     assert due(waiting)[0]
     # and a red one of the old files says nothing either
@@ -245,7 +244,7 @@ def test_the_state_of_the_lab_needs_no_reading_of_a_sentence(waiting, runs, stat
     _, decision, _ = waiting.ask()
     lab = dict(decision["lab"])
     why = lab.pop("why")
-    assert lab == {"state": state, "since": "2026-12-29", "needsPerson": person,
+    assert lab == {"state": state, "since": "2026-12-29", "needsPerson": person, "untested": [],
                    "run": run and "https://github.com/gpillon/k4all/actions/runs/%d" % run}
     # what else is red is no matter of the lab
     assert [reason for reason in decision["red"] if reason != why] == []
@@ -292,6 +291,130 @@ def test_without_a_candidate_or_its_facts_there_is_no_state(world):
     (world.facts / "v2.8.1" / "lab" / "runs.json").unlink()
     decision = stays(world, "could not check", write=False)
     assert (decision["version"], decision["lab"]) == ("v2.8.1", None)
+
+
+# --- a part that no automatic test runs ------------------------------------------------------
+MOVED = {"version": "1.0.1"}
+CILIUM = ("moves Cilium, and no automatic test runs Cilium: test it on a cluster with Cilium, then "
+          "promote it by hand: gh workflow run promotion.yaml -f version=%s -f dry_run=false")
+
+
+def moving(world, tag="v2.8.1", lab="passed", kind="cluster", checks=None, **components):
+    """``tag``, a candidate that moves these components, after a lab run that left ``lab``."""
+    world.components = {name: fields for name, fields in dict(world.components, **{
+        name.replace("_", "-"): fields for name, fields in components.items()}).items() if fields}
+    getattr(world, kind)(tag, checks=OTHERS[kind] if checks is None else checks)
+    if lab:
+        world.lab_run(tag, lab)
+    return world
+
+
+@pytest.mark.parametrize("kind", ["cluster", "node"])
+@pytest.mark.parametrize("components, untested", [
+    ({"cilium": MOVED}, ["cilium"]), ({"cilium_cli": MOVED}, ["cilium-cli"]),
+    ({"cilium": MOVED, "cilium_cli": MOVED, "calico": MOVED}, ["cilium", "cilium-cli"]),
+    # the same version with other values, and one that goes away
+    ({"cilium": {"version": "1.0.0", "values": {"hubble": True}}}, ["cilium"]),
+    ({"cilium_cli": None}, ["cilium-cli"])])
+def test_a_release_that_moves_cilium_waits_for_a_person(world, kind, components, untested):
+    moving(world, kind=kind, **components)
+    code, decision, report = world.ask()
+    # everything is green, and nothing is wrong: no red run, and no issue
+    assert (code, decision["red"], decision["results"]) == (NOTHING, [], [])
+    assert decision["lab"] == {
+        "state": "green", "since": "2026-12-29", "needsPerson": True, "untested": untested,
+        "run": "https://github.com/gpillon/k4all/actions/runs/501",
+        "why": "v2.8.1 " + CILIUM % "v2.8.1"}
+    assert decision["lab"]["why"] in report
+    # the same on every Thursday, and on the day after a re-run
+    for now in ("2027-01-07T07:37:00Z", "2027-01-08T07:37:00Z"):
+        assert world.ask(now=now)[:2] == (code, decision)
+
+
+def test_a_person_promotes_it_by_its_name(world):
+    moving(world, cilium=MOVED)
+    for kind in ("dry-run", "dispatch"):
+        code, decision, report = world.ask("v2.8.1", kind=kind)
+        assert code == PROMOTE and len(decision["results"]) == 3
+        # the report still says what nobody but that person has tested
+        assert CILIUM % "v2.8.1" in report and "asked for by name" in report
+    # and a dry run without a name says what Thursday does
+    assert world.ask(kind="dry-run")[0] == NOTHING
+
+
+@pytest.mark.parametrize("components", [
+    {}, {"calico": MOVED}, {"multus_cni": MOVED, "cert_manager": MOVED, "k4all_operator": MOVED}])
+def test_what_else_the_lab_does_not_have_waits_for_nobody(world, components):
+    moving(world, lab=None, **components)
+    world.lab_run("v2.8.1", result={"notCompared": ["multus-cni 1.0.0 -> 1.0.1: not installed"]})
+    code, decision, report = world.ask()
+    assert code == PROMOTE and "Cilium" not in report
+    assert (decision["lab"]["needsPerson"], decision["lab"]["untested"]) == (False, [])
+    assert "NOT TESTED in the lab: multus-cni" in report
+
+
+def test_what_the_latest_release_has_was_moved_before(world):
+    # the release that moved Cilium is Latest: a person tested it
+    moving(world, cilium=MOVED)
+    world.latest("v2.8.1")
+    moving(world, "v2.8.2", cert_manager=MOVED)
+    assert world.ask()[0] == PROMOTE
+
+
+@pytest.mark.parametrize("lab, state, person, why", [
+    (None, "waiting", False, "v2.8.1 is waiting for a lab since"),
+    ("error", "waiting", False, "v2.8.1 is waiting for a lab since"),
+    ("failed", "red", True, "the check lab is not green")])
+def test_the_lab_comes_first_and_is_as_red_as_ever(world, lab, state, person, why):
+    # the lab test of the rest still has to be green, and starts by itself
+    moving(world, lab=lab, cilium=MOVED)
+    decision = stays(world, why)
+    assert len(decision["red"]) == 1
+    assert (decision["lab"]["state"], decision["lab"]["needsPerson"]) == (state, person)
+    assert decision["lab"]["why"].startswith(why)
+    # what a person can do in the meantime
+    assert decision["lab"]["untested"] == ["cilium"]
+    assert "v2.8.1 " + CILIUM % "v2.8.1" in decision["lines"]
+    assert due(world)[0] is (lab != "failed")
+    assert world.ask("v2.8.1", kind="dispatch")[0] == STAY
+
+
+@pytest.mark.parametrize("checks", [[], ["kind-e2e"]])
+def test_the_wait_for_a_person_hides_no_other_check(world, checks):
+    moving(world, checks=checks, cilium=MOVED)
+    stays(world, "v2.8.1 has no result of the check vm-sync")
+    world.passed("v2.8.1", "vm-sync", result="failure")
+    stays(world, "the check vm-sync is not green")
+
+
+def test_a_lab_run_that_had_cilium_is_enough(world):
+    # the place for the input `cni` of lab.yaml: its report says it in lab.json
+    moving(world, lab=None, cilium=MOVED, cilium_cli=MOVED)
+    world.lab_run("v2.8.1", result={"cni": "calico"})
+    assert world.ask()[0] == NOTHING
+    world.lab_run("v2.8.1", after=90, result={"cni": "cilium"})
+    code, decision, report = world.ask()
+    assert code == PROMOTE and "Cilium" not in report
+    assert (decision["lab"]["state"], decision["lab"]["untested"]) == ("green", [])
+    # one that was not green had it for nothing
+    world.lab["v2.8.1"].clear()
+    world.lab_run("v2.8.1", "error", result={"cni": "cilium"})
+    assert stays(world, "waiting for a lab")["lab"]["untested"] == ["cilium", "cilium-cli"]
+
+
+@pytest.mark.parametrize("tag", ["v2.8.0", "v2.8.1"])
+def test_nobody_guesses_what_a_release_moves(world, tag):
+    moving(world)
+    assert world.ask()[0] == PROMOTE
+    (world.facts / tag / MANIFEST).unlink()
+    decision = stays(world, "could not check: no %s/%s" % (tag, MANIFEST), write=False)
+    assert decision["lab"] is None
+
+
+def test_the_parts_that_wait_for_a_person_are_components_of_the_release():
+    assert set(lab_gate.NEEDS_PERSON) == {"cilium", "cilium-cli"}
+    with open(os.path.join(REPO, "bootc/overlay/usr/local/share", MANIFEST), encoding="utf-8") as fh:
+        assert set(lab_gate.NEEDS_PERSON) <= set(yaml.safe_load(fh)["spec"]["components"])
 
 
 # --- when a run starts ---------------------------------------------------------------------
@@ -490,7 +613,18 @@ def test_by_component_the_state_says_that_no_lab_is_needed(by_component):
     promote, _ = in_process(by_component)
     assert promote["action"] == "promote"
     assert promote["lab"] == {"state": "not-needed", "since": "2026-12-29", "run": None,
-                              "needsPerson": False, "why": None}
+                              "needsPerson": False, "untested": [], "why": None}
+
+
+def test_by_component_cilium_waits_for_a_person_also_when_it_needs_no_lab(by_component):
+    policy = by_component.repo / "bootc" / "upgrade" / "bump-policy.yaml"
+    policy.write_text(policy.read_text().replace(
+        "lab: true\n    pins: [cilium.version]", "lab: false\n    pins: [cilium.version]"))
+    promote, start = by_component.changes(cilium=NEW)
+    assert not start["start"] and "needs no lab" in start["why"]
+    assert (promote["action"], promote["red"]) == ("nothing", [])
+    lab = promote["lab"]
+    assert (lab["state"], lab["needsPerson"], lab["untested"]) == ("not-needed", True, ["cilium"])
 
 
 def test_by_component_a_red_lab_test_counts_all_the_same(by_component):
@@ -537,13 +671,6 @@ def test_today_every_release_needs_the_lab():
         [line] = [line for line in fh if line.startswith("NEEDS_LAB")]
     with open(os.path.join(REPO, "docs", "lab-runner.md"), encoding="utf-8") as fh:
         assert line in fh.read()
-
-
-def test_today_a_manifest_that_is_missing_stops_nothing(waiting):
-    waiting.lab_run("v2.8.1")
-    waiting.write()
-    (waiting.facts / "v2.8.1" / MANIFEST).unlink()
-    assert waiting.ask(write=False)[0] == PROMOTE
 
 
 # --- lab.yaml: the title --------------------------------------------------------------------------
@@ -707,13 +834,18 @@ def test_the_real_sync_of_v2_8_1_would_have_been_its_lab_test(tmp_path, waiting)
     [(entry, _)] = waiting.lab["v2.8.1"]
     waiting.lab["v2.8.1"] = [(entry, left)]
     stays(waiting, "waiting for a lab")         # the files of another release
-    waiting.graphs["v2.8.1"] = json.dumps(waiting.graph, indent=1)
-    waiting.assets["v2.8.1"].update({GRAPH: digest_of(waiting.graphs["v2.8.1"]),
-                                     MANIFEST: "sha256:" + SHA_MANIFEST})
+    left["assets"] = {name: waiting.assets["v2.8.1"][name] for name in (GRAPH, MANIFEST)}
+    assert waiting.ask()[0] == PROMOTE
+    # and with what v2.8.1 really moves the promotion waits for a person
+    doc = yaml.safe_load(waiting.manifests["v2.8.1"])
+    doc["spec"]["components"]["cilium"]["version"] = "1.20.6"
+    waiting.manifests["v2.8.1"] = yaml.safe_dump(doc)
+    waiting.assets["v2.8.1"][MANIFEST] = left["assets"][MANIFEST] = digest_of(waiting.manifests["v2.8.1"])
     for check in OTHERS["cluster"]:
         waiting.passed("v2.8.1", check)
-    left["assets"][GRAPH] = waiting.assets["v2.8.1"][GRAPH]
-    assert waiting.ask()[0] == PROMOTE
+    code, decision, _ = waiting.ask()
+    assert (code, decision["lab"]["untested"]) == (NOTHING, ["cilium"])
+    assert waiting.ask("v2.8.1", kind="dispatch")[0] == PROMOTE
 
 
 def test_a_real_hop_would_be_a_lab_test_too(tmp_path):

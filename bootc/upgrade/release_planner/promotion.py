@@ -487,6 +487,10 @@ def _decide(facts, name, kind, now, decision):
         lines += waits + missing
         return False
     red += missing
+    if lab.person and not asked:
+        return False        # as a minor. What is missing or red stays red
+    if lab.person:
+        lines.append("It goes on because it was asked for by name")
     if kind == SCHEDULE and now.weekday() != THURSDAY and not red:
         red.append("%s is green, but this run is not on a Thursday (UTC), and the schedule "
                    "promotes on no other day: start the promotion by hand, or wait for Thursday. "

@@ -33,7 +33,7 @@ Facts, written by promote-facts.sh for each candidate TAG:
                       labels, runner_name}]
   TAG/release.json    the assets of the release (promotion.py)
   TAG/k4all-release.yaml, LATEST/k4all-release.yaml
-                      the two release manifests, for BY_COMPONENT only
+                      the two release manifests: what the candidate moves
 """
 
 import collections
@@ -52,6 +52,16 @@ ALWAYS, BY_COMPONENT = "always", "by component"
 # word for `cluster` to BY_COMPONENT: that is all. Which components they are is
 # data, `lab: false` in bump-policy.yaml. The maintainer decides when.
 NEEDS_LAB = {"cluster": ALWAYS, "node": ALWAYS}
+# The components that no automatic test runs, and that are too much to publish
+# untested: kind and the lab have Calico. A release that moves one waits for a
+# person, also after a green lab test, in every class. What else the lab does not
+# have (Multus, Argo CD, ...) is only listed as NOT TESTED.
+# {component: (its name for people, a field of lab.json, the value with which that
+# lab run had the component)}. No run has `cni` today. When lab.yaml gets it as an
+# input, the job `report` compares it with what the lab says that it had
+# (commands/lab.py) and writes it into lab.json, and such a run counts by itself.
+# Keep it out of UNNAMED, or a run with Cilium is no lab test of a candidate.
+NEEDS_PERSON = {"cilium": ("Cilium", "cni", "cilium"), "cilium-cli": ("Cilium", "cni", "cilium")}
 
 # What the lab runs for a candidate of each class: inputs of lab.yaml. A cluster
 # patch starts from its image release (the default of `start`). A release with an
@@ -117,9 +127,10 @@ GREEN = "green"
 NOT_NEEDED = "not-needed"
 
 # red: the reasons that nobody can wait away. missing: the reasons for what has no
-# result yet. green: [{check, result, run}]. lines: what else there is to say.
-# state: the same for a program, or None when it is not known.
-Verdict = collections.namedtuple("Verdict", "red missing green lines state")
+# result yet. green: [{check, result, run}]. person: whether only a person may
+# promote the release when all is green. lines: what else there is to say. state:
+# the same for a program, or None when it is not known.
+Verdict = collections.namedtuple("Verdict", "red missing green person lines state")
 
 
 # --- the run ----------------------------------------------------------------------
@@ -358,35 +369,56 @@ def _why_waiting(found, kind, version):
             % (last, found.tries, by_hand(kind, version)))
 
 
+def _for_a_person(facts, version, latest, found):
+    """The components of NEEDS_PERSON that the candidate moves, and that the lab
+    run that says `passed` did not have. FactError."""
+    moved = changes(_spec(facts, latest), _spec(facts, version))
+    had = found.result if found.word == PASSED else {}
+    return [name for name in moved if name in NEEDS_PERSON
+            and had.get(NEEDS_PERSON[name][1]) != NEEDS_PERSON[name][2]]
+
+
+def _why_a_person(version, untested):
+    names = " and ".join(sorted({NEEDS_PERSON[name][0] for name in untested}))
+    return ("%s moves %s, and no automatic test runs %s: test it on a cluster with %s, then "
+            "promote it by hand: gh workflow run promotion.yaml -f version=%s -f dry_run=false"
+            % (version, names, names, names, version))
+
+
 def verdict(facts, version, latest, kind, since):
     """The Verdict for `promote`. ``since``: the day on which the release was
     published. A red test counts also when the release needs none."""
     def state(word, run=None, person=False, why=None):
         return {"state": word, "since": str(since), "run": run and run["html_url"],
-                "needsPerson": person, "why": why}
+                "needsPerson": person, "untested": untested, "why": why}
 
     try:
         found = look(facts, version, kind)
         needed, why = need(facts, version, latest, kind)
+        untested = _for_a_person(facts, version, latest, found)
     except FactError as exc:
-        return Verdict(["could not check: %s" % exc], [], [], [], None)
+        return Verdict(["could not check: %s" % exc], [], [], False, [], None)
+    alone = _why_a_person(version, untested) if untested else None
+    lines = [alone] if alone else []
     if found.word == FAILED:
         why = ("the check lab is not green: the test failed (%s). A test that failed never starts "
                "again by itself" % found.run["html_url"])
-        return Verdict([why], [], [], [], state(RED, found.run, True, why))
+        return Verdict([why], [], [], False, lines, state(RED, found.run, True, why))
     if found.word == PASSED:
         said = "lab: passed (%s), %s from %s" % (
             found.run["html_url"], TESTS[kind]["scenario"],
             " and from ".join(str(start) for start in found.result.get("starts") or ["?"]))
         green = {"check": LAB, "result": PASSED, "run": found.run["html_url"]}
-        return Verdict([], [], [green], [said] + ["NOT TESTED in the lab: %s" % text for text in
-                                                  found.result.get("notCompared") or []],
-                       state(GREEN, found.run))
+        lines = [said] + ["NOT TESTED in the lab: %s" % text
+                          for text in found.result.get("notCompared") or []] + lines
+        return Verdict([], [], [green], bool(alone), lines,
+                       state(GREEN, found.run, bool(alone), alone))
     if not needed:
-        return Verdict([], [], [], [why], state(NOT_NEEDED))
+        return Verdict([], [], [], bool(alone), [why] + lines,
+                       state(NOT_NEEDED, None, bool(alone), alone))
     why = "%s is waiting for a lab since %s: %s" % (
         version, since, _why_waiting(found, kind, version))
-    return Verdict([], [why], [], [], state(
+    return Verdict([], [why], [], False, lines, state(
         RUNNING if found.at_work else WAITING, found.at_work or found.open or found.run,
         not found.open and found.tries >= TRIES, why))
 
