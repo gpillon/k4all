@@ -371,6 +371,16 @@ EN = {
                      "our version has them: a person has to look."),
                     "A new release does not end this. It ends when somebody writes down why it "
                     "does not matter for k4all, or when the list changes.")},
+        "security-part": {
+            "title": ("1 security problem in {names}", "{count} security problems in {names}"),
+            "say": (("The weekly check of {checked} found it in the security list of Kubernetes. It "
+                     "is rated \"high\".",
+                     "The weekly check of {checked} found them in the security list of Kubernetes. "
+                     "They are rated \"high\"."),
+                    ("That is not the worst rating, so it waits for the release that brings the "
+                     "repaired version.",
+                     "That is not the worst rating, so they wait for the release that brings the "
+                     "repaired versions."))},
         "needs-lab": {
             "title": "{update}",
             "say": ("{what}", "You have {from} now. The update run of {next} prepares the new one.",
@@ -510,6 +520,7 @@ EN = {
               "\"high\": {found}. That is not the worst rating, so they wait for the next system "
               "release."),
     "listOf": {"Kubernetes": "Kubernetes", "the kernel": "the kernel"},
+    "part": ("{name} {version}", "is repaired in {fixed}"),
     "highGo": "Open the run of the weekly check",
     "highSteps": "When one does not matter for k4all: how to write that down",
     "labRun": "Open the run in the lab",

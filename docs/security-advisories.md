@@ -39,9 +39,15 @@ runc is in the image too, but CRI-O uses it only if an admin configures it.
 "Known to be exploited" means that the CVE is in CISA's catalog.
 
 What is not red is listed in the summary: of Fedora's kernel updates the newest of
-each severity, so a "high" one does not disappear behind a newer "medium" one. An
-entry of the Kubernetes feed that names no version is listed with its title,
-because it can be about another project.
+each severity, so a "high" one does not disappear behind a newer "medium" one.
+
+An entry of the Kubernetes feed without versions in a CVE record can be about
+another project (CVE-2025-14269 is about Headlamp), so its own text is compared
+with the release manifest of the Latest release: when that says for certain that
+k4all's version has the fix, or that k4all does not ship the project, the entry is
+only a line of the summary, and when k4all's version is affected, it is an advisory
+about that component. In any doubt the entry is listed with its title, and a person
+has to look.
 
 What cannot be told counts as critical: an advisory with no rating, or one
 that is critical and does not say which versions it affects. A feed, or a CVE
@@ -83,7 +89,9 @@ called stale.
   but it comes after the first attacks.
 - Only the node image's own programs are checked: for Kubernetes the control
   plane, kubelet, kubeadm and kubectl. The components of the release manifest
-  are not. The Kubernetes feed also names other projects (ingress-nginx,
+  are not, but for the entries of the Kubernetes feed without versions in a CVE
+  record: one with a record counts as another project, also when k4all ships it
+  (csi-driver-nfs). The Kubernetes feed also names other projects (ingress-nginx,
   cluster-api providers): the summary lists their critical advisories in one
   line, so that a new name for a part of Kubernetes is noticed.
 - CVE numbers from before 2024 are not looked at. Those still open have no fix

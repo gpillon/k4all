@@ -16,7 +16,7 @@ DAYS = ("asks", "checked", "counts", "end", "ended", "first", "last", "later", "
 TESTED = ("stopped", "candidate-lab", "candidate-no-lab", "candidate-ready", "candidate-big",
           "candidate-person", "pull", "pull-failed", "pull-held", "pull-stuck")
 # Their steps are how to write down that a security problem does not matter.
-SECURITY = ("security-unsure", "system-soon", "system-due", "system")
+SECURITY = ("security-unsure", "security-part", "system-soon", "system-due", "system")
 FEW = 3         # so many green lines are not folded
 NAMED = 5       # so many changes of a release are named
 TITLE = 120     # characters of a title from outside
@@ -136,6 +136,12 @@ class Words:
                              if each["key"] == item["machine"])
             words["nextRun"] = fill(texts["nextRun"], {"next": self.day(following, weekday=True)})
         return words
+
+    def part(self, data):
+        """A component that has a security problem, and what repairs it."""
+        words = {"name": self.component(data["name"])[0], "version": self.version(data["from"]),
+                 "fixed": data["to"] and self.version(data["to"])}
+        return " ".join(fill_all(self.texts["part"], words))
 
     def _untested(self, data, words):
         """The parts that only a person tests, each said once."""
@@ -272,7 +278,7 @@ def _card(item, words, texts):
         go = texts["todayIssue" if "/issues/" in link else "heldRuns"]
     elif item["kind"] == "pull":
         link = None         # its button goes there
-    elif item["kind"] == "security-unsure" or (
+    elif item["kind"] in ("security-unsure", "security-part") or (
             item["kind"] == "system-soon" and item["data"]["high"]):
         go = texts["highGo"]
     elif item["kind"] in ("candidate-lab-waits", "candidate-no-lab") and "/runs/" in link:
@@ -284,9 +290,11 @@ def _card(item, words, texts):
         tests = _tests(item["tests"], texts)
     news, check = item["data"].get("news"), item["data"].get("check")
     said = [tag("p", text) for text in fill_all(kind["say"], facts)]
-    if "entries" in item["data"]:       # a title from outside, as the words of its link
-        said.insert(1, tag("ul", [tag("li", tag("a", _short(entry["title"]), href=entry["link"]))
-                                  for entry in item["data"]["entries"]]))
+    listed_as = [(_short(entry["title"]), entry["link"])    # a title from outside
+                 for entry in item["data"].get("entries", ())] + [
+                     (words.part(part), part["link"]) for part in item["data"].get("parts", ())]
+    if listed_as:
+        said.insert(1, tag("ul", [tag("li", tag("a", text, href=to)) for text, to in listed_as]))
     return tag(
         "article",
         tag("h3", _mark(texts["colours"][item["colour"]][0], item["colour"]), title),

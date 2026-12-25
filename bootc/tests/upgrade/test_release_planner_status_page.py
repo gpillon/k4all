@@ -24,6 +24,7 @@ from planner import UPGRADE, run
 from status_facts import (APPS, CHECKS, MANIFEST, NOW, OLD, PINS, SCENARIOS, WEB, Status,
                           a_lab_run, a_run, an_issue, four_colours, stopped_in_the_lab, write_pins)
 import test_release_planner_advisories as advisories_tests
+import test_release_planner_feed_text as feed_tests
 from test_lab_workflow import WORKFLOWS, triggers
 
 from release_planner import modules_of, site, status, status_texts, watch_checks
@@ -91,6 +92,9 @@ UNSURE = ("Kubernetes 1.36.8 (v2.8.0) may be affected by CVE-2025-14269 (high), 
           "https://github.com/kubernetes/kubernetes/issues/135798")
 HIGH = ("Kubernetes 1.36.8 (v2.8.0) is affected by CVE-2026-7 (high), fixed in 1.36.9: "
         "https://www.cve.org/CVERecord?id=CVE-2026-7")
+# of a component in the release manifest (feed_text.py)
+PART = ("metrics-server 0.9.1 (v2.8.0) is affected by CVE-2026-9 (high), fixed in 0.9.2: "
+        "https://github.com/kubernetes/kubernetes/issues/9")
 
 
 # --- the four colours: one rule each ------------------------------------------------
@@ -181,6 +185,10 @@ def yellow_high_security_problem_in_the_system(page):
 
 def yellow_nobody_can_tell_whether_a_problem_is_ours(page):
     page.advisories["lines"].append(UNSURE)
+
+
+def yellow_high_security_problem_in_a_part_of_the_cluster(page):
+    page.advisories["lines"].append(PART)
 
 
 def yellow_merged_and_in_no_release(page):
@@ -459,6 +467,7 @@ COLOUR_RULES = [
     ("yellow", "system-soon", yellow_high_security_problem_in_the_system),
     ("yellow", "system-soon", yellow_a_system_update_is_merged),
     ("yellow", "security-unsure", yellow_nobody_can_tell_whether_a_problem_is_ours),
+    ("yellow", "security-part", yellow_high_security_problem_in_a_part_of_the_cluster),
     ("yellow", "merged", yellow_merged_and_in_no_release),
     ("yellow", "candidate-lab-waits", yellow_waits_more_than_a_day_for_the_lab),
     ("yellow", "candidate-lab-again", yellow_a_person_started_a_second_test),
@@ -2009,6 +2018,72 @@ def test_the_title_of_a_security_problem_is_a_text_from_outside(page, line, titl
         assert link in Parsed(page.html).links and "example.com" not in page.html
 
 
+def test_a_security_problem_in_a_part_of_the_cluster_has_its_own_card(page):
+    page.advisories["lines"].append(PART)
+    page.make()
+    # no system release brings its fix
+    assert page.kinds() == ["security-part"]
+    item, text = page.item("security-part"), text_of(page)
+    assert item["data"]["parts"] == [{"name": "metrics-server", "from": "0.9.1", "to": "0.9.2",
+                                      "link": "https://github.com/kubernetes/kubernetes/issues/9"}]
+    assert "1 security problem in metrics-server" in text
+    assert "metrics-server 0.9.1 is repaired in 0.9.2" in text
+    assert "system release" not in text.partition("What users have")[0]
+    links = Parsed(page.html).links
+    assert "https://github.com/kubernetes/kubernetes/issues/9" in links
+    assert item["link"] == WEB + "/actions/runs/900" and item["link"] in links
+    assert is_a_heading(item["data"]["steps"]) and item["data"]["steps"] in links
+    # next to the ones of the system, and two of one component are two
+    page.advisories["lines"] += [HIGH, PART.replace("-9 ", "-10 ").replace("0.9.2", "0.9.3")]
+    page.make()
+    assert page.kinds() == ["security-part", "system-soon"]
+    assert page.item("system-soon")["data"]["high"] == {"Kubernetes": 1}
+    assert "2 security problems in metrics-server" in text_of(page)
+
+
+@pytest.mark.parametrize("line", [
+    PART.replace("(high)", "(medium)"), PART + ". Acknowledged by a person: not used",
+    PART.replace("metrics-server", "crun"),         # those are red in the ticket
+    PART.replace("metrics-server", "kubernetes"),   # a policy entry, but of the system
+    PART.replace("is affected", "is not affected"),
+    PART.replace("is affected by CVE-2026-9 (high), fixed in 0.9.2", "is not affected by CVE-2026-9 "
+                 "(high), fixed in 0.9.0 by the text of the Kubernetes CVE feed"),
+    "without versions in a CVE record in the Kubernetes CVE feed, but about projects that are not in "
+    "the image: CVE-2026-3865 (CSI Driver for SMB, high)"])
+def test_what_is_no_security_problem_of_a_part(page, line):
+    page.advisories["lines"].append(line)
+    page.make()
+    assert page.state["answer"] == "nothing"
+
+
+@pytest.mark.parametrize("pin, there", [("v0.9.1", True), ("v0.9.2", False)])
+def test_a_problem_of_a_part_goes_when_a_newer_release_moves_it(page, pin, there):
+    # the weekly check saw v2.8.0, and users have the cluster patch v2.8.1 since then
+    page.the_patch_is_the_newest()
+    page.tag_pins["v2.8.1"]["metrics-server"] = page.pins["metrics-server"] = pin
+    page.advisories["lines"].append(PART)
+    page.make()
+    assert bool([kind for kind in page.kinds() if kind == "security-part"]) is there
+    # what nobody can compare stays
+    page.missing.append("tags/v2.8.0")
+    page.make()
+    assert "security-part" in page.kinds()
+
+
+def test_a_problem_of_a_part_without_a_fix_is_shown_too(page):
+    page.advisories["lines"].append(PART.replace(", fixed in 0.9.2", ""))
+    page.make()
+    assert page.item("security-part")["data"]["parts"][0]["to"] is None
+    assert "metrics-server 0.9.1" in text_of(page) and "repaired in" not in text_of(page)
+
+
+def test_a_part_of_the_newest_cluster_patch(page):
+    page.the_patch_is_the_newest()
+    page.advisories["lines"].append(PART.replace("(v2.8.0)", "(v2.8.1)"))
+    page.make()
+    assert "security-part" in page.kinds()
+
+
 def test_one_that_a_person_wrote_down_is_gone(page):
     page.advisories["lines"].append(UNSURE + ". Acknowledged by a person: about Headlamp up to 0.38.0")
     page.make()
@@ -2063,6 +2138,18 @@ def test_the_title_of_an_entry_without_a_version_is_read(tmp_path):
                if match and match["maybe"]]
     assert (found["id"], found["title"], found["link"]) == (
         "CVE-2026-3865", "A 'title'", advisories_tests.ISSUE)
+
+
+def test_a_component_of_the_manifest_is_read(tmp_path):
+    shutil.copytree(advisories_tests.FIXTURES, tmp_path / "facts")
+    world = feed_tests.Feed(tmp_path / "facts", tmp_path / "repo")
+    world.feed(feed_tests.entry(), feed_tests.entry(feed_tests.SMB))
+    assert not [line for line in world.check()[1] if status.ADVISORY.match(line)]
+    world.headlamp("0.38.0")
+    [found] = filter(None, map(status.ADVISORY.match, world.check()[1]))
+    assert (found["name"], found["version"], found["release"], found["fixed"], found["maybe"]) == (
+        "headlamp", "0.38.0", "v2.7.6", "0.39.0", None)
+    assert found["link"] == advisories_tests.ISSUE
 
 
 def test_the_weekly_check_writes_its_lines_as_the_page_reads_them(tmp_path):
