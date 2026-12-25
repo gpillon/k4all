@@ -916,6 +916,9 @@ jobs:
           fi
 
       - name: Download the assets the VM test synced
+        # Not for a published release: nothing is uploaded to it again, and
+        # after 14 days the artifact is gone.
+        if: steps.published.outputs.published == 'false'
         uses: actions/download-artifact@v4
         with:
           name: cluster-patch
@@ -987,6 +990,23 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: The draft has the files the VM test synced
+        # A published release is never repaired: a file that is missing or
+        # wrong here would cost the version its number.
+        if: steps.published.outputs.published == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          (cd assets && sha256sum k4all-bridge.sh k4all-release.yaml upgrade-graph.json) \
+            | sed 's/^/sha256:/' > "$RUNNER_TEMP/tested"
+          gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets | sort_by(.name)[] | "\(.digest)  \(.name)"' > "$RUNNER_TEMP/draft"
+          if ! diff "$RUNNER_TEMP/tested" "$RUNNER_TEMP/draft"; then
+            echo "::error::the draft of ${VERSION} does not have the three files that the VM test synced, and nothing else (<: tested, >: in the draft). Nothing was published. Delete every draft of ${VERSION}, then re-run the failed jobs."
+            exit 1
+          fi
+
       - name: Publish the release, not as Latest
         # Also a final cluster patch is marked as a prerelease here. Without
         # the mark the kind e2e of every pull request would start from it
@@ -1017,9 +1037,15 @@ jobs:
           HELD=$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" \
             --json isPrerelease --jq .isPrerelease)
           if [ "$HELD" != true ]; then
-            echo "::notice::${VERSION} is no longer marked as a prerelease: somebody took the steps to make it Latest already. This run changed nothing on it."
+            LATEST=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)
+            echo "::notice::${VERSION} is no longer marked as a prerelease, and the Latest release is ${LATEST}. This run changed nothing. If ${LATEST} is older than ${VERSION}, making it Latest did not work: see step 7 of \"Cutting a cluster patch\" in docs/upgrades.md."
             exit 0
           fi
           echo "::notice::${VERSION} is published, but no cluster takes it by itself: it is a prerelease and not Latest. Run the lab on its files first, then make it Latest by hand. The steps are in the summary of this run."
-          python3 bootc/upgrade/release-path.py make-latest "$VERSION" \
-            --repository "$GITHUB_REPOSITORY" | tee -a "$GITHUB_STEP_SUMMARY"
+          {
+            python3 bootc/upgrade/release-path.py make-latest "$VERSION" \
+              --repository "$GITHUB_REPOSITORY"
+            printf '\nThe sha256 of its files:\n\n'
+            gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json assets \
+              --jq '.assets[] | "    \(.digest)  \(.name)"'
+          } | tee -a "$GITHUB_STEP_SUMMARY"

@@ -127,8 +127,9 @@ minor. The decision and the check are in
 
 Publishing an exit patch, with v2.6.9 after v2.7.x as the example. The order
 matters. Nodes read the upgrade graph of the Latest GitHub release, which is
-the highest tag, and a published release keeps its graph. So the exit patch
-reaches nodes only through the next release from main.
+the highest tag (except while a cluster patch waits for its lab run), and a
+published release keeps its graph. So the exit patch reaches nodes only
+through the next release from main.
 
 1. Fix the hop on main first, and merge it.
 2. Branch from the tag of the stream's latest patch (`v2.6.8`) and
@@ -196,37 +197,72 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
    (`--to v2.8.1`, `spec.targetRelease`): clusters read the graph of the
    Latest release, and that graph does not list it. The summary of the run
    prints the commands of the next two steps.
-6. Run the lab on the published files. Before the run, note the sha256 of the
-   three assets:
+6. Run the lab on the published files. Leave its input `graph` empty: the lab
+   then takes the graph of this release, and the manifest that the graph names
+   ([the sync scenario](lab-runner.md#the-sync-scenario)):
 
    ```bash
-   gh release view v2.8.1 --repo gpillon/k4all --json assets \
-     --jq '.assets[] | "\(.digest)  \(.name)"'
+   gh workflow run lab.yaml --repo gpillon/k4all \
+     -f scenario=sync -f size=lab-3node -f version=v2.8.1
    ```
 
-7. When the lab run is green, make the release Latest by hand, in this order:
-   - check that it is still the highest release. This must print `true`:
+7. When the lab run is green, make the release Latest by hand, in this order,
+   in a checkout of main:
+   1. Check that it is still the highest tag. This must print `true`:
 
-     ```bash
-     git ls-remote --tags --refs origin \
-       | python3 bootc/upgrade/release-checks.py latest v2.8.1
-     ```
+      ```bash
+      git ls-remote --tags --refs https://github.com/gpillon/k4all \
+        | python3 bootc/upgrade/release-checks.py latest v2.8.1
+      ```
 
-   - run the command of step 6 again. The three sha256 must be the ones the
-     lab run used;
-   - take the prerelease mark off and make it Latest, in one command:
+   2. Check that the lab used the graph of this release. The lab run keeps it
+      as its artifact `lab-graph`. Both commands must print the same sha256:
 
-     ```bash
-     gh release edit v2.8.1 --repo gpillon/k4all --prerelease=false --latest
-     ```
+      ```bash
+      gh run download LAB_RUN_ID --repo gpillon/k4all --name lab-graph --dir lab-graph \
+        && sha256sum lab-graph/upgrade-graph.json
+      gh release view v2.8.1 --repo gpillon/k4all --json assets \
+        --jq '.assets[] | select(.name == "upgrade-graph.json").digest'
+      ```
 
-Between steps 5 and 7 the tag of v2.8.1 is the highest one, so a release with
-a lower number that is cut in that time, such as a v2.7.9, does not become
-Latest. The build of a release from main with a higher number stops with "no
-manifest for cluster patch v2.8.1": it takes the sha256 of v2.8.1 from the
-graph of the Latest release, which does not have it yet. So do not leave
-v2.8.1 there. If the lab run finds a fault, never make it Latest: give its
-entry `blocked: true` on main, and ship the fix as v2.8.2.
+      The graph has the sha256 of `k4all-release.yaml`, and the lab checks it.
+      The lab does not use `k4all-bridge.sh`. The summary of the release's run
+      has the sha256 of all three.
+   3. Take the prerelease mark off and make it Latest, in one command. Not in
+      the hours before Saturday 02:30, when clusters sync it by themselves by
+      default: people need time to read the notes first.
+
+      ```bash
+      gh release edit v2.8.1 --repo gpillon/k4all --prerelease=false --latest
+      ```
+
+   4. Check that it worked, after a minute. This must print `v2.8.1` and the
+      sha256 of the graph. If not, run the command before it again: a release
+      without the mark that is not Latest reaches no cluster, but the kind e2e
+      of every pull request starts from it.
+
+      ```bash
+      gh api repos/gpillon/k4all/releases/latest --jq .tag_name
+      curl -fsSL https://github.com/gpillon/k4all/releases/latest/download/upgrade-graph.json \
+        | sha256sum
+      ```
+
+**Push no higher tag between steps 5 and 7.** The build of a release from main
+with a higher number stops with "no manifest for cluster patch v2.8.1": it
+takes the sha256 of v2.8.1 from the graph of the Latest release, which does
+not have it yet. The first check of step 7 then prints `false`, because it
+reads tags. When that is the only reason, make v2.8.1 Latest all the same, if
+its lab run was green, and re-run the failed jobs of the other build. When the
+higher tag has a published release, v2.8.1 is never made Latest. A release
+with a lower number that is cut in that time, such as a v2.7.9, does not
+become Latest.
+
+**When the lab run is red**, never make v2.8.1 Latest. Ship the fix as v2.8.2,
+in one pull request on main: v2.8.1 gets `blocked: true` in `releases.yaml`,
+and v2.8.2 is added after it as in step 1, with `notes` that name the operator
+that main pins (`k4all-operator v0.8.1`). A pull request that only blocks
+v2.8.1 is red: the newest release that syncs and is not blocked must name that
+operator.
 
 Only the run that the push of the tag starts publishes the release. A
 dispatch of the workflow with the version of a cluster patch stops in the

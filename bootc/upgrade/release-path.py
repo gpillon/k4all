@@ -565,29 +565,48 @@ MAKE_LATEST = """\
 It is a prerelease and not Latest. Clusters read the upgrade graph of the
 Latest release, and that graph does not list %(version)s.
 
-**The lab run comes first**, on the files of this release. Note their sha256
-before the run, with the command of step 2. When the lab run is green, make the
-release Latest by hand, from a checkout of the repository, in this order:
+**First the lab run.** Leave its input `graph` empty: the lab then takes the
+graph of this release, and the manifest that the graph names.
 
-1. Check that it is still the highest release. This must print `true`. If it
-   prints `false`, a newer release is out: stop here.
+```bash
+gh workflow run lab.yaml --repo %(repository)s -f scenario=sync -f size=lab-3node -f version=%(version)s
+```
 
-   ```bash
-   git ls-remote --tags --refs origin | python3 bootc/upgrade/release-checks.py latest %(version)s
-   ```
+**If the lab run is red, stop: never do step 3.** docs/upgrades.md says what to
+do then. If it is green, do this by hand, in this order, in a checkout of main:
 
-2. Compare the sha256 of the three assets with the ones the lab run used. If
-   one is different, stop here.
+1. Is it still the highest tag? This must print `true`:
 
    ```bash
-   gh release view %(version)s --repo %(repository)s --json assets --jq '.assets[] | "\\(.digest)  \\(.name)"'
+   git ls-remote --tags --refs https://github.com/%(repository)s | python3 bootc/upgrade/release-checks.py latest %(version)s
    ```
 
-3. Make it Latest. From here on clusters read its graph, and those that
-   upgrade by themselves sync it in their next window.
+   `false` means that a higher tag exists. If its release is published, stop:
+   %(version)s is never made Latest. If its build stopped with "no manifest for
+   cluster patch %(version)s", go on, and re-run the failed jobs of that build
+   after step 4.
+
+2. Did the lab use the graph of this release? Both commands must print the same
+   sha256. The graph has the sha256 of the manifest, and the lab checks it.
+
+   ```bash
+   gh run download LAB_RUN_ID --repo %(repository)s --name lab-graph --dir lab-graph && sha256sum lab-graph/upgrade-graph.json
+   gh release view %(version)s --repo %(repository)s --json assets --jq '.assets[] | select(.name == "upgrade-graph.json").digest'
+   ```
+
+3. Make it Latest. Not in the hours before Saturday 02:30: that is when
+   clusters sync it by themselves, by default.
 
    ```bash
    gh release edit %(version)s --repo %(repository)s --prerelease=false --latest
+   ```
+
+4. Did it work? After a minute this must print `%(version)s` and the sha256 of
+   step 2. If not, do step 3 again.
+
+   ```bash
+   gh api repos/%(repository)s/releases/latest --jq .tag_name
+   curl -fsSL https://github.com/%(repository)s/releases/latest/download/upgrade-graph.json | sha256sum
    ```
 """
 
