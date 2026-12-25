@@ -21,8 +21,8 @@
 # Environment: GITHUB_REPOSITORY (default gpillon/k4all), IMAGE_NAME (default
 # ghcr.io/<owner>/k4all-bootc), RELEASES_YAML (default: the releases.yaml
 # next to this script), GRAPH_BEFORE (where the graph before is kept;
-# default: a temporary file), and graph-before.sh's PREVIOUS_GRAPH and
-# VERSION.
+# default: a temporary file, removed at the end), and graph-before.sh's
+# PREVIOUS_GRAPH and VERSION.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT=${1:?usage: release-graph.sh OUT [build-graph.py arguments...]}
@@ -30,8 +30,13 @@ shift
 REPOSITORY="${GITHUB_REPOSITORY:-gpillon/k4all}"
 IMAGE="${IMAGE_NAME:-ghcr.io/${REPOSITORY%%/*}/k4all-bootc}"
 
-# Not next to OUT by default: that directory holds the assets of the release.
-PREVIOUS="${GRAPH_BEFORE:-$(mktemp -d)/graph-before.json}"
+PREVIOUS="${GRAPH_BEFORE:-}"
+if [ -z "$PREVIOUS" ]; then
+    # Not next to OUT: that directory holds the assets of the release.
+    WORK="$(mktemp -d)"
+    trap 'rm -rf "$WORK"' EXIT
+    PREVIOUS="$WORK/graph-before.json"
+fi
 "$HERE/graph-before.sh" "$PREVIOUS"
 
 python3 "$HERE/build-graph.py" "${RELEASES_YAML:-$HERE/releases.yaml}" \
