@@ -2,12 +2,13 @@ components:
   cilium:
     source: oci:quay.io/cilium/charts/cilium
     releases: github:cilium/cilium
-    moreImages: >-
-      with Hubble on, also `quay.io/cilium/hubble-relay:v{version}`
+    moreImages:
+      "1.20": with Hubble on, also `quay.io/cilium/hubble-relay:v{version}`
+      "1.19": with Hubble on, also `quay.io/cilium/hubble-old:v{version}`
     pins: [cilium.version]
   metallb:
     source: github:metallb/metallb
-    moreImages: this one does not change, so nobody reads it
+    moreImages: {"0.16": "this one does not change, so nobody reads it"}
     pins: [metallb.version]
   multus-cni:
     source: github:k8snetworkplumbingwg/multus-cni

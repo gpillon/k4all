@@ -15,7 +15,7 @@ import os
 import re
 
 from release_planner import UPGRADE_DIR, bumps, one_line, policy
-from release_planner.cluster_track import version_cell
+from release_planner.chart_pins_plan import yaml_documents
 
 REPOSITORY = "https://github.com/gpillon/k4all"
 ARCHES = ("amd64", "arm64")
@@ -79,10 +79,36 @@ def object_images(objects):
     return found
 
 
-def _is_patched(component, image):
-    """Whether k4all's patches of a component put another tag in its place."""
-    repository = _checks().split_image(image)[0]
-    return bool(policy.image_uses((component or {}).get("patches"), repository))
+def _put_images(node, patch):
+    """Writes the images of a strategic merge patch into ``node``: such a patch
+    finds a container by its name."""
+    if isinstance(node, dict) and isinstance(patch, dict):
+        for key in patch.keys() & node.keys():
+            if key == "image" and isinstance(patch[key], str):
+                node[key] = patch[key]
+            else:
+                _put_images(node[key], patch[key])
+    elif isinstance(node, list) and isinstance(patch, list):
+        named = {each.get("name"): each for each in node if isinstance(each, dict)}
+        for each in patch:
+            if isinstance(each, dict) and each.get("name") in named:
+                _put_images(named[each["name"]], each)
+
+
+def patched(objects, component):
+    """The objects of a chart or a manifest with the images that k4all's patches
+    of the component give them: a patch may stand for a tag that moves. The
+    image of any other kind of patch only adds to the list. ValueError."""
+    for patch in component.get("patches") or []:
+        target, body = patch.get("target") or {}, patch.get("patch")
+        if patch.get("type") != "strategic":
+            continue
+        for body in yaml_documents(body) if isinstance(body, str) else [body]:
+            for each in objects:
+                if isinstance(each, dict) and each.get("kind") == target.get("kind") and (
+                        each.get("metadata") or {}).get("name") == target.get("name"):
+                    _put_images(each, body)
+    return objects
 
 
 def new_images(old, new, plan, objects_of):
@@ -99,8 +125,7 @@ def new_images(old, new, plan, objects_of):
         side = 1 if render["id"] in ids[1] else 0
         name = render["component"]
         try:
-            images[side] |= {image for image in object_images(objects_of(render))
-                             if not _is_patched(components[side].get(name), image)}
+            images[side] |= object_images(patched(objects_of(render), components[side][name]))
         except ValueError as exc:
             unread[side][name, render["version"]] = str(exc)
     return sorted(images[1] - images[0]), unread
@@ -120,10 +145,33 @@ def _not_for_both(images, platforms):
     return lines
 
 
+def _more_images(move):
+    """The policy's text on the images that a component starts by itself at the
+    version it moves to, or None when nobody looked them up for it."""
+    key = bumps.parse(move.new)
+    for known in (bumps.number(key), "%d.%d" % key[:2]) if key else ():
+        if known in move.entry.more_images:
+            return move.entry.more_images[known].replace("{version}", bumps.number(key))
+    return None
+
+
+def not_looked_up(moves):
+    """[(component, version)]: the policy knows that the component starts images
+    by itself, and not which ones at this version."""
+    return [(move.entry.name, move.new) for move in moves
+            if move.new and move.entry.more_images and _more_images(move) is None]
+
+
 def images_section(images, since, moves, unread, platforms=None):
     """moves: of moved(). unread: of the new side of new_images(). platforms:
     {image: [architecture], or None when it could not be looked up}."""
     parts = ["### New component images"]
+    lines = ["- %s %s: its images could not be read, so they are missing here"
+             % (name, one_line(version)) for name, version in unread]
+    lines += ["- %s %s: %s" % (
+        move.entry.name, one_line(move.new),
+        _more_images(move) or "it starts more images, and nobody looked up which ones")
+        for move in moves if move.new and move.entry.more_images]
     if images:
         parts.append(
             "If your nodes pull images from a mirror, copy these images to it before you update. "
@@ -131,26 +179,26 @@ def images_section(images, since, moves, unread, platforms=None):
             "in the notes of those releases too." % since)
         parts.append("```\n%s\n```" % "\n".join(images))
         if platforms is not None:
-            lines = _not_for_both(images, platforms)
+            missing = _not_for_both(images, platforms)
             parts.append("Each image has an amd64 and an arm64 build%s"
-                         % (", except:\n\n" + "\n".join(lines) if lines else "."))
-    elif not unread:
-        parts.append("This release has no new component image.")
-    lines = ["- %s %s: its images could not be read, so they are missing here"
-             % (name, one_line(version)) for name, version in unread]
-    lines += ["- %s %s: %s" % (move.entry.name, move.new, move.entry.more_images.replace(
-        "{version}", move.new.removeprefix("v")))
-        for move in moves if move.new and move.entry.more_images]
-    if images or lines:
+                         % (", except:\n\n" + "\n".join(missing) if missing else "."))
         parts.append(
             "The list may be incomplete. It has the images that the Helm charts and manifests of "
             "the components name with k4all's settings, not the ones that come with a setting of "
             "your own, or that a component starts by itself%s" % (
-                ". Known cases:\n\n" + "\n".join(lines) if lines else "."))
+                ". Known cases:" if lines else "."))
+    elif lines:
+        parts.append("The Helm charts and manifests of the components name no new image. But look "
+                     "at these components:")
+    else:
+        parts.append("This release has no new component image.")
+    if lines:
+        parts.append("\n".join(lines))
+    if moves:
         parts.append("The update also downloads the Helm charts and manifests of the components "
-                     "that change, from the sites of their projects. The images of Kubernetes "
-                     "itself change only in a release with a new OS image, and are not in this "
-                     "list.")
+                     "that change, from the sites of their projects.")
+    parts.append("The images of Kubernetes itself are not named here: they change only in a "
+                 "release with a new OS image.")
     return "\n\n".join(parts) + "\n"
 
 
@@ -168,12 +216,15 @@ class Move:
 
 
 def _version(components, entry):
-    """The version of an entry, or None when nothing has it."""
+    """The version of an entry, or None when nothing has it. All its pins have
+    the same one (`coupled-pins`); if not, every one is named. The first pin
+    says how it is written."""
+    found = {}
     for pin in entry.pins:
-        places = policy.read_places(components, pin)
-        if places:
-            return ", ".join(sorted({version for _, version, _ in places}))
-    return None
+        for _, version, _ in sorted(policy.read_places(components, pin)):
+            found.setdefault(bumps.parse(version) or version, version)
+    return ", ".join(found[key] for key in sorted(
+        found, key=lambda key: (isinstance(key, str), key))) or None
 
 
 def _minor(version):
@@ -208,9 +259,26 @@ def moved(entries, old, new):
     return moves
 
 
+def _github(entry):
+    return entry.releases or entry.source
+
+
+def unread_sources(moves, sources):
+    """Why each source of upstream.json that the table needs cannot be read."""
+    problems = {}
+    for entry in (move.entry for move in moves if move.entry.source):
+        needed = [_github(entry)] if _github(entry).startswith("github:") else []
+        for source in needed + ([entry.source] if entry.line == "chart" else []):
+            try:
+                bumps.read_rows(sources, source)
+            except bumps.CheckError as exc:
+                problems[source] = str(exc)
+    return list(problems.values())
+
+
 def _rows_of(sources, source, prefix=""):
     """{key: row} of a source, {} when it was not fetched or not readable: the
-    notes then say less, and nothing wrong."""
+    notes then say less, and nothing wrong (unread_sources)."""
     try:
         return bumps.read_rows(sources, source, prefix)
     except bumps.CheckError:
@@ -219,7 +287,7 @@ def _rows_of(sources, source, prefix=""):
 
 def _link(entry, version, sources):
     """The link to upstream's notes of ``version``, or to all its releases."""
-    github = entry.releases or entry.source
+    github = _github(entry)
     row = _rows_of(sources, github, entry.tag_prefix).get(bumps.parse(version))
     if row and str(row.get("url")).startswith("https://"):
         return "[notes](%s)" % row["url"]
@@ -231,6 +299,13 @@ def _link(entry, version, sources):
     return "none"
 
 
+def _code(version, app=None):
+    """A version in the table, with the one of the chart's application. A code
+    span: an upstream text in it notifies no @name."""
+    said = "`%s`" % re.sub(r"[`|\s]+", " ", version).strip()
+    return said + (" (application %s)" % _code(app) if app else "")
+
+
 def _app(version, rows):
     """The version of the application of a chart, when it is not the same."""
     app = rows.get(bumps.parse(version), {}).get("appVersion")
@@ -239,7 +314,7 @@ def _app(version, rows):
 
 def _table_row(move, sources):
     rows = _rows_of(sources, move.entry.source) if move.entry.line == "chart" else {}
-    old, new = [version and version_cell(version, _app(version, rows))
+    old, new = [version and _code(version, _app(version, rows))
                 for version in (move.old, move.new)]
     return "| %s%s | %s | %s | %s |" % (
         move.entry.name, " (intermediate version)" if move.step else "",
@@ -281,9 +356,12 @@ def _result(row):
     """(what was tested, how it ended) of a result, as cells. ValueError."""
     if not isinstance(row, dict):
         raise ValueError("a result is not a mapping: %r" % (row,))
-    if row.get("level") not in LEVELS:
+    if not isinstance(row.get("level"), str) or row["level"] not in LEVELS:
         raise ValueError("a result has the level %r, which is not one of %s"
                          % (row.get("level"), ", ".join(LEVELS)))
+    if "result" not in row:
+        raise ValueError("a result of the level %s has no result: null is \"not tested\""
+                         % row["level"])
     for field in ("name", "result", "link"):
         if not isinstance(row.get(field), (str, type(None))):
             raise ValueError("the %s of a result of the level %s is not a text"
@@ -298,31 +376,25 @@ def _result(row):
             "[%s](%s)" % (said, link) if link else said)
 
 
-def _has_arm64(platforms, assets):
-    """Whether the release has something for arm64, by the architectures of its
-    images and the names of its files. Yes when nobody knows."""
-    if platforms is None and assets is None:
-        return True
-    isos = filter(None, map(_checks().ISO_FILE.match, assets or []))
-    return (any(iso.group(1) == "aarch64" for iso in isos)
-            or any(arches is None or "arm64" in arches for arches in (platforms or {}).values()))
-
-
-def tests_section(results, platforms=None, assets=None):
+def tests_section(results):
     """results: [{level, name, result, link}]; a level without one is there as
-    "not tested". ValueError."""
+    "not tested". arm64 gets no VM test (ADR-0012), and arm64 clusters take every
+    release: the notes of each one say so. ValueError."""
     if not isinstance(results, list):
         raise ValueError("the results are not a list")
     rows = [_result(row) for row in results]
+    names = [name for name, _ in rows]
+    for name in names:
+        if names.count(name) > 1:
+            raise ValueError("there are two results of the same test: %s" % name)
     lines = []
     for level, title in LEVELS.items():
         of_level = [cells for row, cells in zip(results, rows) if row["level"] == level]
         lines += ["| %s | %s |" % cells for cells in of_level or [(title, "not tested")]]
     parts = ["### What was tested", "| Test | Result |\n|---|---|\n" + "\n".join(lines)]
-    if _has_arm64(platforms, assets):
-        parts.append("No virtual machine test ran on arm64 (aarch64). On arm64 this release "
-                     "relies on the reports of its users: if something does not work, open an "
-                     "[issue](%s/issues)." % REPOSITORY)
+    parts.append("No virtual machine test ran on arm64 (aarch64). On arm64 this release relies on "
+                 "the reports of its users: if something does not work, open an "
+                 "[issue](%s/issues)." % REPOSITORY)
     return "\n\n".join(parts) + "\n"
 
 

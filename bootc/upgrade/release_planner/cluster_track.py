@@ -131,19 +131,15 @@ def _cell(text):
     return "`%s`" % re.sub(r"[`|\s]+", " ", str(text)).strip()
 
 
-def version_cell(version, app=None):
-    """A version in a table, with the one of the chart's application. The
-    release notes use it too."""
-    return _cell(version) + (" (application %s)" % _cell(app) if app else "")
-
-
 def body(groups, left, held, unchecked, run_url):
     """The pull request's text. left: reasons of what stays with a human;
     held: the lines of `held_back`; unchecked: the names that could not be checked."""
     rows = []
     for update in (update for group in groups for update in group["updates"]):
         app = update.get("app") or {"from": None, "to": None}
-        old, new = [version_cell(update[side], app[side]) for side in ("from", "to")]
+        old, new = ["%s%s" % (_cell(update[side]),
+                              " (application %s)" % _cell(app[side]) if app[side] else "")
+                    for side in ("from", "to")]
         rows.append("| %s%s | %s | %s | %s | %s |" % (
             _name(update), ", needs the lab" if update["lab"] else "", old, new,
             update["released"][:10],

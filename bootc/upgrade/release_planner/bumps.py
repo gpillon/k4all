@@ -82,7 +82,7 @@ class Candidates:
         self.newest_date = (datetime.datetime.combine(today, datetime.time())
                             - datetime.timedelta(days=MINIMUM_AGE_DAYS))
         self.rows = read_rows(sources, entry.source, "" if entry.releases else entry.tag_prefix,
-                          entry.final)
+                              entry.final)
         self.tags = {str(row.get("version")) for row in sources[entry.source]["versions"]}
         self.releases = (read_rows(sources, entry.releases, entry.tag_prefix)
                          if entry.releases else None)

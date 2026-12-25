@@ -4,7 +4,6 @@ images are built for."""
 
 import json
 import os
-import re
 import shutil
 import subprocess
 
@@ -57,6 +56,19 @@ class Case:
         doc["spec"]["components"].setdefault(component, {}).update(fields)
         path.write_text(yaml.safe_dump(doc))
 
+    def policy(self, name, **fields):
+        path = self.path / "repo" / "bootc" / "upgrade" / "bump-policy.yaml"
+        doc = yaml.safe_load(path.read_text())
+        entry = doc["components"].setdefault(name, {})
+        entry.update(fields)
+        doc["components"][name] = {key: value for key, value in entry.items() if value is not None}
+        path.write_text(yaml.safe_dump(doc, sort_keys=False))
+
+    def container(self, render, container):
+        """One more container in the DaemonSet of Multus of a render."""
+        path = self.path / "facts" / render / "source-0.yaml"
+        path.write_text(path.read_text() + "        - %s\n" % container)
+
 
 @pytest.fixture
 def case(tmp_path):
@@ -65,7 +77,7 @@ def case(tmp_path):
 
 
 def green(proc):
-    assert (proc.returncode, proc.stderr) == (0, ""), proc.stderr
+    assert proc.returncode == 0 and "error" not in proc.stderr, proc.stderr
     return proc.stdout
 
 
@@ -102,7 +114,36 @@ def test_no_pin_moved_is_said(case):
     assert green(case.images()) == ""
     text = green(case.changes())
     assert section(text, "Component versions") == "No component version changes in this release."
-    assert section(text, "New component images") == "This release has no new component image."
+    assert section(text, "New component images") == "\n\n".join([
+        "This release has no new component image.", KUBERNETES])
+
+
+KUBERNETES = ("The images of Kubernetes itself are not named here: they change only in a release "
+              "with a new OS image.")
+DOWNLOADS = ("The update also downloads the Helm charts and manifests of the components that "
+             "change, from the sites of their projects.")
+
+
+def only(case, *names):
+    """Only these components change."""
+    old, new = [yaml.safe_load((case.path / name).read_text()) for name in ("old.yaml", "new.yaml")]
+    for name in names:
+        old["spec"]["components"][name] = new["spec"]["components"][name]
+    (case.path / "new.yaml").write_text(yaml.safe_dump(old))
+
+
+def test_without_a_new_image_the_section_does_not_speak_of_a_list(case):
+    only(case, "cdi")
+    facts = case.path / "facts" / "cdi-new-v1.67.1" / "source-0.yaml"
+    facts.write_text("kind: CustomResourceDefinition\n")
+    assert section(green(case.changes()), "New component images") == "\n\n".join(
+        ["This release has no new component image.", DOWNLOADS, KUBERNETES])
+    case.policy("cdi", moreImages={"1.67": "also `example.org/x:v{version}`"})
+    assert section(green(case.changes()), "New component images") == "\n\n".join([
+        "The Helm charts and manifests of the components name no new image. But look at these "
+        "components:", "- cdi v1.67.1: also `example.org/x:v1.67.1`", DOWNLOADS, KUBERNETES])
+    shutil.rmtree(facts.parent)
+    assert "- cdi v1.67.1: its images could not be read" in case.changes().stdout
 
 
 def test_the_notes_list_the_images_to_mirror_and_what_is_not_in_the_list(case):
@@ -111,18 +152,15 @@ def test_the_notes_list_the_images_to_mirror_and_what_is_not_in_the_list(case):
     assert images.split() == NEW_IMAGES
     assert "since v2.8.1" in before and "before you update" in before
     assert "skipped" in before      # the lists of the releases in between
-    # what the component starts by itself is named; the version is the new one
-    assert "- cilium 1.20.6: with Hubble on, also `quay.io/cilium/hubble-relay:v1.20.6`" in after
-    assert "- cilium 1.19.12: with Hubble on, also" in after
+    # what the component starts by itself is named, for each minor
+    assert "- cilium 1.20.6: with Hubble on, also `quay.io/cilium/hubble-relay:v1.20.6`\n" in after
+    assert "- cilium 1.19.12: with Hubble on, also `quay.io/cilium/hubble-old:v1.19.12`\n" in after
     assert "metallb" not in after
-    assert "Helm charts and manifests" in after and "images of Kubernetes itself" in after
+    assert after.rstrip().endswith(DOWNLOADS + "\n\n" + KUBERNETES)
 
 
 def test_without_a_known_case_the_list_still_says_that_it_can_be_incomplete(case):
-    path = case.path / "repo" / "bootc" / "upgrade" / "bump-policy.yaml"
-    doc = yaml.safe_load(path.read_text())
-    del doc["components"]["cilium"]["moreImages"]
-    path.write_text(yaml.safe_dump(doc))
+    case.policy("cilium", moreImages=None)
     after = section(green(case.changes()), "New component images").split("```")[2]
     assert "may be incomplete" in after and "- " not in after
 
@@ -163,13 +201,90 @@ def test_a_manifest_that_cannot_be_read_prints_no_notes(case):
         assert (proc.returncode, proc.stdout) == (1, "") and "Traceback" not in proc.stderr
 
 
-def test_more_images_is_a_text(case):
-    path = case.path / "repo" / "bootc" / "upgrade" / "bump-policy.yaml"
-    doc = yaml.safe_load(path.read_text())
-    doc["components"]["cilium"]["moreImages"] = ["quay.io/cilium/hubble-relay"]
-    path.write_text(yaml.safe_dump(doc))
+@pytest.mark.parametrize("texts", [
+    {"1.20": "a text"},                             # the step to 1.19 has none
+    {"1.20": "a text", "1.19.11": "of the step before"},
+    {"1.20": "a text", "1.1": "of another minor"},
+])
+def test_a_version_without_a_text_is_a_line_and_an_error(case, texts):
+    """What a component starts by itself changes with its version: the text of
+    another minor names images that do not exist."""
+    case.policy("cilium", moreImages=texts)
+    for proc in (case.changes(), case.images()):
+        assert proc.returncode == 1 and "Traceback" not in proc.stderr
+        assert "error: " in proc.stderr and "cilium 1.19.12" in proc.stderr
+        assert "cilium 1.20.6" not in proc.stderr
+    after = section(case.changes().stdout, "New component images").split("```")[2]
+    assert "- cilium 1.19.12: it starts more images, and nobody looked up which ones" in after
+    assert "- cilium 1.20.6: a text" in after
+
+
+def test_the_text_of_one_version_wins_over_the_text_of_its_minor(case):
+    case.policy("cilium", moreImages={
+        "1.20": "minor", "1.20.6": "{version}", "1.20.5": "other", "1.19": "minor"})
+    text = green(case.changes())
+    assert "- cilium 1.20.6: 1.20.6\n" in text and "- cilium 1.19.12: minor\n" in text
+
+
+def test_the_version_in_a_text_has_no_v(case):
+    case.policy("multus-cni", moreImages={"4.3": "also `example.org/x:v{version}`"})
+    assert "- multus-cni v4.3.2: also `example.org/x:v4.3.2`\n" in green(case.changes())
+
+
+@pytest.mark.parametrize("texts", [
+    "a text", ["quay.io/cilium/hubble-relay"], {}, {"1.20": 1}, {"v1.20": "a text"},
+    {1.2: "a text"},        # 1.20 without quotes
+])
+def test_more_images_is_a_text_for_each_minor_or_version(case, texts):
+    case.policy("cilium", moreImages=texts)
     proc = case.changes()
-    assert (proc.returncode, proc.stdout) == (1, "") and "moreImages" in proc.stderr
+    assert (proc.returncode, proc.stdout) == (1, "") and "Traceback" not in proc.stderr
+    assert "cilium: moreImages" in proc.stderr
+
+
+# --- k4all's patches and the images ------------------------------------------------------
+MULTUS = "ghcr.io/k8snetworkplumbingwg/multus-cni:"
+
+
+def test_a_patch_stands_for_the_container_that_it_names_only(case):
+    case.container("multus-cni-new-v4.3.2", '{name: debug, image: "%sv4.3.2-debug"}' % MULTUS)
+    case.container("multus-cni-old-v4.3.1", '{name: debug, image: "%sv4.3.1-debug"}' % MULTUS)
+    images = green(case.images()).splitlines()
+    assert MULTUS + "v4.3.2-debug" in images and MULTUS + "snapshot" not in images
+
+
+def test_a_patch_that_goes_away_at_the_same_version_brings_upstreams_image(case):
+    shutil.copy(case.path / "old.yaml", case.path / "new.yaml")
+    case.edit("new.yaml", "multus-cni", patches=[])
+    ids = [each["id"] for each in json.loads(green(case.notes("plan")))["renders"]]
+    assert ids == ["multus-cni-old-v4.3.1", "multus-cni-new-v4.3.1"]
+    shutil.copytree(case.path / "facts" / "multus-cni-old-v4.3.1",
+                    case.path / "facts" / "multus-cni-new-v4.3.1")
+    assert green(case.images()).splitlines() == [MULTUS + "snapshot"]
+
+
+def test_a_patch_of_a_chart_counts_too(case):
+    shutil.copy(case.path / "old.yaml", case.path / "new.yaml")
+    case.edit("old.yaml", "argocd", patches=[{
+        "target": {"kind": "Deployment", "name": "argocd-server"}, "type": "strategic",
+        "patch": json.dumps({"spec": {"template": {"spec": {"containers": [
+            {"name": "redis", "image": "redis:8.0.0"}]}}}})}])
+    shutil.copytree(case.path / "facts" / "argocd-old-10.20.13",
+                    case.path / "facts" / "argocd-new-10.20.13")
+    assert green(case.images()).splitlines() == ["docker.io/library/redis:8.6.3"]
+
+
+def test_a_new_component_does_not_bring_the_image_that_a_patch_replaces(case):
+    path = case.path / "old.yaml"
+    doc = yaml.safe_load(path.read_text())
+    del doc["spec"]["components"]["multus-cni"]
+    path.write_text(yaml.safe_dump(doc))
+    assert [image for image in green(case.images()).splitlines() if image.startswith(MULTUS)] == [
+        MULTUS + "v4.3.2"]
+
+
+def test_the_plan_of_chart_pins_has_no_patches(case):
+    assert "patches" not in green(case.notes("plan"))
 
 
 # --- what the images are built for ---------------------------------------------------
@@ -262,6 +377,45 @@ def test_the_application_is_named_only_when_it_has_a_version_of_its_own(case):
     assert "| argocd | `10.20.13` | `10.20.14` |" in table
 
 
+def test_a_pin_that_moves_without_the_first_one_of_its_entry_is_a_change(case):
+    case.policy("hangar", source="github:kalik1/hangar",
+                pins=["hangar.version", "hangar-guest-bridge.version", "ghcr.io/kalik1/plugin"])
+    for name, version in (("old.yaml", "v0.3.1"), ("new.yaml", "v0.3.2")):
+        case.edit(name, "hangar", type="binary", version="v0.3.1", source="https://example.org/x",
+                  image="ghcr.io/kalik1/plugin:0.3.1")
+        case.edit(name, "hangar-guest-bridge", type="binary", version=version,
+                  source="https://example.org/x")
+    table = section(green(case.changes()), "Component versions")
+    assert "| hangar | `v0.3.1` | `v0.3.1, v0.3.2` |" in table
+
+
+def test_a_component_that_k4all_removes_at_the_same_version_is_removed(case):
+    case.edit("new.yaml", "metallb", management="Removed")
+    text = green(case.changes())
+    assert "| metallb | `v0.16.2` | removed |" in section(text, "Component versions")
+    assert "- metallb" not in text
+
+
+def test_a_link_of_upstream_is_a_web_address(case):
+    file = case.path / "upstream.json"
+    file.write_text(file.read_text().replace("https://github.com/cilium/cilium/releases/tag/",
+                                             "javascript:alert"))
+    table = section(green(case.changes("--upstream", file)), "Component versions")
+    assert "javascript" not in table
+    assert "| `1.20.6` | [releases](https://github.com/cilium/cilium/releases) |" in table
+
+
+def test_what_upstream_did_not_tell_is_a_warning(case):
+    assert "warning: " in case.changes().stderr and "--upstream" in case.changes().stderr
+    proc = case.changes("--upstream", case.path / "upstream.json")
+    warnings = proc.stderr.splitlines()
+    assert proc.returncode == 0 and all(line.startswith("warning: ") for line in warnings)
+    assert [line for line in warnings if "containerized-data-importer: HTTP 502" in line]
+    assert [line for line in warnings if "multus-cni: not fetched" in line]
+    # Cilium's is there, and nobody asked for the one of MetalLB, which stays
+    assert "cilium" not in proc.stderr and "metallb" not in proc.stderr
+
+
 def test_the_real_policy_has_a_link_for_every_component(tmp_path):
     """From nothing to the manifest of this checkout: every entry gets a row."""
     old = tmp_path / "old.yaml"
@@ -277,26 +431,63 @@ def test_the_real_policy_has_a_link_for_every_component(tmp_path):
              if not entry["pins"][0].startswith("ARG ")]
     linked = [row for row in rows if not row.endswith("| none |")]
     assert [row.split(" | ")[0][2:] for row in linked if "(intermediate" not in row] == names
-    # not in the policy: the old manifest's own, and the one that k4all removes
-    assert [row.split(" | ")[0][2:] for row in rows if row not in linked] == [
-        "none", "kubevirt-manager"]
-    # and every text about more images has its version filled in
-    gaps = section(proc.stdout, "New component images")
-    assert "{" not in gaps
+    # not in the policy: the old manifest's own. kubevirt-manager is `Removed`
+    assert [row.split(" | ")[0][2:] for row in rows if row not in linked] == ["none"]
+
+
+def test_the_images_that_a_component_starts_by_itself_are_known_for_every_pinned_version(tmp_path):
+    """Red here: a version is new in the release manifest, and `moreImages` in
+    bump-policy.yaml has no text for its minor. Look up in the source of that
+    version which images its operator starts, and write them there."""
+    old = tmp_path / "old.yaml"
+    old.write_text("spec: {components: {none: {type: binary, version: v1.0.0, "
+                   "source: 'https://example.org/x'}}}\n")
+    manifest = os.path.join(REPO, "bootc/overlay/usr/local/share/k4all-release.yaml")
+    proc = run("release-notes", "changes", "--old", old, "--since", "v0.0.0", "--facts", tmp_path,
+               "--new", manifest)
+    assert "starts by itself" not in proc.stderr
+    gaps = [line for line in section(proc.stdout, "New component images").splitlines()
+            if line.startswith("- ") and "could not be read" not in line]
+    assert not [line for line in gaps if "{" in line or "nobody looked up" in line]
+
+    components = yaml.safe_load(open(manifest, encoding="utf-8"))["spec"]["components"]
     # the operators that were seen starting images that no chart names
     for name in ("calico", "cilium", "rook-ceph", "kubevirt", "k4all-operator", "cloister"):
-        assert policy["components"][name]["moreImages"]
-    assert re.search(r"^- kubevirt v[\d.]+: the operator starts `virt-api`", gaps, re.M)
+        pinned = [each["version"] for each in [components[name]]
+                  + (components[name].get("upgradePath") or [])]
+        assert [version for version in pinned
+                if not [line for line in gaps if line.startswith("- %s %s: " % (name, version))]] == []
+
+
+def real_text(name, minor):
+    with open(os.path.join(UPGRADE, "bump-policy.yaml"), encoding="utf-8") as fh:
+        return yaml.safe_load(fh)["components"][name]["moreImages"][minor]
+
+
+def test_calico_has_one_image_from_3_33_on():
+    """In 3.32 each part has its own: read from pkg/components/calico.go of the
+    tigera-operator that each version pins."""
+    assert "`calico`" in real_text("calico", "3.33") and "`cni`" not in real_text("calico", "3.33")
+    for part in ("apiserver", "cni", "csi", "kube-controllers", "node", "node-driver-registrar",
+                 "pod2daemon-flexvol", "typha"):
+        assert "`%s`" % part in real_text("calico", "3.32")
+    assert "`calico`" not in real_text("calico", "3.32")
+
+
+def test_kubevirt_runs_templates_from_1_9_on():
+    for minor in ("1.6", "1.7", "1.8", "1.9", "1.10"):
+        assert "`virt-exportserver`" in real_text("kubevirt", minor)
+        assert ("virt-template" in real_text("kubevirt", minor)) == (minor in ("1.9", "1.10"))
 
 
 # --- what was tested ---------------------------------------------------------------
 ARM64 = "No virtual machine test ran on arm64"
 
 
-def results_notes(tmp_path, results, *args):
+def results_notes(tmp_path, results):
     file = tmp_path / "results.json"
     file.write_text(json.dumps(results))
-    return run("release-notes", "tests", "--results", file, *args)
+    return run("release-notes", "tests", "--results", file)
 
 
 def rows(proc):
@@ -343,6 +534,10 @@ def test_a_name_cannot_break_the_table(tmp_path):
     ([{"result": "passed"}], "level"),
     (["vm"], "not a mapping"),
     ([{"level": "vm", "result": True}], "result"),
+    ([{"level": ["vm"], "result": "passed"}], "level"),
+    ([{"level": "vm", "name": "update"}], "has no result"),
+    ([{"level": "vm", "result": "passed"}, {"level": "vm", "name": "", "result": "failure"}],
+     "two results"),
     ([{"level": "vm", "result": "passed", "link": "javascript:x"}], "link"),
 ])
 def test_results_that_cannot_be_read_print_no_notes(tmp_path, results, why):
@@ -351,26 +546,11 @@ def test_results_that_cannot_be_read_print_no_notes(tmp_path, results, why):
     assert why in proc.stderr and "Traceback" not in proc.stderr
 
 
-def test_arm64_without_a_vm_test_is_said_when_the_release_has_arm64(tmp_path):
-    def said(platforms=None, assets=None):
-        args = []
-        if platforms is not None:
-            (tmp_path / "platforms.json").write_text(json.dumps(platforms))
-            args += ["--platforms", tmp_path / "platforms.json"]
-        if assets is not None:
-            (tmp_path / "assets").write_text("\n".join(assets))
-            args += ["--assets", tmp_path / "assets"]
-        return ARM64 in green(results_notes(tmp_path, [], *args))
-
-    iso = "k4all-bootstrap-v2.8.2-%s.iso.zst"
-    assert said(platforms={"a/b:1": BOTH})
-    assert not said(platforms={"a/b:1": ["amd64"]})
-    assert not said(platforms={}, assets=["k4all-release.yaml"])
-    assert said(platforms={"a/b:1": ["amd64"]}, assets=[iso % "x86_64", iso % "aarch64"])
-    assert said(assets=[(iso % "aarch64") + ".part-aa"])
-    assert not said(assets=[iso % "x86_64"])
-    # nobody knows: then it is said
-    assert said() and said(platforms={"a/b:1": None})
+def test_that_arm64_had_no_vm_test_is_always_said(tmp_path):
+    """Also for a release with no new image and no ISO: arm64 clusters take it."""
+    assert ARM64 in green(results_notes(tmp_path, []))
+    assert ARM64 in green(results_notes(tmp_path, [
+        {"level": level, "result": "passed"} for level in ("checks", "kind", "vm", "lab")]))
 
 
 # --- the words ------------------------------------------------------------------------
@@ -384,6 +564,7 @@ def test_the_notes_have_no_words_of_our_internals(case, tmp_path):
 
 # --- image-facts.sh --------------------------------------------------------------------
 SKOPEO = """#!/bin/bash
+cat > /dev/null         # as a program that reads what the script reads
 echo "$*" >> "$LOG"
 case "$*" in
   *--raw*docker://quay.io/x/index:v1) echo '{"manifests": [
@@ -393,36 +574,61 @@ case "$*" in
      {"platform": {"os": "unknown", "architecture": "unknown"}}]}';;
   *--raw*docker://quay.io/x/pinned@sha256:*) echo '{"manifests": [
      {"platform": {"os": "linux", "architecture": "amd64"}}]}';;
+  *--raw*docker://quay.io/x/untold:v1) echo '{"manifests": [{"digest": "sha256:1"}]}';;
   *--raw*docker://quay.io/x/single:v1) echo '{"config": {}}';;
   *--config*docker://quay.io/x/single:v1) echo '{"os": "linux", "architecture": "amd64"}';;
+  *--raw*docker://quay.io/x/slow:v1) sleep 2; echo "timed out" >&2; exit 1;;
   *) echo "manifest unknown" >&2; exit 1;;
 esac
 """
 
 
-def test_image_facts_looks_up_the_architectures(tmp_path):
+@pytest.fixture
+def image_facts(tmp_path):
     tool = tmp_path / "bin" / "skopeo"
     tool.parent.mkdir()
     tool.write_text(SKOPEO)
     tool.chmod(0o755)
+
+    def call(images, **env):
+        """(the process, the calls of skopeo)"""
+        log = tmp_path / "log"
+        log.write_text("")
+        proc = subprocess.run(
+            ["bash", os.path.join(UPGRADE, "image-facts.sh")], input="\n".join(images),
+            env=dict(os.environ, PATH="%s:%s" % (tool.parent, os.environ["PATH"]),
+                     LOG=str(log), **env),
+            capture_output=True, text=True, check=False, timeout=60)
+        return proc, log.read_text().splitlines()
+    return call
+
+
+def test_image_facts_looks_up_the_architectures(image_facts):
     digest = "@sha256:" + "a" * 64
     images = ["quay.io/x/index:v1", "quay.io/x/pinned:v1" + digest, "quay.io/x/single:v1",
-              "quay.io/x/gone:v1"]
-    proc = subprocess.run(
-        ["bash", os.path.join(UPGRADE, "image-facts.sh")], input="\n".join(images) + "\n",
-        env=dict(os.environ, PATH="%s:%s" % (tool.parent, os.environ["PATH"]),
-                 LOG=str(tmp_path / "log")),
-        capture_output=True, text=True, check=False)
+              "quay.io/x/gone:v1", "quay.io/x/untold:v1", "quay.io/x/index:v1"]
+    proc, asked = image_facts(images)       # the last line has no line break
     assert json.loads(proc.stdout) == {images[0]: BOTH, images[1]: ["amd64"],
-                                       images[2]: ["amd64"], images[3]: None}
-    assert proc.returncode == 1 and "quay.io/x/gone:v1" in proc.stderr
+                                       images[2]: ["amd64"], images[3]: None, images[4]: None}
+    assert proc.returncode == 1
+    assert "quay.io/x/gone:v1" in proc.stderr and "quay.io/x/untold:v1" in proc.stderr
+    assert [line.rpartition("/")[2] for line in asked][-1] == "index:v1"
     # as a node asks: with nobody's password. skopeo refuses NAME:TAG@DIGEST
-    asked = (tmp_path / "log").read_text().splitlines()
     assert all("--no-creds" in line for line in asked)
     assert any(line.endswith("docker://quay.io/x/pinned" + digest) for line in asked)
 
 
-def test_image_facts_without_an_image_is_an_empty_answer():
-    proc = subprocess.run(["bash", os.path.join(UPGRADE, "image-facts.sh")], input="",
-                          capture_output=True, text=True, check=False)
-    assert (proc.returncode, json.loads(proc.stdout)) == (0, {})
+def test_image_facts_does_not_wait_for_a_registry_for_ever(image_facts):
+    _, asked = image_facts(["quay.io/x/index:v1"])
+    assert asked[0].startswith("--command-timeout 60s inspect ")
+    images = ["quay.io/x/slow:v1", "quay.io/x/index:v1", "quay.io/x/single:v1"]
+    proc, asked = image_facts(images, IMAGE_FACTS_SECONDS="1")
+    # the time of the whole list is over after the first: the others are not asked
+    assert proc.returncode == 1 and json.loads(proc.stdout) == dict.fromkeys(images)
+    assert len(asked) == 1 and asked[0].startswith("--command-timeout 1s ")
+    assert "quay.io/x/single:v1: no time left" in proc.stderr
+
+
+def test_image_facts_without_an_image_is_an_empty_answer(image_facts):
+    proc, asked = image_facts([])
+    assert (proc.returncode, json.loads(proc.stdout), asked) == (0, {}, [])

@@ -327,13 +327,13 @@ _Avoid_: rollback (a node's rollback is something else), revert
 One of the scheduled jobs that keep the releases coming without a person: the **cluster track** (every two weeks, ships cluster patches), the **node track** (every three months, ships node patches) and the **watch** (every week, ships nothing and turns red when something needs a human). Each has at most one open `ready-for-human` issue.
 _Avoid_: weekly watch, release watch (it is the **watch**), pipeline, channel, stream (a stream is the releases that share `vX.Y`)
 
+**Automatic patch**:
+A cluster patch or a node patch that the release automation cuts from in-line updates, with no person involved. The automatic patches of a stream share one row in the table of releases (docs/upgrades.md).
+_Avoid_: bot release, unattended release, nightly
+
 **Change fragment**:
 A small file in a pull request that says which class of release the change needs (a cluster patch, a node patch or a minor release) and whether it touches the work before the reboot. A pull request that touches the release manifest or the host has one, named after its number.
 _Avoid_: changelog entry, changeset, news fragment
-
-**Automatic patch**:
-A cluster patch or a node patch that the release automation cuts, from in-line updates, with no person involved. It has `automatic: true` in `bootc/upgrade/releases.yaml`. The automatic patches of a stream share one row in the table of the releases (docs/upgrades.md); every other release has its own.
-_Avoid_: bot release, unattended release, nightly
 
 **In-line update**:
 A new upstream version of a pinned component that stays inside the pinned line: a patch of the same minor, or a chart whose major and application minor stay the same. It may ship by itself in a cluster patch, once the version is 7 days old.

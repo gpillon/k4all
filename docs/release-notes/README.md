@@ -17,8 +17,10 @@ hand. The release automation uses them, and they are good for any release:
   notes, and the new component images, for clusters that pull from a mirror. It
   reads the release manifests of the release before and of this one, and the
   rendered charts: `plan` says which, and `bootc/upgrade/chart-facts.sh` fetches
-  them (it needs the `helm` of the node image). An image that a chart does not
-  name is in the policy's `moreImages` (`bootc/upgrade/bump-policy.yaml`).
+  them (it needs the `helm` of the node image). The images that a component
+  starts by itself are in no chart: `moreImages` in
+  `bootc/upgrade/bump-policy.yaml` has a text for each minor that somebody looked
+  up, and a version without a text is an error, here and in the tests.
 - `tests` prints what was tested and what was not, and that arm64 had no VM test.
 
 `release-planner.py release-ladder` writes the rows of the automatic patches in

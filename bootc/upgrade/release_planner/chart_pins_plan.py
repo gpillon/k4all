@@ -13,10 +13,12 @@ VERSION = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)([-+][0-9A-Za-z.+-]+)?$")
 SET_KEY = re.compile(r"^[^\s.,=\[\]{}\\]+(\.[^\s.,=\[\]{}\\]+)*$")
 
 # repo is empty for an OCI chart, whose chart is the whole oci:// reference.
-Pin = collections.namedtuple("Pin", "repo chart version namespace values")
+Pin = collections.namedtuple("Pin", "repo chart version namespace values patches")
 # A component of type manifest. urls: its sources, filled in. In both kinds the
-# first three fields say what is fetched: another one is a changed pin.
-Manifest = collections.namedtuple("Manifest", "sources urls version inlineManifests patchedCrds")
+# first three fields say what is fetched: another one is a changed pin. The
+# last, k4all's patches, is not in the renders: they show what upstream ships.
+Manifest = collections.namedtuple(
+    "Manifest", "sources urls version inlineManifests patchedCrds patches")
 
 
 class PlanError(Exception):
@@ -86,10 +88,11 @@ def _manifest(comp, version):
         sources = [str(comp["source"])]
     urls = [source.replace("{{ version }}", version).replace("{{ arch }}", "amd64")
             for source in sources]
-    targets = [patch.get("target") or {} for patch in _list(comp, "patches", dict)]
+    patches = _list(comp, "patches", dict)
+    targets = [patch.get("target") or {} for patch in patches]
     return Manifest(sources, urls, version, _list(comp, "inlineManifests", str),
                     [str(target.get("name")) for target in targets
-                     if target.get("kind") == "CustomResourceDefinition"])
+                     if target.get("kind") == "CustomResourceDefinition"], patches)
 
 
 def _pin(comp, step):
@@ -114,7 +117,8 @@ def _pin(comp, step):
         raise PlanError("values is not a mapping, or helmArgs not a list")
     for arg in args:
         _apply_set(values, arg)
-    return Pin(repo, chart, version, comp.get("namespace") or "default", values)
+    return Pin(repo, chart, version, comp.get("namespace") or "default", values,
+               _list(comp, "patches", dict))
 
 
 def component_pins(text):
@@ -171,7 +175,7 @@ def plan(old, new, app_images, values=False):
     and render and the sources to fetch to check them. ``app_images``:
     {component: the image repositories that its values take from the chart}; a
     change of such an image is a changed pin too. With ``values`` so is any
-    other change of what is rendered: k4all's values, the inline manifests.
+    other change of what runs: k4all's values, inline manifests and patches.
 
       changes  [{component, old, new}]  render ids; old is null for a
                                         component that was not in the manifest
@@ -186,6 +190,7 @@ def plan(old, new, app_images, values=False):
     def render(side, name, pin):
         key = "%s-%s-%s" % (name, side, pin.version)
         renders[key] = dict(id=key, component=name, **pin._asdict())
+        del renders[key]["patches"]
         return key
 
     for name, pins in new.items():
