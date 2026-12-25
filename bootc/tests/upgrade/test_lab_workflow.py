@@ -66,9 +66,60 @@ def test_such_a_workflow_is_found(on, job):
     assert {name for name, _ in unsafe_lab_workflows(texts)} == {"new.yaml"}
 
 
+HOSTED = re.compile(r"(ubuntu|windows|macos)-[\w.-]+")
+
+
+def on_github(job):
+    """Whether only GitHub's own runners can take the job. False for what cannot
+    be read here: another expression, a group, a label that is not theirs."""
+    asked = job["runs-on"]
+    name = re.fullmatch(r"\$\{\{ matrix\.(\w+) \}\}", asked) if isinstance(asked, str) else None
+    if name:
+        matrix = job["strategy"]["matrix"]
+        asked = matrix.get(name[1], []) + [
+            row[name[1]] for row in matrix.get("include", []) if name[1] in row]
+    asked = [asked] if isinstance(asked, str) else asked
+    return bool(asked) and isinstance(asked, list) and all(
+        isinstance(label, str) and HOSTED.fullmatch(label) for label in asked)
+
+
+def cache_modes(texts):
+    """{(workflow, job): its cache-mode} of the jobs that run on a machine of
+    somebody else. None: GitHub's default for the event. A job that calls a
+    workflow has no runner: the called one says it."""
+    return {(name, key): job.get("cache-mode", doc.get("cache-mode"))
+            for name, doc in ((name, yaml.safe_load(text)) for name, text in texts.items())
+            for key, job in doc["jobs"].items() if "uses" not in job and not on_github(job)}
+
+
+def test_no_machine_of_somebody_else_has_our_cache():
+    # what a run on main leaves in the cache is read by the builds after it
+    assert cache_modes(WORKFLOWS) == {("lab.yaml", "scenario"): "none"}
+
+
+@pytest.mark.parametrize("top, job, mode", [
+    ("", "runs-on: k4all-lab", None),
+    ("", "runs-on: [self-hosted, linux]", None),
+    ("", "runs-on: some-scale-set", None),
+    ("", "runs-on: {group: lab}", None),
+    ("", "runs-on: '${{ inputs.runner }}'", None),
+    ("", "{runs-on: '${{ matrix.on }}', strategy: {matrix: {on: [ubuntu-24.04, k4all-lab]}}}", None),
+    ("", "{runs-on: '${{ matrix.on }}', strategy: {matrix: {include: [{on: k4all-lab}]}}}", None),
+    ("cache-mode: read", "runs-on: k4all-lab", "read"),
+    # a job may take back what the workflow says
+    ("cache-mode: none", "{runs-on: k4all-lab, cache-mode: write}", "write"),
+    ("cache-mode: none", "runs-on: k4all-lab", "none")])
+def test_a_job_on_such_a_machine_is_found_with_its_mode(top, job, mode):
+    new = "on: schedule\n%s\njobs:\n  x: %s\n" % (top, job if job.startswith("{") else "{%s}" % job)
+    assert cache_modes({"new.yaml": new}) == {("new.yaml", "x"): mode}
+
+
 def test_the_lab_job_holds_no_credentials():
     workflow = yaml.safe_load(WORKFLOWS["lab.yaml"])
     assert workflow["permissions"] == {"contents": "read"}
+    # nor the cache, and no job of the run takes that back
+    assert workflow["cache-mode"] == "none"
+    assert not any("cache-mode" in job for job in workflow["jobs"].values())
     job = workflow["jobs"]["scenario"]
     assert "k4all-lab" in job["runs-on"]
     assert not {"environment", "permissions", "secrets"} & set(job)
