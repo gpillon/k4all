@@ -103,8 +103,8 @@ release that waits as a candidate the lab test in CI replaces the round by hand
   when the installer changes, components that the lab's cluster does not have (Multus,
   Argo CD), and a hop that starts from a cluster patch. It is a decision for each release,
   and no gate.
-- A release that moves `cilium` or `cilium-cli`, or brings a k4all-operator with changes about
-  Cilium, needs a second green lab test, on a cluster with Cilium
+- A release that moves `cilium` or `cilium-cli`, or brings a k4all-operator or an image with
+  changes about Cilium, needs a second green lab test, on a cluster with Cilium
   ([#408](https://github.com/gpillon/k4all/issues/408)). It starts by itself after the first
   one, and no person is needed.
 - Nobody reads the report of a green lab test any more. So what a person had to read there

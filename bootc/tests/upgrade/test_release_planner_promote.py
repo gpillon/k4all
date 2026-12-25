@@ -73,6 +73,7 @@ class World:
         self.lab = {}           # {tag: [(a run of lab.yaml, its lab.json or None)]}
         self.jobs = {}          # {id of a run of lab.yaml that did not end: its jobs}
         self.compared = {}      # {tag: GitHub's comparison of its operator with Latest's}
+        self.changed = {}       # {tag: fields of GitHub's comparison of its image with Latest's}
         self.components = {name: {"version": "1.0.0"} for name in (     # of the next release
             "calico", "cilium", "cilium-cli", "cert-manager", "multus-cni", "k4all-operator")}
         self.node("v2.7.8", prerelease=False)
@@ -171,6 +172,19 @@ class World:
                     {"name": name, "state": "uploaded", "digest": sha("f"), "created_at": time}
                     for name, (time, _) in self.records.get(tag, {}).items()]
 
+    def image_changes(self, tag):
+        """GitHub's comparison of the image of ``tag`` with the one that clusters on
+        Latest run, or None: a cluster patch has no image, and with changed[tag] =
+        None nobody could read it. A test can break either list on purpose."""
+        if tag not in [entry["version"] for entry in self.graph["releases"]
+                       if isinstance(entry, dict)] or self.changed.get(tag, {}) is None:
+            return None
+        latest = next((entry["tagName"] for entry in self.releases
+                       if isinstance(entry, dict) and entry.get("isLatest")), None)
+        images = {entry["version"]: entry["imageRelease"] for entry in self.graph["clusterPatches"]}
+        return dict({"from": images.get(latest, latest), "to": tag, "status": "ahead", "files": []},
+                    **self.changed.get(tag, {}))
+
     def write(self):
         """The facts, as files. A result that is a text is written as it is."""
         (self.repo / "bootc" / "upgrade").mkdir(parents=True, exist_ok=True)
@@ -189,6 +203,9 @@ class World:
             (self.facts / tag / "operator.json").unlink(missing_ok=True)
             if self.compared.get(tag):
                 (self.facts / tag / "operator.json").write_text(json.dumps(self.compared[tag]))
+            (self.facts / tag / "image.json").unlink(missing_ok=True)
+            if self.image_changes(tag):
+                (self.facts / tag / "image.json").write_text(json.dumps(self.image_changes(tag)))
             shutil.rmtree(self.facts / tag / "lab", ignore_errors=True)
             (self.facts / tag / "lab").mkdir()
             runs = self.lab.get(tag, [])
@@ -1252,8 +1269,10 @@ class GitHub:
                     "jobs": world.jobs.get(row["id"], [])}
                 api["lab.json %d" % row["id"]] = {
                     "lab.json": left if isinstance(left, str) else json.dumps(left)}
-        for tag, compared in world.compared.items():
-            api["repos/gpillon/k4all-operator/compare/%(from)s...%(to)s" % compared] = {
+        for repository, compared in [
+                ("k4all-operator", compared) for compared in world.compared.values()] + [
+                ("k4all", world.image_changes(tag)) for tag in world.assets if world.image_changes(tag)]:
+            api["repos/gpillon/%s/compare/%s...%s" % (repository, compared["from"], compared["to"])] = {
                 "status": compared["status"], "total_commits": 1, "files": [
                     dict(file, status="modified", sha="0") for file in compared["files"]]}
         api["artifacts"] = {
@@ -1382,6 +1401,37 @@ def test_the_two_operators_are_compared_when_they_are_not_the_same(world):
         "from": "1.0.0", "to": "1.0.1", "status": "ahead", "files": [
             {"filename": "internal/hook.go", "previous_filename": None, "patch": "+x"},
             {"filename": "b.go", "previous_filename": "a.go", "patch": None}]}
+
+
+@pytest.mark.parametrize("latest", ["v2.8.0", "v2.8.1"])
+def test_a_new_image_is_compared_with_the_one_that_clusters_run(world, latest):
+    # a cluster patch leaves the image of its image release on the nodes, whatever else
+    # main had when it was tagged
+    world.cluster("v2.8.1")
+    world.latest(latest)
+    tag = "v2.8.2"
+    world.changed[tag] = {"files": [{"filename": "bootc/overlay/a", "patch": "+x"}]}
+    world.node(tag, checks=NODE)
+    github = GitHub(world)
+    world.facts = world.path / "fetched"
+    proc, _ = github.script("promote-facts.sh", world.facts)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads((world.facts / tag / "image.json").read_text()) == {
+        "from": "v2.8.0", "to": tag, "status": "ahead", "files": [
+            {"filename": "bootc/overlay/a", "previous_filename": None, "patch": "+x"}]}
+    # a cluster patch has no image to compare
+    assert not (world.facts / "v2.8.1" / "image.json").exists()
+
+
+@pytest.mark.parametrize("gone", ["repos/gpillon/k4all/compare/v2.8.0...v2.8.1", "download v2.8.1"])
+def test_an_image_that_cannot_be_compared_leaves_a_gap(world, gone):
+    world.node("v2.8.1", checks=NODE)
+    github = GitHub(world)
+    github.api[gone] = None
+    world.facts = world.path / "fetched"
+    proc, _ = github.script("promote-facts.sh", world.facts)
+    assert proc.returncode == 1 and "no v2.8.1/image.json" in proc.stderr
+    assert not (world.facts / "v2.8.1" / "image.json").exists()
 
 
 @pytest.mark.parametrize("version", ["1.0.1", "../x", "1.0.1?a=b", "", None])

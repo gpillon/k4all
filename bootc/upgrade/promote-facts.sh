@@ -8,9 +8,10 @@
 # build of its tag left, and the lab runs since its publication with their
 # results; for the Latest release its assets, its manifest and the records of
 # its promotions; and GitHub's comparison of the k4all-operator of the two, when
-# they have not the same one. A file is there only when its fetch succeeded: the
-# planner turns a gap into a red reason, or into a question for a person. Exit 1 when
-# something is missing.
+# they have not the same one, and of their images, when the prerelease has one. A
+# file is there only when its fetch succeeded: the
+# planner turns a gap into a red reason, or into a lab test with Cilium too. Exit 1
+# when something is missing.
 #
 # It only reads. Needs gh (GH_TOKEN with contents: read and actions: read),
 # git in a checkout of the repository, and jq.
@@ -123,12 +124,19 @@ print(yaml.safe_load(sys.stdin)["spec"]["components"]["k4all-operator"]["version
     < "$OUT/$1/k4all-release.yaml" 2> /dev/null | grep -Ex '[0-9A-Za-z][0-9A-Za-z.-]*'
 }
 
-# compared FROM TO: what changed between two versions of k4all-operator
+# compared REPOSITORY FROM TO: what changed between two tags
 compared() {
-  [ -n "$1" ] && [ -n "$2" ] || return 1
-  gh api "repos/gpillon/k4all-operator/compare/$1...$2" |
-    jq --arg from "$1" --arg to "$2" '{from: $from, to: $to, status,
+  [ -n "$2" ] && [ -n "$3" ] || return 1
+  gh api "repos/$1/compare/$2...$3" |
+    jq --arg from "$2" --arg to "$3" '{from: $from, to: $to, status,
       files: [.files[] | {filename, previous_filename, patch}]}'
+}
+
+# image_of TAG GRAPH: the release whose image the nodes have when a cluster is on
+# TAG: for a cluster patch the one that it leaves there. Or nothing.
+image_of() {
+  jq -r --arg tag "$1" 'first(.clusterPatches[]? | select(.version == $tag) | .imageRelease) // $tag' \
+    "$2" 2> /dev/null | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+'
 }
 
 assets() {
@@ -161,9 +169,13 @@ if keep releases.json gh release list --repo "$REPOSITORY" --limit 1000 \
     keep "$tag/release.json" assets "$tag" && keep "$tag/k4all-release.yaml" manifest "$tag"
     from="$(operator_of "$latest")"
     to="$(operator_of "$tag")"
-    [ "$from" = "$to" ] || keep "$tag/operator.json" compared "$from" "$to"
+    [ "$from" = "$to" ] || keep "$tag/operator.json" compared gpillon/k4all-operator "$from" "$to"
     keep "$tag/upgrade-graph.json" gh release download "$tag" --repo "$REPOSITORY" \
       --pattern upgrade-graph.json --output -
+    graph="$OUT/$tag/upgrade-graph.json"
+    # A cluster patch has no image.
+    jq -e --arg tag "$tag" 'any(.clusterPatches[]?; .version == $tag)' "$graph" > /dev/null 2>&1 ||
+      keep "$tag/image.json" compared "$REPOSITORY" "$(image_of "$latest" "$graph")" "$tag"
     all_or_nothing "$tag/results" "results of $tag" results "$tag"
     all_or_nothing "$tag/lab" "lab runs of $tag" lab "$tag" "$(jq -r --arg tag "$tag" \
       'first(.[] | select(.tagName == $tag and (.isDraft | not))) | .publishedAt' "$OUT/releases.json")"

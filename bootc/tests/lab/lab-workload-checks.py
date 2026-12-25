@@ -11,6 +11,7 @@ lab-workloads.sh (kubectl's own answers) and lab-sampler.sh saved in DIR.
     lab-workload-checks.py ceph-rollout DIR
     lab-workload-checks.py ceph-sync DIR --nodes N --since T
     lab-workload-checks.py ceph-hop DIR --nodes N --since T [--hops N]
+    lab-workload-checks.py ceph-crash DIR --since T
     lab-workload-checks.py memory DIR --since T
     lab-workload-checks.py sample DIR ANSWERS
 
@@ -49,6 +50,10 @@ KubeVirt's own update, are WARNs. kubevirt --sync warns too. ceph-rollout, after
 after a sync: Rook has restarted every daemon with the versions of the ReleaseManifest;
 exit 10 and a WARN until then. ceph-sync: ceph-hop's limits but for FS_DEGRADED, for the time of the sync. RESTART_LIMIT, and
 a Ceph that warns although the cluster patch does not change it, are untested: a WARN.
+ceph-crash: the crashes of Ceph's daemons, with a line only when there is one: a WARN, or
+a PASS when all of them are from before T. A cluster in use has old ones, so `ceph`
+accepts them. This one is hours old, and before T only the older release was on it.
+crash-dumps.txt: the paths of the dumps on each node after "## NODE", or "not read".
 memory: the free memory of the machine that runs the nodes, from T until now.
 
 sample: one round of lab-sampler.sh. ANSWERS has what each node said to
@@ -76,6 +81,10 @@ LATER, NEVER = 10, 1
 # What the operator's gate lets go on 3 nodes: cephHealthAllowlist in its
 # internal/readiness/rules/ceph.yaml. All of it is history.
 HISTORY = {"RECENT_CRASH", "RECENT_MGR_MODULE_CRASH", "BLUESTORE_SLOW_OP_ALERT"}
+CRASHED = ("RECENT_CRASH", "RECENT_MGR_MODULE_CRASH")
+# The directory of a crash: its time, by the clock of its node, and a UUID.
+DUMP_RE = re.compile(r"/(\d{4}-\d\d-\d\d)[T_](\d\d:\d\d:\d\d)[.\d]*Z_[0-9a-f-]{36}$")
+NAMED = 5               # crashes that the line names
 BY_DRAIN, BY_UPDATE = "kubevirt.io/evacuationMigration", "kubevirt.io/workloadUpdateMigration"
 # Why Ceph may be in HEALTH_WARN while one node is drained and reboots.
 EXPECTED = HISTORY | {
@@ -732,6 +741,44 @@ def cmd_ceph_hop(args):
     return code
 
 
+def judge_crashes(said, dumps, since):
+    """(level, text), or None without a crash. SAID: {name: message} of Ceph's own
+    warnings. DUMPS: the lines of crash-dumps.txt."""
+    new, old, unread, node = [], [], [], None
+    for text in dumps:
+        found = DUMP_RE.search(text)
+        if text.startswith("## "):
+            node = text[3:]
+        elif text == "not read":
+            unread.append(node)
+        elif found:
+            at = "%sT%sZ" % found.groups()
+            (new if when(at) >= since else old).append("%s at %s" % (node, at))
+
+    def named(found):
+        return ", ".join(found[:NAMED]) + (" and %d more" % len(found[NAMED:]) if found[NAMED:] else "")
+    told = ["%s (%s)" % (name, said[name]) for name in CRASHED if name in said]
+    parts = ["Ceph says " + ", ".join(told)] if told else []
+    parts += ["%d since the guest was ready: %s" % (len(new), named(new))] if new else []
+    parts += ["the crash dumps on %s could not be read" % ", ".join(unread)] if unread else []
+    parts += ["%d before that, of the older release: %s" % (len(old), named(old))] if old else []
+    if not parts:
+        return None
+    return "WARN" if new or unread or not old else "PASS", "crashes of Ceph: " + "; ".join(parts)
+
+
+def cmd_ceph_crash(args):
+    said = {}
+    for row in load_samples(args.dir):
+        said.update((row.get("ceph") or {}).get("checks") or {})
+    ceph = (load(args.dir, "cephcluster.json").get("status") or {}).get("ceph") or {}
+    said.update({name: (check or {}).get("message") for name, check in (ceph.get("details") or {}).items()})
+    found = judge_crashes(said, load(args.dir, "crash-dumps.txt").splitlines(), when(args.since))
+    if found:
+        line(found[0], "ceph-crash", found[1])
+    return 0
+
+
 def judge_ceph_sync(samples, nodes, since, until, changed):
     """(exit code, level, text). CHANGED: the cluster patch changes Rook or Ceph."""
     code, level, text = judge_ceph_hop(samples, nodes, since, until, sync=True)
@@ -823,7 +870,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     for name, run in (("setup", cmd_setup), ("ceph", cmd_ceph), ("guest-ready", cmd_guest_ready),
                       ("kubevirt", cmd_kubevirt), ("guest", cmd_guest), ("ceph-hop", cmd_ceph_hop), ("memory", cmd_memory),
-                      ("ceph-rollout", cmd_ceph_rollout), ("ceph-sync", cmd_ceph_sync),
+                      ("ceph-rollout", cmd_ceph_rollout), ("ceph-sync", cmd_ceph_sync), ("ceph-crash", cmd_ceph_crash),
                       ("sample", cmd_sample)):
         p = sub.add_parser(name)
         p.set_defaults(run=run)

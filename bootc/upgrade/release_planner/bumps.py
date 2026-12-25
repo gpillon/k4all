@@ -258,7 +258,8 @@ def _check(entry, components, sources, today):
 
     def in_line(group, pinned, some_pins, line, app_pins=()):
         version = line.best or line.young
-        moves.append((group, _update(entry, candidates, pinned, some_pins, version, app_pins),
+        update = _update(entry, candidates, pinned, some_pins, version, app_pins)
+        moves.append((group, dict(update, since=write_date(line.since)),
                       candidates.too_young(version)))
 
     pinned = _pinned(pins)

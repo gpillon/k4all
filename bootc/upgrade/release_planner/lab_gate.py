@@ -42,6 +42,8 @@ Facts, written by promote-facts.sh for each candidate TAG:
                       of its two tags: {from, to, status, files: [{filename,
                       previous_filename, patch}]}. A gap is no red reason here: the
                       release is then tested with Cilium too
+  TAG/image.json      the same of k4all's own tags, for a release with an image: from
+                      the release whose image a cluster on Latest runs
 """
 
 import collections
@@ -70,7 +72,11 @@ OF_CILIUM = ("cilium", "cilium-cli")
 # k4all-operator sets the values of Cilium. A new one can change them, and the
 # manifest then only says that there is a new operator. So what changed between its
 # two tags is searched for this word, in any case. What is ASIDE changes no cluster.
-OPERATOR, ABOUT = "k4all-operator", re.compile("cilium", re.IGNORECASE)
+# The same for the image's own files: they open the firewall for Cilium, and restart its
+# agents. There a pod's interface can be the only word, "lxc+". The release manifest is
+# one of them, and its entries are compared above.
+OPERATOR, ABOUT = "k4all-operator", re.compile(r"cilium|lxc[+*.]", re.IGNORECASE)
+IMAGE, OVERLAY = "image", "bootc/overlay/"
 ASIDE = re.compile(r"(_test\.go|\.md)$|(^|/)(tests?|testdata|docs)/")
 MOST_FILES = 300                # GitHub lists no more, and does not say that there are more
 NAMED = 5                       # files in the reason
@@ -127,10 +133,11 @@ NODES = {"lab-3node": ("control", "worker1", "worker2"), "lab-2node": ("control"
 # Here a WARN is not good enough, because no person reads it before the release goes
 # out: the operator never checked the cluster before the sync; Rook, KubeVirt or CDI did
 # not finish their own update in time; the guest stood still, or a migration of it failed;
-# a label that the policy does not know (selinux-label is there only when it found one).
+# a label that the policy does not know, or a crash of Ceph (selinux-label and ceph-crash
+# are there only when they found one).
 # Every other WARN of the lab, and why it does not stop a release: docs/lab-runner.md,
 # "What a WARN means for a release".
-MUST_PASS = {"sync-readiness", "ceph-rollout", "kubevirt", "guest", "selinux-label"}
+MUST_PASS = {"sync-readiness", "ceph-rollout", "kubevirt", "guest", "selinux-label", "ceph-crash"}
 # What a cluster with Cilium has too (lab-cni-checks.py). A probe that nobody could ask is
 # a WARN. For cni-new-pod that is good enough: a release that restarts no agent has none.
 WITH_CILIUM = ("cni", "cni-service", "cni-policy", "cni-ingress", "cni-guest", "cni-new-pod")
@@ -421,12 +428,32 @@ def _why_waiting(found, kind, version, cni, turn=True):
             % (last, found.tries, by_hand(kind, version, cni)))
 
 
-def _of_the_operator(facts, version, old, new):
-    """What the new k4all-operator says about Cilium, or None when it says nothing
-    new. ``old`` and ``new``: the versions. What is not known is not nothing."""
-    which = "%s %s -> %s" % (OPERATOR, old, new)
+def _in_the_operator(path):
+    return not ASIDE.search(path)
+
+
+def _in_the_image(path):
+    return path.startswith(OVERLAY) and path != policy.MANIFEST and not ASIDE.search(path)
+
+
+def _image_of(facts, version, latest):
+    """The release whose image a cluster on ``latest`` runs, by the graph of the
+    candidate ``version``. FactError."""
     try:
-        compared = facts.json("%s/operator.json" % version)
+        return next((row["imageRelease"] for row in facts.json("%s/%s" % (version, GRAPH)).get(
+            "clusterPatches") or [] if row["version"] == latest), latest)
+    except (KeyError, TypeError, AttributeError):
+        raise FactError("%s/%s is not an upgrade graph" % (version, GRAPH)) from None
+
+
+def _about_cilium(facts, name, part, counts, repository, old, new):
+    """What a new ``part`` of the release says about Cilium, or None when it says
+    nothing new. ``name``: GitHub's comparison of its tags ``old`` and ``new``, of
+    which only the files count that ``counts`` takes. What is not known is not
+    nothing."""
+    which = "%s %s -> %s" % (repository, old, new)
+    try:
+        compared = facts.json(name)
         files = [(file["filename"], file.get("previous_filename") or "", file.get("patch"))
                  for file in compared["files"]]
         if (compared["from"], compared["to"], compared["status"]) != (old, new, "ahead") \
@@ -435,19 +462,19 @@ def _of_the_operator(facts, version, old, new):
         found = [name if patch or ABOUT.search(name + before)
                  else "%s (GitHub does not show its change)" % name
                  for name, before, patch in files
-                 if not (ASIDE.search(name) and (not before or ASIDE.search(before)))
+                 if (counts(name) or before and counts(before))
                  and (not patch or ABOUT.search("\n".join((name, before, patch))))]
     except (FactError, KeyError, TypeError, AttributeError, ValueError):
-        return ("has an operator that may change something about Cilium (%s: GitHub's comparison of "
-                "the two cannot be used)" % which)
+        return ("has an %s that may change something about Cilium (%s: GitHub's comparison of "
+                "the two cannot be used)" % (part, which))
     if not found:
         return None
     more = " and %d more" % len(found[NAMED:]) if found[NAMED:] else ""
-    return "has an operator that changes something about Cilium (%s: %s%s)" % (
-        which, ", ".join(found[:NAMED]), more)
+    return "has an %s that changes something about Cilium (%s: %s%s)" % (
+        part, which, ", ".join(found[:NAMED]), more)
 
 
-def tests_of(facts, version, latest):
+def tests_of(facts, version, latest, kind):
     """({cni} that the lab tests the candidate with, why Cilium is one of them, or None).
     FactError."""
     before, after = _spec(facts, latest), _spec(facts, version)
@@ -455,8 +482,11 @@ def tests_of(facts, version, latest):
     moved = changes(before, after)
     whys = ["moves " + " and ".join(name for name in moved if name in OF_CILIUM)] \
         if set(moved) & set(OF_CILIUM) else []
-    said = _of_the_operator(facts, version, old, new) if OPERATOR in moved else None
-    whys += [said] if said else []
+    said = [_about_cilium(facts, "%s/operator.json" % version, "operator", _in_the_operator,
+                          OPERATOR, old, new) if OPERATOR in moved else None,
+            _about_cilium(facts, "%s/image.json" % version, IMAGE, _in_the_image, "k4all",
+                          _image_of(facts, version, latest), version) if kind == "node" else None]
+    whys += [text for text in said if text]
     if not whys:
         return [CALICO], None
     return [CALICO, CILIUM], "%s %s: it needs a second lab test, on a cluster with Cilium" % (
@@ -476,9 +506,11 @@ def _say(found, kind, version, cni, since, turn):
                     "again by itself" % (name, found.run["html_url"]))
     waits = "%s is waiting for a lab%s since %s" % (version, WITH[cni], since)
     if found.word == PASSED and found.again and found.again["began"] > found.run["began"]:
-        # Somebody was not sure of the green one. GitHub ends a run that no lab takes.
+        # Somebody was not sure of the green one, or tests it on fewer nodes: the title
+        # does not say. GitHub ends a run that no lab takes.
         return Said(cni, RUNNING if found.at_work else WAITING, found.at_work or found.again, False,
-                    "%s: it has a green test (%s), and a newer one did not end yet (%s)"
+                    "%s: it has a green test (%s), and a newer one did not end yet (%s). "
+                    "Cancel that one if nobody needs it"
                     % (waits, found.run["html_url"], found.again["html_url"]))
     if found.word == PASSED:
         return Said(cni, GREEN, found.run, False, None)
@@ -501,7 +533,7 @@ def verdict(facts, version, latest, kind, since):
     does not need that test."""
     try:
         needed, why = need(facts, version, latest, kind)
-        tests, second = tests_of(facts, version, latest)
+        tests, second = tests_of(facts, version, latest, kind)
         found = {cni: look(facts, version, kind, cni) for cni in WITH}
     except FactError as exc:
         return Verdict(["could not check: %s" % exc], [], [], [], None)
@@ -546,7 +578,7 @@ def due(facts, version, latest, kind):
     gone = [name for name in FILES[kind] if name not in files]
     if gone:
         return None, "%s has no asset %s" % (version, " and no ".join(gone))
-    tests = tests_of(facts, version, latest)[0]
+    tests = tests_of(facts, version, latest, kind)[0]
     found = {cni: look(facts, version, kind, cni) for cni in WITH}
     for cni, one in found.items():
         if one.word == FAILED:

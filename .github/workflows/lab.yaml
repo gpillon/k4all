@@ -1,6 +1,7 @@
 name: Lab
-# For people, for the status page (k4all#394), and for the promotion: it is TITLE of
-# release_planner/lab_gate.py. No lab can write it.
+# For people, for the status page (status-facts.sh), and for the promotion: it is TITLE of
+# release_planner/lab_gate.py. No lab can write it. A test that was broken on purpose is no
+# news for the page, and one of a release that fails is.
 run-name: "Lab: ${{ inputs.scenario }} of ${{ inputs.version || 'the newest release' }}${{ inputs.cni == 'cilium' && ', with Cilium' || '' }}${{ inputs.graph && ', with another graph' || '' }}${{ inputs.fault != 'none' && format(', broken on purpose: {0}', inputs.fault) || '' }}"
 
 # The tests that need more than a hosted runner has: k4all nodes as nested

@@ -119,7 +119,17 @@ their entries: see "CRD changes in a minor" in
 
 Once a week the watch of the release automation checks what the Latest release ships against
 the security advisories, and turns red for a critical one: see
-[security-advisories.md](security-advisories.md).
+[security-advisories.md](security-advisories.md). One of the rating "high" in Kubernetes or in the
+kernel does not make it red: the status page shows it, next to the updates that the next system
+release brings.
+
+The status page says in plain words what the release automation is doing, and what waits for a
+maintainer. The newest run of
+[Status page](https://github.com/gpillon/k4all/actions/workflows/status-page.yaml) has it as a
+file, and once GitHub Pages is on it is at <https://gpillon.github.io/k4all/>. No other job
+watches the one that makes it: when that stops, the page itself says after 26 hours that it is too
+old. The rules of its colours are in `bootc/upgrade/release_planner/status.py`, its sentences in
+`status_texts.py`.
 
 A minor syncs the ReleaseManifest only when the sync is what makes it a
 minor. The decision and the check are in
@@ -292,7 +302,7 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
 
 7. When the lab run and the whole run of the tag are green, `promotion.yaml` makes
    the release Latest on Thursday, at 07:37 UTC. It leaves a minor to you. A release
-   that changes something about Cilium, also with a new k4all-operator only, gets
+   that changes something about Cilium, also with a new k4all-operator or image only, gets
    [a second lab run](lab-runner.md#a-release-that-moves-cilium-is-tested-twice) by
    itself, with `-f cni=cilium`, and needs both. The
    next command says what it would do, and changes nothing. With `-f dry_run=false`
@@ -487,7 +497,7 @@ not:
   read is not green. The result of `lab` comes from the lab's own run and from no
   other place: ["The lab test of a candidate"](lab-runner.md#the-lab-test-of-a-candidate).
   A release that changes something about Cilium, its version or its values in the release
-  manifest or a k4all-operator with changes about it, needs `lab-cilium` too,
+  manifest, or a k4all-operator or an image with changes about it, needs `lab-cilium` too,
   [the same test on a cluster with Cilium](lab-runner.md#a-release-that-moves-cilium-is-tested-twice);
 - it was published at least 24 hours ago. Before that nobody has to act: the run
   is not red, also when a check did not end yet;

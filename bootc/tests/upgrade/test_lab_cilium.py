@@ -737,15 +737,15 @@ def test_the_key_of_a_set_says_its_network():
 
 @pytest.mark.parametrize("end, given", [("", "its own any"), ("-cilium", "cilium.ks 8098")])
 def test_a_set_is_made_of_a_cluster_with_its_network(ceph_world, end, given):  # noqa: F811
-    world, name = ceph_world, workloads.SET + end
+    name = workloads.SET + end
     # whatever the lab's owner has in the environment
-    proc = workloads.make(recorded(world), name, LAB_CNI="calico" if end else "cilium")
+    proc = workloads.make(recorded(ceph_world), name, LAB_CNI="calico" if end else "cilium")
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    [control] = [call for call in cluster.calls(world, "ks") if call.startswith(CONTROL)]
+    [control] = [call for call in cluster.calls(ceph_world, "ks") if call.startswith(CONTROL)]
     assert control.endswith(given)
-    disks = {path.name for path in (world / "golden-new" / name).iterdir()}
+    disks = {path.name for path in (ceph_world / "golden-new" / name).iterdir()}
     assert {"golden.json", "control.disk.qcow2", "worker2.data.qcow2"} <= disks       # with Ceph too
-    assert not cluster.calls(world, "cni")          # no probe stays in a cluster that waits for weeks
+    assert not cluster.calls(ceph_world, "cni")          # no probe stays in a cluster that waits for weeks
 
 
 def test_golden_disks_of_the_other_network_are_not_used(golden, world):  # noqa: F811

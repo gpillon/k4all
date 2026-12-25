@@ -276,11 +276,20 @@ def test_a_green_test_waits_for_the_one_that_somebody_started_after_it(waiting, 
     for args in ({}, {"candidate": "v2.8.1", "kind": "dispatch"}):
         decision = stays(waiting, "v2.8.1 is waiting for a lab since 2026-12-29: it has a green test "
                          "(https://github.com/gpillon/k4all/actions/runs/501), and a newer one did not end yet "
-                         "(https://github.com/gpillon/k4all/actions/runs/502)", **args)
+                         "(https://github.com/gpillon/k4all/actions/runs/502). Cancel that one if nobody "
+                         "needs it", **args)
         assert (decision["lab"]["state"], decision["lab"]["needsPerson"]) == (state, False)
         assert decision["lab"]["run"].endswith("/502") and len(decision["red"]) == 1
     # and no third one starts
     assert due(waiting)[0] is False
+
+
+def test_of_two_tests_at_the_same_time_the_one_that_began_last_counts(waiting):
+    waiting.lab_run("v2.8.1", "failed", after=20, took=200)
+    waiting.lab_run("v2.8.1", after=30, took=45)
+    assert waiting.ask()[0] == PROMOTE
+    waiting.lab_run("v2.8.1", "failed", after=40, took=1)
+    stays(waiting, "the check lab is not green: the test failed (https://github.com/gpillon/k4all/actions/runs/503)")
 
 
 @pytest.mark.parametrize("other", [
@@ -575,6 +584,102 @@ def test_the_real_operators(world, tag, names):
     code, decision, _ = world.ask()
     assert code == (STAY if names else PROMOTE), decision
     assert not names or any(": %s): %s" % (names, SECOND) in line for line in decision["lines"])
+
+
+# k4all's own files in the image: which interfaces and ports the firewall lets through,
+# and when Cilium's agents start again.
+OWN_FILES = "bootc/overlay/usr/local/"
+
+
+@pytest.mark.parametrize("files, names", [
+    ([{"filename": OWN_FILES + "bin/k4all-utils", "patch": "@@\n+cilium  4244/tcp"}], OWN_FILES + "bin/k4all-utils"),
+    ([{"filename": OWN_FILES + "bin/x", "patch": "@@\n+  nft add element lxc+"}], OWN_FILES + "bin/x"),
+    ([{"filename": OWN_FILES + "bin/x", "patch": "@@\n+  (lxc.*|cali.*)"}], OWN_FILES + "bin/x"),
+    ([{"filename": OWN_FILES + "bin/k4all-upgrade"}],
+     OWN_FILES + "bin/k4all-upgrade (GitHub does not show its change)"),
+    # one that left the image
+    ([{"filename": "old/x", "previous_filename": OWN_FILES + "bin/cilium-x"}],
+     "old/x"),
+    ([{"filename": OWN_FILES + "%d" % n, "patch": "+cilium"} for n in range(6)],
+     ", ".join(OWN_FILES + "%d" % n for n in range(5)) + " and 1 more"),
+])
+def test_an_image_that_changes_what_it_does_for_cilium_needs_both_tests(world, files, names):
+    world.changed["v2.8.1"] = {"files": files}
+    moving(world, kind="node")
+    decision = stays(world, "waiting for a lab with Cilium")
+    assert ("v2.8.1 has an image that changes something about Cilium (k4all v2.8.0 -> v2.8.1: %s): %s"
+            % (names, SECOND)) in decision["lines"]
+    # a hop, and nobody has to act
+    assert lab_due(world)[1]["title"] == "Lab: hop of v2.8.1, with Cilium"
+    assert decision["lab"]["needsPerson"] is False
+    world.lab_run("v2.8.1", cilium=True, after=90)
+    assert world.ask()[0] == PROMOTE
+
+
+def test_what_is_not_in_the_image_or_is_compared_already_needs_no_second_test(world):
+    world.changed["v2.8.1"] = {"files": [{"filename": name, "patch": "+Cilium lxc+"} for name in (
+        "docs/cilium.md", "bootc/tests/vm/cilium.sh", "bootc/upgrade/releases.yaml", "GLOSSARY.md",
+        OWN_FILES + "share/" + MANIFEST, OWN_FILES + "share/README.md")] + [
+            {"filename": OWN_FILES + "bin/x", "patch": "+LXC containers"}, {"filename": "headlamp-plugin/x"}]}
+    moving(world, kind="node")
+    code, _, report = world.ask()
+    assert (code, due(world)[0]) == (PROMOTE, False)
+    assert "Cilium" not in report
+
+
+@pytest.mark.parametrize("compared", [
+    None, {"status": "diverged"}, {"status": "identical"}, {"from": "v2.7.8"}, {"to": "v2.8.2"}, {"files": None},
+    {"files": [{"filename": "docs/%d.md" % n, "patch": "+x"} for n in range(300)]}])
+def test_an_image_that_nobody_could_compare_needs_both_tests(world, compared):
+    world.changed["v2.8.1"] = compared
+    moving(world, kind="node")
+    decision = stays(world, "waiting for a lab with Cilium")
+    assert ("v2.8.1 has an image that may change something about Cilium (k4all v2.8.0 -> v2.8.1: "
+            "GitHub's comparison of the two cannot be used): " + SECOND) in decision["lines"]
+    assert lab_due(world)[1]["inputs"]["cni"] == "cilium"
+
+
+def test_a_cluster_patch_has_no_image_and_the_next_image_is_compared_with_the_one_before(world):
+    # main had the change when the cluster patch was tagged, and no node has it yet
+    cilium = {"files": [{"filename": OWN_FILES + "bin/k4all-utils", "patch": "+cilium"}]}
+    world.changed["v2.8.1"] = cilium
+    moving(world)
+    assert world.ask()[0] == PROMOTE
+    world.latest("v2.8.1")
+    world.changed["v2.8.2"] = cilium
+    moving(world, "v2.8.2", kind="node")
+    assert any("(k4all v2.8.0 -> v2.8.2: %sbin/k4all-utils): %s" % (OWN_FILES, SECOND) in line
+               for line in stays(world, "a lab with Cilium")["lines"])
+    # compared with the cluster patch it says too little
+    world.changed["v2.8.2"] = {"from": "v2.8.1"}
+    assert any("cannot be used" in line for line in stays(world, "a lab with Cilium")["lines"])
+
+
+def test_cilium_the_operator_and_the_image_are_one_reason(world):
+    world.compared["v2.8.1"] = dict(COMPARED, files=[{"filename": "cilium.go", "patch": "+x"}])
+    world.changed["v2.8.1"] = {"files": [{"filename": OWN_FILES + "x", "patch": "+cilium"}]}
+    moving(world, kind="node", cilium=MOVED, k4all_operator=MOVED)
+    [why] = [line for line in world.ask()[1]["lines"] if SECOND in line]
+    assert re.match(r"v2\.8\.1 moves cilium and has an operator that .*\) and has an image that changes ", why)
+
+
+@pytest.mark.parametrize("tag, names", [
+    # the list of Cilium's ports in the firewall, and the interfaces that it lets through
+    ("v2.6.5", "bin/k4all-cni-firewalld, bin/k4all-utils, bin/overrides/bootstrap/k8s-config-bootstrap.yaml, "
+               "bin/setup-k8s-ph2.sh"),
+    ("v2.7.4", "bin/k4all-utils"),
+    # only a line that did not change says it: one test too many
+    ("v2.6.6", "bin/k4all-upgrade"),
+    # too big a change for GitHub to show
+    ("v2.8.0", "bin/k4all-cni-switch, bin/k4all-upgrade (GitHub does not show its change)"),
+    ("v2.7.3", None), ("v2.7.8", None)])
+def test_the_real_images(world, tag, names):
+    world.changed["v2.8.1"] = dict(real("image-comparisons.json")[tag], **{"from": "v2.8.0", "to": "v2.8.1"})
+    moving(world, kind="node")
+    code, decision, _ = world.ask()
+    assert code == (STAY if names else PROMOTE), decision
+    assert not names or any(": %s): %s" % (", ".join(OWN_FILES + name for name in names.split(", ")), SECOND) in line
+                            for line in decision["lines"])
 
 
 @pytest.mark.parametrize("tag", ["v2.8.0", "v2.8.1"])
@@ -1179,6 +1284,16 @@ def test_a_label_that_the_policy_does_not_know_stops_a_release(result):
     line = {"node": "worker1", "name": "selinux-label", "result": "WARN", "text": "boot 0: 1 records of labels"}
     assert lab_gate.missing_checks(dict(result(), checks=result()["checks"] + [line])) == [
         "worker1: selinux-label: boot 0: 1 records of labels"]
+
+
+@pytest.mark.parametrize("result", [real_sync, real_hop])
+@pytest.mark.parametrize("level, stops", [("WARN", True), ("PASS", False)])
+def test_a_crash_of_ceph_stops_a_release_unless_it_is_from_before_it(result, level, stops):
+    # `ceph` is a WARN then, as the operator would say of a cluster in use, and stops nothing
+    line = {"node": "cluster", "name": "ceph-crash", "result": level, "text": "crashes of Ceph: 1"}
+    found = turned(result(), "cluster", "ceph", "WARN")
+    assert lab_gate.missing_checks(dict(found, checks=found["checks"] + [line])) == (
+        ["cluster: ceph-crash: crashes of Ceph: 1"] if stops else [])
 
 
 @pytest.mark.parametrize("scenario, name", [

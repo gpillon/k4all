@@ -112,6 +112,20 @@ rook_logs() {
     done <"$CLUSTER_DIR/nodes" >"$FACTS/rook-logs-$1.txt"
 }
 
+# crashes SINCE: a line when a daemon of Ceph crashed. Ceph itself may not know it yet:
+# ceph-crash tells it of new dumps every ten minutes, and in a sync the last daemons are
+# updated less than that before the end. So each node is asked for its dumps: for their
+# names, which have the time, and never for what is in them.
+crashes() {
+    local name
+    while read -r name; do
+        echo "## $name"
+        timeout 30 "$HERE/lab-cluster.sh" ssh "$name" "sudo find /var/lib/rook/rook-ceph -maxdepth 3 \
+            -path '*/crash/*' -name '*Z_*'" </dev/null 2>/dev/null || echo "not read"
+    done <"$CLUSTER_DIR/nodes" >"$FACTS/crash-dumps.txt"
+    checks ceph-crash "$FACTS" --since "$1" | tee -a "$FACTS/checks.txt"
+}
+
 setup() {
     local start=$SECONDS
     kc "patch clusterconfig k4all-cluster-config --type merge -p" \
@@ -192,6 +206,7 @@ check() {
     # Last: from before the first drain until Ceph has recovered from the last one.
     checks ceph-hop "$FACTS" --nodes "$NODES" --since "$WATCHED" \
         --hops "${LAB_HOPS:-1}" | tee -a "$FACTS/checks.txt" || rc=1
+    crashes "$WATCHED" || rc=1
     rook_logs after || true
     return "$rc"
 }
@@ -212,7 +227,8 @@ check_hop() {
 # After a sync no node was away. Red is only what is surely wrong: Ceph is not healthy
 # at the end, or did worse than in a hop, or the guest stopped or lost what it wrote.
 # The rest is a WARN. For a release it is no small one: the gate wants a PASS of
-# ceph-rollout, kubevirt and guest (MUST_PASS in release_planner/lab_gate.py).
+# ceph-rollout, kubevirt and guest, and no crash of Ceph (MUST_PASS in
+# release_planner/lab_gate.py).
 check_sync() {
     local rc=0
     SYNC=yes
@@ -222,6 +238,7 @@ check_sync() {
     conclude "$GUEST_TIMEOUT" guest_state || [ "$(tail -1 <<<"$LAST_TEXT" | cut -d' ' -f1)" != FAIL ] || rc=1
     checks ceph-sync "$FACTS" --nodes "$NODES" --since "$(cat "$CLUSTER_DIR/watched-since")" \
         | tee -a "$FACTS/checks.txt" || rc=1
+    crashes "$(cat "$CLUSTER_DIR/watched-since")" || rc=1
     rook_logs after || true
     return "$rc"
 }
