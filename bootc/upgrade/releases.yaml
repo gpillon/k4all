@@ -39,6 +39,15 @@
 #   syncManifest  apply this image's ReleaseManifest to the cluster after
 #                 the hop (bootstrap node)
 #   blocked       true withdraws a release: k4all-upgrade never picks it
+#   takenOverBy   a newer release: this one was published and never became
+#                 Latest, and its content goes out in that one. Only with
+#                 `blocked: true`. Not in the published graph.
+#   fixedBy       the same for one that failed its tests, or whose build did:
+#                 that newer release has the fix. One of the two, never both
+# A minor that never became Latest is never blocked: no node can go past a
+# blocked minor. Take its entry out, and make the next release the next minor.
+# docs/upgrades.md, "One candidate at a time". `release-planner.py take-over`
+# writes the two fields, and `next-release` checks them.
 #
 # Cluster patches (ADR-0012, k4all#300): releases with no OS image. A cluster
 # patch has a version, notes and a ReleaseManifest, which the release job
@@ -59,6 +68,7 @@
 #   version       release tag
 #   imageRelease  the release of `releases` whose OS image the nodes keep
 #   blocked       true withdraws it: no cluster that has not synced it will
+#   takenOverBy, fixedBy   as in `releases`, above
 #   notes         what it changes
 # build-graph.py adds `manifest`, the URL of its k4all-release.yaml, and
 # `manifestSha256` to upgrade-graph.json. The copy in the image has neither,

@@ -1890,8 +1890,8 @@ def test_the_steps_that_make_it_latest_are_in_order_and_the_same_in_the_docs():
         assert "must print the same sha256" in where
         assert "must print `v2.8.1` and the sha256 of" in where
         # a higher tag whose build waits for this release is no reason to stop
-        assert "no manifest for cluster patch v2.8.1" in where
-        assert "re-run the failed jobs of" in where
+        assert "its build does not go on while v2.8.1 waits" in where
+        assert "e-run its failed jobs after step 5" in where
         # the default window, at both ends of the world
         assert ku.DEFAULT_CONFIG["window"] == {
             "days": ["Sat"], "start": "02:30", "durationMinutes": 120}
@@ -1914,7 +1914,6 @@ def test_the_steps_that_make_it_latest_are_in_order_and_the_same_in_the_docs():
     assert "If not, do step 4 again" in text and "after step 5" in text
     assert "docs/upgrades.md says what to do then" in text
     assert "**When the lab run is red**, never make v2.8.1 Latest" in docs
-    assert "**Push no higher tag between steps 5 and 7.**" in docs
 
 
 def test_the_steps_of_a_release_with_an_image_differ_only_where_the_class_does():
@@ -2062,97 +2061,22 @@ def test_a_rerun_clears_the_draft_before_it_uploads(name):
     assert "GH_TOKEN" in clear["env"]
 
 
-# --- one candidate after the other --------------------------------------------------
-def waiting(latest, version, *entries, patches=()):
-    """What `in-order` says with these (version, blocked) in `releases`."""
-    releases = [dict({"version": name}, **({"blocked": True} if blocked else {}))
-                for name, blocked in entries]
-    return rp.not_promoted(ku, source(patches, releases), version, latest)
-
-
-def test_a_release_that_is_neither_promoted_nor_blocked_stops_the_next_one():
-    listed = [("v2.7.8", False), ("v2.8.0", False), ("v2.8.2", False), ("v2.8.3", False),
-              ("v2.9.0", False)]
-    assert waiting("v2.8.0", "v2.8.3", *listed) == ["v2.8.2"]
-    assert waiting("v2.8.0", "v2.9.0", *listed) == ["v2.8.2", "v2.8.3"]
-    # it was promoted, or it is blocked
-    assert waiting("v2.8.2", "v2.8.3", *listed) == []
-    assert waiting("v2.8.0", "v2.8.3", ("v2.8.2", True), *listed[:2], listed[3]) == []
-    # the first of them, an exit patch below Latest, and what is Latest already
-    assert waiting("v2.8.0", "v2.8.2", *listed) == []
-    assert waiting("v2.8.0", "v2.7.9", *listed, ("v2.7.9", False)) == []
-    assert waiting("v2.9.0", "v2.8.3", *listed) == []
-    # as numbers, not as text
-    assert waiting("v2.8.9", "v2.8.11", ("v2.8.10", False), ("v2.8.9", False)) == ["v2.8.10"]
-    assert waiting("v2.8.8", "v2.8.11", ("v2.8.10", False), ("v2.8.9", False)) \
-        == ["v2.8.9", "v2.8.10"]
-
-
-def test_a_cluster_patch_that_waits_is_not_its_business():
-    # there the graph has no manifest for it, and says so (build-graph.py)
-    assert waiting("v2.8.0", "v2.8.2", ("v2.8.0", False),
-                   patches=[source_patch("v2.8.1")]) == []
-
-
-def test_the_command_says_what_to_do(tmp_path):
-    listed = write(tmp_path, "releases.yaml", yaml.safe_dump(source(
-        releases=[{"version": name} for name in ("v2.8.0", "v2.8.2", "v2.8.3")])))
-    result = run("in-order", "v2.8.3", "v2.8.0", "--releases", listed)
-    assert result.returncode == 1
-    said = result.stderr
-    assert "v2.8.2 is neither promoted nor blocked" in said
-    assert "Nothing is published" in said
-    for part in ("Delete the tag v2.8.3", "promote", "blocked: true", "tag v2.8.3 again"):
-        assert part in said, part
-    assert run("in-order", "v2.8.2", "v2.8.0", "--releases", listed).returncode == 0
-    # an answer of GitHub that is no release never counts as "nothing waits"
-    for latest in ("", "null", "main"):
-        assert run("in-order", "v2.8.3", latest, "--releases", listed).returncode == 1, latest
-
-
-def test_the_order_is_checked_before_the_isos_for_both_classes(tmp_path):
-    job = workflow()["jobs"]["release-pins"]
-    first = job["steps"][1]
-    assert first["name"] == "No release before this one waits"
-    # not for a rehearsal, and not again for a release that is published
-    assert first["if"] == ("needs.version.outputs.is_tag == 'true' && "
-                           "needs.version.outputs.prerelease == 'false' && "
-                           "needs.version.outputs.released != 'true'")
-    for name in ("build-iso", "release", "release-cluster-patch"):
-        assert "release-pins" in needs(workflow()["jobs"][name]), name
-    # the step itself, on the real releases.yaml: the newest three without a block
-    with open(RELEASES_YAML, encoding="utf-8") as fh:
-        older, waits, newest = sorted((entry["version"] for entry in yaml.safe_load(fh)["releases"]
-                                       if not entry.get("blocked")), key=ku.parse_version)[-3:]
-    gh = tmp_path / "gh"
-    env = dict(os.environ, PATH="%s%s%s" % (tmp_path, os.pathsep, os.environ["PATH"]),
-               VERSION=newest, GITHUB_REPOSITORY="o/r")
-    for answer, code in (("echo " + waits, 0), ("echo " + older, 1), ("exit 1", 1)):
-        gh.write_text('#!/bin/bash\n[ "$*" = "api repos/o/r/releases/latest --jq .tag_name" ] '
-                      "|| exit 2\n%s\n" % answer)
-        gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
-        result = subprocess.run(["bash", "-e", "-c", first["run"]], cwd=REPO, env=env,
-                                capture_output=True, text=True, check=False)
-        assert result.returncode == code, (answer, result.stderr)
-        assert ("%s is neither promoted" % waits in result.stderr) is (older in answer)
-    assert first["env"]["GH_TOKEN"] == "${{ github.token }}"
-
-
-def test_nobody_waits_for_a_second_candidate():
-    # with two of them neither can be promoted
-    text = " ".join(rp.make_latest_steps(ku, "v2.8.2", "gpillon/k4all", rp.IMAGE).split())
-    with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
-        docs = " ".join(fh.read().split())
-    assert "stop too: wait for" not in text
-    for where in (text, docs):
-        assert "do not wait for its build" in where
-        assert "ancel its run and delete its tag" in where
-    assert "v2.8.2 is neither promoted nor blocked" in docs
-    # a build that failed before the publishing leaves an entry that is not blocked
-    cutting = docs[docs.index("### Cutting a node patch or a minor"):
-                   docs.index("### Cutting a cluster patch")]
-    third = cutting[cutting.index(" 3. "):cutting.index(" 4. ")]
-    assert "`blocked: true` on v2.8.2" in third and "v2.8.3" in third
+# --- a release that took a cluster patch over (#255) ------------------------------------
+def test_the_steps_name_the_lab_tests_of_both_classes(tmp_path):
+    doc = source([source_patch("v2.8.1"), source_patch("v2.8.2", blocked=True, takenOverBy="v2.8.3")],
+                 [{"version": "v2.8.0"}, {"version": "v2.8.3"}])
+    both = {"v2.8.3": ["scenario=hop", "scenario=sync"], "v2.8.1": ["scenario=sync"],
+            "v2.8.0": ["scenario=hop"]}
+    for version, scenarios in both.items():
+        result = run("make-latest", version, "--repository", "o/r", "--releases",
+                     write(tmp_path, "releases.yaml", yaml.safe_dump(doc)))
+        assert result.returncode == 0, result.stderr
+        labs = [line for line in result.stdout.splitlines() if "lab.yaml" in line]
+        assert [line.split(" -f ")[1] for line in labs] == scenarios
+        # each on the files of the release that it tests
+        assert [line.rsplit("=", 1)[1] for line in labs] == [version, "v2.8.2"][:len(labs)]
+        assert ("took v2.8.2 over" in result.stdout) is (len(labs) == 2)
+        assert "\n\n\n" not in result.stdout
 
 
 def test_a_push_cancels_only_the_build_before_it_on_the_same_branch():

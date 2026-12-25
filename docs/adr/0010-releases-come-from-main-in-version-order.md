@@ -59,7 +59,8 @@ first sync, a CRD change that is not additive, a chart's major or a replaced
 component, as in v2.4.0 and v2.7.0. It never carries a fix, a component patch or a
 new operator forward. Every node of the stream before it goes through it, and
 a published minor cannot be replaced, since blocking it leaves that stream
-without a path. This refines
+without a path. (One that is published and never became Latest can: its entry
+leaves the graph, and the next minor takes its place.) This refines
 [ADR-0001](0001-minor-releases-are-mandatory-stops.md) and does not
 contradict it. ADR-0001 says which changes need a minor. This says that a
 minor carries nothing else.
@@ -76,7 +77,9 @@ release manifest pins must be at most the one in S's.
   (`--to`, a ClusterUpgrade's `targetRelease`) can take others, and so can a
   plan saved before a release was published.
 - A counts even when it does not sync: a cluster installed from A runs A's
-  manifest. A blocked A counts too, because clusters may still run it.
+  manifest. A blocked A counts too, because clusters may still run it. Only a
+  candidate that never became Latest does not count: no cluster ever had it, and
+  `releases.yaml` says so with `takenOverBy` or `fixedBy` (k4all#255).
 - Versions compare as semver. The leading `v` is optional, a prerelease sorts
   before its release, and build metadata does not count. A pin that is not
   semver (`latest`, `master` or empty, as in v2.2.4 and v2.3.0) has nothing

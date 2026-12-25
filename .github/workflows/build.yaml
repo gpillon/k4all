@@ -61,6 +61,10 @@ jobs:
       image_release: ${{ steps.path.outputs.image_release }}
       # true: this tag has a published release already ("Re-run all jobs").
       released: ${{ steps.released.outputs.released }}
+      # The cluster patch that this release with an image took over, and its image
+      # release; else empty. The sync of that one is then tested too (6c).
+      sync_of: ${{ steps.next.outputs.sync_of }}
+      sync_image: ${{ steps.next.outputs.sync_image }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -120,6 +124,24 @@ jobs:
             | python3 bootc/upgrade/release-checks.py published "$VERSION")
           echo "released=${RELEASED}" | tee -a "$GITHUB_OUTPUT"
 
+      - name: One candidate at a time
+        # Another release that waits for its promotion, or whose build failed, stops
+        # this one before anything is built (k4all#255): the graph of this one would
+        # offer it to nodes, and with two candidates neither can be promoted. Unless
+        # releases.yaml, as it is in this commit, says that this release takes it
+        # over. The rules, and the way out: release-planner.py next-release --help.
+        id: next
+        if: steps.version.outputs.is_tag == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          bootc/upgrade/promote-facts.sh "$RUNNER_TEMP/facts" next
+          python3 bootc/upgrade/release-planner.py next-release --tag "$VERSION" \
+            --facts "$RUNNER_TEMP/facts" --output "$GITHUB_OUTPUT"
+
       - name: Which path this build takes
         # A version that releases.yaml, as it is in this commit, lists in
         # clusterPatches is a cluster patch (k4all#300): it has no image and
@@ -166,22 +188,6 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
-
-      - name: No release before this one waits
-        # A release with an image that is newer than Latest and not blocked waits
-        # for its promotion, or its build failed. The graph of this release would
-        # offer it to nodes, and with two candidates neither can be promoted.
-        # Said here, before the ISOs, and not by the tests of the published files,
-        # when the version is used up.
-        if: needs.version.outputs.is_tag == 'true' && needs.version.outputs.prerelease == 'false' && needs.version.outputs.released != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
-          LATEST=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)
-          python3 bootc/upgrade/release-path.py in-order "$VERSION" "$LATEST"
 
       - name: Check the upgrade graph before the ISOs
         # The graph the release job will publish, built here from the same
@@ -1174,6 +1180,8 @@ jobs:
     outputs:
       # {"upgrade-graph.json": "sha256:...", ...}
       assets: ${{ steps.assets.outputs.assets }}
+      # the same of the cluster patch that this release took over
+      sync_assets: ${{ steps.assets.outputs.sync_assets }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -1183,6 +1191,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
+          SYNC_OF: ${{ needs.version.outputs.sync_of }}
         run: |
           set -euo pipefail
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
@@ -1200,6 +1209,11 @@ jobs:
           ASSETS="$(python3 bootc/upgrade/release-planner.py published-assets "$VERSION" \
             < "$RUNNER_TEMP/release.json")"
           echo "assets=${ASSETS}" | tee -a "$GITHUB_OUTPUT"
+          if [ -n "$SYNC_OF" ]; then
+            SYNC_ASSETS="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${SYNC_OF}" |
+              python3 bootc/upgrade/release-planner.py published-assets "$SYNC_OF")"
+            echo "sync_assets=${SYNC_ASSETS}" | tee -a "$GITHUB_OUTPUT"
+          fi
 
   # 6b. The operator's end-to-end test, with the published manifest
   published-kind-e2e:
@@ -1212,26 +1226,31 @@ jobs:
       candidate_version: ${{ needs.version.outputs.version }}
       assets: ${{ needs.published.outputs.assets }}
 
-  # 6c. A cluster patch: the sync, from the graph and the manifest at their URLs
+  # 6c. A cluster patch: the sync, from the graph and the manifest at their URLs.
+  # A release with an image that took a cluster patch over passes the gate of that
+  # class too: the sync of the one that it took over, from the files of that
+  # release, which stay published.
   published-vm-sync:
     needs: [version, cluster-patch, published]
-    if: ${{ !cancelled() && needs.published.result == 'success' && needs.version.outputs.path == 'cluster-patch' }}
+    if: >-
+      ${{ !cancelled() && needs.published.result == 'success' &&
+      (needs.version.outputs.path == 'cluster-patch' || needs.version.outputs.sync_of != '') }}
     uses: ./.github/workflows/vm-test.yaml
     permissions:
       contents: read
       actions: read
     with:
-      candidate_version: ${{ needs.version.outputs.version }}
-      assets: ${{ needs.published.outputs.assets }}
-      sync_from: ${{ needs.version.outputs.image_release }}
+      candidate_version: ${{ needs.version.outputs.sync_of || needs.version.outputs.version }}
+      assets: ${{ needs.published.outputs.sync_assets || needs.published.outputs.assets }}
+      sync_from: ${{ needs.version.outputs.sync_image || needs.version.outputs.image_release }}
       sync_assets: release
       # A rehearsal can come before the release of its image: the ISO is then
       # the artifact that vm-sync installed too.
       iso_source: ${{ needs.cluster-patch.outputs.iso_source || 'release' }}
       iso_release: ${{ needs.cluster-patch.outputs.iso_release }}
       iso_run_id: ${{ needs.cluster-patch.outputs.iso_run_id }}
-      evidence_name: published-vm-test
-      graph_artifact: published-vm-test-graph
+      evidence_name: published-vm-sync
+      graph_artifact: published-vm-sync-graph
 
   # 6d. A release with an image: its ISO, and the hops of its own graph
   published-vm-test:

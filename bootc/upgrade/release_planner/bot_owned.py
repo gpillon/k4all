@@ -236,7 +236,8 @@ def held(release, latest):
     once."""
     if release.hangs:
         return ("the release %s was tagged more than %d days ago, and Latest is still %s: promote "
-                "it or block it in `%s`, then start the cluster track again"
+                "it or give it up in `%s` (docs/upgrades.md, \"One candidate at a time\"), then "
+                "start the cluster track again"
                 % (release.tag, in_flight.NORMAL.days, latest, RELEASES))
     return ("the release %s is on its way, and Latest is still %s. After its promotion start the "
             "cluster track again, or this waits for the next run, up to two weeks"

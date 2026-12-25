@@ -14,12 +14,14 @@ writes one JSON object:
   red      why it stays a prerelease
   lines    what else there is to say
 
-It is promoted when all of this holds: it is the only candidate, no tag of a
-final release is newer, releases.yaml on main lists it and does not block it, its
-own upgrade graph has every block of main, and every check of its class is green
-on the assets that are published now (release_planner/promotion.py has the
-checks and the format of a result). With nothing to promote, the Latest release
-is compared with the record of its promotion.
+It is promoted when all of this holds: it is the only candidate and no newer final
+release is published, releases.yaml on main lists it, does not block it, and says
+what became of the ones before it (release_planner/candidates.py), its own upgrade
+graph has every block of main, and every check of its class is green on the assets
+that are published now (release_planner/promotion.py has the checks and the format
+of a result). A release that took one of another class over needs the checks of
+both. With nothing to promote, the Latest release is compared with the record of
+its promotion.
 --candidate asks for one release by its tag. What is no candidate is then
 refused, and is not passed over in silence.
 

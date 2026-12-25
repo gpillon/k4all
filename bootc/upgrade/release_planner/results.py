@@ -58,12 +58,13 @@ def of_build(jobs, run):
     try:
         build = jobs["version"]["outputs"]
         version, kind = build["version"], KINDS[build["path"]]
+        checks = promotion.build_checks(kind, build.get("sync_of"))
         assets = json.loads(jobs["published"]["outputs"].get("assets") or "{}")
         if not version or not isinstance(assets, dict):
             raise ValueError("no version, or the assets are not a mapping")
         found = [{"check": check, "version": version, "result": _result(jobs, check, assets),
                   "assets": assets, "run": run}
-                 for check in [LINT] + sorted(promotion.CHECKS[kind])]
+                 for check in [LINT] + sorted(checks)]
         return [dict(one, **_reason(jobs, one["check"], one["result"])) for one in found]
     except (KeyError, TypeError, AttributeError, ValueError) as exc:
         raise ValueError("cannot read the jobs of the build: %r" % exc) from None

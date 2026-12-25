@@ -80,8 +80,12 @@ A release whose manifest sync applies its own ReleaseManifest to the cluster: at
 _Avoid_: syncing release, "sync" alone
 
 **Candidate**:
-A published release that waits for its promotion: it has its final name, and GitHub shows it as a prerelease. No node and no operator reads its upgrade graph by itself. Only one waits at a time; one that fails its tests is never promoted, and the next release blocks it. A version with a suffix (`v2.8.1-rc.1`) is a rehearsal, never a candidate. In the inputs of the test workflows (`candidate_version`) and in the lab's docs it is any release under test.
+A published release that waits for its promotion: it has its final name, and GitHub shows it as a prerelease. No node and no operator reads its upgrade graph by itself. Only one waits at a time. One that fails its tests is never promoted: the next release has the fix, and blocks it. A version with a suffix (`v2.8.1-rc.1`) is a rehearsal, never a candidate. In the inputs of the test workflows (`candidate_version`) and in the lab's docs it is any release under test.
 _Avoid_: release candidate, rc (a rehearsal), dark release, staged release
+
+**Takeover**:
+An urgent release that does not wait for the candidate: the candidate never becomes Latest, and its content goes out in the new release. The entry of the candidate in `releases.yaml` says so, with `blocked: true` and `takenOverBy`, in the pull request that adds the new release. A node release that takes a cluster patch over passes the tests of both classes. A release that was Latest is never taken over.
+_Avoid_: superseding, replacing, skipping a candidate
 
 **Promotion**:
 Making a candidate the Latest release: it stops being a prerelease, and from then on every node and every operator reads its upgrade graph. It happens on Thursday, when every check of the published files is green, or when the maintainer starts it for one release: the checks are the same. A minor, and a release that was taken back, are promoted only that way. It leaves a record on the release, an asset `promotion-TIME.json`, or `promotion.json` when a person did it by hand. It has its own `ready-for-human` issue, as each track has.

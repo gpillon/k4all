@@ -1,5 +1,5 @@
 #!/bin/bash
-# promote-facts.sh OUT
+# promote-facts.sh OUT [next]
 #
 # The facts of "release-planner.py promote", in the directory OUT
 # (release_planner/promotion.py says what each file has): GitHub's releases,
@@ -8,6 +8,10 @@
 # Latest release its assets and the records of its promotions. A file is there
 # only when its fetch succeeded: the planner turns a gap into a red reason. Exit
 # 1 when something is missing.
+#
+# With "next" only what says which release is on its way: the releases, the tags
+# and the assets of each of those prereleases. For "release-planner.py
+# next-release" and "take-over" (k4all#255).
 #
 # It only reads. Needs gh (GH_TOKEN with contents: read and actions: read),
 # git in a checkout of the repository, and jq.
@@ -71,6 +75,12 @@ final() {
 keep tags.json tags
 if keep releases.json gh release list --repo "$REPOSITORY" --limit 1000 \
     --json tagName,isDraft,isPrerelease,isLatest,publishedAt; then
+  if [ "${2:-}" = next ]; then
+    for tag in $(final '.isPrerelease and (.isDraft | not)'); do
+      keep "$tag/release.json" assets "$tag"
+    done
+    exit "$status"
+  fi
   for tag in $(final .isLatest); do
     keep "$tag/release.json" assets "$tag" || continue
     if jq -e 'any(.assets[]; .name | test("^promotion.*\\.json$"))' "$OUT/$tag/release.json" \

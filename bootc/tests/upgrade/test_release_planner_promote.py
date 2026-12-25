@@ -86,11 +86,11 @@ class World:
         for check in checks:
             self.passed(tag, check)
 
-    def block(self, tag, blocked=True):
-        """On main, after it was published."""
+    def block(self, tag, blocked=True, **fields):
+        """On main, after it was published. ``fields``: which release follows it."""
         (entry,) = [entry for entry in self.graph["releases"] + self.graph["clusterPatches"]
                     if entry["version"] == tag]
-        entry["blocked"] = blocked
+        entry.update(fields, blocked=blocked)
 
     def latest(self, tag):
         """``tag`` is Latest, and so no prerelease."""
@@ -318,32 +318,25 @@ def test_a_red_result_counts_also_when_the_class_does_not_need_the_check(world):
 
 
 # --- stay: which release --------------------------------------------------------
-def test_a_newer_tag_stops_the_candidate_before_its_release_exists(world):
-    world.cluster("v2.8.1")
-    world.tags.append("v2.8.2")
-    for kind in ("schedule", "dispatch"):
-        (reason,) = stays(world, "v2.8.2", candidate="v2.8.1", kind=kind)["red"]
-        # its build can wait for this very candidate: to block that one loses both
-        assert "no manifest for cluster patch v2.8.1" in reason
-        assert "make v2.8.1 Latest by hand" in reason and "re-run" in reason
-        assert "lock v2.8.1" not in reason
-
-
-def test_a_node_patch_has_no_manifest_that_a_build_can_wait_for(world):
-    world.node("v2.8.1", checks=NODE)
-    world.tags.append("v2.8.2")
-    (reason,) = stays(world, "v2.8.2 is tagged")["red"]
-    # with two candidates neither can be promoted: nobody waits for the other build
-    assert "still runs, wait" not in reason and "do not wait for its build" in reason
-    assert "delete its tag" in reason and "tag v2.8.2 again" in reason
-    assert "no manifest" not in reason
+@pytest.mark.parametrize("make, tag", [
+    (lambda world: world.cluster("v2.8.1"), "v2.8.2"),
+    (lambda world: world.node("v2.8.1", checks=NODE), "v2.9.0")])
+def test_a_newer_tag_without_a_release_waits_for_the_candidate(world, make, tag):
+    # its build stopped at once, because it does not take the candidate over (#255)
+    make(world)
+    world.tags.append(tag)
+    for kind in ("schedule", "dispatch", "dry-run"):
+        code, _, report = world.ask("v2.8.1", kind=kind)
+        assert code == PROMOTE, report
+        assert "%s is tagged too, and its build does not go on while v2.8.1 waits" % tag in report
+        assert "re-run the failed jobs" in report
 
 
 def test_a_newer_release_that_is_blocked_takes_nobodys_place(world):
     world.cluster("v2.8.1")
     world.cluster("v2.8.2", blocked=True)
-    (reason,) = stays(world, "v2.8.2")["red"]
-    assert "ut the next release" in reason and "in its place" not in reason
+    (reason,) = stays(world, "v2.8.2 is published, is newer than v2.8.1")["red"]
+    says_where_to_look(reason, "One candidate at a time")
 
 
 @pytest.mark.parametrize("tag", ["v2.8.2-rc.1", "v2.9.0-alpha", "v2.8", "headlamp-plugin-v9.0.0"])
@@ -358,14 +351,15 @@ def test_two_candidates_are_never_promoted(world, candidate):
     world.cluster("v2.8.1")
     world.cluster("v2.8.2")
     (reason,) = stays(world, "v2.8.1 and v2.8.2", candidate=candidate)["red"]
-    assert "Block both" in reason and "cut the next release" in reason
+    assert "Let the next release take both over" in reason
+    says_where_to_look(reason, "One candidate at a time")
 
 
 def test_to_block_the_older_of_two_candidates_afterwards_is_no_way_out(world):
     # the graph of the newer one was built before, and offers the untested one
     world.cluster("v2.8.1", checks=[])
     world.cluster("v2.8.2")
-    world.block("v2.8.1")
+    world.block("v2.8.1", takenOverBy="v2.8.2")
     stays(world, "v2.8.2 was built before v2.8.1 was blocked")
 
 
@@ -379,10 +373,10 @@ def test_a_block_that_the_candidates_graph_does_not_have_stops_it(world, kind, l
     world.block("v2.8.1")
     (reason,) = stays(world, candidate="v2.8.2", kind=kind)["red"]
     assert reason == ("v2.8.2 was built before v2.8.1 was blocked: its graph does not have the "
-                      "block, and it has the content of v2.8.1. Block v2.8.2 too and cut the "
-                      "next release")
+                      "block, and it has the content of v2.8.1. Let the next release take v2.8.2 "
+                      "over (docs/upgrades.md, \"One candidate at a time\")")
     # the next release has it, and blocks both
-    world.block("v2.8.2")
+    world.block("v2.8.2", takenOverBy="v2.8.3")
     world.cluster("v2.8.3")
     assert world.ask("v2.8.3", kind=kind)[0] == PROMOTE
 
@@ -424,7 +418,8 @@ def test_a_graph_of_the_candidate_that_cannot_be_read_is_red(world, text):
 
 
 def test_a_blocked_candidate_makes_room_for_the_next_one(world):
-    world.cluster("v2.8.1", blocked=True)
+    world.cluster("v2.8.1")
+    world.block("v2.8.1", fixedBy="v2.8.2")
     world.cluster("v2.8.2")
     code, decision, report = world.ask()
     assert (code, decision["version"]) == (PROMOTE, "v2.8.2")
@@ -474,6 +469,106 @@ def test_a_cluster_patch_is_blocked_with_its_image_release(world):
     world.block("v2.8.0")
     assert world.ask()[0] == NOTHING
     stays(world, "blocked", candidate="v2.8.1")
+
+
+# --- a candidate that took another one over (#255) ----------------------------------
+def took_over(world, checks=NODE, field="takenOverBy"):
+    """The cluster patch v2.8.2 waits, and the node patch v2.8.3 takes it over."""
+    world.cluster("v2.8.1")
+    world.latest("v2.8.1")
+    world.cluster("v2.8.2")
+    world.block("v2.8.2", **{field: "v2.8.3"})
+    world.node("v2.8.3", checks=checks)
+
+
+@pytest.mark.parametrize("kind", ["schedule", "dispatch", "dry-run"])
+def test_a_takeover_of_another_class_needs_the_checks_of_both(world, kind):
+    took_over(world)
+    # the results of v2.8.2 itself do not count: they are not about this release
+    (reason,) = stays(world, candidate="v2.8.3", kind=kind)["red"]
+    assert reason.startswith("v2.8.3 has no result of the check vm-sync")
+    assert "v2.8.2" in reason
+    world.passed("v2.8.3", "vm-sync", result="failure")
+    stays(world, "the check vm-sync is not green", candidate="v2.8.3", kind=kind)
+    world.passed("v2.8.3", "vm-sync")
+    code, decision, report = world.ask("v2.8.3", kind=kind)
+    assert (code, decision["version"]) == (PROMOTE, "v2.8.3"), report
+    assert [one["check"] for one in decision["results"]] == ["kind-e2e", "lab", "vm-sync", "vm-test"]
+
+
+@pytest.mark.parametrize("check", NODE)
+def test_and_none_of_its_own_checks_can_be_missing(world, check):
+    took_over(world, checks=[name for name in NODE if name != check] + ["vm-sync"])
+    (reason,) = stays(world, candidate="v2.8.3")["red"]
+    assert "no result of the check %s" % check in reason
+
+
+def test_the_repair_of_a_failed_one_needs_its_own_checks_only(world):
+    # no published manifest has the repair: the sync after its hop tests it
+    took_over(world, field="fixedBy")
+    assert world.ask("v2.8.3")[0] == PROMOTE
+
+
+@pytest.mark.parametrize("fields, why", [
+    ({}, "v2.8.2 is blocked, and its entry does not say which release follows it"),
+    ({"takenOverBy": "v2.8.4"}, "v2.8.2 names v2.8.4"),
+    ({"takenOverBy": "v2.8.3", "fixedBy": "v2.8.3"}, "has both")])
+def test_what_main_says_of_the_one_before_has_to_be_right(world, fields, why):
+    # else nobody knows whether the checks of the other class are missing
+    took_over(world, checks=[*NODE, "vm-sync"], field="takenOverBy")
+    (entry,) = [entry for entry in world.graph["clusterPatches"] if entry["version"] == "v2.8.2"]
+    del entry["takenOverBy"]
+    entry.update(fields)
+    (reason,) = stays(world, why, candidate="v2.8.3")["red"]
+    assert ": on main, set `takenOverBy: v2.8.3` on v2.8.2" in reason
+    world.block("v2.8.2", takenOverBy="v2.8.3")
+    entry.pop("fixedBy", None)
+    assert world.ask("v2.8.3")[0] == PROMOTE
+
+
+def test_a_release_that_was_latest_has_no_line_that_says_nobody_has_it(world):
+    took_over(world, checks=[*NODE, "vm-sync"])
+    world.promoted_before("v2.8.2")
+    (reason,) = stays(world, "v2.8.2 was Latest before", candidate="v2.8.3")["red"]
+    assert "leave only `blocked: true` on v2.8.2" in reason
+    (entry,) = [entry for entry in world.graph["clusterPatches"] if entry["version"] == "v2.8.2"]
+    del entry["takenOverBy"]
+    assert world.ask("v2.8.3")[0] == PROMOTE
+
+
+def test_a_takeover_that_was_slower_than_the_promotion_stops(world):
+    # v2.8.3 was built to take v2.8.2 over, from a commit that is not on main
+    took_over(world, checks=[*NODE, "vm-sync"])
+    (entry,) = [entry for entry in world.graph["clusterPatches"] if entry["version"] == "v2.8.2"]
+    del entry["takenOverBy"], entry["blocked"]
+    world.latest("v2.8.2")
+    (reason,) = stays(world, "the graph of v2.8.3 blocks v2.8.2, which is the Latest release",
+                      candidate="v2.8.3")["red"]
+    assert "Let the next release take v2.8.3 over" in reason
+    # a bad release that is still Latest is blocked on main too: its fix goes out
+    world.block("v2.8.2")
+    assert world.ask("v2.8.3")[0] == PROMOTE
+
+
+# --- a minor that was given up ------------------------------------------------------
+@pytest.mark.parametrize("name", ["", "v2.10.0", "v2.9.0"])
+def test_a_minor_that_left_the_list_is_no_candidate(world, name):
+    world.node("v2.9.0", kind="minor", checks=NODE)
+    minor = world.graph["releases"].pop()
+    world.node("v2.10.0", kind="minor", checks=NODE)
+    kind = "dispatch" if name else "schedule"
+    code, decision, report = world.ask(name, kind=kind)
+    if name == "v2.9.0":        # and nothing else goes out in its place
+        assert code == STAY and "it is never promoted" in report
+        assert decision["version"] != "v2.10.0"
+    else:
+        assert "v2.9.0 is a minor that releases.yaml does not list: it is not promoted" in report
+        assert decision["version"] == "v2.10.0"
+        assert (code == PROMOTE) is bool(name)      # the schedule promotes no minor
+    # blocked in its place, no node could reach v2.10.0
+    world.graph["releases"].insert(-1, dict(minor, blocked=True))
+    (reason,) = stays(world, candidate="v2.10.0", kind="dispatch")["red"]
+    assert "v2.9.0 is a blocked minor, and no node can pass one" in reason
 
 
 # --- stay: the release that the maintainer names ---------------------------------
@@ -586,7 +681,7 @@ def test_only_a_dispatch_does_not_wait_a_day(world, kind, published, now, code, 
 
 @pytest.mark.parametrize("change, why", [
     (lambda world: world.passed("v2.8.1", "vm-sync", result="failed"), "vm-sync"),
-    (lambda world: world.tags.append("v2.8.2"), "v2.8.2"),
+    (lambda world: world.cluster("v2.8.2"), "v2.8.1 and v2.8.2 are both candidates"),
     (lambda world: world.promoted_before("v2.8.1"), "was promoted before"),
     (lambda world: world.block("v2.7.8"), "before v2.7.8 was blocked"),
     (lambda world: world.releases[0].update(isPrerelease=False), "neither"),
@@ -1196,6 +1291,40 @@ def test_the_facts_are_the_ones_the_planner_reads(world):
     assert world.ask(write=False)[0] == PROMOTE
 
 
+def test_the_build_fetches_only_what_says_what_is_on_its_way(world):
+    # k4all#255: before anything is built, and with no result to read
+    world.cluster("v2.8.1")
+    world.publish("v2.8.2-rc.1")
+    world.promoted_before("v2.8.1")
+    github, out = GitHub(world), world.path / "fetched"
+    proc, calls = github.script("promote-facts.sh", out, "next")
+    assert proc.returncode == 0, proc.stderr
+    assert set(tree(out)) == {"releases.json", "tags.json", "v2.8.1/release.json"}
+    assert not writes_of(calls) and not any(call[2:3] == ["download"] for call in calls)
+    for gone, name in (("releases", "releases.json"), ("tags", "tags.json"),
+                       (API + "releases/tags/v2.8.1", "v2.8.1/release.json")):
+        github = GitHub(world)
+        github.api[gone] = None
+        out = world.path / ("without-" + gone.replace("/", "-"))
+        assert github.script("promote-facts.sh", out, "next")[0].returncode == 1
+        assert name not in tree(out)
+
+
+@pytest.mark.parametrize("fields, code", [(None, 1), ({"takenOverBy": "v2.8.2"}, 0)])
+def test_the_planner_reads_what_the_build_fetched(world, fields, code):
+    world.cluster("v2.8.1")
+    world.node("v2.8.2")
+    world.releases = [entry for entry in world.releases if entry["tagName"] != "v2.8.2"]
+    if fields:
+        world.block("v2.8.1", **fields)
+    world.write()
+    out = world.path / "fetched"
+    assert GitHub(world).script("promote-facts.sh", out, "next")[0].returncode == 0
+    proc = run("next-release", "--tag", "v2.8.2", "--facts", out, "--repo", world.repo)
+    assert proc.returncode == code, proc.stderr
+    assert ("v2.8.1 waits for its promotion" in proc.stderr) is bool(code)
+
+
 def test_the_records_of_the_latest_release_are_fetched(world):
     world.promoted_before("v2.8.0")
     world.records["v2.8.0"][BY_A_PERSON] = ("2026-12-01T10:00:00Z", {})
@@ -1447,7 +1576,7 @@ def test_the_script_runs_for_real_runs_only(green, kind):
 @pytest.mark.parametrize("change", [
     lambda world: world.passed("v2.8.1", "vm-sync", result="failed"),
     lambda world: world.results.clear(),
-    lambda world: world.tags.append("v2.8.2"),
+    lambda world: world.cluster("v2.8.2"),
     lambda world: world.graph["clusterPatches"][0].update(blocked=True),
     lambda world: world.assets["v2.8.1"].update({"k4all-release.yaml": sha("e")}),
 ])

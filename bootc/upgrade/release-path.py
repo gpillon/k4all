@@ -20,7 +20,6 @@ version, and what it checks when a cluster patch is cut (k4all#300, section 7).
                     [--releases releases.yaml]
     release-path.py draft VERSION < releases (API)
     release-path.py stale-assets [--files SHA256SUMS] < assets (API)
-    release-path.py in-order VERSION LATEST [--releases releases.yaml]
     release-path.py leftovers PREFIX --github-releases FILE [--runs FILE]
                     [--branch NAME] [--image-tags FILE] < refs
 
@@ -117,12 +116,6 @@ stale-assets Prints `ID<TAB>NAME<TAB>STATE` for each asset that is not
              With --files, what `sha256sum` prints for the files of the
              build, also each finished asset that has another sha256 than
              its file. One whose sha256 GitHub did not make yet stays.
-in-order     Fails when a release with an image is newer than LATEST (the tag of
-             the Latest release), older than VERSION, and not blocked: it
-             waits for its promotion, or its build failed. The graph of
-             VERSION would offer it to nodes, and with two candidates neither
-             can be promoted. A cluster patch that waits is found by
-             build-graph.py: the graph has no manifest for it.
 leftovers    Fails when a rehearsal left something whose name starts with
              PREFIX, for example v2.8.1-rc: a tag (stdin, as `git ls-remote`
              prints the refs), a GitHub release, a run of build.yaml for
@@ -587,7 +580,7 @@ then takes the graph of this release%(lab_takes)s.
 ```bash
 gh workflow run lab.yaml --repo %(repository)s %(lab)s
 ```
-
+%(lab_too)s
 **If one of the two is red, stop: never do step 4.** docs/upgrades.md says what to
 do then.
 
@@ -617,7 +610,8 @@ If both are green, do this by hand, in this order, in a checkout of main:
    ```
 
    `false` means that a higher tag exists. If its release is published, stop:
-   %(version)s is never made Latest. %(higher)s
+   %(version)s is never made Latest. If it has none, go on: its build does not go
+   on while %(version)s waits. Re-run its failed jobs after step 5.
 
 2. Did the lab use the graph of this release? Both commands must print the same
    sha256. The graph has the %(pinned)s, and the lab checks it.
@@ -662,31 +656,39 @@ MAKE_LATEST_OF = {
         "lab": "-f scenario=sync -f size=lab-3node -f version=%s",
         "lab_takes": ", and the manifest that the graph names",
         "pinned": "sha256 of the manifest",
-        "higher": """If its build stopped with "no manifest for
-   cluster patch %s", go on, and re-run the failed jobs of that build
-   after step 5.""",
     },
     IMAGE: {
         "lab": "-f scenario=hop -f size=lab-3node -f workloads=ceph-vm -f start=both -f version=%s",
         "lab_takes": "",
         "pinned": "digest of the image",
-        "higher": """If it has none yet, do not wait for its
-   build: with two candidates neither can be promoted. Cancel its run and delete
-   its tag, go on, and tag it again after step 5.""",
     },
 }
 
 
-def make_latest_steps(tool, version, repository, path=CLUSTER_PATCH):
+# For a release with an image that took a cluster patch over (k4all#255).
+LAB_TOO = """
+%(version)s took %(sync_of)s over, so the sync of that one is tested too, with the
+files of its own release:
+
+```bash
+gh workflow run lab.yaml --repo %(repository)s %(lab)s
+```
+"""
+
+
+def make_latest_steps(tool, version, repository, path=CLUSTER_PATCH, sync_of=None):
     """The steps that make the published release ``version`` the Latest one.
-    ``path``: its class, as decide() says. ValueError for a version that is never
-    Latest."""
+    ``path``: its class, as decide() says. ``sync_of``: the cluster patch that it
+    took over, when that one's sync is tested too. ValueError for a version that is
+    never Latest."""
     if not version.startswith("v") or "-" in version or not tool.is_version(version):
         raise ValueError("%r is not a final release (vX.Y.Z): it is never "
                          "the Latest release" % (version,))
     parts = {name: text % version if "%s" in text else text
              for name, text in MAKE_LATEST_OF[path].items()}
-    return MAKE_LATEST % dict(parts, version=version, repository=repository)
+    too = sync_of and LAB_TOO % {"version": version, "repository": repository, "sync_of": sync_of,
+                                 "lab": MAKE_LATEST_OF[CLUSTER_PATCH]["lab"] % sync_of}
+    return MAKE_LATEST % dict(parts, version=version, repository=repository, lab_too=too or "")
 
 
 # --- draft, stale-assets --------------------------------------------------------
@@ -718,19 +720,6 @@ def read_sums(path):
     with open(path, encoding="utf-8") as fh:
         return {name: "sha256:" + digest
                 for digest, name in (line.rstrip("\n").split("  ", 1) for line in fh)}
-
-
-# --- in-order -------------------------------------------------------------------
-def not_promoted(tool, data, version, latest):
-    """The releases with an image between ``latest``, the Latest release, and
-    ``version`` that are not blocked, oldest first."""
-    if not latest.startswith("v") or not tool.is_version(latest):
-        raise ValueError("%r is not the Latest release" % (latest,))
-    low, high = tool.parse_version(latest), tool.parse_version(version)
-    found = [entry["version"] for entry in entries_of(data, "releases")
-             if not entry.get("blocked")
-             and low < tool.parse_version(entry["version"]) < high]
-    return sorted(found, key=tool.parse_version)
 
 
 # --- leftovers ----------------------------------------------------------------
@@ -858,10 +847,6 @@ def main(argv=None):
     p.add_argument("version")
     p = sub.add_parser("stale-assets", help="print the assets that are not uploaded")
     p.add_argument("--files", metavar="SHA256SUMS")
-    p = sub.add_parser("in-order", help="fail when a release before VERSION waits")
-    p.add_argument("version")
-    p.add_argument("latest")
-    p.add_argument("--releases", default=RELEASES_YAML)
     p = sub.add_parser("leftovers", help="fail when a rehearsal left something")
     p.add_argument("prefix")
     p.add_argument("--github-releases", required=True, metavar="FILE")
@@ -954,8 +939,12 @@ def run(args):
         sys.stdout.write(text)
     elif args.command == "make-latest":
         tool = load_tool()
-        path, _ = decide(tool, load_yaml(args.releases), args.version)
-        sys.stdout.write(make_latest_steps(tool, args.version, args.repository, path))
+        from release_planner import candidates  # pylint: disable=import-outside-toplevel
+        data = load_yaml(args.releases)
+        path, _ = decide(tool, data, args.version)
+        sys.stdout.write(make_latest_steps(
+            tool, args.version, args.repository, path,
+            candidates.sync_of(args.version, candidates.entries(data)[0])))
     elif args.command == "draft":
         releases = json.loads(sys.stdin.read())
         if not isinstance(releases, list):
@@ -970,17 +959,6 @@ def run(args):
             state = asset.get("state")
             print("%s\t%s\t%s" % (asset["id"], asset.get("name"),
                                   "another sha256" if state == "uploaded" else state))
-    elif args.command == "in-order":
-        found = not_promoted(load_tool(), load_yaml(args.releases), args.version, args.latest)
-        for waits in found:
-            error("%s is neither promoted nor blocked, and the graph of %s would offer it to "
-                  "nodes. Nothing is published yet. Delete the tag %s. If %s waits for its "
-                  "promotion, promote it. If its build failed, set `blocked: true` on it in "
-                  "releases.yaml, on main. Then tag %s again (docs/upgrades.md, \"Cutting a node "
-                  "patch or a minor\")" % (waits, args.version, args.version, waits, args.version))
-        if found:
-            return 1
-        print("no release between %s, the Latest one, and %s waits" % (args.latest, args.version))
     elif args.command == "leftovers":
         image_tags = load_json(args.image_tags) if args.image_tags else []
         if isinstance(image_tags, dict):        # skopeo list-tags

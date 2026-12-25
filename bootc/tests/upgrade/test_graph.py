@@ -13,7 +13,7 @@ import yaml
 
 from conftest import LADDER, REPO, ku, release, run_cli, write_graph
 from planner import UPGRADE  # noqa: F401 (puts release_planner on the path)
-from release_planner import cluster_patches
+from release_planner import candidates, cluster_patches
 from test_release_path import rp
 
 RELEASES_YAML = os.path.join(REPO, "bootc", "upgrade", "releases.yaml")
@@ -595,17 +595,20 @@ def syncs_after(releases, patches=()):
     return after
 
 
-def pin_decreases(releases, manifests, pin=component_version, patches=()):
+def pin_decreases(releases, manifests, pin=component_version, patches=(), never_ran=()):
     """(from, sync, component, pinned, synced) for every component version
     of release ``from``'s manifest that a later manifest sync, at release
     ``sync``, would move down. ``manifests`` maps each release, and each of
     the cluster patches ``patches``, to the spec.components of its release
     manifest. ``pin`` reads the value to compare from a component (image_tag:
     its own image's tag); a component with none on the ``from`` side is not
-    compared."""
+    compared. ``never_ran``: the releases that no cluster ever had, so none
+    starts from them (k4all#255)."""
     after = syncs_after(releases, patches)
     found = []
     for start in sorted(list(releases) + list(patches), key=lambda r: r.key):
+        if start.version in never_ran:
+            continue
         for sync in sorted(after[start.version], key=ku.parse_version):
             for name, spec in manifests[start.version].items():
                 new = manifests[sync].get(name)
@@ -834,6 +837,20 @@ def test_the_pins_of_cluster_patches_never_go_down(pins, blocked, found):
     assert [row[:2] for row in decreases] == found
 
 
+@pytest.mark.parametrize("fields, down", [
+    ({}, True), ({"takenOverBy": "v2.8.3"}, False), ({"fixedBy": "v2.8.3"}, False)])
+def test_a_candidate_that_no_cluster_had_is_no_start(fields, down):
+    # the fix of a candidate that failed may take its component back (k4all#255)
+    releases, patches = with_cluster_patches(("v2.8.2",))
+    doc = {"releases": [rel.to_dict() for rel in releases],
+           "clusterPatches": [dict(patch.to_dict(), **fields if patch.version == "v2.8.2" else {})
+                              for patch in patches]}
+    decreases = pin_decreases(
+        releases, operators("v0.8.0", "v0.8.1", "v0.8.2", "v0.8.1", "v0.8.2"), patches=patches,
+        never_ran=candidates.never_latest(doc))
+    assert [row[:2] for row in decreases] == ([("v2.8.2", "v2.8.3")] if down else [])
+
+
 def test_a_node_patch_after_a_cluster_patch_syncs():
     assert skipped_syncs(*with_cluster_patches()) == []
     assert skipped_syncs(*with_cluster_patches(node_patch_syncs=False)) == [
@@ -953,10 +970,15 @@ def test_the_check_sees_every_hop_the_planner_takes(ladder):
                     (start, target)
 
 
+def never_ran():
+    """The releases of releases.yaml that no cluster ever had."""
+    return candidates.never_latest(cluster_patches.load(RELEASES_YAML))
+
+
 def test_pinned_versions_never_go_down_on_the_repo_graph():
     releases, patches = repo_graph()
     found = pin_decreases(releases, release_manifests(releases, patches),
-                          patches=patches)
+                          patches=patches, never_ran=never_ran())
     assert found == [], (
         "a manifest sync moves these pins down, as (from, sync, component, "
         "pinned, synced); see docs/adr/0010: %s" % found)
@@ -968,7 +990,7 @@ def test_pinned_images_never_go_down_on_the_repo_graph():
     # cephcsi tag can go down while ceph-csi-drivers stays 1.1.0.
     releases, patches = repo_graph()
     found = pin_decreases(releases, release_manifests(releases, patches), pin=image_tag,
-                          patches=patches)
+                          patches=patches, never_ran=never_ran())
     assert found == [], (
         "a manifest sync moves these image tags down, as (from, sync, "
         "component, pinned, synced); see docs/adr/0010: %s" % found)

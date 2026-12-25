@@ -167,15 +167,15 @@ With v2.8.2 as the example. The build of the tag never makes a release Latest: i
 publishes a [candidate](#promoting-a-candidate), and tests its files.
 
 1. On main, in one pull request: the entry in `releases` of `releases.yaml`, and
-   `docs/release-notes/v2.8.2.md`.
-2. Tag `v2.8.2` on main and push the tag. No candidate may wait at that moment:
-   see "Push no higher tag" in the next section.
-3. The build checks the pins and the graph, builds the image and the ISOs, and
-   tests them on nodes in VMs: a fresh install, and the hops from the release
-   before and from `minFrom`. A red test stops here, with nothing published. If it
-   is no flake, set `blocked: true` on v2.8.2 all the same, and ship the fix as
-   v2.8.3: the graph of v2.8.3 would offer v2.8.2 to nodes, so its build stops
-   before the ISOs with "v2.8.2 is neither promoted nor blocked".
+   `docs/release-notes/v2.8.2.md`. When another candidate waits, the same pull
+   request takes it over: see
+   ["One candidate at a time"](#one-candidate-at-a-time).
+2. Tag `v2.8.2` on main and push the tag.
+3. The first job of the build looks for another candidate. Then the build checks the
+   pins and the graph, builds the image and the ISOs, and tests them on nodes in
+   VMs: a fresh install, and the hops from the release before and from `minFrom`. A
+   red test stops here, with nothing published. If it is no flake, ship the fix as
+   v2.8.3, which blocks v2.8.2 all the same: the graph of v2.8.3 would offer it.
 4. The job `release` makes a draft with all the files, compares their sha256 with
    the ones of the build, and publishes it as a prerelease, not as Latest. The
    text of the release says that clusters do not take it yet. The summary of the
@@ -187,6 +187,7 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    |---|---|---|
    | `published-kind-e2e` | `kind-e2e` | the release manifest of the tag, which the image has |
    | `published-vm-test` | `vm-test` | the published ISO and the published `upgrade-graph.json`: a fresh install and the hops |
+   | `published-vm-sync` | `vm-sync` | only when v2.8.2 took a cluster patch over: the published graph and manifest of that one |
 
    The job `check-results` leaves one result for each check, as the artifact
    `check-result-CHECK` of the run, also for a check that failed or did not run.
@@ -202,12 +203,15 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
      -f version=v2.8.2
    ```
 
+   When v2.8.2 took a cluster patch over, run the lab for that one too: step 6 of
+   the next section, with its version.
 7. When the lab run and the whole run of the tag are green, make it Latest: step 7
    of the next section, with this version. The summary of the run has the commands
    ready to copy.
 
 **When a test of the published files or the lab is red**, and it is no flake, never
-make v2.8.2 Latest. Set `blocked: true` on it, and ship the fix as v2.8.3.
+make v2.8.2 Latest. Ship the fix as v2.8.3, which blocks it
+(["One candidate at a time"](#one-candidate-at-a-time)).
 
 "Re-run all jobs" for a published release does not build its image again, because
 nodes follow the tag and the graph has the digest. It only tests the published
@@ -234,10 +238,12 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
 1. On main, in one pull request: add the entry to `clusterPatches` in
    `releases.yaml` (`version: v2.8.1`, `imageRelease: v2.8.0`, `notes`), and
    add `docs/release-notes/v2.8.1.md`. The release manifest of main at the
-   tag is what ships, all of it.
+   tag is what ships, all of it. When another candidate waits, the same pull
+   request takes it over: see
+   ["One candidate at a time"](#one-candidate-at-a-time).
 2. Tag `v2.8.1` on main and push the tag.
-3. The build (`.github/workflows/build.yaml`, section 5) checks the cut
-   first, and each check stops it with a message:
+3. The build (`.github/workflows/build.yaml`, section 5) looks for another
+   candidate first. Then it checks the cut, and each check stops it with a message:
    - the tag is on main;
    - the version is not in `releases` too, and its entry is not blocked;
    - the image release is in `releases`, is not blocked, and is a published
@@ -312,6 +318,10 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
         | python3 bootc/upgrade/release-checks.py latest v2.8.1
       ```
 
+      `false` means that a higher tag exists. If its release is published, stop:
+      v2.8.1 is never made Latest. If it has none, go on: its build does not go on
+      while v2.8.1 waits. Re-run its failed jobs after step 5.
+
    2. Check that the lab used the graph of this release. The lab run keeps it
       as its artifact `lab-graph`. Both commands must print the same sha256:
 
@@ -362,33 +372,14 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
    To take it back, see "To take a promotion back" in
    ["Promoting a candidate"](#promoting-a-candidate).
 
-**Push no higher tag between steps 5 and 7.** The build of a release from main
-with a higher number stops with "no manifest for cluster patch v2.8.1": it
-takes the sha256 of v2.8.1 from the graph of the Latest release, which does
-not have it yet. The first check of step 7 then prints `false`, because it
-reads tags. When that is the only reason, make v2.8.1 Latest all the same, if
-its lab run was green, and re-run the failed jobs of the other build. When the
-higher tag has a published release, v2.8.1 is never made Latest. A release
-with a lower number that is cut in that time, such as a v2.7.9, does not
-become Latest.
-
-The same holds while a node patch or a minor waits. With two candidates neither can
-be promoted. When a higher tag was pushed, do not wait for its build: cancel its run
-and delete its tag (`git push origin :refs/tags/v2.8.3`), promote the one that waits,
-then tag it again. The build of a higher node patch or minor also stops by itself,
-before the ISOs, with "v2.8.2 is neither promoted nor blocked".
-
-Nothing stops the build of a lower number, such as a v2.8.3 while v2.9.0 waits.
-Cancel its run and delete its tag too. After the promotion of v2.9.0 a v2.8.3 never
-becomes Latest, so its changes need a number above v2.9.0.
-
 **When the lab run is red**, never make v2.8.1 Latest. The same holds for a test of
-the published files that is red and is no flake. Set `blocked: true` on
-its entry in `releases.yaml`, on main. A pull request that does only this
-passes the unit tests, so it does not have to wait for the fix. Then ship the
-fix as v2.8.2, added after it as in step 1. Its `notes` name the operator that
-main pins (`k4all-operator v0.8.1`): the unit tests ask that of the newest
-release that syncs. Only while that release is withdrawn, and nothing has
+the published files that is red and is no flake. Ship the fix as v2.8.2, added
+after it as in step 1, and block v2.8.1 in the same pull request, with
+`fixedBy: v2.8.2` (["One candidate at a time"](#one-candidate-at-a-time)). The
+block alone can go to main before the fix is ready: `blocked: true`, and the
+other line when the number of the fix is known. The `notes` of v2.8.2 name the
+operator that main pins (`k4all-operator v0.8.1`): the unit tests ask that of the
+newest release that syncs. Only while that release is withdrawn, and nothing has
 followed it, the pin may be the one that the withdrawn release names.
 
 Only the run that the push of the tag starts publishes the release. A
@@ -412,6 +403,10 @@ choose "Re-run all jobs": the graph is built again and the VM test syncs it.
 
 ### Blocking a cluster patch
 
+This is for one that was Latest, so clusters can have it. A candidate that no
+cluster has is blocked by the next release: see
+["One candidate at a time"](#one-candidate-at-a-time).
+
 Set `blocked: true` on its entry in `releases.yaml`, on main. Never delete
 the entry: the next release's build fails when a cluster patch of the graph
 before is gone or changed.
@@ -428,8 +423,78 @@ list the bad cluster patch. Then also take the steps of "To take a promotion
 back", below.
 
 A release that was already built when you set the block does not have it in its
-graph. If one waits for its promotion, it stays a prerelease: block it too, and
-cut the next release.
+graph. If one waits for its promotion, it stays a prerelease: let the next release
+take it over.
+
+### One candidate at a time
+
+Only one release at a time waits for its promotion
+([#255](https://github.com/gpillon/k4all/issues/255)). The graph of a second one
+would offer the first one to the nodes, before its tests are done. So a new release
+has two ways:
+
+- **It waits.** Merge its pull request when the other one is Latest. If its tag
+  exists already, its build stopped in the first job, with nothing built: re-run the
+  failed jobs of that run after the promotion.
+- **It takes the other one over.** An urgent release does this. The other one never
+  becomes Latest, and its content goes out in the new release.
+
+A takeover is two lines on the entry of the *old* release in `releases.yaml`, in the
+same pull request that adds the new one. With v2.8.2, which waits, and v2.8.3:
+
+```yaml
+  - version: v2.8.2
+    blocked: true
+    takenOverBy: v2.8.3
+```
+
+When v2.8.2 failed its tests, or its build failed before it was published, write
+`fixedBy: v2.8.3` in place of `takenOverBy`. It says that v2.8.3 does not have the
+content of v2.8.2 as it was, but a repair of it.
+
+This command writes the lines, after the entry of v2.8.3 is there. With `--failed
+v2.8.2` it writes `fixedBy`. It changes nothing when it cannot take everything over,
+and it never blocks a release that was Latest before: only a person does that.
+
+```bash
+bootc/upgrade/promote-facts.sh /tmp/facts next
+python3 bootc/upgrade/release-planner.py take-over v2.8.3 --facts /tmp/facts
+```
+
+The check `next-release` of the pull request says in one sentence what is missing.
+It is red too when v2.8.3 has to wait: re-run it after the promotion of v2.8.2. The
+first job of the build of the tag asks the same questions again. No release and no
+tag with a release is ever deleted: v2.8.2 stays a prerelease.
+
+**The gates of a takeover.** The new release passes the ones of its own class. A node
+patch or a minor that takes a cluster patch over also passes the ones of a cluster
+patch, on the published files of the one that it took over:
+
+| v2.8.3 | Checks of the build | Lab |
+|---|---|---|
+| a cluster patch | `kind-e2e`, `vm-sync` | `sync` |
+| a node patch | `kind-e2e`, `vm-test` | `hop` |
+| a node patch with `takenOverBy` on the cluster patch v2.8.2 | `kind-e2e`, `vm-test`, and `vm-sync` for v2.8.2 | `hop` for v2.8.3, `sync` for v2.8.2 |
+| a node patch with `fixedBy` on it | `kind-e2e`, `vm-test` | `hop` |
+
+In the last row no published manifest has the repair, so there is nothing to sync
+alone: the sync after the hop tests it.
+
+What a new release cannot do:
+
+- **have a lower number than one that is tagged.** While v2.9.0 waits, or after it
+  failed, there is no v2.8.3: it would never become Latest. Its changes need a number
+  above v2.9.0;
+- **take over a release with an image, as a cluster patch.** It has no image to carry
+  the changes. Make it a node patch;
+- **take over one that is not published yet**, when its sync has to be tested. Wait
+  for its build, or write `fixedBy` if that build failed.
+
+**A minor is never blocked.** A node cannot go past a blocked minor, so nobody could
+reach the release after it. When v2.9.0 failed, or something urgent cannot wait for
+it: take its entry out of `releases`, and make the next release the next minor,
+v2.10.0. That is only for a minor that was never Latest. One that was cannot be
+replaced ([ADR-0010](adr/0010-releases-come-from-main-in-version-order.md)).
 
 ### Promoting a candidate
 
@@ -462,15 +527,19 @@ UTC, about 29 hours before the first default maintenance window opens anywhere.
 It promotes the candidate when all of this holds, and otherwise it says why
 not:
 
-- it is the only candidate, and no tag of a final release is newer;
+- it is the only candidate, and no newer final release is published. A newer tag
+  without a release does not count: its build stopped
+  (["One candidate at a time"](#one-candidate-at-a-time));
+- `releases.yaml` on main says of every older release that never became Latest which
+  release followed it;
 - `releases.yaml` on main lists it, and does not block it;
 - its own upgrade graph has every block of main. A candidate that was built
   before a bad release was blocked has the content of that release, and offers
   it to the nodes;
 - each check of its class is green, on the assets that are published now:
   `kind-e2e`, `vm-sync` and `lab` for a cluster patch, `kind-e2e`, `vm-test`
-  and `lab` for a node patch or a minor. A result that is missing or cannot be
-  read is not green;
+  and `lab` for a node patch or a minor. One that took a cluster patch over needs
+  `vm-sync` too. A result that is missing or cannot be read is not green;
 - it was published at least 24 hours ago. Before that nobody has to act: the run
   is not red, also when a check did not end yet;
 - it is not a minor. A minor waits for the maintainer, and the run is not red
