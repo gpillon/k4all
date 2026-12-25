@@ -151,7 +151,7 @@ def test_only_a_cluster_asks_for_a_size():
         assert os.access(os.path.join(LAB, "lab-%s.sh" % scenario), os.X_OK)
 
 
-@pytest.mark.parametrize("scenario,steps", [("install", 3), ("hop", 9)])
+@pytest.mark.parametrize("scenario,steps", [("install", 5), ("hop", 9)])
 def test_a_scenario_ends_before_github_ends_the_job(scenario, steps):
     # a job that runs into its limit uploads nothing
     with open(os.path.join(LAB, "lab-%s.sh" % scenario), encoding="utf-8") as fh:
@@ -264,7 +264,7 @@ def test_each_hop_has_its_own_job_artifact_and_part_of_the_report(tmp_path):
     script(tmp_path / "gh", "echo '{}'\n")
     script(tmp_path / "python3", 'echo "$*" >"%s/args"\n' % tmp_path)
     asked = {"SCENARIO": "scenario", "VERSION": "version", "SIZE": "size", "WORKLOADS": "workloads",
-             "FAULT": "fault", "VIA": "via", "START": "start"}
+             "FAULT": "fault", "VIA": "via", "START": "start", "CNI": "cni"}
     assert step["env"]["FILES"] == "${{ needs.release.outputs.files }}"
     assert jobs["release"]["outputs"]["files"] == "${{ steps.graph.outputs.files }}"
     assert {name: value for name, value in step["env"].items() if name in asked} == {
@@ -276,23 +276,25 @@ def test_each_hop_has_its_own_job_artifact_and_part_of_the_report(tmp_path):
                        ("", [("hop", "")])):       # the job Release failed
         subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, check=True, stdout=subprocess.DEVNULL,
                        env=dict(os.environ, PATH="%s:%s" % (tmp_path, os.environ["PATH"]), HOPS=hops,
-                                SCENARIO="hop", VERSION="v3", SIZE="s", WORKLOADS="w", FAULT="f", VIA="command", FILES="{}",
+                                SCENARIO="hop", VERSION="v3", SIZE="s", WORKLOADS="w", FAULT="f", VIA="command", CNI="c", FILES="{}",
                                 START="both",
                                 GITHUB_OUTPUT="o", GITHUB_STEP_SUMMARY=str(tmp_path / "s"),
                                 GITHUB_REPOSITORY="o/r", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1"))
         assert (tmp_path / "args").read_text() == (
             "bootc/upgrade/release-planner.py lab --jobs jobs.json --scenario hop --version v3 --size s "
-            "--workloads w --fault f --via command --files {} --asked-start both --run run.json --check-result lab.json" + "".join(
+            "--workloads w --fault f --via command --cni c --files {} --asked-start both --run run.json --check-result lab.json" + "".join(
                 " --job %s --start %s --result result/lab-%s/result.json" % (n, start, n) for n, start in want)
             + " --output o\n")
 
 
 def test_every_choice_of_the_workflow_is_known_to_the_scripts():
     inputs = yaml.safe_load(WORKFLOWS["lab.yaml"])[True]["workflow_dispatch"]["inputs"]
-    for key in ("workloads", "fault"):
+    for key in ("workloads", "fault", "cni"):
         for value in inputs[key]["options"]:
             args = ["sync", "lab-2node", "none", value] if value == "wrong-sha256" else \
                 ["sync", "lab-3node", "ceph-vm", value] if value == "hold" else \
+                ["sync", "lab-3node", "none", value, "command", "cilium"] if value == "cilium-agent" else \
+                ["hop", "lab-3node", "none", "none", "command", value] if key == "cni" else \
                 ["hop", "lab-3node", "ceph-vm", value] if key == "fault" else \
                 ["hop", "lab-3node", value, "none"]
             subprocess.run([os.path.join(LAB, "lab-inputs.sh"), *args], check=True)
@@ -303,10 +305,25 @@ def test_every_input_of_a_hop_reaches_the_scripts():
     jobs = yaml.safe_load(WORKFLOWS["lab.yaml"])["jobs"]
     [run] = [step for step in jobs["scenario"]["steps"] if step["name"] == "Install and check"]
     assert {name: run["env"][name] for name in run["env"] if name != "GH_TOKEN"} == {
-        "LAB_" + name.upper(): "${{ inputs.%s }}" % name for name in ("fault", "workloads", "fresh", "via")}
+        "LAB_" + name.upper(): "${{ inputs.%s }}" % name for name in ("fault", "workloads", "fresh", "via", "cni")}
     [fit] = [step for step in jobs["release"]["steps"] if "lab-inputs.sh" in step.get("run", "")]
     assert fit["env"] == {name.upper(): "${{ inputs.%s }}" % name
-                          for name in ("scenario", "size", "workloads", "fault", "via")}
+                          for name in ("scenario", "size", "workloads", "fault", "via", "cni")}
+
+
+@pytest.mark.parametrize("args, fine", [
+    (["smoke", "lab-3node", "none", "none", "command", "cilium"], False),
+    (["install", "lab-2node", "none", "none", "command", "cilium"], True),
+    (["install", "lab-2node", "none", "none", "command", "x"], False),
+    (["install", "lab-2node", "none", "none"], True),       # without the input: Calico
+    (["sync", "lab-3node", "none", "cilium-agent", "command", "cilium"], True),
+    # it breaks what these do not have, or do not look at after it
+    (["sync", "lab-3node", "none", "cilium-agent", "command", "calico"], False),
+    (["sync", "lab-3node", "none", "cilium-agent"], False),
+    (["hop", "lab-3node", "none", "cilium-agent", "command", "cilium"], False)])
+def test_cilium_is_for_what_has_a_cluster(args, fine):
+    proc = subprocess.run([os.path.join(LAB, "lab-inputs.sh"), *args], capture_output=True, text=True, check=False)
+    assert (proc.returncode == 0) is fine and (fine or "ilium" in proc.stderr or "CNI" in proc.stderr)
 
 
 @pytest.mark.parametrize("scenario", ["smoke", "install"])

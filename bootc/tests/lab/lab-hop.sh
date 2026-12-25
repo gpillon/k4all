@@ -16,7 +16,11 @@
 # (lab-workloads.sh). Default none. The node checks then wait until Rook, which is not done
 # with Ceph's daemons when the hop ends, has moved them all (ceph-rollout, ceph-settled).
 #
-# When the lab has golden disks of START with this size and these workloads, the
+# LAB_CNI=cilium: the cluster runs Cilium in place of Calico, the default. From before the
+# hop until Cilium runs whole again after it, lab-cni.sh looks how long what a user has
+# stands still on each node.
+#
+# When the lab has golden disks of START with this size, these workloads and this CNI, the
 # cluster starts from them and nothing is installed (lab-golden.sh).
 # LAB_FRESH=true installs all the same.
 #
@@ -41,7 +45,7 @@ WORKLOADS_CHECK_TIMEOUT="${WORKLOADS_CHECK_TIMEOUT:-2400}" FAULT_TIMEOUT="${FAUL
 LOGS_TIMEOUT="${LOGS_TIMEOUT:-1800}"
 export LAB_WORKLOADS="${LAB_WORKLOADS:-none}" USE_GOLDEN=true
 [ "${LAB_FRESH:-}" != true ] || USE_GOLDEN=
-"$HERE/lab-inputs.sh" hop "$SIZE" "$LAB_WORKLOADS" "${LAB_FAULT:-none}"
+"$HERE/lab-inputs.sh" hop "$SIZE" "$LAB_WORKLOADS" "${LAB_FAULT:-none}" command "${LAB_CNI:-calico}"
 export CLUSTER_DIR="${WORK_DIR:-$OUT.work}"
 mkdir -p "$OUT" "$CLUSTER_DIR"
 SECONDS=0
@@ -84,14 +88,20 @@ UNIT
     echo "$worker: broken on purpose (LAB_FAULT=$LAB_FAULT)"
 }
 
+# What lab-cni.sh waits for adds nothing to the sum of the limits either: see below.
+BEFORE_HOP=$((UP_TIMEOUT + WORKLOADS_TIMEOUT + GUEST_START_TIMEOUT))
+AFTER_HOP=$((BEFORE_HOP + UPGRADE_TIMEOUT))
+
 # The checks run after a hop that ended, good or bad for the first of them.
 RC=0
 if limited "$UP_TIMEOUT" cluster up "$START" "$SIZE" \
         && limited 300 cluster serve "$GRAPH" \
         && limited "$WORKLOADS_TIMEOUT" workloads setup "$OUT" \
         && limited "$GUEST_START_TIMEOUT" workloads guest "$OUT" \
+        && SCENARIO_TIMEOUT=$BEFORE_HOP with_cilium within 900 cni before "$OUT" \
         && break_it \
         && limited "$UPGRADE_TIMEOUT" cluster-upgrade hop "$VERSION" "$OUT"; then
+    SCENARIO_TIMEOUT=$AFTER_HOP with_cilium within 2700 cni after "$OUT" --hop || RC=1
     # This wait adds nothing to the sum of the limits: it has the time that the steps
     # before it left over.
     [ "$LAB_WORKLOADS" = none ] \
@@ -113,6 +123,6 @@ mkdir -p "$OUT/evidence/cluster"
 
 "$HERE/lab-result.py" "$OUT" "$CLUSTER_DIR" --scenario hop --version "$VERSION" \
     --size "$SIZE" --workloads "$LAB_WORKLOADS" --fault "${LAB_FAULT:-none}" \
-    --exit-code "$RC" --seconds "$SECONDS" \
+    --cni "${LAB_CNI:-calico}" --exit-code "$RC" --seconds "$SECONDS" \
     --start "$START" --graph "$GRAPH" --given "$GIVEN" --path "$(jq -r '.path | join(" ")' <<<"$PLAN")" || RC=1
 exit "$RC"

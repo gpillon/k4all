@@ -8,8 +8,9 @@ when a cluster that started from one is really up.
     lab-golden.py seal DIR KEY_FILE         DIR is complete: write golden.json
     lab-golden.py booted DIR                the nodes run since they were started
 
-SET is RELEASE/SIZE/WORKLOADS, as v2.7.7/lab-3node/ceph-vm. It is the disks of
-one whole cluster, joined and settled, that was shut down cleanly.
+SET is RELEASE/SIZE/WORKLOADS, as v2.7.7/lab-3node/ceph-vm, and with -cilium after it
+for a cluster with Cilium in place of Calico. It is the disks of one whole cluster,
+joined and settled, that was shut down cleanly.
 
 key: everything the disks depend on. ASSETS: "NAME DIGEST" of each file of the
 release, a line each. Exit 1 when the ISOs or their digests are not there.
@@ -41,7 +42,7 @@ import time
 FORMAT = 1
 # The certificates of a cluster last a year, and one that is off renews none.
 MAX_DAYS = 180
-SET_RE = re.compile(r"^(v\d+\.\d+\.\d+)/(lab-[23]node)/(none|ceph-vm)$")
+SET_RE = re.compile(r"^(v\d+\.\d+\.\d+)/(lab-[23]node)/(none|ceph-vm)(?:-(cilium))?$")
 SEAL = "golden.json"
 
 
@@ -58,7 +59,7 @@ def make_key(name, assets):
     match = SET_RE.match(name)
     if not match:
         raise ValueError("not a set of golden disks: %s" % name)
-    release, size, workloads = match.groups()
+    release, size, workloads, cni = match.groups()
     isos = {}
     for line in assets:
         asset, _, digest = line.strip().partition(" ")
@@ -69,8 +70,9 @@ def make_key(name, assets):
     for kind in ("bootstrap", "worker"):
         if not any(asset.startswith("k4all-%s-" % kind) for asset in isos):
             raise ValueError("%s has no %s ISO" % (release, kind))
+    # With Calico there is no "cni": the sets from before Cilium have none.
     return {"format": FORMAT, "release": release, "size": size, "workloads": workloads,
-            "isos": isos}
+            "isos": isos, **({"cni": cni} if cni else {})}
 
 
 def files(directory):

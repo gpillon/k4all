@@ -590,14 +590,16 @@ release%(lab_takes)s.
 gh workflow run lab.yaml --repo %(repository)s --ref main %(lab)s
 ```
 
+A release that changes something about Cilium needs a second one, with
+`-f cni=cilium` added. It starts by itself when the first one is green.
+
 **If one of the two is red, stop: never do step 4.** docs/upgrades.md says what to
 do then.
 
 **Then nothing: promotion.yaml makes it Latest on Thursday, at 07:37 UTC,** when
-both are green. It leaves a minor to you, and a release that moves Cilium: test
-that one on a cluster with Cilium first. The next command says what it would do,
-and changes nothing. With `-f dry_run=false` it promotes the release now, with the
-same checks: for one of these, or for one that cannot wait.
+both are green. It leaves a minor to you. This says what it would do, and changes
+nothing. With `-f dry_run=false` it promotes the release now, with the same
+checks: for a minor, or for a release that cannot wait.
 
 ```bash
 gh workflow run promotion.yaml --repo %(repository)s -f version=%(version)s

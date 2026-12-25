@@ -307,7 +307,7 @@ def test_by_hand_only_the_mark_goes_away(tmp_path):
 
 
 def test_every_check_has_its_place_in_what_was_tested():
-    checks = {results.LINT, lab_gate.LAB}.union(*promotion.CHECKS.values())
+    checks = {results.LINT, *lab_gate.CHECK.values()}.union(*promotion.CHECKS.values())
     assert set(results.LEVELS) == checks
     assert {level for level, _ in results.LEVELS.values()} == set(release_notes.LEVELS)
     text = results.tested([{"check": check, "result": "passed", "run": RUN_URL}

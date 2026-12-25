@@ -43,6 +43,7 @@ THURSDAY = "2026-12-31T07:37:00Z"
 # the hosted job of the run writes them.
 LAB_URL = "https://github.com/gpillon/k4all/actions/runs/501"      # of the first one
 LAB_TITLES = {"cluster": "Lab: sync of %s", "node": "Lab: hop of %s"}
+CILIUM = ", with Cilium"
 LAB_INPUTS = {"cluster": {"scenario": "sync", "size": "lab-3node", "workloads": "ceph-vm", "start": "",
                           "via": "operator"},
               "node": {"scenario": "hop", "size": "lab-3node", "workloads": "ceph-vm", "start": "both",
@@ -118,11 +119,11 @@ class World:
             entry["isPrerelease"] = entry["isPrerelease"] and not entry["isLatest"]
 
     def lab_run(self, tag, left="passed", after=20, took=45, title=None, result=None, machine=None,
-                **fields):
+                cilium=False, **fields):
         """A run of lab.yaml, and what its job `report` left: ``left`` is the word of
         the result, or None. It began ``after`` minutes after the publication of
         ``tag`` and took ``took``. ``result``: other fields of the result.
-        ``machine``: the lab that took its job."""
+        ``machine``: the lab that took its job. ``cilium``: the test on a cluster with it."""
         published = next(entry["publishedAt"] for entry in self.releases if entry["tagName"] == tag)
         kind = "cluster" if any(entry["version"] == tag
                                 for entry in self.graph["clusterPatches"]) else "node"
@@ -136,7 +137,7 @@ class World:
             {"name": "Release", "labels": ["ubuntu-24.04"], "runner_name": "GitHub Actions 1"},
             {"name": "sync", "labels": ["self-hosted", "k4all-lab", "lab-3node"],
              "runner_name": machine}]
-        this = dict({"id": number, "display_title": title or LAB_TITLES[kind] % tag,
+        this = dict({"id": number, "display_title": title or LAB_TITLES[kind] % tag + CILIUM * cilium,
                     "event": "workflow_dispatch", "head_branch": "main", "status": "completed",
                     "conclusion": "success" if left == "passed" else "failure", "run_attempt": 1,
                     "run_started_at": began.isoformat(),
@@ -218,14 +219,11 @@ class World:
         assert "Traceback" not in proc.stderr, proc.stderr
         decision = json.loads(output.read_text())
         said = json.loads(verdict.read_text())
-        assert (said["track"], said["red"], said["person"]) == (
-            "promotion", decision["red"], decision["person"])
+        assert (said["track"], said["red"]) == ("promotion", decision["red"])
         assert {PROMOTE: "promote", STAY: "stay", NOTHING: "nothing"}[proc.returncode] == \
             decision["action"]
-        # a red verdict opens the issue, or one that waits for a person; only a
-        # promotion has assets
+        # a red verdict opens the issue; only a promotion has assets
         assert bool(decision["red"]) == (proc.returncode == STAY)
-        assert not decision["person"] or proc.returncode == NOTHING
         assert bool(decision["assets"]) == (proc.returncode == PROMOTE)
         assert bool(decision["results"]) == (proc.returncode == PROMOTE)
         # the state of the lab says the same as the reasons, in every test here
@@ -235,7 +233,12 @@ class World:
             assert lab["state"] in ("waiting", "running", "red", "green", "not-needed")
             fine = lab["state"] in ("green", "not-needed")
             assert fine or proc.returncode != PROMOTE
-            assert (fine and not lab["needsPerson"]) == (lab["why"] is None)
+            assert fine == (lab["why"] is None) and not (fine and lab["needsPerson"])
+            # and of its tests: all are green, or the worst one speaks for all
+            states = [test["state"] for test in lab["tests"]]
+            assert lab["state"] == next((state for state in ("red", "running", "waiting", "green")
+                                         if state in states), "not-needed")
+            assert not states or lab["run"] in [test["run"] for test in lab["tests"]]
             assert lab["why"] is None or lab["why"] in decision["red"] + decision["lines"]
         return proc.returncode, decision, proc.stdout
 
@@ -1394,9 +1397,9 @@ def test_operators_that_cannot_be_compared_leave_a_gap(world, version):
     assert not (world.facts / "v2.8.1" / "operator.json").exists()
     # and no text of a manifest gets into an address of GitHub
     assert len([call for call in calls if "/compare/" in " ".join(call)]) == (version == "1.0.1")
-    # what nobody can read is a question for a person, and nothing is wrong with the release
-    code, decision, _ = world.ask(write=False)
-    assert (code, decision["red"], len(decision["person"])) == (NOTHING, [], 1)
+    # what nobody can read may be about Cilium: it is tested there, and nobody is asked
+    decision = stays(world, "v2.8.1 is waiting for a lab with Cilium since", write=False)
+    assert len(decision["red"]) == 1 and not decision["lab"]["needsPerson"]
 
 
 @pytest.mark.parametrize("gone, why", [
@@ -1799,36 +1802,18 @@ def test_the_issue_keeps_the_fault_of_latest_while_another_candidate_is_red(gree
     assert "the Latest release v2.8.0 does not have the assets" in body
 
 
-def test_a_green_candidate_that_waits_for_a_person_is_an_issue_until_it_is_promoted(world):
-    # nobody would know: the run is green, and the next Thursday is the same
+def test_a_release_that_moves_cilium_becomes_latest_and_nobody_is_asked(world):
     world.components = dict(world.components, cilium={"version": "1.0.1"})
     world.cluster("v2.8.1")
     first = Actions(world)
-    assert first.results == {"plan": "success", "promote": "skipped", "report": "success"}
-    assert first.did == ["issue create"]
-    title = first.writes[0][first.writes[0].index("--title") + 1]
-    assert title == "Release automation: the promotion waits for a person"
-    (body,) = first.github.api["bodies"]
-    assert "v2.8.1 moves Cilium" in body and "red" not in body
-    assert "gh workflow run promotion.yaml -f version=v2.8.1 -f dry_run=false" in body
-    # a week later: the same issue, and nobody gets a mail for nothing
-    issues = [{"number": 7, "title": title, "body": body}]
-    second = Actions(world, now="2027-01-07T07:37:00Z", github=before(world, issues=issues))
-    assert second.did == ["issue edit"] and second.writes[0][3] == "7"
-    # a dry run by its name changes nothing, and the promotion closes the issue
-    assert Actions(world, github=before(world, issues=issues), event="workflow_dispatch", asked="v2.8.1",
-                   dry_run=True).did == []
-    last = Actions(world, github=before(world, issues=issues), event="workflow_dispatch", asked="v2.8.1")
+    assert first.results["promote"] == "skipped"
+    assert "waiting for a lab with Cilium" in first.github.api["bodies"][0]
+    world.lab_run("v2.8.1", cilium=True, after=120)
+    last = Actions(world, now="2027-01-07T07:37:00Z", github=before(world))
     assert last.results["promote"] == "success"
-    assert last.did == ["release upload", "release edit", "issue comment", "issue close"]
-
-
-def test_a_minor_that_waits_is_no_issue(world):
-    # a person made it, and knows
-    world.components = dict(world.components, cilium={"version": "1.0.1"})
-    world.node("v2.9.0", kind="minor", checks=NODE)
-    run = Actions(world)
-    assert run.results["plan"] == "success" and run.did == []
+    # "What was tested" has both
+    assert "| Several nodes in a lab | [passed](" in last.github.api["notes"]
+    assert "| Several nodes in a lab: with Cilium as the network | [passed](" in last.github.api["notes"]
 
 
 def test_a_promotion_that_failed_is_a_red_run_and_an_issue(green):

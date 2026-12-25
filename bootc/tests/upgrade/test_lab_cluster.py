@@ -391,7 +391,8 @@ def test_an_install_whose_fault_broke_nothing_is_red(lab):
 
 FAULTS = {"no-join": None, "stuck-pdb": ("cluster", "readiness-before"), "failed-unit": ("worker2", "systemd"),
           "ceph-unhealthy": ("cluster", "ceph"), "lost-vmi": ("cluster", "guest"),
-          "hold": ("cluster", "sync"), "wrong-sha256": ("cluster", "sync")}
+          "hold": ("cluster", "sync"), "wrong-sha256": ("cluster", "sync"),
+          "cilium-agent": ("cluster", "cni")}
 
 
 def write_result(tmp_path, fault, lines, code=1, failures="", times=""):
@@ -417,7 +418,7 @@ def test_every_fault_of_the_workflow_has_a_check_that_it_must_turn_red():
 
 @pytest.mark.parametrize("fault", FAULTS)
 def test_a_fault_that_broke_nothing_is_red_and_says_so(tmp_path, fault):
-    checks = {node: "".join("PASS %-18s fine\n" % name for name in ("systemd", "ceph", "guest", "sync", "readiness-before"))
+    checks = {node: "".join("PASS %-18s fine\n" % name for name in ("systemd", "ceph", "guest", "sync", "readiness-before", "cni"))
               for node in ("control", "worker1", "worker2", "cluster")}
     code, got = write_result(tmp_path, fault, checks, code=0, times="install 5\n")
     assert code == 1 and got["passed"] is False

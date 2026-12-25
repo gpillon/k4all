@@ -9,8 +9,8 @@ of any name. So this is who says what:
 
   GitHub      that the run was started by dispatch on main; its title, which
               lab.yaml makes of the inputs (run-name): the scenario, the version,
-              the fault, and whether somebody gave a graph; its times, and its
-              conclusion
+              Cilium, the fault, and whether somebody gave a graph; its times, and
+              its conclusion
   the job     `report` of the run, on a hosted runner, writes the artifact
               check-result-lab with one file, lab.json (check_result() below): the
               other inputs of the run, and what came out. It is green only when
@@ -20,6 +20,10 @@ of any name. So this is who says what:
 A run counts for a candidate only when its title and its other inputs are those of
 TESTS. A run that says `passed` counts only when GitHub says that the whole run was
 green.
+
+A release that changes something about Cilium needs two tests, one on a cluster with
+Calico and then the same one on a cluster with Cilium (tests_of() below). Every other
+one needs the first.
 
 Facts, written by promote-facts.sh for each candidate TAG:
 
@@ -36,8 +40,8 @@ Facts, written by promote-facts.sh for each candidate TAG:
                       the two release manifests: what the candidate moves
   TAG/operator.json   when the two have another k4all-operator, GitHub's comparison
                       of its two tags: {from, to, status, files: [{filename,
-                      previous_filename, patch}]}. A gap is no red reason here: a
-                      person looks
+                      previous_filename, patch}]}. A gap is no red reason here: the
+                      release is then tested with Cilium too
 """
 
 import collections
@@ -56,15 +60,13 @@ ALWAYS, BY_COMPONENT = "always", "by component"
 # word for `cluster` to BY_COMPONENT: that is all. Which components they are is
 # data, `lab: false` in bump-policy.yaml. The maintainer decides when.
 NEEDS_LAB = {"cluster": ALWAYS, "node": ALWAYS}
-# The components that no automatic test runs, and that are too much to publish
-# untested: kind and the lab have Calico. A release that moves one waits for a
-# person, also after a green lab test, in every class. What else the lab does not
-# have (Multus, Argo CD, ...) is only listed as NOT TESTED.
-# {component: its name for people}. No lab run ends this wait: none has Cilium.
-# When lab.yaml can make a cluster with Cilium (k4all#408), its run-name has to say
-# so, and the gate has to want that title: a field of lab.json alone is a word that
-# somebody else could have written.
-NEEDS_PERSON = {"cilium": "Cilium", "cilium-cli": "Cilium"}
+# The networks that lab.yaml can give a cluster (its input `cni`). The first one is what
+# k4all has without a choice, and no title names it.
+CALICO, CILIUM = "calico", "cilium"
+WITH = {CALICO: "", CILIUM: " with Cilium"}
+# A release that moves one of these is tested on a cluster with Cilium too. What else the
+# lab does not have (Multus, Argo CD, ...) is only listed as NOT TESTED.
+OF_CILIUM = ("cilium", "cilium-cli")
 # k4all-operator sets the values of Cilium. A new one can change them, and the
 # manifest then only says that there is a new operator. So what changed between its
 # two tags is searched for this word, in any case. What is ASIDE changes no cluster.
@@ -80,12 +82,13 @@ TESTS = {
     "cluster": {"scenario": "sync", "size": "lab-3node", "workloads": "ceph-vm", "via": "operator"},
     "node": {"scenario": "hop", "size": "lab-3node", "workloads": "ceph-vm", "start": "both"},
 }
-DEFAULTS = {"workloads": "none", "start": "", "via": "command", "fault": "none", "graph": ""}
+DEFAULTS = {"workloads": "none", "start": "", "via": "command", "fault": "none", "graph": "",
+            "cni": CALICO}
 # The run-name of lab.yaml.
-TITLE = "Lab: %(scenario)s of %(version)s%(graph)s%(fault)s"
+TITLE = "Lab: %(scenario)s of %(version)s%(cni)s%(graph)s%(fault)s"
 LATEST = "the newest release"
 TITLE_RE = re.compile(r"Lab: \w+ of (?P<version>v[^\s,]+|%s)"
-                      r"(, with another graph)?(, broken on purpose: \S+)?" % LATEST)
+                      r"(, with Cilium)?(, with another graph)?(, broken on purpose: \S+)?" % LATEST)
 # The inputs that the title does not say: lab.json does.
 UNNAMED = ("size", "workloads", "start", "via")
 
@@ -128,6 +131,10 @@ NODES = {"lab-3node": ("control", "worker1", "worker2"), "lab-2node": ("control"
 # Every other WARN of the lab, and why it does not stop a release: docs/lab-runner.md,
 # "What a WARN means for a release".
 MUST_PASS = {"sync-readiness", "ceph-rollout", "kubevirt", "guest", "selinux-label"}
+# What a cluster with Cilium has too (lab-cni-checks.py). A probe that nobody could ask is
+# a WARN. For cni-new-pod that is good enough: a release that restarts no agent has none.
+WITH_CILIUM = ("cni", "cni-service", "cni-policy", "cni-ingress", "cni-guest", "cni-new-pod")
+MUST_PASS |= set(WITH_CILIUM) - {"cni-new-pod"}
 
 # word: PASSED, FAILED, or None without an answer. run: the run that says so, else
 # the last one that counts. ended: how that one ended. open: a run that did not
@@ -143,11 +150,13 @@ RED = "red"                     # the test failed
 GREEN = "green"
 NOT_NEEDED = "not-needed"
 
+# The check of each test, in the results of a promotion.
+CHECK = {CALICO: LAB, CILIUM: LAB + "-cilium"}
+
 # red: the reasons that nobody can wait away. missing: the reasons for what has no
-# result yet. green: [{check, result, run}]. person: why only a person may promote
-# the release when all is green, or None. lines: what else there is to say. state:
+# result yet. green: [{check, result, run}]. lines: what else there is to say. state:
 # the same for a program, or None when it is not known.
-Verdict = collections.namedtuple("Verdict", "red missing green person lines state")
+Verdict = collections.namedtuple("Verdict", "red missing green lines state")
 
 
 # --- the run ----------------------------------------------------------------------
@@ -156,13 +165,14 @@ def title_of(inputs):
     values = dict(DEFAULTS, **inputs)
     fault = values["fault"]
     return TITLE % dict(values, version=values["version"] or LATEST,
+                        cni="," + WITH[values["cni"]] if WITH[values["cni"]] else "",
                         graph=", with another graph" if values["graph"] else "",
                         fault="" if fault == "none" else ", broken on purpose: " + fault)
 
 
-def inputs_of(kind, version):
+def inputs_of(kind, version, cni=CALICO):
     """The inputs of lab.yaml for the test of the candidate ``version``."""
-    return dict(TESTS[kind], version=version)
+    return dict(TESTS[kind], version=version, **({} if cni == CALICO else {"cni": cni}))
 
 
 def unnamed(kind):
@@ -171,9 +181,9 @@ def unnamed(kind):
     return {key: values[key] for key in UNNAMED}
 
 
-def by_hand(kind, version):
+def by_hand(kind, version, cni):
     return "gh workflow run lab.yaml --ref main" + "".join(
-        " -f %s=%s" % item for item in inputs_of(kind, version).items())
+        " -f %s=%s" % item for item in inputs_of(kind, version, cni).items())
 
 
 def version_of(title):
@@ -184,13 +194,13 @@ def version_of(title):
 
 
 def test_of(run):
-    """(kind, version) when ``run``, as GitHub's API gives it, has the name of the
+    """(kind, version, cni) when ``run``, as GitHub's API gives it, has the name of a
     lab test of a candidate, else None. Its other inputs are in its lab.json."""
     if (run["event"], run["head_branch"]) != ("workflow_dispatch", "main"):
         return None
     version = version_of(run["display_title"])
-    return next(((kind, version) for kind in TESTS
-                 if version and run["display_title"] == title_of(inputs_of(kind, version))), None)
+    return next(((kind, version, cni) for kind in TESTS for cni in WITH
+                 if version and run["display_title"] == title_of(inputs_of(kind, version, cni))), None)
 
 
 # --- what the job `report` writes ---------------------------------------------------
@@ -203,7 +213,12 @@ def _short(text):
     return text if len(text) <= LONGEST else text[:LONGEST - 4] + " ..."
 
 
-def missing_checks(result):
+def _component(text):
+    """The component of a line of the check `component`."""
+    return str(text).split()[0].rstrip(":") if str(text).split() else ""
+
+
+def missing_checks(result, cni=CALICO):
     """What a green result.json of a hop or a sync does not have, and a lab test
     of a release needs: [text]."""
     found = {}
@@ -212,6 +227,8 @@ def missing_checks(result):
     needed = CHECKS[result["scenario"]]
     wanted = [(node, name) for node in NODES[result["size"]] for name in needed["node"]]
     wanted += [(node, name) for node in ("control", "cluster") for name in needed[node]]
+    if cni == CILIUM:
+        wanted += [("cluster", name) for name in WITH_CILIUM]
     gone = ["%s: %s" % place for place in wanted if place not in found]
     gone += ["%s: %s: %s" % (check["node"], check["name"], check.get("text"))
              for check in result.get("checks") or []
@@ -222,6 +239,11 @@ def missing_checks(result):
     if result["scenario"] == "sync" and not any(
             check.get("result") == "PASS" for check in found.get(("cluster", "component"), [])):
         gone.append("cluster: component: no component that the cluster patch changes was compared")
+    if result.get("cni", CALICO) != cni:
+        gone.append("the lab made a cluster with %s, not %s" % (result.get("cni", CALICO), cni))
+    if cni == CILIUM:
+        gone += ["cluster: component: %s" % text for text in not_compared(result)
+                 if _component(text) in OF_CILIUM]
     return gone
 
 
@@ -248,11 +270,11 @@ def check_result(run, inputs, outcome, results, files):
     result.json of each lab job, or None. ``files``: {asset: the sha256 of what the
     lab got}, without what is not known. A run with other inputs than those of
     TESTS is a test for a person: it is not looked at any closer."""
-    kind, version = test_of(run)
+    kind, version, cni = test_of(run)
     asked = {key: inputs[key] for key in UNNAMED}
     missing = []
     if outcome == PASSED and asked == unnamed(kind):
-        missing = [text for result in results for text in missing_checks(result)]
+        missing = [text for result in results for text in missing_checks(result, cni)]
         if missing:
             outcome = INCOMPLETE
     elif outcome == FAILED:
@@ -350,21 +372,21 @@ def _how_it_ended(run, result, files):
     return word if word in (FAILED, NO_START, INCOMPLETE) else ERROR
 
 
-def look(facts, version, kind):
-    """What the lab says of the candidate: a Look. Of several answers the newest
-    one counts. A run that began before the files of the release were uploaded
-    is about other files. FactError."""
-    runs = _read_runs(facts, version)
+def look(facts, version, kind, cni=CALICO):
+    """What the lab says of the candidate, on a cluster with that network: a Look. Of
+    several answers the newest one counts. A run that began before the files of the
+    release were uploaded is about other files. FactError."""
+    runs, this = _read_runs(facts, version), (kind, version, cni)
     files, uploaded = _files(facts, version, kind)
     # One whose title says nothing may be for this version too.
     unfinished = next((run for run in runs if run["status"] != "completed"
                        and version_of(run["display_title"]) in (None, version)), None)
-    tests = [run for run in runs if run["status"] != "completed" and test_of(run) == (kind, version)]
+    tests = [run for run in runs if run["status"] != "completed" and test_of(run) == this]
     again = next(iter(tests), None)
     at_work = next((run for run in tests if _at_work(facts, version, run)), None)
     last, how, tries = None, None, 0
     for run in runs:
-        if run["status"] != "completed" or test_of(run) != (kind, version) or \
+        if run["status"] != "completed" or test_of(run) != this or \
                 (uploaded and run["began"] <= uploaded):
             continue
         result = _left(facts, version, run)
@@ -385,16 +407,18 @@ HOW = {NO_LAB: "no lab took it",
        ERROR: "it left no clear answer"}
 
 
-def _why_waiting(found, kind, version):
+def _why_waiting(found, kind, version, cni, turn=True):
+    """``turn``: whether the tests before this one are green."""
     if found.open:
         return "a lab run did not end yet (%s)" % found.open["html_url"]
     if found.run is None:
-        return "no lab run of it began yet. lab-candidate.yaml starts one"
+        return "no lab run of it began yet. " + (
+            "lab-candidate.yaml starts one" if turn else "It starts when the one with Calico is green")
     last = "the last lab run gave no result: %s (%s)" % (HOW[found.ended], found.run["html_url"])
     if found.tries < TRIES:
         return last + ". Another one starts by itself"
     return ("%s. It was try %d, and no other one starts by itself. Look at the run, then: %s"
-            % (last, found.tries, by_hand(kind, version)))
+            % (last, found.tries, by_hand(kind, version, cni)))
 
 
 def _of_the_operator(facts, version, old, new):
@@ -423,87 +447,121 @@ def _of_the_operator(facts, version, old, new):
         which, ", ".join(found[:NAMED]), more)
 
 
-def _for_a_person(facts, version, latest):
-    """(the components that the candidate moves and that no automatic test runs as it
-    changes them, why only a person may promote it, or None). FactError."""
+def tests_of(facts, version, latest):
+    """({cni} that the lab tests the candidate with, why Cilium is one of them, or None).
+    FactError."""
     before, after = _spec(facts, latest), _spec(facts, version)
     old, new = (str((spec["components"].get(OPERATOR) or {}).get("version")) for spec in (before, after))
     moved = changes(before, after)
-    untested = [name for name in moved if name in NEEDS_PERSON]
-    whys = ["moves " + " and ".join(sorted({NEEDS_PERSON[name] for name in untested}))] if untested else []
+    whys = ["moves " + " and ".join(name for name in moved if name in OF_CILIUM)] \
+        if set(moved) & set(OF_CILIUM) else []
     said = _of_the_operator(facts, version, old, new) if OPERATOR in moved else None
-    if said:
-        untested, whys = untested + [OPERATOR], whys + [said]
+    whys += [said] if said else []
     if not whys:
-        return [], None
-    return untested, (
-        "%s %s, and no automatic test runs Cilium: test it on a cluster with Cilium, then promote it "
-        "by hand: gh workflow run promotion.yaml -f version=%s -f dry_run=false"
-        % (version, " and ".join(whys), version))
+        return [CALICO], None
+    return [CALICO, CILIUM], "%s %s: it needs a second lab test, on a cluster with Cilium" % (
+        version, " and ".join(whys))
+
+
+# One test: what it adds to the Verdict, its state, the run that says so, whether nothing
+# goes on by itself, and why.
+Said = collections.namedtuple("Said", "cni state run person why")
+
+
+def _say(found, kind, version, cni, since, turn):
+    name = CHECK[CALICO] + WITH[cni]
+    if found.word == FAILED:
+        return Said(cni, RED, found.run, True,
+                    "the check %s is not green: the test failed (%s). A test that failed never starts "
+                    "again by itself" % (name, found.run["html_url"]))
+    waits = "%s is waiting for a lab%s since %s" % (version, WITH[cni], since)
+    if found.word == PASSED and found.again and found.again["began"] > found.run["began"]:
+        # Somebody was not sure of the green one. GitHub ends a run that no lab takes.
+        return Said(cni, RUNNING if found.at_work else WAITING, found.at_work or found.again, False,
+                    "%s: it has a green test (%s), and a newer one did not end yet (%s)"
+                    % (waits, found.run["html_url"], found.again["html_url"]))
+    if found.word == PASSED:
+        return Said(cni, GREEN, found.run, False, None)
+    return Said(cni, RUNNING if found.at_work else WAITING, found.at_work or found.open or found.run,
+                not found.open and found.tries >= TRIES,
+                "%s: %s" % (waits, _why_waiting(found, kind, version, cni, turn)))
+
+
+def _not_tested(results):
+    """What no run compared: a cluster has only one of the two networks."""
+    texts = [[str(text) for text in result.get("notCompared") or []] for result in results]
+    names = [{_component(text) for text in one} for one in texts]
+    return [text for text in dict.fromkeys(text for one in texts for text in one)
+            if all(_component(text) in one for one in names)]
 
 
 def verdict(facts, version, latest, kind, since):
     """The Verdict for `promote`. ``since``: the day on which the release was
-    published. A red test counts also when the release needs none."""
-    def state(word, run=None, person=False, why=None):
-        return {"state": word, "since": str(since), "run": run and run["html_url"],
-                "needsPerson": person, "untested": untested, "why": why}
-
+    published. A red test, and one that did not end yet, count also when the release
+    does not need that test."""
     try:
-        found = look(facts, version, kind)
         needed, why = need(facts, version, latest, kind)
-        untested, alone = _for_a_person(facts, version, latest)
+        tests, second = tests_of(facts, version, latest)
+        found = {cni: look(facts, version, kind, cni) for cni in WITH}
     except FactError as exc:
-        return Verdict(["could not check: %s" % exc], [], [], None, [], None)
-    lines = [alone] if alone else []
-    if found.word == FAILED:
-        why = ("the check lab is not green: the test failed (%s). A test that failed never starts "
-               "again by itself" % found.run["html_url"])
-        return Verdict([why], [], [], None, lines, state(RED, found.run, True, why))
-    if found.word == PASSED and found.again and found.again["began"] > found.run["began"]:
-        # Somebody was not sure of the green one. GitHub ends a run that no lab takes.
-        why = ("%s is waiting for a lab since %s: it has a green test (%s), and a newer one did not "
-               "end yet (%s)" % (version, since, found.run["html_url"], found.again["html_url"]))
-        return Verdict([], [why], [], None, lines, state(
-            RUNNING if found.at_work else WAITING, found.at_work or found.again, False, why))
-    if found.word == PASSED:
-        said = "lab: passed (%s), %s from %s" % (
-            found.run["html_url"], TESTS[kind]["scenario"],
-            " and from ".join(str(start) for start in found.result.get("starts") or ["?"]))
-        green = {"check": LAB, "result": PASSED, "run": found.run["html_url"]}
-        lines = [said] + ["NOT TESTED in the lab: %s" % text
-                          for text in found.result.get("notCompared") or []] + lines
-        return Verdict([], [], [green], alone, lines,
-                       state(GREEN, found.run, bool(alone), alone))
-    if not needed:
-        return Verdict([], [], [], alone, [why] + lines,
-                       state(NOT_NEEDED, None, bool(alone), alone))
-    why = "%s is waiting for a lab since %s: %s" % (
-        version, since, _why_waiting(found, kind, version))
-    return Verdict([], [why], [], None, lines, state(
-        RUNNING if found.at_work else WAITING, found.at_work or found.open or found.run,
-        not found.open and found.tries >= TRIES, why))
+        return Verdict(["could not check: %s" % exc], [], [], [], None)
+    said, turn = [], True
+    for cni, one in found.items():
+        if (needed and cni in tests) or one.word or (one.again and cni not in tests):
+            said.append(_say(one, kind, version, cni, since, turn))
+            turn = turn and one.word == PASSED
+    lines = [second] if second else []
+
+    def state(word, one, reason):
+        return {"state": word, "since": str(since), "run": one and one.run and one.run["html_url"],
+                "needsPerson": any(each.person for each in said), "why": reason,
+                "tests": [{"cni": each.cni, "state": each.state, "run": each.run and each.run["html_url"]}
+                          for each in said]}
+
+    for word in (RED, RUNNING, WAITING):
+        first = next((one for one in said if one.state == word), None)
+        if first:
+            reds, waits = ([one.why for one in said if one.state in words]
+                           for words in ((RED,), (RUNNING, WAITING)))
+            return Verdict(reds, [] if reds else waits, [], lines, state(word, first, first.why))
+    if not said:
+        return Verdict([], [], [], [why] + lines, state(NOT_NEEDED, None, None))
+    results = [found[one.cni].result for one in said]
+    lines = ["%s: passed (%s), %s from %s" % (
+        LAB + WITH[one.cni], one.run["html_url"], TESTS[kind]["scenario"],
+        " and from ".join(str(start) for start in result.get("starts") or ["?"]))
+        for one, result in zip(said, results)] + [
+            "NOT TESTED in the lab: %s" % text for text in _not_tested(results)] + lines
+    return Verdict([], [], [{"check": CHECK[one.cni], "result": PASSED, "run": one.run["html_url"]}
+                            for one in said], lines, state(GREEN, said[0], None))
 
 
 def due(facts, version, latest, kind):
-    """(whether a lab run has to start for the candidate, why or why not).
-    FactError."""
-    found = look(facts, version, kind)
+    """(the network of the lab run that has to start for the candidate, or None; why, or
+    why not). One test after the other. FactError."""
     needed, why = need(facts, version, latest, kind)
     if not needed:
-        return False, why
+        return None, why
     files = _files(facts, version, kind)[0]
     gone = [name for name in FILES[kind] if name not in files]
     if gone:
-        return False, "%s has no asset %s" % (version, " and no ".join(gone))
-    if found.word == PASSED:
-        return False, "%s has a green lab test of its files (%s)" % (version, found.run["html_url"])
-    if found.word == FAILED:
-        return False, ("the lab test of %s failed (%s), and a test that failed never starts again by "
-                       "itself" % (version, found.run["html_url"]))
-    if found.open:
-        return False, "%s: %s, and one is enough" % (version, _why_waiting(found, kind, version))
-    return found.tries < TRIES, "%s: %s" % (version, _why_waiting(found, kind, version))
+        return None, "%s has no asset %s" % (version, " and no ".join(gone))
+    tests = tests_of(facts, version, latest)[0]
+    found = {cni: look(facts, version, kind, cni) for cni in WITH}
+    for cni, one in found.items():
+        if one.word == FAILED:
+            return None, ("the lab test%s of %s failed (%s), and a test that failed never starts again by "
+                          "itself" % (WITH[cni], version, one.run["html_url"]))
+    for cni in tests:
+        one = found[cni]
+        if one.word == PASSED:
+            continue
+        why = "%s%s: %s" % (version, WITH[cni], _why_waiting(one, kind, version, cni))
+        if one.open:
+            return None, why + ", and one is enough"
+        return cni if one.tries < TRIES else None, why
+    return None, "%s has a green lab test of its files (%s)" % (
+        version, " and ".join(found[cni].run["html_url"] for cni in tests))
 
 
 # --- which release needs it -------------------------------------------------------------

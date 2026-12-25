@@ -292,7 +292,7 @@ def read_results(facts, version, entry, assets):
     red = ["%s has no asset %s" % (version, asset)
            for asset in NEEDED_ASSETS[entry.kind] if asset not in assets]
     missing, green, needed, found = [], [], checks_of(entry), _results(facts, version)
-    for check in sorted((set(needed) | found) - {lab_gate.LAB}):
+    for check in sorted((set(needed) | found) - set(lab_gate.CHECK.values())):
         if check not in found:
             missing.append("%s has no result of the check %s (%s)"
                            % (version, check, needed[check]))
@@ -487,13 +487,6 @@ def _decide(facts, name, kind, now, decision):
         lines += waits + missing
         return False
     red += missing
-    if lab.person and not asked:
-        # Not red, and an issue of its own: a robot may have cut this release, so
-        # nobody knows that it waits. What is missing or red comes first.
-        decision["person"] += [] if red else [lab.person]
-        return False
-    if lab.person:
-        lines.append("It goes on because it was asked for by name")
     if kind == SCHEDULE and now.weekday() != THURSDAY and not red:
         red.append("%s is green, but this run is not on a Thursday (UTC), and the schedule "
                    "promotes on no other day: start the promotion by hand, or wait for Thursday. "
@@ -526,7 +519,7 @@ def decide(facts, name, kind, now):
     the time, with its time zone. A fact that is missing is a red reason, never
     "nothing to promote"."""
     decision = {"action": "stay", "version": None, "latest": None, "latestGraph": None,
-                "assets": {}, "results": [], "lab": None, "red": [], "person": [], "lines": []}
+                "assets": {}, "results": [], "lab": None, "red": [], "lines": []}
     red, ready = decision["red"], False
     try:
         ready = _decide(facts, name, kind, now, decision)
@@ -580,6 +573,5 @@ def section(decision):
     version = decision["version"]
     title = {"promote": "promote %s" % version,
              "stay": "%s stays a prerelease" % version if version else "nothing is promoted",
-             "nothing": "%s waits for a person" % version if decision["person"]
-                        else "nothing to promote"}[decision["action"]]
+             "nothing": "nothing to promote"}[decision["action"]]
     return "%s: %s" % (TITLE, title), decision["red"], decision["lines"]

@@ -12,7 +12,8 @@ Markdown, and writes one JSON object to --output:
   why     why, or why not
 
 One starts for the candidate that the promotion would take, once its files have
-no green lab test. None starts:
+no green lab test. A release that changes something about Cilium gets two, one after
+the other: when the one with Calico is green, the one with Cilium starts. None starts:
 
   - while a lab run did not end yet that is for this release, or that does not
     say what it is for: also one that somebody started by hand, on any branch
@@ -48,13 +49,13 @@ def add_arguments(parser):
 def decide(facts):
     """The decision, as written to --output. FactError."""
     version, latest, kind, why = promotion.for_the_lab(facts)
-    start = False
+    cni = None
     if not why:
-        start, why = lab_gate.due(facts, version, latest, kind)
-    decision = {"start": start, "version": version, "title": None, "inputs": None, "runs": [],
+        cni, why = lab_gate.due(facts, version, latest, kind)
+    decision = {"start": bool(cni), "version": version, "title": None, "inputs": None, "runs": [],
                 "why": why}
-    if start:
-        inputs = lab_gate.inputs_of(kind, version)
+    if cni:
+        inputs = lab_gate.inputs_of(kind, version, cni)
         decision.update(inputs=inputs, title=lab_gate.title_of(inputs), runs=[
             run["id"] for run in facts.json("%s/lab/runs.json" % version)])
     return decision

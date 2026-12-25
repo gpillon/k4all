@@ -856,6 +856,16 @@ case "$1 $2" in
 esac
 """
 NEXT = ["v2.7.8/lab-3node/ceph-vm", "v2.8.0/lab-3node/ceph-vm"]
+WITH_CILIUM = [name + "-cilium" for name in NEXT]
+# First those that every release needs, then the others: a build copies what is there.
+BUILDS = ["build " + " ".join(NEXT), "build " + " ".join(NEXT + WITH_CILIUM)]
+# A build that ended leaves one snapshot, with the sets that it was asked for.
+BUILD_GOLDEN = r"""#!/bin/bash
+echo "build $*" >>"$C/log"
+[ ! -e "$C/build" ] || . "$C/build"
+jq -n --arg sets "$*" '{items: [{metadata: {name: "k4all-lab-golden-20261225000000", annotations: {
+    "k4all.magesgate.com/lab-golden-sets": $sets}}, status: {readyToUse: true}}]}' >"$C/snapshots"
+"""
 
 
 def snapshot(name, sets=(), ready=True, **metadata):
@@ -871,7 +881,7 @@ def idle_lab(tmp_path):
     (tmp_path / "log").touch()
     for name, text in (("bin/kubectl", REFRESH_KUBECTL),
                        ("bin/curl", '#!/bin/bash\necho "${@: -1}" >"$C/address"\ncat "$C/graph"\n'),
-                       ("golden/build-golden.sh", '#!/bin/bash\necho "build $*" >>"$C/log"\n[ ! -e "$C/build" ] || . "$C/build"\n')):
+                       ("golden/build-golden.sh", BUILD_GOLDEN)):
         (tmp_path / name).write_text(text)
         (tmp_path / name).chmod(0o755)
     (tmp_path / "graph").write_text(json.dumps({
@@ -893,14 +903,14 @@ def golden_disks(lab, *snapshots):
 def refresh(lab, **env):
     proc = subprocess.run([lab / "golden" / "refresh-golden.sh"], capture_output=True, text=True, timeout=HANG,
                           check=False, env=dict(os.environ, C=str(lab), PATH="%s:%s" % (
-                              lab / "bin", os.environ["PATH"]), **dict({"POLL": "0.05"}, **env)))
+                              lab / "bin", os.environ["PATH"]), **dict({"POLL": "0.05", "WAIT": "60"}, **env)))
     return proc, (lab / "log").read_text().splitlines()
 
 
 def test_after_a_promotion_the_lab_makes_the_golden_disks_of_the_next_test(idle_lab):
     # the newest release with an image that is not blocked, and its minFrom
     proc, log = refresh(idle_lab)
-    assert (proc.returncode, log) == (0, ["build " + " ".join(NEXT)]), proc.stderr
+    assert (proc.returncode, log) == (0, BUILDS), proc.stderr
     assert (idle_lab / "address").read_text() == \
         "https://github.com/gpillon/k4all/releases/latest/download/upgrade-graph.json\n"
 
@@ -908,25 +918,44 @@ def test_after_a_promotion_the_lab_makes_the_golden_disks_of_the_next_test(idle_
 def test_the_newest_release_is_the_highest_number_and_not_the_last_word(idle_lab):
     (idle_lab / "graph").write_text(json.dumps({"releases": [
         {"version": "v2.10.0", "minFrom": "v2.9.0"}, {"version": "v2.9.0"}]}))
-    assert refresh(idle_lab)[1] == ["build v2.10.0/lab-3node/ceph-vm v2.9.0/lab-3node/ceph-vm"]
+    assert refresh(idle_lab)[1][0] == "build v2.10.0/lab-3node/ceph-vm v2.9.0/lab-3node/ceph-vm"
 
 
 @pytest.mark.parametrize("snapshots, builds", [
-    ([snapshot("20261221000000", NEXT)], False),
+    ([snapshot("20261221000000", NEXT + WITH_CILIUM)], []),
     # somebody wants more of them
-    ([snapshot("20261221000000", NEXT + ["v2.7.2/lab-3node/ceph-vm"])], False),
-    ([], True),
-    ([snapshot("20261221000000", annotations=None)], True),          # from before this
-    ([snapshot("20261221000000", NEXT, ready=False)], True),
-    ([snapshot("20261221000000", NEXT, deletionTimestamp="2026-12-25T00:00:00Z")], True),
+    ([snapshot("20261221000000", NEXT + WITH_CILIUM + ["v2.7.2/lab-3node/ceph-vm"])], []),
+    ([], BUILDS),
+    ([snapshot("20261221000000", annotations=None)], BUILDS),          # from before this
+    ([snapshot("20261221000000", NEXT, ready=False)], BUILDS),
+    ([snapshot("20261221000000", NEXT, deletionTimestamp="2026-12-25T00:00:00Z")], BUILDS),
     # the launcher takes the newest one
-    ([snapshot("20261222000000", NEXT[:1]), snapshot("20261221000000", NEXT)], True),
-    ([snapshot("20261220000000"), snapshot("20261221000000", NEXT[::-1])], False),
+    ([snapshot("20261222000000", NEXT[:1]), snapshot("20261221000000", NEXT)], BUILDS),
+    ([snapshot("20261220000000"), snapshot("20261221000000", (NEXT + WITH_CILIUM)[::-1])], []),
+    # a lab from before Cilium, and one whose second build a job stopped yesterday
+    ([snapshot("20261221000000", NEXT)], BUILDS[1:]),
+    # the first build keeps what is there of the second: each names all that shall stay
+    ([snapshot("20261221000000", NEXT[:1] + WITH_CILIUM[:1])],
+     ["build " + " ".join(NEXT + WITH_CILIUM[:1]), BUILDS[1]]),
+    ([snapshot("20261221000000", WITH_CILIUM)], ["build " + " ".join(NEXT + WITH_CILIUM)]),
 ])
 def test_nothing_is_built_that_is_there(idle_lab, snapshots, builds):
     golden_disks(idle_lab, *snapshots)
     proc, log = refresh(idle_lab)
-    assert (proc.returncode, len(log)) == (0, int(builds)), proc.stderr
+    assert (proc.returncode, log) == (0, builds), proc.stderr
+
+
+def test_a_job_that_comes_in_the_second_build_waits_for_nothing_and_loses_nothing(idle_lab):
+    golden_disks(idle_lab, snapshot("20261221000000", NEXT))
+    (idle_lab / "build").write_text(SLOW % 'echo pod/x >"$C/pods"')
+    proc, log = refresh(idle_lab)
+    assert (proc.returncode, log) == (0, [BUILDS[1], "stopped", BUILDS[1]]), proc.stdout + proc.stderr
+    # and one that comes between the two builds too: both ask whether the lab is idle
+    golden_disks(idle_lab)
+    (idle_lab / "log").write_text("")
+    (idle_lab / "build").write_text('echo pod/x >"$C/pods"')
+    proc, log = refresh(idle_lab, WAIT="3")
+    assert (proc.returncode, log) == (0, BUILDS[:1]) and "not idle for long enough" in proc.stdout
 
 
 @pytest.mark.parametrize("name, text", [
@@ -949,15 +978,14 @@ trap 'rm "$C/building"; : >"$C/pods"; echo stopped >>"$C/log"; exit 1' TERM
 rm "$C/build"
 %s
 for _ in $(seq 40); do sleep 0.05; done
-rm "$C/building"; echo done >>"$C/log"
+rm "$C/building"; : >"$C/pods"; echo done >>"$C/log"
 """
 
 
 def test_a_job_that_comes_goes_first_and_the_build_starts_again(idle_lab):
     (idle_lab / "build").write_text(SLOW % 'echo pod/x >"$C/pods"')
     proc, log = refresh(idle_lab)
-    build = "build " + " ".join(NEXT)
-    assert (proc.returncode, log) == (0, [build, "stopped", build]), proc.stdout + proc.stderr
+    assert (proc.returncode, log) == (0, [BUILDS[0], "stopped", *BUILDS]), proc.stdout + proc.stderr
     assert "a job came" in proc.stdout
 
 
@@ -967,7 +995,7 @@ def test_a_job_that_comes_goes_first_and_the_build_starts_again(idle_lab):
 def test_a_build_that_is_in_nobodys_way_goes_on(idle_lab, what):
     (idle_lab / "build").write_text(SLOW % what)
     proc, log = refresh(idle_lab)
-    assert (proc.returncode, log) == (0, ["build " + " ".join(NEXT), "done"]), proc.stdout + proc.stderr
+    assert (proc.returncode, log) == (0, [BUILDS[0], "done", BUILDS[1]]), proc.stdout + proc.stderr
 
 
 def test_a_build_that_fails_is_tried_again_tomorrow_and_not_at_once(idle_lab):
@@ -1036,8 +1064,10 @@ def test_the_refresh_comes_after_the_promotion_and_makes_what_the_lab_test_start
     assert cron["timeZone"] == "Etc/UTC" and days == ["*", "*", "*"]
     assert int(hour) * 60 + int(minute) > int(promoted) * 60 + int(at) + 60
     with open(os.path.join(KUBEVIRT, "refresh-golden.sh"), encoding="utf-8") as fh:
-        [size] = re.findall(r"SET_OF:-([\w/-]+)", fh.read())
-    assert {"%(size)s/%(workloads)s" % test for test in lab_gate.TESTS.values()} == {size}
+        [kinds] = re.findall(r"KINDS:-([\w/ -]+)", fh.read())
+    [first] = {"%(size)s/%(workloads)s" % test for test in lab_gate.TESTS.values()}
+    # in the order of the tests: every release needs the first one
+    assert kinds.split() == [first + ("" if cni == lab_gate.CALICO else "-" + cni) for cni in lab_gate.WITH]
 
 
 def test_the_refresh_may_read_no_secret_and_change_no_runner():

@@ -244,8 +244,8 @@ def test_the_state_of_the_lab_needs_no_reading_of_a_sentence(waiting, runs, stat
     _, decision, _ = waiting.ask()
     lab = dict(decision["lab"])
     why = lab.pop("why")
-    assert lab == {"state": state, "since": "2026-12-29", "needsPerson": person, "untested": [],
-                   "run": run and "https://github.com/gpillon/k4all/actions/runs/%d" % run}
+    assert lab == {"state": state, "since": "2026-12-29", "needsPerson": person,
+                   "tests": each_test((state, run)), "run": run and "https://github.com/gpillon/k4all/actions/runs/%d" % run}
     # what else is red is no matter of the lab
     assert [reason for reason in decision["red"] if reason != why] == []
 
@@ -317,10 +317,10 @@ def test_without_a_candidate_or_its_facts_there_is_no_state(world):
     assert (decision["version"], decision["lab"]) == ("v2.8.1", None)
 
 
-# --- a part that no automatic test runs ------------------------------------------------------
+# --- a release that changes something about Cilium --------------------------------------------
 MOVED = {"version": "1.0.1"}
-CILIUM = ("moves Cilium, and no automatic test runs Cilium: test it on a cluster with Cilium, then "
-          "promote it by hand: gh workflow run promotion.yaml -f version=%s -f dry_run=false")
+RUNS = "https://github.com/gpillon/k4all/actions/runs/"
+SECOND = "it needs a second lab test, on a cluster with Cilium"
 
 
 def moving(world, tag="v2.8.1", lab="passed", kind="cluster", checks=None, **components):
@@ -333,96 +333,157 @@ def moving(world, tag="v2.8.1", lab="passed", kind="cluster", checks=None, **com
     return world
 
 
+def each_test(calico, cilium=None):
+    """The tests of the state of the lab: (state, number of the run) of each."""
+    return [{"cni": cni, "state": one[0], "run": one[1] and RUNS + str(one[1])}
+            for cni, one in (("calico", calico), ("cilium", cilium)) if one]
+
+
 @pytest.mark.parametrize("kind", ["cluster", "node"])
-@pytest.mark.parametrize("components, untested", [
-    ({"cilium": MOVED}, ["cilium"]), ({"cilium_cli": MOVED}, ["cilium-cli"]),
-    ({"cilium": MOVED, "cilium_cli": MOVED, "calico": MOVED}, ["cilium", "cilium-cli"]),
+@pytest.mark.parametrize("components, names", [
+    ({"cilium": MOVED}, "cilium"), ({"cilium_cli": MOVED}, "cilium-cli"),
+    ({"cilium": MOVED, "cilium_cli": MOVED, "calico": MOVED}, "cilium and cilium-cli"),
     # the same version with other values, and one that goes away
-    ({"cilium": {"version": "1.0.0", "values": {"hubble": True}}}, ["cilium"]),
-    ({"cilium_cli": None}, ["cilium-cli"])])
-def test_a_release_that_moves_cilium_waits_for_a_person(world, kind, components, untested):
+    ({"cilium": {"version": "1.0.0", "values": {"hubble": True}}}, "cilium"),
+    ({"cilium_cli": None}, "cilium-cli")])
+def test_a_release_that_moves_cilium_needs_both_tests_and_then_nobody(world, kind, components, names):
     moving(world, kind=kind, **components)
-    code, decision, report = world.ask()
-    # everything is green, and nothing is wrong: no red run. A person gets an issue
-    assert (code, decision["red"], decision["results"]) == (NOTHING, [], [])
-    assert decision["person"] == [decision["lab"]["why"]]
-    assert report.startswith("## Promotion: v2.8.1 waits for a person\n")
+    waits = "v2.8.1 is waiting for a lab with Cilium since 2026-12-29: "
+    decision = stays(world, waits + "no lab run of it began yet. lab-candidate.yaml starts one")
+    assert len(decision["red"]) == 1 and "v2.8.1 moves %s: %s" % (names, SECOND) in decision["lines"]
     assert decision["lab"] == {
-        "state": "green", "since": "2026-12-29", "needsPerson": True, "untested": untested,
-        "run": "https://github.com/gpillon/k4all/actions/runs/501",
-        "why": "v2.8.1 " + CILIUM % "v2.8.1"}
-    assert decision["lab"]["why"] in report
-    # the same on every Thursday, and on the day after a re-run
-    for now in ("2027-01-07T07:37:00Z", "2027-01-08T07:37:00Z"):
-        assert world.ask(now=now)[:2] == (code, decision)
+        "state": "waiting", "since": "2026-12-29", "needsPerson": False, "run": None, "why": decision["red"][0],
+        "tests": each_test(("green", 501), ("waiting", None))}
+    # a dispatch by its name skips no test
+    assert world.ask("v2.8.1", kind="dispatch")[0] == STAY
+    # the same inputs, and one more
+    start = lab_due(world)[1]
+    assert start["inputs"] == dict({"cluster": SYNC, "node": HOP}[kind], version="v2.8.1", cni="cilium")
+    assert start["title"] == LAB_TITLES[kind] % "v2.8.1" + ", with Cilium"
 
-
-def test_a_person_promotes_it_by_its_name(world):
-    moving(world, cilium=MOVED)
-    for kind in ("dry-run", "dispatch"):
-        code, decision, report = world.ask("v2.8.1", kind=kind)
-        assert code == PROMOTE and len(decision["results"]) == 3
-        assert decision["person"] == []
-        # the report still says what nobody but that person has tested
-        assert CILIUM % "v2.8.1" in report and "asked for by name" in report
-    # and a dry run without a name says what Thursday does
-    assert world.ask(kind="dry-run")[0] == NOTHING
+    world.lab_run("v2.8.1", cilium=True, after=120)
+    code, decision, report = world.ask()
+    assert code == PROMOTE and decision["lab"] == {
+        "state": "green", "since": "2026-12-29", "needsPerson": False, "why": None, "run": RUNS + "501",
+        "tests": each_test(("green", 501), ("green", 502))}
+    assert [(one["check"], one["run"]) for one in decision["results"] if "lab" in one["check"]] == [
+        ("lab", RUNS + "501"), ("lab-cilium", RUNS + "502")]
+    assert "lab: passed (%s501), " % RUNS in report and "lab with Cilium: passed (%s502), " % RUNS in report
+    assert due(world) == (False, "v2.8.1 has a green lab test of its files (%s501 and %s502)" % (RUNS, RUNS))
 
 
 @pytest.mark.parametrize("components", [
     {}, {"calico": MOVED}, {"multus_cni": MOVED, "cert_manager": MOVED, "k4all_operator": MOVED}])
-def test_what_else_the_lab_does_not_have_waits_for_nobody(world, components):
+def test_a_release_that_does_not_move_cilium_needs_one_run_as_before(world, components):
     world.compared["v2.8.1"] = COMPARED
     moving(world, lab=None, **components)
+    assert lab_due(world)[1]["inputs"] == dict(SYNC, version="v2.8.1")
     world.lab_run("v2.8.1", result={"notCompared": ["multus-cni 1.0.0 -> 1.0.1: not installed"]})
     code, decision, report = world.ask()
     assert code == PROMOTE and "Cilium" not in report
-    assert (decision["lab"]["needsPerson"], decision["lab"]["untested"]) == (False, [])
+    assert decision["lab"]["tests"] == each_test(("green", 501))
+    assert [one["check"] for one in decision["results"]] == ["kind-e2e", "vm-sync", "lab"]
     assert "NOT TESTED in the lab: multus-cni" in report
+    assert due(world)[0] is False
 
 
 def test_what_the_latest_release_has_was_moved_before(world):
-    # the release that moved Cilium is Latest: a person tested it
     moving(world, cilium=MOVED)
     world.latest("v2.8.1")
     moving(world, "v2.8.2", cert_manager=MOVED)
     assert world.ask()[0] == PROMOTE
 
 
-@pytest.mark.parametrize("lab, state, person, why", [
-    (None, "waiting", False, "v2.8.1 is waiting for a lab since"),
-    ("error", "waiting", False, "v2.8.1 is waiting for a lab since"),
-    ("failed", "red", True, "the check lab is not green")])
-def test_the_lab_comes_first_and_is_as_red_as_ever(world, lab, state, person, why):
-    # the lab test of the rest still has to be green, and starts by itself
-    moving(world, lab=lab, cilium=MOVED)
-    decision = stays(world, why)
-    assert len(decision["red"]) == 1
-    assert (decision["lab"]["state"], decision["lab"]["needsPerson"]) == (state, person)
-    assert decision["lab"]["why"].startswith(why)
-    # what a person can do in the meantime
-    assert decision["lab"]["untested"] == ["cilium"]
-    assert "v2.8.1 " + CILIUM % "v2.8.1" in decision["lines"]
-    # one thing at a time: this is no issue "green, and waits for a person"
-    assert decision["person"] == []
-    assert due(world)[0] is (lab != "failed")
+# (what the run with Calico left, what the one with Cilium left): whether one starts, and with what
+@pytest.mark.parametrize("calico, cilium, start, states, person", [
+    # one after the other, and Calico first: every release needs that one
+    ([], [], "calico", ("waiting", "waiting"), False),
+    ([QUEUED], [], None, ("waiting", "waiting"), False),
+    ([dict(QUEUED, machine=LAB_ONE)], [], None, ("running", "waiting"), False),
+    ([{"left": "error"}], [], "calico", ("waiting", "waiting"), False),
+    ([{"left": "error"}] * 2, [], None, ("waiting", "waiting"), True),
+    ([{}], [QUEUED], None, ("green", "waiting"), False),
+    ([{}], [dict(QUEUED, machine=LAB_ONE)], None, ("green", "running"), False),
+    ([{}], [{"left": "incomplete"}], "cilium", ("green", "waiting"), False),
+    ([{}], [{"left": "error"}] * 2, None, ("green", "waiting"), True),
+    # what one of them says counts for that one alone
+    ([], [{}], "calico", ("waiting", "green"), False),
+    ([{"left": "error"}], [{"left": "error"}], "calico", ("waiting", "waiting"), False),
+    # a red one stops both
+    ([{"left": "failed"}], [], None, ("red", "waiting"), True),
+    ([{}], [{"left": "failed"}], None, ("green", "red"), True),
+    ([], [{"left": "failed"}], None, ("waiting", "red"), True)])
+def test_one_test_after_the_other(world, calico, cilium, start, states, person):
+    moving(world, lab=None, cilium=MOVED)
+    for number, fields in enumerate(calico + [dict(one, cilium=True) for one in cilium]):
+        world.lab_run("v2.8.1", **dict({"after": 20 + 60 * number}, **fields))
+    decision = lab_due(world)[1]
+    assert (decision["inputs"] or {}).get("cni", "calico" if decision["start"] else None) == start, decision
+    lab = stays(world)["lab"]
+    assert tuple(test["state"] for test in lab["tests"]) == states
+    assert lab["needsPerson"] is person
     assert world.ask("v2.8.1", kind="dispatch")[0] == STAY
 
 
+def test_the_second_test_that_gave_no_answer_twice_is_started_by_hand(world):
+    moving(world, cilium=MOVED)
+    for after in (90, 180):
+        world.lab_run("v2.8.1", "error", cilium=True, after=after)
+    stays(world, "It was try 2, and no other one starts by itself. Look at the run, then: gh workflow run lab.yaml "
+          "--ref main -f scenario=sync -f size=lab-3node -f workloads=ceph-vm -f via=operator -f version=v2.8.1 "
+          "-f cni=cilium")
+
+
+def test_a_red_test_with_cilium_counts_for_a_release_that_does_not_need_it(world):
+    # somebody started it by hand
+    moving(world)
+    assert world.ask()[0] == PROMOTE
+    world.lab_run("v2.8.1", cilium=True, after=90, **QUEUED)
+    assert stays(world, "a lab with Cilium")["lab"]["tests"] == each_test(("green", 501), ("waiting", 502))
+    world.lab["v2.8.1"].pop()
+    world.lab_run("v2.8.1", "failed", cilium=True, after=90)
+    stays(world, "the check lab with Cilium is not green: the test failed (%s502)" % RUNS)
+    assert due(world)[0] is False
+    world.lab["v2.8.1"].pop()
+    # one without an answer is no matter, and a green one is told
+    world.lab_run("v2.8.1", "error", cilium=True, after=90)
+    assert world.ask()[0] == PROMOTE
+    world.lab["v2.8.1"].pop()
+    world.lab_run("v2.8.1", cilium=True, after=90)
+    code, decision, _ = world.ask()
+    assert (code, decision["results"][-1]["check"]) == (PROMOTE, "lab-cilium")
+
+
+def test_only_the_title_says_that_a_run_had_cilium(world):
+    # GitHub makes the title. The other two are words of a file
+    moving(world, cilium=MOVED)
+    world.lab_run("v2.8.1", result={"cni": "cilium", "check": "lab-cilium"}, after=90)
+    stays(world, "waiting for a lab")
+    world.lab["v2.8.1"].pop()
+    world.lab_run("v2.8.1", result={"cni": "cilium"}, after=90)
+    stays(world, "waiting for a lab with Cilium")
+    # and what the build of the tag leaves under that name says nothing
+    world.passed("v2.8.1", "lab-cilium")
+    stays(world, "waiting for a lab with Cilium")
+
+
+def test_what_one_of_the_two_compared_was_tested(world):
+    cilium, calico, velero = ("%s 1.0.0 -> 1.0.1: not installed on this cluster (Skipped), not compared" % name
+                              for name in ("cilium", "calico", "velero"))
+    moving(world, lab=None, cilium=MOVED, calico=MOVED)
+    world.lab_run("v2.8.1", result={"notCompared": [cilium, velero]})
+    world.lab_run("v2.8.1", result={"notCompared": [calico, velero]}, cilium=True, after=90)
+    code, _, report = world.ask()
+    assert code == PROMOTE and report.count("NOT TESTED") == 1
+    assert "NOT TESTED in the lab: velero 1.0.0" in report
+
+
 @pytest.mark.parametrize("checks", [[], ["kind-e2e"]])
-def test_the_wait_for_a_person_hides_no_other_check(world, checks):
-    moving(world, checks=checks, cilium=MOVED)
+def test_the_lab_hides_no_other_check(world, checks):
+    moving(world, checks=checks, cilium=MOVED).lab_run("v2.8.1", cilium=True, after=90)
     stays(world, "v2.8.1 has no result of the check vm-sync")
     world.passed("v2.8.1", "vm-sync", result="failure")
     stays(world, "the check vm-sync is not green")
-
-
-def test_no_lab_run_says_that_it_had_cilium(world):
-    # nothing writes such a word today, so one that is there is a forged one
-    moving(world, lab=None, cilium=MOVED)
-    world.lab_run("v2.8.1", result={"cni": "cilium"})
-    code, decision, _ = world.ask()
-    assert (code, decision["lab"]["untested"]) == (NOTHING, ["cilium"])
 
 
 # The operator sets Cilium's values, and the manifest only says that there is a new one.
@@ -449,22 +510,20 @@ def with_operator(world, *files, **fields):
     ([{"filename": "x_test.go", "previous_filename": "cilium.go", "patch": "+x"}], "x_test.go"),
     ([{"filename": "%d.go" % n, "patch": "+cilium"} for n in range(7)], "0.go, 1.go, 2.go, 3.go, 4.go and 2 more"),
 ])
-def test_an_operator_that_changes_what_it_says_of_cilium_waits_for_a_person(world, files, names):
+def test_an_operator_that_changes_what_it_says_of_cilium_needs_both_tests(world, files, names):
     with_operator(world, *files)
-    code, decision, _ = world.ask()
-    assert (code, decision["red"]) == (NOTHING, [])
-    assert decision["person"] == [
-        "v2.8.1 has an operator that changes something about Cilium (k4all-operator 1.0.0 -> 1.0.1: %s), and "
-        "no automatic test runs Cilium: test it on a cluster with Cilium, then promote it by hand: gh workflow "
-        "run promotion.yaml -f version=v2.8.1 -f dry_run=false" % names]
-    assert (decision["lab"]["needsPerson"], decision["lab"]["untested"]) == (True, ["k4all-operator"])
-    assert world.ask("v2.8.1", kind="dispatch")[0] == PROMOTE
+    decision = stays(world, "waiting for a lab with Cilium")
+    assert ("v2.8.1 has an operator that changes something about Cilium (k4all-operator 1.0.0 -> 1.0.1: %s): %s"
+            % (names, SECOND)) in decision["lines"]
+    assert lab_due(world)[1]["inputs"]["cni"] == "cilium"
+    world.lab_run("v2.8.1", cilium=True, after=90)
+    assert world.ask()[0] == PROMOTE
 
 
-def test_tests_and_texts_about_cilium_wait_for_nobody(world):
+def test_tests_and_texts_about_cilium_need_no_second_one(world):
     with_operator(world, *WITHOUT)
-    code, decision, report = world.ask()
-    assert (code, decision["person"], decision["lab"]["untested"]) == (PROMOTE, [], [])
+    code, _, report = world.ask()
+    assert (code, due(world)[0]) == (PROMOTE, False)
     assert "Cilium" not in report
 
 
@@ -473,30 +532,28 @@ def test_tests_and_texts_about_cilium_wait_for_nobody(world):
     {"files": None}, {"files": [1]}, {"files": [{"patch": "x"}]},
     # GitHub lists 300 files of a comparison, and does not say that there are more
     {"files": [{"filename": "%d.go" % n, "patch": "+x"} for n in range(300)]}])
-def test_a_comparison_that_says_too_little_waits_for_a_person(world, compared):
+def test_a_comparison_that_says_too_little_needs_both_tests(world, compared):
     with_operator(world)
     assert world.ask()[0] == PROMOTE
     world.compared["v2.8.1"] = compared and dict(COMPARED, **compared)
-    code, decision, _ = world.ask()
-    assert (code, decision["red"], decision["lab"]["untested"]) == (NOTHING, [], ["k4all-operator"])
-    (why,) = decision["person"]
-    assert why.startswith("v2.8.1 has an operator that may change something about Cilium (k4all-operator 1.0.0 -> "
-                          "1.0.1: GitHub's comparison of the two cannot be used), and no automatic test runs Cilium: ")
+    decision = stays(world, "waiting for a lab with Cilium")
+    assert ("v2.8.1 has an operator that may change something about Cilium (k4all-operator 1.0.0 -> 1.0.1: "
+            "GitHub's comparison of the two cannot be used): " + SECOND) in decision["lines"]
+    assert lab_due(world)[1]["inputs"]["cni"] == "cilium"
 
 
-def test_the_same_operator_with_other_fields_waits_for_a_person(world):
+def test_the_same_operator_with_other_fields_needs_both_tests(world):
     # there is nothing to compare, and its values may say anything
     moving(world, k4all_operator={"version": "1.0.0", "values": {"x": 1}})
-    assert world.ask()[1]["lab"]["untested"] == ["k4all-operator"]
+    stays(world, "waiting for a lab with Cilium")
 
 
 def test_cilium_and_the_operator_are_one_reason(world):
     world.compared["v2.8.1"] = dict(COMPARED, files=[{"filename": "cilium.go", "patch": "+x"}])
     moving(world, cilium=MOVED, cilium_cli=MOVED, k4all_operator=MOVED)
-    decision = world.ask()[1]
-    assert decision["lab"]["untested"] == ["cilium", "cilium-cli", "k4all-operator"]
-    (why,) = decision["person"]
-    assert why.startswith("v2.8.1 moves Cilium and has an operator that changes something about Cilium (")
+    [why] = [line for line in world.ask()[1]["lines"] if SECOND in line]
+    assert why.startswith(
+        "v2.8.1 moves cilium and cilium-cli and has an operator that changes something about Cilium (")
 
 
 @pytest.mark.parametrize("tag, names", [
@@ -505,7 +562,7 @@ def test_cilium_and_the_operator_are_one_reason(world):
     ("v2.6.4", "internal/controller/hooks/cilium_hook.go, internal/controller/hooks/registry.go"),
     ("v2.7.1", "internal/controller/hooks/cilium_api_server.go, internal/controller/hooks/cilium_hook.go, "
                "internal/controller/pod_network_overlap.go, internal/engine/values_drop.go"),
-    # only a line that did not change says it: one question too many
+    # only a line that did not change says it: one test too many
     ("v2.7.5", "internal/controller/release_controller.go"),
     ("v2.6.5", None), ("v2.7.3", None)])
 def test_the_real_operators(world, tag, names):
@@ -516,8 +573,8 @@ def test_the_real_operators(world, tag, names):
     world.compared["v2.8.1"] = compared
     moving(world, k4all_operator={"version": compared["to"]})
     code, decision, _ = world.ask()
-    assert code == (NOTHING if names else PROMOTE), decision
-    assert not names or ": %s), and" % names in decision["person"][0]
+    assert code == (STAY if names else PROMOTE), decision
+    assert not names or any(": %s): %s" % (names, SECOND) in line for line in decision["lines"])
 
 
 @pytest.mark.parametrize("tag", ["v2.8.0", "v2.8.1"])
@@ -529,10 +586,10 @@ def test_nobody_guesses_what_a_release_moves(world, tag):
     assert decision["lab"] is None
 
 
-def test_the_parts_that_wait_for_a_person_are_components_of_the_release():
-    assert set(lab_gate.NEEDS_PERSON) == {"cilium", "cilium-cli"}
+def test_the_parts_of_cilium_are_components_of_the_release():
+    assert set(lab_gate.OF_CILIUM) == {"cilium", "cilium-cli"}
     with open(os.path.join(REPO, "bootc/overlay/usr/local/share", MANIFEST), encoding="utf-8") as fh:
-        assert set(lab_gate.NEEDS_PERSON) <= set(yaml.safe_load(fh)["spec"]["components"])
+        assert set(lab_gate.OF_CILIUM) <= set(yaml.safe_load(fh)["spec"]["components"])
 
 
 # --- when a run starts ---------------------------------------------------------------------
@@ -731,18 +788,16 @@ def test_by_component_the_state_says_that_no_lab_is_needed(by_component):
     promote, _ = in_process(by_component)
     assert promote["action"] == "promote"
     assert promote["lab"] == {"state": "not-needed", "since": "2026-12-29", "run": None,
-                              "needsPerson": False, "untested": [], "why": None}
+                              "needsPerson": False, "tests": [], "why": None}
 
 
-def test_by_component_cilium_waits_for_a_person_also_when_it_needs_no_lab(by_component):
+def test_by_component_what_needs_no_lab_needs_no_second_test(by_component):
     policy = by_component.repo / "bootc" / "upgrade" / "bump-policy.yaml"
     policy.write_text(policy.read_text().replace(
         "lab: true\n    pins: [cilium.version]", "lab: false\n    pins: [cilium.version]"))
     promote, start = by_component.changes(cilium=NEW)
     assert not start["start"] and "needs no lab" in start["why"]
-    assert (promote["action"], promote["red"]) == ("nothing", [])
-    lab = promote["lab"]
-    assert (lab["state"], lab["needsPerson"], lab["untested"]) == ("not-needed", True, ["cilium"])
+    assert (promote["action"], promote["lab"]["state"]) == ("promote", "not-needed")
 
 
 def test_by_component_a_red_lab_test_counts_all_the_same(by_component):
@@ -805,33 +860,40 @@ def title(**inputs):
         {"__builtins__": {}}, {"inputs": values, "format": str.format})), LAB_YAML["run-name"])
 
 
+@pytest.mark.parametrize("cni", ["calico", "cilium"])
 @pytest.mark.parametrize("kind, inputs", [("cluster", SYNC), ("node", HOP)])
-def test_github_gives_the_run_the_title_that_the_planner_looks_for(kind, inputs):
-    inputs = dict(inputs, version="v2.8.1")
-    assert lab_gate.inputs_of(kind, "v2.8.1") == inputs
-    assert title(**inputs) == lab_gate.title_of(inputs) == LAB_TITLES[kind] % "v2.8.1"
+def test_github_gives_the_run_the_title_that_the_planner_looks_for(kind, inputs, cni):
+    inputs = dict(inputs, version="v2.8.1", **({} if cni == "calico" else {"cni": cni}))
+    assert lab_gate.inputs_of(kind, "v2.8.1", cni) == inputs
+    # with Calico neither the title nor the inputs say it: they are those of every run before
+    assert title(**inputs) == lab_gate.title_of(inputs) == LAB_TITLES[kind] % "v2.8.1" + {
+        "calico": "", "cilium": ", with Cilium"}[cni]
+    assert lab_gate.test_of({"event": "workflow_dispatch", "head_branch": "main",
+                             "display_title": title(**inputs)}) == (kind, "v2.8.1", cni)
     # the defaults of lab.yaml are those of the planner
     assert {name: INPUTS[name]["default"] for name in lab_gate.DEFAULTS} == lab_gate.DEFAULTS
     for name, text in inputs.items():
         assert name == "version" or INPUTS[name].get("type") != "choice" or text in INPUTS[name]["options"]
     subprocess.run([os.path.join(LAB, "lab-inputs.sh"), inputs["scenario"], inputs["size"],
-                    inputs["workloads"], "none", inputs.get("via", "command")], check=True)
+                    inputs["workloads"], "none", inputs.get("via", "command"), cni], check=True)
 
 
 @pytest.mark.parametrize("change", [
     {"fault": "hold"}, {"graph": "https://x/graph.json"}, {"version": "v2.8.2"}, {"version": ""},
     {"scenario": "install"}, {"scenario": "smoke"}, {"scenario": "hop"},
-    {"graph": "https://x/graph.json", "fault": "hold"}])
+    {"graph": "https://x/graph.json", "fault": "hold"}, {"cni": "cilium", "fault": "hold"},
+    {"cni": "cilium", "graph": "https://x/graph.json", "fault": "hold"}])
 def test_the_title_says_scenario_version_graph_and_fault(change):
     inputs = dict(SYNC, version="v2.8.1", **{"fault": "none"})
     text = title(**dict(inputs, **change))
     assert text != LAB_TITLES["cluster"] % "v2.8.1"
-    assert lab_gate.test_of({"event": "workflow_dispatch", "head_branch": "main",
-                             "display_title": text}) != ("cluster", "v2.8.1")
+    assert (lab_gate.test_of({"event": "workflow_dispatch", "head_branch": "main",
+                              "display_title": text}) or ())[:2] != ("cluster", "v2.8.1")
     # the form that the status page reads (k4all#394)
     values = dict(inputs, **change)
     assert text == lab_gate.title_of(values)
     said = "%s of %s" % (values["scenario"], values["version"] or "the newest release")
+    said += ", with Cilium" if "cni" in change else ""
     said += ", with another graph" if "graph" in change else ""
     said += ", broken on purpose: hold" if "fault" in change else ""
     assert text == "Lab: " + said
@@ -841,9 +903,9 @@ def test_the_title_says_scenario_version_graph_and_fault(change):
 def test_the_inputs_that_no_title_says_are_in_the_result():
     # an input of a new name would be in neither of them
     in_title = {name for name, text in (("scenario", "smoke"), ("version", "v1.0.0"), ("fault", "hold"),
-                                        ("graph", "https://x")) if title(**{name: text}) != title(
+                                        ("graph", "https://x"), ("cni", "cilium")) if title(**{name: text}) != title(
                                             **({"scenario": "hop"} if name == "scenario" else {}))}
-    assert in_title == {"scenario", "version", "fault", "graph"}
+    assert in_title == {"scenario", "version", "fault", "graph", "cni"}
     # `fresh` installs the older release and takes no golden disks: the same test, only slower
     assert set(INPUTS) == in_title | set(lab_gate.UNNAMED) | {"fresh"}
     assert lab_gate.unnamed("cluster") == {key: LAB_INPUTS["cluster"][key] for key in lab_gate.UNNAMED}
@@ -954,16 +1016,16 @@ def test_the_real_sync_of_v2_8_1_would_have_been_its_lab_test(tmp_path, waiting)
     stays(waiting, "waiting for a lab")         # the files of another release
     left["assets"] = {name: waiting.assets["v2.8.1"][name] for name in (GRAPH, MANIFEST)}
     assert waiting.ask()[0] == PROMOTE
-    # and with what v2.8.1 really moves the promotion waits for a person
+    # and with what v2.8.1 really moves it waits for the second test
     doc = yaml.safe_load(waiting.manifests["v2.8.1"])
     doc["spec"]["components"]["cilium"]["version"] = "1.20.6"
     waiting.manifests["v2.8.1"] = yaml.safe_dump(doc)
     waiting.assets["v2.8.1"][MANIFEST] = left["assets"][MANIFEST] = digest_of(waiting.manifests["v2.8.1"])
     for check in OTHERS["cluster"]:
         waiting.passed("v2.8.1", check)
-    code, decision, _ = waiting.ask()
-    assert (code, decision["lab"]["untested"]) == (NOTHING, ["cilium"])
-    assert waiting.ask("v2.8.1", kind="dispatch")[0] == PROMOTE
+    stays(waiting, "waiting for a lab with Cilium")
+    waiting.lab_run("v2.8.1", cilium=True, after=90)
+    assert waiting.ask()[0] == PROMOTE
 
 
 def test_the_words_of_a_lab_are_short_and_no_command(tmp_path):
@@ -1033,6 +1095,56 @@ def test_a_green_sync_without_a_check_is_no_lab_test(place):
 def test_a_green_hop_without_a_check_is_no_lab_test(place):
     assert lab_gate.missing_checks(real_hop()) == []
     assert lab_gate.missing_checks(without(real_hop(), *place)) == ["%s: %s" % place]
+
+
+CNI = ("cni", "cni-service", "cni-policy", "cni-ingress", "cni-guest", "cni-new-pod")
+
+
+def with_cilium(result):
+    """The same run on a cluster with Cilium."""
+    checks = [dict(check, text="cilium 1.20.5 -> 1.20.6: installed", result="PASS")
+              if str(check.get("text")).startswith("cilium ") else check for check in result["checks"]]
+    return dict(result, cni="cilium", checks=checks + [
+        {"node": "cluster", "name": name, "result": "PASS", "text": "x"} for name in CNI])
+
+
+@pytest.mark.parametrize("result", [real_sync, real_hop])
+def test_a_test_with_cilium_looked_at_cilium(result):
+    good = with_cilium(result())
+    assert lab_gate.missing_checks(good, "cilium") == []
+    for name in CNI:
+        assert lab_gate.missing_checks(without(good, "cluster", name), "cilium") == ["cluster: " + name]
+        # a probe that nobody could ask is a WARN. No agent goes away when nothing moves Cilium
+        missing = lab_gate.missing_checks(turned(good, "cluster", name, "WARN"), "cilium")
+        assert missing == ([] if name == "cni-new-pod" else ["cluster: %s: x" % name])
+    # each of the two has to have its own cluster
+    assert lab_gate.missing_checks(good) == ["the lab made a cluster with cilium, not calico"]
+    del good["cni"]
+    assert lab_gate.missing_checks(good, "cilium") == ["the lab made a cluster with calico, not cilium"]
+
+
+@pytest.mark.parametrize("name", ["cilium", "cilium-cli"])
+def test_a_test_with_cilium_that_did_not_compare_it_is_none(name):
+    text = name + " 1.20.5 -> 1.20.6: no pod runs quay.io/cilium/operator-generic, not compared"
+    result = with_cilium(real_sync())
+    result["checks"].append({"node": "cluster", "name": "component", "result": "WARN", "text": text})
+    assert lab_gate.missing_checks(result, "cilium") == ["cluster: component: " + text]
+    # Calico is the one that is not there
+    result["checks"][-1]["text"] = text.replace(name, "calico")
+    assert lab_gate.missing_checks(result, "cilium") == []
+
+
+def test_a_green_sync_with_cilium_is_the_second_test(tmp_path, world):
+    result = with_cilium(real_sync())
+    report = Report(tmp_path, dict(SYNC, version="v2.8.1", cni="cilium"), result)
+    assert (report.code, report.left["result"]) == (0, "passed"), report.said
+    assert "cni-policy: PASS x" in report.said
+    moving(world, cilium=MOVED).lab_run("v2.8.1", title=report.run["display_title"], after=90)
+    assert world.ask()[0] == PROMOTE
+    # its own word is needed too: a cluster with Calico under this title is a red run
+    (tmp_path / "2").mkdir()
+    report = Report(tmp_path / "2", dict(SYNC, version="v2.8.1", cni="cilium"), real_sync())
+    assert (report.code, report.outcome) == (1, "outcome=error"), report.said
 
 
 def green_runs():

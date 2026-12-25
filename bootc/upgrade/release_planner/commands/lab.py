@@ -52,6 +52,7 @@ MUST_BE_RED = {
     "lost-vmi": "guest, after the hop",
     "hold": "sync, which the operator's check of Ceph holds; the check held is a PASS",
     "wrong-sha256": "sync, which the tool refuses, and no check runs after it",
+    "cilium-agent": "cni, after the sync has restarted the agents, and what depends on that agent",
 }
 
 
@@ -68,6 +69,7 @@ def add_arguments(parser):
     parser.add_argument("--size", required=True, help="lab-2node or lab-3node; smoke has none")
     parser.add_argument("--workloads", required=True, help="none or ceph-vm; for a hop and a sync")
     parser.add_argument("--via", default="command", help="who asks for a sync: command, operator or timer")
+    parser.add_argument("--cni", default="calico", help="calico or cilium; smoke has calico")
     parser.add_argument("--fault", required=True, help="what was broken on purpose, or none")
     parser.add_argument("--untested", metavar="VERSION",
                         help="the Latest release, a cluster patch, when the run took its image release")
@@ -137,6 +139,12 @@ def workloads(result):
              and check.get("name") in ("memory", "ceph", "ceph-hop", "ceph-rollout", "ceph-settled", "ceph-sync",
                                       "kubevirt", "guest")]
     return lines
+
+
+def with_cilium(result):
+    """What a user would have noticed on a cluster with Cilium."""
+    return ["%s: %s %s" % (check["name"], check["result"], check["text"]) for check in result.get("checks") or []
+            if check.get("node") == "cluster" and str(check.get("name")).split("-")[0] == "cni"]
 
 
 WAYS = {"command": "by k4all-upgrade run", "operator": "through the ClusterUpgrade",
@@ -218,7 +226,7 @@ def decide(jobs, name, result, asked):
             # What failed is in the failures. From golden disks that hop had Ceph.
             lines += ["In that hop, %s" % line for line in workloads(result["hop"])
                       if line.split()[1] == "WARN"]
-        lines += workloads(result)
+        lines += workloads(result) + with_cilium(result)
         if result.get("fault") not in (None, "none"):
             lines.append("Broken on purpose: fault %s. It must turn red: %s"
                          % (result["fault"], MUST_BE_RED.get(result["fault"], "something")))
@@ -290,6 +298,8 @@ def run(args):
                  "fault": args.fault,
                  "size": "" if args.scenario == "smoke" else args.size,
                  "workloads": args.workloads if args.scenario in ("hop", "sync") else ""}
+        # A result with Calico does not say it.
+        asked["cni"] = "" if args.cni == "calico" else args.cni
         if args.scenario == "sync":
             asked["via"] = args.via
         if files and args.fault == "none":

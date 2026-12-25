@@ -1,0 +1,150 @@
+# lab-cni.sh before: what looks once a second whether a user would get an answer, on each
+# node of a cluster with Cilium. lab-cni-checks.py says what each probe is, and reads the
+# log of `probe`. The addresses are of the part of k4all's Service network (10.96.0.0/16)
+# that Kubernetes keeps for those that somebody chooses: no name has to be looked up.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: k4all-lab-cni
+---
+# The Service and the Ingress. A Deployment: a drain moves its pods before the node goes.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: k4all-lab-cni
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: web}
+  template:
+    metadata:
+      labels: {app: web}
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app: web}
+      containers:
+        - name: web
+          image: registry.k8s.io/e2e-test-images/agnhost:2.53
+          args: [netexec, --http-port=8080, --delay-shutdown=5]
+          readinessProbe:
+            httpGet: {path: /hostname, port: 8080}
+            periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: k4all-lab-cni
+spec:
+  clusterIP: 10.96.0.78
+  selector: {app: web}
+  ports: [{port: 80, targetPort: 8080}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: web
+  namespace: k4all-lab-cni
+spec:
+  rules:
+    - host: web.k4all.lab
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: web, port: {number: 80}}
+---
+# One on each node, behind an HTTP rule: Cilium sends that traffic through its Envoy.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: guarded
+  namespace: k4all-lab-cni
+spec:
+  selector:
+    matchLabels: {app: guarded}
+  template:
+    metadata:
+      labels: {app: guarded}
+    spec:
+      tolerations: [{operator: Exists}]
+      containers:
+        - name: guarded
+          image: registry.k8s.io/e2e-test-images/agnhost:2.53
+          args: [netexec, --http-port=8080]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: guarded
+  namespace: k4all-lab-cni
+spec:
+  clusterIP: 10.96.0.79
+  internalTrafficPolicy: Local      # the pod of the node that asks
+  selector: {app: guarded}
+  ports: [{port: 80, targetPort: 8080}]
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: guarded
+  namespace: k4all-lab-cni
+spec:
+  endpointSelector:
+    matchLabels: {app: guarded}
+  ingress:
+    - fromEndpoints:
+        - matchLabels: {app: probe}
+      toPorts:
+        - ports: [{port: "8080", protocol: TCP}]
+          rules:
+            http: [{method: GET, path: /hostname}]
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: probe
+  namespace: k4all-lab-cni
+spec:
+  selector:
+    matchLabels: {app: probe}
+  template:
+    metadata:
+      labels: {app: probe}
+    spec:
+      tolerations: [{operator: Exists}]
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: probe
+          image: registry.k8s.io/e2e-test-images/agnhost:2.53
+          command: [sh, -c]
+          args:
+            - |
+              look() {
+                name=$1; shift
+                while :; do
+                  if "$@" >/dev/null 2>&1; then echo "$name ok"; else echo "$name no"; fi
+                  sleep 1
+                done
+              }
+              look service curl -sf -m 1 http://10.96.0.78/hostname &
+              look policy curl -sf -m 1 http://10.96.0.79/hostname &
+              look guest /agnhost connect --timeout=1s 10.96.0.77:22 &     # guest only
+              wait
+---
+# guest only: the SSH server of the guest of workload-guest.yaml, wherever it runs
+apiVersion: v1
+kind: Service
+metadata:
+  name: guest
+  namespace: k4all-lab-guest
+spec:
+  clusterIP: 10.96.0.77
+  selector: {kubevirt.io: virt-launcher}
+  ports: [{port: 22}]

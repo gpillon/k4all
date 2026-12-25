@@ -31,7 +31,11 @@
 # hurt. From then on lab-sampler.sh writes down Ceph, the guest's console and this
 # machine's free memory. Default none: then none of this runs.
 #
-# When the lab has golden disks of START with this size and these workloads, the
+# LAB_CNI=cilium: the cluster runs Cilium in place of Calico, the default. From before the
+# sync until Cilium runs whole again after it, lab-cni.sh looks how long what a user has
+# stands still on each node. Its result.json then has the field cni: cilium.
+#
+# When the lab has golden disks of START with this size, these workloads and this CNI, the
 # cluster starts from them and nothing is installed (lab-golden.sh), as in a hop.
 # With ceph-vm Ceph and KubeVirt are then there from the start: a hop first waits
 # for them, before it and after it, because they are what a drain can wait for.
@@ -40,6 +44,8 @@
 # LAB_FAULT, to see it red: wrong-sha256 = the graph has another sha256 of the
 # manifest; the tool must refuse it. hold (with LAB_WORKLOADS=ceph-vm) = an OSD stops
 # before the sync; the operator's check must hold the sync (lab-cluster-sync.sh).
+# cilium-agent (with LAB_CNI=cilium) = the agent of the last worker cannot start again
+# once the sync has restarted it: "cni" is red.
 #
 # Every step has its limit, and none goes past SCENARIO_TIMEOUT, which leaves
 # time for the logs: a job that GitHub stops uploads nothing.
@@ -53,7 +59,7 @@ WORKLOADS_TIMEOUT="${WORKLOADS_TIMEOUT:-3300}" GUEST_START_TIMEOUT="${GUEST_STAR
 WORKLOADS_CHECK_TIMEOUT="${WORKLOADS_CHECK_TIMEOUT:-4500}"
 export LAB_VIA="${LAB_VIA:-command}" LAB_WORKLOADS="${LAB_WORKLOADS:-none}" USE_GOLDEN=true
 [ "${LAB_FRESH:-}" != true ] || USE_GOLDEN=
-"$HERE/lab-inputs.sh" sync "$SIZE" "$LAB_WORKLOADS" "${LAB_FAULT:-none}" "$LAB_VIA"
+"$HERE/lab-inputs.sh" sync "$SIZE" "$LAB_WORKLOADS" "${LAB_FAULT:-none}" "$LAB_VIA" "${LAB_CNI:-calico}"
 # The timer has 35 minutes to start by itself.
 [ "$LAB_VIA" != timer ] || SYNC_STEP_TIMEOUT="${SYNC_STEP_TIMEOUT:-11700}"
 SYNC_STEP_TIMEOUT="${SYNC_STEP_TIMEOUT:-9600}" SYNC_CHECK_TIMEOUT="${SYNC_CHECK_TIMEOUT:-4800}"
@@ -92,7 +98,7 @@ hop() { # the hop scenario's steps after the start; its result in OUT/hop
         rc=1
     fi
     "$HERE/lab-result.py" "$OUT/hop" "$CLUSTER_DIR" --scenario hop --version "$IMAGE" \
-        --size "$SIZE" --workloads "$have" --exit-code "$rc" --seconds "$((SECONDS - start))" --start "$START" \
+        --size "$SIZE" --workloads "$have" --cni "${LAB_CNI:-calico}" --exit-code "$rc" --seconds "$((SECONDS - start))" --start "$START" \
         --graph "$graph" --path "$(jq -r '.hops | join(" ")' <<<"$PLAN")" || rc=1
     HOP_RC=$rc
     return "$ended"
@@ -108,6 +114,13 @@ workloads() { # Ceph and the guest, on the image release
         && within "$GUEST_START_TIMEOUT" workloads guest "$OUT"
 }
 
+sync_it() { # and what it did to Cilium, also when it did not end well
+    local rc=0
+    within "$SYNC_STEP_TIMEOUT" cluster-sync sync "$VERSION" "$IMAGE" "$OUT" || rc=1
+    with_cilium within 2700 cni after "$OUT" || RC=1
+    return "$rc"
+}
+
 # A hop that ended with a red check does not stop the sync: the run is red, and
 # still says what the sync does.
 RC=0 HOP_RC=0 BEGAN=""
@@ -115,7 +128,9 @@ if within "$UP_TIMEOUT" cluster up "$START" "$SIZE" \
         && { [ "$START" = "$IMAGE" ] || hop; } \
         && within 300 cluster-sync serve "$FACTS/sync-graph.json" \
         && workloads \
-        && within "$SYNC_STEP_TIMEOUT" cluster-sync sync "$VERSION" "$IMAGE" "$OUT"; then
+        && with_cilium within 900 cni before "$OUT" \
+        && with_cilium within 300 cni break "$OUT" \
+        && sync_it; then
     # Ceph first: until Rook is done with it, the operator's report has a blocker.
     [ "$LAB_WORKLOADS" = none ] || within "$WORKLOADS_CHECK_TIMEOUT" workloads check-sync "$OUT" || RC=1
     within "$SYNC_CHECK_TIMEOUT" cluster-sync check "$VERSION" "$IMAGE" "$OUT" || RC=1
@@ -134,7 +149,7 @@ for name in sync-graph.json hop-graph.json k4all-release.yaml; do
 done
 
 "$HERE/lab-result.py" "$OUT" "$CLUSTER_DIR" --scenario sync --version "$VERSION" \
-    --size "$SIZE" --fault "${LAB_FAULT:-none}" --given "$GRAPH" \
+    --size "$SIZE" --fault "${LAB_FAULT:-none}" --cni "${LAB_CNI:-calico}" --given "$GRAPH" \
     --exit-code "$RC" --seconds "$SECONDS" || RC=1
 ARGS=(--graph "$FACTS/sync-graph.json" --patch "$VERSION" --start "$START" --via "$LAB_VIA" --workloads "$LAB_WORKLOADS")
 [ "$START" = "$IMAGE" ] || ARGS+=(--hop)
