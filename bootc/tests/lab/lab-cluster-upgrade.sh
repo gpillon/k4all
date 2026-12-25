@@ -133,7 +133,8 @@ hop() {
         on "$name" cat /proc/sys/kernel/random/boot_id </dev/null >"$CLUSTER_DIR/$name/boot-before"
     done <"$CLUSTER_DIR/nodes"
     # For lab-cluster.sh logs: a hop that changes etcd's manifest ends this pod, and its log.
-    on control sudo sh -s <"$HERE/lab-keep-ceph-logs.sh" >/dev/null || true
+    # With a limit: a node that hangs must not cost the hop.
+    timeout 30 "$HERE/lab-cluster.sh" ssh control sudo sh -s <"$HERE/lab-keep-ceph-logs.sh" >/dev/null || true
 
     start=$SECONDS
     trap 'spell_over WARN ", still so at the end of the hop,"' EXIT
