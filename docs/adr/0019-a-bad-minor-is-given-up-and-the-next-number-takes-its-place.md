@@ -50,14 +50,21 @@ A minor closes the stream before it when it is Latest and not blocked, not when
 its tag exists. So a v2.8.4 can follow the tag v2.9.0 when v2.9.0 is given up, or
 is blocked after its promotion was taken back.
 
-v2.8.4 still comes from main. The pull request that opens the stream again
-reverts on main what made v2.9.0 a minor, for example the Kubernetes minor. The
-replacement brings it back. When no release of the 2.8 stream is needed,
-nothing is reverted, and v2.10.0 follows directly.
+v2.8.4 is then built in the way of an exit patch (ADR-0010): from the tag of the
+release before it, with the fix picked from main. Three rules hold for it:
 
-The operator has one line of releases of its own, and that line is not
-reverted. If v2.8.4 needs a new operator, it takes the newest one, which must
-then also support the Kubernetes minor of the 2.8 stream.
+- **The fix is on main first.** The replacement is built from main later, so it
+  has the fix too.
+- **No pin of it is newer than main's.** The replacement syncs main's pins, and
+  they must not go down. The operator has one line of releases of its own: if
+  v2.8.4 needs a new one, it takes one of that line, which must then also support
+  the Kubernetes minor of the 2.8 stream.
+- **Its own `releases.yaml` has the minor in `givenUp`, or blocked,** as main has
+  it. A release publishes the graph of its own commit. Main lists v2.8.4 before
+  the replacement is tagged.
+
+Unlike an exit patch, it may carry any fix and may sync its manifest. This lasts
+until the replacement is Latest: then the 2.8 stream is frozen again.
 
 ## What the replacement must hold
 
@@ -78,9 +85,13 @@ It got there by hand, from the ISO, or while the minor was Latest. It stays as i
 is: no tool downgrades, and the tool says that there is nothing to do. It gets no
 fixes until the replacement is Latest, and then it hops to it like any other
 node. The hop is a minor, so with `autoAllow: patch` a person asks for it. The
-notes of the given-up release say this in their first lines, and name the
-replacement once it is out. The release and its images are never deleted, because
-such a node may need its image again.
+release and its images are never deleted, because such a node may need its image
+again.
+
+The person who gives the minor up also changes the text of its GitHub release, as
+soon as the pull request is merged: the first lines say that it was given up, why,
+and what a node on it does. They add the replacement to it when that is Latest.
+The bot does not touch the text.
 
 ## Tried
 
@@ -98,7 +109,8 @@ where the table says it:
 | the same, and v2.10.0 | the tools refuse the graph, the readers find no path | the tools refuse the graph, the readers go to v2.10.0 |
 | v2.9.0 given up, then v2.9.1 | the tools refuse the graph, the readers go to v2.9.1 | the same |
 
-Not tried: a real node, the release job, and the release bot.
+Not tried: a real node, the release job, the release bot, and a v2.8.4 built from a
+branch.
 
 ## Considered options
 
@@ -110,26 +122,36 @@ Not tried: a real node, the release job, and the release bot.
   number is not X.Y.0.
 - **Delete the tag and the release, and use the number again.** Rejected: a node
   that already runs the first v2.9.0 would count as up to date.
-- **Build v2.8.4 from a branch at the tag of the last 2.8 release.** Rejected as
-  the normal way, for the reason of ADR-0010: a fix that is not on main is
-  missing from the next release. The exit patch stays what it is there.
+- **Build v2.8.4 from main, after a revert of what made v2.9.0 a minor.** It keeps
+  the one line of releases, and every check of today works. Rejected: an urgent
+  fix would carry everything else that went to main since v2.8.3, and somebody
+  would revert a Kubernetes minor on main in a hurry, then bring it back. ADR-0010
+  rejects branches for an older stream because the next stream's images lack the
+  fixes and its pins can be older. Neither holds here: the next stream is not
+  there yet. The price of the branch: the promotion refuses today a node release
+  whose tag is not on main, and has to learn this case.
 - **Let a minor that was Latest leave without a replacement.** Rejected for the
   saved plans above.
 
 ## Consequences
 
-- `build-graph.py` and the release planner read `givenUp`. They refuse:
-  - a number that is in both lists, or used again;
-  - an entry with `wasLatest: true` and no `replacedBy`;
-  - an entry with `wasLatest: false` for a release that has a `promotion.json`
-    or is Latest;
-  - a `minFrom`, an `imageRelease` or a `takenOverBy` that names a given-up
-    release.
+- `build-graph.py` has no network and refuses what the file alone shows: a number
+  that is in both lists or used again, an entry with `wasLatest: true` and no
+  `replacedBy`, and a `minFrom`, an `imageRelease` or a `takenOverBy` that names a
+  given-up release.
+- The checks that read GitHub, before the build and in the pull request, refuse an
+  entry with `wasLatest: false` for a release that has a `promotion.json` or is
+  Latest.
+- **A given-up release is never promoted and never tested again,** also when
+  somebody runs the old build of its tag once more. That build has the
+  `releases.yaml` of its own commit and does not know. So the promotion and the
+  start of the lab, which run main's code, read main's `givenUp`.
+- A check holds the rules for v2.8.4: its fix is on main, and no pin is newer than
+  main's.
 - The rules "no release below the highest tag" and "Latest goes to the highest
   tag" do not count the tags of given-up releases. The first does not count a
   minor that is blocked after its promotion was taken back, either.
-- A given-up minor costs a number and, for the 2.8 stream, a revert on main. It
-  costs the nodes no extra reboot.
+- A given-up minor costs a number. It costs the nodes no extra reboot.
 - Entering a stream at its latest patch, without the stop at X.Y.0
   ([#47](https://github.com/gpillon/k4all/issues/47)), is not part of this. It
   needs a field that the tools read.

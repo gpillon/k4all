@@ -12,8 +12,8 @@ So every release must carry every pin and every operator migration of every
 release a node can come from. k4all gets this from a single line of releases:
 every fix lands on main first, and releases are cut from main in version
 order. Once X.(Y+1).0 ships, the X.Y stream is frozen. It gets no more
-releases, except an exit patch, or when X.(Y+1).0 turns out bad and is given up
-or blocked
+releases, except an exit patch, or while X.(Y+1).0 is given up or blocked and has
+no replacement yet
 ([ADR-0019](0019-a-bad-minor-is-given-up-and-the-next-number-takes-its-place.md)).
 
 ## Exit patches
