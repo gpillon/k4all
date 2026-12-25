@@ -772,11 +772,12 @@ class State:
             kind = "system-soon"
         if asks and asks <= self.today:
             kind = "system-due"
-        self._item(kind, "system", checked["run"] if high and kind != "system-due"
-                   else None if by_itself else STEPS_OF_ANY,
+        run = checked["run"] if high else None
+        due = kind == "system-due"      # then the steps come first
+        self._item(kind, "system", run if run and not due else None if by_itself else STEPS_OF_ANY,
                    updates=[updates[name] for name in sorted(updates)], since=since,
                    asks=_iso(asks), high=high, maybe=checked.get("maybe", 0),
-                   checked=checked["day"] if high else None,
+                   checked=checked["day"] if high else None, check=run if due else None,
                    steps=self.links.safe(ACKNOWLEDGE) if high else None,
                    byItself=by_itself, next=node["next"] if by_itself else None)
 

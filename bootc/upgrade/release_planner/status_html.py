@@ -249,7 +249,7 @@ def _card(item, words, texts):
         tests = tag("p", texts["notTested"])
     elif item["tests"] or item["kind"] in TESTED:
         tests = _tests(item["tests"], texts)
-    news = item["data"].get("news")
+    news, check = item["data"].get("news"), item["data"].get("check")
     return tag(
         "article",
         tag("h3", _mark(texts["colours"][item["colour"]][0], item["colour"]), title),
@@ -259,6 +259,7 @@ def _card(item, words, texts):
         tag("p", tag("strong", texts["do"]), " ", " ".join(do)) if do else None,
         _buttons(item, title, texts),
         tag("p", tag("a", go, href=link)) if link else None,
+        tag("p", tag("a", texts["highGo"], href=check)) if check else None,
         tag("p", tag("a", texts["highSteps" if "high" in item["data"] else "stepsLink"],
                      href=item["data"]["steps"]))
         if item["data"].get("steps") else None,

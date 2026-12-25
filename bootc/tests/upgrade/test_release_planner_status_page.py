@@ -1852,6 +1852,7 @@ def test_high_security_problems_of_the_system(page, lines, count, said):
     orange_system_is_due(page)
     page.make()
     assert said in text_of(page).partition("What users have")[0] and page.kinds() == ["system-due"]
+    assert item["link"] in Parsed(page.html).links and is_a_heading(page.item("system-due")["link"])
 
 
 @pytest.mark.parametrize("lines, said", [
