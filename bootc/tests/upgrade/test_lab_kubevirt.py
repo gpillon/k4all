@@ -5,6 +5,7 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import time
@@ -592,7 +593,7 @@ def test_arc_starts_the_launcher_of_this_folder():
     # ARC gives the config to the container of this name and reads its exit code
     assert runner["name"] == "runner" and "@sha256:" in runner["image"]
     [volume] = spec["volumes"]
-    [generated] = manifests("kustomization.yaml")[0]["configMapGenerator"]
+    generated = manifests("kustomization.yaml")[0]["configMapGenerator"][0]
     assert volume["configMap"]["name"] == generated["name"]
     assert generated["files"] == ["launcher.sh", "vm.yaml", "golden-disk.yaml"]
     [mount] = runner["volumeMounts"]
@@ -836,6 +837,203 @@ def test_the_golden_disks_of_a_job_are_as_large_as_they_were_made():
     with open(GOLDEN[0], encoding="utf-8") as fh:
         [size] = re.findall(r"storage: (\S+)", fh.read())
     assert claim["spec"]["resources"]["requests"]["storage"] == size
+
+
+# ---------------------------------------------------------------------------
+# The refresh of the golden disks
+# ---------------------------------------------------------------------------
+# $C/pods, vms and places are what the cluster answers; without a file: no answer.
+REFRESH_KUBECTL = r"""#!/bin/bash
+[ "$1 $2" = "--namespace k4all-lab" ] || exit 1
+shift 2
+case "$1 $2" in
+"get pod") cat "$C/pods" ;;
+"get vm,vmi") cat "$C/vms" ;;
+"get vm") cat "$C/building" 2>/dev/null; true ;;
+"get autoscalingrunnerset") cat "$C/places" ;;
+"get volumesnapshot") cat "$C/snapshots" ;;
+*) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+"""
+NEXT = ["v2.7.8/lab-3node/ceph-vm", "v2.8.0/lab-3node/ceph-vm"]
+
+
+def snapshot(name, sets=(), ready=True, **metadata):
+    return {"metadata": dict({"name": "k4all-lab-golden-" + name, "annotations": {
+        "k4all.magesgate.com/lab-golden-sets": " ".join(sets)}}, **metadata), "status": {"readyToUse": ready}}
+
+
+@pytest.fixture
+def idle_lab(tmp_path):
+    """A lab with nothing to do, golden disks of older releases, and a build that ends at once."""
+    shutil.copytree(KUBEVIRT, tmp_path / "golden")
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "log").touch()
+    for name, text in (("bin/kubectl", REFRESH_KUBECTL),
+                       ("bin/curl", '#!/bin/bash\necho "${@: -1}" >"$C/address"\ncat "$C/graph"\n'),
+                       ("golden/build-golden.sh", '#!/bin/bash\necho "build $*" >>"$C/log"\n[ ! -e "$C/build" ] || . "$C/build"\n')):
+        (tmp_path / name).write_text(text)
+        (tmp_path / name).chmod(0o755)
+    (tmp_path / "graph").write_text(json.dumps({
+        "releases": [{"version": "v2.7.8", "minFrom": "v2.7.2"}, {"version": "v2.8.0", "minFrom": "v2.7.8"},
+                     {"version": "v2.7.10", "minFrom": "v2.7.2"},
+                     {"version": "v2.9.0-rc.1", "minFrom": "v2.8.0"},
+                     {"version": "v2.9.0", "minFrom": "v2.8.0", "blocked": True}],
+        "clusterPatches": [{"version": "v2.8.1", "imageRelease": "v2.8.0"}]}))
+    for name, text in (("pods", ""), ("vms", ""), ("places", "1")):
+        (tmp_path / name).write_text(text)
+    golden_disks(tmp_path, snapshot("20261221000000", ["v2.7.8/lab-3node/ceph-vm"]))
+    return tmp_path
+
+
+def golden_disks(lab, *snapshots):
+    (lab / "snapshots").write_text(json.dumps({"items": snapshots}))
+
+
+def refresh(lab, **env):
+    proc = subprocess.run([lab / "golden" / "refresh-golden.sh"], capture_output=True, text=True, timeout=HANG,
+                          check=False, env=dict(os.environ, C=str(lab), PATH="%s:%s" % (
+                              lab / "bin", os.environ["PATH"]), **dict({"POLL": "0.05"}, **env)))
+    return proc, (lab / "log").read_text().splitlines()
+
+
+def test_after_a_promotion_the_lab_makes_the_golden_disks_of_the_next_test(idle_lab):
+    # the newest release with an image that is not blocked, and its minFrom
+    proc, log = refresh(idle_lab)
+    assert (proc.returncode, log) == (0, ["build " + " ".join(NEXT)]), proc.stderr
+    assert (idle_lab / "address").read_text() == \
+        "https://github.com/gpillon/k4all/releases/latest/download/upgrade-graph.json\n"
+
+
+@pytest.mark.parametrize("snapshots, builds", [
+    ([snapshot("20261221000000", NEXT)], False),
+    # somebody wants more of them
+    ([snapshot("20261221000000", NEXT + ["v2.7.2/lab-3node/ceph-vm"])], False),
+    ([], True),
+    ([snapshot("20261221000000", annotations=None)], True),          # from before this
+    ([snapshot("20261221000000", NEXT, ready=False)], True),
+    ([snapshot("20261221000000", NEXT, deletionTimestamp="2026-12-25T00:00:00Z")], True),
+    # the launcher takes the newest one
+    ([snapshot("20261222000000", NEXT[:1]), snapshot("20261221000000", NEXT)], True),
+    ([snapshot("20261220000000"), snapshot("20261221000000", NEXT[::-1])], False),
+])
+def test_nothing_is_built_that_is_there(idle_lab, snapshots, builds):
+    golden_disks(idle_lab, *snapshots)
+    proc, log = refresh(idle_lab)
+    assert (proc.returncode, len(log)) == (0, int(builds)), proc.stderr
+
+
+@pytest.mark.parametrize("name, text", [
+    ("pods", "pod/k4all-lab-x-runner-y\n"), ("vms", "virtualmachine.kubevirt.io/x\n"),
+    ("places", "0"), ("places", ""),
+    ("pods", None), ("vms", None), ("places", None)])      # the cluster does not answer
+def test_nothing_is_built_while_the_lab_is_not_idle(idle_lab, name, text):
+    if text is None:
+        (idle_lab / name).unlink()
+    else:
+        (idle_lab / name).write_text(text)
+    proc, log = refresh(idle_lab, WAIT="1")
+    # no failure: it looks again tomorrow
+    assert (proc.returncode, log) == (0, []) and "not idle for long enough" in proc.stdout
+
+
+# A build that ends when it is told to, as the real one does, or by itself after a while.
+SLOW = """touch "$C/building"; echo virtualmachine.kubevirt.io/golden >"$C/building"
+trap 'rm "$C/building"; : >"$C/pods"; echo stopped >>"$C/log"; exit 1' TERM
+rm "$C/build"
+%s
+for _ in $(seq 40); do sleep 0.05; done
+rm "$C/building"; echo done >>"$C/log"
+"""
+
+
+def test_a_job_that_comes_goes_first_and_the_build_starts_again(idle_lab):
+    (idle_lab / "build").write_text(SLOW % 'echo pod/x >"$C/pods"')
+    proc, log = refresh(idle_lab)
+    build = "build " + " ".join(NEXT)
+    assert (proc.returncode, log) == (0, [build, "stopped", build]), proc.stdout + proc.stderr
+    assert "a job came" in proc.stdout
+
+
+@pytest.mark.parametrize("what", [
+    'rm "$C/building"; echo pod/x >"$C/pods"; touch "$C/building"',     # only its snapshot is not ready yet
+    'rm "$C/pods"'])                                                    # the cluster does not answer
+def test_a_build_that_is_in_nobodys_way_goes_on(idle_lab, what):
+    (idle_lab / "build").write_text(SLOW % what)
+    proc, log = refresh(idle_lab)
+    assert (proc.returncode, log) == (0, ["build " + " ".join(NEXT), "done"]), proc.stdout + proc.stderr
+
+
+def test_a_build_that_fails_is_tried_again_tomorrow_and_not_at_once(idle_lab):
+    (idle_lab / "build").write_text("exit 3")
+    proc, log = refresh(idle_lab)
+    assert (proc.returncode, len(log)) == (3, 1)
+
+
+@pytest.mark.parametrize("text", ["", "{", "{}", '{"releases": []}'])
+def test_a_graph_that_cannot_be_read_builds_nothing(idle_lab, text):
+    (idle_lab / "graph").write_text(text)
+    proc, log = refresh(idle_lab)
+    assert proc.returncode != 0 and log == []
+
+
+def test_the_cluster_removes_a_build_whose_pod_is_gone(tmp_path):
+    proc, _ = build(tmp_path, "k4all-lab-golden: exit 0\n", command=GOLDEN, OWNER_NAME="pod-1", OWNER_UID="uid-1")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    docs = list(yaml.safe_load_all((tmp_path / "docs").read_text().replace(
+        "apiVersion: snapshot", "---\napiVersion: snapshot")))
+    owners = {doc["kind"]: doc["metadata"].get("ownerReferences") for doc in docs}
+    owner = [{"apiVersion": "v1", "kind": "Pod", "name": "pod-1", "uid": "uid-1"}]
+    assert owners == {"DataVolume": owner, "VirtualMachine": owner, "PersistentVolumeClaim": owner,
+                      "VolumeSnapshot": None}           # what stays
+    [made] = [doc for doc in docs if doc["kind"] == "VolumeSnapshot"]
+    # the next refresh reads there what it has
+    assert made["metadata"]["annotations"] == {
+        "k4all.magesgate.com/lab-golden-sets": " ".join(GOLDEN[1:])}
+
+
+def test_the_refresh_has_its_files_and_the_time_it_takes():
+    cron = only("golden-refresh.yaml", "CronJob")["spec"]
+    job = cron["jobTemplate"]["spec"]
+    pod = job["template"]["spec"]
+    [container], [volume] = pod["containers"], pod["volumes"]
+    files = {config["name"]: config["files"] for config in manifests("kustomization.yaml")[0]["configMapGenerator"]}
+    assert "golden-refresh.yaml" in manifests("kustomization.yaml")[0]["resources"]
+    names = files[volume["configMap"]["name"]]
+    assert container["command"] == [container["volumeMounts"][0]["mountPath"] + "/refresh-golden.sh"]
+    for name in ("refresh-golden.sh", "build-golden.sh"):
+        with open(os.path.join(KUBEVIRT, name), encoding="utf-8") as fh:
+            text = fh.read()
+        assert name in names and set(re.findall(r'"?\$HERE/([\w.-]+)', text)) <= set(names)
+    [limit] = re.findall(r"WAIT:-(\d+)", open(os.path.join(KUBEVIRT, "refresh-golden.sh"), encoding="utf-8").read())
+    assert int(limit) + 1800 < job["activeDeadlineSeconds"]
+    # one at a time, and no second try on the same day
+    assert (cron["concurrencyPolicy"], job["backoffLimit"], pod["restartPolicy"]) == ("Forbid", 0, "Never")
+    assert container["image"] == only_values()["template"]["spec"]["containers"][0]["image"]
+    assert pod["serviceAccountName"] == only("golden-refresh.yaml", "ServiceAccount")["metadata"]["name"]
+
+
+def test_the_refresh_comes_after_the_promotion_and_makes_what_the_lab_test_starts_from():
+    from planner import UPGRADE     # puts release_planner on the path
+    from release_planner import lab_gate
+    assert UPGRADE
+    with open(os.path.join(REPO, ".github", "workflows", "promotion.yaml"), encoding="utf-8") as fh:
+        [promotion] = yaml.safe_load(fh)[True]["schedule"]
+    cron = only("golden-refresh.yaml", "CronJob")["spec"]
+    (minute, hour, *days), (at, promoted, *_) = cron["schedule"].split(), promotion["cron"].split()
+    assert cron["timeZone"] == "Etc/UTC" and days == ["*", "*", "*"]
+    assert int(hour) * 60 + int(minute) > int(promoted) * 60 + int(at) + 60
+    with open(os.path.join(KUBEVIRT, "refresh-golden.sh"), encoding="utf-8") as fh:
+        [size] = re.findall(r"SET_OF:-([\w/-]+)", fh.read())
+    assert {"%(size)s/%(workloads)s" % test for test in lab_gate.TESTS.values()} == {size}
+
+
+def test_the_refresh_may_read_no_secret_and_change_no_runner():
+    granted = {resource: set(rule["verbs"]) for rule in only("golden-refresh.yaml", "Role")["rules"]
+               for resource in rule["resources"]}
+    assert granted["secrets"] == {"create", "delete"} and granted["pods"] == {"get", "list"}
+    assert granted["autoscalingrunnersets"] == {"get", "list"}
+    assert not any("*" in verbs or "patch" in verbs or "update" in verbs for verbs in granted.values())
 
 
 # ---------------------------------------------------------------------------
