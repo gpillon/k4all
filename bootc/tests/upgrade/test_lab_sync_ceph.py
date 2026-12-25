@@ -218,7 +218,7 @@ def test_only_a_lost_guest_or_a_sick_ceph_is_red(world, broken, red, want):  # n
     if red:     # another guest than before, once the cluster patch is there
         write(world, {"vmis-lost": broken["vmis"]})
         ssh = world / "tests" / "vm" / "vm-ssh.sh"
-        ssh.write_text(ssh.read_text().replace('grep -q "evictionStrategy: \\"None\\"" "$C/applied" && ', ""))
+        ssh.write_text(ssh.read_text().replace("if stays && ", "if "))
     else:
         write(world, broken)
     proc = ceph_sync(world)

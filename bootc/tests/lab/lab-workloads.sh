@@ -27,7 +27,9 @@
 # LAB_FAULT, to see it red. ceph-unhealthy: only after all other checks of the
 # hop, because the operator, too, reports an OSD that is down and its budget:
 # so exactly one line of checks.txt is red, "ceph". lost-vmi: the guest is one
-# that a drain shuts down, and exactly "guest" is red.
+# that a drain shuts down, and exactly "guest" is red. Its volume is for one node at a
+# time, so it cannot migrate: else KubeVirt's own update may move it to a node that is
+# done, before its own node is drained.
 # shellcheck disable=SC2154 # LAST_TEXT: from cluster-facts.sh, until_done sets it
 set -euo pipefail
 SYNC=""
@@ -92,7 +94,7 @@ rollout_state() {
         && save releasemanifest get releasemanifest k4all || true
     checks ceph-rollout "$FACTS"
 }
-guest_ready() { guest_facts; checks guest-ready "$FACTS"; }
+guest_ready() { guest_facts; checks guest-ready "$FACTS" ${LOST:+--stays}; }
 guest_state() { guest_facts; checks guest "$FACTS" ${SYNC:+--sync}; }
 
 setup() {
@@ -107,10 +109,10 @@ setup() {
 }
 
 guest() {
-    local eviction=LiveMigrate run=Always
-    [ "${LAB_FAULT:-}" != lost-vmi ] || { eviction=None run=Once; }
-    sed -e "s/@EVICTION@/$eviction/" -e "s/@RUN@/$run/" "$HERE/workload-guest.yaml" \
-        | kc "apply -f -"
+    local eviction=LiveMigrate run=Always access=ReadWriteMany LOST=""
+    [ "${LAB_FAULT:-}" != lost-vmi ] || { eviction=None run=Once access=ReadWriteOnce LOST=yes; }
+    sed -e "s/@EVICTION@/$eviction/" -e "s/@RUN@/$run/" -e "s/@ACCESS@/$access/" \
+        "$HERE/workload-guest.yaml" | kc "apply -f -"
     touch "$CLUSTER_DIR/sample-workloads"
     conclude "$GUEST_TIMEOUT" guest_ready || return 1
     jq '.items[0]' "$FACTS/vmis.json" >"$FACTS/guest-before.json"
