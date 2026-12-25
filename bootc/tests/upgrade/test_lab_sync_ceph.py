@@ -187,7 +187,7 @@ def test_a_sync_with_ceph_and_a_guest(world):  # noqa: F811
     assert {name: checks[name]["result"] for name in ("guest-before", "ceph-rollout", "ceph", "kubevirt", "guest",
                                                       "ceph-sync", "memory", "no-drain")} == dict.fromkeys(
         ("guest-before", "ceph-rollout", "ceph", "kubevirt", "guest", "ceph-sync", "memory", "no-drain"), "PASS")
-    assert "ceph-crash" not in checks
+    assert (checks["ceph-crash"]["result"], checks["ceph-crash"]["text"]) == ("PASS", "crashes of Ceph: none, on 3 nodes")
     assert checks["ceph-settled"]["result"] == "PASS"
     assert re.match(r"at most \d+ s after the lab saw the end of the sync every daemon", checks["ceph-settled"]["text"])
     assert "rook-ceph 2" in checks["no-drain"]["text"] and "never moved" in checks["guest"]["text"]
