@@ -1403,6 +1403,23 @@ def test_a_test_in_the_lab_that_failed_stops_the_release(page):
     assert page.state["answer"] == "nothing"
 
 
+NO_LAB = "v2.8.1 is waiting for a lab: it has no result of the check lab (x)"
+
+
+@pytest.mark.parametrize("red, kind", [
+    ([NO_LAB], "candidate-lab"),
+    # the lab is not all that is missing: a test in the lab would not be enough
+    ([NO_LAB, "the check kind-e2e is not green: failed (x)"], "stopped"),
+    (["v2.8.1 has no result of the check vm-sync (x)", NO_LAB], "stopped"),
+    ([], "stopped")])
+def test_a_release_waits_for_the_lab_only_when_nothing_else_is_wrong(page, red, kind):
+    page.promotes_on_thursday()
+    page.a_published_patch()
+    page.thursday_will("stay", *red)
+    page.make()
+    assert page.kinds() == [kind]
+
+
 @pytest.mark.parametrize("decision, kinds", [
     (dict(action="promote"), ["candidate-runs"]),
     (dict(action="promote", version="v2.8.2"), ["candidate-not-known"]),    # of another one

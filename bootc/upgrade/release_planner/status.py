@@ -862,14 +862,15 @@ class State:
     def _decided(self, version):
         """What the promotion does with ``version`` on its next day: promote;
         nothing, as it was published less than 24 hours before, or is a minor;
-        refuse; or lab: it has no result of the lab."""
+        refuse; or lab: only the result of the lab is missing."""
         doc = self.facts.json("promotion.json")
         if doc["version"] != version or doc["action"] not in ("promote", "stay", "nothing"):
             raise FactError("no decision about %s" % version)
         if doc["action"] != "stay":
             return doc["action"]
-        waits = [reason for reason in doc["red"] if "is waiting for a lab: " in reason]
-        return "lab" if waits else "refuse"
+        # the lab is all that it waits for, only when no other check is missing or red
+        others = [reason for reason in doc["red"] if "is waiting for a lab: " not in reason]
+        return "lab" if doc["red"] and not others else "refuse"
 
     def _given_candidate(self):
         """candidate.json, checked."""
