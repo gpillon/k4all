@@ -540,6 +540,9 @@ EN = {
         "published-tests": ("The published files failed a test.",
                             "Open the run: its summary says which test. Start it again once. If it "
                             "fails again, repair the problem and make the next release."),
+        "refused-download": ("It is red only because a download was refused: {refused}.",
+                             "Open the run and start the red jobs again. This says nothing about "
+                             "the release."),
         "no-lab": ("It needs a test in the lab, and no lab is on.",
                    "Switch a lab on, and start the test in the lab again."),
         "publish": ("It is built and tested, but publishing it failed.",

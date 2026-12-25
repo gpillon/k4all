@@ -100,7 +100,8 @@ class Words:
         if "facts" in data:
             words["missing"] = listed(texts, [texts["facts"][name] for name in data["facts"]])
         if item["kind"] == "stopped":
-            words["stoppedWhy"], words["stoppedDo"] = texts["stopped"][data["why"]]
+            words["stoppedWhy"], words["stoppedDo"] = (
+                fill(text, words) for text in texts["stopped"][data["why"]])
         if item["kind"] == "candidate-runs":
             words["stepNow"] = fill(texts["stepNow"][data["step"]], words)
         if item["kind"] == "run-failed":

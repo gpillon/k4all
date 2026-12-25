@@ -11,6 +11,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 
 import pytest
 import yaml
@@ -266,7 +267,8 @@ while [ $# -gt 0 ]; do
 done
 cp "$SERVED/${url##*/releases/}" "$out" || exit 22
 """, "sleep": "", "docker": """
-[ -n "$TAGGED" ] && echo "{\\"digest\\": \\"$TAGGED\\"}"
+[ -n "$TAGGED" ] && echo "{\\"digest\\": \\"$TAGGED\\"}" && exit
+echo "${DOCKER_SAYS:-ERROR: $4: not found}" >&2; exit 1
 """}
 
 
@@ -554,7 +556,7 @@ def test_a_node_release_is_tested_with_the_graph_that_it_publishes(tmp_path):
 @pytest.mark.parametrize("change, why", [
     ({"given": {"upgrade-graph.json": "sha256:" + "b" * 64}}, "upgrade-graph.json has"),
     ({"TAGGED": "sha256:" + "c" * 64}, "names"),        # the tag has another image by now
-    ({"TAGGED": ""}, "names"),
+    ({"TAGGED": ""}, "ghcr.io/o/k4all-bootc:v2.8.2: not found"),
     ({"GRAPH_SOURCE": "mine"}, "graph_source"),
     ({"HOP_FROM": '["v2.9.0"]'}, "v2.9.0"),             # no way from there to the candidate
 ])
@@ -563,6 +565,29 @@ def test_a_published_graph_that_nodes_could_not_use_is_red(tmp_path, change, why
     proc, found, _, _ = plan(tmp_path, real_graph(), change.pop("given", None), **change)
     assert proc.returncode != 0 and "matrix" not in found
     assert why in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("source, why", [
+    # the test needs the index: it ends there, with a reason (k4all#398)
+    ("release", "refused download: ghcr.io/o/k4all-bootc:v2.8.2 (HTTP 503)"),
+    # it goes on without it: whatever fails later has nothing to do with it
+    ("latest", None),
+])
+def test_an_index_that_ghcr_refuses(tmp_path, source, why):
+    proc, found, _, _ = plan(
+        tmp_path, real_graph(), GRAPH_SOURCE=source, TAGGED="",
+        DOCKER_SAYS="ERROR: unexpected status from HEAD request to https://ghcr.io/v2/o/"
+                    "k4all-bootc/manifests/v2.8.2: 503 Service Unavailable")
+    assert "names nothing" not in proc.stdout and "matrix" not in found
+    failed, went_on = tmp_path / "download-failed", "releases/latest/download" in (
+        tmp_path / "log").read_text()
+    assert went_on == (why is None)
+    told = subprocess.run([sys.executable, os.path.join(REPO, "bootc", "tests", "refused.py"),
+                           "download", str(failed)], capture_output=True, text=True, check=True)
+    if why:
+        assert proc.returncode != 0 and why in told.stdout
+    else:       # that file is not there: the fake server has no such graph
+        assert "ghcr.io" not in (failed.read_text() if failed.exists() else "")
 
 
 def test_a_graph_without_the_candidate_is_red(tmp_path):

@@ -202,9 +202,10 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    `check-result-CHECK` of the run, also for a check that failed or did not run.
    A red check changes nothing on the release. If it was a flake, choose "Re-run
    failed jobs": the new result replaces the old one. A result with
-   `refused download: ADDRESS (ANSWER)` is such a flake: nothing else was wrong. Any
-   other one needs a look. GitHub runs a job again for 30 days only, so a minor
-   that waits longer keeps the results that it has.
+   `refused download: ADDRESS (ANSWER)` says nothing about the release: the test
+   stopped there. Re-run the failed jobs. Any other red result needs a look. GitHub
+   runs a job again for 30 days only, so a minor that waits longer keeps the
+   results that it has.
 6. Run the lab on the published files, with these inputs and `graph` empty. It can
    run at the same time as step 5 ([the hop scenario](lab-runner.md#the-hop-scenario)):
 

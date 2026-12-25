@@ -202,6 +202,10 @@ TESTS = (("code", r"test( / |$)"), ("install", r"vm-test / fresh$"),
          ("sync", r"vm-sync / sync from (?P<from>v[\d.]+)$"))
 # The ones of the files that it published (k4all#254): each may be many jobs.
 PUBLISHED = ("published-kind-e2e", "published-vm-sync", "published-vm-test")
+# What the promotion says of such a test when nothing else made it red (k4all#398):
+# promotion.why_not_green(), with the reason of bootc/tests/refused.py.
+REFUSED = re.compile(r"the check (?P<check>\S+) is not green: failure: "
+                     r"`refused download: (?P<what>[A-Za-z0-9._:/(), -]{1,300})` \(")
 EXPECTED = {"minor": ("code", "install", "upgrade"), "node": ("code", "install", "upgrade"),
             "cluster": ("code", "sync")}
 RESULTS = {"success": "passed", "failure": "failed", "timed_out": "failed", "cancelled": "failed",
@@ -1095,6 +1099,8 @@ class State:
         if tests is not None or lab != "not-known":
             tests = (tests or []) + [{"name": "lab", "from": None, "result": lab}]
         data = {"version": version, "step": step}
+        if found.get("refused"):
+            data["refused"] = found["refused"]
         steps = STEPS_OF.get(kind, STEPS_OF_ANY)
         if stopped:
             self._item("stopped", name, self.links.safe(run)
@@ -1293,12 +1299,28 @@ class State:
             published = any(each["tag"] == version for each in self.releases)
             return dict(found, step="waiting", stopped=None if published else "publish")
         if any(name.split(" / ")[0] in PUBLISHED for name in failed):
-            return dict(found, step="waiting", stopped="published-tests")
+            refused = self._refused(version, failed)
+            return dict(found, step="waiting", refused=refused,
+                        stopped="refused-download" if refused else "published-tests")
         if any(re.match(r"vm-|test\b", name) for name in failed):
             return dict(found, step="testing", stopped="tests")
         if any(name.startswith("release") and name != "release-pins" for name in failed):
             return dict(found, step="waiting", stopped="publish")
         return dict(found, step="building", stopped="build")
+
+    def _refused(self, version, failed):
+        """What refused a download, when that is all that made the jobs ``failed`` red;
+        else None."""
+        decision = self._optional(self._promotion)
+        if decision is None or decision.version != version:
+            return None
+        told = {found["check"]: found["what"] for found in map(REFUSED.match, decision.red)
+                if found}
+        checks = {name.split(" / ")[0].removeprefix("published-") for name in failed
+                  if name != "check-results"}       # it writes the results
+        if not checks <= set(told):
+            return None
+        return ", ".join(sorted({told[check] for check in checks}))
 
     # --- the issues of the tracks ---
     def _questions(self):

@@ -275,8 +275,15 @@ jobs:
           # The index the candidate's tag names now. A digest given (build.yaml:
           # the one it pushed) wins; a different tag means a later push of
           # the same version.
-          TAGGED=$(DOWNLOAD_FAILED= bootc/tests/download.sh docker buildx imagetools inspect "${IMAGE}:${CANDIDATE}" \
-            --format '{{json .Manifest}}' | jq -r .digest) || TAGGED=""
+          tagged() {
+            bootc/tests/download.sh docker buildx imagetools inspect "${IMAGE}:${CANDIDATE}" \
+              --format '{{json .Manifest}}' | jq -r .digest
+          }
+          if [ "$GRAPH_SOURCE" = release ]; then
+            TAGGED=$(tagged)    # compared below: without it the test ends here
+          else
+            TAGGED=$(DOWNLOAD_FAILED= tagged) || TAGGED=""
+          fi
           echo "index digest of ${IMAGE}:${CANDIDATE}: ${TAGGED:-none}"
           case "$GRAPH_SOURCE" in
             latest)
@@ -301,7 +308,7 @@ jobs:
               DIGEST=$(python3 bootc/tests/vm/vm-graph.py upto vm-test/upgrade-graph.json \
                 "$CANDIDATE" -o "$RUNNER_TEMP/upto.json" | jq -r .digest)
               if [ "$DIGEST" != "$TAGGED" ]; then
-                echo "::error::${IMAGE}:${CANDIDATE} names ${TAGGED:-nothing}, and the graph of the release has ${DIGEST}"
+                echo "::error::${IMAGE}:${CANDIDATE} names ${TAGGED}, and the graph of the release has ${DIGEST}"
                 exit 1
               fi
               ENTRIES=vm-test/upgrade-graph.json

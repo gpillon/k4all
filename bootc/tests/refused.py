@@ -39,7 +39,7 @@ ANSWERS = (
     ("HTTP 429", r"\btoomanyrequests\b"),
     ("API rate limit", r"API rate limit exceeded"),
     ("timeout", r"TLS handshake timeout|i/o timeout|Client\.Timeout exceeded|curl: \(28\)"),
-    ("broken connection", r"connection reset by peer|unexpected EOF|curl: \((?:7|18|35|52|55|56|92)\)"),
+    ("broken connection", r"connection reset by peer|curl: \((?:7|18|35|52|55|56|92)\)"),
 )
 # Next to one of them it is not the only failure.
 OTHER = re.compile(r"\b40[134]\b(?!: API rate limit)|not found|manifest unknown|denied"
@@ -74,9 +74,8 @@ def of_download(text):
         return refusal(url.group(0), said)
     if command.startswith("gh "):
         return refusal("github.com", said)
-    if command.startswith("docker pull "):
-        return refusal(command.split()[-1], said)
-    return None
+    image = re.match(r"docker (?:pull -q|buildx imagetools inspect) (\S+)", command)
+    return refusal(image.group(1), said) if image else None
 
 
 def reason(refusals):

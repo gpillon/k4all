@@ -13,6 +13,7 @@ import sys
 import threading
 
 import pytest
+import yaml
 
 from conftest import REPO
 
@@ -1461,6 +1462,17 @@ def test_the_vm_summary_lists_the_tests_that_passed():
 | [fresh](https://github.com/o/r/actions/runs/1/job/7) | passed |
 | [hop from v2.7.5](https://github.com/o/r/actions/runs/1/job/8) | passed |
 """
+
+
+def test_the_vm_summary_counts_no_job_that_is_no_test():
+    # the name as vm-test.yaml has it (k4all#398)
+    with open(os.path.join(REPO, ".github", "workflows", "vm-test.yaml"), encoding="utf-8") as fh:
+        asks = yaml.safe_load(fh)["jobs"]["refused"]["name"]
+    green = vm_summary(GRAPH_OK, vm_job("vm-test / fresh"), vm_job("vm-test / " + asks, "skipped"))
+    assert green == vm_summary(GRAPH_OK, vm_job("vm-test / fresh"))
+    red = vm_job("vm-sync / sync from v2.8.0", "failure")
+    for result in ("success", "failure"):       # it says nothing about the release
+        assert vm_summary(red, vm_job("vm-sync / " + asks, result)) == vm_summary(red)
 
 
 def test_the_vm_summary_counts_the_sync_of_a_cluster_patch():

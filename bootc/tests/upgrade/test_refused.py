@@ -78,6 +78,7 @@ REAL = [
     "no space left on device",
     "context deadline exceeded",
     "503 pods", "took 429 seconds",
+    "Error: chart archive: unexpected EOF",     # published broken, perhaps
     # both: the other image does not exist, or nobody may have it
     GET + "429 Too Many Requests; quay.io/a/c:v9: not found",
     GET + "429 Too Many Requests; quay.io/a/c:v9: 403 Forbidden",
@@ -123,6 +124,9 @@ ISO = ["gh", "release", "download", "v2.7.2", "--pattern", "*.iso.zst"]
      "kindest/node:v1.36.4 (HTTP 429)"),
     (ISO, "release not found", ""),
     (["curl", "https://github.com/a"], "curl: (22) The requested URL returned error: 404", ""),
+    (["docker", "buildx", "imagetools", "inspect", "ghcr.io/a/b:v2.8.2", "--format", "{{json .}}"],
+     "ERROR: " + SAID[1][0], "ghcr.io/a/b:v2.8.2 (HTTP 503)"),
+    (["docker", "run", "ghcr.io/a/b:v2.8.2"], SAID[2][0], ""),
     (["tar", "x"], SAID[2][0], ""),
 ])
 def test_the_download_that_ended_the_step_is_the_reason(tmp_path, command, said, why):
@@ -162,10 +166,12 @@ WHY_REDIS = "refused download: %s (HTTP 429)" % REDIS
 
 
 def pod(name="argocd/argocd-redis-1", image=REDIS, message=LIMIT, owner="argocd-redis",
-        reason="ImagePullBackOff", more=()):
+        reason="ImagePullBackOff", more=(), template="678cfc9cd7"):
     namespace, _, name = name.partition("/")
     return {"metadata": {"namespace": namespace, "name": name,
-                         "ownerReferences": [{"kind": "ReplicaSet", "name": owner}]},
+                         "labels": {"pod-template-hash": template},
+                         "ownerReferences": [{"kind": "ReplicaSet",
+                                              "name": "%s-%s" % (owner, template)}]},
             "status": {"phase": "Pending", "containerStatuses": [
                 {"image": image, "ready": False,
                  "state": {"waiting": {"reason": reason, "message": message}}}, *more]}}
@@ -240,9 +246,17 @@ def test_every_late_workload_needs_a_refused_image(tmp_path):
     two = LATE + " (and 1 more not rolled out)"
     assert cluster(tmp_path, two) == ""
     assert cluster(tmp_path, two, pods=[pod(), pod("argocd/argocd-redis-2")]) == ""
+    # the old and the new pods of one Deployment
+    assert cluster(tmp_path, two, pods=[pod(), pod("argocd/argocd-redis-2", template="5b8")]) == ""
     assert cluster(tmp_path, two, pods=[pod(), pod("other/argocd-server-1", owner="b")]) == ""
     assert cluster(tmp_path, two, pods=[pod(), pod("argocd/argocd-server-1", owner="b")]) \
         == WHY_REDIS
+
+
+def test_the_first_ten_minutes_of_a_rollout_count_too(tmp_path):
+    early = LATE.replace("rollout not complete after 10 minutes: ", "applied, rollout not complete: ")
+    assert early != LATE and cluster(tmp_path, early) == WHY_REDIS
+    assert cluster(tmp_path, early, pods=[pod(message=NOT_FOUND)]) == ""
 
 
 NOT_FOUND = "rpc error: code = NotFound desc = ghcr.io/gpillon/plugin:0.5.999: not found"
@@ -425,10 +439,11 @@ def test_the_reason_leaves_the_vm_test(tmp_path):
 
 
 def test_a_download_that_does_not_end_its_step_leaves_nothing():
-    # the only one: the plan goes on without the digest of the tag
+    # the only one: with the graph of the Latest release the plan goes on without the
+    # digest of the tag (test_published_checks.py)
     lines = [line for name in ("kind-e2e.yaml", "vm-test.yaml")
              for job in workflow(name)["jobs"].values() for s in job["steps"]
-             for line in s.get("run", "").splitlines() if "download.sh" in line]
-    assert [line for line in lines if "DOWNLOAD_FAILED= " in line] == \
-        [line for line in lines if "TAGGED=" in line]
-    assert len([line for line in lines if "TAGGED=" in line]) == 1
+             for line in s.get("run", "").splitlines()
+             if re.search("download\\.sh|DOWNLOAD_FAILED|\\|\\| TAGGED=", line)]
+    assert [line.strip() for line in lines if re.search("DOWNLOAD_FAILED=|TAGGED=", line)] == \
+        ['TAGGED=$(DOWNLOAD_FAILED= tagged) || TAGGED=""']

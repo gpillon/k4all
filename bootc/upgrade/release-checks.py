@@ -1033,6 +1033,7 @@ def release_body(version, repository, notes_dir, is_version,
 # calls it as vm-sync (its one job, "sync from <image release>").
 VM_JOB_PREFIX = ("vm-test / ", "vm-sync / ")
 VM_GRAPH_JOB = "test graph"     # what the VM tests start from, not a test
+VM_WHY_JOB = "only refused downloads?"      # looks at why they are red, not a test either
 
 
 def vm_summary(jobs):
@@ -1044,6 +1045,8 @@ def vm_summary(jobs):
         if not prefix:
             continue
         name = job["name"][len(prefix[0]):]
+        if name == VM_WHY_JOB:
+            continue
         conclusion = job.get("conclusion") or "not finished"
         success = conclusion == "success"
         if name == VM_GRAPH_JOB:

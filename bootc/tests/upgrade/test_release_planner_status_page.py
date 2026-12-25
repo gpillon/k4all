@@ -26,7 +26,7 @@ from status_facts import (APPS, CHECKS, MANIFEST, NOW, OLD, PINS, SCENARIOS, WEB
 import test_release_planner_advisories as advisories_tests
 from test_lab_workflow import WORKFLOWS, triggers
 
-from release_planner import modules_of, site, status, status_texts, watch_checks
+from release_planner import modules_of, promotion, site, status, status_texts, watch_checks
 from release_planner.commands import watch
 from release_planner.facts import Facts
 from release_planner.policy import POLICY, load_policy
@@ -2361,6 +2361,63 @@ def test_published_files_that_fail_a_test_are_not_a_build_that_failed(page, job)
     assert "The published files failed a test" in text and "could not be built" not in text
     rows = {test["name"]: test["result"] for test in item["tests"]}
     assert rows[job.partition(" ")[0]] == "failed"
+
+
+REDIS = "refused download: ecr-public.aws.com/docker/library/redis:8.6.4-alpine (HTTP 429)"
+
+
+def published_tests_fail(page, *jobs, more=(), reasons=None):
+    """The build of v2.8.1 is red for ``jobs``, and the promotion gives ``reasons``
+    {check: why}."""
+    page.promotes_on_thursday()
+    page.a_published_patch()
+    build = page.builds["v2.8.1"]
+    build["conclusion"] = "failure"
+    build["jobs"] += [{"name": name, "status": "completed", "conclusion": "failure"}
+                      for name in (*("published-%s / x" % check for check in jobs), *more)]
+    page.thursday_will("stay", *(promotion.why_not_green(check, "v2.8.1", {
+        "check": check, "version": "v2.8.1", "result": "failure", "assets": {},
+        "run": WEB + "/actions/runs/9", **({"reason": why} if why else {})}, {})
+        for check, why in (reasons or {}).items()))
+    page.make()
+    return page.item("stopped")
+
+
+def test_a_test_that_is_red_only_for_a_refused_download_says_so(page):
+    item = published_tests_fail(page, "kind-e2e", reasons={"kind-e2e": REDIS})
+    assert (item["colour"], item["data"]["why"]) == ("red", "refused-download")
+    assert ("red only because a download was refused: ecr-public.aws.com/docker/library/"
+            "redis:8.6.4-alpine (HTTP 429)") in text_of(page)
+    assert "start the red jobs again" in text_of(page)
+    assert "make the next release" not in text_of(page)
+
+
+def test_two_tests_that_are_red_for_refused_downloads(page):
+    item = published_tests_fail(page, "kind-e2e", "vm-sync", more=["check-results"], reasons={
+        "kind-e2e": REDIS, "vm-sync": "refused download: github.com (timeout)"})
+    assert item["data"]["refused"] == REDIS.partition(": ")[2] + ", github.com (timeout)"
+
+
+@pytest.mark.parametrize("jobs, more, reasons", [
+    (["kind-e2e"], [], {"kind-e2e": None}),
+    (["kind-e2e"], [], {"kind-e2e": "something else"}),
+    (["kind-e2e"], [], {"vm-sync": REDIS}),
+    (["kind-e2e", "vm-sync"], [], {"kind-e2e": REDIS, "vm-sync": None}),
+    (["kind-e2e", "vm-sync"], [], {"kind-e2e": REDIS}),
+    (["kind-e2e"], ["another job"], {"kind-e2e": REDIS}),
+])
+def test_one_test_that_is_red_for_another_reason_needs_a_look(page, jobs, more, reasons):
+    item = published_tests_fail(page, *jobs, more=more, reasons=reasons)
+    assert item["data"]["why"] == "published-tests" and "refused" not in item["data"]
+    assert "a download was refused" not in text_of(page)
+
+
+@pytest.mark.parametrize("change", [{"version": "v2.8.2"}, None])
+def test_the_reason_of_another_release_does_not_count(page, change):
+    published_tests_fail(page, "kind-e2e", reasons={"kind-e2e": REDIS})
+    page.promotion = change and dict(page.promotion, **change)
+    page.make()
+    assert page.item("stopped")["data"]["why"] == "published-tests"
 
 
 def test_the_published_files_are_in_the_list_of_tests_once(page):

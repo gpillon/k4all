@@ -94,10 +94,11 @@ SECOND_ADDRESS = {
 }
 TAGGED = re.compile(r"[a-z0-9._/-]+:[A-Za-z0-9._-]+")
 # The operator, about a component: what it could not fetch itself, and what its
-# rollout waits for. Of the workloads that are late it names the first.
+# rollout waits for, in the first 10 minutes and later. Of the workloads that are
+# late it names the first.
 FETCH = re.compile(r"(?:fetch|pull chart)\b")
 ROLLOUT = re.compile(
-    r"rollout not complete after \d+ minutes: \w+ ([a-z0-9-]+)/\S+: [^;]*; pod (\S+): "
+    r"(?:applied, rollout not complete|rollout not complete after \d+ minutes): \w+ ([a-z0-9-]+)/\S+: [^;]*; pod (\S+): "
     r"container \S+: (?:ErrImagePull|ImagePullBackOff) \(image \S+\)"
     r"(?: \(and (\d+) more not rolled out\))?")
 # How the suite says that it waited for the components, and for nothing else.
@@ -280,15 +281,23 @@ def refused_images(pod):
 
 def refused_component(message, waiting):
     """The refusal that keeps a component from its state, "" when it is one of the
-    pods ``waiting`` {(namespace, pod): its owner} for a refused image, or None."""
+    pods ``waiting`` {(namespace, pod): its workload} for a refused image, or None."""
     if FETCH.match(message):
         return refused.of_url(message)
     late = ROLLOUT.fullmatch(message)
     if not late or late.group(1, 2) not in waiting:
         return None
     # each workload that is late has a pod of its own that waits
-    owners = {owner for (namespace, _), owner in waiting.items() if namespace == late.group(1)}
-    return "" if len(owners) > int(late.group(3) or 0) else None
+    late_ones = {of for (namespace, _), of in waiting.items() if namespace == late.group(1)}
+    return "" if len(late_ones) > int(late.group(3) or 0) else None
+
+
+def workload(meta):
+    """The name of the workload of a pod: of a Deployment's pod it is without the hash of
+    its ReplicaSet, as the old and the new pods are of one Deployment."""
+    owner = next((owner.get("name") for owner in meta.get("ownerReferences") or []), None)
+    template = (meta.get("labels") or {}).get("pod-template-hash")
+    return owner.removesuffix("-" + template) if owner and template else owner
 
 
 def only_refused(manifest, release, pods):
@@ -298,8 +307,7 @@ def only_refused(manifest, release, pods):
     status = (release.get("status") or {}).get("components") or {}
     bad = [pod for pod in pods.get("items") or [] if pod_problem(pod)]
     images = [image for pod in bad for image in refused_images(pod) or [None]]
-    waiting = {(pod["metadata"]["namespace"], pod["metadata"]["name"]):
-               [owner.get("name") for owner in pod["metadata"].get("ownerReferences") or [{}]][0]
+    waiting = {(pod["metadata"]["namespace"], pod["metadata"]["name"]): workload(pod["metadata"])
                for pod in bad}
     names = [name for name, spec in components_of(manifest or release).items()
              if component_problems({name: spec}, status)]
