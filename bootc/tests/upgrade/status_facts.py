@@ -334,6 +334,7 @@ def four_colours(status):
     status.upstream("cert-manager", "v1.21.4", "2026-12-15")
     status.upstream("ceph", "v21.2.0", "2026-10-28")
     status.hold("ceph", "v21.2.0", "2027-03-31", "a new main version never goes back")
+    status.merge("2026-12-16", kube_vip="v1.3.2", metrics_server="v0.9.2")
     status.runs["watch"] = [a_run("2026-12-20", "failure")]
     status.issues = [an_issue(
         "watch",

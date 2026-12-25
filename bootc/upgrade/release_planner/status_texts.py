@@ -280,8 +280,9 @@ EN = {
         "merged-long": {
             "title": ("1 update is ready and waits for a release",
                       "{count} updates are ready and wait for a release"),
-            "say": ("{changes}.", "The tests took this in, but users do not get it before a person "
-                                  "makes the release. It waits since {since}: 14 days or more."),
+            "say": ("{changes}.", "This is in our code already, but users do not get it before a "
+                                  "person makes the release. It waits since {since}: 14 days or "
+                                  "more."),
             "do": "Make the next release: the steps are in the docs. One release takes all that "
                   "is ready.",
             "go": "Open the steps"},
@@ -346,8 +347,8 @@ EN = {
         "merged": {
             "title": ("1 update is ready and waits for a release",
                       "{count} updates are ready and wait for a release"),
-            "say": ("{changes}.", "The tests took this in, but users do not get it before a person "
-                                  "makes the release. It waits since {since}.",
+            "say": ("{changes}.", "This is in our code already, but users do not get it before a "
+                                  "person makes the release. It waits since {since}.",
                     "This page asks you for it on {asks}."),
             "go": "Open the steps"},
         "security-unsure": {

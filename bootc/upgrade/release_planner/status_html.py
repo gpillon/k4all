@@ -282,14 +282,14 @@ def _card(item, words, texts):
     elif item["tests"] or item["kind"] in TESTED:
         tests = _tests(item["tests"], texts)
     news, check = item["data"].get("news"), item["data"].get("check")
+    said = [tag("p", text) for text in fill_all(kind["say"], facts)]
+    if "entries" in item["data"]:       # a title from outside, as the words of its link
+        said.insert(1, tag("ul", [tag("li", tag("a", _short(entry["title"]), href=entry["link"]))
+                                  for entry in item["data"]["entries"]]))
     return tag(
         "article",
         tag("h3", _mark(texts["colours"][item["colour"]][0], item["colour"]), title),
-        [tag("p", text) for text in fill_all(kind["say"], facts)],
-        # a title from outside, as the words of its link
-        tag("ul", [tag("li", tag("a", _short(entry["title"]), href=entry["link"]))
-                   for entry in item["data"].get("entries", ())])
-        if item["data"].get("entries") else None,
+        said,
         tag("p", tag("a", texts["news"], href=news)) if news else None,
         _ai(item, texts), tests,
         tag("p", tag("strong", texts["do"]), " ", " ".join(do)) if do else None,

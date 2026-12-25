@@ -1928,6 +1928,8 @@ def test_a_security_problem_that_nobody_is_sure_of_asks_for_a_look(page):
     assert "More <b>credential caching" in text and "<b>cred" not in page.html
     assert "cannot tell whether our version has them: a person has to look" in text
     assert "system release" not in text.partition("What users have")[0]
+    assert text.index("security list of Kubernetes") < text.index("Credential caching") \
+        < text.index("a person has to look")
     links = Parsed(page.html).links
     assert "https://github.com/kubernetes/kubernetes/issues/135798" in links
     assert is_a_heading(item["data"]["steps"]) and item["data"]["steps"] in links
@@ -2127,6 +2129,44 @@ def test_a_big_step_that_is_merged_waits_too(page):
     page.make()
     item = page.item("system-soon")
     assert item["data"]["since"] is None and item["data"]["asks"] == "2027-01-03"
+
+
+def test_a_merged_update_of_the_system_does_not_hide_another_one(page):
+    page.policy["yq"] = {"source": "github:mikefarah/yq", "pins": ["ARG YQ_VERSION"]}
+    page.dockerfile = ["ARG YQ_VERSION=v4.55.1"]
+    page.sources["github:mikefarah/yq"] = {"versions": [
+        {"version": "v4.55.1", "date": "2026-09-01T00:00:00Z"},
+        {"version": "v4.55.2", "date": "2026-12-01T00:00:00Z"}]}
+    page.upstream("kubernetes", "1.36.9", "2026-12-10")
+    page.merge("2026-12-20", kubernetes="1.36.9")
+    page.make()
+    item, text = page.item("system-soon"), text_of(page)
+    assert [each["name"] for each in item["data"]["updates"]] == ["kubernetes", "yq"]
+    # the one that is ready is said once
+    assert "Kubernetes 1.36.9 is ready" in text
+    assert "New for the system of the computers: yq 4.55.2." in text
+    assert "90 days ago" not in text
+
+
+def test_a_release_that_is_ahead_of_main_waits_for_nothing(page):
+    # it was made elsewhere, and main does not have its new version yet
+    page.tag_pins["v2.8.0"]["traefik"] = "42.4.4"
+    page.make()
+    assert page.kinds() == []
+
+
+def test_a_new_part_waits_for_a_release_too(page):
+    del page.tag_pins["v2.8.0"]["traefik"]
+    page.merge("2026-12-20", topolvm=PINS["topolvm"])
+    page.make()
+    assert [each["name"] for each in page.item("merged")["data"]["changes"]] == ["traefik"]
+
+
+def test_which_system_users_have_is_needed_for_what_waits(page):
+    page.graph["releases"] = [each for each in page.graph["releases"]
+                              if each["version"] != "v2.8.0"]
+    page.make()
+    assert {"merged", "advisories"} <= set(page.item("not-known")["data"]["facts"])
 
 
 @pytest.mark.parametrize("gone", ["merged", "tags/v2.8.0"])
