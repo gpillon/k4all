@@ -474,9 +474,11 @@ bootc/tests/lab/lab-cluster.sh down
 
 The artifact `lab-install` has a directory per node, green or red: `nodes/NAME`
 with the consoles and the log of the install, and `evidence/NAME` with the
-journal and what the checks read. A node that does not answer has its consoles
-only. The scenario stops itself after 4 hours at most, because a job that
-GitHub stops uploads nothing. To see it red, start it with `fault` = `no-join`.
+journal and what the checks read. `evidence/control/etcd.log` is etcd's own log, the
+last 5 MB of each of its files, in a hop also those from before the reboot. A node that
+does not answer has its consoles only. The scenario stops itself after 4 hours at most,
+because a job that GitHub stops uploads nothing. To see it red, start it with
+`fault` = `no-join`.
 
 ## The hop scenario
 
@@ -584,6 +586,10 @@ Every hop also tells the least free memory of the machine that runs the nodes
 (`memory`; a warning under 2 GiB). `evidence/cluster/samples.jsonl` has every
 sample, and `console.log` all that the guest wrote. `ceph-logs/` has the logs of the
 mons, the MDS and Rook's operator of each node, also of the pods that a drain deleted.
+`rook-logs-before.txt` and `rook-logs-after.txt` list the log files that Ceph's tools leave
+on each node, in `/var/lib/rook/rook-ceph/log`: before the hop or the sync, and at the end of
+the checks of Ceph after it. They have names, sizes and times only, because such a log can hold keys. No check
+reads these lists, nor etcd's log.
 
 In the job's log, `waiting: ceph: ...` is a try that is made again, and no verdict.
 

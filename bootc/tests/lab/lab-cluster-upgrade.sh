@@ -132,6 +132,8 @@ hop() {
     while read -r name; do
         on "$name" cat /proc/sys/kernel/random/boot_id </dev/null >"$CLUSTER_DIR/$name/boot-before"
     done <"$CLUSTER_DIR/nodes"
+    # For lab-cluster.sh logs: a hop that changes etcd's manifest ends this pod, and its log.
+    on control sudo sh -s <"$HERE/lab-keep-ceph-logs.sh" >/dev/null || true
 
     start=$SECONDS
     trap 'spell_over WARN ", still so at the end of the hop,"' EXIT
