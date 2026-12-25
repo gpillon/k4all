@@ -474,9 +474,11 @@ bootc/tests/lab/lab-cluster.sh down
 
 The artifact `lab-install` has a directory per node, green or red: `nodes/NAME`
 with the consoles and the log of the install, and `evidence/NAME` with the
-journal and what the checks read. A node that does not answer has its consoles
-only. The scenario stops itself after 4 hours at most, because a job that
-GitHub stops uploads nothing. To see it red, start it with `fault` = `no-join`.
+journal and what the checks read. `evidence/control/etcd.log` is etcd's own log, its
+last 20 MB, the newest file first, in a hop also from before the reboot. A node that
+does not answer has its consoles only, and the control plane an empty `etcd.log`. The
+scenario stops itself after 4 hours at most, because a job that GitHub stops uploads
+nothing. To see it red, start it with `fault` = `no-join`.
 
 ## The hop scenario
 
@@ -533,6 +535,17 @@ the tag, and a graph with the image's digest:
 hardest to upgrade:
 
 - Rook/Ceph, turned on in the ClusterConfig, on a blank second disk of each node.
+  When the hop ends, Rook may still have daemons of the old Ceph to replace, one at a
+  time, and a node check would find one that is not ready. So the node checks start only
+  when every daemon has the versions of the release (`ceph-rollout`, 30 minutes at most)
+  and Ceph is healthy after that (10 more). `ceph-settled` says how long that was after the
+  end of the hop, at most. Both are a WARN when it did not get there, never red, and all
+  checks run as always. The 10 minutes count from the last daemon's move, or from the
+  end of the 30: a Ceph that is not healthy when they are over makes `ceph` red, also
+  when it recovers during the node checks. One that was healthy is looked at again after
+  them. When the wait is cut, because the scenario has no more time for it,
+  `ceph-settled` is a WARN that says so, and Ceph has its 10 minutes after the node
+  checks. A hop that did not end has no such wait.
   After the hop Ceph must be healthy, by a look of Rook's that is newer than the
   last reboot, with an OSD on every node (the check `ceph`). During the hop its
   status is read every 10 to 15 seconds from the mons on the nodes, also while the
@@ -584,6 +597,11 @@ Every hop also tells the least free memory of the machine that runs the nodes
 (`memory`; a warning under 2 GiB). `evidence/cluster/samples.jsonl` has every
 sample, and `console.log` all that the guest wrote. `ceph-logs/` has the logs of the
 mons, the MDS and Rook's operator of each node, also of the pods that a drain deleted.
+`rook-logs-before.txt` and `rook-logs-after.txt` list the log files that Ceph's tools leave
+on each node, in `/var/lib/rook/rook-ceph/log`: before the hop or the sync, and at the end of
+the checks of Ceph after it. A hop that a sync makes first from golden disks has its own
+two, in `hop/evidence/cluster`. They have names, sizes and times only, because such a log
+can hold keys. No check reads these lists, nor etcd's log.
 
 In the job's log, `waiting: ceph: ...` is a try that is made again, and no verdict.
 
@@ -692,9 +710,10 @@ refused with `timer`, before a lab is used: the tool takes one only by its name.
 With `workloads` = `ceph-vm` (and `lab-3node`) the cluster gets Rook/Ceph and the guest
 of the hop scenario before the sync, on the image release: after the hop, if there is
 one. Golden disks have Ceph and KubeVirt already, so there a hop goes with them: it starts
-when both are healthy, and its checks wait until Rook, Ceph and KubeVirt are done with it
-(`ceph-rollout`, `ceph` and `kubevirt` in `hop`; only `ceph` can be red, and the run's
-report has the WARNs). The guest comes after it
+when both are healthy. As in the hop scenario, its node checks wait until Rook and Ceph are
+done with it (`ceph-rollout` and `ceph-settled` in `hop`), and the operator's readiness
+report for KubeVirt too (`ceph` and `kubevirt`). Only `ceph` can be red, and the run's
+report has the WARNs. The guest comes after it
 all the same, and what Ceph does during the hop is for the hop scenario to judge.
 
 In a sync no node goes away. When the cluster patch changes Rook or Ceph, Rook restarts

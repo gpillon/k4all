@@ -17,8 +17,8 @@ import test_lab_sync as base
 import test_lab_workloads as hop
 from test_lab_sync import (CONTROL, IMAGE, PATCH, START, WORKER1, WORKER2, lab, live, manifest,  # noqa: F401
                            runs, world, write)
-from test_lab_workloads import (BOOT, LATER, NEVER, NOW, OTHER_BOOT, REBOOT, WORKLOADS, ceph, console, fresh_console,
-                                look, osds, rollout, samples, vmi, vmim)
+from test_lab_workloads import (BOOT, LATER, NEVER, NOW, OTHER_BOOT, REBOOT, WORKLOADS, ceph, console, daemons,
+                                fresh_console, look, osds, rollout, samples, vmi, vmim)
 
 CHANGED = {"rook-ceph": "1.21.5", "cert-manager": "v1.22.0"}
 
@@ -119,11 +119,6 @@ def test_rook_has_moved_every_daemon(rook, ceph_version, status, want):
 # ---------------------------------------------------------------------------
 # The scenario
 # ---------------------------------------------------------------------------
-def daemons(rook="v1.21.5", version="20.2.6-0"):
-    return {"items": [{"metadata": {"name": name, "labels": {"ceph-version": version, "rook-version": rook}},
-                       "status": {"availableReplicas": 1}} for name in ("mon-a", "osd-0", "osd-1", "osd-2")]}
-
-
 def rook_pods(rook, version, uid):
     return [{"metadata": {"namespace": "rook-ceph", "name": name, "uid": uid + name},
              "spec": {"nodeName": "b", "containers": [{"image": image}]},
@@ -148,10 +143,9 @@ def ceph_world(world, new=NEW):  # noqa: F811
     ssh = world / "tests" / "vm" / "vm-ssh.sh"
     ssh.rename(ssh.with_name("vm-ssh.real"))
     text = hop.SSH.replace('"$C/hopped"', '"$C/synced"').replace(
-        '*"date -u"*)', '*"date -u +%s"*) exec "$(dirname "$0")/vm-ssh.real" "$@" ;;\n*"date -u"*)').replace(
-        '*"get deployments"*)', '*"get deployments -l rook_cluster"*) cat "$C/daemons" ;;\n*"get deployments"*)')
+        '*"date -u"*)', '*"date -u +%s"*) exec "$(dirname "$0")/vm-ssh.real" "$@" ;;\n*"date -u"*)')
     # these are the sync's own
-    text = "\n".join(row for row in text.splitlines() if not row.startswith(('*"get pods -A', '*"get nodes -o', "*boot_id*btime")))
+    text = "\n".join(row for row in text.splitlines() if not row.startswith(('*"get pods -A', '*"get nodes -o', '*"get releasemanifest', "*boot_id*btime")))
     start = text.index("*boot_id*)")
     ssh.write_text(text[:start] + text[text.index(";;", start) + 2:])
     ssh.chmod(0o755)
@@ -161,7 +155,7 @@ def ceph_world(world, new=NEW):  # noqa: F811
     (world / "bin" / "qemu-img").chmod(0o755)
     write(world, {"ceph": dict(ceph(), status=dict(ceph()["status"], version={"version": "20.2.6-0" if moved else "20.2.5-0"})),
                   "ceph-warn": ceph("HEALTH_WARN", ["OSD_DOWN"]), "osds": osds(),
-                  "daemons": daemons() if moved else daemons("v1.21.4", "20.2.5-0"),
+                  "daemons": daemons("v1.21.5", "20.2.6-0") if moved else daemons(),
                   "vmis": {"items": [vmi()]}, "vmis-lost": {"items": []}, "vmims": {"items": []},
                   "kubevirt": rollout("v1.10.0"), "kubevirt-after": rollout("v1.10.0"), "cdi": rollout("v1.67.0", "CDI"),
                   "console": fresh_console(), "look": look(), "look-after": look()})
@@ -209,7 +203,7 @@ def test_ceph_comes_after_the_hop_and_before_the_sync(world):  # noqa: F811
 
 @pytest.mark.parametrize("broken,red,want", [
     ({"look-after": look("HEALTH_ERR", PG_DAMAGED="x")}, None, "HEALTH_ERR (PG_DAMAGED)"),
-    ({"daemons": daemons(version="20.2.5-0")}, None, "Ceph 20.2.5-0"),
+    ({"daemons": daemons("v1.21.5")}, None, "Ceph 20.2.5-0"),
     ({"kubevirt-after": rollout(observed="v1.9.1", Progressing="True")}, None, "KubeVirt"),
     ({"vmis": {"items": [vmi(uid="u2")]}}, "guest", "started again"),
 ])

@@ -8,6 +8,7 @@ import gzip
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -770,7 +771,9 @@ true) [ ! -e "$C/golden-broken" ] ;;
     *.21) cat "$C/console"; echo "ceph $(cat "$C/$([ -e "$C/hopped" ] && echo look-after || echo look)")" ;;
     esac ;;
 *"get cephcluster"*) [ -e "$C/osd-down" ] && cat "$C/ceph-warn" || cat "$C/ceph" ;;
+*"get deployments -l rook_cluster"*) echo "look at the daemons" >>"$C/calls"; cat "$C/daemons" ;;
 *"get deployments"*) cat "$C/osds" ;;
+*"get releasemanifest"*) cat "$C/release" ;;
 *"get kubevirt"*) [ -e "$C/hopped" ] && cat "$C/kubevirt-after" || cat "$C/kubevirt" ;;
 *"get cdi"*) cat "$C/cdi" ;;
 *"get vmim"*) cat "$C/vmims" ;;
@@ -800,6 +803,56 @@ def fresh_console(**changes):
     return console(times=range(300, -10800, -10), **changes)
 
 
+def daemons(rook="v1.21.4", version="20.2.5-0"):
+    return {"items": [{"metadata": {"name": name, "labels": {"ceph-version": version, "rook-version": rook}},
+                       "status": {"availableReplicas": 1}} for name in ("mon-a", "osd-0", "osd-1", "osd-2")]}
+
+
+RELEASE = {"spec": {"components": {"rook-ceph": {"version": "1.21.4", "image": "quay.io/ceph/ceph:v20.2.5"}}},
+           "status": {"components": {"rook-ceph": {"state": "Installed"}}}}
+
+
+def rook_is_late(world, looks, ssh="vm-ssh.sh"):
+    """As in run 51751438438: the hop has ended, and Rook still has an OSD of the old Ceph.
+    It moves that one when somebody has looked at the daemons LOOKS times (0: never), and
+    until then the node checks find a pod Pending."""
+    (world / "daemons-old").write_text(json.dumps(daemons(version="20.2.4-0")))
+    ssh = world / "tests" / "vm" / ssh
+    text = ssh.read_text()
+    assert text.count('cat "$C/daemons" ;;') == 1
+    ssh.write_text(text.replace('cat "$C/daemons" ;;', """
+    [ "$(grep -c "^look at the daemons" "$C/calls")" != %d ] || touch "$C/moved"
+    if [ -e "$C/moved" ]; then cat "$C/daemons"; else cat "$C/daemons-old"; fi ;;""" % looks))
+    after = world / "tests" / "vm" / "after-install.sh"
+    after.write_text(after.read_text().replace(
+        'if [ -e "$C/red-$SSH_HOST" ]', 'if [ ! -e "$C/moved" ]'))
+
+
+def ceph_is_late(world, healthy):
+    """After rook_is_late: once the last daemon has moved, Ceph is healthy only while HEALTHY,
+    a condition in bash, is true. Rook's first answer then is its look from before."""
+    hour = "2026-12-24T02:00:"
+    for name, facts in (("ceph-ok", ceph(checked=hour + "30Z")),
+                        ("ceph-sick", ceph("HEALTH_WARN", ["OSD_DOWN"], checked=hour + "30Z"))):
+        (world / name).write_text(json.dumps(facts))
+    ssh = world / "tests" / "vm" / "vm-ssh.sh"
+    text = ssh.read_text()
+    for old, new in (
+            ('*"date -u"*) ', '*"date -u"*) [ ! -e "$C/moved" ] || { echo %s00Z; exit; }; ' % hour),
+            ('*"get cephcluster"*) ', """*"get cephcluster"*)
+    if [ -e "$C/moved" ] && [ ! -e "$C/osd-down" ]; then
+        echo "one look at Ceph" >>"$C/calls"
+        if [ "$(grep -c "^one look at Ceph" "$C/calls")" = 1 ]; then cat "$C/ceph"
+        elif %s; then touch "$C/healthy"; cat "$C/ceph-ok"
+        else cat "$C/ceph-sick"; fi
+        exit
+    fi
+    """ % healthy)):
+        assert text.count(old) == 1
+        text = text.replace(old, new)
+    ssh.write_text(text)
+
+
 @pytest.fixture
 def world(lab, monkeypatch):  # noqa: F811
     ssh = lab / "tests" / "vm" / "vm-ssh.sh"
@@ -815,7 +868,8 @@ def world(lab, monkeypatch):  # noqa: F811
     monkeypatch.setenv("GH_TOKEN", "t")
     monkeypatch.setenv("LAB_GOLDEN", str(lab / "golden"))
     monkeypatch.setenv("LAB_GOLDEN_DEVICE", str(lab / "no-device"))
-    for name, facts in (("ceph", ceph()), ("ceph-warn", ceph("HEALTH_WARN", ["OSD_DOWN"])), ("osds", osds()),
+    for name, facts in (("ceph", dict(ceph(), status=dict(ceph()["status"], version={"version": "20.2.5-0"}))),
+                        ("daemons", daemons()), ("release", RELEASE), ("ceph-warn", ceph("HEALTH_WARN", ["OSD_DOWN"])), ("osds", osds()),
                         ("vmis", {"items": [vmi()]}), ("vmis-lost", {"items": [vmi(phase="Succeeded")]}),
                         ("vmis-stays", {"items": [vmi(migrates="False")]}),
                         ("vmims", {"items": [vmim()]}), ("kubevirt", rollout("v1.9.1")),
@@ -832,7 +886,7 @@ def ceph_hop(world, **env):
     # GUEST_TIMEOUT: time for the sampler, which has a pace of its own, to look at Ceph
     env = dict({"LAB_WORKLOADS": "ceph-vm", "SETUP_TIMEOUT": "20", "GUEST_TIMEOUT": "20",
                 "READINESS_TIMEOUT": "20",
-                "CEPH_TIMEOUT": "2", "FAULT_SETTLE": "0"}, **env)
+                "CEPH_TIMEOUT": "2", "ROLLOUT_TIMEOUT": "2", "FAULT_SETTLE": "0"}, **env)
     return hop(world, "lab-3node", **env)
 
 
@@ -894,7 +948,8 @@ def test_an_unhealthy_ceph_and_a_lost_guest_are_red_after_the_hop(world, fault, 
     assert failure.startswith("cluster: FAIL %s " % red) and want in failure
     assert got["hop_seconds"] is not None
     # everything else was still checked
-    assert {"hop": "PASS", "readiness-after": "PASS", "pdb": "PASS"}.items() <= cluster_checks(got).items()
+    assert {"hop": "PASS", "readiness-after": "PASS", "pdb": "PASS",
+            "ceph-settled": "PASS"}.items() <= cluster_checks(got).items()
     # exactly one line is red, and the same Ceph was healthy before its OSD stopped
     lines = [(c["name"], c["result"]) for c in got["checks"] if c["node"] == "cluster"]
     assert [line for line in lines if line[1] == "FAIL"] == [(red, "FAIL")]
@@ -936,6 +991,106 @@ def test_what_went_wrong_during_the_hop_only_is_red(world, name, text, red, want
     assert ceph_hop(world).returncode == 1
     [failure] = result(world)["failures"]
     assert failure.startswith("cluster: FAIL %s " % red) and want in failure
+
+
+def test_the_node_checks_wait_until_rook_has_moved_every_daemon(world):
+    rook_is_late(world, looks=3)
+    proc = ceph_hop(world, ROLLOUT_TIMEOUT="20")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    checks = [c for c in result(world)["checks"] if c["node"] == "cluster"]
+    names = [c["name"] for c in checks]
+    # ceph-hop comes last: it judges the time of this wait too
+    assert [n for n in names if n.startswith("ceph")] == ["ceph-rollout", "ceph-settled", "ceph", "ceph-hop"]
+    assert {c["result"] for c in checks} == {"PASS"}
+    assert re.match(r"at most \d+ s after the lab saw the end of the hop every daemon",
+                    checks[names.index("ceph-settled")]["text"])
+
+
+def test_a_rook_that_never_finishes_ends_the_wait_and_hides_nothing(world):
+    rook_is_late(world, looks=0)
+    assert ceph_hop(world).returncode == 1
+    got = result(world)
+    assert [f.split(": ")[0] for f in got["failures"]] == ["control", "worker1", "worker2"]
+    assert all("FAIL pods" in f for f in got["failures"])
+    assert {"ceph-rollout": "WARN", "ceph-settled": "WARN", "ceph": "PASS", "kubevirt": "PASS", "guest": "PASS",
+            "ceph-hop": "PASS", "readiness-after": "PASS"}.items() <= cluster_checks(got).items()
+
+
+def test_the_node_checks_wait_until_ceph_is_healthy_after_the_last_daemon(world):
+    rook_is_late(world, looks=3)
+    ceph_is_late(world, '[ "$(grep -c "^one look at Ceph" "$C/calls")" -gt 3 ]')
+    after = world / "tests" / "vm" / "after-install.sh"
+    after.write_text(after.read_text().replace('"$C/moved"', '"$C/healthy"'))
+    proc = ceph_hop(world, ROLLOUT_TIMEOUT="20", CEPH_TIMEOUT="20")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert {"ceph-settled": "PASS", "ceph": "PASS"}.items() <= cluster_checks(result(world)).items()
+    # what Rook saw before it moved the last daemon says nothing
+    assert "waiting: ceph: Rook has not looked at Ceph since 2026-12-24T02:00:00Z" in proc.stdout
+
+
+@pytest.mark.parametrize("healthy,settled,want", [
+    # from the node checks on: Ceph has had its time, and gets no more
+    ('[ -s "$C/jobs" ]', "WARN", r"HEALTH_WARN: OSD_DOWN .*, still so after 2 s, before the node checks$"),
+    # until the node checks: ceph is looked at after them too
+    ('[ ! -s "$C/jobs" ]', "PASS", r"HEALTH_WARN: OSD_DOWN \(\w+\)$"),
+])
+def test_a_ceph_that_is_not_healthy_in_time_is_red_before_and_after_the_node_checks(world, healthy, settled, want):
+    rook_is_late(world, looks=3)
+    ceph_is_late(world, healthy)
+    assert ceph_hop(world, ROLLOUT_TIMEOUT="20").returncode == 1
+    [failure] = result(world)["failures"]
+    assert failure.startswith("cluster: FAIL ceph ") and re.search(want, failure), failure
+    assert [(c["name"], c["result"]) for c in result(world)["checks"] if c["name"] in ("ceph-settled", "ceph")] == [
+        ("ceph-settled", settled), ("ceph", "FAIL")]
+
+
+def test_a_wait_that_is_cut_is_a_warning_and_no_reason_of_a_red_run(world):
+    rook_is_late(world, looks=0)
+    timeout = world / "bin" / "timeout"
+    timeout.write_text(timeout.read_text().replace(
+        "#!/bin/bash\n", '#!/bin/bash\n[ "$5" != settle ] || set -- -k 30 1 "${@:4}"\n'))
+    assert ceph_hop(world, ROLLOUT_TIMEOUT="100000").returncode == 1
+    got = result(world)
+    assert [f.split(": ")[0] for f in got["failures"]] == ["control", "worker1", "worker2"]
+    [row] = [c for c in got["checks"] if c["name"] == "ceph-settled"]
+    assert row["result"] == "WARN" and "not done after 2700s" in row["text"]
+    assert cluster_checks(got)["ceph"] == "PASS"
+
+
+def test_a_hop_with_no_time_left_goes_without_the_wait_and_not_without_a_check(world):
+    # 0 is no limit for `timeout`: only the wait, which has what the others left, sees it
+    proc = ceph_hop(world, UP_TIMEOUT="0", WORKLOADS_TIMEOUT="0", GUEST_START_TIMEOUT="0", UPGRADE_TIMEOUT="0")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "settle: no time left" in proc.stdout and calls(world, "look") == []
+    assert {"ceph-settled": "WARN", "ceph": "PASS", "ceph-hop": "PASS",
+            "readiness-after": "PASS"}.items() <= cluster_checks(result(world)).items()
+
+
+def test_a_late_ceph_of_an_earlier_run_in_the_same_directory_is_forgotten(world):
+    (world / "out.work").mkdir()
+    (world / "out.work" / "ceph-late").write_text("FAIL ceph               HEALTH_WARN: old\n")
+    proc = ceph_hop(world)
+    assert proc.returncode == 0 and cluster_checks(result(world))["ceph"] == "PASS", proc.stdout
+
+
+def test_an_error_in_the_wait_does_not_end_a_hop_without_its_result(world):
+    sed = world / "bin" / "sed"     # a full disk
+    sed.write_text('#!/bin/bash\n[ "$2" != "/^settle: /d" ] || exit 4\nexec %s "$@"\n' % shutil.which("sed"))
+    sed.chmod(0o755)
+    ceph_hop(world, UP_TIMEOUT="0", WORKLOADS_TIMEOUT="0", GUEST_START_TIMEOUT="0", UPGRADE_TIMEOUT="0")
+    assert {"ceph-settled": "WARN", "ceph": "PASS"}.items() <= cluster_checks(result(world)).items()
+
+
+@pytest.mark.parametrize("broken,env,red", [
+    ("hold", {}, "hop"), ("slow", {"HOP_TIMEOUT": "2"}, "hop"),
+    ("blocker", {"LAB_FAULT": "stuck-pdb"}, "readiness-before")])
+def test_a_hop_that_did_not_end_well_waits_for_no_daemon(world, broken, env, red):
+    (world / broken).touch()
+    rook_is_late(world, looks=0)
+    assert ceph_hop(world, **env).returncode == 1
+    [failure] = result(world)["failures"]
+    assert failure.startswith("cluster: FAIL %s " % red)
+    assert calls(world, "look") == [] and "ceph-settled" not in cluster_checks(result(world))
 
 
 def test_a_kubevirt_that_does_not_finish_its_update_is_red_by_name(world):
@@ -1038,6 +1193,7 @@ def test_osds_that_cannot_be_read_after_the_hop_are_not_those_from_before(world)
     assert ceph_hop(world).returncode == 1
     [failure] = result(world)["failures"]
     assert failure.startswith("cluster: FAIL ceph ") and "0 OSDs run, not 3" in failure
+    assert cluster_checks(result(world))["ceph-settled"] == "WARN"
 
 
 def test_ceph_as_rook_saw_it_before_the_hop_ended_is_no_proof(world):

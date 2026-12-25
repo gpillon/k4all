@@ -109,9 +109,24 @@ def test_a_hop_of_golden_disks_with_ceph_waits_for_ceph_before_and_after(golden,
     assert (first["passed"], first["workloads"], got["passed"]) == (True, "ceph-vm", True)
     names = [c["name"] for c in first["checks"] if c["node"] == "cluster"]
     # the operator's report has an unhealthy Ceph as a blocker
-    assert names.index("hop") < names.index("ceph-rollout") < names.index("ceph") < names.index("readiness-after")
+    assert names.index("hop") < names.index("ceph-rollout") < names.index("ceph-settled") < names.index("ceph") \
+        < names.index("readiness-after")
     # the guest and the sampler are the sync's
     assert "guest-before" not in names and sick.said(world)["guest-before"]["result"] == "PASS"
+
+
+@pytest.mark.parametrize("looks,failures,settled", [
+    (3, [], "PASS"), (0, ["hop: control", "hop: worker1", "hop: worker2"], "WARN")])
+def test_the_node_checks_of_that_hop_wait_until_rook_has_moved_every_daemon(golden, world, looks, failures, settled):  # noqa: F811
+    sick.ceph_world(world, sick.SAME)
+    golden(START + "/lab-3node/ceph-vm")
+    hop.rook_is_late(world, looks, ssh="vm-ssh.inner")
+    proc = sick.ceph_sync(world, START, ROLLOUT_TIMEOUT="20" if looks else "2")
+    got = cluster.result(world)
+    assert [f.rsplit(": FAIL pods", 1)[0] for f in got["failures"]] == failures, got["failures"]
+    assert proc.returncode == bool(failures) and got["sync_seconds"] is not None
+    [row] = [c for c in got["hop"]["checks"] if c["name"] == "ceph-settled"]
+    assert row["result"] == settled and " the end of the hop" in row["text"]
 
 
 def test_a_ceph_of_golden_disks_that_does_not_come_back_ends_before_the_hop(golden, world):  # noqa: F811
@@ -125,12 +140,12 @@ def test_a_ceph_of_golden_disks_that_does_not_come_back_ends_before_the_hop(gold
 def test_a_ceph_that_the_hop_leaves_sick_is_red_and_the_sync_still_runs(golden, world):  # noqa: F811
     sick.ceph_world(world)
     golden(START + "/lab-3node/ceph-vm")
-    # sick from the end of the hop until its checks have said so
+    # sick from the end of the hop until its node checks: it has had its time then
     ssh = world / "tests" / "vm" / "vm-ssh.inner"
     text = ssh.read_text()
     assert text.count('[ -e "$C/osd-down" ]') == 1
     ssh.write_text(text.replace('[ -e "$C/osd-down" ]',
-                                '[ -e "$C/hopped" ] && ! grep -qs "^FAIL ceph " "$C/out/hop/evidence/cluster/checks.txt"'))
+                                '[ -e "$C/hopped" ] && [ ! -s "$C/jobs" ]'))
     assert sick.ceph_sync(world, START).returncode == 1
     got = cluster.result(world)
     assert got["hop"]["passed"] is False and got["sync_seconds"] is not None

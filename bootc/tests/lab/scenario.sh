@@ -16,3 +16,20 @@ limited() { # SECONDS TOOL ARGS...: lab-TOOL.sh ARGS
     [ "$rc" != 124 ] || echo "$1: not done after ${limit}s" | tee -a "$CLUSTER_DIR/failures"
     return "$rc"
 }
+
+within() { # SECONDS TOOL ARGS...: limited, and not past SCENARIO_TIMEOUT
+    local limit=$1 left=$((${SCENARIO_TIMEOUT:?} - SECONDS)); shift
+    [ "$left" -gt 0 ] || { echo "$2: no time left after ${SECONDS}s" | tee -a "$CLUSTER_DIR/failures"; return 1; }
+    limited $((limit < left ? limit : left)) "$@"
+}
+
+# Rook moves Ceph's daemons one by one, also after a hop, and a node check sees a pod that is
+# not ready. So this wait comes before them. It is no reason of a red run, also when it is cut.
+settle() { # OUT
+    local why
+    within 2700 workloads settle "$1" && return
+    why=$(sed -n 's/^settle: //p' "$CLUSTER_DIR/failures")
+    sed -i '/^settle: /d' "$CLUSTER_DIR/failures"
+    printf 'WARN %-18s %s\n' ceph-settled "the wait for Ceph was cut: ${why:-see the log of the job}" \
+        | tee -a "$1/evidence/cluster/checks.txt"
+}
