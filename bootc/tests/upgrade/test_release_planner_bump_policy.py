@@ -324,6 +324,17 @@ def test_each_version_the_image_build_takes_from_the_manifest_is_marked():
     assert marked == copies
 
 
+def test_calico_does_not_move_with_an_operator_that_breaks_the_pod_network():
+    """gpillon/k4all-operator#213. An operator newer than v0.8.1 may have the fix
+    or not: its release notes say it, not this test."""
+    manifest, _, policy = real_files()
+    operator = manifest["spec"]["components"]["k4all-operator"]["version"]
+    newer = tuple(int(part) for part in operator.removeprefix("v").split(".")) > (0, 8, 1)
+    assert newer or policy["components"]["calico"].get("line") == "none", (
+        "calico needs `line: none` in %s: the pinned operator %s has not got the fix of "
+        "gpillon/k4all-operator#213" % (POLICY, operator))
+
+
 def test_the_components_that_need_the_lab():
     lab = {name for name, entry in real_files()[2]["components"].items() if entry.get("lab")}
     assert lab == {"rook-ceph", "ceph", "ceph-csi-drivers", "cephcsi", "kubevirt", "cdi",
