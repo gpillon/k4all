@@ -432,9 +432,8 @@ gh workflow run promotion.yaml -f version=vX.Y.Z -f dry_run=false
    gh release edit <the bad release> --prerelease
    ```
 
-4. Set `blocked: true` on it in `releases.yaml`, on main. When the checks do not
-   let a block in alone, put it in the pull request of the next release, as in
-   "When the lab run is red".
+4. Set `blocked: true` on it in `releases.yaml`, on main. This does not have to
+   wait for the fix, as in "When the lab run is red".
 
 Until it is blocked, the promotion is red every Thursday. It does not promote
 the release again: the record says that it was promoted before. Do not delete
