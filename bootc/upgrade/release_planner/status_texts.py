@@ -366,6 +366,8 @@ EN = {
                                                                    "on {next}"},
     "merges": "goes in by itself when its tests pass",
     "testing": "its tests are running",
+    # where to look when the Thursday release does not take it
+    "heldRuns": "Open the Thursday release on GitHub",
     # why a release is stopped, and what to do
     "stopped": {
         "build": ("It could not be built.",
@@ -379,7 +381,7 @@ EN = {
                 "fails again, repair the problem and make the next release."),
         "held": ("It is built and published, but the Thursday release does not take it: a check is "
                  "missing or red.",
-                 "Open it: it says which check. Repair that, or make the next release."),
+                 "Look there which check it is. Repair that, or make the next release."),
         "slow": ("Its build runs for more than 6 hours, and that is too long.",
                  "Open the run and look which job does not end. Stop it, and start that job "
                  "again."),

@@ -1292,10 +1292,18 @@ def test_the_question_of_the_thursday_release_is_told_once(page):
     assert (page.machine("promotion")["result"], page.machine("promotion")["colour"]) == (
         "asked", "orange")
     page.thursday_will("stay", "the check code is not green: failed (x)")
+    page.issues = []
+    page.make()
+    # no ticket, and perhaps no run yet: the link says no more than that
+    assert page.item("stopped")["link"] == WEB + "/actions/workflows/promotion.yaml"
+    assert "Open the Thursday release on GitHub" in text_of(page)
+    assert "Open the run that failed" not in text_of(page)
     page.issues = [an_issue("promotion", *page.promotion["red"])]
     page.make()
     assert page.kinds() == ["stopped"]
     assert page.item("stopped")["link"] == WEB + "/issues/289"
+    assert "Open the ticket on GitHub" in text_of(page)
+    assert "Open the run that failed" not in text_of(page)
 
 
 def test_other_issues_for_a_person_are_only_counted(page):

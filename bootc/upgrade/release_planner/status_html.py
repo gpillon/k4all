@@ -198,6 +198,8 @@ def _card(item, words, texts):
             do.append(texts["today"])
         else:
             link = None
+    elif item["kind"] == "stopped" and item["data"]["why"] == "held":
+        go = texts["todayIssue" if "/issues/" in link else "heldRuns"]
     elif item["kind"] == "pull":
         link = None         # its button goes there
     tests = None
