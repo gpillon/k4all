@@ -198,6 +198,14 @@ def test_a_draft_is_not_published_yet(main):
     assert "v2.8.2 is tagged and not published yet" in main.pull()[1]
 
 
+def test_a_published_release_can_be_tested_again_whatever_was_tagged_since(main):
+    # "Re-run all jobs" of the candidate, while the build of v2.8.3 waits for it
+    main.cluster("v2.8.2").tag("v2.8.2").tag("v2.8.3", published=False)
+    assert main.build("v2.8.2")[0]
+    del main.releases["v2.8.2"]
+    assert not main.build("v2.8.2")[0]
+
+
 def test_when_the_first_one_is_latest_the_same_run_goes_on(main):
     # the tag did not move: its releases.yaml is the one it was
     main.cluster("v2.8.2").tag("v2.8.2").node("v2.8.3")
@@ -694,6 +702,12 @@ def test_what_no_cluster_had_is_no_start(main):
     assert candidates.never_latest(doc) == set()
     main.edit("v2.8.2", "fixedBy", "v2.8.3")
     assert candidates.never_latest(yaml.safe_load(main.text)) == {"v2.8.2"}
+    # a line without the block says nothing: v2.8.2 can still become Latest
+    main.text = main.text.replace("    blocked: true\n", "")
+    doc = yaml.safe_load(main.text)
+    assert candidates.never_latest(doc) == set()
+    assert candidates.entries(doc)[0]["v2.8.2"].wrong == \
+        "v2.8.2 has `fixedBy: v2.8.3`, and is not blocked"
 
 
 def test_the_repo_graph_has_no_wrong_line():
