@@ -10,6 +10,24 @@ For a minor release, `release-planner.py acceptances --notes <tag>` prints the
 section on the CRD changes that were accepted for it (see "CRD changes in a
 minor" in [CONTRIBUTING.md](../../CONTRIBUTING.md)).
 
+`release-planner.py release-notes` writes the parts that nobody has to write by
+hand. The release automation uses them, and they are good for any release:
+
+- `changes` prints the component versions from -> to with links to upstream's
+  notes, and the new component images, for clusters that pull from a mirror. It
+  reads the release manifests of the release before and of this one, and the
+  rendered charts: `plan` says which, and `bootc/upgrade/chart-facts.sh` fetches
+  them (it needs the `helm` of the node image). The images that a component
+  starts by itself are in no chart: `moreImages` in
+  `bootc/upgrade/bump-policy.yaml` has a text for each minor that somebody looked
+  up, and a version without a text is an error, here and in the tests.
+- `tests` prints what was tested and what was not, and that arm64 had no VM test.
+
+`release-planner.py release-ladder` writes the rows of the automatic patches in
+the table of [upgrades.md](../upgrades.md): one row for each stream, made from
+the entries with `automatic: true` in `bootc/upgrade/releases.yaml`. Do not edit
+these rows by hand. Every other release has a row of its own, by hand.
+
 A cluster patch has notes too, named the same way. Its body starts with
 `bootc/upgrade/release-body-cluster-patch.md`, which has no ISO table and
 names the release that has the ISOs (`release-path.py body`).

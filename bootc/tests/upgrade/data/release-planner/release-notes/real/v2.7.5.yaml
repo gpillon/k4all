@@ -1,0 +1,155 @@
+newImages:
+- docker.io/velero/velero-plugin-for-aws:v1.15.0
+- docker.io/velero/velero:v1.19.0
+- ghcr.io/gpillon/k4all-headlamp-plugin:0.4.0
+- ghcr.io/gpillon/k4all-metadata:v0.7.3
+- ghcr.io/gpillon/k4all-operator:v0.7.3
+- ghcr.io/kalik1/cairn-headlamp-plugin:0.3.0
+- ghcr.io/kalik1/cellar-headlamp-plugin:0.1.0
+- quay.io/kubevirt/kubevirt-velero-plugin:v0.9.1
+renders:
+  cairn-v0.3.0: []
+  cellar-v0.1.0: []
+  headlamp-0.46.0:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: headlamp
+      namespace: headlamp
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          serviceAccountName: headlamp
+          automountServiceAccountToken: true
+          hostUsers: true
+          initContainers:
+          - command:
+            - sh
+            - -c
+            - cp -R /plugins/k4all-headlamp-plugin/. /k4all-plugin/
+            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.4.0
+            name: k4all-plugin
+          - command:
+            - sh
+            - -c
+            - cp -R /plugins/hangar-headlamp-plugin/. /hangar-plugin/
+            image: ghcr.io/kalik1/hangar-headlamp-plugin:0.3.0
+            name: hangar-plugin
+          - command:
+            - sh
+            - -c
+            - cp -R /plugins/cairn-headlamp-plugin/. /cairn-plugin/
+            image: ghcr.io/kalik1/cairn-headlamp-plugin:0.3.0
+            name: cairn-plugin
+          - command:
+            - sh
+            - -c
+            - cp -R /plugins/cellar-headlamp-plugin/. /cellar-plugin/
+            image: ghcr.io/kalik1/cellar-headlamp-plugin:0.1.0
+            name: cellar-plugin
+          containers:
+          - name: headlamp
+            image: ghcr.io/headlamp-k8s/headlamp:v0.46.0
+            env: null
+            args:
+            - -in-cluster
+            - -in-cluster-context-name=main
+            - -plugins-dir=/headlamp/plugins
+            - -session-ttl=86400
+  k4all-operator-v0.7.3:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: k4all-operator-controller-manager
+      namespace: k4all-operator-system
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          affinity:
+            nodeAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - preference:
+                  matchExpressions:
+                  - key: k4all.magesgate.com/draining
+                    operator: NotIn
+                    values:
+                    - 'true'
+                weight: 100
+          containers:
+          - args:
+            - --metrics-bind-address=:8443
+            - --leader-elect
+            - --health-probe-bind-address=:8081
+            command:
+            - /manager
+            env: []
+            image: ghcr.io/gpillon/k4all-operator:v0.7.3
+            name: manager
+          serviceAccountName: k4all-operator-controller-manager
+          terminationGracePeriodSeconds: 10
+          tolerations:
+          - effect: NoSchedule
+            key: node.kubernetes.io/unschedulable
+            operator: Exists
+  velero-12.2.5:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: velero
+      namespace: velero
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          restartPolicy: Always
+          serviceAccountName: velero-server
+          automountServiceAccountToken: true
+          terminationGracePeriodSeconds: 3600
+          containers:
+          - name: velero
+            image: docker.io/velero/velero:v1.19.0
+            command:
+            - /velero
+            args:
+            - server
+            - --uploader-type=kopia
+            - --features=EnableCSI
+            env:
+            - name: VELERO_SCRATCH_DIR
+              value: /scratch
+            - name: LD_LIBRARY_PATH
+              value: /plugins
+          dnsPolicy: ClusterFirst
+          initContainers:
+          - image: docker.io/velero/velero-plugin-for-aws:v1.15.0
+            name: velero-plugin-for-aws
+          - image: quay.io/kubevirt/kubevirt-velero-plugin:v0.9.1
+            name: kubevirt-velero-plugin
+  - apiVersion: batch/v1
+    kind: Job
+    metadata:
+      name: velero-upgrade-crds
+      namespace: velero
+    spec:
+      backoffLimit: 3
+      template:
+        metadata:
+          name: velero-upgrade-crds
+        spec:
+          serviceAccountName: velero-server-upgrade-crds
+          automountServiceAccountToken: true
+          containers:
+          - name: velero
+            image: docker.io/velero/velero:v1.19.0
+            command:
+            - /velero
+            args:
+            - install
+            - --crds-only
+            - --apply
+          restartPolicy: OnFailure

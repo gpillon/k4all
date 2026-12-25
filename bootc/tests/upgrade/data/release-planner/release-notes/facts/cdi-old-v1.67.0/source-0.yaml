@@ -1,0 +1,19 @@
+kind: CustomResourceDefinition
+metadata: {name: cdis.cdi.kubevirt.io}
+spec:
+  default: {image: "quay.io/kubevirt/not-an-image-of-a-pod:v1.67.0"}
+---
+kind: Deployment
+metadata: {name: cdi-operator}
+spec:
+  template:
+    metadata:
+      annotations: {docs: "see https://quay.io/kubevirt/cdi-docs:v1.67.0 or a.b/c"}
+    spec:
+      containers:
+        - name: cdi-operator
+          image: quay.io/kubevirt/cdi-operator:v1.67.0
+          args: ["--uploader=quay.io/kubevirt/cdi-uploadserver:v1.67.0"]
+          env:
+            - {name: IMPORTER_IMAGE, value: "quay.io/kubevirt/cdi-importer:v1.67.0"}
+            - {name: VERSION, value: v1.67.0}
