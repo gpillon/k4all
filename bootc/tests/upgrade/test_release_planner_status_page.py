@@ -1286,8 +1286,6 @@ def test_the_states_of_the_lab_are_the_ones_of_the_promotion():
     gate = importlib.import_module("release_planner.lab_gate")
     assert {gate.WAITING, gate.RUNNING, gate.RED, gate.GREEN, gate.NOT_NEEDED} == \
         set(status.LAB_STATES)
-    # the script takes the field as it is
-    assert "{action, version, red, lab}" in facts_script()
 
 
 @pytest.mark.parametrize("reason, kind, colour, said", [
@@ -1956,6 +1954,10 @@ def test_a_release_that_hangs_is_one_thing(page):
                                        "Latest is still v2.8.0: promote it or block it in `x`")]
     page.make()
     assert page.kinds() == ["candidate-lab"]
+    # that its test runs is no answer after 8 days
+    page.runs["lab"].insert(0, a_lab_run("2026-12-25T15:00:00Z", None))
+    page.make()
+    assert page.kinds() == ["asked", "candidate-runs"]
 
 
 # --- the tests of the published files (k4all#254) ---------------------------------------------------
@@ -2047,6 +2049,13 @@ def test_a_state_of_the_lab_that_nobody_knows_is_not_read(page, lab):
     page.runs["lab"].insert(0, a_lab_run("2026-12-25T10:00:00Z", "failure"))
     page.make()
     assert page.kinds() == ["stopped"]
+
+
+def test_what_the_promotion_says_of_another_release_does_not_count(page):
+    green_waits_less_than_a_day_for_the_lab(page)
+    page.thursday_will("stay", version="v2.8.2", lab="green")
+    page.make()
+    assert page.state["candidate"]["steps"][2]["mark"] == "waits-by-itself"
 
 
 def test_a_decision_that_is_missing_is_said_while_it_waits_for_the_lab(page):
@@ -2160,6 +2169,10 @@ def test_two_releases_on_their_way_are_both_on_the_page(page):
     assert (data["version"], data["newer"]) == ("v2.8.1", "v2.8.2")
     page.graph["clusterPatches"][0]["blocked"] = True       # given up
     page.make()
+    assert page.kinds() == ["candidate-runs"]
+    del page.graph["clusterPatches"][0]["blocked"]
+    page.releases = [each for each in page.releases if each["tagName"] != "v2.8.1"]
+    page.make()         # its build never published it, so nobody waits for it
     assert page.kinds() == ["candidate-runs"]
 
 
@@ -2853,6 +2866,7 @@ def test_the_decision_about_the_waiting_release_is_a_fact(tmp_path):
     _, files, _ = fetch(tmp_path, ANSWERS)
     assert "promotion.json" not in files
     # the options that the script gives to the planner are there (k4all#254)
+    assert "{action, version, red, lab}" in facts_script()
     if os.path.exists(os.path.join(UPGRADE, "promote-facts.sh")):
         offered = run("promote", "--help").stdout
         for option in ("--facts", "--kind", "--now", "--output"):
