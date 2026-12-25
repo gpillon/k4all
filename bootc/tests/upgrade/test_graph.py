@@ -14,6 +14,7 @@ import yaml
 from conftest import LADDER, REPO, ku, release, run_cli, write_graph
 from planner import UPGRADE  # noqa: F401 (puts release_planner on the path)
 from release_planner import cluster_patches
+from test_release_path import rp
 
 RELEASES_YAML = os.path.join(REPO, "bootc", "upgrade", "releases.yaml")
 
@@ -624,28 +625,33 @@ RELEASE_MANIFEST_PATH = "bootc/overlay/usr/local/share/k4all-release.yaml"
 RELEASE_MANIFEST = os.path.join(REPO, RELEASE_MANIFEST_PATH)
 
 
-def release_manifests(releases, patches=()):
+def release_manifests(releases, patches=(), show=rp.git_show):
     """{release: spec.components of its release manifest}, from its tag; the
-    same for the cluster patches ``patches``.
+    same for the cluster patches ``patches``. ``show`` reads a file at a ref.
 
     The newest release of the graph may have no tag yet (the release being
     prepared): it gets the working tree's manifest. Any other release must
-    be tagged before the graph lists it (missing_tag)."""
+    be tagged before the graph lists it (missing_tag), with one exception.
+
+    A cluster patch can be rehearsed before its image release is tagged
+    (docs/upgrades.md, "Rehearsing a release"). The newest entry is then a
+    prerelease cluster patch, which never lives on main, and the manifest of
+    its image release may come from the branch of that release's rehearsal
+    build, test/<release>: the build of the rehearsal reads it from there too
+    (release-path.py image-manifest --rehearsal)."""
     listed = sorted(list(releases) + list(patches), key=lambda r: r.key)
-    newest = listed[-1].version
+    newest = listed[-1]
+    rehearsed_on = (newest.image_release if getattr(newest, "prerelease", False)
+                    else None)
     out = {}
     for rel in listed:
-        proc = subprocess.run(
-            ["git", "-C", REPO, "show",
-             "%s:%s" % (rel.version, RELEASE_MANIFEST_PATH)],
-            capture_output=True, text=True, check=False)
-        if proc.returncode == 0:
-            text = proc.stdout
-        elif rel.version == newest:
+        try:
+            text, _ = rp.image_manifest(rel.version, rel.version == rehearsed_on, show)
+        except ValueError:
+            if rel is not newest:
+                missing_tag(rel.version)
             with open(RELEASE_MANIFEST, encoding="utf-8") as fh:
                 text = fh.read()
-        else:
-            missing_tag(rel.version)
         out[rel.version] = (yaml.safe_load(text).get("spec") or {}).get(
             "components") or {}
     return out
@@ -855,6 +861,48 @@ def test_a_cluster_patch_being_prepared_has_the_working_tree_manifest():
     manifests = release_manifests(releases, patches)
     assert manifests["v2.6.99"] == tree
     assert manifests["v2.6.0"]["k4all-operator"]["version"] == "v0.5.0"
+
+
+def untagged_image_release(monkeypatch, patch, branch=True):
+    """release_manifests in CI for v99.0.0, which has no tag, and the cluster
+    patch ``patch`` on it. With ``branch`` the checkout has test/v99.0.0."""
+    releases = graph([
+        release("v2.6.0", "minor", "v2.5.0", "1.36.6", "1.36", 45),
+        release("v99.0.0", "minor", "v2.6.0", "1.36.6", "1.36", 45)])
+    patches, problems = cluster_patches.read({
+        "releases": [rel.to_dict() for rel in releases],
+        "clusterPatches": [{"version": patch, "imageRelease": "v99.0.0"}]})
+    assert problems == []
+    candidate = yaml.safe_dump({"spec": {"components": components(cilium="1.99.0")}})
+
+    def show(ref, path):
+        if branch and ref == "refs/remotes/origin/test/v99.0.0":
+            assert path == RELEASE_MANIFEST_PATH
+            return candidate
+        return rp.git_show(ref, path)
+    monkeypatch.setenv("CI", "true")
+    return release_manifests(releases, patches, show)
+
+
+def test_a_rehearsed_cluster_patch_has_its_image_release_from_the_test_branch(
+        monkeypatch):
+    # docs/upgrades.md, "Rehearsing a release": test/v2.8.1 lists v2.8.1-rc.1
+    # on a v2.8.0 that has no tag yet (k4all#367)
+    with open(RELEASE_MANIFEST, encoding="utf-8") as fh:
+        tree = yaml.safe_load(fh)["spec"]["components"]
+    manifests = untagged_image_release(monkeypatch, "v99.0.1-rc.1")
+    assert manifests["v99.0.0"] == components(cilium="1.99.0")
+    assert manifests["v99.0.1-rc.1"] == tree
+    assert manifests["v2.6.0"]["k4all-operator"]["version"] == "v0.5.0"
+
+
+@pytest.mark.parametrize("patch, branch", [
+    ("v99.0.1-rc.1", False),    # nobody made the branch
+    ("v99.0.1", True),          # main: a branch left behind is no tag
+])
+def test_an_untagged_image_release_still_fails_in_ci(patch, branch, monkeypatch):
+    with pytest.raises(pytest.fail.Exception, match="tag v99.0.0 is not in"):
+        untagged_image_release(monkeypatch, patch, branch)
 
 
 def exit_patch_ladder(exit_min_from):
