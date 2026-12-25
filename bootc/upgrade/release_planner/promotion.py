@@ -189,7 +189,7 @@ def _results(facts, version):
     return {os.path.splitext(name)[0] for name in names}
 
 
-def test_results(facts, version, entry):
+def read_results(facts, version, entry):
     """(red reasons, lines, the assets) of the candidate."""
     name = "%s/release.json" % version
     assets = digests(facts.json(name), name)
@@ -299,7 +299,7 @@ def _decide(facts, name, decision):
         red.append("releases.yaml on main has no entry for %s that can be used%s"
                    % (version, " (%s)" % "; ".join(problems) if problems else ""))
         return
-    results, said, decision["assets"] = test_results(facts, version, entries[version])
+    results, said, decision["assets"] = read_results(facts, version, entries[version])
     red += results
     lines += said
 
