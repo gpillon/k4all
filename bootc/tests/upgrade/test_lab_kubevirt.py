@@ -827,9 +827,17 @@ def test_nothing_else_uses_apt_while_golden_disks_are_built(tmp_path):
     assert userdata.index("systemctl disable --now apt-daily.timer") < userdata.index("apt-get update")
 
 
-def test_a_golden_set_is_named_in_full(tmp_path):
-    proc, log = build(tmp_path, command=[GOLDEN[0], "v2.7.7; reboot"])
+@pytest.mark.parametrize("name", ["v2.7.7; reboot", "v2.7.7/lab-3node/ceph-vm-cilium; reboot", "v2.7.7/lab-3node/ceph-vm-x"])
+def test_a_golden_set_is_named_in_full(tmp_path, name):
+    proc, log = build(tmp_path, command=[GOLDEN[0], name])
     assert proc.returncode != 0 and log == []
+
+
+def test_golden_disks_with_cilium_have_a_name_of_their_own(tmp_path):
+    sets = [GOLDEN[1], GOLDEN[1] + "-cilium"]
+    proc, _ = build(tmp_path, "k4all-lab-golden: exit 0\n", command=[GOLDEN[0], *sets])
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "lab-golden.sh make %s %s\n" % tuple(sets) in (tmp_path / "userdata").read_text()
 
 
 def test_the_golden_disks_of_a_job_are_as_large_as_they_were_made():

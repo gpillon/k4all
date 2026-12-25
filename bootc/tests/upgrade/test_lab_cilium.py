@@ -19,6 +19,7 @@ import test_lab_workloads as workloads
 from conftest import HANG, REPO, wait_until
 from test_lab_sync import CONTROL, IMAGE, START, WORKER1, lab, world  # noqa: F401
 from test_lab_sync_golden import golden, installed  # noqa: F401
+from test_lab_workloads import world as ceph_world  # noqa: F401
 
 LAB = os.path.join(REPO, "bootc", "tests", "lab")
 CHECKS = os.path.join(LAB, "lab-cni-checks.py")
@@ -66,7 +67,8 @@ def test_the_kickstart_of_the_bootstrap_iso_asks_for_cilium_and_for_nothing_else
 
 
 @pytest.mark.parametrize("change", [
-    lambda text: text.replace("--cni=calico ", ""), lambda text: text.replace('"type": "calico"', '"type": "x"'),
+    lambda text: text.replace("--cni=calico ", ""), lambda text: text.replace("--cni=calico", "--name=calico"),
+    lambda text: text.replace('"type": "calico"', '"type": "x"'),
     lambda text: text.replace("calico", "cilium"), lambda text: text + text, lambda text: ""])
 def test_a_kickstart_that_is_another_one_gives_no_cluster_with_calico_in_silence(change):
     proc = checks("kickstart", stdin=change(bootstrap_kickstart()))
@@ -234,6 +236,10 @@ def test_a_node_from_which_nobody_asked_is_red(tmp_path):
     assert code == 1 and "nobody asked from worker2" in found["cni-policy"][1]
     code, found = traffic(tmp_path, {"cni-nodes.txt": ""})
     assert code == 1 and found["cni-probes"][0] == "FAIL"
+    # what cannot get well any more is not waited for, whatever else may still come
+    code, _ = traffic(tmp_path, {"cni-probe-worker2.txt": "", "cni-ingress-control.txt": looks(
+        "ingress", stop=range(60, 100), log=False)})
+    assert code == 1
 
 
 def test_what_this_run_does_not_have_is_said_and_is_no_pass(tmp_path):
@@ -252,6 +258,10 @@ def test_how_long_a_new_pod_waits(tmp_path):
     code, found = traffic(tmp_path, agents="".join(three), limits={"new-pod": 70})
     assert code == 1 and "78 s on worker2 is more than 70" in found["cni-new-pod"][1]
     assert traffic(tmp_path, agents="".join(three), limits={"new-pod": 70}, args=["--hop"])[0] == 0
+    # of two on one node, the longer one: agents may go away twice
+    again = agent("control", 60, 5).replace("uid-", "uid-2-")
+    for rows in (three[0] + again, again + three[0]):
+        assert "control 30 s from 23:00:10" in traffic(tmp_path, agents=rows)[1]["cni-new-pod"][1]
     # an agent that stayed is said
     _, found = traffic(tmp_path, agents=three[0])
     assert found["cni-new-pod"][1].endswith("The agent did not go away on worker1, worker2")
@@ -451,6 +461,14 @@ def test_a_cluster_that_is_not_whole_is_red_and_the_traffic_is_told_all_the_same
     found = of_cluster(three)
     assert found["cni"][0] == "FAIL" and "the agent of kube-worker1 says: error: cannot reach the agent" in found["cni"][1]
     assert found["cni-policy"][0] == "PASS" and "worker2 0 s" in found["cni-policy"][1]
+
+
+@pytest.mark.parametrize("args, level", [((), "FAIL"), (("--hop",), "PASS")])
+def test_only_a_hop_may_take_the_one_who_looks_with_it(three, args, level):
+    assert cni(three, "before").returncode == 0
+    (three / "log-worker1").write_text("".join(looks(p, gap=range(20, 60)) for p in ("service", "policy")))
+    assert cni(three, "after", *args).returncode == (level == "FAIL")
+    assert of_cluster(three)["cni-service"][0] == level
 
 
 def test_a_fact_that_cannot_be_read_any_more_is_not_the_old_one(three):
@@ -707,6 +725,27 @@ def test_a_cluster_with_cilium_starts_from_golden_disks_of_its_own(golden, world
     assert installed(world) == []
     assert all("-b %s/" % directory in call for call in cluster.calls(world, "qemu-img"))
     assert cluster.result(world)["golden"]["set"] == IMAGE + "/lab-2node/none-cilium"
+
+
+def test_the_key_of_a_set_says_its_network():
+    """Its disks are of a cluster with that one, whatever the folder is called."""
+    keys = [workloads.GOLDEN.make_key(workloads.SET + end, workloads.ASSETS.splitlines()) for end in ("", "-cilium")]
+    # the sets of labs from before Cilium stay good
+    assert set(keys[0]) == {"format", "release", "size", "workloads", "isos"}
+    assert keys[1] == {**keys[0], "cni": "cilium"}
+
+
+@pytest.mark.parametrize("end, given", [("", "its own any"), ("-cilium", "cilium.ks 8098")])
+def test_a_set_is_made_of_a_cluster_with_its_network(ceph_world, end, given):  # noqa: F811
+    world, name = ceph_world, workloads.SET + end
+    # whatever the lab's owner has in the environment
+    proc = workloads.make(recorded(world), name, LAB_CNI="calico" if end else "cilium")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    [control] = [call for call in cluster.calls(world, "ks") if call.startswith(CONTROL)]
+    assert control.endswith(given)
+    disks = {path.name for path in (world / "golden-new" / name).iterdir()}
+    assert {"golden.json", "control.disk.qcow2", "worker2.data.qcow2"} <= disks       # with Ceph too
+    assert not cluster.calls(world, "cni")          # no probe stays in a cluster that waits for weeks
 
 
 def test_golden_disks_of_the_other_network_are_not_used(golden, world):  # noqa: F811

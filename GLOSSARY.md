@@ -84,7 +84,7 @@ A published release that waits for its promotion: it has its final name, and Git
 _Avoid_: release candidate, rc (a rehearsal), dark release, staged release
 
 **Promotion**:
-Making a candidate the Latest release: it stops being a prerelease, and from then on every node and every operator reads its upgrade graph. It happens on Thursday, when every check of the published files is green, or when the maintainer starts it for one release: the checks are the same. A minor, a release that moves Cilium, and a release that was taken back, are promoted only that way. It leaves a record on the release, an asset `promotion-TIME.json`, or `promotion.json` when a person did it by hand. It has its own `ready-for-human` issue, as each track has, also for a green release that waits because it moves Cilium.
+Making a candidate the Latest release: it stops being a prerelease, and from then on every node and every operator reads its upgrade graph. It happens on Thursday, when every check of the published files is green, or when the maintainer starts it for one release: the checks are the same. A minor, and a release that was taken back, are promoted only that way. It leaves a record on the release, an asset `promotion-TIME.json`, or `promotion.json` when a person did it by hand. It has its own `ready-for-human` issue, as each track has.
 _Avoid_: publishing (a candidate is already published), release (as a verb), go-live
 
 **Lab test of a candidate**:

@@ -103,11 +103,10 @@ release that waits as a candidate the lab test in CI replaces the round by hand
   when the installer changes, components that the lab's cluster does not have (Multus,
   Argo CD), and a hop that starts from a cluster patch. It is a decision for each release,
   and no gate.
-- Cilium is a gate. No automatic test runs it, so a release that moves `cilium` or
-  `cilium-cli`, or brings a k4all-operator with changes about Cilium, is not promoted by
-  itself, also when the lab is green: a person gets an issue, tests it on a cluster with
-  Cilium and promotes it by hand. This ends when a lab can run Cilium
-  ([#408](https://github.com/gpillon/k4all/issues/408)).
+- A release that moves `cilium` or `cilium-cli`, or brings a k4all-operator with changes about
+  Cilium, needs a second green lab test, on a cluster with Cilium
+  ([#408](https://github.com/gpillon/k4all/issues/408)). It starts by itself after the first
+  one, and no person is needed.
 - Nobody reads the report of a green lab test any more. So what a person had to read there
   until now stops the release: an update of Ceph or KubeVirt that did not finish, a guest
   that stood still.
