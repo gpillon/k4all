@@ -343,8 +343,12 @@ _Avoid_: bot release, unattended release, nightly
 A small file in a pull request that says which class of release the change needs (a cluster patch, a node patch or a minor release) and whether it touches the work before the reboot. A pull request that touches the release manifest or the host has one, named after its number.
 _Avoid_: changelog entry, changeset, news fragment
 
+**Bot-owned**:
+Said of a pull request of the release bot in which the bot wrote every changed line and would write the same today. Only such a pull request merges without a person, once the required checks are green and unless somebody stopped it. It says nothing about the quality of the new versions.
+_Avoid_: safe, trusted, automatic pull request
+
 **In-line update**:
-A new upstream version of a pinned component that stays inside the pinned line: a patch of the same minor, or a chart whose major and application minor stay the same. It may ship by itself in a cluster patch, once the version is 7 days old.
+A new upstream version of a pinned component that stays inside the pinned line: a patch of the same minor, or a chart whose major and application minor stay the same. It may ship by itself in a cluster patch, once the version is 7 days old: its release, its chart, and its images that are pinned by digest.
 _Avoid_: automatic update, safe update, minor bump
 
 **Out-of-line update**:

@@ -6,6 +6,7 @@ import os
 import shutil
 
 import pytest
+import yaml
 
 from conftest import REPO
 from planner import DATA, run
@@ -125,6 +126,117 @@ def test_the_date_is_the_github_release_not_the_push(upstream):
     upstream.add("oci:quay.io/cilium/charts/cilium", "1.20.6", OLD)
     upstream.release("cilium/cilium", "v1.20.6", YOUNG)
     assert upstream.bump()["inLine"] == []
+
+
+# What the pins take has a date of its own: a chart or an image that was pushed
+# again under a version of last month is new, whatever its release says.
+def test_a_chart_pushed_again_is_as_young_as_its_push(upstream):
+    upstream.add("oci:quay.io/cilium/charts/cilium", "1.20.6", YOUNG)
+    upstream.release("cilium/cilium", "v1.20.6", OLD)
+    doc = upstream.bump()
+    assert doc["inLine"] == []
+    [update] = doc["notYet"]
+    assert update["why"] == "its chart or image is younger than 7 days"
+    assert update["released"] == "2026-12-14T12:00:00Z"
+    # an older version of the line is still there to take
+    upstream.sources["oci:quay.io/cilium/charts/cilium"]["versions"].pop()
+    upstream.add("oci:quay.io/cilium/charts/cilium", "1.20.6", OLD)
+    upstream.add("oci:quay.io/cilium/charts/cilium", "1.20.7", YOUNG)
+    upstream.release("cilium/cilium", "v1.20.7", OLD)
+    assert in_line(upstream.bump()) == {"cilium": [("cilium", "1.20.5", "1.20.6")]}
+
+
+PLUGIN = "ghcr.io/kalik1/hangar-headlamp-plugin"
+
+
+@pytest.mark.parametrize("pushed, usable", [(OLD, True), (YOUNG, False)])
+def test_an_image_pinned_by_digest_has_its_own_age(upstream, pushed, usable):
+    upstream.edit(MANIFEST, PLUGIN + ":0.3.0", PLUGIN + ":0.3.0@sha256:" + "d" * 64)
+    upstream.release("kalik1/hangar", "v0.3.1", OLD)
+    upstream.add("oci:" + PLUGIN, "0.3.0", OLD, digest="sha256:" + "d" * 64)
+    upstream.add("oci:" + PLUGIN, "0.3.1", pushed, digest="sha256:" + "e" * 64)
+    doc = upstream.bump()
+    assert doc["errors"] == [] and bool(doc["inLine"]) is usable
+
+
+# Without its date nobody knows how old something is. That is no "old enough",
+# or a source that stops giving dates would turn the rule off without a word.
+@pytest.mark.parametrize("date", [None, "", "yesterday", "2026-10-01", 1764547200, "0000-00-00T00:00:00Z"])
+def test_a_chart_without_a_date_is_an_error(upstream, date):
+    upstream.cilium("1.20.6", OLD)
+    source = "oci:quay.io/cilium/charts/cilium"
+    upstream.sources[source]["versions"][-1]["date"] = date
+    doc = upstream.bump()
+    assert doc["inLine"] == doc["notYet"] == []
+    assert doc["errors"] == [{"name": "cilium", "error": source + ": no date for 1.20.6"}]
+
+
+def test_an_image_pinned_by_digest_without_a_date_is_an_error(upstream):
+    upstream.edit(MANIFEST, PLUGIN + ":0.3.0", PLUGIN + ":0.3.0@sha256:" + "d" * 64)
+    upstream.release("kalik1/hangar", "v0.3.1", OLD)
+    for version, day, letter in (("0.3.0", OLD, "d"), ("0.3.1", None, "e")):
+        upstream.add("oci:" + PLUGIN, version, day, digest="sha256:" + letter * 64)
+    doc = upstream.bump()
+    assert doc["inLine"] == []
+    assert doc["errors"] == [{"name": "hangar", "error": "oci:%s: no date for 0.3.1" % PLUGIN}]
+
+
+def test_a_variant_without_a_date_is_an_error(upstream):
+    path = upstream.repo / POLICY
+    doc = yaml.safe_load(path.read_text())
+    doc["components"]["cilium"]["variants"] = ["-rocky9"]
+    path.write_text(yaml.safe_dump(doc))
+    upstream.cilium("1.20.6", OLD)
+    upstream.add("oci:quay.io/cilium/charts/cilium", "1.20.6-rocky9", None)
+    [error] = upstream.bump()["errors"]
+    assert error["error"] == "oci:quay.io/cilium/charts/cilium: no date for 1.20.6-rocky9"
+
+
+def test_what_is_not_there_yet_has_no_date_to_miss(upstream):
+    # the release is of today, and its variant comes in an hour
+    path = upstream.repo / POLICY
+    doc = yaml.safe_load(path.read_text())
+    doc["components"]["cilium"]["variants"] = ["-rocky9"]
+    path.write_text(yaml.safe_dump(doc))
+    upstream.cilium("1.20.6", YOUNG)
+    doc = upstream.bump()
+    assert doc["errors"] == [] and [each["to"] for each in doc["notYet"]] == ["1.20.6"]
+
+
+def test_an_image_of_the_application_has_its_own_age(upstream):
+    # the image of the chart's application (appPins) has another version
+    path = upstream.repo / POLICY
+    doc = yaml.safe_load(path.read_text())
+    doc["components"]["argocd"]["appPins"] = ["quay.io/argoproj/argocd"]
+    path.write_text(yaml.safe_dump(doc))
+    upstream.edit(MANIFEST, 'version: "10.19.1"', 'version: "10.19.1"\n      image: '
+                  "quay.io/argoproj/argocd:v3.6.3@sha256:" + "d" * 64)
+    upstream.argocd("10.20.12", "v3.6.6", OLD)
+    for version, day, letter in (("v3.6.3", OLD, "d"), ("v3.6.6", OLD, "e")):
+        upstream.add("oci:quay.io/argoproj/argocd", version, day, digest="sha256:" + letter * 64)
+    assert in_line(upstream.bump())["argocd"]
+    upstream.sources["oci:quay.io/argoproj/argocd"]["versions"][-1]["date"] = YOUNG + "T00:00:00Z"
+    assert "argocd" not in in_line(upstream.bump())
+
+
+def test_a_variant_has_its_own_age(upstream):
+    path = upstream.repo / POLICY
+    doc = yaml.safe_load(path.read_text())
+    doc["components"]["cilium"]["variants"] = ["-rocky9"]
+    path.write_text(yaml.safe_dump(doc))
+    upstream.cilium("1.20.6", OLD)
+    upstream.add("oci:quay.io/cilium/charts/cilium", "1.20.6-rocky9", YOUNG)
+    assert upstream.bump()["inLine"] == []
+
+
+def test_the_age_of_a_new_line_is_the_one_of_its_release(upstream):
+    # the watch asks a human 14 days after `since`: an index that gives every
+    # chart a new date must not start that again
+    upstream.argocd("11.0.0", "v3.6.6", "2026-12-01")
+    upstream.sources["helm:https://argoproj.github.io/argo-helm#argo-cd"]["versions"][-1]["date"] \
+        = OLD + "T12:00:00Z"
+    [update] = upstream.bump()["outOfLine"]
+    assert update["since"] == "2026-12-01T12:00:00Z"
 
 
 def test_prereleases_and_other_tags_are_no_updates(upstream):
