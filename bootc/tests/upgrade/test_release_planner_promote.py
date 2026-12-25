@@ -71,6 +71,7 @@ class World:
         self.manifests = {}     # {tag: its k4all-release.yaml}
         self.lab = {}           # {tag: [(a run of lab.yaml, its lab.json or None)]}
         self.jobs = {}          # {id of a run of lab.yaml that did not end: its jobs}
+        self.compared = {}      # {tag: GitHub's comparison of its operator with Latest's}
         self.components = {name: {"version": "1.0.0"} for name in (     # of the next release
             "calico", "cilium", "cilium-cli", "cert-manager", "multus-cni", "k4all-operator")}
         self.node("v2.7.8", prerelease=False)
@@ -184,6 +185,9 @@ class World:
                 json.dumps({"assets": self.listed(tag)}))
             (self.facts / tag / GRAPH).write_text(self.graphs[tag])
             (self.facts / tag / "k4all-release.yaml").write_text(self.manifests[tag])
+            (self.facts / tag / "operator.json").unlink(missing_ok=True)
+            if self.compared.get(tag):
+                (self.facts / tag / "operator.json").write_text(json.dumps(self.compared[tag]))
             shutil.rmtree(self.facts / tag / "lab", ignore_errors=True)
             (self.facts / tag / "lab").mkdir()
             runs = self.lab.get(tag, [])
@@ -214,11 +218,14 @@ class World:
         assert "Traceback" not in proc.stderr, proc.stderr
         decision = json.loads(output.read_text())
         said = json.loads(verdict.read_text())
-        assert (said["track"], said["red"]) == ("promotion", decision["red"])
+        assert (said["track"], said["red"], said["person"]) == (
+            "promotion", decision["red"], decision["person"])
         assert {PROMOTE: "promote", STAY: "stay", NOTHING: "nothing"}[proc.returncode] == \
             decision["action"]
-        # only a red verdict opens the issue, and only a promotion has assets
+        # a red verdict opens the issue, or one that waits for a person; only a
+        # promotion has assets
         assert bool(decision["red"]) == (proc.returncode == STAY)
+        assert not decision["person"] or proc.returncode == NOTHING
         assert bool(decision["assets"]) == (proc.returncode == PROMOTE)
         assert bool(decision["results"]) == (proc.returncode == PROMOTE)
         # the state of the lab says the same as the reasons, in every test here
@@ -1242,6 +1249,10 @@ class GitHub:
                     "jobs": world.jobs.get(row["id"], [])}
                 api["lab.json %d" % row["id"]] = {
                     "lab.json": left if isinstance(left, str) else json.dumps(left)}
+        for tag, compared in world.compared.items():
+            api["repos/gpillon/k4all-operator/compare/%(from)s...%(to)s" % compared] = {
+                "status": compared["status"], "total_commits": 1, "files": [
+                    dict(file, status="modified", sha="0") for file in compared["files"]]}
         api["artifacts"] = {
             "check-result-%s/%s.json" % (check, check): json.dumps(result)
             for results in world.results.values() for check, result in results.items()}
@@ -1332,6 +1343,60 @@ def test_a_result_that_expired_is_not_downloaded(world):
     proc, calls = github.script("promote-facts.sh", world.path / "fetched")
     assert proc.returncode == 0, proc.stderr
     assert not any(call[1:3] == ["run", "download"] for call in calls)
+
+
+def test_a_lab_result_that_expired_makes_room_for_a_new_test(world):
+    # GitHub keeps it for 90 days. A candidate that waits longer is tested again, and
+    # is not one that nobody could check
+    world.cluster("v2.8.1")
+    github = GitHub(world)
+    (artifact,) = github.api[API + "actions/runs/501/artifacts?name=check-result-lab"]["artifacts"]
+    artifact["expired"] = True
+    github.api["lab.json 501"] = None
+    world.facts = world.path / "fetched"
+    proc, _ = github.script("promote-facts.sh", world.facts)
+    assert proc.returncode == 0, proc.stderr
+    decision = stays(world, "v2.8.1 is waiting for a lab since", write=False)
+    assert decision["lab"]["state"] == "waiting"
+
+
+def new_operator(world, *files, **fields):
+    """The next release has another operator, and GitHub says what changed in it."""
+    world.components = dict(world.components, **{"k4all-operator": {"version": "1.0.1"}})
+    world.compared["v2.8.1"] = dict({"from": "1.0.0", "to": "1.0.1", "status": "ahead", "files": [
+        {"filename": name, "patch": patch} for name, patch in files]}, **fields)
+
+
+def test_the_two_operators_are_compared_when_they_are_not_the_same(world):
+    new_operator(world, ("internal/hook.go", "+x"))
+    world.compared["v2.8.1"]["files"].append({"filename": "b.go", "previous_filename": "a.go"})
+    world.cluster("v2.8.1")
+    github = GitHub(world)
+    world.facts = world.path / "fetched"
+    proc, _ = github.script("promote-facts.sh", world.facts)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads((world.facts / "v2.8.1" / "operator.json").read_text()) == {
+        "from": "1.0.0", "to": "1.0.1", "status": "ahead", "files": [
+            {"filename": "internal/hook.go", "previous_filename": None, "patch": "+x"},
+            {"filename": "b.go", "previous_filename": "a.go", "patch": None}]}
+
+
+@pytest.mark.parametrize("version", ["1.0.1", "../x", "1.0.1?a=b", "", None])
+def test_operators_that_cannot_be_compared_leave_a_gap(world, version):
+    new_operator(world)
+    world.components["k4all-operator"]["version"] = version
+    world.cluster("v2.8.1")
+    github = GitHub(world)
+    github.api["repos/gpillon/k4all-operator/compare/1.0.0...1.0.1"] = None
+    world.facts = world.path / "fetched"
+    proc, calls = github.script("promote-facts.sh", world.facts)
+    assert proc.returncode == 1 and "no v2.8.1/operator.json" in proc.stderr
+    assert not (world.facts / "v2.8.1" / "operator.json").exists()
+    # and no text of a manifest gets into an address of GitHub
+    assert len([call for call in calls if "/compare/" in " ".join(call)]) == (version == "1.0.1")
+    # what nobody can read is a question for a person, and nothing is wrong with the release
+    code, decision, _ = world.ask(write=False)
+    assert (code, decision["red"], len(decision["person"])) == (NOTHING, [], 1)
 
 
 @pytest.mark.parametrize("gone, why", [
@@ -1599,17 +1664,19 @@ def jobs():
 
 
 def value(text, event, ref=MAIN, dry_run=0, asked=None, version="v2.8.1", candidate="v2.8.1",
-          promote="success"):
+          promote="success", who="gpillon"):
     """GitHub's expression, by hand. GitHub compares with false as with 0, and an
-    input that is not there too. ``version`` and ``candidate``: the outputs of plan."""
+    input that is not there too. ``version`` and ``candidate``: the outputs of plan.
+    ``who``: started the run, or this attempt of it."""
     text = text.strip()
     if not text.startswith("${{"):
         return text
     assert text.endswith("}}") and text.count("${{") == 1
     text = text[3:-2].replace("!cancelled()", "True").replace("&&", " and ")
-    text = text.replace("||", " or ").replace("= false", "= 0")
+    text = text.replace("||", " or ").replace("= false", "= 0").replace("!endsWith", " not endsWith")
     values = {
-        "github": SimpleNamespace(event_name=event, ref=ref, token="t"),
+        "endsWith": lambda text, end: text.lower().endswith(end.lower()),
+        "github": SimpleNamespace(event_name=event, ref=ref, token="t", triggering_actor=who),
         "inputs": SimpleNamespace(dry_run=dry_run, version=asked),
         "needs": SimpleNamespace(
             plan=SimpleNamespace(outputs=SimpleNamespace(version=version, candidate=candidate)),
@@ -1732,6 +1799,38 @@ def test_the_issue_keeps_the_fault_of_latest_while_another_candidate_is_red(gree
     assert "the Latest release v2.8.0 does not have the assets" in body
 
 
+def test_a_green_candidate_that_waits_for_a_person_is_an_issue_until_it_is_promoted(world):
+    # nobody would know: the run is green, and the next Thursday is the same
+    world.components = dict(world.components, cilium={"version": "1.0.1"})
+    world.cluster("v2.8.1")
+    first = Actions(world)
+    assert first.results == {"plan": "success", "promote": "skipped", "report": "success"}
+    assert first.did == ["issue create"]
+    title = first.writes[0][first.writes[0].index("--title") + 1]
+    assert title == "Release automation: the promotion waits for a person"
+    (body,) = first.github.api["bodies"]
+    assert "v2.8.1 moves Cilium" in body and "red" not in body
+    assert "gh workflow run promotion.yaml -f version=v2.8.1 -f dry_run=false" in body
+    # a week later: the same issue, and nobody gets a mail for nothing
+    issues = [{"number": 7, "title": title, "body": body}]
+    second = Actions(world, now="2027-01-07T07:37:00Z", github=before(world, issues=issues))
+    assert second.did == ["issue edit"] and second.writes[0][3] == "7"
+    # a dry run by its name changes nothing, and the promotion closes the issue
+    assert Actions(world, github=before(world, issues=issues), event="workflow_dispatch", asked="v2.8.1",
+                   dry_run=True).did == []
+    last = Actions(world, github=before(world, issues=issues), event="workflow_dispatch", asked="v2.8.1")
+    assert last.results["promote"] == "success"
+    assert last.did == ["release upload", "release edit", "issue comment", "issue close"]
+
+
+def test_a_minor_that_waits_is_no_issue(world):
+    # a person made it, and knows
+    world.components = dict(world.components, cilium={"version": "1.0.1"})
+    world.node("v2.9.0", kind="minor", checks=NODE)
+    run = Actions(world)
+    assert run.results["plan"] == "success" and run.did == []
+
+
 def test_a_promotion_that_failed_is_a_red_run_and_an_issue(green):
     run = Actions(green, github=before(green, graph="another"))
     assert run.results == {"plan": "success", "promote": "failure", "report": "success"}
@@ -1781,7 +1880,9 @@ def test_a_dispatch_promotes_the_release_that_it_names_on_any_day(green):
 
 
 @pytest.mark.parametrize("facts", [
-    {"dry_run": True}, {"ref": "refs/heads/x"}, {"dry_run": True, "asked": "v2.8.0"}])
+    {"dry_run": True}, {"ref": "refs/heads/x"}, {"dry_run": True, "asked": "v2.8.0"},
+    # a workflow with the token of its run, or an app: "by hand" means a person
+    {"who": "github-actions[bot]"}, {"who": "some-app[bot]"}])
 def test_a_dry_run_changes_nothing(green, facts):
     run = Actions(green, **dict({"event": "workflow_dispatch", "asked": "v2.8.1"}, **facts))
     assert run.results == {"plan": "success", "promote": "skipped", "report": "skipped"}
@@ -1800,7 +1901,8 @@ def test_real_runs_wait_for_each_other_and_a_dry_run_cancels_none():
     real = {value(group, event="schedule"), value(group, event="workflow_dispatch")}
     assert len(real) == 1
     assert not real & {value(group, event="workflow_dispatch", dry_run=True),
-                       value(group, event="workflow_dispatch", ref="refs/heads/x")}
+                       value(group, event="workflow_dispatch", ref="refs/heads/x"),
+                       value(group, event="workflow_dispatch", who="github-actions[bot]")}
 
 
 def test_it_starts_on_thursday_and_by_hand_only():
@@ -1827,6 +1929,10 @@ def test_a_dispatch_names_the_release_and_is_a_dry_run_unless_told_otherwise():
     ({"event": "workflow_dispatch", "dry_run": "false"}, False),
     ({"event": "workflow_dispatch", "dry_run": False, "ref": "refs/heads/x"}, False),
     ({"event": "workflow_dispatch", "dry_run": False, "ref": "refs/tags/main"}, False),
+    ({"event": "workflow_dispatch", "dry_run": False, "who": "github-actions[bot]"}, False),
+    ({"event": "workflow_dispatch", "dry_run": False, "who": "renovate[bot]"}, False),
+    # who runs the schedule is nobody's choice
+    ({"event": "schedule", "who": "github-actions[bot]"}, True),
     ({"event": "schedule", "version": ""}, False),
     ({"event": "schedule", "version": "", "candidate": ""}, False),
     ({"event": "workflow_dispatch", "dry_run": False, "version": ""}, False),

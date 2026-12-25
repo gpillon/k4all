@@ -3,7 +3,9 @@
 # With nothing new it ends after a few seconds. To switch it off:
 #   kubectl -n k4all-lab patch cronjob k4all-lab-golden -p '{"spec": {"suspend": true}}'
 #
-# Its account may do what a build needs, and reads no Secret. As the launcher's, it
+# Its account may do what a build needs, and reads no Secret. It may delete each one of
+# this namespace, also the one with the key of ARC's App: a build removes its own, and
+# their names change, so no rule by name is possible. As the launcher's, it
 # can create a VM, which can attach any Secret of this namespace (rbac.yaml): it
 # runs only the code of this folder, and its VM never gets this account's token.
 apiVersion: v1

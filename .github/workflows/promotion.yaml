@@ -5,7 +5,8 @@ name: Promotion
 # release, and from then on every node and every operator reads its upgrade
 # graph. With no candidate it does nothing. A red run means that a candidate
 # stays a prerelease and a human is needed: read the run's summary, or the one
-# open ready-for-human issue of the promotion.
+# open ready-for-human issue of the promotion. A green release that only a person
+# may promote, because it moves Cilium, gets that issue too.
 #
 # The rules are in the release planner, not here (release-planner.py promote;
 # release_planner/promotion.py has the checks and the format of a result).
@@ -18,7 +19,8 @@ name: Promotion
 # automatic test runs it), or a release that was taken back: the same checks on
 # any day, without the 24 hours that Thursday waits after a publication. A
 # dispatch is a dry run unless dry_run is turned off, and on another branch than
-# main it always is. "Re-run" on another day than Thursday promotes nothing: a run
+# main it always is. So is one by a robot: a run's own token may start this
+# workflow too, and "by hand" skips what the schedule must not. "Re-run" on another day than Thursday promotes nothing: a run
 # keeps its event, and the schedule has its day.
 #
 # Three jobs:
@@ -56,13 +58,13 @@ permissions:
 concurrency:
   # Two real runs wait for each other. GitHub keeps one waiting run of a group and
   # cancels the one before, so a dry run has a group of its own.
-  group: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) && 'promotion' || 'promotion-dry-run' }}
+  group: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false && !endsWith(github.triggering_actor, '[bot]'))) && 'promotion' || 'promotion-dry-run' }}
   cancel-in-progress: false
 
 env:
-  # What started the run, for the planner. Only a dispatch on main that is no
-  # dry run is one.
-  KIND: ${{ github.event_name == 'schedule' && 'schedule' || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.dry_run == false && 'dispatch' || 'dry-run' }}
+  # What started the run, for the planner. Only a dispatch on main, by a person,
+  # that is no dry run is one.
+  KIND: ${{ github.event_name == 'schedule' && 'schedule' || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.dry_run == false && !endsWith(github.triggering_actor, '[bot]') && 'dispatch' || 'dry-run' }}
 
 jobs:
   plan:
@@ -125,7 +127,7 @@ jobs:
     needs: plan
     # An event that is neither of the two has no input either, and for GitHub
     # that is equal to false.
-    if: ${{ needs.plan.outputs.version != '' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) }}
+    if: ${{ needs.plan.outputs.version != '' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false && !endsWith(github.triggering_actor, '[bot]'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25   # GitHub gets ten to show the new release everywhere
     permissions:
@@ -161,7 +163,7 @@ jobs:
     needs: [plan, promote]
     # Not after a dry run: it changes nothing, and that includes the issue. Not
     # after a wrong name: the issue is about the candidate that really waits.
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false && needs.plan.outputs.candidate != '')) }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false && !endsWith(github.triggering_actor, '[bot]') && needs.plan.outputs.candidate != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

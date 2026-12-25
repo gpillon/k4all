@@ -752,8 +752,9 @@ report has the WARNs. The guest comes after it
 all the same, and what Ceph does during the hop is for the hop scenario to judge.
 
 In a sync no node goes away. When the cluster patch changes Rook or Ceph, Rook restarts
-the mons, mgr, MDS and OSDs one by one; else nothing may touch Ceph. No lab has shown
-this yet, so only what is surely wrong is red:
+the mons, mgr, MDS and OSDs one by one; else nothing may touch Ceph. Only what is surely
+wrong is red. For a release that is not enough: see
+["What a WARN means for a release"](#what-a-warn-means-for-a-release).
 
 | Check | Red | WARN |
 |---|---|---|
@@ -762,17 +763,19 @@ this yet, so only what is surely wrong is red:
 | `ceph-rollout` | never | a daemon without the Rook and Ceph versions of the cluster patch after 30 minutes. `component` is then red for its image |
 | `ceph-settled` | never | `ceph-rollout` or `ceph` did not get there. Else it says how long after the end of the sync, at most, every daemon had its version and Ceph was healthy: the sync may be over before Rook is done with the daemons. The time includes the wait for Rook's next look at Ceph |
 | `kubevirt` | never | KubeVirt or CDI has not finished its own update after 20 minutes |
-| `ceph-sync` | never | what `ceph-hop` would make red, but for `FS_DEGRADED`; a mon or an OSD away for more than 300 s at a time; any warning of Ceph when the cluster patch does not change Rook or Ceph |
+| `ceph-sync` | what `ceph-hop` makes red, but for `FS_DEGRADED` | Ceph was slow for a while; a mon or an OSD away for more than 300 s at a time; any warning of Ceph when the cluster patch does not change Rook or Ceph |
 
-The limits of `ceph-sync` are proposals: the first good runs must show what is normal,
-and then they can turn red.
+The first three good syncs, all of v2.8.1, were far inside the limits of a hop, so a sync that
+breaks one is red. The other two limits of `ceph-sync` are proposals: in those runs a mon was
+away for 96 s at a time and an OSD for 13 s, and there is no run yet of a cluster patch that
+leaves Ceph alone.
 
 What the checks do not see:
 
 - a component that the cluster does not have is a WARN, and `NOT TESTED` in the
   report of the run, also when it is green: "not installed, not
   compared". A lab cluster has Calico, and Rook only with `workloads` = `ceph-vm`: a new
-  Cilium is not tested here;
+  Cilium is not tested here. A hop writes the same lines, `component`;
 - the images of the pods are compared only for components whose image tag is
   their version (`IMAGES` in
   [`lab-sync-checks.py`](../bootc/tests/lab/lab-sync-checks.py)). The line of any
@@ -882,28 +885,17 @@ The rules and the table are in one place,
 So a run on a branch, with a fault, with a graph of its own, on two nodes or without Ceph does
 not count, and is still good for everything else. You can start one that counts by hand, with the
 inputs of the table. A run counts only for the files that are published now, and the newest answer
-counts.
+counts. While a newer run of the same test waits or runs, a green one does not count: somebody
+started it because of a doubt.
 
 **What is no result.** A run that is green without a check that a release needs is red: a
 sync that compared no component, a sync without the check of the operator before it, a hop in
-which no drain moved the guest, or any check of `CHECKS` in `lab_gate.py` that is not there. What
-is only not installed in the lab (Cilium, when the lab's cluster has Calico) does not stop a
-release: the promotion lists it as "NOT TESTED in the lab". Cilium itself is the exception:
-
-**A release that moves Cilium waits for a person.** No automatic test runs Cilium: the kind
-test and the lab have Calico. So when a release changes `cilium` or `cilium-cli` in the release
-manifest since the Latest release, a green lab test is needed and is not enough. The schedule
-then does not promote it. That is not red. The report says "it moves Cilium, and no automatic
-test runs Cilium", and the field `lab` of the decision has `needsPerson` and names the parts in
-`untested`. Test it on a cluster with Cilium, then promote it by its name:
-
-```bash
-gh workflow run promotion.yaml --repo gpillon/k4all -f version=vX.Y.Z -f dry_run=false
-```
-
-The list is `NEEDS_PERSON` in `lab_gate.py`, next to `NEEDS_LAB`. A lab run that had Cilium ends
-the wait by itself: the gate looks for `cni: cilium` in its result. No run has that yet, because
-`lab.yaml` has no input for it.
+which no drain moved the guest, an update of Ceph or KubeVirt that did not finish
+([the list](#what-a-warn-means-for-a-release)), or any check of `CHECKS` in `lab_gate.py` that is
+not there. What is only not installed in the lab (Cilium, when the lab's cluster has Calico) does
+not stop a release: the promotion lists it as "NOT TESTED in the lab". A sync and a hop both write
+these lines (`component`). Cilium itself is the exception:
+[a release that moves it waits for a person](#a-release-that-moves-cilium-waits-for-a-person).
 
 **When it starts again.**
 
@@ -920,7 +912,9 @@ lab run for the release waits or runs, whoever started it, no other one starts.
 **What a lab could do that lies.** The lab is somebody's machine, and its word is the test. It
 can say that a test passed that it never ran, and then this release goes out when its other
 checks are green: those run on GitHub's runners. It can say that a good release failed, or give
-no answer, and hold that release. It can write any artifact of its own run while its job runs.
+no answer, and hold that release. It can write any artifact of its own run while its job runs, and
+perhaps for a while after that: GitHub does not say when the job's token for artifacts ends.
+Nothing here depends on it.
 
 It cannot speak for another version, another scenario, or a run with a fault: the name of the
 run is GitHub's. It cannot make a red run green: the job `report` ends the run and writes the
@@ -941,6 +935,65 @@ NEEDS_LAB = {"cluster": ALWAYS, "node": ALWAYS}
 Which components they are is `lab: false` in
 [`bump-policy.yaml`](../bootc/upgrade/bump-policy.yaml). A component without the field needs the
 lab, and so does every other change of the manifest. A release with an image always needs it.
+
+### What a WARN means for a release
+
+A test can be green with a WARN in it. Until the lab started by itself, a person read those
+lines before a release went out. Now nobody does. So for each line that can be a WARN the
+question is: did a person have to read it? Where the answer is yes, the run is no lab test of the
+release (`MUST_PASS` in `lab_gate.py`): it is red, it says why, and one more run starts by itself.
+
+| WARN | Stops a release | Why |
+|---|---|---|
+| `ceph-rollout`: a daemon without the new Rook or Ceph after 30 minutes | yes | the update did not finish, and Ceph can be healthy all the same |
+| `kubevirt`, after a sync: KubeVirt or CDI has not finished its own update | yes | the same. After a hop it is red anyway |
+| `guest`: it stood still, or a migration failed, did not end, or had an unknown cause | yes | the guest is what the test is for |
+| `sync-readiness`: the operator never checked the cluster | yes | the check did not happen |
+| `selinux-label`: a label that the policy does not know | yes | something in the release needs a label that its policy lacks. In a hop the label can be of the older release, too: then look at the number of the boot |
+| `component`: not on this cluster | no, but for Cilium | the promotion lists it as NOT TESTED |
+| `component`: which ones change could not be read (a hop) | no | the promotion lists it. `components` of each node still compares every version |
+| `ceph-settled` | no | it says how long Ceph took. `ceph-rollout` and `ceph` have the verdict |
+| `ceph`: an old crash or slow operation in its history | no | the operator lets an upgrade go with the same ones |
+| `ceph-hop`: Ceph was slow, CephFS was degraded for more than 60 s, or Rook replaced a mon | no | each has a limit after which it is red, or heals by itself, and `ceph` looks at the end |
+| `ceph-sync`: slow, or one of its two proposed limits | no | what a hop may not do either is red. The rest is told until more runs show what is normal |
+| `no-drain`: a pod that the cluster patch does not change was replaced or restarted | no | every good run has some. What a drain leaves (a cordon, an eviction, a restarted node) is red |
+| `components`: not installed and not changed; or nothing changes at all | no | the first is no news; with the second `component` compares nothing, and that is no lab test |
+| `images`: no check compared them | no | it is there in every run, and names them |
+| `components` of a node: a status that is not in the manifest any more | no | a leftover in a status |
+| `node`: it has no release annotation | no | `release` and `image` read the node itself |
+| `avc`: denials before the sync, or in a boot of the older release | no | they are not of this release |
+| `systemd`: a failed unit from the list of known ones | no | each one has its reason in the list |
+| `crio-bridge`: finished pods that ran on it | no | a pod that runs there is red |
+| `drain-blocked`, `approval-wait`: still so at the end | no | only in a hop that is red |
+| `memory`, the golden disks, a stalled install | no | they tell of the lab |
+
+### A release that moves Cilium waits for a person
+
+No automatic test runs Cilium: the kind test and the lab have Calico. So a green lab test is
+needed and is not enough when, since the Latest release,
+
+- the release manifest changes `cilium` or `cilium-cli`; or
+- it has another k4all-operator, and GitHub's comparison of the two operators says "cilium"
+  somewhere, in the name of a file or in its change. The operator sets Cilium's values, so a new
+  one can restart every agent with other settings, as in v2.6.4 and v2.7.1. Tests, `docs/` and
+  Markdown files do not count. A comparison that cannot be read, has 300 files (GitHub lists no
+  more) or does not show the change of a file does count.
+
+The schedule does not promote such a release. That is not red, but on the first Thursday it opens
+the `ready-for-human` issue of the promotion, "the promotion waits for a person", with the reason
+and the names of the operator's files. The field `lab` of the decision has `needsPerson`, and
+names the parts in `untested`. Test it on a cluster with Cilium, then promote it by its name. That
+closes the issue:
+
+```bash
+gh workflow run promotion.yaml --repo gpillon/k4all -f version=vX.Y.Z -f dry_run=false
+```
+
+The rule is `NEEDS_PERSON` and `OPERATOR` in `lab_gate.py`, next to `NEEDS_LAB`. It can ask once
+too often: of the last 15 releases until v2.8.1 it finds nine, and for two of them, v2.7.5 and
+v2.7.6, Cilium was only in a comment or in a line beside the change. It does not see a new part of
+Cilium with a name of its own, such as `hubble`. No lab run ends the wait: none has Cilium
+([#408](https://github.com/gpillon/k4all/issues/408)).
 
 ## The result of a run
 

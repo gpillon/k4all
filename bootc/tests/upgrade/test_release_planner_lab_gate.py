@@ -268,6 +268,30 @@ def test_a_run_whose_jobs_cannot_be_read_is_not_said_to_run(waiting, jobs):
     assert waiting.ask(write=False)[1]["lab"]["state"] == "waiting"
 
 
+@pytest.mark.parametrize("machine, state", [(None, "waiting"), (LAB_ONE, "running")])
+def test_a_green_test_waits_for_the_one_that_somebody_started_after_it(waiting, machine, state):
+    waiting.lab_run("v2.8.1")
+    assert waiting.ask()[0] == PROMOTE
+    waiting.lab_run("v2.8.1", **dict(QUEUED, after=90, machine=machine))
+    for args in ({}, {"candidate": "v2.8.1", "kind": "dispatch"}):
+        decision = stays(waiting, "v2.8.1 is waiting for a lab since 2026-12-29: it has a green test "
+                         "(https://github.com/gpillon/k4all/actions/runs/501), and a newer one did not end yet "
+                         "(https://github.com/gpillon/k4all/actions/runs/502)", **args)
+        assert (decision["lab"]["state"], decision["lab"]["needsPerson"]) == (state, False)
+        assert decision["lab"]["run"].endswith("/502") and len(decision["red"]) == 1
+    # and no third one starts
+    assert due(waiting)[0] is False
+
+
+@pytest.mark.parametrize("other", [
+    {"after": 1}, {"after": 90, "title": ON_PURPOSE}, {"after": 90, "title": "Lab: sync of v2.8.10"},
+    {"after": 90, "head_branch": "x"}, {"after": 90, "status": "completed", "conclusion": "cancelled"}])
+def test_any_other_run_beside_a_green_test_changes_nothing(waiting, other):
+    waiting.lab_run("v2.8.1")
+    waiting.lab_run("v2.8.1", **dict(QUEUED, **other))
+    assert waiting.ask()[0] == PROMOTE
+
+
 def test_a_run_that_has_ended_is_not_at_work_whatever_its_jobs_say(waiting):
     waiting.lab_run("v2.8.1", "error", machine=LAB_ONE)
     waiting.write()
@@ -319,8 +343,10 @@ def moving(world, tag="v2.8.1", lab="passed", kind="cluster", checks=None, **com
 def test_a_release_that_moves_cilium_waits_for_a_person(world, kind, components, untested):
     moving(world, kind=kind, **components)
     code, decision, report = world.ask()
-    # everything is green, and nothing is wrong: no red run, and no issue
+    # everything is green, and nothing is wrong: no red run. A person gets an issue
     assert (code, decision["red"], decision["results"]) == (NOTHING, [], [])
+    assert decision["person"] == [decision["lab"]["why"]]
+    assert report.startswith("## Promotion: v2.8.1 waits for a person\n")
     assert decision["lab"] == {
         "state": "green", "since": "2026-12-29", "needsPerson": True, "untested": untested,
         "run": "https://github.com/gpillon/k4all/actions/runs/501",
@@ -336,6 +362,7 @@ def test_a_person_promotes_it_by_its_name(world):
     for kind in ("dry-run", "dispatch"):
         code, decision, report = world.ask("v2.8.1", kind=kind)
         assert code == PROMOTE and len(decision["results"]) == 3
+        assert decision["person"] == []
         # the report still says what nobody but that person has tested
         assert CILIUM % "v2.8.1" in report and "asked for by name" in report
     # and a dry run without a name says what Thursday does
@@ -345,6 +372,7 @@ def test_a_person_promotes_it_by_its_name(world):
 @pytest.mark.parametrize("components", [
     {}, {"calico": MOVED}, {"multus_cni": MOVED, "cert_manager": MOVED, "k4all_operator": MOVED}])
 def test_what_else_the_lab_does_not_have_waits_for_nobody(world, components):
+    world.compared["v2.8.1"] = COMPARED
     moving(world, lab=None, **components)
     world.lab_run("v2.8.1", result={"notCompared": ["multus-cni 1.0.0 -> 1.0.1: not installed"]})
     code, decision, report = world.ask()
@@ -375,6 +403,8 @@ def test_the_lab_comes_first_and_is_as_red_as_ever(world, lab, state, person, wh
     # what a person can do in the meantime
     assert decision["lab"]["untested"] == ["cilium"]
     assert "v2.8.1 " + CILIUM % "v2.8.1" in decision["lines"]
+    # one thing at a time: this is no issue "green, and waits for a person"
+    assert decision["person"] == []
     assert due(world)[0] is (lab != "failed")
     assert world.ask("v2.8.1", kind="dispatch")[0] == STAY
 
@@ -387,19 +417,107 @@ def test_the_wait_for_a_person_hides_no_other_check(world, checks):
     stays(world, "the check vm-sync is not green")
 
 
-def test_a_lab_run_that_had_cilium_is_enough(world):
-    # the place for the input `cni` of lab.yaml: its report says it in lab.json
-    moving(world, lab=None, cilium=MOVED, cilium_cli=MOVED)
-    world.lab_run("v2.8.1", result={"cni": "calico"})
-    assert world.ask()[0] == NOTHING
-    world.lab_run("v2.8.1", after=90, result={"cni": "cilium"})
+def test_no_lab_run_says_that_it_had_cilium(world):
+    # nothing writes such a word today, so one that is there is a forged one
+    moving(world, lab=None, cilium=MOVED)
+    world.lab_run("v2.8.1", result={"cni": "cilium"})
+    code, decision, _ = world.ask()
+    assert (code, decision["lab"]["untested"]) == (NOTHING, ["cilium"])
+
+
+# The operator sets Cilium's values, and the manifest only says that there is a new one.
+COMPARED = {"from": "1.0.0", "to": "1.0.1", "status": "ahead", "files": [
+    {"filename": "internal/controller/hooks/calico_hook.go", "patch": "@@ -1 +1 @@\n-a\n+b"}]}
+WITHOUT = [{"filename": name, "patch": "+Cilium"} for name in (
+    "internal/controller/hooks/cilium_hook_test.go", "docs/cilium.md", "README.md", "CHANGELOG.md",
+    "test/e2e/cilium.go", "internal/controller/testdata/cilium.yaml")] + [
+        {"filename": "internal/drain/drain_test.go"}]
+
+
+def with_operator(world, *files, **fields):
+    world.compared["v2.8.1"] = dict(COMPARED, files=COMPARED["files"] + list(files), **fields)
+    return moving(world, k4all_operator=MOVED)
+
+
+@pytest.mark.parametrize("files, names", [
+    ([{"filename": "internal/controller/hooks/cilium_hook.go", "patch": "+x"}],
+     "internal/controller/hooks/cilium_hook.go"),
+    ([{"filename": "internal/engine/deps.go", "patch": "@@\n+  CILIUM: 1"}], "internal/engine/deps.go"),
+    # a file that GitHub does not show, one with another name, and one that was a test
+    ([{"filename": "internal/drain/drain.go"}], "internal/drain/drain.go (GitHub does not show its change)"),
+    ([{"filename": "b.go", "previous_filename": "cilium.go", "patch": None}], "b.go"),
+    ([{"filename": "x_test.go", "previous_filename": "cilium.go", "patch": "+x"}], "x_test.go"),
+    ([{"filename": "%d.go" % n, "patch": "+cilium"} for n in range(7)], "0.go, 1.go, 2.go, 3.go, 4.go and 2 more"),
+])
+def test_an_operator_that_changes_what_it_says_of_cilium_waits_for_a_person(world, files, names):
+    with_operator(world, *files)
+    code, decision, _ = world.ask()
+    assert (code, decision["red"]) == (NOTHING, [])
+    assert decision["person"] == [
+        "v2.8.1 has an operator that changes something about Cilium (k4all-operator 1.0.0 -> 1.0.1: %s), and "
+        "no automatic test runs Cilium: test it on a cluster with Cilium, then promote it by hand: gh workflow "
+        "run promotion.yaml -f version=v2.8.1 -f dry_run=false" % names]
+    assert (decision["lab"]["needsPerson"], decision["lab"]["untested"]) == (True, ["k4all-operator"])
+    assert world.ask("v2.8.1", kind="dispatch")[0] == PROMOTE
+
+
+def test_tests_and_texts_about_cilium_wait_for_nobody(world):
+    with_operator(world, *WITHOUT)
     code, decision, report = world.ask()
-    assert code == PROMOTE and "Cilium" not in report
-    assert (decision["lab"]["state"], decision["lab"]["untested"]) == ("green", [])
-    # one that was not green had it for nothing
-    world.lab["v2.8.1"].clear()
-    world.lab_run("v2.8.1", "error", result={"cni": "cilium"})
-    assert stays(world, "waiting for a lab")["lab"]["untested"] == ["cilium", "cilium-cli"]
+    assert (code, decision["person"], decision["lab"]["untested"]) == (PROMOTE, [], [])
+    assert "Cilium" not in report
+
+
+@pytest.mark.parametrize("compared", [
+    None, {"status": "diverged"}, {"status": "behind", "files": []}, {"from": "0.9.0"}, {"to": "1.0.2"},
+    {"files": None}, {"files": [1]}, {"files": [{"patch": "x"}]},
+    # GitHub lists 300 files of a comparison, and does not say that there are more
+    {"files": [{"filename": "%d.go" % n, "patch": "+x"} for n in range(300)]}])
+def test_a_comparison_that_says_too_little_waits_for_a_person(world, compared):
+    with_operator(world)
+    assert world.ask()[0] == PROMOTE
+    world.compared["v2.8.1"] = compared and dict(COMPARED, **compared)
+    code, decision, _ = world.ask()
+    assert (code, decision["red"], decision["lab"]["untested"]) == (NOTHING, [], ["k4all-operator"])
+    (why,) = decision["person"]
+    assert why.startswith("v2.8.1 has an operator that may change something about Cilium (k4all-operator 1.0.0 -> "
+                          "1.0.1: GitHub's comparison of the two cannot be used), and no automatic test runs Cilium: ")
+
+
+def test_the_same_operator_with_other_fields_waits_for_a_person(world):
+    # there is nothing to compare, and its values may say anything
+    moving(world, k4all_operator={"version": "1.0.0", "values": {"x": 1}})
+    assert world.ask()[1]["lab"]["untested"] == ["k4all-operator"]
+
+
+def test_cilium_and_the_operator_are_one_reason(world):
+    world.compared["v2.8.1"] = dict(COMPARED, files=[{"filename": "cilium.go", "patch": "+x"}])
+    moving(world, cilium=MOVED, cilium_cli=MOVED, k4all_operator=MOVED)
+    decision = world.ask()[1]
+    assert decision["lab"]["untested"] == ["cilium", "cilium-cli", "k4all-operator"]
+    (why,) = decision["person"]
+    assert why.startswith("v2.8.1 moves Cilium and has an operator that changes something about Cilium (")
+
+
+@pytest.mark.parametrize("tag, names", [
+    # the devices of the OVS bridge, and the address of the API server without
+    # kube-proxy: Cilium's own version was the same in both releases
+    ("v2.6.4", "internal/controller/hooks/cilium_hook.go, internal/controller/hooks/registry.go"),
+    ("v2.7.1", "internal/controller/hooks/cilium_api_server.go, internal/controller/hooks/cilium_hook.go, "
+               "internal/controller/pod_network_overlap.go, internal/engine/values_drop.go"),
+    # only a line that did not change says it: one question too many
+    ("v2.7.5", "internal/controller/release_controller.go"),
+    ("v2.6.5", None), ("v2.7.3", None)])
+def test_the_real_operators(world, tag, names):
+    compared = real("operator-comparisons.json")[tag]
+    world.manifests["v2.8.0"] = world.manifests["v2.8.0"].replace("1.0.0", compared["from"])
+    world.assets["v2.8.0"][MANIFEST] = digest_of(world.manifests["v2.8.0"])
+    world.components = {name: {"version": compared["from"]} for name in world.components}
+    world.compared["v2.8.1"] = compared
+    moving(world, k4all_operator={"version": compared["to"]})
+    code, decision, _ = world.ask()
+    assert code == (NOTHING if names else PROMOTE), decision
+    assert not names or ": %s), and" % names in decision["person"][0]
 
 
 @pytest.mark.parametrize("tag", ["v2.8.0", "v2.8.1"])
@@ -848,10 +966,35 @@ def test_the_real_sync_of_v2_8_1_would_have_been_its_lab_test(tmp_path, waiting)
     assert waiting.ask("v2.8.1", kind="dispatch")[0] == PROMOTE
 
 
+def test_the_words_of_a_lab_are_short_and_no_command(tmp_path):
+    # they go into the log of the promotion: ##[ begins a command of the runner anywhere in a line
+    result = real_sync()
+    line = {"node": "cluster", "name": "component", "result": "WARN", "text": "##[group]\n::error::" + "x" * 5000}
+    report = sync_report(tmp_path, dict(result, checks=result["checks"] + [line]))
+    assert report.left["result"] == "passed", report.said
+    text = report.left["notCompared"][-1]
+    assert text.startswith("## [group] ::error::xxx") and text.endswith("xxx ...") and len(text) == 300
+    assert "##[" not in report.said
+    # and what is missing is said in the lab's words too
+    broken = turned(result, "cluster", "guest", "WARN")
+    for check in broken["checks"]:
+        check["text"] = "##[error]" + "x" * 5000
+    (tmp_path / "2").mkdir()
+    (why,) = sync_report(tmp_path / "2", broken).left["missing"]
+    assert why.startswith("cluster: guest: ## [error]xxx") and len(why) == 300
+
+
 def test_a_real_hop_would_be_a_lab_test_too(tmp_path):
-    results = {("hop-from-v2.7.7", "v2.7.7"): real_hop(start="v2.7.7"), ("hop-from-v2.7.2", "v2.7.2"): real_hop()}
+    # the lines are of 25 December: the run is from before a hop wrote them
+    first, second = real_hop(start="v2.7.7"), real_hop()
+    velero = {"node": "cluster", "name": "component", "result": "WARN", "text": "velero v1 -> v2: not installed"}
+    first["checks"] = first["checks"] + [velero]
+    second["checks"] = second["checks"] + [velero, dict(velero, text="kube-vip v1 -> v2: not installed"),
+                                           dict(velero, result="PASS", text="headlamp v1 -> v2: installed")]
+    results = {("hop-from-v2.7.7", "v2.7.7"): first, ("hop-from-v2.7.2", "v2.7.2"): second}
     report = Report(tmp_path, dict(HOP, version="v2.7.8"), results)
     assert (report.code, report.left["result"]) == (0, "passed"), report.said
+    assert report.left["notCompared"] == ["velero v1 -> v2: not installed", "kube-vip v1 -> v2: not installed"]
     assert report.left["starts"] == ["v2.7.7", "v2.7.2"]
     # the graph as the release has it, not the shorter one that the lab gets
     assert report.left["assets"] == {GRAPH: "sha256:" + "0" * 64}
@@ -865,14 +1008,16 @@ def needed(scenario):
 
 def test_what_the_lab_has_to_look_at():
     # a line that is lost here makes the gate weaker, and nothing else says so
-    both = {"cluster: ceph", "cluster: guest", "cluster: nodes", "cluster: pdb", "cluster: readiness-after"} | {
+    both = {"cluster: ceph", "cluster: guest", "cluster: nodes", "cluster: pdb", "cluster: readiness-after",
+            "cluster: ceph-rollout", "cluster: kubevirt"} | {
         "%s: %s" % (node, name) for node in ("control", "worker1", "worker2")
-        for name in ("boots", "image", "release", "pods", "systemd")}
+        for name in ("boots", "image", "release", "pods", "systemd", "manifest", "node", "upgrade-status",
+                     "up-to-date", "apiserver", "avc")}
     assert {"%s: %s" % place for place in needed("hop")} == both | {
         "cluster: " + name for name in ("hop", "cluster-upgrade", "readiness-before", "ceph-hop")}
     assert {"%s: %s" % place for place in needed("sync")} == both | {
         "cluster: " + name for name in ("sync", "sync-readiness", "cluster-release", "operator-release",
-                                        "components", "no-drain", "evidence")} | {
+                                        "components", "no-drain", "evidence", "ceph-sync", "conditions")} | {
         "%s: %s" % (node, name) for node in ("control", "worker1", "worker2")
         for name in ("no-reboot", "sync-status", "evidence")} | {
         "control: cluster-sync", "control: sync-asked"}
@@ -890,8 +1035,53 @@ def test_a_green_hop_without_a_check_is_no_lab_test(place):
     assert lab_gate.missing_checks(without(real_hop(), *place)) == ["%s: %s" % place]
 
 
+def green_runs():
+    """The checks of five green lab runs with Ceph, all of 25 December 2026."""
+    return {run: dict(result, checks=[
+        dict(zip(("result", "name"), line.split()), node=node) for node, lines in result["checks"].items()
+        for line in lines]) for run, result in real("lab-checks-of-green-runs.json").items()}
+
+
+@pytest.mark.parametrize("run, gone", [
+    ("51773221795", []), ("51776471282", []), ("51784554115", []), ("51821197797", []),
+    # its scripts were older than this check
+    ("51751438438", ["cluster: ceph-rollout"])])
+def test_the_real_green_runs_have_what_a_release_needs(run, gone):
+    assert lab_gate.missing_checks(green_runs()[run]) == gone
+
+
+@pytest.mark.parametrize("scenario, name", [
+    # an update that did not end: "never red" in a sync, or in both. A person read it
+    ("sync", "ceph-rollout"), ("hop", "ceph-rollout"), ("sync", "kubevirt"), ("hop", "kubevirt"),
+    # the guest stood still, or a migration of it failed
+    ("sync", "guest"), ("hop", "guest")])
+def test_what_only_a_person_read_until_now_stops_a_release(scenario, name):
+    result = turned(real_sync() if scenario == "sync" else real_hop(), "cluster", name, "WARN")
+    [why] = lab_gate.missing_checks(result)
+    assert why.startswith("cluster: %s: " % name)
+
+
+@pytest.mark.parametrize("result", [real_sync, real_hop])
+def test_a_label_that_the_policy_does_not_know_stops_a_release(result):
+    # the check is there only when it found one
+    line = {"node": "worker1", "name": "selinux-label", "result": "WARN", "text": "boot 0: 1 records of labels"}
+    assert lab_gate.missing_checks(dict(result(), checks=result()["checks"] + [line])) == [
+        "worker1: selinux-label: boot 0: 1 records of labels"]
+
+
+@pytest.mark.parametrize("scenario, name", [
+    ("sync", "ceph"), ("sync", "ceph-settled"), ("sync", "ceph-sync"), ("sync", "no-drain"), ("sync", "images"),
+    ("sync", "memory"), ("hop", "ceph"), ("hop", "ceph-settled"), ("hop", "ceph-hop"), ("hop", "memory")])
+def test_what_is_only_told_does_not_stop_a_release(scenario, name):
+    # the list with the reasons: "What a WARN means for a release" in docs/lab-runner.md
+    result = turned(real_sync() if scenario == "sync" else real_hop(), "cluster", name, "WARN")
+    assert lab_gate.missing_checks(result) == []
+
+
 @pytest.mark.parametrize("scenario, change, why", [
     ("sync", lambda result: without(result, "worker2", "image"), "worker2: image"),
+    ("hop", lambda result: turned(result, "cluster", "ceph-rollout", "WARN"), "cluster: ceph-rollout: "),
+    ("sync", lambda result: turned(result, "cluster", "kubevirt", "WARN"), "cluster: kubevirt: "),
     # the check of the operator, which the sync is for, was never seen
     ("sync", lambda result: turned(result, "cluster", "sync-readiness", "WARN"), "cluster: sync-readiness: "),
     ("sync", lambda result: turned(result, "cluster", "component", "WARN"), "no component"),

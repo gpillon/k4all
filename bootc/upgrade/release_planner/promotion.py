@@ -488,7 +488,10 @@ def _decide(facts, name, kind, now, decision):
         return False
     red += missing
     if lab.person and not asked:
-        return False        # as a minor. What is missing or red stays red
+        # Not red, and an issue of its own: a robot may have cut this release, so
+        # nobody knows that it waits. What is missing or red comes first.
+        decision["person"] += [] if red else [lab.person]
+        return False
     if lab.person:
         lines.append("It goes on because it was asked for by name")
     if kind == SCHEDULE and now.weekday() != THURSDAY and not red:
@@ -523,7 +526,7 @@ def decide(facts, name, kind, now):
     the time, with its time zone. A fact that is missing is a red reason, never
     "nothing to promote"."""
     decision = {"action": "stay", "version": None, "latest": None, "latestGraph": None,
-                "assets": {}, "results": [], "lab": None, "red": [], "lines": []}
+                "assets": {}, "results": [], "lab": None, "red": [], "person": [], "lines": []}
     red, ready = decision["red"], False
     try:
         ready = _decide(facts, name, kind, now, decision)
@@ -577,5 +580,6 @@ def section(decision):
     version = decision["version"]
     title = {"promote": "promote %s" % version,
              "stay": "%s stays a prerelease" % version if version else "nothing is promoted",
-             "nothing": "nothing to promote"}[decision["action"]]
+             "nothing": "%s waits for a person" % version if decision["person"]
+                        else "nothing to promote"}[decision["action"]]
     return "%s: %s" % (TITLE, title), decision["red"], decision["lines"]

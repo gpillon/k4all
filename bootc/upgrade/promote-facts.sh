@@ -7,8 +7,10 @@
 # name, its assets, its upgrade graph, its manifest, the check results that the
 # build of its tag left, and the lab runs since its publication with their
 # results; for the Latest release its assets, its manifest and the records of
-# its promotions. A file is there only when its fetch succeeded: the planner
-# turns a gap into a red reason. Exit 1 when something is missing.
+# its promotions; and GitHub's comparison of the k4all-operator of the two, when
+# they have not the same one. A file is there only when its fetch succeeded: the
+# planner turns a gap into a red reason, or into a question for a person. Exit 1 when
+# something is missing.
 #
 # It only reads. Needs gh (GH_TOKEN with contents: read and actions: read),
 # git in a checkout of the repository, and jq.
@@ -113,6 +115,22 @@ manifest() {
   fi
 }
 
+# operator_of TAG: the version of k4all-operator in its release manifest, or
+# nothing: what is no version gets into no address of GitHub.
+operator_of() {
+  python3 -c 'import sys, yaml
+print(yaml.safe_load(sys.stdin)["spec"]["components"]["k4all-operator"]["version"] or "")' \
+    < "$OUT/$1/k4all-release.yaml" 2> /dev/null | grep -Ex '[0-9A-Za-z][0-9A-Za-z.-]*'
+}
+
+# compared FROM TO: what changed between two versions of k4all-operator
+compared() {
+  [ -n "$1" ] && [ -n "$2" ] || return 1
+  gh api "repos/gpillon/k4all-operator/compare/$1...$2" |
+    jq --arg from "$1" --arg to "$2" '{from: $from, to: $to, status,
+      files: [.files[] | {filename, previous_filename, patch}]}'
+}
+
 assets() {
   gh api "repos/$REPOSITORY/releases/tags/$1" \
     --jq '{assets: [.assets[] | {name, state, digest, created_at}]}'
@@ -127,7 +145,9 @@ final() {
 keep tags.json tags
 if keep releases.json gh release list --repo "$REPOSITORY" --limit 1000 \
     --json tagName,isDraft,isPrerelease,isLatest,publishedAt; then
+  latest=""
   for tag in $(final .isLatest); do
+    latest="$tag"
     keep "$tag/release.json" assets "$tag" || continue
     keep "$tag/k4all-release.yaml" manifest "$tag"
     if jq -e 'any(.assets[]; .name | test("^promotion.*\\.json$"))' "$OUT/$tag/release.json" \
@@ -139,6 +159,9 @@ if keep releases.json gh release list --repo "$REPOSITORY" --limit 1000 \
   # Only what can be a candidate at all; the planner decides.
   for tag in $(final '.isPrerelease and (.isDraft | not)'); do
     keep "$tag/release.json" assets "$tag" && keep "$tag/k4all-release.yaml" manifest "$tag"
+    from="$(operator_of "$latest")"
+    to="$(operator_of "$tag")"
+    [ "$from" = "$to" ] || keep "$tag/operator.json" compared "$from" "$to"
     keep "$tag/upgrade-graph.json" gh release download "$tag" --repo "$REPOSITORY" \
       --pattern upgrade-graph.json --output -
     all_or_nothing "$tag/results" "results of $tag" results "$tag"

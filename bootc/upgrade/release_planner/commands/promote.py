@@ -21,12 +21,17 @@ writes one JSON object:
              not-needed  a release that changes only this needs no lab
            since is the day of its publication, run the page of the lab run that
            says so, or null. needsPerson: nothing goes on by itself. untested: the
-           components that the candidate moves, that no automatic test runs, and
-           for which a person is needed in the end, also with a green test. Today
-           Cilium. So green with needsPerson says: test these, then promote it by
-           hand. why is the reason for state, or for needsPerson, as it is in red
-           or in lines, or null: every other one in red is not about the lab
+           components that the candidate moves, that no automatic test runs as it
+           changes them, and for which a person is needed in the end, also with a
+           green test. Today Cilium, and k4all-operator when the new one changes
+           something about Cilium. So green with needsPerson says: test these, then
+           promote it by hand. why is the reason for state, or for needsPerson, as it
+           is in red, in person or in lines, or null: every other one in red is not
+           about the lab
   red      why it stays a prerelease
+  person   why it waits for a person although nothing is red: `untested`, above. It
+           opens the issue of the promotion, as a red reason does. Empty for a
+           minor and within the 24 hours
   lines    what else there is to say
 
 It is promoted when all of this holds: it is the only candidate, no tag of a
@@ -43,7 +48,8 @@ What else holds depends on --kind, what started the run:
   schedule  no minor: it waits for the maintainer. Nothing before 24 hours after
             its publication. Neither is red, also when a result is missing.
             Nothing that moves a component that no automatic test runs
-            (`untested`, above): not red either, when all else is green. No
+            (`untested`, above): not red either, when all else is green, but an
+            issue (`person`). No
             release that was promoted before and taken back, and nothing on
             another day than Thursday (UTC). With --candidate too
   dispatch  the maintainer asks for --candidate: none of these five rules
@@ -52,9 +58,9 @@ What else holds depends on --kind, what started the run:
             --candidate, what the schedule would do on Thursday
 
 Exit 0 to promote. Exit 1 when a release stays, or when a fact or a result is
-missing: a human is needed. Exit 3 when there is nothing to promote and nobody
-has to act now, as when a minor or a new candidate waits; 2 is a wrong command
-line.
+missing: a human is needed. Exit 3 when there is nothing to promote and nothing is
+wrong, as when a minor, a new candidate or one of `person` waits; 2 is a wrong
+command line.
 A caller must use the exit code: the verdict of `--verdict FILE` is green for 0
 and for 3.
 """
@@ -94,7 +100,7 @@ def run(args):
             json.dump(decision, fh, indent=2)
             fh.write("\n")
     if args.verdict:
-        verdict.write(args.verdict, "promotion", sections)
+        verdict.write(args.verdict, "promotion", sections, decision["person"])
     for reason in decision["red"]:
         error(reason)
     return EXIT[decision["action"]]

@@ -206,8 +206,8 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    ```
 
 7. When the lab run and the whole run of the tag are green, the promotion makes it
-   Latest on Thursday. It leaves a minor to you, and a release that moves Cilium:
-   step 7 of the next section, with this version. The summary of the run has the commands ready to copy.
+   Latest on Thursday. It leaves a minor to you, and a release that moves Cilium, for
+   which it opens an issue: step 7 of the next section, with this version. The summary of the run has the commands ready to copy.
 
 **When a test of the published files or the lab is red**, and it is no flake, never
 make v2.8.2 Latest. Set `blocked: true` on it, and ship the fix as v2.8.3.
@@ -290,7 +290,8 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
 
 7. When the lab run and the whole run of the tag are green, `promotion.yaml` makes
    the release Latest on Thursday, at 07:37 UTC. It leaves a minor to you, and a
-   release that moves Cilium: test that one on a cluster with Cilium first. The
+   release that moves Cilium, also with a new k4all-operator only. For that one it
+   opens an issue: test it on a cluster with Cilium first. The
    next command says what it would do, and changes nothing. With `-f dry_run=false`
    it promotes the release now, with the same checks: for one of these, or for one
    that cannot wait.
@@ -460,8 +461,10 @@ rehearsal (`vX.Y.Z-rc.N`), which is never promoted.
 | The candidate becomes Latest on Thursday | `promotion.yaml` |
 
 **Nobody has to do anything for a release that is green.** Two kinds wait for the
-maintainer: a minor, and a release that moves Cilium. When the promotion is red it opens its `ready-for-human` issue, and the
-first green run after that closes it.
+maintainer: a minor, and a release that moves Cilium. When the promotion is red it opens
+its `ready-for-human` issue. It opens the same issue, with another title, when a green
+release waits because of Cilium: a robot may have cut it, and nobody knows. The first run
+with nothing to say closes it.
 
 The steps by hand are only for when the workflow cannot do it. They are in step 7 of
 ["Cutting a cluster patch"](#cutting-a-cluster-patch), for every candidate, and the
@@ -486,9 +489,10 @@ not:
   is not red, also when a check did not end yet;
 - it is not a minor. A minor waits for the maintainer, and the run is not red
   for that;
-- it does not move Cilium, which no automatic test runs. Such a release waits for a
-  person too, and the run is not red when all else is green
-  ([why, and what to do](lab-runner.md#the-lab-test-of-a-candidate));
+- it does not move Cilium, which no automatic test runs: not its version or its values
+  in the release manifest, and not with a k4all-operator that has changes about Cilium.
+  Such a release waits for a person too, and the run is not red when all else is green
+  ([why, and what to do](lab-runner.md#a-release-that-moves-cilium-waits-for-a-person));
 - it was not promoted before: it has no asset `promotion.json` or
   `promotion-TIME.json`;
 - it is Thursday in UTC. "Re-run" on another day promotes nothing.
@@ -517,13 +521,14 @@ The rules are in `release-planner.py promote`; the format of a result is in
 `lab_gate.py` next to it. The weekly watch is red when the
 promotion stops running.
 
-A dispatch promotes one release on any day: an urgent one, a minor, or one that
-was promoted before. The last four rules do not hold for it, and all the others
+A dispatch by a person promotes one release on any day: an urgent one, a minor, one
+that moves Cilium, or one that was promoted before. The last five rules do not hold for it, and all the others
 do, so it cannot promote a release without results either. It is also the way to
 finish a promotion that stopped after its record. Without `dry_run=false` it
 only says what it would do, and there the 24 hours count:
 
 ```bash
+# by a robot (a workflow, an app) it is always a dry run
 gh workflow run promotion.yaml -f version=vX.Y.Z                      # dry run
 gh workflow run promotion.yaml -f version=vX.Y.Z -f dry_run=false
 ```
