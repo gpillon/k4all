@@ -1523,6 +1523,16 @@ def test_a_release_job_ends_with_a_release_that_is_not_latest(name):
         (BY_HAND, "release view")]
 
 
+def test_a_release_with_an_image_uploads_every_file_of_its_build():
+    # the ISOs, and what the job itself makes: the bridge script and the graph
+    job = workflow()["jobs"]["release"]
+    assert step(job, "Create the release as a draft")["with"]["files"].split() == [
+        "isos/k4all-*", "isos/upgrade-graph.json"]
+    build = step(job, "Build upgrade graph and bridge script")["run"]
+    assert set(re.findall(r"\bisos/[\w.-]+", build)) == {
+        "isos/upgrade-graph.json", "isos/k4all-bridge.sh"}
+
+
 def test_the_two_release_jobs_publish_with_the_same_steps():
     # one that differs would be a difference between the classes by accident
     release, patch = (workflow()["jobs"][name] for name in ("release", "release-cluster-patch"))
@@ -1536,7 +1546,10 @@ RELEASE_GH = """#!/bin/bash
 echo "$*" >> "$GH_LOG"
 case "$1 $2" in
     "release list") echo "[{\\"tagName\\": \\"$VERSION\\", \\"isDraft\\": $GH_DRAFT}]" ;;
-    "release view") case "$*" in *isPrerelease*) echo "$GH_PRERELEASE" ;; *) echo "$GH_ASSETS" ;; esac ;;
+    "release view") case "$*" in *isPrerelease*) echo "$GH_PRERELEASE" ;;
+        *) if [ "$(grep -c "^release view" "$GH_LOG")" -le "${GH_LATE:-0}" ]; then
+               echo "$GH_ASSETS" | sed '1s/^[^ ]*/null/'
+           else echo "$GH_ASSETS"; fi ;; esac ;;
     "release edit") ;;
     "api repos/o/r/releases/latest") echo "$GH_LATEST" ;;
     *) exit 2 ;;
@@ -1578,6 +1591,7 @@ def release_run(tmp_path, *names, draft="false", prerelease="true", assets=None,
     gh.parent.mkdir()
     gh.write_text(RELEASE_GH)
     gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+    (gh.parent / "sleep").symlink_to(shutil.which("true"))
     files = {name: tmp_path / name for name in ("GH_LOG", "GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT")}
     for path in files.values():
         path.write_text("")
@@ -1629,6 +1643,14 @@ def test_a_draft_with_other_files_than_the_built_ones_is_not_published(tmp_path,
                                    assets=digest_lines(OF_JOB[name][2], **other))
     assert "::error::the draft of %s does not have the" % OF_JOB[name][0] in out
     assert next(iter(other)) in out and "release edit" not in calls
+
+
+@pytest.mark.parametrize("late, code", [(0, 0), (3, 0), (99, 1)])
+def test_a_sha256_that_github_does_not_have_yet_is_asked_again(tmp_path, late, code):
+    out, calls, _, _ = release_run(tmp_path, SAME_FILES["release"], job="release",
+                                   GH_LATE=str(late), code=code)
+    assert calls.count("release view") == min(late + 1, 10)
+    assert ("Nothing was published" in out) is bool(code)
 
 
 @both_jobs

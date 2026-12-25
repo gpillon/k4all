@@ -659,8 +659,14 @@ jobs:
           set -euo pipefail
           export LC_ALL=C
           (cd isos && sha256sum -- *) | sed 's/^/sha256:/' > "$RUNNER_TEMP/built"
-          gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json assets \
-            --jq '.assets | sort_by(.name)[] | "\(.digest)  \(.name)"' > "$RUNNER_TEMP/draft"
+          # GitHub makes the sha256 of a file after its upload: ask again while
+          # one is missing.
+          for _ in $(seq 10); do
+            gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json assets \
+              --jq '.assets | sort_by(.name)[] | "\(.digest)  \(.name)"' > "$RUNNER_TEMP/draft"
+            if ! grep -Eq '^(null)? ' "$RUNNER_TEMP/draft"; then break; fi
+            sleep 15
+          done
           if ! diff "$RUNNER_TEMP/built" "$RUNNER_TEMP/draft"; then
             echo "::error::the draft of ${VERSION} does not have the files of this build, and nothing else (<: built, >: in the draft). Nothing was published. Delete every draft of ${VERSION}, then re-run the failed jobs."
             exit 1

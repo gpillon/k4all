@@ -4,10 +4,12 @@ release-text. The jobs that use them are tested in test_published_checks.py."""
 
 import hashlib
 import json
+import subprocess
+import sys
 
 import pytest
 
-from planner import run
+from planner import SCRIPT, run
 from release_planner import promotion, results
 
 VERSION = "v2.8.1"
@@ -273,11 +275,15 @@ def test_a_text_without_the_marks_stays_as_it_is(tmp_path, decision):
 
 @pytest.mark.parametrize("decision", [None, DECISION])
 def test_a_text_that_was_edited_in_the_browser_is_understood(tmp_path, decision):
-    # GitHub's form sends CRLF
+    # GitHub's form sends CRLF. In bytes: text mode would hide the line ends
     candidate = release_text(tmp_path, "candidate", BODY).stdout
-    text = release_text(tmp_path, "promoted", candidate.replace("\n", "\r\n"), decision).stdout
-    assert IN_TEST not in text and "A cluster patch" in text
-    assert ("What was tested" in text) is (decision is not None)
+    (tmp_path / "decision.json").write_text(json.dumps(decision))
+    text = subprocess.run(
+        [sys.executable, SCRIPT, "release-text", "promoted",
+         *(["--decision", tmp_path / "decision.json"] if decision else [])],
+        input=candidate.replace("\n", "\r\n").encode(), stdout=subprocess.PIPE, check=True).stdout
+    assert text.startswith(b"## K4All v2.8.1\r\n\r\nA cluster patch")
+    assert (b"What was tested" in text) is (decision is not None)
 
 
 def test_one_mark_that_is_lost_takes_no_text_away(tmp_path):

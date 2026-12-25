@@ -67,6 +67,7 @@ def build(outcome=(), again=None, jobs=None, **version):
     build there. ``again``: the results of the attempt before, for "Re-run failed
     jobs"."""
     jobs = jobs or workflow()["jobs"]
+    assert {other for job in jobs.values() for other in needs(job)} <= set(jobs)
     outputs = {"version": dict({"version": "v2.8.1", "is_tag": "true", "prerelease": "false",
                                 "path": "image", "released": ""}, **version)}
     outcome, found, order, stopped = dict(outcome), {}, [], set()
