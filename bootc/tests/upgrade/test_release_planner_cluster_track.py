@@ -647,6 +647,8 @@ if args[:2] == ["pr", "merge"]:
     green = {each["name"] for each in runs(head) if each["conclusion"] == "success"}
     save()
     if state.get("refuses"):
+        p.update(state.get("meanwhile", {}))
+        save()
         sys.exit(state["refuses"])
     if p["state"] != "open" or args[5] != head:
         sys.exit("Head branch was modified. Review and try the merge again.")

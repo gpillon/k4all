@@ -1193,9 +1193,11 @@ def test_the_first_answer_after_the_push_can_be_an_old_one(merging, old):
     track.job("pull-request")
     opened = merging.pulls()
     main = merging.git(merging.origin, "rev-parse", "main").strip()
-    merging.save(checks={}, pulls=[] if old == "no pull request" else [dict(opened[0], sha=main)],
-                 later=[{"pulls": opened, "checks": dict.fromkeys(CHECKS, "")},
-                        {"checks": dict.fromkeys(CHECKS, "success")}])
+    before = [] if old == "no pull request" else [dict(opened[0], sha=main)]
+    # two such answers count only one after the other
+    merging.save(checks={}, pulls=before, later=[
+        {"pulls": opened, "checks": dict.fromkeys(CHECKS, "")}, {"pulls": before},
+        {"pulls": opened, "checks": dict.fromkeys(CHECKS, "success")}])
     for name in ("bot-owned", "merge", "report"):
         track.job(name)
     assert merging.pull().get("merged") is True and merging.issue() is None
@@ -1233,6 +1235,15 @@ def test_an_answer_that_got_lost_is_no_refusal(merging):
     assert results(track) == ["success"] * 4 and "Merged #300" in track.jobs["merge"]["log"]
     assert merging.pull()["merged"] is True
     assert merging.issue() is None and merging.saved("comments") == []
+
+
+def test_a_merge_of_another_commit_is_not_the_bots(merging):
+    # somebody pushed and merged that in the second before
+    merging.save(refuses="Head branch was modified. Review and try the merge again.",
+                 meanwhile={"state": "closed", "merged": True, "sha": OTHER})
+    track = merging.track()
+    assert track.jobs["merge"]["result"] == "failure" and "Merged #" not in track.jobs["merge"]["log"]
+    assert "GitHub did not merge it: `Head branch was modified" in merging.issue()
 
 
 def test_a_person_who_merges_it_first(merging):
@@ -1455,12 +1466,12 @@ def test_main_moves_while_the_checks_run(merging, path, merges):
 
 
 def test_a_release_on_its_way_holds_the_merge(merging):
-    merging.tag("v99.0.0", time.time() - 7 * 86400)
+    merging.tag("v99.0.0", time.time() - 8 * 86400 + 3600)
     assert results(merging.track()) == ["success"] * 4
     assert merging.merges() == [] and merging.issue() is None
     assert "the release v99.0.0 is on its way" in merging.saved("comments")[0]
     # tagged again, and it hangs: what counts is the date of the tag, not of its commit
-    merging.tag("v99.0.0", time.time() - 9 * 86400)
+    merging.tag("v99.0.0", time.time() - 8 * 86400 - 3600)
     merging.track()
     assert "the release v99.0.0 was tagged more than 8 days ago" in merging.issue()
     assert merging.merges() == []
