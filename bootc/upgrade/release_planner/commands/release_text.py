@@ -28,9 +28,7 @@ def add_arguments(parser):
 
 
 def run(args):
-    # As they are: the text may have CRLF.
-    sys.stdin.reconfigure(newline="")
-    sys.stdout.reconfigure(newline="")
+    # GitHub's form sends CRLF, and it stays: Python changes no line end here.
     body = sys.stdin.read()
     try:
         if args.stage == "candidate":
