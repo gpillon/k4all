@@ -34,6 +34,11 @@ Facts (status-facts.sh fetches them; no fact stops the others):
     builds/TAG.json  the build of a release: {id, started, status, conclusion,
                      bot, jobs: [{name, status, conclusion}]}
     tags/TAG/...     the files with the pins of a release, at their own paths
+    merged.json      the times at which these files changed on main, the newest
+                     first, from a release that is older than all that users can
+                     have; and merged/N/...: the files after the change number N.
+                     An update that no release has waits since the oldest one of
+                     them that has it
     previous.json    {"unread": ...} of the last status.json: what that page could
                      not read, and since when. A gap of a day is red
     advisories.json  of the last weekly check: {run, day, lines: what it says of

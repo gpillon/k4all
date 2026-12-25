@@ -271,11 +271,19 @@ EN = {
             "go": "Open the ticket on GitHub"},
         "system-due": {
             "title": "It is time for the next system release",
-            "say": ("New for the system of the computers: {system}.",
-                    "The oldest version that was skipped is from {since}: 90 days ago, or more.",
-                    "{highs}", "{maybes}"),
+            "say": ("{readyOnes}", "New for the system of the computers: {system}.",
+                    "The oldest version that was skipped is from {skipped}: 90 days ago, or more.",
+                    "{highs}"),
             "do": "Make the next system release: the steps are in the docs. One release takes all "
                   "of these.",
+            "go": "Open the steps"},
+        "merged-long": {
+            "title": ("1 update is ready and waits for a release",
+                      "{count} updates are ready and wait for a release"),
+            "say": ("{changes}.", "The tests took this in, but users do not get it before a person "
+                                  "makes the release. It waits since {since}: 14 days or more."),
+            "do": "Make the next release: the steps are in the docs. One release takes all that "
+                  "is ready.",
             "go": "Open the steps"},
         "end-of-life": {
             "title": "{product} {version} gets no more fixes after {end}",
@@ -332,9 +340,29 @@ EN = {
             "go": "Open the pull request"},
         "system-soon": {
             "title": "{systemTitle}",
-            "say": ("{highs}", "{maybes}", "New for the system of the computers: {system}.",
+            "say": ("{highs}", "{readyOnes}", "New for the system of the computers: {system}.",
                     "{starts}", "This page asks you for it on {asks}."),
             "go": "Open the steps"},
+        "merged": {
+            "title": ("1 update is ready and waits for a release",
+                      "{count} updates are ready and wait for a release"),
+            "say": ("{changes}.", "The tests took this in, but users do not get it before a person "
+                                  "makes the release. It waits since {since}.",
+                    "This page asks you for it on {asks}."),
+            "go": "Open the steps"},
+        "security-unsure": {
+            "title": ("1 security problem: does our version have it?",
+                      "{count} security problems: does our version have them?"),
+            "say": (("The weekly check of {checked} found it in the security list of {lists}. It is "
+                     "rated \"high\".",
+                     "The weekly check of {checked} found them in the security list of {lists}. "
+                     "They are rated \"high\"."),
+                    ("The list does not say for which versions, so our program cannot tell whether "
+                     "our version has it: a person has to look.",
+                     "The list does not say for which versions, so our program cannot tell whether "
+                     "our version has them: a person has to look."),
+                    "A new release does not end this. It ends when somebody writes down why it "
+                    "does not matter for k4all, or when the list changes.")},
         "needs-lab": {
             "title": "{update}",
             "say": ("{what}", "You have {from} now. The update run of {next} prepares the new one.",
@@ -385,8 +413,12 @@ EN = {
         "next-update": {
             "group": "The update run of {next} prepares these", "title": "{update}",
             "note": "you have {from} now"},
+        "security-later": {
+            "group": "The weekly check looks at this next",
+            "title": "The security problems of {version} are not looked up yet",
+            "note": "The weekly check does it on {next}"},
         "system": {
-            "group": "The next system release brings these", "title": "{system}",
+            "group": "The next system release brings these", "title": "{brings}",
             "note": ("{starts}", "This page asks you on {asks}")},
         "together": {
             "group": "These wait for another part, and move together with it", "title": "{update}",
@@ -455,10 +487,12 @@ EN = {
                 "not-needed": "It needs no test in the lab."},
     # the updates of the system, and its security problems that do not make a check red
     "systemTitle": {"soon": "The next system release is due soon",
+                    "ready": ("1 update of the system is ready and waits for a release",
+                              "{count} updates of the system are ready and wait for a release"),
                     "high": ("The system of the computers has a known security problem",
-                             "The system of the computers has known security problems"),
-                    "maybe": ("The system of the computers may have a security problem",
-                              "The system of the computers may have security problems")},
+                             "The system of the computers has known security problems")},
+    "ready": ("{ready} is ready: only the release is missing. It waits since {sinceReady}.",
+              "{ready} are ready: only the release is missing. They wait since {sinceReady}."),
     "starts": {"person": "A person starts the next system release, for now.",
                "itself": "The next system release starts by itself."},
     "highs": ("The weekly check of {checked} found 1 security problem {found} that is rated "
@@ -466,9 +500,7 @@ EN = {
               "The weekly check of {checked} found {count} security problems that are rated "
               "\"high\": {found}. That is not the worst rating, so they wait for the next system "
               "release."),
-    # when it is not known whether this version has them: (of the only one, of some)
-    "maybes": ("It is not known whether our version has it.",
-               "Whether our version has them is not known for {maybe} of them."),
+    "listOf": {"Kubernetes": "Kubernetes", "the kernel": "the kernel"},
     "highGo": "Open the run of the weekly check",
     "highSteps": "When one does not matter for k4all: how to write that down",
     "labRun": "Open the run in the lab",
@@ -546,6 +578,7 @@ EN = {
     "next": "Next: {next}.",
     "nextNotKnown": "Next: not known.",
     "byHand": "It runs when a person starts it.",
+    "onRelease": "It starts by itself when a release waits for it. A person can start it too.",
 
     # --- the last releases ---
     "historyTitle": "The last releases",
@@ -599,6 +632,7 @@ EN = {
         "runs-promotion": "the runs of the Thursday release",
         "promotion": "what the Thursday release does next",
         "runs-vm-weekly": "the runs of the weekly test", "runs-lab": "the tests in the lab",
+        "merged": "which updates wait for a release",
         "previous": "since when that is so", "advisories": "the security problems of the system",
     },
 

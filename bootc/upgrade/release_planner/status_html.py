@@ -11,12 +11,15 @@ from release_planner.site import tag
 
 # The facts of an item that are days. Everything else is shown as it is.
 DAYS = ("asks", "checked", "counts", "end", "ended", "first", "last", "later", "next", "redFrom",
-        "released", "since", "until")
+        "released", "since", "sinceReady", "skipped", "until")
 # These have tests: when nothing is known of them, the page says that.
 TESTED = ("stopped", "candidate-lab", "candidate-no-lab", "candidate-ready", "candidate-big",
           "candidate-person", "pull", "pull-failed", "pull-held", "pull-stuck")
+# Their steps are how to write down that a security problem does not matter.
+SECURITY = ("security-unsure", "system-soon", "system-due", "system")
 FEW = 3         # so many green lines are not folded
 NAMED = 5       # so many changes of a release are named
+TITLE = 120     # characters of a title from outside
 
 
 # --- sentences -----------------------------------------------------------------------
@@ -47,6 +50,10 @@ def listed(texts, names):
 
 def _date(text):
     return datetime.date.fromisoformat(text)
+
+
+def _short(text):
+    return text if len(text) <= TITLE else text[:TITLE - 1].rstrip() + "…"
 
 
 class Words:
@@ -114,6 +121,12 @@ class Words:
             self._untested(data, words)
         if "updates" in data:
             words.update(self._system(data))
+        if "changes" in data:
+            names = _changes(data["changes"], self)
+            words.update(changes=listed(texts, names), count=len(names))
+        if "entries" in data:
+            words["lists"] = listed(texts, [texts["listOf"][name] for name in sorted(
+                {entry["name"] for entry in data["entries"]})])
         if item["kind"] == "pull-stuck":
             words["stuck"] = texts["stuck"][data["why"]]
         if item["kind"] == "pull-held":
@@ -137,21 +150,26 @@ class Words:
 
     def _system(self, data):
         texts, high = self.texts, data["high"]
-        maybe, total = data["maybe"], sum(high.values())
+        total = sum(high.values())
         one = 0 if total == 1 else 1
         found = listed(texts, [texts["highIn"][name][one].format(count=high[name])
                                for name in sorted(high)])
-        title = texts["systemTitle"]
+        named, ready = ([
+            "%s %s" % (self.component(each["name"])[0], self.version(each["to"]))
+            for each in data[key]] for key in ("updates", "ready"))
+        facts = {"count": len(ready), "ready": listed(texts, ready),
+                 "sinceReady": self.day(data["sinceReady"])}
         return {
-            "system": listed(texts, ["%s %s" % (self.component(each["name"])[0],
-                                                self.version(each["to"]))
-                                     for each in data["updates"]]),
-            "systemTitle": title["maybe" if maybe == total else "high"][one] if high
-            else title["soon"],
+            # each version once
+            "system": listed(texts, [each for each in named if each not in ready]),
+            "brings": listed(texts, ready + [each for each in named if each not in ready]),
+            "systemTitle": fill(texts["systemTitle"]["high" if high else "ready" if ready
+                                                     else "soon"],
+                                {"count": total if high else len(ready)}),
+            "readyOnes": fill(texts["ready"], facts),
             "starts": texts["starts"]["itself" if data["byItself"] else "person"],
             "highs": fill(texts["highs"], {"found": found, "count": total,
                                            "checked": self.day(data["checked"])}),
-            "maybes": texts["maybes"][one].format(maybe=maybe) if maybe else None,
         }
 
     def _update(self, data):
@@ -253,7 +271,8 @@ def _card(item, words, texts):
         go = texts["todayIssue" if "/issues/" in link else "heldRuns"]
     elif item["kind"] == "pull":
         link = None         # its button goes there
-    elif item["kind"] == "system-soon" and item["data"]["high"]:
+    elif item["kind"] == "security-unsure" or (
+            item["kind"] == "system-soon" and item["data"]["high"]):
         go = texts["highGo"]
     elif item["kind"] in ("candidate-lab-waits", "candidate-no-lab") and "/runs/" in link:
         go = texts["labRun"]
@@ -267,6 +286,10 @@ def _card(item, words, texts):
         "article",
         tag("h3", _mark(texts["colours"][item["colour"]][0], item["colour"]), title),
         [tag("p", text) for text in fill_all(kind["say"], facts)],
+        # a title from outside, as the words of its link
+        tag("ul", [tag("li", tag("a", _short(entry["title"]), href=entry["link"]))
+                   for entry in item["data"].get("entries", ())])
+        if item["data"].get("entries") else None,
         tag("p", tag("a", texts["news"], href=news)) if news else None,
         _ai(item, texts), tests,
         tag("p", tag("strong", texts["do"]), " ", " ".join(do)) if do else None,
@@ -274,7 +297,7 @@ def _card(item, words, texts):
         _buttons(item, title, texts),
         tag("p", tag("a", go, href=link)) if link else None,
         tag("p", tag("a", texts["highGo"], href=check)) if check else None,
-        tag("p", tag("a", texts["highSteps" if "high" in item["data"] else "stepsLink"],
+        tag("p", tag("a", texts["highSteps" if item["kind"] in SECURITY else "stepsLink"],
                      href=item["data"]["steps"]))
         if item["data"].get("steps") else None,
         class_="card " + item["colour"])
@@ -361,7 +384,8 @@ def _machine(machine, words, texts):
     if machine["next"]:
         said.append(texts["next"].format(next=words.day(machine["next"], weekday=True)))
     elif machine["result"] not in ("not-built", "off"):
-        said.append(texts["byHand"] if machine["byHand"] else texts["nextNotKnown"])
+        said.append(texts["onRelease" if machine["onRelease"] else "byHand" if machine["byHand"]
+                          else "nextNotKnown"])
     symbol = texts["colours"][machine["colour"]][0] if machine["colour"] else texts["noColour"]
     return tag("li", _mark(symbol, machine["colour"]), tag("strong", name), " ",
                tag("span", what, class_="quiet"), tag("br"), " ".join(said))

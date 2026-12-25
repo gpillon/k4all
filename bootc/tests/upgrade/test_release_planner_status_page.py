@@ -20,8 +20,8 @@ import yaml
 
 from conftest import REPO
 from planner import UPGRADE, run
-from status_facts import (APPS, CHECKS, NOW, PINS, SCENARIOS, WEB, Status, a_lab_run, a_run,
-                          an_issue, four_colours, stopped_in_the_lab)
+from status_facts import (APPS, CHECKS, MANIFEST, NOW, PINS, SCENARIOS, WEB, Status, a_lab_run,
+                          a_run, an_issue, four_colours, stopped_in_the_lab, write_pins)
 import test_release_planner_advisories as advisories_tests
 from test_lab_workflow import WORKFLOWS, triggers
 
@@ -83,6 +83,9 @@ MOVES_CILIUM = {
         "needsPerson": True, "untested": ["cilium"],
         "why": "v2.8.1 moves Cilium, and no automatic test runs Cilium: test it on a cluster with "
                "Cilium, then promote it by hand: " + BY_COMMAND}}
+UNSURE = ("Kubernetes 1.36.8 (v2.8.0) may be affected by CVE-2025-14269 (high), no CVE record says "
+          "which versions, its title is `Credential caching in Headlamp with Helm enabled`: "
+          "https://github.com/kubernetes/kubernetes/issues/135798")
 HIGH = ("Kubernetes 1.36.8 (v2.8.0) is affected by CVE-2026-7 (high), fixed in 1.36.9: "
         "https://www.cve.org/CVERecord?id=CVE-2026-7")
 
@@ -103,6 +106,11 @@ def green_on_hold(page):
 
 def green_system(page):
     page.upstream("kubernetes", "1.36.9", "2026-12-10")
+
+
+def green_security_is_looked_up_on_sunday(page):
+    page.advisories["lines"] = [line.replace("v2.8.0", "v2.7.8") for line in
+                                page.advisories["lines"] + [HIGH]]
 
 
 def green_the_system_release_runs_by_itself(page):
@@ -168,6 +176,19 @@ def yellow_high_security_problem_in_the_system(page):
     page.advisories["lines"].append(HIGH)
 
 
+def yellow_nobody_can_tell_whether_a_problem_is_ours(page):
+    page.advisories["lines"].append(UNSURE)
+
+
+def yellow_merged_and_in_no_release(page):
+    page.merge("2026-12-15", traefik="42.4.4")
+
+
+def yellow_a_system_update_is_merged(page):
+    page.upstream("kubernetes", "1.36.9", "2026-12-10")
+    page.merge("2026-12-20", kubernetes="1.36.9")
+
+
 def yellow_waits_more_than_a_day_for_the_lab(page):
     green_waits_less_than_a_day_for_the_lab(page)
     page.releases[-1]["publishedAt"] = "2026-12-24T16:00:00Z"
@@ -206,6 +227,15 @@ def yellow_a_test_that_does_not_count_failed(page):
 
 def orange_system_is_due(page):
     page.upstream("kubernetes", "1.36.9", "2026-09-26")      # 90 days: today
+
+
+def orange_merged_for_two_weeks(page):
+    page.merge("2026-12-11", traefik="42.4.4")
+
+
+def orange_a_system_update_is_merged_for_two_weeks(page):
+    page.upstream("kubernetes", "1.36.9", "2026-12-01")
+    page.merge("2026-12-11", kubernetes="1.36.9")
 
 
 def orange_waits_three_days_for_the_lab(page):
@@ -405,6 +435,7 @@ COLOUR_RULES = [
     ("green", "next-update", green_in_line), ("green", "too-new", green_too_new),
     ("green", "on-hold", green_on_hold), ("green", "system", green_system),
     ("green", "system", green_the_system_release_runs_by_itself),
+    ("green", "security-later", green_security_is_looked_up_on_sunday),
     ("green", "candidate-runs", green_waits_less_than_a_day_for_the_lab),
     ("green", "candidate-runs", green_candidate_runs),
     ("green", "candidate-runs", green_candidate_waits_for_thursday),
@@ -418,6 +449,9 @@ COLOUR_RULES = [
     ("yellow", "no-result", yellow_a_run_without_a_result),
     ("yellow", "system-soon", yellow_system_soon),
     ("yellow", "system-soon", yellow_high_security_problem_in_the_system),
+    ("yellow", "system-soon", yellow_a_system_update_is_merged),
+    ("yellow", "security-unsure", yellow_nobody_can_tell_whether_a_problem_is_ours),
+    ("yellow", "merged", yellow_merged_and_in_no_release),
     ("yellow", "candidate-lab-waits", yellow_waits_more_than_a_day_for_the_lab),
     ("yellow", "candidate-early", yellow_misses_the_next_thursday),
     ("yellow", "candidate-overtaken", yellow_an_older_release_waits_too),
@@ -437,6 +471,8 @@ COLOUR_RULES = [
     ("orange", "candidate-ready", orange_candidate_ready),
     ("orange", "candidate-big", orange_a_minor_waits_for_a_person),
     ("orange", "by-hand", orange_by_hand), ("orange", "system-due", orange_system_is_due),
+    ("orange", "system-due", orange_a_system_update_is_merged_for_two_weeks),
+    ("orange", "merged-long", orange_merged_for_two_weeks),
     ("orange", "candidate-person", orange_no_automatic_test_runs_a_part_of_it),
     ("orange", "candidate-no-lab", orange_waits_three_days_for_the_lab),
     ("orange", "candidate-no-lab", orange_no_other_test_starts_by_itself),
@@ -525,7 +561,8 @@ def test_a_missing_fact_is_never_good(page, fact):
     page.missing.append(fact)
     page.make()
     assert page.state["answer"] == "not-known" and page.state["colour"] == "yellow"
-    assert page.item("not-known")["data"]["facts"] == [fact]
+    # without the tags nobody knows which release has an update of main either
+    assert page.item("not-known")["data"]["facts"] == ["merged"] * (fact == "tags") + [fact]
     assert EN["facts"][fact] in text_of(page)
     assert "Everything goes on by itself" not in page.html
 
@@ -960,6 +997,16 @@ def test_a_text_of_an_ai_never_changes_a_colour(page):
 
 
 # --- the machines ------------------------------------------------------------------------
+def test_who_starts_the_lab(page):
+    page.make()
+    assert "It runs when a person starts it." in text_of(page)
+    page.the_lab_starts_by_itself()
+    page.make()
+    text = text_of(page)
+    assert "It runs when a person starts it." not in text
+    assert "It starts by itself when a release waits for it" in text
+
+
 def test_each_machine_says_its_last_and_its_next_run(page):
     page.make()
     watch = page.machine("watch")
@@ -1405,10 +1452,9 @@ def test_an_update_that_did_not_fit_is_gone_when_its_version_moved(page):
     page.make()
     # and it is not said to come by itself at the same time
     assert page.kinds() == ["refused"] and "cert-manager" in text_of(page)
-    page.pins["cert-manager"] = "v1.21.4"
-    page.tag_pins = {}
+    page.merge("2026-12-24", cert_manager="v1.21.4")
     page.make()
-    assert page.kinds() == ["answered"]
+    assert page.kinds() == ["answered", "merged"]
 
 
 def test_only_the_bots_issue_counts_and_every_one_of_them(page):
@@ -1841,8 +1887,6 @@ def test_a_system_release_that_starts_by_itself_asks_nobody(page):
     assert "The next system release starts by itself" in text and "Make the next system release" not in text
 
 
-MAYBE = ("Kubernetes 1.36.8 (v2.8.0) may be affected by CVE-2026-8 (high), no CVE record says which "
-         "versions: https://www.cve.org/CVERecord?id=CVE-2026-8")
 KERNEL = ("the kernel 7.0.4 (v2.8.0) is older than Fedora's security update "
           "FEDORA-2026-0123456789 (high), fixed in 7.0.9-200.fc44: https://bodhi")
 
@@ -1854,7 +1898,6 @@ KERNEL = ("the kernel 7.0.4 (v2.8.0) is older than Fedora's security update "
                                                   "2 in Kubernetes and 1 in the kernel"),
     ([HIGH.replace("(high)", "(medium)")], 0, None),
     ([HIGH + ". Acknowledged by a person: not used"], 0, None),
-    ([HIGH.replace("v2.8.0", "v2.7.8")], 0, None),      # users have another system since
     ([KERNEL.replace("the kernel", "crun")], 0, None)])       # those are red in the ticket
 def test_high_security_problems_of_the_system(page, lines, count, said):
     page.advisories["lines"] += lines
@@ -1874,19 +1917,64 @@ def test_high_security_problems_of_the_system(page, lines, count, said):
     assert item["link"] in Parsed(page.html).links and is_a_heading(page.item("system-due")["link"])
 
 
-@pytest.mark.parametrize("lines, said", [
-    ([MAYBE], "It is not known whether our version has it."),
-    ([MAYBE, HIGH], "Whether our version has them is not known for 1 of them."),
-    ([HIGH], None)])
-def test_a_security_problem_that_nobody_is_sure_of_is_told_as_that(page, lines, said):
-    page.advisories["lines"] += lines
+def test_a_security_problem_that_nobody_is_sure_of_asks_for_a_look(page):
+    page.advisories["lines"] += [UNSURE, UNSURE.replace("Credential", "More <b>credential")]
     page.make()
-    item, text = page.item("system-soon"), text_of(page)
-    assert not said or said in text
-    assert ("our version has" in text) is bool(said)
-    assert ("may have" in text) is (lines == [MAYBE])
-    # else the same one is there every week
-    assert is_a_heading(item["data"]["steps"]) and item["data"]["steps"] in Parsed(page.html).links
+    # the next system release does not end it, so it is not on that card
+    assert page.kinds() == ["security-unsure"]
+    item, text = page.item("security-unsure"), text_of(page)
+    assert "2 security problems: does our version have them?" in text
+    assert "Credential caching in Headlamp with Helm enabled" in text
+    assert "More <b>credential caching" in text and "<b>cred" not in page.html
+    assert "cannot tell whether our version has them: a person has to look" in text
+    assert "system release" not in text.partition("What users have")[0]
+    links = Parsed(page.html).links
+    assert "https://github.com/kubernetes/kubernetes/issues/135798" in links
+    assert is_a_heading(item["data"]["steps"]) and item["data"]["steps"] in links
+    # with one that is ours for sure, that one is on the card of the system release
+    page.advisories["lines"].append(HIGH)
+    page.make()
+    assert page.kinds() == ["security-unsure", "system-soon"]
+    assert page.item("system-soon")["data"]["high"] == {"Kubernetes": 1}
+
+
+@pytest.mark.parametrize("line, title, link", [
+    (UNSURE.replace(", its title is `Credential caching in Headlamp with Helm enabled`", ""),
+     "CVE-2025-14269", "https://github.com/kubernetes/kubernetes/issues/135798"),
+    (UNSURE.replace("Credential", "Credential " * 40), "Credential " * 5, None),
+    (UNSURE.replace("github.com/kubernetes", "example.com/x"), "Credential caching", WEB +
+     "/actions/runs/900"),
+    (UNSURE.replace("caching", "10.1.2.3 on pve1.lan"), "Credential", None),
+    # what somebody else wrote is no word of ours
+    (UNSURE.replace("caching", "x. Acknowledged by y"), "Credential", None)])
+def test_the_title_of_a_security_problem_is_a_text_from_outside(page, line, title, link):
+    page.advisories["lines"].append(line)
+    page.make()
+    text = text_of(page)
+    assert title in text and "pve1" not in page.html and "10.1.2.3" not in page.html
+    assert len(page.state["items"][0]["data"]["entries"][0]["title"]) <= 300
+    if link:
+        assert link in Parsed(page.html).links and "example.com" not in page.html
+
+
+def test_one_that_a_person_wrote_down_is_gone(page):
+    page.advisories["lines"].append(UNSURE + ". Acknowledged by a person: about Headlamp up to 0.38.0")
+    page.make()
+    assert page.state["answer"] == "nothing"
+
+
+def test_a_verdict_about_another_system_says_that_nobody_looked_yet(page):
+    # Latest since yesterday, and the weekly check of last Sunday saw the one before
+    green_security_is_looked_up_on_sunday(page)
+    page.make()
+    assert page.kinds() == ["security-later"] and page.state["answer"] == "nothing"
+    text = text_of(page)
+    assert "The security problems of v2.8.0 are not looked up yet" in text
+    assert "The weekly check does it on Sunday 27 December" in text
+    # one line about the right release is enough
+    page.advisories["lines"].append("Kubernetes 1.36.8 (v2.8.0): nothing in the Kubernetes CVE feed")
+    page.make()
+    assert page.kinds() == []
 
 
 def test_high_security_problems_belong_to_the_system_image_of_a_cluster_patch(page):
@@ -1897,12 +1985,32 @@ def test_high_security_problems_belong_to_the_system_image_of_a_cluster_patch(pa
 
 
 @pytest.mark.parametrize("advisories", [None, "", "[]", {"run": 900}, {"run": "x", "lines": []},
+                                        # it looked at nothing, or could not look
+                                        {"run": 900, "day": "2026-12-20", "lines": []},
+                                        {"run": 900, "day": "2026-12-20", "lines": [
+                                            "critical or not rated in the Kubernetes CVE feed, but "
+                                            "about projects that are not in the image: CVE-2026-1"]},
                                         {"run": 900, "day": "2026-12-20", "lines": [1]}])
 def test_security_problems_that_were_not_read_are_not_known(page, advisories):
     page.advisories = advisories
     page.make()
     assert page.item("not-known")["data"]["facts"] == ["advisories"]
     assert "the security problems of the system" in text_of(page)
+
+
+def test_the_title_of_an_entry_without_a_version_is_read(tmp_path):
+    shutil.copytree(advisories_tests.FIXTURES, tmp_path / "facts")
+    world = advisories_tests.World(tmp_path / "facts", tmp_path / "repo")
+
+    def high(doc):
+        [item] = [item for item in doc["items"] if item["id"] == "CVE-2026-3865"]
+        item.update(summary="A `title`", url=advisories_tests.ISSUE,
+                    content_text=item["content_text"].replace("Medium (6.5)", "High (8.8)"))
+    world.edit("kubernetes", high)
+    [found] = [match for match in map(status.ADVISORY.match, world.check()[1])
+               if match and match["maybe"]]
+    assert (found["id"], found["title"], found["link"]) == (
+        "CVE-2026-3865", "A 'title'", advisories_tests.ISSUE)
 
 
 def test_the_weekly_check_writes_its_lines_as_the_page_reads_them(tmp_path):
@@ -1920,7 +2028,123 @@ def test_the_weekly_check_writes_its_lines_as_the_page_reads_them(tmp_path):
     [line] = [line for line in world.check()[1] if "CVE-2026-124275" in line]
     world.acknowledge(advisories_tests.as_yaml(advisory="CVE-2026-124275", reason="not used here",
                                                decidedBy="gpillon"))
-    assert line + status.ACKNOWLEDGED + "gpillon: not used here" in world.check()[1]
+    assert line + ". Acknowledged by gpillon: not used here" in world.check()[1]
+    assert status.ADVISORY.match(line + ". Acknowledged by gpillon: not used here")["acknowledged"]
+
+
+# --- on main, and in no release ----------------------------------------------------------------------
+def test_updates_that_no_release_has_wait_for_a_person(page):
+    page.merge("2026-12-15", traefik="42.4.4")
+    page.merge("2026-12-20", cert_manager="v1.21.4", traefik="42.4.5")
+    page.make()
+    item, text = page.item("merged"), text_of(page)
+    assert page.state["answer"] == "look" and len(page.state["items"]) == 1
+    assert "2 updates are ready and wait for a release" in text
+    assert "cert-manager 1.21.4 and Traefik package 42.4.5" in text
+    # since the first of them, also when that part moved again
+    assert (item["data"]["since"], item["data"]["asks"]) == ("2026-12-15", "2026-12-29")
+    assert "This page asks you for it on 29 December" in text
+    assert is_a_heading(item["link"])
+
+
+@pytest.mark.parametrize("day, kind", [("2026-12-12", "merged"), ("2026-12-11", "merged-long")])
+def test_after_two_weeks_it_is_a_question(page, day, kind):
+    page.merge(day, traefik="42.4.4")
+    page.make()
+    assert page.kinds() == [kind]
+    assert ("What to do: Make the next release" in text_of(page)) is (kind == "merged-long")
+
+
+def test_updates_that_the_release_on_its_way_has_do_not_wait(page):
+    page.merge("2026-12-01", traefik="42.4.4")
+    page.a_published_patch()        # tagged after that
+    page.make()
+    assert page.kinds() == ["candidate-lab"]
+    page.merge("2026-12-25T15:00:00Z", cert_manager="v1.21.4")
+    page.make()
+    assert page.kinds() == ["candidate-lab", "merged"]
+    assert [each["name"] for each in page.item("merged")["data"]["changes"]] == ["cert-manager"]
+    # given up: nobody gets what it had, and it has waited since then
+    page.graph["clusterPatches"][0]["blocked"] = True
+    page.make()
+    item = page.item("merged-long")
+    assert [each["name"] for each in item["data"]["changes"]] == ["cert-manager", "traefik"]
+    assert item["data"]["since"] == "2026-12-01"
+
+
+def test_a_change_that_was_taken_back_does_not_wait(page):
+    page.merge("2026-12-01", traefik="42.4.4")
+    page.merge("2026-12-05", traefik=PINS["traefik"])
+    page.make()
+    assert page.state["answer"] == "nothing" and page.kinds() == ["next-update"]
+    # and again: since the second time
+    page.merge("2026-12-20", traefik="42.4.4")
+    page.make()
+    assert page.item("merged")["data"]["since"] == "2026-12-20"
+
+
+def test_the_system_release_is_still_due_when_the_change_is_merged(page):
+    orange_system_is_due(page)
+    page.merge("2026-12-24", kubernetes="1.36.9")
+    page.make()
+    # a merge gives it to nobody: only a release does
+    item, text = page.item("system-due"), text_of(page)
+    assert page.kinds() == ["system-due"] and item["data"]["since"] == "2026-09-26"
+    assert "Kubernetes 1.36.9 is ready: only the release is missing" in text
+    page.graph["releases"].append({"version": "v2.8.1", "kind": "patch"})
+    page.tags.append("v2.8.1")
+    page.tag_pins["v2.8.1"] = dict(page.pins)
+    page.builds["v2.8.1"] = page.a_build(None, vm=None)
+    page.make()
+    assert page.kinds() == ["candidate-runs"]
+
+
+def test_a_cluster_patch_does_not_bring_a_new_system(page):
+    # its tag has the new pin, and the computers of the users do not
+    page.upstream("kubernetes", "1.36.9", "2026-12-10")
+    page.merge("2026-12-20", kubernetes="1.36.9", traefik="42.4.4")
+    page.the_patch_is_the_newest()
+    page.make()
+    assert page.kinds() == ["system-soon"]
+    assert page.item("system-soon")["data"]["ready"] == [{"name": "kubernetes", "to": "1.36.9"}]
+
+
+def test_a_newer_version_than_the_merged_one_is_the_one_that_is_named(page):
+    page.upstream("kubernetes", "1.36.9", "2026-11-10")
+    page.upstream("kubernetes", "1.36.10", "2026-12-10")
+    page.merge("2026-12-20", kubernetes="1.36.9")
+    page.make()
+    item = page.item("system-soon")
+    assert item["data"]["updates"] == [{"name": "kubernetes", "from": "1.36.8", "to": "1.36.10"}]
+    assert (item["data"]["since"], item["data"]["asks"]) == ("2026-11-10", "2027-01-03")
+    assert "Kubernetes 1.36.9 is ready" in text_of(page)
+
+
+def test_a_big_step_that_is_merged_waits_too(page):
+    # no update of its line is newer: a person merged a new line
+    page.upstream("kubernetes", "1.37.4", "2026-12-09")
+    page.merge("2026-12-20", kubernetes="1.37.4")
+    page.make()
+    item = page.item("system-soon")
+    assert item["data"]["since"] is None and item["data"]["asks"] == "2027-01-03"
+
+
+@pytest.mark.parametrize("gone", ["merged", "tags/v2.8.0"])
+def test_what_waits_for_a_release_is_not_known_without_its_facts(page, gone):
+    page.merge("2026-12-15", traefik="42.4.4")
+    page.missing.append(gone)
+    page.make()
+    assert "merged" in page.item("not-known")["data"]["facts"]
+    assert "which updates wait for a release" in text_of(page)
+    # nobody knows since when: it is said, and not green
+    assert page.state["answer"] != "nothing"
+
+
+def test_a_system_release_that_starts_by_itself_takes_the_merged_ones(page):
+    green_the_system_release_runs_by_itself(page)
+    page.merge("2026-12-01", kubernetes="1.36.9")
+    page.make()
+    assert page.kinds() == ["system"]
 
 
 # --- the bot merges by itself (k4all#256) --------------------------------------------------------
@@ -2887,7 +3111,7 @@ def facts_script():
         return fh.read()
 
 
-def fetch(tmp_path, answers, **env):
+def fetch(tmp_path, answers, script=os.path.join(UPGRADE, "status-facts.sh"), **env):
     """(process, {file: its JSON}, the calls)."""
     work, out, log = tmp_path / "bin", tmp_path / "facts", tmp_path / "gh.log"
     shutil.rmtree(out, ignore_errors=True)
@@ -2898,7 +3122,7 @@ def fetch(tmp_path, answers, **env):
     env = dict(os.environ, PATH="%s:%s" % (work, os.environ["PATH"]), GH_LOG=str(log),
                GH_ANSWERS=json.dumps(answers), STATUS_UPSTREAM="false",
                **{"GITHUB_REPOSITORY": "gpillon/k4all", "STATUS_PROMOTION": "false", **env})
-    proc = subprocess.run(["bash", os.path.join(UPGRADE, "status-facts.sh"), str(out)],
+    proc = subprocess.run(["bash", str(script), str(out)],
                           capture_output=True, text=True, check=False, env=env)
     files = {str(path.relative_to(out)): json.loads(path.read_text())
              for path in out.rglob("*.json")}
@@ -2943,6 +3167,47 @@ def test_the_facts_are_the_ones_the_page_reads(tmp_path):
     assert proc.returncode == 0, proc.stderr
     state = json.loads((out / "status.json").read_text())
     assert state["latest"] == {"version": "v2.8.0", "date": "2026-12-24"}
+
+
+def test_when_the_pins_of_main_changed_is_a_fact(tmp_path):
+    repo = tmp_path / "small"
+    script = repo / "bootc/upgrade/status-facts.sh"
+    script.parent.mkdir(parents=True)
+    for name in ("status-facts.sh", "github_api.py"):
+        shutil.copy(os.path.join(UPGRADE, name), script.parent / name)
+
+    def git(*args, day="2026-12-01"):
+        return subprocess.run(
+            ["git", "-c", "user.name=x", "-c", "user.email=x@example.invalid", *args], cwd=repo,
+            check=True, capture_output=True, text=True, env=dict(
+                os.environ, GIT_COMMITTER_DATE=day + "T10:00:00+0100", GIT_CONFIG_GLOBAL=os.devnull,
+                GIT_CONFIG_SYSTEM=os.devnull)).stdout.strip()
+
+    def commit(day, **pins):
+        write_pins(repo, dict(PINS, **pins))
+        git("add", ".")
+        git("commit", "-q", "--allow-empty", "-m", "x", day=day)
+    git("init", "-q", "-b", "main")
+    commit("2026-12-01")
+    git("tag", "v2.7.8")        # the oldest of ANSWERS, and the first commit of all
+    git("checkout", "-q", "-b", "bot")
+    commit("2026-12-02", traefik="42.4.4")
+    git("checkout", "-q", "main")
+    commit("2026-12-03")        # nothing in the pins
+    # it is on main since the merge, not since it was written
+    git("merge", "-q", "--no-ff", "-m", "x", "bot", day="2026-12-04")
+    commit("2026-12-05", traefik="42.4.4", topolvm="17.4.0")
+    _, files, _ = fetch(tmp_path, ANSWERS, script)
+    assert files["merged.json"] == ["2026-12-05T10:00:00+01:00", "2026-12-04T10:00:00+01:00"]
+    for at, topolvm in enumerate(("17.4.0", PINS["topolvm"])):
+        root = tmp_path / "facts/merged" / str(at)
+        pins = yaml.safe_load((root / MANIFEST).read_text())["spec"]["components"]
+        assert (pins["traefik"]["version"], pins["topolvm"]["version"]) == ("42.4.4", topolvm)
+        assert "KUBERNETES_VERSION" in (root / "bootc/Containerfile").read_text()
+    # without the tag nobody knows it, and an empty list would say that nothing changed
+    git("tag", "-d", "v2.7.8")
+    proc, files, _ = fetch(tmp_path, ANSWERS, script)
+    assert "merged.json" not in files and "no merged.json" in proc.stderr
 
 
 def test_the_facts_are_only_read(tmp_path):
@@ -3043,7 +3308,7 @@ def test_what_cannot_be_fetched_is_missing_and_stops_nothing(tmp_path, word, gon
     assert gone.removesuffix(".json") in proc.stderr
     whole = fetch(tmp_path, ANSWERS)[1]
     # an answer that several files are made of, and the builds of releases that are not known
-    left = {"releases.json": ("releases", "builds/"), "runs-watch.json": ("runs-",),
+    left = {"releases.json": ("releases", "builds/", "merged"), "runs-watch.json": ("runs-",),
             "builds/v2.8.0.json": ("builds/",)}.get(gone, (gone,))
     assert all(name.startswith(left) for name in set(whole) - set(files))
 

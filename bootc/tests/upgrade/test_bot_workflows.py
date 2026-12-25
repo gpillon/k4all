@@ -75,8 +75,8 @@ def test_what_a_pull_request_starts_never_has_the_key():
                for on in triggers(workflow)):
             environments = [job["environment"] for job in workflow["jobs"].values()
                             if "environment" in job]
-            assert all(isinstance(each, dict) and each["name"] == "github-pages"
-                       for each in environments), name
+            pages = [{"name": "github-pages", "url": "${{ steps.deploy.outputs.page_url }}"}]
+            assert environments == (pages if name == "status-page.yaml" else []), name
 
 
 def steps_with(job, text):

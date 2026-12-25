@@ -9,6 +9,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -135,14 +136,25 @@ class Status:
         self.unread = {}        # what the last page could not read, and since when
         self.bot_merges = False
         self.dockerfile = []    # more lines of it
+        self.merged = []        # [(day, pins)]: how main changed since Latest, newest first
         self.missing = []       # facts that could not be fetched
 
     # --- what a test says about the world --------------------------------------
     def a_patch(self, version="v2.8.1"):
         """A cluster patch on its way: its tag, and its entry of releases.yaml."""
         self.tags.append(version)
+        self.tag_pins[version] = dict(self.pins)
         self.graph["clusterPatches"] = [{"version": version, "imageRelease": "v2.8.0",
                                          "notes": "x"}]
+
+    def merge(self, day, **pins):
+        """A pull request that moves these pins (_ for -) is on main since ``day``."""
+        for name, version in pins.items():
+            name = name.replace("_", "-")
+            self.pins[name] = version
+            if version.removeprefix("v") not in json.dumps(self.sources[POLICY[name]["source"]]):
+                self.upstream(name, version, OLD, APPS.get(name))
+        self.merged.insert(0, (day, dict(self.pins)))
 
     @staticmethod
     def a_release(tag, day, latest=False, prerelease=False, draft=False):
@@ -252,7 +264,8 @@ class Status:
                               {"path": ".github/workflows/" + name, "state": "active"}
                               for name in self.only_on_a_branch],
             "candidate": self.candidate, "promotion": self.promotion,
-            "previous": {"unread": self.unread}, "advisories": self.advisories, "choices": self.choices, "ai": self.ai}
+            "previous": {"unread": self.unread}, "advisories": self.advisories,
+            "merged": [when(day) for day, _ in self.merged], "choices": self.choices, "ai": self.ai}
         facts.update({"runs-" + key: {"since": self.since.get(key, "2026-06-01T10:00:00+02:00"),
                                       "runs": runs} for key, runs in self.runs.items()})
         facts.update({"builds/" + tag: build for tag, build in self.builds.items()})
@@ -260,9 +273,14 @@ class Status:
             if doc is not None and name not in self.missing:
                 write(self.facts / (name + ".json"),
                       doc if isinstance(doc, str) else json.dumps(doc))
+        for tag in self.tags:       # one that says nothing else has what main has
+            if re.fullmatch(r"v[\d.]+", tag):
+                self.tag_pins.setdefault(tag, dict(self.pins))
         for tag, pins in self.tag_pins.items():
             if "tags/" + tag not in self.missing:
-                write_pins(self.facts / "tags" / tag, pins)
+                write_pins(self.facts / "tags" / tag, pins, self.dockerfile)
+        for at, (_, pins) in enumerate(self.merged):
+            write_pins(self.facts / "merged" / str(at), pins, self.dockerfile)
         self.facts.mkdir(exist_ok=True)
 
     def make(self, output=None):
@@ -345,7 +363,7 @@ def too_old(status):
     status.runs["lab"] = [a_run("2026-12-21", event="workflow_dispatch")]
     status.runs["promotion"] = [a_run("2026-12-17")]
     status.releases = [status.a_release("v2.7.7", "2026-12-18", latest=True)]
-    status.tags = ["v2.7.7"]
+    status.tags, status.tag_pins["v2.7.7"] = ["v2.7.7"], dict(PINS)
     status.thursday_will("nothing", version=None)
 
 

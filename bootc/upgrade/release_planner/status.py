@@ -71,7 +71,9 @@ KINDS = {
     "decisions": "orange",          # the same, when only the issue knows how many
     "by-hand": "orange",            # an update that the bot cannot prepare
     "by-hands": "orange",           # the same, when only the issue knows it
-    "system-due": "orange",         # updates of the system image wait for SYSTEM_DAYS
+    "system-due": "orange",         # updates of the system image wait for SYSTEM_DAYS, or
+                                    # for MERGED_DAYS when they are on main
+    "merged-long": "orange",        # the other updates on main, in no release for MERGED_DAYS
     "end-of-life": "orange",        # from the warning until the date
     "lab-other": "orange",          # another release failed the last test in the lab
     # --- goes on, and there is something to know ---
@@ -82,7 +84,10 @@ KINDS = {
     "candidate-overtaken": "yellow",    # a newer one is on its way
     "updates-not-known": "yellow",
     "pull-waits": "yellow",         # the bot does not merge while a release is on its way
-    "system-soon": "yellow",        # SYSTEM_SOON_DAYS to go, or a high security problem
+    "system-soon": "yellow",        # SYSTEM_SOON_DAYS to go, a high security problem, or an
+                                    # update that is on main and in no release
+    "merged": "yellow",             # updates on main that no release has: a person makes it
+    "security-unsure": "yellow",    # the list names no version: a person has to look
     "needs-lab": "yellow",          # the bot takes it, and a lab must be on
     "asks-soon": "yellow",          # a bigger step, not 7 days old yet
     "hold-ends": "yellow",          # a hold with HOLD_ENDS_DAYS or less to go
@@ -95,6 +100,7 @@ KINDS = {
     "pull-runs": "green",
     "next-update": "green",
     "system": "green",              # what the next system release brings
+    "security-later": "green",      # the weekly check did not see this system release yet
     "together": "green",            # waits for another part of its group
     "too-new": "green",
     "on-hold": "green",
@@ -109,6 +115,8 @@ HOLD_ENDS_DAYS = 14
 # every three months. The days count from the oldest version that was skipped.
 SYSTEM_DAYS = 90
 SYSTEM_SOON_DAYS = 14
+# An update that is on main gets to nobody before a person makes the release.
+MERGED_DAYS = 14
 HISTORY = 5             # releases on the page
 AI_LIMIT = 400          # characters
 TEXT_LIMIT = 300        # of any other text from outside; the longest reason of a hold has 204
@@ -168,9 +176,12 @@ COMMAND = re.compile(r"gh workflow run promotion\.yaml -f version=(?P<version>v\
 PART = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 # A line of the weekly check about a security problem of the system image that
 # it does not call red (watch_checks/advisories.py).
-ADVISORY = re.compile(r"(?P<name>the kernel|Kubernetes) \S+ \((?P<release>v[\d.]+)\) (is affected by|"
-                      r"(?P<maybe>may be affected by)|is older than) [^()]+ \(high\)")
-ACKNOWLEDGED = ". Acknowledged by "
+ADVISORY = re.compile(
+    r"(?P<name>the kernel|Kubernetes) \S+ \((?P<release>v[\d.]+)\) (is affected by|"
+    r"(?P<maybe>may be affected by)|is older than) (?P<id>[^()]+) \(high\)[^`]*?"
+    r"(, its title is `(?P<title>[^`]*)`[^`]*?)?: (?P<link>https://\S+?)"
+    r"(?P<acknowledged>\. Acknowledged by .*)?$")
+LOOKED_AT = re.compile(r"(the kernel|[\w-]+) \S+ \((?P<release>v[\d.]+)\)[ :]")
 MOVE = re.compile(r"(?:^|, )(\S+)(?: \(upgrade path step\))? \S+ → ")
 MARKER = re.compile(r"^<!-- k4all-track: (\S+) -->\s*$", re.M)
 
@@ -347,8 +358,10 @@ class State:
             facts.repo_path(".github/workflows/" + LAB_STARTER))
         self.next_promotion = None      # when it is
         self.machines = [self._machine(key, file) for key, file in MACHINES]
+        self.waiting = self._waits_for_a_release()
         self._updates()
         self._system()
+        self._merged()
         self.pulls = self._read("pulls", self._pulls)
         self._pull()
         self.decision = None        # what the promotion does with the candidate, and
@@ -546,13 +559,15 @@ class State:
     def _machine(self, key, file):
         """What is known of one machine, and its item when something is wrong."""
         machine = {"key": key, "result": "not-built", "colour": None, "last": None,
-                   "unfinished": None, "next": None, "byHand": False, "running": False}
+                   "unfinished": None, "next": None, "byHand": False, "onRelease": False,
+                   "running": False}
         if not os.path.exists(self.facts.repo_path(".github/workflows/" + file)):
             return machine
         page = "%s/actions/workflows/%s" % (site.OURS, file)
         try:
             cron = self._schedule(file)
             machine["byHand"] = cron is None
+            machine["onRelease"] = key == "lab" and self.lab_starts
         except BROKEN:
             cron = None         # the page says that the next run is not known
         if cron:
@@ -760,25 +775,114 @@ class State:
             # with the version: a choice, or a text, is about this one alone
             self._item(kind, "update:%s:%s" % (name, update["to"]), link, **data)
 
+    # --- on main, and in no release ---
+    def _waits_for_a_release(self):
+        """{track: [(what _changes gives, since when)]} of the updates that are
+        on main and in no release. A release that is on its way has them, but a
+        cluster patch has no system image."""
+        found, latest = {"cluster": [], "node": []}, self._latest()
+        if latest is None or "graph" in self.missing or not self.policy:
+            return found        # it is said already that this is not known
+        return self._read("merged", self._found_waiting, latest["tag"]) or found
+
+    def _found_waiting(self, latest):
+        newer = self._newer()
+        images = [tag for tag in newer if self.graph.get(tag, (None,))[0] in ("minor", "node")]
+        tags = {"cluster": (newer or [latest])[-1],
+                "node": images[-1] if images else self._image_of(latest)}
+        if tags["node"] is None:
+            raise FactError("nobody knows which system image %s has" % latest)
+        pins, found, before = self._pins_of(self.facts.repo), {}, None
+        for track, tag in tags.items():
+            released, found[track] = self._pins(tag), []
+            for entry in self.policy:
+                name, new = entry.name, pins.get(entry.name)
+                old = released.get(name)
+                if entry.track != track or new in (None, old):
+                    continue
+                if before is None:
+                    before = self._merges()
+                since = None
+                for time, then in before:       # the newest first
+                    if then.get(name) == old:
+                        break
+                    since = time
+                else:
+                    if old and bumps.parse(new) < bumps.parse(old):
+                        continue        # main never had it: a release was made elsewhere
+                if since is None:
+                    raise FactError("nobody knows since when main has %s %s" % (name, new))
+                found[track].append(({"name": name, "from": old, "to": new,
+                                      "package": name in self.packages}, _iso(since.date())))
+            found[track].sort(key=lambda each: each[0]["name"])
+        return found
+
+    def _merges(self):
+        """[(time, the pins that main had then)] of its changes, the newest
+        first."""
+        return [(read_time(time), self._pins_of(
+            os.path.join(self.facts.directory, "merged", str(at))))
+                for at, time in enumerate(self.facts.json("merged.json"))]
+
+    def _merged(self):
+        """One item for all the updates but the ones of the system image."""
+        waiting = self.waiting["cluster"]
+        if not waiting:
+            return
+        since = min(day for _, day in waiting)
+        asks = datetime.date.fromisoformat(since) + datetime.timedelta(days=MERGED_DAYS)
+        self._item("merged-long" if asks <= self.today else "merged", "merged", STEPS_OF["cluster"],
+                   changes=[change for change, _ in waiting], since=since, asks=_iso(asks))
+
     # --- the system image ---
+    def _system_updates(self):
+        """The updates for the image that users have. When main has some of them
+        already, nothing is newer there."""
+        ready = {change["name"] for change, _ in self.waiting["node"]}
+        if not ready:
+            return self.system
+        root = os.path.join(self.facts.directory, "tags", self._image_of(self._latest()["tag"]))
+        found = bumps.decide(
+            [entry for entry in self.policy if entry.track == "node"],
+            load_pinned(lambda path: os.path.join(root, path)),
+            self.facts.json("upstream.json")["sources"], self.today)
+        # these are not newer than what users have only when nobody could tell
+        return [update for group in found["inLine"] for update in group["updates"]
+                if update["name"] in ready] + [
+                    update for update in self.system if update["name"] not in ready]
+
     def _system(self):
         """One item for all that the next system release brings: its updates, and
         the security problems that the weekly check knows and calls high."""
         checked = self._read("advisories", self._advisories) or {}
         high, updates = checked.get("high", {}), {}
-        for update in self.system:      # a component can be in more than one place
+        found = self._optional(self._system_updates)
+        found = self.system if found is None else found
+        for update in found:            # a component can be in more than one place
             known = updates.get(update["name"])
             if known is None or bumps.parse(update["to"]) > bumps.parse(known["to"]):
                 updates[update["name"]] = {key: update[key] for key in ("name", "from", "to")}
-        if not updates and not high:
+        waiting = self.waiting["node"]
+        ready = [{"name": change["name"], "to": change["to"]} for change, _ in waiting]
+        if checked.get("later"):
+            self._item("security-later", "security-later", checked["run"],
+                       version=checked["later"], next=self._machine_of("watch")["next"])
+        if checked.get("unsure"):
+            self._item("security-unsure", "security-unsure", checked["run"],
+                       entries=checked["unsure"], count=len(checked["unsure"]),
+                       checked=checked["day"], steps=self.links.safe(ACKNOWLEDGE))
+        if not updates and not high and not ready:
             return
         node = self._machine_of("node")
         by_itself = node["result"] not in ("not-built", "off")
-        since = min((update["since"][:10] for update in self.system), default=None)
-        asks, kind = None, "system"
-        if since and not by_itself:
-            asks = datetime.date.fromisoformat(since) + datetime.timedelta(days=SYSTEM_DAYS)
-        if high or (asks and (asks - self.today).days <= SYSTEM_SOON_DAYS):
+        since = min((update["since"][:10] for update in found), default=None)
+        since_ready = min((day for _, day in waiting), default=None)
+        days, kind = [None, None], "system"
+        if not by_itself:
+            days = [day and datetime.date.fromisoformat(day) + datetime.timedelta(days=limit)
+                    for day, limit in ((since, SYSTEM_DAYS), (since_ready, MERGED_DAYS))]
+        asks = min(filter(None, days), default=None)
+        if high or (asks and (ready or (asks - self.today).days <= SYSTEM_SOON_DAYS)):
             kind = "system-soon"
         if asks and asks <= self.today:
             kind = "system-due"
@@ -786,24 +890,37 @@ class State:
         due = kind == "system-due"      # then the steps come first
         self._item(kind, "system", run if run and not due else None if by_itself else STEPS_OF_ANY,
                    updates=[updates[name] for name in sorted(updates)], since=since,
-                   asks=_iso(asks), high=high, maybe=checked.get("maybe", 0),
+                   # the oldest one, when its days are over
+                   skipped=since if days[0] and days[0] <= self.today else None,
+                   ready=ready, sinceReady=since_ready, asks=_iso(asks), high=high,
                    checked=checked["day"] if high else None, check=run if due else None,
                    steps=self.links.safe(ACKNOWLEDGE) if high else None,
                    byItself=by_itself, next=node["next"] if by_itself else None)
 
     def _advisories(self):
-        """{high: {name: how many}, maybe, day, run} of the last weekly check,
-        about the system image that users have now. maybe: of how many it is not
-        known whether this version has them."""
-        doc, latest, high = self.facts.json("advisories.json"), self._latest(), {}
-        found = {"high": high, "maybe": 0, "day": datetime.date.fromisoformat(doc["day"]).isoformat(),
-                 "run": "%s/actions/runs/%d" % (site.OURS, int(doc["run"]))}
-        for line in doc["lines"]:
-            match = ADVISORY.match(line)
-            if match and ACKNOWLEDGED not in line and latest \
-                    and match["release"] == self._image_of(latest["tag"]):
-                high[match["name"]] = high.get(match["name"], 0) + 1
-                found["maybe"] += bool(match["maybe"])
+        """What the last weekly check says of the system image that users have now:
+        {high: {name: how many}, unsure, later, day, run}. unsure: [{name, title,
+        link}] of the entries that name no version. later: that image, when the
+        check looked at another one."""
+        doc, latest = self.facts.json("advisories.json"), self._latest()
+        if latest is None or "graph" in self.missing:
+            return {}           # the same
+        image = self._image_of(latest["tag"])
+        run = "%s/actions/runs/%d" % (site.OURS, int(doc["run"]))
+        looked_at = {match["release"] for match in map(LOOKED_AT.match, doc["lines"]) if match}
+        if not image or not looked_at:
+            raise FactError("nobody knows what the weekly check looked at")
+        found = {"high": {}, "unsure": [], "later": None if image in looked_at else image,
+                 "day": datetime.date.fromisoformat(doc["day"]).isoformat(), "run": run}
+        for match in filter(None, map(ADVISORY.match, doc["lines"])):
+            if match["acknowledged"] or match["release"] != image:
+                continue
+            if match["maybe"]:
+                found["unsure"].append({"name": match["name"],
+                                        "title": match["title"] or match["id"],
+                                        "link": self.links.safe(match["link"]) or run})
+            else:
+                found["high"][match["name"]] = found["high"].get(match["name"], 0) + 1
         return found
 
     # --- the pull request of the bot ---
@@ -1310,7 +1427,10 @@ class State:
     # --- the last releases ---
     def _pins(self, tag):
         """{name: version} of the policy's components in a release."""
-        root = os.path.join(self.facts.directory, "tags", tag)
+        return self._pins_of(os.path.join(self.facts.directory, "tags", tag))
+
+    def _pins_of(self, root):
+        """The same of the repository, or of its files with the pins, in ``root``."""
         components, pins = load_pinned(lambda path: os.path.join(root, path)), {}
         for entry in self.policy:
             try:

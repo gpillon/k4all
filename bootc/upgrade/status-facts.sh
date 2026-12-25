@@ -192,6 +192,22 @@ promotion() {
   jq -e '{action, version, red, lab}' "${work}/decision.json"
 }
 
+# The changes of the pins on main since the release $1, each with its files.
+merged() {
+  local at=0 sha date path to
+  git rev-parse --quiet --verify "$1^{commit}" > /dev/null || return 1
+  git log --first-parent -50 --format='%H %cI' "$1..HEAD" -- "${pins[@]}" |
+    while read -r sha date; do
+      for path in "${pins[@]}"; do
+        to="${facts}/merged/${at}/${path}"
+        mkdir -p "$(dirname "${to}")" && git show "${sha}:${path}" > "${to}" || return 1
+      done
+      echo "${date}"
+      at=$((at + 1))
+    done | jq -Rn '[inputs]'
+}
+
+pins=(bootc/Containerfile bootc/overlay/usr/local/share/k4all-release.yaml)
 keep releases.json releases
 keep tags.json tags
 keep workflows.json workflows
@@ -231,8 +247,9 @@ if [ -e "${facts}/releases.json" ]; then
   for tag in ${above} $(head -5 <<< "${below}"); do
     keep "builds/${tag}.json" build "${tag}"
   done
+  keep merged.json merged "$(tail -1 <<< "${below}")"
   for tag in ${above} ${below}; do
-    for path in bootc/Containerfile bootc/overlay/usr/local/share/k4all-release.yaml; do
+    for path in "${pins[@]}"; do
       keep "tags/${tag}/${path}" git show "${tag}:${path}"
     done
   done
