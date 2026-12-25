@@ -43,8 +43,8 @@ and four that need not be there. Without them the page is complete:
 
     promotion.json   what `promote` decides about the release that waits, for its
                      next Thursday (k4all#254): {action, version, red, lab: its
-                     test in the lab (k4all#259), {state, run, needsPerson} or
-                     null}. Only
+                     test in the lab (k4all#259), {state, run, needsPerson,
+                     untested, why} or null}. Only
                      "promote" makes the page say when users get that release,
                      and only it knows that somebody changed the files of the
                      Latest one. Not known when the promotion runs without it

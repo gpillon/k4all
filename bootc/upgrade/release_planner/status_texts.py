@@ -225,7 +225,7 @@ EN = {
         "candidate-no-lab": {
             "title": "Release {version}: no result from the lab",
             "say": ("It is published since {since}. Users get it only after a test on a cluster of "
-                    "several computers.", "{noResult}", "{runsNow}"),
+                    "several computers.", "{noResult}", "{runsNow}", "{alsoYou}"),
             "do": "{labDo}", "go": "Open the last runs of the lab"},
         "candidate-ready": {
             "title": "Release {version} is built, and waits for you",
@@ -233,6 +233,12 @@ EN = {
                     "newest release.",),
             "do": "{labDone} Go on in the docs after that step.",
             "go": "Open the steps"},
+        "candidate-person": {
+            "title": "Release {version} waits for a test by you",
+            "say": ("{untestedWhy}", "It waits since {since}. Until you give it to the users, they "
+                    "do not get it, and the bot takes no other updates in."),
+            "do": ("{untestedDo}", "{thenDo}"),
+            "go": "Open the Thursday release on GitHub"},
         "candidate-big": {
             "title": "Release {version} is ready, and it is a big one",
             "say": ("It is built and published, but users do not get it yet: a big release always "
@@ -304,7 +310,7 @@ EN = {
         "candidate-lab-waits": {
             "title": "Release {version} waits for a lab",
             "say": ("It is published since {since}. Users get it only after a test on a cluster of "
-                    "several computers.", "{noResult}", "{runsNow}",
+                    "several computers.", "{noResult}", "{runsNow}", "{alsoYou}",
                     "If there is no result after three days, this page asks you."),
             "go": "Open the last runs of the lab"},
         "candidate-early": {
@@ -427,6 +433,20 @@ EN = {
     "noResult": {"waits": "That test starts by itself when a lab is free. It has no result yet.",
                  "stuck": "The last test gave no result, and no other one starts by itself."},
     "runsNow": "One runs right now.",
+    # a release with a new version of something that no automatic test runs
+    "untested": {"why": "It passed the tests that run by themselves. But it changes {names}, and "
+                        "none of those tests runs {names}.",
+                 "do": "Test it on a cluster with {names}.",
+                 "whyNot": "It passed the tests that run by themselves, and they do not test all "
+                           "that it changes.",
+                 "doNot": "Open the last Thursday release: it says what you have to test.",
+                 "command": "Then give it to the users with this command:",
+                 "form": "Then open the Thursday release, press \"Run workflow\", write {version}, and "
+                         "switch the dry run off.",
+                 "alsoYou": "It also changes {names}, and no automatic test runs {names}. So it needs "
+                            "a test by you too, on a cluster with {names}: you can begin now."},
+    # what to call these there
+    "testedAs": {"cilium-cli": "Cilium"},
     "labDo": {"now": "Wait for the end of this one. If it gives no result either, open it: it says "
                      "why.",
               "none": "Open the last run of the lab: it says why there was no result. Look whether "

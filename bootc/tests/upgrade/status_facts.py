@@ -216,11 +216,13 @@ class Status:
         if self.promotion is None:
             self.thursday_will("nothing", version=None)
 
-    def thursday_will(self, action, *red, version="v2.8.1", lab=None, run=None, person=False):
+    def thursday_will(self, action, *red, version="v2.8.1", lab=None, run=None, person=False,
+                      untested=(), why=None):
         """The decision of release-planner.py promote (k4all#254). lab: the
         state of the test in the lab (k4all#259)."""
         self.promotion = {"action": action, "version": version, "red": list(red), "lab": lab and {
-            "state": lab, "since": "2026-12-25", "run": run, "needsPerson": person, "why": None}}
+            "state": lab, "since": "2026-12-25", "run": run, "needsPerson": person,
+            "untested": list(untested), "why": why}}
 
     def the_lab_starts_by_itself(self):
         """k4all#259: a release gets its test in the lab without a person."""

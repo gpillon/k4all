@@ -74,6 +74,15 @@ SINCE = ("v2.8.1 is waiting for a lab since 2026-12-25: no lab run of it began y
 STUCK = ("v2.8.1 is waiting for a lab since 2026-12-25: the last lab run gave no result: it left no "
          "clear answer (%s/actions/runs/1). It was try 2, and no other one starts by itself. Look at "
          "the run, then: x" % WEB)
+BY_COMMAND = "gh workflow run promotion.yaml -f version=v2.8.1 -f dry_run=false"
+# what `promote --kind schedule` of k4all#259 writes for a cluster patch that moves
+# Cilium, when all its tests are green (the keys that status-facts.sh keeps)
+MOVES_CILIUM = {
+    "action": "nothing", "version": "v2.8.1", "red": [], "lab": {
+        "state": "green", "since": "2026-12-25", "run": WEB + "/actions/runs/501",
+        "needsPerson": True, "untested": ["cilium"],
+        "why": "v2.8.1 moves Cilium, and no automatic test runs Cilium: test it on a cluster with "
+               "Cilium, then promote it by hand: " + BY_COMMAND}}
 HIGH = ("Kubernetes 1.36.8 (v2.8.0) is affected by CVE-2026-7 (high), fixed in 1.36.9: "
         "https://www.cve.org/CVERecord?id=CVE-2026-7")
 
@@ -202,6 +211,11 @@ def orange_system_is_due(page):
 def orange_waits_three_days_for_the_lab(page):
     green_waits_less_than_a_day_for_the_lab(page)
     page.releases[-1]["publishedAt"] = "2026-12-22T16:00:00Z"
+
+
+def orange_no_automatic_test_runs_a_part_of_it(page):
+    green_waits_less_than_a_day_for_the_lab(page)
+    page.promotion = MOVES_CILIUM
 
 
 def orange_no_other_test_starts_by_itself(page):
@@ -423,6 +437,7 @@ COLOUR_RULES = [
     ("orange", "candidate-ready", orange_candidate_ready),
     ("orange", "candidate-big", orange_a_minor_waits_for_a_person),
     ("orange", "by-hand", orange_by_hand), ("orange", "system-due", orange_system_is_due),
+    ("orange", "candidate-person", orange_no_automatic_test_runs_a_part_of_it),
     ("orange", "candidate-no-lab", orange_waits_three_days_for_the_lab),
     ("orange", "candidate-no-lab", orange_no_other_test_starts_by_itself),
     ("orange", "by-hands", orange_only_the_issue_knows_what_is_by_hand),
@@ -1266,7 +1281,7 @@ def test_the_texts_of_these_reasons_are_the_ones_of_the_checks():
     ("promotion.py", ("the Latest release %s does not have the assets that were tested before ",
                       "could not check: ", ("is waiting for a lab: it has", "lab_gate"))),
     ("lab_gate.py", ("%s is waiting for a lab since %s: %s", "the check lab is not green: ",
-                     '"state": ', '"needsPerson": ', '"run": '))])
+                     '"state": ', '"needsPerson": ', '"untested": ', '"run": '))])
 def test_the_words_of_what_comes_later_are_known(module, words):
     path = os.path.join(UPGRADE, "release_planner", module)
     if not os.path.exists(path):
@@ -1286,6 +1301,12 @@ def test_the_states_of_the_lab_are_the_ones_of_the_promotion():
     gate = importlib.import_module("release_planner.lab_gate")
     assert {gate.WAITING, gate.RUNNING, gate.RED, gate.GREEN, gate.NOT_NEEDED} == \
         set(status.LAB_STATES)
+    # what a person has to test, and how that one promotes it afterwards
+    said = gate._why_a_person("v2.8.1", ["cilium"])
+    assert said == MOVES_CILIUM["lab"]["why"]
+    # what the page calls these is what they are tested with
+    for name, (tested, _, _) in gate.NEEDS_PERSON.items():
+        assert (EN["testedAs"].get(name) or EN["components"][name][0]) == tested, name
 
 
 @pytest.mark.parametrize("reason, kind, colour, said", [
@@ -2022,6 +2043,69 @@ def test_the_day_before_thursday_it_waits_for_the_lab_too(page):
     assert "users get it on" not in text_of(page)
 
 
+@pytest.mark.parametrize("kind", ["cluster", "minor"])
+def test_a_release_with_a_part_that_no_test_runs_waits_for_a_person(page, kind):
+    green_waits_less_than_a_day_for_the_lab(page)
+    page.promotion = MOVES_CILIUM
+    if kind == "minor":
+        page.graph["clusterPatches"] = []
+        page.graph["releases"].append({"version": "v2.8.1", "minor": True})
+    page.make()
+    assert page.kinds() == ["candidate-person"] and page.state["answer"] == "needs-you"
+    item, text = page.item("candidate-person"), text_of(page)
+    assert "it changes Cilium, and none of those tests runs Cilium" in text
+    assert "Test it on a cluster with Cilium" in text and "It waits since 25 December" in text
+    assert "the bot takes no other updates in" in text and "not known" not in text.partition(
+        "What users have")[0]
+    assert "<code>%s</code>" % BY_COMMAND in page.html
+    assert item["link"] == WEB + "/actions/workflows/promotion.yaml"
+    assert {"name": "lab", "from": None, "result": "passed"} in item["tests"]
+    assert "users get it on" not in text and not page.state["candidate"]["byItself"]
+    assert page.state["candidate"]["steps"][2]["mark"] == "done"
+
+
+@pytest.mark.parametrize("untested, said", [
+    (["cilium-cli"], "Test it on a cluster with Cilium."),
+    (["cilium", "cilium-cli"], "Test it on a cluster with Cilium."),
+    (["cilium", "multus-cni"], "Test it on a cluster with Cilium and Multus."),
+    # somebody has to do something, and nobody knows what
+    ([], "it says what you have to test"), (None, "it says what you have to test")])
+def test_what_a_person_has_to_test_has_a_name(page, untested, said):
+    green_waits_less_than_a_day_for_the_lab(page)
+    page.thursday_will("nothing", lab="green", person=True, untested=untested or ())
+    page.promotion["lab"]["untested"] = untested
+    page.make()
+    assert page.kinds() == ["candidate-person"] and said in text_of(page)
+
+
+@pytest.mark.parametrize("why", [
+    None, "do it by hand", BY_COMMAND.replace("v2.8.1", "v2.8.2"), BY_COMMAND + "; rm -rf /",
+    BY_COMMAND.replace("v2.8.1", "$(x)")])
+def test_only_the_command_for_this_release_is_shown(page, why):
+    green_waits_less_than_a_day_for_the_lab(page)
+    page.thursday_will("nothing", lab="green", person=True, untested=["cilium"], why=why)
+    page.make()
+    assert "gh workflow" not in page.html and "<code>" not in page.html
+    assert "write v2.8.1, and switch the dry run off" in text_of(page)
+
+
+def test_another_red_check_comes_before_the_test_by_a_person(page):
+    green_waits_less_than_a_day_for_the_lab(page)
+    page.promotion = dict(MOVES_CILIUM, action="stay", red=["the check vm-sync is not green: x"])
+    page.make()
+    assert page.kinds() == ["stopped"]
+
+
+@pytest.mark.parametrize("state", ["waiting", "running"])
+def test_a_person_can_begin_before_the_lab_has_a_result(page, state):
+    green_waits_less_than_a_day_for_the_lab(page)
+    page.thursday_will("stay", SINCE, lab=state, untested=["cilium"])
+    page.make()
+    # it does not go on by itself to the end, so it is not green
+    assert page.kinds() == ["candidate-lab-waits"]
+    assert "it needs a test by you too, on a cluster with Cilium: you can begin now" in text_of(page)
+
+
 @pytest.mark.parametrize("own", [None, "queued", "in_progress"])
 def test_a_lab_that_works_on_it_is_told_by_the_promotion_too(page, own):
     green_waits_less_than_a_day_for_the_lab(page)
@@ -2132,6 +2216,17 @@ def test_the_ticket_of_a_release_that_users_have_since_is_done(page):
     page.missing.append("tags")
     page.make()
     assert "asked" in page.kinds("red")
+
+
+def test_the_ticket_of_a_release_that_was_given_up_is_not_about_the_next_one(page):
+    yellow_an_older_release_waits_too(page)
+    page.the_lab_starts_by_itself()
+    page.graph["clusterPatches"][0]["blocked"] = True
+    page.runs["promotion"] = [a_run("2026-12-24", "failure")]
+    page.issues = [an_issue("promotion", SINCE)]        # of v2.8.1, and v2.8.2 is built now
+    page.thursday_will("nothing", version=None)
+    page.make()
+    assert page.kinds() == ["answered", "candidate-runs"]
 
 
 def test_the_ticket_of_the_promotion_says_the_same_as_the_page(page):

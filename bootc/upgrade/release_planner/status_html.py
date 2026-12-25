@@ -14,7 +14,7 @@ DAYS = ("asks", "checked", "counts", "end", "ended", "first", "last", "later", "
         "released", "since", "until")
 # These have tests: when nothing is known of them, the page says that.
 TESTED = ("stopped", "candidate-lab", "candidate-no-lab", "candidate-ready", "candidate-big",
-          "pull", "pull-failed", "pull-held", "pull-stuck")
+          "candidate-person", "pull", "pull-failed", "pull-held", "pull-stuck")
 FEW = 3         # so many green lines are not folded
 NAMED = 5       # so many changes of a release are named
 
@@ -110,6 +110,8 @@ class Words:
             words["labDo"] = texts["labDo"]["now" if data["step"] == "lab" else "none"]
         if item["kind"] == "candidate-ready":
             words["labDone"] = texts["labDone"][data["lab"]]
+        if data.get("untested") is not None:
+            self._untested(data, words)
         if "updates" in data:
             words.update(self._system(data))
         if item["kind"] == "pull-stuck":
@@ -121,6 +123,17 @@ class Words:
                              if each["key"] == item["machine"])
             words["nextRun"] = fill(texts["nextRun"], {"next": self.day(following, weekday=True)})
         return words
+
+    def _untested(self, data, words):
+        """The parts that only a person tests, each said once."""
+        texts = self.texts["untested"]
+        names = {self.texts["testedAs"].get(name) or self.component(name)[0]
+                 for name in data["untested"]}
+        facts = {"names": listed(self.texts, sorted(names))}
+        words["alsoYou"] = fill(texts["alsoYou"], facts)
+        words["untestedWhy"] = fill(texts["why"], facts) or texts["whyNot"]
+        words["untestedDo"] = fill(texts["do"], facts) or texts["doNot"]
+        words["thenDo"] = texts["command"] if data.get("command")             else texts["form"].format(version=data["version"])
 
     def _system(self, data):
         texts, high = self.texts, data["high"]
@@ -257,6 +270,7 @@ def _card(item, words, texts):
         tag("p", tag("a", texts["news"], href=news)) if news else None,
         _ai(item, texts), tests,
         tag("p", tag("strong", texts["do"]), " ", " ".join(do)) if do else None,
+        tag("p", tag("code", item["data"]["command"])) if item["data"].get("command") else None,
         _buttons(item, title, texts),
         tag("p", tag("a", go, href=link)) if link else None,
         tag("p", tag("a", texts["highGo"], href=check)) if check else None,
