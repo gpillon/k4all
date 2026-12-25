@@ -1,8 +1,9 @@
 #!/bin/bash
-# Facts of the watch: what the Latest release ships, and the security
-# advisories about it, as advisories-*.json in the directory $1
-# (release_planner/watch_checks/advisories.py; docs/security-advisories.md
-# says why these feeds). A file is there only when its fetch succeeded.
+# Facts of the watch: what the image of the Latest release ships (for a cluster
+# patch, that of its image release), and the security advisories about it, as
+# advisories-*.json in the directory $1 (release_planner/watch_checks/advisories.py;
+# docs/security-advisories.md says why these feeds). A file is there only when
+# its fetch succeeded.
 #
 # Every address can be replaced through the environment, to see what an
 # unreachable feed does.
@@ -18,7 +19,8 @@ BODHI_API="${BODHI_API:-https://bodhi.fedoraproject.org/updates/}"
 export CVE_API
 
 facts="$1"
-api="$(cd "$(dirname "$0")/.." && pwd)/github_api.py"
+upgrade="$(cd "$(dirname "$0")/.." && pwd)"
+api="${upgrade}/github_api.py"
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
 status=0
@@ -41,13 +43,14 @@ fetch() {
   curl -fsSL --retry 3 --retry-max-time 180 --max-time 60 -o "$1" "$2"
 }
 
-# The packages of the Latest release's image: Fedora decides the versions of
-# the kernel, runc, crun and CRI-O when the image is built, so no file of the
-# repository has them.
+# The packages of the image that the nodes run on the Latest release: Fedora
+# decides the versions of the kernel, runc, crun and CRI-O when the image is
+# built, so no file of the repository has them. The fact names the release of
+# that image.
 shipped() {
   local release image
-  release="$(RATE_LIMIT_NOTE="${facts}/advisories-shipped.json.rate-limit" \
-    python3 "${api}" "repos/${REPOSITORY}/releases/latest" | jq -er .tag_name)" || return 1
+  release="$(REPOSITORY="${REPOSITORY}" RATE_LIMIT_NOTE="${facts}/advisories-shipped.json.rate-limit" \
+    "${upgrade}/latest-release.sh" | sed -n 's/^install=//p')" || return 1
   image="${IMAGE}:${release}"
   docker pull --quiet "${image}" >&2 || return 1
   docker run --rm --network none --entrypoint rpm "${image}" \
