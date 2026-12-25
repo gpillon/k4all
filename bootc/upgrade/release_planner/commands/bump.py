@@ -28,7 +28,11 @@ to}], with digest {from, to} for an image pinned by digest.
 Rules: an update is out of line when it is a component minor or major, a
 chart major, a new component upgrade path step, or a pin whose policy says
 `line: none`. A version counts when it is at least 7 days old; its date is
-the one of the project's GitHub release where the policy names one.
+the one of the project's GitHub release where the policy names one. The chart,
+the tag in the registry and the images pinned by digest must be 7 days old too,
+as far as fetch-upstream.py can read their dates. Those of a Helm index and of
+ghcr.io are what the publisher wrote. What a manifest from GitHub is made of has
+no date here.
 
 Exit 1 when there is an error, with the output complete all the same.
 """
