@@ -842,8 +842,11 @@ def test_what_another_run_left_is_not_even_fetched(waiting, fields):
     left = API + "actions/runs/501/artifacts?name=check-result-lab"
     assert {left, "lab.json 501"} <= set(github.api)
     github.api.update({left: None, "lab.json 501": None})
-    proc, _ = github.script("promote-facts.sh", waiting.path / "fetched")
+    proc, calls = github.script("promote-facts.sh", waiting.path / "fetched")
     assert proc.returncode == 0, proc.stderr
+    # GitHub gives 100 runs at a time, and one that goes on may be on the next page
+    [runs] = [call for call in calls if any("lab.yaml/runs" in word for word in call)]
+    assert "--paginate" in runs
 
 
 def test_a_start_that_github_refuses_is_red(waiting):
