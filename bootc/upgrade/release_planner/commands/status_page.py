@@ -28,17 +28,23 @@ Facts (status-facts.sh fetches them; no fact stops the others):
                      KEY as in MACHINES of release_planner/status.py. A run of the
                      lab has "test" too, what its name says: {scenario, version
                      ("latest": the one of that day), fault (null: none), graph
-                     (whether it had another upgrade graph)}, or null
+                     (whether it had another upgrade graph)}, or null; and
+                     "reached" when it failed: false when no lab took it, so it
+                     tested nothing
     builds/TAG.json  the build of a release: {id, started, status, conclusion,
                      bot, jobs: [{name, status, conclusion}]}
     tags/TAG/...     the files with the pins of a release, at their own paths
     previous.json    {"unread": ...} of the last status.json: what that page could
                      not read, and since when. A gap of a day is red
+    advisories.json  of the last weekly check: {run, day, lines: what it says of
+                     the security problems that it does not call red}
 
 and four that need not be there. Without them the page is complete:
 
     promotion.json   what `promote` decides about the release that waits, for its
-                     next Thursday (k4all#254): {action, version, red}. Only
+                     next Thursday (k4all#254): {action, version, red, lab: its
+                     test in the lab (k4all#259), {state, run, needsPerson} or
+                     null}. Only
                      "promote" makes the page say when users get that release,
                      and only it knows that somebody changed the files of the
                      Latest one. Not known when the promotion runs without it

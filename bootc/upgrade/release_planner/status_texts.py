@@ -98,6 +98,14 @@ EN = {
             "do": "Open the run: its summary says what went wrong. Start the same test again "
                   "once. If it fails again, repair the problem and make the next release.",
             "go": "Open the run"},
+        # the same, when users have a later one with the system of that release
+        "lab-release-image": {
+            "title": "Release {version} failed a test in the lab",
+            "say": ("Users have {newest}, and the system of its computers is the one of {version}. "
+                    "The test ran on {last}, on a cluster of several computers.",),
+            "do": "Open the run: its summary says what went wrong. Start the same test again "
+                  "once. If it fails again, repair the problem and make the next system release.",
+            "go": "Open the run"},
         "weekly-failed": {
             "title": "The newest release failed its weekly test",
             "say": ("The test of {last} installed the release that users have, and it went wrong. "
@@ -207,18 +215,23 @@ EN = {
             "do": "Open it and look. Or close it: the next update run then makes a new one.",
             "go": "Open the pull request"},
         "candidate-lab": {
-            "title": "Release {version} waits for its test in the lab",
-            "say": ("It is published, but users do not get it yet. Nothing here says that it was "
-                    "tested on a cluster of several computers, and a person starts that test.",),
-            "do": "Follow the steps in the docs, in their order: first the test in the lab, on the "
-                  "published files.",
-            "go": "Open the steps"},
+            "title": "Release {version}: was it tested in the lab?",
+            "say": ("It is published, but users do not get it yet. This page cannot see a test in "
+                    "the lab for it.",),
+            "do": "Look at the last runs of the lab first. If one tested the published files of "
+                  "{version} and passed, go on in the docs after that step. If not, start it: the "
+                  "docs say how.",
+            "go": "Open the last runs of the lab"},
+        "candidate-no-lab": {
+            "title": "Release {version}: no result from the lab",
+            "say": ("It is published since {since}. Users get it only after a test on a cluster of "
+                    "several computers.", "{noResult}", "{runsNow}"),
+            "do": "{labDo}", "go": "Open the last runs of the lab"},
         "candidate-ready": {
             "title": "Release {version} is built, and waits for you",
             "say": ("It is published, but users do not get it yet: a person has to make it the "
                     "newest release.",),
-            "do": "Follow the steps in the docs, in their order: first the test in the lab, on the "
-                  "published files. Only when it passed, make it the newest release.",
+            "do": "{labDone} Go on in the docs after that step.",
             "go": "Open the steps"},
         "candidate-big": {
             "title": "Release {version} is ready, and it is a big one",
@@ -250,11 +263,11 @@ EN = {
             "do": "Open the ticket: it says which one, and what it needs. Make a pull request with "
                   "the new version.",
             "go": "Open the ticket on GitHub"},
-        "system-by-hand": {
-            "title": "{update}",
-            "say": ("{what}", "You have {from} now. The new version is out since {released}.",
-                    "It belongs to the system of the computers, and nothing makes a new system "
-                    "release by itself yet."),
+        "system-due": {
+            "title": "It is time for the next system release",
+            "say": ("New for the system of the computers: {system}.",
+                    "The first of these new versions is out since {since}, more than 90 days ago.",
+                    "{highs}", "{starts}"),
             "do": "Make the next system release: the steps are in the docs. One release takes all "
                   "of these.",
             "go": "Open the steps"},
@@ -288,6 +301,34 @@ EN = {
         "candidate-not-known": {
             "title": "Release {version}: not known how far it is",
             "say": ("It is newer than the release that users have. {unsure}",)},
+        "candidate-lab-waits": {
+            "title": "Release {version} waits for a lab",
+            "say": ("It is published since {since}. Users get it only after a test on a cluster of "
+                    "several computers.", "{noResult}", "{runsNow}",
+                    "If there is no result after three days, this page asks you."),
+            "go": "Open the last runs of the lab"},
+        "candidate-early": {
+            "title": "Release {version} comes a week later",
+            "say": ("All its tests passed. But it was published less than a day before the next "
+                    "Thursday release, so that one does not take it yet.",
+                    "The one after it, on {later}, looks at it again."),
+            "go": "Open the release"},
+        "candidate-overtaken": {
+            "title": "Release {version} waits too",
+            "say": ("It is published, but users do not get it yet. Release {newer} is newer, and on "
+                    "its way: it takes the place of this one.",),
+            "go": "Open the release"},
+        "pull-waits": {
+            "title": "The prepared updates wait for release {release}",
+            "say": ("The bot put them in one pull request: {what}", "Its tests passed. But the bot "
+                    "takes nothing in while a release is on its way.",
+                    "When users have that release, the next update run takes this in."),
+            "go": "Open the pull request"},
+        "system-soon": {
+            "title": "{systemTitle}",
+            "say": ("{highs}", "New for the system of the computers: {system}.", "{starts}",
+                    "This page asks you for it on {asks}."),
+            "go": "Open the steps"},
         "needs-lab": {
             "title": "{update}",
             "say": ("{what}", "You have {from} now. The update run of {next} prepares the new one.",
@@ -313,6 +354,17 @@ EN = {
             "say": ("Somebody stopped it, or it took too long. So nobody knows what it would have "
                     "found.", "{nextRun}"),
             "go": "Open the run"},
+        # the same in the lab, where a person starts them
+        "no-result-lab": {
+            "title": "A test in the lab of {last} ended without a result",
+            "say": ("Somebody stopped it, it took too long, no lab took it, or what a person asked "
+                    "for did not fit. So it says nothing about a release.",),
+            "go": "Open the run"},
+        "lab-extra": {
+            "title": "One more test of release {version} failed in the lab",
+            "say": ("It ran on {last}. It is not the test that decides about this release, so it "
+                    "does not hold it.",),
+            "go": "Open the run"},
         "lab-failed": {
             "title": "A test in the lab failed on {last}",
             "say": ("A person started it. Its name does not say that it tested a release.",
@@ -327,9 +379,9 @@ EN = {
         "next-update": {
             "group": "The update run of {next} prepares these", "title": "{update}",
             "note": "you have {from} now"},
-        "next-system": {
-            "group": "The next system release brings these", "title": "{update}",
-            "note": "you have {from} now"},
+        "system": {
+            "group": "The next system release brings these", "title": "{system}",
+            "note": ("{starts}", "This page asks you on {asks}")},
         "together": {
             "group": "These wait for another part, and move together with it", "title": "{update}",
             "note": "waits for {with}"},
@@ -368,8 +420,30 @@ EN = {
               "tests": "Not all of its tests gave a result.",
               "open": "All its tests passed some hours ago, and it is still open."},
     "stepNow": {"building": "it is being built", "testing": "it is being tested",
-                "lab": "it is being tested in the lab", "waiting": "all tests passed; users get it "
-                                                                   "on {next}"},
+                "lab": "it is being tested in the lab",
+                "lab-waits": "it waits for its test in the lab, which starts by itself",
+                "waiting": "all tests passed; users get it on {next}"},
+    # of a release that waits for the lab
+    "noResult": {"waits": "That test starts by itself when a lab is free. It has no result yet.",
+                 "stuck": "The last test gave no result, and no other one starts by itself."},
+    "runsNow": "One runs right now.",
+    "labDo": {"now": "Wait for the end of this one. If it gives no result either, open it: it says "
+                     "why.",
+              "none": "Open the last run of the lab: it says why there was no result. Look whether "
+                      "a lab is on, and start the test again."},
+    "labDone": {"passed": "The test in the lab passed.",
+                "not-needed": "It needs no test in the lab."},
+    # the updates of the system, and its security problems that do not make a check red
+    "systemTitle": {"soon": "The next system release is due soon",
+                    "high": "The system of the computers has known security problems"},
+    "starts": {"person": "A person starts the next system release, for now",
+               "itself": "It starts by itself"},
+    "highs": "The weekly check of {checked} found security problems that are rated \"high\": "
+             "{found}. That is not the worst rating, so they wait for the next system release.",
+    "highGo": "Open the run of the weekly check",
+    "labRun": "Open the run in the lab",
+    "stepsLink": "Open the steps in the docs",
+    "highIn": {"Kubernetes": "{count} in Kubernetes", "the kernel": "{count} in the kernel"},
     "merges": "goes in by itself when its tests pass",
     "testing": "its tests are running",
     # where to look when the Thursday release does not take it
@@ -391,6 +465,9 @@ EN = {
         "slow": ("Its build runs for more than 6 hours, and that is too long.",
                  "Open the run and look which job does not end. Stop it, and start that job "
                  "again."),
+        "published-tests": ("The published files failed a test.",
+                            "Open the run: its summary says which test. Start it again once. If it "
+                            "fails again, repair the problem and make the next release."),
         "no-lab": ("It needs a test in the lab, and no lab is on.",
                    "Switch a lab on, and start the test in the lab again."),
         "publish": ("It is built and tested, but publishing it failed.",
@@ -411,6 +488,7 @@ EN = {
               "out": "Users get it"},
     "marks": {"done": ("✓", "done"), "now": ("▸", "now"), "next": ("·", "not yet"),
               "stopped": ("✕", "stopped here"), "waits": ("?", "waits for you"),
+              "waits-by-itself": ("▸", "waits, and starts by itself"),
               "not-needed": ("–", "not needed"),
               "not-known": ("?", "not known")},
 
@@ -469,6 +547,9 @@ EN = {
         "kind-e2e": "a small test cluster runs with it",
         "change-fragment": "the note for the release text is there",
         "release pins (report only)": "every file that it names can be downloaded",
+        "published-kind-e2e": "a small test cluster with the published files",
+        "published-vm-sync": "the update of a running cluster with the published files",
+        "published-vm-test": "new and upgraded computers with the published files",
         "test": "our own web pages", "helm-template": "our own web pages can be installed",
     },
     "testResults": {"passed": ("✓", "passed"), "failed": ("✕", "failed"),
@@ -487,7 +568,7 @@ EN = {
         "runs-promotion": "the runs of the Thursday release",
         "promotion": "what the Thursday release does next",
         "runs-vm-weekly": "the runs of the weekly test", "runs-lab": "the tests in the lab",
-        "previous": "since when that is so",
+        "previous": "since when that is so", "advisories": "the security problems of the system",
     },
 
     # a version, where a package has numbers of its own

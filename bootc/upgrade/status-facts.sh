@@ -12,7 +12,8 @@
 set -uo pipefail
 
 mkdir -p "$1" && facts="$(cd "$1" && pwd)" && cd "$(dirname "$0")/../.." || exit 1
-repository="repos/${GITHUB_REPOSITORY:-gpillon/k4all}"
+export GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-gpillon/k4all}"
+repository="repos/${GITHUB_REPOSITORY}"
 work="$(mktemp -d)" && trap 'rm -rf "${work}"' EXIT || exit 1
 status=0
 
@@ -90,6 +91,24 @@ lab_test='(capture("^Lab: (?<scenario>smoke|install|hop|sync) of "
   | {scenario, version: (if .version == "the newest release" then "latest" else .version end),
      graph: (.graph != null), fault}) // null'
 
+# reached RUNS: whether a lab took the last runs of the lab that failed. One that
+# was refused, or for which no lab was on, tested nothing. Not more than 10 are
+# asked for. null: not known, and then it counts as a test that failed.
+reached() {
+  local runs id jobs answer
+  runs="$(cat)"
+  for id in $(jq -r '[.runs[] | select(.test != null and .test.fault == null
+                       and .conclusion == "failure") | .id][:10][]' <<< "${runs}"); do
+    jobs="$(get "actions/runs/${id}/jobs?per_page=100")" || jobs=null
+    answer="$(jq 'if . == null then null else
+      any(.jobs[]; (.labels | index("self-hosted")) and (.runner_name // "") != "") end' \
+      <<< "${jobs}")" || answer=null
+    runs="$(jq --argjson id "${id}" --argjson answer "${answer:-null}" \
+      '.runs |= map(if .id == $id then .reached = $answer else . end)' <<< "${runs}")" || return 1
+  done
+  jq . <<< "${runs}"
+}
+
 # runs WORKFLOW: since when it is on main, and its last runs there. A run of
 # another branch is somebody's experiment.
 runs() {
@@ -99,7 +118,8 @@ runs() {
   if [ "$1" = lab.yaml ]; then test="+ {test: (.display_title | ${lab_test})}"; fi
   get "actions/workflows/$1/runs?branch=main&per_page=50" | jq -e --arg since "${since}" \
     "{since: \$since,
-      runs: [.workflow_runs[] | {id, created_at, event, status, conclusion} ${test}]}"
+      runs: [.workflow_runs[] | {id, created_at, event, status, conclusion} ${test}]}" |
+    if [ "$1" = lab.yaml ]; then reached; else cat; fi
 }
 
 # build TAG: the newest build that the push of the tag started
@@ -113,25 +133,49 @@ build() {
       bot: ($run.actor.type == "Bot"), jobs: [.jobs[] | {name, status, conclusion}]}'
 }
 
+# last_run WORKFLOW CONCLUSION...: {id, created_at} of the newest run on main that
+# ended like that, or null. The branch of a fork can be named main too, but these
+# events are never the ones of a fork.
+last_run() {
+  local workflow="$1"
+  shift
+  get "actions/workflows/${workflow}/runs?branch=main&status=completed&per_page=50" |
+    jq '[.workflow_runs[] | select(.event | IN("schedule", "workflow_dispatch", "workflow_run"))
+         | select(.conclusion | IN($ARGS.positional[]))][0]
+        | if . then {id, created_at} else null end' --args "$@"
+}
+
+# packed RUN NAME FILE: FILE of the artifact NAME of a run, or nothing when the
+# run has none
+packed() {
+  local id
+  id="$(get "actions/runs/$1/artifacts?name=$2" |
+    jq -r '[.artifacts[] | select(.expired | not) | .id][0] // ""')" || return 1
+  [ -n "${id}" ] || return 0
+  gh api "${repository}/actions/artifacts/${id}/zip" > "${work}/$2.zip" || return 1
+  python3 -I -c 'import sys, zipfile
+sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' "${work}/$2.zip" "$3"
+}
+
 # What the last page could not read, and since when: a gap that lasts is another
 # thing than one of today. The page is in the artifact of its run.
 previous() {
-  local run id
-  run="$(get "actions/workflows/status-page.yaml/runs?branch=main&status=success&per_page=1" |
-    jq -er '.workflow_runs[0].id // "none"')" || return 1
-  if [ "${run}" != none ]; then
-    id="$(get "actions/runs/${run}/artifacts?name=status-page" |
-      jq -er '[.artifacts[] | select(.expired | not) | .id][0] // "none"')" || return 1
+  local run page=''
+  run="$(last_run status-page.yaml success)" || return 1
+  if [ "${run}" != null ]; then
+    page="$(packed "$(jq .id <<< "${run}")" status-page status.json)" || return 1
   fi
-  if [ "${id:-none}" = none ]; then
-    echo '{"unread": {}}'
-    return
-  fi
-  gh api "${repository}/actions/artifacts/${id}/zip" > "${work}/page.zip" ||
-    return 1
-  python3 -I -c 'import sys, zipfile
-sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read("status.json"))' "${work}/page.zip" |
-    jq -e '{unread: (.unread // {})}'
+  jq -e '{unread: (.unread // {})}' <<< "${page:-{\}}"
+}
+
+# What the last weekly check says of the security problems that it does not call
+# red. To look again takes the whole system image, so its answer is read.
+advisories() {
+  local run verdict
+  run="$(last_run release-watch.yaml success failure)" && [ "${run}" != null ] &&
+    verdict="$(packed "$(jq .id <<< "${run}")" watch-verdict verdict.json)" || return 1
+  jq -e --argjson run "${run}" '[.sections[] | select(.title == "Security advisories")][0]
+    | select(.) | {run: $run.id, day: $run.created_at[:10], lines}' <<< "${verdict}"
 }
 
 # What the promotion would do with the release that waits, on its next Thursday
@@ -145,7 +189,7 @@ promotion() {
   env -u GITHUB_ACTIONS \
     python3 bootc/upgrade/release-planner.py promote --facts "${work}/promote" --kind schedule \
     --now "$(date -u -d "@${at}" +%FT%TZ)" --output "${work}/decision.json" >&2
-  jq -e '{action, version, red}' "${work}/decision.json"
+  jq -e '{action, version, red, lab}' "${work}/decision.json"
 }
 
 keep releases.json releases
@@ -154,6 +198,7 @@ keep workflows.json workflows
 keep issues.json issues
 keep pulls.json pulls
 keep previous.json previous
+keep advisories.json advisories
 
 # MACHINES of release_planner/status.py. A workflow that is not in the
 # repository is not built yet, and has no fact.

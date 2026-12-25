@@ -66,10 +66,12 @@ def a_run(day, conclusion="success", event="schedule", number=1001):
 
 
 def a_lab_run(day, conclusion="success", version="v2.8.1", scenario="sync", fault=None,
-              graph=False, number=1777):
-    """A run of the lab whose name says what it tested."""
-    return dict(a_run(day, conclusion, "workflow_dispatch", number), test={
+              graph=False, number=1777, reached=True):
+    """A run of the lab whose name says what it tested. reached: whether a lab
+    took it; None: not known."""
+    run = dict(a_run(day, conclusion, "workflow_dispatch", number), test={
         "scenario": scenario, "version": version, "fault": fault, "graph": graph})
+    return run if reached is None else dict(run, reached=reached)
 
 
 def an_issue(track, *reasons, number=289, bot=True):
@@ -82,11 +84,12 @@ def an_issue(track, *reasons, number=289, bot=True):
             "bot": bot}
 
 
-def write_pins(root, pins):
+def write_pins(root, pins, more=()):
     components = {name: {"version": version} for name, version in pins.items()
                   if name != "kubernetes"}
     write(root / MANIFEST, yaml.safe_dump({"spec": {"components": components}}))
-    write(root / "bootc/Containerfile", "ARG KUBERNETES_VERSION=%s\n" % pins["kubernetes"])
+    write(root / "bootc/Containerfile", "\n".join(
+        ["ARG KUBERNETES_VERSION=" + pins["kubernetes"], *more, ""]))
 
 
 def write(path, text):
@@ -110,6 +113,7 @@ class Status:
                      "lab": [a_run("2026-12-22", event="workflow_dispatch")]}
         self.since = {}
         self.off = []
+        self.only_on_a_branch = []      # GitHub lists these workflows too
         self.issues, self.pulls = [], []
         self.graph = {"releases": [{"version": "v2.7.7", "kind": "patch"},
                                    {"version": "v2.7.8", "kind": "patch"},
@@ -124,9 +128,13 @@ class Status:
             for job in VM_JOBS]) for tag in self.tags}
         self.tag_pins = {"v2.7.7": dict(PINS, kubernetes="1.36.7", topolvm="17.3.0"),
                          "v2.7.8": dict(PINS, topolvm="17.3.0"), "v2.8.0": dict(PINS)}
+        self.advisories = {"run": 900, "day": "2026-12-20", "lines": [
+            "the kernel 7.0.4 (v2.8.0): nothing in the known exploited vulnerabilities",
+            "Kubernetes 1.36.8 (v2.8.0): nothing in the Kubernetes CVE feed"]}
         self.candidate = self.promotion = self.choices = self.ai = None
         self.unread = {}        # what the last page could not read, and since when
         self.bot_merges = False
+        self.dockerfile = []    # more lines of it
         self.missing = []       # facts that could not be fetched
 
     # --- what a test says about the world --------------------------------------
@@ -188,12 +196,19 @@ class Status:
                        "changesAsked": changes, "committed": committed, "state": state,
                        "checks": checks}]
 
-    def a_published_patch(self):
+    def a_published_patch(self, day="2026-12-25"):
         """v2.8.1 is built and tested, and a prerelease: users do not get it."""
         self.a_patch()
-        self.releases.append(self.a_release("v2.8.1", "2026-12-25", prerelease=True))
+        self.releases.append(self.a_release("v2.8.1", day, prerelease=True))
         self.builds["v2.8.1"] = self.a_build(jobs=("test / lint-and-test",
                                                    "vm-sync / sync from v2.8.0", "release"))
+
+    def the_patch_is_the_newest(self):
+        """Users have v2.8.1 now, on the system image of v2.8.0."""
+        self.a_published_patch("2026-12-24T12:00:00Z")
+        for release in self.releases:
+            newest = release["tagName"] == "v2.8.1"
+            release.update(isLatest=newest, isPrerelease=False)
 
     def promotes_on_thursday(self):
         self.crons["promotion"] = "37 7 * * 4"
@@ -201,9 +216,16 @@ class Status:
         if self.promotion is None:
             self.thursday_will("nothing", version=None)
 
-    def thursday_will(self, action, *red, version="v2.8.1"):
-        """The decision of release-planner.py promote (k4all#254)."""
-        self.promotion = {"action": action, "version": version, "red": list(red), "lines": []}
+    def thursday_will(self, action, *red, version="v2.8.1", lab=None, run=None, person=False):
+        """The decision of release-planner.py promote (k4all#254). lab: the
+        state of the test in the lab (k4all#259)."""
+        self.promotion = {"action": action, "version": version, "red": list(red), "lab": lab and {
+            "state": lab, "since": "2026-12-25", "run": run, "needsPerson": person, "why": None}}
+
+    def the_lab_starts_by_itself(self):
+        """k4all#259: a release gets its test in the lab without a person."""
+        self.promotes_on_thursday()
+        self.crons["lab-candidate"] = "23 */3 * * *"
 
     # --- the files ---------------------------------------------------------------
     def write(self):
@@ -215,7 +237,7 @@ class Status:
                   components=self.policy), sort_keys=False))
         write(self.repo / HOLDS, yaml.safe_dump({"holds": self.holds}))
         write(self.repo / RELEASES, yaml.safe_dump(self.graph))
-        write_pins(self.repo, self.pins)
+        write_pins(self.repo, self.pins, self.dockerfile)
         for name, cron in self.crons.items():
             on = {"schedule": [{"cron": cron}]} if cron else {"workflow_dispatch": None}
             write(self.repo / ".github/workflows" / (name + ".yaml"), yaml.safe_dump({"on": on}))
@@ -224,9 +246,11 @@ class Status:
             "pulls": self.pulls, "upstream": {"sources": self.sources},
             "workflows": [{"path": ".github/workflows/%s.yaml" % name,
                            "state": "disabled_inactivity" if name in self.off else "active"}
-                          for name in self.crons],
+                          for name in self.crons] + [
+                              {"path": ".github/workflows/" + name, "state": "active"}
+                              for name in self.only_on_a_branch],
             "candidate": self.candidate, "promotion": self.promotion,
-            "previous": {"unread": self.unread}, "choices": self.choices, "ai": self.ai}
+            "previous": {"unread": self.unread}, "advisories": self.advisories, "choices": self.choices, "ai": self.ai}
         facts.update({"runs-" + key: {"since": self.since.get(key, "2026-06-01T10:00:00+02:00"),
                                       "runs": runs} for key, runs in self.runs.items()})
         facts.update({"builds/" + tag: build for tag, build in self.builds.items()})

@@ -10,10 +10,11 @@ from release_planner import site
 from release_planner.site import tag
 
 # The facts of an item that are days. Everything else is shown as it is.
-DAYS = ("counts", "end", "ended", "first", "last", "next", "redFrom", "released", "since", "until")
+DAYS = ("asks", "checked", "counts", "end", "ended", "first", "last", "later", "next", "redFrom",
+        "released", "since", "until")
 # These have tests: when nothing is known of them, the page says that.
-TESTED = ("stopped", "candidate-lab", "candidate-ready", "candidate-big", "pull", "pull-failed",
-          "pull-held", "pull-stuck")
+TESTED = ("stopped", "candidate-lab", "candidate-no-lab", "candidate-ready", "candidate-big",
+          "pull", "pull-failed", "pull-held", "pull-stuck")
 FEW = 3         # so many green lines are not folded
 NAMED = 5       # so many changes of a release are named
 
@@ -103,6 +104,14 @@ class Words:
             words[data["why"]] = texts[data["why"]]     # merges or testing
         if item["kind"] == "candidate-not-known":
             words["unsure"] = texts["unsure"][data["why"]]
+        if item["kind"] in ("candidate-lab-waits", "candidate-no-lab"):
+            words["noResult"] = texts["noResult"]["stuck" if data["stuck"] else "waits"]
+            words["runsNow"] = texts["runsNow"] if data["step"] == "lab" else None
+            words["labDo"] = texts["labDo"]["now" if data["step"] == "lab" else "none"]
+        if item["kind"] == "candidate-ready":
+            words["labDone"] = texts["labDone"][data["lab"]]
+        if "updates" in data:
+            words.update(self._system(data))
         if item["kind"] == "pull-stuck":
             words["stuck"] = texts["stuck"][data["why"]]
         if item["kind"] == "pull-held":
@@ -112,6 +121,19 @@ class Words:
                              if each["key"] == item["machine"])
             words["nextRun"] = fill(texts["nextRun"], {"next": self.day(following, weekday=True)})
         return words
+
+    def _system(self, data):
+        texts, high = self.texts, data["high"]
+        found = listed(texts, [texts["highIn"][name].format(count=high[name])
+                               for name in sorted(high)])
+        return {
+            "system": listed(texts, ["%s %s" % (self.component(each["name"])[0],
+                                                self.version(each["to"]))
+                                     for each in data["updates"]]),
+            "systemTitle": texts["systemTitle"]["high" if high else "soon"],
+            "starts": texts["starts"]["itself" if data["byItself"] else "person"],
+            "highs": fill(texts["highs"], {"found": found, "checked": self.day(data["checked"])}),
+        }
 
     def _update(self, data):
         texts, app = self.texts, data["app"] or {}
@@ -185,10 +207,20 @@ def _ai(item, texts):
     return tag("blockquote", tag("strong", texts["ai"]), " ", item["ai"], class_="ai")
 
 
+def _sentences(item):
+    """The key of its sentences: the ones of its kind, or of a special case."""
+    if item["data"].get("before"):
+        return "weekly-before"
+    if item["kind"] == "lab-release" and item["data"]["newest"]:
+        return "lab-release-image"
+    if item["kind"] == "no-result" and item["machine"] == "lab":
+        return "no-result-lab"
+    return item["kind"]
+
+
 def _card(item, words, texts):
     """A red, orange or yellow item."""
-    name = "weekly-before" if item["data"].get("before") else item["kind"]
-    kind, facts = texts["kinds"][name], words.of(item)
+    kind, facts = texts["kinds"][_sentences(item)], words.of(item)
     title = fill(kind["title"], facts)
     choices, link, go = item["choices"], item["link"], kind.get("go", texts["go"])
     do = fill_all(kind.get("do", ()), facts)
@@ -202,6 +234,10 @@ def _card(item, words, texts):
         go = texts["todayIssue" if "/issues/" in link else "heldRuns"]
     elif item["kind"] == "pull":
         link = None         # its button goes there
+    elif item["kind"] == "system-soon" and item["data"]["high"]:
+        go = texts["highGo"]
+    elif item["kind"] in ("candidate-lab-waits", "candidate-no-lab") and "/runs/" in link:
+        go = texts["labRun"]
     tests = None
     if item["kind"] == "decision" and not item["tests"]:
         tests = tag("p", texts["notTested"])
@@ -217,6 +253,8 @@ def _card(item, words, texts):
         tag("p", tag("strong", texts["do"]), " ", " ".join(do)) if do else None,
         _buttons(item, title, texts),
         tag("p", tag("a", go, href=link)) if link else None,
+        tag("p", tag("a", texts["stepsLink"], href=item["data"]["steps"]))
+        if item["data"].get("steps") else None,
         class_="card " + item["colour"])
 
 
