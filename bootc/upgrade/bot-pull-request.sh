@@ -3,7 +3,9 @@
 #   bot-pull-request.sh BUMP_DIR VERDICT
 # BUMP_DIR has what "release-planner.py cluster-bump decide" wrote.
 # "release-planner.py bot-pull-request" decides; this script only fetches the
-# open pull request and applies the decision. It never merges and never tags.
+# open pull request and applies the decision. It never tags, and never merges:
+# before it changes a pull request it turns auto-merge off, and only
+# "release-planner.py bot-owned" can say yes to the new lines.
 # VERDICT is written when everything worked, or when a human must act; a
 # verdict that is missing is red.
 #
@@ -37,7 +39,8 @@ for number in $(jq -r '.[].number' "$WORK/open.json"); do
   jq --argjson number "$number" --slurpfile pulls "$WORK/pulls.json" \
     --slurpfile commits "$WORK/commits.json" \
     '$pulls[0] + [.[] | select(.number == $number)
-                  | {number, head: .head.sha, commits: $commits[0]}]' \
+                  | {number, head: .head.sha, commits: $commits[0],
+                     autoMerge: (.auto_merge != null)}]' \
     "$WORK/open.json" > "$WORK/next.json"
   mv "$WORK/next.json" "$WORK/pulls.json"
 done
@@ -51,14 +54,39 @@ fi
 ACTION="$(field action)" NUMBER="$(field number)" HEAD="$(field head)"
 echo "Pull request of the cluster track: ${ACTION} ${NUMBER}"
 
-bot_git() { git -c user.name="$(field name)" -c user.email="$(field email)" "$@"; }
+# signed_commit PATH...
+# Commits the PATHs on HEAD, with the message in $WORK/message, through GitHub's
+# API: GitHub signs what the App's token asks for, and names the bot. A
+# `git commit` of this script would have no signature, and with it the pull
+# request is not bot-owned.
+signed_commit() {
+  local path tree commit
+  git add -- "$@"
+  jq -n --arg base "$(git rev-parse 'HEAD^{tree}')" '{base_tree: $base, tree: []}' \
+    > "$WORK/tree.json"
+  for path in "$@"; do
+    jq --arg path "$path" --rawfile content "$path" \
+      '.tree += [{$path, mode: "100644", type: "blob", $content}]' "$WORK/tree.json" \
+      > "$WORK/next.json"
+    mv "$WORK/next.json" "$WORK/tree.json"
+  done
+  tree="$(gh api -X POST "repos/{owner}/{repo}/git/trees" --input - --jq .sha < "$WORK/tree.json")"
+  if [ "$tree" != "$(git write-tree)" ]; then
+    echo "::error::GitHub made another tree than this checkout"
+    exit 1
+  fi
+  commit="$(jq -n --rawfile message "$WORK/message" --arg tree "$tree" \
+      --arg parent "$(git rev-parse HEAD)" '{$message, $tree, parents: [$parent]}' |
+    gh api -X POST "repos/{owner}/{repo}/git/commits" --input - --jq .sha)"
+  git fetch --quiet --no-tags origin "$commit"
+  git reset --quiet --soft "$commit"
+}
 
-# add_fragment NUMBER
-add_fragment() {
-  local path="bootc/upgrade/changes/$1.yaml"
-  mkdir -p "$(dirname "$path")"
-  jq -j .fragment "$WORK/decision.json" > "$path"
-  git add -- "$path"
+# write_fragment NUMBER; FRAGMENT is its path
+write_fragment() {
+  FRAGMENT="bootc/upgrade/changes/$1.yaml"
+  mkdir -p "$(dirname "$FRAGMENT")"
+  jq -j .fragment "$WORK/decision.json" > "$FRAGMENT"
 }
 
 commit_bump() {
@@ -71,10 +99,14 @@ commit_bump() {
     if [ -f "$WORK/apply.json" ]; then mv "$WORK/apply.json" "$VERDICT"; fi
     exit 1
   fi
-  git add -- "$manifest"
-  if [ -n "$NUMBER" ]; then add_fragment "$NUMBER"; fi
-  bot_git commit --quiet -m "$(jq -r .title "$BUMP/bump.json")" \
-    -m "Made by the cluster track of the release automation (k4all#230)."
+  jq -j '"\(.title)\n\nMade by the cluster track of the release automation (k4all#230).\n"' \
+    "$BUMP/bump.json" > "$WORK/message"
+  if [ -n "$NUMBER" ]; then
+    write_fragment "$NUMBER"
+    signed_commit "$manifest" "$FRAGMENT"
+  else
+    signed_commit "$manifest"
+  fi
 }
 
 case "$ACTION" in
@@ -86,12 +118,14 @@ case "$ACTION" in
     NUMBER="$(jq --arg branch "$BRANCH" '{title, body, head: $branch, base: "main"}' \
         "$BUMP/bump.json" | gh api -X POST "repos/{owner}/{repo}/pulls" --input - --jq .number)"
     # The fragment is named after the number, which only exists now.
-    add_fragment "$NUMBER"
-    bot_git commit --quiet -m "chore(pins): change fragment of #${NUMBER}"
+    write_fragment "$NUMBER"
+    printf 'chore(pins): change fragment of #%s\n' "$NUMBER" > "$WORK/message"
+    signed_commit "$FRAGMENT"
     git push origin "HEAD:refs/heads/${BRANCH}"
     ;;
   update)
     commit_bump
+    if [ "$(field stopAutoMerge)" = true ]; then gh pr merge "$NUMBER" --disable-auto; fi
     git push --force-with-lease="refs/heads/${BRANCH}:${HEAD}" origin "HEAD:refs/heads/${BRANCH}"
     jq '{title, body}' "$BUMP/bump.json" |
       gh api -X PATCH "repos/{owner}/{repo}/pulls/${NUMBER}" --input - --silent

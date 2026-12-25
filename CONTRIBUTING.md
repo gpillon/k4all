@@ -170,3 +170,38 @@ a history entry, which starts with `X.Y.Z (k4all vA.B.C):`, `X.Y.Z:` or
 names the line only ("1.19", "chart 12"). A test checks this for the pinned
 versions; follow it also for the application version of a chart, which the
 test cannot know.
+
+## When the release bot merges by itself
+
+Every two weeks the cluster track moves the pins that have an in-line update,
+in one pull request of the release bot from the branch `bot/cluster-track`. The
+bot merges it without a person only when it is **bot-owned**: the bot wrote
+every changed line, and would write the same today.
+
+After each run of the track the release planner reads the pull request back from
+GitHub and makes the bump again, from `main` and from upstream's versions. It is
+bot-owned when all of this is true:
+
+- the release manifest is the same, byte for byte, as the one the planner makes;
+- the only other file is the bot's own change fragment;
+- every commit is the bot's and has GitHub's signature;
+- `main` did not change the release manifest, `bump-policy.yaml` or
+  `releases.yaml` after the branch was made;
+- `main` requires the checks `lint-and-test`, `chart-pins`, `coupled-pins` and
+  `kind-e2e`.
+
+Then the bot turns on GitHub's auto-merge for that commit, and GitHub merges when
+the required checks are green. A red one means no merge. In every other case the
+pull request waits for a human, and one comment on it says why.
+
+A push to the branch, or a change of one of those three files on `main`, turns
+auto-merge off again (`bot-merge-guard`). To stop a merge yourself, turn
+auto-merge off on the pull request. To take the pull request over, merge it by
+hand, or turn auto-merge on yourself: what a person turned on stays on until the
+bot changes the pull request.
+
+The switch is `autoMerge` in
+[`bootc/upgrade/bump-policy.yaml`](bootc/upgrade/bump-policy.yaml). With
+`report-only` each run prints the verdict and the bot merges nothing; with
+`bot-owned` it merges. Set it back to `report-only` while `main` must not move,
+for example while a release is being made: the bot does not know about that yet.

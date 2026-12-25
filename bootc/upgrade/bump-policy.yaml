@@ -64,6 +64,16 @@
 #
 # notBumped: the pins for which no update is looked for, each with its reason.
 # A pin that is in neither list fails the tests.
+#
+# autoMerge: whether the release bot merges its own pull request by itself
+# (CONTRIBUTING.md, "When the release bot merges by itself"):
+#   report-only  never: each run of the cluster track prints its verdict,
+#                bot-owned or not, and a human merges
+#   bot-owned    when the pull request is bot-owned, once main's required
+#                checks are green
+# Back to report-only on main turns off what the bot had turned on.
+autoMerge: report-only
+
 components:
   # --- Networking ---
   calico:

@@ -1,0 +1,62 @@
+name: Bot merge guard
+
+# Takes the release bot's yes back when something changes after it (k4all#256).
+# The cluster track turns GitHub's auto-merge on for its pull request, when it
+# is bot-owned, for one commit. GitHub turns auto-merge off by itself only when
+# somebody who cannot write to the repository pushes; after a push of anybody
+# else it stays on, and would merge lines that nobody judged. So:
+#   - a push to the bot's branch, or another base branch: is the last commit
+#     still the one of the yes?
+#   - a push to main: did it change what the bump started from?
+# When not, auto-merge goes off, a comment on the pull request says why, and the
+# run is red. What a person turned on stays on. The rules are in the release
+# planner (bootc/upgrade/release-planner.py bot-owned --help), not here.
+#
+# The required checks of the new commit take minutes, and start with the same
+# event, so this job is there first. It has no key of the App: the default token
+# is enough to turn auto-merge off, and never turns it on. It runs main's
+# scripts, not the ones of the pull request, and only reads the files of that.
+#
+# pull_request and not pull_request_target: GitHub blocks that one in public
+# repositories by default since 2026-12-02, and here it would add nothing. Who
+# can push to the bot's branch can write to this repository anyway.
+
+on:
+  pull_request:
+    types: [synchronize, edited, reopened]
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  guard:
+    name: bot-merge-guard
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.pull_request.head.ref == 'bot/cluster-track' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # Each run looks at the pull request as it is now: of those that wait, the
+    # newest is enough.
+    concurrency:
+      group: bot-merge-guard
+      cancel-in-progress: false
+    permissions:
+      # GitHub does not say which of the two turning auto-merge off needs; turning
+      # it on needs both.
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check out main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: main
+          fetch-depth: 0   # where the branch of the pull request left main
+          persist-credentials: false
+
+      - name: Does the bot's yes still count
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash bootc/upgrade/bot-merge.sh guard
