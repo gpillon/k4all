@@ -9,6 +9,7 @@ import html
 import html.parser
 import importlib
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -504,8 +505,8 @@ def test_the_colour_of_each_thing(page, colour, kind, change):
 
 def test_every_kind_has_a_colour_a_rule_and_its_sentences():
     from_the_issue = {kind for kind, _ in status.REASONS} - {
-        "decision", "late", "by-hand", "end-of-life", "waits-for-lab", "required-check",
-        "release-hangs"}
+        "decision", "late", "by-hand", "end-of-life", "waits-for-lab", "for-a-person",
+        "required-check", "release-hangs"}
     tested = {kind for _, kind, _ in COLOUR_RULES} | from_the_issue | {
         "decisions", "asked", "together"}
     # these have other sentences in a special case
@@ -1298,6 +1299,11 @@ def test_what_each_check_of_the_watch_says_without_its_facts_is_understood(tmp_p
     ("waits-for-lab", "v2.8.1 is waiting for a lab: it has no result of the check lab (the release "
                       "on several nodes, in a lab)"),
     ("waits-for-lab", "v2.8.1 is waiting for a lab since 2026-12-25: no lab run of it began yet"),
+    ("for-a-person", MOVES_CILIUM["lab"]["why"]),
+    ("for-a-person", "v2.8.1 has an operator that may change something about Cilium (k4all-operator "
+                     "v0.8.0 -> v0.8.1: GitHub's comparison of the two cannot be used), and no "
+                     "automatic test runs Cilium: test it on a cluster with Cilium, then promote it "
+                     "by hand: " + BY_COMMAND),
     ("asked", "v2.8.1 has no result of the check kind-e2e (the operator's end-to-end test)"),
     ("required-check", "the required check kind-e2e is red (failure)"),
     ("required-check", "the required check kind-e2e did not end in time"),
@@ -1349,11 +1355,44 @@ def test_the_states_of_the_lab_are_the_ones_of_the_promotion():
     assert {gate.WAITING, gate.RUNNING, gate.RED, gate.GREEN, gate.NOT_NEEDED} == \
         set(status.LAB_STATES)
     # what a person has to test, and how that one promotes it afterwards
-    said = gate._why_a_person("v2.8.1", ["cilium"])
-    assert said == MOVES_CILIUM["lab"]["why"]
+    source = inspect.getsource(gate)
+    for words in ("no automatic test runs", BY_COMMAND.replace("v2.8.1", "%s")):
+        assert words in source, words
     # what the page calls these is what they are tested with
-    for name, (tested, _, _) in gate.NEEDS_PERSON.items():
+    for name, tested in gate.NEEDS_PERSON.items():
         assert (EN["testedAs"].get(name) or EN["components"][name][0]) == tested, name
+    # the operator sets the values of Cilium
+    assert EN["testedAs"][gate.OPERATOR] == "Cilium"
+
+
+NEW_OPERATOR = ("v2.8.1 has an operator that changes something about Cilium (k4all-operator v0.8.0 -> "
+                "v0.8.1: internal/cilium.go), and no automatic test runs Cilium: test it on a "
+                "cluster with Cilium, then promote it by hand: " + BY_COMMAND)
+
+
+@pytest.mark.parametrize("untested, why", [
+    (["cilium"], MOVES_CILIUM["lab"]["why"]), (["k4all-operator"], NEW_OPERATOR),
+    (["cilium", "k4all-operator"], NEW_OPERATOR.replace("v2.8.1 has", "v2.8.1 moves Cilium and has"))])
+def test_the_ticket_of_a_release_that_waits_for_a_person_is_the_same_thing(page, untested, why):
+    # the run of the promotion is green, and it opens its issue all the same (k4all#259)
+    green_waits_less_than_a_day_for_the_lab(page)
+    page.promotion = dict(MOVES_CILIUM, lab=dict(MOVES_CILIUM["lab"], untested=untested, why=why))
+    page.issues = [an_issue("promotion", why)]
+    page.make()
+    assert page.kinds() == ["candidate-person"]
+    text = text_of(page)
+    assert "it changes something about Cilium, and none of those tests runs Cilium" in text
+    assert "<code>%s</code>" % BY_COMMAND in page.html and "operator" not in text.partition(
+        "What users have")[0]
+    # nobody can read the decision now: the ticket still asks
+    page.promotion = None
+    page.make()
+    assert page.state["answer"] == "needs-you"
+    # and users have it now
+    for release in page.releases:
+        release.update(isLatest=release["tagName"] == "v2.8.1", isPrerelease=False)
+    page.make()
+    assert "answered" in page.kinds() and "asked" not in page.kinds()
 
 
 @pytest.mark.parametrize("reason, kind, colour, said", [
@@ -1954,7 +1993,9 @@ def test_the_title_of_a_security_problem_is_a_text_from_outside(page, line, titl
     page.make()
     text = text_of(page)
     assert title in text and "pve1" not in page.html and "10.1.2.3" not in page.html
-    assert len(page.state["items"][0]["data"]["entries"][0]["title"]) <= 300
+    [shown] = re.findall(r"<li><a href=[^>]*>([^<]*)</a></li>", page.html.partition(
+        "What users have")[0])
+    assert len(html.unescape(shown)) <= 120
     if link:
         assert link in Parsed(page.html).links and "example.com" not in page.html
 
@@ -2055,6 +2096,22 @@ def test_after_two_weeks_it_is_a_question(page, day, kind):
     page.make()
     assert page.kinds() == [kind]
     assert ("What to do: Make the next release" in text_of(page)) is (kind == "merged-long")
+
+
+def test_a_part_with_two_numbers_waits_once(page):
+    page.policy["velero"] = {"source": "helm:https://x.github.io/charts#velero", "line": "chart",
+                             "releases": "github:x/charts", "pins": ["velero.version"]}
+    page.policy["velero-server"] = {"source": "github:velero-io/velero",
+                                    "pins": ["velero-server.version"]}
+    page.tag_pins["v2.8.0"].update({"velero": "12.2.4", "velero-server": "v1.18.0"})
+    page.pins.update({"velero": "12.2.5", "velero-server": "v1.19.0"})
+    page.merge("2026-12-20", topolvm=PINS["topolvm"])
+    page.missing.append("upstream")
+    page.make()
+    assert len(page.item("merged")["data"]["changes"]) == 2
+    text = text_of(page)
+    assert "1 update is ready and waits for a release" in text
+    assert "Velero 1.19.0 (package 12.2.5)." in text
 
 
 def test_updates_that_the_release_on_its_way_has_do_not_wait(page):
@@ -2350,7 +2407,7 @@ def test_a_release_with_a_part_that_no_test_runs_waits_for_a_person(page, kind):
     page.make()
     assert page.kinds() == ["candidate-person"] and page.state["answer"] == "needs-you"
     item, text = page.item("candidate-person"), text_of(page)
-    assert "it changes Cilium, and none of those tests runs Cilium" in text
+    assert "it changes something about Cilium, and none of those tests runs Cilium" in text
     assert "Test it on a cluster with Cilium" in text and "It waits since 25 December" in text
     assert "the bot takes no other updates in" in text and "not known" not in text.partition(
         "What users have")[0]

@@ -467,8 +467,8 @@ EN = {
                  "stuck": "The last test gave no result, and no other one starts by itself."},
     "runsNow": "One runs right now.",
     # a release with a new version of something that no automatic test runs
-    "untested": {"why": "It passed the tests that run by themselves. But it changes {names}, and "
-                        "none of those tests runs {names}.",
+    "untested": {"why": "It passed the tests that run by themselves. But it changes something about "
+                        "{names}, and none of those tests runs {names}.",
                  "do": "Test it on a cluster with {names}.",
                  "whyNot": "It passed the tests that run by themselves, and they do not test all "
                            "that it changes.",
@@ -476,10 +476,11 @@ EN = {
                  "command": "Then give it to the users with this command:",
                  "form": "Then open the Thursday release, press \"Run workflow\", write {version}, and "
                          "switch the dry run off.",
-                 "alsoYou": "It also changes {names}, and no automatic test runs {names}. So it needs "
-                            "a test by you too, on a cluster with {names}: you can begin now."},
-    # what to call these there
-    "testedAs": {"cilium-cli": "Cilium"},
+                 "alsoYou": "It also changes something about {names}, and no automatic test runs "
+                            "{names}. So it needs a test by you too, on a cluster with {names}: you "
+                            "can begin now."},
+    # what these are tested with: the operator sets the values of Cilium
+    "testedAs": {"cilium-cli": "Cilium", "k4all-operator": "Cilium"},
     "labDo": {"now": "Wait for the end of this one. If it gives no result either, open it: it says "
                      "why.",
               "none": "Open the last run of the lab: it says why there was no result. Look whether "

@@ -163,6 +163,7 @@ REASONS = (
     ("by-hand", r"(?P<name>\S+) .* is left to a human: "),
     ("changed-files", r"the Latest release \S+ does not have the assets that were tested before "),
     ("waits-for-lab", r"(?P<version>v\S+) is waiting for a lab\b|the check lab is not green: "),
+    ("for-a-person", r"(?P<version>v\S+) .*\bno automatic test runs .* promote it by hand: "),
     ("required-check", r"the required check \S+ (is red|did not )"),
     ("release-hangs", r"the release (?P<version>v\S+) was tagged more than \d+ days ago"),
 )
@@ -1371,6 +1372,12 @@ class State:
                 return held
         if kind == "waits-for-lab":
             return self._about_release(found["version"])
+        if kind == "for-a-person":
+            items = self._about_release(found["version"])
+            # the decision is newer than this; without it, only what waits for a
+            # person is an answer
+            return items if not items or self.lab_said or items[0]["colour"] in ("orange", "red") \
+                else None
         if kind == "release-hangs":
             items = self._about_release(found["version"])
             # a green one is no answer to it
