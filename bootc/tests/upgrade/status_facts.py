@@ -319,7 +319,8 @@ def too_old(status):
     status.runs["lab"] = [a_run("2026-12-21", event="workflow_dispatch")]
     status.runs["promotion"] = [a_run("2026-12-17")]
     status.releases = [status.a_release("v2.7.7", "2026-12-18", latest=True)]
-    status.tags, status.promotion = ["v2.7.7"], None
+    status.tags = ["v2.7.7"]
+    status.thursday_will("nothing", version=None)
 
 
 SCENARIOS = (all_green, four_colours, stopped_in_the_lab, too_old)

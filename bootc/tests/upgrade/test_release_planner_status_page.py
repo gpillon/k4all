@@ -1766,6 +1766,18 @@ def test_no_more_than_five_releases(page):
 
 
 # --- the page in a browser ----------------------------------------------------------------------
+def test_each_example_shows_what_its_name_says(page):
+    colours = {}
+    for scenario in SCENARIOS:
+        example = type(page)(page.repo.parent / scenario.__name__)
+        scenario(example)
+        example.make()
+        colours[scenario.__name__] = example.state["colour"]
+    # the last one was all well when it was made
+    assert colours == {"all_green": "green", "four_colours": "red", "stopped_in_the_lab": "red",
+                       "too_old": "green"}
+
+
 @pytest.mark.parametrize("scenario", SCENARIOS, ids=[each.__name__ for each in SCENARIOS])
 def test_the_page_is_whole_and_needs_nothing_from_elsewhere(page, scenario):
     scenario(page)
