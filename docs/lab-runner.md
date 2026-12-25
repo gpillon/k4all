@@ -862,7 +862,9 @@ copy its result ([ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md)).
    asked for, and leaves the artifact `check-result-lab`: the version, the sha256 of the
    published files that the lab used, and the inputs of the run.
 4. `promotion.yaml` reads it on Thursday. Until then the release "is waiting for a lab since"
-   the day of its publication.
+   the day of its publication. A lab that is off is no fault of the release. For a program, such
+   as the status page, the decision of `release-planner.py promote` says it in its field `lab`:
+   `waiting`, `running`, `red` or `green`, with the run.
 
 The rules and the table are in one place,
 [`lab_gate.py`](../bootc/upgrade/release_planner/lab_gate.py).

@@ -214,6 +214,86 @@ def test_it_says_since_when_it_waits_and_what_the_last_run_did(waiting, runs, wh
     assert waiting.ask(now="2027-01-07T07:37:00Z")[1]["red"] == [reason]
 
 
+QUEUED = {"left": None, "status": "queued", "conclusion": None}
+LAB_ONE = "k4all-lab-runner-c7v59"
+
+
+@pytest.mark.parametrize("runs, state, run, person", [
+    ([], "waiting", None, False),
+    # no lab is on: the run is in the queue, and nothing is tested
+    ([QUEUED], "waiting", 501, False),
+    ([dict(QUEUED, status="in_progress")], "waiting", 501, False),
+    ([{"left": "no-lab", "took": 24 * 60}], "waiting", 501, False),
+    ([{"left": "no-lab", "took": 24 * 60}, dict(QUEUED, after=90)], "waiting", 502, False),
+    ([dict(QUEUED, machine=LAB_ONE)], "running", 501, False),
+    ([dict(QUEUED, status="in_progress", machine=LAB_ONE)], "running", 501, False),
+    ([{"left": "error"}, dict(QUEUED, after=90, machine=LAB_ONE)], "running", 502, False),
+    # a lab works, on something else than this test
+    ([dict(QUEUED, machine=LAB_ONE, title=ON_PURPOSE)], "waiting", 501, False),
+    ([dict(QUEUED, machine=LAB_ONE, head_branch="x")], "waiting", 501, False),
+    ([dict(QUEUED, machine=LAB_ONE), dict(QUEUED, after=90, title=ON_PURPOSE)], "running", 501, False),
+    ([{"left": "error"}], "waiting", 501, False),
+    # nothing starts by itself any more
+    ([{"left": "error"}, {"left": "error", "after": 90}], "waiting", 502, True),
+    ([{"left": "error"}, {"left": "error", "after": 90}, dict(QUEUED, after=95)], "waiting", 503, False),
+    ([{"left": "failed"}], "red", 501, True),
+    ([{}], "green", 501, False),
+])
+def test_the_state_of_the_lab_needs_no_reading_of_a_sentence(waiting, runs, state, run, person):
+    for fields in runs:
+        waiting.lab_run("v2.8.1", **fields)
+    _, decision, _ = waiting.ask()
+    lab = dict(decision["lab"])
+    why = lab.pop("why")
+    assert lab == {"state": state, "since": "2026-12-29", "needsPerson": person,
+                   "run": run and "https://github.com/gpillon/k4all/actions/runs/%d" % run}
+    # what else is red is no matter of the lab
+    assert [reason for reason in decision["red"] if reason != why] == []
+
+
+def test_the_state_of_the_lab_stands_beside_what_else_is_red(waiting):
+    waiting.results["v2.8.1"]["kind-e2e"]["result"] = "failure"
+    decision = stays(waiting, "kind-e2e")
+    assert decision["lab"]["state"] == "waiting"
+    (other,) = [reason for reason in decision["red"] if reason != decision["lab"]["why"]]
+    assert "kind-e2e" in other
+
+
+@pytest.mark.parametrize("jobs", [None, "{", "{}", "[1]", '[{"labels": ["k4all-lab"]}]',
+                                  '[{"labels": null, "runner_name": "x"}]'])
+def test_a_run_whose_jobs_cannot_be_read_is_not_said_to_run(waiting, jobs):
+    waiting.lab_run("v2.8.1", **dict(QUEUED, machine=LAB_ONE))
+    assert waiting.ask()[1]["lab"]["state"] == "running"
+    path = waiting.facts / "v2.8.1" / "lab" / "501-jobs.json"
+    path.unlink() if jobs is None else path.write_text(jobs)
+    assert waiting.ask(write=False)[1]["lab"]["state"] == "waiting"
+
+
+def test_a_run_that_has_ended_is_not_at_work_whatever_its_jobs_say(waiting):
+    waiting.lab_run("v2.8.1", "error", machine=LAB_ONE)
+    waiting.write()
+    (waiting.facts / "v2.8.1" / "lab" / "501-jobs.json").write_text(json.dumps(waiting.jobs[501]))
+    assert waiting.ask(write=False)[1]["lab"]["state"] == "waiting"
+
+
+def test_a_release_that_nobody_can_promote_yet_has_the_state_of_the_lab_too(world):
+    # a minor, and a release of today: not red, and the lab may be at work
+    world.node("v2.9.0", kind="minor", checks=OTHERS["node"])
+    world.lab_run("v2.9.0", **dict(QUEUED, machine=LAB_ONE))
+    for now in (THURSDAY, "2026-12-29T12:00:00Z"):
+        code, decision, _ = world.ask(now=now)
+        assert (code, decision["red"], decision["lab"]["state"]) == (NOTHING, [], "running")
+
+
+def test_without_a_candidate_or_its_facts_there_is_no_state(world):
+    assert world.ask()[1]["lab"] is None
+    world.cluster("v2.8.1", checks=OTHERS["cluster"])
+    world.write()
+    (world.facts / "v2.8.1" / "lab" / "runs.json").unlink()
+    decision = stays(world, "could not check", write=False)
+    assert (decision["version"], decision["lab"]) == ("v2.8.1", None)
+
+
 # --- when a run starts ---------------------------------------------------------------------
 def lab_due(world, write=True):
     """The process, and the decision."""
@@ -403,6 +483,14 @@ def test_by_component_every_other_change_needs_it(by_component, change, name):
     facts = Facts(str(by_component.facts), None, str(by_component.repo))
     needed, why = lab_gate.need(facts, "v2.8.1", "v2.8.0", "cluster")
     assert needed and name in why
+
+
+def test_by_component_the_state_says_that_no_lab_is_needed(by_component):
+    by_component.changes(traefik=NEW)
+    promote, _ = in_process(by_component)
+    assert promote["action"] == "promote"
+    assert promote["lab"] == {"state": "not-needed", "since": "2026-12-29", "run": None,
+                              "needsPerson": False, "why": None}
 
 
 def test_by_component_a_red_lab_test_counts_all_the_same(by_component):
@@ -878,6 +966,19 @@ def test_what_another_run_left_is_not_even_fetched(waiting, fields):
     # GitHub gives 100 runs at a time, and one that goes on may be on the next page
     [runs] = [call for call in calls if any("lab.yaml/runs" in word for word in call)]
     assert "--paginate" in runs
+
+
+@pytest.mark.parametrize("machine, state", [(None, "waiting"), (LAB_ONE, "running")])
+def test_the_facts_say_whether_a_lab_took_the_run(waiting, machine, state):
+    waiting.lab_run("v2.8.1", **dict(QUEUED, machine=machine))
+    waiting.lab_run("v2.8.1", "error", after=5)
+    github = GitHub(waiting)
+    # only of a run that goes on: the others have their result
+    github.api[API + "actions/runs/502/jobs?per_page=100"] = None
+    waiting.facts = waiting.path / "fetched"
+    proc, _ = github.script("promote-facts.sh", waiting.facts)
+    assert proc.returncode == 0, proc.stderr
+    assert waiting.ask(write=False)[1]["lab"]["state"] == state
 
 
 def test_a_start_that_github_refuses_is_red(waiting):

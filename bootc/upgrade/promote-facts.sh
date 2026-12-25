@@ -58,18 +58,26 @@ results() {
   done
 }
 
-# lab TAG TIME DIR: the runs of lab.yaml since TIME, as DIR/runs.json, and the
-# lab.json of each that may be a test of TAG, as DIR/ID.json: the planner knows
-# which ones count. All of it or nothing: a result that was not fetched is not
-# one that the run did not leave.
+# lab TAG TIME DIR: the runs of lab.yaml since TIME, as DIR/runs.json, and of each
+# that may be a test of TAG its lab.json, as DIR/ID.json, or its jobs, as
+# DIR/ID-jobs.json, when it did not end yet: the planner knows which ones count.
+# All of it or nothing: a result that was not fetched is not one that the run did
+# not leave.
 lab() {
   local run
   gh api --paginate "repos/$REPOSITORY/actions/workflows/lab.yaml/runs?created=%3E%3D$2&per_page=100" \
     --jq '.workflow_runs[] | {id, display_title, event, head_branch, status, conclusion,
           run_attempt, run_started_at, updated_at, html_url}' | jq -s . > "$3/runs.json" || return 1
-  for run in $(jq -r --arg tag "$1" '.[] | select(.status == "completed" and
-      .event == "workflow_dispatch" and .head_branch == "main" and
-      (.display_title | contains($tag))) | .id' "$3/runs.json"); do
+  for run in $(jq -r --arg tag "$1" '.[] | select(.event == "workflow_dispatch" and
+      .head_branch == "main" and (.display_title | contains($tag))) | "\(.id):\(.status)"' \
+      "$3/runs.json"); do
+    if [ "${run#*:}" != completed ]; then
+      run="${run%%:*}"
+      gh api "repos/$REPOSITORY/actions/runs/$run/jobs?per_page=100" \
+        --jq '.jobs | map({name, labels, runner_name})' > "$3/$run-jobs.json" || return 1
+      continue
+    fi
+    run="${run%%:*}"
     gh api "repos/$REPOSITORY/actions/runs/$run/artifacts?name=check-result-lab" \
       --jq '.artifacts[] | select(.expired | not) | .name' > "$WORK/left" || return 1
     [ -s "$WORK/left" ] || continue

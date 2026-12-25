@@ -11,6 +11,18 @@ writes one JSON object:
   latestGraph  the sha256 of the upgrade graph that nodes read now
   assets   {asset: sha256} of what was tested, only with `promote`
   results  [{check, result, run}] of the checks, only with `promote`
+  lab      the lab test of the candidate, for a program that shows it, or null
+           when there is no candidate or it is not known: {state, since, run,
+           needsPerson, why}. state is one of
+             waiting     no lab has tested it. That is no fault of the release
+             running     a lab tests it now
+             red         the test failed
+             green       the test passed
+             not-needed  a release that changes only this needs no lab
+           since is the day of its publication, run the page of the lab run that
+           says so, or null. needsPerson: nothing goes on by itself. why is the
+           lab's own reason, as it is in red or in lines, or null: every other one
+           in red is not about the lab
   red      why it stays a prerelease
   lines    what else there is to say
 

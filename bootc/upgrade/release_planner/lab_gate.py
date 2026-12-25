@@ -28,6 +28,9 @@ Facts, written by promote-facts.sh for each candidate TAG:
                       display_title, event, head_branch, status, conclusion,
                       run_attempt, run_started_at, updated_at, html_url}]
   TAG/lab/ID.json     the lab.json of a run that may count, when it left one
+  TAG/lab/ID-jobs.json
+                      the jobs of such a run that did not end yet: [{name,
+                      labels, runner_name}]
   TAG/release.json    the assets of the release (promotion.py)
   TAG/k4all-release.yaml, LATEST/k4all-release.yaml
                       the two release manifests, for BY_COMPONENT only
@@ -102,8 +105,21 @@ MUST_PASS = {("cluster", "sync-readiness")}
 
 # word: PASSED, FAILED, or None without an answer. run: the run that says so, else
 # the last one that counts. ended: how that one ended. open: a run that did not
-# end yet. tries: the runs without an answer that a lab could have given.
-Look = collections.namedtuple("Look", "word run result ended open tries")
+# end yet. at_work: the one of them that a lab works on now, for this test. tries:
+# the runs without an answer that a lab could have given.
+Look = collections.namedtuple("Look", "word run result ended open at_work tries")
+
+# What `promote` says of the lab test, for programs: they read no sentence.
+WAITING = "waiting"             # no lab has tested it, and that is no fault of the release
+RUNNING = "running"             # a lab tests it now
+RED = "red"                     # the test failed
+GREEN = "green"
+NOT_NEEDED = "not-needed"
+
+# red: the reasons that nobody can wait away. missing: the reasons for what has no
+# result yet. green: [{check, result, run}]. lines: what else there is to say.
+# state: the same for a program, or None when it is not known.
+Verdict = collections.namedtuple("Verdict", "red missing green lines state")
 
 
 # --- the run ----------------------------------------------------------------------
@@ -270,6 +286,17 @@ def _left(facts, version, run):
     return result
 
 
+def _at_work(facts, version, run):
+    """Whether a lab has taken the run. One that waits in the queue has no machine
+    for its lab job. False also when that is not known: nothing depends on it but
+    the word for people."""
+    try:
+        return any("k4all-lab" in job["labels"] and bool(job["runner_name"])
+                   for job in facts.json("%s/lab/%s-jobs.json" % (version, run["id"])))
+    except (FactError, KeyError, TypeError):
+        return False
+
+
 def _how_it_ended(run, result, files):
     if result is None:
         # GitHub keeps no lab job for more than ten hours: this one waited.
@@ -294,6 +321,8 @@ def look(facts, version, kind):
     # One whose title says nothing may be for this version too.
     unfinished = next((run for run in runs if run["status"] != "completed"
                        and version_of(run["display_title"]) in (None, version)), None)
+    at_work = next((run for run in runs if run["status"] != "completed"
+                    and test_of(run) == (kind, version) and _at_work(facts, version, run)), None)
     last, how, tries = None, None, 0
     for run in runs:
         if run["status"] != "completed" or test_of(run) != (kind, version) or \
@@ -304,11 +333,11 @@ def look(facts, version, kind):
             continue        # with fewer nodes, or without Ceph: a test for a person
         ended = _how_it_ended(run, result, files)
         if ended in (PASSED, FAILED):
-            return Look(ended, run, result, ended, unfinished, tries)
+            return Look(ended, run, result, ended, unfinished, at_work, tries)
         tries += ended != NO_LAB
         if last is None:
             last, how = run, ended
-    return Look(None, last, None, how, unfinished, tries)
+    return Look(None, last, None, how, unfinished, at_work, tries)
 
 
 HOW = {NO_LAB: "no lab took it",
@@ -330,28 +359,36 @@ def _why_waiting(found, kind, version):
 
 
 def verdict(facts, version, latest, kind, since):
-    """(red reasons, the reasons for what has no result yet, the green result
-    [{check, result, run}], lines) for `promote`. ``since``: the day on which the
-    release was published. A red test counts also when the release needs none."""
+    """The Verdict for `promote`. ``since``: the day on which the release was
+    published. A red test counts also when the release needs none."""
+    def state(word, run=None, person=False, why=None):
+        return {"state": word, "since": str(since), "run": run and run["html_url"],
+                "needsPerson": person, "why": why}
+
     try:
         found = look(facts, version, kind)
         needed, why = need(facts, version, latest, kind)
     except FactError as exc:
-        return ["could not check: %s" % exc], [], [], []
+        return Verdict(["could not check: %s" % exc], [], [], [], None)
     if found.word == FAILED:
-        return ["the check lab is not green: the test failed (%s). A test that failed never starts "
-                "again by itself" % found.run["html_url"]], [], [], []
+        why = ("the check lab is not green: the test failed (%s). A test that failed never starts "
+               "again by itself" % found.run["html_url"])
+        return Verdict([why], [], [], [], state(RED, found.run, True, why))
     if found.word == PASSED:
         said = "lab: passed (%s), %s from %s" % (
             found.run["html_url"], TESTS[kind]["scenario"],
             " and from ".join(str(start) for start in found.result.get("starts") or ["?"]))
         green = {"check": LAB, "result": PASSED, "run": found.run["html_url"]}
-        return [], [], [green], [said] + ["NOT TESTED in the lab: %s" % text
-                                          for text in found.result.get("notCompared") or []]
+        return Verdict([], [], [green], [said] + ["NOT TESTED in the lab: %s" % text for text in
+                                                  found.result.get("notCompared") or []],
+                       state(GREEN, found.run))
     if not needed:
-        return [], [], [], [why]
-    return [], ["%s is waiting for a lab since %s: %s"
-                % (version, since, _why_waiting(found, kind, version))], [], []
+        return Verdict([], [], [], [why], state(NOT_NEEDED))
+    why = "%s is waiting for a lab since %s: %s" % (
+        version, since, _why_waiting(found, kind, version))
+    return Verdict([], [why], [], [], state(
+        RUNNING if found.at_work else WAITING, found.at_work or found.open or found.run,
+        not found.open and found.tries >= TRIES, why))
 
 
 def due(facts, version, latest, kind):

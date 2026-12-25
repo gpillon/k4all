@@ -70,6 +70,7 @@ class World:
         self.records = {}       # {tag: {name: (when it was uploaded, what is in it)}}
         self.manifests = {}     # {tag: its k4all-release.yaml}
         self.lab = {}           # {tag: [(a run of lab.yaml, its lab.json or None)]}
+        self.jobs = {}          # {id of a run of lab.yaml that did not end: its jobs}
         self.node("v2.7.8", prerelease=False)
         self.node("v2.8.0", prerelease=False, isLatest=True)
 
@@ -110,10 +111,12 @@ class World:
             entry["isLatest"] = entry["tagName"] == tag
             entry["isPrerelease"] = entry["isPrerelease"] and not entry["isLatest"]
 
-    def lab_run(self, tag, left="passed", after=20, took=45, title=None, result=None, **fields):
+    def lab_run(self, tag, left="passed", after=20, took=45, title=None, result=None, machine=None,
+                **fields):
         """A run of lab.yaml, and what its job `report` left: ``left`` is the word of
         the result, or None. It began ``after`` minutes after the publication of
-        ``tag`` and took ``took``. ``result``: other fields of the result."""
+        ``tag`` and took ``took``. ``result``: other fields of the result.
+        ``machine``: the lab that took its job."""
         published = next(entry["publishedAt"] for entry in self.releases if entry["tagName"] == tag)
         kind = "cluster" if any(entry["version"] == tag
                                 for entry in self.graph["clusterPatches"]) else "node"
@@ -123,6 +126,10 @@ class World:
             began = datetime.datetime.fromisoformat("2026-12-29T10:20:00Z")
         runs = self.lab.setdefault(tag, [])
         number = 501 + sum(map(len, self.lab.values()))
+        self.jobs[number] = [
+            {"name": "Release", "labels": ["ubuntu-24.04"], "runner_name": "GitHub Actions 1"},
+            {"name": "sync", "labels": ["self-hosted", "k4all-lab", "lab-3node"],
+             "runner_name": machine}]
         this = dict({"id": number, "display_title": title or LAB_TITLES[kind] % tag,
                     "event": "workflow_dispatch", "head_branch": "main", "status": "completed",
                     "conclusion": "success" if left == "passed" else "failure", "run_attempt": 1,
@@ -180,6 +187,9 @@ class World:
                 if left:
                     (self.facts / tag / "lab" / ("%d.json" % row["id"])).write_text(
                         left if isinstance(left, str) else json.dumps(left))
+                if row["status"] != "completed":
+                    (self.facts / tag / "lab" / ("%d-jobs.json" % row["id"])).write_text(
+                        json.dumps(self.jobs.get(row["id"], [])))
             for check, result in self.results.get(tag, {}).items():
                 (results / (check + ".json")).write_text(
                     result if isinstance(result, str) else json.dumps(result))
@@ -206,6 +216,15 @@ class World:
         assert bool(decision["red"]) == (proc.returncode == STAY)
         assert bool(decision["assets"]) == (proc.returncode == PROMOTE)
         assert bool(decision["results"]) == (proc.returncode == PROMOTE)
+        # the state of the lab says the same as the reasons, in every test here
+        lab = decision["lab"]
+        assert lab or proc.returncode != PROMOTE
+        if lab:
+            assert lab["state"] in ("waiting", "running", "red", "green", "not-needed")
+            fine = lab["state"] in ("green", "not-needed")
+            assert fine or proc.returncode != PROMOTE
+            assert fine == (lab["why"] is None)
+            assert fine or lab["why"] in decision["red"] + decision["lines"]
         return proc.returncode, decision, proc.stdout
 
 
@@ -1209,6 +1228,8 @@ class GitHub:
             for row, left in runs:
                 api[API + "actions/runs/%d/artifacts?name=check-result-lab" % row["id"]] = {
                     "artifacts": [{"name": "check-result-lab", "expired": False}] if left else []}
+                api[API + "actions/runs/%d/jobs?per_page=100" % row["id"]] = {
+                    "jobs": world.jobs.get(row["id"], [])}
                 api["lab.json %d" % row["id"]] = {
                     "lab.json": left if isinstance(left, str) else json.dumps(left)}
         api["artifacts"] = {
