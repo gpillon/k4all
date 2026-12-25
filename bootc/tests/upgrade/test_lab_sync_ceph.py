@@ -94,6 +94,13 @@ def test_what_ceph_does_in_a_sync_is_told_and_never_red(looks, changed, level, w
     assert "the limits are untested" in text
 
 
+def test_how_long_cephfs_may_be_degraded_is_a_limit_of_the_hop_only():
+    looks = [look()] + [look("HEALTH_WARN", FS_DEGRADED="x")] * 20 + [look()]
+    code, level, text = judged(looks)
+    assert (code, level) == (0, "PASS") and "FS_DEGRADED once, for 190 to 210 s from " in text, text
+    assert "FS_DEGRADED for more than" not in text
+
+
 @pytest.mark.parametrize("rook,ceph_version,status,want", [
     ("v1.21.5", "20.2.6-0", "20.2.6-0", ""),
     ("v1.21.5", "20.2.5-0", "20.2.5-0", "osd-0 has Ceph 20.2.5-0"),

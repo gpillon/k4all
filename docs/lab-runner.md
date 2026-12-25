@@ -551,10 +551,20 @@ hardest to upgrade:
   100 seconds. In a simulation at the pace of real runs the samples of such a hop say
   more than 120 seconds in 19 % of the cases, and more than 180 in 0.04 %. Rook
   replaces a mon when a node is away for more than about 10 minutes; it is a WARN, and
-  the line names both mons and how long each was away. A look is 12 to 15 seconds
+  the line names both mons and how long each was away. CephFS may be degraded
+  (`FS_DEGRADED`) while another MDS takes over: a WARN after more than 60 seconds at a
+  time, red after more than 180. Good hops had 45 seconds at most. Each time counts by
+  itself, whatever the number of nodes or hops. It counts from the first look that saw it
+  to the last one, so it may have been up to two looks longer; the line has both numbers,
+  as in "for 28 to 54 s", or "for 20 s or more" when the first look already saw it.
+  `ceph-hop` is also red when the list of the nodes is empty ("the nodes could not be
+  read"), because its limits count them. The list is the lab's own file `nodes`, written
+  when the cluster is created. A look is 12 to 15 seconds
   after the last one, so a shorter state may not be seen: a green `ceph-hop` does not
   say that there was none. Each mon is asked for its own state too, so one that is
-  outside the quorum is not taken for a lost quorum. Slow operations or a clock skew
+  outside the quorum is not taken for a lost quorum. The line names the looks in which a
+  mon was electing or joining, or the mons did not agree on their quorum; they have no
+  limit. Slow operations or a clock skew
   that pass are a WARN: they tell of the lab, not of the release;
 - KubeVirt in software emulation, with a small guest whose data disk is on Ceph.
   After the hop KubeVirt and CDI get 20 minutes to finish an update of their own
@@ -689,7 +699,7 @@ this yet, so only what is surely wrong is red:
 | `ceph-rollout` | never | a daemon without the Rook and Ceph versions of the cluster patch after 30 minutes. `component` is then red for its image |
 | `ceph-settled` | never | `ceph-rollout` or `ceph` did not get there. Else it says how long after the end of the sync, at most, every daemon had its version and Ceph was healthy: the sync may be over before Rook is done with the daemons. The time includes the wait for Rook's next look at Ceph |
 | `kubevirt` | never | KubeVirt or CDI has not finished its own update after 20 minutes |
-| `ceph-sync` | never | what `ceph-hop` would make red; a mon or an OSD away for more than 300 s at a time; any warning of Ceph when the cluster patch does not change Rook or Ceph |
+| `ceph-sync` | never | what `ceph-hop` would make red, but for `FS_DEGRADED`; a mon or an OSD away for more than 300 s at a time; any warning of Ceph when the cluster patch does not change Rook or Ceph |
 
 The limits of `ceph-sync` are proposals: the first good runs must show what is normal,
 and then they can turn red.

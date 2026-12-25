@@ -668,6 +668,8 @@ def test_a_cluster_hops_to_the_candidate_through_the_operator(lab):
     assert (got["scenario"], got["fault"], got["version"], got["start"], got["digest"], got["path"],
             got["size"], got["nodes"], got["passed"], got["failures"]) == (
         "hop", "none", "v2.7.7", "v2.7.6", digest, ["v2.7.7"], "lab-2node", 2, True, [])
+    # no Ceph was asked for, so none is judged
+    assert not {"ceph", "ceph-hop", "guest"} & {c["name"] for c in got["checks"]}
     assert got["node_hops"] == 2 * [{"role": "worker", "seconds": 300}]
     assert all(isinstance(got[key], int) for key in
                ("seconds", "download_seconds", "install_seconds", "hop_seconds"))
