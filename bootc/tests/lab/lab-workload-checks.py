@@ -47,8 +47,8 @@ After the sync of a cluster patch no node was away. guest --sync wants the same 
 which need not have moved; a silence before its last lines, and any migration that is not
 KubeVirt's own update, are WARNs. kubevirt --sync warns too. ceph-rollout, after a hop and
 after a sync: Rook has restarted every daemon with the versions of the ReleaseManifest;
-exit 10 and a WARN until then. ceph-sync: ceph-hop's limits but for FS_DEGRADED, and RESTART_LIMIT, for the time of the sync, all
-of them untested: a WARN, never red.
+exit 10 and a WARN until then. ceph-sync: ceph-hop's limits but for FS_DEGRADED, for the time of the sync. RESTART_LIMIT, and
+a Ceph that warns although the cluster patch does not change it, are untested: a WARN.
 memory: the free memory of the machine that runs the nodes, from T until now.
 
 sample: one round of lab-sampler.sh. ANSWERS has what each node said to
@@ -135,9 +135,10 @@ PACE, SILENCE = 10, 45
 # In the sync of a cluster patch no node goes away. When it changes Rook or Ceph, Rook
 # restarts mons, mgr, MDS and OSDs one by one, each when Ceph says ok-to-stop; else
 # nothing may touch Ceph at all. PROPOSED and untested: how long one daemon of a kind
-# may be away. No lab has shown a good one, so ceph-sync is never red.
+# may be away (96 s at most in the first three good syncs, all of v2.8.1). The limits
+# of a hop held in all three, so a sync that breaks one of them is red.
 RESTART_LIMIT = 300     # seconds
-UNTESTED = " (the limits are untested: no verdict)"
+UNTESTED = " (untested: no verdict)"
 MEMORY_UNSEEN, MEMORY_LOW = 120, 2048   # seconds, MB
 CONSOLE_RE = re.compile(r"^(\S+) std\w+ \w .*?k4all-lab-guest boot=([0-9a-f-]{36}) up=(\d+) "
                         r"n=(\d+) bad=(\d+) disk=(ok|failed)\b", re.M)
@@ -732,9 +733,9 @@ def cmd_ceph_hop(args):
 
 
 def judge_ceph_sync(samples, nodes, since, until, changed):
-    """(0, PASS or WARN, text). CHANGED: the cluster patch changes Rook or Ceph."""
-    _, level, text = judge_ceph_hop(samples, nodes, since, until, sync=True)
-    level, notes = "WARN" if level == "FAIL" else level, []
+    """(exit code, level, text). CHANGED: the cluster patch changes Rook or Ceph."""
+    code, level, text = judge_ceph_hop(samples, nodes, since, until, sync=True)
+    notes = []
     rows = [(when(row["at"]), row["ceph"]) for row in samples if row.get("ceph") and since <= when(row["at"]) <= until]
     for name in ("MON_DOWN", "OSD_DOWN"):
         notes += ["%s for more than %d s from %s" % (name, RESTART_LIMIT, clock(first))
@@ -743,7 +744,10 @@ def judge_ceph_sync(samples, nodes, since, until, changed):
     warned = sorted({name for _, ceph in rows for name in ceph["checks"]} - HISTORY)
     if not changed and warned:
         notes.append("the cluster patch does not change Rook or Ceph, and: %s" % ", ".join(warned))
-    return 0, "WARN" if notes else level, "; ".join(notes + [text]).replace("during the hop", "during the sync") + UNTESTED
+    text = text.replace("during the hop", "during the sync")
+    if code or not notes:
+        return code, level, text
+    return 0, "WARN", "%s%s; %s" % ("; ".join(notes), UNTESTED, text)
 
 
 def rook_pins(manifest):

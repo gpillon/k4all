@@ -13,7 +13,7 @@
 #                               is healthy, KubeVirt has finished its own update
 # lab-workloads.sh check-sync OUT   after the sync of a cluster patch: Rook has moved
 #                               every daemon, Ceph is healthy, the guest never stopped.
-#                               What Ceph did meanwhile is told: a WARN, never red
+#                               What Ceph did meanwhile has the limits of a hop
 # lab-workloads.sh fault OUT    LAB_FAULT=ceph-unhealthy: stop one OSD and look
 #                               at Ceph once more. Else nothing
 # lab-workloads.sh logs OUT     the logs of Ceph's mons and MDS and of Rook's
@@ -210,8 +210,9 @@ check_hop() {
 }
 
 # After a sync no node was away. Red is only what is surely wrong: Ceph is not healthy
-# at the end, or the guest stopped or lost what it wrote. The rest has no evidence of
-# a good run yet, and is a WARN.
+# at the end, or did worse than in a hop, or the guest stopped or lost what it wrote.
+# The rest is a WARN. For a release it is no small one: the gate wants a PASS of
+# ceph-rollout, kubevirt and guest (MUST_PASS in release_planner/lab_gate.py).
 check_sync() {
     local rc=0
     SYNC=yes
@@ -220,7 +221,7 @@ check_sync() {
     conclude "$KUBEVIRT_TIMEOUT" kubevirt_state || true
     conclude "$GUEST_TIMEOUT" guest_state || [ "$(tail -1 <<<"$LAST_TEXT" | cut -d' ' -f1)" != FAIL ] || rc=1
     checks ceph-sync "$FACTS" --nodes "$NODES" --since "$(cat "$CLUSTER_DIR/watched-since")" \
-        | tee -a "$FACTS/checks.txt" || true
+        | tee -a "$FACTS/checks.txt" || rc=1
     rook_logs after || true
     return "$rc"
 }

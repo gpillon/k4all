@@ -180,7 +180,11 @@ elif "get clusterupgrade" in args:
                 for n in names])
     answer = cu
 elif "get releasemanifest" in args:
-    answer = {"spec": {"components": {}}}
+    moved = "v2" if os.path.exists(os.path.join(C, "hopped")) else "v1"
+    answer = {"spec": {"components": {"headlamp": {"version": moved}, "velero": {"version": moved}}},
+              "status": {"components": {
+                  "headlamp": {"state": "Installed", "installedVersion": moved},
+                  "velero": {"state": "Skipped", "message": "disabled by ClusterConfig feature gate"}}}}
 elif "get nodes" in args:
     answer = {"items": [node(n) for n in names]}
 elif "get pods" in args or "get poddisruptionbudgets" in args:
@@ -768,9 +772,14 @@ def test_a_cluster_hops_to_the_candidate_through_the_operator(lab):
     assert got["node_hops"] == 2 * [{"role": "worker", "seconds": 300}]
     assert all(isinstance(got[key], int) for key in
                ("seconds", "download_seconds", "install_seconds", "hop_seconds"))
-    assert [(c["name"], c["result"]) for c in got["checks"] if c["node"] == "cluster"] == [
+    assert [(c["name"], c["result"]) for c in got["checks"]
+            if c["node"] == "cluster" and c["name"] != "component"] == [
         (name, "PASS") for name in ("start", "readiness-before", "drain-blocked", "hop", "readiness-after",
                                     "cluster-upgrade", "nodes", "pdb", "memory")]
+    # what the release changes, and this cluster has or does not have
+    assert [(c["result"], c["text"]) for c in got["checks"] if c["name"] == "component"] == [
+        ("PASS", "headlamp v1 -> v2: installed"),
+        ("WARN", "velero v1 -> v2: not installed on this cluster (Skipped), not compared")]
     # who read the graph, and when: a node check counts on it
     assert "GET /upgrade-graph.json" in (lab / "out" / "graph-server.log").read_text()
     assert alive(lab) == []

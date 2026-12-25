@@ -205,6 +205,7 @@ def decide(jobs, name, result, asked):
                 if result["golden"].get("warn", True) else "No golden disks", result["golden"]["reason"]))
         if "hop_seconds" in result:
             lines.append(hop_time(result))
+            lines += ["NOT TESTED: %s" % text for text in lab_gate.not_compared(result)]
             lines += drains_blocked(result)
         if "sync_seconds" in result:
             lines.append(sync_time(result))

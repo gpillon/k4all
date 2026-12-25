@@ -524,9 +524,9 @@ def test_a_list_of_nodes_that_could_not_be_read_is_red_and_says_so(tmp_path, cap
     since = at(20)[:19] + "Z"
     assert WORKLOADS.main(["ceph-hop", str(tmp_path), "--nodes", "0", "--since", since]) == NEVER
     assert capsys.readouterr().out.startswith("FAIL ceph-hop           the nodes could not be read")
-    # of a sync it is a WARN, as all of ceph-sync
+    # and so it is after a sync
     code, level, text = WORKLOADS.judge_ceph_sync(rows, 0, WORKLOADS.when(since), NOW, True)
-    assert (code, level) == (0, "WARN") and "the nodes could not be read" in text
+    assert (code, level) == (NEVER, "FAIL") and "the nodes could not be read" in text
 
 
 def test_a_path_of_two_hops_has_the_time_of_two():

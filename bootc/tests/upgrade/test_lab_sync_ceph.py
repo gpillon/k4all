@@ -75,6 +75,12 @@ ONE_AWAY = look("HEALTH_WARN", mons=2, MON_DOWN="1/3 mons down, quorum a,b")
 
 
 @pytest.mark.parametrize("looks,changed,level,want", [
+    # the limits of a hop, in which nodes go away: a sync that breaks one is red
+    ([look(), look("HEALTH_WARN", mons=1, MON_DOWN="x"), look()], True, "FAIL", "1 of 3 mons in quorum"),
+    ([look(), look("HEALTH_ERR", PG_DAMAGED="x"), look()], True, "FAIL", "HEALTH_ERR (PG_DAMAGED)"),
+    ([look(), look("HEALTH_ERR", PG_DAMAGED="x"), look()], False, "FAIL", "HEALTH_ERR (PG_DAMAGED)"),
+    ([], True, "FAIL", "nobody saw Ceph during the sync"),
+    # and what no limit is known for is told
     ([look()] * 3, True, "PASS", "no warning"),
     ([look()] * 3, False, "PASS", "no warning"),
     ([look()] + [ONE_AWAY] * 4 + [look()], True, "PASS", "MON_DOWN 40 s"),
@@ -82,16 +88,13 @@ ONE_AWAY = look("HEALTH_WARN", mons=2, MON_DOWN="1/3 mons down, quorum a,b")
     (([ONE_AWAY] * 20 + [look()]) * 3, True, "PASS", "MON_DOWN"),
     ([look()] + [ONE_AWAY] * 32 + [look()], True, "WARN", "MON_DOWN for more than 300 s from"),
     ([look()] + [REBOOT] * 32 + [look()], True, "WARN", "OSD_DOWN for more than 300 s from"),
-    ([look(), look("HEALTH_WARN", mons=1, MON_DOWN="x"), look()], True, "WARN", "1 of 3 mons in quorum"),
-    ([look(), look("HEALTH_ERR", PG_DAMAGED="x"), look()], True, "WARN", "HEALTH_ERR (PG_DAMAGED)"),
-    ([], True, "WARN", "nobody saw Ceph"),
     # nothing touches Ceph then, and no node goes away
     ([look()] + [ONE_AWAY] * 2 + [look()], False, "WARN", "the cluster patch does not change Rook or Ceph, and: MON_DOWN"),
 ])
-def test_what_ceph_does_in_a_sync_is_told_and_never_red(looks, changed, level, want):
+def test_what_ceph_does_in_a_sync(looks, changed, level, want):
     code, got, text = judged(looks, changed)
-    assert (code, got) == (0, level) and want in text, text
-    assert "the limits are untested" in text
+    assert (code, got) == (NEVER if level == "FAIL" else 0, level) and want in text, text
+    assert ("(untested: no verdict); " in text) is (level == "WARN")
 
 
 def test_how_long_cephfs_may_be_degraded_is_a_limit_of_the_hop_only():
@@ -202,14 +205,14 @@ def test_ceph_comes_after_the_hop_and_before_the_sync(world):  # noqa: F811
 
 
 @pytest.mark.parametrize("broken,red,want", [
-    ({"look-after": look("HEALTH_ERR", PG_DAMAGED="x")}, None, "HEALTH_ERR (PG_DAMAGED)"),
+    ({"look-after": look("HEALTH_ERR", PG_DAMAGED="x")}, "ceph-sync", "HEALTH_ERR (PG_DAMAGED)"),
     ({"daemons": daemons("v1.21.5")}, None, "Ceph 20.2.5-0"),
     ({"kubevirt-after": rollout(observed="v1.9.1", Progressing="True")}, None, "KubeVirt"),
     ({"vmis": {"items": [vmi(uid="u2")]}}, "guest", "started again"),
 ])
 def test_only_a_lost_guest_or_a_sick_ceph_is_red(world, broken, red, want):  # noqa: F811
     ceph_world(world)
-    if red:     # another guest than before, once the cluster patch is there
+    if red == "guest":     # another guest than before, once the cluster patch is there
         write(world, {"vmis-lost": broken["vmis"]})
         ssh = world / "tests" / "vm" / "vm-ssh.sh"
         ssh.write_text(ssh.read_text().replace("if stays && ", "if "))
@@ -327,8 +330,8 @@ def test_the_report_has_ceph_and_the_guest_of_a_sync(tmp_path):
               "size": "lab-2node", "nodes": 3, "passed": True, "seconds": 60, "failures": [], "download_seconds": 60,
               "install_seconds": 600, "sync_seconds": 300, "workloads": "ceph-vm", "checks": [
                   {"node": "cluster", "name": "ceph-settled", "result": "PASS", "text": "at most 90 s after"},
-                  {"node": "cluster", "name": "ceph-sync", "result": "WARN", "text": "the limits are untested"}]}
+                  {"node": "cluster", "name": "ceph-sync", "result": "WARN", "text": "SLOW_OPS at 17:37:37"}]}
     assert base.report_of(tmp_path, result).returncode == 1      # none was asked for
     proc = base.report_of(tmp_path, result, workloads="ceph-vm")
-    assert proc.returncode == 0 and "ceph-sync: WARN the limits are untested" in proc.stdout, proc.stdout
+    assert proc.returncode == 0 and "ceph-sync: WARN SLOW_OPS at 17:37:37" in proc.stdout, proc.stdout
     assert "ceph-settled: PASS at most 90 s after" in proc.stdout
