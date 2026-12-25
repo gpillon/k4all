@@ -811,7 +811,8 @@ class State:
         candidate = {"version": version, "step": step, "stopped": stopped, "byItself": by_itself,
                      "steps": step and _steps(step, stopped, lab, item == "candidate-lab")}
         if item == "candidate-not-known":
-            self._item(item, name, "%s/releases/tag/%s" % (site.OURS, version), version=version)
+            self._item(item, name, "%s/releases/tag/%s" % (site.OURS, version), version=version,
+                       why="tests" if step is None else "promotion")
             return candidate
         tests = self._tests(version)
         if tests is not None or lab != "not-known":
@@ -838,7 +839,7 @@ class State:
         takes it. ``given``: candidate.json says so."""
         if lab == "failed":
             return "lab", "lab", "stopped"
-        if self.decision == "refuse" or (self.decision == "nothing" and kind != "minor"):
+        if self.decision == "refuse":
             return "waiting", "held", "stopped"
         if lab == "running":
             return "lab", None, "candidate-runs"
@@ -854,11 +855,14 @@ class State:
             return "waiting", None, "candidate-runs"
         if self._issues_of("promotion"):
             return "waiting", "held", "stopped"
-        return "waiting", None, "candidate-runs" if given else "candidate-not-known"
+        if given and self.decision is None:
+            return "waiting", None, "candidate-runs"
+        return "waiting", None, "candidate-not-known"
 
     def _decided(self, version):
-        """What the promotion does with ``version`` on its next day: promote,
-        nothing, refuse, or lab: it has no result of the lab."""
+        """What the promotion does with ``version`` on its next day: promote;
+        nothing, as it was published less than 24 hours before, or is a minor;
+        refuse; or lab: it has no result of the lab."""
         doc = self.facts.json("promotion.json")
         if doc["version"] != version or doc["action"] not in ("promote", "stay", "nothing"):
             raise FactError("no decision about %s" % version)

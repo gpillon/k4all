@@ -141,7 +141,9 @@ promotion() {
   at="$(date -u -d 'thursday 07:37' +%s)" || return 1
   [ "${at}" -gt "$(date +%s)" ] || at=$((at + 7 * 24 * 3600))
   bash bootc/upgrade/promote-facts.sh "${work}/promote" >&2 || true
-  python3 bootc/upgrade/release-planner.py promote --facts "${work}/promote" --kind schedule \
+  # its red reasons are no error of this run: no annotation for them
+  env -u GITHUB_ACTIONS \
+    python3 bootc/upgrade/release-planner.py promote --facts "${work}/promote" --kind schedule \
     --now "$(date -u -d "@${at}" +%FT%TZ)" --output "${work}/decision.json" >&2
   jq -e '{action, version, red}' "${work}/decision.json"
 }

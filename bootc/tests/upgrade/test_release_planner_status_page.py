@@ -1406,7 +1406,9 @@ def test_a_test_in_the_lab_that_failed_stops_the_release(page):
 @pytest.mark.parametrize("decision, kinds", [
     (dict(action="promote"), ["candidate-runs"]),
     (dict(action="promote", version="v2.8.2"), ["candidate-not-known"]),    # of another one
-    (dict(action="nothing"), ["stopped"]), (dict(action="x"), ["candidate-not-known"])])
+    # published less than 24 hours before that Thursday: neither a yes nor a no
+    (dict(action="nothing"), ["candidate-not-known"]),
+    (dict(action="x"), ["candidate-not-known"])])
 def test_only_the_decision_of_the_thursday_release_makes_a_promise(page, decision, kinds):
     page.promotes_on_thursday()
     page.a_published_patch()
@@ -1416,6 +1418,16 @@ def test_only_the_decision_of_the_thursday_release_makes_a_promise(page, decisio
     assert page.kinds() == kinds
     assert ("users get it on Thursday 31 December" in text_of(page)) is (
         kinds == ["candidate-runs"])
+
+
+@pytest.mark.parametrize("change, said", [
+    (yellow_candidate_not_known, "What became of its tests could not be read"),
+    (yellow_nobody_knows_what_thursday_does, "Whether the Thursday release takes it is not known")])
+def test_what_is_not_known_of_the_next_release(page, change, said):
+    change(page)
+    page.make()
+    text = text_of(page)
+    assert said in text and page.state["colour"] == "yellow"
 
 
 def test_the_lab_passed_and_the_thursday_release_cannot_see_it(page):

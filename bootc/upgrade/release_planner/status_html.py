@@ -101,6 +101,8 @@ class Words:
             words["never"] = None if data["last"] else texts["never"]
         if item["kind"] == "pull-runs":
             words[data["why"]] = texts[data["why"]]     # merges or testing
+        if item["kind"] == "candidate-not-known":
+            words["unsure"] = texts["unsure"][data["why"]]
         if item["kind"] == "pull-stuck":
             words["stuck"] = texts["stuck"][data["why"]]
         if item["kind"] == "pull-held":

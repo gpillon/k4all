@@ -281,8 +281,7 @@ EN = {
             "say": ("The place that lists the versions gave no answer. The next page tries again.",)},
         "candidate-not-known": {
             "title": "Release {version}: not known how far it is",
-            "say": ("It is newer than the release that users have, and its tests could not be "
-                    "read.",)},
+            "say": ("It is newer than the release that users have. {unsure}",)},
         "needs-lab": {
             "title": "{update}",
             "say": ("{what}", "You have {from} now. The update run of {next} prepares the new one.",
@@ -344,6 +343,10 @@ EN = {
     "noQuestion": "It left no ticket for you, so the job itself is broken.",
     "line": "The first version of this line is out since {first}.",
     "nextRun": "The next one is on {next}.",
+    # why it is not known how far the next release is
+    "unsure": {"tests": "What became of its tests could not be read.",
+               "promotion": "Its tests passed. Whether the Thursday release takes it is not known "
+                            "here."},
     # what one repairs is only seen by the next run of the same job
     "again": {"watch": "Then start the weekly check again: it closes the ticket.",
               "cluster": "Then start the update run again: it closes the ticket.",
