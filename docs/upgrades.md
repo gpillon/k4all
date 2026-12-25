@@ -344,7 +344,7 @@ lab run, the highest tag, the tested files, the record, Latest, and the check
 afterwards. The summary of the release's run prints them. Look at a dry run of
 the workflow first (below): it also finds a block that the candidate's graph
 does not have. As long as there are no results, "no result" and "waiting for a
-lab" may be red there. Any other reason is one to stop.
+lab" may be red there. Any other reason says what to do first.
 
 **The workflow** (`.github/workflows/promotion.yaml`) runs on Thursday at 07:37
 UTC, about 29 hours before the first default maintenance window opens anywhere.
