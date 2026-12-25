@@ -12,7 +12,9 @@ So every release must carry every pin and every operator migration of every
 release a node can come from. k4all gets this from a single line of releases:
 every fix lands on main first, and releases are cut from main in version
 order. Once X.(Y+1).0 ships, the X.Y stream is frozen. It gets no more
-releases, except an exit patch.
+releases, except an exit patch, or when X.(Y+1).0 turns out bad and is given up
+or blocked
+([ADR-0019](0019-a-bad-minor-is-given-up-and-the-next-number-takes-its-place.md)).
 
 ## Exit patches
 
@@ -58,8 +60,10 @@ A minor syncs its manifest only when that sync is what makes it a minor: the
 first sync, a CRD change that is not additive, a chart's major or a replaced
 component, as in v2.4.0 and v2.7.0. It never carries a fix, a component patch or a
 new operator forward. Every node of the stream before it goes through it, and
-a published minor cannot be replaced, since blocking it leaves that stream
-without a path. This refines
+blocking it leaves that stream without a path. Only the next minor number can
+replace it
+([ADR-0019](0019-a-bad-minor-is-given-up-and-the-next-number-takes-its-place.md)).
+This refines
 [ADR-0001](0001-minor-releases-are-mandatory-stops.md) and does not
 contradict it. ADR-0001 says which changes need a minor. This says that a
 minor carries nothing else.
@@ -104,8 +108,8 @@ release manifest pins must be at most the one in S's.
   ([ADR-0004](0004-one-upgrade-tool-in-every-release.md): a graph must stay
   readable by every published tool). Each such patch would also have to do
   the minor's hop and its own changes, from every release of both streams.
-  A release that replaces a blocked minor may need something like this; it
-  will be designed when it is needed.
+  A release that replaces a blocked minor is the next minor instead
+  ([ADR-0019](0019-a-bad-minor-is-given-up-and-the-next-number-takes-its-place.md)).
 - Maintenance branches that keep shipping patches of a stream after the next
   minor. Rejected. Their fixes are missing from the next stream's images
   built before them, so a node loses them at the hop. Their pins can also be

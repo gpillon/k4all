@@ -75,6 +75,10 @@ _Avoid_: release graph, release list
 A release withdrawn from the upgrade graph: no path picks it.
 _Avoid_: withdrawn, yanked, deprecated release
 
+**Given-up release**:
+A minor, with the patches of its stream, that a person took out of the upgrade graph for good: it was bad, or it was in the way of an urgent fix for the stream before it. Its number is never used again, and the next minor takes its place. A blocked release is still listed in the graph; a given-up one is not.
+_Avoid_: cancelled, revoked, replaced release
+
 **Sync release**:
 A release whose manifest sync applies its own ReleaseManifest to the cluster: at the end of its hop, or alone for a cluster patch.
 _Avoid_: syncing release, "sync" alone
