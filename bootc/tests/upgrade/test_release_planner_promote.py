@@ -174,11 +174,12 @@ class World:
     def image_changes(self, tag):
         """GitHub's comparison of the image of ``tag`` with the one that clusters on
         Latest run, or None: a cluster patch has no image, and with changed[tag] =
-        None nobody could read it."""
-        if tag not in [entry["version"] for entry in self.graph["releases"]] or \
-                self.changed.get(tag, {}) is None:
+        None nobody could read it. A test can break either list on purpose."""
+        if tag not in [entry["version"] for entry in self.graph["releases"]
+                       if isinstance(entry, dict)] or self.changed.get(tag, {}) is None:
             return None
-        latest = next(entry["tagName"] for entry in self.releases if entry["isLatest"])
+        latest = next((entry["tagName"] for entry in self.releases
+                       if isinstance(entry, dict) and entry.get("isLatest")), None)
         images = {entry["version"]: entry["imageRelease"] for entry in self.graph["clusterPatches"]}
         return dict({"from": images.get(latest, latest), "to": tag, "status": "ahead", "files": []},
                     **self.changed.get(tag, {}))
