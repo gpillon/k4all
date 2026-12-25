@@ -172,7 +172,7 @@ def second_address(tmp_path, *pods, docker="", stdin=None):
 
 @pytest.mark.parametrize("init", [False, True])
 def test_an_image_that_ecr_refuses_comes_from_docker_hub(tmp_path, init):
-    proc = second_address(tmp_path, pod(), pod(init=init), pod(reason=None))
+    proc = second_address(tmp_path, pod(init=init), pod(init=init), pod(reason=None))
     assert proc.returncode == 0, proc.stderr
     # by the sha256 that ECR named, under the name that the pod asks for, once
     source = "docker.io/library/redis@" + DIGEST
@@ -205,6 +205,13 @@ def test_an_image_that_ecr_refuses_comes_from_docker_hub(tmp_path, init):
 def test_no_other_image_comes_from_another_address(tmp_path, change):
     proc = second_address(tmp_path, pod(**change))
     assert (proc.returncode, proc.stdout, calls(tmp_path, "docker")) == (0, "", [])
+
+
+def test_each_refused_image_has_its_turn(tmp_path):
+    # `docker exec` reads what it is given: not the list of the images
+    other = REDIS.replace("8.6.4", "8.6.5")
+    second_address(tmp_path, pod(), pod(image=other), docker="cat > /dev/null")
+    assert [line.split()[-1] for line in calls(tmp_path, "docker")][1::2] == [REDIS, other]
 
 
 def test_a_refusal_of_the_server_counts_too(tmp_path):
