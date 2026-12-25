@@ -112,6 +112,11 @@ While waiting you could listen to a nice Kubernetes song:
 - From v2.4.0, Headlamp's **k4all** section shows the cluster's state, runs
   upgrades and changes the common settings: see
   [docs/headlamp-plugin.md](docs/headlamp-plugin.md).
+- With Virtualization on, `virtctl` is on one control plane only, the one where
+  the k4all-operator installed it: `/var/opt/k4all/bin/virtctl`. The shell of
+  `core` and `sudo -i` find it there, `sudo virtctl` does not. With more than
+  one control plane, look for the file on each. An update can put the new
+  version on another one, and leaves the old file where it was.
 - A sample pod is created in the `default` namespace when the LVM setup works.
   You can delete it.
 
