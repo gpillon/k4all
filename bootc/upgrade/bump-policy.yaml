@@ -80,6 +80,14 @@ components:
   # --- Networking ---
   calico:
     source: github:projectcalico/calico
+    # Until the pinned operator has the fix of gpillon/k4all-operator#213: when
+    # Calico's entry in the release manifest changes, the operator writes the
+    # release's pod network into Calico's Installation before the cluster's own.
+    # That can break the pod network of a cluster with its own podNetwork. So
+    # change nothing in that entry, by hand either. No update is looked for in
+    # its upgradePath meanwhile. To lift it, delete this line and the hold on
+    # calico in holds.yaml.
+    line: none
     # pkg/components/calico.go of the tigera-operator that the version pins
     moreImages:
       "3.33": >-
