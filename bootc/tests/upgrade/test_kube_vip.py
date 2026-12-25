@@ -5,12 +5,16 @@ After the reboot of each hop, k4all-upgrade writes or updates
 and the LoadBalancer Services of class kube-vip.io/kube-vip-class.
 """
 
+import ast
+import fcntl
+import io
+import json
 import os
 
 import pytest
 import yaml
 
-from conftest import REPO, ku, release, run_cli, write_graph
+from conftest import REPO, TOOL, ku, release, run_cli, write_graph
 
 BIN = os.path.join(REPO, "bootc", "overlay", "usr", "local", "bin")
 PH3 = os.path.join(BIN, "overrides", "bootstrap-control", "setup-k8s-ph3.sh")
@@ -510,7 +514,8 @@ def test_a_control_plane_writes_kube_vip_after_its_join():
     # Review 2: only after a join that worked
     assert 'if sudo bash -c "$JOIN_COMMAND" && [ -f /etc/kubernetes/kubelet.conf ]' \
         in text
-    assert text.rindex('if [ "$JOINED" = true ]', 0, write) > join
+    failed = text.index('if [ "$JOINED" != true ]', join)
+    assert failed < text.index("exit 1", failed) < write
 
 
 def test_a_join_saves_the_ha_settings_on_the_node(control_plane):
@@ -560,6 +565,191 @@ def test_a_file_that_says_otherwise_is_left_alone(control_plane, text):
     assert run_cli(host, "kube-vip-manifest", "--write", "--save-ha") == 0
     assert host.read("/etc/k4all-config.yaml") == text
     assert host.exists(ku.KUBE_VIP_MANIFEST), "kube-vip is written all the same"
+
+
+# --- the file the installer writes from an ISO ---------------------------------
+INSTALLER = os.path.join(REPO, "k4all-anaconda-addon", "com_k4all_installer")
+
+
+def installer_source(name):
+    with open(os.path.join(INSTALLER, name), encoding="utf-8") as fh:
+        return ast.parse(fh.read())
+
+
+def written_by_the_installer():
+    """/etc/k4all-config.yaml of a control plane installed from an ISO: the
+    installer's own default spec, through its own writer for an Anaconda
+    without PyYAML (`_dump_yaml` of service/installation.py, with `yaml`
+    None). Both are taken from the installer's source, which needs Anaconda
+    to be imported."""
+    spec = next(ast.literal_eval(node.value)
+                for node in installer_source("constants.py").body
+                if isinstance(node, ast.Assign)
+                and node.targets[0].id == "DEFAULT_CLUSTER_CONFIG")
+    dump = next(node for node in installer_source(
+        os.path.join("service", "installation.py")).body
+        if isinstance(node, ast.FunctionDef) and node.name == "_dump_yaml")
+    scope = {"json": json, "yaml": None}
+    exec(compile(ast.Module([dump], []), "installation.py", "exec"), scope)  # noqa: S102
+    spec["networking"].pop("cni", None)     # a node that joins has none (#63)
+    out = io.StringIO()
+    scope["_dump_yaml"]({"apiVersion": "k4all.magesgate.com/v1alpha1",
+                         "kind": "ClusterConfig",
+                         "metadata": {"name": "k4all-cluster-config"},
+                         "spec": spec}, out)
+    return out.getvalue()
+
+
+def test_the_installer_without_pyyaml_quotes_every_key():
+    """What this fixture is for. If the installer's writer changes, the
+    tests below follow it."""
+    text = written_by_the_installer()
+    assert '"spec":\n' in text and '    "ha":\n' in text
+    assert '      "type": "none"\n' in text
+    assert yaml.safe_load(text)["spec"]["cluster"]["ha"]["type"] == "none"
+
+
+def test_a_join_saves_the_ha_settings_in_a_file_the_installer_wrote(control_plane):
+    """On every node installed from an ISO `--save-ha` logged "its
+    spec.cluster.ha is not as k4all writes it" and wrote nothing."""
+    host = control_plane(role="control")
+    text = written_by_the_installer()
+    host.write("/etc/k4all-config.yaml", text, mode=0o600)
+    assert run_cli(host, "kube-vip-manifest", "--write", "--save-ha") == 0
+    assert not [m for m in host.logs if "does not get the cluster's HA" in m]
+    saved = host.read("/etc/k4all-config.yaml")
+    got, want = yaml.safe_load(saved), yaml.safe_load(text)
+    assert got["spec"]["cluster"]["ha"] == {
+        "type": "kubevip", "interface": "auto",
+        "apiControlEndpoint": "198.51.100.200",
+        "apiControlEndpointSubnetSize": "24"}
+    del got["spec"]["cluster"]["ha"], want["spec"]["cluster"]["ha"]
+    assert got == want, "nothing else changes"
+    # the file keeps its style: every key is still quoted, each line once
+    changed = [li for li in saved.splitlines() if li not in text.splitlines()]
+    assert sorted(changed) == sorted([
+        '      "type": "kubevip"', '      "apiControlEndpoint": "198.51.100.200"',
+        '      "apiControlEndpointSubnetSize": "24"'])
+    assert len(saved.splitlines()) == len(text.splitlines())
+    assert all(li.lstrip().startswith(('"', "- ")) for li in saved.splitlines())
+    # with the API gone the node writes the same kube-vip from its file
+    pod = written(host)
+    os.remove(host.path(ku.KUBE_VIP_MANIFEST))
+    host.k4all_config = None
+    assert run_cli(host, "kube-vip-manifest", "--write") == 0
+    assert written(host) == pod
+
+
+@pytest.mark.parametrize("text, want_text", [
+    ('"spec":\n  "cluster":\n    "ha": {}\n  "other": 1\n',
+     '"spec":\n  "cluster":\n    "ha":\n      "type": "kubevip"\n'
+     '      "apiControlEndpoint": "192.0.2.9"\n  "other": 1\n'),
+    ("'spec':\n  'cluster':\n    'ha':\n      'type': 'none'\n",
+     "'spec':\n  'cluster':\n    'ha':\n      'type': \"kubevip\"\n"
+     "      'apiControlEndpoint': \"192.0.2.9\"\n"),
+    # a file of both styles: each line keeps its own
+    ('spec:\n  cluster:\n    "ha":\n      type: none\n',
+     'spec:\n  cluster:\n    "ha":\n      type: "kubevip"\n'
+     '      "apiControlEndpoint": "192.0.2.9"\n'),
+])
+def test_quoted_keys_are_read_and_kept(text, want_text):
+    want = {"type": "kubevip", "apiControlEndpoint": "192.0.2.9"}
+    got = ku.with_ha_settings(text, want)
+    assert got == want_text
+    assert yaml.safe_load(got)["spec"]["cluster"]["ha"] == want
+
+
+def test_a_key_with_one_quote_is_not_a_key():
+    text = 'spec:\n  cluster:\n    "ha:\n      type: none\n'
+    assert ku.with_ha_settings(text, {"type": "kubevip"}) == text
+
+
+def test_a_hop_fills_the_file_of_a_control_plane_that_joined_before(control_plane):
+    """A node whose join saved nothing (an ISO install up to v2.7.8, or a
+    join before v2.7.7) gets the settings at its next hop, after the reboot,
+    once the ClusterConfig answers."""
+    host = control_plane(role="control")
+    host.node_count = 2
+    text = written_by_the_installer()
+    host.write("/etc/k4all-config.yaml", text, mode=0o600)
+    assert run_cli(host, "run", "--to", "v2.4.0", "--yes") == 0
+    assert host.read("/etc/k4all-config.yaml") == text, "nothing before the reboot"
+    run_cli(host, "resume")
+    assert ku.load_state(host)["current"] == "v2.4.0"
+    ha = yaml.safe_load(host.read("/etc/k4all-config.yaml"))["spec"]["cluster"]["ha"]
+    assert (ha["type"], ha["apiControlEndpoint"]) == ("kubevip", "198.51.100.200")
+    assert os.stat(host.path("/etc/k4all-config.yaml")).st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("role, config", [
+    ("bootstrap", None),                        # the installer asked it
+    ("control", cluster_config(ha_type="none", vip="")),    # no HA to save
+])
+def test_a_hop_leaves_the_file_of_the_other_nodes_alone(control_plane, role, config):
+    host = control_plane(role=role, config=config)
+    host.node_count = 2
+    text = written_by_the_installer()
+    host.write("/etc/k4all-config.yaml", text)
+    assert run_cli(host, "run", "--to", "v2.4.0", "--yes") == 0
+    run_cli(host, "resume")
+    assert ku.load_state(host)["current"] == "v2.4.0"
+    assert host.read("/etc/k4all-config.yaml") == text
+
+
+def test_a_file_the_hop_cannot_fill_does_not_stop_the_hop(control_plane):
+    host = control_plane(role="control")
+    host.node_count = 2
+    host.write("/etc/k4all-config.yaml", "spec: [unclosed\n")
+    assert run_cli(host, "run", "--to", "v2.4.0", "--yes") == 0
+    run_cli(host, "resume")
+    state = ku.load_state(host)
+    assert state["current"] == "v2.4.0" and not state.get("hold")
+    assert host.read("/etc/k4all-config.yaml") == "spec: [unclosed\n"
+    assert [m for m in host.logs if "does not get the cluster's HA settings" in m]
+
+
+def test_a_busy_kube_vip_lock_does_not_stop_the_hop(control_plane):
+    """Another command holds kube-vip.lock for longer than the hop waits
+    (a `kube-vip-manifest --write` that hangs). After the reboot that must
+    not be a HOLD, in neither of the two steps that take the lock: the
+    manifest's (a warning of the hop) and the save of the HA settings."""
+    host = control_plane(role="control")
+    host.node_count = 2
+    text = written_by_the_installer()
+    host.write("/etc/k4all-config.yaml", text)
+    assert run_cli(host, "run", "--to", "v2.4.0", "--yes") == 0
+    os.makedirs(host.path(ku.STATE_DIR), exist_ok=True)
+    with open(host.path(ku.STATE_DIR + "/kube-vip.lock"), "w",
+              encoding="utf-8") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        run_cli(host, "resume")
+        state = ku.load_state(host)
+        assert state["current"] == "v2.4.0" and not state.get("hold")
+        assert host.read("/etc/k4all-config.yaml") == text
+        assert "WARNING: kube-vip: another k4all-upgrade is running" in host.logs
+        # the save alone, as when the lock is taken between the two steps
+        logs = len(host.logs)
+        ku.Upgrader(host, ku.load_config(host))._save_ha_in_hop()
+        assert host.logs[logs:] == [
+            "WARNING: /etc/k4all-config.yaml does not get the cluster's HA "
+            "settings: another k4all-upgrade is running"]
+    assert host.read("/etc/k4all-config.yaml") == text
+
+
+def test_no_kube_vip_version_is_made_up():
+    """The pod once fell back to v1.3.1, a version of its own next to the
+    release manifest's. Nothing reached it: kube_vip_manifest warns and
+    leaves the file alone when the manifest pins none."""
+    ha = cluster_config()["spec"]["cluster"]["ha"]
+    with pytest.raises(ku.UpgradeError, match="no kube-vip version to write"):
+        ku.desired_kube_vip(None, ha, "ens18", "", ku.ADMIN_KUBECONFIG)
+    with open(TOOL, encoding="utf-8") as fh:
+        assert '"v1.3.' not in fh.read()
+    # a manifest that is there keeps its version when none is given
+    existing = ku.kube_vip_pod("198.51.100.200", "ens18", "v1.3.3",
+                               ku.ADMIN_KUBECONFIG)
+    pod = ku.desired_kube_vip(existing, ha, "ens18", "", ku.ADMIN_KUBECONFIG)
+    assert pod["spec"]["containers"][0]["image"].endswith(":v1.3.3")
 
 
 def test_a_file_without_an_ha_section_gets_one():

@@ -25,10 +25,13 @@ import {
   Typography,
 } from '@mui/material';
 import React from 'react';
+import { heldMessage } from '../../model/bridgeUse';
 import {
   bridgeRows,
+  canAddMainBridge,
   INTERFACE_TYPE_LABEL,
   isFreeNic,
+  isInstalledMainBridge,
   isMainInterface,
   neighborText,
   networkColors,
@@ -214,17 +217,23 @@ export function NetworksTab(props: { data: NetworkPageData; actions: NetworkActi
                           ))}
                     </TableCell>
                     <TableCell sx={{ maxWidth: 320 }}>
-                      <PhasePill view={r.view} />
+                      {heldMessage(r.object) ? (
+                        <TonePill tone="warning" label="In use, not removed" />
+                      ) : (
+                        <PhasePill view={r.view} />
+                      )}
                       <RolloutNote
                         rollout={r.rollout}
-                        message={r.view.state === 'up' ? undefined : r.message}
+                        message={
+                          r.view.state === 'up' || heldMessage(r.object) ? undefined : r.message
+                        }
                       />
                     </TableCell>
                     <TableCell>
                       <RowActions
                         name={r.name}
                         what="network"
-                        disabled={!data.canEdit}
+                        disabled={!data.canEdit || !!heldMessage(r.object)}
                         onUse={r.workloadAccess ? () => actions.useNetwork(r.name) : undefined}
                         onTest={() => actions.newTest({ network: r.name })}
                         testDisabled={!data.canTest}
@@ -250,14 +259,26 @@ export function BridgesTab(props: { data: NetworkPageData; actions: NetworkActio
     <Box>
       <TabIntro
         action={
-          <Button
-            variant="contained"
-            startIcon={<Icon icon="mdi:plus" />}
-            disabled={!data.canEdit}
-            onClick={() => actions.newBridge()}
-          >
-            New bridge
-          </Button>
+          <Stack direction="row" spacing={1}>
+            {data.inventory.length > 0 && canAddMainBridge(rows) && (
+              <Button
+                variant="outlined"
+                startIcon={<Icon icon="mdi:bridge" />}
+                disabled={!data.canEdit}
+                onClick={actions.addMainBridge}
+              >
+                Add the bridge on the main interface
+              </Button>
+            )}
+            <Button
+              variant="contained"
+              startIcon={<Icon icon="mdi:plus" />}
+              disabled={!data.canEdit}
+              onClick={() => actions.newBridge()}
+            >
+              New bridge
+            </Button>
+          </Stack>
         }
       >
         A bridge is an Open vSwitch bridge on the nodes: what a virtual switch is on a virtualizer.
@@ -291,10 +312,12 @@ export function BridgesTab(props: { data: NetworkPageData; actions: NetworkActio
                         {r.name}
                       </Typography>
                       <Typography variant="caption" color="text.secondary">
-                        {r.managed
+                        {isInstalledMainBridge(r.name, r.object)
+                          ? 'Main bridge, made by the installation: it cannot be changed or removed in this version'
+                          : r.main
+                          ? "Main bridge, on the nodes' main interface"
+                          : r.managed
                           ? r.description
-                          : r.legacy
-                          ? 'The bridge of "OVS bridge on every node" (Settings → Features)'
                           : 'Found on the nodes; no NetworkBridge describes it'}
                       </Typography>
                     </TableCell>
@@ -342,10 +365,19 @@ export function BridgesTab(props: { data: NetworkPageData; actions: NetworkActio
                     <TableCell sx={{ maxWidth: 320 }}>
                       {r.managed ? (
                         <>
-                          <PhasePill view={r.view} />
+                          {r.deleting ? (
+                            <TonePill
+                              tone="warning"
+                              label={
+                                heldMessage(r.object!) ? 'In use, not removed' : 'Being removed'
+                              }
+                            />
+                          ) : (
+                            <PhasePill view={r.view} />
+                          )}
                           <RolloutNote
                             rollout={r.rollout}
-                            message={r.view.state === 'up' ? undefined : r.message}
+                            message={!r.deleting && r.view.state === 'up' ? undefined : r.message}
                           />
                         </>
                       ) : (
@@ -360,10 +392,14 @@ export function BridgesTab(props: { data: NetworkPageData; actions: NetworkActio
                         <RowActions
                           name={r.name}
                           what="bridge"
-                          disabled={!data.canEdit}
+                          disabled={!data.canEdit || r.deleting}
                           onTest={() => actions.newTest({ bridge: r.name })}
                           testDisabled={!data.canTest}
-                          onEdit={() => actions.editBridge(r.name)}
+                          onEdit={
+                            isInstalledMainBridge(r.name, r.object)
+                              ? undefined
+                              : () => actions.editBridge(r.name)
+                          }
                           onDelete={() => actions.deleteBridge(r.name)}
                         />
                       ) : (

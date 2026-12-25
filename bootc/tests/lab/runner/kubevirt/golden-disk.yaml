@@ -1,0 +1,25 @@
+# The job's own copy of the lab's golden disks (build-golden.sh), when the lab
+# has them. launcher.sh creates it with the VM (vm.yaml) and deletes it with it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: "@VM@-golden"
+  labels:
+    app.kubernetes.io/name: k4all-lab-runner
+  ownerReferences:
+    - apiVersion: v1
+      kind: Pod
+      name: "@POD_NAME@"
+      uid: "@POD_UID@"
+spec:
+  # Thin, from the snapshot: no copy. As large as build-golden.sh makes it.
+  dataSource:
+    apiGroup: snapshot.storage.k8s.io
+    kind: VolumeSnapshot
+    name: "@GOLDEN@"
+  storageClassName: topolvm-provisioner
+  accessModes: [ReadWriteOnce]
+  volumeMode: Block
+  resources:
+    requests:
+      storage: 500Gi

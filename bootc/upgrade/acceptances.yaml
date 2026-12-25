@@ -25,6 +25,8 @@
 # All six are required. The red check prints the entry, ready to paste.
 # "release-planner.py acceptances" checks this file, and so do the tests of
 # every pull request. An entry counts only when the pull request's change
-# fragment says "class: minor". It stays here until the release commit of its
-# minor, which removes it: see CONTRIBUTING.md.
+# fragment says "class: minor", or when the pull request adds that minor to
+# releases.yaml. It stays here until the release commit of its minor, which
+# removes it; when the release pull request moves the pin itself, the next pull
+# request removes it: see CONTRIBUTING.md.
 acceptances: []

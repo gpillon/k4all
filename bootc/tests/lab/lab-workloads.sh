@@ -1,0 +1,211 @@
+#!/bin/bash
+# lab-workloads.sh setup OUT    turn Rook/Ceph and KubeVirt (in emulation) on in
+#                               the lab's cluster, and wait until both are healthy
+# lab-workloads.sh guest OUT    start the guest that the hop must migrate
+# lab-workloads.sh check OUT    after the hop: Ceph is healthy and always
+#                               served, KubeVirt has finished its own update, the
+#                               guest was migrated and runs
+# lab-workloads.sh check-hop OUT    after a hop of a cluster that has no guest yet: Rook
+#                               has moved every daemon, Ceph is healthy, KubeVirt has
+#                               finished its own update
+# lab-workloads.sh check-sync OUT   after the sync of a cluster patch: Rook has moved
+#                               every daemon, Ceph is healthy, the guest never stopped.
+#                               What Ceph did meanwhile is told: a WARN, never red
+# lab-workloads.sh fault OUT    LAB_FAULT=ceph-unhealthy: stop one OSD and look
+#                               at Ceph once more. Else nothing
+# lab-workloads.sh logs OUT     the logs of Ceph's mons and MDS and of Rook's
+#                               operator, as far as each node answers: ceph-logs/NODE.txt.gz
+#
+# For a cluster that lab-cluster.sh made with LAB_WORKLOADS=ceph-vm: each node has
+# a blank disk, which Rook takes. With another LAB_WORKLOADS this does nothing.
+# k4all sets both up, as it does for a person: by the ClusterConfig.
+#
+# OUT/evidence/cluster gets the facts and checks.txt; lab-workload-checks.py
+# judges them, with what lab-sampler.sh, which must run, writes there from the start
+# of the guest on: its console, and Ceph during the hop. Exit 0 when all is well.
+#
+# LAB_FAULT, to see it red. ceph-unhealthy: only after all other checks of the
+# hop, because the operator, too, reports an OSD that is down and its budget:
+# so exactly one line of checks.txt is red, "ceph". lost-vmi: the guest is one
+# that a drain shuts down, and exactly "guest" is red. Its volume is for one node at a
+# time, so it cannot migrate: else KubeVirt's own update may move it to a node that is
+# done, before its own node is drained.
+# shellcheck disable=SC2154 # LAST_TEXT: from cluster-facts.sh, until_done sets it
+set -euo pipefail
+SYNC=""
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+: "${CLUSTER_DIR:?}"
+[ $# = 2 ] || { sed -n '2,18p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+[ "${LAB_WORKLOADS:-none}" = ceph-vm ] || exit 0
+SETUP_TIMEOUT="${SETUP_TIMEOUT:-3000}"      # seconds
+GUEST_TIMEOUT="${GUEST_TIMEOUT:-400}"       # until it runs, or was migrated
+KUBEVIRT_TIMEOUT="${KUBEVIRT_TIMEOUT:-1200}" # to finish its own update after the hop
+CEPH_TIMEOUT="${CEPH_TIMEOUT:-600}"         # to recover from the last reboot
+ROLLOUT_TIMEOUT="${ROLLOUT_TIMEOUT:-1800}"  # for Rook to restart every daemon after a sync
+POLL="${POLL:-10}"
+FACTS="$2/evidence/cluster"
+NODES=$(wc -l <"$CLUSTER_DIR/nodes")
+GUEST="-n k4all-lab-guest"
+mkdir -p "$FACTS"
+# shellcheck source=cluster-facts.sh
+. "$HERE/cluster-facts.sh"
+checks() { "$HERE/lab-workload-checks.py" "$@"; }
+
+# conclude SECONDS COMMAND: wait for COMMAND. Its last line is a check.
+conclude() {
+    local rc=0
+    until_done "$@" || rc=$?
+    [ "$rc" != 124 ] || say "still so after $1 s: $(tail -1 <<<"$LAST_TEXT")"
+    tail -1 <<<"$LAST_TEXT" >>"$FACTS/checks.txt"
+    [ "$rc" = 0 ]       # not 124: that would be a limit of lab-hop.sh
+}
+
+ceph_facts() {
+    save cephcluster -n rook-ceph get cephcluster rook-ceph \
+        && save osds -n rook-ceph get deployments -l app=rook-ceph-osd
+}
+setup_state() {
+    { ceph_facts && save kubevirt -n kubevirt get kubevirt kubevirt \
+        && save releasemanifest get releasemanifest k4all && save pods get pods -A; } \
+        || { echo "Rook or KubeVirt is not there yet"; return 10; }
+    checks setup "$FACTS" --nodes "$NODES" --since "$SINCE" || return
+    "$HERE/../vm/node-checks.py" settled "$FACTS" || return 10
+}
+ceph_state() {
+    # Nothing old, as in guest_facts.
+    rm -f "$FACTS/cephcluster.json" "$FACTS/osds.json"
+    ceph_facts || true
+    checks ceph "$FACTS" --nodes "$NODES" --since "$SINCE"
+}
+guest_facts() {
+    # Nothing old: a guest that is gone must not be seen in the last answer.
+    rm -f "$FACTS/vmis.json" "$FACTS/vmims.json"
+    # shellcheck disable=SC2086 # GUEST is an option and its value
+    { save vmis $GUEST get vmi && save vmims $GUEST get vmim; } || true
+}
+kubevirt_state() {
+    rm -f "$FACTS/kubevirt.json" "$FACTS/cdi.json"
+    { save kubevirt -n kubevirt get kubevirt kubevirt && save cdi get cdi cdi; } || true
+    checks kubevirt "$FACTS" ${SYNC:+--sync}
+}
+rollout_state() {
+    rm -f "$FACTS/daemons.json" "$FACTS/releasemanifest.json"
+    ceph_facts && save daemons -n rook-ceph get deployments -l rook_cluster=rook-ceph \
+        && save releasemanifest get releasemanifest k4all || true
+    checks ceph-rollout "$FACTS"
+}
+guest_ready() { guest_facts; checks guest-ready "$FACTS" ${LOST:+--stays}; }
+guest_state() { guest_facts; checks guest "$FACTS" ${SYNC:+--sync}; }
+
+setup() {
+    local start=$SECONDS
+    kc "patch clusterconfig k4all-cluster-config --type merge -p" \
+        "'{\"spec\": {\"features\": {\"rook\": {\"enabled\": true}, \"virt\": {\"enabled\": true, \"emulation\": \"true\"}}}}'"
+    until_done "$SETUP_TIMEOUT" setup_state || {
+        echo "Ceph or KubeVirt is not ready: $(tail -1 <<<"$LAST_TEXT")" >>"$CLUSTER_DIR/failures"
+        return 1
+    }
+    echo "workloads $((SECONDS - start))" >>"$CLUSTER_DIR/times"
+}
+
+guest() {
+    local eviction=LiveMigrate run=Always access=ReadWriteMany LOST=""
+    [ "${LAB_FAULT:-}" != lost-vmi ] || { eviction=None run=Once access=ReadWriteOnce LOST=yes; }
+    sed -e "s/@EVICTION@/$eviction/" -e "s/@RUN@/$run/" -e "s/@ACCESS@/$access/" \
+        "$HERE/workload-guest.yaml" | kc "apply -f -"
+    touch "$CLUSTER_DIR/sample-workloads"
+    conclude "$GUEST_TIMEOUT" guest_ready || return 1
+    jq '.items[0]' "$FACTS/vmis.json" >"$FACTS/guest-before.json"
+    cp "$FACTS/console.log" "$FACTS/console-before.txt"
+    # Both are healthy and watched, and nothing is drained yet.
+    date -u +%FT%TZ >"$CLUSTER_DIR/watched-since"
+}
+
+memory_of_nodes() {
+    local name
+    while read -r name; do
+        echo "## $name"
+        on "$name" "free -m; df -h /var" </dev/null || true
+    done <"$CLUSTER_DIR/nodes" >"$FACTS/memory.txt"
+}
+
+check() {
+    local rc=0
+    WATCHED=$(cat "$CLUSTER_DIR/watched-since")
+    memory_of_nodes
+    SINCE=$(on control date -u +%FT%TZ)
+    conclude "$CEPH_TIMEOUT" ceph_state || rc=1
+    # A release may move KubeVirt itself, which then migrates every guest once more.
+    conclude "$KUBEVIRT_TIMEOUT" kubevirt_state || rc=1
+    conclude "$GUEST_TIMEOUT" guest_state || rc=1
+    # Last: from before the first drain until Ceph has recovered from the last one.
+    checks ceph-hop "$FACTS" --nodes "$NODES" --since "$WATCHED" \
+        --hops "${LAB_HOPS:-1}" | tee -a "$FACTS/checks.txt" || rc=1
+    return "$rc"
+}
+
+# The hop before a sync, from golden disks. The sync must begin on a cluster that is
+# done with the hop, and so must the operator's readiness report. What Ceph did during
+# the hop is the hop scenario's to judge. KubeVirt's word on guests was never seen in a
+# cluster that has none: a WARN, never red.
+check_hop() {
+    local rc=0
+    SYNC=yes
+    conclude "$ROLLOUT_TIMEOUT" rollout_state || true
+    SINCE=$(on control date -u +%FT%TZ)
+    conclude "$CEPH_TIMEOUT" ceph_state || rc=1
+    conclude "$KUBEVIRT_TIMEOUT" kubevirt_state || true
+    return "$rc"
+}
+
+# After a sync no node was away. Red is only what is surely wrong: Ceph is not healthy
+# at the end, or the guest stopped or lost what it wrote. The rest has no evidence of
+# a good run yet, and is a WARN.
+check_sync() {
+    local rc=0 settled=yes
+    SYNC=yes
+    memory_of_nodes
+    conclude "$ROLLOUT_TIMEOUT" rollout_state || settled=""
+    SINCE=$(on control date -u +%FT%TZ)
+    conclude "$CEPH_TIMEOUT" ceph_state || { rc=1; settled=""; }
+    # This script starts when the sync is over, which does not wait for the daemons.
+    # The time is an upper limit: ceph_state wants a look of Rook at Ceph that is newer
+    # than the last daemon's move, also when Ceph was healthy all the time.
+    if [ -n "$settled" ]; then
+        verdict PASS ceph-settled "at most $SECONDS s after the lab saw the end of the sync every daemon had its version and Ceph was healthy, by Rook's next look at it"
+    else
+        verdict WARN ceph-settled "not seen in the $SECONDS s after the end of the sync: every daemon with its version, and then a healthy Ceph"
+    fi
+    conclude "$KUBEVIRT_TIMEOUT" kubevirt_state || true
+    conclude "$GUEST_TIMEOUT" guest_state || [ "$(tail -1 <<<"$LAST_TEXT" | cut -d' ' -f1)" != FAIL ] || rc=1
+    checks ceph-sync "$FACTS" --nodes "$NODES" --since "$(cat "$CLUSTER_DIR/watched-since")" \
+        | tee -a "$FACTS/checks.txt" || true
+    return "$rc"
+}
+
+fault() {
+    [ "${LAB_FAULT:-}" = ceph-unhealthy ] || return 0
+    say "one OSD stops, on purpose (LAB_FAULT)"
+    kc "-n rook-ceph scale deployment rook-ceph-osd-0 --replicas=0"
+    sleep "${FAULT_SETTLE:-120}"    # until Ceph calls it down
+    SINCE=$(on control date -u +%FT%TZ)
+    conclude "$CEPH_TIMEOUT" ceph_state
+}
+
+logs() {
+    local name
+    mkdir -p "$FACTS/ceph-logs"
+    while read -r name; do
+        timeout "${CEPH_LOG_LIMIT:-90}" "$HERE/lab-cluster.sh" ssh "$name" sudo sh -s collect \
+            <"$HERE/lab-keep-ceph-logs.sh" | gzip >"$FACTS/ceph-logs/$name.txt.gz" \
+            || say "$name: not all of its Ceph logs"
+    done <"$CLUSTER_DIR/nodes"
+}
+
+case "$1" in
+    setup) SINCE=$(on control date -u +%FT%TZ); setup ;;
+    guest | check | fault | logs) "$1" ;;
+    check-hop) check_hop ;;
+    check-sync) check_sync ;;
+    *) sed -n '2,18p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
+esac

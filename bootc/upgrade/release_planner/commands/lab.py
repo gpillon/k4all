@@ -2,16 +2,20 @@
 """What a run of the lab workflow says.
 
 Reads the run's jobs, as GET /repos/O/R/actions/runs/N/jobs returns them,
-and the result.json of the lab job's artifact (which may be missing). Prints
-a report in Markdown, and with --output adds one line outcome=OUTCOME to a
-file ($GITHUB_OUTPUT):
+and the result.json of the lab job's artifact (which may be missing). A run
+with several lab jobs (two hops) gives --job and --result once for each, in
+the same order. Prints a report in Markdown, and with --output adds one line
+outcome=OUTCOME to a file ($GITHUB_OUTPUT). Of several jobs it is the first of
+failed, error, no-lab and passed that one of them has:
 
-  passed   the lab took the job and the test is green
+  passed   the lab took the job and the test is green. Never with a fault: such a
+           run says nothing good of the release
   failed   the lab took the job and the test is red
   no-lab   no lab runner took the job: GitHub drops it after 24 hours in the
            queue. It says nothing about the release: run it again
   error    neither: the job never queued, or the lab left no answer (it was
-           switched off, the job ran into its timeout, the redaction refused)
+           switched off, the job ran into its timeout, the redaction refused),
+           or its answer is of another test than the one asked for
 
 Exit 0 for passed only. A runner took the job when the job names one: a job
 nobody took has "started_at" too, so that field proves nothing.
@@ -19,17 +23,39 @@ nobody took has "started_at" too, so that field proves nothing.
 
 import datetime
 import json
+import sys
 
 from release_planner import verdict
 
 HELP = "tell a passed lab test from a failed one, and from no lab at all"
 
 
+# What each fault must turn red, and nothing else (docs/lab-runner.md).
+MUST_BE_RED = {
+    "no-join": "the start of the cluster, and no check runs",
+    "stuck-pdb": "readiness-before, and there is no hop",
+    "failed-unit": "systemd on the last worker, after the hop",
+    "ceph-unhealthy": "ceph the second time, after every other check",
+    "lost-vmi": "guest, after the hop",
+    "hold": "sync, which the operator's check of Ceph holds; the check held is a PASS",
+    "wrong-sha256": "sync, which the tool refuses, and no check runs after it",
+}
+
+
 def add_arguments(parser):
     parser.add_argument("--jobs", required=True, metavar="FILE", help="the run's jobs")
-    parser.add_argument("--job", required=True, metavar="NAME", help="the lab job's name")
-    parser.add_argument("--result", required=True, metavar="FILE",
-                        help="the result.json of the lab job")
+    parser.add_argument("--job", required=True, metavar="NAME", action="append",
+                        help="a lab job's name; with its --start and --result, once per hop")
+    parser.add_argument("--start", required=True, action="append",
+                        help="that job's start release, or empty without a hop or a sync")
+    parser.add_argument("--result", required=True, metavar="FILE", action="append",
+                        help="the result.json of that job")
+    parser.add_argument("--scenario", required=True, help="smoke, install, hop or sync")
+    parser.add_argument("--version", required=True, help="the release under test")
+    parser.add_argument("--size", required=True, help="lab-2node or lab-3node; smoke has none")
+    parser.add_argument("--workloads", required=True, help="none or ceph-vm; for a hop and a sync")
+    parser.add_argument("--via", default="command", help="who asks for a sync: command, operator or timer")
+    parser.add_argument("--fault", required=True, help="what was broken on purpose, or none")
     parser.add_argument("--output", metavar="FILE", help="add outcome=... to this file")
 
 
@@ -59,6 +85,11 @@ def minutes(result, key):
 
 
 def install_time(result):
+    golden = result.get("golden") or {}
+    if golden.get("used"):
+        return ("%s nodes (%s) started from the golden disks of %s, built %s, in %d minutes"
+                % (result.get("nodes"), result.get("size"), golden.get("set"),
+                   golden.get("built"), minutes(result, "boot_seconds")))
     if result["install_seconds"] is None:
         return "The nodes were never all Ready"
     return ("%s nodes (%s) installed, joined and Ready in %d minutes, after %d minutes of "
@@ -67,8 +98,65 @@ def install_time(result):
                            minutes(result, "download_seconds")))
 
 
-def decide(jobs, name, result):
-    """(outcome, red reasons, other lines)"""
+def hop_time(result):
+    path = " -> ".join([str(result.get("start"))] + (result.get("path") or []))
+    if result["hop_seconds"] is None:
+        return "The hop %s did not end" % path
+    return "%s through the ClusterUpgrade in %d minutes" % (path, minutes(result, "hop_seconds"))
+
+
+def workloads(result):
+    """What the run says of the machine's memory, and of Ceph and the guest when it
+    had them."""
+    lines = ["%s: %s %s" % (check["name"], check["result"], check["text"])
+             for check in result.get("checks") or []
+             if check.get("node") == "cluster"
+             and check.get("name") in ("memory", "ceph", "ceph-hop", "ceph-rollout", "ceph-settled", "ceph-sync",
+                                      "kubevirt", "guest")]
+    return lines
+
+
+WAYS = {"command": "by k4all-upgrade run", "operator": "through the ClusterUpgrade",
+        "timer": "by the node's own timer"}
+
+
+def sync_time(result):
+    if result["sync_seconds"] is None:
+        return "The sync to %s did not end" % result.get("version")
+    return "%s synced on image release %s in %d minutes, %s" % (
+        result.get("version"), result.get("image"), minutes(result, "sync_seconds"),
+        WAYS.get(result.get("via"), "nobody knows how"))
+
+
+SAID = {"no-drain": "No drain: %(result)s %(text)s", "images": "NOT TESTED: images %(text)s"}
+
+
+def sync_components(result):
+    """What the sync changed and the lab looked at, and what it did not: a green
+    test says nothing about a component that this cluster does not have."""
+    found = [check for check in result.get("checks") or []
+             if check.get("node") == "cluster" and check.get("name") == "component"]
+    lines = ["Compared: %s" % check["text"] for check in found if check["result"] == "PASS"]
+    return (lines or ["NOT TESTED: the sync compared no component"]) + [
+        "NOT TESTED: %s" % check["text"] for check in found if check["result"] == "WARN"] + [
+        SAID[check["name"]] % check for check in result.get("checks") or []
+        if check.get("node") == "cluster" and check.get("name") in SAID]
+
+
+def drains_blocked(result):
+    names = {"drain-blocked": "Drain blocked", "approval-wait": "Waited for an approval"}
+    return ["%s: %s" % (names[check["name"]], check["text"]) for check in result.get("checks") or []
+            if check.get("name") in names]
+
+
+def differences(result, asked):
+    """What of the result is not what was asked for."""
+    return ["%s %s, not %s" % (key, result.get(key) or "missing", value or "none")
+            for key, value in asked.items() if (result.get(key) or "") != value]
+
+
+def decide(jobs, name, result, asked):
+    """(outcome, red reasons, other lines). ASKED: {field of the result: value}"""
     job = next((job for job in jobs if job["name"] == name), None)
     if job is None or job.get("conclusion") == "skipped":
         return "error", ["The lab job never queued: a job before it failed"], []
@@ -83,8 +171,40 @@ def decide(jobs, name, result):
                                                minutes(result, "seconds")))
         if "install_seconds" in result:
             lines.append(install_time(result))
+            # Also when the run is green.
+            lines += ["Not a clean install: %s" % line
+                      for line in result.get("install_stalls") or []]
+        if (result.get("golden") or {}).get("reason"):
+            # Each job pays for a set that is no good with an install, and is green.
+            # Without its word (an older result) better one warning too many.
+            lines.append("%s: %s" % (
+                "WARN, the golden disks should have worked and did not"
+                if result["golden"].get("warn", True) else "No golden disks", result["golden"]["reason"]))
+        if "hop_seconds" in result:
+            lines.append(hop_time(result))
+            lines += drains_blocked(result)
+        if "sync_seconds" in result:
+            lines.append(sync_time(result))
+            if result["sync_seconds"] is not None:
+                lines += sync_components(result)
+        if result.get("hop"):
+            # A sync that began on an older release: the hop before it.
+            lines.append("First " + hop_time(result["hop"]))
+            lines += drains_blocked(result["hop"])
+            # What failed is in the failures. From golden disks that hop had Ceph.
+            lines += ["In that hop, %s" % line for line in workloads(result["hop"])
+                      if line.split()[1] == "WARN"]
+        lines += workloads(result)
+        if result.get("fault") not in (None, "none"):
+            lines.append("Broken on purpose: fault %s. It must turn red: %s"
+                         % (result["fault"], MUST_BE_RED.get(result["fault"], "something")))
+        wrong = differences(result, asked)
+        if wrong:
+            return "error", ["The result is of another test: %s" % "; ".join(wrong)], lines
     conclusion = job.get("conclusion")
     if result and result["passed"] and conclusion == "success":
+        if asked["fault"] != "none":        # lab-result.py makes the job red
+            return "failed", ["The fault %s broke nothing" % asked["fault"]], lines
         return "passed", [], ["The test passed"] + lines
     if result and not result["passed"] and conclusion == "failure":
         return "failed", ["The test failed"] + (result.get("failures") or []), lines
@@ -98,13 +218,28 @@ def decide(jobs, name, result):
 
 
 def run(args):
-    try:
-        with open(args.jobs, encoding="utf-8") as fh:
-            jobs = json.load(fh)["jobs"]
-        outcome, red, lines = decide(jobs, args.job, read_result(args.result))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-        outcome, red, lines = "error", ["could not check: the run's jobs: %r" % exc], []
-    print(verdict.markdown([("Lab test: %s" % outcome, red, lines)]))
+    if not len(args.job) == len(args.result) == len(args.start):
+        print("release-planner: one --start and one --result for each --job", file=sys.stderr)
+        return 2
+    sections, outcomes = [], set()
+    for name, start, path in zip(args.job, args.start, args.result):
+        asked = {"scenario": args.scenario, "version": args.version, "start": start,
+                 "fault": args.fault,
+                 "size": "" if args.scenario == "smoke" else args.size,
+                 "workloads": args.workloads if args.scenario in ("hop", "sync") else ""}
+        if args.scenario == "sync":
+            asked["via"] = args.via
+        try:
+            with open(args.jobs, encoding="utf-8") as fh:
+                jobs = json.load(fh)["jobs"]
+            outcome, red, lines = decide(jobs, name, read_result(path), asked)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            outcome, red, lines = "error", ["could not check: the run's jobs: %r" % exc], []
+        outcomes.add(outcome)
+        sections.append(("Lab test%s: %s" % (" " + name if len(args.job) > 1 else "", outcome),
+                         red, lines))
+    outcome = next(o for o in ("failed", "error", "no-lab", "passed") if o in outcomes)
+    print(verdict.markdown(sections))
     if args.output:
         with open(args.output, "a", encoding="utf-8") as fh:
             fh.write("outcome=%s\n" % outcome)

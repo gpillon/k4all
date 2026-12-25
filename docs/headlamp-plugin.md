@@ -310,9 +310,9 @@ k4all-operator refuses more than 80 %. Reserved CPUs must exist on every
 node (each node's CPU count is shown).
 
 VMs with dedicated CPUs (`dedicatedCpuPlacement`) need more than the static
-CPU manager: KubeVirt's `CPUManager` gate too, which KubeVirt 1.9 leaves
-off. Without it those VMs stay unschedulable. From addon 0.2.1, with
-Virtualization on, the CPU manager row says so while the gate is off, and
+CPU manager: KubeVirt's `CPUManager` gate too, which KubeVirt 1.9 and
+1.10 leave off. Without it those VMs stay unschedulable. From addon 0.2.1,
+with Virtualization on, the CPU manager row says so while the gate is off, and
 links to the gates of the Virtualization page (`#feature-gates`), where you
 turn it on.
 
@@ -646,8 +646,55 @@ While a change is applied the tables show which nodes are done, for a
 node that failed or was rolled back the message of nmstate, and for a
 node that waits, why (not ready, waiting for Cilium...), with an icon for
 the kind of reason. Deleting has
-no confirmation timer: the dialog says what it removes. A bridge that
-still carries networks cannot be deleted.
+no confirmation timer: the dialog says what it removes. A bridge that is
+in use cannot be deleted: the dialog lists the networks, the
+NetworkAttachmentDefinitions, the virtual machines and the pods on it. When
+something takes the bridge after the delete was sent, k4all-operator (from
+v0.8.0) keeps the bridge, and the page says what holds it. The delete then
+waits. It cannot be taken back: the bridge goes by itself as soon as nothing
+uses it. Do not take the finalizer off the object by hand: the bridge is then
+removed at once, under what uses it. Neither the page nor the operator can see
+a pod whose attachment was deleted while it ran, the pod of a VM included.
+
+Before you delete a network, delete the VMs and pods that are attached to it,
+or take them off the network. An operator that holds the delete of a network
+waits for the running ones, and the page says which. Any other operator
+deletes the network under them. If you restart a VM while its network waits
+to be deleted, the network can go between the old pod of the VM and the new
+one, and the new pod then has no network to attach to.
+
+**A pod or a VM whose bridge or network went away has no network, also after
+you make them again.** The VM still shows `Running` and `Ready`. When the
+bridge and the network are back, restart the VM (`virtctl restart <vm>`) or
+delete the pod so that its controller makes a new one.
+
+An edit of a bridge's nodes or uplink has no such check: a node that leaves
+the bridge loses it, also under the VMs and pods attached there.
+
+### The bridge on the main interface
+
+The **main bridge**, `ovs-bridge`, is on the nodes' main interface and
+carries their main address.
+
+**The main bridge that the installation made cannot be edited or removed yet.**
+It is listed as Adopted, read only; networks can go on it. A NetworkBridge
+`ovs-bridge` that you make by hand for it is only shown as `Adopted`, and an
+edit of it changes nothing on the nodes.
+
+On a cluster installed without the main bridge you can add it here, and it is
+then a bridge like the others:
+
+- **Delete** gives the main address back to the NIC, one node at a time.
+  Each node loses the address for a moment. You type the name of the bridge
+  to confirm. VMs and pods can then no longer attach to the nodes' own
+  network.
+- **Add the bridge on the main interface** makes it, with the
+  confirmation timer. The button is there when no bridge is on the main
+  interface.
+- On a cluster with kube-vip, the API address can be away for up to about 25
+  seconds at each control plane, when the bridge goes and when it comes
+  back: kube-vip's lease has to run out. `kubectl` and this page then fail
+  for a moment.
 
 ### Tests
 
@@ -736,10 +783,21 @@ it is done. Virtual machines that still run shut down with their node: better sh
 them down yourself first. Nothing stops before you read the report and
 approve it.
 
-The bridge on the nodes' main interface is on the **Network** page.
-`features.ovsBridge.enabled` only says what the installation starts with. A
-later change is refused, and **Settings → Features** shows it with a button
-that sets the field back.
+`features.ovsBridge.enabled` only says what the installation starts with: with
+or without the bridge on the nodes' main interface. A later change is refused,
+and **Settings → Features** shows it with a button that sets the field back.
+The main bridge of an installation cannot be changed or removed in this
+version: see
+[The bridge on the main interface](#the-bridge-on-the-main-interface).
+
+*OVS secondary networks* cannot be turned off on a running cluster yet. With
+k4all-operator v0.8.0 the switch stays on once Multus is installed. When
+someone sets `features.ovsCni.enabled` to `false` in another way, the operator
+refuses the change and Multus stays installed: the card shows the reason, and
+**Turn it back on** sets the field back. Until then the Overview and the
+Network page show secondary networks as on, because they are. With an older
+operator, do not turn it off: see
+[Turned off: no new pod starts](networking.md#turned-off-no-new-pod-starts).
 
 ## Applications: Galleria
 

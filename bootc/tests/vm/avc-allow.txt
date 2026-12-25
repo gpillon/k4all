@@ -17,3 +17,14 @@ avc: +denied +\{ create \} for .*comm="qemu-(kvm|img)" anonclass=\[io_uring\] .*
 # with the same set-hostname.sh: systemd and Fedora's policy, not k4all.
 # Seen by the VM test's first run (2026-12-09).
 avc: +denied +\{ unlink \} for .*comm="systemd-hostnam" name="default-hostname" .*scontext=system_u:system_r:systemd_hostnamed_t:\S+ tcontext=system_u:object_r:init_var_run_t:\S+ tclass=file
+
+# bootc tries whether it may set a label that the policy does not know: a
+# `chcon -t invalid_bootcinstall_testlabel_t` on a file of its own in /tmp. When
+# k4all-upgrade's agent runs bootc (a hop of the k4all-operator), it may not, and
+# bootc goes on. Over SSH (unconfined_t) it may, and nothing is denied. Two
+# records: the denial, which does not name the label, and the label. node-checks.py
+# allows the denial only in a boot whose unknown labels are all on this list, with
+# a record for each denial, so a chcon to another one still counts. Seen on every
+# node of the lab's hops since v2.7.7 (2026-12-24), before the reboot.
+avc: +denied +\{ mac_admin \} for +pid=\d+ comm="chcon" capability=33 +scontext=system_u:system_r:unconfined_service_t:s0 tcontext=system_u:system_r:unconfined_service_t:s0 tclass=capability2 permissive=0
+op=setxattr invalid_context="system_u:object_r:invalid_bootcinstall_testlabel_t:s0"

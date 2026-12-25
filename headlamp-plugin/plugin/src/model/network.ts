@@ -17,7 +17,7 @@ import {
   ClusterNetworkSpec,
   CONFIRM_TIMEOUT_ANNOTATION,
   LAST_CONFIRMED_SPEC_ANNOTATION,
-  LEGACY_BRIDGE_NAME,
+  MAIN_BRIDGE_NAME,
   NetworkBridgeObject,
   NetworkConfirmation,
   NetworkNodeStatus,
@@ -468,6 +468,7 @@ export const REASON_VIEW: Record<NodeReason, ReasonView> = {
   NoAddress: { label: 'no address for the node', icon: 'mdi:ip-network-outline' },
   Removing: { label: 'being removed', icon: 'mdi:delete-outline' },
   Adopted: { label: 'there before k4all', icon: 'mdi:link-variant' },
+  WaitsForTakeOver: { label: 'waits until k4all takes it over', icon: 'mdi:timer-sand' },
   Unreported: { label: 'not reported by nmstate', icon: 'mdi:help-circle-outline' },
   NoNmstate: { label: 'nmstate is not installed', icon: 'mdi:package-variant-closed-remove' },
   NotReady: { label: 'node not ready', icon: 'mdi:server-off' },
@@ -545,7 +546,8 @@ export function leavingLines(nodes: NodeStatus[] | undefined): string[] {
  * How a bridge or a network reads on one node: its phase (phaseView), and,
  * while the node is not done, why, by the operator's reason: "Pending ·
  * waits for Cilium", with the reason's icon. A node that is done, or a
- * reason the page does not know, reads as its phase.
+ * reason the page does not know, reads as its phase; an adopted one says
+ * whether k4all takes the bridge over.
  */
 export function nodePhaseView(
   status: NodeStatus | undefined,
@@ -554,8 +556,13 @@ export function nodePhaseView(
 ): PhaseView {
   const view = phaseView(status?.phase ?? fallbackPhase, confirm);
   const why = status ? reasonView(nodeReasonOf(status)) : undefined;
+  const takenOver = view.state === 'adopted' && why === REASON_VIEW.WaitsForTakeOver;
   // "Applying · being applied" says nothing more.
-  if (!why || why === REASON_VIEW.Applying || !['pending', 'applying', 'failed', 'rolledBack'].includes(view.state)) {
+  if (
+    !why ||
+    why === REASON_VIEW.Applying ||
+    !(takenOver || ['pending', 'applying', 'failed', 'rolledBack'].includes(view.state))
+  ) {
     return view;
   }
   return { ...view, label: `${view.label} · ${why.label}`, icon: why.icon };
@@ -917,8 +924,10 @@ export interface BridgeRow {
   name: string;
   /** A NetworkBridge describes it; false for a bridge found on the nodes only. */
   managed: boolean;
-  /** The bridge of features.ovsBridge. */
-  legacy: boolean;
+  /** The bridge on the nodes' main interface that the installation makes (MAIN_BRIDGE_NAME). */
+  main: boolean;
+  /** Deleted, and not gone from the nodes yet. */
+  deleting: boolean;
   object?: NetworkBridgeObject;
   description?: string;
   /** One line per distinct uplink: "eno2 + eno3 (bond-br-data, LACP)" or "node-3: eno4". */
@@ -1024,7 +1033,8 @@ export function bridgeRows(
       return {
         name,
         managed: true,
-        legacy: false,
+        main: name === MAIN_BRIDGE_NAME,
+        deleting: !!b.metadata.deletionTimestamp,
         object: b,
         description: b.spec?.description,
         uplinks: [uplinkText(name, b.spec?.uplink), ...overrides],
@@ -1052,7 +1062,8 @@ export function bridgeRows(
         row = {
           name: i.name,
           managed: false,
-          legacy: i.name === LEGACY_BRIDGE_NAME,
+          main: i.name === MAIN_BRIDGE_NAME,
+          deleting: false,
           uplinks: [],
           mtu: i.mtu,
           carriesNodeAddress: [],
@@ -1078,6 +1089,37 @@ export function bridgeRows(
     }
   }
   return [...rows, ...[...found.values()].sort((a, b) => a.name.localeCompare(b.name))];
+}
+
+/**
+ * "Add the bridge on the main interface" is offered: no bridge is on the
+ * main interface of a node, or asks for it, and the name is free.
+ */
+export function canAddMainBridge(rows: BridgeRow[]): boolean {
+  return !rows.some(
+    r =>
+      r.main ||
+      r.carriesNodeAddress.length > 0 ||
+      r.object?.spec?.uplink?.defaultRoute ||
+      r.object?.spec?.nodes?.some(n => n.uplink?.defaultRoute)
+  );
+}
+
+/**
+ * The main bridge as the installation made it: with no NetworkBridge, or with
+ * one that found the bridge there on a node (Adopted). k4all-operator changes
+ * nothing on it there.
+ */
+export function isInstalledMainBridge(name: string, bridge?: NetworkBridgeObject): boolean {
+  if (name !== MAIN_BRIDGE_NAME) {
+    return false;
+  }
+  return (
+    !bridge ||
+    !!bridge.status?.nodes?.some(
+      n => n.phase === 'Adopted' && n.reason !== NODE_REASONS.waitsForTakeOver
+    )
+  );
 }
 
 // ----------------------------------------------------------- network rows

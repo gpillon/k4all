@@ -4,22 +4,34 @@
 #                                    control plane and the workers of SIZE
 #                                    (lab-3node: two, lab-2node: one). Exit 0
 #                                    when all have joined and are Ready
-# lab-cluster.sh check VERSION GRAPH OUT
+# lab-cluster.sh serve GRAPH         serve the upgrade graph GRAPH to the nodes,
+#                                    until `down`, and make every node read it,
+#                                    in mode manual: none upgrades by itself
+# lab-cluster.sh check VERSION GRAPH OUT [START]
 #                                    wait until the cluster settles, then the
-#                                    VM test's node checks on every node
+#                                    VM test's node checks on every node. START:
+#                                    it hopped from there (lab-cluster-upgrade.sh)
 # lab-cluster.sh ssh NAME CMD...     run CMD on a node
 # lab-cluster.sh logs OUT            save each node's logs, whatever works
-# lab-cluster.sh down                switch the nodes off
+# lab-cluster.sh stop                shut the nodes down cleanly: their disks can
+#                                    be started again
+# lab-cluster.sh down                switch the nodes and the graph server off
 #
 # The nodes are nested VMs on the private bridge (lab-network.sh up, before).
 # They stay on after `up`: a scenario puts its own steps between these. Each
 # may be called under `timeout`: the nodes do not end with it.
 #
 # CLUSTER_DIR, needed, is the state: "nodes" (the names, the control plane
-# first), "times" (WHAT SECONDS), "failures" (one a line), and a directory per
+# first), "times" (WHAT SECONDS), "failures" (one a line), "stalls" (the installs
+# that stood still, one line for each thing done about it), and a directory per
 # node with its disk, disk.qcow2, and its logs. A node is a
 # test-iso-install.sh that keeps its VM: its pid is in NAME/pid, and NAME/up
-# appears when it can be used.
+# appears when it can be used. "graph" is the graph server's directory. A hop
+# leaves the boot of each node before it in NAME/boot-before.
+#
+# USE_GOLDEN=true: up starts from golden disks when the lab has the right ones
+# (lab-golden.sh), and installs else. LAB_WORKLOADS=ceph-vm: each node gets a
+# second, blank disk and more memory, for lab-workloads.sh (default none).
 #
 # The published ISOs have no way to give a worker its cluster. So the join is
 # the README's, over SSH: generate_join.sh here, join_cluster.sh there.
@@ -35,14 +47,27 @@ TESTS="$(dirname "$HERE")"
 
 # Each node. The runner's own system and the cache of the nodes' disks have
 # the rest of the documented sizes.
-export MEM_MB="${NODE_MEM_MB:-12288}" SMP="${NODE_CPUS:-4}" DISK_SIZE="${NODE_DISK:-100G}"
+WORKLOADS="${LAB_WORKLOADS:-none}"
+MEM_DEFAULT=12288
+[ "$WORKLOADS" = none ] || MEM_DEFAULT=13312    # three fit in 48 GiB, just
+export MEM_MB="${NODE_MEM_MB:-$MEM_DEFAULT}" SMP="${NODE_CPUS:-4}" DISK_SIZE="${NODE_DISK:-100G}"
 JOIN_TIMEOUT="${JOIN_TIMEOUT:-600}"     # seconds, for the command on one worker
 READY_TIMEOUT="${READY_TIMEOUT:-900}"   # from the last join to all Ready
 POLL="${POLL:-10}"
+# An installer's console that ends at "Starting ... Switch Root..." for this long
+# stands still for ever (2 of 116 installs until 2026-12-24). A good install has no
+# such pause: from that line until the last reboot 113 of them took 70 to 312 s, and
+# at least 70 s of that is work, which leaves no more than 242 s.
+STALL_SECONDS="${STALL_SECONDS:-300}"
+NUDGE_SECONDS="${NUDGE_SECONDS:-60}"    # then one key is pressed, and it has this long to go on
+STALL_RETRIES=1                         # then its install starts again, this often
+KILL_SECONDS=5      # a VM that hangs may need this long to be gone after kill -9
+GRAPH_BIND="${GRAPH_BIND:-$LAB_HOST_IP}" GRAPH_PORT="${GRAPH_PORT:-8099}"
 KC="sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl"
 
 say() { echo "$(date -u +%T) $*"; }
-failure() { say "FAIL $*"; echo "$*" >>"$CLUSTER_DIR/failures"; }
+# A failure while golden disks are tried is no verdict: an install follows.
+failure() { say "${TRYING:-FAIL} $*"; echo "$*" >>"$CLUSTER_DIR/failures"; }
 nodes() { cat "$CLUSTER_DIR/nodes"; }
 address() { "$HERE/lab-network.sh" node "$1" | cut -d' ' -f3; }
 on() { # NAME CMD...
@@ -58,31 +83,164 @@ fetch() { # VERSION KIND: the ISO is then CLUSTER_DIR/iso/KIND.iso
         && [ -n "$iso" ] && ln -sf "$iso" "$CLUSTER_DIR/iso/$2.iso"
 }
 
-start_install() { # NAME ISO_KIND
-    local dir="$CLUSTER_DIR/$1" tap mac ip
+start_node() { # NAME ROLE COMMAND...
+    local name=$1 role=$2 dir="$CLUSTER_DIR/$1" tap mac ip data=""; shift 2
     mkdir -p "$dir"
-    read -r tap mac ip < <("$HERE/lab-network.sh" node "$1")
+    : >"$dir/up"
+    read -r tap mac ip < <("$HERE/lab-network.sh" node "$name")
+    [ "$WORKLOADS" = none ] || data="$dir/data.qcow2"
     # A session of its own: it goes on when this script ends.
     # shellcheck disable=SC2016 # its shell expands these
-    NODE_ROLE=$2 NET_TAP=$tap NET_MAC=$mac SSH_HOST=$ip SSH_PORT=22 \
+    NODE_ROLE=$role NET_TAP=$tap NET_MAC=$mac SSH_HOST=$ip SSH_PORT=22 DATA_DISK=$data \
         GUEST_HOST_IP=$LAB_HOST_IP WORK_DIR=$dir KEEP_WORK_DIR=true KEEP_VM_RUNNING=true \
         AFTER_INSTALL='echo "$INSTALL_RESULT" >"$WORK_DIR/up"' \
-        setsid "$TESTS/test-iso-install.sh" "$CLUSTER_DIR/iso/$2.iso" \
-        >"$dir/node.log" 2>&1 </dev/null &
+        setsid "$@" >"$dir/node.log" 2>&1 </dev/null &
     echo $! >"$dir/pid"
+}
+
+start_install() { # NAME
+    local kind=worker qemu env=()
+    [ "$1" != control ] || kind=bootstrap
+    # With a monitor, for nudge. Without one the install is the same.
+    ! qemu=$(command -v qemu-system-x86_64) || env=("LAB_QEMU=$qemu" "PATH=$HERE/qemu:$PATH")
+    if [ "$WORKLOADS" != none ]; then
+        mkdir -p "$CLUSTER_DIR/$1"
+        qemu-img create -q -f qcow2 "$CLUSTER_DIR/$1/data.qcow2" "${DATA_DISK_SIZE:-30G}"
+    fi
+    start_node "$1" "$kind" env "${env[@]}" "$TESTS/test-iso-install.sh" "$CLUSTER_DIR/iso/$kind.iso"
     say "$1: installing"
+}
+
+boots() { # NAME BOOT_ID BOOT_TIME of each node
+    local name
+    for name in $(nodes); do
+        # shellcheck disable=SC2016 # the node's shell expands it
+        on "$name" 'echo "$(hostname) $(cat /proc/sys/kernel/random/boot_id)" \
+            "$(sed -n "s/^btime //p" /proc/stat)"' || return 1
+    done
+}
+
+# The nodes run, and what the API says of them is from now.
+wait_booted() {
+    local text="" last="" dir="$CLUSTER_DIR/boot" deadline=$((SECONDS + READY_TIMEOUT))
+    mkdir -p "$dir"
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        if boots >"$dir/boots.txt" 2>/dev/null \
+                && on control "$KC get nodes -o json" >"$dir/nodes.json" 2>/dev/null \
+                && on control "$KC get pods -A -o json" >"$dir/pods.json" 2>/dev/null; then
+            text=$("$HERE/lab-golden.py" booted "$dir") && return 0
+        else
+            text="a node or the API server does not answer"
+        fi
+        [ "$text" = "$last" ] || say "$text"
+        last=$text
+        sleep "$POLL"
+    done
+    failure "the golden disks: not up within ${READY_TIMEOUT}s: $text"
+    return 1
+}
+
+from_golden() { # VERSION SIZE: exit 1 when it takes an install
+    local name why start=$SECONDS TRYING="golden disks:"
+    "$HERE/lab-golden.sh" use "$1/$2/$WORKLOADS" || return 1
+    for name in $(nodes); do start_node "$name" golden "$HERE/lab-node.sh"; done
+    if wait_installed && wait_booted; then
+        # Pods that the shutdown ended stay as Failed, and nothing settles then.
+        on control "$KC delete pods -A --field-selector status.phase=Failed" || true
+        echo "boot $((SECONDS - start))" >>"$CLUSTER_DIR/times"
+        say "$(nodes | wc -l) nodes of $1 run from golden disks after $((SECONDS - start)) s"
+        return 0
+    fi
+    # Bad disks say nothing about a release.
+    why="they did not start: $(paste -sd ';' "$CLUSTER_DIR/failures")"
+    say "WARN a fresh install: the golden disks: $why"
+    jq --arg why "$why" '.used = false | .warn = true | .reason = $why' "$CLUSTER_DIR/golden.json" >"$CLUSTER_DIR/golden.json.new"
+    mv "$CLUSTER_DIR/golden.json.new" "$CLUSTER_DIR/golden.json"
+    down
+    : >"$CLUSTER_DIR/failures"
+    return 1
+}
+
+stall() { say "WARN $*"; echo "$*" >>"$CLUSTER_DIR/stalls"; }
+
+# The console of an install ends with the start of Switch Root. After it comes at
+# most the question for the terminal's size (27 bytes, in a good install too) and an
+# echo of the key. An installer that goes on writes some 200 bytes at once.
+at_switch_root() { # NAME
+    local end
+    end=$(tail -c 300 "$CLUSTER_DIR/$1/install-serial.log" 2>/dev/null | tr -d '\r\n\0') || return 1
+    [[ $end == *"Switch Root..."* ]] || return 1
+    end=${end##*"Switch Root..."}
+    [ "${#end}" -lt 60 ]
+}
+
+# Press one key on the VM's keyboard: that woke the one stalled install where a person
+# had a keyboard. The serial port takes no input. The installer's last console= is
+# tty0, so the key may reach it: not proven. What the CPUs do is read first: it may
+# tell the cause.
+nudge() { # NAME
+    "$HERE/lab-monitor.py" "$CLUSTER_DIR/$1/monitor.sock" "info registers -a" "sendkey ret" \
+        >"$CLUSTER_DIR/$1/monitor.log" 2>&1
+}
+
+# Exit 0 when the install stands still and a key does not help. SINCE and NUDGED,
+# of wait_installed: when each node's console came to that line, and got the key.
+stalled() { # NAME
+    if ! at_switch_root "$1"; then
+        [ -z "${NUDGED[$1]:-}" ] || stall "$1: the install went on after the key"
+        unset "SINCE[$1]" "NUDGED[$1]"
+        return 1
+    fi
+    : "${SINCE[$1]:=$SECONDS}"
+    [ $((SECONDS - SINCE[$1])) -ge "$STALL_SECONDS" ] || return 1
+    if [ -z "${NUDGED[$1]:-}" ]; then
+        NUDGED[$1]=$SECONDS
+        if nudge "$1"; then
+            stall "$1: the install stands still at Switch Root for ${STALL_SECONDS}s: one key pressed on the VM's keyboard"
+            return 1
+        fi
+        stall "$1: the install stands still at Switch Root for ${STALL_SECONDS}s: no key could be pressed on the VM's keyboard"
+        return 0
+    fi
+    [ $((SECONDS - NUDGED[$1])) -ge "$NUDGE_SECONDS" ]
+}
+
+install_again() { # NAME: exit 1, with the failure, when it cannot be
+    local dir="$CLUSTER_DIR/$1" try log
+    try=$(($(find "$dir" -name 'node-stalled-*.log' | wc -l) + 1))
+    if ! switch_off "$1"; then
+        # It holds the node's network device and its disk.
+        failure "$1: the VM that stands still at Switch Root cannot be ended:" \
+            "process $(cat "$dir/pid") or a child of it is there ${KILL_SECONDS}s after kill -9"
+        return 1
+    fi
+    if [ "$try" -gt "$STALL_RETRIES" ]; then
+        failure "$1: the install stands still at Switch Root again, after $STALL_RETRIES new start"
+        return 1
+    fi
+    for log in node install-serial monitor; do
+        mv "$dir/$log.log" "$dir/$log-stalled-$try.log" 2>/dev/null || true
+    done
+    rm -f "$dir/disk.qcow2" "$dir/monitor.sock"
+    stall "$1: the install is started again on a new disk ($try of $STALL_RETRIES)"
+    start_install "$1"
+    unset "SINCE[$1]" "NUDGED[$1]"
 }
 
 wait_installed() {
     local name waiting bad=0
+    local -A SINCE=() NUDGED=()
     waiting=$(nodes)
     while [ -n "$waiting" ]; do
         for name in $waiting; do
             if [ -s "$CLUSTER_DIR/$name/up" ]; then
-                if [ "$(cat "$CLUSTER_DIR/$name/up")" = 0 ]; then say "$name: installed"
+                if [ "$(cat "$CLUSTER_DIR/$name/up")" = 0 ]; then say "$name: is on"
                 else failure "$name: its checks after the install failed"; bad=1; fi
             elif ! alive "$name"; then
                 failure "$name: the install or the first boot failed"; bad=1
+            elif stalled "$name"; then
+                ! install_again "$name" || continue
+                bad=1
             else
                 continue
             fi
@@ -143,7 +301,12 @@ up() { # VERSION SIZE
     mkdir -p "$CLUSTER_DIR"
     : >"$CLUSTER_DIR/times"
     : >"$CLUSTER_DIR/failures"
+    : >"$CLUSTER_DIR/stalls"
     tr ' ' '\n' <<<"$names" >"$CLUSTER_DIR/nodes"
+    # A node that must not join cannot come from a cluster it is in.
+    if [ "${USE_GOLDEN:-}" = true ] && [ "${LAB_FAULT:-}" != no-join ] && from_golden "$1" "$2"; then
+        return 0
+    fi
 
     start=$SECONDS
     for kind in $kinds; do fetch "$1" "$kind" & pids+=($!); done
@@ -157,8 +320,7 @@ up() { # VERSION SIZE
 
     start=$SECONDS
     for name in $names; do
-        if [ "$name" = control ]; then start_install "$name" bootstrap
-        else start_install "$name" worker; fi
+        start_install "$name"
     done
     wait_installed || return 1
     for name in ${names#control }; do
@@ -177,26 +339,57 @@ up() { # VERSION SIZE
     say "$(nodes | wc -l) nodes of $1 are Ready after $((SECONDS - start)) s"
 }
 
-check() { # VERSION GRAPH OUT
-    local name ip bad=0
+serve() { # GRAPH
+    local dir="$CLUSTER_DIR/graph" name
+    mkdir -p "$dir/www"
+    cp "$1" "$dir/www/upgrade-graph.json"
+    setsid python3 -m http.server "$GRAPH_PORT" --bind "$GRAPH_BIND" --directory "$dir/www" \
+        >"$dir/server.log" 2>&1 </dev/null &
+    echo $! >"$dir/pid"
+    until curl -fsS -o /dev/null "http://$GRAPH_BIND:$GRAPH_PORT/upgrade-graph.json" 2>/dev/null; do
+        alive graph || { failure "the graph server did not start"; cat "$dir/server.log"; return 1; }
+        sleep 0.2
+    done
+    for name in $(nodes); do
+        printf 'mode: manual\ngraphUrl: http://%s:%s/upgrade-graph.json\n' "$LAB_HOST_IP" "$GRAPH_PORT" \
+            | on "$name" "sudo tee /etc/k4all-upgrade.yaml >/dev/null" \
+            || { failure "$name: cannot write /etc/k4all-upgrade.yaml"; return 1; }
+    done
+    say "every node reads the graph of this lab, mode manual"
+}
+
+check() { # VERSION GRAPH OUT [START]
+    local name ip rc bad=0 job=fresh digest=""
+    [ -e "$CLUSTER_DIR/graph/pid" ] || serve "$2" || return 1
+    if [ -n "${4:-}" ]; then
+        job=hopped
+        digest=$(jq -r --arg v "$1" '.releases[] | select(.version == $v) | .indexDigest' "$2")
+        # Without one the node checks would compare no image, and pass.
+        [[ $digest == sha256:* ]] || { failure "the graph has no digest of $1"; return 1; }
+    fi
     for name in $(nodes); do
         ip=$(address "$name")
         say "checking $name"
+        rc=0
         SSH_HOST=$ip SSH_PORT=22 CLUSTER_SSH_HOST=$(address control) VM_NODES=$(nodes | wc -l) \
             GUEST_HOST_IP=$LAB_HOST_IP GUEST_HOST_BIND=$LAB_HOST_IP \
-            INSTALL_RESULT=0 VM_JOB=fresh VM_CANDIDATE=$1 VM_GRAPH=$2 \
-            EVIDENCE_DIR="$3/evidence/$name" "$TESTS/vm/after-install.sh" || bad=1
-        # Its checks say why. Without any, it ended before them.
-        if [ "$bad" = 1 ] && ! grep -qs '^FAIL ' "$3/evidence/$name/checks.txt" \
-                && ! grep -qs '^PASS: ' "$3/evidence/$name/checks.txt"; then
-            failure "$name: the node checks did not run"
-        fi
+            GRAPH_PORT=$GRAPH_PORT GRAPH_SERVER_LOG="$CLUSTER_DIR/graph/server.log" \
+            INSTALL_RESULT=0 VM_JOB=$job VM_CANDIDATE=$1 VM_GRAPH=$2 \
+            VM_START=${4:-} VM_CANDIDATE_DIGEST=$digest \
+            VM_BOOT_BEFORE=$(cat "$CLUSTER_DIR/$name/boot-before" 2>/dev/null || true) \
+            EVIDENCE_DIR="$3/evidence/$name" "$TESTS/vm/after-install.sh" || rc=1
+        [ "$rc" = 1 ] || continue
+        bad=1
+        # Its checks say why, unless a step before them failed.
+        grep -qs '^FAIL ' "$3/evidence/$name/checks.txt" \
+            || failure "$name: a step before the node checks failed, see the job's log"
     done
     return "$bad"
 }
 
 logs() { # OUT
     local name
+    cp "$CLUSTER_DIR/graph/server.log" "$1/graph-server.log" 2>/dev/null || true
     for name in $(nodes); do
         mkdir -p "$1/nodes/$name"
         cp "$CLUSTER_DIR/$name"/*.log "$1/nodes/$name/" 2>/dev/null || true
@@ -213,22 +406,39 @@ logs() { # OUT
     done
 }
 
-down() {
-    local name pid
-    for name in $(nodes); do
-        pid=$(cat "$CLUSTER_DIR/$name/pid" 2>/dev/null) || continue
-        # The session: test-iso-install.sh and its QEMU.
-        kill -- "-$pid" 2>/dev/null || true
-        for _ in $(seq 50); do kill -0 -- "-$pid" 2>/dev/null || break; sleep 0.2; done
-        kill -9 -- "-$pid" 2>/dev/null || true
+stop() {
+    local name bad=0
+    # The control plane last: the others' kubelets talk to it.
+    for name in $(nodes | tac); do
+        say "$name: shutting down"
+        on "$name" sudo systemctl poweroff || true      # the connection drops
+        for _ in $(seq "${STOP_TIMEOUT:-600}"); do alive "$name" || break; sleep 1; done
+        if alive "$name"; then failure "$name: still on after ${STOP_TIMEOUT:-600}s"; bad=1; fi
     done
+    return "$bad"
+}
+
+switch_off() { # NAME: exit 1 when it is not gone
+    local pid
+    pid=$(cat "$CLUSTER_DIR/$1/pid" 2>/dev/null) || return 0
+    # The session: test-iso-install.sh and its QEMU.
+    kill -- "-$pid" 2>/dev/null || true
+    for _ in $(seq 50); do kill -0 -- "-$pid" 2>/dev/null || return 0; sleep 0.2; done
+    kill -9 -- "-$pid" 2>/dev/null || true
+    for _ in $(seq $((KILL_SECONDS * 5))); do kill -0 -- "-$pid" 2>/dev/null || return 0; sleep 0.2; done
+    return 1
+}
+
+down() {
+    local name
+    for name in $(nodes 2>/dev/null) graph; do switch_off "$name" || true; done
 }
 
 COMMAND="${1:-}"
 [ $# = 0 ] || shift
 case "$COMMAND $#" in
-    "up 2" | "check 3" | "logs 1" | "down 0") "$COMMAND" "$@" ;;
+    "up 2" | "serve 1" | "check 3" | "check 4" | "logs 1" | "stop 0" | "down 0") "$COMMAND" "$@" ;;
     "ssh 0" | "ssh 1") echo "ssh NAME CMD..." >&2; exit 2 ;;
     ssh\ *) on "$@" ;;
-    *) sed -n '2,16p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
+    *) sed -n '2,24p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
 esac

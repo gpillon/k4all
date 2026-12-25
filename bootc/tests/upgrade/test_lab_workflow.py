@@ -14,7 +14,7 @@ import subprocess
 import pytest
 import yaml
 
-from conftest import REPO
+from conftest import HANG, REPO, wait_until
 
 LAB = os.path.join(REPO, "bootc", "tests", "lab")
 RECIPE = os.path.join(LAB, "runner")
@@ -84,12 +84,13 @@ def runs_on(scenario, size):
     return json.loads(smoke if scenario == "smoke" else sized.replace("{0}", size))
 
 
-def test_only_an_install_asks_for_a_size():
+def test_only_a_cluster_asks_for_a_size():
     inputs = yaml.safe_load(WORKFLOWS["lab.yaml"])[True]["workflow_dispatch"]["inputs"]
     assert inputs["scenario"]["default"] == "smoke"
     assert runs_on("smoke", "lab-3node") == ["self-hosted", "k4all-lab"]
     for size in inputs["size"]["options"]:
-        assert runs_on("install", size) == ["self-hosted", "k4all-lab", size]
+        for scenario in ("install", "hop"):
+            assert runs_on(scenario, size) == ["self-hosted", "k4all-lab", size]
         # the preflight knows it too
         proc = subprocess.run([os.path.join(LAB, "lab-preflight.sh"), size],
                               capture_output=True, text=True, check=False)
@@ -98,13 +99,163 @@ def test_only_an_install_asks_for_a_size():
         assert os.access(os.path.join(LAB, "lab-%s.sh" % scenario), os.X_OK)
 
 
-def test_an_install_ends_before_github_ends_the_job():
+@pytest.mark.parametrize("scenario,steps", [("install", 3), ("hop", 9)])
+def test_a_scenario_ends_before_github_ends_the_job(scenario, steps):
     # a job that runs into its limit uploads nothing
-    with open(os.path.join(LAB, "lab-install.sh"), encoding="utf-8") as fh:
-        limits = re.findall(r"\b(?:UP|CHECK|LOGS)_TIMEOUT:-(\d+)", fh.read())
+    with open(os.path.join(LAB, "lab-%s.sh" % scenario), encoding="utf-8") as fh:
+        limits = re.findall(r"\b[A-Z_]+_TIMEOUT:-(\d+)", fh.read())
     job = yaml.safe_load(WORKFLOWS["lab.yaml"])["jobs"]["scenario"]
-    assert len(limits) == 3
+    assert len(limits) == steps
     assert sum(map(int, limits)) / 60 + 30 <= job["timeout-minutes"]
+
+
+def graph_step(tmp_path, scenario="hop", version="v2.7.7", start="", url="", assets=(),
+               digests=True, fault="none"):
+    """Runs the step that finds the graph, with ASSETS as what GitHub serves."""
+    [step] = [step for step in yaml.safe_load(WORKFLOWS["lab.yaml"])["jobs"]["release"]["steps"]
+              if step.get("id") == "graph"]
+    for path in ("bootc", ".github"):
+        (tmp_path / path).symlink_to(os.path.join(REPO, path))
+    entries = [{"version": v, "kind": "patch", "minFrom": "v2.7.2", "kubernetes": "1.36.7",
+                "crio": "1.36", "fedora": 45, "syncManifest": True, "blocked": False, "notes": "",
+                "indexDigest": "sha256:" + 64 * v[-1]} for v in ("v2.7.5", "v2.7.6", "v2.7.7")]
+    if not digests:
+        for entry in entries:
+            del entry["indexDigest"]
+    (tmp_path / "web").mkdir()
+    for number, (address, upto) in enumerate(dict(assets).items()):
+        (tmp_path / "web" / str(number)).write_text(json.dumps(
+            {"schema": 1, "image": "i", "releases": [e for e in entries if e["version"] <= upto]}))
+        with open(tmp_path / "web" / "index", "a", encoding="utf-8") as fh:
+            fh.write("%s %d\n" % (address, number))
+    script(tmp_path / "curl", 'n=$(awk -v u="${@: -1}" \'$1 == u { print $2 }\' "%s/web/index")\n'
+           '[ -n "$n" ] || exit 22\nwhile [ $# -gt 1 ] && [ "$1" != -o ]; do shift; done\ncp "%s/web/$n" "$2"\n'
+           % (tmp_path, tmp_path))
+    script(tmp_path / "docker", "echo '{\"digest\": \"sha256:%s\"}'\n" % (64 * "c"))
+    base = "https://github.com/gpillon/k4all/releases"
+    proc = subprocess.run(
+        ["bash", "-c", step["run"]], cwd=tmp_path, capture_output=True, text=True, check=False,
+        env=dict(os.environ, PATH="%s:%s" % (tmp_path, os.environ["PATH"]), SCENARIO=scenario,
+                 VERSION=version, START=start, GRAPH_URL=url, FAULT=fault, RELEASES=base, IMAGE="i",
+                 GITHUB_OUTPUT=str(tmp_path / "output")))
+    graph = tmp_path / "graph" / "upgrade-graph.json"
+    entry = json.loads(graph.read_text())["releases"][-1] if graph.exists() else {}
+    output = (tmp_path / "output").read_text().split() if (tmp_path / "output").exists() else []
+    return proc, output, entry.get("indexDigest", "")[7:8]
+
+
+OWN = "https://github.com/gpillon/k4all/releases/download/v2.7.7/upgrade-graph.json"
+LATEST = "https://github.com/gpillon/k4all/releases/latest/download/upgrade-graph.json"
+OTHER = "https://github.com/gpillon/k4all/releases/download/v2.7.7-rc.1/upgrade-graph.json"
+
+
+@pytest.mark.parametrize("args,digest", [
+    # a release, a graph somewhere else, and an image with a tag only
+    ({"assets": {OWN: "v2.7.7"}}, "7"),
+    ({"assets": {OWN: "v2.7.6", OTHER: "v2.7.7"}, "url": OTHER}, "7"),
+    ({"assets": {LATEST: "v2.7.6"}}, "c"),
+])
+def test_a_candidate_is_found_with_and_without_a_release(tmp_path, args, digest):
+    proc, output, found = graph_step(tmp_path, **args)
+    assert proc.returncode == 0, proc.stderr
+    assert output == ["version=v2.7.7", 'hops=[{"name":"hop","start":"v2.7.6"}]'] and found == digest
+
+
+@pytest.mark.parametrize("args,hops", [
+    # the graph of graph_step says minFrom v2.7.2 for each
+    ({"start": "both"}, [("hop-from-v2.7.6", "v2.7.6"), ("hop-from-v2.7.2", "v2.7.2")]),
+    ({"start": "v2.7.5"}, [("hop", "v2.7.5")]),
+    ({"scenario": "install", "start": "both"}, [("install", "")]),
+    ({"scenario": "smoke"}, [("smoke", "")]),
+])
+def test_one_dispatch_has_a_job_for_each_start_release(tmp_path, args, hops):
+    proc, output, _ = graph_step(tmp_path, assets={OWN: "v2.7.7"}, **args)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(output[1].split("=", 1)[1]) == [{"name": n, "start": s} for n, s in hops]
+
+def test_each_hop_has_its_own_job_artifact_and_part_of_the_report(tmp_path):
+    jobs = yaml.safe_load(WORKFLOWS["lab.yaml"])["jobs"]
+    lab, report = jobs["scenario"], jobs["report"]
+    assert lab["strategy"] == {"fail-fast": False,
+                               "matrix": {"hop": "${{ fromJSON(needs.release.outputs.hops) }}"}}
+    assert lab["name"] == "${{ matrix.hop.name }}"
+    [upload] = [s for s in lab["steps"] if "upload" in s.get("uses", "")]
+    assert upload["with"]["name"] == "lab-${{ matrix.hop.name }}"
+    [step] = [s for s in report["steps"] if s.get("id") == "report"]
+    script(tmp_path / "gh", "echo '{}'\n")
+    script(tmp_path / "python3", 'echo "$*" >"%s/args"\n' % tmp_path)
+    asked = {"SCENARIO": "scenario", "VERSION": "version", "SIZE": "size", "WORKLOADS": "workloads",
+             "FAULT": "fault", "VIA": "via"}
+    assert {name: value for name, value in step["env"].items() if name in asked} == {
+        name: "${{ needs.release.outputs.version }}" if name == "VERSION" else "${{ inputs.%s }}" % key
+        for name, key in asked.items()}
+    for hops, want in (('[{"name":"hop-from-v1","start":"v1"},{"name":"hop-from-v2","start":"v2"}]',
+                        [("hop-from-v1", "v1"), ("hop-from-v2", "v2")]),
+                       ('[{"name":"install","start":""}]', [("install", "")]),
+                       ("", [("hop", "")])):       # the job Release failed
+        subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, check=True, stdout=subprocess.DEVNULL,
+                       env=dict(os.environ, PATH="%s:%s" % (tmp_path, os.environ["PATH"]), HOPS=hops,
+                                SCENARIO="hop", VERSION="v3", SIZE="s", WORKLOADS="w", FAULT="f", VIA="command", GITHUB_OUTPUT="o", GITHUB_STEP_SUMMARY=str(tmp_path / "s"),
+                                GITHUB_REPOSITORY="o/r", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1"))
+        assert (tmp_path / "args").read_text() == (
+            "bootc/upgrade/release-planner.py lab --jobs jobs.json --scenario hop --version v3 --size s "
+            "--workloads w --fault f --via command" + "".join(
+                " --job %s --start %s --result result/lab-%s/result.json" % (n, start, n) for n, start in want)
+            + " --output o\n")
+
+
+def test_every_choice_of_the_workflow_is_known_to_the_scripts():
+    inputs = yaml.safe_load(WORKFLOWS["lab.yaml"])[True]["workflow_dispatch"]["inputs"]
+    for key in ("workloads", "fault"):
+        for value in inputs[key]["options"]:
+            args = ["sync", "lab-2node", "none", value] if value == "wrong-sha256" else \
+                ["sync", "lab-3node", "ceph-vm", value] if value == "hold" else \
+                ["hop", "lab-3node", "ceph-vm", value] if key == "fault" else \
+                ["hop", "lab-3node", value, "none"]
+            subprocess.run([os.path.join(LAB, "lab-inputs.sh"), *args], check=True)
+
+
+def test_every_input_of_a_hop_reaches_the_scripts():
+    # one that is lost gives a green hop without what was asked for
+    jobs = yaml.safe_load(WORKFLOWS["lab.yaml"])["jobs"]
+    [run] = [step for step in jobs["scenario"]["steps"] if step["name"] == "Install and check"]
+    assert {name: run["env"][name] for name in run["env"] if name != "GH_TOKEN"} == {
+        "LAB_" + name.upper(): "${{ inputs.%s }}" % name for name in ("fault", "workloads", "fresh", "via")}
+    [fit] = [step for step in jobs["release"]["steps"] if "lab-inputs.sh" in step.get("run", "")]
+    assert fit["env"] == {name.upper(): "${{ inputs.%s }}" % name
+                          for name in ("scenario", "size", "workloads", "fault", "via")}
+
+
+@pytest.mark.parametrize("scenario", ["smoke", "install"])
+def test_a_release_whose_graph_has_no_digest_can_still_be_installed(tmp_path, scenario):
+    # v2.6.0 and older: only a hop needs the digest, and a release before it
+    proc, output, _ = graph_step(tmp_path, scenario=scenario, version="v2.7.5", digests=False,
+                                 assets={OWN.replace("v2.7.7", "v2.7.5"): "v2.7.5"})
+    assert proc.returncode == 0, proc.stderr
+    # and the lab's matrix is not empty
+    assert output == ["version=v2.7.5", 'hops=[{"name":"%s","start":""}]' % scenario]
+
+
+@pytest.mark.parametrize("args", [
+    {"assets": {LATEST: "v2.7.6"}, "scenario": "install"},              # no release to install
+    {"assets": {OWN: "v2.7.7"}, "url": OTHER},                          # a mistyped URL
+    {"assets": {OWN: "v2.7.7"}, "start": "v2.7.7"},
+])
+def test_what_no_lab_can_test_is_red_before_it_waits_for_one(tmp_path, args):
+    proc, output, _ = graph_step(tmp_path, **args)
+    assert proc.returncode != 0 and output == []
+
+
+@pytest.mark.parametrize("scenario,fault,fine", [
+    ("smoke", "none", True), ("smoke", "no-join", False),
+    ("install", "no-join", True), ("install", "stuck-pdb", False), ("install", "failed-unit", False),
+    ("hop", "no-join", True), ("hop", "stuck-pdb", True), ("hop", "failed-unit", True),
+    ("hop", "ceph-unhealthy", True), ("hop", "lost-vmi", True), ("install", "lost-vmi", False),
+])
+def test_a_fault_that_the_scenario_ignores_is_refused(tmp_path, scenario, fault, fine):
+    proc, output, _ = graph_step(tmp_path, scenario=scenario, fault=fault, assets={OWN: "v2.7.7"})
+    assert (proc.returncode == 0) is fine and bool(output) is fine
+    assert fine or fault in proc.stdout
 
 
 def test_the_planner_says_what_a_release_is():
@@ -167,7 +318,7 @@ def test_the_nested_nodes_send_and_ask_for_no_more_than_the_lab_carries(tmp_path
             "iptables": 'echo "$*" >>"%s/rules"\n' % tmp_path,
             "sysctl": "", "dnsmasq": ""}.items():
         script(tmp_path / name, text)
-    subprocess.run([os.path.join(LAB, "lab-network.sh"), "up"], check=True, timeout=20,
+    subprocess.run([os.path.join(LAB, "lab-network.sh"), "up"], check=True, timeout=HANG,
                    env=dict(os.environ, LAB_RUN=str(tmp_path / "run"),
                             PATH="%s:%s" % (tmp_path, os.environ["PATH"])))
     rules = (tmp_path / "rules").read_text().splitlines()
@@ -198,13 +349,16 @@ def vm(tmp_path):
     return tmp_path
 
 
-def in_vm(vm, name, *args, mode="ephemeral", stdin="", timeout=30, **env):
+def in_vm(vm, name, *args, mode="ephemeral", stdin="", **env):
     (vm / "etc" / "settings.env").write_text(
         "LAB_SIZE=lab-2node\nLAB_REGISTRATION=%s\n" % mode)
     user = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
     return subprocess.run(
         [os.path.join(RECIPE, name), *args], input=stdin, capture_output=True, text=True,
-        timeout=timeout, check=False,
+        timeout=HANG, check=False,
+        # As under systemd. A test run in the background of a shell ignores it,
+        # and bash cannot trap what it was started without.
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
         env=dict(os.environ, LAB_ETC=str(vm / "etc"), LAB_STATE=str(vm / "state"),
                  RUNNER_DIR=str(vm / "runner"), RUNNER_USER=user, POLL="0.1", **env))
 
@@ -268,9 +422,18 @@ def test_a_jit_vm_that_gets_no_job_goes_off(vm, job):
     # network, a runner that is too old), and holds the lab's only place.
     (vm / "jit").mkdir()
     (vm / "jit" / "jitToken").write_text("SjFU")
-    script(vm / "runner" / "run.sh", "%s\nsleep 3\necho ran >>'%s/run.log'\n"
-           % ("GITHUB_EVENT_NAME=schedule '%s/job-started.sh'" % RECIPE if job else "", vm))
-    proc = in_vm(vm, "run-one-job.sh", mode="jit", LAB_JIT=str(vm / "jit"), IDLE_TIMEOUT="1")
+    # The time limit passes in one sleep of the watch, which with a job comes
+    # after the hook's mark. The job goes on until the watch, a child of the
+    # same process, has ended.
+    (vm / "clock").write_text(
+        'unset SECONDS; SECONDS=0\nsleep() { until [ -n "$IDLE" ] || [ -e "$LAB_STATE/job-started" ]; do '
+        'command sleep 0.05; done; SECONDS=$((SECONDS + 900)); }\n')
+    script(vm / "runner" / "run.sh",
+           "GITHUB_EVENT_NAME=schedule '%s/job-started.sh'\n"
+           "while pgrep -P $$ >/dev/null; do command sleep 0.05; done\necho ran >>'%s/run.log'\n"
+           % (RECIPE, vm) if job else "exec sleep %d\n" % (2 * HANG))
+    proc = in_vm(vm, "run-one-job.sh", mode="jit", LAB_JIT=str(vm / "jit"), IDLE_TIMEOUT="900",
+                 IDLE="" if job else "yes", BASH_ENV=str(vm / "clock"))
     assert (proc.returncode == 0) is job
     assert (vm / "run.log").exists() is job
 
@@ -283,13 +446,15 @@ def start_job(vm, event, off="exit 0"):
     shutil.copy(os.path.join(RECIPE, "job-started.sh"), hooks)
     script(hooks / "end-machine.sh", 'echo off >>"%s/off.log"\n%s\n' % (vm, off))
     # as the runner starts it
+    (vm / "clock").write_text('sleep() { echo >>"%s/sleeps"; command sleep 0.05; }\n' % vm)
     return subprocess.Popen(["bash", "-e", hooks / "job-started.sh"], stdout=subprocess.DEVNULL,
-                            env=dict(os.environ, GITHUB_EVENT_NAME=event, LAB_STATE=str(vm / "state")), start_new_session=True)
+                            env=dict(os.environ, GITHUB_EVENT_NAME=event, LAB_STATE=str(vm / "state"),
+                                     BASH_ENV=str(vm / "clock")), start_new_session=True)
 
 
 @pytest.mark.parametrize("event", ["workflow_dispatch", "schedule"])
 def test_the_runner_takes_the_events_that_only_a_maintainer_starts(vm, event):
-    assert start_job(vm, event).wait(timeout=10) == 0
+    assert start_job(vm, event).wait(timeout=HANG) == 0
     assert not (vm / "off.log").exists()
 
 
@@ -300,8 +465,11 @@ def test_a_refused_job_ends_the_machine_and_never_reaches_its_steps(vm, event, o
     # steps with `if: always()`.
     hook = start_job(vm, event, off)
     try:
-        with pytest.raises(subprocess.TimeoutExpired):
-            hook.wait(timeout=1)
+        # it has slept three times, or it has returned
+        sleeps = vm / "sleeps"
+        wait_until(lambda: hook.poll() is not None
+                   or sleeps.exists() and len(sleeps.read_text()) >= 3)
+        assert hook.poll() is None
         assert (vm / "off.log").read_text() == "off\n"
     finally:
         with contextlib.suppress(ProcessLookupError):
@@ -320,7 +488,7 @@ def test_the_machine_is_switched_off_at_once_and_only_a_lab_runner(vm, lab):
            .replace("/etc/k4all-lab", str(vm / "etc")))
     if lab:
         (vm / "etc" / "settings.env").touch()
-    subprocess.run([vm / "end-machine.sh"], stdin=subprocess.DEVNULL, timeout=10, check=False)
+    subprocess.run([vm / "end-machine.sh"], stdin=subprocess.DEVNULL, timeout=HANG, check=False)
     log = (vm / "sudo.log").read_text().splitlines() if (vm / "sudo.log").exists() else []
     # twice --force: no service is stopped first, so nothing can delay it
     assert log[:1] == (["-n /usr/bin/systemctl poweroff --force --force"] if lab else [])

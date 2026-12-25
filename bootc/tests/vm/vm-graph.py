@@ -5,6 +5,8 @@
     vm-graph.py graph PUBLISHED.json RELEASES.yaml CANDIDATE INDEX_DIGEST
                 [--from VERSION ...] -o OUT.json
     vm-graph.py starts PUBLISHED.json RELEASES.yaml CANDIDATE
+    vm-graph.py upto GRAPH.json CANDIDATE [--from VERSION] -o OUT.json
+    vm-graph.py hops GRAPH.json CANDIDATE [--from VERSION | both]
     vm-graph.py sync GRAPH.json PATCH IMAGE_RELEASE MANIFEST.yaml
                 [--manifest-url URL] [-o OUT.json]
 
@@ -21,14 +23,26 @@ published release before the candidate, and the candidate's minFrom
 (ADR-0012). One release when they are the same; a minFrom that has no
 entry in the published graph (no k4all-upgrade, no ISO) is left out.
 
+upto: for a graph that has the candidate already: the same without what is
+newer, so that the candidate is the latest release a node can reach. Prints
+{"start", "path", "digest"}: the start release (--from, else the newest one
+before the candidate), its hops, and the candidate's index digest.
+
+hops: for a graph that has the candidate already: the jobs of the lab's hop
+scenario, as a JSON list of {"name", "start"}. One, "hop", from --from (or the
+default of upto). With both, one per start release: the newest one before the
+candidate, and the candidate's minFrom, "hop-from-VERSION"; only "hop" when they
+are the same release.
+
 sync: the graph of the sync job (k4all#300): GRAPH is the graph that lists
 the cluster patch PATCH, as the release job built it or as its GitHub
 release carries it, and MANIFEST is the manifest of PATCH. It fails unless a
 cluster on IMAGE_RELEASE that reads GRAPH syncs PATCH with MANIFEST: PATCH
 is listed, is not blocked and keeps the image of IMAGE_RELEASE; its
 manifestSha256 is MANIFEST's and MANIFEST is stamped PATCH; PATCH is the
-cluster patch k4all-upgrade chooses; and no hop is ahead of the node, which
-would come first. With --manifest-url the graph is written with that URL as
+cluster patch k4all-upgrade chooses, or a prerelease, which it takes only by
+name (the sync job names it); and no hop is ahead of the node, which would
+come first. With --manifest-url the graph is written with that URL as
 the manifest of PATCH, same sha256: the URL the runner serves MANIFEST at.
 """
 
@@ -138,6 +152,57 @@ def start_releases(tool, published, releases_yaml, candidate):
     return sorted(starts, key=tool.parse_version)
 
 
+def graph_upto(tool, graph, candidate, start=""):
+    """(the graph up to the candidate, start, path, digest). Raises ValueError."""
+    version = tool.normalize_version(candidate)
+    key = tool.parse_version(version)
+    entries = [dict(e, version=tool.normalize_version(e["version"]))
+               for e in graph.get("releases", []) if tool.parse_version(e["version"]) <= key]
+    graph = dict(graph, releases=entries)
+    releases = {r.version: r for r in tool.load_graph(graph)}
+    if version not in releases:
+        raise ValueError("%s is not in the graph" % version)
+    if releases[version].blocked:
+        raise ValueError("%s is blocked in the graph" % version)
+    [entry] = [e for e in entries if e["version"] == version]
+    if not DIGEST_RE.match(entry.get("indexDigest") or ""):
+        raise ValueError("%s: not an index digest: %r" % (version, entry.get("indexDigest")))
+    errors = tool.validate_graph(list(releases.values()))
+    if errors:
+        raise ValueError("the graph is invalid: %s" % "; ".join(errors))
+    if start:
+        start = tool.normalize_version(start)
+        if tool.parse_version(start) >= key:
+            raise ValueError("the start %s is not older than %s" % (start, version))
+    else:
+        before = [r for r in releases.values() if r.version != version and not r.blocked]
+        if not before:
+            raise ValueError("nothing before %s in the graph" % version)
+        start = max(before, key=lambda r: r.key).version
+    try:
+        path = tool.plan_path(list(releases.values()), start, version)
+    except tool.NoPathError as exc:
+        raise ValueError("no path from %s to %s: %s" % (start, version, exc)) from exc
+    return graph, start, [r.version for r in path], entry["indexDigest"]
+
+
+def lab_hops(tool, graph, candidate, start=""):
+    """The hop jobs of the lab. Raises ValueError when one cannot reach it."""
+    if start != "both":
+        return [{"name": "hop", "start": graph_upto(tool, graph, candidate, start)[1]}]
+    version = tool.normalize_version(candidate)
+    newest = graph_upto(tool, graph, candidate)[1]
+    [entry] = [r for r in tool.load_graph(graph) if r.version == version]
+    # minFrom may be no entry of the graph: the workflow then finds no ISO of it
+    # and says so. A hop that was asked for must not vanish.
+    first = graph_upto(tool, graph, candidate, entry.min_from)[1]
+    if first == newest:
+        print("minFrom is the newest release before %s: one hop, from %s" % (version, newest),
+              file=sys.stderr)
+        return [{"name": "hop", "start": newest}]
+    return [{"name": "hop-from-" + v, "start": v} for v in (newest, first)]
+
+
 def sync_graph(tool, graph, patch, image_release, manifest_bytes,
                manifest_url=None):
     """The graph of the sync job (a dict). Raises ValueError unless a
@@ -171,10 +236,15 @@ def sync_graph(tool, graph, patch, image_release, manifest_bytes,
         raise ValueError("the manifest is not the ReleaseManifest of %s "
                          "(kind %s, spec.osImage.imageTag %s)"
                          % (patch, manifest.get("kind"), tag))
-    chosen = tool.next_cluster_patch(patches, image_release, image_release)
-    if chosen is None or chosen.version != patch:
-        raise ValueError("a cluster on %s would sync %s, not %s"
-                         % (image_release, chosen.version if chosen else "nothing", patch))
+    # A prerelease (v2.8.1-rc.1, the rehearsal of a cluster patch) is taken
+    # only by name: no cluster chooses it, and the sync job names it (`--to`).
+    # By name the tool takes a listed one that is newer than what the cluster
+    # runs, and the loader above lists none that is not.
+    if not getattr(entry, "prerelease", False):
+        chosen = tool.next_cluster_patch(patches, image_release, image_release)
+        if chosen is None or chosen.version != patch:
+            raise ValueError("a cluster on %s would sync %s, not %s"
+                             % (image_release, chosen.version if chosen else "nothing", patch))
     # Hops come first: with a hop ahead the node would take it, and the sync
     # of that release would carry its pins.
     try:
@@ -209,6 +279,15 @@ def main(argv=None):
     p.add_argument("published")
     p.add_argument("releases")
     p.add_argument("candidate")
+    p = sub.add_parser("upto")
+    p.add_argument("graph")
+    p.add_argument("candidate")
+    p.add_argument("--from", dest="start", default="")
+    p.add_argument("-o", "--output", required=True)
+    p = sub.add_parser("hops")
+    p.add_argument("graph")
+    p.add_argument("candidate")
+    p.add_argument("--from", dest="start", default="")
     p = sub.add_parser("sync")
     p.add_argument("graph")
     p.add_argument("patch")
@@ -219,8 +298,26 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     tool = load_tool()
+    if args.command == "hops":
+        try:
+            print(json.dumps(lab_hops(tool, load_json(args.graph), args.candidate, args.start)))
+        except ValueError as exc:
+            print("vm-graph: %s" % exc, file=sys.stderr)
+            return 1
+        return 0
     if args.command == "sync":
         return cmd_sync(tool, args)
+    if args.command == "upto":
+        try:
+            graph, start, path, digest = graph_upto(tool, load_json(args.graph),
+                                                    args.candidate, args.start)
+        except ValueError as exc:
+            print("vm-graph: %s" % exc, file=sys.stderr)
+            return 1
+        with open(args.output, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(graph, indent=2) + "\n")
+        print(json.dumps({"start": start, "path": path, "digest": digest}))
+        return 0
     published = load_json(args.published)
     releases_yaml = load_yaml(args.releases)
     try:

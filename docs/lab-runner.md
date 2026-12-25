@@ -104,8 +104,10 @@ away, stop the loop and shut the VM down.
 
 Then a maintainer starts the **Lab** workflow (Actions > Lab > Run workflow).
 Its scenario `smoke` installs one node from the Latest release and checks it.
-Try it first. The scenario `install` makes a cluster: see
-[The install scenario](#the-install-scenario).
+Try it first. The scenarios `install`, `hop` and `sync` make a cluster: see
+[The install scenario](#the-install-scenario),
+[The hop scenario](#the-hop-scenario) and
+[The sync scenario](#the-sync-scenario).
 
 Build the template again when GitHub's runner is too old to connect, or when
 the recipe changes.
@@ -251,6 +253,117 @@ kubectl -n k4all-lab delete autoscalingrunnerset k4all-lab
 # Argo CD: refresh and Sync k4all-lab-runners. Or helm uninstall and install
 ```
 
+### Golden disks
+
+A hop starts with a cluster of an older release, and a sync with one of its image
+release or an older one. To download and install it takes
+about 25 minutes of each job, and Ceph and KubeVirt take more. **Golden disks**
+save that: the disks of such a cluster, installed, joined, settled and shut down
+cleanly. They are optional. `hop` and `sync` look for the set of their start release,
+size and workloads. One that finds none installs the release, and says so. A set is a
+cluster and knows nothing of scenarios: the same one serves a hop and a sync.
+
+You make them, not the jobs. A job's VM is thrown away with its disks, and what
+one job writes must not decide the result of another. Name all the sets your lab
+shall have, each as RELEASE/SIZE/WORKLOADS:
+
+```bash
+kubectl apply -k kubevirt       # before the first time: the launcher that hands them out, and its rights
+kubevirt/build-golden.sh v2.7.7/lab-3node/ceph-vm v2.7.2/lab-3node/ceph-vm
+```
+
+- Useful are the newest release and the `minFrom` of the next one. For the syncs of
+  a cluster patch it is its image release: `v2.8.0/lab-3node/ceph-vm` for v2.8.1. Run it again
+  after each release: it copies the sets that are still good, installs the
+  others, and drops those you do not name.
+- [Pause the lab](#keep-it-going) before: it starts a VM of the size of a job.
+- They become a VolumeSnapshot `k4all-lab-golden-TIME`. The newest one that is ready
+  and not being deleted counts. Each job gets a thin copy of it as a second disk,
+  and its nodes write to copies of those.
+- **Every** job gets that disk, also `smoke`, `install` and a job with `fresh=true`:
+  the launcher makes the VM before it can know the job. The copy takes no space
+  until something writes to it, and nothing does. But its 500 GiB count in full
+  against what TopoLVM hands out (the pool times its `overprovision-ratio`).
+- No job depends on it. When the VM does not run within 180 s (`GOLDEN_TIMEOUT` in
+  [`launcher.sh`](../bootc/tests/lab/runner/kubevirt/launcher.sh); it takes about
+  11), the launcher deletes it, waits until it and its disks are gone, and makes
+  one without golden disks. A hop or a sync then installs, with a
+  [WARN](#when-a-job-installs-all-the-same). Each job loses these 3 minutes until you
+  repair or delete the snapshot: look for `WARNING` in the launcher's log.
+- When the first VM or a disk of it is not gone after 120 s, the launcher's log has
+  one `FAIL` line with the names of what is still there. The launcher waits on, and
+  no other job starts: it holds the lab's only place. Look at those objects
+  (`kubectl -n k4all-lab describe`) and repair what holds them. When they are gone,
+  the job goes on by itself. Or cancel the job: ARC then removes the launcher, but
+  not while another job waits for the lab. In that case [pause the
+  lab](#keep-it-going) too. Nothing else ends the wait before 10 hours
+  (`RUN_TIMEOUT` in `launcher.sh`; the pod has no limit of its own). After that the
+  launcher fails, and ARC may start it again.
+- A VM with golden disks in the phase `Unknown` (`kubectl -n k4all-lab get vmi`) may
+  hold a job, so nothing replaces it. It holds the lab until KubeVirt knows its
+  phase again, for 10 hours at most. Look at the node and at the `virt-handler` pod
+  on it. If the VM is lost, delete it: `kubectl -n k4all-lab delete vm NAME`. The
+  launcher then ends, and you start the job again.
+- To take golden disks out of use without deleting them:
+  `kubectl -n k4all-lab label volumesnapshot NAME app.kubernetes.io/name-`.
+- `build-golden.sh` deletes the snapshots before it only when the new one is
+  ready. Stop it at any time, and either the old one or the new one is there for
+  the jobs.
+- Stopped with Ctrl-C it removes its VM and disks. After a `kill -9`, or when the
+  node goes down, they stay, and the VM keeps the memory of a job. Remove them:
+
+  ```bash
+  kubectl -n k4all-lab get vm,pvc,secret,volumesnapshot | grep k4all-lab-golden
+  BUILD=k4all-lab-golden-TIME     # the name of the VM or the disks above
+  kubectl -n k4all-lab delete vm,datavolume,pvc,secret "$BUILD" "$BUILD-golden" "$BUILD-old" --ignore-not-found
+  ```
+
+  A snapshot that is not ready, or an older one next to a newer one that is, can
+  go too: `kubectl -n k4all-lab delete volumesnapshot NAME`. Jobs do not use it,
+  and the next build that ends well removes it.
+- A set is refused, and the job installs, when it is half-written, when a file has
+  another size, when the release's ISOs have other digests, when it was made by an
+  older format of the scripts (`FORMAT` in
+  [`lab-golden.py`](../bootc/tests/lab/lab-golden.py)), or when it is more than
+  180 days old: the certificates of a cluster last a year.
+- A set is a whole cluster, not a node: its nodes keep their names, certificates
+  and addresses, which are the same in every lab. Two copies never meet, because
+  each is alone on the private bridge of its VM.
+
+With a plain VM, make them inside the VM before you take the template from it,
+as root, from the checkout. They are then a part of the template, whose disk needs
+the room:
+
+```bash
+sudo bootc/tests/lab/lab-network.sh up
+sudo CLUSTER_DIR=/root/golden-work bootc/tests/lab/lab-golden.sh make v2.7.7/lab-3node/ceph-vm
+sudo bootc/tests/lab/lab-network.sh down
+```
+
+#### When a job installs all the same
+
+The job stays green: golden disks say nothing about a release. But a set that is no good
+costs each job about 40 minutes, so a hop or a sync that should have had one says it: the line
+`a fresh install: REASON` in the job's log has `WARN` in front, `golden.warn` in
+`result.json` is true, and the run's report has "WARN, the golden disks should have
+worked and did not".
+
+| Reason | |
+|---|---|
+| the golden disks of the lab are not ready, or being deleted | WARN |
+| the lab could not give this VM a copy of its golden disks (and: what it had begun to make went away late) | WARN |
+| the disk with the golden disks cannot be mounted | WARN |
+| the set cannot be read, is half-written, is damaged (a file is missing or has another size), is stale (other `format` or `isos`), or is too old | WARN |
+| cannot tell which ISOs the release has, and the set is there | WARN |
+| no copy of them could be made (`qemu-img`, in the VM) | WARN |
+| they did not start: and what did not come up | WARN |
+| there are no golden disks of the set: no snapshot in this lab, or none of this start release, size and workloads | no WARN |
+| cannot tell which ISOs the release has, and there is no such set | no WARN |
+
+The first two come from the launcher, which cannot know the job: they are a WARN also when
+the snapshot has no set for it. A job that looks for none says nothing, and its
+`golden` is null: `smoke`, `install`, `fresh=true` and `fault` = `no-join`.
+
 ### Keep it going
 
 - **Build the template again at least every 55 days**, and when the recipe
@@ -336,6 +449,18 @@ or one (`lab-2node`) from the ISOs of a release, the Latest or the one in
    `generate_join.sh` on the control plane, `join_cluster.sh` on the worker;
 4. when all nodes are Ready, it runs the node checks of the VM test on each.
 
+Some installers stand still for ever where their console says `Starting
+initrd-switch-root.service - Switch Root...` (2 of 116 installs until 2026-12-24;
+the cause is not known). When a node's console ends there for 5 minutes, the lab
+presses one key on the VM's keyboard. If the console does not go on within a minute, the lab
+switches that VM off and installs the node again on a new disk, once. If that
+install stands still too, the run is red and names it. An install that fails in
+another way is never started again. Each step is a `WARN` in the job's log, a line
+of `install_stalls` in `result.json`, and "Not a clean install" in the run's
+report, also when the run is green; the consoles of the stalled install stay in
+`nodes/NAME` as `*-stalled-1.log`. The scenario `smoke` does not do this: there
+such an install still takes the whole hour.
+
 From a checkout inside a runner VM, `lab-cluster.sh` does the same by hand and
 leaves the nodes on:
 
@@ -353,12 +478,314 @@ journal and what the checks read. A node that does not answer has its consoles
 only. The scenario stops itself after 4 hours at most, because a job that
 GitHub stops uploads nothing. To see it red, start it with `fault` = `no-join`.
 
+## The hop scenario
+
+`hop` tests an upgrade as an administrator does it in Headlamp: through the
+operator's ClusterUpgrade, never with `k4all-upgrade run`. `version` is the
+candidate, `start` the release to install (empty: the newest one before the
+candidate; v2.7.2 or later, the first with a readiness report):
+
+```bash
+gh workflow run lab.yaml -f scenario=hop -f size=lab-3node -f version=v2.7.7 -f start=v2.7.6
+```
+
+With `start=both` one dispatch tests two hops: from the newest release before the
+candidate, and from the candidate's `minFrom` in the graph. Each is a job of its
+own, with the artifact `lab-hop-from-VERSION`; with one lab the second waits for
+the first, and runs also when the first is red. When both are the same release,
+there is one hop, as without `both`.
+
+1. a GitHub runner finds the upgrade graph, cuts off what is newer than the
+   candidate, and checks that the start release reaches it;
+2. the lab starts the cluster from its [golden disks](#golden-disks) of the start
+   release, or installs it from the ISOs, as above (`fresh=true`: always).
+   The runner VM serves the graph for the whole hop: every node (mode `manual`)
+   and the ClusterUpgrade (`spec.graphUrl`) read that one;
+3. it checks that every node runs the start release, and asks the operator for a
+   readiness report, with a trial eviction of every pod. A finding that blocks
+   ends the test here, because the hop would never end;
+4. it sets `spec.targetRelease` and waits until the ClusterUpgrade has Succeeded.
+   A node that is in HOLD, or that waits 15 minutes for an approval or a blocked
+   drain, ends the test. Each time a drain was blocked is a line `drain-blocked` in
+   the checks and in the report, with the reason and how long; a hop without one says
+   `none seen`. A look without an answer from the API server ends the line and says so,
+   and the 15 minutes start again. A short one is
+   normal: a budget lets the pods of a node go one by one. A wait for an approval is
+   a line `approval-wait`;
+5. it runs the node checks on every node: the release, the digest of the image,
+   one boot per hop and no other (the check `boots`), and what a fresh install has to pass. Then the
+   cluster: a second readiness report, every node Ready and not cordoned, and no
+   PodDisruptionBudget that would hold the next drain.
+
+**A candidate that is not a release yet** needs its image, under its version as
+the tag, and a graph with the image's digest:
+
+- `graph` empty: the published graph, plus the candidate's entry in
+  `releases.yaml` of the branch you start the workflow from, plus the digest
+  that the tag has now. Start it from the candidate's branch (`--ref`). A
+  download of the release's own graph that fails is treated as "no release" too:
+  the log of the job Release says which graph it took;
+- `graph` = the https URL of a graph that has the candidate, for example the
+  asset `upgrade-graph.json` of a prerelease. Never put a token in the URL: the
+  public log prints it.
+
+**With `workloads=ceph-vm`** (`lab-3node` only) the cluster also has what is
+hardest to upgrade:
+
+- Rook/Ceph, turned on in the ClusterConfig, on a blank second disk of each node.
+  After the hop Ceph must be healthy, by a look of Rook's that is newer than the
+  last reboot, with an OSD on every node (the check `ceph`). During the hop its
+  status is read every 10 to 15 seconds from the mons on the nodes, also while the
+  API server is away (`ceph-hop`). It may be in HEALTH_WARN for what the reboot of
+  one node does, and for nothing else: `EXPECTED` in
+  [`lab-workload-checks.py`](../bootc/tests/lab/lab-workload-checks.py) is the
+  list. Never HEALTH_ERR, but for the seconds in which CephFS has no MDS because a drain
+  stopped it; never a quorum of fewer than two mons, never fewer than two OSDs, no
+  placement group down, none inactive for more than 60 seconds, and no minute that
+  nobody saw. Mons that elect a leader have no quorum: that passes for 60 seconds, and
+  the line says when it was. For a whole hop there is a limit too: 60 seconds without
+  a quorum for each node, and 60 of what passes else. That is 180 seconds for a hop of
+  three nodes, and twice that for a path of two hops. How often the mons elected has
+  no limit: the good hop to v2.8.0 had 11 elections, 54 seconds in all, because Rook
+  replaced a mon. A good hop on slow nodes, where Rook replaces every mon, has about
+  100 seconds. In a simulation at the pace of real runs the samples of such a hop say
+  more than 120 seconds in 19 % of the cases, and more than 180 in 0.04 %. Rook
+  replaces a mon when a node is away for more than about 10 minutes; it is a WARN, and
+  the line names both mons and how long each was away. CephFS may be degraded
+  (`FS_DEGRADED`) while another MDS takes over: a WARN after more than 60 seconds at a
+  time, red after more than 180. Good hops had 45 seconds at most. Each time counts by
+  itself, whatever the number of nodes or hops. It counts from the first look that saw it
+  to the last one, so it may have been up to two looks longer; the line has both numbers,
+  as in "for 28 to 54 s", or "for 20 s or more" when the first look already saw it.
+  `ceph-hop` is also red when the list of the nodes is empty ("the nodes could not be
+  read"), because its limits count them. The list is the lab's own file `nodes`, written
+  when the cluster is created. A look is 12 to 15 seconds
+  after the last one, so a shorter state may not be seen: a green `ceph-hop` does not
+  say that there was none. Each mon is asked for its own state too, so one that is
+  outside the quorum is not taken for a lost quorum. The line names the looks in which a
+  mon was electing or joining, or the mons did not agree on their quorum; they have no
+  limit. Slow operations or a clock skew
+  that pass are a WARN: they tell of the lab, not of the release;
+- KubeVirt in software emulation, with a small guest whose data disk is on Ceph.
+  It prefers the bootstrap node, which the operator drains first. KubeVirt's own update
+  starts only once that node has the new release, so a drain has to move the guest at
+  least once. When the scheduler puts it elsewhere, the update may move it before its
+  node is drained: `guest` is then a WARN, "no drain had to move it". After the hop
+  KubeVirt and CDI get 20 minutes to finish an update of their own (`kubevirt`), which
+  migrates every guest once more. Then the guest must have been
+  migrated live, and its last migration must be a good one; `guest` lists them with
+  their causes, a drain or KubeVirt's update. One that failed before is a WARN. It must be the same
+  VirtualMachineInstance, with the same boot id, which the guest writes on its
+  console every 10 seconds, and never silent for more than 45 seconds from its start
+  to the end of the test. It writes new bytes to its disk each time, and must read
+  them back from Ceph, twice. A guest that was shut down and started again is red.
+
+Every hop also tells the least free memory of the machine that runs the nodes
+(`memory`; a warning under 2 GiB). `evidence/cluster/samples.jsonl` has every
+sample, and `console.log` all that the guest wrote. `ceph-logs/` has the logs of the
+mons, the MDS and Rook's operator of each node, also of the pods that a drain deleted.
+
+In the job's log, `waiting: ceph: ...` is a try that is made again, and no verdict.
+
+To see it red, use `fault`: `stuck-pdb` must end before the hop, `failed-unit`
+after it, in the node checks of one worker. A scenario refuses a fault that it
+does not have. A run with a fault, of any scenario, is never green. When the check that
+the fault is for was good, the job fails with "the fault NAME broke nothing". When that check
+gave no verdict, because the run ended before it, the line is "the fault NAME proved
+nothing", next to the line with the reason. Why the check is red is not looked at: read its
+line. With `ceph-vm` there are two more, and each must turn exactly one check red:
+
+- `ceph-unhealthy`: after all checks of the hop, one OSD stops, and Ceph is
+  looked at once more. `ceph` passes the first time and fails the second;
+- `lost-vmi`: the hop starts with a guest that a drain shuts down, and that nothing
+  starts again. Only `guest` fails. Its volume is `ReadWriteOnce`, so it cannot migrate:
+  KubeVirt's update leaves such a guest where it is, whatever the order of the nodes.
+
+The artifact `lab-hop` has what `lab-install` has, and `evidence/cluster` with
+the ClusterUpgrade, the readiness reports and the budgets. `graph-server.log`
+says which node read the graph, and when.
+
+## The sync scenario
+
+`sync` tests a cluster patch: a release with a new release manifest and no OS
+image, so no node reboots. `version` is the cluster patch, `start`
+the release to install (empty: the image release of the cluster patch), and
+`graph` the https URL of an upgrade graph that lists the cluster patch (empty:
+the `upgrade-graph.json` of the cluster patch's own release):
+
+```bash
+gh workflow run lab.yaml -f scenario=sync -f size=lab-3node -f version=v2.8.1 -f start=v2.8.0
+```
+
+A cluster patch can be tested before it has a GitHub release: put its manifest and a graph
+on a branch, and give the graph's raw.githubusercontent.com URL. No check looks for a
+release or an image of that name. Five conditions:
+
+- always pass `graph`: without it the job Release looks for the release's own graph, and
+  fails;
+- the manifest is the cluster patch's own, stamped with its version
+  (`bootc/upgrade/release-path.py stamp`). One that changes no component passes, and says
+  little;
+- it pins the kube-vip version of the image release (v1.3.3 for v2.8.0), or the node
+  refuses it;
+- add the entry in `clusterPatches` by hand to the published graph: `version`, `imageRelease`,
+  `manifest` (the https URL) and `manifestSha256`, of the stamped file;
+- after a new push wait 5 minutes: raw.githubusercontent.com caches, and an old file does not
+  have the new sha256.
+
+The control plane fetches the manifest from that URL itself. The lab's firewall lets it, but
+that is untested: no lab has fetched a manifest from raw.githubusercontent.com yet.
+
+The input `via` is who asks for the sync. The control plane's `k4all-upgrade` does it
+each time:
+
+| `via` | How it is asked | Started, and done | Red |
+|---|---|---|---|
+| `command` (default) | what a person does on the control plane: `k4all-upgrade run --yes --to VERSION` | the tool runs in the foreground; done with exit code 0 and `state.json` | a HOLD, a refusal, or not over after 115 minutes |
+| `operator` | `spec.targetRelease` of the ClusterUpgrade, as in Headlamp | done when the operator says `Succeeded` with `currentRelease` VERSION and `state.json` says the same | the operator says `Failed`; a refusal; not started after 15 minutes, with what holds it; a HOLD of the tool that the operator does not report within 5 minutes; not over after 115 minutes |
+| `timer` | nobody asks: every node gets `mode: auto` and a window that is always open | `k4all-upgrade.timer` starts it: every 15 minutes, up to 2 late. The limit is 35 minutes, two passes; then 115 minutes to end | as above; the timer is not active, or it did not fire after the lab set `mode: auto` |
+
+With `timer` the lab never starts the timer's unit: `systemctl start
+k4all-upgrade.service` would do the same work at once, and would not show that the
+timer does it. Its time counts from the first look (every 10 seconds) that sees the
+sync; the line `sync` says how long the timer took. A prerelease (v2.8.1-rc.1) is
+refused with `timer`, before a lab is used: the tool takes one only by its name.
+
+1. a GitHub runner reads the graph and refuses what the lab cannot test: a
+   version that is not a cluster patch or is blocked, a start release that does
+   not reach the image release, a manifest that does not have the sha256 of the
+   graph;
+2. the lab starts the cluster from its [golden disks](#golden-disks) of `start`, or
+   installs it from the ISOs, as a hop does (`fresh=true`: always). When `start` is not
+   the image release, the steps and all the checks of the hop scenario take the
+   cluster there. Then the image release needs no ISO, only its digest in the
+   graph. A red check of the hop makes the run red, and the sync still runs; a hop that
+   did not end stops the test;
+3. it notes the boot, the booted image and the time of every node, asks for the
+   sync, and waits for its end. With `command`, while the tool says that it cannot start yet, it
+   is run again. A manifest that the tool refuses ends the test. The exit code
+   and the tool's `state.json` must agree;
+4. it checks every node and the cluster.
+
+| Check | What it wants |
+|---|---|
+| `boots`, `no-reboot` (each node) | no boot since the sync started; the boots of a hop before it do not count |
+| `image` (each node) | the same image and deployment as before the sync, and it is the image release's; nothing staged |
+| `release`, `node` | every node still runs the image release |
+| `cluster-release` | the ReleaseManifest and `k4all-upgrade status` name the cluster patch |
+| `operator-release` | the ClusterUpgrade says `currentRelease` = the cluster patch and `nodeRelease` = the image release |
+| `no-drain` | no trace of a drain since the sync started: no cordon and no eviction in the events of the cluster, no node cordoned at the end, no pod that says it was evicted. It says how many pods are unchanged, and how many were replaced, by component. A WARN, with the pod, its component and what happened: a pod of a component that the cluster patch does not change, or of none that is known, was replaced or restarted. A WARN too: the sync is over an hour old, and its first events are gone |
+| `images` | always a WARN: the images that no check compared, by name |
+| `cluster-sync` (control plane) | the tool's state: this sync is done and applied |
+| `sync-status` (each node) | no sync in progress and no HOLD |
+| `sync-asked` | on the control plane, the way of `via` started the sync, and no other: by the `mode` in the tool's state |
+| `sync-readiness` (`operator`, `timer`) | the operator checked the cluster for this cluster patch before the sync. A WARN when no such report was seen |
+| `sync-timer` (`timer`) | when the timer fired |
+| `manifest`, `component`, `components` | the version and the `image` of every component in the cluster's manifest, and the version that the operator installed, are those of the cluster patch's manifest |
+| `avc` (each node) | no SELinux denial since the sync started that the allow-list does not have. A label that the policy does not know is a WARN, `selinux-label` |
+| `evidence` | every fact that the checks read was read |
+
+`cluster-sync`, `no-reboot`, `boots` and `manifest` are the checks of the VM test's sync job
+([`node-checks.py`](../bootc/tests/vm/node-checks.py)). And the checks that a hop ends with too: `readiness-after`, `pods`, `systemd`,
+`nodes`, `pdb` and so on.
+
+With `workloads` = `ceph-vm` (and `lab-3node`) the cluster gets Rook/Ceph and the guest
+of the hop scenario before the sync, on the image release: after the hop, if there is
+one. Golden disks have Ceph and KubeVirt already, so there a hop goes with them: it starts
+when both are healthy, and its checks wait until Rook, Ceph and KubeVirt are done with it
+(`ceph-rollout`, `ceph` and `kubevirt` in `hop`; only `ceph` can be red, and the run's
+report has the WARNs). The guest comes after it
+all the same, and what Ceph does during the hop is for the hop scenario to judge.
+
+In a sync no node goes away. When the cluster patch changes Rook or Ceph, Rook restarts
+the mons, mgr, MDS and OSDs one by one; else nothing may touch Ceph. No lab has shown
+this yet, so only what is surely wrong is red:
+
+| Check | Red | WARN |
+|---|---|---|
+| `ceph` | not HEALTH_OK, or an OSD missing, 10 minutes after Rook is done | an old crash or slow operation in its history |
+| `guest` | another guest or another boot than before the sync, shut down, a round of its disk that failed, or silent at the end | silent for more than 45 s in between; a migration that failed or is not KubeVirt's own update |
+| `ceph-rollout` | never | a daemon without the Rook and Ceph versions of the cluster patch after 30 minutes. `component` is then red for its image |
+| `ceph-settled` | never | `ceph-rollout` or `ceph` did not get there. Else it says how long after the end of the sync, at most, every daemon had its version and Ceph was healthy: the sync may be over before Rook is done with the daemons. The time includes the wait for Rook's next look at Ceph |
+| `kubevirt` | never | KubeVirt or CDI has not finished its own update after 20 minutes |
+| `ceph-sync` | never | what `ceph-hop` would make red, but for `FS_DEGRADED`; a mon or an OSD away for more than 300 s at a time; any warning of Ceph when the cluster patch does not change Rook or Ceph |
+
+The limits of `ceph-sync` are proposals: the first good runs must show what is normal,
+and then they can turn red.
+
+What the checks do not see:
+
+- a component that the cluster does not have is a WARN, and `NOT TESTED` in the
+  report of the run, also when it is green: "not installed, not
+  compared". A lab cluster has Calico, and Rook only with `workloads` = `ceph-vm`: a new
+  Cilium is not tested here;
+- the images of the pods are compared only for components whose image tag is
+  their version (`IMAGES` in
+  [`lab-sync-checks.py`](../bootc/tests/lab/lab-sync-checks.py)). The line of any
+  other component says so. The Helm values and the digests of the images are not
+  compared;
+- an eviction that somebody asks the API for leaves no event: `no-drain` sees it mostly
+  as a pod that was replaced, which is only a WARN. A pod may restart by itself, and a new
+  operator may roll the pods of others. After three clean lab runs (a proposal) have shown
+  what is normal, a pod that the cluster patch does not change can turn it red.
+  Beside a component that changed, in the same namespace, a replaced pod is
+  not even a WARN: Rook, for one, makes the pods of other components;
+- nobody watches the nodes during the sync: `no-drain` knows a cordon only by its event, or
+  when it is still there at the end. One that ended before the kubelet reported it (every
+  10 seconds) is not seen;
+- a node installed from an ISO has the tag and the digest of one architecture,
+  not the graph's index digest: there the image is known by its tag.
+
+To see it red, use `fault` = `wrong-sha256`: the nodes get a graph with another
+sha256 of the manifest, and the test must end with the tool's refusal. Only the
+sync itself fetches the manifest: `k4all-upgrade plan` does not see the fault, and
+a tool before v2.8.0 knows no cluster patch. So with a hop first the refusal comes
+after the start and the hop, about 45 minutes with an install; on the image release
+it comes right after the start.
+
+`fault` = `hold` (with `workloads` = `ceph-vm`) tests a real blocker. The operator's check
+for a cluster patch looks at the cluster only: a node that is not Ready, and a Ceph that
+is not healthy. A PodDisruptionBudget holds a drain and never a sync, and the tool itself
+refuses a node that is not Ready before it reads the operator's word. So an OSD stops
+after the image release is healthy, and the sync is asked for by `via`. The line `held`
+is a PASS when the sync is held for Ceph and the cluster still runs the image release two
+minutes later, and `sync` is then red, as with every fault. When `held` is red the blocker
+did not hold the sync, or something else did: there is then no verdict of `sync`, and a
+second line says that the fault proved nothing.
+
+The fault never starts the OSD again: the cluster stays broken until the job deletes its
+VMs. So `hold` is only for a cluster that is thrown away.
+
+`via: operator` is the normal way: `targetRelease` names the cluster patch, and the operator
+checks before it asks the node. With `command` and `timer` nobody asks the operator, which
+checks for a new release every 30 minutes, and for a prerelease never by itself. There `hold`
+uses a workaround, which no user needs: it sets `targetRelease` together with
+`paused: true` and asks for a check. A paused operator reports, writes its verdict on the
+sync node, and asks no node. Both stay set.
+
+A prerelease cluster patch (v2.8.1-rc.1, the rehearsal of one) is synced only by
+its name. With `command` and `operator` the scenario names the cluster patch, so it needs no other input.
+
+The artifact `lab-sync` has what `lab-hop` has. `evidence/cluster/run.txt` has
+every answer of the tool, `evidence/NAME/*-before*` the facts from before the
+sync, `sync-graph.json` and `k4all-release.yaml` what the nodes were given, and
+`hop` the evidence and the `result.json` of the hop.
+
 ## The result of a run
+
+Each artifact has a `result.json`, which a job on a GitHub runner can read:
+`passed` is the verdict, `version` the release under test. For a cluster it also
+has every check of every node and the times, and for a hop the start release, the
+candidate's digest, the path, the golden disks it used or why not, the least free
+memory, and the guest's migrations. A sync has its golden disks too. All fields:
+[`lab-result.py`](../bootc/tests/lab/lab-result.py), and those of a sync
+[`lab-sync.sh`](../bootc/tests/lab/lab-sync.sh).
 
 The **report** job of the workflow runs on a GitHub runner and tells apart:
 
-- **passed** and **failed**: a lab ran the test;
+- **passed** and **failed**: a lab ran the test. A test with a `fault` never passes;
 - **no-lab**: no lab took the job, or none that offers its size. GitHub drops a job after 24 hours in the
   queue. It says nothing about the release;
 - **error**: a lab took the job and left no clear answer, for example because
-  it was switched off.
+  it was switched off, or `result.json` is not of the scenario, version, start and
+  fault that were asked for.

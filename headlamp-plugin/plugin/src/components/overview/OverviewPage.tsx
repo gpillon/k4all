@@ -20,7 +20,13 @@ import React from 'react';
 import { useHistory } from 'react-router-dom';
 import { useK4allData, useNow } from '../../api/hooks';
 import { Capabilities, capabilities } from '../../model/capabilities';
-import { activeCNI, activeCNILabel } from '../../model/cni';
+import {
+  activeCNI,
+  activeCNILabel,
+  installedWithMainBridge,
+  secondaryNetworksOn,
+  specAsRuns,
+} from '../../model/cni';
 import {
   buildRows,
   ComponentRow,
@@ -114,7 +120,7 @@ function nfsNote(classes: { name: string }[], defaultClass: string | undefined):
     : count;
 }
 
-function FeaturesPanel(props: { cc: ClusterConfigObject; caps: Capabilities }) {
+export function FeaturesPanel(props: { cc: ClusterConfigObject; caps: Capabilities }) {
   const history = useHistory();
   const spec = props.cc.spec ?? {};
   const status = props.cc.status?.features ?? {};
@@ -193,13 +199,18 @@ function FeaturesPanel(props: { cc: ClusterConfigObject; caps: Capabilities }) {
       <FeatureLine
         icon="mdi:lan"
         label="OVS secondary networks"
-        enabled={!!spec.features?.ovsCni?.enabled}
+        enabled={secondaryNetworksOn(props.cc)}
         ready={status.ovsCniReady}
+        note={
+          secondaryNetworksOn(props.cc) && !spec.features?.ovsCni?.enabled
+            ? 'turning off refused: set it back to on in Settings'
+            : undefined
+        }
       />
       <FeatureLine
         icon="mdi:bridge"
         label="OVS bridge"
-        enabled={!!spec.features?.ovsBridge?.enabled}
+        enabled={installedWithMainBridge(props.cc)}
         note="set at installation"
       />
     </Panel>
@@ -427,7 +438,7 @@ function OverviewContent({ data, now }: { data: ReturnType<typeof useK4allData>;
   const history = useHistory();
   const cc = data.cc!;
   const rm = data.rm!;
-  const rows = React.useMemo(() => buildRows(rm, cc.spec ?? {}), [rm, cc]);
+  const rows = React.useMemo(() => buildRows(rm, specAsRuns(cc)), [rm, cc]);
   const health = clusterHealth({ rm, cc, rows, nodes: data.nodes, now });
   const nodes = nodeRows(data.nodes, data.nodeConfigs);
   const version = releaseVersion(rm);

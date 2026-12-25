@@ -319,8 +319,12 @@ def test_a_join_endpoint_that_does_not_resolve(node):
             'VIP> %s" to /etc/hosts on this node.' % NAME) in error
     assert node.shown() == [ku.FIRST_BOOT_ERROR_FILE, ku.FIRST_BOOT_MOTD,
                             ku.FIRST_BOOT_ISSUE]
-    # nothing runs join_cluster.sh again by itself
-    assert "Nothing runs the join again by itself" in error
+    # nobody repeats a join with join_cluster.sh, which is every join of a
+    # 2.x install; only fck8s-auto-join (autoJoin, 1.x installs) runs again
+    assert ("A join does not try again by itself: once it is fixed, run "
+            "join_cluster.sh again. Only the automatic join of a k4all 1.x "
+            "install (fck8s-auto-join) tries again by itself. See ") in error
+    assert "The automatic join tries again by itself" not in error
     assert "k4all checks again by itself" not in error
 
 

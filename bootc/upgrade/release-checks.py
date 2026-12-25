@@ -367,7 +367,7 @@ ARCHES = ("amd64", "arm64")
 # why: a single image passes, an index needs linux/amd64. Each one's limit
 # on arm64 nodes is in the docs.
 AMD64_ONLY = {
-    # Velero's KubeVirt plugin (v0.9.1: one amd64 image). Velero loads it
+    # Velero's KubeVirt plugin (v0.10.0: one amd64 image). Velero loads it
     # only with Virtualization on; then the operator (v0.7.3 on) runs
     # Velero's server on amd64 nodes, and on a cluster with no amd64 node
     # leaves the plugin out (no VM backups there).
@@ -1028,8 +1028,9 @@ def release_body(version, repository, notes_dir, is_version,
 
 
 # Jobs of vm-test.yaml, as the API names them in a run of build.yaml: the
-# calling job, then the job.
-VM_JOB_PREFIX = "vm-test / "
+# calling job, then the job. A cluster patch is tested by the job that
+# calls it as vm-sync (its one job, "sync from <image release>").
+VM_JOB_PREFIX = ("vm-test / ", "vm-sync / ")
 VM_GRAPH_JOB = "test graph"     # what the VM tests start from, not a test
 
 
@@ -1038,9 +1039,10 @@ def vm_summary(jobs):
     rows = []
     ran = passed = 0
     for job in jobs:
-        if not job["name"].startswith(VM_JOB_PREFIX):
+        prefix = [p for p in VM_JOB_PREFIX if job["name"].startswith(p)]
+        if not prefix:
             continue
-        name = job["name"][len(VM_JOB_PREFIX):]
+        name = job["name"][len(prefix[0]):]
         conclusion = job.get("conclusion") or "not finished"
         success = conclusion == "success"
         if name == VM_GRAPH_JOB:

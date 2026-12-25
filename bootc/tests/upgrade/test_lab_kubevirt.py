@@ -12,7 +12,7 @@ import time
 import pytest
 import yaml
 
-from conftest import REPO
+from conftest import HANG, REPO, wait_until
 
 RECIPE = os.path.join(REPO, "bootc", "tests", "lab", "runner")
 KUBEVIRT = os.path.join(RECIPE, "kubevirt")
@@ -24,7 +24,11 @@ VM = POD + "-1f0c5"
 # by one from $C/phases. Not phases: "gone" (the machine was deleted), "again"
 # (KubeVirt started a second one), "down" (the API does not answer), and
 # "vm-Halted" and "vm-gone" (somebody stopped or deleted the VirtualMachine).
-# The last one stays.
+# The last one stays. $C/objects has what was created and not deleted. A VM with
+# golden disks stays in the phase of $C/golden-phase, when there is one. What
+# matches $C/stays is still there after a delete, Terminating, and goes with the
+# one after $C/rounds more. $C/delete-answers: one line for each delete, "down"
+# when the API does not answer it.
 KUBECTL = r"""#!/bin/bash
 # With --request-timeout the real one forgets that it runs in a pod.
 [[ "$*" != *--request-timeout* ]] || { echo "localhost:8080 was refused" >&2; exit 1; }
@@ -32,12 +36,28 @@ echo "$*" >>"$C/calls"
 case "$1 $2" in
 "create -f")
     cat >"$C/created.yaml"
+    cat "$C/created.yaml" >>"$C/all-created.yaml"
+    grep -q -- '-golden"$' "$C/created.yaml" && touch "$C/with-golden" || rm -f "$C/with-golden"
+    awk '/^kind:/ { kind = tolower($2) } /^  name:/ { gsub("\"", ""); print kind "/" $2 }' \
+        "$C/created.yaml" >>"$C/objects"
+    [ ! -e "$C/slow-create" ] || { sleep 3; echo 3 >"$C/seconds"; }
     [ ! -e "$C/refuse" ] || { echo "admission webhook denied it" >&2; exit 1; }
+    [ ! -e "$C/refuse-golden" ] || [ ! -e "$C/with-golden" ] || { echo "exceeded quota" >&2; exit 1; }
     touch "$C/vm" "$C/disk" ;;
 "get volumesnapshot")
+    if [ "$3 $4" = "-l app.kubernetes.io/name=k4all-lab-golden" ]; then
+        [ ! -e "$C/no-list" ] || { echo "Forbidden" >&2; exit 1; }
+        cat "$C/golden" 2>/dev/null; exit 0
+    fi
+    if [[ "$3" = k4all-lab-golden-* ]]; then
+        [ "$3" != "$(cat "$C/vanished" 2>/dev/null)" ] || { echo "not found" >&2; exit 1; }
+        [ "$3" != "$(cat "$C/deleting" 2>/dev/null)" ] || echo 2026-12-24T01:00:00Z
+        exit 0
+    fi
     [ -e "$C/template" ] || { echo "not found" >&2; exit 1; }
     cat "$C/template" ;;
 "get vm")
+    [ ! -e "$C/golden-phase" ] || [ ! -e "$C/with-golden" ] || { echo Once; exit 0; }
     case "$(head -1 "$C/phases")" in
         down) sed -i 1d "$C/phases"; echo "etcdserver: request timed out" >&2; exit 1 ;;
         vm-gone) ;;
@@ -45,6 +65,17 @@ case "$1 $2" in
         *) echo Once ;;
     esac ;;
 "get vmi")
+    if [[ "$*" = *"-o name" ]]; then
+        [ ! -e "$C/vmi-stays" ] || echo "virtualmachineinstance.kubevirt.io/$3"
+        exit 0
+    fi
+    if [ -e "$C/golden-phase" ] && [ -e "$C/with-golden" ]; then
+        PHASE=$(head -1 "$C/golden-phase")
+        [ "$(wc -l <"$C/golden-phase")" = 1 ] || sed -i 1d "$C/golden-phase"
+        [ "$PHASE" != down ] || { echo "etcdserver: request timed out" >&2; exit 1; }
+        [ -z "$PHASE" ] || echo "uid-0/$PHASE"
+        exit 0
+    fi
     PHASE=$(head -1 "$C/phases")
     [ "$(wc -l <"$C/phases")" = 1 ] || sed -i 1d "$C/phases"
     case "$PHASE" in
@@ -54,9 +85,37 @@ case "$1 $2" in
         *) echo "uid-1/$PHASE" ;;
     esac ;;
 "delete vm,pvc")
-    [ "$3" = "$(cat "$C/name")" ] && rm -f "$C/vm" "$C/disk" ;;
+    [ ! -e "$C/no-delete" ] || { echo "etcdserver: request timed out" >&2; exit 1; }
+    ANSWER=$(head -1 "$C/delete-answers" 2>/dev/null); sed -i 1d "$C/delete-answers" 2>/dev/null
+    [ "$ANSWER" != down ] || { echo "etcdserver: request timed out" >&2; exit 1; }
+    ROUNDS=$(cat "$C/rounds" 2>/dev/null)
+    [ ! -e "$C/rounds" ] || echo $((ROUNDS - 1)) >"$C/rounds"
+    [ "${ROUNDS:-0}" -gt 0 ] && STAYS=$(cat "$C/stays") || STAYS='^$'
+    for name in "${@:3}"; do
+        case "$name" in -*) continue ;; esac
+        grep "/$name\$" "$C/objects"
+        { grep -v "/$name\$" "$C/objects"; grep "/$name\$" "$C/objects" | grep -E "$STAYS"; } >"$C/objects.new"
+        mv "$C/objects.new" "$C/objects"
+    done
+    [ "$3" = "$(cat "$C/name")" ] && rm -f "$C/vm" "$C/disk"
+    echo "$4" >"$C/deleted" ;;
 *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
+"""
+
+# The launcher's limits are in seconds of $SECONDS. Here each of its waits is one
+# second, however slow the machine is. It sleeps in the background, so the time
+# goes through a file.
+CLOCK = r"""
+[ "${0##*/}" = launcher.sh ] || return 0
+unset SECONDS; echo 0 >"$C/seconds"
+set -o functrace        # its functions read the time too
+trap 'read -r SECONDS <"$C/seconds"' DEBUG
+sleep() {
+    [ "$BASHPID" != $$ ] || { command sleep "$@"; return; }
+    echo $((SECONDS + 1)) >"$C/seconds"
+    exec sleep "$@"
+}
 """
 
 
@@ -66,6 +125,7 @@ def cluster(tmp_path):
     (tmp_path / "bin" / "kubectl").write_text(KUBECTL)
     (tmp_path / "bin" / "kubectl").chmod(0o755)
     (tmp_path / "name").write_text(VM)
+    (tmp_path / "clock").write_text(CLOCK)
     (tmp_path / "template").write_text(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     return tmp_path
 
@@ -75,8 +135,10 @@ def launch(cluster, *phases, **env):
     return subprocess.Popen(
         [os.path.join(KUBEVIRT, "launcher.sh")], text=True,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
-        env=dict(os.environ, C=str(cluster), PATH="%s:%s" % (cluster / "bin", os.environ["PATH"]),
+        env=dict(os.environ, C=str(cluster), BASH_ENV=str(cluster / "clock"),
+                 PATH="%s:%s" % (cluster / "bin", os.environ["PATH"]),
                  POD_NAME=POD, POD_UID=UID, VM_YAML=os.path.join(KUBEVIRT, "vm.yaml"),
+                 GOLDEN_YAML=os.path.join(KUBEVIRT, "golden-disk.yaml"),
                  ACTIONS_RUNNER_INPUT_JITCONFIG="SjFU", **dict({"POLL": "0.05"}, **env)))
 
 
@@ -91,7 +153,7 @@ def created(cluster):
 
 def test_a_job_gets_a_vm_with_a_new_disk_and_nothing_of_it_stays(cluster):
     proc = launch(cluster, "gone", "", "Pending", "Scheduled", "Running", "Running", "Succeeded")
-    out, _ = proc.communicate(timeout=20)
+    out, _ = proc.communicate(timeout=HANG)
     assert proc.returncode == 0, out
     assert left(cluster) == []
     assert "SjFU" not in out + (cluster / "created.yaml").read_text()
@@ -107,9 +169,294 @@ def test_a_job_gets_a_vm_with_a_new_disk_and_nothing_of_it_stays(cluster):
     assert volumes["jit"]["secret"]["secretName"] == POD
 
 
+def test_a_job_gets_its_own_copy_of_the_golden_disks(cluster):
+    # not ready: the VM would wait for it for ever. No answer: the rights of an
+    # older `kubectl apply -k`
+    old, new, half = ("k4all-lab-golden-2026122%d000000" % day for day in (1, 2, 3))
+    for golden, disks in (("", 1), (half + " false\n", 1), (half + " \n", 1), (None, 1),
+                          ("%s true\n%s true\n%s false\n" % (old, new, half), 2)):
+        (cluster / "golden").write_text(old + " true\n" if golden is None else golden)
+        (cluster / "no-list").unlink(missing_ok=True)
+        if golden is None:
+            (cluster / "no-list").touch()
+        proc = launch(cluster, "Running", "Succeeded")
+        out, _ = proc.communicate(timeout=20)
+        assert proc.returncode == 0, out
+        docs = list(yaml.safe_load_all((cluster / "created.yaml").read_text()))
+        claims = [doc for doc in docs if doc["kind"] == "PersistentVolumeClaim"]
+        [vm] = [doc for doc in docs if doc["kind"] == "VirtualMachine"]
+        assert len(claims) == disks
+        used = {volume["persistentVolumeClaim"]["claimName"]
+                for volume in vm["spec"]["template"]["spec"]["volumes"] if "persistentVolumeClaim" in volume}
+        assert used == {claim["metadata"]["name"] for claim in claims}
+        assert "@" not in json.dumps(docs)
+        assert {disk["name"] for disk in vm["spec"]["template"]["spec"]["domain"]["devices"]["disks"]} \
+            == {volume["name"] for volume in vm["spec"]["template"]["spec"]["volumes"]}
+    copy = claims[1]
+    assert copy["metadata"]["ownerReferences"][0]["uid"] == UID
+    assert copy["spec"]["dataSource"]["name"] == new
+    assert (cluster / "deleted").read_text() == VM + "-golden\n"
+
+
+OLD, NEW = "k4all-lab-golden-20261221000000", "k4all-lab-golden-20261222000000"
+GET_VM = ["get vm %s --ignore-not-found -o jsonpath={.spec.runStrategy}" % VM,
+          "get vmi %s --ignore-not-found -o jsonpath={.metadata.uid}/{.status.phase}" % VM]
+
+
+def note(vm):
+    """What the launcher tells the job: the serial of the disk with its config."""
+    [jit] = [disk for disk in vm["spec"]["template"]["spec"]["domain"]["devices"]["disks"]
+             if disk["name"] == "jit"]
+    return jit.get("serial")
+
+
+def vms(cluster):
+    """Each VM that was created, in order."""
+    text = (cluster / "all-created.yaml").read_text().replace("# The VM of one job", "---\n# The VM of one job")
+    return [doc for doc in yaml.safe_load_all(text) if doc and doc["kind"] == "VirtualMachine"]
+
+
+def test_a_lab_without_golden_disks_sees_nothing_of_them(cluster):
+    # to the byte: the releases are tested on this path
+    out, _ = (proc := launch(cluster, "Running", "Succeeded")).communicate(timeout=HANG)
+    assert proc.returncode == 0, out
+    with open(os.path.join(KUBEVIRT, "vm.yaml"), encoding="utf-8") as fh:
+        want = "".join(line for line in fh if not line.endswith(("# golden\n", "# golden-note\n")))
+    for name, value in (("VM", VM), ("POD_NAME", POD), ("POD_UID", UID), ("TEMPLATE", "k4all-lab-template")):
+        want = want.replace("@%s@" % name, value)
+    assert (cluster / "created.yaml").read_text() == want
+    assert note(created(cluster)["VirtualMachine"]) is None
+    assert (cluster / "calls").read_text().replace('{"\\n"}', "{NL}").splitlines() == [
+        "get volumesnapshot k4all-lab-template -o jsonpath={.metadata.creationTimestamp}",
+        "get volumesnapshot -l app.kubernetes.io/name=k4all-lab-golden -o jsonpath="
+        "{range .items[*]}{.metadata.name} {.status.readyToUse}{NL}{end}",
+        "create -f -", *GET_VM, *GET_VM,
+        "delete vm,pvc %s --ignore-not-found --wait=false" % VM]
+
+
+@pytest.mark.parametrize("golden", ["", NEW + " true\n"])
+def test_the_time_to_start_begins_when_the_vm_is_there(cluster, golden):
+    # an API that is slow to create it takes nothing from the VM's time
+    (cluster / "golden").write_text(golden)
+    (cluster / "slow-create").touch()
+    out, _ = (proc := launch(cluster, "Running", "Succeeded")).communicate(timeout=HANG)
+    assert proc.returncode == 0, out
+    assert int(re.search(r"VM: Running, after (\d+) s", out).group(1)) < 3, out
+
+
+@pytest.mark.parametrize("snapshots,gone,want", [
+    ([NEW + " false"], {}, None), ([NEW + " "], {}, None),
+    ([NEW + " true"], {"deleting": NEW}, None), ([NEW + " true"], {"vanished": NEW}, None),
+    ([OLD + " true", NEW + " true"], {"deleting": NEW}, OLD),
+    ([NEW + " true", OLD + " true"], {}, NEW), ([OLD + " true", NEW + " false"], {}, OLD)])
+def test_a_golden_snapshot_that_gives_no_disk_is_not_waited_for(cluster, snapshots, gone, want):
+    (cluster / "golden").write_text("\n".join(snapshots) + "\n")
+    for name, snapshot in gone.items():
+        (cluster / name).write_text(snapshot)
+    out, _ = (proc := launch(cluster, "Running", "Succeeded")).communicate(timeout=HANG)
+    assert proc.returncode == 0, out
+    [vm] = vms(cluster)
+    sources = re.findall("name: \"?(k4all-lab-golden-[0-9]+)", (cluster / "created.yaml").read_text())
+    assert sources == ([want] if want else [])
+    assert note(vm) == (None if want else "golden-not-ready")
+    assert "golden disks: %s\n" % (want or "none") in out
+
+
+# Pending: no room in the pool, so no node for the pod. Scheduling: the copy
+# never comes. "": not even a machine. Failed: the disk is there and broken.
+@pytest.mark.parametrize("phase", ["Pending", "Scheduling", "", "Failed", "refused"])
+def test_a_job_runs_without_golden_disks_when_their_copy_does_not_come(cluster, phase):
+    (cluster / "golden").write_text(NEW + " true\n")
+    if phase == "refused":
+        (cluster / "refuse-golden").touch()
+    else:
+        (cluster / "golden-phase").write_text(phase + "\n")
+    proc = launch(cluster, "gone", "Scheduling", "Running", "Succeeded", GOLDEN_TIMEOUT="3")
+    out, _ = proc.communicate(timeout=HANG)
+    assert proc.returncode == 0, out
+    assert "WARNING" in out and NEW in out
+    first, second = vms(cluster)
+    # another name: the first may take a while to go
+    names = [vm["metadata"]["name"] for vm in (first, second)]
+    assert names == [VM, VM + "-b"]
+    assert (note(first), note(second)) == (None, "golden-no-copy")
+    assert set(created(cluster)) == {"PersistentVolumeClaim", "VirtualMachine"}
+    assert {volume["name"] for volume in second["spec"]["template"]["spec"]["volumes"]} == {"root", "jit"}
+    # both disks of the first go, and before the second comes
+    calls = (cluster / "calls").read_text().splitlines()
+    acts = [call.split(" --")[0] for call in calls if call.startswith(("create", "delete"))]
+    # the second delete asks whether the first is done
+    assert acts.pop(2) == acts[1]
+    assert acts == ["create -f -", "delete vm,pvc %s %s-golden" % (VM, VM), "create -f -",
+                    "delete vm,pvc %s-b" % VM]
+    assert (cluster / "objects").read_text() == ""
+
+
+@pytest.mark.parametrize("stays", ["virtualmachine/", "claim/.*-golden$", "."])
+def test_the_second_vm_waits_until_the_first_and_its_disks_are_gone(cluster, stays):
+    (cluster / "golden").write_text(NEW + " true\n")
+    (cluster / "refuse-golden").touch()
+    (cluster / "stays").write_text(stays)
+    (cluster / "rounds").write_text("3")
+    out, _ = (proc := launch(cluster, "Running", "Succeeded")).communicate(timeout=HANG)
+    assert proc.returncode == 0, out
+    assert len(vms(cluster)) == 2 and (cluster / "objects").read_text() == ""
+    acts = [call.split()[0] for call in (cluster / "calls").read_text().splitlines()
+            if call.startswith(("create", "delete"))]
+    assert acts == ["create", *5 * ["delete"], "create", "delete"]
+    assert "FAIL" not in out and note(vms(cluster)[1]) == "golden-no-copy"
+
+
+def test_an_api_that_does_not_answer_does_not_show_that_the_first_vm_is_gone(cluster):
+    (cluster / "golden").write_text(NEW + " true\n")
+    (cluster / "refuse-golden").touch()
+    (cluster / "delete-answers").write_text("ok\ndown\ndown\nok\n")
+    out, _ = (proc := launch(cluster, "Running", "Succeeded")).communicate(timeout=HANG)
+    assert proc.returncode == 0, out
+    acts = [call.split()[0] for call in (cluster / "calls").read_text().splitlines()
+            if call.startswith(("create", "delete"))]
+    assert acts == ["create", *4 * ["delete"], "create", "delete"]
+
+
+def test_the_job_goes_on_when_the_first_vm_is_gone_late(cluster):
+    # the launcher stays: it holds the lab's only place, so nothing piles up
+    (cluster / "golden").write_text(NEW + " true\n")
+    (cluster / "refuse-golden").touch()
+    (cluster / "stays").write_text("claim/.*-golden$")
+    (cluster / "rounds").write_text("60")
+    proc = launch(cluster, "Running", "Succeeded", GONE_TIMEOUT="1")
+    out, _ = proc.communicate(timeout=HANG)
+    assert proc.returncode == 0 and (cluster / "objects").read_text() == "", out
+    [fail] = [line for line in out.splitlines() if "FAIL" in line]
+    assert "persistentvolumeclaim/%s-golden" % VM in fail
+    # and the job can tell
+    assert [note(vm) for vm in vms(cluster)] == [None, "golden-stuck"]
+
+
+@pytest.mark.parametrize("stays,names", [
+    ("virtualmachine/", ["virtualmachine/" + VM]), ("claim/.*-golden$", ["persistentvolumeclaim/%s-golden" % VM]),
+    (".", ["virtualmachine/" + VM, "persistentvolumeclaim/" + VM, "persistentvolumeclaim/%s-golden" % VM]),
+    ("vmi", ["virtualmachineinstance.kubevirt.io/" + VM])])
+def test_no_second_vm_next_to_what_stays_of_the_first(cluster, stays, names):
+    # two do not fit in the memory of a lab, and each job would leave volumes
+    (cluster / "golden").write_text(NEW + " true\n")
+    (cluster / "golden-phase").write_text("Scheduling\n")
+    if stays == "vmi":
+        (cluster / "vmi-stays").touch()
+    else:
+        (cluster / "stays").write_text(stays)
+        (cluster / "rounds").write_text("1000000")
+    proc = launch(cluster, "Running", "Succeeded", GOLDEN_TIMEOUT="1", GONE_TIMEOUT="2", RUN_TIMEOUT="6")
+    out, _ = proc.communicate(timeout=HANG)
+    assert proc.returncode == 1 and len(vms(cluster)) == 1, out
+    [fail] = [line for line in out.splitlines() if "FAIL" in line]
+    [last] = [line for line in out.splitlines() if "giving up" in line]
+    assert "after 2 s" in fail and "after 6 s" in last
+    for line in (fail, last):
+        assert set(re.findall(r"[a-z.]+/[^ ,]+", line)) == set(names)
+
+
+@pytest.mark.parametrize("limit", ["120", "0"])
+def test_a_cancelled_job_does_not_wait_for_the_first_vm_to_go(cluster, limit):
+    (cluster / "golden").write_text(NEW + " true\n")
+    (cluster / "refuse-golden").touch()
+    (cluster / "vmi-stays").touch()
+    proc = launch(cluster, "Running", GONE_TIMEOUT=limit, POLL="%d" % (2 * HANG))
+    wait_until(lambda: waits(proc.pid))
+    proc.send_signal(signal.SIGTERM)
+    out, _ = proc.communicate(timeout=HANG)
+    assert proc.returncode == 143 and len(vms(cluster)) == 1, out
+    assert ("FAIL" in out) is (limit == "0")
+
+
+def test_the_limits_of_golden_disks_are_on_purpose():
+    # Too short, and a good copy on a busy node is thrown away; too long, and a
+    # bad snapshot holds every job. The reasons are beside them.
+    with open(os.path.join(KUBEVIRT, "launcher.sh"), encoding="utf-8") as fh:
+        limits = dict(re.findall(r'^(\w+)="\$\{\w+:-(\d+)\}"', fh.read(), re.M))
+    assert [limits[name + "_TIMEOUT"] for name in ("GOLDEN", "GONE", "START", "RUN")] == [
+        "180", "120", "1200", "36000"]
+
+
+def test_a_slow_copy_of_the_golden_disks_is_used(cluster):
+    (cluster / "golden").write_text(NEW + " true\n")
+    out, _ = (proc := launch(cluster, "Scheduling", "Scheduling", "Running", "Running", "Running",
+                             "Running", "Succeeded", GOLDEN_TIMEOUT="4")).communicate(timeout=HANG)
+    assert proc.returncode == 0 and len(vms(cluster)) == 1, out
+
+
+@pytest.mark.parametrize("phases", [
+    # it ran, or may have: a job can have started, and a second VM would lose it
+    ["Running", "Failed"], ["Scheduling", "down", "Failed"], ["Scheduling"] + ["down"] * 100])
+def test_a_vm_with_golden_disks_that_may_have_run_gets_no_successor(cluster, phases):
+    (cluster / "golden").write_text(NEW + " true\n")
+    proc = launch(cluster, *phases, GOLDEN_TIMEOUT="2", START_TIMEOUT="4")
+    out, _ = proc.communicate(timeout=HANG)
+    assert proc.returncode == 0 and len(vms(cluster)) == 1, out
+
+
+def test_a_vm_whose_state_is_unknown_may_hold_a_job(cluster):
+    # its node does not report. Long after both limits it is still there
+    (cluster / "golden").write_text(NEW + " true\n")
+    proc = launch(cluster, "Scheduling", *["Unknown"] * 150, "Failed", GOLDEN_TIMEOUT="2", START_TIMEOUT="4")
+    out, _ = proc.communicate(timeout=HANG)
+    assert proc.returncode == 0 and len(vms(cluster)) == 1, out
+    assert (cluster / "phases").read_text().strip() == "Failed"
+    assert (cluster / "calls").read_text().count("delete ") == 1
+
+
+def test_an_api_that_answers_again_shows_that_the_copy_never_came(cluster):
+    (cluster / "golden").write_text(NEW + " true\n")
+    (cluster / "golden-phase").write_text("Scheduling\n" + "down\n" * 5 + "Scheduling\n")
+    proc = launch(cluster, "Running", "Succeeded", GOLDEN_TIMEOUT="3")
+    out, _ = proc.communicate(timeout=HANG)
+    assert proc.returncode == 0 and len(vms(cluster)) == 2, out
+
+
+def test_there_are_never_two_vms_for_one_job(cluster):
+    # the first cannot be deleted: it may still run, with the same config
+    (cluster / "golden").write_text(NEW + " true\n")
+    (cluster / "golden-phase").write_text("Scheduling\n")
+    (cluster / "no-delete").touch()
+    proc = launch(cluster, "Running", GOLDEN_TIMEOUT="2")
+    out, _ = proc.communicate(timeout=HANG)
+    assert proc.returncode == 1 and "FAIL" in out and len(vms(cluster)) == 1, out
+
+
+def test_the_vm_without_golden_disks_has_the_whole_time_to_start_and_no_third_try(cluster):
+    (cluster / "golden").write_text(NEW + " true\n")
+    (cluster / "golden-phase").write_text("Scheduling\n")
+    proc = launch(cluster, "Scheduling", GOLDEN_TIMEOUT="3", START_TIMEOUT="5")
+    out, _ = proc.communicate(timeout=HANG)
+    assert proc.returncode == 1 and "does not run after 5 s" in out, out
+    assert len(vms(cluster)) == 2 and (cluster / "objects").read_text() == ""
+    # each VM's time starts with it
+    assert [int(n) < 3 for n in re.findall(r"VM: Scheduling, after (\d+) s", out)] == [True, True], out
+
+
+def test_a_job_cancelled_after_the_fall_back_leaves_nothing(cluster):
+    (cluster / "golden").write_text(NEW + " true\n")
+    (cluster / "refuse-golden").touch()
+    proc = launch(cluster, "Running", POLL="%d" % (2 * HANG))
+    wait_until(lambda: waits(proc.pid))
+    proc.send_signal(signal.SIGTERM)
+    out, _ = proc.communicate(timeout=HANG)
+    assert proc.returncode != 0 and (cluster / "objects").read_text() == "", out
+
+
+def test_the_job_knows_every_word_of_the_launcher():
+    with open(os.path.join(KUBEVIRT, "launcher.sh"), encoding="utf-8") as fh:
+        words = set(re.findall(r"(?:NOTE|note)=golden-(\S+)", fh.read()))
+    with open(os.path.join(RECIPE, "..", "lab-golden.sh"), encoding="utf-8") as fh:
+        read = set(re.findall(r'"\$NOTES"([a-z-]+)', fh.read()))
+    assert words == read == {"not-ready", "no-copy", "stuck"}
+    # what a virtio disk can hold
+    assert all(len("golden-" + word) <= 20 for word in words)
+
+
 def test_the_cluster_removes_the_vm_and_the_disk_of_a_launcher_that_was_killed(cluster):
     proc = launch(cluster, "Running")
-    wait_for(cluster / "vm")
+    wait_until((cluster / "vm").exists)
     os.killpg(proc.pid, signal.SIGKILL)
     proc.wait()
     assert left(cluster) == ["disk", "vm"]      # it could do nothing itself
@@ -118,20 +465,21 @@ def test_the_cluster_removes_the_vm_and_the_disk_of_a_launcher_that_was_killed(c
             {"apiVersion": "v1", "kind": "Pod", "name": POD, "uid": UID}]
 
 
-def wait_for(path):
-    end = time.time() + 10
-    while not path.exists():
-        assert time.time() < end, "no %s" % path.name
-        time.sleep(0.02)
+def waits(pid):
+    """Whether the launcher waits for its sleep. bash runs a trap that comes
+    just before `wait` only after it."""
+    children = subprocess.run(["ps", "-o", "comm=", "--ppid", str(pid)], capture_output=True,
+                              text=True, check=False).stdout.split()
+    with open("/proc/%d/stat" % pid, encoding="utf-8") as fh:
+        return children == ["sleep"] and fh.read().rsplit(")", 1)[1].split()[0] == "S"
 
 
 @pytest.mark.parametrize("phase", ["Scheduling", "Running", "down"])
 def test_a_cancelled_job_ends_the_vm_at_once(cluster, phase):
-    proc = launch(cluster, phase, phase, POLL="60")
-    wait_for(cluster / "vm")
-    time.sleep(0.3)
+    proc = launch(cluster, phase, phase, POLL="%d" % (2 * HANG))
+    wait_until(lambda: waits(proc.pid))
     proc.send_signal(signal.SIGTERM)            # ARC deletes the pod
-    out, _ = proc.communicate(timeout=10)
+    out, _ = proc.communicate(timeout=HANG)       # at once: long before the next look
     assert proc.returncode != 0
     assert left(cluster) == [], out
 
@@ -140,8 +488,8 @@ def test_a_cancelled_job_ends_the_vm_at_once(cluster, phase):
                                     ["Scheduling"], ["gone"], ["Pending", "vm-gone"]])
 def test_a_vm_that_never_ran_is_a_failure(cluster, phases):
     # ARC may try again: no job can have reached it
-    proc = launch(cluster, *phases, START_TIMEOUT="1")
-    out, _ = proc.communicate(timeout=20)
+    proc = launch(cluster, *phases, START_TIMEOUT="5")
+    out, _ = proc.communicate(timeout=HANG)
     assert proc.returncode != 0
     assert "FAIL" in out and left(cluster) == []
 
@@ -152,7 +500,7 @@ def test_a_vm_that_ran_is_never_started_again(cluster, end):
     # job. Any other exit code makes ARC start this launcher again. And a
     # person can stop the VM, or start it once more, in Hangar.
     proc = launch(cluster, "Scheduled", "Running", end)
-    out, _ = proc.communicate(timeout=20)
+    out, _ = proc.communicate(timeout=HANG)
     assert proc.returncode == 0, out
     assert left(cluster) == []
     assert (cluster / "calls").read_text().count("create -f") == 1
@@ -160,35 +508,37 @@ def test_a_vm_that_ran_is_never_started_again(cluster, end):
 
 def test_a_vm_that_never_ends_is_ended(cluster):
     proc = launch(cluster, "Running", RUN_TIMEOUT="1")
-    out, _ = proc.communicate(timeout=20)
+    out, _ = proc.communicate(timeout=HANG)
     assert proc.returncode == 0
     assert "FAIL" in out and left(cluster) == []
 
 
 def test_an_api_that_does_not_answer_ends_no_job(cluster):
     proc = launch(cluster, "Running", "down", "down", "Running", "Succeeded")
-    out, _ = proc.communicate(timeout=20)
+    out, _ = proc.communicate(timeout=HANG)
     assert proc.returncode == 0, out
     assert (cluster / "phases").read_text().strip() == "Succeeded"
 
 
-@pytest.mark.parametrize("phases", [["Scheduling", "down", "Failed"], ["Scheduling", "down", "gone"],
-                                    ["Scheduling"] + ["down"] * 100])
-def test_a_vm_that_may_have_run_unseen_is_never_started_again(cluster, phases):
-    proc = launch(cluster, *phases, START_TIMEOUT="1")
-    out, _ = proc.communicate(timeout=20)
+@pytest.mark.parametrize("phases,why", [
+    (["Scheduling", "down", "Failed"], "ended before it ran"),
+    (["Scheduling", "down", "gone"], "ended before it ran"),
+    (["Scheduling"] + ["down"] * 100, "does not run after 5 s")])
+def test_a_vm_that_may_have_run_unseen_is_never_started_again(cluster, phases, why):
+    proc = launch(cluster, *phases, START_TIMEOUT="5")
+    out, _ = proc.communicate(timeout=HANG)
     assert proc.returncode == 0, out
-    assert "FAIL" in out and left(cluster) == []
+    assert "FAIL: the VM " + why in out and left(cluster) == []
 
 
 def test_no_vm_without_a_template_and_half_a_vm_is_removed(cluster):
     (cluster / "refuse").touch()
     (cluster / "disk").touch()                  # the first of the two objects was made
-    out, _ = (proc := launch(cluster, "Running")).communicate(timeout=20)
+    out, _ = (proc := launch(cluster, "Running")).communicate(timeout=HANG)
     assert proc.returncode != 0 and "admission webhook" in out and left(cluster) == []
     (cluster / "template").unlink()
     (cluster / "created.yaml").unlink()
-    out, _ = (proc := launch(cluster, "Running")).communicate(timeout=20)
+    out, _ = (proc := launch(cluster, "Running")).communicate(timeout=HANG)
     assert proc.returncode != 0 and "k4all-lab-template" in out
     assert not (cluster / "created.yaml").exists()
 
@@ -197,7 +547,7 @@ def test_no_vm_without_a_template_and_half_a_vm_is_removed(cluster):
 def test_the_launcher_says_when_the_template_gets_too_old(cluster, days, old):
     (cluster / "template").write_text(
         time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400 - 60)))
-    out, _ = (proc := launch(cluster, "Running", "Succeeded")).communicate(timeout=20)
+    out, _ = (proc := launch(cluster, "Running", "Succeeded")).communicate(timeout=HANG)
     assert proc.returncode == 0
     assert ("build it again" in out) is old
 
@@ -244,7 +594,7 @@ def test_arc_starts_the_launcher_of_this_folder():
     [volume] = spec["volumes"]
     [generated] = manifests("kustomization.yaml")[0]["configMapGenerator"]
     assert volume["configMap"]["name"] == generated["name"]
-    assert generated["files"] == ["launcher.sh", "vm.yaml"]
+    assert generated["files"] == ["launcher.sh", "vm.yaml", "golden-disk.yaml"]
     [mount] = runner["volumeMounts"]
     assert runner["command"] == [mount["mountPath"] + "/launcher.sh"]
     assert spec["serviceAccountName"] == only("rbac.yaml", "ServiceAccount")["metadata"]["name"]
@@ -256,7 +606,7 @@ def test_the_launcher_may_read_no_secret():
     assert granted == {"virtualmachines": {"create", "get", "delete"},
                        "virtualmachineinstances": {"get"},
                        "persistentvolumeclaims": {"create", "delete"},
-                       "volumesnapshots": {"get"}}
+                       "volumesnapshots": {"get", "list"}}
 
 
 @pytest.mark.parametrize("name", VMS)
@@ -326,19 +676,21 @@ BUILD_KUBECTL = r"""#!/bin/bash
 shift 2
 case "$1 $2" in
 "create secret") cp "${5#--from-file=userdata=}" "$C/userdata"; echo "secret" >>"$C/log" ;;
-"create -f") cat >"$C/doc"; grep -E '^(kind|  name):' "$C/doc" | paste - - | awk '{ print "create", $2, $4 }' >>"$C/log" ;;
+"create -f") cat >"$C/doc"; cat "$C/doc" >>"$C/docs"; grep -E '^(kind|  name):' "$C/doc" | paste - - | awk '{ print "create", $2, $4 }' >>"$C/log" ;;
 "get vmi") echo "$PHASE" ;;
+"get volumesnapshot") [ ! -e "$C/golden" ] || cat "$C/golden" ;;
 "logs -l") cat "$C/console" ;;
 "wait "*)
     echo "$1 $2" >>"$C/log"
+    [ ! -e "$C/interrupt" ] || { kill -s "$(cat "$C/interrupt")" $PPID; sleep 1; }
     [ ! -e "$C/no-snapshot" ] || { echo "timed out waiting" >&2; exit 1; } ;;
-"delete "*) echo "$1 $2 $3" >>"$C/log" ;;
+"delete "*) echo "$*" >>"$C/all"; echo "$1 $2 $3" >>"$C/log" ;;
 *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 """
 
 
-def build(tmp_path, console="", phase="Succeeded", mode="jit", **env):
+def build(tmp_path, console="", phase="Succeeded", mode="jit", command=(), **env):
     (tmp_path / "bin").mkdir()
     for name, text in (("kubectl", BUILD_KUBECTL), ("curl", "#!/bin/bash\necho '%s "
                        "*ubuntu-24.04-server-cloudimg-amd64.img'\n" % ("a" * 64))):
@@ -349,8 +701,8 @@ def build(tmp_path, console="", phase="Succeeded", mode="jit", **env):
     (tmp_path / "settings.env").write_text(
         "LAB_SIZE=lab-3node\nLAB_REGISTRATION=%s\nLAB_WORDS=hypervisor7\n" % mode)
     proc = subprocess.run(
-        [os.path.join(KUBEVIRT, "build-template.sh"), tmp_path / "settings.env"],
-        capture_output=True, text=True, timeout=30, check=False,
+        command or [os.path.join(KUBEVIRT, "build-template.sh"), tmp_path / "settings.env"],
+        capture_output=True, text=True, timeout=HANG, check=False,
         env=dict(os.environ, C=str(tmp_path), PHASE=phase, POLL="0.05",
                  PATH="%s:%s" % (tmp_path / "bin", os.environ["PATH"]), **env))
     return proc, (tmp_path / "log").read_text().splitlines()
@@ -401,6 +753,89 @@ def test_a_cluster_that_makes_no_snapshot_keeps_the_template_it_has(tmp_path):
 def test_a_template_of_another_registration_mode_is_refused(tmp_path):
     proc, log = build(tmp_path, mode="persistent")
     assert proc.returncode != 0 and "LAB_REGISTRATION=jit" in proc.stderr and log == []
+
+
+def golden_steps(log):
+    return [re.sub(r"k4all-lab-golden-2026(?!122[012]0)\d{10}|k4all-lab-golden-20(?!26)\d{12}", "BUILD", line)
+            .replace('"', "") for line in log]
+
+
+GOLDEN = [os.path.join(KUBEVIRT, "build-golden.sh"), "v2.7.7/lab-3node/ceph-vm", "v2.7.2/lab-3node/ceph-vm"]
+
+
+@pytest.mark.parametrize("before", [False, True])
+def test_golden_disks_replace_the_ones_before_when_all_are_there(tmp_path, before):
+    if before:
+        # an older one and one that never got ready stay from builds that were killed
+        (tmp_path / "golden").write_text("".join("k4all-lab-golden-%s\n" % text for text in (
+            "20261220000000 true", "20261221000000 true", "20261222000000 ")))
+    proc, log = build(tmp_path, "k4all-lab-golden: exit 0\n", command=GOLDEN, LAB_REF="v2.8.0")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    if before:
+        assert "name: k4all-lab-golden-20261221000000" in (tmp_path / "docs").read_text()
+    old = "k4all-lab-golden-20261220000000"
+    assert golden_steps(log) == [
+        "secret", "create DataVolume BUILD", "create VirtualMachine BUILD",
+        "create PersistentVolumeClaim BUILD-golden"] + before * ["create PersistentVolumeClaim BUILD-old"] + [
+        "delete vm BUILD", "create VolumeSnapshot BUILD", "wait volumesnapshot/BUILD",
+        ] + before * ["delete volumesnapshot " + old] + ["delete vm,datavolume,pvc,secret BUILD"]
+    # all of them, and the new one is not among them
+    deleted = [line for line in (tmp_path / "all").read_text().splitlines()
+               if line.startswith("delete volumesnapshot")]
+    assert [re.findall(r"golden-(\d+)", line) for line in deleted] == before * [
+        ["20261220000000", "20261221000000", "20261222000000"]]
+    userdata = (tmp_path / "userdata").read_text()
+    subprocess.run(["bash", "-n", tmp_path / "userdata"], check=True)
+    assert "lab-golden.sh make %s %s\n" % tuple(GOLDEN[1:]) in userdata and "'v2.8.0'" in userdata
+
+
+def test_golden_disks_stay_when_one_set_could_not_be_made(tmp_path):
+    proc, log = build(tmp_path, "k4all-lab-golden: exit 1\n", command=GOLDEN)
+    assert proc.returncode != 0 and "FAIL" in proc.stdout
+    assert not [line for line in log if "volumesnapshot" in line.lower()]
+
+
+@pytest.mark.parametrize("how", ["no-snapshot", "INT", "TERM", "KILL"])
+def test_an_interrupted_build_leaves_golden_disks_that_jobs_can_use(tmp_path, how):
+    # stopped while the new snapshot is not ready yet: nothing deletes the one
+    # before, nor the new one, which may still get ready
+    (tmp_path / "golden").write_text("k4all-lab-golden-20261221000000 true\n")
+    if how == "no-snapshot":
+        (tmp_path / how).touch()
+    else:
+        (tmp_path / "interrupt").write_text(how)
+    proc, log = build(tmp_path, "k4all-lab-golden: exit 0\n", command=GOLDEN)
+    assert proc.returncode != 0
+    assert "create VolumeSnapshot BUILD" in golden_steps(log)
+    assert not [line for line in log if line.startswith("delete") and "volumesnapshot" in line]
+    # what a kill -9 leaves is in docs/lab-runner.md
+    assert (golden_steps(log)[-1] == "delete vm,datavolume,pvc,secret BUILD") is (how != "KILL")
+
+
+def test_golden_disks_that_are_not_ready_do_not_hold_the_lab(tmp_path):
+    # a disk from such a snapshot never comes, and the VM waits for it for hours
+    (tmp_path / "golden").write_text("k4all-lab-golden-20261221000000 false\n")
+    proc, log = build(tmp_path, "k4all-lab-golden: exit 0\n", command=GOLDEN)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not [line for line in log if line.endswith('-old"') or line.endswith("-old")]
+
+
+def test_nothing_else_uses_apt_while_golden_disks_are_built(tmp_path):
+    build(tmp_path, command=GOLDEN)
+    userdata = (tmp_path / "userdata").read_text()
+    assert userdata.index("systemctl disable --now apt-daily.timer") < userdata.index("apt-get update")
+
+
+def test_a_golden_set_is_named_in_full(tmp_path):
+    proc, log = build(tmp_path, command=[GOLDEN[0], "v2.7.7; reboot"])
+    assert proc.returncode != 0 and log == []
+
+
+def test_the_golden_disks_of_a_job_are_as_large_as_they_were_made():
+    [claim] = manifests("golden-disk.yaml")
+    with open(GOLDEN[0], encoding="utf-8") as fh:
+        [size] = re.findall(r"storage: (\S+)", fh.read())
+    assert claim["spec"]["resources"]["requests"]["storage"] == size
 
 
 # ---------------------------------------------------------------------------

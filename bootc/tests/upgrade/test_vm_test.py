@@ -34,6 +34,16 @@ node_checks = _load("node_checks", "node-checks.py")
 
 
 def releases_yaml():
+    """The real list with nothing blocked. The tests that read it ask for its last
+    release, and for some by name: a release that is withdrawn one day must not
+    turn them red. What a blocked one does is tested with lists made up here."""
+    data = real_releases_yaml()
+    for entry in data["releases"]:
+        entry.pop("blocked", None)
+    return data
+
+
+def real_releases_yaml():
     with open(RELEASES_YAML, encoding="utf-8") as fh:
         return yaml.safe_load(fh)
 
@@ -135,28 +145,173 @@ def next_patch(version):
     return "v%d.%d.%d" % (major, minor, patch + 1)
 
 
-def test_starts_are_the_previous_release_and_min_from():
-    data = releases_yaml()
-    published = published_graph(data, upto="v2.7.2")
-    assert vm_graph.start_releases(ku, published, data, "v2.7.3") == ["v2.7.2"]
-    # a candidate after the last release, whose minFrom is the release
-    # before that one: two start releases
-    last, before = data["releases"][-1]["version"], data["releases"][-2]["version"]
-    candidate = next_patch(last)
-    later = with_candidate(data, candidate, before)
-    published = published_graph(data)
-    assert vm_graph.start_releases(ku, published, later, candidate) == [before, last]
+def release_list(*rows, blocked=()):
+    """A releases.yaml of (version, kind, minFrom) rows. A test of a candidate
+    that depends on its place builds its list: the real one ends with a patch
+    today and with a minor tomorrow."""
+    return {"releases": [{"version": version, "kind": kind, "minFrom": min_from,
+                          "kubernetes": "1.36.8", "crio": "1.36", "fedora": 45,
+                          "syncManifest": True, "notes": version, "blocked": version in blocked}
+                         for version, kind, min_from in rows]}
+
+
+MINOR_27 = ("v2.7.0", "minor", "v2.6.9")
+PATCHES_27 = [("v2.7.1", "patch", "v2.7.0"), ("v2.7.2", "patch", "v2.7.0")]
+MINOR_28 = ("v2.8.0", "minor", "v2.7.2")
+
+# the list, whose last entry is the candidate, the releases it is tried from (the
+# newest one before it that is not blocked, then its minFrom when that is another
+# one), and those that are blocked
+CANDIDATES = {
+    "a patch after a patch": (
+        [MINOR_27, *PATCHES_27, ("v2.7.3", "patch", "v2.7.1")], ["v2.7.2", "v2.7.1"], []),
+    "a patch after a patch, from it alone": (
+        [MINOR_27, *PATCHES_27, ("v2.7.3", "patch", "v2.7.2")], ["v2.7.2"], []),
+    "a patch right after a minor": (
+        [MINOR_27, *PATCHES_27, MINOR_28, ("v2.8.1", "patch", "v2.8.0")], ["v2.8.0"], []),
+    "a patch, with a minor in the middle": (
+        [MINOR_27, *PATCHES_27, MINOR_28, ("v2.8.1", "patch", "v2.8.0"),
+         ("v2.8.2", "patch", "v2.8.0")], ["v2.8.1", "v2.8.0"], []),
+    "a minor from the last patch": ([MINOR_27, *PATCHES_27, MINOR_28], ["v2.7.2"], []),
+    "a minor from an older patch": (
+        [MINOR_27, *PATCHES_27, ("v2.8.0", "minor", "v2.7.1")], ["v2.7.2", "v2.7.1"], []),
+    "a patch after a blocked patch": (
+        [MINOR_27, *PATCHES_27, ("v2.7.3", "patch", "v2.7.0")], ["v2.7.1", "v2.7.0"], ["v2.7.2"]),
+    "a patch after two blocked patches": (
+        [MINOR_27, *PATCHES_27, ("v2.7.3", "patch", "v2.7.0")], ["v2.7.0"], ["v2.7.1", "v2.7.2"]),
+    "a patch, with a blocked one in the middle": (
+        [MINOR_27, *PATCHES_27, ("v2.7.3", "patch", "v2.7.0")], ["v2.7.2", "v2.7.0"], ["v2.7.1"]),
+    "a patch after a minor and a blocked patch": (
+        [MINOR_27, *PATCHES_27, MINOR_28, ("v2.8.1", "patch", "v2.8.0"),
+         ("v2.8.2", "patch", "v2.8.0")], ["v2.8.0"], ["v2.8.1"]),
+    "a minor after a blocked patch": (
+        [MINOR_27, *PATCHES_27, ("v2.8.0", "minor", "v2.7.1")], ["v2.7.1"], ["v2.7.2"]),
+}
+candidates = pytest.mark.parametrize("rows,starts,blocked", list(CANDIDATES.values()),
+                                     ids=list(CANDIDATES))
+
+
+@candidates
+def test_starts_are_the_previous_release_and_min_from(rows, starts, blocked):
+    published, candidate = published_graph(release_list(*rows[:-1], blocked=blocked)), rows[-1][0]
+    data = release_list(*rows, blocked=blocked)
+    assert vm_graph.start_releases(ku, published, data, candidate) == starts[::-1]
+    # and the candidate can be reached from each of them
+    vm_graph.test_graph(ku, published, data, candidate, DIGEST, starts=starts)
+
+
+@candidates
+def test_the_lab_hops_from_the_newest_release_and_from_min_from(rows, starts, blocked, capsys):
+    graph, candidate = published_graph(release_list(*rows, blocked=blocked)), rows[-1][0]
+    hops = vm_graph.lab_hops(ku, graph, candidate, "both")
+    said = capsys.readouterr().err
+    if len(starts) == 2:
+        assert hops == [{"name": "hop-from-" + v, "start": v} for v in starts]
+        assert said == ""
+    else:
+        # one hop, not two equal ones, and the log says why
+        assert hops == [{"name": "hop", "start": starts[0]}]
+        assert "one hop, from " + starts[0] in said
+    # one job, and the artifact name that everybody knows
+    assert vm_graph.lab_hops(ku, graph, candidate) == [{"name": "hop", "start": starts[0]}]
+    assert vm_graph.lab_hops(ku, graph, candidate, starts[-1]) == \
+        [{"name": "hop", "start": starts[-1]}]
+
+
+def test_the_lab_hops_refuse_a_patch_that_skips_a_minor():
+    graph = published_graph(release_list(MINOR_27, *PATCHES_27, MINOR_28,
+                                         ("v2.8.1", "patch", "v2.7.2")))
+    with pytest.raises(ValueError, match="skips minor release v2.8.0"):
+        vm_graph.lab_hops(ku, graph, "v2.8.1", "both")
+
+
+@pytest.mark.parametrize("rows,blocked", [
+    ([MINOR_27, *PATCHES_27, ("v2.7.3", "patch", "v2.7.2")], "v2.7.2"),
+    # no hop skips a minor, not even a blocked one (ADR-0010)
+    ([MINOR_27, *PATCHES_27, MINOR_28, ("v2.8.1", "patch", "v2.8.0")], "v2.8.0"),
+], ids=["patch", "minor"])
+def test_a_candidate_that_only_a_blocked_release_reaches_is_refused(rows, blocked, capsys):
+    """No cluster but those on the blocked release could take it: neither test may
+    be green, or test nothing without a word."""
+    data, candidate = release_list(*rows, blocked=[blocked]), rows[-1][0]
+    graph = published_graph(data)
+    newest = {"v2.7.2": "v2.7.1", "v2.8.0": "v2.7.2"}[blocked]
+    starts = vm_graph.start_releases(ku, graph, data, candidate)
+    assert starts == [newest]
+    assert "minFrom %s is not a published release" % blocked in capsys.readouterr().err
+    with pytest.raises(ValueError, match="no path from " + newest):
+        vm_graph.test_graph(ku, graph, data, candidate, DIGEST, starts=starts)
+    for start in ("", "both"):
+        with pytest.raises(ValueError, match="no path from " + newest):
+            vm_graph.lab_hops(ku, graph, candidate, start)
+
+
+@pytest.mark.parametrize("start", ["", "both"])
+def test_the_lab_has_a_hop_into_the_last_release_of_the_real_list(start):
+    """The last one that is not blocked: no test asks for a hop into a blocked one."""
+    data = real_releases_yaml()
+    last = [e["version"] for e in data["releases"] if not e.get("blocked")][-1]
+    assert vm_graph.lab_hops(ku, published_graph(data), last, start)
 
 
 def test_graph_script_writes_the_graph(tmp_path):
     data = releases_yaml()
     pub = tmp_path / "published.json"
     pub.write_text(json.dumps(published_graph(data, upto="v2.7.2")))
+    listed = tmp_path / "releases.yaml"
+    listed.write_text(yaml.safe_dump(data))
     out = tmp_path / "graph.json"
-    assert vm_graph.main(["graph", str(pub), RELEASES_YAML, "v2.7.3", DIGEST,
+    assert vm_graph.main(["graph", str(pub), str(listed), "v2.7.3", DIGEST,
                           "--from", "v2.7.2", "-o", str(out)]) == 0
     assert json.loads(out.read_text())["releases"][-1]["indexDigest"] == DIGEST
-    assert vm_graph.main(["graph", str(pub), RELEASES_YAML, "v2.7.3", "sha256:x"]) == 1
+    assert vm_graph.main(["graph", str(pub), str(listed), "v2.7.3", "sha256:x"]) == 1
+
+
+def test_graph_upto_ends_at_the_candidate(tmp_path, capsys):
+    # what a lab serves for a candidate that has its own published graph
+    data = releases_yaml()
+    published = published_graph(data)
+    pub, out = tmp_path / "published.json", tmp_path / "graph.json"
+    pub.write_text(json.dumps(published))
+    assert vm_graph.main(["upto", str(pub), "v2.7.6", "-o", str(out)]) == 0
+    # the start: the newest release before it
+    assert json.loads(capsys.readouterr().out) == {
+        "start": "v2.7.5", "path": ["v2.7.6"], "digest":
+        [e["indexDigest"] for e in published["releases"] if e["version"] == "v2.7.6"][0]}
+    versions = [e["version"] for e in json.loads(out.read_text())["releases"]]
+    assert versions[-1] == "v2.7.6" and "v2.7.5" in versions
+    assert vm_graph.main(["upto", str(pub), "v2.7.7", "--from", "v2.7.0", "-o", str(out)]) == 0
+    assert json.loads(capsys.readouterr().out)["path"] == ["v2.7.2", "v2.7.7"]
+
+
+def test_graph_upto_writes_each_version_with_its_v(tmp_path, capsys):
+    # The lab finds the candidate's digest by its name, and a check without a
+    # digest compares no image.
+    published = published_graph(releases_yaml())
+    for entry in published["releases"]:
+        entry["version"] = entry["version"].lstrip("v")
+    pub, out = tmp_path / "published.json", tmp_path / "graph.json"
+    pub.write_text(json.dumps(published))
+    assert vm_graph.main(["upto", str(pub), "2.7.6", "-o", str(out)]) == 0
+    assert json.loads(capsys.readouterr().out)["path"] == ["v2.7.6"]
+    assert json.loads(out.read_text())["releases"][-1]["version"] == "v2.7.6"
+
+
+@pytest.mark.parametrize("candidate,start,change,error", [
+    ("v9.9.9", "", lambda entry: None, "v9.9.9 is not in the graph"),
+    ("v2.7.6", "", lambda entry: entry.pop("indexDigest"), "not an index digest"),
+    ("v2.7.6", "", lambda entry: entry.update(blocked=True), "blocked"),
+    ("v2.7.6", "v2.7.7", lambda entry: None, "not older"),
+    ("v2.7.6", "v2.7.6", lambda entry: None, "not older"),
+])
+def test_graph_upto_refuses(tmp_path, capsys, candidate, start, change, error):
+    published = published_graph(releases_yaml())
+    change([e for e in published["releases"] if e["version"] == "v2.7.6"][0])
+    pub = tmp_path / "published.json"
+    pub.write_text(json.dumps(published))
+    out = tmp_path / "graph.json"
+    assert vm_graph.main(["upto", str(pub), candidate, "--from", start, "-o", str(out)]) == 1
+    assert error in capsys.readouterr().err and not out.exists()
 
 
 # ---------------------------------------------------------------------------
@@ -238,7 +393,7 @@ def evidence(tmp_path, version="v2.7.3", hop=False):
     (d / "failed-units.txt").write_text("")
     (d / "avc.txt").write_text(
         "## boot -1 %s audit-lines=120\n%s\n## boot 0 %s audit-lines=80\n%s\n"
-        % ("1" * 32, AVC_OTHER, "2" * 32, AVC_ALLOWED))
+        % ("1" * 32, AVC_OTHER if hop else AVC_ALLOWED, "2" * 32, AVC_ALLOWED))
     graph = tmp_path / "graph.json"
     graph.write_text(json.dumps({"releases": [
         {"version": version, "kubernetes": "1.36.7"}]}))
@@ -253,17 +408,115 @@ def run_check(d, graph, *extra):
                              "--graph-url", GRAPH_URL,
                              "--allow", os.path.join(VM, "avc-allow.txt"),
                              "--known-units", os.path.join(VM, "known-failed-units.txt"),
-                             "--gate-from-boot", "2" * 32, *extra])
+                             *extra])
 
 
-def test_the_gate_takes_the_boot_id_of_proc(tmp_path, capsys):
+def run_hop_check(d, graph, before="1" * 32, start="v2.7.2"):
+    return run_check(d, graph, "--start", start, "--digest", DIGEST, "--boot-before", before)
+
+
+def boots(*rows):
+    """avc.txt of these boots, (digit of the id, denials), the last one runs."""
+    return "".join("## boot %d %s audit-lines=9\n%s" % (
+        n - len(rows) + 1, digit * 32, "".join(x + "\n" for x in denials))
+        for n, (digit, denials) in enumerate(rows))
+
+
+def test_the_boot_before_the_hop_is_the_boot_id_of_proc(tmp_path, capsys):
     """/proc/sys/kernel/random/boot_id has dashes, journalctl none."""
+    d, graph = evidence(tmp_path, hop=True)
+    assert run_hop_check(d, graph, "11111111-1111-1111-1111-111111111111\n") == 0
+    assert "PASS boots              1 hop (v2.7.2 -> v2.7.3), 1 boot since %s: %s" % (
+        "1" * 12, "2" * 12) in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("rows,want", [
+    # a crash after the hop; what the candidate's first boot denied counts
+    ([("1", []), ("2", [AVC_OTHER]), ("3", [])], ["FAIL boots", "3" * 12, "FAIL avc"]),
+    ([("1", []), ("2", []), ("3", [])], ["FAIL boots", "2 boots", "3" * 12]),
+    ([("0", []), ("1", [])], ["FAIL boots", "0 boots"]),
+    # nothing to count from
+    ([("2", []), ("3", [])], ["FAIL boots", "not in the journal"]),
+])
+def test_a_hop_has_one_boot(tmp_path, capsys, rows, want):
+    d, graph = evidence(tmp_path, hop=True)
+    (d / "avc.txt").write_text(boots(*rows))
+    assert run_hop_check(d, graph) == 1
+    out = capsys.readouterr().out
+    assert [x for x in want if x not in out] == [], out
+
+
+def test_a_hop_without_the_boot_before_it_fails(tmp_path, capsys):
+    d, graph = evidence(tmp_path, hop=True)
+    assert run_hop_check(d, graph, "") == 1
+    assert "FAIL boots" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("before,rows,want", [
+    ("2", [("1", []), ("2", [])], "PASS boots              no hop, 0 boots since " + "2" * 12),
+    ("1", [("1", []), ("2", [])], "FAIL boots              no hop, 1 boot since " + "1" * 12),
+    ("9", [("1", []), ("2", [])], "FAIL boots"),
+    ("", [("1", []), ("2", [])], "FAIL boots"),
+])
+def test_an_install_has_no_boot_after_its_own(tmp_path, capsys, before, rows, want):
     d, graph = evidence(tmp_path)
-    assert node_checks.main(["check", str(d), "--version", "v2.7.3", "--graph", str(graph),
-                             "--graph-url", GRAPH_URL,
-                             "--allow", os.path.join(VM, "avc-allow.txt"),
-                             "--gate-from-boot", "22222222-2222-2222-2222-222222222222"]) == 0, \
-        capsys.readouterr().out
+    (d / "avc.txt").write_text(boots(*rows))
+    assert run_check(d, graph, "--boot-before", before * 32) == int(want.startswith("FAIL"))
+    assert want in capsys.readouterr().out
+
+
+TWO_HOPS = [{"from": "v2.7.1", "to": "v2.7.2", "result": "ok"},
+            {"from": "v2.7.2", "to": "v2.7.3", "result": "replanned"},
+            {"from": "v2.7.2", "to": "v2.7.3", "result": "ok"}]
+
+
+@pytest.mark.parametrize("rows,result", [
+    # the release between is not the candidate: its denials only warn
+    ([("1", []), ("2", [AVC_OTHER]), ("3", [])], 0),
+    ([("1", []), ("2", []), ("3", [AVC_OTHER])], 1),
+    ([("1", []), ("2", [])], 1),
+    ([("1", []), ("2", []), ("3", []), ("4", [])], 1),
+])
+def test_a_path_has_one_boot_per_hop(tmp_path, capsys, rows, result):
+    d, graph = evidence(tmp_path, hop=True)
+    edit(d, "status.json", lambda s: s["state"].update(history=TWO_HOPS))
+    (d / "avc.txt").write_text(boots(*rows))
+    assert run_hop_check(d, graph, start="v2.7.1") == result, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("start,history,rows", [
+    # the two hops of one lab run, each from golden disks: the boot of the
+    # install, the cold start, and then one boot per hop
+    ("v2.7.2", TWO_HOPS[2:], [("0", []), ("1", []), ("2", [])]),
+    ("v2.7.1", TWO_HOPS, [("0", []), ("1", []), ("2", []), ("3", [])]),
+])
+def test_each_hop_from_golden_disks_is_counted_from_its_cold_start(tmp_path, capsys, start, history, rows):
+    d, graph = evidence(tmp_path, hop=True)
+    edit(d, "status.json", lambda s: s["state"].update(history=history))
+    (d / "avc.txt").write_text(boots(*rows))
+    assert run_hop_check(d, graph, before="1" * 32, start=start) == 0, capsys.readouterr().out
+    assert run_hop_check(d, graph, before="0" * 32, start=start) == 1
+    (d / "avc.txt").write_text(boots(*rows, ("4", [])))         # a crash after it
+    assert run_hop_check(d, graph, before="1" * 32, start=start) == 1
+
+
+@pytest.mark.parametrize("start,history", [
+    ("v2.7.2", []),
+    ("v2.7.0", TWO_HOPS),                   # it did not start there
+    ("v2.7.1", [TWO_HOPS[0], dict(TWO_HOPS[2], **{"from": "v2.7.0"})]),
+])
+def test_the_hops_go_from_the_start_to_the_candidate(tmp_path, capsys, start, history):
+    d, graph = evidence(tmp_path, hop=True)
+    edit(d, "status.json", lambda s: s["state"].update(history=history))
+    assert run_hop_check(d, graph, start=start) == 1
+    assert "FAIL boots" in capsys.readouterr().out
+
+
+def test_denials_that_could_not_be_read_fail(tmp_path, capsys):
+    d, graph = evidence(tmp_path)
+    (d / "avc.txt.err").write_text("boot 0: exit 255\n")
+    assert run_check(d, graph) == 1
+    assert "FAIL avc" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("units,result,label", [
@@ -279,6 +532,17 @@ def test_known_failed_units_only_warn(tmp_path, capsys, units, result, label):
     assert label in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("lost", [
+    lambda d: (d / "failed-units.txt").unlink(),
+    lambda d: (d / "failed-units.txt.err").write_text("exit 255\n"),   # collect.sh: ssh failed
+])
+def test_failed_units_that_could_not_be_read_fail(tmp_path, capsys, lost):
+    d, graph = evidence(tmp_path)
+    lost(d)
+    assert run_check(d, graph) == 1
+    assert "FAIL systemd" in capsys.readouterr().out
+
+
 def test_a_known_failure_fixed_in_a_release_fails_from_that_release(tmp_path, capsys):
     """#212 is fixed in v2.7.4: its failed units are known only before it."""
     d, graph = evidence(tmp_path, version="v2.7.4")
@@ -287,8 +551,7 @@ def test_a_known_failure_fixed_in_a_release_fails_from_that_release(tmp_path, ca
     assert node_checks.main(["check", str(d), "--version", "v2.7.4", "--graph", str(graph),
                              "--graph-url", GRAPH_URL,
                              "--allow", os.path.join(VM, "avc-allow.txt"),
-                             "--known-units", os.path.join(VM, "known-failed-units.txt"),
-                             "--gate-from-boot", "2" * 32]) == 1
+                             "--known-units", os.path.join(VM, "known-failed-units.txt")]) == 1
     assert "FAIL systemd" in capsys.readouterr().out
 
 
@@ -337,8 +600,7 @@ def test_checks_pass_on_a_healthy_node(tmp_path, capsys):
 
 def test_checks_pass_after_a_hop(tmp_path, capsys):
     d, graph = evidence(tmp_path, hop=True)
-    assert run_check(d, graph, "--start", "v2.7.2", "--digest", DIGEST) == 0, \
-        capsys.readouterr().out
+    assert run_hop_check(d, graph) == 0, capsys.readouterr().out
 
 
 @pytest.mark.parametrize("count,result", [("1", 0), ("3", 1)])
@@ -350,6 +612,7 @@ def test_checks_count_the_nodes_of_the_cluster(tmp_path, capsys, count, result):
 
 def test_avc_of_a_gated_boot_fails(tmp_path, capsys):
     d, graph = evidence(tmp_path)
+    (d / "avc.txt").write_text(boots(("1", [AVC_OTHER]), ("2", [])))
     assert node_checks.main(["check", str(d), "--version", "v2.7.3", "--graph",
                              str(graph), "--allow",
                              os.path.join(VM, "avc-allow.txt")]) == 1
@@ -363,8 +626,27 @@ AVC_HOSTNAMED = ('2026-12-09T01:16:37+00:00 kube-bootstrap-x audit[2475]: AVC av
                  'dev="tmpfs" ino=777 scontext=system_u:system_r:systemd_hostnamed_t:s0 '
                  'tcontext=system_u:object_r:init_var_run_t:s0 tclass=file permissive=0')
 
+# bootc's SELinux probe on a node that k4all-upgrade's agent upgrades: the four
+# records of one of its chcon, from the lab's hop to v2.8.0 (run 51521223874).
+_PROBE = "2026-12-24T06:28:10+00:00 kube-bootstrap-x "
+_MAC_ADMIN = ('avc:  denied  { mac_admin } for  pid=19686 comm="chcon" capability=33  '
+              'scontext=system_u:system_r:unconfined_service_t:s0 '
+              'tcontext=system_u:system_r:unconfined_service_t:s0 tclass=capability2 permissive=0')
+_BAD_LABEL = 'op=setxattr invalid_context="system_u:object_r:invalid_bootcinstall_testlabel_t:s0"'
+BOOTC_PROBE = [_PROBE + "audit[19686]: AVC " + _MAC_ADMIN,
+               _PROBE + "audit: SELINUX_ERR " + _BAD_LABEL,
+               _PROBE + "kernel: audit: type=1400 audit(1798093690.041:5102): " + _MAC_ADMIN,
+               _PROBE + "kernel: audit: type=1401 audit(1798093690.041:5102): " + _BAD_LABEL]
+
 
 @pytest.mark.parametrize("line,allowed", [
+    *((line, True) for line in BOOTC_PROBE),
+    (BOOTC_PROBE[0].replace("{ mac_admin }", "{ mac_override }"), False),
+    (BOOTC_PROBE[0].replace("scontext=system_u:system_r:unconfined_service_t",
+                            "scontext=system_u:system_r:container_t"), False),
+    (BOOTC_PROBE[0].replace('comm="chcon"', 'comm="cp"'), False),
+    (BOOTC_PROBE[1].replace("invalid_bootcinstall_testlabel_t", "k4all_missing_t"), False),
+    (BOOTC_PROBE[1].replace("op=setxattr", "op=security_compute_sid"), False),
     (AVC_ALLOWED, True),
     (AVC_ALLOWED.replace("qemu-kvm", "qemu-img"), True),
     (AVC_HOSTNAMED, True),
@@ -374,6 +656,77 @@ AVC_HOSTNAMED = ('2026-12-09T01:16:37+00:00 kube-bootstrap-x audit[2475]: AVC av
 def test_allow_list(line, allowed):
     rules = node_checks.load_allow(os.path.join(VM, "avc-allow.txt"))
     assert any(r.search(line) for r in rules) is allowed
+
+
+def unknown(line, label="k4all_missing_t"):
+    return line.replace("invalid_bootcinstall_testlabel_t", label)
+
+
+@pytest.mark.parametrize("change,result", [
+    (lambda line: line, "PASS"),
+    (lambda line: line.replace("unconfined_service_t", "container_t"), "WARN"),
+    (lambda line: line.replace("mac_admin", "sys_admin"), "WARN"),
+])
+def test_only_bootc_s_own_probe_is_no_warning(tmp_path, capsys, change, result):
+    d, graph = evidence(tmp_path, hop=True)
+    (d / "avc.txt").write_text(boots(("1", [change(x) for x in BOOTC_PROBE]), ("2", [])))
+    assert run_hop_check(d, graph) == 0
+    out = capsys.readouterr().out
+    [row] = [x for x in out.splitlines() if "avc " in x and "boot -1" in x]
+    assert row.startswith(result + " avc")
+    assert "2 denials" in row and "selinux-label" not in out
+
+
+@pytest.mark.parametrize("fails,result", [(False, "WARN"), (True, "FAIL")])
+@pytest.mark.parametrize("boot", ["-1", "0"])       # before the candidate, and gated
+def test_a_label_the_policy_does_not_know_is_shown(tmp_path, capsys, monkeypatch, fails, result, boot):
+    monkeypatch.setattr(node_checks, "UNKNOWN_LABEL_FAILS", fails)
+    d, graph = evidence(tmp_path, hop=True)
+    rows = [BOOTC_PROBE[1], unknown(BOOTC_PROBE[1]), unknown(BOOTC_PROBE[3]), unknown(BOOTC_PROBE[1], "other_t")]
+    (d / "avc.txt").write_text(boots(("1", rows if boot == "-1" else []), ("2", rows if boot == "0" else [])))
+    assert run_hop_check(d, graph) == int(fails)
+    out = capsys.readouterr().out
+    [row] = [x for x in out.splitlines() if "selinux-label" in x]
+    assert row.startswith(result + " selinux-label ") and "boot %s (" % boot in row
+    assert "3 records" in row
+    assert "system_u:object_r:k4all_missing_t:s0, system_u:object_r:other_t:s0" in row
+    assert "testlabel" not in row and rows[1] in out
+    # they are no denials: a gated boot fails for those only
+    assert not [x for x in out.splitlines() if x.startswith("FAIL avc")]
+
+
+DENIED, LABELS = BOOTC_PROBE[::2], BOOTC_PROBE[1::2]
+
+
+@pytest.mark.parametrize("rows,why", [
+    (BOOTC_PROBE, None),
+    ([DENIED[0], LABELS[1]], None),                 # each of the two is in one copy only
+    ([*DENIED, *map(unknown, LABELS)], "a label that is not on it"),
+    ([*BOOTC_PROBE, unknown(LABELS[0])], "a label that is not on it"),
+    ([*BOOTC_PROBE, unknown(LABELS[0], "").replace("system_u:object_r::s0", "")], "a label that is not on it"),
+    (DENIED, "no record names the label"),
+    # The kernel's own copy is limited in rate, and may lose one record of a pair:
+    # so on 5 of 14 nodes of the lab's hops. The other copy is whole.
+    ([*BOOTC_PROBE[:3], *BOOTC_PROBE[:2]], None),
+    # A second chcon, whose label is lost.
+    ([*BOOTC_PROBE, DENIED[0]], "more denials than records"),
+    ([DENIED[1], LABELS[1], DENIED[1]], "more denials than records"),
+])
+@pytest.mark.parametrize("boot", ["-1", "0"])
+def test_a_denied_label_is_allowed_only_when_the_boot_names_bootc_s_alone(tmp_path, capsys, rows, why, boot):
+    """The denial does not say which label. As without the rule: red on a gated boot."""
+    d, graph = evidence(tmp_path, hop=True)
+    (d / "avc.txt").write_text(boots(("1", rows if boot == "-1" else []), ("2", rows if boot == "0" else [])))
+    assert run_hop_check(d, graph) == int(bool(why) and boot == "0")
+    [row] = [x for x in capsys.readouterr().out.splitlines() if " avc " in x and "boot %s (" % boot in x]
+    assert row.startswith("PASS" if not why else "FAIL" if boot == "0" else "WARN")
+    assert (" 0 allowed" in row) == bool(why) and (why or "") in row
+
+
+def test_a_label_of_another_boot_says_nothing_about_a_denial(tmp_path):
+    d, graph = evidence(tmp_path, hop=True)
+    (d / "avc.txt").write_text(boots(("1", LABELS), ("2", DENIED)))
+    assert run_hop_check(d, graph) == 1
 
 
 def test_avc_check_needs_audit_records(tmp_path, capsys):
@@ -555,7 +908,7 @@ def run_check_of(d, graph, version):
                              "--graph-url", GRAPH_URL,
                              "--allow", os.path.join(VM, "avc-allow.txt"),
                              "--known-units", os.path.join(VM, "known-failed-units.txt"),
-                             "--gate-from-boot", "2" * 32])
+                             "--boot-before", "2" * 32])
 
 
 @pytest.mark.parametrize("version", ["v2.8.0", "v2.8.0-rc.1", "v2.9.0"])
@@ -658,6 +1011,78 @@ def _newer_release(doc):
                                 minFrom="v2.8.0"))
 
 
+class TakesAPrereleaseOnlyByName:
+    """k4all-upgrade with the rule "a prerelease cluster patch is taken only
+    by name": its entries say `prerelease`, and next_cluster_patch, what a
+    cluster takes by itself, skips them. A tool that has the rule already
+    answers the same through this."""
+
+    def __init__(self, tool):
+        self._tool = tool
+
+    def __getattr__(self, name):
+        return getattr(self._tool, name)
+
+    def load_cluster_patches(self, *args, **kwargs):
+        patches = self._tool.load_cluster_patches(*args, **kwargs)
+        for patch in patches:
+            patch.prerelease = "-" in patch.version
+        return patches
+
+    def next_cluster_patch(self, patches, image_release, cluster_release):
+        return self._tool.next_cluster_patch(
+            [p for p in patches if not p.prerelease], image_release, cluster_release)
+
+
+def rehearsal_manifest_bytes(patch):
+    return yaml.safe_dump(dict(PATCH_MANIFEST, spec=dict(
+        PATCH_MANIFEST["spec"], osImage={"imageTag": patch}))).encode()
+
+
+@pytest.mark.parametrize("tool", [ku, TakesAPrereleaseOnlyByName(ku)],
+                         ids=["the tool of this tree", "only by name"])
+@pytest.mark.parametrize("patch", ["v2.8.1-rc.1", "v2.8.3-beta.2"])
+def test_the_sync_graph_of_a_rehearsal_is_one_the_tool_takes_by_name(tool, patch):
+    # The rehearsal of a cluster patch. No cluster takes a prerelease by
+    # itself, so "the patch the tool chooses" is none: the sync job names it
+    # (run_sync, `--to`), and the graph must pass for it all the same.
+    manifest = rehearsal_manifest_bytes(patch)
+    doc = sync_graph_doc(manifest, version=patch)
+    assert vm_graph.sync_graph(tool, doc, patch, IMAGE_RELEASE, manifest) == doc
+    served = vm_graph.sync_graph(tool, doc, patch, IMAGE_RELEASE, manifest,
+                                 "http://10.0.2.2:8099/k4all-release.yaml")
+    assert served["clusterPatches"][0]["manifest"] == "http://10.0.2.2:8099/k4all-release.yaml"
+
+
+@pytest.mark.parametrize("tool", [ku, TakesAPrereleaseOnlyByName(ku)],
+                         ids=["the tool of this tree", "only by name"])
+def test_the_sync_graph_of_a_rehearsal_still_refuses_what_cannot_sync(tool):
+    patch = "v2.8.1-rc.1"
+    manifest = rehearsal_manifest_bytes(patch)
+    blocked = sync_graph_doc(manifest, version=patch, blocked=True)
+    with pytest.raises(ValueError, match="v2.8.1-rc.1 is blocked"):
+        vm_graph.sync_graph(tool, blocked, patch, IMAGE_RELEASE, manifest)
+    ahead = sync_graph_doc(manifest, version=patch)
+    _newer_release(ahead)
+    with pytest.raises(ValueError, match=r"a node on v2.8.0 has a hop ahead \(v2.8.2\)"):
+        vm_graph.sync_graph(tool, ahead, patch, IMAGE_RELEASE, manifest)
+    other = rehearsal_manifest_bytes("v2.8.1")
+    with pytest.raises(ValueError, match="manifestSha256 of v2.8.1-rc.1 is "):
+        vm_graph.sync_graph(tool, sync_graph_doc(manifest, version=patch), patch,
+                            IMAGE_RELEASE, other)
+
+
+@pytest.mark.parametrize("tool", [ku, TakesAPrereleaseOnlyByName(ku)],
+                         ids=["the tool of this tree", "only by name"])
+def test_a_final_cluster_patch_is_still_the_one_the_tool_chooses(tool):
+    # A rehearsal next to it changes nothing: a cluster takes the final one.
+    manifest = patch_manifest_bytes()
+    doc = sync_graph_doc(manifest)
+    doc["clusterPatches"].append(dict(doc["clusterPatches"][0], version="v2.8.2"))
+    with pytest.raises(ValueError, match="a cluster on v2.8.0 would sync v2.8.2, not v2.8.1"):
+        vm_graph.sync_graph(tool, doc, PATCH, IMAGE_RELEASE, manifest)
+
+
 @pytest.mark.parametrize("change, message", [
     (lambda doc: doc["clusterPatches"].clear(), "lists no cluster patch v2.8.1"),
     (lambda doc: doc["clusterPatches"][0].update(blocked=True), "v2.8.1 is blocked"),
@@ -746,14 +1171,36 @@ def sync_evidence(tmp_path):
     return d, graph, manifest
 
 
-def run_sync_check(d, graph, manifest):
-    # As after-install.sh calls it for a sync: no start release, and no boot
-    # to count from. The sync's own check compares the two boot ids.
+def run_sync_check(d, graph, manifest, *extra, before="2" * 32):
+    # As after-install.sh calls it for a sync: no start release, and the boot
+    # the sync started on. The sync's own check compares two boot ids; the
+    # check of the boots reads the journal.
     return node_checks.main([
         "check", str(d), "--version", IMAGE_RELEASE, "--cluster-patch", PATCH,
         "--patch-manifest", str(manifest), "--graph", str(graph), "--graph-url", GRAPH_URL,
         "--allow", os.path.join(VM, "avc-allow.txt"),
-        "--known-units", os.path.join(VM, "known-failed-units.txt")])
+        "--known-units", os.path.join(VM, "known-failed-units.txt"),
+        "--boot-before", before, *extra])
+
+
+@pytest.mark.parametrize("before, rows, result, line", [
+    ("2", [("1", []), ("2", [])], 0, "PASS boots              no hop, 0 boots since " + "2" * 12),
+    # a reboot during the sync, or after it
+    ("2", [("1", []), ("2", []), ("3", [])], 1, "FAIL boots              no hop, 1 boot since " + "2" * 12),
+    ("", [("1", []), ("2", [])], 1, "FAIL boots"),
+])
+def test_a_sync_has_no_boot(tmp_path, capsys, before, rows, result, line):
+    d, graph, manifest = sync_evidence(tmp_path)
+    (d / "avc.txt").write_text(boots(*rows))
+    assert run_sync_check(d, graph, manifest, before=before * 32) == result
+    assert line in capsys.readouterr().out
+
+
+def test_no_job_hops_and_then_syncs(tmp_path):
+    # Should one come: it needs one boot per hop and none for the sync, and
+    # until the checks count that they refuse, which is red.
+    d, graph, manifest = sync_evidence(tmp_path)
+    assert run_sync_check(d, graph, manifest, "--start", "v2.7.8", before="1" * 32) == 2
 
 
 def test_checks_pass_after_a_sync(tmp_path, capsys):
@@ -778,17 +1225,20 @@ def test_a_sync_has_no_boot_that_is_not_checked(tmp_path, capsys):
 
 def test_the_checks_of_a_sync_take_the_arguments_of_the_job():
     # The sync has its own arguments: the image release as the version, the
-    # cluster patch and its manifest. It names no start release and no boot,
-    # so the checks of a hop (its history, its boots) do not run for it.
+    # cluster patch and its manifest. It names no start release, so the checks
+    # of a hop (its history, its boots) do not run for it. The boot to count
+    # from is the same argument for every job, after the block.
     with open(os.path.join(VM, "after-install.sh"), encoding="utf-8") as fh:
         script = fh.read()
     start = script.index('if [ "$VM_JOB" = sync ]; then\n    # The node still runs')
-    block = script[start:script.index('elif [ "$VM_JOB" = hop ]; then', start)]
+    block = script[start:script.index('elif [ "$VM_JOB" != fresh ]; then', start)]
     assert 'CHECK_ARGS=(--version "$VM_START" --cluster-patch "$VM_CANDIDATE"' in block
     assert '--patch-manifest "$VM_SYNC_MANIFEST"' in block
-    for word in ("--start", "--digest", "boot-before-hop", "boot-candidate"):
+    for word in ("--start", "--digest", "boot-before.txt", "boot-candidate"):
         assert word not in block, word
     assert len([line for line in block.splitlines() if "--" in line and "boot" in line]) == 0
+    assert '\nfi\n# The boots since then' in script[start:]
+    assert '\nCHECK_ARGS+=(--boot-before "$(cat "$EVIDENCE_DIR/boot-before.txt"' in script[start:]
 
 
 def test_the_same_evidence_fails_the_checks_of_a_plain_node(tmp_path, capsys):
@@ -937,6 +1387,42 @@ def test_the_sync_job_installs_the_iso_of_the_image_release():
     assert "matrix.start" in install["env"]["INSTALLED_RELEASE"]
 
 
+# --- run_hop when the SSH session of the hop ends -------------------------------
+@pytest.mark.parametrize("ssh, boot, phase, lost", [
+    (255, "boot-0", "REBOOT", True),
+    (1, "boot-0", "REBOOT", False),         # the tool said it itself
+    (255, "boot-1", "REBOOT", False),       # it did reboot
+    (255, "", "REBOOT", False),             # it does not answer
+    (255, "boot-0", "STAGE", False),
+])
+def test_a_session_lost_before_the_reboot_is_not_a_failed_hop(tmp_path, ssh, boot, phase, lost):
+    # The tool of a dead session never reboots the node: it stays in REBOOT.
+    with open(os.path.join(VM, "after-install.sh"), encoding="utf-8") as fh:
+        script = fh.read()
+    state = {"phase": phase, "current": "v2.7.7", "pending": [],
+             "hop": {"from": "v2.7.7", "to": "v2.7.8"}}
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    (tmp_path / "ticks").touch()
+    harness = "\n".join([
+        "set -euo pipefail", "FAILED=0", "LOST=", "HOP_TIMEOUT=3", 'T="$EVIDENCE_DIR"',
+        'sleep() { echo >>"$T/ticks"; }', 'date() { wc -l <"$T/ticks"; }',
+        'status_field() { echo v2.7.7; }', "point_at_test_graph() { :; }",
+        'plan_with_test_graph() { echo "v2.7.7 -> v2.7.8  [patch]" >"$T/$1"; }',
+        'vm() { case "$*" in', '*boot_id*) if [ -e "$T/ran" ]; then echo "%s"; else echo boot-0; fi ;;' % boot,
+        '*state.json*) cat "$T/state.json" ;;', '*" run "*) touch "$T/ran"; return %d ;;' % ssh,
+        "esac; }",
+        *(shell_function(script, name) for name in ("say", "failure", "hop_state", "run_hop")),
+        'rc=0; run_hop || rc=$?; echo "LOST=$LOST"; exit "$rc"', ""])
+    proc = subprocess.run(
+        ["bash", "-c", harness], capture_output=True, text=True, check=False,
+        env=dict(os.environ, EVIDENCE_DIR=str(tmp_path), VM_START="v2.7.7", VM_CANDIDATE="v2.7.8"))
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    words = "the session was lost before the reboot"
+    assert (words in proc.stdout) is lost
+    assert ("no COMMIT within 3s" in proc.stdout) is not lost
+    assert ("LOST=" + words in proc.stdout) is lost
+
+
 # --- run_sync against a node that answers as the tool does -----------------------
 # A stand-in for the node of the sync test: what `vm ...` gives in
 # after-install.sh. K4ALL_TAKES says which tool the node has:
@@ -1028,6 +1514,7 @@ def test_a_final_cluster_patch_is_found_by_the_tool_itself(tmp_path, takes):
     assert rc == 0, out
     assert calls == ["sudo k4all-upgrade plan", "sudo k4all-upgrade run --yes"]
     assert "synced v2.8.1, same boot" in out
+    assert (tmp_path / "boot-before.txt").read_text() == BOOT + "\n"      # what the checks count from
     assert (tmp_path / "plan-before-sync.txt").read_text() == (
         "v2.8.0 -> v2.8.1  [cluster patch] manifest sync, no reboot\n")
 

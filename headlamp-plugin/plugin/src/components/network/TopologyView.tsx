@@ -34,6 +34,7 @@ import React from 'react';
 import {
   BOND_MODE_HELP,
   INTERFACE_TYPE_LABEL,
+  isInstalledMainBridge,
   neighborText,
   networkColors,
   phaseViewOf,
@@ -439,7 +440,11 @@ export function ElementDetails(props: {
         )}
         {e.kind === 'bridge' && isOvsBridge && (
           <>
-            {e.managed ? (
+            {e.managed &&
+            !isInstalledMainBridge(
+              e.name,
+              data.bridges.find(b => b.metadata.name === e.name)
+            ) ? (
               <Button
                 variant="outlined"
                 disabled={!data.canEdit}
@@ -450,7 +455,10 @@ export function ElementDetails(props: {
               </Button>
             ) : (
               <Typography variant="body2" color="text.secondary">
-                k4all did not make this bridge and does not change it. Networks can still go on it.
+                {isInstalledMainBridge(e.name)
+                  ? 'The installation made this bridge: it cannot be changed or removed in this version.'
+                  : 'k4all did not make this bridge and does not change it.'}{' '}
+                Networks can still go on it.
               </Typography>
             )}
             <Button

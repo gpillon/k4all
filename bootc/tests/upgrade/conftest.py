@@ -11,11 +11,22 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import time
 
 import pytest
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 TOOL = os.path.join(REPO, "bootc", "overlay", "usr", "local", "bin", "k4all-upgrade")
+# Seconds. Only so that a script that hangs ends the test: no test may need it.
+HANG = 300
+
+
+def wait_until(condition):
+    """Wait for what another process does, however slow the machine is."""
+    end = time.monotonic() + HANG
+    while not condition():
+        assert time.monotonic() < end, "it never happened"
+        time.sleep(0.02)
 
 
 def _load_tool():
@@ -234,6 +245,12 @@ class FakeHost(ku.Host):
         self.object_patches = []    # ("daemonset/cilium", JSON patch), in order
         self.patch_fails = set()    # "daemonset/cilium": its patch is refused
         self.apiserver_pods = []    # the kube-apiserver static pods
+        # The k4all-operator's node network objects; None: the cluster has
+        # no such resource type (an operator before the node network)
+        self.network_bridges = []
+        self.cluster_networks = []
+        self.network_read_fails = False     # the API cannot list them now
+        self.urls = {}              # url -> bytes that fetch answers
         self.write("/etc/node-type", role + "\n")
         self.write(ku.VERSION_FILE, version + "\n")
         self.write("/etc/kubernetes/admin.conf" if role != "worker"
@@ -275,7 +292,12 @@ class FakeHost(ku.Host):
     def log(self, message):
         self.logs.append(message)
 
-    def fetch(self, url, timeout=20):
+    def fetch(self, url, timeout=20, limit=None):
+        if url in self.urls:
+            data = self.urls[url]
+            if limit is not None and len(data) > limit:
+                raise ValueError("it is larger than %d bytes" % limit)
+            return data
         raise OSError("offline")
 
     # --- the node simulated -------------------------------------------
@@ -290,6 +312,17 @@ class FakeHost(ku.Host):
         if meta is None:
             raise AssertionError("unknown image %s" % ref)
         return version, meta
+
+    def boot_id(self):
+        """As the kernel's: another one after every reboot."""
+        return "boot-%d" % self.reboots
+
+    def plain_reboot(self):
+        """A reboot that the hop did not make: the node boots what it ran,
+        and bootc drops an image that was only downloaded."""
+        self.reboots += 1
+        self.kubelet_running = True
+        self.staged = None
 
     def reboot_now(self):
         """What happens when bootc applies the staged deployment."""
@@ -635,6 +668,21 @@ class FakeHost(ku.Host):
                             'magesgate.com" at the cluster scope' % self.node_name())
             items = [self.k4all_config] if self.k4all_config else []
             return Proc(json.dumps({"items": items}))
+        for resource, items in (("networkbridges", self.network_bridges),
+                                ("clusternetworks", self.cluster_networks)):
+            if args[:2] == ["get", resource + ".k4all.magesgate.com"]:
+                if kubeconfig.endswith("/kubelet.conf"):
+                    return Proc(returncode=1, stderr='%s.k4all.magesgate.com '
+                                'is forbidden: User "system:node:%s" cannot '
+                                'list resource' % (resource, self.node_name()))
+                if self.network_read_fails:
+                    return Proc(returncode=1, stderr="Error from server "
+                                "(ServiceUnavailable): the server is currently "
+                                "unable to handle the request")
+                if items is None:
+                    return Proc(returncode=1, stderr="error: the server doesn't "
+                                'have a resource type "%s"' % resource)
+                return Proc(json.dumps({"items": items}))
         if args[:2] == ["get", "releasemanifest"]:
             if self.release_manifest is None:
                 if "--ignore-not-found" in args:
@@ -738,6 +786,10 @@ def _server_side_apply(self, manager, doc):
             comps.get(name, {}).pop(key, None)
         if name in comps and name not in new and not any(o.get(name) for o in others):
             del comps[name]
+    if (doc.get("spec") or {}).get("osImage") is not None:
+        # the release the manifest is stamped with moves with the apply
+        self.release_manifest["spec"]["osImage"] = json.loads(
+            json.dumps(doc["spec"]["osImage"]))
     owners[manager] = {}
     for name, spec in new.items():
         cur = comps.setdefault(name, {})
@@ -815,5 +867,17 @@ def run_cli(host, *argv):
 
 def write_graph(host, entries):
     host.write(ku.LOCAL_GRAPH_FILE, json.dumps({"releases": entries}))
+    for entry in entries:
+        host.images[entry["version"]] = {"kubernetes": entry["kubernetes"]}
+
+
+def publish_graph(host, entries, cluster_patches=None):
+    """What graphUrl answers on ``host``: the published graph, with the
+    cluster patches when given. Without it the fake host is offline and the
+    tool reads the graph in its image."""
+    doc = {"releases": entries}
+    if cluster_patches is not None:
+        doc["clusterPatches"] = cluster_patches
+    host.urls[ku.DEFAULT_CONFIG["graphUrl"]] = json.dumps(doc).encode()
     for entry in entries:
         host.images[entry["version"]] = {"kubernetes": entry["kubernetes"]}

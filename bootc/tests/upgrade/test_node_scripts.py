@@ -95,6 +95,114 @@ def test_without_the_cni_the_handover_keeps_the_bridge(cni):
     assert names(net) == [BRIDGE] and (net.parent / "marker").exists()
 
 
+# --- the MTU of the lent bridge ---------------------------------------------
+# Seen in the lab: on a NIC with MTU 1280 the bridge had 1500, and HTTPS from
+# a namespace like it got no answer.
+
+CRIO_FILE = """{
+  "cniVersion": "1.0.0",
+  "name": "crio",
+  "plugins": [
+    {
+      "type": "bridge",
+      "bridge": "cni0",
+      "ipam": {
+        "type": "host-local",
+        "routes": [
+            { "dst": "0.0.0.0/0" },
+            { "dst": "::/0" }
+        ],
+        "ranges": [
+            [{ "subnet": "10.85.0.0/16" }],
+            [{ "subnet": "1100:200::/24" }]
+        ]
+      }
+    }
+  ]
+}
+"""
+
+
+@pytest.fixture
+def lend(tmp_path):
+    """lend_crio_bridge_cni as setup-k8s-init.sh runs it (set -euxo
+    pipefail), on a node with these default routes and links."""
+    net, share, fakes = (tmp_path / n for n in ("net.d", "k4all-cni", "bin"))
+    for directory in (net, share, fakes):
+        directory.mkdir()
+    (share / BRIDGE).write_text(CRIO_FILE)
+
+    def call(v4="", v6="", links=None, ip_rc=0, jq=None):
+        shows = "".join('    *" link show dev %s") echo "2: %s: <UP> mtu %d qdisc '
+                        'noqueue state UP" ;;\n' % (dev, dev, mtu)
+                        for dev, mtu in (links or {}).items())
+        fake_ip = ('#!/bin/bash\ncase " $*" in\n    " -4 route show default") '
+                   'printf "%%b" "%s" ;;\n    " -6 route show default") printf "%%b" "%s" ;;\n'
+                   '%s    *) exit 1 ;;\nesac\nexit %d\n' % (v4, v6, shows, ip_rc))
+        for name, text in (("ip", fake_ip), ("jq", jq)):
+            if text:
+                (fakes / name).write_text(text)
+                (fakes / name).chmod(0o755)
+        env = dict(os.environ, CNI_NET_DIR=str(net), K4ALL_CNI_SHARE=str(share),
+                   K4ALL_CNI_MARKER=str(tmp_path / "marker"),
+                   PATH="%s:%s" % (fakes, os.environ["PATH"]))
+        proc = subprocess.run(
+            ["bash", "-c", 'set -euxo pipefail; source "$1"; lend_crio_bridge_cni; '
+                           'echo THE FIRST BOOT GOES ON', "bash", UTILS],
+            env=env, capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout.endswith("THE FIRST BOOT GOES ON\n")
+        assert names(net) == [BRIDGE], "no temporary file stays"
+        assert (tmp_path / "marker").exists()
+        return (net / BRIDGE).read_text(), proc
+
+    return call
+
+
+ENS18 = "default via 192.0.2.1 dev ens18 proto dhcp metric 100\\n"
+ENS18_V6 = "default via fe80::1 dev ens18 proto ra metric 100\\n"
+
+
+@pytest.mark.parametrize("node", [
+    {"v4": ENS18, "links": {"ens18": 1500}},
+    {"v4": ENS18, "links": {"ens18": 9000}},
+    {"links": {"ens18": 1280}},                    # no default route
+    {"v4": ENS18, "links": {}},                    # the link cannot be read
+    {"v4": ENS18, "links": {"ens18": 1280}, "ip_rc": 1},
+], ids=["1500", "9000", "no-route", "no-link", "ip-fails"])
+def test_the_lent_bridge_is_crio_s_file_byte_for_byte(lend, node):
+    text, proc = lend(**node)
+    assert text == CRIO_FILE
+    assert "MTU" not in proc.stdout
+
+
+@pytest.mark.parametrize("node, mtu, dev", [
+    ({"v4": ENS18, "links": {"ens18": 1280}}, 1280, "ens18"),
+    ({"v4": ENS18, "links": {"ens18": 1499}}, 1499, "ens18"),
+    # the kernel takes no IPv6 address on a bridge below 1280
+    ({"v4": ENS18, "links": {"ens18": 1200}}, 1280, "ens18"),
+    ({"v6": ENS18_V6, "links": {"ens18": 1400}}, 1400, "ens18"),
+    # IPv4 before IPv6, and the first route, the one with the lowest metric
+    ({"v4": "default via 192.0.2.1 dev bond0.7 metric 100\\n"
+            "default via 198.51.100.1 dev ens19 metric 200\\n",
+      "v6": ENS18_V6, "links": {"bond0.7": 1450, "ens19": 1300, "ens18": 1400}},
+     1450, "bond0.7"),
+], ids=["1280", "1499", "1200", "ipv6-only", "two-routes"])
+def test_the_lent_bridge_has_the_mtu_of_a_smaller_network(lend, node, mtu, dev):
+    text, proc = lend(**node)
+    want = json.loads(CRIO_FILE)
+    want["plugins"][0]["mtu"] = mtu
+    assert json.loads(text) == want, "nothing else changes"
+    assert "CRI-O's bridge gets MTU %d: %s, " % (mtu, dev) in proc.stdout
+
+
+def test_a_failing_jq_lends_the_bridge_as_it_is(lend):
+    text, proc = lend(v4=ENS18, links={"ens18": 1280},
+                      jq="#!/bin/bash\necho '{\"half\":'\nexit 5\n")
+    assert text == CRIO_FILE
+    assert "WARNING: CRI-O's bridge does not get MTU 1280 (of ens18)" in proc.stderr
+
+
 # --- the handover on a node: fake kubectl, crictl and sleep ---------------
 # CRI-O's own 100-crio-bridge.conflist (the image keeps it in k4all-cni)
 BRIDGE_CONFIG = {
@@ -687,6 +795,7 @@ def worker_join(tmp_path):
              '[ "$1 $2" = "/usr/local/bin/k4all-upgrade check-endpoint" ]'
              ' && exit %d\nexit 0\n' % (log, 0 if endpoint_ok else 1))
         fake("sleep", "exit 0\n")
+        fake("id", "echo 0\n")
         fake("hostname", "echo Kube-Worker-26BKN\n")
         fake("systemctl", "exit %d\n" % (0 if kubelet_active else 3))
         # the Node authorizer: only the kubelet's own Node

@@ -6,7 +6,7 @@
     node-checks.py units FILE --version V < failed-units
     node-checks.py check DIR --version V [--start S] [--graph G]
                    [--graph-url URL] [--digest D] [--allow FILE]
-                   [--known-units FILE] [--gate-from-boot BOOT_ID]
+                   [--known-units FILE] [--boot-before BOOT_ID]
                    [--nodes N]
                    [--cluster-patch P --patch-manifest FILE]
     node-checks.py sync-state P < state.json
@@ -26,9 +26,11 @@ exit 1 when one fails. --start S: the node hopped from S (the hop job).
 --graph G: the test graph (the Kubernetes version of the release); its
 URL: the node's graphUrl must be it.
 --nodes N: the cluster has N nodes, no fewer and no more.
---gate-from-boot: only the AVC denials of this boot and the later ones fail
-the check (the boots of the release under test, after a hop); the others
-are printed.
+--boot-before: the boot the node ran before its first hop, or, without --start,
+at the end of its install or before its sync. Since then it must have booted
+once per hop of its history from S to V, no more: one more is a crash, or a
+reboot nobody asked for. Only the AVC denials of V's first boot and the later
+ones fail the check; the others are printed.
 --cluster-patch P: the cluster synced the cluster patch P (the sync job,
 k4all#300). V is then its image release, which the node still runs: the
 node did not reboot (boot-before-sync.txt and boot-after-sync.txt in DIR are
@@ -67,6 +69,11 @@ SKIPPED_MESSAGE = "disabled by ClusterConfig feature gate"
 BAD_CONDITIONS = ("DowngradeRefused", "ValuesDropRefused", "MigrationsAhead",
                   "PodNetworkOverlap")
 AVC_RE = re.compile(r"avc: +denied")
+# The record of a label that the policy does not know (it can be empty).
+LABEL_RE = re.compile(r'invalid_context="?([^"\s]*)')
+# False: such a label is a WARN on every boot. Make it True (a FAIL) once v2.8.0 is
+# tagged and no run of a healthy node has shown the WARN.
+UNKNOWN_LABEL_FAILS = False
 # The per-node step of a CNI switch is in every image from v2.8.0
 # (k4all#311); its result is one line that starts with the marker.
 CNI_SWITCH_FROM = (2, 8, 0)
@@ -567,16 +574,81 @@ def load_allow(path, version=""):
     return rules
 
 
-def parse_avc(text):
+def parse_avc(text, what=AVC_RE):
     """[(boot index, boot id, audit lines, [denials])] of avc.txt."""
     boots = []
     for line in (text or "").splitlines():
         match = re.match(r"^## boot (\S+) (\S+) audit-lines=(\d+)", line)
         if match:
             boots.append((match.group(1), match.group(2), int(match.group(3)), []))
-        elif boots and AVC_RE.search(line):
+        elif boots and what.search(line):
             boots[-1][3].append(line)
     return boots
+
+
+def hops_done(d, start, version):
+    """The releases the node went through, [start, ..., version], from its own
+    history; None when that does not go from the one to the other."""
+    state = (read_json(os.path.join(d, "status.json")) or {}).get("state") or {}
+    path = [start]
+    for hop in state.get("history") or []:
+        if hop.get("result") != "ok":
+            continue
+        if not same_version(hop.get("from"), path[-1]):
+            return None
+        path.append(hop.get("to"))
+    return path if len(path) > 1 and same_version(path[-1], version) else None
+
+
+def check_boots(rep, d, start, version, before):
+    """One boot per hop since BEFORE; none without START. Returns the candidate's first boot, or
+    "" when it cannot be told: then every boot is gated."""
+    ids = [b[1] for b in parse_avc(read(os.path.join(d, "avc.txt"), ""))]
+    # boot_id of /proc is a UUID with dashes; journalctl lists it without.
+    before = before.strip().replace("-", "").lower()
+    path = hops_done(d, start, version) if start else [version]
+    if path is None:
+        rep.fail("boots", "the node's history has no hops from %s to %s" % (start, version))
+        return ""
+    if before not in ids:
+        rep.fail("boots", "the boot to count from (%s) is not in the journal"
+                 % (before or "unknown"))
+        return ""
+    since, hops = ids[ids.index(before) + 1:], len(path) - 1
+    text = "%s, %d boot%s since %s: %s" % (
+        "%d hop%s (%s)" % (hops, "s"[:hops != 1], " -> ".join(path)) if hops else "no hop", len(since), "s"[:len(since) != 1],
+        before[:12], ", ".join(x[:12] for x in since) or "none")
+    if len(since) == hops:
+        rep.ok("boots", text)
+    else:
+        rep.fail("boots", text + ": not one boot per hop")
+    return since[hops - 1] if 0 < hops <= len(since) else ""
+
+
+def events(rows):
+    """How many events these records are. The journal has each one from the audit
+    system, and most again from the kernel, which drops some when there are many."""
+    kernel = sum(" kernel: " in x for x in rows)
+    return max(kernel, len(rows) - kernel)
+
+
+def allowed_denials(denials, labels, rules):
+    """(the DENIALS of a boot that the allow-list has, why it does not count for some).
+    A mac_admin denial does not say which label was refused: it is allowed only when
+    LABELS, the boot's records of unknown labels, are all on the list and enough."""
+    allowed = [x for x in denials if any(r.search(x) for r in rules)]
+    nameless = [x for x in allowed if "{ mac_admin }" in x]
+    if not nameless:
+        return allowed, ""
+    if not labels:
+        why = "no record names the label"
+    elif not all(any(r.search(x) for r in rules) for x in labels):
+        why = "the boot has a label that is not on it"
+    elif events(nameless) > events(labels):
+        why = "more denials than records that name the label"
+    else:
+        return allowed, ""
+    return [x for x in allowed if x not in nameless], " (%s)" % why
 
 
 def check_avc(rep, d, allow_path, gate_from, version=""):
@@ -585,20 +657,19 @@ def check_avc(rep, d, allow_path, gate_from, version=""):
         rep.ok("selinux", "Enforcing")
     else:
         rep.fail("selinux", "getenforce: %s" % (mode or "no answer"))
-    boots = parse_avc(read(os.path.join(d, "avc.txt"), ""))
+    lost = read(os.path.join(d, "avc.txt.err"))
+    if lost is not None:
+        rep.fail("avc", "the audit records could not be read: %s" % "; ".join(lost.split("\n")).strip("; "))
+    records = read(os.path.join(d, "avc.txt"), "")
+    boots, labels = parse_avc(records), parse_avc(records, LABEL_RE)
     if not boots:
         rep.fail("avc", "no boot in avc.txt")
         return
     rules = load_allow(allow_path, version) if allow_path else []
-    # boot_id of /proc is a UUID with dashes; journalctl lists it without.
-    gate_from = gate_from.replace("-", "").lower()
-    ids = [b[1] for b in boots]
-    first_gated = ids.index(gate_from) if gate_from in ids else 0
-    if gate_from and gate_from not in ids:
-        rep.warn("avc", "boot %s is not in the journal: every boot is gated" % gate_from)
+    first_gated = [b[1] for b in boots].index(gate_from) if gate_from else 0
     for pos, (index, boot_id, count, denials) in enumerate(boots):
         gated = pos >= first_gated
-        allowed = [x for x in denials if any(r.search(x) for r in rules)]
+        allowed, why = allowed_denials(denials, labels[pos][3], rules)
         other = [x for x in denials if x not in allowed]
         text = "boot %s (%s)%s: %d audit/kernel lines, %d denials, %d allowed" % (
             index, boot_id[:12], "" if gated else ", before the candidate, not gated",
@@ -606,17 +677,34 @@ def check_avc(rep, d, allow_path, gate_from, version=""):
         if gated and count == 0:
             rep.fail("avc", text + ": no audit records at all, the check sees nothing")
         elif gated and other:
-            rep.fail("avc", text + ", %d not on the allow-list" % len(other))
+            rep.fail("avc", text + ", %d not on the allow-list%s" % (len(other), why))
         elif other:
-            rep.warn("avc", text + ", %d not on the allow-list" % len(other))
+            rep.warn("avc", text + ", %d not on the allow-list%s" % (len(other), why))
         else:
             rep.ok("avc", text)
         rep.detail(denials)
+    check_labels(rep, d, rules)
+
+
+def check_labels(rep, d, rules):
+    """The labels that something used and the policy does not know, but for the ones
+    on the allow-list. Says nothing when there are none."""
+    for index, boot_id, _, rows in parse_avc(read(os.path.join(d, "avc.txt"), ""), LABEL_RE):
+        rows = [x for x in rows if not any(r.search(x) for r in rules)]
+        if rows:
+            (rep.fail if UNKNOWN_LABEL_FAILS else rep.warn)(
+                "selinux-label", "boot %s (%s): %d records of labels that the policy does not know: %s"
+                % (index, boot_id[:12], len(rows), ", ".join(sorted({LABEL_RE.search(x).group(1) or '""' for x in rows}))))
+            rep.detail(rows)
 
 
 def check_units(rep, d, known_path, version=""):
-    failed = [x.strip() for x in (read(os.path.join(d, "failed-units.txt"), "") or "").splitlines()
-              if x.strip()]
+    text = read(os.path.join(d, "failed-units.txt"))
+    # An empty file is also what collect.sh leaves when the command failed.
+    if text is None or os.path.exists(os.path.join(d, "failed-units.txt.err")):
+        rep.fail("systemd", "the failed units could not be read")
+        return
+    failed = [x.strip() for x in text.splitlines() if x.strip()]
     rules = load_allow(known_path, version) if known_path else []
     known = [x for x in failed if any(r.search(x) for r in rules)]
     other = [x for x in failed if x not in known]
@@ -781,7 +869,9 @@ def cmd_check(args):
     if args.cluster_patch:
         check_sync(rep, d, args.cluster_patch)
     check_pods(rep, d)
-    check_avc(rep, d, args.allow, args.gate_from_boot, args.version)
+    gate_from = check_boots(rep, d, args.start, args.version, args.boot_before or "") \
+        if args.start or args.boot_before is not None else ""
+    check_avc(rep, d, args.allow, gate_from, args.version)
     check_units(rep, d, args.known_units, args.version)
     check_cni_switch(rep, d, args.version)
     check_image(rep, d, args.version, args.digest)
@@ -807,7 +897,7 @@ def main(argv=None):
     p.add_argument("--digest", default="")
     p.add_argument("--allow", default="")
     p.add_argument("--known-units", default="")
-    p.add_argument("--gate-from-boot", default="")
+    p.add_argument("--boot-before")
     p.add_argument("--nodes", type=int, default=0)
     p.add_argument("--cluster-patch", default="")
     p.add_argument("--patch-manifest", default="")
