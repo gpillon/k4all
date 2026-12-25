@@ -68,12 +68,15 @@ def test_the_cluster_track_uses_the_key_on_main_only_and_in_two_jobs():
 
 def test_what_a_pull_request_starts_never_has_the_key():
     # pull_request_target and workflow_run run as main, so the environment
-    # would give them the key
+    # would give them the key. The one of GitHub Pages has none.
     for name, text in WORKFLOWS.items():
         workflow = yaml.safe_load(text)
         if any(on.startswith("pull_request") or on in ("workflow_run", "issue_comment")
                for on in triggers(workflow)):
-            assert not any("environment" in job for job in workflow["jobs"].values()), name
+            environments = [job["environment"] for job in workflow["jobs"].values()
+                            if "environment" in job]
+            pages = [{"name": "github-pages", "url": "${{ steps.deploy.outputs.page_url }}"}]
+            assert environments == (pages if name == "status-page.yaml" else []), name
 
 
 def steps_with(job, text):
