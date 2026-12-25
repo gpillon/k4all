@@ -207,6 +207,13 @@ def world(tmp_path):
     return World(tmp_path)
 
 
+def says_where_to_look(reason, title):
+    """A red reason names a part of the docs, and the part is there."""
+    with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
+        assert title in fh.read()
+    assert 'docs/upgrades.md, "%s"' % title in reason
+
+
 def stays(world, *whys, candidate="", **kwargs):
     code, decision, report = world.ask(candidate, **kwargs)
     assert code == STAY, report
@@ -465,7 +472,12 @@ def test_a_release_that_is_neither_a_candidate_nor_latest_needs_a_human(world):
     # half a promotion by hand, or Latest was given back to the release before
     world.cluster("v2.8.1", prerelease=False)
     (reason,) = stays(world, "neither")["red"]
-    assert "gh release edit v2.8.1 --prerelease" in reason and "blocked: true" in reason
+    # The record is first: with the other two alone it looks like a candidate
+    # that waits for a person.
+    steps = ["leave the record `promotion.json` on it", "gh release edit v2.8.1 --prerelease", "`blocked: true`",
+             "make it Latest by hand"]
+    assert sorted(steps, key=reason.index) == steps
+    says_where_to_look(reason, "To take a promotion back")
     stays(world, "neither", candidate="v2.8.1")
     world.cluster("v2.8.2")
     stays(world, "v2.8.1", candidate="v2.8.2")
@@ -726,6 +738,9 @@ def test_what_was_taken_back_is_not_promoted_by_the_schedule(world, name):
         assert "a human decides" in reason
         assert "blocked: true" in reason and "releases.yaml" in reason
         assert "gh workflow run promotion.yaml -f version=v2.8.1 -f dry_run=false" in reason
+        # that dispatch refuses a release without results; a person can go on
+        assert "or by hand" in reason
+        says_where_to_look(reason, "Cutting a cluster patch")
 
 
 def test_a_record_whose_upload_did_not_end_counts(world):
@@ -813,6 +828,46 @@ def test_a_promotion_that_went_wrong_stays_red_when_nothing_waits(world):
         assert "docs/upgrades.md" in reason
 
 
+def two_candidates(world):
+    world.cluster("v2.8.1")
+    world.cluster("v2.8.2")
+
+
+def taken_back(world):
+    world.cluster("v2.8.1")
+    world.promoted_before("v2.8.1")
+
+
+@pytest.mark.parametrize("make", [
+    lambda world: world.cluster("v2.8.1", checks=["kind-e2e", "vm-sync"]),
+    lambda world: world.cluster("v2.8.1", prerelease=False),
+    lambda world: world.cluster("v2.8.1", assets={"k4all-bridge.sh": sha("c")}),
+    lambda world: world.publish("v2.8.1"),      # main does not list it
+    two_candidates, taken_back])
+def test_another_red_reason_does_not_hide_it(world, make):
+    # the text of the issue is replaced, and nodes still read the wrong files
+    make(world)
+    others = stays(world)["red"]
+    other_latest(world)
+    red = stays(world, "the Latest release v2.8.0 does not have the assets")["red"]
+    assert red[:-1] == others and "v2.8.0" in red[-1]
+
+
+def test_a_fact_of_the_candidate_that_is_missing_does_not_hide_it(world):
+    world.cluster("v2.8.1")
+    other_latest(world)
+    world.write()
+    (world.facts / "v2.8.1" / "results").rename(world.facts / "elsewhere")
+    red = stays(world, "the results of v2.8.1", write=False)["red"]
+    assert len(red) == 2 and "the Latest release v2.8.0 does not have" in red[1]
+
+
+def test_a_green_candidate_replaces_it(world):
+    other_latest(world)
+    world.cluster("v2.8.1")
+    assert world.ask()[0] == PROMOTE
+
+
 @pytest.mark.parametrize("make", [
     lambda world: world.node("v2.9.0", kind="minor", checks=NODE),
     lambda world: world.cluster("v2.8.1", publishedAt="2026-12-30T20:00:00Z"),
@@ -825,6 +880,8 @@ def test_that_is_red_too_while_something_waits_that_needs_nobody(world, make):
 
 
 def test_the_newest_record_is_the_one_that_counts(world):
+    # promoted by a person, who left a record without a sha256
+    world.promoted_before("v2.8.0", name=BY_A_PERSON, day="2026-12-20")
     # promoted, taken back, built and tested again, and promoted by a dispatch
     world.promoted_before("v2.8.0", assets=dict(ASSETS, **{GRAPH: sha("0")}))
     stays(world, GRAPH)
@@ -837,10 +894,22 @@ def test_the_newest_record_is_the_one_that_counts(world):
     assert world.ask()[0] == NOTHING
 
 
+@pytest.mark.parametrize("text", ["by hand", "[]", "", '{"assets": 1}', None])
+def test_only_the_name_of_a_persons_record_counts(world, text):
+    world.promoted_before("v2.8.0", name=BY_A_PERSON)
+    world.write()
+    record = world.facts / "v2.8.0" / "records" / BY_A_PERSON
+    record.unlink()
+    if text is not None:
+        record.write_text(text)
+    assert world.ask(write=False)[0] == NOTHING
+
+
 @pytest.mark.parametrize("break_it", [
     lambda facts: (facts / "release.json").unlink(),
     lambda facts: shutil.rmtree(facts / "records"),
     lambda facts: (facts / "records" / RECORD).write_text("[]"),
+    lambda facts: (facts / "records" / RECORD).write_text("{}"),
     lambda facts: (facts / "records" / RECORD).write_text('{"assets": 1}')])
 def test_a_record_that_cannot_be_read_is_red(world, break_it):
     world.promoted_before("v2.8.0")
@@ -856,7 +925,7 @@ def test_a_missing_fact_is_never_nothing_to_promote(world, name):
     world.cluster("v2.8.1")
     world.write()
     (world.facts / name).unlink()
-    stays(world, "could not check", write=False)
+    assert len(stays(world, "could not check", write=False)["red"]) == 1
 
 
 def test_results_that_were_not_fetched_are_not_an_empty_list(world):
@@ -1562,6 +1631,18 @@ def test_a_red_candidate_is_a_red_run_and_an_issue(green):
     (body,) = run.github.api["bodies"]
     assert "the check vm-sync is not green" in body and "no verdict" not in body
     assert "promotion" in run.writes[0][run.writes[0].index("--title") + 1].lower()
+
+
+def test_the_issue_keeps_the_fault_of_latest_while_another_candidate_is_red(green):
+    issues = open_issue(green)
+    other_latest(green)
+    del green.results["v2.8.1"]["vm-sync"]
+    run = Actions(green, github=before(green, issues=issues))
+    assert run.results == {"plan": "failure", "promote": "skipped", "report": "success"}
+    assert run.did == ["issue edit", "issue comment"]
+    body = run.github.api["bodies"][0]
+    assert "no result of the check vm-sync" in body
+    assert "the Latest release v2.8.0 does not have the assets" in body
 
 
 def test_a_promotion_that_failed_is_a_red_run_and_an_issue(green):
