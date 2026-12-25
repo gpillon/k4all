@@ -11,6 +11,8 @@ from release_planner.site import tag
 
 # The facts of an item that are days. Everything else is shown as it is.
 DAYS = ("counts", "end", "ended", "last", "next", "redFrom", "released", "since", "until")
+# These have tests: when nothing is known of them, the page says that.
+TESTED = ("stopped", "candidate-ready", "candidate-big", "pull", "pull-failed")
 FEW = 3         # so many green lines are not folded
 NAMED = 5       # so many changes of a release are named
 
@@ -185,7 +187,7 @@ def _card(item, words, texts):
     tests = None
     if item["kind"] == "decision" and not item["tests"]:
         tests = tag("p", texts["notTested"])
-    elif item["tests"] or item["kind"] in ("stopped", "candidate-ready", "pull", "pull-failed"):
+    elif item["tests"] or item["kind"] in TESTED:
         tests = _tests(item["tests"], texts)
     news = item["data"].get("news")
     return tag(

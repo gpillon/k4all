@@ -68,12 +68,13 @@ pulls() {
              checks: $checks[.number | tostring]}]' <<< "${open}"
 }
 
-# runs WORKFLOW [QUERY]: since when it is on main, and its last runs
+# runs WORKFLOW: since when it is on main, and its last runs there. A run of
+# another branch is somebody's experiment.
 runs() {
   local since
   since="$(git log --first-parent -m --diff-filter=A --format=%cI -1 -- ".github/workflows/$1")"
   [ -n "${since}" ] || return 1
-  get "actions/workflows/$1/runs?per_page=50${2:-}" | jq -e --arg since "${since}" \
+  get "actions/workflows/$1/runs?branch=main&per_page=50" | jq -e --arg since "${since}" \
     '{since: $since,
       runs: [.workflow_runs[] | {id, created_at, event, status, conclusion}]}'
 }
@@ -97,16 +98,16 @@ keep pulls.json pulls
 
 # MACHINES of release_planner/status.py. A workflow that is not in the
 # repository is not built yet, and has no fact.
-while read -r key workflow query; do
+while read -r key workflow; do
   if [ -e ".github/workflows/${workflow}" ]; then
-    keep "runs-${key}.json" runs "${workflow}" "${query}"
+    keep "runs-${key}.json" runs "${workflow}"
   fi
 done << 'MACHINES'
-watch release-watch.yaml &branch=main
-cluster cluster-track.yaml &branch=main
-node node-track.yaml &branch=main
-promotion promotion.yaml &branch=main
-vm-weekly vm-test-weekly.yaml &branch=main
+watch release-watch.yaml
+cluster cluster-track.yaml
+node node-track.yaml
+promotion promotion.yaml
+vm-weekly vm-test-weekly.yaml
 lab lab.yaml
 MACHINES
 
@@ -115,7 +116,7 @@ MACHINES
 final='^v[0-9]+\.[0-9]+\.[0-9]+$'
 if [ -e "${facts}/releases.json" ]; then
   latest="$(jq -r '.[] | select(.isLatest) | .tagName' "${facts}/releases.json")"
-  published="$(jq -r '.[] | select(.isDraft | not) | .tagName' "${facts}/releases.json" |
+  published="$(jq -r '.[] | select(.isDraft or .isPrerelease | not) | .tagName' "${facts}/releases.json" |
     grep -E "${final}" | sort -rV)"
   below="$(sed -n "/^${latest//./\\.}\$/,\$p" <<< "${published}" | head -6)"
   above=""

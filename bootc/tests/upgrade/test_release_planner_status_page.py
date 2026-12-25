@@ -83,7 +83,7 @@ def green_system(page):
 
 
 def green_candidate_runs(page):
-    page.tags.append("v2.8.1")
+    page.a_patch()
     page.candidate = {"version": "v2.8.1", "step": "testing", "lab": True, "stopped": None}
 
 
@@ -166,6 +166,13 @@ def orange_candidate_ready(page):
     page.candidate = {"version": "v2.8.1", "step": "waiting", "lab": False, "stopped": None}
 
 
+def orange_a_minor_waits_for_a_person(page):
+    page.promotes_on_thursday()
+    page.tags.append("v2.9.0")
+    page.graph["releases"].append({"version": "v2.9.0", "kind": "minor"})
+    page.candidate = {"version": "v2.9.0", "step": "waiting", "lab": True, "stopped": None}
+
+
 def orange_only_the_issue_knows(page):
     page.missing.append("upstream")
     page.runs["watch"] = [a_run("2026-12-20", "failure")]
@@ -222,6 +229,7 @@ COLOUR_RULES = [
     ("orange", "decision", orange_hold_ended),
     ("orange", "decision", orange_every_update_of_kube_vip), ("orange", "pull", orange_pull),
     ("orange", "candidate-ready", orange_candidate_ready),
+    ("orange", "candidate-big", orange_a_minor_waits_for_a_person),
     ("red", "by-hand", red_by_hand), ("red", "stopped", red_stopped),
     ("red", "stopped", red_no_lab_is_on), ("red", "pull-failed", red_pull_failed),
     ("red", "late", red_late), ("red", "off", red_off), ("red", "run-failed", red_run_failed),
@@ -312,6 +320,17 @@ def test_a_fact_that_cannot_be_read_never_stops_the_page(page, fact, text):
     # an empty list is an answer: no open issue, no pull request
     known = text == "[]" and fact in ("issues", "pulls")
     assert state["answer"] == ("nothing" if known else "not-known")
+
+
+@pytest.mark.parametrize("build", [
+    None, [], "x", {}, {"jobs": []}, {"id": float("inf"), "jobs": []}, {"id": 1, "jobs": None}, {"id": 1, "jobs": [None]},
+    {"id": 1, "jobs": [{"name": "test / x"}]}, {"id": "<b>", "jobs": []}])
+def test_a_build_that_cannot_be_read_is_not_known(page, build):
+    page.builds["v2.8.0"] = build
+    page.make()
+    release = page.state["history"][0]
+    assert release["tests"] is None and release["by"] is None
+    assert "Tests: not known." in text_of(page)
 
 
 def test_with_no_fact_at_all_there_is_still_a_page(page):
@@ -749,7 +768,7 @@ def test_other_issues_for_a_person_are_only_counted(page):
 ])
 def test_a_candidate_at_each_step(page, step, lab, marks):
     page.promotes_on_thursday()
-    page.tags.append("v2.8.1")
+    page.a_patch()
     page.candidate = {"version": "v2.8.1", "step": step, "lab": lab, "stopped": None}
     page.make()
     steps = page.state["candidate"]["steps"]
@@ -763,7 +782,7 @@ def test_a_candidate_at_each_step(page, step, lab, marks):
     ("no-lab", "lab", "lab"), ("publish", "waiting", "thursday"), ("new-code", "testing", "tested")])
 def test_a_stopped_candidate_says_why_and_what_to_do(page, stopped, step, at):
     page.promotes_on_thursday()
-    page.tags.append("v2.8.1")
+    page.a_patch()
     page.candidate = {"version": "v2.8.1", "step": step, "lab": True, "stopped": stopped,
                       "run": WEB + "/actions/runs/1777"}
     page.make()
@@ -836,9 +855,26 @@ def test_the_last_releases(page):
     assert "Changed: Kubernetes 1.36.8." in text
 
 
+def test_a_candidate_that_the_graph_does_not_have_is_not_promised(page):
+    page.promotes_on_thursday()
+    page.candidate = {"version": "v2.8.1", "step": "waiting", "lab": False, "stopped": None}
+    page.make()
+    assert page.kinds() == ["candidate-not-known"] and page.state["answer"] == "not-known"
+
+
+def test_a_candidate_that_never_became_a_release_is_not_among_them(page):
+    # k4all#254: a candidate is a published prerelease until users get it
+    for version in ("v2.7.9", "v2.8.1"):
+        page.releases.append(dict(page.a_release(version, "2026-12-24"), isPrerelease=True))
+    page.make()
+    assert [release["version"] for release in page.state["history"]] == [
+        "v2.8.0", "v2.7.8", "v2.7.7"]
+    assert page.state["latest"]["version"] == "v2.8.0"
+    assert page.state["candidate"]["version"] == "v2.8.1"
+
+
 def test_a_cluster_patch_restarts_nothing(page):
-    page.graph["clusterPatches"] = [{"version": "v2.8.1", "imageRelease": "v2.8.0", "notes": "x"}]
-    page.tags.append("v2.8.1")
+    page.a_patch()
     page.releases[0]["isLatest"] = False
     page.releases.append(page.a_release("v2.8.1", "2026-12-25", latest=True))
     page.tag_pins["v2.8.1"] = dict(PINS)
@@ -1283,6 +1319,8 @@ def test_the_facts_are_only_read(tmp_path):
     assert calls
     for call in calls:
         assert call[:2] == ["api", "--include"] and len(call) == 3, call
+        # an experiment on another branch, in the lab for example, is not shown
+        assert "/runs?" not in call[2] or "branch=main&" in call[2] or "build.yaml" in call[2]
     with open(os.path.join(UPGRADE, "status-facts.sh"), encoding="utf-8") as fh:
         assert not re.search(r"--method|--input|\bgh (api|issue|pr|release|run|workflow) ", fh.read())
 

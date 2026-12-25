@@ -52,7 +52,8 @@ KINDS = {
     "unchecked": "red",             # the watch or the update run could not check
     "asked": "red",                 # any other reason of a red track
     # --- ready, waits for a yes ---
-    "candidate-ready": "orange",    # tested, and nothing promotes it by itself
+    "candidate-ready": "orange",    # tested, and nothing promotes it by itself yet
+    "candidate-big": "orange",      # tested, and a minor always waits for the maintainer
     "pull": "orange",               # the bot's pull request, green, not merged by itself
     "decision": "orange",           # an update that is a bigger step
     "decisions": "orange",          # the same, when only the issue knows how many
@@ -131,7 +132,7 @@ ANSWER = re.compile(re.escape(site.OURS) + r"/issues/new\?.+")
 
 # What a fact raises that is not there, or not in its format.
 BROKEN = (FactError, PolicyError, PinError, EntryError, AttributeError, IndexError, KeyError,
-          OSError, TypeError, ValueError, yaml.YAMLError)
+          OSError, OverflowError, TypeError, ValueError, yaml.YAMLError)
 
 
 # --- small rules -----------------------------------------------------------------------
@@ -255,12 +256,14 @@ class State:
 
     # --- the facts ---
     def _releases(self):
-        """[{tag, key, date, latest}] of the final releases, the newest first."""
+        """[{tag, key, date, latest, candidate}] of the published final versions,
+        the newest first. A candidate is a prerelease: users do not get it."""
         found = []
         for row in self.facts.json("releases.json"):
             key = versions.release_key(row["tagName"])
             if key and not row["isDraft"]:
                 found.append({"tag": row["tagName"], "key": key, "latest": row["isLatest"],
+                              "candidate": row["isPrerelease"],
                               "date": _iso(read_time(row["publishedAt"]).date())})
         if len([each for each in found if each["latest"]]) != 1:
             raise FactError("not one Latest release")
@@ -481,8 +484,13 @@ class State:
     # --- the next release ---
     def _build(self, tag):
         """What the build of a tag left, or None."""
-        build = self._optional(self.facts.json, "builds/%s.json" % tag)
-        return build if isinstance(build, dict) and isinstance(build.get("jobs"), list) else None
+        return self._optional(self._checked_build, tag)
+
+    def _checked_build(self, tag):
+        build = self.facts.json("builds/%s.json" % tag)
+        return dict(build, id=int(build["id"]), jobs=[
+            {"name": str(job["name"]), "status": job["status"], "conclusion": job["conclusion"]}
+            for job in build["jobs"]])
 
     def _tests(self, tag):
         """[{name, from, result}] of a release's tests, or None: not known. One
@@ -494,11 +502,11 @@ class State:
         for name, pattern in TESTS:
             rows = []
             for job in build["jobs"]:
-                match = re.match(pattern, str(job.get("name")))
+                match = re.match(pattern, job["name"])
                 if match:
-                    done = job.get("status") == "completed"
+                    done = job["status"] == "completed"
                     rows.append({"name": name, "from": match.groupdict().get("from"),
-                                 "result": _result(job.get("conclusion") if done else None)})
+                                 "result": _result(job["conclusion"] if done else None)})
             # skipped is what a release of another kind has
             rows = [row for row in rows if row["result"] != "not-needed"]
             if not rows and name in EXPECTED.get(self.graph.get(tag, (None,))[0], ()):
@@ -520,11 +528,12 @@ class State:
         version, step, stopped = found["version"], found["step"], found["stopped"]
         published = any(each["tag"] == version for each in self.releases)
         page = "%s/releases/tag/%s" % (site.OURS, version)
-        promotion = self._machine_of("promotion")
-        by_itself = promotion["result"] not in ("not-built", "off")
+        promotion, kind = self._machine_of("promotion"), self.graph.get(version, (None,))[0]
+        works = promotion["result"] not in ("not-built", "off")
+        by_itself = works and kind in ("cluster", "node")
         candidate = {"version": version, "step": step, "stopped": stopped, "byItself": by_itself,
                      "steps": step and _steps(step, stopped, found["lab"])}
-        if step is None:
+        if step is None or (step == "waiting" and works and kind is None and not stopped):
             self._item("candidate-not-known", "candidate:" + version, page, version=version)
             return candidate
         tests = self._tests(version)
@@ -540,6 +549,9 @@ class State:
                 # one failure, told once
                 self.items.remove(self._of("lab-failed")[0])
                 lab["colour"] = "red"
+        elif step == "waiting" and works and not by_itself:
+            self._item("candidate-big", "candidate:" + version,
+                       site.OURS + "/actions/workflows/promotion.yaml", tests=tests, **data)
         elif step == "waiting" and not by_itself:
             self._item("candidate-ready", "candidate:" + version, page if published else None,
                        tests=tests, **data)
@@ -557,10 +569,11 @@ class State:
             return {"version": None}
         if doc["step"] not in AT:
             raise FactError("no such step")
-        stopped = doc.get("stopped")
-        lab = doc.get("lab")
+        stopped, lab = doc.get("stopped"), doc.get("lab")
+        if stopped is not None and stopped not in list(STOPPED):
+            stopped = "unknown"
         return {"version": version, "step": doc["step"],
-                "stopped": stopped if stopped in STOPPED or not stopped else "unknown",
+                "stopped": stopped,
                 "lab": lab if isinstance(lab, bool) else None, "run": doc.get("run")}
 
     def _found_candidate(self):
@@ -580,11 +593,10 @@ class State:
                                               "lab": None, "run": None}
         if build is None:
             return found
-        found["run"] = "%s/actions/runs/%s" % (site.OURS, build.get("id"))
-        failed = [str(job.get("name")) for job in build["jobs"]
-                  if _result(job.get("conclusion")) == "failed"]
+        found["run"] = "%s/actions/runs/%d" % (site.OURS, build["id"])
+        failed = [job["name"] for job in build["jobs"] if _result(job["conclusion"]) == "failed"]
         if build.get("status") != "completed":
-            testing = any(str(job.get("name")).startswith("vm-") for job in build["jobs"])
+            testing = any(job["name"].startswith("vm-") for job in build["jobs"])
             return dict(found, step="testing" if testing else "building")
         if build.get("conclusion") == "success":
             published = any(each["tag"] == version for each in self.releases)
@@ -692,9 +704,10 @@ class State:
     def _history(self):
         if self.releases is None:
             return None
-        tags, rows = [each["tag"] for each in self.releases] + [None], []
-        latest = tags.index(self._latest()["tag"])
-        for at, release in list(enumerate(self.releases))[latest:latest + HISTORY]:
+        given = [each for each in self.releases if not each["candidate"]
+                 and each["key"] <= self._latest()["key"]]
+        tags, rows = [each["tag"] for each in given] + [None], []
+        for at, release in enumerate(given[:HISTORY]):
             build = self._build(release["tag"])
             rows.append({
                 "version": release["tag"], "date": release["date"],

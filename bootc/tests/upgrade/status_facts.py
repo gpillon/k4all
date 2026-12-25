@@ -120,6 +120,12 @@ class Status:
         self.missing = []       # facts that could not be fetched
 
     # --- what a test says about the world --------------------------------------
+    def a_patch(self, version="v2.8.1"):
+        """A cluster patch on its way: its tag, and its entry of releases.yaml."""
+        self.tags.append(version)
+        self.graph["clusterPatches"] = [{"version": version, "imageRelease": "v2.8.0",
+                                         "notes": "x"}]
+
     @staticmethod
     def a_release(tag, day, latest=False, prerelease=False, draft=False):
         return {"tagName": tag, "publishedAt": when(day), "isLatest": latest,
@@ -233,8 +239,7 @@ def all_green(status):
     status.upstream("metrics-server", "v0.9.2", "2026-12-23")
     status.upstream("topolvm", "17.4.0", "2026-12-02", "0.43.0")
     status.hold("topolvm", "17.4.0", "2027-02-15", "planned for a later cluster patch")
-    status.tags.append("v2.8.1")
-    status.graph["clusterPatches"] = [{"version": "v2.8.1", "imageRelease": "v2.8.0", "notes": "x"}]
+    status.a_patch()
     status.candidate = {"version": "v2.8.1", "step": "waiting", "lab": False, "stopped": None}
 
 
@@ -262,8 +267,7 @@ def four_colours(status):
 
 def stopped_in_the_lab(status):
     status.promotes_on_thursday()
-    status.tags.append("v2.8.1")
-    status.graph["clusterPatches"] = [{"version": "v2.8.1", "imageRelease": "v2.8.0", "notes": "x"}]
+    status.a_patch()
     status.builds["v2.8.1"] = status.a_build(jobs=("test / lint-and-test",
                                                    "vm-sync / sync from v2.8.0"))
     status.runs["lab"] = [a_run("2026-12-23", "failure", "workflow_dispatch", 1777)]

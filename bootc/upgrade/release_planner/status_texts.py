@@ -168,6 +168,13 @@ EN = {
                     "that it is the newest one.",),
             "do": "Open the release, press the pencil, and choose \"Set as the latest release\".",
             "go": "Open the release"},
+        "candidate-big": {
+            "title": "Release {version} is ready, and it is a big one",
+            "say": ("It is built and published, but users do not get it yet: a big release always "
+                    "waits for you.",),
+            "do": "Open the Thursday release, press \"Run workflow\", write {version}, and switch "
+                  "the dry run off.",
+            "go": "Open the Thursday release on GitHub"},
         "decision": {
             "title": "{update}",
             "say": ("{what}", "You have {from} now. The new version is out since {since}.",
