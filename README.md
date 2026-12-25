@@ -15,7 +15,8 @@ disk (the first fixed disk of at least 10 GiB). Back up your data first.**
 
 - Kubernetes (kubeadm) with CRI-O
 - Calico or Cilium as CNI, plus Multus and the OVS CNI (optional)
-- TopoLVM for persistent volumes on the `vg_data` volume group
+- TopoLVM for persistent volumes on the `vg_data` volume group (what takes the
+  room there, and how to see it: [docs/topolvm.md](docs/topolvm.md))
 - Rook/Ceph (optional, see [docs/rook.md](docs/rook.md)) and StorageClasses on
   your NFS servers (optional, see [docs/nfs.md](docs/nfs.md))
 - Traefik as ingress controller (it replaced ingress-nginx in v2.4.0), MetalLB,
@@ -114,6 +115,11 @@ While waiting you could listen to a nice Kubernetes song:
 - From v2.4.0, Headlamp's **k4all** section shows the cluster's state, runs
   upgrades and changes the common settings: see
   [docs/headlamp-plugin.md](docs/headlamp-plugin.md).
+- With Virtualization on, `virtctl` is on one control plane only, the one where
+  the k4all-operator installed it: `/var/opt/k4all/bin/virtctl`. The shell of
+  `core` and `sudo -i` find it there, `sudo virtctl` does not. With more than
+  one control plane, look for the file on each. An update can put the new
+  version on another one, and leaves the old file where it was.
 - A sample pod is created in the `default` namespace when the LVM setup works.
   You can delete it.
 
