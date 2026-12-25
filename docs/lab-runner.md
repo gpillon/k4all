@@ -537,8 +537,11 @@ hardest to upgrade:
   time, and a node check would find one that is not ready. So the node checks start only
   when every daemon has the versions of the release (`ceph-rollout`, 30 minutes at most)
   and Ceph is healthy after that (10 more). `ceph-settled` says how long that was after the
-  end of the hop, at most. Both are a WARN when it did not get there, never red: all checks
-  then run as always. A hop that did not end has no such wait.
+  end of the hop, at most. Both are a WARN when it did not get there, never red, and all
+  checks run as always. A Ceph that is not healthy after these 10 minutes makes `ceph` red,
+  also when it recovers during the node checks. When the wait is cut, because the scenario
+  has no more time for it, `ceph-settled` is a WARN that says so, and Ceph has its 10
+  minutes after the node checks. A hop that did not end has no such wait.
   After the hop Ceph must be healthy, by a look of Rook's that is newer than the
   last reboot, with an OSD on every node (the check `ceph`). During the hop its
   status is read every 10 to 15 seconds from the mons on the nodes, also while the

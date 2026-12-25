@@ -4,7 +4,8 @@
 # lab-workloads.sh guest OUT    start the guest that the hop must migrate
 # lab-workloads.sh settle OUT   after a hop, before the node checks: wait until Rook has
 #                               moved every daemon and Ceph is healthy after that. It
-#                               tells what it saw, a WARN at most: check has the verdict
+#                               tells what it saw, a WARN at most. The verdict on Ceph is
+#                               check's and check-hop's, and they give it no second wait
 # lab-workloads.sh check OUT    after the hop: Ceph is healthy and always
 #                               served, KubeVirt has finished its own update, the
 #                               guest was migrated and runs
@@ -37,7 +38,7 @@ set -euo pipefail
 SYNC=""
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${CLUSTER_DIR:?}"
-[ $# = 2 ] || { sed -n '2,20p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+[ $# = 2 ] || { sed -n '2,21p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 [ "${LAB_WORKLOADS:-none}" = ceph-vm ] || exit 0
 SETUP_TIMEOUT="${SETUP_TIMEOUT:-3000}"      # seconds
 GUEST_TIMEOUT="${GUEST_TIMEOUT:-400}"       # until it runs, or was migrated
@@ -132,8 +133,8 @@ memory_of_nodes() {
 }
 
 # settled WAIT END: the hop or the sync, END, is over, and does not wait for the daemons,
-# which Rook moves one by one. WAIT: conclude when Ceph's state is a check here, until_done
-# when that check comes later. The time is an upper limit: ceph_state wants a look of Rook
+# which Rook moves one by one. WAIT: conclude when Ceph's state is a check here, or later
+# when that check comes after the node checks. The time is an upper limit: ceph_state wants a look of Rook
 # at Ceph that is newer than the last daemon's move, also when Ceph was healthy all the time.
 settled() {
     local rc=0 all=yes
@@ -148,12 +149,30 @@ settled() {
     return "$rc"
 }
 
+# later SECONDS COMMAND: wait for COMMAND. When it does not come, its last line is the check
+# that ceph_after_hop gives.
+later() {
+    until_done "$@" || {
+        tail -1 <<<"$LAST_TEXT" | sed "s/\$/, still so after $1 s, before the node checks/" >"$CLUSTER_DIR/ceph-late"
+        return 1
+    }
+}
+
+# Ceph after the node checks. One that had its time before them, in settle, gets no more.
+ceph_after_hop() {
+    if [ -e "$CLUSTER_DIR/ceph-late" ]; then
+        tee -a "$FACTS/checks.txt" <"$CLUSTER_DIR/ceph-late"
+        return 1
+    fi
+    SINCE=$(on control date -u +%FT%TZ) || return 1
+    conclude "$CEPH_TIMEOUT" ceph_state
+}
+
 check() {
     local rc=0
     WATCHED=$(cat "$CLUSTER_DIR/watched-since")
     memory_of_nodes
-    SINCE=$(on control date -u +%FT%TZ)
-    conclude "$CEPH_TIMEOUT" ceph_state || rc=1
+    ceph_after_hop || rc=1
     # A release may move KubeVirt itself, which then migrates every guest once more.
     conclude "$KUBEVIRT_TIMEOUT" kubevirt_state || rc=1
     conclude "$GUEST_TIMEOUT" guest_state || rc=1
@@ -170,8 +189,7 @@ check() {
 check_hop() {
     local rc=0
     SYNC=yes
-    SINCE=$(on control date -u +%FT%TZ)
-    conclude "$CEPH_TIMEOUT" ceph_state || rc=1
+    ceph_after_hop || rc=1
     conclude "$KUBEVIRT_TIMEOUT" kubevirt_state || true
     return "$rc"
 }
@@ -213,8 +231,8 @@ logs() {
 case "$1" in
     setup) SINCE=$(on control date -u +%FT%TZ); setup ;;
     guest | check | fault | logs) "$1" ;;
-    settle) settled until_done hop || true ;;
+    settle) settled later hop || true ;;
     check-hop) check_hop ;;
     check-sync) check_sync ;;
-    *) sed -n '2,20p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
+    *) sed -n '2,21p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
 esac

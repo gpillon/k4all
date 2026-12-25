@@ -84,8 +84,7 @@ hop() { # the hop scenario's steps after the start; its result in OUT/hop
         && { [ "$have" = none ] || within "$WORKLOADS_TIMEOUT" workloads setup "$OUT/hop"; } \
         && within "$UPGRADE_TIMEOUT" cluster-upgrade hop "$IMAGE" "$OUT/hop" || ended=1
     if [ "$ended" = 0 ]; then
-        # As in lab-hop.sh: a node check sees a daemon that Rook has not moved yet.
-        [ "$have" = none ] || within 2700 workloads settle "$OUT/hop" || true
+        [ "$have" = none ] || settle "$OUT/hop"
         within "$CHECK_TIMEOUT" cluster check "$IMAGE" "$graph" "$OUT/hop" "$START" || rc=1
         [ "$have" = none ] || within "$WORKLOADS_CHECK_TIMEOUT" workloads check-hop "$OUT/hop" || rc=1
         within "$CLUSTER_CHECK_TIMEOUT" cluster-upgrade check "$IMAGE" "$OUT/hop" || rc=1

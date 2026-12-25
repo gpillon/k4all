@@ -140,12 +140,12 @@ def test_a_ceph_of_golden_disks_that_does_not_come_back_ends_before_the_hop(gold
 def test_a_ceph_that_the_hop_leaves_sick_is_red_and_the_sync_still_runs(golden, world):  # noqa: F811
     sick.ceph_world(world)
     golden(START + "/lab-3node/ceph-vm")
-    # sick from the end of the hop until its checks have said so
+    # sick from the end of the hop until its node checks: it has had its time then
     ssh = world / "tests" / "vm" / "vm-ssh.inner"
     text = ssh.read_text()
     assert text.count('[ -e "$C/osd-down" ]') == 1
     ssh.write_text(text.replace('[ -e "$C/osd-down" ]',
-                                '[ -e "$C/hopped" ] && ! grep -qs "^FAIL ceph " "$C/out/hop/evidence/cluster/checks.txt"'))
+                                '[ -e "$C/hopped" ] && [ ! -s "$C/jobs" ]'))
     assert sick.ceph_sync(world, START).returncode == 1
     got = cluster.result(world)
     assert got["hop"]["passed"] is False and got["sync_seconds"] is not None
