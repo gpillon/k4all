@@ -14,7 +14,7 @@ name: VM test
 # - sync from R (sync_from, for a cluster patch, k4all#300): R's bootstrap
 #   ISO, R being the image release of the cluster patch under test, then
 #   the sync of the cluster patch: the node reads the graph that lists it and
-#   the manifest that graph pins. The only job of its run: a cluster patch
+#   the manifest that graph pins. The only job of its call: a cluster patch
 #   has no ISO of its own and no node hops to it. The node must not reboot
 #   and must not be cordoned; the ReleaseManifest's imageTag is the cluster
 #   patch, the components are at its manifest's versions, and the node still

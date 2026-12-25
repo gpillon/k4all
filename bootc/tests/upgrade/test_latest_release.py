@@ -115,13 +115,27 @@ def step_of(job, **fields):
     return step
 
 
-def outputs(hub, tmp_path, step):
-    """The outputs of a workflow's step, run as GitHub runs it."""
+def run_step(hub, tmp_path, step):
+    """(the process, its outputs) of a workflow's step, run as GitHub runs it:
+    with -e, and without pipefail."""
     path = tmp_path / "output"
     path.write_text("")
     proc = hub.run("bash", "-e", "-c", step["run"], GITHUB_OUTPUT=str(path), GITHUB_REPOSITORY="gpillon/k4all")
+    return proc, dict(line.split("=", 1) for line in path.read_text().splitlines())
+
+
+def outputs(hub, tmp_path, step):
+    proc, found = run_step(hub, tmp_path, step)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    return dict(line.split("=", 1) for line in path.read_text().splitlines())
+    return found
+
+
+@pytest.mark.parametrize("name, job", [("vm-test-weekly.yaml", "latest"), ("lab.yaml", "release")])
+def test_the_step_is_red_when_nobody_knows_what_to_install(hub, tmp_path, name, job):
+    step = step_of(yaml.safe_load(WORKFLOWS[name])["jobs"][job], id="latest")
+    assert "shell" not in step
+    proc, found = run_step(hub.latest("v2.8.2"), tmp_path, step)     # a Latest without a graph
+    assert proc.returncode != 0 and found == {}
 
 
 def called(jobs, found):
