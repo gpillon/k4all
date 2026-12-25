@@ -190,6 +190,9 @@ def decide(jobs, name, result, asked):
             # A sync that began on an older release: the hop before it.
             lines.append("First " + hop_time(result["hop"]))
             lines += drains_blocked(result["hop"])
+            # What failed is in the failures. From golden disks that hop had Ceph.
+            lines += ["In that hop, %s" % line for line in workloads(result["hop"])
+                      if line.split()[1] == "WARN"]
         lines += workloads(result)
         if result.get("fault") not in (None, "none"):
             lines.append("Broken on purpose: fault %s. It must turn red: %s"

@@ -685,7 +685,8 @@ With `workloads` = `ceph-vm` (and `lab-3node`) the cluster gets Rook/Ceph and th
 of the hop scenario before the sync, on the image release: after the hop, if there is
 one. Golden disks have Ceph and KubeVirt already, so there a hop goes with them: it starts
 when both are healthy, and its checks wait until Rook, Ceph and KubeVirt are done with it
-(`ceph-rollout`, `ceph` and `kubevirt` in `hop`; only `ceph` can be red). The guest comes after it
+(`ceph-rollout`, `ceph` and `kubevirt` in `hop`; only `ceph` can be red, and the run's
+report has the WARNs). The guest comes after it
 all the same, and what Ceph does during the hop is for the hop scenario to judge.
 
 In a sync no node goes away. When the cluster patch changes Rook or Ceph, Rook restarts

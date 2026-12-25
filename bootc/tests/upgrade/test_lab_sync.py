@@ -990,11 +990,14 @@ def test_the_report_says_what_was_synced(tmp_path):
 
 def test_the_report_of_a_sync_has_the_hop_before_it(tmp_path):
     hop = {"start": START, "path": [IMAGE], "hop_seconds": 1500, "checks": [
-        {"node": "cluster", "name": "drain-blocked", "result": "PASS", "text": "12 s"}]}
+        {"node": "cluster", "name": "drain-blocked", "result": "PASS", "text": "12 s"},
+        {"node": "cluster", "name": "ceph-rollout", "result": "WARN", "text": "osd-0 has Rook v1"},
+        {"node": "cluster", "name": "ceph", "result": "PASS", "text": "HEALTH_OK"}]}
     proc = report(tmp_path, hop=hop)
     assert proc.returncode == 0, proc.stderr
     assert "First %s -> %s through the ClusterUpgrade in 25 minutes" % (START, IMAGE) in proc.stdout
     assert proc.stdout.count("- Drain blocked: 12 s\n") == 1
+    assert "- In that hop, ceph-rollout: WARN osd-0 has Rook v1\n" in proc.stdout and "HEALTH_OK" not in proc.stdout
     assert "First" not in report(tmp_path, hop=None).stdout
 
 
