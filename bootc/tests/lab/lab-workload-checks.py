@@ -45,9 +45,9 @@ for all of the hop too, or of the N hops of a path. CephFS that stays degraded i
 after DEGRADED_WARN seconds at a time, and red after DEGRADED_LIMIT.
 After the sync of a cluster patch no node was away. guest --sync wants the same guest,
 which need not have moved; a silence before its last lines, and any migration that is not
-KubeVirt's own update, are WARNs. kubevirt --sync warns too. ceph-rollout: Rook has
-restarted every daemon with the versions of the ReleaseManifest; exit 10 and a WARN until
-then. ceph-sync: ceph-hop's limits but for FS_DEGRADED, and RESTART_LIMIT, for the time of the sync, all
+KubeVirt's own update, are WARNs. kubevirt --sync warns too. ceph-rollout, after a hop and
+after a sync: Rook has restarted every daemon with the versions of the ReleaseManifest;
+exit 10 and a WARN until then. ceph-sync: ceph-hop's limits but for FS_DEGRADED, and RESTART_LIMIT, for the time of the sync, all
 of them untested: a WARN, never red.
 memory: the free memory of the machine that runs the nodes, from T until now.
 

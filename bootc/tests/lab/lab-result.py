@@ -32,8 +32,9 @@ group:
                     worker2 or cluster; result is PASS, WARN or FAIL. The hop
                     has the cluster checks "memory", "drain-blocked" and
                     "approval-wait" (one for each time), and with workloads
-                    "ceph", "ceph-hop" (Ceph during the hop), "kubevirt" and
-                    "guest"
+                    "ceph-rollout" and "ceph-settled" (the wait for Ceph before the
+                    node checks, never red), "ceph", "ceph-hop" (Ceph during the
+                    hop), "kubevirt" and "guest"
 
   a hop and a sync:
   golden            the golden disks it looked for: {used, set, built, reason, warn}.
