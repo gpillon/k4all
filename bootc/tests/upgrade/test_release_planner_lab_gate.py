@@ -436,7 +436,7 @@ def test_a_release_with_an_image_always_needs_the_lab(by_component, monkeypatch)
     assert "waiting for a lab" in in_process(by_component)[0]["red"][0]
     # its image can hold anything: the word for a cluster patch is no word for it
     monkeypatch.setitem(lab_gate.NEEDS_LAB, "node", lab_gate.BY_COMPONENT)
-    assert "could not check" in in_process(by_component)[0]["red"][0]
+    assert "NEEDS_LAB has no rule for the class node" in in_process(by_component)[0]["red"][0]
 
 
 def test_today_every_release_needs_the_lab():
