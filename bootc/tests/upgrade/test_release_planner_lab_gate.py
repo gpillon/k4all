@@ -918,6 +918,18 @@ def test_the_job_that_starts_it_can_do_little_else():
     assert not re.search(r"gh (release|pr|issue|run)|--method|-X |git push", text)
 
 
+@pytest.mark.parametrize("code", [0, 1])
+def test_a_start_that_fails_is_a_red_run(tmp_path, code):
+    [step] = [step for step in START["steps"] if "run" in step]
+    script = tmp_path / "bootc" / "upgrade" / "lab-start.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text('echo "asked: $1"\nexit %d\n' % code)
+    proc = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, check=False, capture_output=True,
+                          text=True, env=dict(os.environ, KIND="start", GITHUB_STEP_SUMMARY=str(tmp_path / "summary")))
+    assert (proc.returncode, proc.stdout, (tmp_path / "summary").read_text()) == (
+        code, "asked: start\n", "asked: start\n")
+
+
 def test_nobody_else_starts_the_lab_test():
     # two places that start it would start it twice
     for name, text in WORKFLOWS.items():
