@@ -9,9 +9,10 @@ name: Promotion
 #
 # The rules are in the release planner, not here (release-planner.py promote;
 # release_planner/promotion.py has the checks and the format of a result).
-# Until build.yaml tests the published artifacts and leaves results, no
-# candidate can be green: this workflow then promotes nothing, on Thursday or by
-# hand.
+# The build of the tag (build.yaml) tests the published files and leaves its
+# results. The lab leaves its own in the run of lab.yaml that lab-candidate.yaml
+# starts. While one of them is missing, this workflow promotes nothing, on Thursday
+# or by hand.
 #
 # By hand, for an urgent release, a minor, or a release that was taken back: the
 # same checks on any day, without the 24 hours that Thursday waits after a

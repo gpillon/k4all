@@ -21,10 +21,11 @@ import pytest
 import yaml
 
 from conftest import REPO, ku
+from planner import UPGRADE     # puts release_planner on the path
+from release_planner import lab_gate
 from test_build_graph_cluster_patches import manifest_text, source_patch
 from test_cluster_patches import RELEASES, patch
 
-UPGRADE = os.path.join(REPO, "bootc", "upgrade")
 SCRIPT = os.path.join(UPGRADE, "release-path.py")
 RELEASE_GRAPH = os.path.join(UPGRADE, "release-graph.sh")
 CLEAR_STALE = os.path.join(UPGRADE, "clear-stale-assets.sh")
@@ -307,6 +308,7 @@ def blocked_release(version):
      "the image release v2.8.0 of v2.8.1 has no GitHub release"),
     (source([source_patch("v2.8.1")]), "v2.8.1", gh_releases("v2.7.8", drafts=["v2.8.0"]),
      "the image release v2.8.0 of v2.8.1 is a draft"),
+    # published, and not promoted: a candidate
     (source([source_patch("v2.8.1")]), "v2.8.1", gh_releases(prereleases=["v2.8.0"]),
      "the image release v2.8.0 of v2.8.1 is a prerelease"),
     # not a cluster patch at all
@@ -318,6 +320,14 @@ def blocked_release(version):
 def test_what_stops_a_cut(data, version, github, message):
     problems = rp.cut_problems(ku, data, version, github)
     assert [p for p in problems if p.startswith(message)], problems
+
+
+def test_a_cluster_patch_waits_for_the_promotion_of_its_image_release():
+    data = source([source_patch("v2.8.1")])
+    [problem] = rp.cut_problems(ku, data, "v2.8.1", gh_releases(prereleases=["v2.8.0"]))
+    assert problem.endswith("Promote v2.8.0 first")
+    [problem] = rp.cut_problems(ku, data, "v2.8.1", gh_releases(drafts=["v2.8.0"]))
+    assert problem.endswith("Publish v2.8.0 first")
 
 
 def test_a_rehearsal_needs_no_published_image_release():
@@ -1180,12 +1190,15 @@ def test_the_runs_and_the_branch_of_a_rehearsal_are_left_too(tmp_path):
 IMAGE_JOBS = ("test", "version", "release-pins", "build-image", "push-manifest",
               "build-iso", "vm-test", "vm-summary", "release")
 PATCH_JOBS = ("cluster-patch", "vm-sync", "release-cluster-patch")
+# Of both: the tests of the published files (test_published_checks.py).
+CHECK_JOBS = ("published", "published-kind-e2e", "published-vm-sync", "published-vm-test",
+              "check-results")
 NOT_A_PATCH = "needs.version.outputs.path != 'cluster-patch'"
 A_PATCH = "needs.version.outputs.path == 'cluster-patch'"
 
 
 def test_the_workflow_has_the_jobs_of_the_two_paths_and_no_other():
-    assert tuple(workflow()["jobs"]) == IMAGE_JOBS + PATCH_JOBS
+    assert tuple(workflow()["jobs"]) == IMAGE_JOBS + PATCH_JOBS + CHECK_JOBS
 
 
 def test_the_version_job_decides_the_path_from_the_graph():
@@ -1201,11 +1214,11 @@ def test_the_version_job_decides_the_path_from_the_graph():
 
 
 def test_one_job_of_the_image_path_knows_the_cluster_patch_path():
-    # build-image is skipped for a cluster patch, and nothing else changed:
-    # push-manifest, build-iso, vm-test and release need it, and none has a
-    # status function, so they are skipped with it.
+    # build-image is skipped for a cluster patch, and for a tag whose release is
+    # published: push-manifest, build-iso, vm-test and release need it, and none
+    # has a status function, so they are skipped with it.
     jobs = workflow()["jobs"]
-    assert jobs["build-image"]["if"] == NOT_A_PATCH
+    assert jobs["build-image"]["if"] == NOT_A_PATCH + " && needs.version.outputs.released != 'true'"
     for name in IMAGE_JOBS:
         if name != "build-image":
             assert "outputs.path" not in str(jobs[name].get("if", "")), name
@@ -1511,16 +1524,21 @@ UNPUBLISHED = "steps.published.outputs.published == 'false'"
 FINAL = "needs.version.outputs.prerelease == 'false'"
 PUBLISH = "Publish the release, not as Latest"
 BY_HAND = "How to make it Latest by hand"
-SAME_FILES = "The draft has the files the VM test synced"
+SAME_FILES = {"release-cluster-patch": "The draft has the files the VM test synced",
+              "release": "The draft has the files of this build"}
+both_jobs = pytest.mark.parametrize("name", sorted(SAME_FILES))
 
 
-def test_the_job_of_a_cluster_patch_ends_with_a_release_that_is_not_latest():
-    job = workflow()["jobs"]["release-cluster-patch"]
+@both_jobs
+def test_a_release_job_ends_with_a_release_that_is_not_latest(name):
+    job = workflow()["jobs"][name]
     assert [part["name"] for part in job["steps"][-4:]] == [
-        "Create the release as a draft", SAME_FILES, PUBLISH, BY_HAND]
+        "Create the release as a draft", SAME_FILES[name], PUBLISH, BY_HAND]
+    assert job["env"]["VERSION"] == "${{ needs.version.outputs.version }}"
     create = step(job, "Create the release as a draft")["with"]
     assert create["draft"] is True and create["prerelease"] is True
     assert create["make_latest"] is False
+    assert create["fail_on_unmatched_files"] is True
     publish = step(job, PUBLISH)
     assert publish["if"] == UNPUBLISHED
     # gh checks the tag only when --tag is given with --verify-tag
@@ -1540,18 +1558,26 @@ def test_the_job_of_a_cluster_patch_ends_with_a_release_that_is_not_latest():
              for call in re.findall(r"\bgh (api .*|[a-z]+ [a-z]+)", part.get("run") or "")]
     assert calls == [
         ("Is the release already published?", "release list"),
-        (SAME_FILES, "release view"), (PUBLISH, "release edit"), (BY_HAND, "release view"),
+        (SAME_FILES[name], "release view"), (PUBLISH, "release edit"), (BY_HAND, "release view"),
         (BY_HAND, 'api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)'),
         (BY_HAND, "release view")]
 
 
-def test_a_release_with_an_image_still_becomes_latest_by_itself():
+def test_a_release_with_an_image_uploads_every_file_of_its_build():
+    # the ISOs, and what the job itself makes: the bridge script and the graph
     job = workflow()["jobs"]["release"]
-    create = step(job, "Create GitHub Release")["with"]
-    assert create["prerelease"] == "${{ needs.version.outputs.prerelease }}"
-    assert create["make_latest"] == "${{ steps.latest.outputs.make_latest }}"
-    assert 'release-checks.py latest "$VERSION"' in step(job, "Is this the highest release?")["run"]
-    assert BY_HAND not in [part.get("name") for part in job["steps"]]
+    assert step(job, "Create the release as a draft")["with"]["files"].split() == [
+        "isos/k4all-*", "isos/upgrade-graph.json"]
+    build = step(job, "Build upgrade graph and bridge script")["run"]
+    assert set(re.findall(r"\bisos/[\w.-]+", build)) == {
+        "isos/upgrade-graph.json", "isos/k4all-bridge.sh"}
+
+
+def test_the_two_release_jobs_publish_with_the_same_steps():
+    # one that differs would be a difference between the classes by accident
+    release, patch = (workflow()["jobs"][name] for name in ("release", "release-cluster-patch"))
+    for name in (PUBLISH, BY_HAND, "Clear what a stalled upload left in the draft"):
+        assert step(release, name) == step(patch, name)
 
 
 # gh as the job calls it: it answers from GH_DRAFT, GH_PRERELEASE, GH_ASSETS
@@ -1559,8 +1585,11 @@ def test_a_release_with_an_image_still_becomes_latest_by_itself():
 RELEASE_GH = """#!/bin/bash
 echo "$*" >> "$GH_LOG"
 case "$1 $2" in
-    "release list") echo "[{\\"tagName\\": \\"v2.8.1\\", \\"isDraft\\": $GH_DRAFT}]" ;;
-    "release view") case "$*" in *isPrerelease*) echo "$GH_PRERELEASE" ;; *) echo "$GH_ASSETS" ;; esac ;;
+    "release list") echo "[{\\"tagName\\": \\"$VERSION\\", \\"isDraft\\": $GH_DRAFT}]" ;;
+    "release view") case "$*" in *isPrerelease*) echo "$GH_PRERELEASE" ;;
+        *) if [ "$(grep -c "^release view" "$GH_LOG")" -le "${GH_LATE:-0}" ]; then
+               echo "$GH_ASSETS" | sed '1s/^[^ ]*/null/'
+           else echo "$GH_ASSETS"; fi ;; esac ;;
     "release edit") ;;
     "api repos/o/r/releases/latest") echo "$GH_LATEST" ;;
     *) exit 2 ;;
@@ -1571,40 +1600,51 @@ esac
 FILES = ("k4all-bridge.sh", "k4all-release.yaml", "upgrade-graph.json")
 
 
-def digest_lines(**other):
+# What the release job of a release with an image uploads: more parts in reality.
+ISO_FILES = ("k4all-attended-v2.8.0-x86_64.iso.zst.part-aa", "k4all-bridge.sh",
+             "upgrade-graph.json")
+OF_JOB = {"release-cluster-patch": ("v2.8.1", "assets", FILES),
+          "release": ("v2.8.0", "isos", ISO_FILES)}
+
+
+def digest_lines(files=FILES, **other):
     """What `gh release view` prints of the assets: the name of each file is
     also what is in it, but for ``other`` (a None: it is not there)."""
-    content = dict(zip(FILES, FILES), **other)
+    content = dict(zip(files, files), **other)
     return "\n".join("sha256:%s  %s" % (hashlib.sha256(text.encode()).hexdigest(), name)
                      for name, text in sorted(content.items()) if text is not None)
 
 
 def release_run(tmp_path, *names, draft="false", prerelease="true", assets=None,
-                latest="v2.8.1", code=0):
-    """Run the scripts of the steps ``names`` of release-cluster-patch for
-    v2.8.1; the last one ends with ``code``. Returns (stdout, the calls of
+                latest="v2.8.1", code=0, job="release-cluster-patch", **env):
+    """Run the scripts of the steps ``names`` of ``job`` for its version in
+    OF_JOB; the last one ends with ``code``. Returns (stdout, the calls of
     gh, the summary of the run, the outputs)."""
-    checkout = tmp_path / "checkout"            # the repository, and assets/
-    (checkout / "assets").mkdir(parents=True)
-    (checkout / "bootc").symlink_to(os.path.join(REPO, "bootc"))
-    for name in FILES + ("graph-before.json",):
-        (checkout / "assets" / name).write_text(name)
+    version, folder, uploaded = OF_JOB[job]
+    checkout = tmp_path / "checkout"            # the repository, and the files
+    (checkout / folder).mkdir(parents=True)
+    for name in ("bootc", "docs"):
+        (checkout / name).symlink_to(os.path.join(REPO, name))
+    for name in uploaded + (("graph-before.json",) if folder == "assets" else ()):
+        (checkout / folder / name).write_text(name)
     gh = tmp_path / "bin" / "gh"
     gh.parent.mkdir()
     gh.write_text(RELEASE_GH)
     gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+    (gh.parent / "sleep").symlink_to(shutil.which("true"))
     files = {name: tmp_path / name for name in ("GH_LOG", "GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT")}
     for path in files.values():
         path.write_text("")
     env = dict(os.environ, PATH="%s%s%s" % (gh.parent, os.pathsep, os.environ["PATH"]),
-               VERSION="v2.8.1", GITHUB_REPOSITORY="o/r", GITHUB_REF_TYPE="tag",
-               GITHUB_REF_NAME="v2.8.1", GH_DRAFT=draft, GH_PRERELEASE=prerelease,
-               GH_ASSETS=assets or digest_lines(), GH_LATEST=latest, RUNNER_TEMP=str(tmp_path),
-               **{name: str(path) for name, path in files.items()})
+               VERSION=version, GITHUB_REPOSITORY="o/r", GITHUB_REF_TYPE="tag",
+               GITHUB_REF_NAME=version, GH_DRAFT=draft, GH_PRERELEASE=prerelease,
+               GH_ASSETS=assets or digest_lines(uploaded), GH_LATEST=latest,
+               IMAGE_RELEASE="v2.8.0", RUNNER_TEMP=str(tmp_path),
+               **{name: str(path) for name, path in files.items()}, **env)
     out = ""
     for name in names:
-        script = step(workflow()["jobs"]["release-cluster-patch"], name)["run"]
-        result = subprocess.run(["bash", "-c", script], cwd=checkout, env=env,
+        script = step(workflow()["jobs"][job], name)["run"]
+        result = subprocess.run(["bash", "-e", "-c", script], cwd=checkout, env=env,
                                 capture_output=True, text=True, check=False)
         assert result.returncode == (code if name == names[-1] else 0), (
             name, result.stdout + result.stderr)
@@ -1612,60 +1652,95 @@ def release_run(tmp_path, *names, draft="false", prerelease="true", assets=None,
     return (out, *(files[name].read_text() for name in files))
 
 
-def test_a_final_cluster_patch_is_published_and_the_run_says_what_comes_next(tmp_path):
+@both_jobs
+def test_a_final_release_is_published_and_the_run_says_what_comes_next(tmp_path, name):
+    version, _, files = OF_JOB[name]
     out, calls, summary, outputs = release_run(
-        tmp_path, "Is the release already published?", SAME_FILES, PUBLISH, BY_HAND,
-        draft="true")
+        tmp_path, "The tag of this run is the version", "Is the release already published?",
+        SAME_FILES[name], PUBLISH, BY_HAND, draft="true", job=name)
     assert outputs == "published=false\n"
     assert [call for call in calls.splitlines() if "edit" in call] == [
-        "release edit v2.8.1 --repo o/r --tag v2.8.1 --verify-tag "
-        "--draft=false --prerelease=true --latest=false"]
-    assert "::notice::v2.8.1 is published, but no cluster takes it by itself" in out
-    assert summary.startswith(rp.make_latest_steps(ku, "v2.8.1", "o/r"))
-    assert summary.endswith("The sha256 of its files:\n\n%s\n" % digest_lines())
+        "release edit %s --repo o/r --tag %s --verify-tag "
+        "--draft=false --prerelease=true --latest=false" % (version, version)]
+    assert "::notice::%s is published, but no cluster takes it by itself" % version in out
+    assert summary.startswith(rp.make_latest_steps(
+        ku, version, "o/r", rp.IMAGE if name == "release" else rp.CLUSTER_PATCH))
+    assert summary.endswith("The sha256 of its files:\n\n%s\n" % digest_lines(files))
     assert summary in out
 
 
-@pytest.mark.parametrize("other", [
-    {"k4all-bridge.sh": None}, {"upgrade-graph.json": "of another run"},
-    {"k4all-image.iso": "too much"}])
-def test_a_draft_with_other_files_than_the_tested_ones_is_not_published(tmp_path, other):
+@pytest.mark.parametrize("name, other", [
+    ("release-cluster-patch", {"k4all-bridge.sh": None}),
+    ("release-cluster-patch", {"upgrade-graph.json": "of another run"}),
+    ("release-cluster-patch", {"k4all-image.iso": "too much"}),
+    ("release", {ISO_FILES[0]: None}), ("release", {ISO_FILES[0]: "half of it"}),
+    ("release", {"k4all-attended-v2.8.0-x86_64.iso.zst.part-ab": "of a build before"})])
+def test_a_draft_with_other_files_than_the_built_ones_is_not_published(tmp_path, name, other):
     # A rerun never repairs a published release: its number would be lost.
-    part = step(workflow()["jobs"]["release-cluster-patch"], SAME_FILES)
+    part = step(workflow()["jobs"][name], SAME_FILES[name])
     assert part["if"] == UNPUBLISHED and "continue-on-error" not in part
-    out, calls, _, _ = release_run(tmp_path, SAME_FILES, assets=digest_lines(**other), code=1)
-    assert "::error::the draft of v2.8.1 does not have the three files" in out
+    out, calls, _, _ = release_run(tmp_path, SAME_FILES[name], code=1, job=name,
+                                   assets=digest_lines(OF_JOB[name][2], **other))
+    assert "::error::the draft of %s does not have the" % OF_JOB[name][0] in out
     assert next(iter(other)) in out and "release edit" not in calls
 
 
+@pytest.mark.parametrize("late, code", [(0, 0), (3, 0), (99, 1)])
+def test_a_sha256_that_github_does_not_have_yet_is_asked_again(tmp_path, late, code):
+    out, calls, _, _ = release_run(tmp_path, SAME_FILES["release"], job="release",
+                                   GH_LATE=str(late), code=code)
+    assert calls.count("release view") == min(late + 1, 10)
+    assert ("Nothing was published" in out) is bool(code)
+
+
+@both_jobs
 @pytest.mark.parametrize("prerelease, latest", [
-    ("true", "v2.8.0"),         # published, not yet made Latest
-    ("false", "v2.8.1"),        # a person made it Latest
-    ("false", "v2.8.0")])       # a person only took the mark off
-def test_a_rerun_for_a_published_release_changes_nothing_on_it(tmp_path, prerelease, latest):
+    ("true", "v2.7.8"),         # published, not yet made Latest
+    ("false", "same"),          # it was promoted
+    ("false", "v2.7.8")])       # a person only took the mark off
+def test_a_rerun_for_a_published_release_changes_nothing_on_it(tmp_path, name, prerelease, latest):
     # The steps that run are the ones whose `if` is not about a new release.
-    steps = workflow()["jobs"]["release-cluster-patch"]["steps"]
+    version = OF_JOB[name][0]
+    latest = version if latest == "same" else latest
+    steps = workflow()["jobs"][name]["steps"]
     again = [part for part in steps if part.get("if") != UNPUBLISHED]
     assert {part.get("if") for part in again} == {None, FINAL}
-    # and none needs the artifact, which is gone after 14 days
+    # and none needs an artifact, which is gone after 14 days, or 3
     assert [part["uses"].split("@")[0] for part in again if "uses" in part] == [
         "actions/checkout"]
     out, calls, summary, outputs = release_run(
         tmp_path, *[part["name"] for part in again if "run" in part], prerelease=prerelease,
-        latest=latest)
+        latest=latest, job=name)
     assert outputs == "published=true\n"
     assert {" ".join(call.split()[:2]) for call in calls.splitlines()} <= {
         "release list", "release view", "api repos/o/r/releases/latest"}
     if prerelease == "true":
-        assert summary.startswith(rp.make_latest_steps(ku, "v2.8.1", "o/r"))
+        assert summary.startswith("### %s is published, and no cluster takes it" % version)
     else:       # it says what GitHub says, not that somebody made it Latest
         assert summary == ""
-        assert ("v2.8.1 is no longer marked as a prerelease, and the Latest release is %s."
-                % latest) in out
+        assert ("%s is no longer marked as a prerelease, and the Latest release is %s."
+                % (version, latest)) in out
+
+
+@both_jobs
+@pytest.mark.parametrize("prerelease", ["false", "true"])
+def test_only_a_final_release_says_that_it_is_in_test(tmp_path, name, prerelease):
+    release_run(tmp_path, "Release body", job=name, PRERELEASE=prerelease)
+    part = step(workflow()["jobs"][name], "Release body")
+    assert part["env"]["PRERELEASE"] == "${{ needs.version.outputs.prerelease }}"
+    body = (tmp_path / "checkout" / "release-body.md").read_text()
+    assert body.startswith("## K4All %s\n" % OF_JOB[name][0])
+    assert ("clusters do not take it yet" in body) is (prerelease == "false")
+    assert ("<!-- k4all:tested -->" in body) is (prerelease == "false")
+    # with the notes of the release, whole
+    with open(os.path.join(REPO, "docs", "release-notes", OF_JOB[name][0] + ".md"),
+              encoding="utf-8") as fh:
+        assert fh.read().strip() in body
 
 
 def test_the_steps_that_make_it_latest_are_in_order_and_the_same_in_the_docs():
-    text = " ".join(rp.make_latest_steps(ku, "v2.8.1", "gpillon/k4all").split())
+    text = " ".join(rp.make_latest_steps(ku, "v2.8.1", "gpillon/k4all").replace(
+        "\\\n", " ").split())
     with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
         docs = " ".join(fh.read().replace("\\\n", " ").split())
     # the lab run, the highest tag, the file that the lab used, Latest, the proof
@@ -1684,7 +1759,10 @@ def test_the_steps_that_make_it_latest_are_in_order_and_the_same_in_the_docs():
         # the record of the promotion (release_planner/promotion.py), before the change
         """echo '{"version": "v2.8.1", "run": "by hand"}' > promotion.json """
         "&& gh release upload v2.8.1 promotion.json --repo gpillon/k4all",
-        "gh release edit v2.8.1 --repo gpillon/k4all --prerelease=false --latest",
+        "gh release view v2.8.1 --repo gpillon/k4all --json body --jq .body "
+        "| python3 bootc/upgrade/release-planner.py release-text promoted > notes.md "
+        "&& gh release edit v2.8.1 --repo gpillon/k4all --prerelease=false --latest "
+        "--notes-file notes.md",
         "gh api repos/gpillon/k4all/releases/latest --jq .tag_name",
         "curl -fsSL https://github.com/gpillon/k4all/releases/latest/download/"
         "upgrade-graph.json | sha256sum"]
@@ -1708,11 +1786,15 @@ def test_the_steps_that_make_it_latest_are_in_order_and_the_same_in_the_docs():
         assert "after any other error stop" in where.lower()
         assert "https://github.com/gpillon/k4all/actions/workflows/promotion.yaml" in where
         assert "the lines of its summary, not its colour" in where
-        assert '"has no result of the check" may be there for now. Any other red line comes first' in where
-        assert '"is waiting for a lab" means that your lab run does not count' in where
+        assert "Every red line comes first" in where
+        assert '"is waiting for a lab" means that the lab run did not end, or does not count' in where
+        # the workflow does it by itself, and the steps are for when it cannot
+        assert "on Thursday, at 07:37 UTC" in where and "-f dry_run=false" in where
+        assert where.index("only when that workflow cannot do it") < where.index(commands[2])
         assert "To take it back" in where[where.index(commands[-1]):]
     # a red lab run: before the steps, and with the way out in the docs
-    assert text.index("If the lab run is red, stop: never do step 4") < text.index(commands[1])
+    assert text.index("wait until all of it is green") < text.index(commands[0])
+    assert text.index("If one of the two is red, stop: never do step 4") < text.index(commands[1])
     assert 'docs/upgrades.md, "To take a promotion back"' in text
     assert "**To take a promotion back**" in docs
     assert "3. Leave the record" in text and "4. Make it Latest" in text
@@ -1720,6 +1802,38 @@ def test_the_steps_that_make_it_latest_are_in_order_and_the_same_in_the_docs():
     assert "docs/upgrades.md says what to do then" in text
     assert "**When the lab run is red**, never make v2.8.1 Latest" in docs
     assert "**Push no higher tag between steps 5 and 7.**" in docs
+
+
+def test_the_steps_of_a_release_with_an_image_differ_only_where_the_class_does():
+    image = rp.make_latest_steps(ku, "v2.8.2", "gpillon/k4all", rp.IMAGE)
+    patch = rp.make_latest_steps(ku, "v2.8.2", "gpillon/k4all", rp.CLUSTER_PATCH)
+    # the promotion counts only the tests with these inputs (k4all#259)
+    lab = "gh workflow run lab.yaml --repo gpillon/k4all --ref main %s"
+    asked = {}
+    for kind, text in (("node", image), ("cluster", patch)):
+        [line] = [line for line in text.splitlines() if "run lab.yaml" in line]
+        asked[kind] = line.partition(" --ref main ")[2]
+        assert line == lab % asked[kind]
+        assert dict(word.split("=") for word in asked[kind].split() if word != "-f") == \
+            lab_gate.inputs_of(kind, "v2.8.2")
+    assert "scenario=sync" not in image and "cluster patch" not in image
+    assert "%" not in image.replace("%s", "") and "%s" not in image + patch
+    # every other command is the same
+    commands = [[line for line in text.splitlines() if re.match(r" *(&& )?(gh|git|curl|echo) ", line)
+                 and "lab.yaml" not in line] for text in (image, patch)]
+    assert commands[0] == commands[1] and len(commands[0]) == 9
+    with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
+        assert lab % asked["node"] in " ".join(fh.read().replace("\\\n", " ").split())
+
+
+@pytest.mark.parametrize("version, lab", [
+    ("v2.8.0", "scenario=hop"), ("v2.8.1", "scenario=sync"),
+    ("v9.9.9", "scenario=hop")])        # as `decide`: what is not listed has an image
+def test_the_command_takes_the_class_from_the_graph(tmp_path, version, lab):
+    listed = write(tmp_path, "releases.yaml", yaml.safe_dump(source([source_patch("v2.8.1")])))
+    result = run("make-latest", version, "--repository", "o/r", "--releases", listed)
+    assert result.returncode == 0, result.stderr
+    assert lab in result.stdout
 
 
 def test_the_lab_keeps_the_graph_that_the_steps_compare():
@@ -1736,7 +1850,8 @@ def test_the_lab_keeps_the_graph_that_the_steps_compare():
 
 @pytest.mark.parametrize("version", ["v2.8.1-rc.1", "v2.8.1-hotfix", "2.8.1", "main", ""])
 def test_nobody_is_told_to_make_a_rehearsal_latest(version):
-    assert step(workflow()["jobs"]["release-cluster-patch"], BY_HAND)["if"] == FINAL
+    for name in SAME_FILES:
+        assert step(workflow()["jobs"][name], BY_HAND)["if"] == FINAL
     result = run("make-latest", version, "--repository", "gpillon/k4all")
     assert result.returncode == 1 and result.stdout == ""
     assert "is not a final release" in result.stderr
@@ -1749,12 +1864,13 @@ def test_nobody_is_told_to_make_a_rehearsal_latest(version):
     ("branch", "main", "v2.8.1", 1),
     ("branch", "v2.8.1", "v2.8.1", 1),      # a branch named as the version
 ])
-def test_only_the_run_of_its_own_tag_publishes_a_cluster_patch(
-        ref_type, ref_name, version, code):
+@both_jobs
+def test_only_the_run_of_its_own_tag_publishes_a_release(
+        name, ref_type, ref_name, version, code):
     # A dispatch on a tag ref with the version of a cluster patch that has
     # no tag: the release action would make the draft, and GitHub the tag on
     # the default branch when it is published.
-    first = workflow()["jobs"]["release-cluster-patch"]["steps"][0]
+    first = workflow()["jobs"][name]["steps"][0]
     assert first["name"] == "The tag of this run is the version" and "if" not in first
     env = dict(os.environ, GITHUB_REF_TYPE=ref_type, GITHUB_REF_NAME=ref_name,
                VERSION=version)
@@ -1765,16 +1881,18 @@ def test_only_the_run_of_its_own_tag_publishes_a_cluster_patch(
         assert "is published only by the run of its own tag" in result.stdout
 
 
-def test_a_published_manifest_is_never_uploaded_again():
-    # Its sha256 is in the graphs that list it. A rerun of the job for a
+@both_jobs
+def test_a_published_file_is_never_uploaded_again(name):
+    # The sha256 of a manifest is in the graphs that list it, and the results of
+    # the tests are about the files that were there. A rerun of the job for a
     # published release uploads and edits nothing.
-    release = workflow()["jobs"]["release-cluster-patch"]
+    release = workflow()["jobs"][name]
     published = step(release, "Is the release already published?")
     assert published["id"] == "published"
     assert "release-checks.py published" in published["run"]
-    for name in ("Release body", "Clear what a stalled upload left in the draft",
-                 "Create the release as a draft", PUBLISH):
-        assert step(release, name)["if"] == UNPUBLISHED, name
+    for part in ("Release body", "Clear what a stalled upload left in the draft",
+                 "Create the release as a draft", SAME_FILES[name], PUBLISH):
+        assert step(release, part)["if"] == UNPUBLISHED, part
     for part in release["steps"]:
         assert "gh release upload" not in (part.get("run") or ""), part.get("name")
         assert "--clobber" not in (part.get("run") or ""), part.get("name")
@@ -1814,32 +1932,24 @@ def uploads(job):
             or "gh release edit" in (part.get("run") or "")]
 
 
-@pytest.mark.parametrize("name, count", [("release", 2), ("release-cluster-patch", 2)])
-def test_every_step_that_writes_a_release_has_a_timeout(name, count):
+@both_jobs
+def test_every_step_that_writes_a_release_has_a_timeout(name):
     # softprops/action-gh-release has none: v2.7.8's upload stalled and held
     # the job (no timeout: six hours). v2.7.7's 18 assets took 9 minutes.
     steps = uploads(workflow()["jobs"][name])
-    assert len(steps) == count
+    assert [part["name"] for part in steps] == ["Create the release as a draft", PUBLISH]
     for part in steps:
-        # The second upload of the ISOs has an hour: gh sends five files at
-        # a time, and no tag run has timed it.
-        most = 60 if part.get("name") == "Upload the ISOs again to the published release" else 30
-        assert 0 < part.get("timeout-minutes", 0) <= most, part.get("name")
-    if name == "release":
-        again = step(workflow()["jobs"][name], "Upload the ISOs again to the published release")
-        assert again["timeout-minutes"] == 60
+        assert 0 < part.get("timeout-minutes", 0) <= 30, part.get("name")
 
 
-@pytest.mark.parametrize("name, create", [
-    ("release", "Create GitHub Release"),
-    ("release-cluster-patch", "Create the release as a draft")])
-def test_a_rerun_clears_the_draft_before_it_uploads(name, create):
+@both_jobs
+def test_a_rerun_clears_the_draft_before_it_uploads(name):
     job = workflow()["jobs"][name]
     clear = step(job, "Clear what a stalled upload left in the draft")
     assert clear["run"] == 'bootc/upgrade/clear-stale-assets.sh "$VERSION"'
     assert clear["if"] == UNPUBLISHED       # never on a published release
     names = [part.get("name") for part in job["steps"]]
-    assert names.index(clear["name"]) == names.index(create) - 1
+    assert names.index(clear["name"]) == names.index("Create the release as a draft") - 1
     assert "GH_TOKEN" in clear["env"]
 
 
@@ -1854,9 +1964,14 @@ def test_a_push_cancels_only_the_build_before_it_on_the_same_branch():
         "build-${{ github.event_name == 'push' && github.ref_type == 'branch' "
         "&& github.ref || github.run_id }}")
     # no job and no called workflow has a group that could meet this one
-    for name in ("build.yaml", "checks.yaml", "vm-test.yaml"):
+    called = {job["uses"].split("/")[-1] for job in workflow()["jobs"].values() if "uses" in job}
+    assert called == {"checks.yaml", "vm-test.yaml", "kind-e2e.yaml"}
+    for name in sorted(called) + ["build.yaml"]:
         doc = workflow(name)
-        assert name == "build.yaml" or "concurrency" not in doc, name
+        if name == "kind-e2e.yaml":     # test_published_checks.py has the rest
+            assert doc["concurrency"]["group"].startswith("kind-e2e-")
+        else:
+            assert name == "build.yaml" or "concurrency" not in doc, name
         for job_name, job in doc["jobs"].items():
             assert "concurrency" not in job, (name, job_name)
 
@@ -1864,7 +1979,7 @@ def test_a_push_cancels_only_the_build_before_it_on_the_same_branch():
 def test_no_new_run_script_expands_an_expression():
     # ${{ }} in a run script is expanded before the shell parses it.
     jobs = workflow()["jobs"]
-    for name in PATCH_JOBS:
+    for name in PATCH_JOBS + CHECK_JOBS:
         for part in jobs[name].get("steps", []):
             assert "${{" not in (part.get("run") or ""), (name, part.get("name"))
     for name in ("Which path this build takes",):
@@ -1889,7 +2004,6 @@ def test_the_release_job_builds_the_graph_with_the_same_script():
     assert "bootc/upgrade/release-graph.sh isos/upgrade-graph.json" in build["run"]
     assert "--resolve-digests --require-digests" in build["run"]
     assert "python3 bootc/upgrade/build-graph.py" not in build["run"]
-    assert build["env"]["VERSION"] == "${{ needs.version.outputs.version }}"
     assert build["if"] == UNPUBLISHED
     with open(RELEASE_GRAPH, encoding="utf-8") as fh:
         script = fh.read()

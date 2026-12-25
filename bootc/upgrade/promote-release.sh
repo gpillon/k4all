@@ -9,6 +9,10 @@
 # compares the Latest release and the graph that nodes download with what was
 # tested. KIND: what started the run, schedule or dispatch.
 #
+# The same command changes the text of the release: "In test" goes away, and it
+# says what was tested ("release-planner.py release-text promoted"). A text that
+# cannot be read stops the promotion before any change.
+#
 # Before the change it leaves a record of the promotion on the release, the
 # asset promotion-TIME.json: the schedule never promotes a release that has one,
 # so a release that a person takes back stays back. No record, no change. When
@@ -66,6 +70,13 @@ if [ "$status" != 0 ]; then
   exit "$status"
 fi
 
+if ! gh release view "$VERSION" --repo "$REPOSITORY" --json body --jq .body > "$WORK/body.md" ||
+    ! planner release-text promoted --decision "$WORK/decision.json" \
+      < "$WORK/body.md" > "$WORK/notes.md"; then
+  echo "promote-release: no text for the release, so $VERSION is not changed" >&2
+  exit 1
+fi
+
 RECORD="$WORK/promotion-${NOW//:/}.json"
 jq --arg time "$NOW" --arg run "$RUN_URL" '{version, time: $time, run: $run, assets}' \
   "$WORK/decision.json" > "$RECORD"
@@ -79,7 +90,7 @@ planner promoted --began --decision "$WORK/decision.json" --verdict "$VERDICT"
 # --verify-tag checks nothing without --tag: with both, gh stops when the tag
 # is not in the repository. An error does not say that nothing changed: look.
 gh release edit "$VERSION" --repo "$REPOSITORY" --tag "$VERSION" --verify-tag \
-  --prerelease=false --latest ||
+  --prerelease=false --latest --notes-file "$WORK/notes.md" ||
   echo "promote-release: GitHub answered with an error; looking at what it did" >&2
 
 END=$((SECONDS + ${PROMOTED_LIMIT:-600}))

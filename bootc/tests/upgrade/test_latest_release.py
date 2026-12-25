@@ -186,14 +186,15 @@ def test_two_vm_tests_of_one_run_share_no_artifact():
     plan, vm = (vm_test["jobs"][job]["steps"] for job in ("plan", "vm"))
     names = [s["with"]["name"] for s in plan + vm if "upload-artifact" in s.get("uses", "")]
     # the matrix ids are fresh, hop-V and lineage-V, or sync-V
-    assert names == [name, "vm-test-${{ matrix.id }}"]
+    assert names == [name, "${{ inputs.evidence_name || 'vm-test' }}-${{ matrix.id }}"]
     assert [s["with"]["name"] for s in vm if s["name"] == "Download the test graph"] == [name]
     weekly = yaml.safe_load(WORKFLOWS["vm-test-weekly.yaml"])["jobs"]
     graphs = [graph_artifact(job) for job in weekly.values() if job.get("uses") == VM_TEST]
     assert len(graphs) == len(set(graphs)) == 2
-    # and who called it before gets what it got
+    # build.yaml calls it before the publishing and after it (test_published_checks.py)
     build = yaml.safe_load(WORKFLOWS["build.yaml"])["jobs"]
-    assert {graph_artifact(job) for job in build.values() if job.get("uses") == VM_TEST} == {"vm-test-graph"}
+    assert {graph_artifact(job) for name, job in build.items()
+            if job.get("uses") == VM_TEST and not name.startswith("published-")} == {"vm-test-graph"}
 
 
 # --- the lab without a version ---------------------------------------------------

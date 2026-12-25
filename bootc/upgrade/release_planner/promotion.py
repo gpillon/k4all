@@ -42,10 +42,13 @@ One JSON file for each check of the published artifacts, named after it:
             it downloads with it. A record of a promotion does not count
   run       the run to look at
 
-The writer is the build of the tag (build.yaml), on a hosted runner: the job
-that ends a check writes the file, also when the check failed or was cancelled,
-and uploads it as the artifact check-result-CHECK of that run. A file that is
-missing, cannot be read, or is about other assets is never green.
+The writer is the build of the tag (build.yaml), on a hosted runner: after the
+checks its job check-results writes the file of each one (`check-results`,
+results.py), also of one that failed, was cancelled or did not run, and uploads it
+as the artifact check-result-CHECK of that run. The other check there is
+lint-and-test: it tests the tag and no published file, and its assets only say
+which release it belongs to. A file that is missing, cannot be read, or is about
+other assets is never green.
 
 The record of a promotion
 -------------------------
@@ -279,11 +282,11 @@ def _results(facts, version):
 
 
 def read_results(facts, version, entry, assets):
-    """(red reasons, the reasons for what has no result yet, lines) of the
-    candidate, from the build of its tag."""
+    """(red reasons, the reasons for what has no result yet, the green results
+    [{check, result, run}]) of the candidate, from the build of its tag."""
     red = ["%s has no asset %s" % (version, asset)
            for asset in NEEDED_ASSETS[entry.kind] if asset not in assets]
-    missing, lines, needed, found = [], [], checks_of(entry), _results(facts, version)
+    missing, green, needed, found = [], [], checks_of(entry), _results(facts, version)
     for check in sorted((set(needed) | found) - {lab_gate.LAB}):
         if check not in found:
             missing.append("%s has no result of the check %s (%s)"
@@ -297,8 +300,8 @@ def read_results(facts, version, entry, assets):
         if why:
             red.append(why)
         else:
-            lines.append("%s: %s (%s)" % (check, result["result"], result["run"]))
-    return red, missing, lines
+            green.append({key: result[key] for key in ("check", "result", "run")})
+    return red, missing, green
 
 
 def _refused(name, releases, latest, entries, tags):
@@ -453,13 +456,14 @@ def _decide(facts, name, kind, now, decision):
             red.append(lacks)
     decision["assets"] = assets
     decision["latestGraph"] = read_assets(facts, latest.tag)[0].get(GRAPH)
-    results, missing, said = read_results(facts, version, entries[version], assets)
-    lab, waits_for_lab, green, lab_said = lab_gate.verdict(
+    results, missing, green = read_results(facts, version, entries[version], assets)
+    lab, waits_for_lab, lab_green, lab_said = lab_gate.verdict(
         facts, version, latest.tag, entries[version].kind, published.date())
     red += results + lab
     missing += waits_for_lab
-    lines += said + lab_said
-    decision["results"], waits = green, []
+    lines += ["%(check)s: %(result)s (%(run)s)" % one for one in green] + lab_said
+    # For "What was tested" in the text of the release: the build's and the lab's.
+    decision["results"], waits = green + lab_green, []
     # Nobody has to act on these two, so they are not red, and neither is a
     # check that did not end yet.
     if entries[version].minor and not asked:

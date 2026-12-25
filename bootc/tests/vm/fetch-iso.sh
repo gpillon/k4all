@@ -8,6 +8,9 @@
 # k4all-<kind>-<version>-x86_64.iso.zst, or its parts .zst.part-aa, -ab...
 # when it is above 2000 MiB. The ISO is decompressed into OUT_DIR, the parts
 # are deleted, and the ISO's path is the last line of the output.
+# ISO_ASSETS: when it is set, {asset: "sha256:..."} of the release that has the
+# ISO (release-planner.py published-assets, which needs PyYAML): every part of the
+# ISO must be there, with that sha256.
 # release uses gh with a GH_TOKEN, and curl without one, and GITHUB_REPOSITORY (default gpillon/k4all).
 set -euo pipefail
 MODE=${1:?release or dir}
@@ -50,6 +53,11 @@ NAME=$(basename "${PARTS[0]}")
 NAME=${NAME%%.zst*}
 ISO="$OUT/$NAME"
 ls -l "${PARTS[@]}" >&2
+if [ -n "${ISO_ASSETS:-}" ]; then
+    # before the parts are deleted, and before anything is installed
+    python3 "$(dirname "$(readlink -f "$0")")/../../upgrade/release-planner.py" same-files \
+        --assets "$ISO_ASSETS" --dir "$SRC_DIR" "$NAME.zst*" >&2
+fi
 cat "${PARTS[@]}" | zstd -d -q -f -o "$ISO"
 rm -f "${PARTS[@]}"
 echo "$(du -h "$ISO" | cut -f1) $ISO" >&2
