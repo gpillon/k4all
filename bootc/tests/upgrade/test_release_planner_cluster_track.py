@@ -549,8 +549,9 @@ def commit(email, committer=None, parents=1, verified=False):
             "verified": verified}
 
 
-def pull(*commits, number=300):
-    return {"number": number, "head": "a" * 40,
+def pull(*commits, number=300, auto_merge=False, labels=()):
+    return {"number": number, "head": "a" * 40, "autoMerge": auto_merge, "draft": False,
+            "labels": list(labels), "reviews": [],
             "commits": [dict(each if isinstance(each, dict) else commit(each),
                              sha="%07d" % i + "0" * 33) for i, each in enumerate(commits)]}
 
@@ -587,16 +588,42 @@ def test_there_is_one_pull_request(tmp_path, pulls, title, red, action):
     commit("me@example.org", committer="me@example.org", parents=2, verified=True),
     # anybody can write GitHub's address, only GitHub can sign with it
     commit("me@example.org", committer=WEB_FLOW, parents=2),
-    commit(BOT_EMAIL, committer=WEB_FLOW, verified=True),
+    commit(BOT_EMAIL, committer=WEB_FLOW),
+    # what a person writes on GitHub's pages
+    commit("me@example.org", committer=WEB_FLOW, verified=True),
 ])
 def test_the_work_of_somebody_else_is_never_dropped(tmp_path, theirs):
     decision, [reason] = pull_request(tmp_path, [pull(BOT_EMAIL, theirs)])
     assert decision["action"] == "leave" and "#300" in reason and "0000001" in reason
 
 
+def test_a_commit_that_github_signed_for_the_bot_is_the_bots(tmp_path):
+    signed = commit(BOT_EMAIL, committer=WEB_FLOW, verified=True)
+    assert pull_request(tmp_path, [pull(signed, signed)])[0]["action"] == "update"
+
+
 def test_main_merged_into_the_branch_by_github_is_not_somebodys_work(tmp_path):
     merge = commit("me@example.org", committer=WEB_FLOW, parents=2, verified=True)
     assert pull_request(tmp_path, [pull(BOT_EMAIL, merge)])[0]["action"] == "update"
+
+
+@pytest.mark.parametrize("auto_merge", [True, False])
+def test_an_update_takes_auto_merge_off_first(tmp_path, auto_merge):
+    # the yes, the bot's or a person's, was for the lines before the update
+    open_one = pull(BOT_EMAIL, auto_merge=auto_merge)
+    assert pull_request(tmp_path, [open_one])[0]["stopAutoMerge"] is auto_merge
+    # not touched
+    assert pull_request(tmp_path, [open_one], None, True)[0]["stopAutoMerge"] is False
+
+
+def test_a_pull_request_that_a_person_stopped_is_never_closed(tmp_path):
+    # the next one would have no label, and would merge by itself
+    held = pull(BOT_EMAIL, labels=["hold"])
+    assert pull_request(tmp_path, [held])[0]["action"] == "update"
+    decision, reasons = pull_request(tmp_path, [held], None)
+    assert decision["action"] == "none" and reasons == []
+    lines = json.loads((tmp_path / "verdict.json").read_text())["sections"][0]["lines"]
+    assert "somebody stopped #300 (it has the label `hold`)" in lines[0]
 
 
 @pytest.mark.parametrize("text", ["", "{}", "[{}]", "<html>"])
@@ -609,37 +636,151 @@ def test_an_unreadable_list_of_pull_requests_is_no_decision(tmp_path, text):
 
 # --- bot-pull-request.sh -----------------------------------------------------------
 GH = r"""#!/usr/bin/env python3
-# A GitHub with the pull requests of $STATE: enough of `gh api` for the script.
-import json, os, subprocess, sys
+# A GitHub with the pull requests of $STATE: enough of `gh` for the scripts.
+import json, os, subprocess, sys, tempfile, urllib.parse
 path = os.environ["STATE"]
 state = json.load(open(path))
 args = sys.argv[1:]
+BOT, WEB = "k4all-release-bot[bot]", "noreply@github.com"
+EMAIL = "369203270+" + BOT + "@users.noreply.github.com"
+TOKEN = os.environ.get("GH_TOKEN")
+def git(*a, stdin=None, **env):
+    return subprocess.run(("git", "-C", os.environ["ORIGIN"]) + a, capture_output=True, text=True,
+                          check=True, input=stdin, env=dict(os.environ, **env)).stdout
+def number_of(text):
+    [found] = [p for p in state["pulls"] if str(p["number"]) == text]
+    return found
+def save():
+    json.dump(state, open(path, "w"))
+def runs(sha):
+    # state["checks"]: {check: conclusion, or "" while it runs}, for every commit
+    return [{"id": i, "name": name, "app": {"slug": "github-actions"},
+             "status": "completed" if word else "in_progress", "conclusion": word or None}
+            for i, (name, word) in enumerate(state["checks"].items())]
+def only_the_bot():
+    assert TOKEN == "app-token", "this is for the bot's token"
+if args[:2] == ["pr", "merge"]:
+    only_the_bot()
+    state["calls"].append(args)
+    p = number_of(args[2])
+    if "--disable-auto" in args:
+        assert p.get("auto_merge"), "auto-merge is not on"
+        p["auto_merge"] = None
+        save()
+        sys.exit()
+    assert [args[3], args[4], args[6], args[8]] == \
+        ["--merge", "--match-head-commit", "--subject", "--body-file"] and len(args) == 10
+    head = git("rev-parse", "refs/heads/" + p["ref"]).strip()
+    green = {each["name"] for each in runs(head) if each["conclusion"] == "success"}
+    save()
+    if state.get("refuses"):
+        p.update(state.get("meanwhile", {}))
+        save()
+        sys.exit(state["refuses"])
+    if p["state"] != "open" or args[5] != head:
+        sys.exit("Head branch was modified. Review and try the merge again.")
+    if not set(state["required"]) <= green:
+        sys.exit("X Pull request #%s is not mergeable: the base branch policy prohibits the merge."
+                 % args[2])
+    tree = git("merge-tree", "--write-tree", "main", head).strip()
+    who = {"GIT_%s_%s" % (role, what): "x" for role in ("AUTHOR", "COMMITTER")
+           for what in ("NAME", "EMAIL")}
+    merged = git("commit-tree", tree, "-p", "main", "-p", head, "-m", args[7], "-m",
+                 open(args[9]).read(), **who).strip()
+    git("update-ref", "refs/heads/main", merged)
+    git("update-ref", "-d", "refs/heads/" + p["ref"])
+    p.update(state="closed", merged=True, sha=head)
+    save()
+    sys.exit(state.get("lost"))      # merged, and the answer got lost
+if args[0] == "issue":
+    state["calls"].append(args[:3])
+    [mine] = state["issues"] or [None]
+    body = open(args[args.index("--body-file") + 1]).read() if "--body-file" in args else None
+    if args[1] == "list":
+        print(json.dumps(state["issues"]))
+    elif args[1] == "create":
+        state["issues"].append({"number": 900, "title": args[args.index("--title") + 1],
+                                "body": body})
+    elif args[1] == "edit":
+        mine["body"] = body
+    elif args[1] == "close":
+        state["issues"].remove(mine)
+    save()
+    sys.exit()
 assert args.pop(0) == "api"
-method, fields, jq, url, body = "GET", {}, None, None, None
+method, fields, jq, url, every_page = "GET", {}, None, None, False
 while args:
     arg = args.pop(0)
     if arg == "-X": method = args.pop(0)
     elif arg == "-f":
         key, _, value = args.pop(0).partition("="); fields[key] = value
     elif arg == "--jq": jq = args.pop(0)
+    elif arg == "--paginate": every_page = True
     elif arg == "--input":
         args.pop(0); fields = json.load(sys.stdin)
     elif not arg.startswith("--"): url = arg
 state["calls"].append([method, url, sorted(fields)])
-def git(*a):
-    return subprocess.run(("git", "-C", os.environ["ORIGIN"]) + a, capture_output=True,
-                          text=True, check=True).stdout
-parts = url.partition("?")[0].split("/")[3:]
+if method != "GET":
+    only_the_bot()
+def commit(sha):
+    author, committer = git("log", "-1", "--format=%ae %ce", sha).split()
+    # no key here: what this file committed for the App is what GitHub signs
+    return {"sha": sha, "author": {"login": BOT} if author == EMAIL else None,
+            "parents": [{"sha": each} for each in git("log", "-1", "--format=%P", sha).split()],
+            "commit": {"author": {"email": author}, "committer": {"email": committer},
+                       "verification": {"verified": sha in state["signed"]}}}
+def shown(p):
+    repo = {"full_name": "gpillon/k4all"}
+    return dict({"user": {"login": BOT}, "draft": False, "auto_merge": None, "labels": []}, **dict(
+        p, base={"ref": p.get("base", "main"), "repo": repo},
+        head={"sha": p.get("sha") or git("rev-parse", "refs/heads/" + p["ref"]).strip(), "ref": p["ref"],
+              "repo": repo}))
+parts, asked = url.partition("?")[0].split("/")[3:], urllib.parse.parse_qs(url.partition("?")[2])
 out = {}
 if method == "GET" and parts == ["pulls"]:
-    out = [dict(p, head={"sha": git("rev-parse", "refs/heads/" + p["ref"]).strip()})
-           for p in state["pulls"] if p["state"] == "open" and url.endswith(":" + p["ref"])]
-elif method == "GET" and parts[2:] == ["commits"]:
+    out = [shown(p) for p in state["pulls"] if p["state"] == "open"
+           and asked["head"] == ["gpillon:" + p["ref"]]
+           and p.get("base", "main") in asked.get("base", [p.get("base", "main")])]
+elif method == "GET" and parts[0] == "pulls" and not parts[2:]:
+    out = shown(number_of(parts[1]))
+elif method == "GET" and parts[0] == "pulls" and parts[2:] == ["commits"]:
     ref = state["pulls"][-1]["ref"]
-    out = [{"sha": sha, "parents": [{}], "commit": {
-               "author": {"email": author}, "committer": {"email": committer},
-               "verification": {"verified": False}}} for sha, author, committer in
-           (line.split() for line in git("log", "--format=%H %ae %ce", "main.." + ref).splitlines())]
+    out = [commit(sha) for sha in git("log", "--format=%H", "main.." + ref).split()]
+elif method == "GET" and parts[0] == "pulls" and parts[2:] == ["reviews"]:
+    out = number_of(parts[1]).get("reviews", [])
+elif method == "GET" and parts[0] == "commits" and parts[2:] == ["check-runs"]:
+    git("rev-parse", "--verify", parts[1] + "^{commit}")
+    out = {"check_runs": runs(parts[1])}
+elif method == "GET" and parts == ["releases", "latest"]:
+    out = {"tag_name": state["latest"]}
+elif method == "GET" and parts[0] == "compare":
+    out = {"commits": [commit(sha) for sha in
+                       git("log", "--reverse", "--format=%H", parts[1].replace("...", "..")).split()]}
+elif method == "GET" and parts[:2] == ["rules", "branches"]:
+    out = [{"type": "required_status_checks", "parameters": {"required_status_checks": [
+        {"context": each} for each in state["required"]]}}]
+elif method == "GET" and parts[0] == "issues" and parts[2:] == ["labels"]:
+    out = number_of(parts[1]).get("labels", [])
+elif method == "GET" and parts[2:] == ["comments"]:
+    out = [{"id": i, "user": {"login": BOT}, "body": body} for i, body in enumerate(state["comments"])]
+elif method == "POST" and parts == ["git", "trees"]:
+    with tempfile.TemporaryDirectory() as work:
+        index = {"GIT_INDEX_FILE": work + "/index"}
+        git("read-tree", fields["base_tree"], **index)
+        for each in fields["tree"]:
+            assert each["type"] == "blob"
+            blob = git("hash-object", "-w", "--stdin", stdin=each["content"]).strip()
+            git("update-index", "--add", "--cacheinfo",
+                "%s,%s,%s" % (each["mode"], blob, each["path"]), **index)
+        out = {"sha": state.get("tree") or git("write-tree", **index).strip()}
+elif method == "POST" and parts == ["git", "commits"]:
+    # GitHub signs only what names nobody itself
+    assert sorted(fields) == ["message", "parents", "tree"]
+    parents = [arg for sha in fields["parents"] for arg in ("-p", sha)]
+    out = {"sha": git("commit-tree", fields["tree"], *parents, "-m", fields["message"],
+                      GIT_AUTHOR_NAME=BOT, GIT_AUTHOR_EMAIL=EMAIL, GIT_COMMITTER_NAME="GitHub",
+                      GIT_COMMITTER_EMAIL=WEB).strip()}
+    state["signed"].append(out["sha"])
 elif method == "POST" and parts == ["pulls"]:
     out = {"number": 300 + len(state["pulls"])}
     git("rev-parse", "--verify", "refs/heads/" + fields["head"])
@@ -647,12 +788,28 @@ elif method == "POST" and parts == ["pulls"]:
                                body=fields["body"]))
 elif method == "POST" and parts[2:] == ["comments"]:
     state["comments"].append(fields["body"])
+elif method == "PATCH" and parts[:2] == ["issues", "comments"]:
+    state["comments"][int(parts[2])] = fields["body"]
 elif method == "PATCH":
-    [p] = [p for p in state["pulls"] if str(p["number"]) == parts[1]]
-    p.update(fields)
-json.dump(state, open(path, "w"))
+    number_of(parts[1]).update(fields)
+else:
+    sys.exit("gh: no answer for %s %s" % (method, url))
+save()
+# state["page"]: how much a page has; the next ones only come with --paginate
+key = "check_runs" if "check_runs" in out else None
+rows, page = out[key] if key else out, state.get("page", 100)
+if method == "GET" and isinstance(rows, list):
+    pages = [rows[i:i + page] for i in range(0, len(rows), page)] or [[]]
+    pages = [{key: each} if key else each for each in pages[:None if every_page else 1]]
+else:
+    pages = [out]
 if "--silent" not in sys.argv:
-    print(out[jq[1:]] if jq else json.dumps(out))
+    if jq is None:
+        print("".join(map(json.dumps, pages)))
+    else:
+        done = subprocess.run(["jq", "-r", jq], input="".join(map(json.dumps, pages)), text=True,
+                              check=True, capture_output=True)
+        print(done.stdout, end="")
 """
 
 
@@ -663,21 +820,32 @@ class GitHub:
         self.path = path
         self.origin, self.state = path / "origin.git", path / "state.json"
         self.env = dict(os.environ, STATE=str(self.state), ORIGIN=str(self.origin),
+                        GH_TOKEN="app-token",
                         PATH="%s:%s" % (path / "bin", os.environ["PATH"]),
                         GITHUB_REPOSITORY_OWNER="gpillon", GIT_CONFIG_GLOBAL=os.devnull,
                         GIT_CONFIG_SYSTEM=os.devnull)
-        self.env.pop("GITHUB_STEP_SUMMARY", None)
-        self.state.write_text('{"calls": [], "comments": [], "pulls": []}')
+        for name in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
+            self.env.pop(name, None)
+        checks = ["lint-and-test", "chart-pins", "coupled-pins", "kind-e2e"]
+        self.state.write_text(json.dumps({"calls": [], "comments": [], "pulls": [], "signed": [],
+                                          "issues": [], "latest": "v2.8.0", "required": checks,
+                                          "checks": dict.fromkeys(checks, "success")}))
         (path / "bin").mkdir()
         (path / "bin" / "gh").write_text(GH)
         (path / "bin" / "gh").chmod(0o755)
         self.git(path, "init", "--quiet", "--bare", "-b", "main", self.origin)
+        # as GitHub: a commit of the API is there before a branch has it
+        self.git(self.origin, "config", "uploadpack.allowAnySHA1InWant", "true")
         seed = path / "seed"
         for name in (MANIFEST, POLICY, "bootc/Containerfile", "bootc/upgrade/change-areas.yaml"):
             (seed / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(os.path.join(REPO, name), seed / name)
+        self.seed(seed)
         self.git(seed, "init", "--quiet", "-b", "main")
         self.commit(seed, "main")
+
+    def seed(self, tree):
+        """More files of main, for a test."""
 
     def git(self, cwd, *args):
         return subprocess.run(("git",) + args, cwd=cwd, env=self.env, capture_output=True,
@@ -689,6 +857,12 @@ class GitHub:
                  "commit", "--quiet", "-m", "x")
         self.git(cwd, "push", "--quiet", self.origin, "HEAD:refs/heads/" + branch)
 
+    def saved(self, key):
+        return json.loads(self.state.read_text())[key]
+
+    def save(self, **values):
+        self.state.write_text(json.dumps(dict(json.loads(self.state.read_text()), **values)))
+
     def bumped(self, patch):
         """(moves, manifest) of a bump of MetalLB by ``patch`` versions."""
         text = (self.path / "seed" / MANIFEST).read_text()
@@ -699,14 +873,11 @@ class GitHub:
         return ([{"pin": "metallb.version", "from": old, "to": new}],
                 text.replace(line % old, line % new))
 
-    def run(self, patch=0, title="chore(pins): x", red=False, moves=None, manifest=None):
-        """One run of the track, with a bump by ``patch`` versions or, with 0,
-        nothing to move; (process, its verdict's red reasons or None)."""
-        bump, checkout = self.path / "bump", self.path / "checkout"
-        verdict = self.path / "verdict.json"
-        for old in (bump, checkout):
-            shutil.rmtree(old, ignore_errors=True)
-        verdict.unlink(missing_ok=True)
+    def bump(self, patch=0, title="chore(pins): x", red=False, moves=None, manifest=None):
+        """The directory with a bump by ``patch`` versions or, with 0, with
+        nothing to move."""
+        bump = self.path / "bump"
+        shutil.rmtree(bump, ignore_errors=True)
         bump.mkdir()
         good_moves, good_manifest = self.bumped(patch) if patch else ([], None)
         title = title if patch else None
@@ -715,6 +886,15 @@ class GitHub:
              "moves": good_moves if moves is None else moves}))
         if patch:
             (bump / "k4all-release.yaml").write_text(manifest or good_manifest)
+        return bump
+
+    def run(self, *args, **kwargs):
+        """bot-pull-request.sh with a ``bump`` of these arguments; (process, its
+        verdict's red reasons or None)."""
+        bump, checkout = self.bump(*args, **kwargs), self.path / "checkout"
+        verdict = self.path / "verdict.json"
+        shutil.rmtree(checkout, ignore_errors=True)
+        verdict.unlink(missing_ok=True)
         self.git(self.path, "clone", "--quiet", "--branch", "main", self.origin, checkout)
         proc = subprocess.run(["bash", os.path.join(UPGRADE, "bot-pull-request.sh"), bump, verdict],
                               cwd=checkout, env=self.env, capture_output=True, text=True,
@@ -722,7 +902,7 @@ class GitHub:
         return proc, json.loads(verdict.read_text())["red"] if verdict.exists() else None
 
     def pulls(self):
-        return json.loads(self.state.read_text())["pulls"]
+        return self.saved("pulls")
 
     def paths(self):
         return self.git(self.origin, "diff", "--name-only", "main", "bot/cluster-track").split()
@@ -741,6 +921,9 @@ def test_the_first_run_opens_the_pull_request_with_its_fragment(github):
     assert github.paths() == [MANIFEST, "bootc/upgrade/changes/300.yaml"]
     authors = github.git(github.origin, "log", "--format=%an %ae", "main..bot/cluster-track")
     assert set(authors.splitlines()) == {"k4all-release-bot[bot] " + BOT_EMAIL}
+    # GitHub made and signed each commit: a push of the script's own would be unsigned
+    commits = github.git(github.origin, "log", "--format=%H", "main..bot/cluster-track").split()
+    assert commits and set(commits) <= set(json.loads(github.state.read_text())["signed"])
     # the check of the pull request takes the fragment
     tree = github.path / "tree"
     github.git(github.path, "clone", "--quiet", "--branch", "bot/cluster-track",
@@ -871,3 +1054,31 @@ def test_a_push_that_fails_leaves_no_green_verdict(github):
     hook.chmod(0o755)
     proc, red = github.run(1)
     assert proc.returncode != 0 and red is None and github.pulls() == []
+
+
+def test_a_tree_that_is_not_the_one_of_the_checkout_is_never_pushed(github):
+    # what GitHub was sent through its API is not what it made of it
+    github.save(tree=github.git(github.origin, "rev-parse", "main^{tree}").strip())
+    proc, red = github.run(1)
+    assert proc.returncode != 0 and "another tree" in proc.stdout
+    assert red is None and github.pulls() == []
+    assert "bot/" not in github.git(github.origin, "branch")
+
+
+def test_nothing_left_to_move_does_not_close_what_a_person_stopped(github):
+    github.run(1)
+    github.save(pulls=[dict(github.pulls()[0], labels=[{"name": "hold"}])])
+    proc, red = github.run()
+    assert proc.returncode == 0 and red == [], proc.stderr
+    assert "stays open until a person closes it" in proc.stdout
+    assert github.pulls()[0]["state"] == "open"
+
+
+def test_the_pushed_commit_is_what_the_next_jobs_wait_for(github, tmp_path):
+    output = tmp_path / "output"
+    github.env["GITHUB_OUTPUT"] = str(output)
+    for patch in (1, 2, 0):
+        output.write_text("")
+        github.run(patch, red=True)     # red: nothing to move does not close it
+        head = github.git(github.origin, "rev-parse", "bot/cluster-track").strip()
+        assert output.read_text() == "head=%s\n" % (head if patch else "")

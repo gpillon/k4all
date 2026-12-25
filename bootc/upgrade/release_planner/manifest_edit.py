@@ -94,16 +94,23 @@ def apply(text, moves):
     return text
 
 
+def read_move(components, pin):
+    """(version text, digest or None) at the ``pin`` of a move, also of an
+    upgradePath step. PinError."""
+    step = STEP.match(pin)
+    if not (step and step["step"]):
+        return read_pin(components, pin)
+    try:
+        return str(components[step["name"]]["upgradePath"][int(step["step"])]["version"]), None
+    except (KeyError, IndexError, TypeError):
+        raise PinError("no pin %s in the release manifest" % pin) from None
+
+
 def _verify(components, moves):
     """Reads each pin back as the planner reads it everywhere else."""
     for move in moves:
-        step = STEP.match(move["pin"])
         try:
-            if step and step["step"]:
-                path = components[step["name"]]["upgradePath"]
-                found = str(path[int(step["step"])]["version"]), None
-            else:
-                found = read_pin(components, move["pin"])
+            found = read_move(components, move["pin"])
         except PinError as exc:
             raise EditError(str(exc)) from None
         if found != (move["to"], (move.get("digest") or {}).get("to")):
