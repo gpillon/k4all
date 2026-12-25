@@ -32,14 +32,23 @@ SHA = "ab" * 32
 
 
 def repo_releases():
+    """The releases of the repo as the list has them, a withdrawn one too:
+    nodes may run it, and its tool."""
     with open(RELEASES_YAML, encoding="utf-8") as fh:
         return yaml.safe_load(fh)["releases"]
 
 
 def base_releases():
-    """The repo's releases, with a v2.8.0 when the repo has none yet: a
-    cluster patch is built on v2.8.0 or a later release."""
+    """The repo's releases with nothing blocked, and with a v2.8.0 when the
+    repo has none yet: a cluster patch is built on v2.8.0 or a later release.
+
+    The graphs below build on the newest release and ask for paths to it. One
+    that is withdrawn must not turn them red on that day (k4all#368). What the
+    tools answer then is a graph of its own ("the newest release withdrawn"),
+    which is asked for every day."""
     releases = repo_releases()
+    for entry in releases:
+        entry.pop("blocked", None)
     if not any(ku.parse_version(r["version"]) >= ku.parse_version("v2.8.0")
                for r in releases):
         last = releases[-1]
@@ -73,22 +82,27 @@ def node_release(version, kind, min_from):
                 notes="a later release")
 
 
-# name -> (releases after the repo's, clusterPatches)
+# name -> (releases, clusterPatches)
 VARIANTS = {
-    "an empty list": ([], []),
-    "one with fields nobody knows": ([], [patch(
+    "an empty list": (BASE, []),
+    "one with fields nobody knows": (BASE, [patch(
         later(1), track="cluster", gates={"lab": "passed"}, kind="minor",
         minFrom="v2.0.0", kubernetes="9.99.9", digest="sha256:" + SHA,
         indexDigest="sha256:" + SHA, syncManifest=True)]),
-    "a blocked one and a second one": ([], [patch(later(1), blocked=True),
-                                           patch(later(2))]),
-    "broken entries": ([], [{"version": later(1)}, {}, later(2), 7, None]),
-    "a list that is not a list": ([], {"version": later(1)}),
+    "a blocked one and a second one": (BASE, [patch(later(1), blocked=True),
+                                             patch(later(2))]),
+    "broken entries": (BASE, [{"version": later(1)}, {}, later(2), 7, None]),
+    "a list that is not a list": (BASE, {"version": later(1)}),
     "a node patch after cluster patches": (
-        [node_release(later(3), "patch", IMAGE_RELEASE)],
+        BASE + [node_release(later(3), "patch", IMAGE_RELEASE)],
         [patch(later(1)), patch(later(2))]),
     "the last release before a minor": (
-        [node_release(later(minor=1), "minor", IMAGE_RELEASE)], [patch(later(1))]),
+        BASE + [node_release(later(minor=1), "minor", IMAGE_RELEASE)],
+        [patch(later(1))]),
+    # its cluster patches are blocked with it
+    "the newest release withdrawn": (
+        BASE[:-1] + [dict(BASE[-1], blocked=True)],
+        [patch(later(1), blocked=True)]),
 }
 CLUSTER_PATCH_VERSIONS = [later(1), later(2)]
 
@@ -206,9 +220,8 @@ def answers(tool, doc):
 def test_a_published_tool_gives_the_same_answers_with_the_list(tag, tmp_path):
     tool = tool_of(tag, tmp_path)
     plains = {}
-    for name, (more, patches) in VARIANTS.items():
-        releases = BASE + more
-        key = json.dumps(more)
+    for name, (releases, patches) in VARIANTS.items():
+        key = json.dumps(releases)
         if key not in plains:
             plains[key] = answers(tool, {"schema": 1, "image": CFG["image"],
                                          "releases": releases})
@@ -223,7 +236,8 @@ def test_a_published_tool_gives_the_same_answers_with_the_list(tag, tmp_path):
             assert with_list[what] == plain[what], "%s: %s" % (name, what)
         # the fixture does plan: an answer that is always an error would
         # compare equal too
-        assert plain["paths"][FIRST_TOOL, None][-1] == releases[-1]["version"]
+        newest = [r["version"] for r in releases if not r.get("blocked")][-1]
+        assert plain["paths"][FIRST_TOOL, None][-1] == newest, name
         assert plain["hops"][IMAGE_RELEASE, later(1)] == (
             "NoPathError: release %s is not in the upgrade graph or is blocked"
             % later(1)), name
@@ -373,9 +387,9 @@ def test_a_tool_that_reads_the_list_would_be_caught(tmp_path):
     tool = importlib.util.module_from_spec(
         importlib.util.spec_from_loader("k4all_upgrade_reads", loader))
     loader.exec_module(tool)
-    more, patches = VARIANTS["one with fields nobody knows"]
-    plain = answers(tool, {"releases": BASE + more})
-    with_list = answers(tool, {"releases": BASE + more, "clusterPatches": patches})
+    releases, patches = VARIANTS["one with fields nobody knows"]
+    plain = answers(tool, {"releases": releases})
+    with_list = answers(tool, {"releases": releases, "clusterPatches": patches})
     assert with_list["paths"] != plain["paths"]
     assert with_list["hops"] != plain["hops"]
 
