@@ -93,6 +93,7 @@ LATEST_ONE = NEW_ONE.replace("2026", "2099")
         ["a at 2026-12-24T01:20:03Z"] * 5) + " and 2 more"),
     # nobody knows what is on that node
     ([], [], ["## a", "## b", "not read"], "WARN", "the crash dumps on b could not be read"),
+    ([], [], ["## a", POSTED % OLD_ONE, "## b", "not read"], "WARN", "the crash dumps on b could not be read"),
     # before the candidate came in: a crash of the older release, whatever Ceph says of it
     (["RECENT_CRASH"], ["RECENT_CRASH"], ["## a", POSTED % OLD_ONE], "PASS",
      "1 before that, of the older release: a at 2026-12-24T00:59:59Z"),
@@ -754,6 +755,18 @@ def test_a_set_whose_certificates_may_end_is_refused(tmp_path):
 def test_without_the_digest_of_both_isos_there_is_no_key(assets):
     with pytest.raises(ValueError):
         GOLDEN.make_key(SET, assets.splitlines())
+
+
+def test_a_crash_that_only_one_look_of_the_sampler_saw_is_told(tmp_path, capsys):
+    # Rook's last look at Ceph is older than that
+    (tmp_path / "cephcluster.json").write_text(json.dumps(ceph()))
+    rows = samples([look(), look("HEALTH_WARN", RECENT_CRASH="1 daemons have recently crashed"), look()])
+    ask = ["ceph-crash", str(tmp_path), "--since", SINCE]
+    for some, said in ((rows[::2], ""), (rows, "WARN ceph-crash         crashes of Ceph: Ceph says RECENT_CRASH "
+                                               "(1 daemons have recently crashed)\n")):
+        (tmp_path / "samples.jsonl").write_text("".join(json.dumps(row) + "\n" for row in some))
+        assert WORKLOADS.main(ask) == 0
+        assert capsys.readouterr().out == said
 
 
 def booted_facts(boot="new", ready="True", started="2026-12-24T01:05:00Z"):
