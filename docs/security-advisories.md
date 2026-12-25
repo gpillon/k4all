@@ -19,7 +19,9 @@ The watch only reports. Someone decides whether to cut a node patch.
 
 Fedora decides the versions of the kernel, crun, runc and CRI-O when the image
 is built, so no file of the repository has them. The watch pulls the image of
-the Latest release and asks its RPM database. A fix that is on main but not in
+the Latest release and asks its RPM database. When Latest is a cluster patch,
+which has no image, that is the image of its image release, the one the nodes
+run, and an advisory names that release. A fix that is on main but not in
 the Latest release does not count: the nodes do not have it.
 
 crun is checked next to runc because it is the one CRI-O runs containers with.

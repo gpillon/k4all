@@ -31,7 +31,7 @@ NOBODY = {"runner_id": 0, "runner_name": "", "steps": [],
 
 
 def report(tmp_path, jobs, result=None, version="v2.7.6", start="", fault="none", name="smoke",
-           size="lab-3node", workloads="none"):
+           size="lab-3node", workloads="none", untested=None):
     facts = tmp_path / "jobs.json"
     facts.write_text(json.dumps({"total_count": len(jobs), "jobs": jobs}))
     path = tmp_path / "result.json"
@@ -40,7 +40,8 @@ def report(tmp_path, jobs, result=None, version="v2.7.6", start="", fault="none"
     output = tmp_path / "output"
     proc = run("lab", "--jobs", facts, "--job", name, "--result", path, "--output", output,
                "--scenario", name.split("-")[0], "--version", version, "--start", start, "--fault", fault,
-               "--size", size, "--workloads", workloads)
+               "--size", size, "--workloads", workloads,
+               *(["--untested", untested] if untested else []))
     return proc, output.read_text() if output.exists() else ""
 
 
@@ -49,6 +50,25 @@ def test_a_green_lab_run_passes(tmp_path):
     assert proc.returncode == 0, proc.stderr
     assert output == "outcome=passed\n"
     assert "smoke of v2.7.6, 15 minutes" in proc.stdout
+
+
+@pytest.mark.parametrize("jobs,result,version,outcome", [
+    ([job()], dict(PASSED, version="v2.8.0"), "v2.8.0", "passed"),
+    ([job(**NOBODY)], None, "v2.8.0", "no-lab"),
+    ([], None, "", "error")])                       # the job Release failed
+def test_a_run_that_could_not_test_latest_says_so_first(tmp_path, jobs, result, version, outcome):
+    proc, output = report(tmp_path, jobs, result, version=version, untested="v2.8.1")
+    assert output == "outcome=%s\n" % outcome
+    first, second = proc.stdout.split("\n## ")
+    assert first.startswith("## NOT TESTED: v2.8.1, the Latest release\n")
+    assert second.startswith("Lab test: %s\n" % outcome)
+    for word in ("cluster patch", "no ISO", "scenario `sync`", "version `v2.8.1`"):
+        assert word in first
+    assert ("its image release v2.8.0" in first) is bool(version)
+
+
+def test_a_run_of_what_was_asked_for_has_no_such_section(tmp_path):
+    assert "NOT TESTED" not in report(tmp_path, [job()], PASSED)[0].stdout
 
 
 def test_an_install_says_how_long_it_took(tmp_path):

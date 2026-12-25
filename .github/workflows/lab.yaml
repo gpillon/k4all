@@ -45,7 +45,7 @@ on:
         options: [smoke, install, hop, sync]
         default: smoke
       version:
-        description: The release under test, vX.Y.Z; for a hop, the candidate; for a sync, the cluster patch, always needed (empty = the Latest)
+        description: The release under test, vX.Y.Z; for a hop, the candidate; for a sync, the cluster patch, always needed (empty = the Latest or, when that is a cluster patch, its image release)
         default: ""
       start:
         description: Hop, the release to install and hop from (empty = the newest before the candidate; both = that one and the candidate's minFrom, two hops). Sync, the release to install (empty = the image release of the cluster patch, else it hops there first)
@@ -89,6 +89,8 @@ jobs:
       version: ${{ steps.graph.outputs.version }}
       # [{name, start}]: the lab jobs, and the release a hop starts from
       hops: ${{ steps.graph.outputs.hops }}
+      # Latest, when this run asked for it and tests its image release instead
+      untested: ${{ steps.latest.outputs.sync }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -104,22 +106,22 @@ jobs:
           VIA: ${{ inputs.via }}
         run: bootc/tests/lab/lab-inputs.sh "$SCENARIO" "$SIZE" "$WORKLOADS" "$FAULT" "$VIA"
 
-      - name: Which release is the Latest
+      - name: Which release is the Latest, or its image release
+        # A cluster patch has no ISO: the run tests its image release, as with
+        # that version, and the report says what was not tested.
         id: latest
-        if: ${{ !inputs.version }}
+        if: ${{ !inputs.version && inputs.scenario != 'sync' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          TAG="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
-          VERSION="$(python3 bootc/upgrade/release-planner.py latest --tag "$TAG")"
-          echo "version=${VERSION}" | tee -a "$GITHUB_OUTPUT"
+          set -o pipefail
+          bootc/upgrade/latest-release.sh | tee -a "$GITHUB_OUTPUT"
 
       - name: The upgrade graph of the test   # better red here than in a lab
         id: graph
         env:
           SCENARIO: ${{ inputs.scenario }}
-          VERSION: ${{ inputs.version || steps.latest.outputs.version }}
+          VERSION: ${{ inputs.version || steps.latest.outputs.install }}
           VERSION_ASKED: ${{ inputs.version }}
           START: ${{ inputs.start }}
           GRAPH_URL: ${{ inputs.graph }}
@@ -312,12 +314,14 @@ jobs:
           HOPS: ${{ needs.release.outputs.hops }}   # empty when that job failed
           FAULT: ${{ inputs.fault }}
           VIA: ${{ inputs.via }}
+          UNTESTED: ${{ needs.release.outputs.untested }}
         run: |
           set -o pipefail
           gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs" \
             > jobs.json || true
           ARGS=(--scenario "$SCENARIO" --version "$VERSION" --size "$SIZE"
                 --workloads "$WORKLOADS" --fault "$FAULT" --via "$VIA")
+          [ -z "$UNTESTED" ] || ARGS+=(--untested "$UNTESTED")
           while read -r name start; do
             ARGS+=(--job "$name" --start "$start" --result "result/lab-$name/result.json")
           done < <(jq -r '.[] | "\(.name) \(.start)"' <<<"$HOPS" | grep . || echo "$SCENARIO")

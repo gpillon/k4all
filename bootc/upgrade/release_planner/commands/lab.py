@@ -17,6 +17,10 @@ failed, error, no-lab and passed that one of them has:
            switched off, the job ran into its timeout, the redaction refused),
            or its answer is of another test than the one asked for
 
+--untested names a cluster patch that is Latest, when the run was started
+without a version: it has no ISO, so the run tested its image release. The report
+says first that Latest was not tested; the outcome is about --version.
+
 Exit 0 for passed only. A runner took the job when the job names one: a job
 nobody took has "started_at" too, so that field proves nothing.
 """
@@ -56,6 +60,8 @@ def add_arguments(parser):
     parser.add_argument("--workloads", required=True, help="none or ceph-vm; for a hop and a sync")
     parser.add_argument("--via", default="command", help="who asks for a sync: command, operator or timer")
     parser.add_argument("--fault", required=True, help="what was broken on purpose, or none")
+    parser.add_argument("--untested", metavar="VERSION",
+                        help="the Latest release, a cluster patch, when the run took its image release")
     parser.add_argument("--output", metavar="FILE", help="add outcome=... to this file")
 
 
@@ -217,6 +223,14 @@ def decide(jobs, name, result, asked):
                         ", ".join(steps) or "none")], lines
 
 
+def not_latest(latest, version):
+    """The section that keeps a green run from passing for a test of Latest."""
+    return ("NOT TESTED: %s, the Latest release" % latest, [], [
+        "The run was started without a version, and Latest is a cluster patch, which has no ISO. "
+        "It took its image release%s" % (" " + version if version else ""),
+        "To test %s, start the scenario `sync` with version `%s`" % (latest, latest)])
+
+
 def run(args):
     if not len(args.job) == len(args.result) == len(args.start):
         print("release-planner: one --start and one --result for each --job", file=sys.stderr)
@@ -238,6 +252,8 @@ def run(args):
         outcomes.add(outcome)
         sections.append(("Lab test%s: %s" % (" " + name if len(args.job) > 1 else "", outcome),
                          red, lines))
+    if args.untested:
+        sections.insert(0, not_latest(args.untested, args.version))
     outcome = next(o for o in ("failed", "error", "no-lab", "passed") if o in outcomes)
     print(verdict.markdown(sections))
     if args.output:

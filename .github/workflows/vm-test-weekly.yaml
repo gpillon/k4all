@@ -3,10 +3,12 @@ name: VM test (weekly)
 # Once a week, the Latest release on one amd64 node in a VM (vm-test.yaml):
 # its bootstrap ISO installed fresh, the hops to it from the release before
 # it and from its minFrom, and an old node that climbs the whole ladder to
-# it (lineage). Nothing of k4all changes between two releases, so a red run
-# means the world moved: a registry, an upstream image, the published graph,
-# or the test itself on main. The known failures of an older release apply
-# (bootc/tests/vm/known-failed-units.txt, "before vX.Y.Z").
+# it (lineage). When Latest is a cluster patch, which has no image and no ISO,
+# all that is about its image release, and one more VM syncs the published
+# cluster patch on it (vm-sync). Nothing of k4all changes between two
+# releases, so a red run means the world moved: a registry, an upstream image,
+# the published graph, or the test itself on main. The known failures of an
+# older release apply (bootc/tests/vm/known-failed-units.txt, "before vX.Y.Z").
 
 on:
   schedule:
@@ -30,19 +32,21 @@ jobs:
     name: Latest release
     runs-on: ubuntu-24.04
     outputs:
-      version: ${{ steps.latest.outputs.version }}
+      install: ${{ steps.latest.outputs.install }}
+      sync: ${{ steps.latest.outputs.sync }}   # empty: Latest has an image
     steps:
-      - id: latest
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: What to install for the Latest, and what to sync
+        id: latest
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION="$(gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name)"
-          case "${VERSION}" in
-            v[0-9]*.[0-9]*.[0-9]*) ;;
-            *) echo "::error::the Latest release is not a vX.Y.Z tag: '${VERSION}'"; exit 1 ;;
-          esac
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "Latest release: ${VERSION}"
+          set -o pipefail
+          bootc/upgrade/latest-release.sh | tee -a "$GITHUB_OUTPUT"
 
   vm-test:
     needs: latest
@@ -51,6 +55,21 @@ jobs:
       contents: read
       actions: read
     with:
-      candidate_version: ${{ needs.latest.outputs.version }}
+      candidate_version: ${{ needs.latest.outputs.install }}
       iso_source: release
       lineage_from: ${{ inputs.lineage_from || '["v2.6.7"]' }}
+
+  vm-sync:
+    needs: latest
+    # An empty sync_from would mean the jobs of vm-test, once more.
+    if: needs.latest.outputs.sync != ''
+    uses: ./.github/workflows/vm-test.yaml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      candidate_version: ${{ needs.latest.outputs.sync }}
+      sync_from: ${{ needs.latest.outputs.install }}
+      sync_assets: release
+      iso_source: release
+      graph_artifact: vm-test-graph-sync
