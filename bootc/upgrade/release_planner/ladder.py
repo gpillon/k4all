@@ -16,7 +16,7 @@ DOCS = "docs/upgrades.md"
 HEAD = "| Release | What changes |\n|---|---|\n"
 ROW = re.compile(r"^\| v(\d+)\.(\d+)\.\d+[^|]* \|")
 MARK = " (automatic)"
-SHARED = re.compile(r"^\| v[^|]*%s \|" % re.escape(MARK))
+SHARED = re.compile(r"^\| v[^|]*%s[^|]*\|" % re.escape(MARK))
 
 
 def _automatic(doc):
@@ -59,20 +59,18 @@ def _names(stream, numbers):
 
 
 def _row(stream, patches):
-    """The row of a stream. patches: {Z: whether it has an OS image}."""
-    images = [number for number, image in patches.items() if image]
-    said = []
-    if len(images) < len(patches):
-        said.append("new component versions inside the same lines, with no new OS image and no "
-                    "reboot")
-    if images:
-        said.append("%s a new OS image with the patches of Fedora and Kubernetes, which "
-                    "each node takes with a reboot" % (
-                        "%s %s" % (_names(stream, images), "has" if len(images) == 1 else "have")
-                        if said else "each has"))
-    return ("| %s%s | patches that the release automation made, tested and published: %s. What "
-            "changes in each one is in its [release notes](%s/releases) |\n"
-            % (_names(stream, patches), MARK, "; ".join(said), REPOSITORY))
+    """The row of a stream. patches: {Z: whether it has an OS image}. It is
+    written before the newest one is tested and published, so it does not speak
+    of that; and an update can ask something of the administrator, so it does
+    not say that none does."""
+    said = ["%s (%s)" % (what, _names(stream, numbers)) for what, numbers in (
+        ("component updates with no reboot", [z for z, image in patches.items() if not image]),
+        ("a new OS image, and each node reboots", [z for z, image in patches.items() if image]))
+        if numbers]
+    return ("| %s%s | automatic updates of v%d.%d: %s. You do not have to install each one: an "
+            "update goes to the newest, through the releases it needs. "
+            "[release notes](%s/releases) |\n"
+            % (_names(stream, patches), MARK, *stream, "; ".join(said), REPOSITORY))
 
 
 def write(text, doc):
@@ -85,7 +83,8 @@ def write(text, doc):
     before, _, rest = text.partition(HEAD)
     lines = rest.splitlines(keepends=True)
     size = next((i for i, line in enumerate(lines) if not line.startswith("|")), len(lines))
-    rows = [line for line in lines[:size] if not SHARED.match(line)]
+    rows = [line if line.endswith("\n") else line + "\n"      # the end of the file
+            for line in lines[:size] if not SHARED.match(line)]
     for stream, patches in _automatic(doc).items():
         own = [i for i, row in enumerate(rows)
                if ROW.match(row) and tuple(map(int, ROW.match(row).groups())) == stream]
