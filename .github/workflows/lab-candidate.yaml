@@ -24,8 +24,6 @@ name: Lab test of the candidate
 # is turned off, and on another branch than main it always is.
 
 on:
-  push:   # TEMP(#259): the dry run on GitHub, to be removed
-    branches: [ra/259-lab-gate]
   schedule:
     # Not on the full hour, when GitHub starts scheduled runs late.
     - cron: "23 */3 * * *"
