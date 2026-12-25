@@ -612,7 +612,10 @@ hardest to upgrade:
   outside the quorum is not taken for a lost quorum. The line names the looks in which a
   mon was electing or joining, or the mons did not agree on their quorum; they have no
   limit. Slow operations or a clock skew
-  that pass are a WARN: they tell of the lab, not of the release;
+  that pass are a WARN: they tell of the lab, not of the release.
+  A daemon of Ceph that crashed and is back has a line of its own, `ceph-crash`, which is
+  there only then. Ceph says it (`RECENT_CRASH`), but up to ten minutes later. So the lab
+  also reads the names of the crash dumps on each node, which have the time;
 - KubeVirt in software emulation, with a small guest whose data disk is on Ceph.
   It prefers the bootstrap node, which the operator drains first. KubeVirt's own update
   starts only once that node has the new release, so a drain has to move the guest at
@@ -758,7 +761,8 @@ wrong is red. For a release that is not enough: see
 
 | Check | Red | WARN |
 |---|---|---|
-| `ceph` | not HEALTH_OK, or an OSD missing, 10 minutes after Rook is done | an old crash or slow operation in its history |
+| `ceph` | not HEALTH_OK, or an OSD missing, 10 minutes after Rook is done | a crash or a slow operation in its history |
+| `ceph-crash` | never | there only when a daemon of Ceph crashed after the guest was ready, or a node did not list its crash dumps. A PASS: only the older release had one |
 | `guest` | another guest or another boot than before the sync, shut down, a round of its disk that failed, or silent at the end | silent for more than 45 s in between; a migration that failed or is not KubeVirt's own update |
 | `ceph-rollout` | never | a daemon without the Rook and Ceph versions of the cluster patch after 30 minutes. `component` is then red for its image |
 | `ceph-settled` | never | `ceph-rollout` or `ceph` did not get there. Else it says how long after the end of the sync, at most, every daemon had its version and Ceph was healthy: the sync may be over before Rook is done with the daemons. The time includes the wait for Rook's next look at Ceph |
@@ -949,11 +953,13 @@ release (`MUST_PASS` in `lab_gate.py`): it is red, it says why, and one more run
 | `kubevirt`, after a sync: KubeVirt or CDI has not finished its own update | yes | the same. After a hop it is red anyway |
 | `guest`: it stood still, or a migration failed, did not end, or had an unknown cause | yes | the guest is what the test is for |
 | `sync-readiness`: the operator never checked the cluster | yes | the check did not happen |
-| `selinux-label`: a label that the policy does not know | yes | something in the release needs a label that its policy lacks. In a hop the label can be of the older release, too: then look at the number of the boot |
+| `selinux-label`: a label that the policy does not know | yes | something in the release needs a label that its policy lacks. The next run says the same: fix it in the next release. When the label does no harm, or the number of the boot says that it is of the older release, add a line for it to [`avc-allow.txt`](../bootc/tests/vm/avc-allow.txt) on main and start the test again by hand |
 | `component`: not on this cluster | no, but for Cilium | the promotion lists it as NOT TESTED |
+| `component`: it is on this cluster, and no pod runs its new image (`k4all-metadata`, in every good sync) | no | the same: listed as NOT TESTED |
 | `component`: which ones change could not be read (a hop) | no | the promotion lists it. `components` of each node still compares every version |
 | `ceph-settled` | no | it says how long Ceph took. `ceph-rollout` and `ceph` have the verdict |
-| `ceph`: an old crash or slow operation in its history | no | the operator lets an upgrade go with the same ones |
+| `ceph-crash`: a daemon of Ceph crashed after the guest was ready, or a node could not be asked | yes | the lab's cluster is hours old: only the release can have a part in it. One from before that is a PASS |
+| `ceph`: a crash or a slow operation in its history | no | the operator lets an upgrade go with the same ones. The crash has its own line, `ceph-crash`. The slow operation says that a disk of the lab was slow |
 | `ceph-hop`: Ceph was slow, CephFS was degraded for more than 60 s, or Rook replaced a mon | no | each has a limit after which it is red, or heals by itself, and `ceph` looks at the end |
 | `ceph-sync`: slow, or one of its two proposed limits | no | what a hop may not do either is red. The rest is told until more runs show what is normal |
 | `no-drain`: a pod that the cluster patch does not change was replaced or restarted | no | every good run has some. What a drain leaves (a cordon, an eviction, a restarted node) is red |

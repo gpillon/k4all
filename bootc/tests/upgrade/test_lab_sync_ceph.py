@@ -187,12 +187,21 @@ def test_a_sync_with_ceph_and_a_guest(world):  # noqa: F811
     assert {name: checks[name]["result"] for name in ("guest-before", "ceph-rollout", "ceph", "kubevirt", "guest",
                                                       "ceph-sync", "memory", "no-drain")} == dict.fromkeys(
         ("guest-before", "ceph-rollout", "ceph", "kubevirt", "guest", "ceph-sync", "memory", "no-drain"), "PASS")
+    assert "ceph-crash" not in checks
     assert checks["ceph-settled"]["result"] == "PASS"
     assert re.match(r"at most \d+ s after the lab saw the end of the sync every daemon", checks["ceph-settled"]["text"])
     assert "rook-ceph 2" in checks["no-drain"]["text"] and "never moved" in checks["guest"]["text"]
     assert len([c for c in cluster.calls(world, "qemu-img") if c.endswith("data.qcow2 30G")]) == 3
     assert (world / "out" / "evidence" / "cluster" / "samples.jsonl").stat().st_size
     assert cluster.alive(world) == []
+
+
+def test_a_sync_tells_a_crash_that_ceph_does_not_know_yet(world):  # noqa: F811
+    hop.ceph_crashes(ceph_world(world))
+    proc = ceph_sync(world)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    row = said(world)["ceph-crash"]
+    assert row["result"] == "WARN" and "1 since the guest was ready: worker1 at 2099-12-24T01:20:03Z" in row["text"], row
 
 
 def test_ceph_comes_after_the_hop_and_before_the_sync(world):  # noqa: F811

@@ -124,10 +124,11 @@ NODES = {"lab-3node": ("control", "worker1", "worker2"), "lab-2node": ("control"
 # Here a WARN is not good enough, because no person reads it before the release goes
 # out: the operator never checked the cluster before the sync; Rook, KubeVirt or CDI did
 # not finish their own update in time; the guest stood still, or a migration of it failed;
-# a label that the policy does not know (selinux-label is there only when it found one).
+# a label that the policy does not know, or a crash of Ceph (selinux-label and ceph-crash
+# are there only when they found one).
 # Every other WARN of the lab, and why it does not stop a release: docs/lab-runner.md,
 # "What a WARN means for a release".
-MUST_PASS = {"sync-readiness", "ceph-rollout", "kubevirt", "guest", "selinux-label"}
+MUST_PASS = {"sync-readiness", "ceph-rollout", "kubevirt", "guest", "selinux-label", "ceph-crash"}
 
 # word: PASSED, FAILED, or None without an answer. run: the run that says so, else
 # the last one that counts. ended: how that one ended. open: a run that did not

@@ -1069,6 +1069,16 @@ def test_a_label_that_the_policy_does_not_know_stops_a_release(result):
         "worker1: selinux-label: boot 0: 1 records of labels"]
 
 
+@pytest.mark.parametrize("result", [real_sync, real_hop])
+@pytest.mark.parametrize("level, stops", [("WARN", True), ("PASS", False)])
+def test_a_crash_of_ceph_stops_a_release_unless_it_is_from_before_it(result, level, stops):
+    # `ceph` is a WARN then, as the operator would say of a cluster in use, and stops nothing
+    line = {"node": "cluster", "name": "ceph-crash", "result": level, "text": "crashes of Ceph: 1"}
+    found = turned(result(), "cluster", "ceph", "WARN")
+    assert lab_gate.missing_checks(dict(found, checks=found["checks"] + [line])) == (
+        ["cluster: ceph-crash: crashes of Ceph: 1"] if stops else [])
+
+
 @pytest.mark.parametrize("scenario, name", [
     ("sync", "ceph"), ("sync", "ceph-settled"), ("sync", "ceph-sync"), ("sync", "no-drain"), ("sync", "images"),
     ("sync", "memory"), ("hop", "ceph"), ("hop", "ceph-settled"), ("hop", "ceph-hop"), ("hop", "memory")])
