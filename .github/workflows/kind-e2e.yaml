@@ -84,7 +84,7 @@ jobs:
           CANDIDATE: ${{ inputs.candidate_version }}
         run: |
           set -euo pipefail
-          gh release list --limit 100 --json tagName,isDraft,isPrerelease > "$RUNNER_TEMP/releases.json"
+          bootc/tests/download.sh gh release list --limit 100 --json tagName,isDraft,isPrerelease > "$RUNNER_TEMP/releases.json"
           git tag -l | python3 bootc/upgrade/release-planner.py kind-manifests \
             --releases "$RUNNER_TEMP/releases.json" \
             --graph bootc/upgrade/releases.yaml \
@@ -125,7 +125,7 @@ jobs:
         if: steps.decide.outputs.run == 'true'
         env:
           INSTALL: ${{ steps.manifests.outputs.install }}
-        run: curl -fsSL --retry 3 -o operator/dist/install.yaml "$INSTALL"
+        run: bootc/tests/download.sh curl -fsSL -o operator/dist/install.yaml "$INSTALL"
 
       - name: Set up Go
         if: steps.decide.outputs.run == 'true'
@@ -138,10 +138,11 @@ jobs:
         if: steps.decide.outputs.run == 'true'
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/kind" \
+          bootc/tests/download.sh curl -fsSL -o "$RUNNER_TEMP/kind" \
             "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
           echo "${KIND_SHA256}  $RUNNER_TEMP/kind" | sha256sum --check
           sudo install "$RUNNER_TEMP/kind" /usr/local/bin/kind
+          bootc/tests/download.sh docker pull -q "$KIND_NODE_IMAGE"
           kind create cluster --name "$KIND_CLUSTER" --image "$KIND_NODE_IMAGE" --wait 2m
 
       - name: Install the latest release's components, then upgrade
@@ -151,7 +152,15 @@ jobs:
           E2E_CLUSTER_CONFIG: k4all/cluster-config.yaml
           E2E_RELEASE_MANIFEST: k4all/from.yaml
           E2E_UPGRADE_TO: k4all/to.yaml
-        run: go test ./test/e2e/ -v -ginkgo.v -timeout 75m
+        # Every 15 seconds: an image that its registry refuses comes from its
+        # second address, when it has one (k4all#398).
+        run: |
+          while sleep 15; do
+            kubectl get pods -A -o json 2>/dev/null |
+              ../bootc/tests/kind/second-address.sh "$KIND_CLUSTER-control-plane"
+          done &
+          trap 'kill $!' EXIT
+          go test ./test/e2e/ -v -ginkgo.v -timeout 75m
 
       - name: Every component and its pods settle
         if: steps.decide.outputs.run == 'true'
@@ -159,6 +168,7 @@ jobs:
         # kind-e2e.py.
         run: |
           set -euo pipefail
+          : > "$RUNNER_TEMP/pods.json"
           for _ in $(seq 40); do
             # one answer that does not come is not the end of the wait
             if ! { kubectl get releasemanifest k4all -o json > "$RUNNER_TEMP/release.json" &&
@@ -170,6 +180,7 @@ jobs:
               echo "Every component is at its version and its pods are Ready."
               exit 0
             fi
+            bootc/tests/kind/second-address.sh "$KIND_CLUSTER-control-plane" < "$RUNNER_TEMP/pods.json"
             sleep 15
           done
           sed 's/^/::error::/' "$RUNNER_TEMP/problems"
