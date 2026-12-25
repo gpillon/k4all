@@ -54,7 +54,7 @@ Red (exit 1, with the decision complete all the same): a required check that is
 not green and whatever could not be checked, always; with the switch on also
 every other reason, unless a person stopped the merge: that person knows.
 
-The facts, in one directory, are of watch-facts/bot-owned.sh, and `judge`
+The facts, in one directory, are of bot-owned-facts.sh, and `judge`
 needs upstream.json too (watch-facts/upstream.sh).
 """
 
@@ -144,7 +144,7 @@ def _checked(check, *args):
     except (FactError, PolicyError, EditError) as exc:
         return [], [str(exc)]
     except Exception as exc:
-        return [], ["its facts are not in the format of bot-owned.sh: %s"
+        return [], ["its facts are not in the format of bot-owned-facts.sh: %s"
                     % cluster_track.cell(repr(exc)[:300])]
 
 

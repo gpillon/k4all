@@ -18,8 +18,8 @@ name: Cluster track
 # Five jobs, so that the App's key and what other people write never meet:
 #   bump          reads upstream and leaves the new manifest and the text of
 #                 the pull request as an artifact. It has no secret, so on
-#                 another branch than main it is the dry run: the other two
-#                 jobs are skipped.
+#                 another branch than main it is the dry run: the jobs with the
+#                 key, and the report, are skipped.
 #   pull-request  has the App's token. The environment release-bot gives the key
 #                 to main alone, and this file must keep the job on a hosted
 #                 runner (bootc/tests/upgrade/test_bot_workflows.py). Of the
