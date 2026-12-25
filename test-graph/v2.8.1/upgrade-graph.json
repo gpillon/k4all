@@ -272,7 +272,7 @@
       "version": "v2.8.1",
       "imageRelease": "v2.8.0",
       "manifest": "https://raw.githubusercontent.com/gpillon/k4all/refs/heads/test/v2.8.1-graph/test-graph/v2.8.1/k4all-release.yaml",
-      "manifestSha256": "3510469e0d7a6de37adf2543670396fc9d34549ba4d0dc37281778beeeacf3bc",
+      "manifestSha256": "00a897a4a046cf0f76d9b23fe5f8b766bf9eaa41a9516015348759d4a4d8dc55",
       "blocked": false,
       "notes": "The first cluster patch: it updates components of the cluster, with no drain and no reboot, and the nodes stay on v2.8.0. It comes with Cilium 1.20.6, Rook 1.21.5 with Ceph v20.2.6, cert-manager v1.22.0, Headlamp 0.47.0, metrics-server v0.9.2 and k4all-operator v0.8.1. Read the release notes before it. It starts when every node runs v2.8.0 and is Ready and Ceph is healthy; change no network while it runs. With Rook, look for OSD keys in a log on the nodes first: the update deletes the log, but the keys stay valid. cert-manager 1.22 makes a P-384 key for a Certificate with algorithm ECDSA and no size: check that your CA accepts it, or set size 256. If you copy plugins into Headlamp's pod, load them with an init container and a volume first. Cilium's agents, Envoy and operator restart once. Ceph's daemons restart one after the other, also after the update is done."
     }

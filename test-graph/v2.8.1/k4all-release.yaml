@@ -853,12 +853,13 @@ spec:
       # Ed25519 key and no usages asks for "digital signature" alone; the
       # upgrade itself issues none of k4all's own Certificates again (a few
       # of a user's it can: upstream lists them). The webhook refuses more
-      # (duplicate dnsNames or ipAddresses, a renewBefore under 5 minutes),
-      # and a certificate with a wrong PEM label is no longer read. The
-      # Certificates of k4all's own components (the engine of Cloister) are
-      # RSA, with distinct names, from self-signed Issuers: nothing changes
-      # for them. TopoLVM as k4all sets it (no pod webhook) and the consoles
-      # have none.
+      # (duplicate dnsNames or ipAddresses, a renewBeforePercentage that
+      # means less than 5 minutes; a renewBefore under 5 minutes it refused
+      # before too), and a certificate with a wrong PEM label is no longer
+      # read. The Certificates of k4all's own components (the engine of
+      # Cloister) are RSA, with distinct names, from self-signed Issuers:
+      # nothing changes for them. TopoLVM as k4all sets it (no pod webhook)
+      # and the consoles have none.
       # The last step of 1.21 stays in the path: it accepts the P-384 keys of
       # 1.22, so it is the version to go back to.
       version: "v1.22.0"
@@ -1455,7 +1456,7 @@ spec:
     # k4all-operator's version.
     k4all-metadata:
       type: manifest
-      version: "v0.8.1-alpha.204.1"   # same tag as k4all-operator
+      version: "v0.8.1"   # same tag as k4all-operator
       image: "ghcr.io/gpillon/k4all-metadata:{{ version }}"
       featureGate: virtMetadata
       dependsOn:
@@ -1767,7 +1768,18 @@ spec:
       # (k4all-operator#173). While k4all runs MetalLB, Cilium's LB IPAM
       # leaves it the Services without a class (k4all-operator#163). One CRD
       # change is not additive: keepalived leaves the ClusterConfig CRD.
-      version: "v0.8.1-alpha.204.1"
+      # v0.8.1 (k4all v2.8.1): a component is Installed only when the
+      # Deployments, StatefulSets and DaemonSets it applied are rolled out,
+      # and Failed when that takes more than ten minutes; on a cluster of one
+      # node cilium-operator gets one replica, so its new pod can start
+      # (k4all-operator#192). A component that failed is tried again after a
+      # pause that grows to five minutes, not at once (k4all-operator#204). A
+      # bridge without an uplink gets a port of its own name before anything
+      # else changes on it, so the pods and VMs on it keep their network; an
+      # upgrade waits while a node's network is still being changed or taken
+      # back (k4all-operator#174). CRD changes are additive only: the rollout
+      # of each component in the ReleaseManifest's status.
+      version: "v0.8.1"
       versionUrl: "https://api.github.com/repos/gpillon/k4all-operator/releases"
       source: "https://github.com/gpillon/k4all-operator/releases/download/{{ version }}/install.yaml"
       namespace: k4all-operator-system
