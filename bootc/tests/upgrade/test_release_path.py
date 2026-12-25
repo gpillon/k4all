@@ -1889,6 +1889,12 @@ def test_the_steps_that_make_it_latest_are_in_order_and_the_same_in_the_docs():
         assert "input `graph` empty" in where
         assert "must print the same sha256" in where
         assert "must print `v2.8.1` and the sha256 of" in where
+        # since the dry run a newer one can have taken it over: its build runs, and
+        # it has no release and maybe no tag yet
+        assert "if that blocks v2.8.1, stop: a newer release takes it over" in where
+        assert where.index("if that blocks v2.8.1, stop") > where.index("look at the clock") \
+            or where is text
+        assert where.index("if that blocks v2.8.1, stop") < where.index(commands[2])
         # a higher tag whose build waits for this release is no reason to stop
         assert "its build does not go on while v2.8.1 waits" in where
         assert "e-run its failed jobs after step 5" in where

@@ -3,13 +3,17 @@
 the release bot, in the pull request that brings the new release. A person writes
 the same two lines by hand.
 
-VERSION is the new release, which releases.yaml lists already. Each release that is
-on its way, and each blocked one that does not say which release follows it, gets
-`blocked: true` and `takenOverBy: VERSION` in releases.yaml, or `fixedBy: VERSION`
-with --failed.
+VERSION is the new release, which releases.yaml lists already. In releases.yaml
+
+  - each release that is on its way gets `blocked: true` and `takenOverBy: VERSION`,
+    or `fixedBy: VERSION` with --failed;
+  - one that is blocked and does not say which release follows it gets `fixedBy:
+    VERSION`: somebody blocked it because it failed, and did not know the number yet;
+  - one that was taken over by a minor that was given up names VERSION in its place.
 
 It never blocks a release that was Latest, also when that was taken back: clusters
-have it, so a human decides. It deletes nothing.
+have it, so a human decides. It never blocks a minor, and takes no entry out. It
+deletes nothing.
 
 The facts are of `promote-facts.sh DIR next`. Exit 0 when releases.yaml is right
 now, also when there was nothing to do. Exit 1, and nothing written, when VERSION
@@ -50,12 +54,18 @@ def _of(facts, version, failed):
     if key(version) is None or version not in listed or key(version) <= key(latest.tag):
         raise FactError("releases.yaml lists no release %s that is newer than the Latest release %s"
                         % (version, latest.tag))
-    waiting = candidates.on_its_way(latest.tag, set(tags) | set(listed), listed)
-    fields = {old: candidates.REPAIRED if old in failed else candidates.TAKEN_OVER
-              for old in sorted(set(tags) | set(listed), key=lambda tag: key(tag) or ())
-              if key(old) and key(latest.tag) < key(old) < key(version)
-              and (old in waiting or old in listed and old in tags and not listed[old].next
-                   and old not in before)}
+    tagged = {tag for tag in tags if key(tag) and key(latest.tag) < key(tag) < key(version)}
+    waiting = candidates.on_its_way(latest.tag, tagged, listed)
+    fields = {}
+    for old in sorted(tagged, key=key):
+        if key(old)[2] == 0:
+            continue        # a minor: what to do is in its Problem
+        if old in waiting:
+            fields[old] = candidates.REPAIRED if old in failed else candidates.TAKEN_OVER
+        elif old not in before and listed[old].next != version \
+                and candidates.ends(old, tagged, listed):
+            fields[old] = (candidates.REPAIRED if old in failed or not listed[old].field
+                           else listed[old].field)
     wrong = [old for old in fields if old in before]
     if wrong:
         raise FactError("%s was Latest before, so clusters can have it: only a human blocks it"
@@ -71,7 +81,7 @@ def _of(facts, version, failed):
     left = candidates.problems(version, latest.tag, tags, after, before,
                                {release.tag for release in releases if not release.draft})
     if left:
-        raise FactError("; ".join(problem.what for problem in left))
+        raise FactError("; ".join(candidates.advice(version, problem, False) for problem in left))
     return text, fields
 
 

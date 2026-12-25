@@ -59,8 +59,10 @@ first sync, a CRD change that is not additive, a chart's major or a replaced
 component, as in v2.4.0 and v2.7.0. It never carries a fix, a component patch or a
 new operator forward. Every node of the stream before it goes through it, and
 a published minor cannot be replaced, since blocking it leaves that stream
-without a path. (One that is published and never became Latest can: its entry
-leaves the graph, and the next minor takes its place.) This refines
+without a path. (Only its entry can leave the graph, and the next minor
+takes its place. That is safe for one that never became Latest. When it was Latest,
+clusters can run it, and a person has to compare the pins, because the check below does
+not see it any more.) This refines
 [ADR-0001](0001-minor-releases-are-mandatory-stops.md) and does not
 contradict it. ADR-0001 says which changes need a minor. This says that a
 minor carries nothing else.

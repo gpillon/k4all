@@ -10,7 +10,8 @@ writes one JSON object:
   latest   the Latest release now, or null when that could not be read
   latestGraph  the sha256 of the upgrade graph that nodes read now
   assets   {asset: sha256} of what was tested, only with `promote`
-  results  [{check, result, run}] of the checks, only with `promote`
+  results  [{check, result, run}] of the checks, only with `promote`; `of` is the
+           release that was tested, when this one took it over
   red      why it stays a prerelease
   lines    what else there is to say
 

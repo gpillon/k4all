@@ -603,7 +603,8 @@ that is from Friday 12:30 UTC to Saturday 16:30 UTC.
 
 If both are green, do this by hand, in this order, in a checkout of main:
 
-1. Is it still the highest tag? This must print `true`:
+1. Look at `releases.yaml` on main: if that blocks %(version)s, stop: a newer release
+   takes it over. Then, is it still the highest tag? This must print `true`:
 
    ```bash
    git ls-remote --tags --refs https://github.com/%(repository)s | python3 bootc/upgrade/release-checks.py latest %(version)s

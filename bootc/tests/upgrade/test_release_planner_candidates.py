@@ -99,7 +99,7 @@ class Main:
         proc = run("next-release", "--facts", self.path / "facts", "--repo", self.path / "repo",
                    "--tag", version, "--output", output)
         assert "Traceback" not in proc.stderr and proc.returncode in (0, 1), proc.stderr
-        assert bool(proc.stderr) is (proc.returncode == 1)
+        assert ("error: " in proc.stderr) is (proc.returncode == 1)
         outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
         return proc.returncode == 0, proc.stderr, outputs
 
@@ -108,7 +108,7 @@ class Main:
         self.write()
         proc = run("next-release", "--facts", self.path / "facts", "--repo", self.path / "repo")
         assert "Traceback" not in proc.stderr and proc.returncode in (0, 1), proc.stderr
-        assert bool(proc.stderr) is (proc.returncode == 1)
+        assert ("error: " in proc.stderr) is (proc.returncode == 1)
         return proc.returncode == 0, proc.stdout if proc.returncode == 0 else proc.stderr
 
     def take_over(self, version, *failed):
@@ -214,14 +214,33 @@ def test_when_the_first_one_is_latest_the_same_run_goes_on(main):
     assert main.build("v2.8.3")[0]
 
 
-def test_an_entry_without_a_tag_is_in_the_way_too(main):
-    # the graph of the new release would offer it to the nodes
-    main.node("v2.8.2").node("v2.8.3")
+@pytest.mark.parametrize("waits", [
+    lambda main: main.cluster("v2.8.2"), lambda main: main.node("v2.8.2"),
+    lambda main: main.minor("v2.9.0")])
+@pytest.mark.parametrize("field, by", [
+    (None, None), ("takenOverBy", "v2.10.0"), ("fixedBy", "v2.10.0"), ("takenOverBy", "v2.11.0")])
+def test_an_entry_that_never_had_a_tag_goes_out(main, waits, field, by):
+    # nobody ever had it, so there is nothing to take over, and no file whose sync
+    # the build of the new one could test
+    without = Main(main.path).minor("v2.10.0").text
+    old = "v2.9.0" if "v2.9.0" in waits(main).text else "v2.8.2"
+    main.minor("v2.10.0")
+    if field:
+        main.edit(old, field, by)
+    out = "take the entry of %s out of releases.yaml, with its file in docs/release-notes" % old
     green, said = main.pull()
-    assert not green and "v2.8.2 is listed before it, and is neither promoted nor blocked" in said
-    assert "v2.8.3 does not take it over" in said
-    main.edit("v2.8.2", "takenOverBy", "v2.8.3")
-    assert main.pull()[0]
+    assert not green and said == (
+        "error: %s is listed before v2.10.0 and has no tag, so nobody ever had it: in this pull "
+        "request %s, or merge this after %s is Latest\n" % (old, out, old))
+    before = main.text
+    code, said = main.take_over("v2.10.0")
+    assert code == 1 and out in said and main.text == before
+    goes_on, said, _ = tagged(main, "v2.10.0")
+    assert not goes_on and "On main, " + out in said
+    # its own tag would be the lower one now
+    assert "re-run" not in said
+    main.text = without
+    assert main.build("v2.10.0")[0]
 
 
 def test_a_tag_that_main_does_not_list_is_in_the_way(main):
@@ -272,18 +291,62 @@ def test_what_synced_nothing_can_go_out_in_a_release_that_does_not_either(main):
 
 # --- a lower number ----------------------------------------------------------------------
 @pytest.mark.parametrize("given_up", [False, True])
-def test_a_release_below_one_that_is_tagged_is_not_built(main, given_up):
+def test_a_release_below_one_that_is_published_is_not_built(main, given_up):
     # v2.9.0 waits, or failed: after its number no lower one becomes Latest
     main.minor("v2.9.0").tag("v2.9.0").node("v2.8.3")
     if given_up:
         main.edit("v2.9.0", "fixedBy", "v2.10.0")
     assert main.pull() == (False, (
-        "error: v2.9.0 is tagged already and is higher than v2.8.3, so v2.8.3 would never become "
+        "error: v2.9.0 is published already and is higher than v2.8.3, so v2.8.3 would never become "
         "Latest (ADR-0010): in this pull request give this release a number above v2.9.0\n"))
     goes_on, said, _ = tagged(main, "v2.8.3")
     assert not goes_on and "Nothing is built. On main, give this release a number" in said
     assert "re-run" not in said
     assert "delete the tag v2.8.3" in said
+
+
+def test_below_one_that_published_nothing_the_other_tag_goes(main):
+    # the build of v2.9.0 failed, and the fix of the hop into it belongs in v2.8.4
+    main.minor("v2.9.0").tag("v2.9.0", published=False).node("v2.8.4")
+    assert main.pull() == (False, (
+        "error: v2.9.0 is tagged already, is higher than v2.8.4, and has no release, and only one of "
+        "the two can be built: if the build of v2.9.0 does not run any more, delete that tag, which "
+        "published nothing, then re-run this check\n"))
+    main.tags.remove("v2.9.0")
+    # and its entry is one without a tag then
+    main.text = Main(main.path).node("v2.8.4").text
+    assert main.pull()[0]
+
+
+def test_two_builds_that_wait_for_each_other_name_one_way_out(main):
+    # v2.8.3 stopped, because v2.8.2 was there first. Then the build of v2.8.2
+    # has to start again, before it published anything
+    main.cluster("v2.8.2").tag("v2.8.2", published=False).cluster("v2.8.3")
+    goes_on, first, _ = tagged(main, "v2.8.3")
+    assert not goes_on and "When v2.8.2 is Latest, re-run the failed jobs of this run" in first
+    goes_on, said, _ = main.build("v2.8.2")
+    assert not goes_on and "a number above" not in said and "delete the tag v2.8.2" not in said
+    assert ("If the build of v2.8.3 does not run any more, delete that tag, which published nothing, "
+            "then re-run the failed jobs of this run") in said
+    main.tags.remove("v2.8.3")
+    assert main.build("v2.8.2")[0]
+
+
+def test_when_one_of_two_higher_ones_is_published_the_number_goes_up(main):
+    main.minor("v2.9.0").tag("v2.9.0").tag("v2.9.1", published=False).node("v2.8.3")
+    assert "give this release a number above v2.9.1" in main.pull()[1]
+
+
+def test_a_commit_that_is_older_than_the_latest_release_is_not_built(main):
+    # its graph would not list the release that the nodes run
+    main.node("v2.8.3").latest = "v2.8.2"
+    main.tag("v2.8.2")
+    goes_on, said, _ = tagged(main, "v2.8.3")
+    assert not goes_on and ("releases.yaml does not list v2.8.2, the Latest release: this commit is "
+                            "older than that one, or the entry is gone") in said
+    assert "add the entry of v2.8.2" in said
+    main.cluster("v2.8.2")
+    assert main.build("v2.8.3")[0]
 
 
 # --- a takeover ----------------------------------------------------------------------------
@@ -350,6 +413,62 @@ def test_the_sync_needs_the_files_of_the_one_that_was_taken_over(main):
     assert main.pull()[0]
 
 
+def given_up(main, waits, field="takenOverBy", sync="true"):
+    """v2.9.0 took v2.8.2 over, and was given up. v2.10.0 follows."""
+    waits(main).tag("v2.8.2").edit("v2.8.2", field, "v2.9.0")
+    return main.tag("v2.9.0").minor("v2.10.0", sync=sync)
+
+
+@pytest.mark.parametrize("waits, sync_of", [
+    (lambda main: main.cluster("v2.8.2"), "v2.8.2"), (lambda main: main.node("v2.8.2"), "")])
+def test_what_a_minor_took_over_before_it_was_given_up_is_taken_over_again(main, waits, sync_of):
+    given_up(main, waits)
+    green, said = main.pull()
+    # the sync of v2.8.2 was a gate of v2.9.0, and nobody else has it
+    assert not green and "v2.8.2 names v2.9.0 as the release that follows it, and not v2.10.0" in said
+    assert "set `takenOverBy: v2.10.0` on v2.8.2" in said
+    assert not tagged(main, "v2.10.0")[0]
+    main.tags.remove("v2.10.0")
+    before = main.text
+    assert main.take_over("v2.10.0") == (0, "v2.8.2: blocked, `takenOverBy: v2.10.0`\n")
+    assert main.text == before.replace("takenOverBy: v2.9.0", "takenOverBy: v2.10.0")
+    goes_on, _, outputs = tagged(main, "v2.10.0")
+    assert goes_on and outputs["sync_of"] == sync_of
+
+
+def test_and_not_by_a_minor_that_syncs_nothing(main):
+    given_up(main, lambda main: main.cluster("v2.8.2"), sync="false")
+    assert main.take_over("v2.10.0")[0] == 1
+    main.text = main.text.replace("takenOverBy: v2.9.0", "takenOverBy: v2.10.0")
+    assert "it does not sync its manifest" in main.pull()[1]
+
+
+def test_what_had_the_repair_before_it_was_given_up_is_repaired_by_the_next_one(main):
+    given_up(main, lambda main: main.cluster("v2.8.2"), field="fixedBy")
+    assert main.take_over("v2.10.0") == (0, "v2.8.2: blocked, `fixedBy: v2.10.0`\n")
+    assert main.pull()[0]
+
+
+def test_the_end_of_a_line_is_corrected_and_not_all_of_it(main):
+    # v2.8.2 went out in v2.8.3, and that one in v2.9.0
+    main.cluster("v2.8.2").tag("v2.8.2").edit("v2.8.2", "takenOverBy", "v2.8.3")
+    main.cluster("v2.8.3").tag("v2.8.3").edit("v2.8.3", "takenOverBy", "v2.9.0")
+    main.tag("v2.9.0").minor("v2.10.0")
+    assert [line.split(" ")[1] for line in main.pull()[1].splitlines()] == ["v2.8.3"]
+    assert main.take_over("v2.10.0") == (0, "v2.8.3: blocked, `takenOverBy: v2.10.0`\n")
+    assert tagged(main, "v2.10.0")[2]["sync_of"] == "v2.8.3"
+
+
+@pytest.mark.parametrize("gone, new, tag", [("v2.9.0", "v2.10.0", True), ("v2.8.3", "v2.8.4", False)])
+def test_an_entry_that_has_to_go_and_the_line_that_names_it_are_named_together(main, gone, new, tag):
+    main.cluster("v2.8.2").tag("v2.8.2").edit("v2.8.2", "takenOverBy", gone)
+    main.node(gone, "minor" if tag else "patch")
+    if tag:
+        main.tag(gone)
+    main.node(new, "minor" if tag else "patch")
+    assert [line.split(" ")[1] for line in main.pull()[1].splitlines()] == ["v2.8.2", gone]
+
+
 def test_a_block_that_does_not_say_what_follows_is_not_enough(main):
     # which tests does v2.8.3 need, and did a cluster have v2.8.2?
     main.cluster("v2.8.2", blocked=True).tag("v2.8.2").node("v2.8.3")
@@ -358,6 +477,14 @@ def test_a_block_that_does_not_say_what_follows_is_not_enough(main):
         "request set `takenOverBy: v2.8.3` on v2.8.2 (`fixedBy` in its place, if that one failed its "
         "tests)\n"))
     assert not tagged(main, "v2.8.3")[0]
+
+
+def test_the_lines_that_a_stopped_build_asked_for_are_no_question_for_the_pull_request(main):
+    main.cluster("v2.8.2").tag("v2.8.2").node("v2.8.3").tag("v2.8.3", published=False)
+    said = "v2.8.3 is tagged already: the build of its tag answers\n"
+    assert main.pull() == (True, said)
+    main.edit("v2.8.2", "takenOverBy", "v2.8.3")
+    assert main.pull() == (True, said)
 
 
 def test_the_block_alone_is_a_pull_request_too(main):
@@ -427,7 +554,9 @@ def test_what_was_latest_before_is_blocked_without_a_name(main, known_by):
         "on v2.8.2" in main.pull()[1]
     entry = "  - version: v2.8.2\n"
     main.text = main.text.replace(entry, entry + "    blocked: true\n")
-    assert main.pull()[0]
+    # its entry is still there, so the check of the pins (ADR-0010) compares them
+    green, said = main.pull()
+    assert green and "by hand" not in said
     for field in ("takenOverBy", "fixedBy"):
         plain, main.text = main.text, main.text.replace(entry, entry + "    %s: v2.8.3\n" % field)
         green, said = main.pull()
@@ -483,11 +612,76 @@ def test_a_minor_is_followed_by_the_next_minor_and_leaves_the_list(main, new, mi
         assert [release.version for release in path] == ["v2.10.0"]
 
 
-def test_a_minor_that_was_latest_has_no_successor(main):
-    main.minor("v2.9.0").tag("v2.9.0").minor("v2.10.0")
-    main.records.append("v2.9.0")
+def was_promoted(main, known_by):
+    """v2.9.0 was Latest, and was taken back."""
+    main.tag("v2.9.0")
+    if known_by == "GitHub":
+        main.releases["v2.9.0"] = (False, False)
+    else:
+        main.records.append("v2.9.0")
+    return main
+
+
+@pytest.mark.parametrize("known_by", ["its record", "GitHub"])
+@pytest.mark.parametrize("blocked", [False, True])
+def test_a_minor_that_was_taken_back_is_followed_by_the_next_minor(main, known_by, blocked):
+    without = Main(main.path).minor("v2.10.0").text
+    main.minor("v2.9.0", **({"blocked": True} if blocked else {})).minor("v2.10.0")
+    was_promoted(main, known_by)
     green, said = main.pull()
-    assert not green and "no release can replace one (ADR-0010): merge this after v2.9.0 is Latest" in said
+    assert not green and "in this pull request take the entry of v2.9.0 out of `releases`" in said
+    # it was found bad: nobody is told to make it Latest again
+    assert "v2.9.0 is Latest" not in said
+    before = main.text
+    assert main.take_over("v2.10.0")[0] == 1 and main.text == before
+    main.text = without
+    green, said = main.pull()
+    assert green and "v2.10.0 may be built" in said
+    # nothing compares the two: the graph does not list v2.9.0 any more
+    compare = ("v2.9.0 was Latest before, so clusters can run it, and no test compares it with "
+               "v2.10.0: check by hand that no component of v2.10.0 is older than in v2.9.0")
+    assert compare in said
+    main.tag("v2.10.0", published=False).write()
+    goes_on, said, _ = main.build("v2.10.0")
+    assert goes_on and said == "warning: %s\n" % compare
+    # a node on either of them gets there
+    graph = ku.load_graph(yaml.safe_load(main.text))
+    for start in ("v2.8.0", "v2.9.0"):
+        assert [release.version for release in ku.plan_path(graph, start, "v2.10.0")] == ["v2.10.0"]
+
+
+@pytest.mark.parametrize("new, listed, words", [
+    # a node on v2.8.0 has no way to it, with v2.9.0 blocked or not listed
+    ("v2.9.1", False, "make this release the next minor, v2.10.0"),
+    ("v2.9.1", True, "take the entry of v2.9.0 out of `releases`, and make this release the next "
+                     "minor, v2.10.0"),
+    # main has what v2.9.0 brought
+    ("v2.8.4", False, "give this release a number above v2.9.0"),
+    ("v2.8.4", True, "give this release a number above v2.9.0")])
+def test_no_patch_follows_a_minor_that_was_taken_back(main, new, listed, words):
+    if listed:
+        main.minor("v2.9.0")
+    was_promoted(main.node(new), "its record")
+    green, said = main.pull()
+    assert not green and words in said and "v2.9.0 is Latest" not in said
+    goes_on, said, _ = tagged(main, new)
+    assert not goes_on and words in said and "v2.9.0 is Latest" not in said
+
+
+def test_only_what_comes_after_it_is_compared_with_a_release_that_was_taken_back():
+    assert candidates.compare_by_hand("v2.8.4", {}, ["v2.9.0"]) == []
+    assert len(candidates.compare_by_hand("v2.10.0", {}, ["v2.9.0"])) == 1
+
+
+def test_a_minor_that_waits_is_a_candidate_also_next_to_a_newer_entry(main):
+    # what gives it up is that its own entry goes away
+    main.minor("v2.9.0").minor("v2.10.0")
+    listed, _ = candidates.entries(yaml.safe_load(main.text))
+    assert candidates.on_its_way("v2.8.1", ["v2.9.0"], listed) == ["v2.9.0"]
+    del listed["v2.9.0"]
+    assert candidates.on_its_way("v2.8.1", ["v2.9.0"], listed) == []
+    del listed["v2.10.0"]
+    assert candidates.on_its_way("v2.8.1", ["v2.9.0"], listed) == ["v2.9.0"]
 
 
 # --- facts that are not there ------------------------------------------------------------------
@@ -548,9 +742,12 @@ def test_the_bot_blocks_what_waits(main, waits, new, failed):
 def test_the_bot_adds_the_name_to_a_block_of_a_person(main):
     main.cluster("v2.8.2", blocked=True).tag("v2.8.2").cluster("v2.8.3")
     before = main.text
-    assert main.take_over("v2.8.3", "v2.8.2")[0] == 0
     entry = "  - version: v2.8.2\n"
-    assert main.text == before.replace(entry, entry + "    fixedBy: v2.8.3\n")
+    # nobody blocks a good candidate without the release that takes it over
+    for failed in ((), ("v2.8.2",)):
+        main.text = before
+        assert main.take_over("v2.8.3", *failed) == (0, "v2.8.2: blocked, `fixedBy: v2.8.3`\n")
+        assert main.text == before.replace(entry, entry + "    fixedBy: v2.8.3\n")
     main.text = before.replace("    blocked: true\n", "    blocked: false  # not yet\n")
     assert main.take_over("v2.8.3")[0] == 0
     assert "    blocked: true  # not yet\n" in main.text
@@ -586,8 +783,10 @@ def test_the_bot_never_blocks_a_release_that_was_promoted(main, promoted):
 
 @pytest.mark.parametrize("make, new, why", [
     (lambda main: main.node("v2.8.2").tag("v2.8.2").cluster("v2.8.3"), "v2.8.3", "has no image"),
-    (lambda main: main.minor("v2.9.0").tag("v2.9.0").minor("v2.10.0"), "v2.10.0", "blocked minor"),
-    (lambda main: main.minor("v2.9.0").tag("v2.9.0").node("v2.8.3"), "v2.8.3", "v2.9.0 is tagged"),
+    (lambda main: main.minor("v2.9.0").tag("v2.9.0").minor("v2.10.0"), "v2.10.0",
+     "take the entry of v2.9.0 out of `releases`"),
+    (lambda main: main.minor("v2.9.0").tag("v2.9.0").node("v2.8.3"), "v2.8.3",
+     "v2.9.0 is published already"),
     (lambda main: main.cluster("v2.8.2").tag("v2.8.2"), "v2.8.3", "lists no release v2.8.3"),
     (lambda main: main, "v2.8.1", "lists no release v2.8.1 that is newer"),
     (lambda main: main.tag("v2.8.2").node("v2.8.3"), "v2.8.3", "0 entries of v2.8.2"),

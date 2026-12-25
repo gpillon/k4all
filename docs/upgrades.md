@@ -311,7 +311,9 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
    UTC to Saturday 16:30 UTC: on a Saturday it is safe for all only after that.
 
    The steps, in this order, in a checkout of main:
-   1. Check that it is still the highest tag. This must print `true`:
+   1. Look at `releases.yaml` on main: if that blocks v2.8.1, stop: a newer release
+      takes it over. Then check that it is still the highest tag. This must print
+      `true`:
 
       ```bash
       git ls-remote --tags --refs https://github.com/gpillon/k4all \
@@ -439,6 +441,10 @@ has two ways:
 - **It takes the other one over.** An urgent release does this. The other one never
   becomes Latest, and its content goes out in the new release.
 
+A release that is listed and has no tag yet is not on its way: nobody ever had it.
+Take its entry out in the pull request of the new one, with its file in
+`docs/release-notes/`.
+
 A takeover is two lines on the entry of the *old* release in `releases.yaml`, in the
 same pull request that adds the new one. With v2.8.2, which waits, and v2.8.3:
 
@@ -453,8 +459,9 @@ When v2.8.2 failed its tests, or its build failed before it was published, write
 content of v2.8.2 as it was, but a repair of it.
 
 This command writes the lines, after the entry of v2.8.3 is there. With `--failed
-v2.8.2` it writes `fixedBy`. It changes nothing when it cannot take everything over,
-and it never blocks a release that was Latest before: only a person does that.
+v2.8.2` it writes `fixedBy`, and also for a release that somebody blocked already
+without the second line. It changes nothing when it cannot take everything over, and
+it never blocks a release that was Latest before: only a person does that.
 
 ```bash
 bootc/upgrade/promote-facts.sh /tmp/facts next
@@ -474,17 +481,24 @@ patch, on the published files of the one that it took over:
 |---|---|---|
 | a cluster patch | `kind-e2e`, `vm-sync` | `sync` |
 | a node patch | `kind-e2e`, `vm-test` | `hop` |
-| a node patch with `takenOverBy` on the cluster patch v2.8.2 | `kind-e2e`, `vm-test`, and `vm-sync` for v2.8.2 | `hop` for v2.8.3, `sync` for v2.8.2 |
+| a node patch with `takenOverBy` on the cluster patch v2.8.2 | `kind-e2e`, `vm-test`, and `vm-sync` for v2.8.2 | `hop` for v2.8.3, `sync` for v2.8.2 (the check `lab-sync`) |
 | a node patch with `fixedBy` on it | `kind-e2e`, `vm-test` | `hop` |
 
 In the last row no published manifest has the repair, so there is nothing to sync
 alone: the sync after the hop tests it.
 
+No workflow leaves the result `lab-sync` yet
+([#259](https://github.com/gpillon/k4all/issues/259)). So the promotion stays red for
+the third row, "waiting for a lab: it has no result of the check lab-sync". Run both
+lab tests, and promote it by hand.
+
 What a new release cannot do:
 
-- **have a lower number than one that is tagged.** While v2.9.0 waits, or after it
+- **have a lower number than one that is published.** While v2.9.0 waits, or after it
   failed, there is no v2.8.3: it would never become Latest. Its changes need a number
-  above v2.9.0;
+  above v2.9.0. When the higher tag has no release, only one of the two can be built.
+  If the build of the higher one does not run any more, delete that tag, which
+  published nothing, and tag it again later;
 - **take over a release with an image, as a cluster patch.** It has no image to carry
   the changes. Make it a node patch;
 - **take over a release that syncs its manifest, without a sync of its own**, as a
@@ -496,9 +510,30 @@ What a new release cannot do:
 
 **A minor is never blocked.** A node cannot go past a blocked minor, so nobody could
 reach the release after it. When v2.9.0 failed, or something urgent cannot wait for
-it: take its entry out of `releases`, and make the next release the next minor,
-v2.10.0. That is only for a minor that was never Latest. One that was cannot be
-replaced ([ADR-0010](adr/0010-releases-come-from-main-in-version-order.md)).
+it: take its entry out of `releases`, with its file in `docs/release-notes/`, and make
+the next release the next minor, v2.10.0. What v2.9.0 had taken over names v2.10.0
+then. A minor that was Latest and was taken back is followed in the same way: see "To
+take a promotion back" below.
+
+**What a minor costs while it waits, and after it failed.** Once v2.9.0 is published,
+the v2.8 stream is closed: no v2.8.4 can go out, also not an urgent one, and also not
+after v2.9.0 was given up. The next release is v2.10.0, and:
+
+- no node takes it by itself. By default nodes take patches only (`autoAllow`), and
+  the promotion on Thursday takes no minor. A person has to do both, also for a
+  security fix;
+- the hop into the minor cannot be repaired from its start. The tool of the release
+  that a node runs does the hop, so such a repair belongs in v2.8.4.
+
+So tag a minor only when nothing urgent is open, and promote it or give it up soon. A
+way to give up a published minor and keep the stream before it open does not exist
+yet.
+
+If the build of v2.9.0 failed before it published anything, v2.8.4 can still go out:
+delete the tag v2.9.0, and take its entry out. Main has the changes of v2.9.0 by then,
+so v2.8.4 comes from a branch that starts at the tag of v2.8.3, as an exit patch does
+(["How releases are cut"](#how-releases-are-cut)). List it on main too: the promotion
+reads `releases.yaml` there.
 
 ### Promoting a candidate
 
@@ -543,7 +578,8 @@ not:
 - each check of its class is green, on the assets that are published now:
   `kind-e2e`, `vm-sync` and `lab` for a cluster patch, `kind-e2e`, `vm-test`
   and `lab` for a node patch or a minor. One that took a cluster patch over needs
-  `vm-sync` too. A result that is missing or cannot be read is not green;
+  `vm-sync` and `lab-sync` too. A result that is missing or cannot be read is not
+  green;
 - it was published at least 24 hours ago. Before that nobody has to act: the run
   is not red, also when a check did not end yet;
 - it is not a minor. A minor waits for the maintainer, and the run is not red
@@ -603,9 +639,17 @@ gh workflow run promotion.yaml -f version=vX.Y.Z -f dry_run=false
 4. Set `blocked: true` on it in `releases.yaml`, on main. This does not have to
    wait for the fix, as in "When the lab run is red".
 
-Until it is blocked, the promotion is red every Thursday. It does not promote
-the release again: the record says that it was promoted before. Do not delete
-the record.
+   **Not for a minor**, such as v2.9.0: a node cannot go past a blocked minor. Make the
+   next release the next minor, v2.10.0. The same pull request takes the entry of
+   v2.9.0 out of `releases.yaml`, and its file out of `docs/release-notes/`. Nodes on
+   v2.8.z and on v2.9.0 both go to v2.10.0. No test compares v2.9.0 with it any more,
+   so look yourself: no component of the release manifest, Kubernetes, CRI-O and Fedora
+   may be older in v2.10.0 than in v2.9.0. No v2.9.1 and no v2.8.4 can go out: nodes on
+   v2.8.z would have no way to the first one, and v2.9.0 is higher than the second.
+
+Until it is blocked, or a newer minor is listed in its place, the promotion is red
+every Thursday. It does not promote the release again: the record says that it was
+promoted before. Do not delete the record.
 
 ### Rehearsing a release
 

@@ -20,7 +20,8 @@ def _rows(doc, version):
 
 def block(text, version, field, release):
     """``text`` with `blocked: true` and ``field``: ``release`` on the entry of
-    ``version``. EditError, and no text, when that cannot be done."""
+    ``version``, in the place of what it has. EditError, and no text, when that
+    cannot be done."""
     import yaml
     doc = yaml.safe_load(text)
     found = _rows(doc, version)
@@ -30,13 +31,14 @@ def block(text, version, field, release):
     lists = {key.value: value for key, value in yaml.compose(text, Loader=yaml.SafeLoader).value}
     entry = {key.value: (key, value) for key, value in lists[name].value[number].value}
     key, value = entry["version"]
-    new = "".join("\n%s%s: %s" % (" " * key.start_mark.column, *line) for line in (
-        [] if "blocked" in entry else [("blocked", "true")]) + [(field, release)])
+    fields = {"blocked": "true", field: release}
+    new = "".join("\n%s%s: %s" % (" " * key.start_mark.column, *one)
+                  for one in fields.items() if one[0] not in entry)
     end = text.find("\n", value.end_mark.index)
     edits = [(end, end, new)] if end >= 0 else []
-    if "blocked" in entry:
-        mark = entry["blocked"][1]
-        edits.append((mark.start_mark.index, mark.end_mark.index, "true"))
+    for one in fields.keys() & entry.keys():
+        mark = entry[one][1]
+        edits.append((mark.start_mark.index, mark.end_mark.index, fields[one]))
     for start, end, new in sorted(edits, reverse=True):
         text = text[:start] + new + text[end:]
     wanted = copy.deepcopy(doc)

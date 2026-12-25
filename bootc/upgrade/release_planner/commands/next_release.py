@@ -15,7 +15,8 @@ release that is published already, a rehearsal and an exit patch always pass. Wi
   sync_image   the image release of that cluster patch
 
 Without --tag it answers for a pull request: for each release that releases.yaml
-prepares, which is one with no tag that is newer than Latest and not blocked.
+prepares, which is one with no tag that is newer than Latest and not blocked. The
+build of a tag answers for a release that has one.
 
 The facts are of `promote-facts.sh DIR next`. Exit 1 when a release may not be
 built, and when a fact is missing.
@@ -23,7 +24,7 @@ built, and when a fact is missing.
 
 import datetime
 
-from release_planner import REPO, candidates, error, promotion, versions
+from release_planner import REPO, candidates, error, promotion, versions, warning
 from release_planner.facts import FactError, Facts
 
 HELP = "tell whether a new release may be built while another one waits"
@@ -39,7 +40,8 @@ def add_arguments(parser):
 
 
 def look(args):
-    """([(version, [Problem])], {version: Entry}). FactError."""
+    """([(version, [Problem], what to compare by hand)], {version: Entry}, the
+    releases whose own build answers). FactError."""
     facts = Facts(args.facts, datetime.date.today(), args.repo)
     releases = promotion.read_releases(facts)
     latest = promotion.the_latest(releases)
@@ -48,12 +50,14 @@ def look(args):
     if broken:
         raise FactError("releases.yaml: %s" % "; ".join(broken))
     published = {release.tag for release in releases if not release.draft}
-    asked = [args.tag] if args.tag else [
-        version for version in candidates.on_its_way(latest.tag, listed, listed)
-        if version not in tags]
+    coming = candidates.on_its_way(latest.tag, listed, listed)
+    asked = [args.tag] if args.tag else [version for version in coming if version not in tags]
     before = promotion.was_latest(facts, releases, latest)
     return [(version, [] if version in published else candidates.problems(
-        version, latest.tag, tags, listed, before, published)) for version in asked], listed
+        version, latest.tag, tags, listed, before, published),
+             candidates.compare_by_hand(version, listed, before))
+            for version in asked], listed, [
+                version for version in coming if version in tags and version not in published]
 
 
 def run(args):
@@ -61,15 +65,15 @@ def run(args):
         print("%s is not a final release: it never becomes Latest, and waits for none" % args.tag)
         return 0
     try:
-        found, listed = look(args)
+        found, listed, others = look(args)
     except FactError as exc:
         error("could not check which release is on its way: %s" % exc)
         return 1
     red = [candidates.advice(version, problem, bool(args.tag))
-           for version, problems in found for problem in problems]
+           for version, problems, _ in found for problem in problems]
     for reason in red:
         error(reason)
-    for version, problems in found:
+    for version, problems, by_hand in found:
         if problems:
             print("%s has to wait, or to take another release over:\n" % version)
             print("".join("- %s\n" % candidates.advice(version, problem, bool(args.tag))
@@ -79,8 +83,14 @@ def run(args):
         print("%s may be built%s" % (version, "".join(
             ". It %s %s" % ("takes over" if listed[old].field == candidates.TAKEN_OVER
                             else "repairs", old) for old in taken)))
-    if not found:
-        print("releases.yaml prepares no release")
+        for text in by_hand:
+            print("\n%s" % text)
+            warning("Compare by hand", text)
+    if not args.tag:
+        for version in others:
+            print("%s is tagged already: the build of its tag answers" % version)
+        if not found and not others:
+            print("releases.yaml prepares no release")
     if args.output and args.tag:
         sync = candidates.sync_of(args.tag, listed)
         with open(args.output, "a", encoding="utf-8") as fh:

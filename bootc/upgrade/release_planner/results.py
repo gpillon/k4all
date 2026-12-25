@@ -27,6 +27,7 @@ LEVELS = {
     "vm-sync": ("vm", "the update of the components, without a reboot"),
     "vm-test": ("vm", "a new installation, and the updates from older releases"),
     promotion.LAB: ("lab", None),
+    promotion.LAB_SYNC: ("lab", "the update of the components, without a reboot"),
 }
 # The class of a release, by the `path` of the version job.
 KINDS = {"cluster-patch": "cluster", "image": "node"}
@@ -81,11 +82,14 @@ def table(found):
 
 def tested(found):
     """"What was tested", for the text of the release: ``found``, the results
-    [{check, result, run}] of the promotion. ValueError for a check that has no
-    place there."""
+    [{check, result, run}] of the promotion, with `of` when a result is about the
+    release that it took over. ValueError for a check that has no place there."""
     unknown = [one["check"] for one in found if one["check"] not in LEVELS]
     if unknown:
         raise ValueError("no level for the check %s" % " and ".join(unknown))
-    return release_notes.tests_section([
-        dict(zip(("level", "name"), LEVELS[one["check"]]), result=one["result"], link=one["run"])
-        for one in found])
+    def row(one):
+        level, name = LEVELS[one["check"]]
+        if "of" in one:
+            name += ", tested with %s, whose changes are in this release" % one["of"]
+        return {"level": level, "name": name, "result": one["result"], "link": one["run"]}
+    return release_notes.tests_section([row(one) for one in found])

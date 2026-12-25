@@ -31,8 +31,8 @@ One JSON file for each check of the published artifacts, named after it:
    "run": "https://github.com/gpillon/k4all/actions/runs/<id>",
    "reason": "<why it is red>"}
 
-  check     one of CHECKS, `lab`, or another one: a red result counts for every
-            class
+  check     one of CHECKS, `lab`, `lab-sync`, or another one: a red result counts
+            for every class
   version   the tag of the candidate
   result    `passed` is the only green word. Any other text is red, and shown
   assets    every asset of the release, with the digest that GitHub's API gave
@@ -92,6 +92,11 @@ THURSDAY = 3
 # release never becomes Latest without the lab because nobody could tell.
 NEEDS_LAB = {"cluster": True, "node": True}
 LAB = "lab"
+# The lab's gate of a cluster patch that a release with an image took over, next to
+# the release's own. No workflow writes this result yet: the lab tests one version
+# for each candidate (k4all#259). So such a release waits here, and a person who
+# ran both lab tests promotes it by hand (k4all#255).
+LAB_SYNC = "lab-sync"
 
 # The other checks that a class needs, and what each one tests. See build_checks()
 # for a release that took over one of another class.
@@ -135,7 +140,14 @@ def checks_of(kind, sync_of):
     needed = build_checks(kind, sync_of)
     if NEEDS_LAB[kind]:
         needed[LAB] = "the release on several nodes, in a lab"
+    if sync_of and NEEDS_LAB["cluster"]:
+        needed[LAB_SYNC] = ("the sync of %s, which it took over, on several nodes in a lab. No "
+                            "workflow leaves it yet, k4all#259" % sync_of)
     return needed
+
+
+# The checks that test the cluster patch that a release took over.
+OF_TAKEN_OVER = ("vm-sync", LAB_SYNC)
 
 
 # --- the facts ------------------------------------------------------------------
@@ -302,16 +314,18 @@ def _results(facts, version):
 
 def read_results(facts, version, entries, assets):
     """(red reasons, the reasons for what has no result yet, the green results
-    [{check, result, run}]) of the candidate."""
+    [{check, result, run}]) of the candidate. A result about a cluster patch that it
+    took over has that one as `of`."""
     kind = entries[version].kind
     red = ["%s has no asset %s" % (version, asset)
            for asset in NEEDED_ASSETS[kind] if asset not in assets]
-    needed = checks_of(kind, candidates.sync_of(version, entries))
+    sync_of = candidates.sync_of(version, entries)
+    needed = checks_of(kind, sync_of)
     missing, green, found = [], [], _results(facts, version)
     for check in sorted(set(needed) | found):
         if check not in found:
             missing.append("%s %s no result of the check %s (%s)" % (
-                version, "is waiting for a lab: it has" if check == LAB else "has",
+                version, "is waiting for a lab: it has" if check in (LAB, LAB_SYNC) else "has",
                 check, needed[check]))
             continue
         try:
@@ -322,7 +336,8 @@ def read_results(facts, version, entries, assets):
         if why:
             red.append(why)
         else:
-            green.append({key: result[key] for key in ("check", "result", "run")})
+            green.append(dict({key: result[key] for key in ("check", "result", "run")},
+                              **{"of": sync_of} if sync_of and check in OF_TAKEN_OVER else {}))
     return red, missing, green
 
 
@@ -452,10 +467,10 @@ def _decide(facts, name, kind, now, decision):
         # Without a record it would look like a candidate that waits for a person.
         red.append("%s is newer than the Latest release %s, and is neither a prerelease nor "
                    "Latest. If somebody took it back: leave the record `%s` on it if it has none, "
-                   "then gh release edit %s --prerelease, and set `blocked: true` for it in "
-                   "releases.yaml on main (docs/upgrades.md, \"To take a promotion back\"). If "
-                   "nobody did, make it Latest by hand"
-                   % (" and ".join(lost), latest.tag, RECORD_BY_HAND, lost[0]))
+                   "then gh release edit %s --prerelease, and %s (docs/upgrades.md, \"To take a "
+                   "promotion back\"). If nobody did, make it Latest by hand"
+                   % (" and ".join(lost), latest.tag, RECORD_BY_HAND, lost[0],
+                      candidates.after_taking_back(lost[0])))
         return False
     if not waiting:
         lines.append("The Latest release is %s, and no candidate waits" % latest.tag)
@@ -479,9 +494,10 @@ def _decide(facts, name, kind, now, decision):
         before = "%s was promoted before (it has the asset %s)" % (version, records[-1])
         if not asked:
             red.append("%s, and was taken back, or that promotion stopped halfway: a human "
-                       "decides. Set `blocked: true` for it in releases.yaml on main. Or, to make "
-                       "it Latest: %s, or by hand (docs/upgrades.md, \"Cutting a cluster patch\")"
-                       % (before, by_hand))
+                       "decides. If it was taken back: %s (docs/upgrades.md, \"To take a promotion "
+                       "back\"). To make it Latest: %s, or by hand (docs/upgrades.md, \"Cutting a "
+                       "cluster patch\")"
+                       % (before, candidates.after_taking_back(version), by_hand))
             return False
         lines.append(before + ". It goes on because it was asked for by name")
     red += filter(None, [_overtaken(candidate, releases)])
@@ -491,10 +507,12 @@ def _decide(facts, name, kind, now, decision):
                    % (version, " (%s)" % "; ".join(problems) if problems else ""))
         return False
     # What the build of the candidate asked. This is main, which can have changed.
+    once_latest = was_latest(facts, releases, latest)
+    lines += candidates.compare_by_hand(version, entries, once_latest)
     red += ["%s: on main, %s" % (problem.what, problem.edit)
             for problem in candidates.problems(
                 version, latest.tag, [tag for tag in tags if not _is_newer(tag, candidate)], entries,
-                was_latest(facts, releases, latest),
+                once_latest,
                 {entry.tag for entry in releases if not entry.draft}) if not problem.wait]
     if GRAPH in assets:
         lacks = _not_blocked_in(version, read_graph(facts, version, assets), blocked, latest.tag)
@@ -505,7 +523,8 @@ def _decide(facts, name, kind, now, decision):
     results, missing, green = read_results(facts, version, entries, assets)
     red += results
     decision["results"] = green
-    lines += ["%(check)s: %(result)s (%(run)s)" % one for one in green]
+    lines += ["%s%s: %s (%s)" % (one["check"], " of " + one["of"] if "of" in one else "",
+                                 one["result"], one["run"]) for one in green]
     # Nobody has to act on these two, so they are not red, and neither is a
     # check that did not end yet.
     waits = []
