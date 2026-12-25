@@ -429,7 +429,7 @@ def test_no_lab_run_says_that_it_had_cilium(world):
 COMPARED = {"from": "1.0.0", "to": "1.0.1", "status": "ahead", "files": [
     {"filename": "internal/controller/hooks/calico_hook.go", "patch": "@@ -1 +1 @@\n-a\n+b"}]}
 WITHOUT = [{"filename": name, "patch": "+Cilium"} for name in (
-    "internal/controller/hooks/cilium_hook_test.go", "docs/cilium.md", "README.md", "CHANGELOG.md",
+    "internal/controller/hooks/cilium_hook_test.go", "docs/cilium.yaml", "README.md", "CHANGELOG.md",
     "test/e2e/cilium.go", "internal/controller/testdata/cilium.yaml")] + [
         {"filename": "internal/drain/drain_test.go"}]
 
