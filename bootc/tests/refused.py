@@ -41,16 +41,16 @@ ANSWERS = (
     ("timeout", r"TLS handshake timeout|i/o timeout|Client\.Timeout exceeded|curl: \(28\)"),
     ("broken connection", r"connection reset by peer|unexpected EOF|curl: \((?:7|18|35|52|55|56|92)\)"),
 )
-OTHER = re.compile(r"\b40[0-8]\b(?! ?: API rate limit)|not found|manifest unknown|denied"
-                   r"|unauthorized|no such host|[Cc]ould not resolve", re.I)
+# Next to one of them it is not the only failure.
+OTHER = re.compile(r"\b40[134]\b(?!: API rate limit)|not found|manifest unknown|denied"
+                   r"|unauthorized", re.I)
 URL = re.compile(r"https?://([^\s\"'?]+)")
 
 
 def refusal(address, said):
     """"ADDRESS (ANSWER)" when ``said`` is a refused download of ``address``, or None."""
-    # Neither the address nor a sha256 is an answer: they can have a 404 in them.
-    words = re.sub(r"sha256:[0-9a-f]+", "", said.replace(address, "") if address else said)
-    if not address or OTHER.search(words):
+    # An address can have a 404 in it.
+    if not address or OTHER.search(said.replace(address, "")):
         return None
     for answer, pattern in ANSWERS:
         found = re.search(pattern, said)

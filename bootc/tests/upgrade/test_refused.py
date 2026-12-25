@@ -78,8 +78,10 @@ REAL = [
     "no space left on device",
     "context deadline exceeded",
     "503 pods", "took 429 seconds",
-    # both: the other image does not exist
+    # both: the other image does not exist, or nobody may have it
     GET + "429 Too Many Requests; quay.io/a/c:v9: not found",
+    GET + "429 Too Many Requests; quay.io/a/c:v9: 403 Forbidden",
+    GET + "429 Too Many Requests; quay.io/a/c:v9: 401",
 ]
 
 
@@ -98,7 +100,7 @@ def test_an_address_with_404_in_it_is_no_404():
 
 
 def test_text_from_outside_stays_an_address():
-    evil = "quay.io/a`b`[x](y)\n::error::<b>|$(id)@sha256:1/%0A" + "z" * 500
+    evil = "quay.io/a`b`[x](y)\n::error::<b>|$(id)/%0A" + "z" * 500 + "@sha256:1"
     why = refused.reason([refused.refusal(evil, SAID[0][0])])
     assert re.fullmatch(r"refused download: [A-Za-z0-9._:/-]{1,100} \(HTTP 429\)", why)
 
@@ -245,6 +247,7 @@ def test_every_late_workload_needs_a_refused_image(tmp_path):
 
 NOT_FOUND = "rpc error: code = NotFound desc = ghcr.io/gpillon/plugin:0.5.999: not found"
 RUNNING = {"image": "a", "ready": False, "state": {"running": {}}}
+NO_NODE = {"metadata": {"namespace": "a", "name": "b"}, "status": {"phase": "Pending"}}
 
 
 @pytest.mark.parametrize("change", [
@@ -264,6 +267,7 @@ RUNNING = {"image": "a", "ready": False, "state": {"running": {}}}
     {"pods": [pod(), pod("headlamp/headlamp-1", message=NOT_FOUND)]},
     {"pods": [pod(), pod("a/b", message="x", reason="CrashLoopBackOff")]},
     {"pods": [pod(more=[RUNNING])]},
+    {"pods": [pod(), NO_NODE]},
     {"pods": [pod(), pod("topolvm-system/topolvm-lvmd-0-b", message=NOT_FOUND)]},
     {"message": None},                                          # it did not wait for a component
     {"timed_out": False},
