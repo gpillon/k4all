@@ -2,10 +2,11 @@
 """What to do with the one pull request of the cluster track.
 
 Reads the bump.json of `cluster-bump decide` and, on stdin, the open pull
-requests of the bot's branch: [{number, head, autoMerge, commits: [{sha,
-email, committer, parents, verified}]}], email being the author's address,
-committer the committer's, parents a number, verified GitHub's word on the
-signature, autoMerge whether it is on.
+requests of the bot's branch: [{number, head, autoMerge, draft, labels, reviews:
+[{author, association, state}], commits: [{sha, email, committer, parents,
+verified}]}], email being the author's address, committer the committer's,
+parents a number, verified GitHub's word on the signature, autoMerge whether
+GitHub's auto-merge is on.
 Prints one JSON object, which
 bootc/upgrade/bot-pull-request.sh applies:
 
@@ -13,14 +14,17 @@ bootc/upgrade/bot-pull-request.sh applies:
   number    the pull request to update or close, or null
   head      the commit its branch must still be at
   branch    the bot's branch
-  stopAutoMerge  whether to turn auto-merge off before the update: its yes was
-            for the old lines. `bot-owned` judges the new ones
+  stopAutoMerge  whether to turn auto-merge off before the update: the bot
+            never turns it on, and the yes of the person who did was for the
+            old lines
   fragment  the text of its change fragment
   comment   what to say on the pull request when it closes, else empty
 
 An open pull request is updated, never joined by a second one. It is closed
 when nothing moves any more, unless the bump is red: then an update may be
-missing because it could not be checked. One with the work of somebody else
+missing because it could not be checked. One that a person stopped (bot_owned.
+stops) is updated and never closed: the next one would not be stopped any more.
+One with the work of somebody else
 is left as it is, and that is red (exit 1): the update would drop it. A commit
 is the bot's when the bot is its author, and its committer is the bot too, or
 GitHub with its signature, as for every commit that the bot makes now: `git
@@ -32,7 +36,7 @@ import json
 import sys
 
 from release_planner import error, verdict
-from release_planner.bot_owned import BRANCH, EMAIL, FRAGMENT, WEB_FLOW
+from release_planner.bot_owned import BRANCH, EMAIL, FRAGMENT, WEB_FLOW, stops
 
 HELP = "decide what to do with the pull request of the cluster track"
 TITLE = "Pull request of the cluster track"
@@ -55,12 +59,12 @@ def _is_somebodys(commit):
 
 
 def decide(bump, pulls):
-    """(the decision, red reasons)."""
+    """(the decision, red reasons, lines)."""
     decision = {"action": "none", "number": None, "head": None, "branch": BRANCH,
                 "stopAutoMerge": False, "fragment": FRAGMENT, "comment": ""}
     if not pulls:
         decision["action"] = "create" if bump["title"] else "none"
-        return decision, []
+        return decision, [], []
     pull = pulls[0]     # GitHub allows one for a branch and its base
     decision.update(number=pull["number"], head=pull["head"])
     others = [commit["sha"][:7] for commit in pull["commits"] if _is_somebodys(commit)]
@@ -68,18 +72,23 @@ def decide(bump, pulls):
         decision["action"] = "leave"
         return decision, ["#%d has work that is not the bot's (%s), so it was not "
                           "updated: merge it, or close it and the next run opens a new one"
-                          % (pull["number"], ", ".join(others))]
+                          % (pull["number"], ", ".join(others))], []
     if bump["title"]:
         decision.update(action="update", stopAutoMerge=pull["autoMerge"])
     elif not bump["red"]:
+        stopped = stops(pull, pull["reviews"])
+        if stopped:
+            return decision, [], ["Nothing is left to move, but somebody stopped #%d (%s): it "
+                                  "stays open until a person closes it"
+                                  % (pull["number"], ", ".join(stopped))]
         decision.update(action="close", comment=CLOSED)
-    return decision, []
+    return decision, [], []
 
 
 def run(args):
     try:
         with open(args.bump, encoding="utf-8") as fh:
-            decision, red = decide(json.load(fh), json.load(sys.stdin))
+            decision, red, lines = decide(json.load(fh), json.load(sys.stdin))
     except (OSError, ValueError, KeyError, TypeError) as exc:
         error("cannot read the bump or the open pull requests: %r" % exc)
         return 1
@@ -87,5 +96,5 @@ def run(args):
     for reason in red:
         error(reason)
     if args.verdict:
-        verdict.write(args.verdict, "cluster", [(TITLE, red, [])])
+        verdict.write(args.verdict, "cluster", [(TITLE, red, lines)])
     return 1 if red else 0

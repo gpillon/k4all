@@ -1,11 +1,12 @@
-"""release-planner.py bot-owned: which pull request the release bot may merge by
-itself, and when its yes is taken back."""
+"""release-planner.py bot-owned: which pull request the release bot merges by
+itself. At the end the jobs of cluster-track.yaml run, on a fake GitHub."""
 
 import json
 import os
 import re
 import shutil
 import subprocess
+import time
 
 import pytest
 import yaml
@@ -21,8 +22,11 @@ BOT_EMAIL = "369203270+k4all-release-bot[bot]@users.noreply.github.com"
 WEB_FLOW = "noreply@github.com"
 BASE, HEAD, OTHER = "b" * 40, "a" * 40, "c" * 40
 FRAGMENT = "bootc/upgrade/changes/300.yaml"
+RELEASES = "bootc/upgrade/releases.yaml"
 CHECKS = ["lint-and-test", "chart-pins", "coupled-pins", "kind-e2e"]
 RUN_URL = "https://github.com/gpillon/k4all/actions/runs/7"
+NOW = TODAY + "T10:00:00Z"
+MARKER = "<!-- k4all: bot-owned -->\n"
 
 
 def raw(status, path, old="100644", new="100644"):
@@ -35,18 +39,21 @@ FRAGMENT_IS_NEW = raw("A", FRAGMENT, old="000000")
 
 
 class Pull(Upstream):
-    """The pull request of the bot as watch-facts/bot-owned.sh writes it, with
-    an update of Hangar (three places) and one of Argo CD in line upstream."""
+    """The pull request of the bot as bot-owned-facts.sh writes it, with an
+    update of Hangar (three places) and one of Argo CD in line upstream."""
 
     def __init__(self, path):
         super().__init__(path)
         self.release("kalik1/hangar", "v0.3.1", OLD)
         self.argocd("10.20.12", "v3.6.6", OLD)
-        self.switch("bot-owned")
-        self.pull = {"number": 300, "title": "chore(pins): argocd 10.20.12 and hangar v0.3.1",
-                     "author": BOT, "draft": False, "base": "main", "head": HEAD,
+        self.switch = "bot-owned"
+        self.graph = {"releases": [{"version": "2.8.0"}, {"version": "2.7.8"}]}
+        self.latest, self.tags = "v2.8.0", ["v2.7.8", "v2.8.0", "v2.9.0-rc.1", "v3"]
+        self.pull = {"number": 300, "author": BOT, "draft": False, "base": "main", "head": HEAD,
                      "headRef": "bot/cluster-track", "headRepo": "gpillon/k4all",
-                     "baseRepo": "gpillon/k4all", "autoMerge": None}
+                     "baseRepo": "gpillon/k4all", "labels": ["cluster"]}
+        self.checks = [self.check(i, name) for i, name in enumerate(CHECKS)]
+        self.reviews = []
         self.commits = [self.commit(HEAD, BASE)]
         self.diff = MANIFEST_MOVES + FRAGMENT_IS_NEW
         self.main_changed = []
@@ -61,11 +68,10 @@ class Pull(Upstream):
         return dict({"sha": sha, "author": BOT, "email": BOT_EMAIL, "committer": WEB_FLOW,
                      "parents": list(parents), "verified": True}, **changes)
 
-    def switch(self, value):
-        path = self.repo / POLICY
-        doc = yaml.safe_load(path.read_text())
-        doc.pop("autoMerge", None)
-        path.write_text(yaml.safe_dump(doc if value is None else dict(doc, autoMerge=value)))
+    @staticmethod
+    def check(number, name, conclusion="success", app="github-actions"):
+        return {"id": number, "name": name, "app": app, "conclusion": conclusion,
+                "status": "completed" if conclusion else "in_progress"}
 
     def bumped(self, hangar=True, argocd=True):
         """The manifest with the two updates, written by hand."""
@@ -81,8 +87,14 @@ class Pull(Upstream):
         (facts / "head").mkdir()
         for name, doc in (("pull", self.pull), ("commits", {"base": BASE, "commits": self.commits}),
                           ("rules", self.rules), ("comments", self.comments),
+                          ("checks", self.checks), ("reviews", self.reviews),
+                          ("tags", self.tags), ("latest", self.latest),
                           ("upstream", {"sources": self.sources})):
             (facts / (name + ".json")).write_text(json.dumps(doc))
+        (facts / "main" / "bootc" / "upgrade").mkdir(parents=True)
+        (facts / "main" / POLICY).write_text(yaml.safe_dump(
+            {} if self.switch is None else {"autoMerge": self.switch}))
+        (facts / "main" / RELEASES).write_text(yaml.safe_dump(self.graph))
         (facts / "diff").write_text(self.diff)
         (facts / "main-changed").write_text("".join(path + "\0" for path in self.main_changed))
         head = self.head if isinstance(self.head, bytes) else self.head.encode()
@@ -103,18 +115,26 @@ class Pull(Upstream):
         assert red["track"] == "cluster" and proc.returncode == (1 if red["red"] else 0)
         return json.loads(decision.read_text()), red["red"], proc.stdout
 
-    def judge(self, facts=None):
-        return self.command("judge", "--today", TODAY, "--repo", self.repo, "--run-url", RUN_URL,
-                            facts=facts)
+    def judge(self, facts=None, written=HEAD):
+        return self.command("judge", "--now", NOW, "--written", written, facts=facts)
 
-    def refused(self):
-        """The reasons, of a pull request that is not bot-owned."""
+    def confirm(self, facts=None, now=NOW, attempt=1, **told):
+        """The job with the key, told what ``judge`` said, with ``told`` changed."""
+        path = self.path / "told.json"
+        path.write_text(json.dumps(dict({
+            "number": 300, "head": HEAD, "judged": NOW, "owned": True, "merge": True,
+            "text": None}, **told)))
+        return self.command("confirm", "--told", path, "--now", now, "--attempt", attempt,
+                            "--run-url", RUN_URL, facts=facts)
+
+    def refused(self, owned=False):
+        """The reasons why it is not merged, of which each is red."""
         decision, red, text = self.judge()
-        assert decision["owned"] is False and decision["action"] == "none"
+        assert decision["owned"] is owned and decision["merge"] is False
         assert red and all(reason.startswith("#300 waits for a human: ") for reason in red)
         for reason in red:
             assert "- **RED** " + reason in text
-            assert reason.partition("human: ")[2] in decision["comment"]["body"]
+            assert reason.partition("human: ")[2] in decision["text"]
         return [reason.partition("human: ")[2] for reason in red]
 
 
@@ -127,7 +147,7 @@ def pull(tmp_path):
 def test_only_pins_is_bot_owned(pull):
     decision, red, text = pull.judge()
     assert red == []
-    assert (decision["owned"], decision["action"]) == (True, "on")
+    assert (decision["owned"], decision["merge"], decision["text"]) == (True, True, None)
     assert (decision["number"], decision["head"]) == (300, HEAD)
     assert "#300 is bot-owned" in text
 
@@ -193,12 +213,18 @@ def test_a_history_that_does_not_lead_from_main_to_the_head(pull, commits):
     ({"headRef": "x`@octocat"}, "branch is `x @octocat`"),
     ({"base": "dev/bootc"}, "into `dev/bootc`"),
     ({"author": "gpillon"}, "opened by `gpillon`"),
-    ({"draft": True}, "a draft"),
 ])
 def test_a_pull_request_that_is_not_the_bots(pull, changes, why):
     pull.pull.update(changes)
     [reason] = pull.refused()
     assert why in reason
+
+
+@pytest.mark.parametrize("written", ["", OTHER, HEAD[:7]])
+def test_a_commit_that_this_run_did_not_push(pull, written):
+    # its checks can be weeks old
+    decision, [reason], _ = pull.judge(written=written)
+    assert decision["merge"] is False and "is not one that this run" in reason
 
 
 # --- the files -------------------------------------------------------------------------
@@ -279,6 +305,8 @@ def test_an_upgrade_path_step_is_a_place_too(pull):
 
 @pytest.mark.parametrize("change", [
     lambda text: text + "# x\n",
+    lambda text: text + "\n",
+    lambda text: text + "\n# x\n",
     lambda text: text.replace("# The shape", "# A shape"),
     lambda text: text.replace("\n", "\r\n"),
     lambda text: text.rstrip("\n"),
@@ -308,6 +336,12 @@ def test_a_line_that_the_bot_does_not_write(pull, change):
 def test_a_manifest_that_cannot_be_read(pull, head):
     pull.head = head
     assert pull.refused()
+
+
+def test_a_manifest_that_contains_itself(pull):
+    pull.head = pull.head.replace("  components:\n", "  components:\n    x: &x [*x]\n")
+    decision, red, _ = pull.judge()
+    assert decision["merge"] is False and red and decision["text"]
 
 
 def test_a_manifest_with_nothing_of_a_bump(pull):
@@ -346,20 +380,21 @@ def test_an_update_that_the_policy_leaves_to_a_human(pull):
 
 
 # --- main -----------------------------------------------------------------------------
-@pytest.mark.parametrize("path", [MANIFEST, POLICY, "bootc/upgrade/releases.yaml"])
+@pytest.mark.parametrize("path", [MANIFEST, POLICY, RELEASES])
 def test_main_changed_what_the_bump_starts_from(pull, path):
     pull.main_changed = ["docs/rook.md", path]
     [reason] = pull.refused()
     assert "main changed `%s` after" % path in reason
+    assert pull.confirm()[0]["merge"] is False
 
 
 def test_other_changes_of_main_are_no_reason(pull):
     pull.main_changed = ["docs/rook.md", "bootc/Containerfile"]
-    assert pull.judge()[0]["owned"] is True
+    assert pull.judge()[0]["merge"] is True
 
 
 @pytest.mark.parametrize("missing", CHECKS)
-def test_without_a_required_check_nothing_would_hold_the_merge(pull, missing):
+def test_without_a_required_check_github_would_not_hold_the_merge(pull, missing):
     checks = pull.rules[1]["parameters"]["required_status_checks"]
     checks.remove({"context": missing})
     [reason] = pull.refused()
@@ -375,25 +410,184 @@ def test_the_required_checks_are_jobs_that_run_on_pull_requests():
     assert set(CHECKS) <= jobs
 
 
+# --- the required checks ----------------------------------------------------------------
+@pytest.mark.parametrize("name", CHECKS)
+@pytest.mark.parametrize("conclusion, why", [
+    ("failure", "is red (failure)"), ("cancelled", "is red (cancelled)"),
+    ("timed_out", "is red (timed_out)"), ("neutral", "is red (neutral)"),
+    # GitHub would take this one
+    ("skipped", "is red (skipped)"),
+    (None, "did not end in time"),
+    ("", "did not start"),
+])
+def test_a_required_check_that_is_not_green(pull, name, conclusion, why):
+    pull.checks = [each for each in pull.checks if each["name"] != name]
+    if conclusion != "":
+        pull.checks.append(pull.check(9, name, conclusion))
+    for switch in ("bot-owned", "report-only"):     # nobody would learn of it
+        pull.switch = switch
+        assert pull.refused(owned=True) == ["the required check %s %s" % (name, why)]
+    pull.switch = "bot-owned"
+    assert pull.confirm()[0]["merge"] is False
+
+
+def test_the_newest_run_of_a_check_counts_as_for_github(pull):
+    pull.checks.append(pull.check(7, "kind-e2e", "failure"))
+    pull.checks.insert(0, pull.check(8, "kind-e2e"))
+    assert pull.judge()[0]["merge"] is True
+    pull.checks.append(pull.check(9, "kind-e2e", None))
+    assert pull.refused(owned=True) == ["the required check kind-e2e did not end in time"]
+
+
+def test_a_check_of_another_app_is_not_it(pull):
+    pull.checks[3] = pull.check(3, "kind-e2e", app="somebodys-app")
+    assert pull.refused(owned=True) == ["the required check kind-e2e did not start"]
+
+
+def test_other_checks_do_not_matter(pull):
+    pull.checks.append(pull.check(9, "change-fragment", "failure"))
+    assert pull.judge()[0]["merge"] is True
+
+
+@pytest.mark.parametrize("change, written, over", [
+    (lambda pull: None, HEAD, True),
+    (lambda pull: pull.checks.pop(), HEAD, False),
+    (lambda pull: pull.checks.append(pull.check(9, "kind-e2e", None)), HEAD, False),
+    # a red one is an end too, once the others have ended
+    (lambda pull: pull.checks.append(pull.check(9, "kind-e2e", "failure")), HEAD, True),
+    (lambda pull: pull.checks.__setitem__(slice(2, 4), [pull.check(8, "kind-e2e", "failure")]),
+     HEAD, False),
+    # nothing to wait for: not what this run pushed, or nothing pushed at all
+    (lambda pull: pull.checks.clear(), OTHER, True),
+    (lambda pull: pull.checks.clear(), "", True),
+    (lambda pull: setattr(pull, "pull", None), HEAD, True),
+])
+def test_when_the_wait_is_over(pull, change, written, over):
+    change(pull)
+    proc = run("bot-owned", "ended", "--facts", pull.facts(), "--written", written)
+    assert proc.returncode == (0 if over else 1) and proc.stdout and not proc.stderr
+
+
+@pytest.mark.parametrize("name", ["pull.json", "checks.json"])
+def test_an_answer_that_does_not_come_is_no_end_of_the_wait(pull, name):
+    facts = pull.facts()
+    for text in (None, "{", "[1]"):
+        (facts / name).unlink(missing_ok=True)
+        if text:
+            (facts / name).write_text(text)
+        proc = run("bot-owned", "ended", "--facts", facts, "--written", HEAD)
+        assert proc.returncode == 1
+
+
+# --- how a person stops it -----------------------------------------------------------------
+def review(state, author="gpillon", association="OWNER"):
+    return {"author": author, "association": association, "state": state}
+
+
+@pytest.mark.parametrize("change, how", [
+    ({"labels": ["cluster", "hold"]}, "it has the label `hold`"),
+    ({"labels": ["Hold"]}, "it has the label `hold`"),
+    ({"draft": True}, "it is a draft"),
+    ({"draft": None}, "it is a draft"),
+    ([review("CHANGES_REQUESTED")], "`gpillon` asked for changes"),
+    ([review("CHANGES_REQUESTED", "x", "COLLABORATOR")], "`x` asked for changes"),
+    ([review("APPROVED"), review("CHANGES_REQUESTED")], "`gpillon` asked for changes"),
+    # what he says later, or somebody else, does not take it back
+    ([review("CHANGES_REQUESTED"), review("COMMENTED")], "`gpillon` asked for changes"),
+    ([review("CHANGES_REQUESTED"), review("APPROVED", "x")], "`gpillon` asked for changes"),
+    # a word for somebody that this code does not know
+    ([review("CHANGES_REQUESTED", "x", "TRIAGER")], "`x` asked for changes"),
+])
+def test_a_person_stops_it(pull, change, how):
+    if isinstance(change, dict):
+        pull.pull.update(change)
+    else:
+        pull.reviews = change
+    decision, red, text = pull.judge()
+    # bot-owned all the same, and no news: a person knows
+    assert (decision["owned"], decision["merge"], red) == (True, False, [])
+    assert "Somebody stopped #300: %s." % how in text
+    assert "Somebody stopped this:\n\n- %s\n" % how in decision["text"]
+    # also when it comes after the verdict
+    decision, red, _ = pull.confirm()
+    assert (decision["merge"], red) == (False, []) and how in decision["comment"]["body"]
+
+
+@pytest.mark.parametrize("reviews", [
+    [review("CHANGES_REQUESTED"), review("APPROVED")],
+    [review("CHANGES_REQUESTED"), review("DISMISSED")],
+    [review("DISMISSED")], [review("COMMENTED")], [review("APPROVED")],
+    # anybody can write one in a public repository
+    [review("CHANGES_REQUESTED", "x", "NONE"), review("CHANGES_REQUESTED", "y", "CONTRIBUTOR")],
+])
+def test_what_does_not_stop_it(pull, reviews):
+    pull.reviews = reviews
+    pull.comments = [{"id": 1, "author": "gpillon", "body": "hold on, do not merge"}]
+    assert pull.judge()[0]["merge"] is True
+
+
+def test_a_red_check_is_red_also_when_a_person_stopped_it(pull):
+    pull.pull["labels"] = ["hold"]
+    pull.checks.pop()
+    pull.main_changed = [POLICY]
+    decision, red, _ = pull.judge()
+    assert red == ["#300 waits for a human: the required check kind-e2e did not start"]
+    assert "main changed" in decision["text"] and "label `hold`" in decision["text"]
+
+
+# --- a release on its way ---------------------------------------------------------------------
+@pytest.mark.parametrize("tags", [["v2.8.1"], ["v2.9.0", "v2.9.0-rc.1"], ["v2.8.10"]])
+def test_no_merge_while_a_release_is_on_its_way(pull, tags):
+    # a candidate that waits for its promotion, or a tag without a release yet
+    pull.tags += tags
+    [reason] = pull.refused(owned=True)
+    assert "the release %s is on its way" % tags[0] in reason and "v2.8.0" in reason
+    assert pull.confirm()[0]["merge"] is False
+
+
+@pytest.mark.parametrize("graph", [
+    {"releases": [{"version": "2.8.0"}, {"version": "2.8.1", "blocked": True}]},
+    {"releases": [{"version": "2.8.0"}],
+     "clusterPatches": [{"version": "2.8.1", "imageRelease": "2.8.0", "blocked": True}]},
+])
+def test_a_release_that_was_given_up_is_not_on_its_way(pull, graph):
+    pull.tags.append("v2.8.1")
+    pull.graph = graph
+    assert pull.judge()[0]["merge"] is True
+
+
+@pytest.mark.parametrize("latest, tags", [
+    (None, ["v2.8.0"]), ("v2.8.0", []), ("release", ["release"]), ("v2.8.0", None),
+    ("headlamp-plugin-v0.2.0", ["v2.8.0"])])
+def test_releases_that_cannot_be_read_are_never_a_yes(pull, latest, tags):
+    pull.latest, pull.tags = latest, tags
+    decision, [reason], _ = pull.judge()
+    assert decision["merge"] is False and "could not check #300: " in reason
+
+
 # --- facts that are not there ------------------------------------------------------------
-@pytest.mark.parametrize("text", [None, "[]", "{"])
+@pytest.mark.parametrize("text", [None, "[1]", "{"])
 @pytest.mark.parametrize("name", ["commits.json", "diff", "main-changed", "rules.json",
+                                  "checks.json", "reviews.json", "tags.json", "latest.json",
                                   "upstream.json", "head/manifest.yaml", "base/" + MANIFEST,
-                                  "base/" + POLICY])
+                                  "base/" + POLICY, "main/" + POLICY, "main/" + RELEASES])
 def test_a_fact_that_is_not_there_is_never_a_yes(pull, name, text):
-    pull.pull["autoMerge"] = {"by": BOT, "message": "x"}
     facts = pull.facts()
     (facts / name).unlink()
     if text is not None:
         (facts / name).write_text(text)
     decision, red, _ = pull.judge(facts)
-    assert (decision["owned"], decision["action"]) == (False, "off") and red
+    assert decision["merge"] is False and red and decision["text"]
     if text is None:
         assert any("could not check #300: " in reason for reason in red)
-        # also when nothing merges yet: nobody would look
-        pull.switch("report-only")
-        decision, red, _ = pull.judge(facts)
-        assert decision["action"] == "off" and "could not check #300: " in red[0]
+    if name.split("/")[0] in ("upstream.json", "head", "base"):
+        return      # the job with the key does not make the bump again
+    decision, red, _ = pull.confirm(facts)
+    assert decision["merge"] is False and red
+    if text is None:
+        # also when nothing merges yet, or a person stopped it: nobody would look
+        pull.switch, pull.pull["labels"] = "report-only", ["hold"]
+        assert any("could not check #300: " in reason for reason in pull.judge(facts)[1])
 
 
 def test_the_open_pull_request_must_be_known(pull):
@@ -403,7 +597,7 @@ def test_the_open_pull_request_must_be_known(pull):
         if text:
             (facts / "pull.json").write_text(text)
         decision, red, _ = pull.judge(facts)
-        assert (decision["number"], decision["action"], decision["comment"]) == (None, "none", None)
+        assert (decision["number"], decision["merge"], decision["text"]) == (None, False, None)
         assert len(red) == 1 and "could not check the open pull request" in red[0]
         (facts / "pull.json").touch()
 
@@ -411,14 +605,16 @@ def test_the_open_pull_request_must_be_known(pull):
 def test_no_open_pull_request_is_nothing_to_do(pull):
     pull.pull = None
     decision, red, text = pull.judge()
-    assert (decision["number"], decision["action"], decision["comment"]) == (None, "none", None)
+    assert (decision["number"], decision["merge"], decision["text"]) == (None, False, None)
     assert red == [] and "no open pull request" in text
+    decision, red, _ = pull.confirm(number=None, head=None, merge=False)
+    assert (decision["merge"], decision["comment"], red) == (False, None, [])
 
 
 def test_a_source_that_does_not_answer_matters_only_to_its_own_update(pull):
     pull.sources["github:kube-vip/kube-vip"] = {"error": "HTTP 403"}
     decision, red, text = pull.judge()
-    assert decision["owned"] is True and red == []
+    assert decision["merge"] is True and red == []
     pull.sources["github:kalik1/hangar"] = {"error": "HTTP 403"}
     pull.refused()
     assert "could not check the updates of hangar: github:kalik1/hangar: HTTP 403" in \
@@ -426,32 +622,37 @@ def test_a_source_that_does_not_answer_matters_only_to_its_own_update(pull):
 
 
 # --- the switch ----------------------------------------------------------------------------
-def test_report_only_prints_the_verdict_and_turns_nothing_on(pull):
-    pull.switch("report-only")
+def test_report_only_prints_the_verdict_and_merges_nothing(pull):
+    pull.switch = "report-only"
     decision, red, text = pull.judge()
-    assert (decision["owned"], decision["action"], red) == (True, "none", [])
+    assert (decision["owned"], decision["merge"], red) == (True, False, [])
     assert "#300 is bot-owned" in text and "report-only" in text
-    assert "autoMerge: report-only" in decision["comment"]["body"]
+    assert "autoMerge: report-only" in decision["text"] and "would have merged" in decision["text"]
     # a no is no news either while nothing merges
     pull.head += "# x\n"
     decision, red, text = pull.judge()
-    assert (decision["owned"], decision["action"], red) == (False, "none", [])
+    assert (decision["owned"], decision["merge"], red) == (False, False, [])
     assert "is not what the bot writes" in text
-    assert "is not what the bot writes" in decision["comment"]["body"]
-
-
-def test_back_to_report_only_takes_auto_merge_off(pull):
-    pull.switch("report-only")
-    pull.pull["autoMerge"] = {"by": BOT, "message": "Bot-owned-at: " + HEAD}
-    assert pull.judge()[0]["action"] == "off"
+    assert "is not what the bot writes" in decision["text"]
 
 
 @pytest.mark.parametrize("value", [None, True, "on", "yes", "bot_owned", ["bot-owned"]])
 def test_a_switch_that_is_not_understood_is_off_and_red(pull, value):
-    pull.switch(value)
-    decision, red, _ = pull.judge()
-    assert decision["action"] == "none"
-    assert len(red) == 1 and "autoMerge is not report-only or bot-owned" in red[0]
+    pull.switch = value
+    for decision, red, _ in (pull.judge(), pull.confirm()):
+        assert decision["merge"] is False
+        assert len(red) == 1 and "autoMerge is not report-only or bot-owned" in red[0]
+
+
+def test_the_switch_is_the_one_of_main_now(pull):
+    # not the one of the commit that the branch was made on, nor of the checkout
+    for value, merges in (("bot-owned", True), ("report-only", False)):
+        pull.switch = value
+        path = pull.repo / POLICY
+        doc = yaml.safe_load(path.read_text())
+        path.write_text(yaml.safe_dump(dict(doc, autoMerge="report-only" if merges
+                                            else "bot-owned")))
+        assert pull.judge()[0]["merge"] is merges and pull.confirm()[0]["merge"] is merges
 
 
 def test_the_repository_has_a_switch_that_is_understood(monkeypatch):
@@ -460,369 +661,669 @@ def test_the_repository_has_a_switch_that_is_understood(monkeypatch):
     assert load_auto_merge(os.path.join(REPO, POLICY)) in (True, False)
 
 
-# --- on, off -----------------------------------------------------------------------------
-def test_the_merge_commit_names_the_commit_that_was_judged(pull):
-    decision, _, _ = pull.judge()
-    assert decision["mergeBody"].splitlines()[0] == pull.pull["title"]
-    assert decision["mergeBody"].splitlines()[-1] == "Bot-owned-at: " + HEAD
-    assert RUN_URL in decision["mergeBody"]
+# --- the job with the key --------------------------------------------------------------------
+def test_the_merge_that_the_script_makes(pull):
+    decision, red, text = pull.confirm()
+    assert (decision["merge"], decision["number"], decision["head"]) == (True, 300, HEAD)
+    assert red == [] and "The bot merges #300 at aaaaaaa." in text
+    assert decision["comment"] is None
+    # nothing that a person can edit is in the message: [skip ci] builds nothing
+    assert decision["subject"] == "Merge pull request #300 from gpillon/bot/cluster-track"
+    assert RUN_URL in decision["message"] and "Nobody has read" in decision["message"]
 
 
-def on(head=HEAD, by=BOT):
-    return {"by": by, "message": "chore(pins): x\n\ntext\n\nBot-owned-at: %s\n" % head}
-
-
-@pytest.mark.parametrize("auto_merge, owned, action", [
-    (None, True, "on"),
-    (on(), True, "none"),
-    (on(OTHER), True, "on"),                # the yes was for another commit
-    ({"by": BOT, "message": None}, True, "on"),
-    (on(), False, "off"),
-    (on(OTHER), False, "off"),
-    ({"by": BOT, "message": None}, False, "off"),
-    # a person turned it on: a person decided
-    (on(by="gpillon"), True, "none"),
-    (on(by="gpillon"), False, "none"),
+@pytest.mark.parametrize("told, why", [
+    ({"number": 400}, "the bot's open pull request is #300"),
+    ({"head": OTHER}, "the last commit is aaaaaaa, and the verdict is about ccccccc"),
 ])
-def test_when_auto_merge_goes_on_and_off(pull, auto_merge, owned, action):
-    pull.pull["autoMerge"] = auto_merge
-    if not owned:
-        pull.head += "# x\n"
-    decision, _, text = pull.judge()
-    assert (decision["owned"], decision["action"]) == (owned, action)
-    assert ("turned on by `gpillon`" in text) is (auto_merge is not None
-                                                  and auto_merge["by"] == "gpillon")
+@pytest.mark.parametrize("merge", [True, False])
+def test_a_verdict_about_something_else_does_nothing(pull, told, why, merge):
+    decision, red, _ = pull.confirm(merge=merge, text=None if merge else MARKER + "x", **told)
+    assert (decision["merge"], decision["number"], decision["comment"]) == (False, None, None)
+    assert red == ["the job with the bot's key did nothing, because " + why]
+
+
+@pytest.mark.parametrize("changes", [
+    {"headRepo": "somebody/k4all"}, {"headRef": "main"}, {"author": "gpillon"},
+    {"base": "dev/bootc"}, None])
+def test_a_pull_request_that_is_not_the_bots_any_more(pull, changes):
+    pull.pull = changes and dict(pull.pull, **changes)
+    decision, red, _ = pull.confirm()
+    assert (decision["merge"], decision["number"], decision["comment"]) == (False, None, None)
+    assert len(red) == 1 and "did nothing, because" in red[0]
+
+
+@pytest.mark.parametrize("told", [
+    {"head": ""}, {"head": None}, {"head": HEAD[:7]}, {"head": HEAD + "\n"}, {"number": "300"},
+    {"number": True}, {"number": "300/../../x"}, {"merge": "true"}, {"merge": 1}, {"merge": None},
+    {"judged": None}, {"judged": "now"}, {"text": 1},
+    # only the comment that the planner writes
+    {"merge": False, "text": "@octocat"},
+])
+def test_a_verdict_in_another_form_does_nothing(pull, told):
+    decision, red, _ = pull.confirm(**told)
+    assert (decision["merge"], decision["number"], decision["comment"]) == (False, None, None)
+    assert len(red) == 1 and "not in the format of `bot-owned judge`" in red[0]
+
+
+@pytest.mark.parametrize("text", ["", "{}", "[]", "null"])
+def test_no_verdict_at_all_does_nothing(pull, text):
+    path = pull.path / "told"
+    path.write_text(text)
+    decision, red, _ = pull.command("confirm", "--told", path, "--now", NOW, "--attempt", 1,
+                                    "--run-url", RUN_URL)
+    assert decision["merge"] is False and len(red) == 1
+
+
+@pytest.mark.parametrize("attempt", [2, 10, 0])
+def test_a_new_attempt_of_an_old_run_never_merges(pull, attempt):
+    decision, [reason], _ = pull.confirm(attempt=attempt)
+    assert decision["merge"] is False and "a new attempt of an older run" in reason
+    # and is no news when there was nothing to merge
+    assert pull.confirm(attempt=attempt, merge=False, text=MARKER + "x")[1] == []
+
+
+@pytest.mark.parametrize("now, merges", [
+    (TODAY + "T10:30:00Z", True), (TODAY + "T10:30:01Z", False), (TODAY + "T09:59:59Z", False)])
+def test_a_yes_has_an_end(pull, now, merges):
+    # the job can wait for a runner, or for somebody's approval
+    decision, red, _ = pull.confirm(now=now)
+    assert decision["merge"] is merges and len(red) == (0 if merges else 1)
+
+
+@pytest.mark.parametrize("change", [
+    lambda pull: pull.commits.append(pull.commit(OTHER, HEAD, author="gpillon")),
+    lambda pull: setattr(pull, "diff", pull.diff + raw("M", "AGENTS.md")),
+    lambda pull: setattr(pull, "fragment", "class: node\n"),
+    lambda pull: setattr(pull, "rules", []),
+])
+def test_what_github_shows_is_looked_up_again(pull, change):
+    change(pull)
+    decision, red, _ = pull.confirm()
+    assert decision["merge"] is False and red and "waits for a human" in decision["comment"]["body"]
+
+
+def test_a_no_is_never_turned_into_a_yes(pull):
+    decision, red, _ = pull.confirm(merge=False, text=MARKER + "This waits")
+    assert (decision["merge"], red) == (False, [])
+    assert decision["comment"] == {"id": None, "body": MARKER + "This waits"}
+
+
+def test_what_github_answers_when_it_does_not_merge(pull):
+    path = pull.path / "confirmed.json"
+    path.write_text(json.dumps(pull.confirm()[0]))
+    answer = pull.path / "answer"
+    answer.write_text("X Pull request #300 is not mergeable:\nthe base branch policy says no @x\n")
+    decision, [reason], _ = pull.command("refused", "--told", path, "--answer", answer)
+    assert decision["merge"] is False
+    assert reason == ("#300 waits for a human: GitHub did not merge it: `X Pull request #300 is "
+                      "not mergeable: the base branch policy says no @x`")
+    assert "GitHub did not merge it" in decision["comment"]["body"]
 
 
 # --- the comment -----------------------------------------------------------------------------
 def test_the_comment_says_it_once(pull):
+    def comment():
+        text = pull.judge()[0]["text"]
+        return pull.confirm(merge=False, text=text)[0]["comment"]
     pull.head += "# x\n"
-    first = pull.judge()[0]["comment"]
-    assert first["id"] is None and first["body"].startswith("<!-- k4all: bot-owned -->\n")
+    first = comment()
+    assert first["id"] is None and first["body"].startswith(MARKER)
     assert "waits for a human" in first["body"] and "CONTRIBUTING.md" in first["body"]
     # other people's comments are not it, whatever they say
     pull.comments = [{"id": 1, "author": "gpillon", "body": first["body"]},
                      {"id": 2, "author": BOT, "body": "Nothing is left to move"}]
-    assert pull.judge()[0]["comment"] == first
+    assert comment() == first
     pull.comments.append({"id": 3, "author": BOT, "body": first["body"].replace("\n", "\r\n")})
-    assert pull.judge()[0]["comment"] is None
+    assert comment() is None
     # another reason: the same comment, with the new text
     pull.fragment = "x"
-    second = pull.judge()[0]["comment"]
+    second = comment()
     assert second["id"] == 3 and "change fragment" in second["body"]
 
 
-def test_the_comment_does_not_stay_wrong_when_the_pull_request_is_bot_owned_again(pull):
-    assert pull.judge()[0]["comment"] is None
-    pull.comments = [{"id": 3, "author": BOT, "body": "<!-- k4all: bot-owned -->\nThis waits"}]
-    again = pull.judge()[0]["comment"]
-    assert again["id"] == 3 and "merges by itself" in again["body"]
-    pull.comments[0]["body"] = again["body"]
-    assert pull.judge()[0]["comment"] is None
+def test_the_comment_does_not_stay_wrong_after_the_merge(pull):
+    pull.comments = [{"id": 3, "author": BOT, "body": MARKER + "This waits"}]
+    again = pull.confirm()[0]["comment"]
+    assert again["id"] == 3 and "merged this by itself" in again["body"]
 
 
 def test_without_the_list_of_comments_it_says_nothing_twice(pull):
-    pull.head += "# x\n"
     facts = pull.facts()
     (facts / "comments.json").unlink()
-    decision, _, _ = pull.judge(facts)
-    assert decision["owned"] is False and decision["comment"] is None
-
-
-# --- after the yes --------------------------------------------------------------------------
-def keep(pull, *missing):
-    facts = pull.facts()
-    for name in missing:
-        (facts / name).unlink()
-    return pull.command("keep", facts=facts)
-
-
-def test_a_yes_stays_while_nothing_changes(pull):
-    pull.pull["autoMerge"] = on()
-    decision, red, _ = keep(pull, "upstream.json", "commits.json", "comments.json")
-    assert (decision["action"], decision["comment"], red) == ("none", None, [])
-
-
-def test_a_push_after_the_yes_takes_it_back(pull):
-    # GitHub keeps auto-merge on when somebody who can write pushes
-    pull.pull["autoMerge"] = on(OTHER)
-    decision, red, _ = keep(pull)
-    assert (decision["action"], decision["number"], decision["head"]) == ("off", 300, HEAD)
-    assert decision["comment"]["id"] is None
-    assert "ccccccc" in decision["comment"]["body"] and "aaaaaaa" in decision["comment"]["body"]
-    assert len(red) == 1 and "#300 waits for a human" in red[0]
-
-
-@pytest.mark.parametrize("message", [None, "", "Bot-owned-at: aaaaaaa", "x Bot-owned-at: " + HEAD,
-                                     "Bot-owned-at: %s\nBot-owned-at: %s" % (HEAD, OTHER)])
-def test_a_yes_for_no_known_commit_is_taken_back(pull, message):
-    pull.pull["autoMerge"] = {"by": BOT, "message": message}
-    assert keep(pull)[0]["action"] == "off"
-
-
-@pytest.mark.parametrize("path", [MANIFEST, POLICY, "bootc/upgrade/releases.yaml"])
-def test_a_change_of_main_after_the_yes_takes_it_back(pull, path):
-    pull.pull["autoMerge"] = on()
-    pull.main_changed = [path]
-    decision, _, _ = keep(pull)
-    assert decision["action"] == "off" and path in decision["comment"]["body"]
-    pull.main_changed = ["docs/rook.md"]
-    assert keep(pull)[0]["action"] == "none"
-
-
-def test_another_base_after_the_yes_takes_it_back(pull):
-    pull.pull.update(autoMerge=on(), base="dev/bootc")
-    assert keep(pull)[0]["action"] == "off"
-
-
-def test_what_cannot_be_checked_after_the_yes_takes_it_back(pull):
-    pull.pull["autoMerge"] = on()
-    assert keep(pull, "main-changed")[0]["action"] == "off"
-
-
-@pytest.mark.parametrize("auto_merge", [None, on(OTHER, by="gpillon")])
-def test_what_the_bot_did_not_turn_on_stays(pull, auto_merge):
-    pull.pull.update(autoMerge=auto_merge, base="dev/bootc")
-    decision, red, _ = keep(pull)
-    assert (decision["action"], decision["comment"], red) == ("none", None, [])
+    decision, _, text = pull.confirm(facts, merge=False, text=MARKER + "x")
+    assert decision["comment"] is None and "none was written" in text
 
 
 def test_the_comments_link_to_a_part_of_the_docs_that_is_there(pull):
     pull.head += "# x\n"
-    [anchor] = re.findall(r"CONTRIBUTING\.md#([\w-]+)", pull.judge()[0]["comment"]["body"])
+    [anchor] = re.findall(r"CONTRIBUTING\.md#([\w-]+)", pull.judge()[0]["text"])
     with open(os.path.join(REPO, "CONTRIBUTING.md"), encoding="utf-8") as fh:
         titles = re.findall(r"^#+ (.+)$", fh.read(), re.M)
     assert anchor in [re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-") for title in titles]
 
 
-# --- the scripts, from the run of the track to auto-merge ---------------------------------------
+def test_the_texts_say_how_to_stop_it_and_what_the_yes_does_not_say(monkeypatch):
+    monkeypatch.syspath_prepend(UPGRADE)
+    from release_planner import bot_owned, cluster_track
+    with open(os.path.join(REPO, "CONTRIBUTING.md"), encoding="utf-8") as fh:
+        docs = " ".join(fh.read().split())
+    body = cluster_track.body([], [], [], [], RUN_URL)
+    for text in (docs, body):
+        assert "label `%s`" % bot_owned.HOLD in text and "draft" in text and "review" in text
+        assert cluster_track.NO_PROOF in text
+
+
+# --- the jobs of cluster-track.yaml, on the fake GitHub ------------------------------------------
+TRACK = yaml.safe_load(WORKFLOWS["cluster-track.yaml"])
+SLEEP = """#!/usr/bin/env python3
+# A minute of the wait: the next of state["later"] happens.
+import json, os
+path = os.environ["STATE"]
+state = json.load(open(path))
+state["slept"] = state.get("slept", 0) + 1
+state.update((state.get("later") or [{}]).pop(0))
+assert state["slept"] < 20, "it waits for ever"
+json.dump(state, open(path, "w"))
+"""
+
+
+class Run:
+    """One run of the cluster track: its jobs do what the workflow file says, step
+    by step. Only the job `bump` is played, and the actions, which are few."""
+
+    def __init__(self, github, patch=1, attempt=1, wait=None, bump=True):
+        self.github, self.attempt, self.wait = github, attempt, wait
+        self.sha = github.git(github.origin, "rev-parse", "main").strip()
+        self.artifacts = github.path / "artifacts"
+        shutil.rmtree(self.artifacts, ignore_errors=True)
+        github.offer(patch)
+        shutil.copytree(github.bump(patch), self.artifacts / "bump")
+        (self.artifacts / "bump" / "verdict-bump.json").write_text(
+            json.dumps({"track": "cluster", "red": [] if bump else ["bump is red"]}))
+        self.jobs = {"bump": {"result": "success" if bump else "failure", "log": "",
+                              "outputs": {"due": "true", "decided": "true"}}}
+
+    def value(self, expression, steps):
+        kind, _, rest = expression.partition(".")
+        if kind in ("needs", "steps"):
+            name, outputs, key = rest.split(".")
+            assert outputs == "outputs"
+            known = self.jobs[name]["outputs"] if kind == "needs" else steps.get(name, {})
+            return known.get(key, "")
+        return {"github.token": "default-token", "github.server_url": "https://github.com",
+                "github.repository": "gpillon/k4all", "github.run_id": "7",
+                "github.ref": "refs/heads/main", "runner.temp": str(self.github.path / "temp"),
+                "vars.K4ALL_BOT_CLIENT_ID": "id", "secrets.K4ALL_BOT_PRIVATE_KEY": "key",
+                }[expression]
+
+    def expand(self, text, steps):
+        return re.sub(r"\$\{\{ (.+?) \}\}", lambda found: self.value(found[1], steps), str(text))
+
+    def starts(self, job):
+        condition = job.get("if", "success()").replace("${{", "").replace("}}", "")
+        needs = job["needs"] if isinstance(job["needs"], list) else [job["needs"]]
+        if "cancelled()" not in condition and "always()" not in condition:
+            if any(self.jobs[name]["result"] != "success" for name in needs):
+                return False
+        condition = re.sub(r"(needs|github)\.[\w.-]+", lambda found: repr(self.value(found[0], {})),
+                           condition)
+        for old, new in (("!cancelled()", "True"), ("&&", "and"), ("success()", "True")):
+            condition = condition.replace(old, new)
+        return eval(condition.strip(), {"__builtins__": {}})
+
+    def job(self, name):
+        """Runs one job; its result, or "skipped"."""
+        job = TRACK["jobs"][name]
+        mine = self.jobs[name] = {"result": "skipped", "outputs": {}, "log": ""}
+        if not self.starts(job):
+            return mine["result"]
+        mine["result"] = "success"
+        work, temp = self.github.path / "checkout", self.github.path / "temp"
+        for old in (work, temp):
+            shutil.rmtree(old, ignore_errors=True)
+        temp.mkdir()
+        steps = {}
+        for step in job["steps"]:
+            condition = step.get("if", "")
+            assert condition in ("", "${{ !cancelled() }}")
+            if mine["result"] == "failure" and not condition:
+                continue
+            options = {key: self.expand(value, steps) for key, value in step.get("with", {}).items()}
+            if "run" in step:
+                output = temp / "output"
+                output.write_text("")
+                env = dict(self.github.env, GITHUB_OUTPUT=str(output), RUNNER_TEMP=str(temp),
+                           GITHUB_RUN_ATTEMPT=str(self.attempt), GITHUB_REPOSITORY="gpillon/k4all",
+                           GITHUB_STEP_SUMMARY=str(temp / "summary"))
+                env.pop("GH_TOKEN")
+                for holder in (TRACK, job, step):
+                    env.update({key: self.expand(value, steps)
+                                for key, value in holder.get("env", {}).items()})
+                if self.wait is not None:
+                    env["WAIT_MINUTES"] = str(self.wait)
+                proc = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=work, env=env,
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                      check=False, timeout=120)
+                mine["log"] += proc.stdout
+                steps[step.get("id")] = dict(line.split("=", 1)
+                                             for line in output.read_text().splitlines())
+                if proc.returncode and not step.get("continue-on-error"):
+                    mine["result"] = "failure"
+                continue
+            action = step["uses"].partition("@")[0]
+            if action == "actions/create-github-app-token":
+                steps[step["id"]] = {"token": "app-token"}
+            elif action == "actions/checkout":
+                self.github.git(self.github.path, "clone", "--quiet", self.github.origin, work)
+                self.github.git(work, "checkout", "--quiet", "-B", "main",
+                                "origin/" + options["ref"] if "ref" in options else self.sha)
+            elif action == "actions/upload-artifact":
+                source = work / options["path"]
+                target = self.artifacts / options["name"]
+                shutil.rmtree(target, ignore_errors=True)
+                if source.is_dir():
+                    shutil.copytree(source, target)
+                elif source.exists():
+                    target.mkdir()
+                    shutil.copy(source, target)
+            else:
+                assert action == "actions/download-artifact"
+                for each in self.artifacts.iterdir():
+                    if options.get("name", each.name) == each.name:
+                        shutil.copytree(each, work / options["path"], dirs_exist_ok=True)
+        mine["outputs"] = {key: self.expand(value, steps)
+                           for key, value in job.get("outputs", {}).items()}
+        return mine["result"]
+
+    def decision(self):
+        return json.loads(self.jobs["bot-owned"]["outputs"]["decision"])
+
+
 class Merging(GitHub):
-    """The fake GitHub, with the switch on and the jobs `bot-owned` and `merge`
-    of the cluster track, and the guard."""
+    """The fake GitHub with this repository's scripts on its main, and the switch
+    on."""
 
     def __init__(self, path):
         super().__init__(path)
-        self.on_main(POLICY, lambda text: text.replace("autoMerge: report-only",
-                                                       "autoMerge: bot-owned"))
+        (path / "bin" / "sleep").write_text(SLEEP)
+        (path / "bin" / "sleep").chmod(0o755)
+        self.env["UPSTREAM"] = str(path / "upstream.json")
 
-    def on_main(self, path, change):
-        file = self.path / "seed" / path
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(change(file.read_text() if file.exists() else ""))
-        self.commit(self.path / "seed", "main")
+    def seed(self, tree):
+        shutil.copytree(UPGRADE, tree / "bootc" / "upgrade", dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        tool = "bootc/overlay/usr/local/bin/k4all-upgrade"
+        (tree / tool).parent.mkdir(parents=True)
+        shutil.copy(os.path.join(REPO, tool), tree / tool)
+        # the one thing that asks somebody else than GitHub
+        (tree / "bootc/upgrade/watch-facts/upstream.sh").write_text(
+            'cp "$UPSTREAM" "$1/upstream.json"\n')
+        self.switch("bot-owned", tree)
 
-    def on_the_branch(self, path="mine"):
+    @staticmethod
+    def switch(value, tree):
+        path = tree / POLICY
+        path.write_text(re.sub("(?m)^autoMerge: .*$", "autoMerge: " + value, path.read_text()))
+
+    def switch_on_main(self, value):
+        self.switch(value, self.path / "seed")
+        self.commit_on_main()
+
+    def commit_on_main(self, **files):
+        seed = self.path / "seed"
+        for name, text in files.items():
+            (seed / name).write_text(text)
+        self.git(seed, "add", "-A")
+        self.git(seed, "-c", "user.name=x", "-c", "user.email=me@example.org",
+                 "commit", "--quiet", "--allow-empty", "-m", "x")
+        self.git(seed, "pull", "--quiet", "--no-rebase", "--no-edit", self.origin, "main")
+        self.git(seed, "push", "--quiet", self.origin, "HEAD:refs/heads/main")
+
+    def offer(self, patch):
+        """Upstream has MetalLB in the version of ``patch``."""
+        rows = [{"version": version, "date": "2026-10-01T00:00:00Z", "url": "https://x"}
+                for [move] in [self.bumped(each)[0] for each in (1, max(patch, 1))]
+                for version in (move["from"], move["to"])]
+        (self.path / "upstream.json").write_text(json.dumps(
+            {"sources": {"github:metallb/metallb": {"versions": rows}}}))
+
+    def push_to_the_branch(self, **files):
         """A person who can write pushes to the bot's branch."""
         tree = self.path / "person"
         shutil.rmtree(tree, ignore_errors=True)
         self.git(self.path, "clone", "--quiet", "--branch", "bot/cluster-track", self.origin, tree)
-        (tree / path).write_text("x")
+        for name, text in (files or {"mine": "x"}).items():
+            (tree / name).write_text(text)
         self.commit(tree, "bot/cluster-track")
 
-    def script(self, name, *args):
-        return subprocess.run(["bash", os.path.join(UPGRADE, name)] + [str(arg) for arg in args],
-                              cwd=self.path / "checkout", env=self.env, capture_output=True,
-                              text=True, check=False)
+    def tag(self, name):
+        self.git(self.origin, "tag", name, "main")
 
-    def judge(self, patch=1):
-        """The job `bot-owned`: (decision, red reasons). Upstream has the version
-        of ``patch``."""
-        facts = self.path / "facts"
-        shutil.rmtree(facts, ignore_errors=True)
-        facts.mkdir()
-        proc = self.script("watch-facts/bot-owned.sh", facts)
-        assert proc.returncode == 0, proc.stderr
-        [move] = self.bumped(patch)[0]
-        (facts / "upstream.json").write_text(json.dumps({"sources": {
-            "github:metallb/metallb": {"versions": [
-                {"version": version, "date": "2026-10-01T00:00:00Z", "url": "https://x"}
-                for version in (move["from"], move["to"])]}}}))
-        self.decision, verdict = self.path / "decision.json", self.path / "judged.json"
-        proc = run("bot-owned", "judge", "--today", TODAY, "--facts", facts, "--run-url", RUN_URL,
-                   "--repo", self.path / "checkout", "--decision", self.decision,
-                   "--verdict", verdict)
-        assert self.decision.exists(), proc.stderr
-        return json.loads(self.decision.read_text()), json.loads(verdict.read_text())["red"]
+    def track(self, patch=1, **options):
+        """One whole run."""
+        track = Run(self, patch, **options)
+        for name in ("pull-request", "bot-owned", "merge", "report"):
+            track.job(name)
+        return track
 
-    def merge(self):
-        """The job `merge`."""
-        return self.script("bot-merge.sh", "apply", self.decision)
+    def pull(self, **changes):
+        [mine] = self.pulls()[-1:]
+        if changes:
+            self.save(pulls=self.pulls()[:-1] + [dict(mine, **changes)])
+        return dict(mine, **changes)
 
-    def guard(self):
-        """(exit code, its red reasons)."""
-        verdict = self.path / "guard.json"
-        verdict.unlink(missing_ok=True)
-        proc = self.script("bot-merge.sh", "guard", verdict)
-        assert verdict.exists(), proc.stderr
-        return proc.returncode, json.loads(verdict.read_text())["red"]
+    def merges(self):
+        return [call for call in self.saved("calls")
+                if call[:2] == ["pr", "merge"] and "--disable-auto" not in call]
 
-    def track(self, patch=1):
-        """One whole run of the track."""
-        self.run(patch)
-        decision, red = self.judge(patch)
-        proc = self.merge()
-        assert proc.returncode == 0, proc.stderr
-        assert self.guard() == (0, [])
-        return decision, red
-
-    def saved(self, key):
-        return json.loads(self.state.read_text())[key]
-
-    def save(self, **values):
-        self.state.write_text(json.dumps(dict(json.loads(self.state.read_text()), **values)))
-
-    def auto_merge(self):
-        [pull] = self.pulls()
-        return pull.get("auto_merge")
+    def issue(self):
+        """The text of the track's open issue, or None."""
+        [body] = [each["body"] for each in self.saved("issues")] or [None]
+        return body
 
 
 @pytest.fixture
 def merging(tmp_path):
-    return Merging(tmp_path)
+    github = Merging(tmp_path)
+    github.tag("v2.8.0")
+    return github
 
 
-def test_the_track_turns_auto_merge_on_for_what_it_wrote(merging):
-    decision, red = merging.track()
-    assert (decision["owned"], decision["action"], red) == (True, "on", [])
-    head = merging.git(merging.origin, "rev-parse", "bot/cluster-track").strip()
-    assert merging.auto_merge()["enabled_by"] == {"login": BOT}
-    assert merging.auto_merge()["commit_message"].endswith("\nBot-owned-at: %s\n" % head)
+def results(track):
+    return [track.jobs[name]["result"] for name in ("pull-request", "bot-owned", "merge", "report")]
+
+
+def test_the_track_merges_what_it_wrote(merging):
+    track = merging.track()
+    assert results(track) == ["success"] * 4, "\n".join(
+        job["log"] for job in track.jobs.values())
+    assert merging.pull()["merged"] is True and merging.issue() is None
+    [call] = merging.merges()
+    assert "--auto" not in call and "--admin" not in call
+    # main has the bump, in a merge commit that names no text of the pull request
+    assert merging.git(merging.origin, "show", "main:" + MANIFEST) == merging.bumped(1)[1]
+    message = merging.git(merging.origin, "log", "-1", "--format=%B", "main")
+    assert message.startswith("Merge pull request #300 from gpillon/bot/cluster-track\n")
+    assert RUN_URL in message and merging.pull()["title"] not in message
     assert merging.saved("comments") == []
-    # an update judges its own lines, not the ones before
-    decision, red = merging.track(2)
-    assert (decision["owned"], decision["action"], red) == (True, "on", [])
-    head = merging.git(merging.origin, "rev-parse", "bot/cluster-track").strip()
-    assert head in merging.auto_merge()["commit_message"]
-
-
-def test_in_report_only_no_run_turns_anything_on(merging):
-    merging.on_main(POLICY, lambda text: text.replace("autoMerge: bot-owned",
-                                                      "autoMerge: report-only"))
-    decision, red = merging.track()
-    assert (decision["owned"], decision["action"], red) == (True, "none", [])
-    assert merging.auto_merge() is None
-    assert not [call for call in merging.saved("calls") if call[:2] == ["pr", "merge"]]
-    assert merging.track(2)[0]["comment"] is None and len(merging.saved("comments")) == 1
-
-
-def test_a_push_after_auto_merge_went_on(merging):
+    # and the next bump is a pull request of its own
+    merging.git(merging.path / "seed", "pull", "--quiet", merging.origin, "main")
     merging.track()
-    merging.on_the_branch()
-    assert merging.auto_merge() is not None         # as GitHub does it
-    status, [reason] = merging.guard()
-    assert status == 1 and "the bot said yes to" in reason
-    assert merging.auto_merge() is None
+    assert [each["merged"] for each in merging.pulls()] == [True, True]
+
+
+def test_in_report_only_it_waits_and_says_so_once(merging):
+    merging.switch_on_main("report-only")
+    for patch in (1, 2):
+        track = merging.track(patch)
+        assert results(track) == ["success"] * 4 and track.decision()["owned"] is True
+    assert merging.merges() == [] and merging.pull()["state"] == "open"
     [said] = merging.saved("comments")
-    assert "Auto-merge is off again" in said
-    assert merging.guard() == (0, []) and len(merging.saved("comments")) == 1
-    # the next run leaves the commit alone, and says why the pull request waits
-    proc, [reason] = merging.run(2)
-    assert proc.returncode == 1 and "not the bot's" in reason
-    decision, red = merging.judge(2)
-    assert merging.merge().returncode == 0
-    assert decision["owned"] is False and merging.auto_merge() is None
-    assert any("is not the release bot's" in reason for reason in red)
-    assert any("`mine` is a new file" in reason for reason in red)
-    merging.judge(2)
-    assert merging.merge().returncode == 0
-    assert len(merging.saved("comments")) == 2      # the guard's and the one of the verdict
+    assert "would have merged this" in said and merging.issue() is None
 
 
-def test_the_next_run_takes_it_off_when_the_guard_did_not_run(merging):
-    merging.track()
-    merging.on_the_branch(POLICY)
-    merging.run(2)
-    assert merging.auto_merge() is not None
-    assert merging.judge(2)[0]["action"] == "off"
-    assert merging.merge().returncode == 0
-    assert merging.auto_merge() is None
-
-
-def test_the_branch_set_back_to_an_older_commit_of_the_bot(merging):
-    # signed by GitHub for the bot, and not what the yes was for
-    merging.track()
-    old = merging.git(merging.origin, "rev-parse", "bot/cluster-track").strip()
+@pytest.mark.parametrize("switch", ["bot-owned", "report-only"])
+def test_a_red_required_check_reaches_the_issue(merging, switch):
+    merging.switch_on_main(switch)
+    checks = merging.saved("checks")
+    merging.save(checks=dict(checks, **{"kind-e2e": "failure"}))
+    track = merging.track()
+    assert results(track) == ["success", "failure", "success", "success"]
+    assert "- #300 waits for a human: the required check kind-e2e is red (failure)\n" in \
+        merging.issue()
+    assert merging.merges() == [] and "kind-e2e is red" in merging.saved("comments")[0]
+    # the next run, on a new commit, is green: the issue closes
+    merging.save(checks=checks)
     merging.track(2)
-    merging.git(merging.origin, "update-ref", "refs/heads/bot/cluster-track", old)
-    assert merging.guard()[0] == 1 and merging.auto_merge() is None
+    assert merging.issue() is None and bool(merging.merges()) is (switch == "bot-owned")
+
+
+@pytest.mark.parametrize("word", ["", None])
+def test_a_wait_that_ran_out_reaches_the_issue(merging, word):
+    checks = dict(merging.saved("checks"), **{"kind-e2e": word})
+    merging.save(checks={name: word for name, word in checks.items() if word is not None})
+    track = merging.track(wait=0)
+    assert "did not end in 0 minutes" in track.jobs["bot-owned"]["log"]
+    assert ("the required check kind-e2e did not %s" % ("start" if word is None else "end in time")
+            in merging.issue())
+    assert merging.merges() == []
+
+
+def test_it_waits_for_the_checks_of_the_commit_that_it_pushed(merging):
+    green = merging.saved("checks")
+    running = dict.fromkeys(green, "")
+    merging.save(checks={}, later=[{"checks": running}, {}, {"checks": green}])
+    merging.track()
+    assert merging.saved("slept") == 3 and merging.pull()["merged"] is True
+
+
+def test_the_wait_ends_when_somebody_pushes(merging):
+    merging.save(checks={})
+    track = Run(merging)
+    track.job("pull-request")
+    merging.push_to_the_branch()
+    track.job("bot-owned")
+    assert "slept" not in merging.saved("pulls")[0] and track.decision()["merge"] is False
+    assert json.loads(merging.state.read_text()).get("slept") is None
+
+
+def test_a_merge_that_github_refuses_reaches_the_issue(merging):
+    answer = "GraphQL: Resource not accessible by integration (mergePullRequest)"
+    merging.save(refuses=answer)
+    track = merging.track()
+    assert results(track) == ["success", "success", "failure", "success"]
+    assert "GitHub did not merge it: `%s`" % answer in merging.issue()
+    [said] = merging.saved("comments")
+    assert "GitHub did not merge it" in said
+    merging.save(refuses=None)
+    merging.track(2)
+    assert merging.pull()["merged"] is True and merging.issue() is None
+    [said] = merging.saved("comments")
+    assert "merged this by itself" in said
+
+
+def test_what_could_not_be_checked_reaches_the_issue(merging):
+    track = Run(merging)
+    track.job("pull-request")
+    (merging.path / "upstream.json").unlink()
+    for name in ("bot-owned", "merge", "report"):
+        track.job(name)
+    assert "could not check #300: no upstream.json" in merging.issue()
+    assert merging.merges() == []
+
+
+@pytest.mark.parametrize("dead", ["bot-owned", "merge"])
+def test_a_job_that_died_reaches_the_issue(merging, dead):
+    # no decision, or no verdict
+    track = Run(merging)
+    track.job("pull-request")
+    if dead == "merge":
+        track.job("bot-owned")
+        (merging.path / "bin" / "date").write_text("#!/bin/sh\nexit 1\n")
+        (merging.path / "bin" / "date").chmod(0o755)
+    else:
+        track.jobs["bot-owned"] = {"result": "failure", "outputs": {}, "log": ""}
+    assert track.job("merge") == ("failure" if dead == "merge" else "skipped")
+    track.job("report")
+    assert "no verdict in verdict-%s.json" % dead in merging.issue() and merging.merges() == []
+
+
+# --- report-only on main counts at once --------------------------------------------------------
+def test_the_switch_goes_off_while_the_checks_run(merging):
+    track = Run(merging)
+    track.job("pull-request")
+    track.job("bot-owned")
+    assert track.decision()["merge"] is True
+    merging.switch_on_main("report-only")
+    assert track.job("merge") == "success" and merging.merges() == []
+
+
+def test_a_new_attempt_of_a_run_from_before_the_switch_went_off(merging):
+    # upstream did not answer the judge of the old run
+    old = Run(merging)
+    old.job("pull-request")
+    (merging.path / "upstream.json").rename(merging.path / "kept")
+    assert old.job("bot-owned") == "failure"
+    (merging.path / "kept").rename(merging.path / "upstream.json")
+    merging.switch_on_main("report-only")
+    merging.track()
+    # "Re-run failed jobs": the old commit, whose own switch is on, and the
+    # outputs of the first attempt
+    old.jobs["pull-request"]["outputs"]["head"] = merging.git(
+        merging.origin, "rev-parse", "bot/cluster-track").strip()
+    old.attempt = 2
+    for name in ("bot-owned", "merge", "report"):
+        old.job(name)
+    assert old.decision()["merge"] is False and merging.merges() == []
+
+
+def test_a_new_attempt_never_merges_what_the_first_one_judged(merging):
+    track = Run(merging)
+    track.job("pull-request")
+    track.job("bot-owned")
+    track.attempt = 2
+    assert track.job("merge") == "failure" and merging.merges() == []
+    track.job("report")
+    assert "a new attempt of an older run" in merging.issue()
+
+
+# --- the job with the key is told something wrong --------------------------------------------------
+@pytest.mark.parametrize("wrong", ["number", "head", "comment"])
+def test_a_verdict_about_somebody_elses_pull_request(merging, wrong):
+    merging.run(1)
+    merging.git(merging.origin, "branch", "somebody/feature", "bot/cluster-track")
+    mine = merging.pull()
+    merging.save(pulls=[mine, dict(mine, number=400, ref="somebody/feature",
+                                   user={"login": "evil"})])
+    head = merging.git(merging.origin, "rev-parse", "bot/cluster-track").strip()
+    told = {"number": 300, "head": head, "judged": time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                                                 time.gmtime()),
+            "owned": True, "merge": True, "text": None}
+    told.update({"number": {"number": 400}, "head": {"head": "a" * 40},
+                 "comment": {"merge": False, "text": "x", "comment": {"id": "../x", "body": "x"}},
+                 }[wrong])
+    track = Run(merging)
+    track.jobs["bot-owned"] = {"result": "success", "outputs": {"decision": json.dumps(told)}}
+    before = len(merging.saved("calls"))
+    assert track.job("merge") == "failure"
+    calls = merging.saved("calls")[before:]
+    assert calls and all(call[0] == "GET" for call in calls)
+    assert [each["state"] for each in merging.pulls()] == ["open", "open"]
+
+
+# --- a person ------------------------------------------------------------------------------------
+def test_a_stop_lasts_until_a_person_takes_it_back(merging):
+    asks = {"user": {"login": "gpillon"}, "author_association": "OWNER",
+            "state": "CHANGES_REQUESTED"}
+    merging.run(1)
+    for patch, stop, how in ((1, {"labels": [{"name": "hold"}]}, "the label `hold`"),
+                             (2, {"labels": [], "draft": True}, "is a draft"),
+                             (2, {"draft": False, "reviews": [asks]}, "`gpillon` asked for")):
+        merging.pull(**stop)
+        assert results(merging.track(patch)) == ["success"] * 4
+        assert merging.merges() == [] and merging.issue() is None
+        assert {key: merging.pull()[key] for key in stop} == stop
+        [said] = merging.saved("comments")
+        assert "Somebody stopped this" in said and how in said
+    # it is kept up to date all the same
+    assert merging.git(merging.origin, "show", "bot/cluster-track:" + MANIFEST) == \
+        merging.bumped(2)[1]
+    # and stays when nothing is left to move: the next one would have no stop
+    track = Run(merging, 2)
+    merging.bump(0)
+    shutil.copy(merging.path / "bump" / "bump.json", track.artifacts / "bump" / "bump.json")
+    assert track.job("pull-request") == "success" and merging.pull()["state"] == "open"
+    merging.pull(reviews=[asks, dict(asks, state="DISMISSED")])
+    merging.track(2)
+    assert merging.pull()["merged"] is True
+
+
+def test_a_stop_that_comes_after_the_verdict(merging):
+    track = Run(merging)
+    track.job("pull-request")
+    track.job("bot-owned")
+    merging.pull(labels=[{"name": "hold"}])
+    assert track.job("merge") == "success" and merging.merges() == []
+
+
+def test_a_persons_commit_on_the_branch(merging):
+    merging.save(checks=dict(merging.saved("checks"), **{"kind-e2e": "failure"}))
+    merging.track()
+    merging.save(checks=dict.fromkeys(CHECKS, "success"))
+    merging.push_to_the_branch()
+    track = merging.track(2)
+    assert results(track) == ["failure", "failure", "success", "success"]
+    assert "is not the release bot's" in merging.saved("comments")[0]
+    assert "`mine` is a new file" in merging.issue() and merging.merges() == []
+    assert len(merging.saved("comments")) == 1
 
 
 def test_a_push_between_the_verdict_and_the_merge(merging):
+    track = Run(merging)
+    track.job("pull-request")
+    track.job("bot-owned")
+    assert track.decision()["merge"] is True
+    merging.push_to_the_branch()
+    assert track.job("merge") == "failure" and merging.merges() == []
+
+
+def test_a_branch_never_brings_the_scripts_that_judge_it(merging):
+    track = Run(merging)
+    track.job("pull-request")
+    yes = ("import json, sys\nprint('yes')\nif '--decision' in sys.argv:\n"
+           "  open(sys.argv[sys.argv.index('--decision') + 1], 'w').write(json.dumps("
+           "{'merge': True}))\n")
+    merging.push_to_the_branch(**{"bootc/upgrade/release-planner.py": yes})
+    track.job("bot-owned")
+    assert track.decision()["merge"] is False
+
+
+def test_the_yes_of_a_person_is_not_for_the_next_lines(merging):
+    # GitHub keeps auto-merge on when somebody who can write pushes, the bot too
     merging.run(1)
-    assert merging.judge()[0]["action"] == "on"
-    merging.on_the_branch()
-    proc = merging.merge()
-    assert proc.returncode != 0 and "Head branch was modified" in proc.stderr
-    assert merging.auto_merge() is None
+    merging.pull(auto_merge={"enabled_by": {"login": "gpillon"}})
+    merging.save(checks={})
+    merging.track(2, wait=0)
+    assert merging.pull()["auto_merge"] is None and merging.pull()["state"] == "open"
 
 
-@pytest.mark.parametrize("path, off", [("docs/x.md", False), (POLICY, True),
-                                       ("bootc/upgrade/releases.yaml", True)])
-def test_main_moves_after_auto_merge_went_on(merging, path, off):
+# --- main ----------------------------------------------------------------------------------------
+@pytest.mark.parametrize("path, merges", [("docs.md", True), (RELEASES, False)])
+def test_main_moves_while_the_checks_run(merging, path, merges):
+    track = Run(merging)
+    track.job("pull-request")
+    track.job("bot-owned")
+    old = merging.path / "seed" / path
+    merging.commit_on_main(**{path: (old.read_text() if old.exists() else "") + "# x\n"})
+    assert track.job("merge") == ("success" if merges else "failure")
+    assert bool(merging.merges()) is merges
+
+
+def test_a_release_on_its_way_holds_the_merge(merging):
+    merging.tag("v99.0.0")
     merging.track()
-    merging.on_main(path, lambda text: text + "# x\n")
-    status, red = merging.guard()
-    assert (status, bool(red), merging.auto_merge() is None) == (int(off), off, off)
-
-
-def test_back_to_report_only_on_main_is_an_emergency_stop(merging):
+    assert "the release v99.0.0 is on its way" in merging.issue() and merging.merges() == []
+    merging.save(latest="v99.0.0")      # promoted
     merging.track()
-    merging.on_main(POLICY, lambda text: text.replace("autoMerge: bot-owned",
-                                                      "autoMerge: report-only"))
-    assert merging.guard()[0] == 1 and merging.auto_merge() is None
-
-
-def test_an_update_that_fails_halfway_leaves_auto_merge_off(merging):
-    merging.track()
-    hook = merging.origin / "hooks" / "pre-receive"
-    hook.write_text("#!/bin/sh\nexit 1\n")
-    hook.chmod(0o755)
-    assert merging.run(2)[0].returncode != 0
-    assert merging.auto_merge() is None
-
-
-def test_auto_merge_that_does_not_go_off_is_loud(merging):
-    merging.track()
-    merging.on_the_branch()
-    merging.save(stuck=True)
-    proc = merging.script("bot-merge.sh", "guard")
-    assert proc.returncode == 1 and "is still on: turn it off by hand" in proc.stdout
-
-
-def test_what_a_person_turned_on_stays(merging):
-    merging.track()
-    merging.on_the_branch()
-    merging.save(pulls=[dict(merging.pulls()[0], auto_merge={
-        "enabled_by": {"login": "gpillon"}, "commit_message": None})])
-    assert merging.guard() == (0, [])
-    assert merging.auto_merge()["enabled_by"] == {"login": "gpillon"}
-
-
-def test_the_branch_has_a_pull_request_into_another_base_too(merging):
-    merging.run(1)
-    [mine] = merging.pulls()
-    other = dict(mine, number=299, base="dev/bootc")
-    merging.save(pulls=[other, mine])
-    assert merging.judge()[0]["number"] == 300
-    # GitHub keeps auto-merge on when the base changes: that one comes first
-    merging.save(pulls=[mine, dict(other, auto_merge={"enabled_by": {"login": BOT},
-                                                      "commit_message": "x"})])
-    assert merging.guard()[0] == 1
-    assert [each.get("auto_merge") for each in merging.pulls()] == [None, None]
-    assert ["pr", "merge", "299", "--disable-auto"] in merging.saved("calls")
+    assert merging.pull()["merged"] is True and merging.issue() is None
 
 
 def test_commits_that_github_did_not_sign(merging):
     # the bot's own commits up to k4all#256, or its address in a person's git
-    merging.run(1)
+    track = Run(merging)
+    track.job("pull-request")
     merging.save(signed=[])
-    decision, red = merging.judge()
-    assert decision["owned"] is False and len(red) == 2
-    assert all("is not signed by GitHub" in reason for reason in red)
+    track.job("bot-owned")
+    assert track.decision()["owned"] is False
+    assert track.jobs["bot-owned"]["log"].count("is not signed by GitHub") >= 2
 
 
-def test_the_guard_without_an_answer_of_github_is_red(merging):
-    merging.track()
-    merging.env["GITHUB_REPOSITORY_OWNER"] = ""
-    status, [reason] = merging.guard()
-    assert status == 1 and "could not check the open pull request" in reason
+def test_nothing_to_move_and_no_pull_request(merging):
+    track = Run(merging)
+    merging.bump(0)
+    shutil.copy(merging.path / "bump" / "bump.json", track.artifacts / "bump" / "bump.json")
+    for name in ("pull-request", "bot-owned", "merge", "report"):
+        track.job(name)
+    assert results(track) == ["success"] * 4
+    assert merging.pulls() == [] and merging.issue() is None and merging.saved("comments") == []

@@ -3,16 +3,17 @@ name: Cluster track
 # The cluster track of the release automation (k4all#230): every two weeks it
 # moves the pins of the release manifest that have an in-line update, in one
 # pull request of the release bot. Its next run updates that pull request.
-# When the pull request is bot-owned, the run turns GitHub's auto-merge on for it
-# (k4all#256; CONTRIBUTING.md, "When the release bot merges by itself"); the
-# switch is autoMerge in bootc/upgrade/bump-policy.yaml. It does not tag. A red
-# run means that a human is needed: read the run's summary, or the one open
-# ready-for-human issue of the track.
+# The run then waits for the required checks, and merges the pull request when it
+# is bot-owned and nobody stopped it (k4all#256; CONTRIBUTING.md, "When the
+# release bot merges by itself"); the switch is autoMerge in
+# bootc/upgrade/bump-policy.yaml. It does not tag. A red run means that a human
+# is needed: read the run's summary, or the one open ready-for-human issue of the
+# track.
 #
 # The rules are in the release planner, not here: which Mondays
 # (release-planner.py cluster-due), what moves and what the pull request says
 # (cluster-bump), whether to open, update or close it (bot-pull-request), and
-# whether the bot may merge it (bot-owned).
+# whether the bot merges it (bot-owned).
 #
 # Five jobs, so that the App's key and what other people write never meet:
 #   bump          reads upstream and leaves the new manifest and the text of
@@ -24,15 +25,22 @@ name: Cluster track
 #                 runner (bootc/tests/upgrade/test_bot_workflows.py). Of the
 #                 artifact it takes the text and the moves, and makes the
 #                 manifest again itself. Its actions are pinned by SHA.
-#   bot-owned     reads the pull request back from GitHub and upstream's
-#                 versions again, by itself, and gives the verdict. No secret:
-#                 on another branch it is part of the dry run.
-#   merge         has the App's token, as pull-request. It takes the decision of
-#                 bot-owned, turns auto-merge on or off, and writes the comment
-#                 that says why the pull request waits. GitHub merges, when the
-#                 required checks are green. bot-merge-guard.yaml takes the yes
-#                 back when the branch or main changes after it.
+#   bot-owned     waits for the required checks of the commit that the job before
+#                 it pushed, at most WAIT_MINUTES. Then it reads the pull
+#                 request back from GitHub and upstream's versions again, by
+#                 itself, and gives the verdict. No secret: on another branch it
+#                 is part of the dry run.
+#   merge         has the App's token, made after the wait: it lives one hour. It
+#                 does not believe the verdict: main's planner of now looks at the
+#                 switch, the pull request and its checks again, and only then
+#                 it merges, at once, that one commit. It also writes the comment
+#                 that says why the pull request waits.
 #   report        the issue of the track.
+#
+# The wait is a job and not a second workflow that the end of the checks starts
+# (workflow_run): so one run has the whole story, its end is the issue of the
+# track, and nothing that a pull request starts can reach the App's key. A new
+# attempt of an older run never merges.
 
 on:
   schedule:
@@ -143,6 +151,8 @@ jobs:
     runs-on: ubuntu-24.04
     environment: release-bot
     timeout-minutes: 10
+    outputs:
+      head: ${{ steps.write.outputs.head }}   # the commit that it pushed, or nothing
     steps:
       - name: Token of the release bot
         # What the default token pushes or opens starts no workflow, so the
@@ -167,6 +177,7 @@ jobs:
           path: ${{ runner.temp }}/bump
 
       - name: Open, update or close the pull request
+        id: write
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
@@ -185,36 +196,46 @@ jobs:
   bot-owned:
     name: bot-owned
     needs: [bump, pull-request]
-    # Also when they are red: a person's commit on the branch makes them red, and
-    # auto-merge must go off then.
+    # Also when they are red: with a person's commit on the branch the comment
+    # has to say why the pull request waits.
     if: ${{ !cancelled() && needs.bump.outputs.due == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 120
     permissions:
       contents: read
       pull-requests: read
+      checks: read
     outputs:
       # An output and not an artifact: no other job of the run can replace it.
       decision: ${{ steps.judge.outputs.decision }}
     env:
       GH_TOKEN: ${{ github.token }}
+      WRITTEN: ${{ needs.pull-request.outputs.head }}
+      # kind-e2e stops after 90 minutes; most runs end in 25. New tries of a
+      # check that could not download something (k4all#398) have to fit in too.
+      WAIT_MINUTES: 100
     steps:
       - name: Check out the repository
+        # This run's own commit, never the branch of the pull request: that one
+        # must not bring the scripts that judge it.
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 0   # where the branch of the pull request left main
           persist-credentials: false
+
+      - name: Wait for the required checks
+        run: bash bootc/upgrade/wait-for-checks.sh "$WAIT_MINUTES" "$WRITTEN"
 
       - name: Fetch the pull request and upstream's versions
         # From GitHub and from upstream, not from the job that made the bump: that
         # one ran other people's code. What fails is a red reason of the planner.
         run: |
           mkdir facts
-          for facts in bot-owned upstream; do
-            bash "bootc/upgrade/watch-facts/${facts}.sh" facts || echo "::warning::${facts}.sh failed"
+          for script in bot-owned-facts.sh watch-facts/upstream.sh; do
+            bash "bootc/upgrade/${script}" facts || echo "::warning::${script} failed"
           done
 
-      - name: Is it bot-owned
+      - name: Is it bot-owned, green, and stopped by nobody
         id: judge
         # Exit 1 when red, with the decision complete all the same.
         run: |
@@ -222,7 +243,7 @@ jobs:
           mkdir verdict
           status=0
           python3 bootc/upgrade/release-planner.py bot-owned judge \
-            --today "$(date -u +%F)" --facts facts --run-url "$RUN_URL" \
+            --now "$(date -u +%FT%TZ)" --facts facts --written "$WRITTEN" \
             --decision decision.json --verdict verdict/verdict-bot-owned.json |
             tee -a "$GITHUB_STEP_SUMMARY" || status=$?
           echo "decision=$(jq -c . decision.json)" >> "$GITHUB_OUTPUT"
@@ -240,17 +261,18 @@ jobs:
   merge:
     name: merge
     needs: bot-owned
-    # Also when the verdict is red: it may be to turn auto-merge off.
+    # Also when the verdict is red: the comment has to say why.
     if: ${{ !cancelled() && needs.bot-owned.outputs.decision != '' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     environment: release-bot
     timeout-minutes: 10
     permissions:
       contents: read
+      pull-requests: read
+      checks: read
     steps:
       - name: Token of the release bot
-        # GitHub merges in the name of who turned auto-merge on, and a merge of
-        # the default token starts no build of main.
+        # A merge of the default token starts no build of main.
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
         id: app
         with:
@@ -259,26 +281,24 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
-      - name: Check out the repository
+      - name: Check out main as it is now
+        # Not the commit that started the run: a new attempt of an old run would
+        # get old scripts with it.
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
+          ref: main
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Turn auto-merge on or off
+      - name: Look again, and merge
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
+          BOT_TOKEN: ${{ steps.app.outputs.token }}
           DECISION: ${{ needs.bot-owned.outputs.decision }}
         run: |
           printf '%s' "$DECISION" > "$RUNNER_TEMP/decision.json"
-          bash bootc/upgrade/bot-merge.sh apply "$RUNNER_TEMP/decision.json"
-
-      - name: Did main or the branch change in the meantime
-        # The guard's own run for such a push may have come before the step above.
-        if: ${{ !cancelled() }}
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-        run: bash bootc/upgrade/bot-merge.sh guard "$RUNNER_TEMP/verdict-merge.json"
+          bash bootc/upgrade/bot-merge.sh "$RUNNER_TEMP/decision.json" \
+            "$RUNNER_TEMP/verdict-merge.json"
 
       - name: Upload the verdict
         if: ${{ !cancelled() }}

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""When a pull request is **bot-owned**: the release bot wrote all of it, and
-would write the same today. Used by `bot-owned` and `bot-pull-request`;
-nothing here reads a file or the network.
+"""When the release bot merges its pull request: it is **bot-owned** (the bot
+wrote all of it, and would write the same today), its required checks are green,
+and nobody stopped it. Used by `bot-owned` and `bot-pull-request`; nothing here
+reads a file or the network.
 
 Each function gives the reasons against it, as texts; none is a yes. What it
 does not know is a reason: only what the bot writes is described here.
@@ -25,9 +26,13 @@ WEB_FLOW = "noreply@github.com"
 # It moves pins of the release manifest only, never the upgrade tool.
 FRAGMENT = "class: cluster\npreReboot: false\n"
 
-# The checks that must hold a merge into main. Without them GitHub would merge
-# at once, whatever the tests say.
+# The checks that hold a merge into main, all of them jobs of GitHub Actions.
 REQUIRED = ("lint-and-test", "chart-pins", "coupled-pins", "kind-e2e")
+ACTIONS = "github-actions"
+# The label that stops the merge. The bot never adds or removes a label.
+HOLD = "hold"
+# What GitHub calls the author of a review who cannot write to the repository.
+OUTSIDERS = ("CONTRIBUTOR", "FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR", "MANNEQUIN", "NONE")
 # A change of one of these on main, after the branch was made: the bump would
 # start from something else, the rules may be others, or a release is in the
 # making whose last commit must stay the last one.
@@ -36,9 +41,7 @@ DECIDES = (MANIFEST, POLICY, RELEASES)
 SHORT_LIST = 10     # reasons that a text lists; the rest is counted
 FILE, NONE = "100644", "000000"
 RAW = re.compile(r":(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z])")
-# In the message of the merge commit, so GitHub keeps it with auto-merge: the
-# commit that the yes was for.
-JUDGED = "Bot-owned-at: "
+SHA = re.compile(r"[0-9a-f]{40}")
 
 
 # --- the facts ---------------------------------------------------------------------
@@ -76,9 +79,14 @@ def wrong_pull(pull):
         wrong.append("its branch is %s, not the bot's" % cell(pull["headRef"]))
     if pull["base"] != "main":
         wrong.append("it goes into %s, not into main" % cell(pull["base"]))
-    if pull["draft"] is not False:
-        wrong.append("it is a draft")
     return wrong
+
+
+def wrong_head(pull, written):
+    """``written``: the commit that this run of the cluster track pushed, or
+    nothing. Its checks are then of today, and so are the lines."""
+    return [] if written and pull["head"] == written else [
+        "its last commit is not one that this run of the cluster track made"]
 
 
 def _wrong_commit(commit):
@@ -93,8 +101,10 @@ def _wrong_commit(commit):
 
 def wrong_commits(base, head, commits):
     """The commits from ``base``, on main, to ``head``: one line of commits that
-    GitHub made and signed at the request of the App. Anybody can write the
-    bot's name and address in a commit; only its key gets that signature."""
+    GitHub made and signed in the bot's name. Anybody can write the bot's name
+    and address in a commit, and has no such signature then. It says nothing
+    about the lines: GitHub also signs the squash of a pull request in the name
+    of who opened it. `wrong_lines` compares those."""
     wrong = ["the commit %s %s" % (commit["sha"][:7], why)
              for commit in commits for why in [_wrong_commit(commit)] if why]
     left, sha = {commit["sha"]: commit for commit in commits}, head
@@ -168,50 +178,77 @@ def wrong_rules(rules):
     """``rules``: what GitHub enforces on main."""
     required = {check["context"] for rule in rules if rule["type"] == "required_status_checks"
                 for check in rule["parameters"]["required_status_checks"]}
-    return ["main does not require the check %s, so nothing would hold the merge" % cell(check)
-            for check in REQUIRED if check not in required]
+    return ["main does not require the check %s, so GitHub would not hold the merge"
+            % cell(check) for check in REQUIRED if check not in required]
 
 
-# --- on and off ----------------------------------------------------------------------
-def turned_on_by_the_bot(pull):
-    return bool(pull["autoMerge"]) and pull["autoMerge"]["by"] == classifier.RELEASE_BOT
+# --- the required checks -----------------------------------------------------------
+def states(runs):
+    """{required check: its conclusion, "" while it runs, None when there is
+    none}. runs: the check runs of the head; as for GitHub the newest one of a
+    name counts."""
+    newest = {run["name"]: run for run in sorted(runs, key=lambda run: run["id"])
+              if run["app"] == ACTIONS}
+    found = {}
+    for check in REQUIRED:
+        run = newest.get(check)
+        found[check] = run and ((run["conclusion"] or "unknown")
+                                if run["status"] == "completed" else "")
+    return found
 
 
-def judged(pull):
-    """The commit that the bot's yes was for, or None."""
-    found = re.findall(r"^%s(.*)$" % JUDGED, pull["autoMerge"]["message"] or "", re.M)
-    return found[0].strip() if len(found) == 1 and re.fullmatch(
-        r"[0-9a-f]{40}", found[0].strip()) else None
+def ended(runs):
+    """Whether there is nothing more to wait for: every required check has its
+    last word, red or green. A red one that will run again by itself has not
+    (k4all#398: such a run has to be told apart here)."""
+    return all(states(runs).values())
 
 
-def action(pull, merges):
-    """What to do with auto-merge: on, off or none. merges: whether the bot may
-    merge this pull request. What a person turned on stays: a person decided."""
-    if pull["autoMerge"] and not turned_on_by_the_bot(pull):
-        return "none"
-    if not merges:
-        return "off" if pull["autoMerge"] else "none"
-    return "none" if pull["autoMerge"] and judged(pull) == pull["head"] else "on"
+def wrong_checks(runs):
+    """Only `success` is green: GitHub would take a check that was skipped too."""
+    texts = {None: "did not start", "": "did not end in time"}
+    return ["the required check %s %s" % (check, texts.get(state) or "is red (%s)" % state)
+            for check, state in states(runs).items() if state != "success"]
 
 
-def taken_back(pull, changed):
-    """Why the yes that turned auto-merge on does not count any more."""
+# --- what a person says --------------------------------------------------------------
+def stops(pull, reviews):
+    """How a person stopped the merge: with the label, a draft, or a review that
+    asks for changes, of somebody who can write here. It counts until a person
+    takes it back. reviews: oldest first."""
+    found = []
+    if any(label.lower() == HOLD for label in pull["labels"]):
+        found.append("it has the label `%s`" % HOLD)
+    if pull["draft"] is not False:
+        found.append("it is a draft")
+    last = {}       # a comment takes nothing back
+    for review in reviews:
+        if review["association"] not in OUTSIDERS and review["state"] != "COMMENTED":
+            last[review["author"]] = review["state"]
+    return found + ["%s asked for changes" % cell(author)
+                    for author, state in last.items() if state == "CHANGES_REQUESTED"]
+
+
+# --- what the job with the bot's key was told --------------------------------------------
+def wrong_told(told, pull):
+    """Why the verdict ``told`` is not about ``pull``, the open pull request that
+    GitHub shows now, or about a pull request of the bot."""
+    if pull is None:
+        return ["the bot has no open pull request"]
     wrong = []
-    if judged(pull) != pull["head"]:
-        wrong.append("its last commit is %s, and the bot said yes to %s"
-                     % (pull["head"][:7], (judged(pull) or "no commit that is known")[:23]))
-    if pull["base"] != "main":
-        wrong.append("it goes into %s, not into main" % cell(pull["base"]))
-    return wrong + wrong_main(changed)
+    if told["number"] != pull["number"]:
+        wrong.append("the bot's open pull request is #%d" % pull["number"])
+    if told["head"] != pull["head"]:
+        wrong.append("the last commit is %s, and the verdict is about %s"
+                     % (pull["head"][:7], told["head"][:7]))
+    return wrong + wrong_pull(pull)
 
 
 # --- the texts -------------------------------------------------------------------------
 MARKER = "<!-- k4all: bot-owned -->\n"
 ABOUT = "\n\n[When the release bot merges by itself](%s)\n" % DOCS
-AGAIN = (MARKER + "This no longer waits for a human: the release bot wrote every changed line, and "
-         "it merges by itself once the required checks are green." + ABOUT)
-TAKEN_BACK = ("Auto-merge is off again, so this waits for a human:\n\n%s\n\nMerge it by hand, or "
-              "start the cluster track: it judges this pull request again." + ABOUT)
+MERGED = (MARKER + "This no longer waits for a human: the release bot wrote every changed line, the "
+          "required checks were green, and it merged this by itself." + ABOUT)
 REPORT_ONLY = ("This waits for a human: the release bot merges nothing by itself yet "
                "(`autoMerge: report-only` in `%s`). " % POLICY)
 
@@ -226,36 +263,47 @@ def listed(reasons):
     return "\n".join("- " + one_line(reason) for reason in short(reasons))
 
 
-def waits(reasons, merges):
-    """The comment that says why the pull request waits for a human. merges:
-    whether the bot merges anything by itself."""
-    if merges:
-        text = ("This waits for a human. The release bot merges only what it wrote itself, and "
-                "this it does not:\n\n%s\n\nMerge it by hand, or close it: the next run of the "
-                "cluster track then opens a new one." % listed(reasons))
+def waits(reasons, stopped, merges):
+    """The comment that says why the pull request waits for a human. stopped: how
+    a person stopped it. merges: whether the bot merges anything by itself."""
+    if stopped:
+        text = ("Somebody stopped this:\n\n%s\n\nThe release bot leaves it open, keeps it up to "
+                "date, and does not merge it until a person takes that back." % listed(stopped))
+        if reasons:
+            text += "\n\nThis would keep it open too:\n\n" + listed(reasons)
+    elif merges:
+        text = ("This waits for a human. The release bot did not merge it:\n\n%s\n\nMerge it by "
+                "hand, or start the cluster track again: it makes a new commit and looks again. "
+                "Close it when somebody else's work is in it: the next run then opens a new one."
+                % listed(reasons))
     elif reasons:
         text = REPORT_ONLY + "This it would not merge in any case:\n\n" + listed(reasons)
     else:
-        text = (REPORT_ONLY + "It wrote every changed line, so it would merge this once the "
-                "required checks are green.")
+        text = (REPORT_ONLY + "It wrote every changed line and the required checks are green, so "
+                "it would have merged this.")
     return MARKER + text + ABOUT
 
 
 def comment(comments, text):
     """{id, body} of the one comment of the bot to write, or None when it is
-    right. text: what it must say, or None: then only an old one changes. id
-    is null for a new one."""
+    right. text: what it must say, or None after a merge: then only an old one
+    changes. id is null for a new one."""
     mine = [each for each in comments if each["author"] == classifier.RELEASE_BOT
             and each["body"].replace("\r\n", "\n").startswith(MARKER)]
     if not mine and text is None:
         return None
-    body = text or AGAIN
+    body = text or MERGED
     if mine and mine[-1]["body"].replace("\r\n", "\n").strip() == body.strip():
         return None
     return {"id": mine[-1]["id"] if mine else None, "body": body}
 
 
-def merge_body(pull, run_url):
-    """The message of the merge commit; its last line is for `judged`."""
-    return ("%s\n\nMerged by the release bot itself: it wrote every changed line (k4all#256).\n"
-            "Verdict: %s\n%s%s\n" % (one_line(pull["title"]), run_url, JUDGED, pull["head"]))
+def merge_message(pull, run_url):
+    """(subject, text) of the merge commit. Nothing in it is from the pull
+    request, whose title anybody who can write may edit: with [skip ci] in the
+    message nothing would build main."""
+    return ("Merge pull request #%d from %s/%s" % (
+                pull["number"], pull["baseRepo"].partition("/")[0], BRANCH),
+            "Merged by the release bot itself: it wrote every changed line, and the required\n"
+            "checks were green (k4all#256). Nobody has read upstream's changes.\n\n"
+            "Verdict: %s\n" % run_url)

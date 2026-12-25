@@ -13,6 +13,11 @@ SHORT_LIST = 10     # lines about what does not move; the rest is folded
 DOCS = ("https://github.com/gpillon/k4all/blob/main/CONTRIBUTING.md"
         "#when-the-release-bot-merges-by-itself")
 
+# What the bot's yes does not say, for the pull request (and CONTRIBUTING.md).
+NO_PROOF = ("That says who wrote the lines, not that the new versions are good. Nobody has read "
+            "upstream's change: what stands between a bad upstream release and `main` is its age "
+            "of %d days and the required checks." % bumps.MINIMUM_AGE_DAYS)
+
 
 def choose(bump):
     """(groups, reasons) from the output of `bump`: the groups the cluster
@@ -165,7 +170,11 @@ def body(groups, left, held, unchecked, run_url):
     if unchecked:
         parts.append("Could not be checked, so not here either: %s. The run says why."
                      % ", ".join(unchecked))
+    parts.append("**To stop the bot from merging this**, add the label `hold`, make it a draft, or "
+                 "ask for changes in a review. That lasts until you take it back, also when the "
+                 "next run updates this. A comment does not stop it, and closing it does not last: "
+                 "the next run opens a new one.")
+    parts.append("The bot merges only what it wrote itself ([bot-owned](%s)). %s" % (DOCS, NO_PROOF))
     parts.append("Made by [this run](%s). The next run updates it, so do not add commits here: "
-                 "with the work of somebody else in it, it waits for a human. "
-                 "[When the bot merges it by itself](%s)." % (run_url, DOCS))
+                 "with the work of somebody else in it, it waits for a human." % run_url)
     return "\n\n".join(parts) + "\n"

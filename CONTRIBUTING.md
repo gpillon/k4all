@@ -175,33 +175,54 @@ test cannot know.
 
 Every two weeks the cluster track moves the pins that have an in-line update,
 in one pull request of the release bot from the branch `bot/cluster-track`. The
-bot merges it without a person only when it is **bot-owned**: the bot wrote
-every changed line, and would write the same today.
+bot merges it without a person only when it is **bot-owned** (the bot wrote
+every changed line, and would write the same today), its required checks are
+green, and nobody stopped it.
 
-After each run of the track the release planner reads the pull request back from
-GitHub and makes the bump again, from `main` and from upstream's versions. It is
-bot-owned when all of this is true:
+That says who wrote the lines, not that the new versions are good. Nobody has
+read upstream's change: what stands between a bad upstream release and `main` is
+its age of 7 days and the required checks. The age is the youngest of upstream's
+release, the chart, and the images that are pinned by digest. The dates of a
+Helm index and of ghcr.io are what the publisher wrote. For a component that is a
+manifest or a program from GitHub only the release has a date: files that were
+replaced under it, and the images that a manifest names, have none that we read.
+
+After the run wrote the pull request it waits for the checks of that commit, up
+to 100 minutes. Then the release planner reads the pull request back from GitHub
+and makes the bump again, from `main` and from upstream's versions. The bot
+merges when all of this is true:
 
 - the release manifest is the same, byte for byte, as the one the planner makes;
 - the only other file is the bot's own change fragment;
-- every commit is the bot's and has GitHub's signature;
+- every commit is the bot's and has GitHub's signature, and the last one is of
+  this run;
+- `lint-and-test`, `chart-pins`, `coupled-pins` and `kind-e2e` are green, and
+  `main` requires them;
 - `main` did not change the release manifest, `bump-policy.yaml` or
   `releases.yaml` after the branch was made;
-- `main` requires the checks `lint-and-test`, `chart-pins`, `coupled-pins` and
-  `kind-e2e`.
+- no release is on its way: no version tag is newer than the Latest release,
+  except one that `releases.yaml` blocks;
+- nobody stopped it, and the switch is on.
 
-Then the bot turns on GitHub's auto-merge for that commit, and GitHub merges when
-the required checks are green. A red one means no merge. In every other case the
-pull request waits for a human, and one comment on it says why.
+It looks at all but upstream's versions once more right before the merge, and
+GitHub merges only the commit that was judged. GitHub's auto-merge is not used,
+so there is no yes that stays behind. In every other case the pull request waits
+for a human and one comment on it says why. The run is then red, with its issue,
+unless a person stopped the merge. A new attempt of an old run never merges:
+start the cluster track itself again.
 
-A push to the branch, or a change of one of those three files on `main`, turns
-auto-merge off again (`bot-merge-guard`). To stop a merge yourself, turn
-auto-merge off on the pull request. To take the pull request over, merge it by
-hand, or turn auto-merge on yourself: what a person turned on stays on until the
-bot changes the pull request.
+To stop a merge, do one of these on the pull request:
 
-The switch is `autoMerge` in
-[`bootc/upgrade/bump-policy.yaml`](bootc/upgrade/bump-policy.yaml). With
-`report-only` each run prints the verdict and the bot merges nothing; with
-`bot-owned` it merges. Set it back to `report-only` while `main` must not move,
-for example while a release is being made: the bot does not know about that yet.
+- add the label `hold`;
+- make it a draft;
+- ask for changes in a review, as somebody who can write to this repository.
+
+The bot never takes that back, also when a later run updates the pull request. A
+comment does not stop it, and closing it does not last: the next run opens a new
+one. To keep a pin where it is, set `byHand` for it in
+[`bootc/upgrade/bump-policy.yaml`](bootc/upgrade/bump-policy.yaml).
+
+The switch for all of it is `autoMerge` in the same file. With `report-only` each
+run prints the verdict and the bot merges nothing; only a required check that is
+not green makes it red. With `bot-owned` it merges. The value on `main` at the
+moment of the merge counts.

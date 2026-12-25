@@ -11,9 +11,11 @@
 #                                        on quay.io or ghcr.io
 #                github:OWNER/REPO       the final GitHub releases
 #   releases   github:OWNER/REPO, when source is not GitHub: the release of
-#              the same version gives the date for the 7-day rule and the
-#              link to the notes. Leave it out only where the project makes
-#              no releases; then the date is the source's own.
+#              the same version gives the date and the link to the notes.
+#              Leave it out only where the project makes no releases; then the
+#              date is the source's own. The 7-day rule counts from the
+#              youngest of the release, the chart or tag, and the images that
+#              are pinned by digest.
 #   tagPrefix  what its GitHub tags have before the version (a v needs none).
 #   notes      a link to the notes, with {version}, where there is no release.
 #   line       which updates are in line:
@@ -69,9 +71,9 @@
 # (CONTRIBUTING.md, "When the release bot merges by itself"):
 #   report-only  never: each run of the cluster track prints its verdict,
 #                bot-owned or not, and a human merges
-#   bot-owned    when the pull request is bot-owned, once main's required
-#                checks are green
-# Back to report-only on main turns off what the bot had turned on.
+#   bot-owned    when the pull request is bot-owned, main's required checks
+#                are green, and nobody stopped it
+# What counts is the value on main at the moment of the merge.
 autoMerge: report-only
 
 components:
@@ -178,6 +180,8 @@ components:
     pins: [quay.io/cephcsi/cephcsi]
 
   csi-driver-nfs:
+    # Its index gives every chart the date of the newest one, so for 7 days
+    # after a release nothing of it moves.
     source: helm:https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts#csi-driver-nfs
     releases: github:kubernetes-csi/csi-driver-nfs
     pins: [csi-driver-nfs.version]

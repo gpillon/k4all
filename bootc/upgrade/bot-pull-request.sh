@@ -3,11 +3,12 @@
 #   bot-pull-request.sh BUMP_DIR VERDICT
 # BUMP_DIR has what "release-planner.py cluster-bump decide" wrote.
 # "release-planner.py bot-pull-request" decides; this script only fetches the
-# open pull request and applies the decision. It never tags, and never merges:
-# before it changes a pull request it turns auto-merge off, and only
-# "release-planner.py bot-owned" can say yes to the new lines.
+# open pull request and applies the decision. It never tags, and never merges
+# (bot-merge.sh does). When a person turned GitHub's auto-merge on, an update
+# turns it off first: that yes was for the lines before it.
 # VERDICT is written when everything worked, or when a human must act; a
-# verdict that is missing is red.
+# verdict that is missing is red. The commit that it pushed is the step's output
+# "head", when everything worked: the next jobs wait for the checks of that one.
 #
 # Runs in a checkout of main whose origin accepts pushes of the release bot,
 # with its token as GH_TOKEN: with the default token of the workflow the
@@ -36,11 +37,14 @@ for number in $(jq -r '.[].number' "$WORK/open.json"); do
     jq -s '[.[][] | {sha, email: .commit.author.email, committer: .commit.committer.email,
                      parents: (.parents | length), verified: .commit.verification.verified}]' \
       > "$WORK/commits.json"
+  gh api --paginate "repos/{owner}/{repo}/pulls/${number}/reviews?per_page=100" |
+    jq -s '[.[][] | {author: .user.login, association: .author_association, state}]' \
+      > "$WORK/reviews.json"
   jq --argjson number "$number" --slurpfile pulls "$WORK/pulls.json" \
-    --slurpfile commits "$WORK/commits.json" \
+    --slurpfile commits "$WORK/commits.json" --slurpfile reviews "$WORK/reviews.json" \
     '$pulls[0] + [.[] | select(.number == $number)
-                  | {number, head: .head.sha, commits: $commits[0],
-                     autoMerge: (.auto_merge != null)}]' \
+                  | {number, head: .head.sha, commits: $commits[0], reviews: $reviews[0],
+                     draft, labels: [.labels[].name], autoMerge: (.auto_merge != null)}]' \
     "$WORK/open.json" > "$WORK/next.json"
   mv "$WORK/next.json" "$WORK/pulls.json"
 done
@@ -51,7 +55,7 @@ if [ "$status" != 0 ]; then
   if [ -f "$WORK/verdict.json" ]; then mv "$WORK/verdict.json" "$VERDICT"; fi
   exit "$status"
 fi
-ACTION="$(field action)" NUMBER="$(field number)" HEAD="$(field head)"
+ACTION="$(field action)" NUMBER="$(field number)" HEAD="$(field head)" PUSHED=""
 echo "Pull request of the cluster track: ${ACTION} ${NUMBER}"
 
 # signed_commit PATH...
@@ -122,6 +126,7 @@ case "$ACTION" in
     printf 'chore(pins): change fragment of #%s\n' "$NUMBER" > "$WORK/message"
     signed_commit "$FRAGMENT"
     git push origin "HEAD:refs/heads/${BRANCH}"
+    PUSHED="$(git rev-parse HEAD)"
     ;;
   update)
     commit_bump
@@ -129,6 +134,7 @@ case "$ACTION" in
     git push --force-with-lease="refs/heads/${BRANCH}:${HEAD}" origin "HEAD:refs/heads/${BRANCH}"
     jq '{title, body}' "$BUMP/bump.json" |
       gh api -X PATCH "repos/{owner}/{repo}/pulls/${NUMBER}" --input - --silent
+    PUSHED="$(git rev-parse HEAD)"
     ;;
   close)
     gh api -X POST "repos/{owner}/{repo}/issues/${NUMBER}/comments" --silent \
@@ -141,4 +147,6 @@ esac
 if [ -n "$NUMBER" ]; then
   echo "Pull request: #${NUMBER} (${ACTION})" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 fi
+jq -r '.sections[].lines[]' "$WORK/verdict.json" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+echo "head=${PUSHED}" >> "${GITHUB_OUTPUT:-/dev/null}"
 mv "$WORK/verdict.json" "$VERDICT"
