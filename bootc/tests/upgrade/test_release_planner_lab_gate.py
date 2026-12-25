@@ -276,11 +276,20 @@ def test_a_green_test_waits_for_the_one_that_somebody_started_after_it(waiting, 
     for args in ({}, {"candidate": "v2.8.1", "kind": "dispatch"}):
         decision = stays(waiting, "v2.8.1 is waiting for a lab since 2026-12-29: it has a green test "
                          "(https://github.com/gpillon/k4all/actions/runs/501), and a newer one did not end yet "
-                         "(https://github.com/gpillon/k4all/actions/runs/502)", **args)
+                         "(https://github.com/gpillon/k4all/actions/runs/502). Cancel that one if nobody "
+                         "needs it", **args)
         assert (decision["lab"]["state"], decision["lab"]["needsPerson"]) == (state, False)
         assert decision["lab"]["run"].endswith("/502") and len(decision["red"]) == 1
     # and no third one starts
     assert due(waiting)[0] is False
+
+
+def test_of_two_tests_at_the_same_time_the_one_that_began_last_counts(waiting):
+    waiting.lab_run("v2.8.1", "failed", after=20, took=200)
+    waiting.lab_run("v2.8.1", after=30, took=45)
+    assert waiting.ask()[0] == PROMOTE
+    waiting.lab_run("v2.8.1", "failed", after=40, took=1)
+    stays(waiting, "the check lab is not green: the test failed (https://github.com/gpillon/k4all/actions/runs/503)")
 
 
 @pytest.mark.parametrize("other", [

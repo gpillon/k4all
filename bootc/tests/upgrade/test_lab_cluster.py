@@ -785,6 +785,18 @@ def test_a_cluster_hops_to_the_candidate_through_the_operator(lab):
     assert alive(lab) == []
 
 
+def test_a_hop_does_not_take_the_old_manifest_for_the_new_one(lab):
+    # with the one from before the hop nothing would seem to change, and nothing be untested
+    operator = lab / "operator"
+    old = 'elif "get releasemanifest" in args:\n'
+    assert operator.read_text().count(old) == 1
+    operator.write_text(operator.read_text().replace(old, old + '    if broken("hopped"):\n        sys.exit(1)\n'))
+    proc = hop(lab)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    [row] = [c for c in result(lab)["checks"] if c["name"] == "component"]
+    assert row["result"] == "WARN" and "could not be read" in row["text"], row
+
+
 def drain_blocked(lab):
     return [c for c in result(lab)["checks"] if c["name"] == "drain-blocked"]
 

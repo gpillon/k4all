@@ -889,8 +889,10 @@ The rules and the table are in one place,
 So a run on a branch, with a fault, with a graph of its own, on two nodes or without Ceph does
 not count, and is still good for everything else. You can start one that counts by hand, with the
 inputs of the table. A run counts only for the files that are published now, and the newest answer
-counts. While a newer run of the same test waits or runs, a green one does not count: somebody
-started it because of a doubt.
+counts: that of the run that began last, also when an older one ends after it. While a newer run of
+the same test waits or runs, a green one does not count: somebody started it because of a doubt.
+The name does not say the size, so a run on two nodes holds the promotion too. Cancel it when
+nobody needs it.
 
 **What is no result.** A run that is green without a check that a release needs is red: a
 sync that compared no component, a sync without the check of the operator before it, a hop in

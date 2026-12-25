@@ -493,9 +493,11 @@ def verdict(facts, version, latest, kind, since):
                "again by itself" % found.run["html_url"])
         return Verdict([why], [], [], None, lines, state(RED, found.run, True, why))
     if found.word == PASSED and found.again and found.again["began"] > found.run["began"]:
-        # Somebody was not sure of the green one. GitHub ends a run that no lab takes.
+        # Somebody was not sure of the green one, or tests it on fewer nodes: the title
+        # does not say. GitHub ends a run that no lab takes.
         why = ("%s is waiting for a lab since %s: it has a green test (%s), and a newer one did not "
-               "end yet (%s)" % (version, since, found.run["html_url"], found.again["html_url"]))
+               "end yet (%s). Cancel that one if nobody needs it"
+               % (version, since, found.run["html_url"], found.again["html_url"]))
         return Verdict([], [why], [], None, lines, state(
             RUNNING if found.at_work else WAITING, found.at_work or found.again, False, why))
     if found.word == PASSED:
