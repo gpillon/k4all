@@ -325,32 +325,49 @@ def test_each_version_the_image_build_takes_from_the_manifest_is_marked():
     assert marked == copies
 
 
-def operator_without_the_fix(manifest):
-    """The pinned operator, when it surely lacks the fix of gpillon/k4all-operator#213,
-    or None. Newer than v0.8.1 is no proof of the fix: its release notes say it."""
+# The first operator that may have the fixes of gpillon/k4all-operator#213 and #214.
+# v0.8.2 has the one of #213. If the one of #214 comes before v0.9.0, whoever pins
+# that operator lowers this number, and nothing else here.
+CALICO_FIXED = "v0.9.0"
+WHY_CALICO_WAITS = (
+    "When Calico's entry in the release manifest changes, the operator applies Calico again, and "
+    "the pinned %s lacks a fix for that:\n"
+    "- gpillon/k4all-operator#213 (up to v0.8.1): it writes the release's pod network before the "
+    "cluster's own. On a cluster with its own podNetwork, pods can get addresses of the wrong "
+    "network, and no DNS.\n"
+    "- gpillon/k4all-operator#214: a second IP pool that an admin added to Calico's Installation "
+    "is deleted. Pods with an address from it lose their way to the outside.\n"
+    "This stays so for every operator before " + CALICO_FIXED + ". If you pin an earlier one that "
+    "has both fixes, lower CALICO_FIXED in this file. The number is no proof: look for both issues "
+    "in the operator's release notes.")
+
+
+def operator_without_the_fixes(manifest):
+    """The pinned operator when it is older than CALICO_FIXED, or None. A
+    prerelease of that version is older too: it may come before the fix."""
     operator = manifest["spec"]["components"]["k4all-operator"]["version"]
-    return operator if pin_key(operator) <= pin_key("v0.8.1") else None
+    return operator if pin_key(operator) < pin_key(CALICO_FIXED) else None
 
 
-@pytest.mark.parametrize("operator, lacks_it", [
-    ("v0.8.0", True), ("v0.8.1-rc.1", True), ("v0.8.1", True),
-    ("v0.8.2-rc.1", False), ("v0.8.2", False), ("v0.10.0", False)])
-def test_a_prerelease_of_a_newer_operator_counts_as_newer(operator, lacks_it):
+@pytest.mark.parametrize("operator, lacks_one", [
+    ("v0.8.1", True), ("v0.8.2-rc.1", True), ("v0.8.2", True), ("v0.8.3", True),
+    ("v0.9.0-rc.1", True), ("v0.9.0", False), ("v0.9.1-rc.1", False), ("v0.10.0", False)])
+def test_an_operator_before_v0_9_0_lacks_a_fix_for_calico(operator, lacks_one):
     manifest = {"spec": {"components": {"k4all-operator": {"version": operator}}}}
-    assert operator_without_the_fix(manifest) == (operator if lacks_it else None)
+    assert operator_without_the_fixes(manifest) == (operator if lacks_one else None)
 
 
-def test_calico_does_not_move_with_an_operator_that_breaks_the_pod_network():
+def test_the_bot_does_not_move_calico_before_the_operator_has_both_fixes():
     manifest, _, policy = real_files()
-    operator = operator_without_the_fix(manifest)
-    assert not operator or policy["components"]["calico"].get("line") == "none", (
-        "calico needs `line: none` in %s: the pinned operator %s has not got the fix of "
-        "gpillon/k4all-operator#213" % (POLICY, operator))
+    operator = operator_without_the_fixes(manifest)
+    if operator and policy["components"]["calico"].get("line") != "none":
+        pytest.fail("calico needs `line: none` in %s. %s" % (POLICY, WHY_CALICO_WAITS % operator),
+                    pytrace=False)
 
 
-def test_nobody_changes_calico_with_an_operator_that_breaks_the_pod_network():
+def test_nobody_changes_calico_before_the_operator_has_both_fixes():
     manifest = real_files()[0]
-    operator = operator_without_the_fix(manifest)
+    operator = operator_without_the_fixes(manifest)
     if not operator:
         return
     shipped = release_path.git_show("v2.8.1", MANIFEST)
@@ -358,14 +375,8 @@ def test_nobody_changes_calico_with_an_operator_that_breaks_the_pod_network():
         missing_tag("v2.8.1")
     calico = yaml.safe_load(shipped)["spec"]["components"]["calico"]
     if manifest["spec"]["components"]["calico"] != calico:
-        pytest.fail(
-            "Calico's entry in %s is not the one of v2.8.1, and the pinned operator is %s. When "
-            "that entry changes, this operator writes the release's pod network into Calico's "
-            "Installation before the cluster's own. That can break the pod network of a cluster "
-            "with its own podNetwork (gpillon/k4all-operator#213).\n"
-            "Take the change back until an operator with that fix is pinned. A newer operator "
-            "makes this test green, but that alone does not prove the fix: look for #213 in its "
-            "release notes." % (MANIFEST, operator), pytrace=False)
+        pytest.fail("Calico's entry in %s is not the one of v2.8.1: take the change back. %s"
+                    % (MANIFEST, WHY_CALICO_WAITS % operator), pytrace=False)
 
 
 def test_the_components_that_need_the_lab():
