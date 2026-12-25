@@ -2089,6 +2089,14 @@ def test_only_the_command_for_this_release_is_shown(page, why):
     assert "write v2.8.1, and switch the dry run off" in text_of(page)
 
 
+def test_a_decision_that_does_not_say_whether_it_needs_a_person_does(page):
+    green_waits_less_than_a_day_for_the_lab(page)
+    page.thursday_will("promote", lab="green")
+    del page.promotion["lab"]["needsPerson"]
+    page.make()
+    assert page.kinds() == ["candidate-person"]
+
+
 def test_another_red_check_comes_before_the_test_by_a_person(page):
     green_waits_less_than_a_day_for_the_lab(page)
     page.promotion = dict(MOVES_CILIUM, action="stay", red=["the check vm-sync is not green: x"])
