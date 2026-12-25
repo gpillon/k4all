@@ -22,7 +22,10 @@ SHARED = re.compile(r"^\| v[^|]*%s \|" % re.escape(MARK))
 def _automatic(doc):
     """{(X, Y): {Z: whether it has an OS image}} of the automatic patches that
     a cluster can take. ValueError."""
-    withdrawn = {patch.version for patch in cluster_patches.read(doc)[0] if patch.withdrawn()}
+    patches, problems = cluster_patches.read(doc)
+    if problems:
+        raise ValueError("releases.yaml: " + "; ".join(problems))
+    withdrawn = {patch.version for patch in patches if patch.withdrawn()}
     streams = {}
     for key in ("releases", "clusterPatches"):
         for entry in doc.get(key) or []:

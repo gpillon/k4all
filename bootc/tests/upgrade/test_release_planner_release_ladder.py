@@ -155,6 +155,15 @@ def test_automatic_is_true_or_absent(docs):
     assert proc.returncode == 1 and "automatic" in proc.stderr
 
 
+@pytest.mark.parametrize("entry", ["v2.8.2", {"imageRelease": "v2.8.0", "automatic": True},
+                                   auto("v2.8.2", image="v2.8.9")])
+def test_a_cluster_patch_that_cannot_be_read_is_not_left_out_in_silence(docs, entry):
+    proc = docs.write(BY_HAND, [auto("v2.8.1"), entry])
+    assert proc.returncode == 1 and "Traceback" not in proc.stderr
+    assert "releases.yaml" in proc.stderr
+    assert (docs.path / DOCS).read_text() == TEXT
+
+
 # --- the real table ---------------------------------------------------------------------
 def real(file):
     with open(os.path.join(REPO, file), encoding="utf-8") as fh:
