@@ -68,8 +68,8 @@ def _row(stream, patches):
         ("a new OS image, and each node reboots", [z for z, image in patches.items() if image]))
         if numbers]
     return ("| %s%s | automatic updates of v%d.%d: %s. You do not have to install each one: an "
-            "update goes to the newest, through the releases it needs. "
-            "[release notes](%s/releases) |\n"
+            "update goes to the newest, through the releases it needs. What changes in each one "
+            "is in its [release notes](%s/releases) |\n"
             % (_names(stream, patches), MARK, *stream, "; ".join(said), REPOSITORY))
 
 

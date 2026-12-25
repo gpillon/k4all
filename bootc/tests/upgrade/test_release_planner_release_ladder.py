@@ -83,7 +83,7 @@ def test_without_an_automatic_patch_the_table_stays_as_it_is(docs):
 
 
 SKIP = ("You do not have to install each one: an update goes to the newest, through the releases "
-        "it needs. " + NOTES)
+        "it needs. What changes in each one is in its " + NOTES)
 
 
 def test_the_automatic_patches_of_a_stream_share_one_row(docs):
