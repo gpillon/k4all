@@ -13,11 +13,14 @@ gap in a feed never looks like "nothing to report".
 
 import re
 
+from release_planner import one_line
 from release_planner.acknowledgements import ACKNOWLEDGEMENTS, load_acknowledgements
 from release_planner.entries import EntryError
 from release_planner.facts import FactError
 
 TITLE = "Security advisories"
+FEED_ISSUE = re.compile(r"https://github\.com/kubernetes/kubernetes/issues/\d+")
+TITLE_LIMIT = 120
 
 # worst first, with the lowest CVSS score of each
 RATINGS = (("critical", 9.0), ("high", 7.0), ("medium", 4.0), ("low", 0.0))
@@ -228,6 +231,21 @@ def feed_rating(text):
     return near.group(1) if at >= 0 and near else None
 
 
+def feed_title(item):
+    """", its title is `...`", in backticks, where GitHub reads nothing in it; or
+    "". An entry that names no version can be about another project."""
+    title = one_line(str(item.get("summary") or "")).replace("`", "'").strip()
+    if len(title) > TITLE_LIMIT:
+        title = title[:TITLE_LIMIT - 1].rstrip() + "…"
+    return ", its title is `%s`" % title if title else ""
+
+
+def feed_link(item, cve):
+    """The issue of an entry: the page of a CVE without a record is empty."""
+    link = str(item.get("url"))
+    return link if FEED_ISSUE.fullmatch(link) else record_link(cve)
+
+
 def kubernetes_advisories(facts, shipped, exploited):
     """(advisories, other lines of the report)"""
     items = facts.json("advisories-kubernetes.json")["items"]
@@ -242,8 +260,8 @@ def kubernetes_advisories(facts, shipped, exploited):
         record = record_of(records, cve)
         if record is None:
             rating, red = rate(cve, feed_rating(item["content_text"]), [], exploited)
-            found.append(Advisory(cve, rating, record_link(cve), red,
-                                  note="no CVE record says which versions"))
+            found.append(Advisory(cve, rating, feed_link(item, cve), red,
+                                  note="no CVE record says which versions" + feed_title(item)))
             continue
         if record["cveMetadata"]["state"] == "REJECTED":
             continue
@@ -257,7 +275,8 @@ def kubernetes_advisories(facts, shipped, exploited):
         affected, fixed = record_fix(record, KUBERNETES, shipped)
         if affected is not False:
             found.append(Advisory(cve, rating, record_link(cve), red, fixed,
-                                  "its record names no version" if affected is None else None))
+                                  "its record names no version" + feed_title(item)
+                                  if affected is None else None))
     lines = ["critical or not rated in the Kubernetes CVE feed, but about projects that are not in the image: "
              + "; ".join(elsewhere)] if elsewhere else []
     return found, lines
@@ -293,7 +312,8 @@ def build_key(text):
 def fedora_kernel(facts, shipped):
     """The security updates of Fedora with a newer kernel than the shipped
     build: the urgent ones, also those that a newer update replaced, and the
-    newest of the others."""
+    newest of each other rating: a newer update has the fixes of the older ones,
+    and a lower rating."""
     urgent, others = [], {}
     for update in facts.json("advisories-bodhi-kernel.json")["updates"]:
         builds = [build["nvr"][len("kernel-"):] for build in update["builds"]
@@ -310,8 +330,9 @@ def fedora_kernel(facts, shipped):
         if advisory.red:
             urgent.append(advisory)
         else:
-            others[build_key(build)] = advisory
-    return urgent + [others[key] for key in sorted(others)[-1:]]
+            others.setdefault(severity, {})[build_key(build)] = advisory
+    newest = [max(updates.items(), key=lambda each: each[0]) for updates in others.values()]
+    return urgent + [advisory for _, advisory in sorted(newest, key=lambda each: each[0])]
 
 
 # The check
