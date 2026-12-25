@@ -1390,7 +1390,7 @@ def test_the_ticket_of_a_release_that_waits_for_a_person_is_the_same_thing(page,
     page.make()
     assert page.kinds() == ["candidate-person"]
     text = text_of(page)
-    assert "it changes something about Cilium, and none of those tests runs Cilium" in text
+    assert "it may change something in Cilium, and none of those tests runs Cilium" in text
     assert "<code>%s</code>" % BY_COMMAND in page.html and "operator" not in text.partition(
         "What users have")[0]
     # nobody can read the decision now: the ticket still asks
@@ -2416,7 +2416,7 @@ def test_a_release_with_a_part_that_no_test_runs_waits_for_a_person(page, kind):
     page.make()
     assert page.kinds() == ["candidate-person"] and page.state["answer"] == "needs-you"
     item, text = page.item("candidate-person"), text_of(page)
-    assert "it changes something about Cilium, and none of those tests runs Cilium" in text
+    assert "it may change something in Cilium, and none of those tests runs Cilium" in text
     assert "Test it on a cluster with Cilium" in text and "It waits since 25 December" in text
     assert "the bot takes no other updates in" in text and "not known" not in text.partition(
         "What users have")[0]
