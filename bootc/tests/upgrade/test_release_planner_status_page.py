@@ -1819,19 +1819,22 @@ def test_a_system_release_that_starts_by_itself_asks_nobody(page):
     page.make()
     text = text_of(page)
     assert page.item("system")["data"]["asks"] is None and "This page asks you" not in text
-    assert "It starts by itself" in text and "Make the next system release" not in text
+    assert "The next system release starts by itself" in text and "Make the next system release" not in text
 
 
+MAYBE = ("Kubernetes 1.36.8 (v2.8.0) may be affected by CVE-2026-8 (high), no CVE record says which "
+         "versions: https://www.cve.org/CVERecord?id=CVE-2026-8")
 KERNEL = ("the kernel 7.0.4 (v2.8.0) is older than Fedora's security update "
           "FEDORA-2026-0123456789 (high), fixed in 7.0.9-200.fc44: https://bodhi")
 
 
 @pytest.mark.parametrize("lines, count, said", [
-    ([HIGH], 1, "1 in Kubernetes"), ([KERNEL], 1, "1 in the kernel"),
-    ([HIGH, HIGH.replace("-7", "-8"), KERNEL], 3, "2 in Kubernetes and 1 in the kernel"),
+    ([HIGH], 1, "found 1 security problem in Kubernetes that is"),
+    ([KERNEL], 1, "found 1 security problem in the kernel that is"),
+    ([HIGH, HIGH.replace("-7", "-8"), KERNEL], 3, "3 security problems that are rated \"high\": "
+                                                  "2 in Kubernetes and 1 in the kernel"),
     ([HIGH.replace("(high)", "(medium)")], 0, None),
     ([HIGH + ". Acknowledged by a person: not used"], 0, None),
-    ([HIGH.replace("is affected by", "may be affected by")], 1, "1 in Kubernetes"),
     ([HIGH.replace("v2.8.0", "v2.7.8")], 0, None),      # users have another system since
     ([KERNEL.replace("the kernel", "crun")], 0, None)])       # those are red in the ticket
 def test_high_security_problems_of_the_system(page, lines, count, said):
@@ -1849,6 +1852,21 @@ def test_high_security_problems_of_the_system(page, lines, count, said):
     orange_system_is_due(page)
     page.make()
     assert said in text_of(page).partition("What users have")[0] and page.kinds() == ["system-due"]
+
+
+@pytest.mark.parametrize("lines, said", [
+    ([MAYBE], "It is not known whether our version has it."),
+    ([MAYBE, HIGH], "Whether our version has them is not known for 1 of them."),
+    ([HIGH], None)])
+def test_a_security_problem_that_nobody_is_sure_of_is_told_as_that(page, lines, said):
+    page.advisories["lines"] += lines
+    page.make()
+    item, text = page.item("system-soon"), text_of(page)
+    assert not said or said in text
+    assert ("our version has" in text) is bool(said)
+    assert ("may have" in text) is (lines == [MAYBE])
+    # else the same one is there every week
+    assert is_a_heading(item["data"]["steps"]) and item["data"]["steps"] in Parsed(page.html).links
 
 
 def test_high_security_problems_belong_to_the_system_image_of_a_cluster_patch(page):

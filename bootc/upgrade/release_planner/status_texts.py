@@ -266,8 +266,8 @@ EN = {
         "system-due": {
             "title": "It is time for the next system release",
             "say": ("New for the system of the computers: {system}.",
-                    "The first of these new versions is out since {since}, more than 90 days ago.",
-                    "{highs}", "{starts}"),
+                    "The oldest version that was skipped is from {since}: 90 days ago, or more.",
+                    "{highs}", "{maybes}"),
             "do": "Make the next system release: the steps are in the docs. One release takes all "
                   "of these.",
             "go": "Open the steps"},
@@ -326,8 +326,8 @@ EN = {
             "go": "Open the pull request"},
         "system-soon": {
             "title": "{systemTitle}",
-            "say": ("{highs}", "New for the system of the computers: {system}.", "{starts}",
-                    "This page asks you for it on {asks}."),
+            "say": ("{highs}", "{maybes}", "New for the system of the computers: {system}.",
+                    "{starts}", "This page asks you for it on {asks}."),
             "go": "Open the steps"},
         "needs-lab": {
             "title": "{update}",
@@ -435,15 +435,26 @@ EN = {
                 "not-needed": "It needs no test in the lab."},
     # the updates of the system, and its security problems that do not make a check red
     "systemTitle": {"soon": "The next system release is due soon",
-                    "high": "The system of the computers has known security problems"},
-    "starts": {"person": "A person starts the next system release, for now",
-               "itself": "It starts by itself"},
-    "highs": "The weekly check of {checked} found security problems that are rated \"high\": "
-             "{found}. That is not the worst rating, so they wait for the next system release.",
+                    "high": ("The system of the computers has a known security problem",
+                             "The system of the computers has known security problems"),
+                    "maybe": ("The system of the computers may have a security problem",
+                              "The system of the computers may have security problems")},
+    "starts": {"person": "A person starts the next system release, for now.",
+               "itself": "The next system release starts by itself."},
+    "highs": ("The weekly check of {checked} found 1 security problem {found} that is rated "
+              "\"high\". That is not the worst rating, so it waits for the next system release.",
+              "The weekly check of {checked} found {count} security problems that are rated "
+              "\"high\": {found}. That is not the worst rating, so they wait for the next system "
+              "release."),
+    # when it is not known whether this version has them: (of the only one, of some)
+    "maybes": ("It is not known whether our version has it.",
+               "Whether our version has them is not known for {maybe} of them."),
     "highGo": "Open the run of the weekly check",
+    "highSteps": "When one does not matter for k4all: how to write that down",
     "labRun": "Open the run in the lab",
     "stepsLink": "Open the steps in the docs",
-    "highIn": {"Kubernetes": "{count} in Kubernetes", "the kernel": "{count} in the kernel"},
+    "highIn": {"Kubernetes": ("in Kubernetes", "{count} in Kubernetes"),
+               "the kernel": ("in the kernel", "{count} in the kernel")},
     "merges": "goes in by itself when its tests pass",
     "testing": "its tests are running",
     # where to look when the Thursday release does not take it

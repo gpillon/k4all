@@ -124,15 +124,21 @@ class Words:
 
     def _system(self, data):
         texts, high = self.texts, data["high"]
-        found = listed(texts, [texts["highIn"][name].format(count=high[name])
+        maybe, total = data["maybe"], sum(high.values())
+        one = 0 if total == 1 else 1
+        found = listed(texts, [texts["highIn"][name][one].format(count=high[name])
                                for name in sorted(high)])
+        title = texts["systemTitle"]
         return {
             "system": listed(texts, ["%s %s" % (self.component(each["name"])[0],
                                                 self.version(each["to"]))
                                      for each in data["updates"]]),
-            "systemTitle": texts["systemTitle"]["high" if high else "soon"],
+            "systemTitle": title["maybe" if maybe == total else "high"][one] if high
+            else title["soon"],
             "starts": texts["starts"]["itself" if data["byItself"] else "person"],
-            "highs": fill(texts["highs"], {"found": found, "checked": self.day(data["checked"])}),
+            "highs": fill(texts["highs"], {"found": found, "count": total,
+                                           "checked": self.day(data["checked"])}),
+            "maybes": texts["maybes"][one].format(maybe=maybe) if maybe else None,
         }
 
     def _update(self, data):
@@ -253,7 +259,8 @@ def _card(item, words, texts):
         tag("p", tag("strong", texts["do"]), " ", " ".join(do)) if do else None,
         _buttons(item, title, texts),
         tag("p", tag("a", go, href=link)) if link else None,
-        tag("p", tag("a", texts["stepsLink"], href=item["data"]["steps"]))
+        tag("p", tag("a", texts["highSteps" if "high" in item["data"] else "stepsLink"],
+                     href=item["data"]["steps"]))
         if item["data"].get("steps") else None,
         class_="card " + item["colour"])
 

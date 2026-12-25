@@ -164,7 +164,7 @@ LAB_STATES = {"waiting": "waits", "running": "running", "red": "failed", "green"
 # A line of the weekly check about a security problem of the system image that
 # it does not call red (watch_checks/advisories.py).
 ADVISORY = re.compile(r"(?P<name>the kernel|Kubernetes) \S+ \((?P<release>v[\d.]+)\) (is affected by|"
-                      r"may be affected by|is older than) [^()]+ \(high\)")
+                      r"(?P<maybe>may be affected by)|is older than) [^()]+ \(high\)")
 ACKNOWLEDGED = ". Acknowledged by "
 MOVE = re.compile(r"(?:^|, )(\S+)(?: \(upgrade path step\))? \S+ → ")
 MARKER = re.compile(r"^<!-- k4all-track: (\S+) -->\s*$", re.M)
@@ -207,6 +207,7 @@ STOPPED = ("build", "tests", "lab", "no-lab", "publish")
 DOCS = site.OURS + "/blob/main/docs/upgrades.md"
 STEPS_OF = {"cluster": DOCS + "#cutting-a-cluster-patch"}
 STEPS_OF_ANY = DOCS + "#how-releases-are-cut"
+ACKNOWLEDGE = site.OURS + "/blob/main/docs/security-advisories.md#acknowledgements"
 LAB_RUNS = site.OURS + "/actions/workflows/lab.yaml"
 STEPS_OF_PROMOTION = DOCS + "#promoting-a-candidate"
 
@@ -774,20 +775,24 @@ class State:
         self._item(kind, "system", checked["run"] if high and kind != "system-due"
                    else None if by_itself else STEPS_OF_ANY,
                    updates=[updates[name] for name in sorted(updates)], since=since,
-                   asks=_iso(asks), high=high, checked=checked["day"] if high else None,
+                   asks=_iso(asks), high=high, maybe=checked.get("maybe", 0),
+                   checked=checked["day"] if high else None,
+                   steps=self.links.safe(ACKNOWLEDGE) if high else None,
                    byItself=by_itself, next=node["next"] if by_itself else None)
 
     def _advisories(self):
-        """{high: {name: how many}, day, run} of the last weekly check, about the
-        system image that users have now."""
+        """{high: {name: how many}, maybe, day, run} of the last weekly check,
+        about the system image that users have now. maybe: of how many it is not
+        known whether this version has them."""
         doc, latest, high = self.facts.json("advisories.json"), self._latest(), {}
-        found = {"high": high, "day": datetime.date.fromisoformat(doc["day"]).isoformat(),
+        found = {"high": high, "maybe": 0, "day": datetime.date.fromisoformat(doc["day"]).isoformat(),
                  "run": "%s/actions/runs/%d" % (site.OURS, int(doc["run"]))}
         for line in doc["lines"]:
             match = ADVISORY.match(line)
             if match and ACKNOWLEDGED not in line and latest \
                     and match["release"] == self._image_of(latest["tag"]):
                 high[match["name"]] = high.get(match["name"], 0) + 1
+                found["maybe"] += bool(match["maybe"])
         return found
 
     # --- the pull request of the bot ---
