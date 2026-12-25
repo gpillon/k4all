@@ -20,7 +20,9 @@ from test_lab_sync_golden import golden  # noqa: F401
 from test_lab_workloads import world as hop_world  # noqa: F401
 
 LIST = "sudo ls -l --time-style=full-iso /var/lib/rook/rook-ceph/log"
-# In front of a scenario's own stand-in for SSH: the two questions, and the keeper of the logs
+# The names of the crash dumps. This one is judged: it is the line `ceph-crash`
+DUMPS = "sudo find /var/lib/rook/rook-ceph -maxdepth 3 "
+# In front of a scenario's own stand-in for SSH: these questions, and the keeper of the logs
 # before a hop (the sampler sends it together with lab-look.sh). With $C/silent they fail, and
 # with $C/hangs they do not end: a node that nobody stopped says "gave up".
 SSH = r"""#!/bin/bash
@@ -47,7 +49,7 @@ exec "$(dirname "$0")/vm-ssh.scenario" "$@"
 """
 
 
-# The limits of the three questions, 30 and 90 s, are 1 s here.
+# The limits of these questions, 30 and 90 s, are 1 s here.
 TIMEOUT = """#!/bin/bash
 case "$1" in 30 | 90) shift; set -- 1 "$@" ;; esac
 exec /usr/bin/timeout "$@"
@@ -95,9 +97,13 @@ def test_a_hop_and_a_sync_leave_etcds_log_and_the_list_of_rooks(request, tmp_pat
                 for word in ("##", "%s %s" % (ip, when))]
     else:
         assert not any(path.exists() for path in lists)
-    # names, sizes and times: a log of Rook can hold keys
+    # names, sizes and times: a log of Rook can hold keys, and so can a dump
     asked = [c.split(" ", 1)[1] for c in cluster.calls(there, "ssh") if "/var/lib/rook" in c]
-    assert set(asked) <= {LIST} and len(asked) == (6 if name.endswith("ceph") else 0)
+    dumps = [c for c in asked if c.startswith(DUMPS)]
+    assert all("-name '*Z_*'" in c and "-exec" not in c and ";" not in c for c in dumps)
+    assert (asked.count(LIST), len(dumps), len(asked)) == ((6, 3, 9) if name.endswith("ceph") else (0, 0, 0))
+    # they answered, and named no dump
+    assert crashes(there) == []
     # what the job does before it uploads anything
     assert redact("tree", there / "out", tmp_path=tmp_path).returncode == 0
     for path in [etcd] + [path for path in lists if path.exists()]:
@@ -117,17 +123,25 @@ def test_nodes_that_do_not_give_them_change_no_result(request, name, how):
     got = cluster.result(there)
     assert (got["passed"], got["failures"]) == (True, [])
     assert "control: not all of etcd's log" in proc.stdout
+    # but nobody knows then whether a daemon crashed, and the promotion wants to know
+    unread = ("WARN", "the crash dumps on control, worker1, worker2 could not be read")
+    assert [(result, text[-len(unread[1]):]) for result, text in crashes(there)] == (
+        [unread] if name.endswith("ceph") else [])
     # each was asked, and none was waited for until it gave up
     asked = cluster.calls(there, "keep") + [c for c in cluster.calls(there, "ssh") if "etcd" in c or "/var/lib/rook" in c]
-    assert len(asked) == {"hop": 2, "hop-ceph": 8, "sync": 1, "sync-ceph": 7}[name]
+    assert len(asked) == {"hop": 2, "hop-ceph": 11, "sync": 1, "sync-ceph": 10}[name]
     assert cluster.calls(there, "gave up") == []
     assert name.startswith("sync") or [c for c in cluster.calls(there, "ssh") if "targetRelease" in c]
+
+
+def crashes(there):
+    return [(c["result"], c["text"]) for c in cluster.result(there)["checks"] if c["name"] == "ceph-crash"]
 
 
 def order(there):
     """What was asked for, the health of Ceph or Rook's logs, each once for as long as it was only that."""
     asked = ["Ceph" if call == "look at Ceph" else "list" for call in (there / "calls").read_text().splitlines()
-             if call == "look at Ceph" or "/var/lib/rook" in call]
+             if call == "look at Ceph" or LIST in call]
     return [what for what, _ in itertools.groupby(asked)]
 
 
