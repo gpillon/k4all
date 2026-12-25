@@ -92,11 +92,13 @@ def of_jobs(directory, plan, matrix, attempt):
     """The reason of the workflow, from those of its jobs."""
     if plan:
         return plan
-    left = []
+    left, jobs = [], sorted(job["id"] for job in matrix)
     for path in glob.glob(os.path.join(directory, "*", "why.json")):
         with open(path, encoding="utf-8") as fh:
             left.append(json.load(fh))
-    if sorted(one["id"] for one in left) != sorted(job["id"] for job in matrix):
+    # The run can have another VM test, with jobs of its own.
+    left = [one for one in left if one["id"] in jobs]
+    if sorted(one["id"] for one in left) != jobs:
         return ""       # a job that said nothing
     red = [one for one in left if one["result"] != "success"]
     # A new try runs the red jobs again. One that is red from the try before has

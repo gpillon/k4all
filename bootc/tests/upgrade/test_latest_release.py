@@ -186,7 +186,8 @@ def test_two_vm_tests_of_one_run_share_no_artifact():
     plan, vm = (vm_test["jobs"][job]["steps"] for job in ("plan", "vm"))
     names = [s["with"]["name"] for s in plan + vm if "upload-artifact" in s.get("uses", "")]
     # the matrix ids are fresh, hop-V and lineage-V, or sync-V
-    assert names == [name, "${{ inputs.evidence_name || 'vm-test' }}-${{ matrix.id }}"]
+    evidence = "${{ inputs.evidence_name || 'vm-test' }}"
+    assert names == [name, evidence + "-why-${{ matrix.id }}", evidence + "-${{ matrix.id }}"]
     assert [s["with"]["name"] for s in vm if s["name"] == "Download the test graph"] == [name]
     weekly = yaml.safe_load(WORKFLOWS["vm-test-weekly.yaml"])["jobs"]
     graphs = [graph_artifact(job) for job in weekly.values() if job.get("uses") == VM_TEST]

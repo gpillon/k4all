@@ -374,6 +374,14 @@ def test_one_red_job_without_a_reason_is_enough(tmp_path, change):
     assert of_jobs(tmp_path, matrix=[p.name for p in (tmp_path / "why").iterdir()]) == ""
 
 
+def test_the_jobs_of_another_vm_test_in_the_run_do_not_count(tmp_path):
+    # vm-test-weekly.yaml calls it twice, with one name for the evidence
+    why(tmp_path / "why", "sync-v2.8.1", reason="")
+    why(tmp_path / "why", "fresh")
+    assert of_jobs(tmp_path, matrix=["fresh"]) == "refused download: a (HTTP 429)"
+    assert of_jobs(tmp_path, matrix=["sync-v2.8.1"]) == ""
+
+
 def test_the_graph_of_the_vm_test_can_be_refused_too(tmp_path):
     assert of_jobs(tmp_path, "--plan", "refused download: c (timeout)", matrix=()) == \
         "refused download: c (timeout)"
