@@ -34,7 +34,9 @@ the VM the host's CPU type. It also needs direct HTTPS access to the internet
 - The VM is thrown away after each job: it takes one job, powers itself off,
   and your side puts it back to its template.
 - It has no access to your hypervisor and holds no credential of the k4all
-  release automation. It can never publish or push.
+  release automation. It can never publish or push. It has no access to the cache of
+  GitHub Actions (`cache-mode: none` in `lab.yaml`), so no other run reads anything that a
+  lab left there.
 - Jobs start by dispatch or on a schedule, never for a pull request: see
   [Pull requests stay out](#pull-requests-stay-out).
 - A job is root inside the VM, and the VM is a machine on your network. Put
