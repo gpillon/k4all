@@ -16,6 +16,7 @@ version, and what it checks when a cluster patch is cut (k4all#300, section 7).
                     [--rehearsal --artifacts FILE --runs FILE]
     release-path.py body VERSION --image-release V --repository OWNER/REPO
                     [--notes-dir DIR]
+    release-path.py make-latest VERSION --repository OWNER/REPO
     release-path.py draft VERSION < releases (API)
     release-path.py stale-assets < assets (API)
     release-path.py leftovers PREFIX --github-releases FILE [--runs FILE]
@@ -99,6 +100,10 @@ body         Prints the GitHub release body of the cluster patch VERSION:
              release-body-cluster-patch-rehearsal.md: no cluster takes it by
              itself, so the body gives the URL of its graph and the commands
              that name it (`--to VERSION`).
+make-latest  Prints, as Markdown, how a person makes the published cluster
+             patch VERSION the Latest release, after the lab run on its
+             files. It changes nothing. Fails for a prerelease version: a
+             rehearsal is never Latest.
 draft        Prints the id of each draft GitHub release of VERSION (stdin:
              the release list of GitHub's API, which shows drafts to a token
              that may write). Nothing for a published release.
@@ -553,6 +558,49 @@ def release_body(tool, version, image_release, repository, notes_dir=NOTES_DIR,
     return (text + "\n" + notes if notes else text), None
 
 
+# --- make-latest ----------------------------------------------------------------
+MAKE_LATEST = """\
+### %(version)s is published, and no cluster takes it by itself
+
+It is a prerelease and not Latest. Clusters read the upgrade graph of the
+Latest release, and that graph does not list %(version)s.
+
+**The lab run comes first**, on the files of this release. Note their sha256
+before the run, with the command of step 2. When the lab run is green, make the
+release Latest by hand, from a checkout of the repository, in this order:
+
+1. Check that it is still the highest release. This must print `true`. If it
+   prints `false`, a newer release is out: stop here.
+
+   ```bash
+   git ls-remote --tags --refs origin | python3 bootc/upgrade/release-checks.py latest %(version)s
+   ```
+
+2. Compare the sha256 of the three assets with the ones the lab run used. If
+   one is different, stop here.
+
+   ```bash
+   gh release view %(version)s --repo %(repository)s --json assets --jq '.assets[] | "\\(.digest)  \\(.name)"'
+   ```
+
+3. Make it Latest. From here on clusters read its graph, and those that
+   upgrade by themselves sync it in their next window.
+
+   ```bash
+   gh release edit %(version)s --repo %(repository)s --prerelease=false --latest
+   ```
+"""
+
+
+def make_latest_steps(tool, version, repository):
+    """The steps that make the cluster patch ``version`` the Latest release.
+    ValueError for a version that is never Latest."""
+    if not version.startswith("v") or "-" in version or not tool.is_version(version):
+        raise ValueError("%r is not a final release (vX.Y.Z): it is never "
+                         "the Latest release" % (version,))
+    return MAKE_LATEST % {"version": version, "repository": repository}
+
+
 # --- draft, stale-assets --------------------------------------------------------
 def draft_ids(releases, version):
     """The ids of the draft GitHub releases of ``version`` (the API's
@@ -685,6 +733,10 @@ def main(argv=None):
     p.add_argument("--image-release", required=True)
     p.add_argument("--repository", required=True, help="OWNER/REPO")
     p.add_argument("--notes-dir", default=NOTES_DIR)
+    p = sub.add_parser("make-latest",
+                       help="print how to make a cluster patch the Latest release")
+    p.add_argument("version")
+    p.add_argument("--repository", required=True, help="OWNER/REPO")
     p = sub.add_parser("draft", help="print the ids of the drafts of VERSION")
     p.add_argument("version")
     sub.add_parser("stale-assets", help="print the assets that are not uploaded")
@@ -778,6 +830,8 @@ def run(args):
         if problem:
             warning(problem)
         sys.stdout.write(text)
+    elif args.command == "make-latest":
+        sys.stdout.write(make_latest_steps(load_tool(), args.version, args.repository))
     elif args.command == "draft":
         releases = json.loads(sys.stdin.read())
         if not isinstance(releases, list):

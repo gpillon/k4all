@@ -190,11 +190,43 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
    reboot, the cluster's ReleaseManifest says `v2.8.1`, the components are at
    the versions of the new manifest, and `k4all-upgrade status` says the
    cluster runs v2.8.1.
-5. The job `release-cluster-patch` then publishes, in this order: a draft
-   with the three assets; the release, published but not Latest; and, as its
-   last step, "Make it Latest", when the tag is the highest release. Until
-   that last step no node reads the new graph: nodes read the graph of the
-   Latest release.
+5. The job `release-cluster-patch` then makes a draft with the three assets
+   and publishes it, marked as a prerelease and not as Latest. There the job
+   ends. No cluster takes v2.8.1 by itself yet, and none finds it by its name
+   (`--to v2.8.1`, `spec.targetRelease`): clusters read the graph of the
+   Latest release, and that graph does not list it. The summary of the run
+   prints the commands of the next two steps.
+6. Run the lab on the published files. Before the run, note the sha256 of the
+   three assets:
+
+   ```bash
+   gh release view v2.8.1 --repo gpillon/k4all --json assets \
+     --jq '.assets[] | "\(.digest)  \(.name)"'
+   ```
+
+7. When the lab run is green, make the release Latest by hand, in this order:
+   - check that it is still the highest release. This must print `true`:
+
+     ```bash
+     git ls-remote --tags --refs origin \
+       | python3 bootc/upgrade/release-checks.py latest v2.8.1
+     ```
+
+   - run the command of step 6 again. The three sha256 must be the ones the
+     lab run used;
+   - take the prerelease mark off and make it Latest, in one command:
+
+     ```bash
+     gh release edit v2.8.1 --repo gpillon/k4all --prerelease=false --latest
+     ```
+
+Between steps 5 and 7 the tag of v2.8.1 is the highest one, so a release with
+a lower number that is cut in that time, such as a v2.7.9, does not become
+Latest. The build of a release from main with a higher number stops with "no
+manifest for cluster patch v2.8.1": it takes the sha256 of v2.8.1 from the
+graph of the Latest release, which does not have it yet. So do not leave
+v2.8.1 there. If the lab run finds a fault, never make it Latest: give its
+entry `blocked: true` on main, and ship the fix as v2.8.2.
 
 Only the run that the push of the tag starts publishes the release. A
 dispatch of the workflow with the version of a cluster patch stops in the
@@ -203,8 +235,9 @@ step that publishes asks GitHub for the tag (`--tag` with `--verify-tag`).
 
 A published `k4all-release.yaml` is never uploaded again, by the job or by
 hand: its sha256 is in the graph, and in the graph of every later release. A
-rerun of the job for a published release changes no asset. It only runs
-"Make it Latest" again, when that step is what failed.
+rerun of the job for a published release changes nothing on it. It does not
+make it Latest, and after step 7 it leaves it Latest and does not mark it as a
+prerelease again.
 
 `release-cluster-patch` publishes the graph that `cluster-patch` built and
 that the VM test synced. "Re-run failed jobs" keeps that graph, for as long
