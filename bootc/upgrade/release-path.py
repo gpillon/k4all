@@ -571,7 +571,7 @@ Latest release, and that graph does not list %(version)s.
 **First the tests of the published files.** This run does them now: wait until
 all of it is green.
 
-**Then the lab run.** lab-candidate.yaml starts it by itself, within three hours.
+**Then the lab run.** lab-candidate.yaml starts it by itself when this run has ended.
 To start it now, use these inputs and no other ones: the promotion counts no
 other run. Leave its input `graph` empty: the lab then takes the graph of this
 release%(lab_takes)s.

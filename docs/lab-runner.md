@@ -847,8 +847,9 @@ A release that waits as a [candidate](upgrades.md#promoting-a-candidate) is prom
 after a lab has tested its published files. Nobody has to start that test, and nobody has to
 copy its result ([ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md)).
 
-1. [`lab-candidate.yaml`](../.github/workflows/lab-candidate.yaml) looks every three hours, on
-   a hosted runner, with the code of main. For the one candidate it starts `lab.yaml` on main:
+1. [`lab-candidate.yaml`](../.github/workflows/lab-candidate.yaml) looks when the build of a tag
+   has ended, and every three hours, on a hosted runner, with the code of main. For the one
+   candidate it starts `lab.yaml` on main:
 
    | The candidate | The run |
    |---|---|

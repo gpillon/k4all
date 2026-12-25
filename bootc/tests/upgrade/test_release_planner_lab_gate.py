@@ -907,7 +907,8 @@ CANDIDATE = yaml.safe_load(WORKFLOWS["lab-candidate.yaml"])
 
 
 @pytest.mark.parametrize("facts, kind", [
-    ({"event": "schedule"}, "start"),
+    ({"event": "schedule"}, "start"), ({"event": "workflow_run"}, "start"),
+    ({"event": "workflow_run", "ref": "refs/heads/x"}, "dry-run"),
     ({"event": "workflow_dispatch", "dry_run": False}, "start"),
     ({"event": "workflow_dispatch", "dry_run": True}, "dry-run"),
     ({"event": "workflow_dispatch", "dry_run": "false"}, "dry-run"),
@@ -925,13 +926,33 @@ def test_only_main_starts_a_lab_run(facts, kind):
 
 
 def test_it_runs_by_itself_and_by_hand_and_for_no_pull_request():
-    assert triggers(CANDIDATE) == {"schedule", "workflow_dispatch"}
+    assert triggers(CANDIDATE) == {"schedule", "workflow_dispatch", "workflow_run"}
     [schedule] = CANDIDATE[True]["schedule"]
     minute, hour, *days = schedule["cron"].split()
     # a lab that comes back finds the test on the same day
     assert int(minute) % 15 and hour == "*/3" and days == ["*", "*", "*"]
     inputs = CANDIDATE[True]["workflow_dispatch"]["inputs"]
     assert inputs["dry_run"]["type"] == "boolean" and inputs["dry_run"]["default"] is True
+
+
+@pytest.mark.parametrize("event, build, looks", [
+    ("schedule", None, True), ("workflow_dispatch", None, True),
+    ("workflow_run", ("push", "v2.8.1"), True),
+    # the nightly build, a merge to main, and a dispatch for a tag publish no release
+    ("workflow_run", ("schedule", "main"), False), ("workflow_run", ("push", "main"), False),
+    ("workflow_run", ("workflow_dispatch", "v2.8.1"), False)])
+def test_it_looks_as_soon_as_the_build_of_a_tag_has_ended(event, build, looks):
+    end = CANDIDATE[True]["workflow_run"]
+    assert end["types"] == ["completed"]
+    # that workflow: by its name, with tags, and never for a pull request
+    [source] = [doc for doc in map(yaml.safe_load, WORKFLOWS.values()) if [doc["name"]] == end["workflows"]]
+    assert "v*" in source[True]["push"]["tags"] and "release-cluster-patch" in source["jobs"]
+    assert triggers(source) == {"push", "schedule", "workflow_dispatch"}
+    asked = build and SimpleNamespace(event=build[0], head_branch=build[1])
+    text = START["if"].strip()[3:-2].replace("&&", " and ").replace("||", " or ")
+    assert bool(eval(text, {"__builtins__": {}}, {      # our own file
+        "github": SimpleNamespace(event_name=event, event=SimpleNamespace(workflow_run=asked)),
+        "startsWith": str.startswith})) is looks
 
 
 def test_the_job_that_starts_it_can_do_little_else():

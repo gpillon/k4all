@@ -10,20 +10,20 @@ name: Lab test of the candidate
 # took the first in 24 hours, or, once, when the lab gave no clear answer. It
 # never starts one after a test that failed: a human looks first.
 #
-# It runs every three hours, so a candidate whose lab was off gets its test when
-# a lab is back. The build of a tag can start it at its end, and then the test
-# begins right after the publication:
-#
-#   gh workflow run lab-candidate.yaml --ref main -f dry_run=false
-#
-# with actions: write in that job. It is red only when it could not look or could
+# It runs when the build of a tag has ended, green or not, because then a candidate
+# may be there. And it runs every three hours, so a candidate whose lab was off gets
+# its test when a lab is back. It is red only when it could not look or could
 # not start: a red lab test is the red run of lab.yaml, and of the promotion.
 #
 # Never for a pull request, and with no code of the candidate: this job has the
-# code of main and starts lab.yaml of main. A dispatch is a dry run unless dry_run
-# is turned off, and on another branch than main it always is.
+# code of main, also after a build, takes nothing from that build, and starts
+# lab.yaml of main. A dispatch is a dry run unless dry_run is turned off, and on
+# another branch than main it always is.
 
 on:
+  workflow_run:
+    workflows: [Build K4All]
+    types: [completed]
   schedule:
     # Not on the full hour, when GitHub starts scheduled runs late.
     - cron: "23 */3 * * *"
@@ -40,12 +40,14 @@ permissions:
 concurrency:
   # Two real runs wait for each other, or both would start the same test. A dry
   # run has a group of its own: it would cancel a real one that waits.
-  group: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) && 'lab-candidate' || 'lab-candidate-dry-run' }}
+  group: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) && 'lab-candidate' || 'lab-candidate-dry-run' }}
   cancel-in-progress: false
 
 jobs:
   start:
     name: start
+    # Of the builds only the one of a tag can publish a release. Its branch is the tag.
+    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_branch, 'v')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -63,7 +65,7 @@ jobs:
       - name: Start the lab test when one is due
         env:
           GH_TOKEN: ${{ github.token }}
-          KIND: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) && 'start' || 'dry-run' }}
+          KIND: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) && 'start' || 'dry-run' }}
         run: |
           set -o pipefail
           bash bootc/upgrade/lab-start.sh "$KIND" | tee -a "$GITHUB_STEP_SUMMARY"

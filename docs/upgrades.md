@@ -191,7 +191,7 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    failed jobs": the new result replaces the old one.
 6. The lab tests the published files, at the same time as step 5
    ([the hop scenario](lab-runner.md#the-hop-scenario)). `lab-candidate.yaml` starts
-   that run by itself, within three hours, and keeps trying while no lab is on
+   that run by itself when the build has ended, and keeps trying while no lab is on
    ([the lab test of a candidate](lab-runner.md#the-lab-test-of-a-candidate)). To
    start it at once, use these inputs and no other ones:
 
@@ -272,7 +272,7 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
 
    The results, a red check and a re-run are as in step 5 of the section before.
 6. The lab tests the published files. `lab-candidate.yaml` starts that run by
-   itself, within three hours, and keeps trying while no lab is on
+   itself when the build has ended, and keeps trying while no lab is on
    ([the lab test of a candidate](lab-runner.md#the-lab-test-of-a-candidate)).
    To start it at once, use these inputs and no other ones: the promotion counts
    no other run. Leave its input `graph` empty: the lab then takes the graph of
