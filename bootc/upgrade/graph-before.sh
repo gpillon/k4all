@@ -20,7 +20,9 @@ REPOSITORY="${GITHUB_REPOSITORY:-gpillon/k4all}"
 
 LATEST="${PREVIOUS_GRAPH:-}"
 if [ -z "$LATEST" ]; then
-    LATEST="$(mktemp -d)/latest-graph.json"
+    WORK="$(mktemp -d)"
+    trap 'rm -rf "$WORK"' EXIT
+    LATEST="$WORK/latest-graph.json"
     URL="https://github.com/${REPOSITORY}/releases/latest/download/upgrade-graph.json"
     echo "the graph before: ${URL}" >&2
     curl -fsSL --retry 5 -o "$LATEST" "$URL"
