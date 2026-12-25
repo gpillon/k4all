@@ -638,7 +638,7 @@ MAKE_LATEST_OF = {
    after step 5.""",
     },
     IMAGE: {
-        "lab": "-f scenario=hop -f size=lab-3node -f version=%s -f start=both",
+        "lab": "-f scenario=hop -f size=lab-3node -f workloads=ceph-vm -f start=both -f version=%s",
         "lab_takes": "",
         "pinned": "digest of the image",
         "higher": """If it has none yet, stop too: wait for

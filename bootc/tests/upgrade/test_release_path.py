@@ -1791,8 +1791,10 @@ def test_the_steps_that_make_it_latest_are_in_order_and_the_same_in_the_docs():
 def test_the_steps_of_a_release_with_an_image_differ_only_where_the_class_does():
     image = rp.make_latest_steps(ku, "v2.8.2", "gpillon/k4all", rp.IMAGE)
     patch = rp.make_latest_steps(ku, "v2.8.2", "gpillon/k4all", rp.CLUSTER_PATCH)
-    assert ("gh workflow run lab.yaml --repo gpillon/k4all -f scenario=hop -f size=lab-3node "
-            "-f version=v2.8.2 -f start=both\n") in image
+    # with the guest and Ceph: the promotion is to count only this test (k4all#259)
+    lab = ("-f scenario=hop -f size=lab-3node -f workloads=ceph-vm -f start=both "
+           "-f version=v2.8.2")
+    assert "gh workflow run lab.yaml --repo gpillon/k4all %s\n" % lab in image
     assert "scenario=sync" not in image and "cluster patch" not in image
     assert "%" not in image.replace("%s", "") and "%s" not in image + patch
     # every other command is the same
@@ -1800,8 +1802,7 @@ def test_the_steps_of_a_release_with_an_image_differ_only_where_the_class_does()
                  and "lab.yaml" not in line] for text in (image, patch)]
     assert commands[0] == commands[1] and len(commands[0]) == 8
     with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
-        assert "-f scenario=hop -f size=lab-3node -f version=v2.8.2 -f start=both" in " ".join(
-            fh.read().replace("\\\n", " ").split())
+        assert lab in " ".join(fh.read().replace("\\\n", " ").split())
 
 
 @pytest.mark.parametrize("version, lab", [

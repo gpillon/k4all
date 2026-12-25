@@ -189,13 +189,13 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    `check-result-CHECK` of the run, also for a check that failed or did not run.
    A red check changes nothing on the release. If it was a flake, choose "Re-run
    failed jobs": the new result replaces the old one.
-6. Run the lab on the published files, with `graph` empty. It can run at the same
-   time as step 5. Add `-f workloads=ceph-vm` when the release changes how nodes
-   are drained, Rook or KubeVirt ([the hop scenario](lab-runner.md#the-hop-scenario)):
+6. Run the lab on the published files, with these inputs and `graph` empty. It can
+   run at the same time as step 5 ([the hop scenario](lab-runner.md#the-hop-scenario)):
 
    ```bash
    gh workflow run lab.yaml --repo gpillon/k4all \
-     -f scenario=hop -f size=lab-3node -f version=v2.8.2 -f start=both
+     -f scenario=hop -f size=lab-3node -f workloads=ceph-vm -f start=both \
+     -f version=v2.8.2
    ```
 
 7. When the lab run and the whole run of the tag are green, make it Latest: step 7
