@@ -845,6 +845,21 @@ def test_headlamp_reads_the_hosted_clusters_cloister_lists():
     assert values["config"]["watchPlugins"] is True
 
 
+def test_headlamp_says_whether_the_chart_binds_its_service_account():
+    """From chart 0.47 the default (null) makes an upgrade read the binding of
+    the cluster, and fail when it is not the one it expects."""
+    values = release_components()["headlamp"]["values"]
+    assert values["clusterRoleBinding"] == {"create": True}
+
+
+def test_cert_manager_passes_through_every_minor():
+    """Upstream supports one minor at a time (helm goes through each step)."""
+    comp = release_components()["cert-manager"]
+    minors = [int(version.split(".")[1]) for version in
+              [step["version"] for step in comp["upgradePath"]] + [comp["version"]]]
+    assert minors == list(range(minors[0], minors[-1] + 1))
+
+
 def test_multus_has_memory_for_its_start():
     # With upstream's 50Mi its container was OOM-killed at its start.
     patch, = release_components()["multus-cni"]["patches"]
