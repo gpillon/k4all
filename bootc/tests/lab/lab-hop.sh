@@ -94,7 +94,8 @@ if limited "$UP_TIMEOUT" cluster up "$START" "$SIZE" \
     # This wait adds nothing to the sum of the limits: it has the time that the steps
     # before it left over.
     [ "$LAB_WORKLOADS" = none ] \
-        || SCENARIO_TIMEOUT=$((UP_TIMEOUT + WORKLOADS_TIMEOUT + GUEST_START_TIMEOUT + UPGRADE_TIMEOUT)) settle "$OUT"
+        || SCENARIO_TIMEOUT=$((UP_TIMEOUT + WORKLOADS_TIMEOUT + GUEST_START_TIMEOUT + UPGRADE_TIMEOUT)) settle "$OUT" \
+        || true
     limited "$CHECK_TIMEOUT" cluster check "$VERSION" "$GRAPH" "$OUT" "$START" || RC=1
     limited "$WORKLOADS_CHECK_TIMEOUT" workloads check "$OUT" || RC=1
     limited "$CLUSTER_CHECK_TIMEOUT" cluster-upgrade check "$VERSION" "$OUT" || RC=1

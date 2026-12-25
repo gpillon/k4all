@@ -231,7 +231,7 @@ logs() {
 case "$1" in
     setup) SINCE=$(on control date -u +%FT%TZ); setup ;;
     guest | check | fault | logs) "$1" ;;
-    settle) settled later hop || true ;;
+    settle) rm -f "$CLUSTER_DIR/ceph-late"; settled later hop || true ;;
     check-hop) check_hop ;;
     check-sync) check_sync ;;
     *) sed -n '2,21p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;

@@ -1066,6 +1066,21 @@ def test_a_hop_with_no_time_left_goes_without_the_wait_and_not_without_a_check(w
             "readiness-after": "PASS"}.items() <= cluster_checks(result(world)).items()
 
 
+def test_a_late_ceph_of_an_earlier_run_in_the_same_directory_is_forgotten(world):
+    (world / "out.work").mkdir()
+    (world / "out.work" / "ceph-late").write_text("FAIL ceph               HEALTH_WARN: old\n")
+    proc = ceph_hop(world)
+    assert proc.returncode == 0 and cluster_checks(result(world))["ceph"] == "PASS", proc.stdout
+
+
+def test_an_error_in_the_wait_does_not_end_a_hop_without_its_result(world):
+    sed = world / "bin" / "sed"     # a full disk
+    sed.write_text('#!/bin/bash\n[ "$2" != "/^settle: /d" ] || exit 4\nexec %s "$@"\n' % shutil.which("sed"))
+    sed.chmod(0o755)
+    ceph_hop(world, UP_TIMEOUT="0", WORKLOADS_TIMEOUT="0", GUEST_START_TIMEOUT="0", UPGRADE_TIMEOUT="0")
+    assert {"ceph-settled": "WARN", "ceph": "PASS"}.items() <= cluster_checks(result(world)).items()
+
+
 @pytest.mark.parametrize("broken,env,red", [
     ("hold", {}, "hop"), ("slow", {"HOP_TIMEOUT": "2"}, "hop"),
     ("blocker", {"LAB_FAULT": "stuck-pdb"}, "readiness-before")])
