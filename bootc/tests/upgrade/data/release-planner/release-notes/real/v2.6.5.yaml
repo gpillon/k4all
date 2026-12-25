@@ -1,0 +1,154 @@
+newImages:
+- ghcr.io/gpillon/k4all-operator:v0.5.4
+renders:
+  k4all-operator-v0.5.4:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: k4all-operator-controller-manager
+      namespace: k4all-operator-system
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          containers:
+          - args:
+            - --metrics-bind-address=:8443
+            - --leader-elect
+            - --health-probe-bind-address=:8081
+            command:
+            - /manager
+            env: []
+            image: ghcr.io/gpillon/k4all-operator:v0.5.4
+            name: manager
+          serviceAccountName: k4all-operator-controller-manager
+          terminationGracePeriodSeconds: 10
+          tolerations:
+          - effect: NoSchedule
+            key: node.kubernetes.io/unschedulable
+            operator: Exists
+  topolvm-17.3.1:
+  - apiVersion: apps/v1
+    kind: DaemonSet
+    metadata:
+      name: topolvm-lvmd-0
+      namespace: topolvm-system
+    spec:
+      template:
+        metadata: {}
+        spec:
+          serviceAccountName: topolvm-lvmd
+          hostPID: true
+          containers:
+          - name: lvmd
+            image: ghcr.io/topolvm/topolvm-with-sidecar:0.42.1@sha256:00acceab51f358ea88abd74bd0968f78764e9aa94146590e9bc5ead30243c45a
+            command:
+            - /lvmd
+  - apiVersion: apps/v1
+    kind: DaemonSet
+    metadata:
+      name: topolvm-node
+      namespace: topolvm-system
+    spec:
+      template:
+        metadata: {}
+        spec:
+          serviceAccountName: topolvm-node
+          initContainers:
+          - command:
+            - /bin/sh
+            - -c
+            - "# PID 1 ignores SIGTERM without a trap: a pod deleted\n# while it waits would last its\
+              \ whole grace period.\ntrap 'exit 143' TERM\ni=0\nuntil [ -S /run/topolvm/lvmd.sock ]; do\n\
+              \  if [ $((i % 30)) -eq 0 ]; then\n    echo \"waiting for lvmd: no /run/topolvm/lvmd.sock\
+              \ yet\"\n  fi\n  i=$((i + 1))\n  sleep 1\ndone\necho \"lvmd's socket is there\"\n"
+            image: ghcr.io/topolvm/topolvm-with-sidecar:0.42.1@sha256:00acceab51f358ea88abd74bd0968f78764e9aa94146590e9bc5ead30243c45a
+            name: wait-for-lvmd
+          containers:
+          - name: topolvm-node
+            image: ghcr.io/topolvm/topolvm-with-sidecar:0.42.1@sha256:00acceab51f358ea88abd74bd0968f78764e9aa94146590e9bc5ead30243c45a
+            command:
+            - /topolvm-node
+            - --csi-socket=/var/lib/kubelet/plugins/topolvm.io/node/csi-topolvm.sock
+            - --lvmd-socket=/run/topolvm/lvmd.sock
+            env: []
+          - name: csi-registrar
+            image: ghcr.io/topolvm/topolvm-with-sidecar:0.42.1@sha256:00acceab51f358ea88abd74bd0968f78764e9aa94146590e9bc5ead30243c45a
+            command:
+            - /csi-node-driver-registrar
+            - --csi-address=/var/lib/kubelet/plugins/topolvm.io/node/csi-topolvm.sock
+            - --kubelet-registration-path=/var/lib/kubelet/plugins/topolvm.io/node/csi-topolvm.sock
+            - --http-endpoint=:9809
+          - name: liveness-probe
+            image: ghcr.io/topolvm/topolvm-with-sidecar:0.42.1@sha256:00acceab51f358ea88abd74bd0968f78764e9aa94146590e9bc5ead30243c45a
+            command:
+            - /livenessprobe
+            - --csi-address=/var/lib/kubelet/plugins/topolvm.io/node/csi-topolvm.sock
+            - --http-endpoint=:9808
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: topolvm-controller
+      namespace: topolvm-system
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          serviceAccountName: topolvm-controller
+          containers:
+          - name: topolvm-controller
+            image: ghcr.io/topolvm/topolvm-with-sidecar:0.42.1@sha256:00acceab51f358ea88abd74bd0968f78764e9aa94146590e9bc5ead30243c45a
+            command:
+            - /topolvm-controller
+            - --leader-election-namespace=topolvm-system
+            - --enable-webhooks=false
+          - name: csi-provisioner
+            image: ghcr.io/topolvm/topolvm-with-sidecar:0.42.1@sha256:00acceab51f358ea88abd74bd0968f78764e9aa94146590e9bc5ead30243c45a
+            command:
+            - /csi-provisioner
+            - --csi-address=/run/topolvm/csi-topolvm.sock
+            - --feature-gates=Topology=true
+            - --leader-election
+            - --leader-election-namespace=topolvm-system
+            - --http-endpoint=:9809
+            - --enable-capacity
+            - --capacity-ownerref-level=2
+            env: []
+          - name: csi-resizer
+            image: ghcr.io/topolvm/topolvm-with-sidecar:0.42.1@sha256:00acceab51f358ea88abd74bd0968f78764e9aa94146590e9bc5ead30243c45a
+            command:
+            - /csi-resizer
+            - --csi-address=/run/topolvm/csi-topolvm.sock
+            - --leader-election
+            - --leader-election-namespace=topolvm-system
+            - --http-endpoint=:9810
+          - name: csi-snapshotter
+            image: ghcr.io/topolvm/topolvm-with-sidecar:0.42.1@sha256:00acceab51f358ea88abd74bd0968f78764e9aa94146590e9bc5ead30243c45a
+            command:
+            - /csi-snapshotter
+            - --csi-address=/run/topolvm/csi-topolvm.sock
+            - --leader-election
+            - --leader-election-namespace=topolvm-system
+            - --http-endpoint=:9811
+          - name: liveness-probe
+            image: ghcr.io/topolvm/topolvm-with-sidecar:0.42.1@sha256:00acceab51f358ea88abd74bd0968f78764e9aa94146590e9bc5ead30243c45a
+            command:
+            - /livenessprobe
+            - --csi-address=/run/topolvm/csi-topolvm.sock
+            - --http-endpoint=:9808
+          affinity:
+            podAntiAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchExpressions:
+                  - key: app.kubernetes.io/component
+                    operator: In
+                    values:
+                    - controller
+                  - key: app.kubernetes.io/name
+                    operator: In
+                    values:
+                    - topolvm
+                topologyKey: kubernetes.io/hostname

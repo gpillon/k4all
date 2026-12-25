@@ -72,6 +72,9 @@ def _rows(sources, source, prefix="", final=None):
     return rows
 
 
+read_rows = _rows       # for the release notes
+
+
 class Candidates:
     """The upstream versions of one policy entry. digests: {pin: digest} of
     its images that are pinned by digest."""
