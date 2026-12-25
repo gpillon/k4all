@@ -905,6 +905,12 @@ def test_after_a_promotion_the_lab_makes_the_golden_disks_of_the_next_test(idle_
         "https://github.com/gpillon/k4all/releases/latest/download/upgrade-graph.json\n"
 
 
+def test_the_newest_release_is_the_highest_number_and_not_the_last_word(idle_lab):
+    (idle_lab / "graph").write_text(json.dumps({"releases": [
+        {"version": "v2.10.0", "minFrom": "v2.9.0"}, {"version": "v2.9.0"}]}))
+    assert refresh(idle_lab)[1] == ["build v2.10.0/lab-3node/ceph-vm v2.9.0/lab-3node/ceph-vm"]
+
+
 @pytest.mark.parametrize("snapshots, builds", [
     ([snapshot("20261221000000", NEXT)], False),
     # somebody wants more of them
