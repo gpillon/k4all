@@ -533,6 +533,12 @@ the tag, and a graph with the image's digest:
 hardest to upgrade:
 
 - Rook/Ceph, turned on in the ClusterConfig, on a blank second disk of each node.
+  When the hop ends, Rook may still have daemons of the old Ceph to replace, one at a
+  time, and a node check would find one that is not ready. So the node checks start only
+  when every daemon has the versions of the release (`ceph-rollout`, 30 minutes at most)
+  and Ceph is healthy after that (10 more). `ceph-settled` says how long that was after the
+  end of the hop, at most. Both are a WARN when it did not get there, never red: all checks
+  then run as always. A hop that did not end has no such wait.
   After the hop Ceph must be healthy, by a look of Rook's that is newer than the
   last reboot, with an OSD on every node (the check `ceph`). During the hop its
   status is read every 10 to 15 seconds from the mons on the nodes, also while the
@@ -692,9 +698,10 @@ refused with `timer`, before a lab is used: the tool takes one only by its name.
 With `workloads` = `ceph-vm` (and `lab-3node`) the cluster gets Rook/Ceph and the guest
 of the hop scenario before the sync, on the image release: after the hop, if there is
 one. Golden disks have Ceph and KubeVirt already, so there a hop goes with them: it starts
-when both are healthy, and its checks wait until Rook, Ceph and KubeVirt are done with it
-(`ceph-rollout`, `ceph` and `kubevirt` in `hop`; only `ceph` can be red, and the run's
-report has the WARNs). The guest comes after it
+when both are healthy. As in the hop scenario, its node checks wait until Rook and Ceph are
+done with it (`ceph-rollout` and `ceph-settled` in `hop`), and the operator's readiness
+report for KubeVirt too (`ceph` and `kubevirt`). Only `ceph` can be red, and the run's
+report has the WARNs. The guest comes after it
 all the same, and what Ceph does during the hop is for the hop scenario to judge.
 
 In a sync no node goes away. When the cluster patch changes Rook or Ceph, Rook restarts

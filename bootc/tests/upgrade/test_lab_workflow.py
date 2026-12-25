@@ -109,6 +109,22 @@ def test_a_scenario_ends_before_github_ends_the_job(scenario, steps):
     assert sum(map(int, limits)) / 60 + 30 <= job["timeout-minutes"]
 
 
+def test_the_wait_for_ceph_before_the_node_checks_has_time_and_takes_none_of_the_job_s():
+    text = {}
+    for name in ("workloads", "hop", "sync"):
+        with open(os.path.join(LAB, "lab-%s.sh" % name), encoding="utf-8") as fh:
+            text[name] = fh.read()
+    inside = dict(re.findall(r"^([A-Z]+)_TIMEOUT=.*:-(\d+)", text["workloads"], re.M))
+    for name in ("hop", "sync"):
+        [limit] = re.findall(r"within (\d+) workloads settle", text[name])
+        assert int(limit) > int(inside["ROLLOUT"]) + int(inside["CEPH"])
+    # it ends when the steps before it had to, so the sum of a hop's limits has no more
+    [before] = re.findall(r"SCENARIO_TIMEOUT=\$\(\((.*)\)\)", text["hop"])
+    start = text["hop"].index("\nif limited")
+    steps = re.findall(r'limited "\$(\w+)"', text["hop"][start:text["hop"].index("workloads settle")])
+    assert sorted(before.split(" + ")) == sorted(steps)
+
+
 def graph_step(tmp_path, scenario="hop", version="v2.7.7", start="", url="", assets=(),
                digests=True, fault="none"):
     """Runs the step that finds the graph, with ASSETS as what GitHub serves."""

@@ -16,3 +16,9 @@ limited() { # SECONDS TOOL ARGS...: lab-TOOL.sh ARGS
     [ "$rc" != 124 ] || echo "$1: not done after ${limit}s" | tee -a "$CLUSTER_DIR/failures"
     return "$rc"
 }
+
+within() { # SECONDS TOOL ARGS...: limited, and not past SCENARIO_TIMEOUT
+    local limit=$1 left=$((${SCENARIO_TIMEOUT:?} - SECONDS)); shift
+    [ "$left" -gt 0 ] || { echo "$2: no time left after ${SECONDS}s" | tee -a "$CLUSTER_DIR/failures"; return 1; }
+    limited $((limit < left ? limit : left)) "$@"
+}

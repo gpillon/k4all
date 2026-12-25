@@ -13,7 +13,8 @@
 #
 # LAB_WORKLOADS=ceph-vm (lab-3node only): the cluster also has Rook/Ceph on its
 # nodes' second disks, and a guest that the drains must migrate live
-# (lab-workloads.sh). Default none.
+# (lab-workloads.sh). Default none. The node checks then wait until Rook, which is not done
+# with Ceph's daemons when the hop ends, has moved them all (ceph-rollout, ceph-settled).
 #
 # When the lab has golden disks of START with this size and these workloads, the
 # cluster starts from them and nothing is installed (lab-golden.sh).
@@ -90,6 +91,11 @@ if limited "$UP_TIMEOUT" cluster up "$START" "$SIZE" \
         && limited "$GUEST_START_TIMEOUT" workloads guest "$OUT" \
         && break_it \
         && limited "$UPGRADE_TIMEOUT" cluster-upgrade hop "$VERSION" "$OUT"; then
+    # Rook moves Ceph's daemons one by one, also after the hop, and a node check sees a pod
+    # that is not ready. No verdict: the checks give theirs. This wait adds nothing to the
+    # sum of the limits: it has the time that the steps before it left over.
+    SCENARIO_TIMEOUT=$((UP_TIMEOUT + WORKLOADS_TIMEOUT + GUEST_START_TIMEOUT + UPGRADE_TIMEOUT)) \
+        within 2700 workloads settle "$OUT" || true
     limited "$CHECK_TIMEOUT" cluster check "$VERSION" "$GRAPH" "$OUT" "$START" || RC=1
     limited "$WORKLOADS_CHECK_TIMEOUT" workloads check "$OUT" || RC=1
     limited "$CLUSTER_CHECK_TIMEOUT" cluster-upgrade check "$VERSION" "$OUT" || RC=1
