@@ -1,4 +1,11 @@
 name: Lab test of the candidate
+# TEMP(#259): the title that lab.yaml would get, to be removed
+run-name: >-
+  Lab: ${{ fromJSON('{"scenario":"sync","version":"v2.8.1","graph":"","fault":"none","size":"lab-3node","workloads":"ceph-vm","start":"","via":"operator"}').scenario }} of ${{ fromJSON('{"scenario":"sync","version":"v2.8.1","graph":"","fault":"none","size":"lab-3node","workloads":"ceph-vm","start":"","via":"operator"}').version || 'the newest release'
+  }}${{ fromJSON('{"scenario":"sync","version":"v2.8.1","graph":"","fault":"none","size":"lab-3node","workloads":"ceph-vm","start":"","via":"operator"}').graph && ', with another graph' || ''
+  }}${{ fromJSON('{"scenario":"sync","version":"v2.8.1","graph":"","fault":"none","size":"lab-3node","workloads":"ceph-vm","start":"","via":"operator"}').fault != 'none' && format(', broken on purpose: {0}', fromJSON('{"scenario":"sync","version":"v2.8.1","graph":"","fault":"none","size":"lab-3node","workloads":"ceph-vm","start":"","via":"operator"}').fault) || '' }}
+  (${{ fromJSON('{"scenario":"sync","version":"v2.8.1","graph":"","fault":"none","size":"lab-3node","workloads":"ceph-vm","start":"","via":"operator"}').scenario != 'smoke' && fromJSON('{"scenario":"sync","version":"v2.8.1","graph":"","fault":"none","size":"lab-3node","workloads":"ceph-vm","start":"","via":"operator"}').size || 'one-node' }}, workloads ${{ fromJSON('{"scenario":"sync","version":"v2.8.1","graph":"","fault":"none","size":"lab-3node","workloads":"ceph-vm","start":"","via":"operator"}').workloads }},
+  start ${{ fromJSON('{"scenario":"sync","version":"v2.8.1","graph":"","fault":"none","size":"lab-3node","workloads":"ceph-vm","start":"","via":"operator"}').start || 'default' }}, via ${{ fromJSON('{"scenario":"sync","version":"v2.8.1","graph":"","fault":"none","size":"lab-3node","workloads":"ceph-vm","start":"","via":"operator"}').via }})
 
 # Starts the lab test of the release that waits as a candidate (k4all#259):
 # lab.yaml on main, with the inputs of its class. The promotion takes no candidate
