@@ -46,6 +46,9 @@
 #              component moves (`release-planner.py release-notes`), and a
 #              version without a text is an error: another minor starts other
 #              images. A pinned version without one fails the tests.
+#   imageArgs  the arguments with which the component's own manifest can name
+#              those images (`--tools-image`). A version whose manifest has all
+#              of them needs no text: its images are in the list.
 #   pins       every place with this version. In the release manifest
 #              (bootc/overlay/usr/local/share/k4all-release.yaml):
 #                COMPONENT.version    its upgradePath steps are found with it,
@@ -280,19 +283,24 @@ components:
   # --- k4all's own projects: the same rules; tagging them stays human ---
   k4all-operator:
     source: github:gpillon/k4all-operator
-    # internal/controller/node_runner.go and hooks/nfs_hook.go. For one version:
-    # a patch can move busybox.
+    # DefaultNodeRunnerImage in internal/controller/node_runner.go, and
+    # defaultToolsImage in internal/controller/hooks/nfs_hook.go. For one
+    # version: a patch can move busybox. Delete moreImages here when the
+    # operator's install.yaml has both arguments.
+    imageArgs: [--node-runner-image, --tools-image]
     moreImages:
-      "0.8.1": >-
+      "0.8.0": &operator-0-8 >-
         the operator also starts
         `docker.io/library/busybox:1.37-musl@sha256:ab3c17bffe320906cb217e1ef8d840a2c188a4a133b53216f6f10acb6360981d`,
         for work on the nodes, and `ghcr.io/gpillon/k4all-tools:latest`, to test
         an NFS server
+      "0.8.1": *operator-0-8
     nodeImage: true
     byHand: >-
       a release in bootc/upgrade/releases.yaml that syncs the release manifest
-      and names the new operator in its notes, and the images that this operator
-      starts by itself in `moreImages` of bootc/upgrade/bump-policy.yaml
+      and names the new operator in its notes, and, when the operator's
+      install.yaml does not name them, the images that it starts by itself in
+      `moreImages` of bootc/upgrade/bump-policy.yaml
     pins: [k4all-operator.version, k4all-metadata.version]
 
   k4all-addon:

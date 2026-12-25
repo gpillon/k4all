@@ -62,6 +62,15 @@ def manifest_images(manifest):
     return {complete(pin.ref) for pin in pins if pin.kind == "image"}
 
 
+def flat(objects):
+    """The objects, with those of a `kind: List` in its place."""
+    for each in objects:
+        if isinstance(each, dict) and each.get("kind") == "List":
+            yield from flat(each.get("items") or [])
+        else:
+            yield each
+
+
 def object_images(objects):
     """The images that Kubernetes objects name: their `image` fields, and the
     complete references in their other texts, which is how an operator is told
@@ -89,7 +98,7 @@ def _put_images(node, patch):
             else:
                 _put_images(node[key], patch[key])
     elif isinstance(node, list) and isinstance(patch, list):
-        named = {each.get("name"): each for each in node if isinstance(each, dict)}
+        named = {each["name"]: each for each in node if isinstance(each, dict) and "name" in each}
         for each in patch:
             if isinstance(each, dict) and each.get("name") in named:
                 _put_images(named[each["name"]], each)
@@ -111,24 +120,50 @@ def patched(objects, component):
     return objects
 
 
-def new_images(old, new, plan, objects_of):
+def argument_images(node, arguments):
+    """{argument: image} for those of ``arguments`` that some container in
+    ``node`` gets with an image: `--NAME=IMAGE`, or in two items."""
+    found = {}
+    children = node.values() if isinstance(node, dict) else node if isinstance(node, list) else ()
+    for child in children:
+        found.update(argument_images(child, arguments))
+    for key in ("command", "args") if isinstance(node, dict) else ():
+        items = [str(item) for item in node[key]] if isinstance(node.get(key), list) else []
+        for item, following in zip(items, items[1:] + [""]):
+            name, equals, value = item.partition("=")
+            if name in arguments:
+                try:
+                    found[name] = complete(value if equals else following)
+                except ValueError:
+                    pass
+    return found
+
+
+def new_images(old, new, plan, objects_of, image_args):
     """(the images that ``new`` has and ``old`` has not, {(component, version):
-    why its images are not known} of each side).
+    why its images are not known} of each side, {(component, version)} of
+    ``new`` whose own manifest names the images that it starts by itself).
 
     old, new: release manifests. plan: chart_pins_plan.plan() between them, with
-    values. objects_of(render): the objects of one of its renders, ValueError."""
+    values. objects_of(render): the objects of one of its renders, ValueError.
+    image_args: {component: the arguments that name those images}."""
     components = [manifest["spec"]["components"] for manifest in (old, new)]
     images = [manifest_images(manifest) for manifest in (old, new)]
-    unread = [{}, {}]
+    unread, named = [{}, {}], [set(), set()]
     ids = [{change[side] for change in plan["changes"]} for side in ("old", "new")]
     for render in plan["renders"]:
         side = 1 if render["id"] in ids[1] else 0
         name = render["component"]
         try:
-            images[side] |= object_images(patched(objects_of(render), components[side][name]))
+            objects = patched(list(flat(objects_of(render))), components[side][name])
+            images[side] |= object_images(objects)
+            helpers = argument_images(objects, image_args.get(name, ()))
+            images[side] |= set(helpers.values())
+            if helpers and len(helpers) == len(image_args[name]):
+                named[side].add((name, render["version"]))
         except ValueError as exc:
             unread[side][name, render["version"]] = str(exc)
-    return sorted(images[1] - images[0]), unread
+    return sorted(images[1] - images[0]), unread, named[1]
 
 
 def _not_for_both(images, platforms):
@@ -155,23 +190,48 @@ def _more_images(move):
     return None
 
 
-def not_looked_up(moves):
-    """[(component, version)]: the policy knows that the component starts images
-    by itself, and not which ones at this version."""
-    return [(move.entry.name, move.new) for move in moves
-            if move.new and move.entry.more_images and _more_images(move) is None]
+def components_of(entry):
+    """The components of the release manifest whose version the entry moves."""
+    return [pin[:-len(".version")] for pin in entry.pins if pin.endswith(".version")]
 
 
-def images_section(images, since, moves, unread, platforms=None):
-    """moves: of moved(). unread: of the new side of new_images(). platforms:
-    {image: [architecture], or None when it could not be looked up}."""
+def not_looked_up(moves, unread, named):
+    """{(component, version): what to do} for each version whose component is
+    known to start images by itself, and nobody knows which ones: it has no text
+    in the policy, and its own manifest does not name them. unread, named: of
+    the new side of new_images()."""
+    unknown = {}
+    for move in moves:
+        entry, places = move.entry, {(name, move.new) for name in components_of(move.entry)}
+        if not move.new or not (entry.more_images or entry.image_args) or _more_images(move):
+            continue
+        if places & named or (not entry.more_images and places & set(unread)):
+            continue        # the manifest names them, or it is the manifest that is missing
+        one_version = entry.image_args or any(key.count(".") == 2 for key in entry.more_images)
+        key = bumps.parse(move.new)
+        key = key and (bumps.number(key) if one_version else "%d.%d" % key[:2])
+        unknown[entry.name, move.new] = (
+            '%s %s: add "%s" to moreImages of %s in %s, with the images that this version starts '
+            "by itself%s. The comments there say in which files of its source they are" % (
+                entry.name, move.new, key, entry.name, policy.POLICY,
+                ", or, when its manifest names them (%s), delete moreImages"
+                % ", ".join(entry.image_args) if entry.image_args else ""))
+    return unknown
+
+
+def images_section(images, since, moves, unread, unknown, platforms=None):
+    """moves: of moved(). unread: of the new side of new_images(). unknown: of
+    not_looked_up(). platforms: {image: [architecture], or None when it could
+    not be looked up}."""
     parts = ["### New component images"]
     lines = ["- %s %s: its images could not be read, so they are missing here"
              % (name, one_line(version)) for name, version in unread]
-    lines += ["- %s %s: %s" % (
-        move.entry.name, one_line(move.new),
-        _more_images(move) or "it starts more images, and nobody looked up which ones")
-        for move in moves if move.new and move.entry.more_images]
+    for move in moves:
+        text = _more_images(move) if move.new else None
+        if (move.entry.name, move.new) in unknown:
+            text = "it starts more images, and nobody looked up which ones"
+        if text:
+            lines.append("- %s %s: %s" % (move.entry.name, one_line(move.new), text))
     if images:
         parts.append(
             "If your nodes pull images from a mirror, copy these images to it before you update. "
@@ -204,7 +264,8 @@ def images_section(images, since, moves, unread, platforms=None):
 
 # --- the component versions -----------------------------------------------------------
 # For a component without an entry in the bump policy: no source, so no link.
-UNKNOWN = policy.Entry(**dict(dict.fromkeys(policy.Entry._fields), source=""))
+UNKNOWN = policy.Entry(**dict(dict.fromkeys(policy.Entry._fields), source="", pins=(),
+                              more_images={}, image_args=()))
 
 
 class Move:

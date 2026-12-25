@@ -2,6 +2,7 @@
 the release automation cuts, and image-facts.sh, which looks up what the
 images are built for."""
 
+import functools
 import json
 import os
 import shutil
@@ -12,6 +13,7 @@ import yaml
 
 from conftest import REPO
 from planner import DATA, UPGRADE, run
+from test_graph import missing_tag
 
 FIXTURES = os.path.join(DATA, "release-notes")
 NEW_IMAGES = [
@@ -72,7 +74,7 @@ class Case:
 
 @pytest.fixture
 def case(tmp_path):
-    shutil.copytree(FIXTURES, tmp_path / "case")
+    shutil.copytree(FIXTURES, tmp_path / "case", ignore=shutil.ignore_patterns("real"))
     return Case(tmp_path / "case")
 
 
@@ -210,9 +212,12 @@ def test_a_version_without_a_text_is_a_line_and_an_error(case, texts):
     """What a component starts by itself changes with its version: the text of
     another minor names images that do not exist."""
     case.policy("cilium", moreImages=texts)
+    key = "1.19.12" if "1.19.11" in texts else "1.19"       # as the others are
     for proc in (case.changes(), case.images()):
         assert proc.returncode == 1 and "Traceback" not in proc.stderr
-        assert "error: " in proc.stderr and "cilium 1.19.12" in proc.stderr
+        # the component, the key and the file come first: pytest cuts long lines
+        assert ('error: cilium 1.19.12: add "%s" to moreImages of cilium in '
+                'bootc/upgrade/bump-policy.yaml' % key) in proc.stderr
         assert "cilium 1.20.6" not in proc.stderr
     after = section(case.changes().stdout, "New component images").split("```")[2]
     assert "- cilium 1.19.12: it starts more images, and nobody looked up which ones" in after
@@ -242,6 +247,56 @@ def test_more_images_is_a_text_for_each_minor_or_version(case, texts):
     assert "cilium: moreImages" in proc.stderr
 
 
+@pytest.mark.parametrize("policy, argument, missing", [
+    # the manifest names the images that the component starts by itself
+    ({"imageArgs": ["--uploader"]}, None, False),
+    ({"imageArgs": ["--uploader"], "moreImages": {"1.66": "of an older version"}}, None, False),
+    ({"imageArgs": ["--uploader", "--helper"]}, "--helper=busybox:1.37", False),
+    ({"imageArgs": ["--uploader", "--helper"]}, "--helper\", \"busybox:1.37", False),
+    # it does not, or not all of them
+    ({"imageArgs": ["--helper"]}, None, True),
+    ({"imageArgs": ["--uploader", "--helper"]}, None, True),
+    ({"imageArgs": ["--uploader", "--helper"]}, "--helper=", True),
+    ({"imageArgs": ["--uploader", "--helper"]}, "--helper", True),
+    ({"imageArgs": ["--uploader", "--helper"]}, "--helper-image=busybox:1.37", True),
+    ({"imageArgs": ["--helper"], "moreImages": {"1.66": "of an older version"}}, None, True),
+    # then a text does
+    ({"imageArgs": ["--helper"], "moreImages": {"1.67.1": "a text"}}, None, False),
+])
+def test_a_manifest_that_names_its_images_in_arguments_needs_no_text(case, policy, argument,
+                                                                      missing):
+    case.policy("cdi", **policy)
+    if argument:
+        file = case.path / "facts" / "cdi-new-v1.67.1" / "source-0.yaml"
+        file.write_text(file.read_text().replace('args: ["', 'args: ["%s", "' % argument))
+    for proc in (case.changes(), case.images()):
+        assert proc.returncode == int(missing), proc.stderr
+        assert ('cdi v1.67.1: add "1.67.1" to moreImages of cdi in ' in proc.stderr) == missing
+    text = case.changes().stdout
+    assert ("- cdi v1.67.1: it starts more images, and nobody looked up which ones" in text
+            ) == missing
+    assert ("- cdi v1.67.1: a text" in text) == ("1.67.1" in str(policy))
+    assert ("docker.io/library/busybox:1.37\n" in text) == (
+        argument is not None and argument.startswith("--helper") and not missing)
+
+
+def test_a_manifest_that_was_not_read_is_not_said_to_name_no_images(case):
+    case.policy("cdi", imageArgs=["--uploader"])
+    shutil.rmtree(case.path / "facts" / "cdi-new-v1.67.1")
+    stderr = case.images().stderr
+    assert "cannot read the images of cdi v1.67.1" in stderr and "moreImages" not in stderr
+    # with a text for other versions somebody has to look
+    case.policy("cdi", moreImages={"1.66": "a text"})
+    assert "cdi v1.67.1: add " in case.images().stderr
+
+
+@pytest.mark.parametrize("value", ["--uploader", [], ["uploader"], ["--uploader="], [1]])
+def test_image_args_is_a_list_of_arguments(case, value):
+    case.policy("cdi", imageArgs=value)
+    proc = case.changes()
+    assert (proc.returncode, proc.stdout) == (1, "") and "cdi: imageArgs" in proc.stderr
+
+
 # --- k4all's patches and the images ------------------------------------------------------
 MULTUS = "ghcr.io/k8snetworkplumbingwg/multus-cni:"
 
@@ -251,6 +306,43 @@ def test_a_patch_stands_for_the_container_that_it_names_only(case):
     case.container("multus-cni-old-v4.3.1", '{name: debug, image: "%sv4.3.1-debug"}' % MULTUS)
     images = green(case.images()).splitlines()
     assert MULTUS + "v4.3.2-debug" in images and MULTUS + "snapshot" not in images
+
+
+def test_a_patch_is_for_the_object_that_it_names(case):
+    file = case.path / "facts" / "multus-cni-new-v4.3.2" / "source-0.yaml"
+    text = file.read_text()
+    others = (("name: kube-multus-ds", "name: other"), ("kind: DaemonSet", "kind: Deployment"))
+    for i, (old, new) in enumerate(others):
+        assert old in text
+        file.write_text(text + "---\n" + text.replace(old, new).replace(
+            ":snapshot", ":other-%d" % i))
+        assert MULTUS + "other-%d" % i in green(case.images()).splitlines()
+
+
+def test_a_patch_finds_its_object_in_a_list_too(case):
+    file = case.path / "facts" / "multus-cni-new-v4.3.2" / "source-0.yaml"
+    doc = yaml.safe_load(file.read_text())
+    crd = {"kind": "CustomResourceDefinition", "spec": {"image": "quay.io/x/not-of-a-pod:v1"}}
+    file.write_text(yaml.safe_dump({"kind": "List", "items": [doc, crd]}))
+    assert green(case.images()).splitlines() == NEW_IMAGES
+
+
+def test_a_patch_can_have_lists_without_names(case):
+    """As k4all's patch for virt-operator and KubeVirt's own manifest have."""
+    affinity = {"nodeAffinity": {"preferredDuringSchedulingIgnoredDuringExecution": [
+        {"weight": 100, "preference": {"matchExpressions": [{"key": "a", "operator": "Exists"}]}}]}}
+    for name, version in (("old.yaml", "v4.3.1"), ("new.yaml", "v4.3.2")):
+        case.edit(name, "multus-cni", patches=[{
+            "target": {"kind": "DaemonSet", "name": "kube-multus-ds"}, "type": "strategic",
+            "patch": json.dumps({"spec": {"template": {"spec": {
+                "affinity": affinity, "tolerations": [{"operator": "Exists"}],
+                "containers": [{"name": "kube-multus", "image": MULTUS + version}]}}}})}])
+    file = case.path / "facts" / "multus-cni-new-v4.3.2" / "source-0.yaml"
+    doc = yaml.safe_load(file.read_text())
+    doc["spec"]["template"]["spec"].update(affinity=affinity, tolerations=[{"key": "x"}])
+    file.write_text(yaml.safe_dump(doc))
+    assert [image for image in green(case.images()).splitlines() if image.startswith(MULTUS)] == [
+        MULTUS + "v4.3.2"]
 
 
 def test_a_patch_that_goes_away_at_the_same_version_brings_upstreams_image(case):
@@ -405,6 +497,12 @@ def test_a_link_of_upstream_is_a_web_address(case):
     assert "| `1.20.6` | [releases](https://github.com/cilium/cilium/releases) |" in table
 
 
+def test_an_upstream_file_of_another_kind_is_named(case):
+    proc = case.changes("--upstream", case.json("other.json", {"versions": []}))
+    assert (proc.returncode, proc.stdout) == (1, "")
+    assert "other.json has no `sources`" in proc.stderr and "Traceback" not in proc.stderr
+
+
 def test_what_upstream_did_not_tell_is_a_warning(case):
     assert "warning: " in case.changes().stderr and "--upstream" in case.changes().stderr
     proc = case.changes("--upstream", case.path / "upstream.json")
@@ -435,28 +533,164 @@ def test_the_real_policy_has_a_link_for_every_component(tmp_path):
     assert [row.split(" | ")[0][2:] for row in rows if row not in linked] == ["none"]
 
 
-def test_the_images_that_a_component_starts_by_itself_are_known_for_every_pinned_version(tmp_path):
-    """Red here: a version is new in the release manifest, and `moreImages` in
-    bump-policy.yaml has no text for its minor. Look up in the source of that
-    version which images its operator starts, and write them there."""
+def test_every_pinned_version_has_its_text_in_more_images(tmp_path):
+    """Red here: the release manifest pins a new version, and nobody looked up
+    which images its operator starts by itself. The failure says what to add to
+    bump-policy.yaml: a text for the minor, or for this one version where the
+    other texts are for one version."""
     old = tmp_path / "old.yaml"
     old.write_text("spec: {components: {none: {type: binary, version: v1.0.0, "
                    "source: 'https://example.org/x'}}}\n")
     manifest = os.path.join(REPO, "bootc/overlay/usr/local/share/k4all-release.yaml")
     proc = run("release-notes", "changes", "--old", old, "--since", "v0.0.0", "--facts", tmp_path,
                "--new", manifest)
-    assert "starts by itself" not in proc.stderr
+    missing = [line.partition(": ")[2] for line in proc.stderr.splitlines()
+               if "moreImages" in line]
+    if missing:
+        pytest.fail("\n".join(missing), pytrace=False)
     gaps = [line for line in section(proc.stdout, "New component images").splitlines()
             if line.startswith("- ") and "could not be read" not in line]
     assert not [line for line in gaps if "{" in line or "nobody looked up" in line]
 
+    policy = yaml.safe_load(open(os.path.join(UPGRADE, "bump-policy.yaml"), encoding="utf-8"))
     components = yaml.safe_load(open(manifest, encoding="utf-8"))["spec"]["components"]
     # the operators that were seen starting images that no chart names
     for name in ("calico", "cilium", "rook-ceph", "kubevirt", "k4all-operator", "cloister"):
+        entry = policy["components"][name]
+        if "moreImages" not in entry:
+            assert entry["imageArgs"]       # its own manifest names them
+            continue
         pinned = [each["version"] for each in [components[name]]
                   + (components[name].get("upgradePath") or [])]
         assert [version for version in pinned
                 if not [line for line in gaps if line.startswith("- %s %s: " % (name, version))]] == []
+
+
+# --- the real releases ---------------------------------------------------------------------
+# real/RELEASE.yaml: what the real charts and manifests gave for the release.
+#   newImages  the images that are new since the release before
+#   renders    {COMPONENT-VERSION: its objects}, where they are not the same as in
+#              an earlier file: chart-facts.sh's output for `release-notes plan`,
+#              but only the objects that name an image, and without what cannot
+#              name one (labels, probes, volumes, ...)
+# The manifests before v2.4.0 pin `latest`, so nobody can say what they bring.
+REAL = os.path.join(FIXTURES, "real")
+
+
+def number(release):
+    return [int(part) for part in release[1:].split(".")]
+
+
+REAL_RELEASES = sorted((name[:-len(".yaml")] for name in os.listdir(REAL)), key=number)
+
+
+@functools.lru_cache(maxsize=None)
+def real_facts(release):
+    with open(os.path.join(REAL, release + ".yaml"), encoding="utf-8") as fh:
+        return yaml.load(fh, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+
+
+def shipped_manifest(release, path):
+    """The release manifest as the release shipped it, from its tag."""
+    proc = subprocess.run(
+        ["git", "-C", REPO, "show",
+         release + ":bootc/overlay/usr/local/share/k4all-release.yaml"],
+        capture_output=True, check=False)
+    if proc.returncode:
+        missing_tag(release)
+    file = path / (release + ".yaml")
+    file.write_bytes(proc.stdout)
+    return file
+
+
+def test_the_real_releases_have_no_gap():
+    with open(os.path.join(UPGRADE, "releases.yaml"), encoding="utf-8") as fh:
+        graph = yaml.safe_load(fh)
+    listed = sorted((entry["version"] for entry in graph["releases"] + graph["clusterPatches"]
+                     if "-" not in entry["version"]), key=number)
+    first, last = listed.index("v2.4.0"), listed.index("v2.8.1")
+    assert listed[first:last + 1] == REAL_RELEASES
+
+
+def real_objects(component, version, release):
+    """What the version of the component gave, as the release had it."""
+    known = REAL_RELEASES[:REAL_RELEASES.index(release) + 1]
+    return next(facts["%s-%s" % (component, version)] for facts in (
+        real_facts(each)["renders"] for each in reversed(known))
+        if "%s-%s" % (component, version) in facts)
+
+
+def real_changes(path, old, new, manifest=None, objects_of=real_objects, repo=REPO):
+    """`release-notes changes` between two real releases, or with another new
+    manifest."""
+    manifests = ["--old", shipped_manifest(old, path),
+                 "--new", manifest or shipped_manifest(new, path)]
+    plan = json.loads(green(run("release-notes", "plan", *manifests)))
+    new_ids = {change["new"] for change in plan["changes"]}
+    for render in plan["renders"]:
+        if not render.get("urls", True):
+            continue        # nothing to fetch
+        objects = objects_of(render["component"], render["version"],
+                             new if render["id"] in new_ids else old)
+        directory = path / "facts" / render["id"]
+        directory.mkdir(parents=True)
+        # all in the first source
+        (directory / ("source-0.yaml" if "urls" in render else "manifests.yaml")).write_text(
+            "".join("---\n%s\n" % json.dumps(each) for each in objects) or "kind: None\n")
+        for i in range(1, len(render.get("urls", []))):
+            (directory / ("source-%d.yaml" % i)).write_text("kind: None\n")
+    return run("release-notes", "changes", *manifests, "--facts", path / "facts",
+               "--since", old, "--repo", repo)
+
+
+@pytest.mark.parametrize("old, new", list(zip(REAL_RELEASES, REAL_RELEASES[1:])))
+def test_the_notes_of_a_real_release(tmp_path, old, new):
+    proc = real_changes(tmp_path, old, new)
+    assert "Traceback" not in proc.stderr and "cannot read" not in proc.stderr
+    images = (section(proc.stdout, "New component images").split("```") + [""])[1]
+    assert images.split() == real_facts(new)["newImages"]
+    # nobody will look up what the operator started before v0.8.0
+    errors = [line for line in proc.stderr.splitlines() if line.startswith("error: ")]
+    assert [line for line in errors if not line.startswith("error: k4all-operator v0.")] == []
+    if REAL_RELEASES.index(new) >= REAL_RELEASES.index("v2.8.0"):
+        assert (proc.returncode, errors) == (0, [])
+
+
+@pytest.mark.parametrize("texts", [True, False])
+@pytest.mark.parametrize("named", [True, False])
+def test_the_next_operator_names_its_images_or_has_a_text(tmp_path, named, texts):
+    """The real operator and policy, one version later. named: its manifest has
+    the two arguments. texts: the policy still has the texts of the older ones."""
+    helpers = ["docker.io/library/busybox:1.38-musl@sha256:" + "5" * 64,
+               "ghcr.io/gpillon/k4all-tools:v1"]
+    path = shipped_manifest("v2.8.1", tmp_path)
+    manifest = tmp_path / "next.yaml"
+    manifest.write_text(path.read_text().replace("v0.8.1", "v0.8.2"))
+    policy = yaml.safe_load(open(os.path.join(UPGRADE, "bump-policy.yaml"), encoding="utf-8"))
+    entry = policy["components"]["k4all-operator"]
+    assert entry["imageArgs"] == ["--node-runner-image", "--tools-image"]
+    entry.pop("moreImages", None)
+    if texts:
+        entry["moreImages"] = {"0.8.1": "a text"}
+    (tmp_path / "bootc" / "upgrade").mkdir(parents=True)
+    (tmp_path / "bootc" / "upgrade" / "bump-policy.yaml").write_text(yaml.safe_dump(policy))
+
+    def objects_of(component, version, release):
+        if version != "v0.8.2":
+            return real_objects(component, version, release)
+        objects = json.loads(json.dumps(real_objects(component, "v0.8.1", release)))
+        if component == "k4all-operator" and named:
+            container, = [each for doc in objects if doc["kind"] == "Deployment"
+                          for each in doc["spec"]["template"]["spec"]["containers"]]
+            container["args"] += ["%s=%s" % pair for pair in zip(entry["imageArgs"], helpers)]
+        return objects
+
+    proc = real_changes(tmp_path, "v2.8.0", "v2.8.1", manifest, objects_of, tmp_path)
+    error = ('error: k4all-operator v0.8.2: add "0.8.2" to moreImages of k4all-operator in '
+             "bootc/upgrade/bump-policy.yaml")
+    assert (proc.returncode, error in proc.stderr) == ((0, False) if named else (1, True))
+    images = section(proc.stdout, "New component images").split("```")[1].split()
+    assert [image for image in helpers if image in images] == (helpers if named else [])
 
 
 def real_text(name, minor):

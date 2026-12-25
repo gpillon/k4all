@@ -38,13 +38,15 @@ Files:
 
 The images that a component starts by itself are named in no chart or manifest.
 The policy's `moreImages` tells which ones they are, for each minor that somebody
-looked up, and the notes always say that the list may be incomplete.
+looked up, and the notes always say that the list may be incomplete. A component
+whose own manifest names them in arguments (the policy's `imageArgs`) needs no
+such text: they are in the list like any other image.
 
 Exit 1, with the notes printed, when a chart or a manifest was not fetched or
 cannot be read, or when `moreImages` has no text for the version that a component
-moves to: the notes then say which component's images are missing, and the release
-must not go out like this. Exit 1, and nothing printed, when a file cannot be
-read.
+moves to and its manifest does not name the images: the notes then say which
+component's images are missing, and the release must not go out like this. Exit 1,
+and nothing printed, when a file cannot be read.
 """
 
 import json
@@ -100,31 +102,42 @@ def _manifest(path):
     return manifest, pins
 
 
+def _sources(path):
+    """The `sources` of upstream.json. ValueError."""
+    sources = read_file(path, dict).get("sources")
+    if not isinstance(sources, dict):
+        raise ValueError("%s has no `sources`: it is not an upstream.json" % path)
+    return sources
+
+
 def _changes(args, manifests, difference):
     """(the text, the exit code) of `images` and `changes`."""
     old, new = manifests
-    images, unread = release_notes.new_images(
-        old, new, difference, lambda render: objects_of(args.facts, render))
+    entries = load_policy(os.path.join(args.repo, POLICY))
+    images, unread, named = release_notes.new_images(
+        old, new, difference, lambda render: objects_of(args.facts, render),
+        {name: entry.image_args for entry in entries if entry.image_args
+         for name in release_notes.components_of(entry)})
     for side in unread:
         for (name, version), why in side.items():
             error("cannot read the images of %s %s: %s" % (name, version, why))
-    moves = release_notes.moved(load_policy(os.path.join(args.repo, POLICY)),
-                                *(manifest["spec"]["components"] for manifest in manifests))
-    unknown = release_notes.not_looked_up(moves)
-    for name, version in unknown:
-        error("nobody looked up which images %s %s starts by itself: moreImages in "
-              "bump-policy.yaml has no text for this version" % (name, version))
+    moves = release_notes.moved(
+        entries, *(manifest["spec"]["components"] for manifest in manifests))
+    unknown = release_notes.not_looked_up(moves, unread[1], named)
+    for what_to_do in unknown.values():
+        error(what_to_do)
     code = 1 if any(unread) or unknown else 0
     if args.mode == "images":
         return "".join(image + "\n" for image in images), code
-    sources = read_file(args.upstream, dict)["sources"] if args.upstream else None
+    sources = _sources(args.upstream) if args.upstream else None
     for why in (release_notes.unread_sources(moves, sources) if args.upstream else
                 ["no --upstream: the links go to each project's list of releases"]):
         warning("Release notes", why)
     platforms = release_notes.read_platforms(args.platforms) if args.platforms else None
     return "\n".join([
         release_notes.components_section(moves, args.since, sources),
-        release_notes.images_section(images, args.since, moves, unread[1], platforms)]), code
+        release_notes.images_section(
+            images, args.since, moves, unread[1], unknown, platforms)]), code
 
 
 def run(args):
@@ -138,8 +151,8 @@ def run(args):
                 text, code = json.dumps(difference, indent=2) + "\n", 0
             else:
                 text, code = _changes(args, manifests, difference)
-    except (OSError, ValueError, KeyError, PolicyError) as exc:
-        error(str(exc) if not isinstance(exc, KeyError) else "a file has no %s" % exc)
+    except (OSError, ValueError, PolicyError) as exc:
+        error(str(exc))
         return 1
     sys.stdout.write(text)
     return code
