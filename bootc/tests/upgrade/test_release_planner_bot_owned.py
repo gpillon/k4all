@@ -268,6 +268,15 @@ def test_a_group_that_the_bump_left_out_is_no_reason(pull):
     assert pull.judge()[0]["owned"] is True
 
 
+def test_an_upgrade_path_step_is_a_place_too(pull):
+    pull.cilium("1.19.11", OLD)
+    assert pull.judge()[0]["owned"] is True         # not in the pull request
+    pull.head = pull.head.replace("1.19.10", "1.19.11")
+    assert pull.judge()[0]["owned"] is True
+    pull.head = pull.head.replace("1.19.11", "1.19.12")
+    assert len(pull.refused()) == 1
+
+
 @pytest.mark.parametrize("change", [
     lambda text: text + "# x\n",
     lambda text: text.replace("# The shape", "# A shape"),
@@ -787,6 +796,20 @@ def test_what_a_person_turned_on_stays(merging):
         "enabled_by": {"login": "gpillon"}, "commit_message": None})])
     assert merging.guard() == (0, [])
     assert merging.auto_merge()["enabled_by"] == {"login": "gpillon"}
+
+
+def test_the_branch_has_a_pull_request_into_another_base_too(merging):
+    merging.run(1)
+    [mine] = merging.pulls()
+    other = dict(mine, number=299, base="dev/bootc")
+    merging.save(pulls=[other, mine])
+    assert merging.judge()[0]["number"] == 300
+    # GitHub keeps auto-merge on when the base changes: that one comes first
+    merging.save(pulls=[mine, dict(other, auto_merge={"enabled_by": {"login": BOT},
+                                                      "commit_message": "x"})])
+    assert merging.guard()[0] == 1
+    assert [each.get("auto_merge") for each in merging.pulls()] == [None, None]
+    assert ["pr", "merge", "299", "--disable-auto"] in merging.saved("calls")
 
 
 def test_commits_that_github_did_not_sign(merging):

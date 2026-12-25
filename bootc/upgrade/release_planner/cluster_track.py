@@ -131,7 +131,7 @@ def title(groups):
 def cell(text):
     """A text of somebody else (upstream's, a file name) in Markdown: a code span
     notifies no @name."""
-    printable = "".join(char if char.isprintable() else " " for char in str(text)[:200])
+    printable = "".join(char if char.isprintable() else " " for char in str(text))
     return "`%s`" % re.sub(r"[`|\s]+", " ", printable).strip()
 
 
