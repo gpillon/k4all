@@ -340,7 +340,9 @@ def test_one_kubectl_call_that_fails_does_not_end_the_wait(tmp_path, answers, co
 @pytest.mark.parametrize("right", [True, False])
 def test_a_kind_that_is_not_the_pinned_one_is_not_installed(tmp_path, right):
     log = tmp_path / "log"
-    sums = 'exit 0\n' if right else 'exec /usr/bin/sha256sum "$@"\n'
+    # It reads its input, as the real one does: under pipefail the echo before
+    # it can die of a broken pipe.
+    sums = 'cat > /dev/null\n' if right else 'exec /usr/bin/sha256sum "$@"\n'
     proc = run_step(
         tmp_path, "Create the kind cluster", sudo='echo "sudo $*" >> log\n',
         kind='echo "kind $1" >> log\n', sha256sum=sums,
