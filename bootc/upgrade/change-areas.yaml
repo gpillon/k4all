@@ -31,5 +31,6 @@ host:
 kindE2e:
   - .github/workflows/kind-e2e.yaml
   - bootc/tests/kind/
+  - bootc/tests/download.sh
   - bootc/upgrade/release_planner/commands/kind_due.py
   - bootc/upgrade/release_planner/commands/kind_manifests.py

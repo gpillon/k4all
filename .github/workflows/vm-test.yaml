@@ -198,8 +198,8 @@ jobs:
               cp cluster-patch/upgrade-graph.json cluster-patch/k4all-release.yaml vm-test/ ;;
             release)
               BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${CANDIDATE}"
-              curl -fsSL --retry 5 -o vm-test/upgrade-graph.json "${BASE}/upgrade-graph.json"
-              curl -fsSL --retry 5 -o vm-test/k4all-release.yaml "${BASE}/k4all-release.yaml" ;;
+              bootc/tests/download.sh curl -fsSL -o vm-test/upgrade-graph.json "${BASE}/upgrade-graph.json"
+              bootc/tests/download.sh curl -fsSL -o vm-test/k4all-release.yaml "${BASE}/k4all-release.yaml" ;;
             *) echo "::error::sync_assets must be artifact or release, got '${SYNC_ASSETS}'"; exit 1 ;;
           esac
           python3 bootc/tests/vm/vm-graph.py sync vm-test/upgrade-graph.json \
@@ -244,12 +244,12 @@ jobs:
               fi ;;
           esac
           mkdir -p vm-test
-          curl -fsSL --retry 5 -o vm-test/published-graph.json \
+          bootc/tests/download.sh curl -fsSL -o vm-test/published-graph.json \
             "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/upgrade-graph.json"
           # The index the candidate's tag names now. A digest given (build.yaml:
           # the one it pushed) wins; a different tag means a later push of
           # the same version.
-          TAGGED=$(docker buildx imagetools inspect "${IMAGE}:${CANDIDATE}" \
+          TAGGED=$(bootc/tests/download.sh docker buildx imagetools inspect "${IMAGE}:${CANDIDATE}" \
             --format '{{json .Manifest}}' | jq -r .digest) || TAGGED=""
           echo "index digest of ${IMAGE}:${CANDIDATE}: ${TAGGED:-none}"
           if [ -z "$DIGEST" ]; then

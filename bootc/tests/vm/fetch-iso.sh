@@ -14,6 +14,7 @@ MODE=${1:?release or dir}
 SRC=${2:?}
 OUT=${3:?}
 REPO="${GITHUB_REPOSITORY:-gpillon/k4all}"
+DOWNLOAD="$(dirname "$(readlink -f "$0")")/../download.sh"
 KIND="${ISO_KIND:-bootstrap}"
 mkdir -p "$OUT"
 
@@ -23,14 +24,16 @@ case "$MODE" in
         mkdir -p "$DL"
         echo "downloading the $KIND ISO of $SRC from $REPO" >&2
         if [ -n "${GH_TOKEN:-}" ]; then
-            gh release download "$SRC" --repo "$REPO" --dir "$DL" --clobber \
+            "$DOWNLOAD" gh release download "$SRC" --repo "$REPO" --dir "$DL" --clobber \
                 --pattern "k4all-${KIND}-${SRC}-x86_64.iso.zst*" >&2
         else
-            curl -fsSL --retry 5 "https://api.github.com/repos/$REPO/releases/tags/$SRC" \
-                | jq -r --arg name "k4all-${KIND}-${SRC}-x86_64.iso.zst" \
+            "$DOWNLOAD" curl -fsSL -o "$DL/release.json" \
+                "https://api.github.com/repos/$REPO/releases/tags/$SRC"
+            jq -r --arg name "k4all-${KIND}-${SRC}-x86_64.iso.zst" \
                     '.assets[] | select(.name | startswith($name)) | .browser_download_url' \
+                    "$DL/release.json" \
                 | while read -r url; do
-                    curl -fsSL --retry 5 -o "$DL/${url##*/}" "$url"
+                    "$DOWNLOAD" curl -fsSL -o "$DL/${url##*/}" "$url"
                 done
         fi
         SRC_DIR="$DL"
