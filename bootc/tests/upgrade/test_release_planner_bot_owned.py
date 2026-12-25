@@ -566,7 +566,8 @@ def test_releases_that_cannot_be_read_are_never_a_yes(pull, latest, tags):
 
 
 # --- facts that are not there ------------------------------------------------------------
-@pytest.mark.parametrize("text", [None, "[1]", "{"])
+# The last one is an error that no reader of a fact knows about (RecursionError).
+@pytest.mark.parametrize("text", [None, "[1]", "{", "[" * 100000], ids=["none", "other", "cut", "deep"])
 @pytest.mark.parametrize("name", ["commits.json", "diff", "main-changed", "rules.json",
                                   "checks.json", "reviews.json", "tags.json", "latest.json",
                                   "upstream.json", "head/manifest.yaml", "base/" + MANIFEST,
