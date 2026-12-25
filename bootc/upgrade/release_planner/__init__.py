@@ -32,6 +32,11 @@ def one_line(text):
     return " ".join(text.split())
 
 
+def code(text):
+    """``text`` from outside as code in Markdown: it makes no link and names nobody."""
+    return "`%s`" % one_line(text).replace("`", "'")
+
+
 def error(message):
     """An error line; a GitHub Actions annotation under Actions."""
     prefix = "::error::" if os.environ.get("GITHUB_ACTIONS") == "true" else "error: "

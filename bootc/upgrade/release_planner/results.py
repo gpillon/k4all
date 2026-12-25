@@ -5,7 +5,7 @@ jobs of build.yaml that test the published files."""
 
 import json
 
-from release_planner import one_line, promotion, release_notes
+from release_planner import code, one_line, promotion, release_notes
 
 # Lint and unit tests read no published file, so no class needs their result.
 # Red, it counts as any other. It is there for "What was tested".
@@ -44,7 +44,7 @@ def _result(jobs, check, assets):
 
 def _reason(jobs, check, result):
     """{"reason": why the check is red}, or {}: the output `reason` of its
-    workflow, when it has one. None has it today (k4all#398)."""
+    workflow, which only knows of refused downloads (bootc/tests/refused.py)."""
     if result == promotion.PASSED:
         return {}
     reason = ((jobs.get(JOBS[check]) or {}).get("outputs") or {}).get("reason")
@@ -74,7 +74,7 @@ def table(found):
     return "\n".join(["| Check | Result |", "|---|---|"] + [
         "| %s | [%s](%s) %s|" % (
             one["check"], one["result"], one["run"],
-            one["reason"].replace("|", "/") + " " if "reason" in one else "")
+            code(one["reason"].replace("|", "/")) + " " if "reason" in one else "")
         for one in found]) + "\n"
 
 

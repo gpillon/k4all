@@ -175,8 +175,8 @@ def test_a_red_check_can_say_why(tmp_path):
     kind = files["kind-e2e.json"]
     assert (kind["result"], kind["reason"]) == ("failure", " ".join(why.split()))
     assert promotion.why_not_green("kind-e2e", VERSION, kind, ASSETS) == (
-        "the check kind-e2e is not green: failure: %s (%s)" % (kind["reason"], RUN_URL))
-    assert kind["reason"] in proc.stdout
+        "the check kind-e2e is not green: failure: `%s` (%s)" % (kind["reason"], RUN_URL))
+    assert "`%s`" % kind["reason"] in proc.stdout
     # green is green
     assert "reason" not in files["vm-sync.json"]
 
@@ -190,6 +190,16 @@ def test_a_red_check_without_a_reason_is_as_before(tmp_path, outputs):
     assert "reason" not in files["kind-e2e.json"]
     assert promotion.why_not_green("kind-e2e", VERSION, files["kind-e2e.json"], ASSETS) == (
         "the check kind-e2e is not green: failure (%s)" % RUN_URL)
+
+
+def test_a_reason_is_text_and_no_markdown(tmp_path):
+    doc = needs(published_kind_e2e="failure")
+    doc["published-kind-e2e"]["outputs"] = {"reason": "a`b` | [c](https://d) `@somebody"}
+    proc, files = check_results(tmp_path, doc)
+    row = [line for line in proc.stdout.splitlines() if line.startswith("| kind-e2e |")]
+    assert row == ["| kind-e2e | [failure](%s) `a'b' / [c](https://d) '@somebody` |" % RUN_URL]
+    assert "`a'b' | [c](https://d) '@somebody`" in promotion.why_not_green(
+        "kind-e2e", VERSION, files["kind-e2e.json"], ASSETS)
 
 
 def test_a_reason_is_never_a_whole_log(tmp_path):

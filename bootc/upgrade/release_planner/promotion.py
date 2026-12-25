@@ -39,8 +39,9 @@ One JSON file for each check of the published artifacts, named after it:
             before the check downloaded anything. The check has to compare what
             it downloads with it. A record of a promotion does not count
   run       the run to look at
-  reason    may be missing. Why the check is red, when its workflow can tell, for
-            example a download that was refused (k4all#398)
+  reason    may be missing. Why the check is red, when its workflow can tell. Today
+            that is "refused download: ADDRESS (ANSWER), ...": nothing else is wrong,
+            and the failed jobs can start again (k4all#398)
 
 The writer is the build of the tag (build.yaml), on a hosted runner: after the
 checks its job check-results writes the file of each one (`check-results`,
@@ -74,7 +75,7 @@ import hashlib
 import os
 import re
 
-from release_planner import cluster_patches, versions
+from release_planner import cluster_patches, code, versions
 from release_planner.facts import FactError
 
 TITLE = "Promotion"
@@ -273,8 +274,9 @@ def why_not_green(check, version, result, assets):
         return "the result of the check %s is the one of %s for %s" % (
             check, result["check"], result["version"])
     if result["result"] != PASSED:
-        return "the check %s is not green: %s (%s)" % (
-            check, ": ".join(filter(None, [result["result"], result.get("reason")])), result["run"])
+        why = ": " + code(result["reason"]) if result.get("reason") else ""
+        return "the check %s is not green: %s%s (%s)" % (
+            check, result["result"], why, result["run"])
     other = other_assets(result["assets"], assets)
     if other:
         return "the check %s did not test the assets that are published now: %s" % (

@@ -105,6 +105,10 @@ on:
         description: 'The files of the GitHub release candidate_version, {"name": "sha256:..."} (release-planner.py published-assets): the ones that the test downloads must be the same; empty: no comparison'
         type: string
         default: ""
+    outputs:
+      reason:
+        description: "Red only for refused downloads: which ones (bootc/tests/refused.py). Empty: a real failure, or green"
+        value: ${{ jobs.refused.outputs.reason }}
   workflow_dispatch:
     inputs:
       candidate_version:
@@ -164,6 +168,7 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix || steps.sync.outputs.matrix }}
       digest: ${{ steps.plan.outputs.digest }}
+      reason: ${{ steps.refused.outputs.reason }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -270,7 +275,7 @@ jobs:
           # The index the candidate's tag names now. A digest given (build.yaml:
           # the one it pushed) wins; a different tag means a later push of
           # the same version.
-          TAGGED=$(bootc/tests/download.sh docker buildx imagetools inspect "${IMAGE}:${CANDIDATE}" \
+          TAGGED=$(DOWNLOAD_FAILED= bootc/tests/download.sh docker buildx imagetools inspect "${IMAGE}:${CANDIDATE}" \
             --format '{{json .Manifest}}' | jq -r .digest) || TAGGED=""
           echo "index digest of ${IMAGE}:${CANDIDATE}: ${TAGGED:-none}"
           case "$GRAPH_SOURCE" in
@@ -327,6 +332,11 @@ jobs:
              + [$lineage[] | {job: "hop", start: ., id: "lineage-\(.)", name: "lineage from \(.)", hopTimeout: 14400}]')
           echo "matrix=${MATRIX}" | tee -a "$GITHUB_OUTPUT"
           echo "digest=${DIGEST}" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Only a refused download?
+        id: refused
+        if: failure()
+        run: python3 bootc/tests/refused.py download "$RUNNER_TEMP/download-failed"
 
       - name: Upload the test graph
         uses: actions/upload-artifact@v4
@@ -457,6 +467,32 @@ jobs:
           mkdir -p "$WORK_DIR"
           bootc/tests/test-iso-install.sh "${{ steps.iso.outputs.iso }}"
 
+      - name: Only a refused download?
+        id: refused
+        if: failure()
+        run: python3 bootc/tests/refused.py download "$RUNNER_TEMP/download-failed"
+
+      # For the job `refused`: also from a green one, so that none is missing.
+      - name: Leave what this job knows
+        if: always()
+        env:
+          ID: ${{ matrix.id }}
+          RESULT: ${{ job.status }}
+          REASON: ${{ steps.refused.outputs.reason }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/why"
+          jq -n --arg id "$ID" --arg result "$RESULT" --arg reason "$REASON" \
+            --argjson attempt "$GITHUB_RUN_ATTEMPT" '$ARGS.named' > "$RUNNER_TEMP/why/why.json"
+
+      - name: Upload what this job knows
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.evidence_name || 'vm-test' }}-why-${{ matrix.id }}
+          path: ${{ runner.temp }}/why/why.json
+          retention-days: 7
+          overwrite: true
+
       - name: Upload the evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -468,3 +504,33 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
           overwrite: true
+
+  # The jobs of a matrix share one output, so each leaves a file. An image that the
+  # node in the VM could not pull is no reason here: with such a node the other
+  # checks fail too, and nobody can tell which of them fail for that alone.
+  refused:
+    name: only refused downloads?
+    needs: [plan, vm]
+    if: failure()
+    runs-on: ubuntu-24.04
+    outputs:
+      reason: ${{ steps.refused.outputs.reason }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: What each job knows
+        if: needs.plan.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ${{ inputs.evidence_name || 'vm-test' }}-why-*
+          path: ${{ runner.temp }}/why
+
+      - name: The reason
+        id: refused
+        env:
+          PLAN: ${{ needs.plan.outputs.reason }}
+          MATRIX: ${{ needs.plan.outputs.matrix }}
+        run: |
+          python3 bootc/tests/refused.py jobs "$RUNNER_TEMP/why" \
+            --plan "$PLAN" --matrix "$MATRIX" --attempt "$GITHUB_RUN_ATTEMPT"
