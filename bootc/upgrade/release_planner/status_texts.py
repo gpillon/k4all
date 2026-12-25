@@ -619,6 +619,7 @@ EN = {
         "coupled-pins": "parts that belong together moved together",
         "kind-e2e": "a small test cluster runs with it",
         "change-fragment": "the note for the release text is there",
+        "next-release": "no other release is on its way",
         "release pins (report only)": "every file that it names can be downloaded",
         "published-kind-e2e": "a small test cluster with the published files",
         "published-vm-sync": "the update of a running cluster with the published files",
