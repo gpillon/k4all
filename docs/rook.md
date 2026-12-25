@@ -363,6 +363,38 @@ spec:
 The StorageClass's description and the Storage page say so. A volume used
 by one pod, or by pods of one level, needs nothing.
 
+## `aws s3 rm` through the Ingress
+
+When you reach a Ceph object store through the cluster's Ingress, `aws s3 rm`
+can fail:
+
+```
+An error occurred (SignatureDoesNotMatch) when calling the DeleteObject operation
+```
+
+`aws s3 rb` then fails too, because the bucket is not empty. The AWS CLI signs
+the header `Content-Length: 0` of its delete. A delete signed with that header
+works on the store's own Service in the cluster and fails through the Ingress;
+one without it works through the Ingress too. Probably Traefik drops the
+header; that is not proven. Seen with aws-cli 2.43.7 and Traefik v3.7.20, on
+k4all v2.7.4. It was not tried again with Traefik v3.8.2, the one of k4all
+v2.8.0.
+
+Two ways work through the Ingress:
+
+- Tell the AWS CLI to use its classic transfer client. This writes it into
+  `~/.aws/config`, for the default profile:
+
+  ```bash
+  aws configure set default.s3.preferred_transfer_client classic
+  ```
+
+- Delete one object with the other command, which does not sign that header:
+
+  ```bash
+  aws s3api delete-object --endpoint-url https://<address> --bucket <bucket> --key <key>
+  ```
+
 ## `MON_DISK_LOW`
 
 Ceph warns when the filesystem of a mon has less than 30 % available. The mon's
