@@ -249,8 +249,9 @@ What works today, and what does not yet
 | `promotion.yaml` decides on Thursday, and by hand | yes. Without results it promotes nothing |
 
 **So for now a candidate is promoted by hand.** On Thursday the promotion is
-red for it, with "no result of the check", and opens its `ready-for-human`
-issue. The first green run after the promotion closes it. By hand:
+red for it, with "no result of the check" and "waiting for a lab", and opens
+its `ready-for-human` issue. The first green run after the promotion closes it.
+By hand:
 
 1. Test the published files: the sync on the lab, for example.
 2. Check that no release tag is higher. This must print `true`:
@@ -268,7 +269,16 @@ issue. The first green run after the promotion closes it. By hand:
      --jq '.assets[] | "\(.digest)  \(.name)"'
    ```
 
-4. Promote it. From here on every node reads its graph:
+4. Leave the record of the promotion on the release. It keeps the workflow from
+   promoting the release again after somebody took it back. Only the name of
+   the file counts:
+
+   ```bash
+   echo '{"version": "vX.Y.Z", "run": "by hand"}' > promotion.json
+   gh release upload vX.Y.Z promotion.json
+   ```
+
+5. Promote it. From here on every node reads its graph:
 
    ```bash
    gh release edit vX.Y.Z --prerelease=false --latest
@@ -282,17 +292,25 @@ not:
 - it is the only candidate, and no tag of a final release is newer;
 - `releases.yaml` on main lists it, and does not block it;
 - each check of its class is green, on the assets that are published now:
-  `kind-e2e` and `vm-sync` for a cluster patch, `kind-e2e` and `vm-test` for a
-  node patch or a minor. A result that is missing or cannot be read is not
-  green.
+  `kind-e2e`, `vm-sync` and `lab` for a cluster patch, `kind-e2e`, `vm-test`
+  and `lab` for a node patch or a minor. A result that is missing or cannot be
+  read is not green;
+- it was published at least 24 hours ago;
+- it is not a minor. A minor waits for the maintainer, and the run is not red
+  for that;
+- it was not promoted before: it has no asset `promotion.json`.
 
-It then compares the Latest release, and the graph that nodes download, with
-what was tested. The rules are in `release-planner.py promote`; the format of a
-result is in `bootc/upgrade/release_planner/promotion.py`.
+It then adds that asset (version, time, run, the sha256 of what was tested),
+promotes the release, and compares the Latest release, and the graph that nodes
+download, with what was tested. The rules are in `release-planner.py promote`;
+the format of a result is in `bootc/upgrade/release_planner/promotion.py`. The
+weekly watch is red when the promotion stops running.
 
-A dispatch does the same on any day, for an urgent release. It follows the same
-rules, so it cannot promote a release without results either. Without
-`dry_run=false` it only says what it would do:
+A dispatch promotes one release on any day: an urgent one, a minor, or one that
+was promoted before. The last three rules do not hold for it, and all the others
+do, so it cannot promote a release without results either. It is also the way to
+finish a promotion that stopped after its record. Without `dry_run=false` it
+only says what it would do, and there the 24 hours count:
 
 ```bash
 gh workflow run promotion.yaml -f version=vX.Y.Z                      # dry run
@@ -301,8 +319,10 @@ gh workflow run promotion.yaml -f version=vX.Y.Z -f dry_run=false
 
 **To take a promotion back**, make the release before it Latest again, as in
 "Blocking a cluster patch", and set `blocked: true` on the bad release on main.
-Do not only mark it as a prerelease again: it is then a candidate with green
-results, and the next Thursday promotes it once more.
+Until it is blocked, the promotion is red every Thursday. It does not promote
+the release again by itself, also when you only marked it as a prerelease: the
+asset `promotion.json` says that it was promoted before. Do not delete that
+asset. A release that was promoted by hand without it has no such protection.
 
 ### Rehearsing a release
 

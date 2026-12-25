@@ -1,5 +1,5 @@
-"""The watch and the cluster track check each other's last run
-(release_planner/last_runs.py)."""
+"""The watch and the cluster track check each other's last run, and the watch
+checks the promotion's (release_planner/last_runs.py)."""
 
 import json
 
@@ -14,9 +14,13 @@ def ran(*days, event="schedule", conclusion="success"):
     return [{"created_at": day + DAY, "event": event, "conclusion": conclusion} for day in days]
 
 
-def red(tmp_path, checker, today, runs, since="2026-06-01T10:00:00+02:00"):
-    """The red reasons of ``checker`` about the other one's last run."""
-    other = {"watch": "cluster", "cluster": "watch"}[checker]
+def red(tmp_path, checker, today, runs, since="2026-06-01T10:00:00+02:00", other=None):
+    """The red reasons of ``checker`` about the last run of ``other``."""
+    other = other or {"watch": "cluster", "cluster": "watch"}[checker]
+    for track in ("cluster", "promotion"):      # the ones that this test is not about
+        if checker == "watch" and track != other:
+            (tmp_path / ("last-runs-%s.json" % track)).write_text(
+                json.dumps({"since": today + DAY, "runs": []}))
     text = runs if isinstance(runs, str) else json.dumps({"since": since, "runs": runs})
     if text:
         (tmp_path / ("last-runs-%s.json" % other)).write_text(text)
@@ -66,6 +70,36 @@ def test_three_weeks_around_an_odd_week_53_are_not_red(tmp_path):
     assert red(tmp_path, "watch", "2027-01-10", ran("2026-12-21")) == []
     assert red(tmp_path, "watch", "2027-01-17", ran("2026-12-21"))
     assert red(tmp_path, "watch", "2027-01-17", ran("2026-12-21", "2027-01-11")) == []
+
+
+# --- the watch checks the promotion: 8 days --------------------------------------------
+def promotion(tmp_path, today, runs, **fields):
+    return red(tmp_path, "watch", today, runs, other="promotion", **fields)
+
+
+def test_a_promotion_that_missed_its_thursday_is_red_on_sunday(tmp_path):
+    assert promotion(tmp_path, "2027-01-10", ran("2026-12-31", "2027-01-07")) == []
+    [reason] = promotion(tmp_path, "2027-01-10", ran("2026-12-24", "2026-12-31"))
+    assert "The promotion did not run" in reason and "2026-12-31" in reason
+
+
+@pytest.mark.parametrize("merged, first", [
+    ("2026-12-30", "2026-12-31"), ("2026-12-31", "2027-01-07"), ("2027-01-01", "2027-01-07"),
+    ("2027-01-03", "2027-01-07"), ("2027-01-06", "2027-01-07")])
+def test_the_promotion_is_not_red_before_its_first_thursday(tmp_path, merged, first):
+    # merged after 07:37 UTC on a Thursday, it waits a whole week
+    since = merged + "T09:00:00Z"
+    for sunday in ("2027-01-03", "2027-01-10"):
+        if sunday >= merged:
+            runs = ran(*(day for day in {first, "2027-01-07"} if day < sunday))
+            assert promotion(tmp_path, sunday, runs, since=since) == []
+    [reason] = promotion(tmp_path, "2027-01-17", [], since=since)
+    assert "never ran" in reason
+
+
+def test_a_red_promotion_ran(tmp_path):
+    # each Thursday that a candidate waits for something is red
+    assert promotion(tmp_path, "2027-01-10", ran("2027-01-07", conclusion="failure")) == []
 
 
 # --- both --------------------------------------------------------------------------

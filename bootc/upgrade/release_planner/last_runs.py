@@ -2,7 +2,8 @@
 """When the tracks run, and whether one of them stopped running.
 
 A workflow cannot report its own absence, so the watch checks the cluster
-track and the cluster track checks the watch (k4all#230, story 18). Facts,
+track and the cluster track checks the watch (k4all#230, story 18). The watch
+checks the promotion (promotion.yaml) too. Facts,
 written by watch-facts/last-runs.sh: last-runs-<track>.json, {"since": when
 the workflow file came to main, "runs": [{created_at, event, conclusion}]},
 the completed runs on main.
@@ -15,10 +16,10 @@ from release_planner.facts import FactError
 
 DAY = datetime.timedelta(days=1)
 # Red when the last run is this many days ago.
-LIMITS = {"watch": 8, "cluster": 15}
+LIMITS = {"watch": 8, "cluster": 15, "promotion": 8}
 # Any other conclusion (cancelled, timed_out, ...) left no verdict.
 DONE = ("success", "failure")
-# What starts the two workflows. A fork's branch can be named main too, and a
+# What starts the workflows. A fork's branch can be named main too, and a
 # pull request from it can add a trigger to the workflow file.
 EVENTS = ("schedule", "workflow_dispatch")
 

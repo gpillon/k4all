@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Whether the promotion did what was decided: the Latest release is the
-candidate, and it has the assets that were tested.
+candidate, and it has the assets that were tested and the record of its
+promotion.
 
 Reads the decision of `promote --output`, the Latest release as GitHub's API
 gives it (GET repos/OWNER/REPO/releases/latest), and the upgrade graph that
@@ -36,11 +37,14 @@ def problems(decision, latest, graph):
     if latest.get("draft") is not False or latest.get("prerelease") is not False:
         red.append("%s is still a draft or a prerelease" % latest.get("tag_name"))
     try:
-        other = promotion.other_assets(decision["assets"],
-                                       promotion.digests(latest, "the Latest release"))
+        assets, recorded = promotion.digests(latest, "the Latest release")
     except FactError as exc:
         red.append("could not check: %s" % exc)
     else:
+        if not recorded:
+            red.append("%s has no asset %s: once taken back, the schedule could promote it again"
+                       % (latest.get("tag_name"), promotion.RECORD))
+        other = promotion.other_assets(decision["assets"], assets)
         if other:
             red.append("the Latest release does not have the assets that were tested: %s"
                        % ", ".join(other))
@@ -58,7 +62,8 @@ def run(args):
         error("cannot read the decision, the Latest release or its graph: %r" % exc)
         return 1
     if red:
-        red.append("to go back: gh release edit %s --latest" % decision["latest"])
+        red.append("to go back: gh release edit %s --latest. Then set `blocked: true` for %s in "
+                   "releases.yaml on main" % (decision["latest"], decision["version"]))
     title = "%s: %s %s the Latest release" % (promotion.TITLE, decision["version"],
                                               "may not be" if red else "is")
     sections = [(title, red, [])]

@@ -13,9 +13,10 @@ name: Promotion
 # candidate can be green: this workflow then promotes nothing, on Thursday or by
 # hand.
 #
-# By hand, for an urgent release: the same rules on any day. A dispatch is a
-# dry run unless dry_run is turned off, and on another branch than main it
-# always is.
+# By hand, for an urgent release, a minor, or a release that was taken back: the
+# same checks on any day, without the 24 hours that Thursday waits after a
+# publication. A dispatch is a dry run unless dry_run is turned off, and on
+# another branch than main it always is.
 #
 # Three jobs:
 #   plan     fetches the facts and decides. It can only read.
@@ -52,6 +53,11 @@ concurrency:
   group: promotion
   cancel-in-progress: false
 
+env:
+  # What started the run, for the planner. Only a dispatch on main that is no
+  # dry run is one.
+  KIND: ${{ github.event_name == 'schedule' && 'schedule' || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.dry_run == false && 'dispatch' || 'dry-run' }}
+
 jobs:
   plan:
     name: plan
@@ -70,7 +76,7 @@ jobs:
           persist-credentials: false
 
       - name: Say when this is a dry run
-        if: ${{ github.ref != 'refs/heads/main' || (github.event_name != 'schedule' && inputs.dry_run != false) }}
+        if: ${{ env.KIND == 'dry-run' }}
         run: echo "**Dry run:** nothing is changed, whatever the report says." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Fetch the facts
@@ -88,7 +94,8 @@ jobs:
           set -o pipefail
           status=0
           python3 bootc/upgrade/release-planner.py promote --facts facts \
-            --candidate="$CANDIDATE" --output decision.json --verdict verdict-plan.json |
+            --candidate="$CANDIDATE" --kind "$KIND" --now "$(date -u +%FT%TZ)" \
+            --output decision.json --verdict verdict-plan.json |
             tee -a "$GITHUB_STEP_SUMMARY" || status=$?
           case "$status" in
             0) echo "version=$(jq -r .version decision.json)" >> "$GITHUB_OUTPUT" ;;
@@ -129,7 +136,7 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -o pipefail
-          bash bootc/upgrade/promote-release.sh "$VERSION" verdict-promote.json |
+          bash bootc/upgrade/promote-release.sh "$VERSION" "$KIND" verdict-promote.json |
             tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the verdict
