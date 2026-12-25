@@ -587,6 +587,45 @@ def release_graph(tmp_path, previous, *args, releases=None, name="out.json", ver
     return result, out
 
 
+@pytest.mark.parametrize("releases, code, message", [
+    ([source_patch("v2.8.1")], 0, ""),
+    ([], 1, "releases.yaml does not list it"),
+])
+def test_the_graph_script_leaves_no_temporary_directory(tmp_path, releases, code, message):
+    # Neither when it fails (k4all#369). As on a developer's machine: the graph
+    # before is a download, so graph-before.sh makes a directory of its own too.
+    fakes, temp = tmp_path / "bin", tmp_path / "temp"
+    fakes.mkdir()
+    temp.mkdir()
+    latest = write(tmp_path, "latest.json", graph(asset_patch("v2.8.1")))
+    curl = fakes / "curl"
+    curl.write_text("#!/bin/bash\n"
+                    'while [ "$1" != -o ]; do shift; done\n'
+                    'cp "%s" "$2" && dirname "$2" >> "%s/made"\n' % (latest, tmp_path))
+    curl.chmod(0o755)
+    env = {key: value for key, value in os.environ.items()
+           if key not in ("GITHUB_ACTIONS", "PREVIOUS_GRAPH", "GRAPH_BEFORE")}
+    env.update(PATH="%s:%s" % (fakes, os.environ["PATH"]), TMPDIR=str(temp),
+               GITHUB_REPOSITORY="gpillon/k4all", VERSION="v2.8.2",
+               IMAGE_NAME="ghcr.io/gpillon/k4all-bootc",
+               RELEASES_YAML=write(tmp_path, "releases.yaml",
+                                   yaml.safe_dump(source(releases))))
+
+    def run_it(name):
+        return subprocess.run(["bash", RELEASE_GRAPH, str(tmp_path / name)], env=env,
+                              capture_output=True, text=True, check=False)
+    result = run_it("out.json")
+    assert result.returncode == code and message in result.stderr, result.stderr
+    made = (tmp_path / "made").read_text().split()
+    assert len(made) == 1 and made[0].startswith(str(temp)), made
+    assert list(temp.iterdir()) == []
+    # a file that the caller names is the caller's: the cluster-patch job keeps it
+    env["GRAPH_BEFORE"] = str(tmp_path / "kept.json")
+    assert run_it("again.json").returncode == code
+    assert json.loads((tmp_path / "kept.json").read_text()) == graph(asset_patch("v2.8.1"))
+    assert list(temp.iterdir()) == []
+
+
 def digests():
     """--digest for every release of the repo graph: what --resolve-digests
     reads from the registry in the release job."""

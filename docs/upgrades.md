@@ -350,12 +350,13 @@ The same holds while a node patch or a minor waits. A higher release that is cut
 that time is built, but then two candidates wait and neither can be promoted.
 
 **When the lab run is red**, never make v2.8.1 Latest. The same holds for a test of
-the published files that is red and is no flake. Ship the fix as v2.8.2,
-in one pull request on main: v2.8.1 gets `blocked: true` in `releases.yaml`,
-and v2.8.2 is added after it as in step 1, with `notes` that name the operator
-that main pins (`k4all-operator v0.8.1`). A pull request that only blocks
-v2.8.1 is red: the newest release that syncs and is not blocked must name that
-operator.
+the published files that is red and is no flake. Set `blocked: true` on
+its entry in `releases.yaml`, on main. A pull request that does only this
+passes the unit tests, so it does not have to wait for the fix. Then ship the
+fix as v2.8.2, added after it as in step 1. Its `notes` name the operator that
+main pins (`k4all-operator v0.8.1`): the unit tests ask that of the newest
+release that syncs. Only while that release is withdrawn, and nothing has
+followed it, the pin may be the one that the withdrawn release names.
 
 Only the run that the push of the tag starts publishes the release. A
 dispatch of the workflow with the version of a cluster patch stops in the
