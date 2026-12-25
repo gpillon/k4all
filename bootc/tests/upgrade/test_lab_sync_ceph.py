@@ -303,8 +303,9 @@ def test_a_sync_held_in_words_only_is_red(world, via, now):  # noqa: F811
     ssh = world / "tests" / "vm" / "vm-ssh.sh"
     ssh.write_text(ssh.read_text().replace('touch "$C/osd-down"', 'touch "$C/osd-down"; cp "$C/later.json" "$C/image.json"'))
     assert ceph_sync(world, LAB_VIA=via, LAB_FAULT="hold", HOLD_WATCH="1").returncode == 1
-    [failure] = cluster.result(world)["failures"]
+    [failure, nothing] = cluster.result(world)["failures"]
     assert failure.startswith("cluster: FAIL held ") and "the cluster does not say that it runs v2.8.0" in failure
+    assert nothing == "the fault hold broke nothing: sync is not red"
 
 
 def test_without_the_operator_s_verdict_nothing_is_asked(world):  # noqa: F811
@@ -313,7 +314,7 @@ def test_without_the_operator_s_verdict_nothing_is_asked(world):  # noqa: F811
     ssh.write_text(ssh.read_text().replace('touch "$C/osd-down"', "true"))
     assert ceph_sync(world, LAB_FAULT="hold", HEALTH_TIMEOUT="3").returncode == 1
     assert runs(world) == []
-    [failure] = cluster.result(world)["failures"]
+    [failure, _] = cluster.result(world)["failures"]
     assert "FAIL held" in failure and "Ceph is still HEALTH_OK" in failure
 
 
@@ -322,7 +323,7 @@ def test_an_old_warning_of_ceph_is_not_the_osd_that_stopped(world):  # noqa: F81
     ssh = write(ceph_world(world), {"ceph": ceph("HEALTH_WARN", ["BLUESTORE_SLOW_OP_ALERT"])}) / "tests" / "vm" / "vm-ssh.sh"
     ssh.write_text(ssh.read_text().replace('touch "$C/osd-down"', "true"))
     assert ceph_sync(world, LAB_FAULT="hold", HEALTH_TIMEOUT="3").returncode == 1
-    [failure] = cluster.result(world)["failures"]
+    [failure, _] = cluster.result(world)["failures"]
     assert "FAIL held" in failure and "no OSD is down yet: HEALTH_WARN (BLUESTORE_SLOW_OP_ALERT)" in failure, failure
     assert runs(world) == [] and not [c for c in cluster.calls(world, "ssh") if "paused" in c]
 

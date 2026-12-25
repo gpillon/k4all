@@ -107,5 +107,5 @@ mkdir -p "$OUT/evidence/cluster"
 "$HERE/lab-result.py" "$OUT" "$CLUSTER_DIR" --scenario hop --version "$VERSION" \
     --size "$SIZE" --workloads "$LAB_WORKLOADS" --fault "${LAB_FAULT:-none}" \
     --exit-code "$RC" --seconds "$SECONDS" \
-    --start "$START" --graph "$GRAPH" --path "$(jq -r '.path | join(" ")' <<<"$PLAN")"
+    --start "$START" --graph "$GRAPH" --path "$(jq -r '.path | join(" ")' <<<"$PLAN")" || RC=1
 exit "$RC"

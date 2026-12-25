@@ -8,7 +8,8 @@ the same order. Prints a report in Markdown, and with --output adds one line
 outcome=OUTCOME to a file ($GITHUB_OUTPUT). Of several jobs it is the first of
 failed, error, no-lab and passed that one of them has:
 
-  passed   the lab took the job and the test is green
+  passed   the lab took the job and the test is green. Never with a fault: such a
+           run says nothing good of the release
   failed   the lab took the job and the test is red
   no-lab   no lab runner took the job: GitHub drops it after 24 hours in the
            queue. It says nothing about the release: run it again
@@ -202,6 +203,8 @@ def decide(jobs, name, result, asked):
             return "error", ["The result is of another test: %s" % "; ".join(wrong)], lines
     conclusion = job.get("conclusion")
     if result and result["passed"] and conclusion == "success":
+        if asked["fault"] != "none":        # lab-result.py makes the job red
+            return "failed", ["The fault %s broke nothing" % asked["fault"]], lines
         return "passed", [], ["The test passed"] + lines
     if result and not result["passed"] and conclusion == "failure":
         return "failed", ["The test failed"] + (result.get("failures") or []), lines
