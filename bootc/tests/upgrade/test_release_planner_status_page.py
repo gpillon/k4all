@@ -1449,6 +1449,17 @@ def test_no_promise_while_the_thursday_release_has_a_question(page):
     assert page.kinds() == ["stopped"] and "users get it on" not in text_of(page)
 
 
+@pytest.mark.parametrize("action, kind", [
+    ("promote", "candidate-runs"), ("nothing", "candidate-not-known"), ("stay", "stopped")])
+def test_the_promotion_knows_better_than_who_says_that_it_is_ready(page, action, kind):
+    page.promotes_on_thursday()
+    page.a_published_patch()
+    page.candidate = {"version": "v2.8.1", "step": "waiting", "lab": True, "stopped": None}
+    page.thursday_will(action)
+    page.make()
+    assert page.kinds() == [kind]
+
+
 @pytest.mark.parametrize("started, step", [
     ("2026-12-25T11:01:00Z", "candidate-runs"), ("2026-12-25T10:59:00Z", "stopped"),
     (None, "candidate-not-known"), ("x", "candidate-not-known")])
