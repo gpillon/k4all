@@ -309,6 +309,24 @@ def test_every_input_of_a_hop_reaches_the_scripts():
     [fit] = [step for step in jobs["release"]["steps"] if "lab-inputs.sh" in step.get("run", "")]
     assert fit["env"] == {name.upper(): "${{ inputs.%s }}" % name
                           for name in ("scenario", "size", "workloads", "fault", "via", "cni")}
+    assert re.findall(r'"\$(\w+)"', fit["run"]) == [*fit["env"]]
+
+
+def test_the_graph_step_knows_the_faults_of_each_scenario():
+    workflow = yaml.safe_load(WORKFLOWS["lab.yaml"])
+    [step] = [step for step in workflow["jobs"]["release"]["steps"] if step.get("id") == "graph"]
+    [known] = re.findall(r'case "\$SCENARIO \$FAULT" in.*?esac', step["run"], re.S)
+    inputs = workflow[True]["workflow_dispatch"]["inputs"]
+    for scenario in ("install", "hop", "sync"):
+        for fault in inputs["fault"]["options"]:
+            proc = subprocess.run(["bash", "-c", known], check=False, capture_output=True,
+                                  env=dict(os.environ, SCENARIO=scenario, FAULT=fault))
+            # with whatever a fault may need besides
+            fits = any(subprocess.run(
+                [os.path.join(LAB, "lab-inputs.sh"), scenario, "lab-3node", workloads, fault, "command", cni],
+                capture_output=True, check=False).returncode == 0
+                       for workloads in ("none", "ceph-vm") for cni in ("calico", "cilium"))
+            assert (proc.returncode == 0) is fits, (scenario, fault)
 
 
 @pytest.mark.parametrize("args, fine", [

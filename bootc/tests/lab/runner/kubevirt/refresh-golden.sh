@@ -49,13 +49,10 @@ RELEASES=$(curl -fsSL --retry 5 "$GRAPH" | jq -r '
 [ -n "$RELEASES" ] || { say "FAIL: no release in $GRAPH"; exit 1; }
 sets_of() { for RELEASE in $RELEASES; do echo "$RELEASE/$1"; done; }     # KIND
 
-# has SET: of the newest snapshot that is ready, because the launcher gives that one to a
-# job. HAS: all of its sets.
-look() {
-    HAS=$(k get volumesnapshot -l "app.kubernetes.io/name=$GOLDEN" -o json | jq -r '
-        [.items[] | select(.status.readyToUse and (.metadata.deletionTimestamp | not))]
-        | max_by(.metadata.name).metadata.annotations["k4all.magesgate.com/lab-golden-sets"] // ""')
-}
+# Of the newest snapshot that is ready: the launcher gives that one to a job.
+HAS=$(k get volumesnapshot -l "app.kubernetes.io/name=$GOLDEN" -o json | jq -r '
+    [.items[] | select(.status.readyToUse and (.metadata.deletionTimestamp | not))]
+    | max_by(.metadata.name).metadata.annotations["k4all.magesgate.com/lab-golden-sets"] // ""')
 has() { [[ " $HAS " = *" $1 "* ]]; }
 
 # build SET...: once the lab is idle, and again when a job came between. Ends this script
@@ -92,7 +89,6 @@ build() {
 
 DONE=""
 for KIND in $KINDS; do
-    look
     DONE+=" $KIND" MISSING=() NAMES=()
     for EACH in $KINDS; do
         for SET in $(sets_of "$EACH"); do

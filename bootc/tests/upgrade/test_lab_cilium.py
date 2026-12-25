@@ -392,8 +392,8 @@ def three(tmp_path):
 def cni(lab, *args, **env):  # noqa: F811
     return subprocess.run([lab / "lab" / "lab-cni.sh", args[0], lab / "out", *args[1:]], capture_output=True, text=True,
                           check=False, timeout=HANG, env=dict(os.environ, **dict(
-                              {"ANSWER_TIMEOUT": "30", "CILIUM_TIMEOUT": "30", "BACK_TIMEOUT": "30"}, **env),
-                              C=str(lab), CLUSTER_DIR=str(lab / "state"), POLL="0.1", QUIET="0",
+                              {"ANSWER_TIMEOUT": "30", "CILIUM_TIMEOUT": "30", "BACK_TIMEOUT": "30", "QUIET": "0"}, **env),
+                              C=str(lab), CLUSTER_DIR=str(lab / "state"), POLL="0.1",
                               PATH="%s:%s" % (lab / "bin", os.environ["PATH"])))
 
 
@@ -485,6 +485,18 @@ def test_traffic_that_stays_away_is_red(three):
     assert proc.returncode == 1 and of_cluster(three)["cni-policy"][0] == "FAIL"
 
 
+def test_traffic_that_stops_when_all_seems_well_is_seen(three):
+    assert cni(three, "before").returncode == 0
+    (three / "later").write_text(looks("service", stop=range(50, 100)) + looks("policy"))
+    # half a second after the last look at the cluster
+    ssh = three / "lab" / "lab-cluster.sh"
+    ssh.write_text(ssh.read_text().replace(
+        '*"cilium-dbg status --brief"*) ', '*"cilium-dbg status --brief"*)\n'
+        '    (sleep 0.5; cp "$C/later" "$C/log-worker1") >/dev/null 2>&1 &\n    '))
+    assert cni(three, "after", QUIET="2", BACK_TIMEOUT="1").returncode == 1
+    assert of_cluster(three)["cni-service"][0] == "FAIL"
+
+
 def test_the_break_is_one_agent_that_cannot_start_again(three):
     assert cni(three, "break").returncode == 0 and not (three / "applied").exists()
     proc = cni(three, "break", LAB_FAULT="cilium-agent")
@@ -558,7 +570,15 @@ def test_a_pod_that_never_gets_ready_stays_for_its_events(control):
     there, proc = control
     (there / "agents").write_text("11111111-a=kube-b=2026-12-25T23:00:00Z ")
     assert row(proc, "new-pod") == ["new-pod", "11111111-a", "kube-b", "2026-12-25T23:00:00Z", "never"]
-    assert not (there / "deleted").exists()
+    assert row(proc, "alive") == row(proc, "alive") and not (there / "deleted").exists()
+
+
+def test_the_pod_of_one_node_does_not_wait_for_the_one_of_another(control):
+    there, proc = control
+    (there / "agents").write_text("11111111-a=kube-b=2026-12-25T23:00:00Z 22222222-b=kube-w1=2026-12-25T23:00:00Z ")
+    rows = [next(line for line in proc.stdout if line != "alive\n").split()[:2] for _ in range(4)]
+    assert sorted(rows[:2]) == [["agent", "11111111-a"], ["agent", "22222222-b"]]
+    assert sorted(rows[2:]) == [["new-pod", "11111111-a"], ["new-pod", "22222222-b"]]
 
 
 # ---------------------------------------------------------------------------
@@ -570,7 +590,12 @@ echo "cni $1${3:+ $3}" >>"$C/calls"
 echo "$LAB_CNI" >>"$C/cni"
 mkdir -p "$2/evidence/cluster"
 [ ! -e "$C/cni-$1-fails" ] || { printf 'FAIL %-18s broken\n' cni >>"$2/evidence/cluster/checks.txt"; exit 1; }
+[ ! -e "$C/cni-$1-dies" ] || exit 1
 [ "$1" != after ] || printf 'PASS %-18s whole\n' cni >>"$2/evidence/cluster/checks.txt"
+[ "$1" = before ] || exit 0
+mkdir -p "$CLUSTER_DIR/watch"
+setsid sleep 600 >/dev/null 2>&1 &
+echo $! | tee "$C/watch" >"$CLUSTER_DIR/watch/pid"
 """
 XORRISO = r"""#!/bin/bash
 echo "xorriso $*" >>"$C/calls"
@@ -579,7 +604,8 @@ cp "$C/iso-kickstart" "${@: -1}"
 
 
 def recorded(lab):  # noqa: F811
-    for path, text in ((lab / "tests" / "lab" / "lab-cni.sh", RECORD), (lab / "bin" / "xorriso", XORRISO)):
+    for path, text in ((lab / "tests" / "lab" / "lab-cni.sh", RECORD), (lab / "bin" / "xorriso", XORRISO),
+                       (lab / "bin" / "qemu-system-x86_64", "#!/bin/bash\n")):       # as on a runner
         path.write_text(text)
         path.chmod(0o755)
     # what the install of a node was given
@@ -654,6 +680,14 @@ def test_a_hop_with_cilium(lab):  # noqa: F811
     # around the hop, and before the checks of the nodes
     assert order(lab) == ["cni before", "targetRelease", "cni after --hop", "check"]
     assert cluster.result(lab)["cni"] == "cilium" and set((lab / "cni").read_text().split()) == {"cilium"}
+    # and nothing that looked stays behind, whatever ended the run
+    assert not os.path.exists("/proc/%s/exe" % (lab / "watch").read_text().strip())
+
+
+@pytest.mark.parametrize("run", [cluster.install, cluster.hop])
+def test_a_step_that_says_nothing_is_no_good_one(lab, run):  # noqa: F811
+    (recorded(lab) / "cni-after-dies").touch()
+    assert run(lab, LAB_CNI="cilium").returncode == 1 and cluster.result(lab)["passed"] is False
 
 
 def test_the_steps_with_cilium_take_no_time_that_a_hop_has_not():
