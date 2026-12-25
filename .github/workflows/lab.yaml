@@ -1,4 +1,7 @@
 name: Lab
+# The status page reads this name (status-facts.sh): a test that was broken on
+# purpose is no news, and one of a release that fails is.
+run-name: "Lab: ${{ inputs.scenario }} of ${{ inputs.version || 'the newest release' }}${{ inputs.graph && ', with another graph' || '' }}${{ inputs.fault != 'none' && format(', broken on purpose: {0}', inputs.fault) || '' }}"
 
 # The tests that need more than a hosted runner has: k4all nodes as nested
 # VMs on a lab runner, a VM that a lab owner lends (docs/lab-runner.md).

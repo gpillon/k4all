@@ -53,6 +53,14 @@ jobs:
           python3 bootc/upgrade/release-planner.py watch --today "$(date -u +%F)" \
             --facts facts --verdict verdict.json | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Keep the verdict
+        # The status page (k4all#394) reads the security problems in it.
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: watch-verdict
+          path: verdict.json
+
       - name: Open, update or close the issue of the watch
         # Also when the watch is red, or left no verdict. Only main speaks
         # for the track: a run of another branch never touches the issue.
