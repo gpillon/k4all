@@ -1,0 +1,8 @@
+kind: DaemonSet
+metadata: {name: cilium}
+spec:
+  template:
+    spec:
+      containers:
+        - {name: agent, image: "quay.io/cilium/cilium:v1.20.6@sha256:2222222222222222222222222222222222222222222222222222222222222222"}
+        - {name: envoy, image: "quay.io/cilium/cilium-envoy:v1.39.6"}

@@ -1,0 +1,8 @@
+kind: Deployment
+metadata: {name: argocd-server}
+spec:
+  template:
+    spec:
+      containers:
+        - {name: server, image: "quay.io/argoproj/argocd:v3.6.7"}
+        - {name: redis, image: "redis:8.6.3"}
