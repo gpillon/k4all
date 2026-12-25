@@ -370,7 +370,9 @@ class State:
         else:
             kind = {"vm-weekly": "weekly-failed", "lab": "lab-failed"}.get(key, "run-failed")
             machine.update(result="failed", colour=KINDS[kind])
-            self._item(kind, "failed:" + key, run, key, last=last)
+            # without the list of issues nobody knows whether it asked something
+            self._item(kind, "failed:" + key, run, key, last=last,
+                       asked=None if self.issues is None else False)
         return machine
 
     # --- the updates ---

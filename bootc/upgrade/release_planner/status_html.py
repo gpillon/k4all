@@ -92,6 +92,8 @@ class Words:
             words["stoppedWhy"], words["stoppedDo"] = texts["stopped"][data["why"]]
         if item["kind"] == "candidate-runs":
             words["stepNow"] = fill(texts["stepNow"][data["step"]], words)
+        if item["kind"] == "run-failed":
+            words["noQuestion"] = texts["noQuestion"] if data["asked"] is False else None
         if item["kind"] == "late":
             words["never"] = None if data["last"] else texts["never"]
         if item["kind"] == "pull-runs":

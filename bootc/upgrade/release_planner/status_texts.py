@@ -99,7 +99,7 @@ EN = {
             "go": "Open the run"},
         "run-failed": {
             "title": "{machine} ended with an error",
-            "say": ("It ran on {last} and left no question for you, so the job itself is broken.",),
+            "say": ("It ran on {last}.", "{noQuestion}"),
             "do": "Open the run and start it again. If it fails again, it needs a repair.",
             "go": "Open the run"},
         "late": {
@@ -261,6 +261,7 @@ EN = {
     },
 
     "never": "It never ran.",
+    "noQuestion": "It left no question for you, so the job itself is broken.",
     "stepNow": {"building": "it is being built", "testing": "it is being tested",
                 "lab": "it is being tested in the lab", "waiting": "all tests passed; users get it "
                                                                    "on {next}"},

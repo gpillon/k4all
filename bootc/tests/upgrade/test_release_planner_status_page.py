@@ -602,6 +602,15 @@ def test_a_run_that_nobody_scheduled_or_that_was_cancelled_is_no_run(page):
     assert page.machine("watch")["last"] == "2026-12-20"
 
 
+def test_a_job_that_broke_left_no_question_only_when_that_is_known(page):
+    page.runs["watch"] = [a_run("2026-12-20", "failure")]
+    page.make()
+    assert page.kinds("red") == ["run-failed"] and EN["noQuestion"] in text_of(page)
+    page.missing.append("issues")
+    page.make()
+    assert page.kinds("red") == ["run-failed"] and EN["noQuestion"] not in text_of(page)
+
+
 def test_a_run_of_now_is_told(page):
     page.runs["watch"].insert(0, a_run("2026-12-25T16:58:00Z", None, "workflow_dispatch"))
     page.make()
