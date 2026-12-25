@@ -32,10 +32,10 @@ patch:
   main.
 - When the hop needs it, X.(Y+1).0's `minFrom` is raised to it.
 - Nodes see it only once the next release is cut from main. They read the
-  graph of the Latest GitHub release, which is the highest tag, and a
-  published release keeps its graph. So the exit patch is tagged first, and
-  then a release from main lists it in `releases.yaml` and raises the
-  `minFrom`.
+  graph of the Latest GitHub release, which is the highest tag (except while
+  a cluster patch waits for its lab run), and a published release keeps its
+  graph. So the exit patch is tagged first, and then a release from main
+  lists it in `releases.yaml` and raises the `minFrom`.
 
 ## Cluster patches
 

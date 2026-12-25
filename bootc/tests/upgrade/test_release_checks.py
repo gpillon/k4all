@@ -402,12 +402,25 @@ def test_the_graph_command_checks_the_cluster_patches(tmp_path, server, monkeypa
     ("v2.9.0", TAGS + ["v2.9.0", "v2.10.0"], "false"),
     # tags that are not v* release versions do not count
     ("v2.6.1", TAGS + ["image-based", "9.9.9", "headlamp-plugin-v0.1.2"], "true"),
-    ("main", TAGS, "false"),
+    ("image-based", TAGS + ["image-based"], "false"),
 ])
 def test_only_the_highest_release_becomes_latest(version, tags, latest):
     proc = run("latest", version, stdin=ls_remote(tags))
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip() == latest
+
+
+@pytest.mark.parametrize("version,tags", [
+    ("v2.8.1", []),             # git ls-remote failed: its error is all there is
+    ("v2.8.1", TAGS),           # another repository, or a fork without the tag
+    ("v2.6.0", ["v2.6.1"]),     # it would be false, but the list is still wrong
+    ("main", TAGS),
+])
+def test_a_list_without_the_version_says_nothing_about_the_highest_release(version, tags):
+    proc = run("latest", version, stdin=ls_remote(tags))
+    assert proc.returncode == 1
+    assert proc.stdout == ""    # a person looks for the word true
+    assert "%s is not in the list of tags" % version in proc.stderr
 
 
 # --- body ---------------------------------------------------------------------
