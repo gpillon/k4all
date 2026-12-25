@@ -103,7 +103,8 @@ Whenever the VM is off, the loop resets it and starts it. To take your lab
 away, stop the loop and shut the VM down.
 
 Then a maintainer starts the **Lab** workflow (Actions > Lab > Run workflow).
-Its scenario `smoke` installs one node from the Latest release and checks it.
+Its scenario `smoke` installs one node from the Latest release and checks it
+([without a version](#without-a-version) says what that is).
 Try it first. The scenarios `install`, `hop` and `sync` make a cluster: see
 [The install scenario](#the-install-scenario),
 [The hop scenario](#the-hop-scenario) and
@@ -651,8 +652,9 @@ release or an image of that name. Five conditions:
 - after a new push wait 5 minutes: raw.githubusercontent.com caches, and an old file does not
   have the new sha256.
 
-The control plane fetches the manifest from that URL itself. The lab's firewall lets it, but
-that is untested: no lab has fetched a manifest from raw.githubusercontent.com yet.
+The control plane fetches the manifest from that URL itself, and the lab's firewall lets it:
+four runs of 2026-12-25 did so, for example
+[51773221795](https://github.com/gpillon/k4all/actions/runs/51773221795).
 
 The input `via` is who asks for the sync. The control plane's `k4all-upgrade` does it
 each time:
@@ -789,6 +791,24 @@ The artifact `lab-sync` has what `lab-hop` has. `evidence/cluster/run.txt` has
 every answer of the tool, `evidence/NAME/*-before*` the facts from before the
 sync, `sync-graph.json` and `k4all-release.yaml` what the nodes were given, and
 `hop` the evidence and the `result.json` of the hop.
+
+## Without a version
+
+With `version` empty, a run takes the release that GitHub marks as Latest. That may be a
+cluster patch, which has no ISO. Then:
+
+| Scenario | What it tests |
+|---|---|
+| `smoke`, `install` | the image release of the cluster patch: v2.8.0 when Latest is v2.8.1 |
+| `hop` | the hop to that image release, from the newest release before it |
+| `sync` | nothing: it always needs `version` |
+
+The run is the same as with that image release in `version`. Its report begins with "NOT
+TESTED: v2.8.1, the Latest release", also when the run is green: `passed` is then about the
+image release only. To test the cluster patch, start `sync` with its version.
+
+A `version` that is a cluster patch is not replaced: `smoke`, `install` and `hop` are red
+before a lab is used.
 
 ## The result of a run
 

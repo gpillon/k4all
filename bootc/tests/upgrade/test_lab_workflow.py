@@ -278,7 +278,7 @@ def test_the_planner_says_what_a_release_is():
     # the glob v[0-9]*.[0-9]*.[0-9]* takes v2.8.0-rc1 too
     [step] = [step for step in yaml.safe_load(WORKFLOWS["lab.yaml"])["jobs"]["release"]["steps"]
               if step.get("id") == "latest"]
-    assert "release-planner.py latest --tag" in step["run"] and "[0-9]" not in step["run"]
+    assert "latest-release.sh" in step["run"] and "[0-9]" not in step["run"]
 
 
 def test_nothing_is_uploaded_unless_it_was_redacted():
