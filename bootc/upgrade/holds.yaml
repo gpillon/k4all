@@ -80,3 +80,12 @@ holds:
       not part of v2.8.0 or of the cluster patch v2.8.1; planned for a later
       cluster patch. Remove it when that patch moves the pin
     expires: 2027-02-15
+  - component: calico
+    # the next patch of the pinned minor, not out yet on 2026-12-25
+    version: v3.33.2
+    reason: >-
+      do not move it: the pinned operator can break the pod network of a cluster
+      with its own podNetwork when Calico changes. It waits for an operator with
+      the fix of gpillon/k4all-operator#213. Then delete this hold, and
+      `line: none` of calico in bump-policy.yaml
+    expires: 2027-02-28
