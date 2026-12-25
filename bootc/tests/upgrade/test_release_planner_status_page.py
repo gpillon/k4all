@@ -1165,6 +1165,14 @@ def test_the_texts_of_these_reasons_are_the_ones_of_the_checks():
     for path, text in words.items():
         with open(os.path.join(UPGRADE, "release_planner", path), encoding="utf-8") as fh:
             assert text in fh.read(), path
+    # the ones of the promotion, when it is there (k4all#254)
+    path = os.path.join(UPGRADE, "release_planner", "promotion.py")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        for words in ("the Latest release %s does not have the assets that were tested before ",
+                      "is waiting for a lab: it has", "could not check: "):
+            assert words in text, words
 
 
 @pytest.mark.parametrize("reason, kind, colour, said", [
