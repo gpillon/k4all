@@ -31,7 +31,7 @@ for look in {1..48}; do
         --jq '.assets | sort_by(.name)[] | "\(.digest)  \(.name)"' > "$WORK/draft" || continue
     # what is there, as if each sha256 that is missing were the right one
     awk -F '  ' 'NR == FNR { built[$2] = $1; next }
-         $1 !~ /^sha256:/ && $2 in built { $1 = built[$2] }
+         $1 !~ /^sha256:/ { $1 = built[$2] }
          { print $1 "  " $2 }' "$WORK/built" "$WORK/draft" > "$WORK/there"
     if ! diff "$WORK/built" "$WORK/there"; then
         echo "::error::the draft of ${VERSION} does not have the files of this build, and nothing else (<: built, >: in the draft). Nothing was published. Delete every draft of ${VERSION}, then re-run the failed jobs."

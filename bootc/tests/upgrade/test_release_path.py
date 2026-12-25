@@ -1791,6 +1791,14 @@ def test_a_file_that_is_wrong_is_said_at_once(tmp_path, name):
 
 
 @both_jobs
+def test_a_file_that_nobody_built_is_not_waited_for(tmp_path, name):
+    out, calls, _, _ = release_run(tmp_path, SAME_FILES[name], job=name, code=1,
+                                   assets=digest_lines(OF_JOB[name][2]) + "\nnull  a-new-file")
+    assert calls.count("release view") == 1
+    assert "does not have the files of this build" in out and "a-new-file" in out
+
+
+@both_jobs
 @pytest.mark.parametrize("down, code", [(2, 0), (99, 1)])
 def test_a_github_that_does_not_answer_is_asked_again(tmp_path, name, down, code):
     out, calls, _, _ = release_run(tmp_path, SAME_FILES[name], job=name, GH_DOWN=str(down),
@@ -2076,6 +2084,8 @@ def test_a_release_that_is_neither_promoted_nor_blocked_stops_the_next_one():
     assert waiting("v2.9.0", "v2.8.3", *listed) == []
     # as numbers, not as text
     assert waiting("v2.8.9", "v2.8.11", ("v2.8.10", False), ("v2.8.9", False)) == ["v2.8.10"]
+    assert waiting("v2.8.8", "v2.8.11", ("v2.8.10", False), ("v2.8.9", False)) \
+        == ["v2.8.9", "v2.8.10"]
 
 
 def test_a_cluster_patch_that_waits_is_not_its_business():

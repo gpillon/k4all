@@ -68,6 +68,6 @@ def promoted(body, found=None):
 
 
 def still_in_test(text):
-    """Whether the text of a promoted release still says that it is in test: one
-    of the two marks is gone."""
+    """Whether the notice, or a mark of it, is still in the text of a promoted
+    release: one of the two marks was gone."""
     return SAID in text or "k4all:%s" % IN_TEST in text

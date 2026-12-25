@@ -348,8 +348,9 @@ def test_a_text_without_the_marks_gets_what_was_tested_at_its_end(tmp_path, name
     added = text[len(body):]
     assert added.lstrip("\r\n") == "<!-- k4all:tested -->\n%s<!-- /k4all:tested -->\n" \
         % results.tested(DECISION["results"])
-    # behind an empty line, or Markdown takes it for a part of the last one
-    assert re.search(r"\n\r?\n$", text[:text.index("<!-- k4all:tested -->")])
+    # behind one empty line, or Markdown takes it for a part of the last one
+    ends = len(re.search(r"(?:\r?\n)*\Z", body).group().replace("\r", ""))
+    assert len(added) - len(added.lstrip("\n")) == max(0, 2 - ends)
     # a promotion that is done again finds its place, and adds no second one
     assert promoted_bytes(tmp_path, text, DECISION)[0] == text
 
@@ -369,7 +370,22 @@ def test_only_the_two_places_change(tmp_path, name, decision):
     ) + parts[2]
 
 
+def test_only_the_empty_line_after_the_notice_goes_with_it(tmp_path):
+    body = "## T\n\n<!-- k4all:in-test -->\nx\n<!-- /k4all:in-test -->\n\n\n\nMore\n"
+    assert promoted_bytes(tmp_path, body, None)[0] == "## T\n\n\n\nMore\n"
+
+
+def test_what_was_tested_is_text_and_no_pattern(tmp_path):
+    link = "https://example.org/\\1\\g<0>"
+    decision = {"results": [{"check": "vm-sync", "result": "passed", "run": link}]}
+    candidate = release_text(tmp_path, "candidate", BODY).stdout
+    assert "[passed](%s)" % link in promoted_bytes(tmp_path, candidate, decision)[0]
+
+
 @pytest.mark.parametrize("change", [
+    # somebody wrote other words, and lost a mark
+    lambda text: text.replace("<!-- k4all:in-test -->\n", "").replace(
+        "In test: clusters do not take it yet", "Clusters do not take it yet"),
     lambda text: text.replace("<!-- k4all:in-test -->\n", ""),
     lambda text: text.replace("<!-- /k4all:in-test -->\n", ""),
     # both marks are gone, and the words are there
@@ -382,7 +398,7 @@ def test_a_notice_that_stays_is_said(tmp_path, change, decision):
     lost = change(candidate)
     assert lost != candidate
     text, said = promoted_bytes(tmp_path, lost, decision)
-    assert "clusters do not take it yet" in text and "Do this." in text
+    assert "lusters do not take it yet" in text and "Do this." in text
     assert "warning" in said and "In test" in said and "by hand" in said
     assert promoted_bytes(tmp_path, candidate, decision)[1] == ""
 
@@ -420,9 +436,15 @@ def test_an_empty_text_is_an_error(tmp_path, stage, body):
 
 
 @pytest.mark.parametrize("decision", [
-    {}, {"results": []}, {"results": [{}]}, {"results": "x"},
-    {"results": [{"check": "new", "result": "passed", "run": RUN_URL}]}])
+    {}, {"results": []}, {"results": [{}]}, {"results": "x"}])
 def test_a_decision_without_results_changes_no_text(tmp_path, decision):
     candidate = release_text(tmp_path, "candidate", BODY).stdout
     proc = release_text(tmp_path, "promoted", candidate, decision)
     assert (proc.returncode, proc.stdout) == (1, "")
+
+
+def test_a_check_without_a_place_is_named(tmp_path):
+    decision = {"results": [{"check": "new", "result": "passed", "run": RUN_URL}]}
+    proc = release_text(tmp_path, "promoted", BODY, decision)
+    assert (proc.returncode, proc.stdout) == (1, "")
+    assert "no level for the check new" in proc.stderr
