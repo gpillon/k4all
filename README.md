@@ -15,7 +15,8 @@ disk (the first fixed disk of at least 10 GiB). Back up your data first.**
 
 - Kubernetes (kubeadm) with CRI-O
 - Calico or Cilium as CNI, plus Multus and the OVS CNI (optional)
-- TopoLVM for persistent volumes on the `vg_data` volume group
+- TopoLVM for persistent volumes on the `vg_data` volume group (what takes the
+  room there, and how to see it: [docs/topolvm.md](docs/topolvm.md))
 - Rook/Ceph (optional, see [docs/rook.md](docs/rook.md)) and StorageClasses on
   your NFS servers (optional, see [docs/nfs.md](docs/nfs.md))
 - Traefik as ingress controller (it replaced ingress-nginx in v2.4.0), MetalLB,

@@ -546,6 +546,8 @@ the pool and both numbers. Free space in the pool (`fstrim --all`, which
 `k4all-upgrade clear-hold && k4all-upgrade resume`. `100` turns the check off.
 To see the pools, run `sudo lvs -a -o vg_name,lv_name,lv_attr,pool_lv,data_percent,metadata_percent`:
 a thin pool's attributes start with `t`, a thin LV's with `V`.
+On a node installed with 2.x the pool of the cluster's volumes is another one,
+and the preflight does not check it: see [topolvm.md](topolvm.md).
 A value that is not a number above 0 and at most 100 stops every command until
 it is fixed. Hops that start from v2.7.2 run the check; the hop into v2.7.2
 runs the preflight of the release it starts from.
