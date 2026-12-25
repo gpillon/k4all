@@ -2077,7 +2077,12 @@ and its etcd, before anything else, and do not reset it.
 **2. Clean the node that failed:** `sudo kubeadm reset --force`.
 
 **3. Join again.** On the control plane that works, `kubectl delete node
-<name>` if the node is listed, then
+<name>` if the node is listed. It can print `deleted` and then wait for about
+5 minutes: the Node has the finalizer `topolvm.io/node`, and TopoLVM's
+controller has to run to take it off. When it ran on the node that failed, it
+has to start on another node first. Do not interrupt the command. Go on only
+when `kubectl get nodes` no longer lists the node: a join while the old Node is
+still being deleted was never tried. Then make a new join command, with
 `sudo /var/opt/k4all/bin/generate_join.sh control`. Without `sudo` it shows an
 error and still prints a command: do not use that one. Run the
 `join_cluster.sh` command it prints on the node, as
