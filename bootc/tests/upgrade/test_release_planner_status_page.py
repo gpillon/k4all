@@ -2401,6 +2401,7 @@ def test_two_tests_that_are_red_for_refused_downloads(page):
 @pytest.mark.parametrize("jobs, more, reasons", [
     (["kind-e2e"], [], {"kind-e2e": None}),
     (["kind-e2e"], [], {"kind-e2e": "something else"}),
+    (["kind-e2e"], [], {"kind-e2e": "refused download: <b>x</b> (HTTP 429)"}),
     (["kind-e2e"], [], {"vm-sync": REDIS}),
     (["kind-e2e", "vm-sync"], [], {"kind-e2e": REDIS, "vm-sync": None}),
     (["kind-e2e", "vm-sync"], [], {"kind-e2e": REDIS}),
