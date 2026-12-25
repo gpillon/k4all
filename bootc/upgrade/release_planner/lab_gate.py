@@ -318,27 +318,28 @@ def _why_waiting(found, kind, version):
 
 
 def verdict(facts, version, latest, kind, since):
-    """(red reasons, the reasons for what has no result yet, lines) for `promote`.
-    ``since``: the day on which the release was published. A red test counts also
-    when the release needs none."""
+    """(red reasons, the reasons for what has no result yet, the green result
+    [{check, result, run}], lines) for `promote`. ``since``: the day on which the
+    release was published. A red test counts also when the release needs none."""
     try:
         found = look(facts, version, kind)
         needed, why = need(facts, version, latest, kind)
     except FactError as exc:
-        return ["could not check: %s" % exc], [], []
+        return ["could not check: %s" % exc], [], [], []
     if found.word == FAILED:
         return ["the check lab is not green: the test failed (%s). A test that failed never starts "
-                "again by itself" % found.run["html_url"]], [], []
+                "again by itself" % found.run["html_url"]], [], [], []
     if found.word == PASSED:
         said = "lab: passed (%s), %s from %s" % (
             found.run["html_url"], TESTS[kind]["scenario"],
             " and from ".join(str(start) for start in found.result.get("starts") or ["?"]))
-        return [], [], [said] + ["NOT TESTED in the lab: %s" % text
-                                 for text in found.result.get("notCompared") or []]
+        green = {"check": LAB, "result": PASSED, "run": found.run["html_url"]}
+        return [], [], [green], [said] + ["NOT TESTED in the lab: %s" % text
+                                          for text in found.result.get("notCompared") or []]
     if not needed:
-        return [], [], [why]
+        return [], [], [], [why]
     return [], ["%s is waiting for a lab since %s: %s"
-                % (version, since, _why_waiting(found, kind, version))], []
+                % (version, since, _why_waiting(found, kind, version))], [], []
 
 
 def due(facts, version, latest, kind):

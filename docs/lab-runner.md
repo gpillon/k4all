@@ -402,7 +402,8 @@ the snapshot has no set for it. A job that looks for none says nothing, and its
   updates, and GitHub refuses a runner 63 days after a newer version is out.
   The launcher's log warns from day 55.
 - **Pause the lab** before you rebuild the template or upgrade the node, and
-  wait for a running job: a VM cannot move to another node. With Argo CD:
+  wait for a running job, or for golden disks that are being made: a VM cannot
+  move to another node. `kubectl -n k4all-lab get vm` is empty then. With Argo CD:
 
   ```bash
   kubectl -n argocd patch application k4all-lab-runners --type json -p \

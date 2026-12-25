@@ -43,14 +43,25 @@ def waiting(world):
 
 # --- which run counts ---------------------------------------------------------------
 def test_a_green_lab_test_is_the_last_thing_a_candidate_waits_for(waiting):
-    (reason,) = stays(waiting, "v2.8.1 is waiting for a lab since 2026-12-29: no lab run")["red"]
+    before = stays(waiting, "v2.8.1 is waiting for a lab since 2026-12-29: no lab run")
+    assert (len(before["red"]), before["results"]) == (1, [])
     waiting.lab_run("v2.8.1", result={"starts": ["v2.8.0"], "notCompared": [
         "cilium 1.20.5 -> 1.20.6: not installed on this cluster"]})
-    code, _, report = waiting.ask()
+    code, decision, report = waiting.ask()
     assert code == PROMOTE
+    # for the text of the release: what was tested, and where
+    assert {"check": "lab", "result": "passed",
+            "run": "https://github.com/gpillon/k4all/actions/runs/501"} in decision["results"]
     assert "lab: passed (https://github.com/gpillon/k4all/actions/runs/501), sync from v2.8.0" in report
     # green, and still says what this lab did not see
     assert "NOT TESTED in the lab: cilium 1.20.5 -> 1.20.6" in report
+
+
+def test_a_release_without_the_files_that_the_lab_uses_was_not_tested(waiting):
+    for name in ("k4all-release.yaml", GRAPH):
+        del waiting.assets["v2.8.1"][name]
+    waiting.lab_run("v2.8.1", result={"assets": {}})
+    stays(waiting, "waiting for a lab", "has no asset " + GRAPH)
 
 
 OWN = LAB_TITLES["cluster"] % "v2.8.1"
@@ -268,6 +279,7 @@ OPEN = {"left": None, "status": "queued", "conclusion": None}
     ([{"left": "incomplete"}] * 3, False, "try 3"),
     ([BY_A_PERSON], True, "no clear answer"),
     ([BY_A_PERSON] * 2, False, "try 2"),                        # somebody does not want it
+    ([dict(BY_A_PERSON, took=20 * 60)] * 2, False, "try 2"),    # nor after a night in the queue
     # one is enough, whoever started it and wherever
     ([OPEN], False, "did not end yet"), ([NO_LAB, OPEN], False, "did not end yet"),
     ([{"left": "error"}, dict(OPEN, status="in_progress")], False, "did not end yet"),
@@ -482,6 +494,7 @@ def test_every_other_dispatch_has_another_title(change):
                              "display_title": text}) != ("cluster", "v2.8.1")
     # and says what it runs: scenario, version and fault come first
     values = dict(inputs, **change)
+    assert text == lab_gate.title_of(values) or change == {"scenario": "smoke"}     # one node
     said = "%s of %s" % (values["scenario"], values["version"] or "the newest release")
     said += ", with another graph" if "graph" in change else ""
     said += ", broken on purpose: hold" if "fault" in change else ""
@@ -616,6 +629,21 @@ def needed(scenario):
     checks = lab_gate.CHECKS[scenario]
     return [(node, name) for node in ("control", "worker1", "worker2") for name in checks["node"]] + [
         (node, name) for node in ("control", "cluster") for name in checks[node]]
+
+
+def test_what_the_lab_has_to_look_at():
+    # a line that is lost here makes the gate weaker, and nothing else says so
+    both = {"cluster: ceph", "cluster: guest", "cluster: nodes", "cluster: pdb", "cluster: readiness-after"} | {
+        "%s: %s" % (node, name) for node in ("control", "worker1", "worker2")
+        for name in ("boots", "image", "release", "pods", "systemd")}
+    assert {"%s: %s" % place for place in needed("hop")} == both | {
+        "cluster: " + name for name in ("hop", "cluster-upgrade", "readiness-before", "ceph-hop")}
+    assert {"%s: %s" % place for place in needed("sync")} == both | {
+        "cluster: " + name for name in ("sync", "sync-readiness", "cluster-release", "operator-release",
+                                        "components", "no-drain", "evidence")} | {
+        "%s: %s" % (node, name) for node in ("control", "worker1", "worker2")
+        for name in ("no-reboot", "sync-status", "evidence")} | {
+        "control: cluster-sync", "control: sync-asked"}
 
 
 @pytest.mark.parametrize("place", needed("sync"), ids="-".join)

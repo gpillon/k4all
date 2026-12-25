@@ -453,13 +453,13 @@ def _decide(facts, name, kind, now, decision):
             red.append(lacks)
     decision["assets"] = assets
     decision["latestGraph"] = read_assets(facts, latest.tag)[0].get(GRAPH)
-    missing, waits = [], []
-    for results, waits_for, said in (
-            read_results(facts, version, entries[version], assets),
-            lab_gate.verdict(facts, version, latest.tag, entries[version].kind, published.date())):
-        red += results
-        missing += waits_for
-        lines += said
+    results, missing, said = read_results(facts, version, entries[version], assets)
+    lab, waits_for_lab, green, lab_said = lab_gate.verdict(
+        facts, version, latest.tag, entries[version].kind, published.date())
+    red += results + lab
+    missing += waits_for_lab
+    lines += said + lab_said
+    decision["results"], waits = green, []
     # Nobody has to act on these two, so they are not red, and neither is a
     # check that did not end yet.
     if entries[version].minor and not asked:
@@ -506,7 +506,7 @@ def decide(facts, name, kind, now):
     the time, with its time zone. A fact that is missing is a red reason, never
     "nothing to promote"."""
     decision = {"action": "stay", "version": None, "latest": None, "latestGraph": None,
-                "assets": {}, "red": [], "lines": []}
+                "assets": {}, "results": [], "red": [], "lines": []}
     red, ready = decision["red"], False
     try:
         ready = _decide(facts, name, kind, now, decision)
@@ -525,7 +525,7 @@ def decide(facts, name, kind, now):
     if not red:
         decision["action"] = "promote" if ready else "nothing"
     if decision["action"] != "promote":
-        decision["assets"] = {}
+        decision["assets"], decision["results"] = {}, []
     return decision
 
 
