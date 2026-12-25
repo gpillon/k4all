@@ -537,7 +537,8 @@ def test_a_new_calico_waits_and_keeps_nothing_else_back(tmp_path):
     for lines in (pull.splitlines(), updates["lines"],
                   json.loads((tmp_path / "bump.json").read_text())["body"].splitlines()):
         [line] = [line for line in lines if re.search(r"\bcalico v", line)]
-        assert "held until" in line.lower() and "gpillon/k4all-operator#213" in line
+        assert "held until" in line.lower()
+        assert "gpillon/k4all-operator#213" in line and "gpillon/k4all-operator#214" in line
 
 
 # --- the pull request ------------------------------------------------------------
