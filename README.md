@@ -54,8 +54,10 @@ disk (the first fixed disk of at least 10 GiB). Back up your data first.**
 
 ## Which ISO
 
-Each [release](https://github.com/gpillon/k4all/releases) ships four ISOs for
-x86_64 and aarch64:
+Each [release](https://github.com/gpillon/k4all/releases) with an OS image ships
+four ISOs for x86_64 and aarch64. A cluster patch, such as v2.8.1, has none, also
+when GitHub marks it as Latest: its page, under "New installs", links the release
+whose ISOs to use. The new cluster then takes the cluster patch like any upgrade.
 
 | ISO | Use it for |
 |---|---|
@@ -167,9 +169,10 @@ make -C bootc test-iso-install ISO=...   # full install test in QEMU/KVM
 ```
 
 The GitHub workflow builds the images on every push, and builds the ISOs and
-the release on tags. See [bootc/README.md](bootc/README.md) for the image
-layout and [k4all-anaconda-addon/README.md](k4all-anaconda-addon/README.md) for
-the installer addon. The multi-node tests of a release run in a lab that someone
+the release on tags. The tag of a cluster patch builds no image and no ISO. See
+[bootc/README.md](bootc/README.md) for the image layout and
+[k4all-anaconda-addon/README.md](k4all-anaconda-addon/README.md) for the
+installer addon. The multi-node tests of a release run in a lab that someone
 lends: [docs/lab-runner.md](docs/lab-runner.md).
 
 ## Development

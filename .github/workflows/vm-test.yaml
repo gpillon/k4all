@@ -14,7 +14,7 @@ name: VM test
 # - sync from R (sync_from, for a cluster patch, k4all#300): R's bootstrap
 #   ISO, R being the image release of the cluster patch under test, then
 #   the sync of the cluster patch: the node reads the graph that lists it and
-#   the manifest that graph pins. The only job of its run: a cluster patch
+#   the manifest that graph pins. The only job of its call: a cluster patch
 #   has no ISO of its own and no node hops to it. The node must not reboot
 #   and must not be cordoned; the ReleaseManifest's imageTag is the cluster
 #   patch, the components are at its manifest's versions, and the node still
@@ -85,6 +85,10 @@ on:
         description: "sync_assets artifact: the build.yaml run that uploaded the artifact cluster-patch; empty: this run"
         type: string
         default: ""
+      graph_artifact:
+        description: "The name of the artifact with the test graph. A run that calls this workflow twice gives the second call another name: the calls share the run's artifacts"
+        type: string
+        default: vm-test-graph
   workflow_dispatch:
     inputs:
       candidate_version:
@@ -276,7 +280,7 @@ jobs:
       - name: Upload the test graph
         uses: actions/upload-artifact@v4
         with:
-          name: vm-test-graph
+          name: ${{ inputs.graph_artifact || 'vm-test-graph' }}
           path: vm-test/
           retention-days: 14
           overwrite: true
@@ -320,7 +324,7 @@ jobs:
       - name: Download the test graph
         uses: actions/download-artifact@v4
         with:
-          name: vm-test-graph
+          name: ${{ inputs.graph_artifact || 'vm-test-graph' }}
           path: ${{ env.VM_DIR }}/graph
 
       - name: Download the candidate's ISO (this run)
