@@ -230,6 +230,80 @@ The stop that needs no release: make the release before the bad one Latest
 again (`gh release edit <the release before> --latest`). Its graph does not
 list the bad cluster patch.
 
+### Promoting a candidate
+
+A **candidate** is a release that is published with its final name, but that
+GitHub shows as a prerelease. Nodes and operators read the upgrade graph of the
+Latest release, so none of them sees it yet. The **promotion** makes it
+Latest. Do not confuse it with a rehearsal (`vX.Y.Z-rc.N`), which is never
+promoted.
+
+What works today, and what does not yet
+([#254](https://github.com/gpillon/k4all/issues/254)):
+
+| Part | State |
+|---|---|
+| A final cluster patch is published as a candidate | by the release job |
+| A node patch or a minor is published as a candidate | not yet: it becomes Latest at once |
+| The published files are tested again, and leave results | not yet |
+| `promotion.yaml` decides on Thursday, and by hand | yes. Without results it promotes nothing |
+
+**So for now a candidate is promoted by hand.** On Thursday the promotion is
+red for it, with "no result of the check", and opens its `ready-for-human`
+issue. The first green run after the promotion closes it. By hand:
+
+1. Test the published files: the sync on the lab, for example.
+2. Check that no release tag is higher. This must print `true`:
+
+   ```bash
+   git ls-remote --tags --refs origin \
+     | python3 bootc/upgrade/release-checks.py latest vX.Y.Z
+   ```
+
+3. Check that the assets are the ones that were tested. Compare the sha256 of
+   each with the ones of the test:
+
+   ```bash
+   gh api repos/gpillon/k4all/releases/tags/vX.Y.Z \
+     --jq '.assets[] | "\(.digest)  \(.name)"'
+   ```
+
+4. Promote it. From here on every node reads its graph:
+
+   ```bash
+   gh release edit vX.Y.Z --prerelease=false --latest
+   ```
+
+**The workflow** (`.github/workflows/promotion.yaml`) runs on Thursday at 07:37
+UTC, about 29 hours before the first default maintenance window opens anywhere.
+It promotes the candidate when all of this holds, and otherwise it says why
+not:
+
+- it is the only candidate, and no tag of a final release is newer;
+- `releases.yaml` on main lists it, and does not block it;
+- each check of its class is green, on the assets that are published now:
+  `kind-e2e` and `vm-sync` for a cluster patch, `kind-e2e` and `vm-test` for a
+  node patch or a minor. A result that is missing or cannot be read is not
+  green.
+
+It then compares the Latest release, and the graph that nodes download, with
+what was tested. The rules are in `release-planner.py promote`; the format of a
+result is in `bootc/upgrade/release_planner/promotion.py`.
+
+A dispatch does the same on any day, for an urgent release. It follows the same
+rules, so it cannot promote a release without results either. Without
+`dry_run=false` it only says what it would do:
+
+```bash
+gh workflow run promotion.yaml -f version=vX.Y.Z                      # dry run
+gh workflow run promotion.yaml -f version=vX.Y.Z -f dry_run=false
+```
+
+**To take a promotion back**, make the release before it Latest again, as in
+"Blocking a cluster patch", and set `blocked: true` on the bad release on main.
+Do not only mark it as a prerelease again: it is then a candidate with green
+results, and the next Thursday promotes it once more.
+
 ### Rehearsing a release
 
 A rehearsal runs a release's build without a release that clusters read.

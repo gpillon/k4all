@@ -79,6 +79,14 @@ _Avoid_: withdrawn, yanked, deprecated release
 A release whose manifest sync applies its own ReleaseManifest to the cluster: at the end of its hop, or alone for a cluster patch.
 _Avoid_: syncing release, "sync" alone
 
+**Candidate**:
+A published release that waits for its promotion: it has its final name, and GitHub shows it as a prerelease. No node and no operator reads its upgrade graph by itself. Only one waits at a time; one that fails its tests is never promoted, and the next release blocks it. A version with a suffix (`v2.8.1-rc.1`) is a rehearsal, never a candidate. In the inputs of the test workflows (`candidate_version`) and in the lab's docs it is any release under test.
+_Avoid_: release candidate, rc (a rehearsal), dark release, staged release
+
+**Promotion**:
+Making a candidate the Latest release: it stops being a prerelease, and from then on every node and every operator reads its upgrade graph. It happens on Thursday, when every check of the published files is green, or on command under the same rules. It has its own `ready-for-human` issue, as each track has.
+_Avoid_: publishing (a candidate is already published), release (as a verb), go-live
+
 ## Moving a node
 
 **Host**:
