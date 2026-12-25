@@ -486,8 +486,9 @@ EN = {
                  "alsoYou": "It may also change something in {names}, and no automatic test runs "
                             "{names}. So it needs a test by you too, on a cluster with {names}: you "
                             "can begin now."},
-    # what these are tested with: the operator sets the values of Cilium
-    "testedAs": {"cilium-cli": "Cilium", "k4all-operator": "Cilium"},
+    # what these are tested with: the operator sets the values of Cilium, and k4all's own
+    # files in the image open the firewall for it
+    "testedAs": {"cilium-cli": "Cilium", "k4all-operator": "Cilium", "image": "Cilium"},
     "labDo": {"now": "Wait for the end of this one. If it gives no result either, open it: it says "
                      "why.",
               "none": "Open the last run of the lab: it says why there was no result. Look whether "
