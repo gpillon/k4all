@@ -404,6 +404,10 @@ logs() { # OUT
             say "$name: does not answer, its consoles are all there is"
         fi
     done
+    # No check reads it. It is no .gz: one that is cut off would stop the upload (lab-redact.py).
+    mkdir -p "$1/evidence/control"
+    timeout 90 "$0" ssh control sudo sh -s collect etcd <"$HERE/lab-keep-ceph-logs.sh" \
+        >"$1/evidence/control/etcd.log" || say "control: not all of etcd's log"
 }
 
 stop() {

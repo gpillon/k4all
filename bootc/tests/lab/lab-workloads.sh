@@ -100,6 +100,18 @@ rollout_state() {
 guest_ready() { guest_facts; checks guest-ready "$FACTS" ${LOST:+--stays}; }
 guest_state() { guest_facts; checks guest "$FACTS" ${SYNC:+--sync}; }
 
+# rook_logs WHEN: the names, sizes and times of the log files that Ceph's tools leave on
+# each node, in rook-logs-WHEN.txt. Never what is in them, which can be a key. No check
+# reads it: Rook 1.21.5 deletes ceph-volume.log there, and this shows it.
+rook_logs() {
+    local name
+    while read -r name; do
+        echo "## $name"
+        timeout 30 "$HERE/lab-cluster.sh" ssh "$name" \
+            "sudo ls -l --time-style=full-iso /var/lib/rook/rook-ceph/log" </dev/null 2>&1 || true
+    done <"$CLUSTER_DIR/nodes" >"$FACTS/rook-logs-$1.txt"
+}
+
 setup() {
     local start=$SECONDS
     kc "patch clusterconfig k4all-cluster-config --type merge -p" \
@@ -109,6 +121,7 @@ setup() {
         return 1
     }
     echo "workloads $((SECONDS - start))" >>"$CLUSTER_DIR/times"
+    rook_logs before || true
 }
 
 guest() {
@@ -179,6 +192,7 @@ check() {
     # Last: from before the first drain until Ceph has recovered from the last one.
     checks ceph-hop "$FACTS" --nodes "$NODES" --since "$WATCHED" \
         --hops "${LAB_HOPS:-1}" | tee -a "$FACTS/checks.txt" || rc=1
+    rook_logs after || true
     return "$rc"
 }
 
@@ -191,6 +205,7 @@ check_hop() {
     SYNC=yes
     ceph_after_hop || rc=1
     conclude "$KUBEVIRT_TIMEOUT" kubevirt_state || true
+    rook_logs after || true
     return "$rc"
 }
 
@@ -206,6 +221,7 @@ check_sync() {
     conclude "$GUEST_TIMEOUT" guest_state || [ "$(tail -1 <<<"$LAST_TEXT" | cut -d' ' -f1)" != FAIL ] || rc=1
     checks ceph-sync "$FACTS" --nodes "$NODES" --since "$(cat "$CLUSTER_DIR/watched-since")" \
         | tee -a "$FACTS/checks.txt" || true
+    rook_logs after || true
     return "$rc"
 }
 
