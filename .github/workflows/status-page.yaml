@@ -1,0 +1,110 @@
+name: Status page
+
+# The status page of the release automation (k4all#394): what it is doing, in
+# plain words, and whether it needs the maintainer. Made after each run of what
+# it shows, and twice a day: GitHub can start a scheduled run hours late, and the
+# page calls itself too old after 26 hours.
+#
+# The rules, the sentences and the layout are in the release planner, not here
+# (release-planner.py status-page). Two jobs:
+#   page      reads the facts and makes the page. It can only read, so on
+#             another branch than main it is the dry run
+#   publish   the only job that may write, and only to GitHub Pages. It runs on
+#             main alone, and not while GitHub Pages is off
+# The page is always in the artifact status-page of the run too: index.html, and
+# status.json for programs.
+
+on:
+  workflow_run:
+    # their names; bootc/tests/upgrade/test_release_planner_status_page.py checks them.
+    # "Promotion" comes with k4all#254.
+    workflows: [Watch, Cluster track, Promotion, VM test (weekly), Lab, Build K4All]
+    types: [completed]
+  schedule:
+    - cron: "23 4 * * *"
+    - cron: "23 16 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# The next one waits for the one that runs: a deployment is not cut in the middle.
+concurrency:
+  group: status-page-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  page:
+    name: page
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read         # the runs
+      issues: read          # the questions of the tracks
+      pull-requests: read   # the pull request of the cluster track
+      checks: read          # and its tests
+    outputs:
+      pages: ${{ steps.pages.outputs.pages }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0   # with the tags: what changed in the last releases
+          persist-credentials: false
+
+      - name: Fetch the facts
+        # What cannot be fetched is "not known" on the page.
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --quiet pyyaml
+          bash bootc/upgrade/status-facts.sh facts || echo "::warning::a fact is missing"
+
+      - name: Make the page
+        run: |
+          python3 bootc/upgrade/release-planner.py status-page --facts facts \
+            --now "$(date -u +%FT%TZ)" --output site | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the page
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: status-page
+          path: site/
+          retention-days: 14
+          overwrite: true
+
+      - name: Is GitHub Pages on
+        id: pages
+        # A setting of the repository. Off is no error: the page is in the artifact.
+        run: |
+          PAGES="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .has_pages)" || PAGES=unknown
+          echo "pages=${PAGES}" >> "$GITHUB_OUTPUT"
+          if [ "$PAGES" != true ]; then
+            TEXT="GitHub Pages is off (${PAGES}), so the page is not published. It is in the artifact status-page of this run."
+            echo "::notice title=Status page::${TEXT}"
+            echo "${TEXT}" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the page for GitHub Pages
+        if: ${{ steps.pages.outputs.pages == 'true' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5.0.1
+        with:
+          path: site/
+
+  publish:
+    name: publish
+    needs: page
+    if: ${{ needs.page.outputs.pages == 'true' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write   # how GitHub Pages knows who deploys
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Publish on GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1

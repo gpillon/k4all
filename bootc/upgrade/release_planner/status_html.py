@@ -1,0 +1,330 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Today's page of the status site (k4all#394), made from the state that
+status.py wrote and the sentences of status_texts.py. It decides nothing: a
+colour, an order or a link comes from the state. site.py has the layout."""
+
+import datetime
+import re
+import string
+
+from release_planner import site
+from release_planner.site import tag
+
+ISO = re.compile(r"\d{4}-\d\d-\d\d")
+FEW = 3         # so many green lines are not folded
+NAMED = 5       # so many changes of a release are named
+
+
+# --- sentences -----------------------------------------------------------------------
+def fill(sentence, words):
+    """``sentence`` with its facts, or None when one of them is not there. A
+    pair is chosen by the count."""
+    if isinstance(sentence, tuple):
+        sentence = sentence[0 if words.get("count") == 1 else 1]
+    facts = [name for _, name, _, _ in string.Formatter().parse(sentence) if name]
+    if any(words.get(name) in (None, "") for name in facts):
+        return None
+    return sentence.format(**{name: words[name] for name in facts})
+
+
+def fill_all(sentences, words):
+    """The sentences whose facts are there."""
+    if isinstance(sentences, str):
+        sentences = (sentences,)
+    return [text for text in (fill(sentence, words) for sentence in sentences) if text]
+
+
+def listed(texts, names):
+    """"a", "a and b", "a, b and c"."""
+    if len(names) < 2:
+        return "".join(names)
+    return texts["and"].format(first=", ".join(names[:-1]), last=names[-1])
+
+
+def _date(text):
+    return datetime.date.fromisoformat(text)
+
+
+class Words:
+    """Turns what the state has into words."""
+
+    def __init__(self, state, texts):
+        self.state, self.texts = state, texts
+        self.today = _date(state["made"][:10])
+
+    def day(self, text, weekday=False):
+        return text and site.day(self.texts, _date(text), self.today, weekday)
+
+    def component(self, name):
+        return self.texts["components"].get(name, (name, None))
+
+    @staticmethod
+    def version(package, app):
+        """The version that people know: the application's, when its package has
+        numbers of its own."""
+        package = package.removeprefix("v")
+        return "%s (package %s)" % (app.removeprefix("v"), package) if app else package
+
+    def of(self, item):
+        """{fact: words} of an item."""
+        texts, data = self.texts, item["data"]
+        words = {}
+        for key, value in data.items():
+            if isinstance(value, str):
+                words[key] = self.day(value) if ISO.fullmatch(value) else value
+            elif isinstance(value, int) and not isinstance(value, bool):
+                words[key] = value
+        # a day to wait for is easier with its weekday
+        words["next"] = self.day(data.get("next"), weekday=True)
+        if item["machine"]:
+            words["machine"] = texts["machines"][item["machine"]][0]
+        if "to" in data:
+            words.update(self._update(data))
+        if "names" in data:
+            words["names"] = listed(texts, [self.component(name)[0] for name in data["names"]])
+        if "with" in data:
+            words["with"] = listed(texts, [self.component(name)[0] for name in data["with"]])
+        if "facts" in data:
+            words["missing"] = listed(texts, [texts["facts"][name] for name in data["facts"]])
+        if item["kind"] == "stopped":
+            words["stoppedWhy"], words["stoppedDo"] = texts["stopped"][data["why"]]
+        if item["kind"] == "candidate-runs":
+            words["stepNow"] = fill(texts["stepNow"][data["step"]], words)
+        if item["kind"] == "late":
+            words["never"] = None if data["last"] else texts["never"]
+        if item["kind"] == "pull-runs":
+            words["merges" if data["merges"] else "testing"] = \
+                texts["merges" if data["merges"] else "testing"]
+        return words
+
+    def _update(self, data):
+        texts, app = self.texts, data["app"] or {}
+        name, what = self.component(data["name"])
+        to = self.version(data["to"], app.get("to"))
+        return {
+            "update": "%s %s" % (name, to), "to": to, "what": what, "key": data["name"],
+            "from": self.version(data["from"], app.get("from")),
+            "also": listed(texts, [version.removeprefix("v") for version in data["also"]]),
+            "whys": " ".join(texts["why"][why] for why in data.get("why", ())),
+            "overdueFrom": self.day(data["redFrom"]) if data.get("overdue") else None,
+            "askUntil": None if data.get("overdue") else self.day(data.get("redFrom")),
+        }
+
+
+def answer(state, texts):
+    """The answer to "does it need you?"."""
+    colours = [item["colour"] for item in state["items"]]
+    if state["answer"] != "needs-you":
+        return fill(texts["answers"][state["answer"]], {"count": colours.count("yellow")})
+    counts = [fill(texts["counts"][colour], {"count": colours.count(colour)})
+              for colour in ("red", "orange") if colour in colours]
+    return texts["yes"].format(counts=", ".join(counts))
+
+
+# --- parts -----------------------------------------------------------------------------------
+def _mark(symbol, colour=None):
+    """A symbol; the words next to it say the same."""
+    return tag("span", symbol, class_=" ".join(filter(None, ("mark", colour))), aria_hidden="true")
+
+
+def _tests(rows, texts):
+    """The results of tests, each with a symbol and a word."""
+    lines = []
+    for row in rows:
+        name = texts["tests"].get(row["name"], row["name"])
+        if name == texts["tests"]["upgrade"]:
+            name = name.format(**{"from": row["from"]}) if row["from"] else name.rsplit(" ", 2)[0]
+        symbol, word = texts["testResults"][row["result"]]
+        lines.append(tag("li", _mark(symbol), "%s: %s" % (name, word)))
+    return tag("ul", lines)
+
+
+def _buttons(item, title, texts):
+    """The choices, as links to GitHub. One without its link is not there."""
+    given = [name for name in ("accept", "later", "no") if name in item["choices"]]
+    if not given:
+        return None
+    return [
+        tag("p", [tag("a", texts["choices"][name],
+                      tag("span", ": " + title, class_="unseen"),
+                      class_="button first" if name == "accept" else "button",
+                      href=item["choices"][name])
+                  for name in given], class_="buttons"),
+        tag("p", texts["buttons"], " ", texts["accept"] if "accept" in given else None,
+            class_="quiet")]
+
+
+def _ai(item, texts):
+    if not item["ai"]:
+        return None
+    return tag("blockquote", tag("strong", texts["ai"]), " ", item["ai"], class_="ai")
+
+
+def _card(item, words, texts):
+    """A red, orange or yellow item."""
+    kind, facts = texts["kinds"][item["kind"]], words.of(item)
+    title = fill(kind["title"], facts)
+    choices, link, go = item["choices"], item["link"], kind.get("go", texts["go"])
+    do = [fill(kind["do"], facts)] if "do" in kind else []
+    if item["kind"] == "decision":
+        go = texts["todayHolds" if "/blob/" in link else "todayIssue"]
+        if len(choices) < 3:
+            do.append(texts["today"])
+        else:
+            link = None
+    elif item["kind"] == "pull":
+        link = None         # its button goes there
+    tests = None
+    if item["tests"]:
+        tests = [tag("p", texts["tested"]), _tests(item["tests"], texts)]
+    elif item["kind"] == "decision":
+        tests = tag("p", texts["notTested"])
+    elif item["kind"] in ("stopped", "candidate-ready", "pull", "pull-failed"):
+        tests = tag("p", texts["testsNotKnown"])
+    news = item["data"].get("news")
+    return tag(
+        "article",
+        tag("h3", _mark(texts["colours"][item["colour"]][0], item["colour"]), title),
+        [tag("p", text) for text in fill_all(kind["say"], facts)],
+        tag("p", tag("a", texts["news"], href=news)) if news else None,
+        _ai(item, texts), tests,
+        tag("p", tag("strong", texts["do"]), " ", " ".join(filter(None, do))) if do else None,
+        _buttons(item, title, texts),
+        tag("p", tag("a", go, href=link)) if link else None,
+        class_="card " + item["colour"])
+
+
+def _green(items, words, texts):
+    """The green items: a list for each kind."""
+    groups = {}
+    for item in items:
+        kind, facts = texts["kinds"][item["kind"]], words.of(item)
+        heading = fill(kind["group"], facts) or kind["group"].partition(" {")[0]
+        note = ". ".join(fill_all(kind["note"], facts))
+        groups.setdefault(heading, []).append(tag(
+            "li", tag("strong", fill(kind["title"], facts)), ": " if note else None, note,
+            _ai(item, texts)))
+    return [[tag("h3", heading), tag("ul", lines, class_="rows")]
+            for heading, lines in groups.items()]
+
+
+def _items(state, words, texts):
+    """A section for each colour that is there, the worst first."""
+    sections = []
+    for colour in ("red", "orange", "yellow", "green"):
+        items = [item for item in state["items"] if item["colour"] == colour]
+        if not items:
+            continue
+        symbol, meaning = texts["colours"][colour]
+        if colour == "green":
+            content = _green(items, words, texts)
+            if len(items) > FEW:
+                content = tag("details", tag("summary", texts["folded"].format(count=len(items))),
+                              content, class_="more")
+            content = tag("div", content, class_="card green")
+        else:
+            content = [_card(item, words, texts) for item in items]
+        sections.append(tag("section", tag("h2", _mark(symbol, colour), " ", meaning), content))
+    return sections
+
+
+def _latest(state, words, texts):
+    latest, candidate = state["latest"], state["candidate"]
+    if latest:
+        version = latest["version"]
+        out = tag("p", tag("strong", texts["latest"].format(
+            version=version, date=words.day(latest["date"]))), " ",
+            tag("a", texts["notes"], href="%s/releases/tag/%s" % (site.OURS, version)))
+    else:
+        out = tag("p", texts["notKnown"])
+    if candidate is None:
+        coming = tag("p", texts["candidateNotKnown"])
+    elif candidate["version"] is None:
+        coming = tag("p", texts["noCandidate"])
+    elif not candidate["steps"]:
+        coming = tag("p", texts["candidate"].format(version=candidate["version"]))
+    else:
+        steps = []
+        for each in candidate["steps"]:
+            symbol, word = texts["marks"][each["mark"]]
+            name = each["step"]
+            if name == "thursday" and not candidate["byItself"]:
+                name = "yes"
+            steps.append(tag("li", _mark(symbol, "red" if each["mark"] == "stopped" else None),
+                             "%s: %s" % (texts["steps"][name], word)))
+        coming = [tag("h3", texts["candidate"].format(version=candidate["version"])),
+                  tag("ol", steps)]
+    return tag("section", tag("h2", texts["latestTitle"]),
+               tag("div", out, coming, class_="card plain"))
+
+
+def _machine(machine, words, texts):
+    name, what = texts["machines"][machine["key"]]
+    result, said = texts["results"][machine["result"]], []
+    if machine["result"] in ("not-built", "not-known"):
+        said.append(result)
+    elif machine["last"] and machine["result"] != "off":
+        said.append(texts["last"].format(last=words.day(machine["last"]), result=result))
+    else:
+        said.append(texts["state"].format(result=result))
+    if machine["running"]:
+        said.append(texts["results"]["running"])
+    if machine["next"]:
+        said.append(texts["next"].format(next=words.day(machine["next"], weekday=True)))
+    elif machine["result"] not in ("not-built", "off"):
+        said.append(texts["byHand"] if machine["byHand"] else texts["nextNotKnown"])
+    symbol = texts["colours"][machine["colour"]][0] if machine["colour"] else texts["noColour"]
+    return tag("li", _mark(symbol, machine["colour"]), tag("strong", name), " ",
+               tag("span", what, class_="quiet"), tag("br"), " ".join(said))
+
+
+def _release(release, words, texts):
+    version, changes = release["version"], release["changes"]
+    if changes is None:
+        changed = texts["changesNotKnown"]
+    elif not changes:
+        changed = texts["nothingChanged"]
+    else:
+        names = ["%s %s" % (words.component(each["name"])[0], each["to"].removeprefix("v"))
+                 for each in changes]
+        said = listed(texts, names) if len(names) <= NAMED + 1 else texts["more"].format(
+            first=", ".join(names[:NAMED]), count=len(names) - NAMED)
+        changed = texts["changed"].format(changes=said)
+    tests = release["tests"]
+    return tag(
+        "article",
+        tag("h3", texts["historyDate"].format(version=version, date=words.day(release["date"]))),
+        tag("p", texts["releaseKinds"][release["kind"]]) if release["kind"] else None,
+        tag("p", changed),
+        [tag("p", texts["tested"]), _tests(tests, texts)] if tests
+        else tag("p", texts["testsNotKnown"]),
+        tag("p", texts["by"].get(release["by"], texts["byNotKnown"]), " ",
+            tag("a", texts["notes"], tag("span", ": " + version, class_="unseen"),
+                href="%s/releases/tag/%s" % (site.OURS, version))),
+        class_="card plain")
+
+
+def today(state, texts):
+    """index.html, from the state."""
+    words, said = Words(state, texts), answer(state, texts)
+    others = state["otherIssues"]
+    content = [
+        tag("div", tag("p", _mark(texts["colours"][state["colour"]][0], state["colour"]),
+                       texts["question"], class_="question"),
+            tag("h1", said, id="answer", data_old=texts["oldAnswer"]),
+            class_="card answer " + state["colour"]),
+        _items(state, words, texts),
+        _latest(state, words, texts),
+        tag("section", tag("h2", texts["machinesTitle"]),
+            tag("ul", [_machine(machine, words, texts) for machine in state["machines"]],
+                class_="card plain rows")),
+        tag("section", tag("h2", texts["historyTitle"]),
+            [_release(release, words, texts) for release in state["history"]]
+            if state["history"] else tag("p", texts["notKnown"]),
+            tag("p", texts["labNote"], class_="quiet")),
+        tag("p", fill(texts["otherIssues"], {"count": others}), " ",
+            tag("a", texts["otherLink"], href=site.OURS + "/labels/ready-for-human"),
+            class_="quiet") if others else None,
+    ]
+    made = datetime.datetime.strptime(state["made"], "%Y-%m-%dT%H:%M:%SZ")
+    return site.page(texts, made, said, content)
