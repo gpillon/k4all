@@ -163,7 +163,13 @@ def reason_kind(reason):
     for kind, pattern in REASONS:
         match = re.match(pattern, reason)
         if match:
-            return kind, match.groupdict()
+            found = match.groupdict()
+            if "end" in found:
+                try:
+                    datetime.date.fromisoformat(found["end"])
+                except ValueError:
+                    break
+            return kind, found
     return "asked", {}
 
 
@@ -201,6 +207,8 @@ class State:
         self.items, self.missing = [], []
         self.policy = self._optional(lambda: load_policy(facts.repo_path(POLICY))) or []
         self.links = places(self.policy)
+        # these have a package with numbers of its own
+        self.packages = {entry.name for entry in self.policy if entry.line == "chart"}
 
         self.releases = self._read("releases", self._releases)
         self.graph = self._read("graph", self._graph) or {}
@@ -367,6 +375,7 @@ class State:
         holds = self._read("holds", self._holds) or []
         found = self._read("upstream", lambda: bump.decide(self.facts, "upstream.json"))
         self.updates_known = found is not None
+        self.unknown = {error["name"] for error in found["errors"]} if found else set()
         if found is None:
             return
         rows = []       # (kind, the update of bumps.py, what this kind adds)
@@ -405,7 +414,8 @@ class State:
         if state.held:
             soon = (state.hold.expires - self.today).days <= HOLD_ENDS_DAYS
             return ("hold-ends" if soon else "on-hold", update,
-                    {"until": _iso(state.hold.expires), "reason": state.hold.reason})
+                    {"since": update["since"][:10], "until": _iso(state.hold.expires),
+                     "reason": state.hold.reason})
         return "decision", update, {
             "since": update["since"][:10], "overdue": state.red, "redFrom": _iso(state.red_from),
             "ended": _iso(state.hold and state.hold.expires),
@@ -425,19 +435,24 @@ class State:
                                          [-part for part in bumps.parse(each[0]["to"])]))
             (update, data), others = found[0], found[1:]
             data.update(name=name, released=update["released"][:10], app=update.get("app"),
+                        package=name in self.packages,
                         also=[each["to"] for each, _ in others
                               if each["from"] == update["from"]], **{
                                   "from": update["from"], "to": update["to"]})
             link = None
-            if kind == "decision":
+            if "since" in data:
                 data["since"] = min([data["since"]] + [more["since"] for _, more in others])
+            if kind == "decision":
                 data["redFrom"] = min([data["redFrom"]] + [more["redFrom"] for _, more in others])
                 data["overdue"] = data["overdue"] or any(more["overdue"] for _, more in others)
                 data["news"] = self.links.safe(update["notes"])
                 link = "%s/blob/main/%s" % (site.OURS, HOLDS)
             elif kind == "by-hand":
                 link = "%s/blob/main/%s" % (site.OURS, POLICY)
-            self._item(kind, "update:" + name, link, **data)
+            elif kind in ("on-hold", "hold-ends"):
+                link = "%s/blob/main/%s" % (site.OURS, HOLDS)
+            # with the version: a choice, or a text, is about this one alone
+            self._item(kind, "update:%s:%s" % (name, update["to"]), link, **data)
 
     # --- the pull request of the bot ---
     def _pull(self):
@@ -520,6 +535,11 @@ class State:
         if stopped:
             run = self.links.safe(found["run"]) or site.OURS + "/actions/workflows/build.yaml"
             self._item("stopped", "candidate:" + version, run, tests=tests, why=stopped, **data)
+            lab = self._machine_of("lab")
+            if stopped == "lab" and self._of("lab-failed"):
+                # one failure, told once
+                self.items.remove(self._of("lab-failed")[0])
+                lab["colour"] = "red"
         elif step == "waiting" and not by_itself:
             self._item("candidate-ready", "candidate:" + version, page if published else None,
                        tests=tests, **data)
@@ -582,9 +602,12 @@ class State:
             if issue:
                 self._question(machine, issue)
             if machine["result"] == "asked":
+                # an update that the bot cannot prepare has another link
                 link = "%s/issues/%d" % (site.OURS, issue["number"])
                 colours = [item["colour"] for item in self.items if item["link"] == link]
-                machine["colour"] = max(colours, key=COLOURS.index, default="yellow")
+                machine["colour"] = max(colours, key=COLOURS.index, default="red")
+                if any(item["machine"] == machine["key"] for item in self._of("answered")):
+                    machine["result"] = "answered"
 
     def _question(self, machine, issue):
         """The items of an issue. It is as old as the last run of its track, so
@@ -602,14 +625,15 @@ class State:
             if kind == "end-of-life":
                 open_ += 1
                 self._item(kind, name + found["product"].lower(), link, key, **found)
-            elif kind == "decision" and self.updates_known:
+            elif kind in ("decision", "by-hand") and self.updates_known \
+                    and found["name"] not in self.unknown:
                 if found["name"] in waiting:
-                    open_ += 1
                     waiting[found["name"]]["link"] = link
+                    open_ += 1
+                elif found["name"] in by_hand:
+                    open_ += 1
                 else:
                     gone += 1
-            elif kind == "by-hand" and self.updates_known:
-                open_, gone = (open_ + 1, gone) if found["name"] in by_hand else (open_, gone + 1)
             elif kind == "late" and runs_known:
                 open_, gone = (open_ + 1, gone) if self._of("late", "off") else (open_, gone + 1)
             else:
@@ -654,12 +678,14 @@ class State:
         return pins
 
     def _changes(self, tag, before):
-        """[{name, from, to}] since the release before, or None: not known."""
+        """[{name, from, to, package}] since the release before, or None: not
+        known."""
         new = self._optional(self._pins, tag)
         old = self._optional(self._pins, before) if before else None
         if not new or not old:
             return None
-        return [{"name": name, "from": old.get(name), "to": version}
+        return [{"name": name, "from": old.get(name), "to": version,
+                 "package": name in self.packages}
                 for name, version in sorted(new.items(), key=lambda pin: pin[0] != "kubernetes")
                 if old.get(name) != version]
 

@@ -110,7 +110,10 @@ class Status:
         self.releases = [self.a_release("v2.8.0", "2026-12-24", latest=True),
                          self.a_release("v2.7.8", "2026-12-24"),
                          self.a_release("v2.7.7", "2026-12-23")]
-        self.builds = {tag: self.a_build() for tag in self.tags}
+        # each was tested with an upgrade from the one before
+        self.builds = {tag: self.a_build(jobs=[
+            job.replace("v2.7.8", {"v2.7.8": "v2.7.7", "v2.7.7": "v2.7.6"}.get(tag, "v2.7.8"))
+            for job in VM_JOBS]) for tag in self.tags}
         self.tag_pins = {"v2.7.7": dict(PINS, kubernetes="1.36.7", topolvm="17.3.0"),
                          "v2.7.8": dict(PINS, topolvm="17.3.0"), "v2.8.0": dict(PINS)}
         self.candidate = self.choices = self.ai = None
@@ -249,12 +252,12 @@ def four_colours(status):
         "next minor release",
         "topolvm 17.3.1 → 17.4.0 (component minor) needs a decision: the first newer version")]
     new = "%s/issues/new?title=%s&labels=decision"
-    status.choices = {"update:traefik": {
+    status.choices = {"update:traefik:43.3.0": {
         "accept": WEB + "/pull/402", "later": new % (WEB, "Later%3A+traefik"),
         "no": new % (WEB, "No%3A+traefik"),
         "tests": [{"name": name, "conclusion": "success"} for name in CHECKS]}}
-    status.ai = {"update:traefik": "The notes of Traefik 3.8 say that two old settings are gone. "
-                                   "k4all uses neither of them."}
+    status.ai = {"update:traefik:43.3.0": "The notes of Traefik 3.8 say that two old settings are "
+                                          "gone. k4all uses neither of them."}
 
 
 def stopped_in_the_lab(status):

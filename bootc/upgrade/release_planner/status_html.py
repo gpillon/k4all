@@ -4,13 +4,13 @@ status.py wrote and the sentences of status_texts.py. It decides nothing: a
 colour, an order or a link comes from the state. site.py has the layout."""
 
 import datetime
-import re
 import string
 
 from release_planner import site
 from release_planner.site import tag
 
-ISO = re.compile(r"\d{4}-\d\d-\d\d")
+# The facts of an item that are days. Everything else is shown as it is.
+DAYS = ("counts", "end", "ended", "last", "next", "redFrom", "released", "since", "until")
 FEW = 3         # so many green lines are not folded
 NAMED = 5       # so many changes of a release are named
 
@@ -58,12 +58,12 @@ class Words:
     def component(self, name):
         return self.texts["components"].get(name, (name, None))
 
-    @staticmethod
-    def version(package, app):
+    def version(self, version, app=None, package=False):
         """The version that people know: the application's, when its package has
         numbers of its own."""
-        package = package.removeprefix("v")
-        return "%s (package %s)" % (app.removeprefix("v"), package) if app else package
+        words = {"version": version.removeprefix("v"), "app": app and app.removeprefix("v")}
+        form = "both" if app else "package" if package else "plain"
+        return self.texts["versions"][form].format(**words)
 
     def of(self, item):
         """{fact: words} of an item."""
@@ -71,7 +71,7 @@ class Words:
         words = {}
         for key, value in data.items():
             if isinstance(value, str):
-                words[key] = self.day(value) if ISO.fullmatch(value) else value
+                words[key] = self.day(value) if key in DAYS else value
             elif isinstance(value, int) and not isinstance(value, bool):
                 words[key] = value
         # a day to wait for is easier with its weekday
@@ -100,10 +100,10 @@ class Words:
     def _update(self, data):
         texts, app = self.texts, data["app"] or {}
         name, what = self.component(data["name"])
-        to = self.version(data["to"], app.get("to"))
+        to = self.version(data["to"], app.get("to"), data["package"])
         return {
             "update": "%s %s" % (name, to), "to": to, "what": what, "key": data["name"],
-            "from": self.version(data["from"], app.get("from")),
+            "from": self.version(data["from"], app.get("from"), data["package"]),
             "also": listed(texts, [version.removeprefix("v") for version in data["also"]]),
             "whys": " ".join(texts["why"][why] for why in data.get("why", ())),
             "overdueFrom": self.day(data["redFrom"]) if data.get("overdue") else None,
@@ -128,15 +128,23 @@ def _mark(symbol, colour=None):
 
 
 def _tests(rows, texts):
-    """The results of tests, each with a symbol and a word."""
-    lines = []
+    """The results of tests: one line when all passed, else each with a symbol
+    and a word."""
+    if not rows:
+        return tag("p", texts["testsNotKnown"])
+    named = []
     for row in rows:
-        name = texts["tests"].get(row["name"], row["name"])
-        if name == texts["tests"]["upgrade"]:
-            name = name.format(**{"from": row["from"]}) if row["from"] else name.rsplit(" ", 2)[0]
-        symbol, word = texts["testResults"][row["result"]]
+        known = texts["tests"].get(row["name"], row["name"])
+        if row["name"] == "upgrade":
+            known = known[0].format(**{"from": row["from"]}) if row["from"] else known[1]
+        named.append((known, row["result"]))
+    if all(result == "passed" for _, result in named):
+        return tag("p", texts["allPassed"].format(names=", ".join(name for name, _ in named)))
+    lines = []
+    for name, result in named:
+        symbol, word = texts["testResults"][result]
         lines.append(tag("li", _mark(symbol), "%s: %s" % (name, word)))
-    return tag("ul", lines)
+    return [tag("p", texts["tested"]), tag("ul", lines)]
 
 
 def _buttons(item, title, texts):
@@ -175,12 +183,10 @@ def _card(item, words, texts):
     elif item["kind"] == "pull":
         link = None         # its button goes there
     tests = None
-    if item["tests"]:
-        tests = [tag("p", texts["tested"]), _tests(item["tests"], texts)]
-    elif item["kind"] == "decision":
+    if item["kind"] == "decision" and not item["tests"]:
         tests = tag("p", texts["notTested"])
-    elif item["kind"] in ("stopped", "candidate-ready", "pull", "pull-failed"):
-        tests = tag("p", texts["testsNotKnown"])
+    elif item["tests"] or item["kind"] in ("stopped", "candidate-ready", "pull", "pull-failed"):
+        tests = _tests(item["tests"], texts)
     news = item["data"].get("news")
     return tag(
         "article",
@@ -200,12 +206,16 @@ def _green(items, words, texts):
     for item in items:
         kind, facts = texts["kinds"][item["kind"]], words.of(item)
         heading = fill(kind["group"], facts) or kind["group"].partition(" {")[0]
-        note = ". ".join(fill_all(kind["note"], facts))
-        groups.setdefault(heading, []).append(tag(
+        note = " ".join(text if text.endswith((".", "?", "!", "…")) else text + "."
+                        for text in fill_all(kind["note"], facts))
+        # what one can do about them all, and where
+        hint = [tag("p", kind["hint"], " ", tag("a", kind["go"], href=item["link"]))] \
+            if "hint" in kind else []
+        groups.setdefault(heading, (hint, []))[1].append(tag(
             "li", tag("strong", fill(kind["title"], facts)), ": " if note else None, note,
             _ai(item, texts)))
-    return [[tag("h3", heading), tag("ul", lines, class_="rows")]
-            for heading, lines in groups.items()]
+    return [[tag("h3", heading), hint, tag("ul", lines, class_="rows")]
+            for heading, (hint, lines) in groups.items()]
 
 
 def _items(state, words, texts):
@@ -285,19 +295,18 @@ def _release(release, words, texts):
     elif not changes:
         changed = texts["nothingChanged"]
     else:
-        names = ["%s %s" % (words.component(each["name"])[0], each["to"].removeprefix("v"))
+        names = ["%s %s" % (words.component(each["name"])[0],
+                            words.version(each["to"], package=each["package"]))
                  for each in changes]
         said = listed(texts, names) if len(names) <= NAMED + 1 else texts["more"].format(
             first=", ".join(names[:NAMED]), count=len(names) - NAMED)
         changed = texts["changed"].format(changes=said)
-    tests = release["tests"]
     return tag(
         "article",
         tag("h3", texts["historyDate"].format(version=version, date=words.day(release["date"]))),
         tag("p", texts["releaseKinds"][release["kind"]]) if release["kind"] else None,
         tag("p", changed),
-        [tag("p", texts["tested"]), _tests(tests, texts)] if tests
-        else tag("p", texts["testsNotKnown"]),
+        _tests(release["tests"], texts),
         tag("p", texts["by"].get(release["by"], texts["byNotKnown"]), " ",
             tag("a", texts["notes"], tag("span", ": " + version, class_="unseen"),
                 href="%s/releases/tag/%s" % (site.OURS, version))),

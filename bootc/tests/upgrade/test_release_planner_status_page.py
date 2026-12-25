@@ -18,8 +18,8 @@ import yaml
 
 from conftest import REPO
 from planner import UPGRADE, run
-from status_facts import (NOW, PINS, SCENARIOS, WEB, Status, a_run, all_green, an_issue,
-                          four_colours, stopped_in_the_lab, too_old)
+from status_facts import (APPS, NOW, PINS, SCENARIOS, WEB, Status, a_run, an_issue,
+                          four_colours, stopped_in_the_lab)
 from test_lab_workflow import WORKFLOWS, triggers
 
 from release_planner import site, status, status_texts, watch_checks
@@ -335,7 +335,7 @@ def test_an_update_that_waits_says_what_it_is_since_when_and_what_to_do(page):
     orange_decision_is_late(page)
     page.make()
     item = page.item("decision")
-    assert item["id"] == "update:topolvm"
+    assert item["id"] == "update:topolvm:17.4.0"
     assert item["data"]["since"] == "2026-12-02" and item["data"]["overdue"] is True
     text = text_of(page)
     assert "TopoLVM 0.43.0 (package 17.4.0)" in text
@@ -378,6 +378,38 @@ def test_a_new_version_counts_when_seven_days_are_over(page):
     assert "too-new" not in page.make().kinds()
 
 
+def test_two_versions_of_one_part_are_two_things(page):
+    # a button, or a text, is about one version
+    for version, day in (("v1.21.4", "2026-12-15"), ("v1.22.0", "2026-12-10"),
+                         ("v1.23.1", "2026-12-20")):
+        page.upstream("cert-manager", version, day)
+    page.hold("cert-manager", "v1.22.0", "2027-06-30")
+    page.make()
+    names = [item["id"] for item in page.state["items"]]
+    assert len(names) == 3 and set(names) == {
+        "update:cert-manager:" + version for version in ("v1.21.4", "v1.22.0", "v1.23.1")}
+
+
+def test_an_update_on_hold_says_what_it_is_since_when_and_how_to_change_ones_mind(page):
+    green_on_hold(page)
+    page.make()
+    data = page.item("on-hold")["data"]
+    assert (data["since"], data["until"]) == ("2026-12-02", "2027-02-15")
+    text = text_of(page)
+    assert "TopoLVM 0.43.0 (package 17.4.0)" in text
+    assert "out since 2 December, not now until 15 February 2027. " + EN["components"]["topolvm"][1] in text
+    assert EN["kinds"]["on-hold"]["hint"] in text
+    assert WEB + "/blob/main/bootc/upgrade/holds.yaml" in Parsed(page.html).links
+
+
+def test_the_number_of_a_package_is_called_that(page):
+    # traefik 43 is the package of Traefik 3
+    page.upstream("traefik", "42.4.4", "2026-12-23", APPS["traefik"])
+    page.make()
+    assert "Traefik package 42.4.4" in text_of(page)
+    assert "Changed: TopoLVM package 17.3.1." in text_of(page)
+
+
 def test_the_next_update_run_is_named(page):
     green_in_line(page)
     page.make()
@@ -406,10 +438,10 @@ def test_a_button_is_a_link_to_github_and_needs_its_fact(page):
     page.make()
     assert buttons(page) == []
     assert "How to say yes or no today" in text_of(page)    # as it is decided now
-    page.choices = {"update:traefik": {"accept": WEB + "/pull/402", "later": NEW}}
+    page.choices = {"update:traefik:43.3.0": {"accept": WEB + "/pull/402", "later": NEW}}
     page.make()
     assert buttons(page) == ["Accept", "Later"]
-    page.choices["update:traefik"]["no"] = NEW
+    page.choices["update:traefik:43.3.0"]["no"] = NEW
     page.make()
     assert buttons(page) == ["Accept", "Later", "No"]
     assert "How to say yes or no today" not in text_of(page)
@@ -425,21 +457,21 @@ def test_a_button_is_a_link_to_github_and_needs_its_fact(page):
     ("no", "https://example.org/issues/new"), ("no", " " + NEW)])
 def test_a_choice_goes_only_to_a_pull_request_or_a_new_issue_of_k4all(page, name, link):
     orange_decision(page)
-    page.choices = {"update:traefik": {name: link}}
+    page.choices = {"update:traefik:43.3.0": {name: link}}
     page.make()
     assert page.item("decision")["choices"] == {} and buttons(page) == []
 
 
 def test_only_an_orange_thing_has_choices(page):
     green_in_line(page)
-    page.choices = {"update:cert-manager": {"accept": WEB + "/pull/402"}}
+    page.choices = {"update:cert-manager:v1.21.4": {"accept": WEB + "/pull/402"}}
     page.make()
     assert page.item("next-update")["choices"] == {} and buttons(page) == []
 
 
 def test_the_tests_of_a_prepared_update_are_shown(page):
     orange_decision(page)
-    page.choices = {"update:traefik": {"accept": WEB + "/pull/402", "tests": [
+    page.choices = {"update:traefik:43.3.0": {"accept": WEB + "/pull/402", "tests": [
         {"name": "lint-and-test", "conclusion": "success"},
         {"name": "kind-e2e", "conclusion": "failure"},
         {"name": "new-check", "conclusion": None}]}}
@@ -462,7 +494,7 @@ def test_the_pull_request_of_the_bot_is_accepted_there(page):
 # --- a text of an AI ---------------------------------------------------------------------
 def test_a_text_of_an_ai_says_that_it_is_one(page):
     orange_decision(page)
-    page.ai = {"update:traefik": "Two old <b>settings</b> are gone.\n\nk4all has neither."}
+    page.ai = {"update:traefik:43.3.0": "Two old <b>settings</b> are gone.\n\nk4all has neither."}
     page.make()
     assert page.item("decision")["ai"] == "Two old <b>settings</b> are gone. k4all has neither."
     assert "Written by an AI, may be wrong: Two old <b>settings</b> are gone." in text_of(page)
@@ -471,12 +503,12 @@ def test_a_text_of_an_ai_says_that_it_is_one(page):
 
 def test_a_text_of_an_ai_has_a_limit(page):
     orange_decision(page)
-    page.ai = {"update:traefik": "word " * 5000}
+    page.ai = {"update:traefik:43.3.0": "word " * 5000}
     text = page.make().item("decision")["ai"]
     assert len(text) <= status.AI_LIMIT and text.endswith("…")
 
 
-@pytest.mark.parametrize("ai", [None, {}, [], "x", {"update:traefik": 5}, {"update:traefik": " "},
+@pytest.mark.parametrize("ai", [None, {}, [], "x", {"update:traefik:43.3.0": 5}, {"update:traefik:43.3.0": " "},
                                 {"nobody": "x"}])
 def test_the_page_is_complete_without_an_ai(page, ai):
     orange_decision(page)
@@ -664,10 +696,39 @@ def test_a_decision_made_since_the_watch_ran_is_not_asked_again(page):
     assert page.kinds("orange") == page.kinds("red") == []
     data = page.item("answered")["data"]
     assert data["count"] == 3 and data["next"] == "2026-12-27"
+    # the list of the machines says the same
+    assert page.machine("watch")["result"] == "answered"
+    assert page.machine("watch")["colour"] == "yellow"
     # one of them is still open: that one asks, and nothing is said of the others
     page.holds = []
     page.make()
     assert page.kinds("orange") == ["decision"] and "answered" not in page.kinds()
+
+
+def test_a_question_about_an_update_that_cannot_be_looked_up_is_still_open(page):
+    page.runs["watch"] = [a_run("2026-12-20", "failure")]
+    yellow_update_not_checked(page)
+    [gone] = page.make().item("updates-not-known")["data"]["names"]
+    page.issues = [an_issue("watch", gone + " 1 → 2" + DECIDE, "topolvm 1 → 2" + DECIDE)]
+    page.make()
+    assert "answered" not in page.kinds()
+    assert page.item("decisions")["data"]["count"] == 1
+    assert page.machine("watch")["result"] == "asked"
+
+
+def test_a_date_that_is_none_breaks_no_page(page):
+    page.runs["watch"] = [a_run("2026-12-20", "failure")]
+    page.issues = [an_issue("watch", "Fedora 45 reaches end of life on 2027-13-45, plan it")]
+    page.a_pull(title="2026-13-45")
+    page.make()
+    assert page.kinds() == ["asked", "pull"] and "2026-13-45" in text_of(page)
+
+
+def test_a_release_that_the_lab_stopped_is_told_once(page):
+    stopped_in_the_lab(page)
+    page.make()
+    assert page.kinds() == ["stopped"]
+    assert (page.machine("lab")["result"], page.machine("lab")["colour"]) == ("failed", "red")
 
 
 def test_other_issues_for_a_person_are_only_counted(page):
@@ -762,11 +823,13 @@ def test_the_last_releases(page):
     assert page.state["latest"] == {"version": "v2.8.0", "date": "2026-12-24"}
     minor, patch, first = page.state["history"]
     assert (minor["version"], minor["kind"], minor["by"]) == ("v2.8.0", "minor", "hand")
-    assert minor["changes"] == [{"name": "topolvm", "from": "17.3.0", "to": "17.3.1"}]
+    assert minor["changes"] == [{"name": "topolvm", "from": "17.3.0", "to": "17.3.1",
+                                 "package": True}]
     assert [(test["name"], test["from"], test["result"]) for test in minor["tests"]] == [
         ("code", None, "passed"), ("install", None, "passed"), ("upgrade", "v2.7.8", "passed")]
     assert (patch["kind"], patch["by"]) == ("node", "bot")
-    assert patch["changes"] == [{"name": "kubernetes", "from": "1.36.7", "to": "1.36.8"}]
+    assert patch["changes"] == [{"name": "kubernetes", "from": "1.36.7", "to": "1.36.8",
+                                 "package": False}]
     assert first["changes"] is None         # nothing to compare it with
     text = text_of(page)
     assert "Made by the bot." in text and "Made by hand." in text
@@ -887,8 +950,8 @@ def test_text_from_outside_adds_no_html_and_no_script(page):
     page.a_pull(title=HOSTILE)
     page.upstream("cert-manager", "v1.22.0", "2026-12-10", url="javascript:alert(4)")
     page.upstream("kube-vip", "v1.3.2", "2026-12-10", url="https://evil.example/" + HOSTILE)
-    page.ai = {"update:traefik": HOSTILE, "pull:401": HOSTILE}
-    page.choices = {"update:traefik": {
+    page.ai = {"update:traefik:43.3.0": HOSTILE, "pull:401": HOSTILE}
+    page.choices = {"update:traefik:43.3.0": {
         "accept": "javascript:alert(5)", "later": WEB + "/issues/new?title=\"><script>x</script>",
         "tests": [{"name": HOSTILE, "conclusion": HOSTILE}]}}
     page.issues = [an_issue("watch", HOSTILE), {"number": 5, "title": HOSTILE, "body": HOSTILE}]
@@ -960,10 +1023,10 @@ def test_nothing_about_a_lab_gets_on_the_page(page):
     four_colours(page)
     page.hold("topolvm", "17.4.0", "2027-02-15", text)
     page.a_pull(title=text)
-    page.ai = {"update:traefik": text}
-    page.choices["update:traefik"]["tests"] = [{"name": name, "conclusion": "success"}
+    page.ai = {"update:traefik:43.3.0": text}
+    page.choices["update:traefik:43.3.0"]["tests"] = [{"name": name, "conclusion": "success"}
                                               for name in SECRETS]
-    page.choices["update:traefik"]["later"] = WEB + "/issues/new?title=pve1.lan"
+    page.choices["update:traefik:43.3.0"]["later"] = WEB + "/issues/new?title=pve1.lan"
     page.make()
     for secret in SECRETS:
         for made in (page.html, json.dumps(page.state, ensure_ascii=False)):
@@ -1004,7 +1067,7 @@ def after(page, hours, made=None):
     """What the script did to the page when it is ``hours`` old."""
     parsed = Parsed(page.html)
     [script] = re.findall(r"<script>(.*?)</script>", page.html, re.S)
-    nodes, last = {}, None
+    nodes = {}
     for found in re.finditer(r'<(\w+)([^>]*) id="([\w-]+)"([^>]*)>', page.html):
         attributes = dict(re.findall(r'([\w-]+)="([^"]*)"', found.group(2) + found.group(4)))
         nodes[found.group(3)] = {name: html.unescape(value) for name, value in attributes.items()}

@@ -53,15 +53,16 @@ EN = {
     "do": "What to do:",
     "ai": "Written by an AI, may be wrong:",
     "tested": "Tests:",
+    "allPassed": "Tests: all passed ({names}).",
     "notTested": "Tests: none yet. They run on the pull request that brings the update.",
     "testsNotKnown": "Tests: not known.",
     "news": "What is new in it",
     "choices": {"accept": "Accept", "later": "Later", "no": "No"},
     "buttons": "The buttons open GitHub. Nothing happens before you confirm it there.",
     "accept": "Accept opens the prepared change: merging it is your yes.",
-    "today": "How to say yes or no today: for a yes, merge a pull request that changes the "
-             "version. For \"not now\", add the update to the list of updates on hold, with a "
-             "reason and an end date.",
+    "today": "How to say yes or no today: for a yes, make a pull request that changes the "
+             "version, and merge it. For \"not now\", add the update to the list of updates on "
+             "hold, with a reason and an end date.",
     "todayIssue": "Open the question on GitHub",
     "todayHolds": "Open the list of updates on hold",
     "go": "Open it on GitHub",
@@ -204,8 +205,10 @@ EN = {
                               "yes: this page asks you from {counts} on.")},
         "hold-ends": {
             "title": "{update}",
-            "say": ("{what}", "Your \"not now\" ends on {until}. Then this page asks you again.",
-                    "Your reason was: {reason}")},
+            "say": ("{what}", "It is out since {since}. Your \"not now\" ends on {until}, and "
+                              "then this page asks you again.",
+                    "Your reason was: {reason}"),
+            "go": "Open the list of updates on hold"},
         "system-by-hand": {
             "title": "{update}",
             "say": ("{what}", "You have {from} now. It belongs to the system of the computers, so "
@@ -243,7 +246,11 @@ EN = {
             "note": "counts from {counts} on"},
         "on-hold": {
             "group": "You said \"not now\"", "title": "{update}",
-            "note": ("until {until}", "Your reason: {reason}")},
+            "hint": "This page asks you again when the time is over. To say yes earlier, make a "
+                    "pull request that changes the version.",
+            "go": "Open the list of updates on hold",
+            "note": ("out since {since}, not now until {until}", "{what}",
+                     "Your reason: {reason}")},
     },
 
     "never": "It never ran.",
@@ -296,8 +303,9 @@ EN = {
         "vm-weekly": ("The weekly test", "installs and upgrades the release that users have"),
         "lab": ("The lab", "tests on a cluster of several computers"),
     },
-    "results": {"fine": "went well", "asked": "asks for you", "failed": "ended with an error",
-                "late": "did not run when it should", "off": "is switched off",
+    "results": {"fine": "went well", "asked": "asks for you",
+                "answered": "asked for you, and that is answered",
+                "failed": "ended with an error", "late": "did not run when it should", "off": "is switched off",
                 "never": "has not run yet", "not-built": "Not built yet: a person does this.",
                 "not-known": "Not known.", "running": "Runs right now."},
     "last": "Last run: {last}, {result}.",
@@ -315,21 +323,21 @@ EN = {
         "cluster": "Only programs inside the cluster: no computer restarts.",
     },
     "changed": "Changed: {changes}.",
-    "nothingChanged": "No program in the cluster changed.",
+    "nothingChanged": "No part got a new version.",
     "changesNotKnown": "What changed: not known.",
     "by": {"bot": "Made by the bot.", "hand": "Made by hand."},
     "byNotKnown": "Made by the bot or by hand: not known.",
     "labNote": "Tests in the lab are not listed here yet: nothing says which release they tested.",
-    "otherIssues": ("1 more open question on GitHub is marked for a person. It is a plan, not a "
-                    "problem of the automation.",
-                    "{count} more open questions on GitHub are marked for a person. They are "
-                    "plans, not problems of the automation."),
+    "otherIssues": ("1 more ticket on GitHub is marked for a person. It is not a problem that "
+                    "these checks found.",
+                    "{count} more tickets on GitHub are marked for a person. They are not "
+                    "problems that these checks found."),
     "otherLink": "See the list",
 
     # --- the tests: those of a release, and the checks of a pull request ---
     "tests": {
         "code": "our own code", "install": "a new installation",
-        "upgrade": "an upgrade from {from}", "sync": "the update of a running cluster",
+        "upgrade": ("an upgrade from {from}", "an upgrade"), "sync": "the update of a running cluster",
         "lab": "the lab", "lint-and-test": "our own code",
         "chart-pins": "the new packages fit our settings",
         "coupled-pins": "parts that belong together moved together",
@@ -351,6 +359,10 @@ EN = {
         "runs-promotion": "the runs of the Thursday release",
         "runs-vm-weekly": "the runs of the weekly test", "runs-lab": "the tests in the lab",
     },
+
+    # a version, where a package has numbers of its own
+    "versions": {"plain": "{version}", "package": "package {version}",
+                 "both": "{app} (package {version})"},
 
     # --- the parts of k4all: (name, what it is) ---
     # One line for each entry of bump-policy.yaml.
@@ -375,7 +387,7 @@ EN = {
         "ceph-csi-drivers": ("The Ceph drivers", "The Ceph drivers connect programs to Ceph."),
         "cephcsi": ("The Ceph driver image", "The Ceph driver image connects programs to Ceph."),
         "csi-driver-nfs": ("The NFS driver", "The NFS driver gives programs space on NFS servers."),
-        "velero": ("Velero's package", "Velero's package installs Velero, which makes backups."),
+        "velero": ("Velero", "Velero makes the backups of the cluster."),
         "velero-server": ("Velero", "Velero makes the backups of the cluster."),
         "velero-plugin-for-aws": ("Velero's S3 part", "Velero's S3 part puts backups in S3 "
                                                       "storage."),

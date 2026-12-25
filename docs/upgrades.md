@@ -121,6 +121,12 @@ Once a week the watch of the release automation checks what the Latest release s
 the security advisories, and turns red for a critical one: see
 [security-advisories.md](security-advisories.md).
 
+The status page says in plain words what the release automation is doing, and what waits for a
+maintainer. The newest run of
+[Status page](https://github.com/gpillon/k4all/actions/workflows/status-page.yaml) has it as a
+file, and once GitHub Pages is on it is at <https://gpillon.github.io/k4all/>. The rules of its
+colours are in `bootc/upgrade/release_planner/status.py`, its sentences in `status_texts.py`.
+
 A minor syncs the ReleaseManifest only when the sync is what makes it a
 minor. The decision and the check are in
 [ADR-0010](adr/0010-releases-come-from-main-in-version-order.md).
