@@ -4,10 +4,11 @@
 
   in-test  after the title: no cluster takes the release yet. The promotion
            removes it
-  tested   after the notes: what was tested. Empty until the promotion. k4all#258
-           is to write more there: only the marks have to stay
+  tested   after the notes: what was tested (release_notes.py). Empty until the
+           promotion
 
-A text without the marks stays as it is: nobody's text stops a promotion."""
+Everything else belongs to people and stays, byte for byte. Nobody's text stops a
+promotion: without its place, what was tested comes at the end."""
 
 import re
 
@@ -17,11 +18,12 @@ IN_TEST, TESTED = "in-test", "tested"
 
 # True also when a person promotes the release and leaves the text: it says what
 # GitHub shows.
+SAID = "In test: clusters do not take it yet"
 NOTICE = """\
 > [!IMPORTANT]
-> **In test: clusters do not take it yet.** As long as GitHub shows this release
+> **%s.** As long as GitHub shows this release
 > as a pre-release, no cluster is offered it. Its files are tested first.
-"""
+""" % SAID
 
 
 def _marked(name, text=""):
@@ -29,8 +31,9 @@ def _marked(name, text=""):
 
 
 def _place(name, more=""):
-    # GitHub's form sends CRLF
-    return re.compile(r"<!-- k4all:%s -->.*?<!-- /k4all:%s -->%s" % (name, name, more), re.S)
+    # Never over another mark: one that lost its end would take the text after it.
+    return re.compile(r"<!-- k4all:%s -->(?:(?!<!-- /?k4all:).)*<!-- /k4all:%s -->%s"
+                      % (name, name, more), re.S)
 
 
 def _checked(body):
@@ -50,11 +53,21 @@ def promoted(body, found=None):
     """The text of the release when it becomes Latest. ``found``: the results
     [{check, result, run}] of the checks, or None when nobody has them: then
     only the notice goes away."""
-    text = _place(IN_TEST, r"(\r?\n)*").sub("", _checked(body))
+    # with the empty line after it. GitHub's form sends CRLF
+    text = _place(IN_TEST, r"(?:\r?\n){0,2}").sub("", _checked(body))
     if found is None:
         return text
     if not found:
         raise ValueError("the decision has no result of a check")
-    tested = ("### What was tested\n\nThe files of this release, after they were published:\n\n%s"
-              % results.table(found))
-    return _place(TESTED).sub(lambda _: _marked(TESTED, tested).rstrip("\n"), text)
+    tested = _marked(TESTED, results.tested(found))
+    text, there = _place(TESTED).subn(lambda _: tested.rstrip("\n"), text)
+    if there:
+        return text
+    ends = re.search(r"(?:\r?\n){0,2}\Z", text).group().count("\n")
+    return text + "\n" * (2 - ends) + tested
+
+
+def still_in_test(text):
+    """Whether the text of a promoted release still says that it is in test: one
+    of the two marks is gone."""
+    return SAID in text or "k4all:%s" % IN_TEST in text

@@ -167,6 +167,22 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@v4
 
+      - name: No release before this one waits
+        # A release with an image that is newer than Latest and not blocked waits
+        # for its promotion, or its build failed. The graph of this release would
+        # offer it to nodes, and with two candidates neither can be promoted.
+        # Said here, before the ISOs, and not by the tests of the published files,
+        # when the version is used up.
+        if: needs.version.outputs.is_tag == 'true' && needs.version.outputs.prerelease == 'false' && needs.version.outputs.released != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          LATEST=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)
+          python3 bootc/upgrade/release-path.py in-order "$VERSION" "$LATEST"
+
       - name: Check the upgrade graph before the ISOs
         # The graph the release job will publish, built here from the same
         # script and inputs, without the digests of images that do not exist
@@ -620,7 +636,7 @@ jobs:
         if: steps.published.outputs.published == 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bootc/upgrade/clear-stale-assets.sh "$VERSION"
+        run: bootc/upgrade/clear-stale-assets.sh "$VERSION" isos
 
       - name: Create the release as a draft
         # A draft until every file is there, also for a rehearsal: this action
@@ -641,6 +657,8 @@ jobs:
           generate_release_notes: true
           body_path: release-body.md
           fail_on_unmatched_files: true
+          # what a run before uploaded with the right sha256 stays (the step before)
+          overwrite_files: false
           files: |
             isos/k4all-*
             isos/upgrade-graph.json
@@ -651,26 +669,12 @@ jobs:
         # As in release-cluster-patch: a published release is never repaired.
         # A part of an ISO that is missing or wrong would cost the version its
         # number.
+        # GitHub can need minutes for the sha256 of a file: 12 of them are for that.
         if: steps.published.outputs.published == 'false'
-        timeout-minutes: 15
+        timeout-minutes: 20
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          export LC_ALL=C
-          (cd isos && sha256sum -- *) | sed 's/^/sha256:/' > "$RUNNER_TEMP/built"
-          # GitHub makes the sha256 of a file after its upload: ask again while
-          # one is missing.
-          for _ in $(seq 10); do
-            gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json assets \
-              --jq '.assets | sort_by(.name)[] | "\(.digest)  \(.name)"' > "$RUNNER_TEMP/draft"
-            if ! grep -Eq '^(null)? ' "$RUNNER_TEMP/draft"; then break; fi
-            sleep 15
-          done
-          if ! diff "$RUNNER_TEMP/built" "$RUNNER_TEMP/draft"; then
-            echo "::error::the draft of ${VERSION} does not have the files of this build, and nothing else (<: built, >: in the draft). Nothing was published. Delete every draft of ${VERSION}, then re-run the failed jobs."
-            exit 1
-          fi
+        run: bootc/upgrade/draft-files.sh "$VERSION" isos/*
 
       - name: Publish the release, not as Latest
         # Also a final release is marked as a prerelease: see the step with this
@@ -687,6 +691,9 @@ jobs:
             --draft=false --prerelease=true --latest=false
 
       - name: How to make it Latest by hand
+        # It only says something. Red, it would keep the published files from
+        # their tests (section 6).
+        continue-on-error: true
         # The last step only reads and prints. It also runs for a release
         # that is already published: a rerun says where the release stands.
         # Not for a rehearsal, which is never made Latest.
@@ -958,7 +965,7 @@ jobs:
     needs: [version, test, release-pins, cluster-patch, vm-sync]
     if: needs.version.outputs.path == 'cluster-patch' && needs.version.outputs.is_tag == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     permissions:
       contents: write
     env:
@@ -1055,7 +1062,7 @@ jobs:
         if: steps.published.outputs.published == 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bootc/upgrade/clear-stale-assets.sh "$VERSION"
+        run: bootc/upgrade/clear-stale-assets.sh "$VERSION" assets
 
       - name: Create the release as a draft
         # A draft until its three assets are there: a published release
@@ -1072,6 +1079,8 @@ jobs:
           generate_release_notes: true
           body_path: release-body.md
           fail_on_unmatched_files: true
+          # what a run before uploaded with the right sha256 stays (the step before)
+          overwrite_files: false
           files: |
             assets/k4all-release.yaml
             assets/upgrade-graph.json
@@ -1082,19 +1091,12 @@ jobs:
       - name: The draft has the files the VM test synced
         # A published release is never repaired: a file that is missing or
         # wrong here would cost the version its number.
+        # GitHub can need minutes for the sha256 of a file: 12 of them are for that.
         if: steps.published.outputs.published == 'false'
+        timeout-minutes: 20
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          (cd assets && sha256sum k4all-bridge.sh k4all-release.yaml upgrade-graph.json) \
-            | sed 's/^/sha256:/' > "$RUNNER_TEMP/tested"
-          gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json assets \
-            --jq '.assets | sort_by(.name)[] | "\(.digest)  \(.name)"' > "$RUNNER_TEMP/draft"
-          if ! diff "$RUNNER_TEMP/tested" "$RUNNER_TEMP/draft"; then
-            echo "::error::the draft of ${VERSION} does not have the three files that the VM test synced, and nothing else (<: tested, >: in the draft). Nothing was published. Delete every draft of ${VERSION}, then re-run the failed jobs."
-            exit 1
-          fi
+        run: bootc/upgrade/draft-files.sh "$VERSION" assets/k4all-bridge.sh assets/k4all-release.yaml assets/upgrade-graph.json
 
       - name: Publish the release, not as Latest
         # Also a final cluster patch is marked as a prerelease here. Without
@@ -1115,6 +1117,9 @@ jobs:
             --draft=false --prerelease=true --latest=false
 
       - name: How to make it Latest by hand
+        # It only says something. Red, it would keep the published files from
+        # their tests (section 6).
+        continue-on-error: true
         # The last step only reads and prints. It also runs for a release
         # that is already published: a rerun says where the release stands.
         # Not for a rehearsal, which is never made Latest.

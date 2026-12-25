@@ -4,18 +4,21 @@
   candidate  reads the text that the release is made with, and prints it with a
              notice after the title, that clusters do not take it yet, and with
              the marked place for "What was tested" at its end
-  promoted   reads the text that the release has now, and prints it without the
-             notice. With --decision, the file of `promote --output`, the place
-             gets the checks of the release. Everything else stays, so also what
-             a person changed. A text without the marks stays as it is
+  promoted   reads the text that the release has now, as `gh release view --json
+             body --jq .body` prints it, and prints it without the notice. With
+             --decision, the file of `promote --output`, the place gets what was
+             tested; without the marks of the place, that comes at the end.
+             Everything else stays byte for byte, also what a person changed
 
-The text comes on stdin and goes to stdout. Exit 1, and nothing printed, when it
-is empty, or when the decision has no results: a release never loses its text.
+The text comes on stdin and goes to stdout. A warning when it still says "In test"
+after the promotion, because one of the marks is gone. Exit 1, and nothing printed,
+when the text is empty, or when the decision has no results: a release never loses
+its text.
 """
 
 import sys
 
-from release_planner import error, release_text
+from release_planner import error, release_text, warning
 from release_planner.facts import read_file
 
 HELP = "print the text of a release for a candidate, or for the promoted one"
@@ -35,7 +38,11 @@ def run(args):
             text = release_text.candidate(body)
         else:
             found = read_file(args.decision, dict)["results"] if args.decision else None
-            text = release_text.promoted(body, found)
+            # The last line end is the one of gh, not of the text.
+            text = release_text.promoted(body.removesuffix("\n"), found)
+            if release_text.still_in_test(text):
+                warning("Text of the release", "it still says \"In test\", because one of the "
+                        "two comments around that notice is gone. Take the notice out by hand")
     except (KeyError, TypeError) as exc:
         error("%s has no results of checks: %r" % (args.decision, exc))
         return 1

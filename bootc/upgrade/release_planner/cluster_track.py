@@ -10,6 +10,13 @@ from release_planner.policy import read_steps
 
 SHORT_TITLE = 3     # updates that the title names
 SHORT_LIST = 10     # lines about what does not move; the rest is folded
+DOCS = ("https://github.com/gpillon/k4all/blob/main/CONTRIBUTING.md"
+        "#when-the-release-bot-merges-by-itself")
+
+# What the bot's yes does not say, for the pull request (and CONTRIBUTING.md).
+NO_PROOF = ("That says who wrote the lines, not that the new versions are good. Nobody has read "
+            "upstream's change: what stands between a bad upstream release and `main` is its age "
+            "of %d days and the required checks." % bumps.MINIMUM_AGE_DAYS)
 
 
 def choose(bump):
@@ -37,7 +44,7 @@ def held_back(bump, holds, today):
     for update in bump["outOfLine"]:
         state = decision(update, holds, today)
         out.append((update, "out of line: " + ", ".join(update["why"]) + (
-            ", held until %s (%s)" % (state.hold.expires, _cell(state.hold.reason))
+            ", held until %s (%s)" % (state.hold.expires, cell(state.hold.reason))
             if state.held else "")))
     for update in bump["notYet"]:
         if update["group"] is None:     # its age is not all that keeps it here
@@ -126,9 +133,11 @@ def title(groups):
                               if named[1:] else named[0])
 
 
-def _cell(text):
-    """Upstream's own text in a table: a code span notifies no @name."""
-    return "`%s`" % re.sub(r"[`|\s]+", " ", str(text)).strip()
+def cell(text):
+    """A text of somebody else (upstream's, a file name) in Markdown: a code span
+    notifies no @name."""
+    printable = "".join(char if char.isprintable() else " " for char in str(text))
+    return "`%s`" % re.sub(r"[`|\s]+", " ", printable).strip()
 
 
 def body(groups, left, held, unchecked, run_url):
@@ -137,8 +146,8 @@ def body(groups, left, held, unchecked, run_url):
     rows = []
     for update in (update for group in groups for update in group["updates"]):
         app = update.get("app") or {"from": None, "to": None}
-        old, new = ["%s%s" % (_cell(update[side]),
-                              " (application %s)" % _cell(app[side]) if app[side] else "")
+        old, new = ["%s%s" % (cell(update[side]),
+                              " (application %s)" % cell(app[side]) if app[side] else "")
                     for side in ("from", "to")]
         rows.append("| %s%s | %s | %s | %s | %s |" % (
             _name(update), ", needs the lab" if update["lab"] else "", old, new,
@@ -161,6 +170,12 @@ def body(groups, left, held, unchecked, run_url):
     if unchecked:
         parts.append("Could not be checked, so not here either: %s. The run says why."
                      % ", ".join(unchecked))
-    parts.append("Made by [this run](%s). The track does not merge it, and its next run "
-                 "updates it: do not add commits here." % run_url)
+    parts.append("**To stop the bot from merging this**, add the label `hold` (only a label with "
+                 "exactly this name counts), make it a draft, or ask for changes in a review. That "
+                 "lasts until you take it back, also when the "
+                 "next run updates this. A comment does not stop it, and closing it does not last: "
+                 "the next run opens a new one.")
+    parts.append("The bot merges only what it wrote itself ([bot-owned](%s)). %s" % (DOCS, NO_PROOF))
+    parts.append("Made by [this run](%s). The next run updates it, so do not add commits here: "
+                 "with the work of somebody else in it, it waits for a human." % run_url)
     return "\n\n".join(parts) + "\n"

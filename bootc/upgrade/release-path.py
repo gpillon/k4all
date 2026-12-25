@@ -19,7 +19,8 @@ version, and what it checks when a cluster patch is cut (k4all#300, section 7).
     release-path.py make-latest VERSION --repository OWNER/REPO
                     [--releases releases.yaml]
     release-path.py draft VERSION < releases (API)
-    release-path.py stale-assets < assets (API)
+    release-path.py stale-assets [--files SHA256SUMS] < assets (API)
+    release-path.py in-order VERSION LATEST [--releases releases.yaml]
     release-path.py leftovers PREFIX --github-releases FILE [--runs FILE]
                     [--branch NAME] [--image-tags FILE] < refs
 
@@ -113,6 +114,15 @@ stale-assets Prints `ID<TAB>NAME<TAB>STATE` for each asset that is not
              `uploaded` (stdin: the asset list of one release, from GitHub's
              API). An upload that stalls leaves the asset in state `starter`:
              the release object does not show it, and its name is taken.
+             With --files, what `sha256sum` prints for the files of the
+             build, also each finished asset that has another sha256 than
+             its file. One whose sha256 GitHub did not make yet stays.
+in-order     Fails when a release with an image is newer than LATEST (the tag of
+             the Latest release), older than VERSION, and not blocked: it
+             waits for its promotion, or its build failed. The graph of
+             VERSION would offer it to nodes, and with two candidates neither
+             can be promoted. A cluster patch that waits is found by
+             build-graph.py: the graph has no manifest for it.
 leftovers    Fails when a rehearsal left something whose name starts with
              PREFIX, for example v2.8.1-rc: a tag (stdin, as `git ls-remote`
              prints the refs), a GitHub release, a run of build.yaml for
@@ -669,8 +679,9 @@ MAKE_LATEST_OF = {
         "lab": "-f scenario=hop -f size=lab-3node -f workloads=ceph-vm -f start=both -f version=%s",
         "lab_takes": "",
         "pinned": "digest of the image",
-        "higher": """If it has none yet, stop too: wait for
-   its build, or repair that.""",
+        "higher": """If it has none yet, do not wait for its
+   build: with two candidates neither can be promoted. Cancel its run and delete
+   its tag, go on, and tag it again after step 5.""",
     },
 }
 
@@ -696,11 +707,39 @@ def draft_ids(releases, version):
             and rel.get("id") is not None]
 
 
-def stale_assets(assets):
+def stale_assets(assets, files=None):
     """The assets (the API's asset list of a release) whose upload did not
-    finish: any state but `uploaded`."""
+    finish: any state but `uploaded`. With ``files``, {name: sha256}, also those
+    that are not the file of that name. A sha256 that GitHub did not make yet
+    says nothing."""
     return [asset for asset in assets if isinstance(asset, dict)
-            and asset.get("id") is not None and asset.get("state") != "uploaded"]
+            and asset.get("id") is not None
+            and (asset.get("state") != "uploaded" or _another_file(asset, files or {}))]
+
+
+def _another_file(asset, files):
+    return bool(asset.get("digest")) and asset["digest"] != files.get(
+        asset.get("name"), asset["digest"])
+
+
+def read_sums(path):
+    """{name: "sha256:..."} of what sha256sum printed."""
+    with open(path, encoding="utf-8") as fh:
+        return {name: "sha256:" + digest
+                for digest, name in (line.rstrip("\n").split("  ", 1) for line in fh)}
+
+
+# --- in-order -------------------------------------------------------------------
+def not_promoted(tool, data, version, latest):
+    """The releases with an image between ``latest``, the Latest release, and
+    ``version`` that are not blocked, oldest first."""
+    if not latest.startswith("v") or not tool.is_version(latest):
+        raise ValueError("%r is not the Latest release" % (latest,))
+    low, high = tool.parse_version(latest), tool.parse_version(version)
+    found = [entry["version"] for entry in entries_of(data, "releases")
+             if not entry.get("blocked")
+             and low < tool.parse_version(entry["version"]) < high]
+    return sorted(found, key=tool.parse_version)
 
 
 # --- leftovers ----------------------------------------------------------------
@@ -826,7 +865,12 @@ def main(argv=None):
     p.add_argument("--releases", default=RELEASES_YAML)
     p = sub.add_parser("draft", help="print the ids of the drafts of VERSION")
     p.add_argument("version")
-    sub.add_parser("stale-assets", help="print the assets that are not uploaded")
+    p = sub.add_parser("stale-assets", help="print the assets that are not uploaded")
+    p.add_argument("--files", metavar="SHA256SUMS")
+    p = sub.add_parser("in-order", help="fail when a release before VERSION waits")
+    p.add_argument("version")
+    p.add_argument("latest")
+    p.add_argument("--releases", default=RELEASES_YAML)
     p = sub.add_parser("leftovers", help="fail when a rehearsal left something")
     p.add_argument("prefix")
     p.add_argument("--github-releases", required=True, metavar="FILE")
@@ -931,8 +975,21 @@ def run(args):
         assets = json.loads(sys.stdin.read())
         if not isinstance(assets, list):
             raise ValueError("the asset list is not a JSON array")
-        for asset in stale_assets(assets):
-            print("%s\t%s\t%s" % (asset["id"], asset.get("name"), asset.get("state")))
+        for asset in stale_assets(assets, read_sums(args.files) if args.files else None):
+            state = asset.get("state")
+            print("%s\t%s\t%s" % (asset["id"], asset.get("name"),
+                                  "another sha256" if state == "uploaded" else state))
+    elif args.command == "in-order":
+        found = not_promoted(load_tool(), load_yaml(args.releases), args.version, args.latest)
+        for waits in found:
+            error("%s is neither promoted nor blocked, and the graph of %s would offer it to "
+                  "nodes. Nothing is published yet. Delete the tag %s. If %s waits for its "
+                  "promotion, promote it. If its build failed, set `blocked: true` on it in "
+                  "releases.yaml, on main. Then tag %s again (docs/upgrades.md, \"Cutting a node "
+                  "patch or a minor\")" % (waits, args.version, args.version, waits, args.version))
+        if found:
+            return 1
+        print("no release between %s, the Latest one, and %s waits" % (args.latest, args.version))
     elif args.command == "leftovers":
         image_tags = load_json(args.image_tags) if args.image_tags else []
         if isinstance(image_tags, dict):        # skopeo list-tags
