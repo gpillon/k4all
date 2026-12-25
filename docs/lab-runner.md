@@ -589,9 +589,11 @@ In the job's log, `waiting: ceph: ...` is a try that is made again, and no verdi
 
 To see it red, use `fault`: `stuck-pdb` must end before the hop, `failed-unit`
 after it, in the node checks of one worker. A scenario refuses a fault that it
-does not have. A run with a fault, of any scenario, is never green: when the check that
-the fault is for is not red, the job fails with "the fault NAME broke nothing". With
-`ceph-vm` there are two more, and each must turn exactly one check red:
+does not have. A run with a fault, of any scenario, is never green. When the check that
+the fault is for was good, the job fails with "the fault NAME broke nothing". When that check
+gave no verdict, because the run ended before it, the line is "the fault NAME proved
+nothing", next to the line with the reason. Why the check is red is not looked at: read its
+line. With `ceph-vm` there are two more, and each must turn exactly one check red:
 
 - `ceph-unhealthy`: after all checks of the hop, one OSD stops, and Ceph is
   looked at once more. `ceph` passes the first time and fails the second;
@@ -748,7 +750,8 @@ refuses a node that is not Ready before it reads the operator's word. So an OSD 
 after the image release is healthy, and the sync is asked for by `via`. The line `held`
 is a PASS when the sync is held for Ceph and the cluster still runs the image release two
 minutes later, and `sync` is then red, as with every fault. When `held` is red the blocker
-did not hold the sync, or something else did.
+did not hold the sync, or something else did: there is then no verdict of `sync`, and a
+second line says that the fault proved nothing.
 
 The fault never starts the OSD again: the cluster stays broken until the job deletes its
 VMs. So `hold` is only for a cluster that is thrown away.

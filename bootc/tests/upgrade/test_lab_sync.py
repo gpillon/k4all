@@ -862,6 +862,18 @@ def test_a_wrong_sha256_is_refused_by_the_tool_and_ends_red(world):
     assert got["fault"] == "wrong-sha256" and got["manifest_sha256"] == 64 * "0" and len(runs(world)) == 1
 
 
+def test_a_sync_whose_fault_broke_nothing_is_red(world):
+    script = world / "tests" / "lab" / "lab-sync.sh"
+    text = script.read_text()
+    assert text.count('manifestSha256 = "0" * 64') == 1
+    script.write_text(text.replace('manifestSha256 = "0" * 64', "manifestSha256 |= ."))
+    proc = sync(world, LAB_FAULT="wrong-sha256")
+    assert proc.returncode == 1, proc.stdout
+    got = cluster.result(world)
+    assert got["passed"] is False and got["sync_seconds"] is not None
+    assert got["failures"] == ["the fault wrong-sha256 broke nothing: sync is not red"]
+
+
 @pytest.mark.parametrize("broken,env,want", [
     ("other-release", {"START_TIMEOUT": "2"}, "cluster: FAIL can-start .*b runs v2.7.8, not v2.8.0"),
     ("no-boot-" + WORKER1, {}, "cluster: FAIL start .*worker1: its boot"),

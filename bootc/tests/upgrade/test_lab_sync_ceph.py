@@ -305,7 +305,7 @@ def test_a_sync_held_in_words_only_is_red(world, via, now):  # noqa: F811
     assert ceph_sync(world, LAB_VIA=via, LAB_FAULT="hold", HOLD_WATCH="1").returncode == 1
     [failure, nothing] = cluster.result(world)["failures"]
     assert failure.startswith("cluster: FAIL held ") and "the cluster does not say that it runs v2.8.0" in failure
-    assert nothing == "the fault hold broke nothing: sync is not red"
+    assert nothing == "the fault hold proved nothing: there is no verdict of sync"
 
 
 def test_without_the_operator_s_verdict_nothing_is_asked(world):  # noqa: F811
