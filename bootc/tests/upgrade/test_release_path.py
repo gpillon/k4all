@@ -1650,7 +1650,7 @@ case "$1 $2" in
         *) asked="$(grep -c "^release view" "$GH_LOG")"
            if [ "$asked" -le "${GH_DOWN:-0}" ]; then echo "HTTP 502" >&2; exit 1
            elif [ "$asked" -le "${GH_LATE:-0}" ]; then
-               echo "$GH_ASSETS" | sed '1s/^[^ ]*/null/'
+               echo "$GH_ASSETS" | sed "1s/^[^ ]*/${GH_NONE-null}/"
            else echo "$GH_ASSETS"; fi ;; esac ;;
     "release edit") ;;
     "api repos/o/r/releases/latest") echo "$GH_LATEST" ;;
@@ -1693,7 +1693,9 @@ def release_run(tmp_path, *names, draft="false", prerelease="true", assets=None,
     gh.parent.mkdir()
     gh.write_text(RELEASE_GH)
     gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
-    (gh.parent / "sleep").symlink_to(shutil.which("true"))
+    sleep = gh.parent / "sleep"                 # it only writes down how long
+    sleep.write_text('#!/bin/bash\necho "$1" >> "$0.log"\n')
+    sleep.chmod(sleep.stat().st_mode | stat.S_IXUSR)
     files = {name: tmp_path / name for name in ("GH_LOG", "GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT")}
     for path in files.values():
         path.write_text("")
@@ -1758,6 +1760,8 @@ def test_a_sha256_that_github_does_not_have_yet_is_asked_again(tmp_path, name, l
     out, calls, _, _ = release_run(tmp_path, SAME_FILES[name], job=name,
                                    GH_LATE=str(late), code=code)
     assert calls.count("release view") == min(late + 1, LOOKS)
+    slept = tmp_path / "bin" / "sleep.log"
+    assert (slept.read_text().split() if late else []) == ["15"] * min(late, LOOKS - 1)
     if code:    # the files are there, so nobody deletes them
         assert "::error::GitHub has no sha256 yet of %s" % files[0] in out
         assert "Nothing was published" in out and "do not delete the draft" in out
@@ -1767,6 +1771,12 @@ def test_a_sha256_that_github_does_not_have_yet_is_asked_again(tmp_path, name, l
     assert LOOKS * 15 / 60 + 5 <= step(job, SAME_FILES[name])["timeout-minutes"]
     assert sum(part.get("timeout-minutes", 0) for part in job["steps"]) \
         < job.get("timeout-minutes", 360)
+
+
+@both_jobs
+def test_an_empty_sha256_is_one_that_is_missing(tmp_path, name):
+    out, calls, _, _ = release_run(tmp_path, SAME_FILES[name], job=name, GH_LATE="2", GH_NONE="")
+    assert calls.count("release view") == 3 and "::error::" not in out
 
 
 @both_jobs
