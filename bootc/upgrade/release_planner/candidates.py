@@ -186,8 +186,9 @@ def _blocked(old, version, tagged, listed, was_latest, published):
                        "let a node patch take %s over, or take `blocked` and `%s` off it and wait "
                        "until it is Latest" % (old, TAKEN_OVER))
     if entry.next != version:
-        if _goes_on(entry.next, tagged, listed):
+        if entry.next in tagged and entry.next in listed and not _is_minor(entry.next):
             return None     # that one has the problem, if there is one
+        # The line ends at a minor that was given up: what it took over is nobody's.
         return Problem("%s names %s as the release that follows it, and not %s"
                        % (old, entry.next, version), _say(old, version, listed))
     if old == sync_of(version, listed) and old not in published:
@@ -195,20 +196,6 @@ def _blocked(old, version, tagged, listed, was_latest, published):
                        "not published" % (version, old),
                        _say(old, version, listed, only=True), "%s is published" % old)
     return None
-
-
-def _goes_on(following, tagged, listed):
-    """Whether the line of a release that was taken over can go on after
-    ``following``. A minor that was given up is the end: its entry is gone, or has
-    to go, and what it took over is nobody's then."""
-    return following in tagged and following in listed and not _is_minor(following)
-
-
-def ends(old, tagged, listed):
-    """Whether ``old``, a blocked release, needs the name of the release that
-    follows it: it has none, or the one that it names was given up."""
-    entry = listed[old]
-    return not entry.next or not _goes_on(entry.next, tagged, listed)
 
 
 def _not_blocked(old, version, listed, was_latest, state):

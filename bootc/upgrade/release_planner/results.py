@@ -27,7 +27,7 @@ LEVELS = {
     "vm-sync": ("vm", "the update of the components, without a reboot"),
     "vm-test": ("vm", "a new installation, and the updates from older releases"),
     promotion.LAB: ("lab", None),
-    promotion.LAB_SYNC: ("lab", "the update of the components, without a reboot"),
+    "lab-sync": ("lab", "the update of the components, without a reboot"),
 }
 # The class of a release, by the `path` of the version job.
 KINDS = {"cluster-patch": "cluster", "image": "node"}
@@ -59,7 +59,7 @@ def of_build(jobs, run):
     try:
         build = jobs["version"]["outputs"]
         version, kind = build["version"], KINDS[build["path"]]
-        checks = promotion.build_checks(kind, build.get("sync_of"))
+        checks = set(promotion.checks_of(kind, build.get("sync_of"))) - set(promotion.IN_A_LAB)
         assets = json.loads(jobs["published"]["outputs"].get("assets") or "{}")
         if not version or not isinstance(assets, dict):
             raise ValueError("no version, or the assets are not a mapping")

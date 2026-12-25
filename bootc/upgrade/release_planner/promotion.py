@@ -92,14 +92,18 @@ THURSDAY = 3
 # release never becomes Latest without the lab because nobody could tell.
 NEEDS_LAB = {"cluster": True, "node": True}
 LAB = "lab"
-# The lab's gate of a cluster patch that a release with an image took over, next to
-# the release's own. No workflow writes this result yet: the lab tests one version
-# for each candidate (k4all#259). So such a release waits here, and a person who
-# ran both lab tests promotes it by hand (k4all#255).
-LAB_SYNC = "lab-sync"
+# The second gate: what a release with an image needs too when it took a cluster
+# patch over (k4all#255), {check: what it tests}. The first one is a job of the
+# build. No workflow writes the second one yet, k4all#259: such a release waits,
+# and a person who ran both lab tests promotes it by hand.
+SECOND_GATE = {
+    "vm-sync": "the sync of %s, which it took over, from the files of that release",
+    "lab-sync": "the sync of %s, which it took over, on several nodes in a lab. No workflow "
+                "leaves it yet, k4all#259",
+}
+IN_A_LAB = (LAB, "lab-sync")
 
-# The other checks that a class needs, and what each one tests. See build_checks()
-# for a release that took over one of another class.
+# The other checks that a class needs, and what each one tests.
 CHECKS = {
     "cluster": {
         "kind-e2e": "the operator's end-to-end test, with the published manifest",
@@ -124,30 +128,15 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 Release = collections.namedtuple("Release", "tag key draft prerelease latest published")
 
 
-def build_checks(kind, sync_of):
-    """{check: what it tests} that the build of a release does with its published
-    files. ``sync_of``: the cluster patch that it took over (candidates.sync_of), or
-    nothing: then the gate of that class counts too."""
-    needed = dict(CHECKS[kind])
-    if sync_of:
-        needed["vm-sync"] = ("the sync of %s, which it took over, from the files of that release"
-                             % sync_of)
-    return needed
-
-
 def checks_of(kind, sync_of):
-    """{check: what it tests} that a candidate needs."""
-    needed = build_checks(kind, sync_of)
+    """{check: what it tests} that a candidate needs. ``sync_of``: the cluster patch
+    that it took over (candidates.sync_of), or nothing."""
+    needed = dict(CHECKS[kind])
     if NEEDS_LAB[kind]:
         needed[LAB] = "the release on several nodes, in a lab"
-    if sync_of and NEEDS_LAB["cluster"]:
-        needed[LAB_SYNC] = ("the sync of %s, which it took over, on several nodes in a lab. No "
-                            "workflow leaves it yet, k4all#259" % sync_of)
+    if sync_of:
+        needed.update({check: what % sync_of for check, what in SECOND_GATE.items()})
     return needed
-
-
-# The checks that test the cluster patch that a release took over.
-OF_TAKEN_OVER = ("vm-sync", LAB_SYNC)
 
 
 # --- the facts ------------------------------------------------------------------
@@ -325,7 +314,7 @@ def read_results(facts, version, entries, assets):
     for check in sorted(set(needed) | found):
         if check not in found:
             missing.append("%s %s no result of the check %s (%s)" % (
-                version, "is waiting for a lab: it has" if check in (LAB, LAB_SYNC) else "has",
+                version, "is waiting for a lab: it has" if check in IN_A_LAB else "has",
                 check, needed[check]))
             continue
         try:
@@ -336,8 +325,9 @@ def read_results(facts, version, entries, assets):
         if why:
             red.append(why)
         else:
-            green.append(dict({key: result[key] for key in ("check", "result", "run")},
-                              **{"of": sync_of} if sync_of and check in OF_TAKEN_OVER else {}))
+            green.append({key: result[key] for key in ("check", "result", "run")})
+            if sync_of and check in SECOND_GATE:
+                green[-1]["of"] = sync_of
     return red, missing, green
 
 
@@ -523,8 +513,7 @@ def _decide(facts, name, kind, now, decision):
     results, missing, green = read_results(facts, version, entries, assets)
     red += results
     decision["results"] = green
-    lines += ["%s%s: %s (%s)" % (one["check"], " of " + one["of"] if "of" in one else "",
-                                 one["result"], one["run"]) for one in green]
+    lines += ["%(check)s: %(result)s (%(run)s)" % one for one in green]
     # Nobody has to act on these two, so they are not red, and neither is a
     # check that did not end yet.
     waits = []

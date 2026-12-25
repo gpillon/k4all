@@ -8,8 +8,7 @@ VERSION is the new release, which releases.yaml lists already. In releases.yaml
   - each release that is on its way gets `blocked: true` and `takenOverBy: VERSION`,
     or `fixedBy: VERSION` with --failed;
   - one that is blocked and does not say which release follows it gets `fixedBy:
-    VERSION`: somebody blocked it because it failed, and did not know the number yet;
-  - one that was taken over by a minor that was given up names VERSION in its place.
+    VERSION`: somebody blocked it because it failed, and did not know the number yet.
 
 It never blocks a release that was Latest, also when that was taken back: clusters
 have it, so a human decides. It never blocks a minor, and takes no entry out. It
@@ -62,10 +61,8 @@ def _of(facts, version, failed):
             continue        # a minor: what to do is in its Problem
         if old in waiting:
             fields[old] = candidates.REPAIRED if old in failed else candidates.TAKEN_OVER
-        elif old not in before and listed[old].next != version \
-                and candidates.ends(old, tagged, listed):
-            fields[old] = (candidates.REPAIRED if old in failed or not listed[old].field
-                           else listed[old].field)
+        elif old not in before and not listed[old].next:
+            fields[old] = candidates.REPAIRED
     wrong = [old for old in fields if old in before]
     if wrong:
         raise FactError("%s was Latest before, so clusters can have it: only a human blocks it"

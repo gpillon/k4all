@@ -424,39 +424,23 @@ def given_up(main, waits, field="takenOverBy", sync="true"):
 def test_what_a_minor_took_over_before_it_was_given_up_is_taken_over_again(main, waits, sync_of):
     given_up(main, waits)
     green, said = main.pull()
-    # the sync of v2.8.2 was a gate of v2.9.0, and nobody else has it
+    # else clusters may never get what is in it, and nobody would test it
     assert not green and "v2.8.2 names v2.9.0 as the release that follows it, and not v2.10.0" in said
     assert "set `takenOverBy: v2.10.0` on v2.8.2" in said
-    assert not tagged(main, "v2.10.0")[0]
-    main.tags.remove("v2.10.0")
+    # the bot does not correct what a person wrote
     before = main.text
-    assert main.take_over("v2.10.0") == (0, "v2.8.2: blocked, `takenOverBy: v2.10.0`\n")
-    assert main.text == before.replace("takenOverBy: v2.9.0", "takenOverBy: v2.10.0")
-    goes_on, _, outputs = tagged(main, "v2.10.0")
+    code, said = main.take_over("v2.10.0")
+    assert code == 1 and "set `takenOverBy: v2.10.0` on v2.8.2" in said and main.text == before
+    assert not tagged(main, "v2.10.0")[0]
+    main.text = before.replace("takenOverBy: v2.9.0", "takenOverBy: v2.10.0")
+    goes_on, _, outputs = main.build("v2.10.0")
     assert goes_on and outputs["sync_of"] == sync_of
 
 
 def test_and_not_by_a_minor_that_syncs_nothing(main):
     given_up(main, lambda main: main.cluster("v2.8.2"), sync="false")
-    assert main.take_over("v2.10.0")[0] == 1
     main.text = main.text.replace("takenOverBy: v2.9.0", "takenOverBy: v2.10.0")
     assert "it does not sync its manifest" in main.pull()[1]
-
-
-def test_what_had_the_repair_before_it_was_given_up_is_repaired_by_the_next_one(main):
-    given_up(main, lambda main: main.cluster("v2.8.2"), field="fixedBy")
-    assert main.take_over("v2.10.0") == (0, "v2.8.2: blocked, `fixedBy: v2.10.0`\n")
-    assert main.pull()[0]
-
-
-def test_the_end_of_a_line_is_corrected_and_not_all_of_it(main):
-    # v2.8.2 went out in v2.8.3, and that one in v2.9.0
-    main.cluster("v2.8.2").tag("v2.8.2").edit("v2.8.2", "takenOverBy", "v2.8.3")
-    main.cluster("v2.8.3").tag("v2.8.3").edit("v2.8.3", "takenOverBy", "v2.9.0")
-    main.tag("v2.9.0").minor("v2.10.0")
-    assert [line.split(" ")[1] for line in main.pull()[1].splitlines()] == ["v2.8.3"]
-    assert main.take_over("v2.10.0") == (0, "v2.8.3: blocked, `takenOverBy: v2.10.0`\n")
-    assert tagged(main, "v2.10.0")[2]["sync_of"] == "v2.8.3"
 
 
 @pytest.mark.parametrize("gone, new, tag", [("v2.9.0", "v2.10.0", True), ("v2.8.3", "v2.8.4", False)])
