@@ -7,15 +7,18 @@ Latest, that GitHub shows as a prerelease. A version with a suffix (-rc.1) is a
 rehearsal: it is never promoted, whatever GitHub shows.
 
 Facts, written by bootc/upgrade/promote-facts.sh. TAG is each published
-prerelease with a final name:
+prerelease with a final name, LATEST the Latest release:
 
   releases.json            gh release list --json
                            tagName,isDraft,isPrerelease,isLatest,publishedAt
   tags.json                every tag that begins with v, a list of texts
-  TAG/release.json         {"assets": [{name, state, digest}]}, as GitHub's API
-                           gives them for the release
+  TAG/release.json, LATEST/release.json
+                           {"assets": [{name, state, digest, created_at}]}, as
+                           GitHub's API gives them for the release
+  TAG/upgrade-graph.json   the graph that the release publishes
   TAG/results/CHECK.json   the check results that the build of TAG left; the
                            directory is empty when it left none
+  LATEST/records/          the records of its promotions, when it has any
 
 The check result
 ----------------
@@ -33,7 +36,7 @@ One JSON file for each check of the published artifacts, named after it:
   result    `passed` is the only green word. Any other text is red, and shown
   assets    every asset of the release, with the digest that GitHub's API gave
             before the check downloaded anything. The check has to compare what
-            it downloads with it. promotion.json does not count
+            it downloads with it. A record of a promotion does not count
   run       the run to look at
 
 The writer is the build of the tag (build.yaml), on a hosted runner: the job
@@ -43,18 +46,24 @@ missing, cannot be read, or is about other assets is never green.
 
 The record of a promotion
 -------------------------
-promote-release.sh leaves an asset promotion.json on the release before it
-changes anything: {"version", "time", "run", "assets"}. A candidate that has it
-was promoted before and taken back, or its promotion stopped halfway. The
-schedule cannot tell which, and never promotes it; a dispatch by name does. That
-the asset is there is all that counts, so a person who promotes by hand can
-leave any file of that name. It is on the release because it then lasts as long
-as the release, everybody can see it, and nobody needs another permission: a
-workflow's artifact expires, and the release's text is edited by people.
+promote-release.sh leaves an asset promotion-TIME.json on the release before it
+changes anything: {"version", "time", "run", "assets"}. A person who promotes by
+hand leaves promotion.json, and of that one only the name counts. A candidate
+that has a record was promoted before and taken back, or its promotion stopped
+halfway. The schedule cannot tell which, and never promotes it; a dispatch by
+name does, and leaves another record.
+
+A Latest release has to have the assets of its newest record. If not, a
+promotion went wrong, and it stays red until somebody repairs it.
+
+The record is on the release because it then lasts as long as the release,
+everybody can see it, and nobody needs another permission: a workflow's artifact
+expires, and the release's text is edited by people.
 """
 
 import collections
 import datetime
+import hashlib
 import os
 import re
 
@@ -67,6 +76,9 @@ TITLE = "Promotion"
 SCHEDULE, DISPATCH, DRY_RUN = KINDS = ("schedule", "dispatch", "dry-run")
 # From the publication to the first promotion that nobody asked for by hand.
 WAIT = datetime.timedelta(hours=24)
+# The day of the schedule, in UTC. A run can start late, and "Re-run" keeps the
+# event of the first one: on Friday the first maintenance windows open.
+THURSDAY = 3
 
 # Which class needs a green result of the lab. k4all#259 replaces this table with
 # the real rule (which components moved). Until then every class needs it: a
@@ -93,7 +105,7 @@ NEEDED_ASSETS = {
     "node": ("k4all-bridge.sh", "upgrade-graph.json"),
 }
 GRAPH = "upgrade-graph.json"
-RECORD = "promotion.json"
+RECORD = re.compile(r"promotion(-[0-9TZ-]+)?\.json")
 PASSED = "passed"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
@@ -163,48 +175,81 @@ def published_at(release):
                         % (release.tag, release.published)) from None
 
 
+def _blocks(doc):
+    """{version: whether its own entry blocks it} of releases.yaml or of a
+    published graph."""
+    normalize = versions.tool().normalize_version
+    return {normalize(row["version"]): bool(row.get("blocked"))
+            for row in doc["releases"] + (doc.get("clusterPatches") or [])}
+
+
 def read_entries(facts):
-    """({version: Entry} of releases.yaml, why it cannot use other entries)."""
+    """({version: Entry} of releases.yaml, the versions that it blocks, why it
+    cannot use other entries)."""
     try:
         doc = cluster_patches.load(facts.repo_path(cluster_patches.RELEASES))
-    except ValueError as exc:
-        raise FactError(str(exc)) from None
+        blocked = {version for version, is_blocked in _blocks(doc).items() if is_blocked}
+    except (KeyError, TypeError, AttributeError, ValueError) as exc:
+        raise FactError("releases.yaml: %s" % exc) from None
     normalize = versions.tool().normalize_version
     entries = {}
     for row in doc["releases"]:
         version = normalize(row["version"])
         minor = row.get("kind") == "minor" or versions.tool().parse_version(version)[2] == 0
         entries[version] = Entry("node", minor,
-                                 "%s is blocked" % version if row.get("blocked") else None)
+                                 "%s is blocked" % version if version in blocked else None)
     patches, problems = cluster_patches.read(doc)
     entries.update({patch.version: Entry("cluster", False, patch.withdrawn())
                     for patch in patches})
-    return entries, problems
+    return entries, blocked, problems
+
+
+def read_assets(facts, version):
+    """({asset: sha256} of a release, as GitHub's API gives it; the names of the
+    records of its promotions, oldest first). FactError."""
+    name = "%s/release.json" % version
+    return digests(facts.json(name), name)
 
 
 def digests(release, name):
-    """({asset: sha256} of a release as GitHub's API gives it, whether it has the
-    record of a promotion, which is not one of them). FactError."""
+    """What read_assets returns, of a release that is named ``name`` in a
+    message. FactError."""
     try:
-        assets, recorded = {}, False
+        records = sorted((asset["created_at"], asset["name"]) for asset in release["assets"]
+                         if RECORD.fullmatch(asset["name"]))    # in any state
+        assets = {}
         for asset in release["assets"]:
-            if asset["name"] == RECORD:     # in any state: its upload had begun
-                recorded = True
+            if RECORD.fullmatch(asset["name"]):
                 continue
             if asset["state"] != "uploaded" or not DIGEST.fullmatch(asset["digest"] or ""):
                 raise FactError("%s: the asset %s is not uploaded, or has no sha256"
                                 % (name, asset["name"]))
             assets[asset["name"]] = asset["digest"]
-        return assets, recorded
+        return assets, [record for _, record in records]
     except (KeyError, TypeError, AttributeError):
         raise FactError("%s is not a release of GitHub's API" % name) from None
+
+
+def read_graph(facts, version, assets):
+    """The blocks, as _blocks(), of the upgrade graph that the candidate
+    publishes. FactError."""
+    name = "%s/%s" % (version, GRAPH)
+    graph = facts.json(name)
+    with open(os.path.join(facts.directory, name), "rb") as fh:
+        digest = "sha256:" + hashlib.sha256(fh.read()).hexdigest()
+    if digest != assets[GRAPH]:
+        raise FactError("%s is not the one that the release has now" % name)
+    try:
+        return _blocks(graph)
+    except (KeyError, TypeError, AttributeError, ValueError):
+        raise FactError("%s is not an upgrade graph" % name) from None
 
 
 # --- the decision -----------------------------------------------------------------
 def other_assets(tested, assets):
     """The names of the assets that are not the same in both."""
-    return sorted(name for name in (set(tested) | set(assets)) - {RECORD}
-                  if tested.get(name) != assets.get(name))
+    return sorted(name for name in set(tested) | set(assets)
+                  if tested.get(name) != assets.get(name) and not RECORD.fullmatch(name))
 
 
 def why_not_green(check, version, result, assets):
@@ -267,7 +312,9 @@ def _refused(name, releases, latest, entries, tags):
         if name.startswith("v") and versions.tool().is_version(name) and name == name.strip():
             return "%s is a rehearsal, by its suffix: a rehearsal is never promoted" % name
         return "%r is not a release: give its tag, vX.Y.Z" % name
-    entry = next((entry for entry in releases if entry.tag == name), None)
+    # A draft can have the tag of a published release. Not every token sees it.
+    entry = min((entry for entry in releases if entry.tag == name),
+                key=lambda entry: entry.draft, default=None)
     if entry is None:
         return "%s has no GitHub release%s" % (
             name, ": its release job did not end, or it failed" if name in tags else "")
@@ -281,15 +328,18 @@ def _refused(name, releases, latest, entries, tags):
     return None
 
 
-def _above(latest, releases, entries, tags):
+def _above(latest, releases, entries, tags, blocked_on_main):
     """(the published releases newer than Latest that are not blocked, lines
-    about everything else that is newer)."""
+    about everything else that somebody may take for a candidate)."""
     newer = sorted((entry for entry in releases
                     if entry.key and entry.key > latest.key and not entry.draft),
                    key=lambda entry: entry.key)
     blocked = {entry.tag: entries[entry.tag].why for entry in newer
                if entry.tag in entries and entries[entry.tag].why}
     lines = ["%s: it is not promoted" % why for why in blocked.values()]
+    lines += ["%s is a prerelease older than the Latest release: it is not promoted" % entry.tag
+              for entry in releases if entry.key and entry.key < latest.key and entry.prerelease
+              and entry.tag not in blocked_on_main]
     published = {entry.tag for entry in releases if not entry.draft}
     for tag in sorted(filter(versions.release_key, tags), key=versions.release_key):
         if versions.release_key(tag) > latest.key and tag not in published:
@@ -300,6 +350,39 @@ def _above(latest, releases, entries, tags):
                 and tool.parse_version(entry.tag) > latest.key:
             lines.append("%s is a rehearsal and is never promoted" % entry.tag)
     return [entry for entry in newer if entry.tag not in blocked], lines
+
+
+def _overtaken(candidate, releases, entry, tags):
+    """Why a newer tag of a final release stops the candidate, or None."""
+    newer = [tag for tag in tags if (versions.release_key(tag) or candidate.key) > candidate.key]
+    if not newer:
+        return None
+    # One that is not blocked would be a second candidate.
+    published = [other.tag for other in releases if other.tag in newer and not other.draft]
+    tag, version = max(published or newer, key=versions.release_key), candidate.tag
+    if published:
+        return ("%s is published, is newer than %s, and is blocked: neither becomes Latest. Block "
+                "%s too and cut the next release" % (tag, version, version))
+    why = "%s is tagged, is newer than %s, and has no published release. " % (tag, version)
+    if entry and entry.kind == "cluster":
+        # That build has the releases.yaml of its tag: a block now does not help it.
+        why += ("If its build stopped with \"no manifest for cluster patch %s\", make %s Latest by "
+                "hand and re-run the failed jobs of that build (docs/upgrades.md, \"Cutting a "
+                "cluster patch\"). " % (version, version))
+    return why + "If its build still runs, wait for it. If it failed, repair it"
+
+
+def _not_blocked_in(version, graph, blocked):
+    """Why the candidate's own graph keeps it from its promotion, or None. The
+    graph is as old as the candidate, and can lack a block that is newer."""
+    late = sorted((other for other in blocked if graph.get(other) is False),
+                  key=versions.release_key)
+    if not late:
+        return None
+    names = " and ".join(late)
+    return ("%s was built before %s %s blocked: its graph does not have the block, and it has the "
+            "content of %s. Block %s too and cut the next release"
+            % (version, names, "were" if len(late) > 1 else "was", names, version))
 
 
 def _decide(facts, name, kind, now, decision):
@@ -315,11 +398,11 @@ def _decide(facts, name, kind, now, decision):
     latest = the_latest(releases)
     decision["latest"] = latest.tag
     tags = read_tags(facts, latest)
-    entries, problems = read_entries(facts)
+    entries, blocked, problems = read_entries(facts)
     if name == latest.tag:
         lines.append("%s is already the Latest release" % name)
         return False
-    waiting, others = _above(latest, releases, entries, tags)
+    waiting, others = _above(latest, releases, entries, tags, blocked)
     lines += others
     refused = _refused(name, releases, latest, entries, tags) if name else None
     if refused:
@@ -330,15 +413,18 @@ def _decide(facts, name, kind, now, decision):
     lost = [entry.tag for entry in waiting if not entry.prerelease]
     if lost:
         red.append("%s is newer than the Latest release %s, and is neither a prerelease nor "
-                   "Latest: block it in releases.yaml, or make it Latest by hand"
-                   % (" and ".join(lost), latest.tag))
+                   "Latest. If somebody took it back: gh release edit %s --prerelease, and set "
+                   "`blocked: true` for it in releases.yaml on main. If not, make it Latest by hand"
+                   % (" and ".join(lost), latest.tag, lost[0]))
         return False
     if not waiting:
         lines.append("The Latest release is %s, and no candidate waits" % latest.tag)
         return False
     if len(waiting) > 1:
-        red.append("%s are both candidates, and only one may wait: the newer one has the content "
-                   "of the older one, so block the older one in releases.yaml"
+        # To block the older one now changes nothing in the graph of the newer.
+        red.append("%s are both candidates, and only one may wait: the newer one was built "
+                   "without a block of the older one, and its graph offers it. Block both in "
+                   "releases.yaml, and cut the next release"
                    % " and ".join(entry.tag for entry in waiting))
         return False
     (candidate,) = waiting
@@ -347,43 +433,71 @@ def _decide(facts, name, kind, now, decision):
     published = published_at(candidate)
     lines.append("The candidate is %s, published on %s. The Latest release is %s"
                  % (version, published.date(), latest.tag))
-    release = "%s/release.json" % version
-    assets, decision["recorded"] = digests(facts.json(release), release)
-    if decision["recorded"]:
-        before = "%s was promoted before (it has the asset %s)" % (version, RECORD)
+    assets, records = read_assets(facts, version)
+    by_hand = "gh workflow run promotion.yaml -f version=%s -f dry_run=false" % version
+    if records:
+        before = "%s was promoted before (it has the asset %s)" % (version, records[-1])
         if not asked:
             red.append("%s, and was taken back, or that promotion stopped halfway: a human "
                        "decides. Set `blocked: true` for it in releases.yaml on main. Or, to make "
-                       "it Latest: gh workflow run promotion.yaml -f version=%s -f dry_run=false"
-                       % (before, version))
+                       "it Latest: %s" % (before, by_hand))
             return False
         lines.append(before + ". It goes on because it was asked for by name")
-    newer = [tag for tag in tags if (versions.release_key(tag) or candidate.key) > candidate.key]
-    if newer:
-        red.append("%s is tagged, and is newer than %s: it has the content of %s and is promoted "
-                   "in its place. Block %s in releases.yaml"
-                   % (max(newer, key=versions.release_key), version, version, version))
+    overtaken = _overtaken(candidate, releases, entries.get(version), tags)
+    if overtaken:
+        red.append(overtaken)
     if version not in entries:
         red.append("releases.yaml on main has no entry for %s that can be used%s"
                    % (version, " (%s)" % "; ".join(problems) if problems else ""))
         return False
+    if GRAPH in assets:
+        lacks = _not_blocked_in(version, read_graph(facts, version, assets), blocked)
+        if lacks:
+            red.append(lacks)
     decision["assets"] = assets
+    decision["latestGraph"] = read_assets(facts, latest.tag)[0].get(GRAPH)
     results, missing, said = read_results(facts, version, entries[version], assets)
     red += results
     lines += said
+    # Nobody has to act on these two, so they are not red, and neither is a
+    # check that did not end yet.
+    waits = []
     if entries[version].minor and not asked:
-        # Not red, also when a check did not run yet: nobody has to repair it.
-        lines.append("%s is a minor, and a minor waits for the maintainer: start the promotion by "
+        waits.append("%s is a minor, and a minor waits for the maintainer: start the promotion by "
                      "hand" % version)
-        lines += missing
+    if kind != DISPATCH and now < published + WAIT:
+        waits.append("%s was published less than %d hours ago: it may be promoted from %s UTC on. "
+                     "A dispatch with dry_run=false does not wait"
+                     % (version, WAIT.total_seconds() / 3600,
+                        (published + WAIT).strftime("%Y-%m-%d %H:%M")))
+    if waits:
+        lines += waits + missing
         return False
     red += missing
-    if kind != DISPATCH and now < published + WAIT:
-        red.append("%s was published less than %d hours ago: it may be promoted from %s UTC on. A "
-                   "dispatch with dry_run=false does not wait"
-                   % (version, WAIT.total_seconds() / 3600,
-                      (published + WAIT).strftime("%Y-%m-%d %H:%M")))
+    if kind == SCHEDULE and now.weekday() != THURSDAY and not red:
+        red.append("%s is green, but this run is not on a Thursday (UTC), and the schedule "
+                   "promotes on no other day: start the promotion by hand, or wait for Thursday. "
+                   "By hand: %s" % (version, by_hand))
     return True
+
+
+def _changed_since(facts, latest):
+    """Why the Latest release is not what was promoted, or None."""
+    assets, records = read_assets(facts, latest)
+    if not records:
+        return None
+    name = "%s/records/%s" % (latest, records[-1])
+    record = facts.json(name)
+    if not isinstance(record, dict) or not isinstance(record.get("assets", {}), dict):
+        raise FactError("%s is not the record of a promotion" % name)
+    # a person's record has no sha256
+    other = other_assets(record["assets"], assets) if "assets" in record else []
+    if not other:
+        return None
+    return ("the Latest release %s does not have the assets that were tested before its promotion "
+            "(%s): %s. Nodes read it now. Take the promotion back or, if the change is right, "
+            "leave a new record (docs/upgrades.md, \"Promoting a candidate\")"
+            % (latest, records[-1], ", ".join(other)))
 
 
 def decide(facts, name, kind, now):
@@ -391,14 +505,18 @@ def decide(facts, name, kind, now):
     for, or empty for the candidate that waits. ``kind``: one of KINDS. ``now``:
     the time, with its time zone. A fact that is missing is a red reason, never
     "nothing to promote"."""
-    decision = {"action": "stay", "version": None, "latest": None, "recorded": False,
+    decision = {"action": "stay", "version": None, "latest": None, "latestGraph": None,
                 "assets": {}, "red": [], "lines": []}
-    ready = False
+    red, ready = decision["red"], False
     try:
         ready = _decide(facts, name, kind, now, decision)
+        if not ready and not red:
+            # A green verdict closes the issue, also the one of a promotion
+            # that went wrong and that nobody repaired.
+            red += filter(None, [_changed_since(facts, decision["latest"])])
     except FactError as exc:
-        decision["red"].append("could not check: %s" % exc)
-    if not decision["red"]:
+        red.append("could not check: %s" % exc)
+    if not red:
         decision["action"] = "promote" if ready else "nothing"
     if decision["action"] != "promote":
         decision["assets"] = {}

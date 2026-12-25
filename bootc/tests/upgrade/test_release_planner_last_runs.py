@@ -97,6 +97,13 @@ def test_the_promotion_is_not_red_before_its_first_thursday(tmp_path, merged, fi
     assert "never ran" in reason
 
 
+def test_only_the_schedule_is_a_run_of_the_promotion(tmp_path):
+    # a dispatch is about one release, and most often a dry run
+    runs = ran("2026-12-31") + ran("2027-01-08", event="workflow_dispatch")
+    [reason] = promotion(tmp_path, "2027-01-10", runs)
+    assert "2026-12-31" in reason and "by hand" not in reason
+
+
 def test_a_red_promotion_ran(tmp_path):
     # each Thursday that a candidate waits for something is red
     assert promotion(tmp_path, "2027-01-10", ran("2027-01-07", conclusion="failure")) == []

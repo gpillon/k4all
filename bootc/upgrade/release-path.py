@@ -572,7 +572,7 @@ graph of this release, and the manifest that the graph names.
 gh workflow run lab.yaml --repo %(repository)s -f scenario=sync -f size=lab-3node -f version=%(version)s
 ```
 
-**If the lab run is red, stop: never do step 3.** docs/upgrades.md says what to
+**If the lab run is red, stop: never do step 4.** docs/upgrades.md says what to
 do then. If it is green, do this by hand, in this order, in a checkout of main:
 
 1. Is it still the highest tag? This must print `true`:
@@ -584,7 +584,7 @@ do then. If it is green, do this by hand, in this order, in a checkout of main:
    `false` means that a higher tag exists. If its release is published, stop:
    %(version)s is never made Latest. If its build stopped with "no manifest for
    cluster patch %(version)s", go on, and re-run the failed jobs of that build
-   after step 4.
+   after step 5.
 
 2. Did the lab use the graph of this release? Both commands must print the same
    sha256. The graph has the sha256 of the manifest, and the lab checks it.
@@ -594,15 +594,25 @@ do then. If it is green, do this by hand, in this order, in a checkout of main:
    gh release view %(version)s --repo %(repository)s --json assets --jq '.assets[] | select(.name == "upgrade-graph.json").digest'
    ```
 
-3. Make it Latest. Not in the hours before Saturday 02:30: that is when
-   clusters sync it by themselves, by default.
+3. Leave the record of the promotion on the release. With it, a release that
+   somebody takes back later is never promoted again by the schedule. If GitHub
+   says that the file exists, go on.
+
+   ```bash
+   echo '{"version": "%(version)s", "run": "by hand"}' > promotion.json && gh release upload %(version)s promotion.json --repo %(repository)s
+   ```
+
+4. Make it Latest. Not while clusters sync by themselves, and not in the hours
+   before. By default that is on Saturday, 02:30 to 04:30 in the local time of
+   each node, and nodes installed from our ISOs have UTC. Around the world that
+   is from Friday 12:30 UTC to Saturday 16:30 UTC.
 
    ```bash
    gh release edit %(version)s --repo %(repository)s --prerelease=false --latest
    ```
 
-4. Did it work? After a minute this must print `%(version)s` and the sha256 of
-   step 2. If not, do step 3 again.
+5. Did it work? After a minute this must print `%(version)s` and the sha256 of
+   step 2. If not, do step 4 again.
 
    ```bash
    gh api repos/%(repository)s/releases/latest --jq .tag_name

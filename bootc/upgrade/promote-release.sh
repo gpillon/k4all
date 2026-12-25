@@ -9,21 +9,24 @@
 # compares the Latest release and the graph that nodes download with what was
 # tested. KIND: what started the run, schedule or dispatch.
 #
-# Before the change it leaves the record of the promotion on the release, the
-# asset promotion.json: the schedule never promotes a release that has one, so a
-# release that a person takes back stays back. No record, no change. When the
-# script stops between the two, a dispatch finishes the promotion. The record of
-# the first promotion stays: to replace it, it would have to be deleted first.
+# Before the change it leaves a record of the promotion on the release, the
+# asset promotion-TIME.json: the schedule never promotes a release that has one,
+# so a release that a person takes back stays back. No record, no change. When
+# the script stops between the two, a dispatch finishes the promotion, and leaves
+# a record of its own: by then the release can have other assets.
 #
-# It goes back by itself in no case: the verdict says how. VERDICT is written
-# when the promotion is done, or when a human must act; a verdict that is
-# missing is red.
+# It goes back by itself in no case: the verdict says how. A red VERDICT is there
+# before the change, for a run that ends in the middle; the last look replaces
+# it. GitHub needs a while until every address gives the new release, so for ten
+# minutes this only says that it is not seen yet. A verdict that is missing is
+# red.
 #
 # Needs what promote-facts.sh needs, with contents: write, and curl.
 # Environment: GITHUB_REPOSITORY (default gpillon/k4all). For the tests: RUN_URL
 # (default: the workflow run it runs in), K4ALL_REPO, the tree with
-# releases.yaml (default: this one), and PROMOTED_WAIT, the seconds between two
-# looks at the result (default 10).
+# releases.yaml (default: this one), PROMOTED_WAIT, the seconds between two looks
+# at the result (default 20), and PROMOTED_LIMIT, the seconds until the last one
+# (default 600).
 set -euo pipefail
 
 VERSION="$1"
@@ -63,37 +66,37 @@ if [ "$status" != 0 ]; then
   exit "$status"
 fi
 
-# Never --clobber: it deletes the old record before it uploads the new one.
-if [ "$(jq .recorded "$WORK/decision.json")" != true ]; then
-  jq --arg time "$NOW" --arg run "$RUN_URL" '{version, time: $time, run: $run, assets}' \
-    "$WORK/decision.json" > "$WORK/promotion.json"
-  if ! gh release upload "$VERSION" "$WORK/promotion.json" --repo "$REPOSITORY"; then
-    # An upload that stalled keeps the name, and the release does not list it.
-    echo "promote-release: no record, so $VERSION is not changed. If GitHub says that" \
-      "promotion.json exists, find its id in repos/$REPOSITORY/releases/RELEASE_ID/assets" \
-      "and delete repos/$REPOSITORY/releases/assets/ID" >&2
-    exit 1
-  fi
+RECORD="$WORK/promotion-${NOW//:/}.json"
+jq --arg time "$NOW" --arg run "$RUN_URL" '{version, time: $time, run: $run, assets}' \
+  "$WORK/decision.json" > "$RECORD"
+if ! gh release upload "$VERSION" "$RECORD" --repo "$REPOSITORY"; then
+  echo "promote-release: no record, so $VERSION is not changed" >&2
+  exit 1
 fi
 
-# --verify-tag checks nothing without --tag: with both, gh stops when the tag
-# is not in the repository.
-gh release edit "$VERSION" --repo "$REPOSITORY" --tag "$VERSION" --verify-tag \
-  --prerelease=false --latest
+planner promoted --began --decision "$WORK/decision.json" --verdict "$VERDICT"
 
-# GitHub needs a moment until every address gives the new release.
-for _ in 1 2 3 4 5 6; do
-  sleep "${PROMOTED_WAIT:-10}"
-  if gh api "repos/$REPOSITORY/releases/latest" > "$WORK/latest.json" &&
-      curl -fsSL --retry 3 --max-time 60 -o "$WORK/graph.json" \
-        "https://github.com/$REPOSITORY/releases/latest/download/upgrade-graph.json" &&
-      planner promoted --decision "$WORK/decision.json" --latest "$WORK/latest.json" \
-        --graph "$WORK/graph.json" --verdict "$VERDICT" > "$WORK/report" 2> "$WORK/errors"; then
-    cat "$WORK/report"
-    exit 0
-  fi
+# --verify-tag checks nothing without --tag: with both, gh stops when the tag
+# is not in the repository. An error does not say that nothing changed: look.
+gh release edit "$VERSION" --repo "$REPOSITORY" --tag "$VERSION" --verify-tag \
+  --prerelease=false --latest ||
+  echo "promote-release: GitHub answered with an error; looking at what it did" >&2
+
+END=$((SECONDS + ${PROMOTED_LIMIT:-600}))
+while :; do
+  sleep "${PROMOTED_WAIT:-20}"
+  rm -f "${WORK:?}"/{latest,graph,verdict}.json
+  timeout 60 gh api "repos/$REPOSITORY/releases/latest" > "$WORK/latest.json" || true
+  curl -fsSL --max-time 60 -o "$WORK/graph.json" \
+    "https://github.com/$REPOSITORY/releases/latest/download/upgrade-graph.json" || true
+  status=0
+  planner promoted --decision "$WORK/decision.json" --latest "$WORK/latest.json" \
+    --graph "$WORK/graph.json" --verdict "$WORK/verdict.json" \
+    > "$WORK/report" 2> "$WORK/errors" || status=$?
+  if [ "$status" = 0 ] || [ "$SECONDS" -ge "$END" ]; then break; fi
+  echo "promote-release: $VERSION is not seen yet by every address of GitHub: looking again" >&2
 done
-cat "$WORK/report" || true          # the last look; none when nothing could be read
-cat "$WORK/errors" >&2 || true
-echo "promote-release: $VERSION was made Latest, but GitHub does not give what was tested" >&2
-exit 1
+cat "$WORK/report"
+cat "$WORK/errors" >&2
+mv "$WORK/verdict.json" "$VERDICT"
+exit "$status"

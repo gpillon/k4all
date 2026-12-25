@@ -3,10 +3,11 @@
 #
 # The facts of "release-planner.py promote", in the directory OUT
 # (release_planner/promotion.py says what each file has): GitHub's releases,
-# the tags and, for each published prerelease with a final name, its assets
-# and the check results that the build of its tag left. A file is there only
-# when its fetch succeeded: the planner turns a gap into a red reason. Exit 1
-# when something is missing.
+# the tags and, for each published prerelease with a final name, its assets, its
+# upgrade graph and the check results that the build of its tag left; for the
+# Latest release its assets and the records of its promotions. A file is there
+# only when its fetch succeeded: the planner turns a gap into a red reason. Exit
+# 1 when something is missing.
 #
 # It only reads. Needs gh (GH_TOKEN with contents: read and actions: read),
 # git in a checkout of the repository, and jq.
@@ -56,14 +57,33 @@ results() {
   done
 }
 
+assets() {
+  gh api "repos/$REPOSITORY/releases/tags/$1" \
+    --jq '{assets: [.assets[] | {name, state, digest, created_at}]}'
+}
+
+# final KIND: the tags with a final name of the releases that jq's KIND takes
+final() {
+  jq -r ".[] | select($1) | .tagName" "$OUT/releases.json" |
+    grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$'
+}
+
 keep tags.json tags
 if keep releases.json gh release list --repo "$REPOSITORY" --limit 1000 \
     --json tagName,isDraft,isPrerelease,isLatest,publishedAt; then
+  for tag in $(final .isLatest); do
+    keep "$tag/release.json" assets "$tag" || continue
+    if jq -e 'any(.assets[]; .name | test("^promotion.*\\.json$"))' "$OUT/$tag/release.json" \
+        > /dev/null; then
+      gh release download "$tag" --repo "$REPOSITORY" --pattern 'promotion*.json' \
+        --dir "$OUT/$tag/records" || status=1
+    fi
+  done
   # Only what can be a candidate at all; the planner decides.
-  for tag in $(jq -r '.[] | select(.isPrerelease and (.isDraft | not)) | .tagName
-                      | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))' "$OUT/releases.json"); do
-    keep "$tag/release.json" gh api "repos/$REPOSITORY/releases/tags/$tag" \
-      --jq '{assets: [.assets[] | {name, state, digest}]}'
+  for tag in $(final '.isPrerelease and (.isDraft | not)'); do
+    keep "$tag/release.json" assets "$tag"
+    keep "$tag/upgrade-graph.json" gh release download "$tag" --repo "$REPOSITORY" \
+      --pattern upgrade-graph.json --output -
     rm -rf "$WORK/results" && mkdir "$WORK/results"
     if results "$tag" "$WORK/results"; then
       mkdir -p "$OUT/$tag" && mv "$WORK/results" "$OUT/$tag/results"

@@ -21,7 +21,9 @@ LIMITS = {"watch": 8, "cluster": 15, "promotion": 8}
 DONE = ("success", "failure")
 # What starts the workflows. A fork's branch can be named main too, and a
 # pull request from it can add a trigger to the workflow file.
-EVENTS = ("schedule", "workflow_dispatch")
+EVENTS = {"watch": ("schedule", "workflow_dispatch"), "cluster": ("schedule", "workflow_dispatch"),
+          # a dispatch is about one release, and most often a dry run
+          "promotion": ("schedule",)}
 
 
 def cluster_track_is_due(event, day):
@@ -59,7 +61,7 @@ def check(track, facts):
     try:
         since = _day(doc["since"])
         runs = [(_day(run["created_at"]), run["event"]) for run in doc["runs"]
-                if run["conclusion"] in DONE and run["event"] in EVENTS]
+                if run["conclusion"] in DONE and run["event"] in EVENTS[track]]
     except (KeyError, TypeError, ValueError):
         raise FactError("the runs of the %s are not in the format of last-runs.sh"
                         % TRACKS[track]) from None
@@ -70,6 +72,7 @@ def check(track, facts):
     last = ("its last run is from %s" % max(days) if days
             else "it never ran, and is on main since %s" % since)
     if facts.today >= late:
-        return ["The %s did not run for %d days or more: %s. Look at its scheduled runs, and "
-                "start it by hand" % (TRACKS[track], LIMITS[track], last)], []
+        return ["The %s did not run for %d days or more: %s. Look at its scheduled runs%s"
+                % (TRACKS[track], LIMITS[track], last,
+                   ", and start it by hand" if "workflow_dispatch" in EVENTS[track] else "")], []
     return [], ["The %s: %s. With no other run it is red from %s" % (TRACKS[track], last, late)]

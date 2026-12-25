@@ -228,15 +228,28 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
       The graph has the sha256 of `k4all-release.yaml`, and the lab checks it.
       The lab does not use `k4all-bridge.sh`. The summary of the release's run
       has the sha256 of all three.
-   3. Take the prerelease mark off and make it Latest, in one command. Not in
-      the hours before Saturday 02:30, when clusters sync it by themselves by
-      default: people need time to read the notes first.
+   3. Leave the record of the promotion on the release. With it, a release that
+      somebody takes back later is never promoted again by the schedule
+      ("Promoting a candidate"). Only the name of the file counts. If GitHub
+      says that the file exists, go on:
+
+      ```bash
+      echo '{"version": "v2.8.1", "run": "by hand"}' > promotion.json \
+        && gh release upload v2.8.1 promotion.json --repo gpillon/k4all
+      ```
+
+   4. Take the prerelease mark off and make it Latest, in one command. Not while
+      clusters sync it by themselves, and not in the hours before: people need
+      time to read the notes first. By default that is on Saturday, 02:30 to
+      04:30 in the local time of each node, and nodes installed from our ISOs
+      have UTC. Around the world that is from Friday 12:30 UTC to Saturday 16:30
+      UTC: on a Saturday it is safe for all only after that.
 
       ```bash
       gh release edit v2.8.1 --repo gpillon/k4all --prerelease=false --latest
       ```
 
-   4. Check that it worked, after a minute. This must print `v2.8.1` and the
+   5. Check that it worked, after a minute. This must print `v2.8.1` and the
       sha256 of the graph. If not, run the command before it again: a release
       without the mark that is not Latest reaches no cluster, but the kind e2e
       of every pull request starts from it.
@@ -297,7 +310,12 @@ needs no image and no ISO.
 
 The stop that needs no release: make the release before the bad one Latest
 again (`gh release edit <the release before> --latest`). Its graph does not
-list the bad cluster patch.
+list the bad cluster patch. Then also take the steps of "To take a promotion
+back", below.
+
+A release that was already built when you set the block does not have it in its
+graph. If one waits for its promotion, it stays a prerelease: block it too, and
+cut the next release.
 
 ### Promoting a candidate
 
@@ -320,38 +338,13 @@ What works today, and what does not yet
 **So for now a candidate is promoted by hand.** On Thursday the promotion is
 red for it, with "no result of the check" and "waiting for a lab", and opens
 its `ready-for-human` issue. The first green run after the promotion closes it.
-By hand:
-
-1. Test the published files: the sync on the lab, for example.
-2. Check that no release tag is higher. This must print `true`:
-
-   ```bash
-   git ls-remote --tags --refs origin \
-     | python3 bootc/upgrade/release-checks.py latest vX.Y.Z
-   ```
-
-3. Check that the assets are the ones that were tested. Compare the sha256 of
-   each with the ones of the test:
-
-   ```bash
-   gh api repos/gpillon/k4all/releases/tags/vX.Y.Z \
-     --jq '.assets[] | "\(.digest)  \(.name)"'
-   ```
-
-4. Leave the record of the promotion on the release. It keeps the workflow from
-   promoting the release again after somebody took it back. Only the name of
-   the file counts:
-
-   ```bash
-   echo '{"version": "vX.Y.Z", "run": "by hand"}' > promotion.json
-   gh release upload vX.Y.Z promotion.json
-   ```
-
-5. Promote it. From here on every node reads its graph:
-
-   ```bash
-   gh release edit vX.Y.Z --prerelease=false --latest
-   ```
+The steps by hand are 6 and 7 of
+["Cutting a cluster patch"](#cutting-a-cluster-patch), for every candidate: the
+lab run, the highest tag, the tested files, the record, Latest, and the check
+afterwards. The summary of the release's run prints them. Look at a dry run of
+the workflow first (below): it also finds a block that the candidate's graph
+does not have. As long as there are no results, "no result" and "waiting for a
+lab" may be red there. Any other reason is one to stop.
 
 **The workflow** (`.github/workflows/promotion.yaml`) runs on Thursday at 07:37
 UTC, about 29 hours before the first default maintenance window opens anywhere.
@@ -360,23 +353,35 @@ not:
 
 - it is the only candidate, and no tag of a final release is newer;
 - `releases.yaml` on main lists it, and does not block it;
+- its own upgrade graph has every block of main. A candidate that was built
+  before a bad release was blocked has the content of that release, and offers
+  it to the nodes;
 - each check of its class is green, on the assets that are published now:
   `kind-e2e`, `vm-sync` and `lab` for a cluster patch, `kind-e2e`, `vm-test`
   and `lab` for a node patch or a minor. A result that is missing or cannot be
   read is not green;
-- it was published at least 24 hours ago;
+- it was published at least 24 hours ago. Before that nobody has to act: the run
+  is not red, also when a check did not end yet;
 - it is not a minor. A minor waits for the maintainer, and the run is not red
   for that;
-- it was not promoted before: it has no asset `promotion.json`.
+- it was not promoted before: it has no asset `promotion.json` or
+  `promotion-TIME.json`;
+- it is Thursday in UTC. "Re-run" on another day promotes nothing.
 
-It then adds that asset (version, time, run, the sha256 of what was tested),
-promotes the release, and compares the Latest release, and the graph that nodes
-download, with what was tested. The rules are in `release-planner.py promote`;
-the format of a result is in `bootc/upgrade/release_planner/promotion.py`. The
-weekly watch is red when the promotion stops running.
+It then adds the record of the promotion, the asset `promotion-TIME.json`
+(version, time, run, the sha256 of what was tested), promotes the release, and
+compares the Latest release, and the graph that nodes download, with what was
+tested. GitHub gets ten minutes to show the new release everywhere. A Latest
+release that does not have the files of its newest record is red every Thursday,
+until somebody takes it back or, when the change is right, leaves a new
+`promotion.json` on it (`gh release upload vX.Y.Z promotion.json --clobber`).
+
+The rules are in `release-planner.py promote`; the format of a result is in
+`bootc/upgrade/release_planner/promotion.py`. The weekly watch is red when the
+promotion stops running.
 
 A dispatch promotes one release on any day: an urgent one, a minor, or one that
-was promoted before. The last three rules do not hold for it, and all the others
+was promoted before. The last four rules do not hold for it, and all the others
 do, so it cannot promote a release without results either. It is also the way to
 finish a promotion that stopped after its record. Without `dry_run=false` it
 only says what it would do, and there the 24 hours count:
@@ -386,12 +391,32 @@ gh workflow run promotion.yaml -f version=vX.Y.Z                      # dry run
 gh workflow run promotion.yaml -f version=vX.Y.Z -f dry_run=false
 ```
 
-**To take a promotion back**, make the release before it Latest again, as in
-"Blocking a cluster patch", and set `blocked: true` on the bad release on main.
+**To take a promotion back**, in this order:
+
+1. If the release was promoted by hand without a record, leave one on it: the
+   third step of step 7 of "Cutting a cluster patch".
+2. Make the release before it Latest again. From here on nodes read the graph
+   that does not list the bad release:
+
+   ```bash
+   gh release edit <the release before> --latest
+   ```
+
+3. Mark the bad one as a prerelease. Not before step 2: GitHub would choose the
+   next Latest itself. Without the mark, the kind e2e of every pull request
+   starts from the bad release, also the one of the fix:
+
+   ```bash
+   gh release edit <the bad release> --prerelease
+   ```
+
+4. Set `blocked: true` on it in `releases.yaml`, on main. When the checks do not
+   let a block in alone, put it in the pull request of the next release, as in
+   "When the lab run is red".
+
 Until it is blocked, the promotion is red every Thursday. It does not promote
-the release again by itself, also when you only marked it as a prerelease: the
-asset `promotion.json` says that it was promoted before. Do not delete that
-asset. A release that was promoted by hand without it has no such protection.
+the release again: the record says that it was promoted before. Do not delete
+the record.
 
 ### Rehearsing a release
 

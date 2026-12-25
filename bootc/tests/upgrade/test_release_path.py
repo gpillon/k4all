@@ -1640,6 +1640,9 @@ def test_the_steps_that_make_it_latest_are_in_order_and_the_same_in_the_docs():
         "&& sha256sum lab-graph/upgrade-graph.json",
         "gh release view v2.8.1 --repo gpillon/k4all --json assets "
         "--jq '.assets[] | select(.name == \"upgrade-graph.json\").digest'",
+        # the record of the promotion (release_planner/promotion.py), before the change
+        """echo '{"version": "v2.8.1", "run": "by hand"}' > promotion.json """
+        "&& gh release upload v2.8.1 promotion.json --repo gpillon/k4all",
         "gh release edit v2.8.1 --repo gpillon/k4all --prerelease=false --latest",
         "gh api repos/gpillon/k4all/releases/latest --jq .tag_name",
         "curl -fsSL https://github.com/gpillon/k4all/releases/latest/download/"
@@ -1654,8 +1657,15 @@ def test_the_steps_that_make_it_latest_are_in_order_and_the_same_in_the_docs():
         # a higher tag whose build waits for this release is no reason to stop
         assert "no manifest for cluster patch v2.8.1" in where
         assert "re-run the failed jobs of" in where
+        # the default window, at both ends of the world
+        assert ku.DEFAULT_CONFIG["window"] == {
+            "days": ["Sat"], "start": "02:30", "durationMinutes": 120}
+        assert "02:30 to 04:30 in the local time of each node" in where
+        assert "Friday 12:30 UTC" in where and "Saturday 16:30 UTC" in where
     # a red lab run: before the steps, and with the way out in the docs
-    assert text.index("If the lab run is red, stop: never do step 3") < text.index(commands[1])
+    assert text.index("If the lab run is red, stop: never do step 4") < text.index(commands[1])
+    assert "3. Leave the record" in text and "4. Make it Latest" in text
+    assert "If not, do step 4 again" in text and "after step 5" in text
     assert "docs/upgrades.md says what to do then" in text
     assert "**When the lab run is red**, never make v2.8.1 Latest" in docs
     assert "**Push no higher tag between steps 5 and 7.**" in docs

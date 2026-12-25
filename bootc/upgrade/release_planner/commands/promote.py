@@ -8,31 +8,35 @@ writes one JSON object:
   action   promote | stay | nothing
   version  the candidate, or null
   latest   the Latest release now, or null when that could not be read
-  recorded whether the candidate has the record of a promotion (promotion.json)
+  latestGraph  the sha256 of the upgrade graph that nodes read now
   assets   {asset: sha256} of what was tested, only with `promote`
   red      why it stays a prerelease
   lines    what else there is to say
 
 It is promoted when all of this holds: it is the only candidate, no tag of a
-final release is newer, releases.yaml on main lists it and does not block it,
-and every check of its class is green on the assets that are published now
-(release_planner/promotion.py has the checks and the format of a result).
+final release is newer, releases.yaml on main lists it and does not block it, its
+own upgrade graph has every block of main, and every check of its class is green
+on the assets that are published now (release_planner/promotion.py has the
+checks and the format of a result). With nothing to promote, the Latest release
+is compared with the record of its promotion.
 --candidate asks for one release by its tag. What is no candidate is then
 refused, and is not passed over in silence.
 
 What else holds depends on --kind, what started the run:
 
-  schedule  no minor: it waits for the maintainer, and that is not red. No
-            release that was promoted before and taken back. Nothing before 24
-            hours after its publication. With --candidate too
-  dispatch  the maintainer asks for --candidate: none of these three rules
+  schedule  no minor: it waits for the maintainer. Nothing before 24 hours after
+            its publication. Neither is red, also when a result is missing. No
+            release that was promoted before and taken back, and nothing on
+            another day than Thursday (UTC). With --candidate too
+  dispatch  the maintainer asks for --candidate: none of these four rules
             holds, and every other one does
   dry-run   nothing will change: as a dispatch, but the 24 hours count. Without
-            --candidate, what the schedule would do
+            --candidate, what the schedule would do on Thursday
 
 Exit 0 to promote. Exit 1 when a release stays, or when a fact or a result is
 missing: a human is needed. Exit 3 when there is nothing to promote and nobody
-has to repair anything, a minor that waits included; 2 is a wrong command line.
+has to act now, as when a minor or a new candidate waits; 2 is a wrong command
+line.
 A caller must use the exit code: the verdict of `--verdict FILE` is green for 0
 and for 3.
 """

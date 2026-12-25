@@ -16,14 +16,16 @@ name: Promotion
 # By hand, for an urgent release, a minor, or a release that was taken back: the
 # same checks on any day, without the 24 hours that Thursday waits after a
 # publication. A dispatch is a dry run unless dry_run is turned off, and on
-# another branch than main it always is.
+# another branch than main it always is. "Re-run" on another day than Thursday
+# promotes nothing: a run keeps its event, and the schedule has its day.
 #
 # Three jobs:
 #   plan     fetches the facts and decides. It can only read.
 #   promote  the only job that may write to a release, and it starts only when
 #            there is something to promote. It fetches and decides again, and
 #            then makes the change (promote-release.sh).
-#   report   the issue of the promotion.
+#   report   the issue of the promotion. A dispatch writes it only when it named
+#            the real candidate: a wrong name is a red run and nothing else.
 # A re-run has the commit of its first run. So each job checks out the tip of
 # the branch: a release that was blocked since must not be promoted.
 
@@ -50,7 +52,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: promotion
+  # Two real runs wait for each other. GitHub keeps one waiting run of a group and
+  # cancels the one before, so a dry run has a group of its own.
+  group: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) && 'promotion' || 'promotion-dry-run' }}
   cancel-in-progress: false
 
 env:
@@ -67,7 +71,8 @@ jobs:
       contents: read
       actions: read   # the check results
     outputs:
-      version: ${{ steps.decide.outputs.version }}
+      version: ${{ steps.decide.outputs.version }}       # to promote
+      candidate: ${{ steps.decide.outputs.candidate }}   # that waits, also a red one
     steps:
       - name: Check out the repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
@@ -97,6 +102,7 @@ jobs:
             --candidate="$CANDIDATE" --kind "$KIND" --now "$(date -u +%FT%TZ)" \
             --output decision.json --verdict verdict-plan.json |
             tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          echo "candidate=$(jq -r '.version // empty' decision.json)" >> "$GITHUB_OUTPUT"
           case "$status" in
             0) echo "version=$(jq -r .version decision.json)" >> "$GITHUB_OUTPUT" ;;
             3) ;;   # nothing to promote
@@ -119,7 +125,7 @@ jobs:
     # that is equal to false.
     if: ${{ needs.plan.outputs.version != '' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25   # GitHub gets ten to show the new release everywhere
     permissions:
       contents: write   # the release
       actions: read
@@ -151,8 +157,9 @@ jobs:
   report:
     name: report
     needs: [plan, promote]
-    # Not after a dry run: it changes nothing, and that includes the issue.
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) }}
+    # Not after a dry run: it changes nothing, and that includes the issue. Not
+    # after a wrong name: the issue is about the candidate that really waits.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false && needs.plan.outputs.candidate != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
