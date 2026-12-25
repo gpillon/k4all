@@ -481,6 +481,41 @@ top bar. With many nodes use the filter, "Only nodes that need
 attention", **Compact**, and expand or collapse all; nodes wired like an
 earlier one start collapsed.
 
+### Before you plug in a new NIC
+
+A NIC that you add to a running node can take the node off the other networks.
+NetworkManager gives a new Ethernet NIC a profile of its own, with DHCP. When
+the DHCP server of that network also gives a gateway, the node gets a second
+default route, and the new one wins: its metric is about 100, and the one of
+the main bridge is 800. Then the node answers only in its own networks, and so
+do the API address and the Ingress on it. Seen on a node of v2.8.0.
+
+So first tell NetworkManager, on that node, to make no profile for new NICs:
+
+```bash
+printf '[main]\nno-auto-default=*\n' | sudo tee /etc/NetworkManager/conf.d/90-new-nics.conf
+sudo systemctl reload NetworkManager
+```
+
+Then plug the NIC in. It gets no address, so it is a free NIC, and you can put a
+bridge on it. The profiles that are there already stay as they are. This was
+tried on one node of v2.8.0. The option is in the manual page
+`NetworkManager.conf`.
+
+While the file is there, a NIC that replaces another one gets no profile
+either. Before you change the NIC of the main interface, remove the file and
+reload NetworkManager.
+
+**When the node is away already**, use its console, or SSH from the new NIC's
+network or its own. Find the profile that NetworkManager made for the new NIC
+(the column `DEVICE` has the NIC), such as `Wired connection 1`, and delete it.
+NetworkManager does not make it again for that NIC:
+
+```bash
+nmcli -f NAME,TYPE,DEVICE connection show
+sudo nmcli connection delete "Wired connection 1"
+```
+
 ### Make a bridge
 
 **Bridges → New bridge**, or **Make a bridge on this NIC** from a free NIC

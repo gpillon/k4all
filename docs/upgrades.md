@@ -698,6 +698,8 @@ the pool and both numbers. Free space in the pool (`fstrim --all`, which
 `k4all-upgrade clear-hold && k4all-upgrade resume`. `100` turns the check off.
 To see the pools, run `sudo lvs -a -o vg_name,lv_name,lv_attr,pool_lv,data_percent,metadata_percent`:
 a thin pool's attributes start with `t`, a thin LV's with `V`.
+On a node installed with 2.x the pool of the cluster's volumes is another one,
+and the preflight does not check it: see [topolvm.md](topolvm.md).
 A value that is not a number above 0 and at most 100 stops every command until
 it is fixed. Hops that start from v2.7.2 run the check; the hop into v2.7.2
 runs the preflight of the release it starts from.
@@ -2229,7 +2231,12 @@ and its etcd, before anything else, and do not reset it.
 **2. Clean the node that failed:** `sudo kubeadm reset --force`.
 
 **3. Join again.** On the control plane that works, `kubectl delete node
-<name>` if the node is listed, then
+<name>` if the node is listed. It can print `deleted` and then wait for about
+5 minutes: the Node has the finalizer `topolvm.io/node`, and TopoLVM's
+controller has to run to take it off. When it ran on the node that failed, it
+has to start on another node first. Do not interrupt the command. Go on only
+when `kubectl get nodes` no longer lists the node: a join while the old Node is
+still being deleted was never tried. Then make a new join command, with
 `sudo /var/opt/k4all/bin/generate_join.sh control`. Without `sudo` it shows an
 error and still prints a command: do not use that one. Run the
 `join_cluster.sh` command it prints on the node, as
