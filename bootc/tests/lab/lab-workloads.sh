@@ -32,7 +32,10 @@
 # so exactly one line of checks.txt is red, "ceph". lost-vmi: the guest is one
 # that a drain shuts down, and exactly "guest" is red. Its volume is for one node at a
 # time, so it cannot migrate: else KubeVirt's own update may move it to a node that is
-# done, before its own node is drained.
+# done, before its own node is drained. old-image (lab-hop.sh breaks a worker): the
+# guest is never on that node. Nothing migrates from a node without a virt-handler, so its
+# drain would have no end. It is the worker that hops last, by the names of the nodes, as the
+# operator does it, and is in CLUSTER_DIR/last-to-hop: it has the old image for the longest time.
 # shellcheck disable=SC2154 # LAST_TEXT: from cluster-facts.sh, until_done sets it
 set -euo pipefail
 SYNC=""
@@ -49,6 +52,8 @@ POLL="${POLL:-10}"
 FACTS="$2/evidence/cluster"
 NODES=$(wc -l <"$CLUSTER_DIR/nodes")
 GUEST="-n k4all-lab-guest"
+NOT_ON="requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: [\
+{key: kubernetes.io\/hostname, operator: NotIn, values: ['@NODE@']}]}]}"
 mkdir -p "$FACTS"
 # shellcheck source=cluster-facts.sh
 . "$HERE/cluster-facts.sh"
@@ -139,10 +144,16 @@ setup() {
 }
 
 guest() {
-    local eviction=LiveMigrate run=Always access=ReadWriteMany LOST=""
+    local eviction=LiveMigrate run=Always access=ReadWriteMany LOST="" not="" name
     [ "${LAB_FAULT:-}" != lost-vmi ] || { eviction=None run=Once access=ReadWriteOnce LOST=yes; }
+    if [ "${LAB_FAULT:-}" = old-image ]; then
+        grep worker "$CLUSTER_DIR/nodes" | while read -r name; do
+            echo "$(on "$name" hostname </dev/null) $name"
+        done | LC_ALL=C sort | tail -1 >"$CLUSTER_DIR/last-to-hop"
+        read -r not name <"$CLUSTER_DIR/last-to-hop"
+    fi
     sed -e "s/@EVICTION@/$eviction/" -e "s/@RUN@/$run/" -e "s/@ACCESS@/$access/" \
-        "$HERE/workload-guest.yaml" | kc "apply -f -"
+        -e "s/# @NOT_ON@/${not:+$NOT_ON}/" -e "s/@NODE@/$not/" "$HERE/workload-guest.yaml" | kc "apply -f -"
     touch "$CLUSTER_DIR/sample-workloads"
     conclude "$GUEST_TIMEOUT" guest_ready || return 1
     jq '.items[0]' "$FACTS/vmis.json" >"$FACTS/guest-before.json"

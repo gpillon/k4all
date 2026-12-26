@@ -109,8 +109,12 @@ reached() {
   jq . <<< "${runs}"
 }
 
+# The runs of a list that are no dry run: the name of a dry run says it.
+real='select((.display_title // "") | endswith(", dry run") | not)'
+
 # runs WORKFLOW: since when it is on main, and its last runs there. A run of
-# another branch is somebody's experiment.
+# another branch is somebody's experiment, and a dry run of the cluster track did
+# none of its work.
 runs() {
   local since test=''
   since="$(git log --first-parent -m --diff-filter=A --format=%cI -1 -- ".github/workflows/$1")"
@@ -118,7 +122,8 @@ runs() {
   if [ "$1" = lab.yaml ]; then test="+ {test: (.display_title | ${lab_test})}"; fi
   get "actions/workflows/$1/runs?branch=main&per_page=50" | jq -e --arg since "${since}" \
     "{since: \$since,
-      runs: [.workflow_runs[] | {id, created_at, event, status, conclusion} ${test}]}" |
+      runs: [.workflow_runs[] | ${real}
+             | {id, created_at, event, status, conclusion} ${test}]}" |
     if [ "$1" = lab.yaml ]; then reached; else cat; fi
 }
 

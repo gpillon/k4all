@@ -43,13 +43,15 @@ from release_planner import lab_gate, verdict
 HELP = "tell a passed lab test from a failed one, and from no lab at all"
 
 
-# What each fault must turn red, and nothing else (docs/lab-runner.md).
+# What each fault must turn red, and nothing else but where it says so (docs/lab-runner.md).
 MUST_BE_RED = {
     "no-join": "the start of the cluster, and no check runs",
     "stuck-pdb": "readiness-before, and there is no hop",
     "failed-unit": "systemd on the last worker, after the hop",
     "ceph-unhealthy": "ceph the second time, after every other check",
     "lost-vmi": "guest, after the hop",
+    "old-image": "old-image, for virt-handler on the worker that hops last, and the hop ends well; "
+                 "pods can be red too, for a launcher of the guest that just starts",
     "hold": "sync, which the operator's check of Ceph holds; the check held is a PASS",
     "wrong-sha256": "sync, which the tool refuses, and no check runs after it",
     "cilium-agent": "cni, after the sync has restarted the agents, and what depends on that agent",
