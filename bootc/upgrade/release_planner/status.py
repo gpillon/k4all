@@ -89,6 +89,7 @@ KINDS = {
                                     # update that is on main and in no release
     "merged": "yellow",             # updates on main that no release has: a person makes it
     "security-unsure": "yellow",    # the list names no version: a person has to look
+    "security-part": "yellow",      # a high security problem in a component of the clusters
     "needs-lab": "yellow",          # the bot takes it, and a lab must be on
     "asks-soon": "yellow",          # a bigger step, not 7 days old yet
     "hold-ends": "yellow",          # a hold with HOLD_ENDS_DAYS or less to go
@@ -180,11 +181,13 @@ COMMAND = re.compile(r"gh workflow run promotion\.yaml -f version=(?P<version>v\
 # Its start, when a test passed and another one did not end yet.
 AGAIN = re.compile(r"v\S+ is waiting for a lab since \S+: it has a green test \(")
 PART = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
-# A line of the weekly check about a security problem of the system image that
-# it does not call red (watch_checks/advisories.py).
+# A line of the weekly check about a security problem that it does not call red
+# (watch_checks/advisories.py), of the system image or, with its name in the bump
+# policy, of a component of the release manifest.
 ADVISORY = re.compile(
-    r"(?P<name>the kernel|Kubernetes) \S+ \((?P<release>v[\d.]+)\) (is affected by|"
-    r"(?P<maybe>may be affected by)|is older than) (?P<id>[^()]+) \(high\)[^`]*?"
+    r"(?P<name>the kernel|Kubernetes|[a-z0-9-]+) (?P<version>\S+) \((?P<release>v[\d.]+)\) "
+    r"(is affected by|(?P<maybe>may be affected by)|is older than) (?P<id>[^()]+) \(high\)"
+    r"(, fixed in (?P<fixed>[\w.-]+))?[^`]*?"
     r"(, its title is `(?P<title>[^`]*)`[^`]*?)?: (?P<link>https://\S+?)"
     r"(?P<acknowledged>\. Acknowledged by .*)?$")
 LOOKED_AT = re.compile(r"(the kernel|[\w-]+) \S+ \((?P<release>v[\d.]+)\)[ :]")
@@ -881,6 +884,11 @@ class State:
             self._item("security-unsure", "security-unsure", checked["run"],
                        entries=checked["unsure"], count=len(checked["unsure"]),
                        checked=checked["day"], steps=self.links.safe(ACKNOWLEDGE))
+        if checked.get("parts"):
+            self._item("security-part", "security-part", checked["run"], parts=checked["parts"],
+                       names=sorted({part["name"] for part in checked["parts"]}),
+                       count=len(checked["parts"]), checked=checked["day"],
+                       steps=self.links.safe(ACKNOWLEDGE))
         if not updates and not high and not ready:
             return
         node = self._machine_of("node")
@@ -909,9 +917,10 @@ class State:
 
     def _advisories(self):
         """What the last weekly check says of the system image that users have now:
-        {high: {name: how many}, unsure, later, day, run}. unsure: [{name, title,
-        link}] of the entries that name no version. later: that image, when the
-        check looked at another one."""
+        {high: {name: how many}, unsure, later, day, run, parts}. unsure: [{name,
+        title, link}] of the entries that name no version. later: that image, when
+        the check looked at another one. parts: [{name, from, to, link}] of the
+        components in the release manifest; to is the version with the fix."""
         doc, latest = self.facts.json("advisories.json"), self._latest()
         if latest is None or "graph" in self.missing:
             return {}           # the same
@@ -920,18 +929,35 @@ class State:
         looked_at = {match["release"] for match in map(LOOKED_AT.match, doc["lines"]) if match}
         if not image or not looked_at:
             raise FactError("nobody knows what the weekly check looked at")
-        found = {"high": {}, "unsure": [], "later": None if image in looked_at else image,
+        parts = {entry.name for entry in self.policy if entry.track == "cluster"}
+        found = {"high": {}, "unsure": [], "parts": [], "later": None if image in looked_at else image,
                  "day": datetime.date.fromisoformat(doc["day"]).isoformat(), "run": run}
         for match in filter(None, map(ADVISORY.match, doc["lines"])):
-            if match["acknowledged"] or match["release"] != image:
+            if match["acknowledged"]:
                 continue
-            if match["maybe"]:
+            if match["name"] in parts and self._still_has(match):
+                found["parts"].append({"name": match["name"], "from": match["version"],
+                                       "to": match["fixed"],
+                                       "link": self.links.safe(match["link"]) or run})
+            elif match["name"] not in ("the kernel", "Kubernetes") or match["release"] != image:
+                continue
+            elif match["maybe"]:
                 found["unsure"].append({"name": match["name"],
                                         "title": match["title"] or match["id"],
                                         "link": self.links.safe(match["link"]) or run})
             else:
                 found["high"][match["name"]] = found["high"].get(match["name"], 0) + 1
         return found
+
+    def _still_has(self, match):
+        """Whether the release that users have now can have the problem of an
+        ADVISORY line about a component: its version is not the one with the fix or
+        a later one, or nobody can compare them."""
+        then, now = ((self._optional(self._pins, tag) or {}).get(match["name"])
+                     for tag in (match["release"], self._latest()["tag"]))
+        then, now, said, fixed = map(bumps.parse, (then, now, match["version"], match["fixed"]))
+        # the pin can be the number of a chart, and the line has the application's
+        return None in (then, now, fixed) or then != said or now < fixed
 
     # --- the pull request of the bot ---
     def _pull(self):
