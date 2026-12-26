@@ -1722,10 +1722,14 @@ def test_the_build_fetches_only_what_says_what_is_on_its_way(world):
 def test_the_planner_reads_what_the_build_fetched(world, fields, code):
     world.cluster("v2.8.1")
     world.node("v2.8.2")
+    world.graph["releases"][-1]["notes"] = "with k4all-operator v0.8.1"
     world.releases = [entry for entry in world.releases if entry["tagName"] != "v2.8.2"]
     if fields:
         world.block("v2.8.1", **fields)
     world.write()
+    manifest = world.repo / "bootc/overlay/usr/local/share/k4all-release.yaml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("spec: {components: {k4all-operator: {version: v0.8.1}}}")
     out = world.path / "fetched"
     assert GitHub(world).script("promote-facts.sh", out, "next")[0].returncode == 0
     proc = run("next-release", "--tag", "v2.8.2", "--facts", out, "--repo", world.repo)
@@ -2188,7 +2192,9 @@ exec %s "$@"
         if name == "report":
             download = step_of(name, "Download the verdicts")["with"]
             assert download["merge-multiple"] is True
-            shutil.copytree(self.verdicts, cwd / download["path"])
+            # outside of the checkout, whose scripts the next step runs
+            assert download["path"] == "${{ runner.temp }}/verdicts"
+            shutil.copytree(self.verdicts, cwd / "temp" / "verdicts")
         output, summary = cwd / "output", cwd / "summary"
         output.touch()
         result = "success"
@@ -2197,7 +2203,7 @@ exec %s "$@"
                    for key, text in step.get("env", {}).items()}
             proc, calls = self.github.bash("-e", "-c", step["run"], cwd=cwd, **dict(
                 env, KIND=kind_of(**self.facts), NOW=self.now, GITHUB_OUTPUT=str(output),
-                GITHUB_STEP_SUMMARY=str(summary)))
+                GITHUB_STEP_SUMMARY=str(summary), RUNNER_TEMP=str(cwd / "temp")))
             assert "Traceback" not in proc.stderr, proc.stderr
             self.writes += writes_of(calls)
             if proc.returncode:

@@ -56,6 +56,7 @@ def test_a_cluster_track_that_missed_its_monday_is_red_on_the_next_sunday(tmp_pa
     assert red(tmp_path, "watch", "2026-12-21", runs) == []
     [reason] = red(tmp_path, "watch", "2026-12-27", runs)
     assert "cluster track" in reason and "15 days" in reason and "2026-12-07" in reason
+    assert reason.endswith("start it by hand, with dry_run turned off")
 
 
 def test_a_monday_on_which_the_track_does_nothing_is_no_run(tmp_path):

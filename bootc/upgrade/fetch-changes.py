@@ -10,11 +10,14 @@ the first-parent line from TAG to HEAD, oldest first, it writes
     commit       its full SHA
     pullRequest  the number of the merged pull request it came with, or null
     author       the login of who opened that pull request, or null
+    merged       when it was merged, in UTC, or null
     paths        the files it changes against its first parent, a moved file
                  with both names
 
 into {"since": TAG, "changes": [...]}. GitHub is asked for the pull request,
-not the commit message: "(#273)" in a message is often an issue.
+not the commit message: "(#273)" in a message is often an issue. In the first
+seconds after a merge GitHub may not know it yet: a commit of the last minutes
+that has none is asked for again, a few times.
 
 A patch of the stream before a given-up minor comes from a branch (k4all#413), and main
 goes on without it. After such a TAG the changes start where its branch left main: what
@@ -28,11 +31,16 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 import github_api
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MAIN = "main"
+# The committer of the commits that GitHub makes itself: a merge or a squash.
+WEB_FLOW = "noreply@github.com"
+FRESH = 15 * 60                 # seconds
+WAITS = (5, 10, 20, 30)         # seconds, for all the commits of a run together
 
 
 def git(repo, *args):
@@ -51,6 +59,12 @@ def merged_with(commit, pulls):
     exact = [pull for pull in merged if pull["merge_commit_sha"] == commit]
     # a rebased pull request names only its last commit
     return (exact or merged or [None])[0]
+
+
+def is_fresh(repo, commit, now):
+    """Whether GitHub merged ``commit`` in the last minutes."""
+    committer, when = git(repo, "log", "-1", "--format=%ce %ct", commit).split()
+    return committer == WEB_FLOW and now - int(when) < FRESH
 
 
 def is_ancestor(repo, old, new):
@@ -72,14 +86,19 @@ def start_of(repo, tag):
 
 def fetch(repo, tag, pulls_of):
     ref = start_of(repo, tag)
-    changes = []
+    changes, waits = [], list(WAITS)
     for commit in git(repo, "rev-list", "--first-parent", "--reverse",
                       ref + "..HEAD").split():
         pull = merged_with(commit, pulls_of(commit))
+        while not pull and waits and is_fresh(repo, commit, time.time()):
+            print("GitHub does not know the pull request of %s yet" % commit[:7], file=sys.stderr)
+            time.sleep(waits.pop(0))
+            pull = merged_with(commit, pulls_of(commit))
         paths = git(repo, "diff", "--name-only", "--no-renames", "-z", commit + "^1", commit)
         changes.append({"commit": commit,
                         "pullRequest": pull["number"] if pull else None,
                         "author": pull["user"]["login"] if pull else None,
+                        "merged": pull["merged_at"] if pull else None,
                         "paths": [path for path in paths.split("\0") if path]})
     return {"since": tag, "changes": changes}
 

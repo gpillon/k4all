@@ -163,23 +163,70 @@ def withdrawn_sync(doc):
     return None
 
 
+def operator_of(notes):
+    """The version of the operator that the notes of a release name, or None."""
+    found = re.search(r"operator (v\d+\.\d+\.\d+)", " ".join(notes.split()))
+    return found and ku.parse_version(found[1])
+
+
+def may_pin(doc, pinned, tags):
+    """Whether main may pin the operator ``pinned``, with releases.yaml ``doc``. tags: of
+    the releases. One that is listed and has no tag is being prepared: it brings what
+    main pins, so it has to name that."""
+    wanted = ku.parse_version(pinned)
+    last = last_sync(doc)
+    if last and last[0] not in tags:
+        return wanted == operator_of(last[1])
+    named = [operator_of(sync[1]) for sync in (last_sync(doc), withdrawn_sync(doc)) if sync]
+    return wanted in named or (named[0] is not None and wanted > named[0])
+
+
 def test_the_pinned_operator_comes_with_a_sync():
     # Clusters get a new operator only through a ReleaseManifest sync (a
     # patch may carry one: v2.6.1). The newest release that syncs names the
-    # operator the image pins; a pin bumped without a sync fails here.
+    # operator that main pins, or main pins a newer one: that one waits for the
+    # next release, which the cluster track may cut by itself (k4all#257). The
+    # release has to name it, from the pull request on that prepares it: until its tag is
+    # there only the operator that it names is right here. `release-planner.py next-release`
+    # asks the same, also in the build of its tag.
     # When that release is withdrawn, main still has its pins, and `blocked:
     # true` must be able to go in alone, at once (k4all#368): until the next
     # release the pin may also be the one that the withdrawn release names.
-    # The next release must name the pin again.
-    # The same after a minor was given up (k4all#413): main keeps its operator, which never
-    # goes back, until the next minor names it.
+    # A minor that was given up leaves the list (k4all#413): main keeps its operator,
+    # which never goes back, also while a patch of the stream before it is prepared.
     doc = releases_yaml()
-    syncs = [sync for sync in (last_sync(doc), withdrawn_sync(doc)) if sync]
     pinned = release_components()["k4all-operator"]["version"]
     if (given_up_minor(doc) or [None])[-1] == pinned:
         return
-    assert any("operator %s" % pinned in " ".join(notes.split())
-               for _, notes in syncs), ([version for version, _ in syncs], pinned)
+    tags = subprocess.run(["git", "-C", REPO, "tag", "--list", "v*"], capture_output=True,
+                          text=True, check=True).stdout.split()
+    if not tags:
+        missing_tag("v2.8.0")       # nobody knows which release is being prepared
+    assert may_pin(doc, pinned, tags), (last_sync(doc), withdrawn_sync(doc), pinned)
+
+
+@pytest.mark.parametrize("blocked, pinned, right", [
+    (False, "v0.8.1", True), (False, "v0.8.2", True), (False, "v0.8.10", True),
+    (False, "v0.8.0", False),       # clusters have a newer one
+    (True, "v0.8.1", True), (True, "v0.8.0", True), (True, "v0.7.9", False),
+])
+def test_main_may_pin_an_operator_that_waits_for_its_release(blocked, pinned, right):
+    doc = {"releases": [release("v2.8.0", "minor", "v2.7.8", "1.36.8", "1.36", 45,
+                                syncManifest=True, notes="k4all-operator v0.8.0")],
+           "clusterPatches": [{"version": "v2.8.1", "imageRelease": "v2.8.0", "blocked": blocked,
+                               "notes": "It has k4all-operator\nv0.8.1."}]}
+    assert may_pin(doc, pinned, ["v2.8.0", "v2.8.1"]) is right
+
+
+@pytest.mark.parametrize("pinned, right", [("v0.8.1", True), ("v0.8.2", False), ("v0.8.0", False)])
+def test_a_release_that_is_prepared_names_the_operator_that_main_pins(pinned, right):
+    # lint-and-test is required, and next-release is not: with an older one in its notes
+    # it would be merged, and only the build of its tag would stop
+    doc = {"releases": [release("v2.8.0", "minor", "v2.7.8", "1.36.8", "1.36", 45,
+                                syncManifest=True, notes="k4all-operator v0.8.0")],
+           "clusterPatches": [{"version": "v2.8.1", "imageRelease": "v2.8.0",
+                               "notes": "It has k4all-operator v0.8.1."}]}
+    assert may_pin(doc, pinned, ["v2.8.0"]) is right
 
 
 @pytest.mark.parametrize("releases, gone, found", [

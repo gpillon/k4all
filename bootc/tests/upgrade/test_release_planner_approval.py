@@ -880,7 +880,9 @@ class Run:
                     result = "failure"
             elif "download-artifact" in step["uses"]:
                 assert step["with"]["merge-multiple"] is True
-                shutil.copytree(self.artifacts, cwd / step["with"]["path"])
+                # outside of the checkout, whose scripts the next step runs
+                assert step["with"]["path"] == "${{ runner.temp }}/verdicts"
+                shutil.copytree(self.artifacts, cwd / "temp" / "verdicts")
             elif "upload-artifact" in step["uses"]:
                 self.upload(step["with"], cwd)
         self.summary += summary.read_text() if summary.exists() else ""
@@ -904,7 +906,7 @@ class Run:
         github.api.update(self.api.get(name, {}))
         proc, calls = github.bash("-e", "-c", step["run"], cwd=cwd, **dict(
             env, NOW=self.now, GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary),
-            GITHUB_RUN_ID=str(OWN), GITHUB_REPOSITORY="gpillon/k4all"))
+            RUNNER_TEMP=str(cwd / "temp"), GITHUB_RUN_ID=str(OWN), GITHUB_REPOSITORY="gpillon/k4all"))
         assert "Traceback" not in proc.stderr, proc.stderr
         self.writes += writes_of(calls)
         self.bodies += github.api["bodies"]

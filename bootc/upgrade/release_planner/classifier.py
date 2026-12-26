@@ -28,6 +28,7 @@ of fetch-changes.py) and classify-pre-reboot.json (the output of
 `release-planner.py pre-reboot`, since the last node patch or minor).
 """
 
+import collections
 import os
 
 from release_planner import cluster_patches, fragments, given_up
@@ -41,6 +42,9 @@ TRACKS = ("cluster", "node")
 RELEASE_BOT = "k4all-release-bot[bot]"
 # What ships a change of a class that a cluster patch cannot ship.
 SHIPS_WITH = {"node": "the next node patch", "minor": "the next minor"}
+
+# One change of main. number, author, merged: of its pull request, or None.
+Change = collections.namedtuple("Change", "name number author merged paths")
 
 
 def last_releases(latest, releases):
@@ -63,16 +67,15 @@ def last_releases(latest, releases):
 
 
 def _changes(doc):
-    """(since, [(name, number, author, paths)]) of a fetch-changes.py file."""
+    """(since, [Change]) of a fetch-changes.py file."""
     try:
         since, found = doc["since"], {}
         for row in doc["changes"]:
             number, commit = row["pullRequest"], row["commit"]
             name = "#%d" % number if number else "commit %s" % commit[:7]
             # a rebased pull request has several commits
-            _, _, _, paths = found.setdefault(number or commit,
-                                              (name, number, row["author"], []))
-            paths.extend(row["paths"])
+            found.setdefault(number or commit, Change(
+                name, number, row["author"], row.get("merged"), [])).paths.extend(row["paths"])
     except (KeyError, TypeError):
         raise FactError("the changes since the last release are not in the format "
                         "of fetch-changes.py") from None
@@ -117,13 +120,12 @@ def _inside(repo, change, every):
     others are wrong, the paths of those that a later change deleted). One
     that ``change`` deleted says nothing. The tree is read, so a later pull
     request can correct a fragment."""
-    _, number, _, paths = change
-    listed = {other for _, other, _, _ in every}
-    after = {path for *_, more in every[every.index(change) + 1:] for path in more}
+    listed = {other.number for other in every}
+    after = {path for other in every[every.index(change) + 1:] for path in other.paths}
     found, problems, deleted = {}, [], []
-    for path in sorted(set(paths)):
+    for path in sorted(set(change.paths)):
         inner = fragments.number_of(path)
-        if inner is None or inner == number or inner in listed:
+        if inner is None or inner == change.number or inner in listed:
             continue
         try:
             fragment = fragments.load(repo, inner)
@@ -146,7 +148,7 @@ def _with_inside(repo, change, every, fragment, areas):
     it and what came inside wins. ``class: cluster`` is then wrong for a change
     of the release manifest. Any class but the latest may be wrong too when a
     fragment was deleted later, which may have said a later one."""
-    name, release_class, source = change[0], fragment.release_class, None
+    name, release_class, source = change.name, fragment.release_class, None
     found, problems, deleted = _inside(repo, change, every)
     for inner, other in found.items():
         if fragments.CLASSES.index(other.release_class) > fragments.CLASSES.index(release_class):
@@ -167,7 +169,7 @@ def _with_inside(repo, change, every, fragment, areas):
 def _class_of(repo, change, areas, every):
     """(Fragment or None, the number inside that its class is from or None, red
     reason or None) of one change of ``every``."""
-    name, number, author, _ = change
+    name, number, author = change[:3]
     if number is None:
         return None, None, ("%s touches %s and came without a pull request, so nobody "
                             "classified it" % (name, described(areas))) if areas else None
@@ -179,7 +181,7 @@ def _class_of(repo, change, areas, every):
         problems = fragments.contradictions(fragment, areas)
     elif author == RELEASE_BOT and set(areas) == {"manifest"}:
         path = fragments.path_of(number)
-        if any(path in paths for *_, paths in every):
+        if any(path in other.paths for other in every):
             return None, None, (
                 "%s touches %s, and its change fragment `%s` was deleted: put it back in a new "
                 "pull request, unless the release that deleted it is about to be the Latest one"
@@ -196,11 +198,12 @@ def _class_of(repo, change, areas, every):
     return fragment, source, "%s: %s" % (name, "; ".join(problems)) if problems else None
 
 
-def _held_by(number, release_class, source):
-    """Why no cluster patch is cut while pull request ``number`` waits.
+def _held_by(change, release_class, source):
+    """Why no cluster patch is cut while the pull request of ``change`` waits.
     ``source``: the one inside it that its class is from, or None."""
+    number = change.number
     because = ", because #%d inside it is," % source if source else ""
-    return {"pullRequest": number, "class": release_class,
+    return {"pullRequest": number, "class": release_class, "since": change.merged,
             "reason": "#%d is `class: %s`%s and changes the release manifest, which a cluster "
                       "patch ships whole: it ships with %s"
                       % (number, release_class, because, SHIPS_WITH[release_class])}
@@ -218,9 +221,9 @@ def classify(track, facts):
     try:
         since, changes = _changes(facts.json("classify-%s.json" % track))
         if track == "cluster":
-            names = {name for name, *_ in changes}
+            names = {change.name for change in changes}
             before = [change for change in _changes(facts.json("classify-node.json"))[1]
-                      if change[0] not in names]
+                      if change.name not in names]
         result["gaveUp"] = _gave_up(facts, since)
     except FactError as exc:
         result["red"].append("could not check what the %s track would ship: %s" % (track, exc))
@@ -230,8 +233,8 @@ def classify(track, facts):
     classes = set()
     every = before + changes
     for change in every:
-        name, number, _, paths = change
-        areas = fragments.touched(facts.repo, paths)
+        name, number = change[:2]
+        areas = fragments.touched(facts.repo, change.paths)
         if track == "cluster" and "manifest" not in areas:
             if "host" in areas and number:
                 result["later"].append(number)
@@ -240,7 +243,7 @@ def classify(track, facts):
         later = track == "cluster" and fragment and fragment.release_class != "cluster"
         if later:
             result["later"].append(number)
-            result["waitsFor"].append(_held_by(number, fragment.release_class, source))
+            result["waitsFor"].append(_held_by(change, fragment.release_class, source))
         if problem:
             result["red"].append(problem)
         elif not later and fragment and change not in before:

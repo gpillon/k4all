@@ -8,6 +8,7 @@ Each function gives the reasons against it, as texts; none is a yes. What it
 does not know is a reason: only what the bot writes is described here.
 """
 
+import datetime
 import itertools
 import re
 
@@ -31,12 +32,19 @@ REQUIRED = ("lint-and-test", "chart-pins", "coupled-pins", "kind-e2e")
 ACTIONS = "github-actions"
 # The label that stops the merge. The bot never adds or removes a label.
 HOLD = "hold"
+# How long the label or a draft can stop it before that is red: one run of the track.
+STOP = datetime.timedelta(days=14)
 # What GitHub calls the author of a review who cannot write to the repository.
 OUTSIDERS = ("CONTRIBUTOR", "FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR", "MANNEQUIN", "NONE")
 # A change of one of these on main, after the branch was made: the bump would
 # start from something else, the rules may be others, or a release is in the
 # making whose last commit must stay the last one.
 DECIDES = (MANIFEST, POLICY, RELEASES)
+
+# What a person does when a text says so: without dry_run=false it only says what it
+# would do.
+AGAIN = ("start the cluster track again with "
+         "`gh workflow run cluster-track.yaml --ref main -f dry_run=false`")
 
 SHORT_LIST = 10     # reasons that a text lists; the rest is counted
 FILE, NONE = "100644", "000000"
@@ -68,14 +76,15 @@ def read_diff(text):
 
 
 # --- the reasons -------------------------------------------------------------------
-def wrong_pull(pull):
-    """The pull request itself: whose it is, from where and to where."""
+def wrong_pull(pull, branch=BRANCH):
+    """The pull request itself: whose it is, from where and to where. branch: the bot's
+    branch of this kind of pull request."""
     wrong = []
     if pull["author"] != classifier.RELEASE_BOT:
         wrong.append("it was opened by %s, not by the release bot" % cell(pull["author"]))
     if not pull["headRepo"] or pull["headRepo"] != pull["baseRepo"]:
         wrong.append("it comes from the repository %s" % cell(pull["headRepo"]))
-    if pull["headRef"] != BRANCH:
+    if pull["headRef"] != branch:
         wrong.append("its branch is %s, not the bot's" % cell(pull["headRef"]))
     if pull["base"] != "main":
         wrong.append("it goes into %s, not into main" % cell(pull["base"]))
@@ -229,6 +238,26 @@ def stops(draft, labels, reviews):
                     for author, state in last.items() if state == "CHANGES_REQUESTED"]
 
 
+def forgotten(pull, labels, events, now):
+    """Why a person has to look at the stop of ``pull``: the label or the draft is there
+    for longer than STOP, and all that comes later waits behind it. events: [{event,
+    label, at}] of GitHub, in any order. One that it does not name counts from when the
+    pull request was opened. ValueError, KeyError, TypeError."""
+    found = []
+    for there, event, how, undo in (
+            (any(label.lower() == HOLD for label in labels), "labeled",
+             "has the label `%s`" % HOLD, "Take the label away"),
+            (pull["draft"] is not False, "converted_to_draft", "is a draft",
+             "Mark it as ready for review")):
+        since = max([each["at"] for each in events if each["event"] == event
+                     and (each["label"] or HOLD).lower() == HOLD], default=pull["created"])
+        if there and in_flight.too_old(since, now, STOP):
+            found.append("#%d %s since %s. What it brings waits for that, and so does all that "
+                         "the release bot would put in later. %s, or close it"
+                         % (pull["number"], how, since[:10], undo))
+    return found
+
+
 # --- a release on its way ------------------------------------------------------------
 def held(release, latest):
     """Why nothing merges while ``release`` (in_flight.Release) waits to become
@@ -236,16 +265,14 @@ def held(release, latest):
     once."""
     if release.hangs:
         return ("the release %s was tagged more than %d days ago, and Latest is still %s: promote "
-                "it or give it up in `%s` (docs/upgrades.md, \"One candidate at a time\"), then "
-                "start the cluster track again"
-                % (release.tag, in_flight.NORMAL.days, latest, RELEASES))
-    return ("the release %s is on its way, and Latest is still %s. After its promotion start the "
-            "cluster track again, or this waits for the next run, up to two weeks"
-            % (release.tag, latest))
+                "it or give it up in `%s` (docs/upgrades.md, \"One candidate at a time\"), then %s"
+                % (release.tag, in_flight.NORMAL.days, latest, RELEASES, AGAIN))
+    return ("the release %s is on its way, and Latest is still %s. This waits for the next run after "
+            "its promotion, up to two weeks. To be faster, %s" % (release.tag, latest, AGAIN))
 
 
 # --- what the job with the bot's key was told --------------------------------------------
-def wrong_told(told, pull):
+def wrong_told(told, pull, branch=BRANCH):
     """Why the verdict ``told`` is not about ``pull``, the open pull request that
     GitHub shows now, or about a pull request of the bot."""
     wrong = []
@@ -254,7 +281,7 @@ def wrong_told(told, pull):
     if told["head"] != pull["head"]:
         wrong.append("the last commit is %s, and the verdict is about %s"
                      % (pull["head"][:7], told["head"][:7]))
-    return wrong + wrong_pull(pull)
+    return wrong + wrong_pull(pull, branch)
 
 
 # --- the texts -------------------------------------------------------------------------
@@ -291,9 +318,8 @@ def waits(reasons, on_the_way, stopped, merges):
                 + listed(reasons))
     elif merges:
         text = ("This waits for a human. The release bot did not merge it:\n\n%s\n\nMerge it by "
-                "hand, or start the cluster track again: it makes a new commit and looks again. "
-                "Close it when somebody else's work is in it: the next run then opens a new one."
-                % listed(reasons))
+                "hand, or %s: it makes a new commit and looks again. Close it when somebody else's "
+                "work is in it: the next run then opens a new one." % (listed(reasons), AGAIN))
     elif reasons:
         text = REPORT_ONLY + "Otherwise it would not merge it now either:\n\n" + listed(reasons)
     else:

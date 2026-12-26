@@ -19,6 +19,8 @@ FIELDS = {"source", "releases", "tagPrefix", "notes", "line", "group", "lab", "n
           "appPins", "minorPins", "variants", "final", "byHand"}
 # The values of the switch autoMerge, and whether the bot merges.
 AUTO_MERGE = {"report-only": False, "bot-owned": True}
+# The values of the switch autoCut, and whether the cluster track cuts releases.
+AUTO_CUT = {"report-only": False, "cluster-patch": True}
 # How the policy names a build argument of the Containerfile.
 ARG = "ARG "
 BUILD_ARG = re.compile(r"^ARG[ \t]+(\w+)=(\S+)", re.M)
@@ -154,14 +156,26 @@ def load_without_lab(path):
             for pin in entry.pins if pin.endswith(".version")}
 
 
+def _switch(path, name, values):
+    """What the switch ``name`` of the policy says. PolicyError, also when it is not
+    there: a switch that nobody can read is no yes."""
+    doc = _yaml(path)
+    value = doc.get(name) if isinstance(doc, dict) else None
+    if not isinstance(value, str) or value not in values:
+        raise PolicyError("bump-policy.yaml: %s is not %s" % (name, " or ".join(values)))
+    return values[value]
+
+
 def load_auto_merge(path):
     """Whether the release bot merges its own pull requests by itself: the
-    switch ``autoMerge``. PolicyError, also when it is not there."""
-    doc = _yaml(path)
-    value = doc.get("autoMerge") if isinstance(doc, dict) else None
-    if not isinstance(value, str) or value not in AUTO_MERGE:
-        raise PolicyError("bump-policy.yaml: autoMerge is not %s" % " or ".join(AUTO_MERGE))
-    return AUTO_MERGE[value]
+    switch ``autoMerge``. PolicyError."""
+    return _switch(path, "autoMerge", AUTO_MERGE)
+
+
+def load_auto_cut(path):
+    """Whether the cluster track cuts a cluster patch by itself: the switch
+    ``autoCut``. PolicyError."""
+    return _switch(path, "autoCut", AUTO_CUT)
 
 
 def load_not_bumped(path):

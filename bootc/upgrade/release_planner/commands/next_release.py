@@ -17,6 +17,9 @@ A patch of the stream before a minor that was given up comes from a branch, and 
 rules of its own (release_planner/older_stream.py). So a minor, and a rehearsal of one,
 waits until the Latest release has these rules.
 
+A release also has to bring the k4all-operator that its tree pins, by name: `main` may
+pin a new one before the release that brings it to the clusters.
+
 The facts are of `promote-facts.sh DIR next`. Exit 1 when a release may not be
 built, and when a fact is missing.
 """
@@ -24,8 +27,10 @@ built, and when a fact is missing.
 import datetime
 import re
 
-from release_planner import REPO, candidates, error, older_stream, promotion, versions, warning
+from release_planner import (REPO, candidates, cluster_patches, error, older_stream, promotion,
+                             versions, warning)
 from release_planner.facts import FactError, Facts
+from release_planner.policy import MANIFEST, PolicyError, load_components
 
 HELP = "tell whether a new release may be built while another one waits"
 REHEARSAL = re.compile(r"(v\d+\.\d+\.0)-.+")
@@ -55,6 +60,12 @@ def look(args):
     asked = [args.tag] if args.tag else [version for version in coming if version not in tags]
     before = promotion.was_latest(facts, releases, latest)
 
+    try:
+        doc = cluster_patches.load(facts.repo_path(cluster_patches.RELEASES))
+        operator = load_components(facts.repo_path(MANIFEST))["k4all-operator"]["version"]
+    except (PolicyError, KeyError, TypeError) as exc:
+        raise FactError("the k4all-operator of the release manifest: %r" % exc) from None
+
     both = candidates.wrongly_given_up(latest.tag, listed, before)
     if both and not asked:
         asked = [None]
@@ -69,7 +80,8 @@ def look(args):
         # What is wrong with the other ones that it asks about is in ``both``.
         alone = {tag: entry for tag, entry in listed.items()
                  if tag == version or tag not in asked}
-        found = both + candidates.problems(version, latest.tag, tags, alone, before, published)
+        found = both + candidates.problems(version, latest.tag, tags, alone, before, published) + \
+            candidates.missing_operator(version, latest.tag, doc, operator)
         if version in listed and listed[version].minor and versions.release_key(version) > latest.key:
             found += filter(None, [older_stream.too_early(
                 version, latest.tag, older_stream.read_rules(facts, latest.tag))])

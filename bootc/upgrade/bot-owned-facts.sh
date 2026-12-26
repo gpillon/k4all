@@ -15,6 +15,8 @@
 #   rules.json     what GitHub enforces on main
 #   tags.json      {version tag: when it was made}; latest.json: the tag of the
 #                  Latest release
+#   stops.json     [{event, label, at}]: each time that it got a label or was made
+#                  a draft
 #   reviews.json   its reviews, oldest first; labels.json: the names of its
 #                  labels. They come last: between this look and the merge a
 #                  person's stop comes too late.
@@ -29,7 +31,7 @@
 # (contents, pull-requests and checks: read) and GITHUB_REPOSITORY_OWNER.
 set -uo pipefail
 
-BRANCH=bot/cluster-track
+BRANCH="${BOT_BRANCH:-bot/cluster-track}"
 MAIN=refs/remotes/origin/main
 MANIFEST=bootc/overlay/usr/local/share/k4all-release.yaml
 POLICY=bootc/upgrade/bump-policy.yaml
@@ -55,6 +57,7 @@ save() {
 pull() {
   gh api "repos/{owner}/{repo}/pulls?state=open&base=main&head=${GITHUB_REPOSITORY_OWNER:?}:${BRANCH}" |
     jq '[.[] | {number, author: .user.login, draft, base: .base.ref, head: .head.sha,
+                created: .created_at,
                 headRef: .head.ref, headRepo: .head.repo.full_name,
                 baseRepo: .base.repo.full_name}] | .[0]'
 }
@@ -72,6 +75,12 @@ reviews() {
 labels() {
   gh api --paginate "repos/{owner}/{repo}/issues/${number}/labels?per_page=100" |
     jq -s '[.[][].name]'
+}
+
+stops() {
+  gh api --paginate "repos/{owner}/{repo}/issues/${number}/events?per_page=100" |
+    jq -s '[.[][] | select(.event == "labeled" or .event == "converted_to_draft") |
+            {event, label: .label.name, at: .created_at}]'
 }
 
 comments() {
@@ -135,6 +144,7 @@ fragment="${head}:bootc/upgrade/changes/${number}.yaml"
 if git cat-file -e "$fragment" 2>/dev/null; then
   save head/fragment.yaml git cat-file blob "$fragment"
 fi
+save stops.json stops
 save reviews.json reviews
 save labels.json labels
 exit "$status"
