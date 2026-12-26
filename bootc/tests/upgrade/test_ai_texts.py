@@ -1259,8 +1259,7 @@ def test_the_job_that_calls_the_ai_can_write_nothing():
     assert "github.ref == 'refs/heads/main'" in job["if"] and job["continue-on-error"] is True
     assert set(WORKFLOW[True]) == {"workflow_run", "schedule", "workflow_dispatch"}
     # a build of main takes layers from the cache, and `permissions` has no say in who writes it
-    assert [name for name, one in JOBS.items() if "cache-mode" in one] == ["ai"]
-    assert job["cache-mode"] == "none"
+    assert WORKFLOW["cache-mode"] == "none" and not any("cache-mode" in one for one in JOBS.values())
     # to say who asks, and who deploys the page. Nothing else says who it is
     assert WORKFLOW["permissions"] == {"contents": "read"}
     assert [name for name, one in JOBS.items() if "id-token" in one["permissions"]] == ["ai", "publish"]

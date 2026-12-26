@@ -38,7 +38,8 @@ group:
                     the nodes with the old image), and with workloads
                     "ceph-rollout" and "ceph-settled" (the wait for Ceph before the
                     node checks, never red), "ceph", "ceph-hop" (Ceph during the
-                    hop), "ceph-crash", "kubevirt" and "guest"
+                    hop), "ceph-crash", "kubevirt", "guest", and "guest-log" when the
+                    guest's console came late (what held it, never red)
 
   a hop and a sync:
   golden            the golden disks it looked for: {used, set, built, reason, warn}.

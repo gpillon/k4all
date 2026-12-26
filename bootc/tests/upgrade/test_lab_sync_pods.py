@@ -202,6 +202,31 @@ def test_a_component_whose_values_change_may_replace_its_pods(tmp_path):
     assert "k4all-operator 1" in lines(proc, "no-drain")[0] and results(proc)["no-drain"] == "PASS"
 
 
+def operator(version):
+    def change(facts):
+        facts["releasemanifest.json"] = copy.deepcopy(facts["releasemanifest.json"])
+        facts["releasemanifest.json"]["spec"]["components"]["k4all-operator"]["version"] = version
+    return change
+
+
+@pytest.mark.parametrize("new, told", [("v9.9.9", True), (None, False)])
+def test_a_new_operator_can_have_replaced_what_keeps_its_version(tmp_path, new, told):
+    """Its own manifests of a component can differ from those of the one before. It is told
+    with the pod, and stays a WARN: nobody knows that it was the operator."""
+    kept = [pod("t", "docker.io/traefik:v3.9.0", "old", "traefik"), pod("odd", "example.org/odd:1", "old"),
+            pod("r", "docker.io/traefik:v3.9.0", "same", "traefik")]
+    now = [pod("t", "docker.io/traefik:v3.9.0", "new", "traefik"), pod("odd", "example.org/odd:1", "new"),
+           pod("r", "docker.io/traefik:v3.9.0", "same", "traefik", restarts=1)]
+    proc = judged(tmp_path, both(*now, before=kept), namespaces(traefik={"namespace": "traefik"}),
+                  *([operator(new)] if new else []))
+    [said] = lines(proc, "no-drain")
+    assert said.startswith("WARN") and "traefik/t was replaced" in said, said
+    assert ("traefik/t was replaced (the new k4all-operator can have done it);" in said) is told, said
+    # not a pod that no component has, and not a container that started again in its pod
+    assert said.count("can have done it") == told and "x/odd was replaced, and is of no component" in said, said
+    assert "traefik/r restarted 1 times;" in said, said
+
+
 def test_events_that_are_gone_prove_nothing(tmp_path):
     # the API server keeps an event for an hour
     proc = judged(tmp_path, put("events.json", events((3700, "Pulled", "Pod", "p"))))

@@ -54,6 +54,7 @@ on:
 
 permissions:
   contents: read
+cache-mode: none
 
 concurrency:
   # Two real runs wait for each other. GitHub keeps one waiting run of a group and
