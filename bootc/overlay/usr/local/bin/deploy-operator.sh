@@ -109,7 +109,10 @@ component_present() {
                 metrics-server) kubectl -n kube-system get deploy metrics-server >/dev/null 2>&1 ;;
                 multus-cni) kubectl -n kube-system get ds kube-multus-ds >/dev/null 2>&1 ;;
                 # The upstream manifest names the DaemonSet after the arch.
-                ovs-cni) kubectl -n kube-system get ds -o name 2>/dev/null | grep -q "^daemonset.apps/ovs-cni" ;;
+                # No pipe into grep -q: kubectl may still be writing when
+                # grep ends, and dies of SIGPIPE (pipefail).
+                ovs-cni) grep -q "^daemonset.apps/ovs-cni" \
+                             <<<"$(kubectl -n kube-system get ds -o name 2>/dev/null)" ;;
                 *)
                     [ -n "$ns" ] && [ "$ns" != "kube-system" ] &&
                         [ -n "$(kubectl -n "$ns" get deploy,ds,sts -o name 2>/dev/null)" ] ;;

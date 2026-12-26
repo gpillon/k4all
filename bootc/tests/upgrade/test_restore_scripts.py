@@ -218,7 +218,9 @@ def deploy(tmp_path):
         case "$*" in
           "-n kubevirt get deploy,ds,sts -o name") echo deployment.apps/virt-operator ;;
           "-n kube-system get ds kube-multus-ds") exit 0 ;;
-          "-n kube-system get ds -o name") echo daemonset.apps/ovs-cni-arm64 ;;
+          # Another name, written when a reader that stops at the match is gone.
+          "-n kube-system get ds -o name")
+            echo daemonset.apps/ovs-cni-arm64; sleep 0.2; echo daemonset.apps/z ;;
           *) exit 1 ;;
         esac
     """)
@@ -236,8 +238,9 @@ def deploy(tmp_path):
         if version:
             marker.write_text(version + "\n")
         proc = subprocess.run(
-            ["bash", "-c", 'source "$1"; mark_restored_components_unmanaged', "bash",
-             str(functions)], env=env, capture_output=True, text=True, check=False)
+            ["bash", "-c", 'set -euo pipefail; source "$1"; '
+             "mark_restored_components_unmanaged", "bash", str(functions)],
+            env=env, capture_output=True, text=True, check=False)
         assert proc.returncode == 0, proc.stdout + proc.stderr
         out = subprocess.run(
             [YQ, "-r", '.spec.components | to_entries | .[] | '

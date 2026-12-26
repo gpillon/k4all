@@ -166,6 +166,39 @@ def test_a_failed_join_is_said_until_it_works(joining):
     assert joining.stopped() is None
 
 
+def test_a_join_command_over_many_lines_is_taken(joining):
+    # printf writes line by line: with these lines it is still writing when a
+    # reader that stops at the match is gone.
+    path = joining.root / "etc/k4all-config.json"
+    command = base64.b64decode(json.loads(path.read_text())["autoJoin"]).decode()
+    command = command.replace(" --", " \\\n    --") + "\n" + "#\n" * 20000
+    path.write_text(json.dumps({"autoJoin": base64.b64encode(command.encode()).decode()}))
+    join(joining, 0)
+    proc = joining.run(JOIN)
+    assert "skipping" not in proc.stdout
+    assert proc.returncode == 0 and joined(joining)
+
+
+@pytest.mark.parametrize("old,new,said", [
+    ("kubeadm join", "echo join", "does not start with 'kubeadm join'"),
+    ("kubeadm join", "x; kubeadm join", "does not start with 'kubeadm join'"),
+    ("--token abcdef.0123456789abcdef", "", "token missing or malformed"),
+    ("--token abcdef.0123456789abcdef", "--token abcdef", "token missing or malformed"),
+    ("--discovery-token-ca-cert-hash sha256:" + "a" * 64, "", "hash missing or malformed"),
+    ("a" * 64, "a" * 63, "hash missing or malformed"),
+], ids=["another command", "not at the start", "no token", "half a token", "no hash", "a short hash"])
+def test_a_join_command_that_is_none_is_not_run(joining, old, new, said):
+    path = joining.root / "etc/k4all-config.json"
+    command = base64.b64decode(json.loads(path.read_text())["autoJoin"]).decode()
+    assert old in command
+    path.write_text(json.dumps({"autoJoin": base64.b64encode(
+        command.replace(old, new).encode()).decode()}))
+    join(joining, 0, "echo it ran")
+    proc = joining.run(JOIN)
+    assert proc.returncode == 0 and not joined(joining)
+    assert said in proc.stdout and "it ran" not in proc.stdout
+
+
 def test_the_joins_endpoint_check_keeps_its_own_words(joining):
     error = joining.root / "run/k4all/first-boot-error"
     join(joining, 1, 'mkdir -p "%s"; echo "no such name" > "%s"' % (error.parent, error))
