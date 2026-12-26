@@ -151,6 +151,8 @@ class K4AllStorageSpoke(FirstbootSpokeMixIn, NormalSpoke):
                 self._k4all_module.SetRestoreEnabled(True)
         except Exception:
             log.error("K4AllStorage spoke: error during apply", exc_info=True)
+            if self._restore_check:
+                self._restore_check.set_active(False)
 
     def execute(self):
         pass
@@ -210,6 +212,8 @@ class K4AllStorageSpoke(FirstbootSpokeMixIn, NormalSpoke):
             self._scan_spinner.start()
         if self._scan_button:
             self._scan_button.set_sensitive(False)
+        if self._backup_details and not self._found_backups:
+            self._backup_details.set_text("Searching all disks for backups...")
         thread = threading.Thread(target=self._scan_worker, daemon=True)
         thread.start()
 

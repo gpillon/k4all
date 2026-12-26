@@ -181,6 +181,7 @@ class K4AllStorageSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
                 self._k4all_module.SetRestoreEnabled(True)
         except Exception:
             log.error("K4AllStorage TUI: apply error", exc_info=True)
+            self._restore_enabled = False       # what the status shows
 
     def execute(self):
         pass

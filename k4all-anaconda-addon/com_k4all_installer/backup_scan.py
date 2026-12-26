@@ -281,9 +281,10 @@ def keep(archive, safe_dir):
         mb = 1024 * 1024
         raise OSError(
             "it needs %d MB of the installer's memory, and there is room for "
-            "%d MB. The newest backups are copied first. Give the machine more "
-            "memory, or take away other disks and USB sticks with backups, and "
-            "start the installer again" % ((size + mb - 1) // mb, room // mb))
+            "%d MB. Start the installer again with the disk or USB stick of "
+            "this backup plugged in: the first scan copies the newest backups "
+            "first. If that is not enough, give the machine more memory"
+            % ((size + mb - 1) // mb, room // mb))
     copy_whole(archive, dst)
     return dst
 
@@ -325,6 +326,9 @@ def _scan(dt_proxy, mount_base, persist, static_dirs, run):
         """Make base readable. Returns what closes it again, or None."""
         if source in devices:
             os.makedirs(base, exist_ok=True)
+            if os.path.ismount(base):       # the first pass could not close it
+                return lambda: run(["umount", base], capture_output=True,
+                                   timeout=30)
             try:
                 return mount_read_only(dt_proxy, source, base, activated,
                                        run=run)

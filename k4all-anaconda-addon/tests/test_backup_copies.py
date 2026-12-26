@@ -15,6 +15,7 @@ import tarfile
 import threading
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -116,6 +117,24 @@ def test_two_backups_with_the_same_name_are_both_kept(tmp_path):
     assert [backup_scan.keep(str(p), safe) for p in (one, two)] == kept
 
 
+def test_the_content_tells_two_backups_of_the_same_size_apart(tmp_path):
+    for disk, text in (("sda", b"one"), ("sdb", b"two")):
+        (tmp_path / disk).mkdir()
+        (tmp_path / disk / NAME).write_bytes(text)
+    os.utime(tmp_path / "sda" / NAME, (1, 1))
+    kept = [backup_scan.keep(str(tmp_path / d / NAME), str(tmp_path / "safe"))
+            for d in ("sda", "sdb")]
+    assert [open(k, "rb").read() for k in kept] == [b"one", b"two"]
+
+
+def test_a_copy_can_be_read_by_the_same_people(tmp_path):
+    src = make_backup(tmp_path / "disk" / NAME)
+    src.chmod(0o640)
+    dst = backup_scan.keep(str(src), str(tmp_path / "safe"))
+    assert os.stat(dst).st_mode & 0o777 == 0o640
+    assert int(os.stat(dst).st_mtime) == int(src.stat().st_mtime)
+
+
 def test_the_memory_of_the_installer_is_not_filled(tmp_path, monkeypatch):
     src = make_backup(tmp_path / "disk" / NAME)
     free = backup_scan.KEEP_FREE + src.stat().st_size
@@ -186,7 +205,7 @@ class Devices:
     """Two disks. Each has a backup while it is mounted."""
 
     def __init__(self, bad=(), once=()):
-        self.bad, self.once, self.mounts = bad, once, []
+        self.bad, self.once, self.mounts, self.now = bad, once, [], []
 
     def GetDevices(self):
         return ["sda", "sdb"]
@@ -203,12 +222,15 @@ class Devices:
     def MountDevice(self, dev, mount_point, options):
         if dev in self.bad or (dev in self.once and dev in self.mounts):
             raise RuntimeError("cannot mount")
+        assert dev not in self.now
+        self.now.append(dev)
         self.mounts.append(dev)
         day = 1 + self.GetDevices().index(dev)
         make_backup(Path(mount_point) / ("k4all-backup-%s.tar.gz" % dev),
                     "2026010%d-000000" % day)
 
     def UnmountDevice(self, dev, mount_point):
+        self.now.remove(dev)
         shutil.rmtree(mount_point)
 
 
@@ -221,6 +243,73 @@ def scan_devices(tmp_path, tree):
 def test_a_disk_that_cannot_be_mounted_does_not_end_the_scan(tmp_path):
     (backup,) = scan_devices(tmp_path, Devices(bad=("sda",)))
     assert backup["source"] == "sdb" and os.path.isfile(backup["path"])
+
+
+def test_no_disk_stays_mounted(tmp_path, full_disk):
+    for full_disk.on in (True, False):
+        tree = Devices()
+        assert len(scan_devices(tmp_path, tree)) == 2
+        assert tree.now == [] and sorted(tree.mounts) == ["sda", "sda", "sdb", "sdb"]
+
+
+def test_a_mount_that_raises_does_not_end_the_scan(tmp_path, monkeypatch):
+    real = backup_scan.mount_read_only
+
+    def mount(proxy, dev, *args, **kwargs):
+        if dev == "sda":
+            raise RuntimeError("no such device")
+        return real(proxy, dev, *args, **kwargs)
+
+    monkeypatch.setattr(backup_scan, "mount_read_only", mount)
+    (backup,) = scan_devices(tmp_path, Devices())
+    assert backup["source"] == "sdb" and os.path.isfile(backup["path"])
+
+
+def test_a_disk_that_the_first_pass_left_mounted_is_read(tmp_path, monkeypatch):
+    base = tmp_path / "m" / "sda"
+    calls, state = [], SimpleNamespace(left=False)
+
+    def mount(proxy, dev, mount_point, activated, run):
+        if dev != "sda":
+            return None
+        assert not state.left, "it is mounted already"
+        make_backup(base / NAME)
+        state.left = True
+        return lambda: None         # the unmount that did not work
+
+    monkeypatch.setattr(backup_scan, "mount_read_only", mount)
+    monkeypatch.setattr(os.path, "ismount",
+                        lambda path: state.left and path == str(base))
+    (backup,) = backup_scan.scan(
+        Devices(), str(tmp_path / "m"),
+        lambda path: backup_scan.keep(path, str(tmp_path / "safe")),
+        static_dirs=(), run=lambda cmd, **kwargs: calls.append(cmd))
+    assert os.path.isfile(backup["path"])
+    assert calls == [["umount", str(base)]]
+
+
+def test_the_volume_groups_stay_on_until_the_copies_are_made(tmp_path, monkeypatch):
+    steps = []
+
+    def mount(proxy, dev, mount_point, activated, run):
+        if "vg_data" not in activated:
+            activated.append("vg_data")
+        make_backup(Path(mount_point) / NAME)
+        return lambda: shutil.rmtree(mount_point)
+
+    monkeypatch.setattr(backup_scan, "mount_read_only", mount)
+    backup_scan.scan(
+        Devices(), str(tmp_path / "m"), lambda path: steps.append("copy") or path,
+        static_dirs=(), run=lambda cmd, **kwargs: steps.append(" ".join(cmd)))
+    assert steps == ["copy", "copy", "vgchange -an vg_data"]
+
+
+def test_a_backup_that_is_refused_uses_no_memory(tmp_path, monkeypatch):
+    make_backup(tmp_path / "disk" / NAME)
+    monkeypatch.setattr(backup_scan, "_refusal", lambda read: "keepalived")
+    (backup,) = scan(tmp_path / "disk", tmp_path / "safe")
+    assert backup["info"]["refused"] == "keepalived" and backup["path"] == ""
+    assert files(tmp_path / "safe") == []
 
 
 def test_a_disk_that_cannot_be_read_again_is_said(tmp_path):
@@ -349,8 +438,18 @@ class TextPage:
         assert not self.spoke._selected_refusal()   # else there is no box
         self.spoke._toggle_restore(None)
 
+    def restore_is_on(self):
+        return self.spoke._restore_enabled
+
     def reason(self):
-        return self.spoke._selected_refusal()
+        """What the page shows."""
+        shown = []
+        self.spoke._existing_vgs, self.spoke._get_disk_list = [], lambda: []
+        self.spoke._os_pct, self.spoke.window = 20, MagicMock()
+        self.spoke._disk_layout_applied, self.spoke._layout_error = False, ""
+        with patch.object(self.module, "TextWidget", shown.append):
+            self.spoke.refresh()
+        return "".join(t for t in shown if t.startswith("  ["))
 
 
 class GraphicalPage:
@@ -371,6 +470,9 @@ class GraphicalPage:
     def restore(self):
         assert self.spoke._restore_check.sensitive
         self.spoke._restore_check.set_active(True)
+
+    def restore_is_on(self):
+        return self.spoke._restore_check.on
 
     def reason(self):
         return "" if self.spoke._restore_check.sensitive \
@@ -463,6 +565,7 @@ def test_a_choice_that_is_not_sent_leaves_no_earlier_one(page, tmp_path):
     page.spoke._k4all_module.fails = True
     page.spoke.apply()
     assert page.spoke._k4all_module.RestoreEnabled is False
+    assert page.restore_is_on() is False    # and the page does not say it is
 
 
 def test_the_copies_are_in_a_folder_that_is_scanned_too(page):
@@ -506,6 +609,10 @@ def test_the_first_scan_of_the_graphical_page_looks_as_a_later_one(page, monkeyp
         page.spoke._scan_button.sensitive = True
         start()
         assert page.spoke._scan_button.sensitive is False
+        assert "Searching" in page.spoke._backup_details.text
+        page.scan()
+        assert page.spoke._scan_button.sensitive is True
+        assert "No backups found" in page.spoke._backup_details.text
     assert len(started) == 2
 
 
