@@ -471,7 +471,7 @@ def _on_open(pull, offer, why_not, unread, written):
     def act(action, line, comment="", stop=False):
         return Action(action, key, pull["number"], pull["branch"], pull["head"], comment, stop, line)
 
-    theirs = bot_branches.theirs(pull["commits"])
+    theirs = bot_branches.theirs(pull)
     if theirs:
         return act("leave", "%s has work of a person (%s): the bot leaves it to them"
                    % (name, ", ".join(theirs)))

@@ -595,6 +595,7 @@ for more than 45 seconds, the result has the line `guest-log` with the longest s
 how long the CPU limit held the container then. About as long as the lines were late: it was
 the limit. Much shorter: it was something else. The line is a PASS, or a WARN when nobody read
 it, and never red. It helps most when `guest` is red, because that can be the log alone.
+A guest that booted again has no such line: `guest` says that it did.
 
 ### The evidence of a hop
 

@@ -429,6 +429,9 @@ def test_a_log_that_came_in_time_has_no_line():
     assert guest_log(runs(310, 0, 10), *WAITED) is None
     assert guest_log(STORIES["a disk that hung for less"][0], *WAITED) is None
     assert guest_log([], *WAITED) is None               # no guest: the check `guest` has it
+    # one that booted again counts its lines from 1 again, and `guest` is red for the boot
+    again = WORKLOADS.spoken(console(times=range(900, 300, -10)) + console(boot=OTHER_BOOT, times=range(290, -1, -10)))
+    assert WORKLOADS.judge_guest_log(again, NOW, []) is None
     # a clock that jumped says nothing of the log, which had no such silence
     assert guest_log(STORIES["an uptime that jumps ahead"][0], *WAITED) is None
     # one that ends is late from its last line until now
@@ -1626,12 +1629,14 @@ def node(tmp_path):
 
     def look():
         start = time.monotonic()
-        proc = subprocess.run(["sh", "-s"], input=script, text=True, check=True, capture_output=True,
-                              env=dict(os.environ, PATH="%s:%s" % (tmp_path / "bin", os.environ["PATH"])))
+        # Into files, as in lab-sampler.sh: a pipe would wait for what the script left running.
+        with open(tmp_path / "answers" / "n", "w", encoding="utf-8") as answer, \
+                open(tmp_path / "errors", "w", encoding="utf-8") as errors:
+            subprocess.run(["sh", "-s"], input=script, text=True, check=True, stdout=answer, stderr=errors,
+                           env=dict(os.environ, PATH="%s:%s" % (tmp_path / "bin", os.environ["PATH"])))
         took = time.monotonic() - start
-        (tmp_path / "answers" / "n").write_text(proc.stdout)
         WORKLOADS.main(["sample", str(tmp_path), str(tmp_path / "answers")])
-        assert proc.stderr == ""
+        assert (tmp_path / "errors").read_text() == ""
         return WORKLOADS.load_samples(str(tmp_path))[-1], (tmp_path / "asked").read_text(), took
     return look
 

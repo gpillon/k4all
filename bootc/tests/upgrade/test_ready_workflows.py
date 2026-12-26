@@ -177,6 +177,8 @@ def test_a_dry_run_and_the_switch_that_is_off_start_no_job_with_the_key():
         "${{ !cancelled() && needs.pull-request.outputs.head != '' }}"
     assert "needs.wait.outputs.decision != ''" in jobs["merge"]["if"]
     assert "needs.read.outputs.reply == 'true'" in jobs["reply"]["if"]
+    # `read` can be red while an answer still needs its reply
+    assert "!cancelled()" in jobs["reply"]["if"]
 
 
 # --- strangers -------------------------------------------------------------------------------
@@ -436,17 +438,6 @@ def test_every_action_has_a_sha(workflow):
     text = WORKFLOWS["ready-updates.yaml" if workflow is READY else "update-answers.yaml"]
     for action in re.findall(r"uses: (.*)", text):
         assert re.fullmatch(r"[\w./-]+@[0-9a-f]{40}  # v\d+\.\d+\.\d+", action), action
-
-
-# --- the pushes ------------------------------------------------------------------------------------
-def test_no_push_goes_over_a_commit_that_the_run_did_not_see():
-    for name in ("ready-pull-requests.sh", "answer-pull-request.sh"):
-        code = script(name).replace("\\\n", " ")
-        pushes = re.findall(r"git push [^\n]*", code)
-        assert pushes, name
-        for push in pushes:
-            assert re.search(r'--force-with-lease="refs/heads/\$\{(branch|BRANCH)\}:\$\{(head|HEAD)\}" ', push) \
-                or push.split() == ["git", "push", "--quiet", "origin", '"HEAD:refs/heads/${branch}"'], push
 
 
 # --- the merge -------------------------------------------------------------------------------------

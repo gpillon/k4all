@@ -8,7 +8,8 @@ Prints one line for each thing that stands in the way:
   - a draft release, an entry of releases.yaml with no tag, a release branch
     (release/..., release-...), and an open pull request that adds a version to
     releases.yaml or comes from such a branch: somebody makes a release by hand, and
-    that one goes first. The release bot's own pull request and entry do not count.
+    that one goes first. The release bot's own pull request and entry do not count. One of
+    an author who cannot write here does not either, and a line says that it is left out.
 
 Exit 0 when nothing does, 3 when something does, and 1 when a person has to look, or when
 a fact is missing. That is for a tag, a pull request and an entry after 8 days, for a
@@ -37,6 +38,8 @@ def run(args):
     except FactError as exc:
         error("could not check: %s" % exc)
         return 1
+    for line in world.left_out:
+        print("- " + line)
     for hold in world.holds:
         print("- " + hold.why + cut.since(hold.since))
         if hold.hangs:

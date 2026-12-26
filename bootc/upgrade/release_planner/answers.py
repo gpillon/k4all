@@ -21,10 +21,11 @@ import datetime
 import json
 import re
 
-from release_planner import bumps
+from release_planner import bot_branches, bumps
 from release_planner.bot_owned import MARKER, listed
 from release_planner.cluster_track import cell
 from release_planner.holds import Hold
+from release_planner.in_flight import WRITERS
 
 BRANCH = "bot/answers"          # or bot/answers.2 and so on: bot_branches.py
 LATER, NO = "Later", "No"
@@ -35,7 +36,6 @@ FORMS = {
     NO: ("Update to decline", "Why (optional)"),
 }
 EMPTY = "_No response_"
-WRITERS = ("admin", "write")    # what GitHub says of who can write; maintain is write there
 YEAR = datetime.timedelta(days=365)
 # How long a "No" holds where the policy leaves every update to a person (`line: none`): the
 # line is then the one that clusters run, and its later versions are the repairs of it.
@@ -244,15 +244,11 @@ def waits(reasons, stopped):
                      "problem.\n" % listed(reasons))
 
 
-def branch_of(pull):
-    """The name that the branch of ``pull`` may have: its own, when that is one of these."""
-    return pull["headRef"] if re.fullmatch(re.escape(BRANCH) + r"(\.\d+)?", pull["headRef"]) else BRANCH
-
-
 def merge_message(pull, answers, run_url):
     """(subject, text) of the merge commit, with nothing that somebody wrote."""
     return ("Merge pull request #%d from %s/%s" % (
-                pull["number"], pull["baseRepo"].partition("/")[0], branch_of(pull)),
+                pull["number"], pull["baseRepo"].partition("/")[0],
+                bot_branches.named(BRANCH, pull["headRef"])),
             "Merged by the release bot: it holds the answers of %s, and the bot made the same\n"
             "file again from them (k4all#396).\n\nVerdict: %s\n"
             % (", ".join("#%d" % number for number in answers), run_url))

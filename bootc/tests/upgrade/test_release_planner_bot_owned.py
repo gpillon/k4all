@@ -216,6 +216,10 @@ def test_a_history_that_does_not_lead_from_main_to_the_head(pull, commits):
     ({"headRepo": None}, "from the repository"),    # a fork that was deleted
     ({"headRef": "main"}, "branch is `main`"),
     ({"headRef": "x`@octocat"}, "branch is `x @octocat`"),
+    ({"headRef": "bot/release"}, "branch is `bot/release`"),
+    ({"headRef": "bot/cluster-track.x"}, "branch is `bot/cluster-track.x`"),
+    ({"headRef": "bot/cluster-track.2.2"}, "branch is `bot/cluster-track.2.2`"),
+    ({"headRef": "bot/cluster-track2"}, "branch is `bot/cluster-track2`"),
     ({"base": "dev/bootc"}, "into `dev/bootc`"),
     ({"author": "gpillon"}, "opened by `gpillon`"),
 ])
@@ -821,13 +825,16 @@ def test_the_repository_has_a_switch_that_is_understood(monkeypatch):
 
 
 # --- the job with the key --------------------------------------------------------------------
-def test_the_merge_that_the_script_makes(pull):
+@pytest.mark.parametrize("branch", ["bot/cluster-track", "bot/cluster-track.2", "bot/cluster-track.10"])
+def test_the_merge_that_the_script_makes(pull, branch):
+    pull.pull["headRef"] = branch
+    assert pull.judge()[0]["merge"] is True
     decision, red, text = pull.confirm()
     assert (decision["merge"], decision["number"], decision["head"]) == (True, 300, HEAD)
     assert red == [] and "The bot merges #300 at aaaaaaa." in text
     assert decision["comment"] is None
     # nothing that a person can edit is in the message: [skip ci] builds nothing
-    assert decision["subject"] == "Merge pull request #300 from gpillon/bot/cluster-track"
+    assert decision["subject"] == "Merge pull request #300 from gpillon/" + branch
     assert RUN_URL in decision["message"] and "Nobody has read" in decision["message"]
 
 

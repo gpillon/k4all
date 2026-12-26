@@ -4124,6 +4124,13 @@ def test_another_page_gets_the_same_shell():
 
 
 # --- the facts ----------------------------------------------------------------------------------------------------------
+def open_from(branch, login="k4all-release-bot[bot]", fork="gpillon/k4all"):
+    """An open pull request in GitHub's list. fork: where its branch is, None when that is gone."""
+    return {"number": 401, "title": "t", "user": {"login": login},
+            "base": {"ref": "main", "repo": {"full_name": "gpillon/k4all"}},
+            "head": {"sha": "a" * 40, "ref": branch, "repo": fork and {"full_name": fork}}}
+
+
 FAKE_API = r"""#!/usr/bin/env python3
 import json, os, sys
 path = sys.argv[-1]
@@ -4202,7 +4209,7 @@ ANSWERS = {
                                     "status": "completed", "app": {"slug": "github-actions"},
                                     "completed_at": "2026-12-25T16:00:00Z",
                                     "output": {"text": "log"}}]},
-    "/pulls?": [{"number": 401, "title": "t", "head": {"sha": "a" * 40}}],
+    "/pulls?": [open_from("bot/cluster-track.2")],
     "/pulls/401/reviews": [
         {"user": {"login": "x"}, "author_association": "OWNER", "state": "CHANGES_REQUESTED"}],
     "/pulls/401": {"number": 401, "title": "t", "draft": False, "labels": [{"name": "hold"}],
@@ -4306,7 +4313,7 @@ def test_when_the_pins_of_main_changed_is_a_fact(tmp_path):
     repo = tmp_path / "small"
     script = repo / "bootc/upgrade/status-facts.sh"
     script.parent.mkdir(parents=True)
-    for name in ("status-facts.sh", "github_api.py"):
+    for name in ("status-facts.sh", "github_api.py", "bot-lib.sh"):
         shutil.copy(os.path.join(UPGRADE, name), script.parent / name)
 
     def git(*args, day="2026-12-01"):
@@ -4341,6 +4348,16 @@ def test_when_the_pins_of_main_changed_is_a_fact(tmp_path):
     git("tag", "-d", "v2.7.8")
     proc, files, _ = fetch(tmp_path, ANSWERS, script)
     assert "merged.json" not in files and "no merged.json" in proc.stderr
+
+
+@pytest.mark.parametrize("row", [
+    open_from("bot/release"), open_from("bot/cluster-track.x"), open_from("bot/cluster-track", fork="x/k4all"),
+    open_from("bot/cluster-track", fork=None), open_from("bot/cluster-track", login="somebody")])
+def test_a_pull_request_that_is_not_the_bots_bump_is_not_on_the_page(tmp_path, row):
+    _, files, _ = fetch(tmp_path, dict(ANSWERS, **{"/pulls?": [row]}))
+    assert files["pulls.json"] == []
+    _, files, _ = fetch(tmp_path, dict(ANSWERS, **{"/pulls?": [row, open_from("bot/cluster-track")]}))
+    assert [pull["number"] for pull in files["pulls.json"]] == [401]
 
 
 def test_the_facts_are_only_read(tmp_path):
@@ -4408,7 +4425,6 @@ def test_the_script_works_without_the_name_of_the_repository(tmp_path):
     _, files, calls = fetch(tmp_path, ANSWERS, GITHUB_REPOSITORY="")
     assert "pulls.json" in files
     assert all("repos/gpillon/k4all/" in call[-1] for call in calls)
-    assert any("head=gpillon:bot/" in call[-1] for call in calls)
 
 
 @pytest.mark.parametrize("reviews, asked", [

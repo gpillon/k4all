@@ -91,8 +91,8 @@ And a release often ships only what people merged, when there is no pin to move.
   with the command that starts it. That is also so when the person merges while the run looks.
   There is one exception: a person who merges the pull request after the run has ended gets no
   message. The next run then makes the tag, or says why not.
-- Whoever changes the entry or the notes, or puts a commit on `bot/release`, takes the
-  release over from the bot, and tags it. The track is red until then, because that person may
+- Whoever changes the entry or the notes, or puts a commit on the open release pull request,
+  takes the release over from the bot, and tags it. The track is red until then, because that person may
   not know it. A squash that names a co-author counts as that person's. The row in the table of
   `docs/upgrades.md` is always the bot's: a release that it cuts has the row as the planner
   writes it.
