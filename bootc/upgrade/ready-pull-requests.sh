@@ -10,9 +10,8 @@
 # It never merges one. When a person turned GitHub's auto-merge on, an update turns it off
 # first: that yes was for the lines before it.
 #
-# No push goes over a commit that this run did not see: --force-with-lease names the one that
-# the branch has, or none for a branch that is not there. A branch with a commit of a person
-# whose pull request was closed stays, and "decide" names another one.
+# No push goes over a commit that this run did not see (push of bot-lib.sh). A branch with a
+# commit of a person whose pull request was closed stays, and "decide" names another one.
 #
 # A run that stops half-way repairs itself: the next one looks at what is there. Exit 1, after
 # all the work, when a stranger opened a pull request from a branch of the bot. The output
@@ -91,32 +90,31 @@ for ((at = 0; at < count; at++)); do
       move_pins
       signed_commit "$MANIFEST"
       # A branch left by a pull request that was closed is replaced.
-      git push --quiet --force-with-lease="refs/heads/${branch}:${head}" origin \
-        "HEAD:refs/heads/${branch}"
+      push "$branch" "$head" HEAD
+      head="$(git rev-parse HEAD)"
       number="$(jq '{title, body, head: .branch, base: "main"}' "$WORK/action.json" |
         gh api -X POST "repos/{owner}/{repo}/pulls" --input - --jq .number)"
       # The fragment is named after the number, which only exists now.
       write_fragment "$number"
       printf 'chore(pins): change fragment of #%s\n' "$number" > "$WORK/message"
       signed_commit "$FRAGMENT"
-      git push --quiet origin "HEAD:refs/heads/${branch}"
+      push "$branch" "$head" HEAD
       ;;
     update)
       move_pins
       write_fragment "$number"
       signed_commit "$MANIFEST" "$FRAGMENT"
       if [ "$(field stopAutoMerge)" = true ]; then gh pr merge "$number" --disable-auto; fi
-      git push --quiet --force-with-lease="refs/heads/${branch}:${head}" origin \
-        "HEAD:refs/heads/${branch}"
+      push "$branch" "$head" HEAD
       write_text "$number"
       ;;
     text) write_text "$number" ;;
     close)
+      # First, because it is refused when somebody pushed: his pull request then stays open.
+      push "$branch" "$head" ""
       gh api -X POST "repos/{owner}/{repo}/issues/${number}/comments" --silent \
         -f body="$(field comment)"
       gh api -X PATCH "repos/{owner}/{repo}/pulls/${number}" -f state=closed --silent
-      git push --quiet --force-with-lease="refs/heads/${branch}:${head}" origin \
-        ":refs/heads/${branch}"
       ;;
     *) echo "::error::unknown action '${action}'"; exit 1 ;;
   esac

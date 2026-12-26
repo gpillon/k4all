@@ -2,13 +2,16 @@
 # release-pull-request.sh PLAN_DIR VERDICT
 #
 # Opens, updates or closes the release pull request of the release bot, from its branch
-# bot/release: the entry of the next cluster patch in releases.yaml, its notes, and the
-# row of the automatic patches in docs/upgrades.md. PLAN_DIR has what "release-planner.py
-# cut plan" wrote. "release-planner.py cut pull-request" decides; this script applies it.
+# bot/release, or bot/release.2 and so on when a closed one left the commit of a person: the
+# entry of the next cluster patch in releases.yaml, its notes, and the row of the automatic
+# patches in docs/upgrades.md. PLAN_DIR has what "release-planner.py cut plan" wrote.
+# "release-planner.py cut pull-request" decides; this script applies it.
 # It never merges and never tags. PLAN_DIR is of a job that ran upstream's charts, and is
 # not believed: before the merge "cut judge" makes the files again.
 # VERDICT is written when everything worked, or when a human must act; a verdict that is
-# missing is red. The commit that it pushed is the step's output "head".
+# missing is red. The commit that it pushed is the step's output "head". Exit 1 when red, after
+# all the work that nobody has to act for first. No push goes over a commit that this run did
+# not see, as in bot-pull-request.sh.
 #
 # Runs in a checkout of main as it is now, with its history, whose origin accepts pushes
 # of the release bot, with its token as GH_TOKEN, as bot-pull-request.sh, and with
@@ -28,17 +31,17 @@ trap 'git -C "$MAIN" worktree remove --force "$WORK/tree" 2> /dev/null || true; 
 
 planner() { python3 "$UPGRADE/release-planner.py" cut "$@"; }
 decide() {
-  planner pull-request --plan "$PLAN" --attempt "${GITHUB_RUN_ATTEMPT:?}" \
+  planner pull-request --plan "$PLAN" --github "$WORK" --attempt "${GITHUB_RUN_ATTEMPT:?}" \
     --run-url "${RUN_URL:?}" "$@"
 }
 field() { jq -r ".$1 // empty" "$WORK/decision.json"; }
 
-open_pulls bot/release
+bot_branches "$RELEASE_BRANCHES"
 status=0
-decide --verdict "$WORK/verdict.json" < "$WORK/pulls.json" > "$WORK/decision.json" || status=$?
-if [ "$status" != 0 ]; then
-  if [ -f "$WORK/verdict.json" ]; then mv "$WORK/verdict.json" "$VERDICT"; fi
-  exit "$status"
+decide --verdict "$WORK/verdict.json" > "$WORK/decision.json" || status=$?
+if [ ! -s "$WORK/decision.json" ]; then
+  if [ -s "$WORK/verdict.json" ]; then mv "$WORK/verdict.json" "$VERDICT"; fi
+  exit 1
 fi
 ACTION="$(field action)" NUMBER="$(field number)" HEAD="$(field head)" BRANCH="$(field branch)"
 PUSHED=""
@@ -76,24 +79,23 @@ case "$ACTION" in
   create)
     commit_files
     # A branch left by a pull request that was closed is replaced.
-    git push --quiet --force origin "${PUSHED}:refs/heads/${BRANCH}"
+    push "$BRANCH" "$HEAD" "$PUSHED"
     NUMBER="$(jq '{title, body, head: .branch, base: "main"}' "$WORK/decision.json" |
       gh api -X POST "repos/{owner}/{repo}/pulls" --input - --jq .number)"
     ;;
   update)
     commit_files
     if [ "$(field stopAutoMerge)" = true ]; then gh pr merge "$NUMBER" --disable-auto; fi
-    git push --quiet --force-with-lease="refs/heads/${BRANCH}:${HEAD}" origin \
-      "${PUSHED}:refs/heads/${BRANCH}"
+    push "$BRANCH" "$HEAD" "$PUSHED"
     jq '{title, body}' "$WORK/decision.json" |
       gh api -X PATCH "repos/{owner}/{repo}/pulls/${NUMBER}" --input - --silent
     ;;
   close)
+    # First, because it is refused when somebody pushed: his pull request then stays open.
+    push "$BRANCH" "$HEAD" ""
     jq '{body: .comment}' "$WORK/decision.json" |
       gh api -X POST "repos/{owner}/{repo}/issues/${NUMBER}/comments" --input - --silent
     gh api -X PATCH "repos/{owner}/{repo}/pulls/${NUMBER}" -f state=closed --silent
-    git push --quiet --force-with-lease="refs/heads/${BRANCH}:${HEAD}" origin \
-      ":refs/heads/${BRANCH}"
     ;;
   *) echo "::error::unknown action '${ACTION}'"; exit 1 ;;
 esac
@@ -103,3 +105,4 @@ esac
 } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 echo "head=${PUSHED}" >> "${GITHUB_OUTPUT:-/dev/null}"
 mv "$WORK/verdict.json" "$VERDICT"
+exit "$status"
