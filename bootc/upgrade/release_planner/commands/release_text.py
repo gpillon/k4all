@@ -9,6 +9,9 @@
              --decision, the file of `promote --output`, the place gets what was
              tested; without the marks of the place, that comes at the end.
              Everything else stays byte for byte, also what a person changed
+  failed     reads the same text, and prints it with a warning in the place of the
+             notice, that the release failed its tests. Without that place, the
+             warning comes after the title. A second time changes nothing
 
 The text comes on stdin and goes to stdout. A warning when one of the two comments
 around the notice is gone, because then the notice stays. Exit 1, and nothing printed,
@@ -21,11 +24,11 @@ import sys
 from release_planner import error, release_text, warning
 from release_planner.facts import read_file
 
-HELP = "print the text of a release for a candidate, or for the promoted one"
+HELP = "print the text of a release for a candidate, for the promoted one, or for one that failed"
 
 
 def add_arguments(parser):
-    parser.add_argument("stage", choices=("candidate", "promoted"))
+    parser.add_argument("stage", choices=("candidate", "promoted", "failed"))
     parser.add_argument("--decision", metavar="FILE",
                         help="promoted: the decision that `promote --output` wrote")
 
@@ -36,6 +39,11 @@ def run(args):
     try:
         if args.stage == "candidate":
             text = release_text.candidate(body)
+        elif args.stage == "failed":
+            text = release_text.failed(body.removesuffix("\n"))
+            if release_text.SAID in text:
+                warning("Text of the release", "it still says that it is in test, because one of "
+                        "the two comments around that was gone. Take it out by hand")
         else:
             found = read_file(args.decision, dict)["results"] if args.decision else None
             # The last line end is the one of gh, not of the text.

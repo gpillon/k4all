@@ -485,20 +485,6 @@ When v2.8.2 failed its tests, or its build failed before it was published, write
 `fixedBy: v2.8.3` in place of `takenOverBy`. It says that v2.8.3 does not have the
 content of v2.8.2 as it was, but a repair of it.
 
-No cluster takes a candidate by itself, but somebody can have installed v2.8.2 by
-hand: from its ISO, or with `graphUrl`. On such a cluster the operator does not take
-a component back when the repair does: the update stops on HOLD, and the message names
-the annotation that allows it (["Things to know"](#things-to-know)). So say on the
-release that it failed. Its text still says that it is in test, and this command puts
-the warning in the place of that:
-
-```bash
-{ printf '> [!CAUTION]\n> **It failed its tests. Do not install it.**\n\n'
-  gh release view v2.8.2 --repo gpillon/k4all --json body --jq .body \
-    | python3 bootc/upgrade/release-planner.py release-text promoted
-} > notes.md && gh release edit v2.8.2 --repo gpillon/k4all --notes-file notes.md
-```
-
 This command writes the lines, after the entry of v2.8.3 is there. With `--failed
 v2.8.2` it writes `fixedBy`, and also for a release that somebody blocked already
 without the second line. It changes nothing when it cannot take everything over, and
@@ -513,6 +499,19 @@ The check `next-release` of the pull request says in one sentence what is missin
 It is red too when v2.8.3 has to wait: re-run it after the promotion of v2.8.2. The
 first job of the build of the tag asks the same questions again. No release and no
 tag with a release is ever deleted: v2.8.2 stays a prerelease.
+
+No cluster takes a candidate by itself, but somebody can have installed v2.8.2 by
+hand: from its ISO, or with `graphUrl`. On such a cluster the operator does not take
+a component back when the repair does: the update stops on HOLD, and the message names
+the annotation that allows it (["Things to know"](#things-to-know)). So say on the
+release that it failed. Its text still says that it is in test, and this command puts
+the warning in the place of that:
+
+```bash
+gh release view v2.8.2 --repo gpillon/k4all --json body --jq .body \
+  | python3 bootc/upgrade/release-planner.py release-text failed > notes.md \
+  && gh release edit v2.8.2 --repo gpillon/k4all --notes-file notes.md
+```
 
 **The tests of a takeover** are the ones of the new release's own class. No test syncs
 v2.8.2 alone any more: no cluster will do that either. When v2.8.3 is a node patch,

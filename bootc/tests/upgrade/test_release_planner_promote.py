@@ -435,6 +435,15 @@ def test_a_newer_tag_without_a_release_waits_for_the_candidate(world, make, tag)
         assert "re-run the failed jobs" in report
 
 
+def test_a_newer_draft_is_no_published_release(world):
+    # its release job did not end: nobody can tell yet that it is there
+    world.cluster("v2.8.1")
+    world.cluster("v2.8.2", isDraft=True, prerelease=False)
+    code, decision, report = world.ask()
+    assert (code, decision["version"]) == (PROMOTE, "v2.8.1"), report
+    assert "v2.8.2 is tagged and has no published release" in report
+
+
 @pytest.mark.parametrize("kind", ["patch", "minor"])
 def test_a_newer_entry_without_a_tag_waits_too(world, kind):
     # main prepares the next release. The graph of v2.8.1 does not list it

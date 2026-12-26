@@ -1094,7 +1094,8 @@ class State:
                        % (site.OURS, older), version=older, newer=version)
         for later in self._behind(version):
             self._item("candidate-next", "candidate:" + later, "%s/actions/workflows/build.yaml"
-                       % site.OURS, version=later, older=version)
+                       % site.OURS, version=later, older=version,
+                       why="stopped" if stopped else "waits")
         by_itself = works and kind in ("cluster", "node") \
             and item not in ("candidate-ready", "candidate-person")
         candidate = {"version": version, "step": step, "stopped": stopped, "byItself": by_itself,
@@ -1297,12 +1298,12 @@ class State:
 
     def _found_candidate(self):
         """What the tags and the builds say, while nothing writes candidate.json:
-        the newest one that is published. The build of a newer tag does not go on
-        while that one waits (k4all#255), so a tag alone counts only without it."""
+        the newest one that is published, or the oldest tag when none is. The build
+        of a tag does not go on while a release before it is on its way (k4all#255)."""
         newer = self._newer()
         if not newer:
             return {"version": None}
-        version = ([tag for tag in newer if self._published(tag)] or newer)[-1]
+        version = ([tag for tag in newer if self._published(tag)] or newer[:1])[-1]
         build, found = self._build(version), {"version": version, "step": None, "stopped": None,
                                               "lab": None, "run": None}
         if build is None:
