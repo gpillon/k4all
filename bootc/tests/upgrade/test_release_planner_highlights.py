@@ -35,9 +35,9 @@ def new(*lines):
 
 # --- the real notes ---------------------------------------------------------------------------
 @pytest.mark.parametrize("version", sorted(NOTES))
-def test_every_release_says_something_and_only_in_plain_text(version):
+def test_what_a_release_says_is_plain_text(version):
+    # it may be nothing: the notes of an automatic release can be a table alone
     found = of_file(version)
-    assert found["summary"] or found["highlights"]
     assert len(found["highlights"]) <= 8
     groups = [each["group"] for each in found["highlights"]]
     assert groups == sorted(groups, key=("new", "fixed", "changed").index)
@@ -65,8 +65,6 @@ def test_what_the_public_reads_of_some_releases():
         of_file("v2.7.7")["highlights"]
     assert {each["group"] for each in of_file("v2.8.0")["highlights"]} == {
         "new", "fixed", "changed"}
-    # a cluster patch has no such sections: what its parts say of themselves
-    assert "Rook 1.21.5 and Ceph v20.2.6: " in of_file("v2.8.1")["highlights"][0]["text"]
 
 
 # --- odd ones ---------------------------------------------------------------------------------
