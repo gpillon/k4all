@@ -111,6 +111,11 @@ with `autoAllow: patch` it starts it by itself. From reading the code, the first
 control plane node then keeps the newer control plane and gets the older kubelet.
 Nobody has run it.
 
+Kubernetes itself cannot go back a minor version. If v2.9.0 with 1.37 was never
+Latest and v2.10.0 comes with 1.36 again, a cluster that somebody installed by hand
+from v2.9.0 cannot hop to v2.10.0. It waits for a release with 1.37 or is installed
+again. The text of the given-up release says so.
+
 The person who gives the minor up also changes the text of its GitHub release, as
 soon as the pull request is merged: the first lines say that it was given up, why,
 and what a node on it does. They add the replacement to it when that is Latest.
