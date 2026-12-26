@@ -1335,7 +1335,8 @@ class GitHub:
         api[run + "/attempts/1"] = {
             key: value for key, value in dict(row, name="Approval").items() if key != "own"}
         api[run + "/approvals"] = [
-            {"state": review["state"], "comment": "$(id)", "user": {"login": "somebody"},
+            {"state": review["state"], "comment": "$(id)",
+             "user": {"login": "somebody", "type": review["by"]},
              "environments": [{"id": 1, "name": name} for name in review["environments"]]}
             for review in reviews]
         api["request.json %d" % row["id"]] = {"request.json": json.dumps(request)}

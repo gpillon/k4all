@@ -180,7 +180,8 @@ requests() {
     jq -c --arg own "${GITHUB_RUN_ID:-}" '{id, path, event, head_branch, status, created_at,
       updated_at, html_url, own: ("\(.id)" == $own)}' "$WORK/run" >> "$WORK/runs" || return 1
     gh api "repos/$REPOSITORY/actions/runs/$run/approvals" \
-      --jq '[.[] | {state, environments: [.environments[].name]}]' > "$1/$run-reviews.json" || return 1
+      --jq '[.[] | {state, by: .user.type, environments: [.environments[].name]}]' \
+      > "$1/$run-reviews.json" || return 1
     rm -rf "$WORK/artifacts"
     gh run download "$run" --repo "$REPOSITORY" --name release-request \
       --dir "$WORK/artifacts" || return 1

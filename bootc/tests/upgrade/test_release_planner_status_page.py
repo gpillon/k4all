@@ -1451,6 +1451,7 @@ def test_a_rejection_waits_for_a_person_and_a_red_check_is_a_fault(page):
     page.make()
     assert page.item("candidate-rejected")["colour"] == "orange" and page.kinds("red") == []
     assert "Rejected 24 December" in overview(page)
+    assert "No other release becomes the current release before v2.9.0 is approved" in overview(page)
     # also when the lab's result is not there any more
     page.promotion["lab"] = {"state": "waiting", "needsPerson": False, "run": None, "why": "x"}
     page.make()

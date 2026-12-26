@@ -29,7 +29,8 @@ writes one JSON object:
            changes something about Cilium
   approval the request for the maintainer's yes, or null when the schedule would not
            wait for one: {state, run, since, why, request}. state is one of
-             not-yet     a check is red or missing, or it is not a day old
+             not-yet     a check is red or missing, or it is not a day old. Or this run
+                         was approved and promoted nothing: that is red
              due         the next run of approval.yaml asks
              waiting     run is the page where somebody can approve it, since a day
              rejected    on the day since, and nobody asks again for the same files.

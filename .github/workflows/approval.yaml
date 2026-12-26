@@ -20,19 +20,24 @@ run-name: ${{ inputs.trial == true && 'A trial of the approval, nothing is publi
 # Five jobs:
 #   ask      fetches the facts and decides. It can only read. What it writes to the
 #            summary of the run is all that the maintainer has to read
-#   close    cancels the requests of older runs that can promote nothing any more
+#   close    cancels the requests of older runs that can promote nothing any more, and
+#            that nobody answered
 #   approve  waits in the environment release-approval for one of its reviewers. It
 #            does nothing itself and may do nothing
 #   promote  the only job that may write to a release. It fetches and decides again,
 #            and looks whether somebody approved this run (promote-release.sh). So a
 #            job `approve` that ran without a review promotes nothing
-#   report   the issue of the promotion. After a trial it only says what the answer was
+#   report   the issue of the promotion, also when a yes was lost. After a trial it only
+#            says what the answer was
 #
-# A run waits up to 30 days, and holds nothing up: it has no concurrency group while
-# it waits, and no runner. The job `promote` alone takes the group of promotion.yaml.
+# A run waits up to 30 days. It has no concurrency group while it waits, and no runner,
+# so it holds no other run up. But the minor that waits does: only one candidate may
+# wait, so until it is approved no other release is promoted, also not after Reject
+# (docs/upgrades.md, "Approving a minor"). The job `promote` alone takes the group of
+# promotion.yaml.
 #
-# A re-run promotes nothing and asks nobody: GitHub shows the reviews of all attempts
-# of a run together, and an old yes must not count for a new question.
+# A re-run promotes nothing and asks nobody: GitHub's list of reviews is of the run and
+# not of an attempt, and an old yes must not count for a new question.
 
 on:
   schedule:
@@ -140,17 +145,24 @@ jobs:
     steps:
       - name: Cancel the requests that can promote nothing any more
         # One that stays open is no danger: a click there finds that something changed.
+        # But one that somebody answered since is at work, so look once more.
         env:
           GH_TOKEN: ${{ github.token }}
           CLOSE: ${{ needs.ask.outputs.close }}
         run: |
           for run in $CLOSE; do
+            status="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/attempts/1" --jq .status || true)"
+            if [ "$status" != waiting ]; then
+              echo "The run $run does not wait any more (${status:-its state is not known}): it goes on"
+              continue
+            fi
             gh run cancel "$run" --repo "$GITHUB_REPOSITORY" ||
               echo "::warning::the request of the run $run is still open. It can promote nothing"
           done
 
   approve:
-    name: approve
+    # The version is for a mail or a phone, which may show no more than this.
+    name: approve ${{ needs.ask.outputs.version }}
     needs: ask
     # Without the protection of its environment this job runs at once. `ask` looked at
     # the protection right before, and `promote` looks for the review.
@@ -178,6 +190,7 @@ jobs:
       cancel-in-progress: false
     outputs:
       candidate: ${{ steps.promote.outputs.candidate }}   # nothing: it is no candidate any more
+      looked: ${{ steps.promote.outputs.looked }}         # true, or nothing: it ended before that
     steps:
       - name: Check out the repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
@@ -199,7 +212,7 @@ jobs:
           # A script that stopped before it decided owes the issue a verdict.
           candidate="$VERSION"
           if [ -s decision.json ]; then candidate="$(jq -r '.version // empty' decision.json)"; fi
-          echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "candidate=$candidate" "looked=true" >> "$GITHUB_OUTPUT"
           exit "$status"
 
       - name: Upload the verdict
@@ -214,8 +227,9 @@ jobs:
     name: report
     needs: [ask, approve, promote]
     # The issue is about the minor that waits: not after a click for a release that is no
-    # candidate any more. A rejection is a failure of `approve`.
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.run_attempt == 1 && (needs.ask.outputs.trial == 'true' || needs.ask.outputs.candidate != '' && (needs.approve.result != 'success' || needs.promote.outputs.candidate != '')) }}
+    # candidate any more. A rejection is a failure of `approve`. A job `promote` that did
+    # not look, as when a third run of its group ends it, lost somebody's yes.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.run_attempt == 1 && (needs.ask.outputs.trial == 'true' || needs.ask.outputs.candidate != '' && (needs.approve.result != 'success' || needs.promote.outputs.candidate != '' || needs.promote.outputs.looked != 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -253,15 +267,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           APPROVE: ${{ needs.approve.result }}
+          LOOKED: ${{ needs.promote.outputs.looked }}
         run: |
           set -o pipefail
-          case "$APPROVE" in
-            skipped) VERDICT=verdicts/verdict-ask.json ;;
-            success) VERDICT=verdicts/verdict-promote.json ;;
+          case "$APPROVE-$LOOKED" in
+            skipped-*) VERDICT=verdicts/verdict-ask.json ;;
+            success-true) VERDICT=verdicts/verdict-promote.json ;;
             *)
-              # Rejected. Look again: it can be days ago that this run asked.
-              bash bootc/upgrade/approval-ask.sh now | tee -a "$GITHUB_STEP_SUMMARY"
-              if ! jq -e .candidate now/decision.json > /dev/null; then exit 0; fi
+              # Rejected, or a yes that was lost. Look again: it can be days ago that this
+              # run asked. After a yes the issue gets whatever is there now.
+              status=0
+              bash bootc/upgrade/approval-ask.sh now | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+              if [ "$APPROVE" != success ] && ! jq -e .candidate now/decision.json > /dev/null; then
+                exit "$status"
+              fi
               VERDICT=now/verdict.json
               ;;
           esac

@@ -170,6 +170,7 @@ REASONS = (
     ("waits-for-lab", r"(?P<version>v\S+) is waiting for a lab\b|the check lab( with Cilium)? is not green: "),
     ("for-a-person", r"(?P<version>v\S+) .*\bno automatic test runs .* promote it by hand: "),
     ("approval", r"(?P<version>v[\d.]+)( was rejected on |: it was rejected|: nobody approved it|"
+                 r" was approved, and nothing came of it|"
                  r" is green, and nobody can be asked| is not what was approved)"),
     ("required-check", r"the required check \S+ (is red|did not )"),
     ("release-hangs", r"the release (?P<version>v\S+) was tagged more than \d+ days ago"),

@@ -259,16 +259,17 @@ EN = {
             "next": ("{untestedDo}", "{thenDo}")},
         "candidate-big": {
             "title": "{version} awaits approval",
-            "text": "Published, not yet the current release. A minor release always has a manual "
-                    "approval.",
+            "text": ("Published, not yet the current release. A minor release always has a manual "
+                     "approval.", "No other release becomes the current release before it."),
             "facts": (("Approval request", "open since {since}"),),
             "next": "Approval or rejection of the request on GitHub."},
         "candidate-rejected": {
             "title": "{version} rejected",
             "text": ("Published, and not approved as the current release.",
-                     "{current} remains the current release."),
+                     "{current} remains the current release.",
+                     "No other release becomes the current release before {version} is approved."),
             "facts": (("Rejected", "{since}"),),
-            "next": "A new release, a new approval request, or withdrawal of {version}."},
+            "next": "A new approval request."},
         "candidate-no-review": {
             "title": "{version}: approval not possible",
             "text": "Published, not yet the current release. A minor release always has a manual "

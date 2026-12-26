@@ -17,12 +17,16 @@ workflows and jobs"):
     read, and the job that writes looks whether somebody approved this very run
   - a request waits up to 30 days, and the release goes on living. So the click is
     compared with the facts of its own moment
-  - a re-run has the reviews of the runs before it, and they have no time. So a
-    re-run asks and promotes nothing (approval.yaml), and a rejection has the day on
-    which the first attempt ended
+  - the reviews are of a run and not of one of its attempts, and they have no time.
+    So a re-run asks and promotes nothing (approval.yaml), and a rejection has the day
+    on which the first attempt ended
 
 A rejection is a decision and no fault: nothing is red for it. The issue of the
 promotion stays open for what a person can do next (`person` in the verdict).
+
+Only one candidate may wait (promotion.py). So a minor that waits, or was rejected,
+keeps every other release from its promotion. A block is no way out: no node can go
+past a blocked minor. The texts here say it.
 
 Facts, written by promote-facts.sh:
 
@@ -33,7 +37,8 @@ Facts, written by promote-facts.sh:
                               html_url, own}], each as its first attempt was. own: it
                               is the run that fetched the facts
   approval/requests/ID-request.json   what that run asked for: request_of()
-  approval/requests/ID-reviews.json   its reviews, [{state, environments: [name]}]
+  approval/requests/ID-reviews.json   its reviews, [{state, by, environments: [name]}].
+                              by: GitHub's type of the reviewer. An app can approve too
   TAG/commit.json             {"sha": the commit of the tag}
 """
 
@@ -49,10 +54,12 @@ EVENTS = ("schedule", "workflow_dispatch")
 ASK = "gh workflow run approval.yaml"       # as a person does it
 DOCS = "docs/upgrades.md, \"Approving a minor\""
 DAYS = 30           # GitHub ends a run that waited longer
+REMEMBERED = 90     # days that GitHub keeps a request: retention-days in approval.yaml
 
 # What the click stands for, and what a reason calls it.
 BOUND = {"version": "the release", "latest": "the Latest release", "commit": "the commit of its tag",
-         "assets": "its files", "results": "the results of its tests"}
+         "assets": "its files", "results": "the results of its tests",
+         "notTested": "what the lab did not test"}
 FILES = ("version", "commit", "assets")
 
 # The state of the request for a minor. NOT_YET: a check is red or missing, or the
@@ -106,8 +113,10 @@ def not_protected(facts):
 
 
 def _answer(reviews):
-    """What the reviewers of the environment said. One no is a no."""
-    said = {review["state"] for review in reviews if ENVIRONMENT in review["environments"]}
+    """What the reviewers of the environment said. One no is a no, and only a person
+    can say yes."""
+    said = {review["state"] for review in reviews if ENVIRONMENT in review["environments"]
+            and (review["state"] != APPROVED or review["by"] == "User")}
     return next((word for word in (REJECTED, APPROVED) if word in said), None)
 
 
@@ -160,6 +169,13 @@ def look(facts, request, ready):
     that too: a result that is gone does not take it back. The field `why` is a red
     reason. FactError."""
     version, asked = request["version"], requests(facts)
+    # A run that sees its own yes here promoted nothing: approval.yaml, `report`.
+    lost = next((one for one in asked if one.own and one.answer == APPROVED
+                 and one.request.get("version") == version), None)
+    if lost:
+        return state(NOT_YET, None, "%s was approved, and nothing came of it: the job that promotes it "
+                     "ended before it looked (%s). The next run of approval.yaml asks again"
+                     % (version, lost.url)), "the answer was lost"
     last = next((one for one in asked if _same(one.request, request, FILES)), None)
     rejected = last and last.state == REJECTED
     if not ready and not rejected:
@@ -177,9 +193,9 @@ def look(facts, request, ready):
     if rejected:
         return state(REJECTED, last, None, request if ready else None), (
             "%s was rejected on %s (%s), and stays a prerelease. Nobody is asked again for the same "
-            "files. What can be done: set `blocked: true` for it in releases.yaml on main, ask once "
-            "more with `%s`, or cut the next release, with that block in it (%s)"
-            % (version, last.day, last.url, ASK, DOCS))
+            "files. Until it is approved, no other release is promoted, an urgent patch included. "
+            "What can be done: ask once more with `%s`, and approve it. Do not block it: no node can "
+            "go past a blocked minor (%s)" % (version, last.day, last.url, ASK, DOCS))
     return state(DUE, None, None, request), (
         "every check is green. The next run of approval.yaml asks for the approval")
 
@@ -191,7 +207,9 @@ def not_approved(facts, request):
     asked = next((one for one in requests(facts) if one.own), None)
     if asked is None:
         raise FactError("this run asked nobody")
-    version = request["version"]
+    version, problem = request["version"], not_protected(facts)
+    if problem:
+        return "%s: nobody approved it as it has to be: %s (%s)" % (version, problem, DOCS)
     if asked.answer != APPROVED:
         return "%s: %s" % (version, "it was rejected" if asked.answer == REJECTED else
                            "nobody approved it in this run")
@@ -224,7 +242,9 @@ Open **Review deployments** on this page, tick `{environment}`, then:
 | Button | What it does |
 |---|---|
 | **Approve and deploy** | Every check is asked again. When all are green and nothing changed, {version} becomes the Latest release, and clusters are offered it. A node takes it by itself only with `autoAllow: minor` |
-| **Reject** | {version} stays a prerelease, and no cluster is offered it. Nobody is asked again for these files |
+| **Reject** | {version} stays a prerelease, and no cluster is offered it. Nobody is asked again for these files for {remembered} days |
+
+**Until {version} is approved, no other release goes out, an urgent patch included.** That is so while it waits, and also after **Reject**. What can be done then: ask once more, `{ask}`, and approve it. Do not block it: no node can go past a blocked minor.
 
 Do not approve from Friday 12:30 to Saturday 16:30 UTC: somewhere clusters update by themselves then. Without an answer the request ends after {days} days, and a new one comes.
 
@@ -254,15 +274,17 @@ def markdown(request, notes, url):
             raise ValueError("the release has no text")
         files = "\n".join("| %s | %s |" % (_cell(name), digest.partition(":")[2])
                           for name, digest in sorted(request["assets"].items()))
-        parts = [SHOWN.format(environment=ENVIRONMENT, days=DAYS, url=url, **{
+        parts = [SHOWN.format(environment=ENVIRONMENT, days=DAYS, remembered=REMEMBERED, ask=ASK,
+                              url=url, **{
                      field: request[field] for field in ("version", "latest", "published")}),
                  results.tested(request["results"]).strip()]
         parts += _list("Not tested in the lab", request["notTested"])
         parts += _list("Also", request["lines"])
-        parts += [_folded("The text of the release", notes.strip()),
-                  _folded("What exactly is approved", "The tag %s at commit %s, with these files:\n\n"
+        # The text of the release is the last one: it can hide what comes after it.
+        parts += [_folded("What exactly is approved", "The tag %s at commit %s, with these files:\n\n"
                           "| File | sha256 |\n|---|---|\n%s"
-                          % (request["version"], request["commit"], files))]
+                          % (request["version"], request["commit"], files)),
+                  _folded("The text of the release", notes.strip())]
         return "\n\n".join(part.strip("\n") for part in parts) + "\n"
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError("the request is not the one of approval-request: %r" % exc) from None

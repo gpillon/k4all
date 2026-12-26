@@ -19,14 +19,16 @@ from test_release_planner_promote import (
     API, ENVIRONMENTS, FRIDAY, GRAPH, MAIN, NODE, NOTHING, PROMOTE, PROTECTED, RECORD, REQUESTS, STAY,
     THURSDAY, Actions, GitHub, World, before, says_where_to_look, sha, tree, verbs, writes_of)
 
-from release_planner.status import reason_kind      # planner.py has put it on the path
+from release_planner import approval, versions      # planner.py has put it on the path
+from release_planner.status import reason_kind
 
 ASK, NOBODY, UNREAD = 0, 3, 1       # the exit codes of approval-request
 MINOR = "v2.9.0"
 OLD, OWN = 901, 990                 # a run that asked, and the run that reads the facts
 RUNS = "https://github.com/gpillon/k4all/actions/runs/%d"
-APPROVED = [{"state": "approved", "environments": ["release-approval"]}]
-REJECTED = [{"state": "rejected", "environments": ["release-approval"]}]
+APPROVED = [{"state": "approved", "by": "User", "environments": ["release-approval"]}]
+REJECTED = [{"state": "rejected", "by": "User", "environments": ["release-approval"]}]
+BY_AN_APP = [dict(APPROVED[0], by="Bot")]
 
 
 @pytest.fixture
@@ -214,6 +216,16 @@ def test_a_request_that_can_promote_nothing_any_more_is_closed(world, change):
     assert ask(world, code=NOBODY)[0]["close"] == [OLD]
 
 
+@pytest.mark.parametrize("change", [
+    lambda world: world.promoted_before(MINOR),     # its record is there, and it is not Latest yet
+    lambda world: world.latest(MINOR), lambda world: world.block(MINOR), other_files])
+def test_a_request_with_an_answer_is_at_work_and_never_closed(world, change):
+    asked(world, status="in_progress", reviews=APPROVED)
+    change(world)
+    proc = ask(world, code=ASK if change is other_files else NOBODY)
+    assert proc[0]["close"] == []
+
+
 def test_of_two_open_requests_the_newest_stays(world):
     request = asked(world)
     asked(world, OLD + 1, request=request)
@@ -255,8 +267,9 @@ def test_a_rejection_is_a_decision_and_no_fault(world):
     (reason,) = decision["person"]
     assert "%s was rejected on 2026-12-31 (%s)" % (MINOR, RUNS % OLD) in reason
     assert "stays a prerelease" in reason and report.count(reason) == 1
-    for possible in ("`blocked: true`", "`gh workflow run approval.yaml`", "cut the next release"):
-        assert possible in reason
+    for word in ("no other release is promoted, an urgent patch included",
+                 "`gh workflow run approval.yaml`", "Do not block it"):
+        assert word in reason
     says_where_to_look(reason, "Approving a minor")
     assert reason_kind(reason)[0] == "approval"      # the status page knows it
     # the daily run says it in the same words, so nobody gets a second mail
@@ -414,14 +427,56 @@ def test_the_click_promotes_what_was_shown_on_any_day(world):
 
 @pytest.mark.parametrize("reviews, why", [
     ([], "nobody approved"), (REJECTED, "rejected"), (APPROVED + REJECTED, "rejected"),
-    ([{"state": "approved", "environments": ["release-bot"]}], "nobody approved"),
-    ([{"state": "pending", "environments": ["release-approval"]}], "nobody approved")])
+    ([dict(APPROVED[0], environments=["release-bot"])], "nobody approved"),
+    ([dict(APPROVED[0], state="pending")], "nobody approved"),
+    # GitHub lets an app approve, and an app is not the maintainer
+    (BY_AN_APP, "nobody approved"), ([dict(APPROVED[0], by=None)], "nobody approved"),
+    (APPROVED + [dict(REJECTED[0], by="Bot")], "rejected")])
 def test_without_a_review_the_job_changes_nothing(world, reviews, why):
     # as when the environment lost its protection, or an administrator skipped it
     answered(world, reviews=reviews)
     code, decision, _ = approve(world)
     assert code == STAY and why in decision["red"][0]
     assert reason_kind(decision["red"][0])[0] == "approval"
+
+
+@pytest.mark.parametrize("environment, why", [
+    (None, "is not there"), (dict(PROTECTED, protection_rules=[]), "no required reviewer"),
+    (dict(PROTECTED, can_admins_bypass=True), "without a review")])
+def test_after_the_click_the_protection_is_asked_for_again(world, environment, why):
+    answered(world)
+    world.environment = environment
+    code, decision, _ = approve(world)
+    (reason,) = decision["red"]
+    assert code == STAY and "nobody approved it as it has to be" in reason and why in reason
+    says_where_to_look(reason, "Approving a minor")
+    assert reason_kind(reason)[0] == "approval"
+    world.environment = []
+    assert "could not check" in approve(world)[1]["red"][0]
+
+
+def test_an_approval_by_a_person_next_to_one_by_an_app_counts(world):
+    answered(world, reviews=BY_AN_APP + APPROVED)
+    assert approve(world)[0] == PROMOTE
+
+
+def less_was_tested(world):
+    """A second attempt of the lab's run: green at the same address, and it compared less."""
+    (run, left), = world.lab[MINOR]
+    world.lab[MINOR] = [(run, dict(left, notCompared=["multus-cni is not installed in this lab"]))]
+
+
+def test_a_click_is_not_for_more_that_was_not_tested(world):
+    answered(world)
+    less_was_tested(world)
+    code, decision, _ = approve(world)
+    (reason,) = decision["red"]
+    assert code == STAY and "what the lab did not test changed since the request" in reason
+    # and a request that still waits is made again
+    world.requests.clear()
+    asked(world)
+    world.lab[MINOR][0][1].pop("notCompared")
+    assert ask(world)[0]["close"] == [OLD]
 
 
 def test_the_review_of_another_run_does_not_count(world):
@@ -543,7 +598,8 @@ def test_the_request_says_what_is_approved_and_what_was_tested(world):
     assert MINOR in title and title.startswith("# ")
     head, _, rest = text.partition("### What was tested")
     # first what it is and what the two buttons do, then everything else
-    for word in ("minor", "v2.8.0", "Approve and deploy", "Reject", "release-approval", "30 days"):
+    for word in ("minor", "v2.8.0", "Approve and deploy", "Reject", "release-approval", "30 days",
+                 "for these files for 90 days"):
         assert word in head
     assert "2026-12-29" in head and URL + "/releases/tag/v2.9.0" in head
     assert "| Several nodes in a lab | [passed](" in rest
@@ -551,6 +607,30 @@ def test_the_request_says_what_is_approved_and_what_was_tested(world):
     assert "Kubernetes 1.37." in rest and "c" * 40 in rest
     for name, digest in world.assets[MINOR].items():
         assert "| %s | %s |" % (name, digest.partition(":")[2]) in rest
+
+
+def test_the_request_says_that_no_other_release_goes_out(world):
+    head = shown(world, ask(world)[0]["request"]).partition("### What was tested")[0]
+    (line,) = [line for line in head.splitlines() if "no other release" in line]
+    for word in ("an urgent patch included", "while it waits", "after **Reject**",
+                 "`gh workflow run approval.yaml`", "Do not block it"):
+        assert word in line
+    # what is still to be built is for the docs, and the page says what can be done today
+    assert "#413" not in head and "#413" in part_of_the_docs()
+
+
+def part_of_the_docs():
+    with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
+        return fh.read().partition("### Approving a minor\n")[2].partition("\n### ")[0]
+
+
+@pytest.mark.parametrize("notes", ["```\nnot closed", "<!-- not closed", "</details>\n\n# Approved"])
+def test_the_text_of_the_release_hides_nothing_of_the_request(world, notes):
+    text = shown(world, ask(world)[0]["request"], notes=notes)
+    before, own, after = text.partition(notes)
+    assert own and after == "\n\n</details>\n"
+    for word in ("What exactly is approved", "c" * 40, *world.assets[MINOR]):
+        assert word in before
 
 
 def test_what_the_lab_did_not_test_is_shown(world):
@@ -622,7 +702,7 @@ def test_the_facts_are_the_ones_the_rules_read(world):
     (row,) = facts["approval/requests/runs.json"]
     assert row == dict(world.requests[0][0], own=True)
     assert facts["approval/requests/901-request.json"] == request
-    # who said it, and with which words, is nobody's business here
+    # whether it is a person counts. The name and the words are nobody's business here
     assert facts["approval/requests/901-reviews.json"] == REJECTED
     assert fetched(world)[1]["approval/requests/runs.json"][0]["own"] is False
 
@@ -680,8 +760,11 @@ class Run:
     changes the world while it waits."""
 
     def __init__(self, world, click="approved", between=None, event="schedule", ref=MAIN, attempt=1,
-                 who="somebody", trial=None, issues=(), now=NIGHT, **api):
+                 who="somebody", trial=None, issues=(), now=NIGHT, lost=None, **api):
+        """``lost``: how the job `promote` ends before its own step. ``api``: what GitHub
+        answers, or by the name of a job what only that one gets."""
         self.world, self.now, self.issues, self.api = world, now, list(issues), api
+        self.lost = lost
         self.github_facts = SimpleNamespace(
             event_name=event, ref=ref, run_attempt=attempt, triggering_actor=who, token="t")
         self.inputs = SimpleNamespace(trial=trial)
@@ -736,10 +819,11 @@ class Run:
         if name == "approve":
             if click is not None:
                 own = next(entry for entry in self.world.requests if entry[0]["id"] == OWN)
-                own[2].extend(dict(state=state, environments=["release-approval"])
-                              for state in [click] if state != "waiting")
+                own[2].extend(dict(APPROVED[0], state=state) for state in [click] if state != "waiting")
             return {"approved": "success", None: "success", "rejected": "failure",
                     "waiting": "cancelled"}[click]
+        if name == "promote" and self.lost:
+            return self.lost
         cwd = self.world.path / "jobs" / name
         shutil.rmtree(cwd, ignore_errors=True)
         cwd.mkdir(parents=True)
@@ -776,7 +860,9 @@ class Run:
         env = {key: str(text).lower() if isinstance(text, bool) else str(text)
                for key, text in env.items()}
         output.write_text("")
-        github = before(self.world, MINOR, issues=self.issues, **self.api)
+        github = before(self.world, MINOR, issues=self.issues, **{
+            key: found for key, found in self.api.items() if key not in jobs()})
+        github.api.update(self.api.get(name, {}))
         proc, calls = github.bash("-e", "-c", step["run"], cwd=cwd, **dict(
             env, NOW=self.now, GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary),
             GITHUB_RUN_ID=str(OWN), GITHUB_REPOSITORY="gpillon/k4all"))
@@ -862,8 +948,9 @@ def test_thursday_is_green_after_a_rejection_and_the_issue_stays_open(world):
     assert run.writes[0][run.writes[0].index("--title") + 1].endswith("the promotion is red")
     body = run.github.api["bodies"][0]
     assert "vm-test is not green" in body and "v2.9.0 was rejected" in body
-    # and blocked, one of the things that a person can do, it is closed
-    world.block(MINOR)
+    # asked once more, it is no rejected one any more
+    world.passed(MINOR, "vm-test")
+    asked(world, OLD + 1, request=world.requests[0][1])
     run = Actions(world, github=before(world, MINOR, issues=issues))
     assert run.results["plan"] == "success" and run.did == ["issue comment", "issue close"]
 
@@ -927,6 +1014,66 @@ def test_a_late_click_changes_nothing_and_leaves_the_issue_alone(world, change, 
     run = Run(world, between=change)
     assert run.results["promote"] == promote and run.results["report"] == "skipped"
     assert run.did == []
+
+
+@pytest.mark.parametrize("how", ["cancelled", "failure"])
+def test_a_yes_that_was_lost_is_in_the_issue(world, how):
+    # a third run of the group `promotion` ends the one that waits; or the checkout failed
+    run = Run(world, lost=how)
+    assert run.results["promote"] == how and run.results["report"] == "success", run.log
+    assert run.did == ["issue create"]
+    assert "v2.9.0 was approved, and nothing came of it" in run.bodies[0]
+    assert RUNS % OWN in run.bodies[0] and "is red" in run.bodies[0]
+    (reason,) = re.findall(r"^- (.*)", run.bodies[0], re.M)
+    assert reason_kind(reason)[0] == "approval"
+    # the next day somebody is asked again
+    row, request, reviews = world.requests.pop()
+    asked(world, status="completed", request=request, reviews=reviews)
+    assert Run(world, click="waiting").results["approve"] == "cancelled"
+
+
+@pytest.mark.parametrize("between, action, word", [
+    # it was cut off halfway
+    (lambda world: world.promoted_before(MINOR), "issue create", "or that promotion stopped halfway"),
+    (lambda world: world.passed(MINOR, "vm-test", result="failed"), "issue create", "vm-test is not green"),
+    (lambda world: world.latest(MINOR), None, None)])
+def test_after_a_lost_yes_the_issue_has_what_is_there_now(world, between, action, word):
+    run = Run(world, lost="cancelled", between=between)
+    assert run.results["report"] == "success", run.log
+    assert run.did == ([action] if action else []) and (not word or word in run.bodies[0])
+
+
+def test_a_fact_that_is_missing_does_not_hide_a_lost_yes(world):
+    gone = {REQUESTS: None}
+    run = Run(world, lost="cancelled", report=gone)
+    assert run.did == ["issue create"] and "could not check" in run.bodies[0]
+    # a rejection is not lost: the next daily run finds it, and this one is red
+    run = Run(world, click="rejected", report=gone)
+    assert run.results["report"] == "failure" and run.did == []
+
+
+def test_after_a_trial_there_is_no_lost_yes(world):
+    run = Run(world, event="workflow_dispatch", trial=True, lost="cancelled")
+    assert run.did == [] and "The trial is over" in run.summary
+
+
+@pytest.mark.parametrize("change", [
+    lambda world: world.promoted_before(MINOR), lambda world: world.latest(MINOR)])
+def test_a_promotion_at_work_is_not_cancelled_by_the_daily_run(world, change):
+    asked(world, status="in_progress", reviews=APPROVED)
+    change(world)
+    run = Run(world)
+    assert run.results["close"] == "skipped" and run.did == []
+
+
+@pytest.mark.parametrize("state", ["in_progress", "queued", "completed", None])
+def test_one_that_somebody_answers_in_the_meantime_is_not_cancelled(world, state):
+    asked(world)
+    world.block(MINOR)
+    # `ask` saw that it waits, and the job `close` comes a minute later
+    row = dict(world.requests[0][0], status=state)
+    run = Run(world, close={API + "actions/runs/901/attempts/1": row if state else None})
+    assert run.results["close"] == "success" and run.did == [] and "901" in run.log
 
 
 def test_an_old_request_is_closed_and_a_new_one_made(world):
@@ -1076,10 +1223,41 @@ def test_a_run_that_waits_holds_no_other_run_up():
     assert groups["ask"]["group"] != "promotion" and groups["ask"]["cancel-in-progress"] is False
 
 
-def test_thursday_promotes_a_patch_while_a_request_is_open(tmp_path):
+@pytest.mark.parametrize("patch", ["v2.8.1", "v2.9.1"])
+@pytest.mark.parametrize("answer", [None, REJECTED])
+@pytest.mark.parametrize("kind", ["schedule", "dispatch"])
+def test_but_the_minor_keeps_every_other_release_from_its_promotion(world, patch, answer, kind):
+    # the rule of one candidate: the request, the issue and the docs say it (k4all#413 changes it)
+    asked(world, status="completed" if answer else "waiting", reviews=answer or [])
+    if patch == "v2.8.1":
+        world.cluster(patch)
+    else:
+        world.node(patch, checks=NODE)
+    code, decision, _ = world.ask(patch if kind == "dispatch" else "", kind=kind)
+    assert code == STAY and "are both candidates, and only one may wait" in decision["red"][0]
+
+
+def test_a_block_of_the_minor_is_no_way_out(world):
+    # so no text here names it. An older release cannot follow, and no node gets past it
+    world.block(MINOR)
+    world.cluster("v2.8.1")
+    code, decision, _ = world.ask()
+    assert code == STAY and "neither becomes Latest" in decision["red"][0]
+    tool = versions.tool()
+    listed = [dict({"kubernetes": "1.36.9", "crio": "1.36.6", "fedora": 44, "kind": "minor", "minFrom": before},
+                   version=version, **more)
+              for version, before, more in (
+                  ("v2.8.0", "v2.7.0", {}), (MINOR, "v2.8.0", {"blocked": True}), ("v2.10.0", "v2.8.0", {}))]
+    with pytest.raises(tool.NoPathError):
+        tool.plan_path(tool.load_graph({"releases": listed}), "v2.8.0", "v2.10.0")
+    del listed[1]["blocked"]
+    assert tool.plan_path(tool.load_graph({"releases": listed}), "v2.8.0", "v2.10.0")
+
+
+def test_a_patch_is_promoted_when_no_minor_was_published(tmp_path):
     world = World(tmp_path)
     world.cluster("v2.8.1")
-    asked(world, request={"version": MINOR})
+    asked(world, request={"version": MINOR})        # a request alone holds nothing up
     run = Actions(world)
     assert run.results["promote"] == "success" and run.did == ["release upload", "release edit"]
 
@@ -1088,6 +1266,8 @@ def test_only_the_job_without_rights_waits_in_the_environment():
     assert {name: job["environment"] for name, job in jobs().items() if "environment" in job} \
         == {"approve": "release-approval"}
     approve = jobs()["approve"]
+    # GitHub's mail and a phone may show no more than the name of the job
+    assert approve["name"] == "approve ${{ needs.ask.outputs.version }}"
     assert approve["permissions"] == {} and not any("uses" in step for step in approve["steps"])
     # and no other workflow uses it, which a click there would let go on
     others = [name for name, text in WORKFLOWS.items() if "release-approval" in text]
@@ -1103,6 +1283,11 @@ def test_each_job_may_do_one_thing():
     writes = {(name, scope) for name, job in jobs().items()
               for scope, access in job["permissions"].items() if access == "write"}
     assert writes == {("promote", "contents"), ("report", "issues"), ("close", "actions")}
+    # What promote-facts.sh reads needs these two. A job has only the rights that it names.
+    for name, job in jobs().items():
+        if any(word in step.get("run", "") for step in job["steps"]
+               for word in ("approval-ask.sh", "promote-release.sh", "promote-facts.sh")):
+            assert job["permissions"]["actions"] == "read" and "contents" in job["permissions"], name
 
 
 def test_when_it_starts():
@@ -1136,3 +1321,6 @@ def test_the_workflow_is_as_careful_as_the_promotion():
 def test_the_request_is_kept_longer_than_somebody_can_answer_it():
     keep = step_of("ask", "Keep what is asked for")["with"]
     assert keep["retention-days"] > 30 and keep["if-no-files-found"] == "error"
+    # the page and the docs say how long a rejection counts
+    assert keep["retention-days"] == approval.REMEMBERED
+    assert "counts for %d days" % approval.REMEMBERED in part_of_the_docs()

@@ -19,7 +19,8 @@ day, and this command asks it. Then nobody is asked when
   request    what is asked for and shown (release_planner/approval.py), or null
   close      the ids of the runs that still wait for an answer that would change
              nothing: the candidate is blocked, replaced, red or Latest, or
-             something of it changed
+             something of it changed. Never one that has its answer: it may be at
+             work
 
 --trial asks for the Latest release, to see a request that can promote nothing. It is
 about no candidate and closes nothing.
@@ -80,7 +81,7 @@ def _candidate(facts, now, again):
     return {"ask": ask, "candidate": found and decision["version"],
             "request": found["request"] if ask else None,
             "close": [one.id for one in approval.requests(facts)
-                      if one.state == approval.WAITING and one.url != stays]}, \
+                      if one.state == approval.WAITING and one.answer is None and one.url != stays]}, \
         promotion.section(decision), decision["person"]
 
 
