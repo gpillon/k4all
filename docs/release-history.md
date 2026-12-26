@@ -89,8 +89,10 @@ $ git push https://github.com/gpillon/k4all.git history
 ```
 
 Then a ruleset for `refs/heads/history` with "Restrict deletions" and "Block force pushes", and
-nothing else: a required check or a required pull request would stop the workflow. With it nobody
-can take an event away, not even with a token that may write.
+nothing else: a required check or a required pull request would stop the workflow. With it the
+commits of the branch stay as they are. It does not stop an ordinary commit that changes or deletes
+a file, by somebody or something else that may write to this repository: only `history-write.sh`
+refuses that. Such a commit is visible in the branch, and the file is in the commit before it.
 
 ## An event that is wrong
 
