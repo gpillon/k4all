@@ -90,7 +90,7 @@
                               <object class="GtkLabel">
                                 <property name="visible">True</property>
                                 <property name="can_focus">False</property>
-                                <property name="label" translatable="yes">Automatically scans all partitions, USB drives, and optical media for K4All backup archives. When a backup is selected, it is copied to a safe location so it survives disk formatting.</property>
+                                <property name="label" translatable="yes">Automatically scans all partitions, USB drives, and optical media for K4All backup archives. The backups are copied to memory during the scan, the newest first, so that they survive disk formatting.</property>
                                 <property name="halign">start</property>
                                 <property name="wrap">True</property>
                                 <attributes>
@@ -163,7 +163,7 @@
                                 <property name="can_focus">True</property>
                                 <property name="label" translatable="yes">Restore from selected backup after installation</property>
                                 <property name="sensitive">False</property>
-                                <property name="tooltip_text" translatable="yes">The selected backup will be safely copied to RAM/tmp before disk formatting, then written to the new system for restoration at first boot.</property>
+                                <property name="tooltip_text" translatable="yes">The copy of the selected backup in memory is written to the new system, which restores it at the first boot.</property>
                               </object>
                               <packing>
                                 <property name="expand">False</property>

@@ -666,7 +666,7 @@ def test_a_sample_takes_the_answer_of_any_node_and_keeps_every_line_of_the_guest
     assert WORKLOADS.main(["sample", str(tmp_path), str(answers)]) == 0
     first, second = WORKLOADS.load_samples(str(tmp_path))
     assert (first["ceph"]["mons"], first["ceph"]["up"], second["ceph"]) == (2, 2, None)
-    assert first["memory_mb"] > 0
+    assert first["memory_mb"] > 0 and first["disk_free_gb"] >= 0
     said = WORKLOADS.spoken((tmp_path / "console.log").read_text())
     assert [line["n"] for line in said] == [1, 2, 3, 4]
     assert WORKLOADS.main(["sample", str(tmp_path), "-"]) == 0

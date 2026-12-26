@@ -92,6 +92,7 @@ The 2.x upgrade path:
 | v2.7.8 | node patch with a ReleaseManifest sync, from v2.7.2 (`minFrom`, so v2.7.3 to v2.7.7 can be skipped): v2.7.7's release manifest and versions, unchanged; the preflight of a hop into v2.8.0 or later waits while the node finds keepalived, which k4all does not support from v2.8.0 ([keepalived](#keepalived-not-supported-from-v280)); every later release takes nodes from v2.7.8 on |
 | v2.8.0 | minor, from v2.7.8 (`minFrom`); Kubernetes stays on 1.36: keepalived is gone ([keepalived](#keepalived-not-supported-from-v280)); KubeVirt 1.10, CDI 1.67 and Traefik 3.8; k4all-operator v0.8.0, which refuses a change of the CNI on a running cluster; the first release that later cluster patches can build on (new component versions with no OS image and no reboot, [ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md)) |
 | v2.8.1 | the first cluster patch, on v2.8.0: no OS image, no drain and no reboot ([cluster patches](#cluster-patches-from-v280)); k4all-operator v0.8.1, which calls a component Installed only when it runs; and the components that need no minor: Cilium 1.20.6, Rook 1.21.5 with Ceph v20.2.6, cert-manager 1.22, Headlamp 0.47 and metrics-server v0.9.2 |
+| v2.8.2 | cluster patch, on v2.8.0: k4all-operator v0.8.2, which repairs faults around Calico (the address of a node, the pod network), your own MetalLB pools, network changes and upgrades, and the k4all add-on 0.7.2 for Headlamp |
 | v2.9.0 (planned) | Kubernetes 1.37 and CRI-O 1.37, once Cilium and TopoLVM support 1.37 |
 
 Declarative `kubeadm init` and `join` (unattended join) come when they are
@@ -130,6 +131,9 @@ file, and once GitHub Pages is on it is at <https://gpillon.github.io/k4all/>. N
 watches the one that makes it: when that stops, the page itself says after 26 hours that it is too
 old. The rules of its colours are in `bootc/upgrade/release_planner/status.py`, its sentences in
 `status_texts.py`.
+
+What happened to the releases, the updates and the decisions stays in git, on a branch of its own,
+and the status page shows it: see [release-history.md](release-history.md).
 
 A minor syncs the ReleaseManifest only when the sync is what makes it a
 minor. The decision and the check are in
@@ -219,8 +223,8 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    ```
 
 7. When the lab run and the whole run of the tag are green, the promotion makes it
-   Latest on Thursday. It leaves a minor to you: step 7 of the next section, with this
-   version. A release that changes something about Cilium gets
+   Latest on Thursday. A minor waits for a click: see
+   ["Approving a minor"](#approving-a-minor). A release that changes something about Cilium gets
    [a second lab run](lab-runner.md#a-release-that-moves-cilium-is-tested-twice) by itself, with
    `-f cni=cilium`, and needs both. The summary of the run has the commands ready to copy.
 
@@ -307,7 +311,8 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
    ```
 
 7. When the lab run and the whole run of the tag are green, `promotion.yaml` makes
-   the release Latest on Thursday, at 07:37 UTC. It leaves a minor to you. A release
+   the release Latest on Thursday, at 07:37 UTC. A minor waits for a click:
+   ["Approving a minor"](#approving-a-minor). A release
    that changes something about Cilium, also with a new k4all-operator or image only, gets
    [a second lab run](lab-runner.md#a-release-that-moves-cilium-is-tested-twice) by
    itself, with `-f cni=cilium`, and needs both. The
@@ -408,9 +413,9 @@ pull request, with `fixedBy: v2.8.2`. Both are in
 ["One candidate at a time"](#one-candidate-at-a-time). The
 block alone can go to main before the fix is ready: `blocked: true`, and the
 other line when the number of the fix is known. The `notes` of v2.8.2 name the
-operator that main pins (`k4all-operator v0.8.1`): the unit tests ask that of the
-newest release that syncs. Only while that release is withdrawn, and nothing has
-followed it, the pin may be the one that the withdrawn release names.
+operator that main pins (`k4all-operator v0.8.2`): the unit tests ask that of the
+newest release that syncs. Only while that release is blocked, and nothing has
+followed it, the pin may be the one that the blocked release names.
 
 Only the run that the push of the tag starts publishes the release. A
 dispatch of the workflow with the version of a cluster patch stops in the
@@ -597,9 +602,10 @@ rehearsal (`vX.Y.Z-rc.N`), which is never promoted.
 | The published files are tested again on GitHub's runners, and leave results | the same run |
 | A lab tests them on three nodes, and leaves a result. A release that changes something about Cilium is tested once more, on a cluster with Cilium | `lab.yaml`, which `lab-candidate.yaml` starts |
 | The candidate becomes Latest on Thursday | `promotion.yaml` |
+| A minor is shown to its reviewers, and becomes Latest when one of them approves it | `approval.yaml` |
 
-**Nobody has to do anything for a release that is green.** Only a minor waits for the
-maintainer. When the promotion is red it opens its `ready-for-human` issue. The first run
+**Nobody has to do anything for a release that is green.** Only a minor waits for a
+click: ["Approving a minor"](#approving-a-minor). When the promotion is red it opens its `ready-for-human` issue. The first run
 with nothing to say closes it.
 
 The steps by hand are only for when the workflow cannot do it. They are in step 7 of
@@ -631,7 +637,8 @@ not:
 - it was published at least 24 hours ago. Before that nobody has to act: the run
   is not red, also when a check did not end yet;
 - it is not a minor. A minor waits for the maintainer, and the run is not red
-  for that;
+  for that, also when the minor was rejected. It is red when nobody can be asked:
+  ["Approving a minor"](#approving-a-minor);
 - it was not promoted before: it has no asset `promotion.json` or
   `promotion-TIME.json`;
 - it is Thursday in UTC. "Re-run" on another day promotes nothing.
@@ -705,6 +712,103 @@ gh workflow run promotion.yaml -f version=vX.Y.Z -f dry_run=false
 Until it is blocked, or a newer minor is listed in its place, the promotion is red
 every Thursday. It does not promote the release again: the record says that it was
 promoted before. Do not delete the record.
+
+### Approving a minor
+
+A green minor waits for a yes. `approval.yaml` asks for it every day at 15:47 UTC, once
+for each candidate, when every check is green and the release is a day old. GitHub tells
+the reviewers, and the status page leads to the run.
+
+The page of the run shows what the release is, what was tested and in which run, what was
+not tested, the text of the release, and its files with their sha256. Then: **Review
+deployments**, tick `release-approval`, and one of the two:
+
+| Button | What happens |
+|---|---|
+| **Approve and deploy** | The run asks every question of the promotion again, with facts fetched now. When all is green and nothing changed, the minor becomes Latest, on any day. Anything else stops it, and the issue of the promotion says why |
+| **Reject** | The minor stays a prerelease, and nobody is asked again for the same files. No patch is promoted either: see below |
+
+One click of one reviewer is enough. Do not approve from Friday 12:30 to Saturday 16:30
+UTC: somewhere clusters update by themselves then. Nothing checks that.
+
+The click is for what the page shows: the version, the commit of its tag, the sha256 of its
+files, the results of its tests, what was not tested, and the Latest release that it
+follows. When one of them changed, the click does nothing, and the next run asks again. The
+text of the release can change without that. The protection of the environment is asked for
+again too, and only the approval of a person counts: GitHub lets an app approve as well. When
+the click was lost, as when the job after it was cancelled, the issue says so, and the next run
+asks again.
+
+**While a minor waits, and after a rejection, no patch is promoted**, an urgent one included.
+Only one candidate may wait, and with two the promotion is red for both. So answer soon, and
+tag a minor only when nothing urgent is open. There are two ways on:
+
+- **approve the minor.** After a rejection, ask once more, `gh workflow run approval.yaml`, and
+  approve it then. An urgent patch can go out after it, as v2.9.1;
+- **give the minor up**, and make the next release the next minor, v2.10.0, with the urgent fix
+  in it. The same pull request takes the entry of v2.9.0 out of `releases.yaml`: ["One candidate
+  at a time"](#one-candidate-at-a-time) has the steps, and what that costs. v2.10.0 waits for
+  its own approval.
+
+Do not block the minor: no node can go past a blocked minor, so nobody could reach the release
+after it. A way to give up a minor that was never Latest, so that a patch can go out, is still
+missing ([#413](https://github.com/gpillon/k4all/issues/413)).
+
+**After a rejection** nothing is broken, so the promotion of each Thursday is green and says
+"v2.9.0 was rejected on 2026-12-31, and stays a prerelease". Only GitHub shows the run with
+the request as failed: it ends every rejected review that way. The issue of the promotion stays
+open with what can be done, and the status page shows an open action. A check that turns red
+after the rejection is a fault as ever: the run is red, and the issue has both. When the files of
+the minor change, that is a new question, and the next daily run asks it.
+
+**A rejection counts for 90 days** from its request, as long as GitHub keeps that. Then the
+planner does not know of it any more, and the issue is closed, although the minor still keeps
+every patch from its promotion. The minor would be asked for again, but as a rule its
+test results are older and gone too, and then nobody is asked and it cannot become Latest.
+
+More about the requests:
+
+- **To ask now:** `gh workflow run approval.yaml`.
+- **To see a request that can change nothing:** `gh workflow run approval.yaml -f trial=true`.
+  It asks for the release that is Latest already. The next daily run closes it.
+- **A request that nobody answers** ends after 30 days, GitHub's limit. The next daily run
+  asks again. The same goes for a run that somebody cancels: that is no rejection.
+- **"Re-run"** asks nobody and promotes nothing.
+- **A request that can promote nothing any more** is cancelled by the next daily run: the
+  minor has another result, is Latest or was given up, or a second candidate was published.
+  One that somebody answered is never cancelled.
+- **By hand**, without a click: a dispatch of `promotion.yaml` with the name of the minor, as
+  above.
+
+The run that waits has no runner and holds no lab, no build and no other run up. Only the minor
+does, as above.
+
+**The answer to a real request is always a person's own click.** GitHub knows only which
+login answered. An agent or a script that has the login of a reviewer could answer through
+the API, and the environment cannot tell it from the person. So no agent and no script
+answers a real request, whatever it may do elsewhere. A trial can be answered that way:
+it changes nothing.
+
+**The setup**, once for a repository. The run asks nobody while the environment
+`release-approval` is not there, has no required reviewer, or lets an administrator go on
+without a review: a job in it would run without a yes. The issue of the promotion then says
+so. GitHub takes up to six reviewers, users or teams. Each needs read access to the
+repository. An administrator makes it, with the ids that `gh api users/NAME --jq .id` gives:
+
+```bash
+gh api --method PUT repos/OWNER/REPOSITORY/environments/release-approval --input - <<'EOF'
+{"wait_timer": 0, "prevent_self_review": false, "can_admins_bypass": false,
+ "reviewers": [{"type": "User", "id": 1}, {"type": "User", "id": 2}],
+ "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
+EOF
+gh api --method POST repos/OWNER/REPOSITORY/environments/release-approval/deployment-branch-policies \
+  -f name=main -f type=branch
+gh api repos/OWNER/REPOSITORY/environments/release-approval     # read it back
+```
+
+`prevent_self_review` stays off: GitHub counts who last changed the schedule as the one who
+started a daily run, and that person could not approve it. After a move of the repository to
+an organization, look at the environment again.
 
 ### Rehearsing a release
 
@@ -2353,6 +2457,22 @@ What v2.8.0 does with what is left of keepalived:
   kube-vip restores as usual, without that file. To install a new cluster
   instead, delete the archive in `/var/opt/k4all/restore` and reboot.
 
+### The backup during the installation (from v2.8.3)
+
+The installer copies the backups of all disks into its memory, the newest first,
+because their disk may be formatted. Its page offers a restore only for a
+backup that it could copy whole. For another one it says why not, for example
+that there is not enough free memory. When the chosen backup cannot be copied to
+the new system at the end, the installer says so and asks whether to go on. The
+copy in memory may then be the only one, and it is gone when the machine
+restarts: the message says where it is, so that you can save it before you
+answer. The node has to be installed again to restore it.
+
+Before v2.8.3 the installer said nothing in these cases, and the node was set up
+as a new one ([#427](https://github.com/gpillon/k4all/issues/427)). Keep a copy
+of the backup on another machine or on a USB stick before you install a node
+again.
+
 ### A restore that fails (from v2.8.0)
 
 A restore that fails for any reason stops the first boot: the bootstrap node
@@ -2369,12 +2489,33 @@ logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
   restored", as for a refused backup. The node then restores the next backup
   that it finds, and is a new install when there is none. After a
   restore that stopped halfway the node has the backup's config, hostname and
-  certificates, and without the archive it would make a new cluster with them.
-- For a full restore after a stop, the safe way is to fix the cause and then to
-  install the node again with a good copy of the backup. If you only fix the
-  cause, or put a good copy in the place of the file, and reboot, the backup's
-  data comes back, but the firewall and role settings of the installer can stay
-  on the node.
+  certificates. Before v2.8.3 it would make a new cluster with them when the
+  archive is gone.
+- From v2.8.3 the node waits after a stop: it takes no role, no proxy and no
+  firewall settings from the installer, and the setup does not reboot it. Fix the
+  cause, or put a good copy in the place of the file, and reboot: the restore
+  then starts from the beginning. Before v2.8.3 the firewall, proxy and role
+  settings of the installer could stay on the node
+  ([#431](https://github.com/gpillon/k4all/issues/431)): there, install the node
+  again with a good copy of the backup.
+- From v2.8.3 a node with a part of a backup on it does not become a new node when
+  the archive is gone: the first boot stops again and says so. A node that is
+  already set up goes on as it is.
+- Automatic updates do not know that the first boot is stopped. A node that waits
+  longer can take one, and reboot, in the upgrade window
+  ([#451](https://github.com/gpillon/k4all/issues/451)).
+- A backup of k4all 1.x does not bring back the settings of
+  `/etc/k4all-config.json`, such as the firewall, the proxy and the features.
+  Choose them in the installer as they were
+  ([#452](https://github.com/gpillon/k4all/issues/452)).
+- From v2.8.3 a restored node keeps the `/etc/k8s-config.yaml` of its backup, with
+  the cluster's networks and the names in `certSANs`. Before v2.8.3 it got the
+  template of a new node
+  ([#432](https://github.com/gpillon/k4all/issues/432)). To repair such a node,
+  take the file from the backup:
+  `tar -xzf BACKUP -O ./config/k8s-config.yaml`. Compare it with the one on the
+  node first, and keep a copy of that one. A file in the format `v1beta3` (k4all
+  up to 1.7) is converted: the old one stays as `/etc/k8s-config.yaml.v1beta3.bak`.
 - From v2.8.3, a file with a backup's name (`k4all-backup-*.tar.gz`) that is
   cut, damaged or no k4all backup stops the first boot too. Before v2.8.3 the
   node was set up as a new one, and the only sign was the line "No backup
@@ -2384,7 +2525,11 @@ logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
   puts the one you chose, and then in `/var/opt/k4all/backups`. The first
   folder with such a file decides, and in it the last path by name: of one
   node's backups next to each other the newest. When that file is not good, the
-  node takes no other one by itself, also not from the next folder.
+  node takes no other one by itself, also not from the next folder. It does not
+  look on USB drives and data partitions: choose a backup that is there in the
+  installer, under **K4All Storage & Backup**. `k4all-backup.sh` still names both
+  as places where the node finds it by itself; do not count on that
+  ([#429](https://github.com/gpillon/k4all/issues/429)).
 
 **Before the hop into v2.8.0**, look for a node that was set up although its
 restore failed, which releases before v2.8.0 allowed. Its restore still runs,
@@ -2403,7 +2548,8 @@ touch /opt/k4all/restore.done
 
 Otherwise, from v2.8.0, the units that need the restore fail with it at every
 boot; on the bootstrap node the one that refreshes the dashboard's routes is
-among them. Do not only move the archive out of `/var/opt/k4all/restore`: the
+among them. From v2.8.3 the role dispatcher is too: the node then keeps the
+scripts of the older image. Do not only move the archive out of `/var/opt/k4all/restore`: the
 next boot would then restore the newest of the node's own backups in
 `/var/opt/k4all/backups`, over the running node.
 

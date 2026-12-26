@@ -15,11 +15,13 @@ nobody:
   ones of GLOSSARY.md. What is not known is "Not available".
 
 Tests refuse a word of address, a question mark, an internal word and a state that
-is not in STATES. The reason of a hold is shown as holds.yaml has it.
+is not in STATES. The reason of a hold is its field "public" in holds.yaml, as it is there.
 
 {name} is a fact. A sentence with a fact that is not known, or does not apply, is
 left out, so a sentence needs no "if". A pair is (for one, for {count}).
 """
+
+from release_planner import history_texts
 
 STATES = (
     # the condition of k4all, and of each thing on the page: the four colours
@@ -80,12 +82,15 @@ EN = {
 
     # --- the pages ---
     "pages": {"index.html": "Overview", "releases.html": "Releases",
-              "components.html": "Components", "automation.html": "Automation"},
+              "components.html": "Components", "automation.html": "Automation",
+              "history.html": history_texts.EN["page"]},
     "navigation": "Pages",
     "aboutPage": {"releases.html": "The upcoming release, the current one and the ones before it.",
                   "components.html": "Newer versions of the components of k4all, and when they "
                                      "enter a release.",
-                  "automation.html": "The jobs that check, prepare, test and publish the releases."},
+                  "automation.html": "The jobs that check, prepare, test and publish the releases.",
+                  "history.html": history_texts.EN["about"]},
+    "history": history_texts.EN,
 
     # --- the headings ---
     "headings": {"previous": "Previous releases", "current": "Current release",
@@ -103,11 +108,13 @@ EN = {
     # --- the links, by what they open: the first part of an address that fits ---
     "links": (("/issues/", "Ticket"), ("/pull/", "Pull request"), ("/actions/runs/", "Run details"),
               ("/workflows/lab.yaml", "Lab runs"), ("/workflows/promotion.yaml", "Promotion runs"),
+              ("/workflows/approval.yaml", "Approval runs"),
               ("/workflows/status-page.yaml", "Status page runs"),
               ("/workflows/build.yaml", "Build runs"), ("/workflows/", "Workflow"),
               ("/releases/tag/", "Release notes"), ("holds.yaml", "Updates on hold"),
               ("bump-policy.yaml", "Update policy"), ("#acknowledgements", "Exception procedure"),
-              ("#promoting", "Promotion procedure"), ("/docs/", "Release procedure")),
+              ("#promoting", "Promotion procedure"), ("#approving", "Approval procedure"),
+              ("/docs/", "Release procedure")),
     "otherLink": "Details",
     "news": "Upstream release notes",
     "notes": "Release notes",
@@ -257,9 +264,24 @@ EN = {
             "next": ("{untestedDo}", "{thenDo}")},
         "candidate-big": {
             "title": "{version} awaits approval",
+            "text": ("Published, not yet the current release. A minor release always has a manual "
+                     "approval.", "Before it, no component update and no system image becomes the current "
+                     "release."),
+            "facts": (("Approval request", "open since {since}"),),
+            "next": "Approval or rejection of the request on GitHub."},
+        "candidate-rejected": {
+            "title": "{version} rejected",
+            "text": ("Published, and not approved as the current release.",
+                     "{current} remains the current release.",
+                     "Before its approval, no component update and no system image becomes the "
+                     "current release."),
+            "facts": (("Rejected", "{since}"),),
+            "next": "A new approval request, or a newer minor release in its place."},
+        "candidate-no-review": {
+            "title": "{version}: approval not possible",
             "text": "Published, not yet the current release. A minor release always has a manual "
-                    "approval.",
-            "next": "Start of the promotion workflow with version {version} and without dry run."},
+                    "approval, and GitHub has no reviewer for it.",
+            "next": "Setup of the reviewers in the repository settings."},
         "decision": {
             "title": "{short}: decision open",
             "state": ("Decision open", (", overdue since {overdueFrom}", ", due {askUntil}")),

@@ -72,7 +72,7 @@ setup_state() {
         && save releasemanifest get releasemanifest k4all && save pods get pods -A; } \
         || { echo "Rook or KubeVirt is not there yet"; return 10; }
     checks setup "$FACTS" --nodes "$NODES" --since "$SINCE" || return
-    "$HERE/../vm/node-checks.py" settled "$FACTS" || return 10
+    "$HERE/../vm/node-checks.py" settled "$FACTS" || return $(($? == 3 ? 1 : 10))    # 3: never
 }
 ceph_state() {
     # Nothing old, as in guest_facts.

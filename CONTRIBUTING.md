@@ -95,7 +95,8 @@ In the pull request that moves the version:
    `acceptances.yaml`. It lists every such change of the move.
 3. Look at each change: who uses the field, and what happens to objects that
    have it. Then write `reason` and `decidedBy`. The reason goes into the
-   release notes, so write it for the people who run k4all.
+   release notes, so write it for the people who run k4all. `public`, one plain
+   sentence, is the reason on the public status page, which shows none without it.
 
 The check is green only when the entry lists exactly the changes that the move
 makes. It accepts CRD changes only: a value that the chart refuses, or a chart
@@ -172,6 +173,34 @@ a history entry, which starts with `X.Y.Z (k4all vA.B.C):`, `X.Y.Z:` or
 names the line only ("1.19", "chart 12"). A test checks this for the pinned
 versions; follow it also for the application version of a chart, which the
 test cannot know.
+
+## Workflows
+
+A file in `.github/workflows/` says four things itself, and
+[`test_workflow_rights.py`](bootc/tests/upgrade/test_workflow_rights.py) checks them.
+
+- **What its token may do.** Each workflow has `permissions` at the top, nearly always
+  `contents: read`. A job that needs more has its own `permissions`, and then it has only
+  what stands there: name `contents: read` again. A job that calls another workflow gives
+  it at least what the jobs there ask for, or GitHub does not start the run. So no
+  workflow depends on the default that is set for the repository.
+- **Which code it runs.** An action is named by its full commit, with its version beside it,
+  because whoever controls an action can move its tag:
+
+  ```yaml
+  uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3.7.0
+  ```
+
+  `git ls-remote --tags https://github.com/docker/login-action` shows the commit of each
+  version (the line with `^{}`, when there is one). No tool looks for new versions: a
+  person moves a pin.
+- **What a new run cancels.** Only the checks of a pull request: a push cancels those of
+  the push before it, and `main` asks for the checks of the last commit alone. The build of
+  a tag, the nightly build, and whatever publishes or merges are never cancelled. The build
+  of a branch is, by the next push to that branch.
+- **What it takes from GitHub's Actions cache.** Nothing, for the image of a release or of
+  the Headlamp plugin: most jobs on `main` can write that cache, and nobody checks who
+  wrote what is in it. The build of a branch uses it.
 
 ## When the release bot merges by itself
 

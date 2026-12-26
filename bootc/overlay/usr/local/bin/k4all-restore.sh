@@ -18,6 +18,11 @@ RESTORE_DIR="/var/opt/k4all/restore"
 # Files restore_node_customizations wrote, for restore_selinux_contexts.
 RESTORED_PATHS=()
 RESTORE_DONE="/opt/k4all/restore.done"
+# There from the first write to the node until the restore is done.
+RESTORE_STARTED_FILE="/opt/k4all/restore-started"
+# k4all-role-dispatcher.sh reads it: /etc/k8s-config.yaml is the backup's.
+KUBEADM_CONFIG_RESTORED="/opt/k4all/k8s-config-restored"
+OVERRIDES_BASE="${OVERRIDES_BASE:-/usr/local/bin/overrides}"
 RESTORE_MARKER="K4ALL_BACKUP_V2"
 
 RED='\033[0;31m'
@@ -120,10 +125,14 @@ restore_etcd_snapshot_podman() {
 # LAST_ERROR and in the log. It does not go on to another one: that may be
 # older, or of another node, and nobody would know. Not for $(...), which would
 # lose both variables.
+# Only these two folders: the installer copies the backup that a person chose
+# into the first one. A backup on a USB drive or a data partition is chosen
+# there. A search for one here would restore it also when the person chose a new
+# installation (#429).
 find_backup_archive() {
     local dir names reason
     ARCHIVE=""
-    for dir in "$RESTORE_DIR" /var/opt/k4all/backups /run/media /mnt; do
+    for dir in "$RESTORE_DIR" /var/opt/k4all/backups; do
         [ -d "$dir" ] || continue
         ARCHIVE="$(find "$dir" -maxdepth 3 -name 'k4all-backup-*.tar.gz' -type f 2>/dev/null \
             | sort | tail -n 1)" || true
@@ -260,6 +269,51 @@ pin_node_ip() {
         echo "KUBELET_KUBEADM_ARGS=\"--node-ip=${node_ip}\"" >> "$flags_file"
     fi
     log "  + kubelet --node-ip=${node_ip} (the node's InternalIP in the backup)"
+}
+
+# After a restore that failed, k4all-node-ip pinned the kubelet to the address
+# the node had then. The kubelet reads that flag after the one of the backup
+# (pin_node_ip), so it goes. k4all-node-ip sets it again in this boot where the
+# backup has none. A --node-ip that k4all did not write stays.
+drop_node_ip_of_an_earlier_try() {
+    local mine
+    mine="$(cat "$K4ALL_NODE_IP_STATE" 2>/dev/null || true)"
+    [ -n "$mine" ] || return 0
+    rm -f "$K4ALL_NODE_IP_STATE"
+    [ "$(kubelet_node_ip_flag "$KUBELET_SYSCONFIG")" = "$mine" ] || return 0
+    sed -i -E "/^KUBELET_EXTRA_ARGS=/s/[[:space:]]*--node-ip[= ][^[:space:]\"']*//" "$KUBELET_SYSCONFIG"
+    log "  - kubelet --node-ip=$mine, which an earlier try of the restore left"
+}
+
+# The kubeadm configuration of the old node: its networks, certSANs and
+# endpoint, which enable-cluster.sh and phase 3 read. A file in v1beta3 (k4all
+# up to 1.7), which kubeadm 1.37 cannot read, becomes the image's template with
+# the cluster's values in it. The old file stays next to it, and is all there is
+# of it when it cannot be read: that is no reason to stop the restore halfway.
+restore_kubeadm_config() {
+    local saved="$1" target="$2" role="$3"
+    local template="$OVERRIDES_BASE/$role/k8s-config-$role.yaml" key value
+    if ! grep -Eq "^apiVersion:[[:space:]]*[\"']?kubeadm\.k8s\.io/v1beta3([\"'[:space:]]|$)" "$saved" \
+            || [ ! -f "$template" ]; then
+        cp -f "$saved" "$target"
+        log "  + $target"
+        return 0
+    fi
+    cp -f "$saved" "$target.v1beta3.bak"
+    cp -f "$template" "$target"
+    if ! yq e '.' "$saved" >/dev/null 2>&1; then
+        warn "  $target is the one of a new node: the backup's cannot be read, see $target.v1beta3.bak"
+        return 0
+    fi
+    for key in networking.podSubnet networking.serviceSubnet networking.dnsDomain \
+               clusterName controlPlaneEndpoint apiServer.certSANs; do
+        value="$(yq e -o=json -I=0 \
+            "select(.kind == \"ClusterConfiguration\") | .$key // \"\"" "$saved")"
+        [ -n "$value" ] && [ "$value" != '""' ] || continue
+        VALUE="$value" yq e -i \
+            "(select(.kind == \"ClusterConfiguration\") | .$key) = (strenv(VALUE) | from_json)" "$target"
+    done
+    log "  + $target (kubeadm v1beta4, with the cluster's values; the old file is $target.v1beta3.bak)"
 }
 
 # Mount units, drop-ins, dispatcher scripts, sysctl and extra fstab lines
@@ -462,8 +516,18 @@ source /usr/local/bin/k4all-utils
 ARCHIVE=""
 WORK_DIR=""
 LAST_ERROR=""        # the last err()
-RESTORE_STARTED=""   # set before the first write to the node
+RESTORE_STARTED=""   # set before the first write to the node, also by an earlier try
 REPORTED=""          # set when the login prompt already says why
+
+# The node was set up although its restore failed, which releases before v2.8.0
+# allowed. It is in a cluster: without an archive it goes on as it is.
+node_is_set_up() {
+    [ -f /opt/k4all/k8s-setup-init.done ] || [ -f /opt/k4all/auto-join.done ]
+}
+
+if [ -f "$RESTORE_STARTED_FILE" ] && ! node_is_set_up; then
+    RESTORE_STARTED=1
+fi
 
 # Before every advice to install the node again: that clears the disk, and the
 # file with it.
@@ -471,9 +535,10 @@ only_copy() {
     echo "If the backup on this node is the only copy, first copy it to another place. The file: $ARCHIVE"
 }
 
-# The end of the script. fck8s-k8s-setup-ph3 and fck8s-auto-join require this
-# unit, so a restore that fails stops the first boot: say so at the login
-# prompt, with what to do. The unit runs again at every boot until it succeeds.
+# The end of the script. The role, the proxy, phases 2 and 3 and the join require
+# this unit, so a restore that fails stops the first boot before they take the
+# installer's choices: say so at the login prompt, with what to do. The unit runs
+# again at every boot until it succeeds, and they then run for the first time.
 finish() {
     local rc="$1" failed="$2" todo what="The restore of the backup ${ARCHIVE##*/} failed"
     [ -z "$WORK_DIR" ] || rm -rf "$WORK_DIR"
@@ -481,10 +546,13 @@ finish() {
         clear_first_boot_error
         return 0
     fi
-    if [ -z "$ARCHIVE" ]; then
+    if [ -z "$ARCHIVE" ] && [ -n "$RESTORE_STARTED" ]; then
+        what="The restore of a backup is not finished"
+        todo="A part of the backup is already on this node: it can become neither the old node nor a new one. Put the backup into $RESTORE_DIR and reboot, or install the node again."
+    elif [ -z "$ARCHIVE" ]; then
         what="There is no backup to restore, but this step failed"
         todo="Fix the cause and reboot: every boot tries this step again."
-    elif [ -f /opt/k4all/k8s-setup-init.done ] || [ -f /opt/k4all/auto-join.done ]; then
+    elif node_is_set_up; then
         # Moving the archive away is not enough: find_backup_archive then
         # takes one of the node's own backups.
         todo="This node was set up without this backup, and every boot tries the restore again. To keep the node as it is: touch $RESTORE_DONE"
@@ -495,7 +563,7 @@ finish() {
 A part of the backup is already on this node: do not delete the backup to go on without it. Fix the cause and reboot (every boot tries the restore again), or install the node again."
     else
         todo="$(only_copy)
-Nothing was restored. The safe way to a full restore: fix the cause, then install the node again with a good copy of the backup. If you only fix the cause (or put a good copy in the place of the file) and reboot, the backup's data comes back, but the firewall and role settings of the installer can stay. To go on without this backup, remove $ARCHIVE and reboot: the node then restores the next backup that it finds, or is a new install when there is none."
+Nothing was restored. Fix the cause, or put a good copy of the backup in the place of the file, and reboot: every boot tries the restore again. If that does not help, install the node again with a good copy of the backup. To go on without this backup, remove $ARCHIVE and reboot: the node then restores the next backup that it finds, or is a new install when there is none."
     fi
     echo "[k4all-restore] $todo" >&2
     report_first_boot_error "$what: ${LAST_ERROR:-this command failed: $failed}
@@ -508,10 +576,16 @@ trap 'finish "$?" "$BASH_COMMAND"' EXIT
 # set up as a new one. finish says what to do.
 find_backup_archive || exit 1
 
+if [ -z "$ARCHIVE" ] && [ -n "$RESTORE_STARTED" ]; then
+    err "an earlier try stopped halfway, and there is no backup in $RESTORE_DIR any more"
+    exit 1
+fi
+
 if [ -z "$ARCHIVE" ]; then
     log "No backup archive found — fresh installation, skipping restore."
     mkdir -p /opt/k4all
     touch "$RESTORE_DONE"
+    rm -f "$RESTORE_STARTED_FILE"
     exit 0
 fi
 
@@ -529,13 +603,15 @@ fi
 
 # A cluster on keepalived cannot come back on a k4all without it. The HA type
 # of the saved node config says so, and not network/keepalived.conf: a node
-# moved to kube-vip keeps that file, and older backups have it. Nothing is
-# restored, and the first boot stops here instead of making a new cluster.
+# moved to kube-vip keeps that file, and older backups have it. Nothing of it
+# is restored, and the first boot stops here instead of making a new cluster.
 BACKUP_CONFIG="$WORK_DIR/config/k4all-config.yaml"
 [ -f "$BACKUP_CONFIG" ] || BACKUP_CONFIG="$WORK_DIR/config/k4all-config.json"   # k4all 1.x
+without_it="Nothing was restored. For a new install without this backup, delete $ARCHIVE and reboot."
+[ -z "$RESTORE_STARTED" ] || without_it="A part of a backup is already on this node, from an earlier try: for a new install, install the node again."
 if ! refuse_keepalived "the node config in the backup $(basename "$ARCHIVE")" \
     "$(only_copy)
-Nothing was restored. Restore this backup with the k4all v2.7.8 ISO, move the API address to kube-vip there, and make a new backup. For a new install without it, delete $ARCHIVE and reboot." \
+Restore this backup with the k4all v2.7.8 ISO, move the API address to kube-vip there, and make a new backup. $without_it" \
     "$BACKUP_CONFIG"; then
     REPORTED=1
     LAST_ERROR="its ha.type is keepalived"
@@ -549,16 +625,26 @@ BACKUP_VERSION="$(jq -r '.k4all_version' "$WORK_DIR/metadata/backup-info.json")"
 log "Restoring backup from: ${BACKUP_HOSTNAME} (${BACKUP_NODE_TYPE} node, K4All ${BACKUP_VERSION})"
 
 RESTORE_STARTED=1
+mkdir -p /opt/k4all
+touch "$RESTORE_STARTED_FILE"
+rm -f "$KUBEADM_CONFIG_RESTORED"     # of an earlier try
+drop_node_ip_of_an_earlier_try
 
 # --- Restore configuration files ---
 log "Restoring K4All configuration files..."
 if [ -d "$WORK_DIR/config" ]; then
-    for f in k4all-config.json k4all-config.yaml k4all-upgrade.yaml node-type k4all-release.yaml k8s-config.yaml; do
+    for f in k4all-config.json k4all-config.yaml k4all-upgrade.yaml node-type k4all-release.yaml; do
         if [ -f "$WORK_DIR/config/$f" ]; then
             cp -f "$WORK_DIR/config/$f" "/etc/$f"
             log "  + /etc/$f"
         fi
     done
+
+    if [ -f "$WORK_DIR/config/k8s-config.yaml" ]; then
+        restore_kubeadm_config "$WORK_DIR/config/k8s-config.yaml" /etc/k8s-config.yaml \
+            "$(tr -d '[:space:]' < /etc/node-type 2>/dev/null || echo "$BACKUP_NODE_TYPE")"
+        touch "$KUBEADM_CONFIG_RESTORED"
+    fi
 
     if [ -f "$WORK_DIR/config/hostname" ]; then
         cp -f "$WORK_DIR/config/hostname" /etc/hostname
@@ -645,4 +731,5 @@ echo "$ARCHIVE" > /opt/k4all/restore-source.txt
 # deploy-operator.sh reads it: a cluster restored from 1.x keeps its components.
 echo "$BACKUP_VERSION" > /opt/k4all/restored-from-version
 touch "$RESTORE_DONE"
+rm -f "$RESTORE_STARTED_FILE"
 log "Restore completed successfully from: $ARCHIVE"
