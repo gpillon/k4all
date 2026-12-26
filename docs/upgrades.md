@@ -1697,9 +1697,19 @@ The state of the upgrade is in `/var/lib/k4all/upgrade/state.json`.
 ## Cluster patches (from v2.8.0)
 
 A cluster patch is a release with no OS image. It changes the cluster's
-ReleaseManifest and nothing on the nodes: the k4all-operator and the
-components update, and no node drains or reboots. The decision is
-[ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md).
+ReleaseManifest and nothing on the nodes. The k4all-operator and the
+components update, so their pods restart. No node drains or reboots. The
+decision is [ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md).
+
+**With a new Rook or Ceph, storage can wait for a moment.** Ceph's daemons
+restart one after the other, also after the end of the sync:
+
+- volumes stay in use. A new volume, a snapshot or an attachment can wait for 15
+  to 20 seconds at a time, while the mons elect a leader. That can happen some
+  times in the first minutes;
+- each node downloads the new Ceph image, 1.5 GB. If its disk is slow, programs
+  that write to it wait, and so do VMs with a disk on Ceph: up to about a minute
+  in the lab, where three nodes share one disk.
 
 A cluster patch belongs to one node release, its image release. `v2.8.1` can
 be a cluster patch of `v2.8.0`: the nodes stay on v2.8.0 and the cluster
