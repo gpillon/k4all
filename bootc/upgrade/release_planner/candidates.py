@@ -36,8 +36,10 @@ Entry = collections.namedtuple("Entry", "kind minor syncs why next field wrong g
 
 # Why a release cannot be the next one. what: a sentence without its full stop.
 # edit: what to change, or None. wait: what to wait for in its place, "v2.8.2 is
-# Latest", or None. delete: a tag that has to go, and then neither of the two.
-Problem = collections.namedtuple("Problem", "what edit wait delete", defaults=(None, None, None))
+# Latest", or None. delete: a tag that has to go, and then neither of the two. branch:
+# whether the edit is one on the release's own branch, and not on main.
+Problem = collections.namedtuple("Problem", "what edit wait delete branch",
+                                 defaults=(None, None, None, False))
 
 
 # --- releases.yaml ----------------------------------------------------------------
@@ -345,12 +347,12 @@ def after_taking_back(version):
 def advice(version, problem, tagged):
     """The Problem of ``version`` as a text: for the build of its tag, or for the
     pull request that brings it."""
-    what, edit, wait, delete = problem
+    what, edit, wait, delete, branch = problem
     gone = delete and ("f the build of %s does not run any more, delete that tag, which published "
                        "nothing, then re-run" % delete)
     if not tagged:
         ways = [gone and "i%s this check" % gone,
-                edit and "in this pull request %s" % edit,
+                edit and (edit if branch else "in this pull request %s" % edit),
                 wait and "merge this after %s" % wait]
         return "%s: %s" % (what, ", or ".join(filter(None, ways)))
     text = "%s. Nothing is built." % what
@@ -359,6 +361,7 @@ def advice(version, problem, tagged):
     if wait:
         text += " When %s, re-run the failed jobs of this run." % wait
     if edit:
+        where = "On its branch:" if branch else "On main,"
         text += " %s %s. Then delete the tag %s, which published nothing, and tag again." % (
-            "If %s cannot wait: on main," % version if wait else "On main,", edit, version)
+            "If %s cannot wait: on main," % version if wait else where, edit, version)
     return text + " See docs/upgrades.md, \"%s\"" % DOCS

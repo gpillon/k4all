@@ -1,0 +1,175 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""A patch of the stream before a minor that was given up (k4all#413, ADR-0019).
+
+While v2.9.0 is given up and v2.10.0 is not there yet, v2.8.4 can still go out. main has
+the content of v2.9.0, so v2.8.4 must not come from main: a node would get what was
+given up under another number. It comes from a branch that starts at the tag of the
+Latest release, with the fixes picked from main. Nothing here reads a file or the network.
+
+The facts are of branch-facts.py: which commits the release has that Latest does not have,
+where each comes from, and the versions that it pins.
+"""
+
+import re
+
+from release_planner import code, given_up, versions
+from release_planner.candidates import Problem
+from release_planner.facts import FactError
+
+# What the release commit of a patch changes, and no other commit brings from main.
+OWN_FILES = ("bootc/upgrade/releases.yaml", "bootc/upgrade/acceptances.yaml")
+OWN_FOLDERS = ("bootc/upgrade/changes/", "docs/")
+SHA = re.compile(r"[0-9a-f]{40}")
+SHOWN = 5       # commits and files that a message names
+
+
+def above(version, listed):
+    """The newest release of a given-up minor that is newer than ``version``, or None.
+    listed: {version: candidates.Entry}."""
+    key = versions.release_key
+    return max((other for other in listed if key(other) > key(version)
+                and listed[other].given_up and listed.get(given_up.minor_of(other))
+                and listed[given_up.minor_of(other)].given_up), key=key, default=None)
+
+
+def _is_own(path):
+    return path in OWN_FILES or path.startswith(OWN_FOLDERS)
+
+
+def _some(texts):
+    texts = list(texts)
+    more = len(texts) - SHOWN
+    return ", ".join(texts[:SHOWN]) + (", and %d more" % more if more > 0 else "")
+
+
+def _commits(rows):
+    return _some("%s (%s)" % (code(row["subject"]), row["commit"][:12]) for row in rows)
+
+
+def _many(rows, one, many):
+    return "%d %s" % (len(rows), one if len(rows) == 1 else many)
+
+
+def check(branch, latest):
+    """``branch``, when it has the form of branch-facts.py. FactError."""
+    def commits(rows):
+        return all(SHA.fullmatch(row["commit"]) and isinstance(row["subject"], str) for row in rows)
+    try:
+        right = (branch["latest"] == latest and isinstance(branch["hasLatest"], bool)
+                 and commits(branch["fromMain"]) and commits(branch["own"])
+                 and all(isinstance(path, str) for row in branch["own"] for path in row["paths"])
+                 and all(SHA.fullmatch(source["commit"]) and isinstance(source["onMain"], bool)
+                         and isinstance(source["paths"], list)
+                         for row in branch["own"] for source in row["sources"])
+                 and all(isinstance(version, str) for name in ("own", "main", "latest")
+                         for version in branch["pins"][name].values()))
+    except (KeyError, TypeError, AttributeError):
+        right = False
+    if not right:
+        raise FactError("not the facts of branch-facts.py after %s" % latest)
+    return branch
+
+
+def _pin(version):
+    """A key for the version of a component, or None when it is none."""
+    tool, text = versions.tool(), version.split("+", 1)[0]
+    return tool.parse_version(text) if tool.is_version(text) else None
+
+
+def _moved(pins):
+    """[(component, its version in Latest or None, its version now)]."""
+    return [(name, pins["latest"].get(name), version) for name, version in sorted(pins["own"].items())
+            if pins["latest"].get(name) != version]
+
+
+def _newer_than_main(pins):
+    found = []
+    for name, _, version in _moved(pins):
+        on_main = pins["main"].get(name)
+        if on_main is not None and _pin(version) and _pin(on_main) and _pin(version) > _pin(on_main):
+            found.append("%s %s (main has %s)" % (name, version, on_main))
+    return found
+
+
+def problems(version, latest, listed, branch):
+    """[Problem]: why ``version``, older than a minor that was given up, may not be built or
+    promoted. listed: as in candidates.problems(). branch: check()ed facts, or None when they
+    are of no use because it is a cluster patch."""
+    gone = above(version, listed)
+    start = ("start its branch at the tag %s again, and pick only its fixes from main "
+             "(git cherry-pick -x)" % latest)
+    if listed[version].kind == "cluster":
+        return [Problem("%s is a cluster patch, which only main can build, and main has the content of "
+                        "%s, which was given up" % (version, gone),
+                        "list it in `releases`, as a patch with an image of its own, on a branch that "
+                        "starts at the tag %s" % latest, branch=True)]
+    found = []
+    if not branch["hasLatest"]:
+        found.append(Problem("%s does not contain %s, the Latest release" % (version, latest), start,
+                             branch=True))
+    if branch["fromMain"]:
+        found.append(Problem(
+            "%s has %s of main that %s does not have, and main has the content of %s, which was given "
+            "up: %s" % (version, _many(branch["fromMain"], "commit", "commits"), latest, gone,
+                        _commits(branch["fromMain"])), start, branch=True))
+    unnamed = [row for row in branch["own"]
+               if not row["sources"] and not all(map(_is_own, row["paths"]))]
+    if unnamed:
+        found.append(Problem(
+            "%s has %s without the line that names the source on main: %s" % (
+                version, _many(unnamed, "commit", "commits"), _commits(unnamed)),
+            "pick them from main with git cherry-pick -x, or, after a conflict, write the line "
+            "\"(cherry picked from commit SHA)\" in the message", branch=True))
+    early = [row for row in branch["own"]
+             if not all(source["onMain"] for source in row["sources"])]
+    if early:
+        found.append(Problem(
+            "%s has %s whose source is not on main: %s" % (
+                version, _many(early, "commit", "commits"), _commits(early)),
+            "merge the fix into main first: the next minor comes from there, and would lose it",
+            branch=True))
+    newer = _newer_than_main(branch["pins"])
+    if newer:
+        found.append(Problem(
+            "%s pins a newer version than main: %s. The next minor comes from main, and would take it "
+            "back" % (version, _some(newer)), "move it on main first, or not here", branch=True))
+    return found
+
+
+def compare_by_hand(version, listed, branch):
+    """[a sentence]: what git cannot tell. A component that moves can be the reason why the
+    minor was given up, and a commit that is not what its source on main is has a conflict
+    that somebody solved, or something that somebody added."""
+    moved = _moved(branch["pins"])
+    found = moved and ["%s moves %s: check by hand that none of this is why %s was given up" % (
+        version, ", ".join("%s from %s to %s" % (name, old, new) if old else "the new %s to %s"
+                           % (name, new) for name, old, new in moved), above(version, listed))]
+    for row in branch["own"]:
+        known = {path for source in row["sources"] for path in source["paths"]}
+        other = [path for path in row["paths"] if path not in known and not _is_own(path)]
+        if row["sources"] and other:
+            found.append("%s: its commit %s changes files that its source on main does not change (%s): "
+                         "check by hand that this is only the fix"
+                         % (version, _commits([row]), _some(map(code, other))))
+    return found
+
+
+def brings(version, latest, branch):
+    """What a person reads before the tag, or before the promotion."""
+    picked = [row for row in branch["own"] if row["sources"]]
+    return "%s comes from a branch that starts at %s, with %s" % (
+        version, latest, "%s: %s" % (_many(picked, "change of main", "changes of main"),
+                                     _commits(picked)) if picked else "no change of main")
+
+
+def look(facts, name, version, latest, listed):
+    """([Problem], [what to compare by hand], [what it brings]) of ``version``. Nothing for a
+    release that no given-up minor is newer than. name: the file of branch-facts.py.
+    FactError."""
+    if not above(version, listed):
+        return [], [], []
+    if listed[version].kind == "cluster":
+        return problems(version, latest, listed, None), [], []
+    branch = check(facts.json(name), latest)
+    return (problems(version, latest, listed, branch), compare_by_hand(version, listed, branch),
+            [brings(version, latest, branch)])

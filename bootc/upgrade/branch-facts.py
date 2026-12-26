@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Where a release of an older stream comes from, for release_planner/older_stream.py.
+
+    branch-facts.py LATEST COMMIT > branch.json
+
+It applies no rule. LATEST is the tag of the Latest release. COMMIT is the one that the
+new release is built from: HEAD, or refs/tags/TAG. It writes
+
+    latest           LATEST
+    hasLatest        whether COMMIT contains the commit of LATEST
+    fromMain         the commits of main in COMMIT that LATEST does not have, the newest
+                     first: [{commit, subject}]
+    own              its other commits that LATEST does not have, the oldest first:
+                     [{commit, subject, paths, sources}]. paths: what it changes, and of a
+                     merge only what it has from no side. sources: the commits that its
+                     message names, in the line of `git cherry-pick -x`:
+                     [{commit, onMain, paths}]
+    pins             {own, main, latest}: {component: version} of the three release
+                     manifests
+
+It asks git and nothing else, and fetches from `origin` what a shallow checkout does not
+have. Exit 1, and no output, when a part cannot be read: a list with a gap would hide
+a commit.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+
+import yaml
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+MANIFEST = "bootc/overlay/usr/local/share/k4all-release.yaml"
+MAIN = "refs/remotes/origin/main"
+SOURCE = re.compile(r"^\(cherry picked from commit ([0-9a-f]{40})\)\s*$", re.M)
+
+
+def git(repo, *args):
+    return subprocess.run(("git", "-C", repo) + args, stdout=subprocess.PIPE,
+                          encoding="utf-8", errors="replace", check=True).stdout
+
+
+def is_ancestor(repo, old, new):
+    proc = subprocess.run(("git", "-C", repo, "merge-base", "--is-ancestor", old, new), check=False)
+    if proc.returncode not in (0, 1):
+        raise subprocess.CalledProcessError(proc.returncode, proc.args)
+    return proc.returncode == 0
+
+
+def fetch(repo, latest):
+    shallow = git(repo, "rev-parse", "--is-shallow-repository").strip() == "true"
+    git(repo, "fetch", "--quiet", "--no-tags", *(("--unshallow",) if shallow else ()), "origin",
+        "+refs/heads/main:" + MAIN, "+refs/tags/%s:refs/tags/%s" % (latest, latest))
+
+
+def pins(repo, ref):
+    components = yaml.safe_load(git(repo, "show", "%s:%s" % (ref, MANIFEST)))["spec"]["components"]
+    return {name: str(spec["version"]) for name, spec in components.items()
+            if spec.get("version") and spec.get("management") != "Removed"}
+
+
+def names(out):
+    return sorted(filter(None, out.split("\0")))
+
+
+def own_paths(repo, commit):
+    return names(git(repo, "diff-tree", "--root", "-r", "-c", "--no-commit-id", "--name-only",
+                     "--no-renames", "-z", commit))
+
+
+def source(repo, commit, on_main):
+    if commit not in on_main:
+        return {"commit": commit, "onMain": False, "paths": []}
+    # what a merge brings is what somebody picks of it
+    return {"commit": commit, "onMain": True, "paths": names(git(
+        repo, "diff", "--name-only", "--no-renames", "-z", commit + "^1", commit))}
+
+
+def facts(repo, latest, commit):
+    old = "refs/tags/%s^{commit}" % latest
+    new = git(repo, "rev-parse", "--verify", commit + "^{commit}").strip()
+    # everything that main has, by any way: also the commits of a merged branch
+    on_main = set(git(repo, "rev-list", MAIN).split())
+    from_main, own = [], []
+    for one in git(repo, "rev-list", "--topo-order", new, "^" + old).split():
+        message = git(repo, "log", "-1", "--format=%B", one)
+        row = {"commit": one, "subject": message.partition("\n")[0]}
+        if one in on_main:
+            from_main.append(row)
+        else:
+            own.insert(0, dict(row, paths=own_paths(repo, one), sources=[
+                source(repo, name, on_main) for name in SOURCE.findall(message)]))
+    return {"latest": latest, "hasLatest": is_ancestor(repo, old, new), "fromMain": from_main,
+            "own": own, "pins": {"own": pins(repo, new), "main": pins(repo, MAIN),
+                                 "latest": pins(repo, old)}}
+
+
+def main():
+    if len(sys.argv) != 3:
+        print(__doc__, file=sys.stderr)
+        return 2
+    latest, commit = sys.argv[1:]
+    repo = os.environ.get("BRANCH_FACTS_REPO", REPO)
+    try:
+        fetch(repo, latest)
+        doc = facts(repo, latest, commit)
+    except (subprocess.CalledProcessError, yaml.YAMLError, KeyError, TypeError, AttributeError) as exc:
+        print("cannot read where %s comes from: %r" % (commit, exc), file=sys.stderr)
+        return 1
+    json.dump(doc, sys.stdout, indent=1)
+    print()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
