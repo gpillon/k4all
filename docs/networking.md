@@ -255,10 +255,11 @@ MetalLB pool, or create it again with the class of Cilium, as in
 - Do not set `defaultLBServiceIPAM: lbipam` in `componentOverrides.cilium`:
   MetalLB and Cilium then rewrite the address of the same Services without end,
   and requests to them fail.
-- Where Cilium is `Unmanaged`, set it yourself:
-  `--set defaultLBServiceIPAM=none` with the `helm` command of [Where Cilium is
-  `Unmanaged`](#where-cilium-is-unmanaged). Only cilium-operator has to restart
-  for it: `kubectl -n kube-system delete pods -l io.cilium/app=operator`.
+- Where Cilium is `Unmanaged`, set it yourself, with only the `helm upgrade`
+  line of [Where Cilium is `Unmanaged`](#where-cilium-is-unmanaged) and
+  `--set defaultLBServiceIPAM=none` in place of its other `--set`. Only
+  cilium-operator has to restart for it:
+  `kubectl -n kube-system delete pods -l io.cilium/app=operator`.
 
 ## Ingress: Traefik
 
@@ -279,9 +280,9 @@ In a kickstart they are `--ingress-traefik-ip`, `--no-ingress-traefik` and
 use.
 
 k4all's own routes are of the class `traefik`: the Headlamp dashboard, Argo CD,
-and with Virtualization CDI's upload proxy. The dashboard answers on `dashboard.<FQDN>` and on
-`dashboard.<IP>.nip.io`: the IP is the dedicated IP, or without one the address
-of a control plane, the bootstrap node's first.
+and with Virtualization CDI's upload proxy. The dashboard answers on
+`dashboard.<FQDN>` and on `dashboard.<IP>.nip.io`: the IP is the dedicated IP,
+or without one the address of a control plane, the bootstrap node's first.
 
 ### An Ingress of the class `nginx`
 
@@ -476,19 +477,23 @@ To go back: `helm -n kube-system rollback cilium <REVISION>`, then the two
 
 **This upgrades Cilium to the version of your k4all release, and restarts it on
 every node**, two nodes at a time, once for each step. From 1.18 or 1.19 there
-are two steps: 1.19.12, then the version of the release. Read [what stops
-meanwhile](#what-stops-while-the-network-restarts), and do it in a quiet hour.
+are two steps: a 1.19 that the release names, then the version of the release.
+Read [what stops meanwhile](#what-stops-while-the-network-restarts), and do it
+in a quiet hour. Tested is only the hand-over of a Cilium that has the version
+of the release already, on one node.
 
 **k4all does not bring the old version back.** `Unmanaged` again only makes it
 leave Cilium alone, with the version and the values that it has then.
 
 1. Look at the version that runs: `helm -n kube-system get metadata cilium`.
    k4all goes on from 1.18 or later. An older Cilium, as clusters that were
-   installed with k4all 1.4 to 1.7 have it, must first be brought to 1.18 by hand,
-   one minor at a time, and with the values in a file (`helm get values`, not
-   `--reuse-values`): see [Cilium's upgrade
-   guide](https://docs.cilium.io/en/stable/operations/upgrade/). k4all itself
-   would take it to 1.19.12 in one step, and nobody has tested that.
+   installed with k4all 1.4 to 1.7 have it, must first be brought to 1.18 by
+   hand, one minor at a time, each time to its latest patch, and with the values
+   in a file (`helm get values`, not `--reuse-values`): see Cilium's guides for
+   [1.17](https://docs.cilium.io/en/v1.17/operations/upgrade/) and for
+   [1.18](https://docs.cilium.io/en/v1.18/operations/upgrade/). Each of these
+   steps restarts Cilium as well. k4all itself would take it to that 1.19 in one
+   step, and nobody has tested that.
 2. Set what the ClusterConfig has a field for, such as
    `networking.cni.cilium.l2announcements: true`. Put every other value of
    `helm get values cilium -n kube-system` that you keep under
@@ -531,13 +536,13 @@ written by somebody else than k4all.
 ## What stops while the network restarts
 
 Pods that run keep their network when an agent of Cilium or `calico-node`
-restarts. Services, the ingress and VMs stop for some seconds at most. Two
-things wait longer, on one or two nodes at a time:
+restarts. With Cilium, Services, the ingress and VMs stop for some seconds at
+most. Two things wait longer, on one or two nodes at a time:
 
-- **traffic through Cilium's Envoy**, when a release brings a new Cilium: 15
-  seconds to two and a half minutes on each node. That is traffic to pods with
-  HTTP rules in a CiliumNetworkPolicy, Cilium's Gateway API and its Ingress. New
-  connections fail, and open ones are closed;
+- **traffic through Cilium's Envoy**, when a new Cilium comes, or
+  `k8sServiceHost` changes: 15 seconds to two and a half minutes on each node.
+  That is traffic to pods with HTTP rules in a CiliumNetworkPolicy, Cilium's
+  Gateway API and its Ingress. New connections fail, and open ones are closed;
 - **a new pod on that node**: up to two and a half minutes with Cilium, up to a
   minute with Calico. It can show `FailedCreatePodSandBox`, and then starts by
   itself.
@@ -549,9 +554,13 @@ In a hop each node reboots, so its own pods move or stop, and the node is away
 for two to four minutes.
 
 These times are from tests with three nodes. A slow connection or a slow disk
-makes them longer. Not measured are: the reboot of a node with Calico, an
-address that MetalLB or Cilium announces, and DNS rules of a
-CiliumNetworkPolicy.
+makes them longer. Not measured are:
+
+- the reboot of a node with Calico;
+- Services and VMs while `calico-node` restarts;
+- an address that MetalLB or Cilium announces, and DNS rules of a
+  CiliumNetworkPolicy;
+- the restart command alone. Envoy is not in it, so its traffic should go on.
 
 ## firewalld and the pod network
 
