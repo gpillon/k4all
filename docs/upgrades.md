@@ -534,6 +534,78 @@ The operator that `main` pins may be newer than the one that the clusters have. 
 waits for the next release, whoever cuts it, and the entry of that release names it. The
 check `next-release` refuses a release that does not.
 
+### Updates that need the maintainer
+
+A new minor or major version of a component never ships by itself. The release bot prepares
+each one as a pull request, and you give one of three answers. All of it is on GitHub. The
+status page shows the same updates, with the same three links.
+
+| Your answer | What you do | What the bot does then |
+|---|---|---|
+| **Accept** | Merge the pull request, when its checks are green | Nothing. The change is on `main` and ships with the next release that fits |
+| **Later** | Open the link "Later", and create the issue. The form is filled in; you can change the day | Writes a hold until that day, and closes the pull request and the issue |
+| **No** | Open the link "No", and create the issue | Writes a hold of one year for this line of versions (`17.4`), and closes the pull request and the issue. A newer line is a new question |
+
+The bot **never merges** such a pull request, with no switch and with no label. Two pull
+requests are open at a time, at most: the tests of each take up to an hour and a half, and
+each merge starts the tests of the other one again. The text of the open ones, and the summary of
+each run, name the updates that wait for a place.
+
+**No** is not for ever, and it is not only for one version. To be asked earlier, delete the
+entry in `bootc/upgrade/holds.yaml`. To say something that a form cannot say, for example
+about a group of updates, write the entry by hand, with a pull request.
+
+**Who may answer.** Everybody can open an issue. The bot asks GitHub what the person who sent
+it may do here, and only "write" or "admin" counts. An issue of anybody else changes nothing
+and gets no comment. Do not edit your issue after you sent it: a text that was changed does
+not count. Close it and send a new one.
+
+**How an answer gets to `main`.** `main` takes only pull requests, also from the bot. So the
+bot (`.github/workflows/update-answers.yaml`) writes all open answers into `holds.yaml`, in
+one pull request from the branch `bot/answers`, and waits for the required checks. Then it
+makes the file again from the issues, and merges only when it is the same, byte for byte,
+and nothing else changed. That takes about as long as the tests. You have nothing more to do.
+
+**What the pull request says.** What changes for a cluster, what was tested, what is not
+known, and what happens after the merge. "Not ready yet" means that a person has to add
+something first, for example an entry in `acceptances.yaml`. It was **not** tested in the lab.
+
+A newer version of the same line updates the same pull request. When you push a commit to it,
+the bot leaves it to you: it writes nothing there any more, and does not close it, also not
+after an answer.
+
+**What the bot does not prepare**, and only names in the summary of its run: Kubernetes, Helm
+and the other programs of the system image, and components that `bump-policy.yaml` marks with
+`byHand`. The watch asks about them, as before.
+
+**Without an answer** nothing ships and nothing is lost. After 14 days the watch turns red, as
+for every update that nobody decided. To close the pull request is no answer: the bot
+opens it again.
+
+**The switches** are in `bootc/upgrade/bump-policy.yaml`, and both are off now:
+
+- `updateAnswers: merge` lets the bot write the answers;
+- `readyUpdates: pull-requests` lets it open the pull requests. It needs the other one.
+
+To see what the bot would do, with the whole texts, start a dry run. It writes nothing:
+
+```bash
+gh workflow run ready-updates.yaml --repo gpillon/k4all --ref main
+gh workflow run update-answers.yaml --repo gpillon/k4all --ref main
+```
+
+With `-f dry_run=false` each of them works as on its own days: every morning.
+
+**To stop it at once**, disable the workflow, and cancel its run when one is going on:
+
+```bash
+gh workflow disable update-answers.yaml --repo gpillon/k4all
+```
+
+To stop only one pull request with answers, add the label `hold` to it, make it a draft, or
+ask for changes in a review. A switch that you turn off on `main` counts from the next
+write on, also in a run that already waits for the tests.
+
 ### Blocking a cluster patch
 
 This is for one that was Latest, so clusters can have it. A candidate, which no

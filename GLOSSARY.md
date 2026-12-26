@@ -368,8 +368,12 @@ A new upstream version outside the pinned line: a component minor or major, a ch
 _Avoid_: breaking update, major update, blocked update (a blocked release is something else)
 
 **Hold**:
-A recorded "not now" for an out-of-line update: the component, the version, a reason and an expiry date, reviewed in a pull request. While it lasts, the update and the later patches of its line do not turn the watch red. From its expiry date on, the update counts again. It is not a **HOLD**, which stops a hop.
+A recorded "not now" for an out-of-line update: the component, the version, a reason and an expiry date, reviewed in a pull request or written by the release bot from the maintainer's answer. While it lasts, the update and the later patches of its line do not turn the watch red. From its expiry date on, the update counts again. It is not a **HOLD**, which stops a hop.
 _Avoid_: ignore, skip, snooze, blocked update
+
+**Ready update**:
+An out-of-line update that the release bot prepared as a pull request for the maintainer, from a branch `bot/update/...`. The bot never merges it. The maintainer gives one of three answers: accept (merge it), later (a **Hold** until a day) or no (a **Hold** of one year for that line).
+_Avoid_: bump pull request (that one has the in-line updates), proposal, suggestion
 
 **Acknowledgement**:
 A recorded "this does not matter for k4all" for a security advisory that affects the Latest release: the advisory, a reason and who decided, reviewed in a pull request. The watch still lists the advisory, but it does not turn the watch red and never starts a release. It has no expiry date; it is **stale** once no such advisory affects the Latest release. It is not a **Hold**, which is about a component update and only says "not now".

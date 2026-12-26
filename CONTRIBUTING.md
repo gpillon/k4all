@@ -242,3 +242,13 @@ After the merge the same run can cut a cluster patch, with a second pull request
 the bot from the branch `bot/release`. That has a switch of its own, `autoCut`, and
 the same ways to stop it:
 [docs/upgrades.md](docs/upgrades.md#the-cluster-track-cuts-a-cluster-patch).
+
+The bot has two more kinds of pull requests:
+
+- `bot/update/<component>`: an update that needs the maintainer. The bot prepares it and
+  **never** merges it.
+- `bot/answers`: the maintainer's answers "Later" and "No" to those, in `holds.yaml`. The
+  bot merges it when it is, byte for byte, what the answers say.
+
+Both have a switch of their own. How to answer, and how to stop them:
+[docs/upgrades.md](docs/upgrades.md#updates-that-need-the-maintainer).

@@ -8,6 +8,7 @@ import re
 import pytest
 import yaml
 
+from conftest import REPO
 from planner import UPGRADE
 from test_bot_workflows import steps_with
 from test_lab_workflow import WORKFLOWS, triggers
@@ -282,3 +283,18 @@ def test_the_scripts_tag_and_publish_nothing():
         assert not re.search(r"\bgit (-\S+ )*tag\b|--follow-tags|gh release|/git/(tags|refs)\b", text)
         assert not re.search(r"refs/heads/main\"?$", "\n".join(
             line for line in text.splitlines() if "git push" in line))
+
+
+# --- the docs ----------------------------------------------------------------------------------------
+def test_the_docs_describe_the_three_answers_and_how_to_stop():
+    with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
+        text = fh.read()
+    # the text of each pull request links to this heading
+    section = text.split("\n### Updates that need the maintainer\n")[1].split("\n### ")[0]
+    with open(os.path.join(UPGRADE, "release_planner", "ready.py"), encoding="utf-8") as fh:
+        assert "#updates-that-need-the-maintainer" in fh.read()
+    for said in ("| **Accept** |", "| **Later** |", "| **No** |", "a hold of one year",
+                 "**never merges**", "`updateAnswers: merge`", "`readyUpdates: pull-requests`",
+                 "gh workflow run ready-updates.yaml", "gh workflow run update-answers.yaml",
+                 "gh workflow disable", "the label `hold`"):
+        assert said in section, said
