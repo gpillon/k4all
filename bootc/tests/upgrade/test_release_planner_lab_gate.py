@@ -155,9 +155,10 @@ def test_the_newest_answer_counts(waiting, words, code):
 def test_only_the_labs_own_run_speaks_for_the_lab(waiting):
     # not the build of the tag, whatever an artifact there says
     for word in ("passed", "failed"):
-        waiting.results["v2.8.1"]["lab"] = {
-            "check": "lab", "version": "v2.8.1", "result": word,
-            "assets": waiting.assets["v2.8.1"], "run": "https://x"}
+        for check in lab_gate.CHECK.values():
+            waiting.results["v2.8.1"][check] = {
+                "check": check, "version": "v2.8.1", "result": word,
+                "assets": waiting.assets["v2.8.1"], "run": "https://x"}
         (reason,) = stays(waiting, "waiting for a lab")["red"]
     # and a lab run speaks for nothing else
     waiting.lab_run("v2.8.1", result={"check": "kind-e2e"})

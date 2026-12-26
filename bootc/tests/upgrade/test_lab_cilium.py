@@ -88,10 +88,16 @@ def pod(name, *images, namespace="kube-system"):
             "spec": {"containers": [{"image": image} for image in images]}}
 
 
+def operator(name, ready=True):
+    return dict(pod(name, "quay.io/cilium/operator-generic:v1.20.6"),
+                metadata={"namespace": "kube-system", "name": name, "labels": {"io.cilium/app": "operator"}},
+                status={"containerStatuses": [{"ready": True}] if ready else []})
+
+
 def cilium_cluster():
     return {"daemonsets.json": {"items": [daemonset(n) for n in ("cilium", "cilium-envoy", "kube-proxy")]},
             "pods.json": {"items": [pod("cilium-a", "quay.io/cilium/cilium:v1.20.6@sha256:1"),
-                                    pod("x", "docker.io/traefik:v3")]},
+                                    pod("x", "docker.io/traefik:v3"), operator("op-1"), operator("op-2")]},
             "clusterconfig.json": {"spec": {"networking": {"cni": {"type": "cilium"}}}},
             "releasemanifest.json": {"status": {"components": {
                 "cilium": {"state": "Installed"}, "calico": {"state": "Skipped"}}}},
@@ -132,6 +138,10 @@ def test_a_whole_cluster_with_cilium(tmp_path):
     (lambda f: f.update({"cilium-status.txt": "kube-b OK\nkube-w1 error: no answer\nkube-w2 OK\n"}),
      "the agent of kube-w1 says: error: no answer"),
     (lambda f: f.update({"cilium-status.txt": "kube-b OK\nkube-w1 OK\n"}), "2 of 3 agents said how they are"),
+    # the second one had no place while there was one node
+    (lambda f: f["pods.json"]["items"].__setitem__(-1, operator("op-2", ready=False)),
+     "cilium-operator: 1 of 2 run"),
+    (lambda f: f["pods.json"]["items"].pop(), "cilium-operator: 1 of 2 run"),
     # what is left of the other one
     (lambda f: f["pods.json"]["items"].append(pod("node-1", "quay.io/calico/node:v3", namespace="old")),
      "there is something of Calico: old/node-1"),
@@ -431,6 +441,22 @@ def test_what_looks_is_there_before_the_test_and_ends_after_it(three):
     wait_until(lambda: not [p for p in cluster.children(three) if os.path.exists("/proc/%d/exe" % p)])
 
 
+def test_a_first_look_right_after_the_install_asks_cilium_only(three):
+    proc = cni(three, "first")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    [(name, (level, text))] = of_cluster(three).items()
+    assert (name, level) == ("cni-first", "PASS") and "each agent says OK" in text
+    assert not (three / "applied").exists() and not (three / "state" / "watch").exists()
+
+
+def test_a_first_look_at_a_cilium_that_does_not_run_is_red(three):
+    (three / "facts" / "daemonsets.json").unlink()
+    proc = cni(three, "first", FIRST_TIMEOUT="1")
+    assert proc.returncode == 1 and "waiting: cni-first: " in proc.stdout
+    level, text = of_cluster(three)["cni-first"]
+    assert level == "FAIL" and "no DaemonSet cilium" in text
+
+
 def test_a_cluster_without_a_guest_has_no_probe_of_it(three):
     proc = cni(three, "before")
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -635,7 +661,7 @@ def test_only_the_first_node_is_installed_with_the_word_cilium(lab):  # noqa: F8
     assert (lab / ("ks-" + CONTROL)).read_text() == checks("kickstart", stdin=bootstrap_kickstart()).stdout
     [asked] = cluster.calls(lab, "xorriso")
     assert "/iso/bootstrap.iso -extract /osbuild.ks " in asked
-    assert order(lab) == ["check", "cni before", "cni after"]
+    assert order(lab) == ["cni first", "check", "cni before", "cni after"]
     got = cluster.result(lab)
     assert (got["cni"], got["passed"]) == ("cilium", True)
     assert ("cluster", "cni") in {(check["node"], check["name"]) for check in got["checks"]}
@@ -666,7 +692,9 @@ def test_an_iso_with_another_kickstart_installs_nothing(lab):  # noqa: F811
 
 
 @pytest.mark.parametrize("step, steps", [
-    ("before", ["check", "cni before"]), ("after", ["check", "cni before", "cni after"])])
+    ("first", ["cni first"]),            # at once, not after the long waits of the node checks
+    ("before", ["cni first", "check", "cni before"]),
+    ("after", ["cni first", "check", "cni before", "cni after"])])
 def test_an_install_whose_cilium_is_not_well_is_red(lab, step, steps):  # noqa: F811
     recorded(lab)
     (lab / ("cni-%s-fails" % step)).touch()
@@ -678,10 +706,21 @@ def test_a_hop_with_cilium(lab):  # noqa: F811
     proc = cluster.hop(recorded(lab), LAB_CNI="cilium")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     # around the hop, and before the checks of the nodes
-    assert order(lab) == ["cni before", "targetRelease", "cni after --hop", "check"]
+    assert order(lab) == ["cni first", "cni before", "targetRelease", "cni after --hop", "check"]
     assert cluster.result(lab)["cni"] == "cilium" and set((lab / "cni").read_text().split()) == {"cilium"}
     # and nothing that looked stays behind, whatever ended the run
     assert not os.path.exists("/proc/%s/exe" % (lab / "watch").read_text().strip())
+
+
+def test_the_log_says_when_each_step_began_and_how_long_it_may_take(lab):  # noqa: F811
+    (recorded(lab) / "cni-before-fails").touch()
+    proc = cluster.install(lab, LAB_CNI="cilium")
+    clock = r"^\d\d:\d\d:\d\d "
+    began = re.findall(clock + r"== (.*): begins, at most (\d+) s$", proc.stdout, re.M)
+    assert [name for name, _ in began] == ["cluster up", "cni first", "cluster check", "cni before", "cluster logs"]
+    assert dict(began)["cni before"] == "900"
+    ended = dict(re.findall(clock + r"== (.*): ended after \d+ s, exit code (\d+)$", proc.stdout, re.M))
+    assert ended == dict({name: "0" for name, _ in began}, **{"cni before": "1"})
 
 
 @pytest.mark.parametrize("run", [cluster.install, cluster.hop])
@@ -711,7 +750,11 @@ def test_the_limits_of_the_steps_leave_time_for_what_they_wait_for(script):
         text = fh.read()
     names = dict(re.findall(r"(CNI_\w*TIMEOUT)=\"\$\{\w+:-(\d+)", text))
     limits = {step: int(names.get(limit, limit)) for limit, step in re.findall(
-        r'(?:within|limited) "?\$?(\w+)"? cni (before|after)', text)}
+        r'(?:within|limited) "?\$?(\w+)"? cni (first|before|after)', text)}
+    # the first look takes its time from the install
+    assert re.search(r'^if (?:limited|within) "\$UP_TIMEOUT" cluster up .*\\\n'
+                     r' +&& SCENARIO_TIMEOUT=\$UP_TIMEOUT with_cilium within \d+ cni first "\$OUT"', text, re.M)
+    assert limits["first"] > inside["FIRST_TIMEOUT"] + 60
     assert limits["before"] > inside["ANSWER_TIMEOUT"] + 60
     assert limits["after"] > sum(inside[name] for name in ("CILIUM_TIMEOUT", "BACK_TIMEOUT", "QUIET")) + 300
 
@@ -720,7 +763,7 @@ def test_a_sync_with_cilium(world):  # noqa: F811
     recorded(world)
     proc = base.sync(world, LAB_CNI="cilium")
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert order(world) == ["cni before", "cni break", "k4all-upgrade run", "cni after"]
+    assert order(world) == ["cni first", "cni before", "cni break", "k4all-upgrade run", "cni after"]
     assert cluster.result(world)["cni"] == "cilium"
 
 

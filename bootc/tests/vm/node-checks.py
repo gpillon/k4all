@@ -4,6 +4,7 @@
 
     node-checks.py settled DIR
     node-checks.py units FILE --version V < failed-units
+    node-checks.py one-node < nodes-and-pods.json
     node-checks.py check DIR --version V [--start S] [--graph G]
                    [--graph-url URL] [--digest D] [--allow FILE]
                    [--known-units FILE] [--boot-before BOOT_ID]
@@ -20,6 +21,9 @@ units: the failed units of `systemctl --failed --plain --no-legend` on
 stdin, as test-iso-install.sh sees them right after the install: print the
 ones FILE (known-failed-units.txt) does not know for release V on stdout,
 the known ones on stderr. Exit 0.
+
+one-node: exit 0 when the cluster (`kubectl get nodes,pods -A -o json`) has one node and
+every pod runs but the second one of cilium-operator, which has no place there. Else 1.
 
 check: every check, each printed with PASS, WARN or FAIL and what it saw;
 exit 1 when one fails. --start S: the node hopped from S (the hop job).
@@ -182,6 +186,31 @@ def pods_on_bridge(pods):
                                        status.get("phase"), ip)
                 (finished if status.get("phase") == "Succeeded" else on_bridge).append(row)
     return on_bridge, finished
+
+
+def second_cilium_operator_waits(items):
+    """Whether the only pod that does not run is the second one of cilium-operator on a cluster
+    of one node. They never share a node, so it runs as soon as there is another one. The
+    scheduler's message is not looked at: it names the port that both want, or their affinity."""
+    pods = [item for item in items if item.get("kind") == "Pod"]
+    waiting = [pod for pod in pods if pod_problems({"items": [pod]})]
+    operators = [pod for pod in pods if pod["metadata"].get("namespace") == "kube-system"
+                 and (pod["metadata"].get("labels") or {}).get("io.cilium/app") == "operator"]
+    if (len(items) - len(pods), len(operators), len(waiting)) != (1, 2, 1) or waiting[0] not in operators:
+        return False
+    status = waiting[0].get("status") or {}
+    return status.get("phase") == "Pending" and any(
+        (c.get("type"), c.get("status"), c.get("reason")) == ("PodScheduled", "False", "Unschedulable")
+        for c in status.get("conditions") or [])
+
+
+def cmd_one_node():
+    """`kubectl get nodes,pods -A -o json` on stdin"""
+    try:
+        items = json.load(sys.stdin)["items"]
+    except (ValueError, KeyError, TypeError):
+        return 1
+    return 0 if second_cilium_operator_waits(items) else 1
 
 
 def cmd_settled(args):
@@ -885,6 +914,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("settled")
     p.add_argument("dir")
+    sub.add_parser("one-node")
     p = sub.add_parser("units")
     p.add_argument("file")
     p.add_argument("--version", default="")
@@ -904,6 +934,8 @@ def main(argv=None):
     p = sub.add_parser("sync-state")
     p.add_argument("patch")
     args = parser.parse_args(argv)
+    if args.command == "one-node":
+        return cmd_one_node()
     if args.command == "units":
         return cmd_units(args)
     if args.command == "sync-state":

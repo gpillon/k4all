@@ -587,10 +587,18 @@ fi
 
 phase "PHASE E: K4ALL OPERATOR VERIFICATION (timeout ${OPERATOR_TIMEOUT}s)"
 
+# cilium-operator has two pods that never share a node: on a cluster of one node the second
+# one is always Pending. The look at the pods lets one such pod go by and says so, and then
+# node-checks.py asks whether it is that one. Without Cilium there is none.
+second_cilium_operator_waits() {
+    SSH "sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl get nodes,pods -A -o json" 2>/dev/null \
+        | python3 "$SCRIPT_DIR/vm/node-checks.py" one-node
+}
+
 elapsed=0
 OPERATOR_OK=false
 while [ $elapsed -lt "$OPERATOR_TIMEOUT" ]; do
-    if SSH "sudo systemctl is-active --quiet fck8s-operator-deploy.service && \
+    if WAITS=$(SSH "sudo systemctl is-active --quiet fck8s-operator-deploy.service && \
 sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl get clusterconfig k4all-cluster-config >/dev/null 2>&1 && \
 sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl get releasemanifest k4all >/dev/null 2>&1 && \
 test \"\$(sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl get clusterconfig k4all-cluster-config -o jsonpath='{.spec.features.ovsBridge.enabled}')\" = true && \
@@ -598,7 +606,8 @@ sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl rollout status -n k4all-opera
 sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl rollout status -n topolvm-system daemonset/topolvm-lvmd-0 --timeout=5s >/dev/null 2>&1 && \
 sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl rollout status -n topolvm-system daemonset/topolvm-node --timeout=5s >/dev/null 2>&1 && \
 sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl rollout status -n traefik daemonset/traefik --timeout=5s >/dev/null 2>&1 && \
-sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl get pods -A --no-headers 2>/dev/null | awk '\$4 != \"Completed\" { split(\$3, ready, \"/\"); if (ready[1] != ready[2] || \$4 != \"Running\") exit 1 }'"; then
+sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl get pods -A --no-headers 2>/dev/null | awk '\$1 == \"kube-system\" && \$2 ~ /^cilium-operator-/ && \$4 == \"Pending\" && !waits++ { next } \$4 != \"Completed\" { split(\$3, ready, \"/\"); if (ready[1] != ready[2] || \$4 != \"Running\") exit 1 } END { if (waits) print \"cilium-operator\" }'") \
+            && { [ -z "$WAITS" ] || second_cilium_operator_waits; }; then
         OPERATOR_OK=true
         break
     fi
@@ -613,6 +622,7 @@ if $OPERATOR_OK; then
     ok "Operator service, rollout, ClusterConfig, and ReleaseManifest are ready"
     ok "ClusterConfig has features.ovsBridge.enabled=true"
     ok "TopoLVM, Traefik, and all non-completed pods are ready"
+    [ -z "$WAITS" ] || info "But for the second pod of cilium-operator, which waits for a second node"
 else
     fail "K4All operator deployment did not become ready within ${OPERATOR_TIMEOUT}s"
     SSH "sudo systemctl status fck8s-operator-deploy.service --no-pager --full" | sed 's/^/    /' || true

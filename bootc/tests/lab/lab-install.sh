@@ -30,7 +30,8 @@ START=$SECONDS
 cni() { limited "$CNI_START_TIMEOUT" cni before "$OUT" && limited "$CNI_TIMEOUT" cni after "$OUT"; }
 
 RC=0
-if limited "$UP_TIMEOUT" cluster up "$VERSION" "$SIZE"; then
+if limited "$UP_TIMEOUT" cluster up "$VERSION" "$SIZE" \
+        && SCENARIO_TIMEOUT=$UP_TIMEOUT with_cilium within 600 cni first "$OUT"; then
     limited "$CHECK_TIMEOUT" cluster check "$VERSION" "$GRAPH" "$OUT" || RC=1
     with_cilium cni || RC=1
 else

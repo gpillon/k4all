@@ -31,7 +31,7 @@ NOBODY = {"runner_id": 0, "runner_name": "", "steps": [],
 
 
 def report(tmp_path, jobs, result=None, version="v2.7.6", start="", fault="none", name="smoke",
-           size="lab-3node", workloads="none", untested=None):
+           size="lab-3node", workloads="none", untested=None, more=()):
     facts = tmp_path / "jobs.json"
     facts.write_text(json.dumps({"total_count": len(jobs), "jobs": jobs}))
     path = tmp_path / "result.json"
@@ -41,7 +41,7 @@ def report(tmp_path, jobs, result=None, version="v2.7.6", start="", fault="none"
     proc = run("lab", "--jobs", facts, "--job", name, "--result", path, "--output", output,
                "--scenario", name.split("-")[0], "--version", version, "--start", start, "--fault", fault,
                "--size", size, "--workloads", workloads,
-               *(["--untested", untested] if untested else []))
+               *(["--untested", untested] if untested else []), *more)
     return proc, output.read_text() if output.exists() else ""
 
 
@@ -200,6 +200,16 @@ def test_a_failed_test_names_its_failures(tmp_path):
     assert proc.returncode == 1
     assert output == "outcome=failed\n"
     assert "not Running and ready: x/y" in proc.stdout
+
+
+@pytest.mark.parametrize("made,wanted,outcome", [
+    (None, "calico", "passed"), ("cilium", "cilium", "passed"),
+    (None, "cilium", "error"), ("cilium", "calico", "error")])
+def test_a_result_with_the_other_network_is_no_answer(tmp_path, made, wanted, outcome):
+    result = dict(PASSED, scenario="hop", size="lab-3node", workloads="none",
+                  **({"cni": made} if made else {}))
+    proc, output = report(tmp_path, [job(name="hop")], result, name="hop", more=("--cni", wanted))
+    assert output == "outcome=%s\n" % outcome, proc.stdout
 
 
 @pytest.mark.parametrize("change", [

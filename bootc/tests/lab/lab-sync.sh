@@ -125,6 +125,7 @@ sync_it() { # and what it did to Cilium, also when it did not end well
 # still says what the sync does.
 RC=0 HOP_RC=0 BEGAN=""
 if within "$UP_TIMEOUT" cluster up "$START" "$SIZE" \
+        && SCENARIO_TIMEOUT=$UP_TIMEOUT with_cilium within 600 cni first "$OUT" \
         && { [ "$START" = "$IMAGE" ] || hop; } \
         && within 300 cluster-sync serve "$FACTS/sync-graph.json" \
         && workloads \

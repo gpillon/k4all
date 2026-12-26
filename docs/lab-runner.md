@@ -858,14 +858,18 @@ of kube-proxy, which still runs beside it. An address of a Service or of the ing
 work too, and MetalLB is not there. When an agent restarts, traffic that is not Envoy's goes on:
 the kernel has it. A new pod on that node waits.
 
+cilium-operator has two pods that never share a node. While the first node is alone, one of them is
+Pending, and the test of the install lets that one go by. Once the others have joined, both must run.
+
 Before the hop or the sync, `cni-probes.yaml` puts one pod on each node, which asks once a second
 for as long as the test takes. These checks come from there, and from the cluster at the end
 ([`lab-cni-checks.py`](../bootc/tests/lab/lab-cni-checks.py)):
 
 | Check | Red | It tells |
 |---|---|---|
+| `cni-first` | right after the install, before all else, and for 8 minutes: the same as `cni`. The run then ends at once, and does not wait for what needs a network | as `cni` |
 | `cni-before` | a probe has no answer on a node before the test, 10 minutes long | |
-| `cni` | 15 minutes after the hop or the sync: an agent or an Envoy does not run on every node with its newest version, an agent's own `cilium-dbg status` is not OK, the component `cilium` is not Installed or `calico` not Skipped, or there is a pod or a DaemonSet of Calico | the version of the agents, and whether kube-proxy runs |
+| `cni` | 15 minutes after the hop or the sync: an agent or an Envoy does not run on every node with its newest version, one of the two pods of cilium-operator does not run, an agent's own `cilium-dbg status` is not OK, the component `cilium` is not Installed or `calico` not Skipped, or there is a pod or a DaemonSet of Calico | the version of the agents, and whether kube-proxy runs |
 | `cni-service` | a Service does not answer on a node at the end | how long it stood still, on each node |
 | `cni-policy` | the same for a pod behind an HTTP rule of a CiliumNetworkPolicy: that is the traffic that goes through Envoy | the same |
 | `cni-ingress` | the same for the ingress, asked from outside at the address of each node | the same |
@@ -1081,6 +1085,16 @@ candidate's digest, the path, the golden disks it used or why not, the least fre
 memory, and the guest's migrations. A sync has its golden disks too. All fields:
 [`lab-result.py`](../bootc/tests/lab/lab-result.py), and those of a sync
 [`lab-sync.sh`](../bootc/tests/lab/lab-sync.sh).
+
+While a cluster is tested, the log of its job is all there is to see: open the job in the browser,
+because `gh run view --log` has nothing before the job's end. Each step says there when it begins,
+how long it may take and how it ended:
+
+```
+22:55:24 == cluster up: begins, at most 9000 s
+```
+
+A run that is cancelled uploads nothing.
 
 The **report** job of the workflow runs on a GitHub runner and tells apart:
 

@@ -1,4 +1,6 @@
 #!/bin/bash
+# lab-cni.sh first OUT           right after the install: does Cilium run at all, whole?
+#                                Before any step that waits long for what needs it
 # lab-cni.sh before OUT          before what is tested: start what looks, on each node,
 #                                whether a user gets an answer, and wait until every one
 #                                of them does
@@ -19,8 +21,9 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${CLUSTER_DIR:?}"
-usage() { sed -n '2,9p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+usage() { sed -n '2,11p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 [ $# -ge 2 ] || usage
+FIRST_TIMEOUT="${FIRST_TIMEOUT:-480}"       # seconds, for Cilium after an install
 ANSWER_TIMEOUT="${ANSWER_TIMEOUT:-600}"     # seconds, until every probe has an answer
 CILIUM_TIMEOUT="${CILIUM_TIMEOUT:-900}"     # for Cilium to run on every node, whole
 BACK_TIMEOUT="${BACK_TIMEOUT:-600}"         # and then for the traffic, and the new pods
@@ -90,7 +93,7 @@ before() {
     return "$rc"
 }
 
-cluster_state() {
+cluster_state() { # [NAME of the check]
     local pod host word
     # Nothing old: what cannot be read now is not good.
     rm -f "${FACTS:?}/daemonsets.json" "${FACTS:?}/pods.json" "${FACTS:?}/clusterconfig.json" \
@@ -103,7 +106,14 @@ cluster_state() {
         word=$(kc "-n kube-system exec $pod -c cilium-agent -- cilium-dbg status --brief" </dev/null 2>&1 | tail -1) || true
         echo "$host $word"
     done >"$FACTS/cilium-status.txt"
-    checks cluster "$FACTS" --nodes "$(nodes | wc -l)"
+    checks cluster "$FACTS" --nodes "$(nodes | wc -l)" --name "${1:-cni}"
+}
+
+first() {
+    local rc=0
+    until_done "$FIRST_TIMEOUT" cluster_state cni-first || rc=1
+    echo "$LAST_TEXT" >>"$FACTS/checks.txt"
+    return "$rc"
 }
 
 traffic_state() { # [--hop]
@@ -140,7 +150,7 @@ YAML
 }
 
 case "$1 $#" in
-    "before 2" | "watch 2") "$1" ;;
+    "first 2" | "before 2" | "watch 2") "$1" ;;
     "after 2") after ;;
     "after 3") [ "$3" = --hop ] || usage; after --hop ;;
     "break 2") break_agent ;;

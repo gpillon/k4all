@@ -95,6 +95,7 @@ AFTER_HOP=$((BEFORE_HOP + UPGRADE_TIMEOUT))
 # The checks run after a hop that ended, good or bad for the first of them.
 RC=0
 if limited "$UP_TIMEOUT" cluster up "$START" "$SIZE" \
+        && SCENARIO_TIMEOUT=$UP_TIMEOUT with_cilium within 600 cni first "$OUT" \
         && limited 300 cluster serve "$GRAPH" \
         && limited "$WORKLOADS_TIMEOUT" workloads setup "$OUT" \
         && limited "$GUEST_START_TIMEOUT" workloads guest "$OUT" \

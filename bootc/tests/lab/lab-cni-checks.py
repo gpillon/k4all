@@ -6,7 +6,8 @@ in DIR.
     lab-cni-checks.py kickstart < KICKSTART     the same one, with Cilium
     lab-cni-checks.py answers DIR --probes P,.. exit 0 once every probe had an answer
                                                 on every node, else 10
-    lab-cni-checks.py cluster DIR --nodes N     is this a cluster with Cilium, whole,
+    lab-cni-checks.py cluster DIR --nodes N [--name CHECK]
+                                                is this a cluster with Cilium, whole,
                                                 and nothing of Calico in it?
     lab-cni-checks.py traffic DIR --probes P,.. [--hop]
                                                 how long what a user has stood still
@@ -15,7 +16,7 @@ kickstart: the bootstrap ISO's own (/osbuild.ks), with the other word where an a
 writes it: --cni of the %addon line and networking.cni.type below it. Exit 1 when it
 is not there exactly once: a cluster with Calico must not come out of it in silence.
 
-cluster: the check `cni`. By daemonsets.json, pods.json, clusterconfig.json,
+cluster: the check `cni`, or `cni-first` right after the install. By daemonsets.json, pods.json, clusterconfig.json,
 releasemanifest.json and cilium-status.txt ("NODE WORD" of each agent's own
 `cilium-dbg status --brief`). Exit 10 while it may still come.
 
@@ -61,6 +62,7 @@ UNSEEN = 30
 # The words of a log line of a container, after the time that CRI-O wrote.
 LOOK_RE = re.compile(r"^(\S+) (?:std\w+ \w )?(\w+) (ok|no)$", re.M)
 AGENTS = {"cilium": "agents", "cilium-envoy": "Envoys"}
+OPERATORS = 2         # pods of cilium-operator, on two nodes or more
 CALICO = re.compile(r"calico|tigera")
 KS_WORDS = ((r"^(%addon com_k4all_installer .*--cni=)calico\b", "--cni=calico of the %addon line"),
             (r'^(\s*"cni": *\{ *"type": *")calico"', "networking.cni.type"))
@@ -131,6 +133,11 @@ def judge_cluster(sets, pods, config, manifest, own, nodes):
     state = ((manifest.get("status") or {}).get("components")) or {}
     problems = [text for text in (rollout_problems(sets.get(("kube-system", name)), name, nodes)
                                   for name in AGENTS) if text]
+    # Two that never share a node: on the first node alone the second one has to wait.
+    run = sum(1 for pod in pods if (pod["metadata"].get("labels") or {}).get("io.cilium/app") == "operator"
+              and all(c.get("ready") for c in (pod.get("status") or {}).get("containerStatuses") or [{}]))
+    if run != OPERATORS:
+        problems.append("cilium-operator: %d of %d run" % (run, OPERATORS))
     wanted = (((config.get("spec") or {}).get("networking") or {}).get("cni") or {}).get("type")
     if wanted != "cilium":
         problems.append("the ClusterConfig says %s, not cilium" % (wanted or "no CNI"))
@@ -160,7 +167,7 @@ def cmd_cluster(args):
     own = dict((text.split(" ", 1) + [""])[:2] for text in load(args.dir, "cilium-status.txt").splitlines() if text)
     code, level, text = judge_cluster(*(load(args.dir, name + ".json") for name in (
         "daemonsets", "pods", "clusterconfig", "releasemanifest")), own, args.nodes)
-    line(level, "cni", text)
+    line(level, args.name, text)
     return code
 
 
@@ -306,6 +313,7 @@ def main(argv=None):
             p.add_argument("--probes", required=True, type=lambda text: text.split(","))
         if name == "cluster":
             p.add_argument("--nodes", type=int, required=True)
+            p.add_argument("--name", default="cni")
         if name == "traffic":
             p.add_argument("--hop", action="store_true")
     args = parser.parse_args(argv)
