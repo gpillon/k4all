@@ -709,8 +709,8 @@ comes from another one, for example `bot/update/metallb.2`. Delete the branch wh
 it. The same goes for `bot/answers`.
 
 **A pull request that a stranger opened** from a branch of the bot takes no place and stops
-nothing. The run is red after its work, and says which one to close. The status page never shows
-it as "Accept".
+nothing. The run is red after its work, and says which one to close, as long as it is open. The
+status page never shows it as "Accept".
 
 **What the bot does not prepare**, and only names in the summary of its run: Kubernetes, Helm
 and the other programs of the system image, and components that `bump-policy.yaml` marks with
@@ -720,8 +720,8 @@ and the other programs of the system image, and components that `bump-policy.yam
 for every update that nobody decided. To close the pull request is no answer: the bot
 opens it again.
 
-**The switches** are in `bootc/upgrade/bump-policy.yaml`, and both are off now. The two forms are
-there all the same. An answer from before the switch goes on gets no word, stays open, and is
+**The switches** are in `bootc/upgrade/bump-policy.yaml`. The two forms are there also while a
+switch is off. An answer from before the switch goes on gets no word, stays open, and is
 written on that day: close old ones first
 (["Before a switch is turned on"](#before-a-switch-is-turned-on)). The switches:
 
@@ -752,13 +752,14 @@ request.
 
 Each of the two workflows has one issue of its own with the label `ready-for-human`, "Release
 automation: the workflow "Update answers" is red". The first red run opens it, the next one
-updates it, and a green run closes it. It names each reason, and the run. The status page shows it
-too, and both workflows with their last run.
+updates it, and a green run closes it. It names each reason, and the run. The status page shows
+the open issue. Of both workflows it shows the last run that the schedule or a person started: a
+run after an answer shows only through the issue.
 
 - A dry run does not touch the issue, and neither does a run with the switch off. When you turn a
   switch off while its issue is open, close the issue yourself.
 - An answer that only waits for its tests is not red for a day: a run each morning tries again.
-  After that it is.
+  After that it is. While an answer waits, an open issue stays open.
 - A commit of a person in the pull request with the answers is red only while an answer waits
   for it.
 - A new attempt of an old run writes nothing, and says so only in the run. Start the workflow
@@ -779,19 +780,23 @@ For `updateAnswers: merge`:
    goes on, and `gh issue list` shows it.
 4. The first run after it, started with `-f dry_run=false`, is watched to its end: the required
    checks start on `bot/answers`, GitHub lets the bot merge, only `holds.yaml` changed on `main`,
-   and the issue has its comment and is closed. The rules of `main` ask for no review. When GitHub
-   refuses the merge all the same, the run is red and the comment on the pull request has GitHub's
-   words; you can then merge it yourself.
+   and the issue has its comment and is closed. Look at the job `report` of this run too, because
+   no dry run starts it: it is green, its log ends with "Issue of the track update-answers: none",
+   and there is no new issue with the label `ready-for-human`. The rules of `main` ask for no
+   review. When GitHub refuses the merge all the same, the run is red and the comment on the pull
+   request has GitHub's words; you can then merge it yourself.
 
 For `readyUpdates: pull-requests`:
 
 1. `updateAnswers` is on, and one answer went the whole way.
-2. A dry run of "Ready updates" on `main` is green, without the warning `classify.sh failed`, and
-   no text in it says "this run could not check that".
-3. There is an update to open. One that is on hold gets no pull request, so with a hold on each
-   of them the switch shows nothing: watch on the day when the first hold ends, or take one out
-   of `holds.yaml` for this.
-4. On the first pull request: its checks start, its text can be read on a phone, the next run
+2. There is an update to open. One that is on hold gets no pull request, so with a hold on each
+   of them neither a dry run nor the switch shows anything: do this on the day when the first
+   hold ends, or take one out of `holds.yaml` for it.
+3. A dry run of "Ready updates" on `main` is green and shows the whole text of that update. It has
+   no warning `classify.sh failed`, and the text does not say "this run could not check that".
+4. The merge of the switch starts "Ready updates" by itself, so the first pull request can come
+   some minutes later. Its job `report` ends as the one above, with `ready-updates`.
+5. On the first pull request: its checks start, its text can be read on a phone, the next run
    writes the results of the checks into it, and a "Later" closes it by itself.
 
 ### One candidate at a time
