@@ -93,141 +93,27 @@ How releases are made, tested and taken back is in [releasing.md](releasing.md).
 
 ### Giving up a minor
 
-A minor that failed, or that an urgent fix cannot wait for, can be given up. The stream
-before it is open again at once: with v2.9.0 given up, v2.8.4 can go out. The next minor
-takes the place of v2.9.0, and that is v2.10.0. The number v2.9.0 is never used again, and
-there is no v2.9.1. This needs no new node image and no new operator: the published tools and
-operators, from v2.2.4 on, understand the upgrade graph with a given-up minor.
-[ADR-0019](adr/0019-a-bad-minor-is-given-up-and-the-next-number-takes-its-place.md) has the reasons.
+A minor that turns out to be bad can leave the upgrade graph for good. Its number is not used again: v2.10.0
+takes the place of v2.9.0. The first lines of the release v2.9.0 on GitHub then say so, and why.
 
-Only a person gives a release up. The steps, for a v2.9.0 that was never Latest:
+- **Your cluster runs v2.8.** It goes from v2.8 to v2.10.0. If v2.9.0 was never the Latest release, v2.8 can
+  still get an urgent patch before that. You need nothing for it, no newer image and no newer operator.
+- **Your cluster runs v2.9.0.** It stays as it is, and gets no repair: neither the node's tool nor the
+  k4all-operator does anything. When v2.10.0 is Latest, its nodes go there like the ones on v2.8. If v2.10.0
+  has an older version of a component, the update stops on HOLD, and the message names the annotation that
+  allows it ([No component goes back](#the-components-what-a-sync-keeps-and-what-it-refuses)).
 
-1. In a pull request on main, move its entry in `releases.yaml` from `releases` to
-   `givenUp`, and the entries of its patches too:
+**When v2.10.0 has an older Kubernetes minor than v2.9.0** the text of the release v2.9.0 says it. That is
+possible only when v2.9.0 was never Latest, so only for a cluster that somebody installed from v2.9.0 by
+hand. A control plane never goes back a minor, and the way to every later release goes through v2.10.0. **So
+that cluster has to be installed again.** From v2.8.3 the tool refuses the hop in its preflight: the hop is
+on HOLD with this reason, and nothing was downloaded, drained or changed. In the mode `managed`, on a
+cluster with several nodes, the k4all-operator has drained the first node by then, and that node stays
+cordoned. The ClusterUpgrade is `Failed` with the reason, and no other node is touched.
 
-   ```yaml
-   givenUp:
-     - version: v2.9.0
-       date: 2027-01-08
-       reason: Cilium 1.21 loses the routes of a node that restarts.
-       wasLatest: false
-   ```
-
-   The published graph has this list, so the `reason` is a sentence for everybody. The file
-   in `docs/release-notes/` stays.
-   The pull request also puts back what the build of v2.9.0 took out of `main`: its change
-   fragments, so that the notes of v2.10.0 have these changes, and in `acceptances.yaml` the
-   CRD changes that it had accepted, with `release: v2.10.0`. The check `chart-pins` names the
-   CRD changes that are missing.
-2. When it is merged, say it in the text of the GitHub release of v2.9.0. This command puts a
-   warning after the title, with the `reason`, what a cluster on v2.9.0 does, and what takes its
-   place. Run it again when `replacedBy` names a release:
-
-   ```bash
-   V=v2.9.0
-   gh release view "$V" --repo gpillon/k4all --json body,isPrerelease \
-       --jq 'select(.isPrerelease) | .body' \
-     | python3 bootc/upgrade/release-planner.py release-text given-up --version "$V" > notes.md \
-     && gh release edit "$V" --repo gpillon/k4all --notes-file notes.md
-   ```
-
-3. The next release says what became of the releases that v2.9.0 had taken over: they name
-   v2.8.4 or v2.10.0 now, the one that comes first. The check `next-release` asks for it.
-
-**A patch of the stream before**, such as v2.8.4, brings an urgent fix while v2.10.0 is not
-there yet. main has the content of v2.9.0, so v2.8.4 comes from a branch:
-
-1. Merge the fix into main. v2.10.0 has it from there.
-2. Make a branch from the tag of the Latest release, v2.8.3, and pick the fix with
-   `git cherry-pick -x`. After a conflict, git leaves out the line that names the commit of
-   main: write it in the message, `(cherry picked from commit SHA)`, with the full SHA.
-
-   When the Latest release is a cluster patch, its tag is on main, and its tree can have changes
-   of the host that no image has shipped. v2.8.4 has an image of its own, so it ships them. Take
-   each one with `class: minor` back on the branch: pick the commit of main that reverted it, if
-   there is one, or use `git revert` (a merge needs `-m 1`). Keep the line
-   `This reverts commit SHA`. The other ones may stay. What main reverted itself before the tag
-   v2.8.3 needs nothing.
-3. On the branch, move the entry of v2.9.0 to `givenUp` as on main, and add v2.8.4 to
-   `releases`. It is a patch with an image of its own. It may sync its manifest.
-4. Tag v2.8.4 on the branch. Then add the same entry to `releases.yaml` on main: the promotion
-   reads it there. It is a candidate like every other one, with the same tests and the same
-   promotion.
-
-The check `next-release` of a pull request into the branch, the first job of the build, and the
-promotion ask the same questions. They are red when v2.8.4:
-
-- does not contain the Latest release, or has another commit of main that the Latest release
-  does not have: it would bring the content of v2.9.0 to the nodes;
-- would ship a change of `class: minor` that the Latest release, a cluster patch, has in its tree;
-- picks a change with `class: minor` from main, of the host or of the release manifest, such as a
-  new major version of a component. The class is the one that the change fragment has on main at
-  that moment, also when the fragment came in a later pull request: it has the number of the pull
-  request of the change;
-- has a commit that names no source on main, and no such change that it takes back. A commit that
-  changes only `docs/`, the change fragments, `releases.yaml` or `acceptances.yaml` needs none;
-- pins a component newer than main does, because v2.10.0 would take it back;
-- is a cluster patch. Only main builds one.
-
-They cannot know why v2.9.0 was given up. So they name, for a person to look at:
-
-- each component that both v2.8.4 and v2.9.0 move;
-- each change of the host that no image of the stream has yet, when the Latest release is a
-  cluster patch;
-- each commit that is not the same change as its source on main, or that stands between other
-  lines there;
-- each pick of a single commit out of a pull request of `class: minor`, and each pick whose change
-  fragment has no class that can be read, when it changes the host or the release manifest.
-
-With one of these, the promotion on Thursday waits. Its run is green, and the issue of the
-promotion says what to look at. When all of it is right, a person promotes the release:
-
-```bash
-gh workflow run promotion.yaml -f version=v2.8.4 -f dry_run=false
-```
-
-With none of them, v2.8.4 becomes Latest by itself, like every patch.
-
-The stream is closed again when v2.10.0 has a tag. Until v2.10.0 is listed, no patch is cut from
-main, because it would bring the content of v2.9.0 along.
-
-**When v2.10.0 is bad too**, before it is Latest, it is given up with the same steps, and the
-stream is open once more. The next patch, v2.8.5, starts at the tag of v2.8.4 when that is Latest.
-The pull request that gives v2.10.0 up takes `replacedBy: v2.10.0` out of the entry of v2.9.0, and
-v2.11.0 takes the place of both. Only when v2.9.0 was Latest, v2.10.0 stays in `releases` until the
-pull request of v2.11.0 gives it up.
-
-**The next minor**, v2.10.0, has a `minFrom` in the stream before v2.9.0, and the entry of v2.9.0
-gets `replacedBy: v2.10.0` in the same pull request. It may have an older version of a component
-than v2.9.0 had, which can be the repair. Two things are different:
-
-- **k4all-operator never goes back.** main keeps the one of v2.9.0 or a newer one;
-- **an older Kubernetes minor** than the one of v2.9.0 has to be accepted by a person, with
-  `kubernetesGoesBack: true` on the entry of v2.9.0. Only a minor that was never Latest can have
-  that. A control plane never goes back a minor, and the way to every later release goes through
-  v2.10.0, so a cluster that was installed from v2.9.0 has to be installed again. The text of the
-  release says it: the command above writes it. Only a node with `mode: auto` and
-  `autoAllow: minor` starts that hop by itself, everywhere else a person asks for it. The upgrade
-  tool of v2.8.3 and later refuses it in its preflight: the hop is on HOLD with this reason, and
-  the tool has downloaded, drained and changed nothing. In the mode `managed`, on a cluster with
-  several nodes, the k4all-operator has drained the first node by then, and that node stays
-  cordoned. The ClusterUpgrade is `Failed` with the reason, and no other node is touched.
-  The tool refuses one more hop: a bootstrap node whose image went back after its control plane had
-  got the newer Kubernetes. That cluster does not have to be installed again. The node needs a
-  release with the Kubernetes minor of its control plane, or a newer one.
-
-**A cluster on the given-up v2.9.0**, which somebody installed by hand, stays as it is. Neither
-the node's tool nor the operator does anything, and it gets no fix. When v2.10.0 is Latest, its
-nodes go there like the ones on v2.8. When v2.10.0 takes a component back, the update of that
-cluster stops on HOLD, and the message names the annotation that allows it
-([No component goes back](#the-components-what-a-sync-keeps-and-what-it-refuses)).
-
-**Limits.** A minor can be given up when the Latest release has the rules for a patch of an older
-stream, because such a patch is built with the code of its branch. `next-release` refuses a new
-minor, and its rehearsals, as long as that is not so. A minor that was Latest stays in
-`releases` with `blocked: true` until the pull request of v2.10.0 gives it up with
-`wasLatest: true`: see ["Taking a release back"](releasing.md#taking-a-release-back). The check
-compares `wasLatest: false` with the releases on GitHub.
+The tool refuses one more hop, with the reason "this node cannot go to ...": a node whose image went back after its
+control plane had got the newer Kubernetes. That cluster does not have to be installed again. The node needs
+a release with the Kubernetes minor of its control plane, or a newer one.
 
 ## Automatic or on command
 
