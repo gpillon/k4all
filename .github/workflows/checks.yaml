@@ -32,10 +32,13 @@ jobs:
           fetch-depth: 0
 
       - name: Install test and lint dependencies
-        # the second list has Anthropic's package, for test_ai_texts.py
+        run: python3 -m pip install --user pytest pyyaml pre-commit 'jsonschema>=4.18'
+
+      - name: Install Anthropic's package
+        # test_ai_texts.py asks a service of its own with it
         run: |
-          python3 -m pip install --user pytest pyyaml pre-commit 'jsonschema>=4.18'
-          python3 -m pip install --user --require-hashes --only-binary :all: --no-deps -r bootc/upgrade/ai-requirements.txt
+          python3 -m pip install --user \
+            --require-hashes --only-binary :all: --no-deps -r bootc/upgrade/ai-requirements.txt
 
       - name: Install yq (the version the image ships)
         # test_ingress_scripts.py runs the node scripts with mikefarah yq v4;
