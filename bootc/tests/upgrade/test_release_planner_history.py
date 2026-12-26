@@ -581,6 +581,15 @@ def test_a_red_run_that_is_started_again_and_passes_has_an_end(world, complete):
     assert world.make().files == {}
 
 
+def test_a_red_ends_with_no_older_run_and_no_other_job(world):
+    world.runs["vm-weekly"] = [a_run(1, "2026-12-13"), a_run(2, "2026-12-20", "failure")]
+    world.make().add()
+    # an older run that somebody started again
+    world.runs["vm-weekly"][0]["ended"] = "2026-12-26T11:00:00Z"
+    world.runs["watch"] = [a_run(3, "2026-12-26")]
+    assert world.make().files == {}
+
+
 def test_a_red_that_the_history_has_ends_with_the_first_run_that_passes(world):
     world.runs["vm-weekly"] = [a_run(1, "2026-12-13"), a_run(2, "2026-12-20", "failure")]
     world.make().add()

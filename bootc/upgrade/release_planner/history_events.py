@@ -392,7 +392,7 @@ class Events:
         good = True if self.facts.json("runs-%s.json" % job)["complete"] else None
         # {the run that failed: when}. GitHub's list has the last attempt of a run only, so
         # one that failed and passed when it was started again is a red of the history alone
-        began, passed = self._without_an_end(job), []
+        began, passed = self._red_runs(job), []
         for created, number, run in runs:
             if job == "cluster" and not last_runs.cluster_track_is_due(run["event"], created.date()):
                 continue
@@ -411,14 +411,13 @@ class Events:
                 self._add("problem-closed", "problems/run-%d/closed" % first, ended, _run(number),
                           by="automation", job=job, since=history.write_time(since))
 
-    def _without_an_end(self, job):
-        """{run: when it failed} of the runs of ``job`` that the history has as a red, and
-        without its end."""
+    def _red_runs(self, job):
+        """{run: when it failed} of the runs of ``job`` that the history has as a red. An end
+        that it has too is there already, and is not added again."""
         found = {}
         for event in self.known:
             run = re.fullmatch(r"problems/run-(\d+)/opened", event["id"])
-            if run and event["known"] and event["data"]["job"] == job \
-                    and "problems/run-%s/closed" % run.group(1) not in self.there:
+            if run and event["known"] and event["data"]["job"] == job:
                 found[int(run.group(1))] = status.read_time(event["time"])
         return found
 
