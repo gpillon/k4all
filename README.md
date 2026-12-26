@@ -96,7 +96,10 @@ Windows: use [Rufus](https://rufus.ie/): select the ISO and your USB device,
 2. The unattended ISOs install with no questions. The attended ISO shows the
    standard Anaconda screens plus a K4All screen for the node settings.
 3. The disk layout puts 80% in the OS volume group (no swap) and the rest in
-   `vg_data`, which TopoLVM uses for persistent volumes.
+   `vg_data`, which TopoLVM uses for persistent volumes. If you make a disk
+   layout of your own, make the volume group `vg_data` in it too. Without it the
+   node has no TopoLVM volumes, unless k4all finds an empty Linux partition for
+   it (number 5, 6, 7 or 4 of the first disk).
 4. The machine reboots, and the first-boot services set up Kubernetes.
 5. Drink the coffee: 5 to 15 minutes, depending on the hardware.
 

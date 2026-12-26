@@ -15,6 +15,7 @@ import datetime
 import hashlib
 import io
 import json
+import os
 
 import pytest
 import yaml
@@ -1871,9 +1872,112 @@ def test_status_on_another_control_plane_names_the_node_that_syncs(cluster):
         "cluster patches")
 
 
-def test_status_on_a_worker_shows_the_nodes_lines_only(cluster):
+def test_status_on_a_worker_says_where_the_clusters_release_is(cluster):
+    # k4all#374: a worker cannot read it, and said nothing
+    host = cluster(role="worker", runs=C)
+    assert status_lines(host)[:2] == [
+        "Release:   v2.8.0",
+        "Cluster:   see `k4all-upgrade status` on a control plane"]
+    assert "cluster" not in json.loads(printed(host, "status", "--json")[1])
+
+
+def test_status_of_a_worker_before_its_join_has_no_cluster(cluster):
     host = cluster(role="worker")
+    os.remove(host.path(ku.KUBELET_KUBECONFIG))
     assert not [line for line in status_lines(host) if line.startswith("Cluster:")]
+
+
+def checked_for(host, release):
+    """The k4all-operator's check on this node, made for ``release``."""
+    host.annotations[ku.ANNOTATION_DRAIN_READINESS] = json.dumps({
+        "v": 1, "at": host.now().strftime("%Y-%m-%dT%H:%M:%SZ"), "release": release,
+        "blocks": 1, "disrupts": 0, "first": ["VMShutdown vms/db: the drain shuts the VM down"]})
+
+
+def plan_readiness(host, *argv):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert run_cli(host, "plan", *argv) == 0
+    text = out.getvalue()
+    return text, text[text.index("Readiness:"):] if "Readiness:" in text else ""
+
+
+@pytest.mark.parametrize("argv", [(), ("--to", C)])
+def test_plan_of_a_cluster_patch_shows_no_check_of_a_drain(cluster, argv):
+    # k4all#374: "the drain shuts the VM down", for a sync that drains nothing
+    host = cluster(mode="manual")
+    checked_for(host, R)
+    text, shown = plan_readiness(host, *argv)
+    assert "[cluster patch] manifest sync, no reboot" in text and not shown
+    # the operator's check for the patch itself is about the cluster: it holds the sync
+    checked_for(host, C)
+    assert plan_readiness(host, *argv)[1].startswith("Readiness: 1 blocks")
+    del host.annotations[ku.ANNOTATION_DRAIN_READINESS]
+    assert not plan_readiness(host, *argv)[1]
+    host.annotations[ku.ANNOTATION_DRAIN_READINESS] = "{"
+    assert "unreadable" in plan_readiness(host, *argv)[1]
+
+
+def test_plan_on_a_node_that_does_not_sync_shows_no_check_for_a_cluster_patch(cluster):
+    # A target v2.8.1 from v2.7.8: the check of the hop's drain says v2.8.1 too.
+    host = cluster(role="control", mode="manual")
+    host.extra_nodes = [other("kube-bootstrap-0", node_type="bootstrap")]
+    checked_for(host, C)
+    text, shown = plan_readiness(host)
+    assert "node kube-bootstrap-0 syncs it" in text and not shown
+
+
+def test_status_after_a_cluster_patch_calls_its_check_up_to_date(cluster):
+    host = cluster(mode="manual", runs=C)
+    checked_for(host, C)
+    assert "drain" not in printed(host, "status")[1]
+    (line,) = [x for x in status_lines(host) if x.startswith("Readiness:")]
+    assert "up to date" in line and line.endswith("was for v2.8.1, the release the cluster runs")
+    host.release_manifest = manifest("v2.8.3")
+    host._refresh_status()
+    assert "was for v2.8.1, older than the release the cluster runs (v2.8.3)" in \
+        printed(host, "status")[1]
+    checked_for(host, "v2.9.0")
+    assert "for v2.9.0" in printed(host, "status")[1] \
+        and "the drain shuts" in printed(host, "status")[1], "a release ahead is no word of the past"
+
+
+def test_status_keeps_the_check_of_a_hop_that_the_bootstrap_node_did_first(cluster):
+    # That node's hop synced the manifest, so the cluster's release is newer
+    # than this node's, and it is no cluster patch.
+    host = cluster(version="v2.7.8", role="control", mode="manual", runs=R)
+    host.extra_nodes = [other("kube-bootstrap-0", node_type="bootstrap")]
+    checked_for(host, R)
+    out = printed(host, "status")[1]
+    assert "Cluster:   v2.8.0 (this node is still on v2.7.8)\n" in out
+    assert "1 blocks" in out and "the drain shuts" in out and "up to date" not in out
+    readiness = json.loads(printed(host, "status", "--json")[1])["readiness"]
+    assert readiness["state"] == "fresh" and "upToDate" not in readiness
+
+
+@pytest.mark.parametrize("phase", ["SYNC", "HOLD"])
+def test_status_keeps_the_check_while_the_bootstrap_node_is_in_its_hop(cluster, phase):
+    # Its hop writes the manifest in SYNC, and reports the release at the end.
+    host = cluster(version="v2.7.8", role="control", mode="manual", runs=R)
+    host.extra_nodes = [other("kube-bootstrap-0", "v2.7.8", "bootstrap", **{PHASE: phase})]
+    checked_for(host, R)
+    out = printed(host, "status")[1]
+    assert "Cluster:   v2.8.0\n" in out, "a hop or a cluster patch: not sure yet"
+    assert "the drain shuts" in out and "up to date" not in out
+
+
+@pytest.mark.parametrize("node,line", [
+    (other("worker-2", "v2.7.8"), "v2.8.1 (cluster patch)"),
+    (other("worker-2", None), "v2.8.1\n"),
+    (other("worker-2", ready=False), "v2.8.1 (cluster patch)"),
+], ids=["older", "no release", "not Ready"])
+def test_status_is_not_sure_of_a_cluster_patch_while_a_node_differs(cluster, node, line):
+    host = cluster(mode="manual", runs=C)
+    host.extra_nodes = [node]
+    checked_for(host, C)
+    out = printed(host, "status")[1]
+    assert "Cluster:   " + line in out
+    assert "the drain shuts" in out and "up to date" not in out
 
 
 def test_status_json_has_the_clusters_release(cluster):

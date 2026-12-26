@@ -67,6 +67,12 @@ def _dump_yaml(data, stream):
     _write(data)
 
 
+# Partition types that vg_data may take: Linux data and Linux LVM (GPT, MBR).
+# setup-lvm.sh has the same list for the first boot.
+FREE_PARTITION_TYPES = ("0fc63daf-8483-4772-8e79-3d69d8477de4",
+                        "e6d6d379-f507-44c2-a23c-238f2a3df928", "0x83", "0x8e")
+
+
 class K4AllConfigurationTask(Task):
     """The K4All configuration task.
 
@@ -189,7 +195,7 @@ class K4AllInstallationTask(Task):
         log.info("Creating vg_data on partition: %s", partition)
 
         result = subprocess.run(
-            ["pvcreate", "-f", partition],
+            ["pvcreate", partition],       # no -f: it writes over what is there
             capture_output=True,
             text=True
         )
@@ -238,7 +244,12 @@ class K4AllInstallationTask(Task):
         return None
 
     def _find_vgdata_partition(self, disk):
-        """Find a suitable partition for vg_data on the given disk."""
+        """The first partition of the disk that holds nothing, for vg_data.
+
+        A disk layout of the person's own can have partitions that are not
+        mounted and hold data: another system, a data partition. They are
+        never taken.
+        """
         try:
             result = subprocess.run(
                 ["lsblk", "-lno", "NAME,TYPE,MOUNTPOINT", disk],
@@ -258,22 +269,45 @@ class K4AllInstallationTask(Task):
                             ["pvs", f"/dev/{part_name}"],
                             capture_output=True
                         )
-                        if pvs_result.returncode != 0:
+                        if pvs_result.returncode != 0 \
+                                and self._holds_nothing(f"/dev/{part_name}"):
                             partitions.append(f"/dev/{part_name}")
 
             if partitions:
                 return partitions[0]
 
-            for suffix in ["5", "p5"]:
-                candidate = f"{disk}{suffix}"
-                if subprocess.run(["test", "-b", candidate], capture_output=True).returncode == 0:
-                    pvs_result = subprocess.run(["pvs", candidate], capture_output=True)
-                    if pvs_result.returncode != 0:
-                        return candidate
-
         except Exception as e:
             log.warning("Error finding vgdata partition: %s", e)
         return None
+
+    @staticmethod
+    def _holds_nothing(partition):
+        """Whether a partition is a plain Linux one with nothing on it.
+
+        setup-lvm.sh asks the same at the first boot. The type: the BIOS boot
+        partition has no signature, and the boot loader is in it. The first
+        MiB: a raw volume or an encrypted one can have no signature either.
+        """
+        def out(*cmd):
+            """What a command printed; None when it failed."""
+            result = subprocess.run(list(cmd), capture_output=True)
+            return result.stdout if result.returncode == 0 else None
+
+        kind = out("blkid", "-p", "-o", "value", "-s", "PART_ENTRY_TYPE", partition)
+        found = out("wipefs", "-n", partition)
+        start = out("head", "-c", "1048576", partition)
+        if kind is None or found is None or not start:
+            why = "it cannot be read, or has more than one signature"
+        elif kind.decode().strip().lower() not in FREE_PARTITION_TYPES:
+            why = "its type is not Linux data or Linux LVM"
+        elif found.strip():
+            why = "it has a file system or another signature"
+        elif start.strip(b"\0"):
+            why = "it holds data that k4all does not know"
+        else:
+            return True
+        log.warning("%s is not taken for vg_data: %s", partition, why)
+        return False
 
     def _copy_backup_for_restore(self):
         """Copy the chosen backup to where the first boot restores it from.
