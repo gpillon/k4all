@@ -116,9 +116,14 @@ Nobody has run it.
 Kubernetes itself cannot go back a minor version. If v2.9.0 with 1.37 was never
 Latest and v2.10.0 comes with 1.36 again, a cluster that somebody installed by hand
 from v2.9.0 has to be installed again. To wait for a v2.11.0 with 1.37 does not
-help, because v2.10.0 is a mandatory stop before it. The published tools do not
-know this: they plan the hop to v2.10.0 when a person asks for it. So the text of
-the given-up release says it. The person who makes such a replacement writes
+help, because v2.10.0 is a mandatory stop before it. The upgrade graph does not say
+this. The tools of v2.8.1 and older plan the hop to v2.10.0 when a person asks for
+it, and with `mode: auto` and `autoAllow: minor` they start it by themselves. The
+tool of v2.9.0 and later refuses a hop to an older Kubernetes minor in its
+preflight, before it drains the node, and every node that runs a given-up minor has
+such a tool. In the mode `managed` the operator has drained the first node by then
+([k4all-operator#227](https://github.com/gpillon/k4all-operator/issues/227)). The
+text of the given-up release says it too. The person who makes such a replacement writes
 `kubernetesGoesBack: true` into the entry of the given-up minor. Without it the
 unit tests refuse a later release with an older Kubernetes minor. It goes only with
 `wasLatest: false`: a minor that was Latest gets a replacement with its Kubernetes
