@@ -39,7 +39,10 @@ field() { jq -r ".$1 // empty" "$WORK/decision.json"; }
 bot_branches "$RELEASE_BRANCHES"
 status=0
 decide --verdict "$WORK/verdict.json" > "$WORK/decision.json" || status=$?
-if [ ! -s "$WORK/decision.json" ]; then exit 1; fi
+if [ ! -s "$WORK/decision.json" ]; then
+  if [ -s "$WORK/verdict.json" ]; then mv "$WORK/verdict.json" "$VERDICT"; fi
+  exit 1
+fi
 ACTION="$(field action)" NUMBER="$(field number)" HEAD="$(field head)" BRANCH="$(field branch)"
 PUSHED=""
 
@@ -76,25 +79,23 @@ case "$ACTION" in
   create)
     commit_files
     # A branch left by a pull request that was closed is replaced.
-    git push --quiet --force-with-lease="refs/heads/${BRANCH}:${HEAD}" origin \
-      "${PUSHED}:refs/heads/${BRANCH}"
+    push "$BRANCH" "$HEAD" "$PUSHED"
     NUMBER="$(jq '{title, body, head: .branch, base: "main"}' "$WORK/decision.json" |
       gh api -X POST "repos/{owner}/{repo}/pulls" --input - --jq .number)"
     ;;
   update)
     commit_files
     if [ "$(field stopAutoMerge)" = true ]; then gh pr merge "$NUMBER" --disable-auto; fi
-    git push --quiet --force-with-lease="refs/heads/${BRANCH}:${HEAD}" origin \
-      "${PUSHED}:refs/heads/${BRANCH}"
+    push "$BRANCH" "$HEAD" "$PUSHED"
     jq '{title, body}' "$WORK/decision.json" |
       gh api -X PATCH "repos/{owner}/{repo}/pulls/${NUMBER}" --input - --silent
     ;;
   close)
+    # First, because it is refused when somebody pushed: his pull request then stays open.
+    push "$BRANCH" "$HEAD" ""
     jq '{body: .comment}' "$WORK/decision.json" |
       gh api -X POST "repos/{owner}/{repo}/issues/${NUMBER}/comments" --input - --silent
     gh api -X PATCH "repos/{owner}/{repo}/pulls/${NUMBER}" -f state=closed --silent
-    git push --quiet --force-with-lease="refs/heads/${BRANCH}:${HEAD}" origin \
-      ":refs/heads/${BRANCH}"
     ;;
   *) echo "::error::unknown action '${ACTION}'"; exit 1 ;;
 esac

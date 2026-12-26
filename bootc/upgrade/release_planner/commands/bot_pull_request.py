@@ -30,10 +30,10 @@ missing because it could not be checked. One that a person stopped (bot_owned.
 stops) is updated and never closed: the next one would not be stopped any more.
 One with the work of somebody else
 is left as it is, and that is red (exit 1): the update would drop it. A commit
-is the bot's when the bot is its author, and its committer is the bot too, or
-GitHub with its signature, as for every commit that the bot makes now: `git
-commit --amend` keeps the author. A merge is nobody's work when GitHub made it
-(the "Update branch" button): one made by hand can have any edit in it.
+is the bot's when the bot is its author and GitHub its committer, with its
+signature: `git commit --amend` keeps the author. A merge is always somebody's,
+also the one of the button "Update branch": GitHub signs the one with which a
+person solved a conflict on its page in the same way.
 
 The same goes for the branch of one that is closed: with the work of somebody
 else it stays as it is, a line says so, and the new pull request comes from the
@@ -83,7 +83,7 @@ def decide(bump, pulls, branches):
             decision.update(action="create", branch=branch, head=head)
         return decision, red, lines
     decision.update(number=pull["number"], head=pull["head"], branch=pull["branch"])
-    others = bot_branches.theirs(pull["commits"])
+    others = bot_branches.theirs(pull)
     if others:
         decision["action"] = "leave"
         return decision, red + ["#%d has work that is not the bot's (%s), so it was not "
@@ -123,7 +123,11 @@ def run(args):
             lines = [would(decision, load_auto_merge(os.path.join(args.repo, POLICY)))] + lines
     except (OSError, ValueError, KeyError, TypeError, AttributeError, FactError,
             PolicyError) as exc:
-        error("cannot read the bump, the open pull requests or the policy: %r" % exc)
+        why = str(exc) if isinstance(exc, FactError) else (
+            "cannot read the bump, the open pull requests or the policy: %r" % exc)
+        error(why)
+        if args.verdict:
+            verdict.write(args.verdict, "cluster", [(TITLE, [why], [])])
         return 1
     print(verdict.markdown([(TITLE, red, lines)]) if args.dry_run else
           json.dumps(decision, indent=1))

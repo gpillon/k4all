@@ -8,9 +8,8 @@
 #   head     the commit that it pushed, or nothing
 #   branch   its branch
 #   answers  the numbers of the issues that are in it
-# No push goes over a commit that this run did not see: --force-with-lease names the one that
-# the branch has, or none for a branch that is not there. Exit 1 after all the work when a
-# stranger opened a pull request from a branch of the bot: that stops no answer.
+# No push goes over a commit that this run did not see (push of bot-lib.sh). Exit 1 after all
+# the work when a stranger opened a pull request from a branch of the bot: that stops no answer.
 #
 # Runs in a checkout of main as it is now, whose origin accepts pushes of the release bot,
 # with its token as BOT_TOKEN, and with GH_TOKEN (contents, issues and pull-requests: read),
@@ -55,23 +54,21 @@ case "$ACTION" in
   create)
     commit_answers
     # A branch left by a pull request that was closed is replaced.
-    git push --quiet --force-with-lease="refs/heads/${BRANCH}:${HEAD}" origin \
-      "HEAD:refs/heads/${BRANCH}"
+    push "$BRANCH" "$HEAD" HEAD
     NUMBER="$(jq '{title, body, head: .branch, base: "main"}' "$WORK/action.json" |
       gh api -X POST "repos/{owner}/{repo}/pulls" --input - --jq .number)"
     ;;
   update)
     commit_answers
     if [ "$(field stopAutoMerge)" = true ]; then gh pr merge "$NUMBER" --disable-auto; fi
-    git push --quiet --force-with-lease="refs/heads/${BRANCH}:${HEAD}" origin \
-      "HEAD:refs/heads/${BRANCH}"
+    push "$BRANCH" "$HEAD" HEAD
     jq '{title, body}' "$WORK/action.json" |
       gh api -X PATCH "repos/{owner}/{repo}/pulls/${NUMBER}" --input - --silent
     ;;
   close)
+    # First, because it is refused when somebody pushed: his pull request then stays open.
+    push "$BRANCH" "$HEAD" ""
     gh api -X PATCH "repos/{owner}/{repo}/pulls/${NUMBER}" -f state=closed --silent
-    git push --quiet --force-with-lease="refs/heads/${BRANCH}:${HEAD}" origin \
-      ":refs/heads/${BRANCH}"
     echo "Closed #${NUMBER}: no answer is left to write." |
       tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
     finish

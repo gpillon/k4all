@@ -202,7 +202,7 @@ def pull_request(doc, pulls, branches):
             decision.update(action="create", branch=branch, head=head, say=left)
         return decision, []
     decision.update(number=pull["number"], head=pull["head"], branch=pull["branch"])
-    theirs = bot_branches.theirs(pull["commits"])
+    theirs = bot_branches.theirs(pull)
     if theirs:
         decision["action"] = "leave"
         return decision, ["#%d has work of a person (%s), so the answers wait: merge it or close it, "

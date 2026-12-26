@@ -51,30 +51,51 @@ def is_the_bots(pull):
 
 
 def is_somebodys(commit):
-    """Whether a push over ``commit`` would drop a person's work."""
-    by_github = commit["committer"] == WEB_FLOW and commit["verified"]
-    if commit["parents"] > 1:
-        return not by_github
-    return commit["email"] != EMAIL or not (by_github or commit["committer"] == EMAIL)
+    """Whether a push over ``commit`` would drop a person's work. GitHub signs each commit that
+    the bot makes. A merge is never the bot's: one that GitHub made and signed can have the lines
+    with which a person solved a conflict on its page, and nobody can tell it from one of the
+    button "Update branch"."""
+    return (commit["parents"] != 1 or commit["email"] != EMAIL
+            or commit["committer"] != WEB_FLOW or commit["verified"] is not True)
 
 
-def theirs(commits):
-    """The commits of a person, as short names."""
-    return [commit["sha"][:7] for commit in commits if is_somebodys(commit)]
+def _names(commits):
+    return [commit["sha"][:7] + (' from the button "Update branch" or another merge'
+                                 if commit["parents"] > 1 else "")
+            for commit in commits if is_somebodys(commit)]
+
+
+def _has_its_head(branch):
+    return branch["head"] in [commit["sha"] for commit in branch["commits"]]
+
+
+def theirs(branch):
+    """The commits of a person that a push over ``branch`` would drop, as short names. branch:
+    {branch, head, commits}, and number when it is a pull request. FactError when its commits
+    do not end with the one that the push replaces: nobody knows whose that is."""
+    if branch["commits"] is None:
+        raise FactError("the branch `%s` has no commit in common with main, so the release bot did "
+                        "not make it: delete it, or give it another name" % branch["branch"])
+    # of a branch without a pull request main can have them all
+    if not _has_its_head(branch) and (branch["commits"] or "number" in branch):
+        raise FactError("GitHub does not list the last commit of `%s`, so nobody knows whose work "
+                        "is there, and the release bot writes nothing: start the workflow again. "
+                        "When it stays like that, the branch has too many commits: merge its pull "
+                        "request, or close it and delete the branch" % branch["branch"])
+    return _names(branch["commits"])
 
 
 def own(pulls):
     """The bot's own one of ``pulls``, the open ones of one kind, or None. There are two only when
-    a person opened a closed one again: then the one with that person's commits."""
-    return max(filter(is_the_bots, pulls), key=lambda pull: len(theirs(pull["commits"])),
-               default=None)
+    a person opened a closed one again: then the one with that person's commits. FactError."""
+    return max(filter(is_the_bots, pulls), key=lambda pull: len(theirs(pull)), default=None)
 
 
 def free(name, pulls, branches):
     """(the branch for a new pull request, the commit that it has now or "", what to say of the
     ones that were left out). name: its first name. pulls: the open pull requests from such
     branches, of anybody. branches: [{branch, head, commits}] without one; commits are those
-    that main does not have."""
+    that main does not have, or None when it has none in common with main. FactError."""
     taken = {pull["branch"] for pull in pulls}
     there = {each["branch"]: each for each in branches}
     left = []
@@ -83,7 +104,7 @@ def free(name, pulls, branches):
             continue
         if branch not in there:
             return branch, "", left
-        persons = theirs(there[branch]["commits"])
+        persons = theirs(there[branch])
         if not persons:
             return branch, there[branch]["head"], left
         left.append("the branch `%s` has work of a person (%s) and no open pull request: the bot "
@@ -92,7 +113,19 @@ def free(name, pulls, branches):
 
 def strangers(pulls):
     """Red reasons: the pull requests from the bot's branches that are not the bot's. Anybody
-    may open one from a branch that was left."""
-    return ["close #%d and delete its branch `%s`: that is a branch of the release bot, and %s "
-            "opened the pull request" % (pull["number"], pull["branch"], cell(pull["author"]))
-            for pull in pulls if not is_the_bots(pull)]
+    may open one from a branch that was left, also from one with the work of a person."""
+    red = []
+    for pull in pulls:
+        if is_the_bots(pull):
+            continue
+        number, branch, who = pull["number"], pull["branch"], cell(pull["author"])
+        persons = _names(pull["commits"])
+        if _has_its_head(pull) and not persons:
+            red.append("close #%d and delete its branch `%s`: that is a branch of the release bot, "
+                       "and %s opened the pull request" % (number, branch, who))
+        else:
+            red.append("close #%d: `%s` is a branch of the release bot, and %s opened the pull "
+                       "request%s" % (number, branch, who, ". Keep the branch as long as somebody "
+                                      "needs it: it has work of a person (%s)" % ", ".join(persons)
+                                      if persons else ""))
+    return red

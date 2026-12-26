@@ -5,10 +5,10 @@
 # BUMP_DIR has what "release-planner.py cluster-bump decide" wrote.
 # "release-planner.py bot-pull-request" decides; this script only fetches what
 # GitHub has of the bot's branches and applies the decision. No push goes over a
-# commit that this run did not see: --force-with-lease names the one that the
-# branch has, or none for a branch that is not there. It never tags, and never merges
-# (bot-merge.sh does). When a person turned GitHub's auto-merge on, an update
-# turns it off first: that yes was for the lines before it.
+# commit that this run did not see: push of bot-lib.sh.
+# It never tags, and never merges (bot-merge.sh does). When a person turned
+# GitHub's auto-merge on, an update turns it off first: that yes was for the
+# lines before it.
 # VERDICT is written when everything worked, or when a human must act; a
 # verdict that is missing is red. The commit that it pushed is the step's output
 # "head", when everything worked: the next jobs wait for the checks of that one.
@@ -41,7 +41,10 @@ if [ "$2" = dry-run ]; then
   exit "$status"
 fi
 decide --verdict "$WORK/verdict.json" > "$WORK/decision.json" || status=$?
-if [ ! -s "$WORK/decision.json" ]; then exit 1; fi
+if [ ! -s "$WORK/decision.json" ]; then
+  if [ -s "$WORK/verdict.json" ]; then mv "$WORK/verdict.json" "$VERDICT"; fi
+  exit 1
+fi
 ACTION="$(field action)" NUMBER="$(field number)" HEAD="$(field head)" BRANCH="$(field branch)"
 PUSHED=""
 echo "Pull request of the cluster track: ${ACTION} ${NUMBER}"
@@ -78,29 +81,31 @@ case "$ACTION" in
   create)
     commit_bump
     # A branch left by a pull request that was closed is replaced.
-    git push --force-with-lease="refs/heads/${BRANCH}:${HEAD}" origin "HEAD:refs/heads/${BRANCH}"
+    push "$BRANCH" "$HEAD" HEAD
+    HEAD="$(git rev-parse HEAD)"
     NUMBER="$(jq --arg branch "$BRANCH" '{title, body, head: $branch, base: "main"}' \
         "$BUMP/bump.json" | gh api -X POST "repos/{owner}/{repo}/pulls" --input - --jq .number)"
     # The fragment is named after the number, which only exists now.
     write_fragment "$NUMBER"
     printf 'chore(pins): change fragment of #%s\n' "$NUMBER" > "$WORK/message"
     signed_commit "$FRAGMENT"
-    git push origin "HEAD:refs/heads/${BRANCH}"
+    push "$BRANCH" "$HEAD" HEAD
     PUSHED="$(git rev-parse HEAD)"
     ;;
   update)
     commit_bump
     if [ "$(field stopAutoMerge)" = true ]; then gh pr merge "$NUMBER" --disable-auto; fi
-    git push --force-with-lease="refs/heads/${BRANCH}:${HEAD}" origin "HEAD:refs/heads/${BRANCH}"
+    push "$BRANCH" "$HEAD" HEAD
     jq '{title, body}' "$BUMP/bump.json" |
       gh api -X PATCH "repos/{owner}/{repo}/pulls/${NUMBER}" --input - --silent
     PUSHED="$(git rev-parse HEAD)"
     ;;
   close)
+    # First, because it is refused when somebody pushed: his pull request then stays open.
+    push "$BRANCH" "$HEAD" ""
     gh api -X POST "repos/{owner}/{repo}/issues/${NUMBER}/comments" --silent \
       -f body="$(field comment)"
     gh api -X PATCH "repos/{owner}/{repo}/pulls/${NUMBER}" -f state=closed --silent
-    git push --force-with-lease="refs/heads/${BRANCH}:${HEAD}" origin ":refs/heads/${BRANCH}"
     ;;
   *) echo "::error::unknown action '${ACTION}'"; exit 1 ;;
 esac

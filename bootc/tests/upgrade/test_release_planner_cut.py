@@ -788,7 +788,7 @@ def test_after_the_tag_there_is_nothing_to_cut_until_the_promotion(world):
 
 # --- the release pull request --------------------------------------------------------------------
 def commit(email=bot_owned.EMAIL, committer=bot_owned.WEB_FLOW, parents=1, verified=True):
-    return {"sha": "d" * 40, "email": email, "committer": committer, "parents": parents,
+    return {"sha": HEAD, "email": email, "committer": committer, "parents": parents,
             "verified": verified}
 
 
@@ -832,7 +832,10 @@ def test_no_text_of_the_job_with_the_charts_gets_into_the_pull_request(world):
 
 THEIRS = [
     open_pull(commit(), commit(email="me@example.org")), open_pull(commit(committer="me@x.org")),
-    open_pull(commit(verified=False))]
+    open_pull(commit(verified=False)),
+    # a conflict that a person solved on GitHub's page, and the bot's address in both places
+    open_pull(commit(), commit(email="me@example.org", parents=2)),
+    open_pull(commit(committer=bot_owned.EMAIL, verified=False))]
 
 
 @pytest.mark.parametrize("pull", THEIRS)
@@ -841,14 +844,33 @@ def test_the_work_of_somebody_else_is_left_alone(world, pull):
     assert decision["action"] == "none" and "#300" in why
     assert "not the release bot's any more" in why and "tag v2.8.2" in why
     # and when that one is closed, its branch stays: the next one comes from another one
-    theirs = {"branch": "bot/release", "head": SHA, "commits": pull["commits"]}
+    theirs = {"branch": "bot/release", "head": HEAD, "commits": pull["commits"]}
     decision, red, [line] = pull_request(world, branches=[theirs])
     assert (decision["action"], decision["branch"], decision["head"], red) == (
         "create", "bot/release.2", "", [])
-    assert "`bot/release` has work of a person (ddddddd) and no open pull request" in line
+    assert "`bot/release` has work of a person (bbbbbbb" in line and "no open pull request" in line
     # what only the bot wrote is replaced
     decision, _, lines = pull_request(world, branches=[dict(theirs, commits=[commit()])])
-    assert (decision["branch"], decision["head"], lines) == ("bot/release", SHA, [])
+    assert (decision["branch"], decision["head"], lines) == ("bot/release", HEAD, [])
+
+
+@pytest.mark.parametrize("told", [{}, {"go": "close"}])
+@pytest.mark.parametrize("pulls, branches, said", [
+    ([dict(open_pull(commit()), head=SHA)], [], "does not list the last commit of `bot/release`"),
+    ([], [{"branch": "bot/release", "head": HEAD, "commits": None}],
+     "the branch `bot/release` has no commit in common with main")])
+def test_nothing_is_written_when_nobody_knows_whose_work_is_there(world, pulls, branches, said, told):
+    if told and not pulls:
+        return      # nothing to close, and nobody asks for the branch
+    world.plan()
+    path, verdict = world.path / "out" / "decision.json", world.path / "pr.json"
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), **told)))
+    proc = run("cut", "pull-request", "--plan", path.parent, "--verdict", verdict, "--attempt", 1,
+               "--run-url", RUN_URL, "--repo", world.repo, "--github",
+               on_github(world.path / "github", pulls, branches))
+    assert proc.returncode == 1 and proc.stdout == ""
+    [why] = json.loads(verdict.read_text())["red"]
+    assert said in why
 
 
 def test_what_a_stranger_opened_from_the_bots_branch_stops_nothing(world):

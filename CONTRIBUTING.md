@@ -310,6 +310,14 @@ The bot never pushes over the commit of a person. This is true for its four kind
 - **The pull request is closed.** Its branch stays, with your commit. The next pull request comes
   from the next name, for example `bot/cluster-track.2`, and the run says which branch it left.
   Delete the old branch when nobody needs it.
+- **You push while the bot works on the same branch.** Your commit stays, and the run is red. Start
+  the workflow again.
+
+A merge commit is always taken for the work of a person, because the bot cannot see whether
+somebody changed a line in it. So do not use the buttons "Update branch" and "Resolve conflicts" on
+a pull request of the bot, except when you want to take it over: after that it is yours, to merge or
+to close, and the run of the bot says so. Nobody needs the buttons there: when a change on `main`
+touches the same lines, the next run of the bot makes its commit again.
 
 A branch that has only commits of the bot and no open pull request is used again. When somebody
 else opens a pull request from a branch of the bot, the bot uses the next name too. The run does its

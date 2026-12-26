@@ -14,9 +14,9 @@ import yaml
 
 from conftest import REPO
 from planner import UPGRADE, run
-from test_release_planner_answers import race
 from test_release_planner_bump import MANIFEST, OLD, POLICY, TODAY, YOUNG, Upstream
-from test_release_planner_cluster_track import BOT_EMAIL, GitHub, changed
+from test_release_planner_cluster_track import (BOT_EMAIL, LOOK_ALIKES, MOMENTS, GitHub, changed,
+                                                look_alike, race, refused)
 from test_release_planner_holds import HOLDS
 from release_planner import answers, bot_branches, bot_owned, ready
 from release_planner.commands.ready_updates import World, prepared
@@ -167,10 +167,12 @@ class Ready(Upstream):
         """The pull request of ``action``, as GitHub then has it."""
         pull = {"number": number, "branch": action["branch"], "author": BOT, "head": "b" * 40,
                 "title": action["title"], "body": action["body"].replace("\n", "\r\n"),
-                "draft": False, "labels": [], "autoMerge": False, "commits": [commit(), commit()],
+                "draft": False, "labels": [], "autoMerge": False, "commits": [
+                    dict(commit(), sha="c" * 40), dict(commit(), sha="b" * 40)],
                 "reviews": [], "checks": [], "manifest": self.written(action["key"]),
                 "fragment": action["fragment"]}
         pull.update(changes)
+        pull["commits"][-1]["sha"] = "b" * 40
         self.pulls = [each for each in self.pulls if each["number"] != number] + [pull]
         return pull
 
@@ -344,13 +346,15 @@ def test_another_version_of_something_else_on_main_makes_the_branch_again(ready_
 
 @pytest.mark.parametrize("theirs", [
     commit(email="me@example.org"), commit(verified=False), commit(committer="me@example.org"),
-    commit(email="me@example.org", parents=2, committer="me@example.org")])
+    commit(email="me@example.org", parents=2, committer="me@example.org"),
+    # a conflict that a person solved on GitHub's page, and the bot's address in both places
+    commit(email="me@example.org", parents=2), commit(committer=BOT_EMAIL, verified=False)])
 def test_the_work_of_a_person_is_never_written_over(ready_updates, theirs):
     ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
-    ready_updates.opened(ready_updates.bot()[0], commits=[commit(), theirs])
+    ready_updates.opened(ready_updates.bot()[0], commits=[commit(), dict(theirs)])
     ready_updates.release("kalik1/hangar", "v0.4.1", OLD)
     assert ready_updates.bot() == []
-    assert "#500 has work of a person (aaaaaaa)" in ready_updates.decide()[1]
+    assert "#500 has work of a person (bbbbbbb" in ready_updates.decide()[1]
     # also not when nothing is left to decide
     ready_updates.hold("hangar", "v0.4.0", "2027-03-01")
     assert ready_updates.bot() == []
@@ -380,7 +384,8 @@ def test_a_branch_with_the_work_of_a_person_is_never_taken_again(ready_updates):
     ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
 
     def branch(name, *commits):
-        return {"branch": "bot/update/" + name, "head": name[-1] * 40, "commits": list(commits)}
+        return {"branch": "bot/update/" + name, "head": name[-1] * 40, "commits": [
+            dict(each, sha=name[-1] * 40) for each in commits]}
     mine = commit(email="me@example.org")
     for branches, name, head in (
             ([], "hangar", ""),
@@ -394,15 +399,28 @@ def test_a_branch_with_the_work_of_a_person_is_never_taken_again(ready_updates):
         [action] = ready_updates.bot()
         assert (action["branch"], action["head"]) == ("bot/update/" + name, head)
         said = ready_updates.decide()[1]
-        assert ("`bot/update/hangar` has work of a person (aaaaaaa) and no open pull request: the "
-                "bot leaves it as it is" in said) is (mine in branches[0]["commits"]
-                                                     if branches and "." not in branches[0]["branch"]
-                                                     else False)
+        assert ("`bot/update/hangar` has work of a person (rrrrrrr) and no open pull request: the "
+                "bot leaves it as it is" in said) is (name in ("hangar.2", "hangar.3"))
     # it goes on there: the same pull request, whatever the name of its branch
     ready_updates.opened(dict(action, branch="bot/update/hangar.2"))
     ready_updates.release("kalik1/hangar", "v0.4.1", OLD)
     [action] = ready_updates.bot()
     assert names([action]) == [("update", "hangar", 500)] and action["branch"].endswith("/hangar.2")
+
+
+def test_nothing_is_written_when_nobody_knows_whose_work_is_there(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    [action] = ready_updates.bot()
+    ready_updates.release("kalik1/hangar", "v0.4.1", OLD)
+    ready_updates.plan()
+    for commits in ([], [commit()]):
+        ready_updates.opened(action)["commits"] = commits
+        assert "does not list the last commit of `bot/update/hangar`" in \
+            ready_updates.decide(code=1)[1]
+    ready_updates.pulls = []
+    ready_updates.branches = [{"branch": "bot/update/hangar", "head": "b" * 40, "commits": None}]
+    assert "`bot/update/hangar` has no commit in common with main" in \
+        ready_updates.decide(code=1)[1]
 
 
 def test_every_group_of_the_policy_can_be_the_name_of_a_branch():
@@ -1019,13 +1037,38 @@ def test_a_branch_with_only_the_bots_commits_is_used_again(hub):
     assert 'version: "v0.18.0"' in hub.show(BRANCH, MANIFEST)
 
 
+@pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.parametrize("name", LOOK_ALIKES)
+def test_what_only_looks_like_the_bots_is_never_lost(hub, name, closed):
+    hub.run_plan()
+    theirs = look_alike(hub, name, BRANCH)
+    if closed:
+        hub.save(pulls=[dict(hub.pulls()[0], state="closed")])
+    proc = hub.run_plan(minors=2)
+    assert hub.git(hub.origin, "rev-parse", BRANCH).strip() == theirs
+    assert [pull["ref"] for pull in hub.pulls()] == [BRANCH] + [BRANCH + ".2"] * closed
+    assert proc.returncode == ("not list" in name and not closed), proc.stderr
+    assert "does not list" in proc.stderr or theirs[:7] in proc.stdout
+
+
+def test_a_push_of_a_person_while_the_bot_closes_keeps_the_pull_request_open(hub):
+    hub.run_plan()
+    hub.on_hold()
+    theirs = race(hub, BRANCH, BRANCH)
+    proc = hub.run_plan()
+    assert proc.returncode == 1 and refused(BRANCH) in proc.stdout
+    assert hub.git(hub.origin, "rev-parse", BRANCH).strip() == theirs
+    assert [pull["state"] for pull in hub.pulls()] == ["open"] and hub.saved("comments") == []
+
+
+@pytest.mark.parametrize("moment", MOMENTS)
 @pytest.mark.parametrize("there", [True, False])
-def test_a_push_of_a_person_a_moment_before_the_bots_is_not_lost(hub, there):
+def test_a_push_of_a_person_a_moment_before_the_bots_is_not_lost(hub, there, moment):
     if there:
         hub.run_plan()
-    theirs = race(hub, BRANCH, BRANCH if there else "main")
+    theirs = race(hub, BRANCH, BRANCH if there else "main", moment)
     proc = hub.run_plan(minors=2)
-    assert proc.returncode != 0
+    assert proc.returncode == 1 and refused(BRANCH) in proc.stdout, proc.stderr
     assert hub.git(hub.origin, "rev-parse", BRANCH).strip() == theirs
     assert [pull["title"] for pull in hub.pulls()] == ["chore(pins): metallb v0.17.0"] * there
 

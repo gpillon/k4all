@@ -304,12 +304,14 @@ def test_no_push_of_the_bot_goes_over_a_commit_that_it_did_not_see():
         with open(os.path.join(UPGRADE, name), encoding="utf-8") as fh:
             text = re.sub(r"\\\n\s*", "", re.sub(r"(?m)^\s*#.*$", "", fh.read()))
         pushes += [(name, push) for push in re.findall(r"\bgit push .*", text)]
-    assert {name for name, _ in pushes} >= {"bot-pull-request.sh", "release-pull-request.sh"}
+    # push of bot-lib.sh is the one for the branches of the bot; the other one, of the history,
+    # only adds commits
+    assert [name for name, _ in pushes] == ["bot-lib.sh", "history-write.sh"]
+    lease = '--force-with-lease="refs/heads/${branch}:${head}"'
+    assert pushes[0][1].count(lease) == 1 and '"$3:refs/heads/${branch}"' in pushes[0][1]
     for name, push in pushes:
-        safe = re.sub(r'--force-with-lease="refs/heads/\$\{(BRANCH|branch)\}:\$\{(HEAD|head)\}"', "", push)
-        assert not re.search(r"--force|--mirror| -\w*f| \W?\+", safe), (name, push)
-        # a push that takes a branch away names its commit too
-        assert '":refs' not in safe or safe != push, (name, push)
+        assert not re.search(r"--force|--mirror|--delete| -\w*[fd]\b| \W?\+| \W?:",
+                             push.replace(lease, "")), (name, push)
 
 
 def test_the_cluster_track_runs_every_monday_and_the_watch_before_it():

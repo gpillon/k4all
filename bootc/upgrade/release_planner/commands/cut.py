@@ -266,7 +266,7 @@ def pull_request(plan, github, facts, attempt, run_url):
         branch, head, left = bot_branches.free(in_flight.BRANCH, pulls, branches)
         return dict(decision, action="create", branch=branch, head=head), red, left
     decision.update(number=pull["number"], head=pull["head"], branch=pull["branch"])
-    others = bot_branches.theirs(pull["commits"])
+    others = bot_branches.theirs(pull)
     why = "has work that is not the bot's (%s)" % ", ".join(others) if others else None
     if closes:
         # with it a person's stop would go, and the next one would have none
@@ -483,7 +483,11 @@ def _of_the_plan(args):
             args.run_url)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, FactError,
             PolicyError) as exc:
-        error("cannot read the plan or the open pull requests: %r" % exc)
+        why = str(exc) if isinstance(exc, FactError) else (
+            "cannot read the plan or the open pull requests: %r" % exc)
+        error(why)
+        if getattr(args, "verdict", None):
+            verdict.write(args.verdict, "cluster", [(PULL, [why], [])])
         return 1
     print(json.dumps(decision, indent=1, ensure_ascii=False))
     for reason in red:

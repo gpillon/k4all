@@ -13,7 +13,8 @@ import yaml
 from conftest import REPO
 from planner import UPGRADE, run
 from test_release_planner_bump import MANIFEST, POLICY
-from test_release_planner_cluster_track import BOT_EMAIL, GH, GitHub, race
+from test_release_planner_cluster_track import (BOT_EMAIL, GH, LOOK_ALIKES, MOMENTS, GitHub,
+                                                look_alike, race, refused)
 from test_release_planner_holds import HOLDS
 from release_planner import answers, bot_owned
 from release_planner.holds import load_holds
@@ -868,15 +869,43 @@ def test_a_branch_with_a_persons_commit_stays_when_its_pull_request_is_closed(hu
         "gpillon", "o")
 
 
+@pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.parametrize("name", LOOK_ALIKES)
+def test_what_only_looks_like_the_bots_is_never_lost(hub, name, closed):
+    hub.send(later())
+    hub.script("answer-pull-request.sh")
+    theirs = look_alike(hub, name, "bot/answers")
+    if closed:
+        hub.save(pulls=[dict(hub.pulls()[0], state="closed")])
+    hub.send(no("gateway-api v9.0.0"), 513)     # so that the bot writes it again
+    proc = hub.script("answer-pull-request.sh")
+    assert hub.git(hub.origin, "rev-parse", "bot/answers").strip() == theirs
+    assert [pull["ref"] for pull in hub.pulls()] == ["bot/answers"] + ["bot/answers.2"] * closed
+    assert proc.returncode == (not closed), proc.stderr
+    assert "does not list" in proc.stderr or theirs[:7] in proc.stdout + proc.stderr
+
+
+def test_a_push_of_a_person_while_the_bot_closes_keeps_the_pull_request_open(hub):
+    hub.send(later())
+    hub.script("answer-pull-request.sh")
+    theirs = race(hub, "bot/answers", "bot/answers")
+    hub.save(sent=[])
+    proc = hub.script("answer-pull-request.sh")
+    assert proc.returncode == 1 and refused("bot/answers") in proc.stdout, proc.stdout + proc.stderr
+    assert hub.git(hub.origin, "rev-parse", "bot/answers").strip() == theirs
+    assert [pull["state"] for pull in hub.pulls()] == ["open"]
+
+
+@pytest.mark.parametrize("moment", MOMENTS)
 @pytest.mark.parametrize("there", [True, False])
-def test_a_push_of_a_person_a_moment_before_the_bots_is_not_lost(hub, there):
+def test_a_push_of_a_person_a_moment_before_the_bots_is_not_lost(hub, there, moment):
     hub.send(later())
     if there:
         hub.script("answer-pull-request.sh")
         hub.send(no("gateway-api v9.0.0"), 513)     # so that the bot writes it again
-    theirs = race(hub, "bot/answers", "bot/answers" if there else "main")
+    theirs = race(hub, "bot/answers", "bot/answers" if there else "main", moment)
     proc = hub.script("answer-pull-request.sh")
-    assert proc.returncode != 0 and hub.output == {}
+    assert proc.returncode == 1 and hub.output == {} and refused("bot/answers") in proc.stdout
     assert hub.git(hub.origin, "rev-parse", "bot/answers").strip() == theirs
 
 
