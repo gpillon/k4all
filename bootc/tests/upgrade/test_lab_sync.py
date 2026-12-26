@@ -581,7 +581,7 @@ def test_the_real_tool_syncs_a_prerelease_that_is_named(tmp_path):
 
 
 def test_the_real_tool_sees_a_wrong_sha256_only_when_it_syncs():
-    # so the fault cannot end red before a hop (docs/lab-runner.md)
+    # so the fault cannot end red before a hop (docs/lab-tests.md)
     assert "v2.8.0 -> v2.8.1  [cluster patch]" in TOOL["sha"]["plan.txt"]
     assert "not applied" in "".join(TOOL["sha"]["run"]["log"]) and TOOL["sha"]["state.json"] is None
 
