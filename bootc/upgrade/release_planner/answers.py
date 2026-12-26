@@ -25,6 +25,7 @@ from release_planner import bot_branches, bumps
 from release_planner.bot_owned import MARKER, listed
 from release_planner.cluster_track import cell
 from release_planner.holds import Hold
+from release_planner.in_flight import WRITERS
 
 BRANCH = "bot/answers"          # or bot/answers.2 and so on: bot_branches.py
 LATER, NO = "Later", "No"
@@ -35,7 +36,6 @@ FORMS = {
     NO: ("Update to decline", "Why (optional)"),
 }
 EMPTY = "_No response_"
-WRITERS = ("admin", "write")    # what GitHub says of who can write; maintain is write there
 YEAR = datetime.timedelta(days=365)
 # How long a "No" holds where the policy leaves every update to a person (`line: none`): the
 # line is then the one that clusters run, and its later versions are the repairs of it.

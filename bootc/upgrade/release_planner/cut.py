@@ -20,8 +20,11 @@ The facts, of bootc/upgrade/cut-facts.sh, in one directory:
   releases.json, tags.json, <version>/release.json   as for `promote-facts.sh DIR next`
   tag-dates.json   {tag: when it was made}
   pulls.json       the open pull requests into main: [{number, author, headRef,
-                   sameRepo, created, releases}]. releases: whether it changes
-                   releases.yaml; then pulls/NUMBER.yaml is that file at its head
+                   sameRepo, created, permission, releases}]. permission: what GitHub
+                   says that its author may do here ("admin", "write", "read", "none"),
+                   or null when it does not say it, and for one of a fork. releases:
+                   whether it changes releases.yaml; then pulls/NUMBER.yaml is that
+                   file at its head
   branches.json    the names of the branches of this repository
   branch-dates.json, listed-since.json
                    {release branch: when its first commit was made that main does not
@@ -55,9 +58,10 @@ OTHER = 3       # exit code: nothing is red, and nothing may be cut
 
 # GitHub and main, read once. holds: [in_flight.Hold]. mine: the version whose entry
 # the release bot wrote on main and that has no tag, or None. pull: the number of the
-# bot's own open release pull request, or None.
+# bot's own open release pull request, or None. left_out: the lines about what looks
+# like a release and holds nothing.
 World = collections.namedtuple(
-    "World", "latest tags releases published was_latest doc holds mine pull")
+    "World", "latest tags releases published was_latest doc holds mine pull left_out")
 
 # red: reasons for a person. waits: what a cut waits for, nobody has to act yet. since:
 # {one of these texts: since when; None for a draft}. mine, pull: as in the World.
@@ -142,7 +146,8 @@ def read_world(facts, now):
         holds += [in_flight.entry(version, version in _begun(doc), listed_since[version], now)
                   for version in ready if version not in mine]
         pulls = _pulls(facts)
-        holds += in_flight.pulls(latest.tag, _listed(doc), pulls, now)
+        theirs, left_out = in_flight.pulls(latest.tag, _listed(doc), pulls, now)
+        holds += theirs
         holds += in_flight.branches(latest.tag, _list(facts, "branches.json"), pulls,
                                     facts.json("branch-dates.json"), now)
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -150,7 +155,8 @@ def read_world(facts, now):
     return World(latest.tag, tags, releases,
                  {release.tag for release in releases if not release.draft},
                  promotion.was_latest(facts, releases, latest), doc, holds, (mine or [None])[0],
-                 next((pull["number"] for pull, _ in pulls if in_flight.is_the_bots(pull)), None))
+                 next((pull["number"] for pull, _ in pulls if in_flight.is_the_bots(pull)), None),
+                 left_out)
 
 
 def read_text(path):
@@ -275,10 +281,10 @@ def decide(facts, now, sections=None):
     plan = Plan(STOP, None, None, {}, [], [], [], {}, None, None)
     try:
         world = read_world(facts, now)
-        plan = plan._replace(mine=world.mine, pull=world.pull)
+        plan = plan._replace(mine=world.mine, pull=world.pull, lines=world.left_out)
         red, holds, ships = stands_in_the_way(facts, world, now)
         waits = [hold.why for hold in holds if not hold.hangs]
-        plan = plan._replace(red=red, waits=waits, lines=classifier.lines(ships),
+        plan = plan._replace(red=red, waits=waits, lines=world.left_out + classifier.lines(ships),
                              since={hold.why: hold.since for hold in holds})
         if red or waits:
             return plan._replace(action=STOP if red else WAIT)

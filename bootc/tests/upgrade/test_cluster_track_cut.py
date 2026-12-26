@@ -915,8 +915,8 @@ def test_a_person_stops_the_release_pull_request(cutting, branch):
     assert cutting.tags() == [cutting.next] and cutting.issue() is None
 
 
-def by_pull(cutting):
-    """A person's open release pull request."""
+def by_pull(cutting, author="gpillon"):
+    """An open release pull request, from a branch that a person pushed."""
     tree = cutting.path / "person"
     cutting.git(cutting.path, "clone", "--quiet", cutting.origin, tree)
     text = (tree / RELEASES).read_text()
@@ -925,7 +925,7 @@ def by_pull(cutting):
         % cutting.next, 1))
     cutting.commit(tree, "fix/by-hand")
     cutting.save(pulls=cutting.pulls() + [{"number": 700, "ref": "fix/by-hand", "state": "open",
-                                           "user": {"login": "gpillon"}}])
+                                           "user": author and {"login": author}}])
 
 
 BY_HAND = {
@@ -991,6 +991,45 @@ def test_a_strangers_pull_request_stops_nothing(cutting):
     track = cutting.cut()
     assert results(track) == ["success"] * 4 and cutting.tags() == [cutting.next], log(track)
     assert cutting.issue() is None
+
+
+def test_a_stranger_who_opens_one_from_a_branch_of_this_repository_stops_nothing(cutting):
+    by_pull(cutting, "somebody")
+    track = cutting.cut()
+    assert results(track) == ["success"] * 4 and cutting.tags() == [cutting.next], log(track)
+    assert track.jobs["release"]["log"].count("Left out: #700 is") == 1 and cutting.issue() is None
+
+
+# one before and one after `gpillon`: the script asks in the order of the names
+@pytest.mark.parametrize("stranger", ["aa-stranger", "zz-stranger"])
+def test_what_one_author_may_do_counts_only_for_his_own(cutting, stranger):
+    cutting.ship()
+    by_pull(cutting)
+    cutting.git(cutting.origin, "branch", "fix/strange", "fix/by-hand")
+    cutting.save(pulls=cutting.pulls() + [{"number": 701, "ref": "fix/strange", "state": "open",
+                                           "user": {"login": stranger}}])
+    track = Run(cutting)
+    track.jobs["merge"] = {"result": "success", "outputs": {}, "log": ""}
+    track.job("release")
+    said = track.jobs["release"]["log"]
+    assert results(track, "release") == ["success"] and "Nothing is cut now" in said, log(track)
+    assert "#700 is an open release pull request" in said and "Left out: #700" not in said
+    assert said.count("Left out: #701 is") == 1
+
+
+# GitHub gives no answer, it does not know the author any more, or it is an App, of which it
+# says "none" also when it can write
+@pytest.mark.parametrize("author", ["somebody", None, "another[bot]"])
+def test_one_whose_author_nobody_knows_goes_first(cutting, author):
+    cutting.save(may={"somebody": None})
+    cutting.ship()
+    by_pull(cutting, author)
+    track = Run(cutting)
+    track.jobs["merge"] = {"result": "success", "outputs": {}, "log": ""}
+    track.job("release")
+    said = track.jobs["release"]["log"]
+    assert results(track, "release") == ["success"] and "Nothing is cut now" in said, log(track)
+    assert "GitHub does not say whether its author can write" in said and "Left out" not in said
 
 
 @pytest.mark.parametrize("who, tagged", [
