@@ -28,6 +28,10 @@ concurrency:
   group: build-${{ github.event_name == 'push' && github.ref_type == 'branch' && github.ref || github.run_id }}
   cancel-in-progress: true
 
+# For a job that says nothing else. What a job writes with is at that job.
+permissions:
+  contents: read
+
 env:
   IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/k4all-bootc
   # :latest is frozen. Nodes installed from local builds track it with
@@ -63,7 +67,7 @@ jobs:
       released: ${{ steps.released.outputs.released }}
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Extract version
         id: version
@@ -182,7 +186,7 @@ jobs:
       contents: read
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Check the upgrade graph before the ISOs
         # The graph the release job will publish, built here from the same
@@ -228,16 +232,18 @@ jobs:
         arch: [amd64, arm64]
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130  # v3.7.0
+        with:
+          cache-image: false   # as below: nothing of a release is from the cache
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f  # v3.12.0
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -257,7 +263,7 @@ jobs:
           # release pins its own operator, and the image build refuses "latest".
 
       - name: Build and push (${{ matrix.arch }})
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8  # v6.19.2
         with:
           context: bootc
           file: bootc/Containerfile
@@ -268,8 +274,11 @@ jobs:
           provenance: false
           tags: |
             ${{ env.IMAGE_NAME }}:${{ needs.version.outputs.version }}-${{ matrix.arch }}
-          cache-from: type=gha,scope=${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+          # Not for a tag: many jobs on main can write this cache, and nobody checks who
+          # wrote a layer. It costs a release no time: its version is in the environment
+          # of every RUN, so the cache has none of them.
+          cache-from: ${{ needs.version.outputs.is_tag != 'true' && format('type=gha,scope={0}', matrix.arch) || '' }}
+          cache-to: ${{ needs.version.outputs.is_tag != 'true' && format('type=gha,mode=max,scope={0}', matrix.arch) || '' }}
 
   # ------------------------------------------------------------------
   # 2. Create multi-arch manifest — always runs
@@ -285,7 +294,7 @@ jobs:
       digest: ${{ steps.manifest.outputs.digest }}
     steps:
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -322,8 +331,8 @@ jobs:
     needs: [version, build-image, push-manifest, release-pins]
     if: needs.version.outputs.is_tag == 'true' || github.event.inputs.build_iso == 'true'
     permissions:
-      contents: write
-      packages: read
+      contents: read
+      packages: read   # the image that it puts on the ISOs
     strategy:
       fail-fast: false
       matrix:
@@ -362,7 +371,7 @@ jobs:
       BIB_IMAGE: quay.io/centos-bootc/bootc-image-builder@sha256:a829b782ecee4764edcac472d5672a76f20002143618fcfbd17dc1cc7319e642
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Free disk space
         run: |
@@ -371,7 +380,7 @@ jobs:
           df -h /
 
       - name: Log in to GHCR (docker)
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -455,7 +464,7 @@ jobs:
           ls -lh output/k4all-*
 
       - name: Upload ISO artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: isos-${{ matrix.suffix }}-${{ matrix.arch }}
           path: output/k4all-*
@@ -495,7 +504,7 @@ jobs:
       actions: read
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Which VM tests passed
         env:
@@ -537,7 +546,7 @@ jobs:
           fi
 
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Is the release already published?
         # A rerun of this job for a published release writes nothing to it,
@@ -570,7 +579,7 @@ jobs:
 
       - name: Log in to GHCR
         if: steps.published.outputs.published == 'false'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -648,7 +657,7 @@ jobs:
         # hours. After a timeout the release is still a draft: run the
         # failed job again.
         timeout-minutes: 30
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2.6.2
         with:
           tag_name: ${{ needs.version.outputs.version }}
           name: "K4All ${{ needs.version.outputs.version }}"
@@ -751,7 +760,7 @@ jobs:
       IMAGE_RELEASE: ${{ needs.version.outputs.image_release }}
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           # With the branches and the tags: where the cut comes from, and
           # the release manifest of the image release (git show <tag>:...).
@@ -862,7 +871,7 @@ jobs:
             -o "$RUNNER_TEMP/image-release.yaml" "${ARGS[@]}"
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -924,7 +933,7 @@ jobs:
       - name: Upload the assets of the cluster patch
         # The VM test syncs these files, and the release job publishes
         # these same bytes.
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: cluster-patch
           path: |
@@ -984,7 +993,7 @@ jobs:
           fi
 
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Is the release already published?
         # A published k4all-release.yaml is never uploaded again: its
@@ -1015,7 +1024,7 @@ jobs:
 
       - name: Log in to GHCR
         if: steps.published.outputs.published == 'false'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -1070,7 +1079,7 @@ jobs:
         # with a missing manifest would be offered and could not be synced.
         if: steps.published.outputs.published == 'false'
         timeout-minutes: 10
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2.6.2
         with:
           tag_name: ${{ needs.version.outputs.version }}
           name: "K4All ${{ needs.version.outputs.version }}"
@@ -1177,7 +1186,7 @@ jobs:
       assets: ${{ steps.assets.outputs.assets }}
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: The files of the release
         id: assets
@@ -1265,7 +1274,7 @@ jobs:
       contents: read
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: What each check found
         env:
@@ -1279,7 +1288,7 @@ jobs:
 
       - name: Keep the result of lint-and-test
         if: ${{ always() && hashFiles('results/lint-and-test.json') != '' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: check-result-lint-and-test
           path: results/lint-and-test.json
@@ -1289,7 +1298,7 @@ jobs:
 
       - name: Keep the result of kind-e2e
         if: ${{ always() && hashFiles('results/kind-e2e.json') != '' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: check-result-kind-e2e
           path: results/kind-e2e.json
@@ -1299,7 +1308,7 @@ jobs:
 
       - name: Keep the result of vm-sync
         if: ${{ always() && hashFiles('results/vm-sync.json') != '' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: check-result-vm-sync
           path: results/vm-sync.json
@@ -1309,7 +1318,7 @@ jobs:
 
       - name: Keep the result of vm-test
         if: ${{ always() && hashFiles('results/vm-test.json') != '' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: check-result-vm-test
           path: results/vm-test.json

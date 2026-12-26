@@ -112,7 +112,7 @@ jobs:
       untested: ${{ steps.latest.outputs.sync }}
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           persist-credentials: false
 
@@ -229,7 +229,7 @@ jobs:
           done
 
       - name: Upload the graph
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: lab-graph
           path: graph/upgrade-graph.json
@@ -256,7 +256,7 @@ jobs:
       START: ${{ matrix.hop.start }}   # hop and sync only
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           persist-credentials: false
 
@@ -304,7 +304,7 @@ jobs:
 
       - name: Upload the results
         if: ${{ !cancelled() && steps.redact.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: lab-${{ matrix.hop.name }}
           path: ${{ runner.temp }}/out/
@@ -323,7 +323,7 @@ jobs:
       outcome: ${{ steps.report.outputs.outcome }}
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Download the results
         continue-on-error: true   # none when no lab took the job
@@ -369,7 +369,7 @@ jobs:
         # job, on a hosted runner, has the last word: a file of this name from a lab
         # is replaced.
         if: ${{ always() && github.ref == 'refs/heads/main' && hashFiles('lab.json') != '' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: check-result-lab
           path: lab.json
