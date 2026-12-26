@@ -762,6 +762,7 @@ hardest to upgrade:
   how long the CPU limit held the container then. About as long as the lines were late: it was
   the limit. Much shorter: it was something else. The line is a PASS, or a WARN when nobody read
   it, and never red. It helps most when `guest` is red, because that can be the log alone.
+  A guest that booted again has no such line: `guest` says that it did.
 
 Every hop also tells the least free memory of the machine that runs the nodes
 (`memory`; a warning under 2 GiB). `evidence/cluster/samples.jsonl` has every

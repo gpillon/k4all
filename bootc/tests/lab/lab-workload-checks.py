@@ -557,8 +557,9 @@ def cmd_guest(args):
 
 def judge_guest_log(said, until, samples):
     """(level, text) of the longest time that the guest's console was late or silent, or None
-    when it never was. A red `guest` can be a log that never came: then this says it."""
-    if not said:
+    when it never was. A red `guest` can be a log that never came: then this says it. Nothing for
+    a guest that booted again: it counts its lines from 1 again, and `guest` says that it did."""
+    if len({line["boot"] for line in said}) != 1:
         return None
     # While a line waits no later one comes. So a log without such a silence was not late: the
     # guest's clock has jumped.
