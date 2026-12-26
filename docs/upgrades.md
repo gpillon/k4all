@@ -505,13 +505,19 @@ hand: from its ISO, or with `graphUrl`. On such a cluster the operator does not 
 a component back when the repair does: the update stops on HOLD, and the message names
 the annotation that allows it (["Things to know"](#things-to-know)). So say on the
 release that it failed. Its text still says that it is in test, and this command puts
-the warning in the place of that:
+the warning in the place of that. It changes only a prerelease:
 
 ```bash
-gh release view v2.8.2 --repo gpillon/k4all --json body --jq .body \
+V=v2.8.2
+gh release view "$V" --repo gpillon/k4all --json body,isPrerelease \
+    --jq 'select(.isPrerelease) | .body' \
   | python3 bootc/upgrade/release-planner.py release-text failed > notes.md \
-  && gh release edit v2.8.2 --repo gpillon/k4all --notes-file notes.md
+  && gh release edit "$V" --repo gpillon/k4all --notes-file notes.md
 ```
+
+To take the warning out again, run it with `release-text promoted` in the place of
+`release-text failed`. The notice "In test" does not come back. A promotion by the
+workflow takes the warning out by itself.
 
 **The tests of a takeover** are the ones of the new release's own class. No test syncs
 v2.8.2 alone any more: no cluster will do that either. When v2.8.3 is a node patch,

@@ -24,10 +24,11 @@ NOTICE = """\
 > **%s.** As long as GitHub shows this release
 > as a pre-release, no cluster is offered it. Its files are tested first.
 """ % SAID
+SAID_FAILED = "It failed its tests. Do not install it."
 FAILED = """\
 > [!CAUTION]
-> **It failed its tests. Do not install it.**
-"""
+> **%s**
+""" % SAID_FAILED
 
 
 def _marked(name, text=""):
@@ -83,6 +84,6 @@ def promoted(body, found=None):
 
 
 def still_in_test(text):
-    """Whether the notice, or a mark of it, is still in the text of a promoted
-    release: one of the two marks was gone."""
-    return SAID in text or "k4all:%s" % IN_TEST in text
+    """Whether the notice, the warning, or a mark of them is still in the text of a
+    promoted release: one of the two marks was gone, or both."""
+    return SAID in text or SAID_FAILED in text or "k4all:%s" % IN_TEST in text

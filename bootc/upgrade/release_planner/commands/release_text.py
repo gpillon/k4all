@@ -14,9 +14,9 @@
              warning comes after the title. A second time changes nothing
 
 The text comes on stdin and goes to stdout. A warning when one of the two comments
-around the notice is gone, because then the notice stays. Exit 1, and nothing printed,
-when the text is empty, or when the decision has no results: a release never loses
-its text.
+around the notice is gone, because then it stays: the notice, or the warning that
+the release failed. Exit 1, and nothing printed, when the text is empty, or when the
+decision has no results: a release never loses its text.
 """
 
 import sys
@@ -49,8 +49,9 @@ def run(args):
             # The last line end is the one of gh, not of the text.
             text = release_text.promoted(body.removesuffix("\n"), found)
             if release_text.still_in_test(text):
-                warning("Text of the release", "one of the two comments around the notice \"In "
-                        "test\" is gone, so it may still be there. Look, and take it out by hand")
+                warning("Text of the release", "a comment around the notice \"In test\", or around "
+                        "the warning that the release failed, is gone, so that text may still be "
+                        "there. Look, and take it out by hand")
     except (KeyError, TypeError) as exc:
         error("%s has no results of checks: %r" % (args.decision, exc))
         return 1

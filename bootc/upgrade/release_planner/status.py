@@ -1119,9 +1119,11 @@ class State:
             self._item("candidate-overtaken", "candidate:" + older, "%s/releases/tag/%s"
                        % (site.OURS, older), version=older, newer=version)
         for later in self._behind(version):
+            why = "waits" if not stopped else "minor" if candidates.is_minor(version) \
+                and not candidates.is_minor(later) else "stopped"
             self._item("candidate-next", "candidate:" + later, "%s/actions/workflows/build.yaml"
-                       % site.OURS, version=later, older=version,
-                       why="stopped" if stopped else "waits")
+                       % site.OURS, version=later, older=version, why=why,
+                       minor=candidates.minor_after(version))
         by_itself = works and kind in ("cluster", "node") \
             and item not in ("candidate-ready", "candidate-person")
         candidate = {"version": version, "step": step, "stopped": stopped, "byItself": by_itself,

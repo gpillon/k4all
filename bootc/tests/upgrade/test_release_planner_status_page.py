@@ -2972,6 +2972,26 @@ def test_a_tag_behind_a_release_that_failed_waits_for_no_promotion(page, fail):
             "new tag.") in text
 
 
+@pytest.mark.parametrize("later, said", [
+    ("v2.9.1", "the next release is v2.10.0, not v2.9.1."),
+    ("v2.10.0", "v2.10.0 replaces it and needs a new tag.")])
+def test_only_the_next_minor_replaces_a_minor_that_failed(page, later, said):
+    # what the build of the later one says (candidates.py)
+    page.tags += ["v2.9.0", later]
+    page.graph["releases"] += [{"version": "v2.9.0", "kind": "minor"},
+                               {"version": later, "kind": "patch" if later == "v2.9.1" else "minor"}]
+    page.builds["v2.9.0"] = page.a_build("failure", fresh="failure")
+    page.make()
+    assert page.kinds() == ["candidate-next", "stopped"]
+    assert page.item("stopped")["data"]["version"] == "v2.9.0"
+    text = text_of(page)
+    assert "The next step of v2.9.0 first. If v2.9.0 stays unused, " + said in text
+    # while it goes on, both wait for its promotion
+    page.builds["v2.9.0"] = page.a_build(None, vm=None)
+    page.make()
+    assert "After the promotion of v2.9.0, a repeat of the stopped build." in text_of(page)
+
+
 def test_a_release_that_takes_the_one_before_it_over_is_the_next_one(page):
     page.a_published_patch()
     page.graph["clusterPatches"][0].update(blocked=True, takenOverBy="v2.8.2")

@@ -482,7 +482,10 @@ EN = {
     # what a tag waits for, by the state of the release before it
     "behindDo": {"waits": "After the promotion of {older}, a repeat of the stopped build.",
                  "stopped": "The next step of {older} first. If {older} stays unused, {version} "
-                            "replaces it and needs a new tag."},
+                            "replaces it and needs a new tag.",
+                 # only the next minor can follow a minor that nobody uses
+                 "minor": "The next step of {older} first. If {older} stays unused, the next "
+                          "release is {minor}, not {version}."},
     "labDone": {"passed": "The lab test passed.", "not-needed": "No lab test is required."},
     # the updates of the system image, and its advisories that do not make a check red
     "systemTitle": {"soon": "Next system image due soon",
