@@ -3797,7 +3797,7 @@ for word, answer in json.loads(os.environ["GH_ANSWERS"]).items():
                     fh.writestr(name, json.dumps(content))
             sys.stdout.buffer.write(packed.getvalue())
             sys.exit(0)
-        print("HTTP/2.0 200 OK\n\n" + json.dumps(answer))
+        print(("HTTP/2.0 200 OK\n\n" if "--include" in sys.argv else "") + json.dumps(answer))
         sys.exit(0)
 print("HTTP/2.0 404 Not Found\n\n{}")
 sys.exit(1)
@@ -3883,8 +3883,9 @@ def fetch(tmp_path, answers, script=os.path.join(UPGRADE, "status-facts.sh"), **
     (work / "gh").chmod(0o755)
     log.write_text("")
     env = dict(os.environ, PATH="%s:%s" % (work, os.environ["PATH"]), GH_LOG=str(log),
-               GH_ANSWERS=json.dumps(answers), STATUS_UPSTREAM="false",
-               **{"GITHUB_REPOSITORY": "gpillon/k4all", "STATUS_PROMOTION": "false", **env})
+               GH_ANSWERS=json.dumps(answers),
+               **{"GITHUB_REPOSITORY": "gpillon/k4all", "STATUS_PROMOTION": "false",
+                  "STATUS_UPSTREAM": "false", **env})
     proc = subprocess.run(["bash", str(script), str(out)],
                           capture_output=True, text=True, check=False, env=env)
     files = {str(path.relative_to(out)): json.loads(path.read_text())
@@ -3930,6 +3931,21 @@ def test_the_facts_are_the_ones_the_page_reads(tmp_path):
     assert proc.returncode == 0, proc.stderr
     state = json.loads((out / "status.json").read_text())
     assert state["latest"] == {"version": "v2.8.0", "date": "2026-12-24"}
+
+
+def test_the_answers_to_each_update_are_a_fact(tmp_path):
+    # what is in it: test_release_planner_ready_updates.py. Here, that the script asks for it
+    upstream = tmp_path / "upstream.sh"
+    upstream.write_text("echo '{\"sources\": {}}' > \"$1/upstream.json\"\n")
+    answers = dict({"/pulls?state=open&base=main": []}, **ANSWERS)
+    proc, files, _ = fetch(tmp_path, answers, STATUS_UPSTREAM="bash %s %s" % (
+        upstream, tmp_path / "facts"))
+    assert files.get("choices.json") == {}, proc.stderr
+    # and without the open pull requests there is none, which the page can live with
+    answers["/pulls?state=open&base=main"] = None
+    proc, files, _ = fetch(tmp_path, answers, STATUS_UPSTREAM="bash %s %s" % (
+        upstream, tmp_path / "facts"))
+    assert "choices.json" not in files and "no choices.json" in proc.stderr
 
 
 def test_a_dry_run_of_the_cluster_track_is_no_run_of_it(tmp_path):

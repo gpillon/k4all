@@ -1,0 +1,162 @@
+name: Ready updates
+run-name: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.dry_run == false) && 'Ready updates' || 'Ready updates, dry run' }}
+
+# The updates that never ship by themselves (a new minor or major of a component, for
+# example), each as a pull request that is ready for the maintainer (k4all#396;
+# docs/upgrades.md, "Updates that need the maintainer"). The release bot opens it, keeps it
+# up to date and closes it when it is decided. It never merges one: that is the
+# maintainer's answer "accept". The other two answers are in update-answers.yaml.
+#
+# The switch is readyUpdates in bootc/upgrade/bump-policy.yaml. While it is off, and in a
+# dry run, a run prints which pull requests it would open, with their whole text, and
+# writes nothing. A dispatch is a dry run unless dry_run is turned off, and on another
+# branch than main it always is.
+#
+# It runs early in the morning, and three hours later again: by then the checks of what the
+# first run wrote have ended, and the second one writes their results into the text. And
+# when a hold, a pin or the policy changes on main, so that a pull request that was
+# answered closes at once.
+#
+# The rules are in the release planner (release-planner.py ready-updates), not here. Two
+# jobs, so that the App's key and upstream's charts never meet:
+#   plan           reads upstream and renders the charts. It has no secret. Its artifact is
+#                  data: the versions, and what is known about them.
+#   pull-requests  has the App's token. The environment release-bot gives the key to main
+#                  alone. It checks the data again, and makes the texts and the manifest
+#                  itself, with the code of main.
+
+on:
+  schedule:
+    - cron: "41 4 * * *"
+    - cron: "41 7 * * *"
+  push:
+    branches: [main]
+    paths:
+      - bootc/upgrade/holds.yaml
+      - bootc/upgrade/bump-policy.yaml
+      - bootc/overlay/usr/local/share/k4all-release.yaml
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: say what it would do, and write nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  # A dry run has a group of its own: it would cancel a real run that waits.
+  group: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.dry_run == false) && 'ready-updates' || 'ready-updates-dry-run' }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    outputs:
+      on: ${{ steps.plan.outputs.on }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MANIFEST: bootc/overlay/usr/local/share/k4all-release.yaml
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Which Helm the image ships
+        id: helm
+        run: echo "version=$(sed -n 's/^ARG HELM_VERSION=//p' bootc/Containerfile)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Helm
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4  # v4.3.1
+        with:
+          version: ${{ steps.helm.outputs.version }}
+
+      - name: Fetch upstream's versions, and the charts and manifests that would move
+        # What is missing is a red reason, or a line in the text, of the planner.
+        run: |
+          python3 -m pip install --user --quiet pyyaml 'jsonschema>=4.18'
+          mkdir -p facts/charts
+          echo "TODAY=$(date -u +%F)" >> "$GITHUB_ENV"
+          TODAY="$(date -u +%F)"
+          bash bootc/upgrade/watch-facts/upstream.sh facts || echo "::warning::upstream.sh failed"
+          python3 bootc/upgrade/release-planner.py ready-updates candidate \
+            --today "$TODAY" --facts facts --manifest facts/candidate.yaml &&
+          python3 bootc/upgrade/release-planner.py chart-pins plan \
+            --old "$MANIFEST" --new facts/candidate.yaml > facts/charts/plan.json &&
+          bash bootc/upgrade/chart-facts.sh facts/charts/plan.json facts/charts ||
+            echo "::warning::a chart or a manifest is missing"
+
+      - name: Which updates get a pull request
+        id: plan
+        run: |
+          python3 bootc/upgrade/release-planner.py ready-updates plan --today "$TODAY" \
+            --facts facts --output ready/plan.json | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "on=$(jq -r .on ready/plan.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Say what the release bot would do, with the whole texts
+        # With the switch off, and in a dry run. It reads the open pull requests, and
+        # writes nothing.
+        if: ${{ steps.plan.outputs.on != 'true' || !(github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.dry_run == false)) }}
+        run: |
+          bash bootc/upgrade/ready-facts.sh facts
+          python3 bootc/upgrade/release-planner.py ready-updates decide --dry-run \
+            --today "$TODAY" --facts facts --plan ready/plan.json --output dry-run \
+            --web "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the plan
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: ready-updates
+          path: ready/
+          retention-days: 30
+          overwrite: true
+
+  pull-requests:
+    name: pull requests
+    needs: plan
+    if: ${{ needs.plan.outputs.on == 'true' && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.dry_run == false) }}
+    runs-on: ubuntu-24.04
+    environment: release-bot
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    steps:
+      - name: Token of the release bot
+        # What the default token pushes or opens starts no workflow, so the required
+        # checks of the pull request would never run.
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
+        id: app
+        with:
+          client-id: ${{ vars.K4ALL_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.K4ALL_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Check out main as it is now
+        # With the switch of this moment, and never a commit that the other job names.
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: main
+          token: ${{ steps.app.outputs.token }}
+
+      - name: Download the plan
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: ready-updates
+          path: ${{ runner.temp }}/ready
+
+      - name: Open, update and close the pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOT_TOKEN: ${{ steps.app.outputs.token }}
+        run: bash bootc/upgrade/ready-pull-requests.sh "$RUNNER_TEMP/ready/plan.json"

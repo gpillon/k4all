@@ -273,4 +273,13 @@ fi
 # The new versions of the components.
 ${STATUS_UPSTREAM:-bash bootc/upgrade/watch-facts/upstream.sh "${facts}"} ||
   { echo "status-facts: no upstream.json" >&2; status=1; }
+
+# The three answers to each update that needs the maintainer (k4all#396).
+choices() {
+  bash bootc/upgrade/ready-facts.sh "${work}/ready" >&2 &&
+    cp "${facts}/upstream.json" "${work}/ready/" &&
+    python3 bootc/upgrade/release-planner.py ready-updates choices --today "$(date -u +%F)" \
+      --facts "${work}/ready" --web "https://github.com/${GITHUB_REPOSITORY}"
+}
+if [ -e "${facts}/upstream.json" ]; then keep choices.json choices; fi
 exit "${status}"

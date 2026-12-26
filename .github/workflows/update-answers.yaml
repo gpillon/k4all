@@ -1,0 +1,251 @@
+name: Update answers
+# Never the title of an issue, which is what GitHub shows otherwise.
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != false && 'Update answers, dry run' || 'Update answers' }}
+
+# The answers "Later" and "No" to an update that needs the maintainer (k4all#396;
+# docs/upgrades.md, "Updates that need the maintainer"). Each is an issue of one of the two
+# forms in .github/ISSUE_TEMPLATE, which the links in the bot's pull requests fill in. This
+# writes it into bootc/upgrade/holds.yaml: the release bot opens one pull request for all
+# open answers, waits for main's required checks, makes the file again from the issues,
+# and merges it when it is the same. Then it says so on the issue and closes it. The
+# maintainer has nothing more to do.
+#
+# Whose answer counts: a person who can write to this repository, asked of GitHub at each
+# step. An issue of anybody else starts no runner, or changes nothing and gets no comment:
+#   - who GitHub says is a stranger here, and any issue that is not one of the two forms,
+#     stops at the `if` of the first job;
+#   - somebody who once had a commit here, and cannot write, gets as far as that job.
+# The text of an issue is never in this file: the scripts fetch it, as data.
+#
+# The switch is updateAnswers in bootc/upgrade/bump-policy.yaml. While it is off, and in a dry
+# run, a run only says what it would write. A dispatch is a dry run unless dry_run is
+# turned off, and on another branch than main it always is.
+#
+# Each run looks at all open answers, so a run that failed loses none: the next one, at the
+# latest the one of the next morning, goes on.
+#
+# The rules are in the release planner (release-planner.py answers), not here:
+#   read          whether there is something to write or to say. No secret.
+#   pull-request  has the App's token, and writes the pull request.
+#   wait          waits for the checks, and gives the verdict. No secret.
+#   merge         has the App's token, made after the wait. It does not believe the verdict,
+#                 and asks main of now, the issues and the pull request again.
+#   reply         comments on the issues and closes them.
+
+on:
+  issues:
+    types: [opened]
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: say what it would do, and write nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  # Only a run that may write waits for the one before it. In the same group, any issue of
+  # a stranger, or a dry run, would cancel a run that waits. (For GitHub an input that is
+  # not there == false, so the name of the event has to be asked first.)
+  group: >-
+    ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule'
+    || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
+    || (github.event_name == 'issues'
+    && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"]'), github.event.issue.author_association)
+    && (startsWith(github.event.issue.body, '### Update to postpone') || startsWith(github.event.issue.body, '### Update to decline'))))
+    && 'update-answers' || format('update-answers-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+env:
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+jobs:
+  read:
+    name: read
+    if: >-
+      ${{ github.event_name != 'issues'
+      || (contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"]'), github.event.issue.author_association)
+      && (startsWith(github.event.issue.body, '### Update to postpone') || startsWith(github.event.issue.body, '### Update to decline'))) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      write: ${{ steps.plan.outputs.write }}
+      reply: ${{ steps.plan.outputs.reply }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: What the open answers become
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ (github.ref != 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.dry_run != false)) && '--dry-run' || '' }}
+        # The facts of a branch are those of main too: only its scripts are its own.
+        run: |
+          set -o pipefail
+          bash bootc/upgrade/answer-facts.sh facts || echo "::warning::answer-facts.sh failed"
+          python3 bootc/upgrade/release-planner.py answers plan --facts facts --output answers \
+            --attempt "$GITHUB_RUN_ATTEMPT" ${DRY_RUN:+"$DRY_RUN"} | tee -a "$GITHUB_STEP_SUMMARY"
+          {
+            echo "write=$(jq '.write or .close' answers/decision.json)"
+            echo "reply=$(jq .reply answers/decision.json)"
+          } >> "$GITHUB_OUTPUT"
+
+  pull-request:
+    name: pull request
+    needs: read
+    if: ${{ needs.read.outputs.write == 'true' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    environment: release-bot
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      head: ${{ steps.write.outputs.head }}   # the commit that it pushed, or nothing
+      answers: ${{ steps.write.outputs.answers }}
+    steps:
+      - name: Token of the release bot
+        # What the default token pushes or opens starts no workflow, so the required
+        # checks of the pull request would never run.
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
+        id: app
+        with:
+          client-id: ${{ vars.K4ALL_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.K4ALL_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Check out main as it is now
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: main
+          token: ${{ steps.app.outputs.token }}
+
+      - name: Write the answers
+        id: write
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOT_TOKEN: ${{ steps.app.outputs.token }}
+        run: bash bootc/upgrade/answer-pull-request.sh
+
+  wait:
+    name: wait
+    needs: pull-request
+    if: ${{ needs.pull-request.outputs.head != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      checks: read
+    outputs:
+      # An output and not an artifact: no other job of the run can replace it.
+      decision: ${{ steps.judge.outputs.decision }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BOT_BRANCH: bot/answers
+      WRITTEN: ${{ needs.pull-request.outputs.head }}
+      ANSWERS: ${{ needs.pull-request.outputs.answers }}
+      WAIT_MINUTES: 100   # as in cluster-track.yaml
+    steps:
+      - name: Check out main as it is now
+        # Never the branch of the pull request: it must not bring the scripts that judge it.
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: main
+          fetch-depth: 0   # where the branch of the pull request left main
+          persist-credentials: false
+
+      - name: Wait for the required checks
+        run: bash bootc/upgrade/wait-for-checks.sh "$WAIT_MINUTES" "$WRITTEN"
+
+      - name: Is it what the bot writes, green, and stopped by nobody
+        id: judge
+        # Exit 1 when red, with the decision complete all the same.
+        run: |
+          set -o pipefail
+          bash bootc/upgrade/answer-facts.sh facts pull || echo "::warning::answer-facts.sh failed"
+          status=0
+          python3 bootc/upgrade/release-planner.py answers judge --now "$(date -u +%FT%TZ)" \
+            --facts facts --written "$WRITTEN" --answers "$ANSWERS" --decision decision.json |
+            tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          echo "decision=$(jq -c . decision.json)" >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+  merge:
+    name: merge
+    needs: wait
+    # Also when the verdict is red: the comment has to say why.
+    if: ${{ !cancelled() && needs.wait.outputs.decision != '' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    environment: release-bot
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      checks: read
+    steps:
+      - name: Token of the release bot
+        # A merge of the default token starts no workflow, and ready-updates.yaml has to
+        # close the pull request of the update.
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
+        id: app
+        with:
+          client-id: ${{ vars.K4ALL_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.K4ALL_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Check out main as it is now
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Look again, and merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOT_TOKEN: ${{ steps.app.outputs.token }}
+          DECISION: ${{ needs.wait.outputs.decision }}
+        run: |
+          printf '%s' "$DECISION" > "$RUNNER_TEMP/decision.json"
+          bash bootc/upgrade/bot-merge.sh "$RUNNER_TEMP/decision.json" \
+            "$RUNNER_TEMP/verdict.json" answers
+
+  reply:
+    name: reply
+    needs: [read, merge]
+    # What cannot be written gets its comment also when there was nothing to merge.
+    if: ${{ !cancelled() && (needs.read.outputs.write == 'true' || needs.read.outputs.reply == 'true') && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - name: Check out main as it is now
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Comment on the issues that are done, and close them
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash bootc/upgrade/answer-replies.sh

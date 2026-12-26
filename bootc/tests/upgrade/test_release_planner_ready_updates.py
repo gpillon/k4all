@@ -15,7 +15,7 @@ import yaml
 from conftest import REPO
 from planner import UPGRADE, run
 from test_release_planner_bump import MANIFEST, OLD, POLICY, TODAY, YOUNG, Upstream
-from test_release_planner_cluster_track import BOT_EMAIL, GitHub, changed, digest
+from test_release_planner_cluster_track import BOT_EMAIL, GitHub, changed
 from test_release_planner_holds import HOLDS
 from release_planner import bot_owned, ready
 from release_planner.manifest_edit import EditError, add_step
@@ -398,10 +398,24 @@ def test_without_both_switches_nothing_is_written(ready_updates, switches, why):
     assert actions == [] and why in report
 
 
-def test_the_switches_are_off(ready_updates):
+@pytest.mark.parametrize("on", [True, False])
+def test_the_plan_says_whether_the_job_with_the_key_starts(ready_updates, on):
+    ready_updates.switches(ON if on else "readyUpdates: report-only\nupdateAnswers: merge\n")
+    assert ready_updates.plan()["on"] is on
+
+
+def test_the_switches_of_this_repository_can_be_read():
     from release_planner import policy
     path = os.path.join(REPO, POLICY)
-    assert policy.load_ready_updates(path) is False and policy.load_update_answers(path) is False
+    # each value that the comments there name is one that the planner knows
+    for name, load, values in (("readyUpdates", policy.load_ready_updates, policy.READY_UPDATES),
+                               ("updateAnswers", policy.load_update_answers, policy.UPDATE_ANSWERS)):
+        assert load(path) in (True, False)
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        comment = text.partition("# %s: " % name)[2].partition("\n# update" if name == "readyUpdates"
+                                                             else "\n%s: " % name)[0]
+        assert re.findall(r"(?m)^#   (\S+)  ", comment) == list(values)
 
 
 def test_a_dry_run_shows_the_whole_text_with_the_switches_off(ready_updates):
@@ -641,7 +655,8 @@ class Hub(GitHub):
         policy = tree / POLICY
         policy.write_text(ON + re.sub(r"(?m)^(readyUpdates|updateAnswers): .*\n", "",
                                       policy.read_text()))
-        self.env.update(GITHUB_SERVER_URL="https://github.com", GITHUB_RUN_ATTEMPT="1",
+        self.env.update(GH_TOKEN="default-token", BOT_TOKEN="app-token",
+                        GITHUB_SERVER_URL="https://github.com", GITHUB_RUN_ATTEMPT="1",
                         GITHUB_REPOSITORY="gpillon/k4all")
 
     def plan(self, minors=1, offers=True):

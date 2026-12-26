@@ -1,0 +1,284 @@
+"""ready-updates.yaml and update-answers.yaml (k4all#396): when they start, what each job may
+do, and where the release bot's key may go."""
+
+import json
+import os
+import re
+
+import pytest
+import yaml
+
+from planner import UPGRADE
+from test_bot_workflows import steps_with
+from test_lab_workflow import WORKFLOWS, triggers
+from release_planner import answers
+
+READY = yaml.safe_load(WORKFLOWS["ready-updates.yaml"])
+ANSWERS = yaml.safe_load(WORKFLOWS["update-answers.yaml"])
+BOTH = pytest.mark.parametrize("workflow", [READY, ANSWERS], ids=["ready", "answers"])
+SCRIPTS = ("ready-facts.sh", "ready-pull-requests.sh", "answer-facts.sh", "answer-pull-request.sh",
+           "answer-replies.sh")
+WRITES = ("github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || "
+          "inputs.dry_run == false)")
+STRANGERS = ("NONE", "FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR", "MANNEQUIN")
+
+
+def script(name):
+    with open(os.path.join(UPGRADE, name), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def with_the_key(workflow):
+    return [name for name, job in workflow["jobs"].items() if "environment" in job]
+
+
+# --- GitHub's expressions ------------------------------------------------------------------
+class Value:
+    """A value of an expression, with GitHub's equality: two types are compared as numbers, so
+    an input that is not there (null) is equal to false."""
+
+    def __init__(self, value):
+        self.value = value.value if isinstance(value, Value) else value
+
+    def number(self):
+        try:
+            return float(self.value or 0)
+        except ValueError:
+            return float("nan")
+
+    def __eq__(self, other):
+        other = Value(other)
+        if isinstance(self.value, str) and isinstance(other.value, str):
+            return self.value.lower() == other.value.lower()
+        return self.number() == other.number()
+
+    def __ne__(self, other):
+        return not self == other
+
+    def __bool__(self):
+        return bool(self.value)
+
+    __hash__ = None
+
+
+def evaluate(text, **given):
+    """What GitHub makes of the expression ``text``. given: the contexts, "." as "__"."""
+    text = " ".join(text.split()).removeprefix("${{").removesuffix("}}")
+    known = {name.replace("__", "."): value for name, value in given.items()}
+    text = re.sub(r"\b(?:github|inputs|needs|steps)\.[\w.-]+",
+                  lambda found: "Value(%r)" % (known.get(found[0]),), text)
+    for old, new in (("!cancelled()", "True"), ("!(", "not ("), ("&&", " and "), ("||", " or ")):
+        text = text.replace(old, new)
+    text = re.sub(r"\bfalse\b", "Value(False)", text)
+    found = eval(text.strip(), {     # the text is of this repository
+        "__builtins__": {}, "Value": Value, "fromJSON": json.loads,
+        "contains": lambda items, item: any(Value(each) == item for each in items),
+        "startsWith": lambda value, start: str(value.value or "").lower().startswith(start.lower()),
+        "format": lambda text, *args: text.format(*(Value(arg).value for arg in args))})
+    return found.value if isinstance(found, Value) else found
+
+
+def an_issue(association="OWNER", body="### Update to postpone\n\nx", ref="refs/heads/main"):
+    return {"github__event_name": "issues", "github__ref": ref, "github__run_id": "7",
+            "github__event__issue__author_association": association,
+            "github__event__issue__body": body}
+
+
+def started(event, dry_run=None, ref="refs/heads/main"):
+    return {"github__event_name": event, "github__ref": ref, "github__run_id": "7",
+            "inputs__dry_run": dry_run}
+
+
+def test_the_equality_is_githubs():
+    assert evaluate("${{ inputs.dry_run == false }}") is True
+    assert evaluate("${{ inputs.dry_run != false && 'a' || 'b' }}", inputs__dry_run=True) == "a"
+
+
+@pytest.mark.parametrize("given, runs, group", [
+    (an_issue(), True, "update-answers"),
+    (an_issue("COLLABORATOR", "### Update to decline\n\nx"), True, "update-answers"),
+    (an_issue("NONE"), False, "update-answers-7"),
+    (an_issue("FIRST_TIME_CONTRIBUTOR"), False, "update-answers-7"),
+    (an_issue(body="a bug"), False, "update-answers-7"),
+    (an_issue(body=None), False, "update-answers-7"),
+    (started("schedule"), True, "update-answers"),
+    (started("workflow_dispatch", False), True, "update-answers"),
+    (started("workflow_dispatch", True), True, "update-answers-7"),
+    (started("workflow_dispatch", False, "refs/heads/x"), True, "update-answers-7"),
+])
+def test_who_starts_a_run_and_who_can_cancel_one_that_waits(given, runs, group):
+    # GitHub cancels the run that waits in a group when another one comes
+    assert bool(evaluate(ANSWERS["jobs"]["read"]["if"], **given)) is runs
+    assert evaluate(ANSWERS["concurrency"]["group"], **given) == group
+    [plan] = steps_with(ANSWERS["jobs"]["read"], "answers plan")
+    if runs:
+        assert (evaluate(plan["env"]["DRY_RUN"], **given) == "") is (group == "update-answers")
+
+
+@pytest.mark.parametrize("given, writes", [
+    (started("schedule"), True), (started("push"), True),
+    (started("workflow_dispatch", False), True), (started("workflow_dispatch", True), False),
+    (started("workflow_dispatch", False, "refs/heads/x"), False)])
+def test_which_run_opens_pull_requests(given, writes):
+    [says] = steps_with(READY["jobs"]["plan"], "--dry-run")
+    for on in ("true", "false", ""):
+        starts = evaluate(READY["jobs"]["pull-requests"]["if"], needs__plan__outputs__on=on, **given)
+        assert bool(starts) is (writes and on == "true")
+        # it says what it would do, or it does it
+        assert bool(evaluate(says["if"], steps__plan__outputs__on=on, **given)) is not bool(starts)
+    assert evaluate(READY["concurrency"]["group"], **given) == (
+        "ready-updates" if writes else "ready-updates-dry-run")
+    assert evaluate(READY["run-name"], **given) == (
+        "Ready updates" if writes else "Ready updates, dry run")
+
+
+def test_the_title_of_an_issue_is_not_the_name_of_a_run():
+    assert evaluate(ANSWERS["run-name"], **an_issue()) == "Update answers"
+    assert evaluate(ANSWERS["run-name"], **started("workflow_dispatch", True)) == \
+        "Update answers, dry run"
+
+
+# --- when they start ----------------------------------------------------------------------
+def test_what_starts_them():
+    assert triggers(READY) == {"schedule", "push", "workflow_dispatch"}
+    assert READY[True]["push"]["branches"] == ["main"]
+    # a merged answer has to close the pull request of its update
+    assert "bootc/upgrade/holds.yaml" in READY[True]["push"]["paths"]
+    # nothing that a pull request, a comment or an edit starts
+    assert triggers(ANSWERS) == {"issues", "schedule", "workflow_dispatch"}
+    assert ANSWERS[True]["issues"] == {"types": ["opened"]}
+
+
+@BOTH
+def test_a_dispatch_is_a_dry_run_unless_somebody_says_so(workflow):
+    given = workflow[True]["workflow_dispatch"]["inputs"]["dry_run"]
+    assert (given["type"], given["default"]) == ("boolean", True)
+    assert "write nothing" in given["description"]
+
+
+def test_a_dry_run_and_the_switch_that_is_off_start_no_job_with_the_key():
+    assert READY["jobs"]["pull-requests"]["if"] == \
+        "${{ needs.plan.outputs.on == 'true' && %s }}" % WRITES
+    [says] = steps_with(READY["jobs"]["plan"], "--dry-run")
+    assert says["if"] == "${{ steps.plan.outputs.on != 'true' || !(%s) }}" % WRITES
+    # the planner says "write" only without --dry-run, and with the switch on
+    [plan] = steps_with(ANSWERS["jobs"]["read"], "answers plan")
+    assert plan["env"]["DRY_RUN"] == (
+        "${{ (github.ref != 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && "
+        "inputs.dry_run != false)) && '--dry-run' || '' }}")
+    assert '${DRY_RUN:+"$DRY_RUN"}' in plan["run"]
+    jobs = ANSWERS["jobs"]
+    assert jobs["pull-request"]["if"].startswith("${{ needs.read.outputs.write == 'true' && ")
+    assert jobs["wait"]["if"] == "${{ needs.pull-request.outputs.head != '' }}"
+    assert "needs.wait.outputs.decision != ''" in jobs["merge"]["if"]
+    assert "needs.read.outputs.reply == 'true'" in jobs["reply"]["if"]
+
+
+# --- strangers -------------------------------------------------------------------------------
+def test_an_issue_of_a_stranger_starts_no_runner():
+    first = ANSWERS["jobs"]["read"]["if"]
+    known = re.search(r"fromJSON\('(\[.*?\])'\), github\.event\.issue\.author_association", first)
+    assert set(yaml.safe_load(known[1])).isdisjoint(STRANGERS)
+    # and only the two forms: their first heading
+    headings = re.findall(r"startsWith\(github\.event\.issue\.body, '### (.*?)'\)", first)
+    assert headings == [labels[0] for labels in answers.FORMS.values()]
+    # every other job needs that one
+    needs = {name: job.get("needs") for name, job in ANSWERS["jobs"].items()}
+    assert needs == {"read": None, "pull-request": "read", "wait": "pull-request", "merge": "wait",
+                     "reply": ["read", "merge"]}
+    # the facts leave the same people out, and look for the same headings
+    text = script("answer-facts.sh")
+    assert 'IN(%s) | not)' % ", ".join('"%s"' % each for each in STRANGERS) in text
+    for heading in headings:
+        assert 'startswith("### %s")' % heading in text
+
+
+def test_no_run_is_cut_in_the_middle():
+    assert ANSWERS["concurrency"]["cancel-in-progress"] is False
+    assert READY["concurrency"]["cancel-in-progress"] is False
+
+
+# --- the key --------------------------------------------------------------------------------------
+@BOTH
+def test_the_key_is_in_the_jobs_that_write_and_gives_no_more(workflow):
+    assert with_the_key(workflow) == (["pull-requests"] if workflow is READY
+                                      else ["pull-request", "merge"])
+    for name in with_the_key(workflow):
+        job = workflow["jobs"][name]
+        assert job["environment"] == "release-bot" and job["runs-on"] == "ubuntu-24.04"
+        assert "github.ref == 'refs/heads/main'" in job["if"]
+        [token] = steps_with(job, "create-github-app-token")
+        assert {key: value for key, value in token["with"].items()
+                if key.startswith("permission-") or key in ("owner", "repositories")} == {
+                    "permission-contents": "write", "permission-pull-requests": "write"}
+        # only the checkout that pushes, and the step that writes, get the token
+        users = [step for step in job["steps"] if "steps.app.outputs.token" in str(step)]
+        assert {step.get("uses", "script").partition("@")[0] for step in users} <= {
+            "actions/checkout", "script"}
+        assert set(job["permissions"].values()) == {"read"}
+
+
+@BOTH
+def test_near_the_key_runs_only_the_code_of_main(workflow):
+    for name in with_the_key(workflow):
+        steps = workflow["jobs"][name]["steps"]
+        [checkout] = steps_with(workflow["jobs"][name], "actions/checkout")
+        assert checkout["with"]["ref"] == "main"
+        # no installation from outside, no chart, no other program
+        for step in steps:
+            assert not re.search(r"\bpip\b|\bnpm\b|\bapt\b|\bhelm\b|chart-facts", step.get("run", ""))
+            assert "uses" not in step or re.search(r"@[0-9a-f]{40}$", step["uses"])
+
+
+def test_the_judge_of_the_answers_has_no_key_and_takes_nothing_from_an_artifact():
+    jobs = ANSWERS["jobs"]
+    assert set(jobs["wait"]["permissions"].values()) == {"read"}
+    assert "artifact" not in WORKFLOWS["update-answers.yaml"].replace("not an artifact", "")
+    assert jobs["wait"]["env"]["BOT_BRANCH"] == answers.BRANCH
+    assert jobs["wait"]["timeout-minutes"] >= jobs["wait"]["env"]["WAIT_MINUTES"] + 15
+    # the token lives one hour, and the wait can be longer
+    assert "wait-for-checks" not in yaml.safe_dump(jobs["merge"])
+
+
+@BOTH
+def test_the_default_token_writes_only_the_comments(workflow):
+    assert workflow["permissions"] == {"contents": "read"}
+    writes = {(name, scope) for name, job in workflow["jobs"].items()
+              for scope, access in job["permissions"].items() if access == "write"}
+    assert writes == (set() if workflow is READY else {("reply", "issues")})
+    assert "environment" not in ANSWERS["jobs"]["reply"]
+
+
+@BOTH
+def test_no_text_of_somebody_else_reaches_a_shell(workflow):
+    for job in workflow["jobs"].values():
+        for step in job["steps"]:
+            assert "${{" not in step.get("run", ""), step["name"]
+            assert "github.event." not in str(step.get("env", "")) + str(step.get("with", ""))
+
+
+@BOTH
+def test_every_action_has_a_sha(workflow):
+    text = WORKFLOWS["ready-updates.yaml" if workflow is READY else "update-answers.yaml"]
+    for action in re.findall(r"uses: (.*)", text):
+        assert re.fullmatch(r"[\w./-]+@[0-9a-f]{40}  # v\d+\.\d+\.\d+", action), action
+
+
+# --- the merge -------------------------------------------------------------------------------------
+def test_only_the_answers_are_merged_and_never_an_update():
+    assert "merge" not in " ".join(READY["jobs"]) and "bot-merge" not in WORKFLOWS["ready-updates.yaml"]
+    [merges] = [step for job in ANSWERS["jobs"].values() for step in steps_with(job, "bot-merge.sh")]
+    assert merges["run"].rstrip().endswith('"$RUNNER_TEMP/verdict.json" answers')
+    for name in SCRIPTS:
+        code = re.sub(r"(?m)^\s*#.*$", "", script(name))
+        calls = re.findall(r"gh pr merge[^\n]*", code)
+        assert all(call.endswith("--disable-auto; fi") for call in calls), name
+        assert not re.search(r"/merge\b|mergePullRequest|enablePullRequestAutoMerge|--auto\b|--admin", code)
+
+
+def test_the_scripts_tag_and_publish_nothing():
+    for name in SCRIPTS:
+        text = script(name)
+        assert not re.search(r"\bgit (-\S+ )*tag\b|--follow-tags|gh release|/git/(tags|refs)\b", text)
+        assert not re.search(r"refs/heads/main\"?$", "\n".join(
+            line for line in text.splitlines() if "git push" in line))

@@ -613,6 +613,12 @@ def test_from_the_issue_to_main_and_back(hub):
 
     hub.script("answer-pull-request.sh")        # a run after one that stopped
     assert [pull["state"] for pull in hub.pulls()] == ["open"]
+    hub.env["BOT_BRANCH"] = answers.BRANCH      # the wait is for this pull request
+    wrote = hub.output
+    waited = hub.script("wait-for-checks.sh", 0, wrote["head"])
+    assert waited.returncode == 0 and "did not end" not in waited.stdout, waited.stdout
+    del hub.env["BOT_BRANCH"]
+    hub.output = wrote
     proc = hub.merge()
     assert proc.returncode == 0 and "Merged #300." in proc.stdout, proc.stdout + proc.stderr
     assert 'reason: "Later (#512): after the holidays"' in hub.show("main", HOLDS)

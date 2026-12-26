@@ -166,7 +166,8 @@ def candidate(world):
 
 
 def plan(world):
-    """{offers, told, unread, gone}: data for `decide`, which writes the texts."""
+    """{on, offers, told, unread, gone}: data for `decide`, which writes the texts. on:
+    whether the switch says that the bot writes."""
     updates, offers, told, unread = world.offers()
     red = {}
     if offers:
@@ -190,6 +191,7 @@ def plan(world):
             "needs": ready.needs(offer, world.policy, reasons, _coupled(world, text))})
     groups = {entry.group for entry in world.policy}
     return {
+        "on": load_ready_updates(world.facts.repo_path(POLICY)),
         "offers": rows, "told": told, "unread": sorted(unread),
         "gone": {group: ready.why_gone(group, updates, world.policy, world.holds,
                                        world.facts.today, told) for group in sorted(groups)}}

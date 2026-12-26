@@ -11,8 +11,8 @@
 # A run that stops half-way repairs itself: the next one looks at what is there.
 #
 # Runs in a checkout of main as it is now, whose origin accepts pushes of the release bot,
-# with its token as GH_TOKEN, and GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER,
-# GITHUB_SERVER_URL and GITHUB_RUN_ATTEMPT.
+# with its token as BOT_TOKEN, and with GH_TOKEN (contents, pull-requests and checks: read),
+# GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER, GITHUB_SERVER_URL and GITHUB_RUN_ATTEMPT.
 set -euo pipefail
 
 PLAN="$(realpath "$1")"
@@ -31,6 +31,9 @@ python3 "$UPGRADE/release-planner.py" ready-updates decide --plan "$PLAN" --fact
   --web "${GITHUB_SERVER_URL:?}/${GITHUB_REPOSITORY:?}" --today "$(date -u +%F)" \
   --attempt "${GITHUB_RUN_ATTEMPT:?}" --output "$WORK" --repo . |
   tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+# From here on with the bot's token: it is the bot that writes.
+export GH_TOKEN="${BOT_TOKEN:?}"
 
 # field NAME: of the action that is in $WORK/action.json
 field() { jq -r ".$1 // empty" "$WORK/action.json"; }
