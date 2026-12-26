@@ -419,6 +419,96 @@ def test_a_pause_that_goes_at_the_second_try(node):
     assert dropped(host) and cluster_untouched(host)
 
 
+# --- the node runs the target, and the hop does not know it ------------------
+def reboot_that_does_not_start(host):
+    """bootc releases the downloaded image for the next boot, and the reboot
+    does not start."""
+    bootc = host._bootc
+
+    def apply(args):
+        if args[:1] == ["upgrade"]:
+            host._bootc = bootc
+            return Proc(returncode=1, stderr="Failed to start reboot.target")
+        return bootc(args)
+    host._bootc = apply
+
+
+@pytest.mark.parametrize("graph", [WITH_BAD, BEFORE],
+                         ids=["listed", "taken back"])
+@pytest.mark.parametrize("mode", ["auto", "manual", "managed"])
+def test_a_node_that_booted_the_target_ends_its_hop(node, mode, graph):
+    host = node(mode, nodes=2)
+    reboot_that_does_not_start(host)
+    if mode == "managed":
+        host.annotations[ku.ANNOTATION_TARGET] = "v2.8.3"
+        run_cli(host, "agent")
+    else:
+        run_cli(host, *(["auto"] if mode == "auto" else ["run", "--yes"]))
+    assert state(host)["hold"]["phase"] == "DRAIN"
+    host.unschedulable = True           # by the tool, or by the operator
+    host.reboot_now()                   # a person: `systemctl reboot`
+    publish_graph(host, graph)
+    host.calls.clear()
+    run_cli(host, "clear-hold")
+    assert run_cli(host, "resume") == 0
+    st = state(host)
+    assert (st["phase"], st["current"], st["hold"]) == ("DONE", "v2.8.3", None)
+    assert last(host)["result"] == "ok"
+    assert not downloaded(host) and host.reboots == 1
+    assert not [c for c in host.calls if is_drain(c)]
+    assert host.unschedulable == (mode == "managed"), \
+        "the operator uncordons the node that it cordoned"
+
+
+def test_the_image_applied_by_hand_after_a_drain_that_failed(node):
+    host = node(nodes=2)
+    breaks(host, is_drain)
+    run_cli(host, "run", "--yes")
+    host.unschedulable = True       # kubectl drain cordons before it fails
+    host.reboot_now()
+    run_cli(host, "clear-hold")
+    assert run_cli(host, "resume") == 0
+    assert state(host)["current"] == "v2.8.3"
+    assert not host.unschedulable
+
+
+def test_another_image_of_the_same_version_is_not_the_target(node):
+    host = node()
+    reboot_that_does_not_start(host)
+    run_cli(host, "run", "--yes")
+    image = state(host)["hop"]["image"]
+    host.reboot_now()
+    host.booted.update(image="localhost/k4all-bootc:v2.8.3",
+                       digest="sha256:" + "0" * 64)
+    host.calls.clear()
+    run_cli(host, "clear-hold")
+    run_cli(host, "resume")
+    assert downloaded(host) == ["v2.8.3"]
+    assert host.booted["image"] == image
+
+
+def test_a_target_booted_before_kubeadm_was_over_is_not_the_end(node):
+    """The checks after the reboot do not see a control plane that stayed
+    behind, so the hop would end well."""
+    host = node(graph=WITH_BAD_KUBERNETES)
+    repair = breaks(host, is_kubeadm_apply)
+    run_cli(host, "run", "--yes")
+    assert state(host)["hold"]["phase"] == "PRE_REBOOT"
+    repair()
+    host.reboot_now()
+    run_cli(host, "clear-hold")
+    assert run_cli(host, "resume") == 1
+    assert "`bootc rollback`" in state(host)["hold"]["reason"]
+    assert host.apiserver == "1.36.8"
+    host.run(["bootc", "rollback"])     # the advice
+    host.reboot_now()
+    run_cli(host, "clear-hold")
+    run_cli(host, "resume")
+    run_cli(host, "resume", "--boot")
+    assert state(host)["current"] == "v2.8.3"
+    assert host.apiserver == "1.36.9"
+
+
 # --- hops that go to their end ---------------------------------------------
 def test_a_hop_that_changed_the_cluster_goes_to_its_end(node):
     host = node(graph=WITH_BAD_KUBERNETES)

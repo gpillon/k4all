@@ -1403,6 +1403,10 @@ is checked again when it goes on, unless it has prepared `kubeadm`. From v2.8.3,
 hop that goes on in one of these two steps and finds its image gone, after a reboot
 by hand for example, downloads it again first.
 
+When bootc cannot start the reboot, the hop is on HOLD in its drain, and the image can
+be set for the next boot already. A reboot by hand then boots the new release. From
+v2.8.3 `clear-hold` and `resume` see that, and go on with the checks after the reboot.
+
 A node that cannot read the published graph goes on with its plan. The image's
 graph lists no later release, so it cannot tell a release that was taken back from
 one that is newer than the image. The download needs a registry, not GitHub, and a

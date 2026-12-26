@@ -4932,6 +4932,15 @@ class Upgrader:
                                   short_message(proc.stderr)[-300:]))
 
     # --- DRAIN -----------------------------------------------------------
+    def _runs_the_target(self, hop):
+        """Whether the node booted the image of the hop, though its phase
+        comes before the reboot. `bootc upgrade --from-downloaded --apply`
+        can release the image and then fail to reboot, or a person types it.
+        Another image with the same version is not the hop's."""
+        status = bootc_status(self.host)
+        return same_target(current_version(self.host, status), hop["to"]) \
+            and _same_image(_deployment(status, "booted"), hop["image"])
+
     def drain(self, state):
         host, hop = self.host, state["hop"]
         self._pause_for_hop(state)
@@ -5864,10 +5873,10 @@ class Upgrader:
     def sync(self, state):
         host, hop = self.host, state["hop"]
         kc = self._kubeconfig()
-        if hop.get("drained") and kc:
+        if (hop.get("drained") or hop.get("cordoned")) and kc:
             kubectl(host, kc, ["uncordon", self._node_name()])
             self._label_draining(kc, False)
-            hop["drained"] = False
+            hop["drained"] = hop["cordoned"] = False
         # Before the operator runs again and the sync waits for it: on a
         # worker whose Cilium lost the API server at this node's reboot, the
         # k4all-operator pod cannot renew its lease (#172).
@@ -6838,6 +6847,21 @@ class Upgrader:
                                       state.get("rollbackReason", "")),
                               REASON_ROLLBACK_REBOOTED)
                     return state
+                if began == phase and phase in ("PRE_REBOOT", "DRAIN") \
+                        and self._runs_the_target(state["hop"]):
+                    if phase == "PRE_REBOOT":
+                        raise UpgradeError(
+                            "the node already runs %s, but the hop stopped "
+                            "before its step with kubeadm was over. Boot the "
+                            "release before it (`bootc rollback`, then "
+                            "`systemctl reboot`), then `k4all-upgrade "
+                            "clear-hold && k4all-upgrade resume`"
+                            % state["hop"]["to"])
+                    host.log("the node already runs %s: the hop goes on with "
+                             "its checks after the reboot" % state["hop"]["to"])
+                    state["phase"], began = "REBOOT", None
+                    self._save(state)
+                    continue
                 # The image is there, and next the cluster changes. A hop
                 # that goes on from a HOLD in DRAIN is past that point, and
                 # may be days old.
@@ -6960,10 +6984,10 @@ class Upgrader:
         again. True when the plan changed.
 
         A hop that got as far as the hooks and kubeadm goes to its end: the
-        cluster can be on its way to the new Kubernetes. So does a hop of the k4all-operator,
-        which cordoned the node and waits for its end. And so does a hop on a
-        node that cannot read the published graph: a node without a way to
-        GitHub, with a mirror of the images, would never get an upgrade."""
+        cluster can be on its way to the new Kubernetes. So does a hop of the
+        k4all-operator, which cordoned the node and waits for its end. And so
+        does a hop on a node that cannot read the published graph: a node
+        without a way to GitHub, with a mirror of the images, would never get an upgrade."""
         hop = state["hop"]
         if operator_driven(state) or hop.get("clusterChanged"):
             return False
