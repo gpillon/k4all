@@ -2587,9 +2587,28 @@ worker. A usual cause is a join command that has expired: a control plane's
 after 2 hours, a worker's after a day. With an expired token kubeadm waits
 five minutes without a word after `[preflight] Running pre-flight checks`,
 then fails. Make a new command on a control plane, with
-`sudo /var/opt/k4all/bin/generate_join.sh control` (or `worker`), and run
-`sudo /var/opt/k4all/bin/join_cluster.sh '<the new one>'` on the node. That
-join changed nothing on the node, so it does not need to be installed again.
+`sudo /var/opt/k4all/bin/generate_join.sh control` (or `worker`), and use it on
+the node as below. That join changed nothing on the node, so it does not need to
+be installed again.
+
+#### The join code is a secret
+
+It has the join token (valid for a day) and, for a control plane, the key to the
+cluster's certificates (valid for 2 hours). `sudo` writes each command line to the
+journal of the node, and a journal can end in a log server or in a bug report.
+
+- From v2.8.3, run `sudo /var/opt/k4all/bin/join_cluster.sh` without an argument
+  and paste the code, on one line, when it asks. A program gives it on standard
+  input. `sudo` then writes nothing of the code to the journal.
+- Before v2.8.3, and when the code is an argument, the journal of the new node has
+  it. When others can read that journal and no join is under way, delete the
+  tokens on a control plane: `sudo kubeadm token list`, then for each one
+  `sudo kubeadm token delete <its first six characters>`. The key of the
+  certificates stops working after 2 hours by itself; to end it at once, delete the
+  Secret: `kubectl -n kube-system delete secret kubeadm-certs`.
+- The automatic join of a k4all 1.x install (`autoJoin`) still leaves the code in
+  the journal, also in v2.8.3: not in the text of the lines, but in their field
+  `_CMDLINE`, which `journalctl -o json` shows.
 
 #### A control plane whose join stopped halfway
 
@@ -2652,9 +2671,9 @@ has to start on another node first. Do not interrupt the command. Go on only
 when `kubectl get nodes` no longer lists the node: a join while the old Node is
 still being deleted was never tried. Then make a new join command, with
 `sudo /var/opt/k4all/bin/generate_join.sh control`. Without `sudo` it shows an
-error and still prints a command: do not use that one. Run the
-`join_cluster.sh` command it prints on the node, as
-`sudo /var/opt/k4all/bin/join_cluster.sh <code>`.
+error and still prints a code: do not use that one. On the node, run
+`sudo /var/opt/k4all/bin/join_cluster.sh` and paste the code (before v2.8.3 the
+code is its argument).
 
 ## Operator-driven upgrades (from v2.4.0)
 

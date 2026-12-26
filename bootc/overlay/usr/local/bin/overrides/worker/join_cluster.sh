@@ -1,21 +1,39 @@
 #!/bin/bash
 # Script to join a new node as a Worker to an existing Kubernetes cluster using an argument
 
-# Check if a join command was passed as an argument
-if [ "$#" -ne 1 ]; then
-    echo "Usage: $0 '<join_command>'"
+# The code that generate_join.sh prints opens the cluster: it has the join token,
+# and for a control plane the key of the cluster's certificates. sudo writes each
+# command line to the journal (#372). So this script reads the code from its
+# standard input, and gives it to no sudo below. As an argument it still works,
+# but then the sudo in front of this script has written it down.
+if [ "$#" -gt 1 ]; then
+    echo "Usage: $0                (reads the join code from standard input)"
+    echo "       $0 '<join_code>'  (sudo then writes the code to the journal)"
+    exit 1
+fi
+JOIN_CODE="${1:-}"
+if [ -z "$JOIN_CODE" ] || [ "$JOIN_CODE" = - ]; then
+    # "-": from this script itself, below
+    [ -n "$JOIN_CODE" ] || echo "Paste the join code that generate_join.sh printed, on one line, then press Enter:" >&2
+    read -r JOIN_CODE || [ -n "$JOIN_CODE" ] || { echo "ERROR: no join code" >&2; exit 1; }
+fi
+# base64 wraps long lines, and a terminal can add a carriage return.
+JOIN_CODE=$(tr -d '[:space:]' <<<"$JOIN_CODE")
+# Not the start of a code, and not another line that was in the clipboard.
+if ! base64 -d <<<"$JOIN_CODE" 2>/dev/null | tr '\0\n' '  ' \
+        | grep -aE 'kubeadm join .* --(discovery-|config)' >/dev/null; then
+    echo "ERROR: this is not a whole join code: nothing was done. Make one on a control plane with generate_join.sh, and copy all of it as one line." >&2
     exit 1
 fi
 
 # As root: the files of the join are root's. As core, whose sudo asks nothing,
 # kubeadm worked and the steps after it did not.
-[ "$(id -u)" = 0 ] || exec sudo bash "$0" "$@"
+[ "$(id -u)" = 0 ] || exec sudo bash "$0" - <<<"$JOIN_CODE"
 
 source /usr/local/bin/k4all-utils
 KUBELET_CONF="${KUBELET_CONF:-/etc/kubernetes/kubelet.conf}"
 KUBELET_CLIENT_CERT="${KUBELET_CLIENT_CERT:-/var/lib/kubelet/pki/kubelet-client-current.pem}"
-# Decode the join command provided as the argument
-JOIN_COMMAND=$(echo "$1" | base64 -d)
+JOIN_COMMAND=$(base64 -d <<<"$JOIN_CODE")
 
 # The cluster's API endpoint must resolve on this node as the cluster's pods
 # resolve it, to an address where the API server answers (#175). If it does
@@ -32,10 +50,10 @@ fi
 # picks (later from ovs-bridge or the CNI's interfaces).
 sudo /usr/local/bin/k4all-node-ip || true
 
-# Run the join command
+# Run the join command, which sudo must not see on its command line
 say_join_starts
 JOIN_FAILED=false
-sudo bash -c "$JOIN_COMMAND" || JOIN_FAILED=true
+sudo bash -s <<<"$JOIN_COMMAND" || JOIN_FAILED=true
 
 setup_kubeconfig_for_user "root" "/root" "kubelet.conf"
 setup_kubeconfig_for_user "core" "/home/core" "kubelet.conf"

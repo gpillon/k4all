@@ -158,8 +158,8 @@ _Feel free to contribute by opening an issue_ :)
 
 Install the bootstrap node first. Then install control-plane or worker nodes
 from their ISOs. To join by hand, run `generate_join.sh` on a control plane
-(the bootstrap node or any other); it prints a base64 code to use with
-`join_cluster.sh` on the new node. Multi-node is less tested than
+(the bootstrap node or any other); it prints a base64 code to paste into
+`sudo /var/opt/k4all/bin/join_cluster.sh` on the new node. The code is a secret. Multi-node is less tested than
 single-node.
 
 ## Building
