@@ -961,7 +961,7 @@ spec:
         # components are the same releases' cluster objects: bump their
         # version with these tags.
         # cellar-plugin is gated only by k4all-operator v0.7.3 and later:
-        # v0.7.2 and older do not know its name and give it to Headlamp on
+        # older ones do not know its name and give it to Headlamp on
         # every cluster. Release it only with that operator (the manifest
         # sync applies the operator first, ADR-0005).
         # cloister-plugin likewise: only k4all-operator v0.7.4 and later gate
@@ -1002,9 +1002,11 @@ spec:
         # Upgrades page, the CNI that runs and its switch where the operator
         # has it, the bridge on the main interface on the Network page only,
         # no delete of a bridge in use).
+        # k4all v2.8.2: the k4all addon 0.7.2 (the Storage page says that a DVD
+        # drive is skipped, k4all#390).
         initContainers:
           - name: k4all-plugin
-            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.7.1
+            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.7.2
             imagePullPolicy: IfNotPresent
             command:
               - sh
@@ -1456,7 +1458,7 @@ spec:
     # k4all-operator's version.
     k4all-metadata:
       type: manifest
-      version: "v0.8.1"   # same tag as k4all-operator
+      version: "v0.8.2"   # same tag as k4all-operator
       image: "ghcr.io/gpillon/k4all-metadata:{{ version }}"
       featureGate: virtMetadata
       dependsOn:
@@ -1779,7 +1781,16 @@ spec:
       # upgrade waits while a node's network is still being changed or taken
       # back (k4all-operator#174). CRD changes are additive only: the rollout
       # of each component in the ReleaseManifest's status.
-      version: "v0.8.1"
+      # v0.8.2 (k4all v2.8.2): Calico takes a node's address from Kubernetes,
+      # not from the newest interface: the operator sets that method in the
+      # Installation once, and calico-node restarts (k4all-operator#209). It
+      # no longer writes its default pod network there (k4all-operator#213).
+      # An admin's own MetalLB pools hold the uninstall of MetalLB
+      # (k4all-operator#177). An upgrade waits while nmstate tries a change
+      # again (k4all-operator#194), and an incomplete report of nmstate
+      # changes nothing (k4all-operator#193). No CRD change. Not repaired: an
+      # apply of Calico deletes a second IP pool (k4all-operator#214).
+      version: "v0.8.2"
       versionUrl: "https://api.github.com/repos/gpillon/k4all-operator/releases"
       source: "https://github.com/gpillon/k4all-operator/releases/download/{{ version }}/install.yaml"
       namespace: k4all-operator-system
