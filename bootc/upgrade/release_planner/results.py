@@ -5,7 +5,7 @@ jobs of build.yaml that test the published files."""
 
 import json
 
-from release_planner import one_line, promotion, release_notes
+from release_planner import lab_gate, one_line, promotion, release_notes
 
 # Lint and unit tests read no published file, so no class needs their result.
 # Red, it counts as any other. It is there for "What was tested".
@@ -26,7 +26,7 @@ LEVELS = {
     "kind-e2e": ("kind", None),
     "vm-sync": ("vm", "the update of the components, without a reboot"),
     "vm-test": ("vm", "a new installation, and the updates from older releases"),
-    promotion.LAB: ("lab", None),
+    lab_gate.LAB: ("lab", None),
 }
 # The class of a release, by the `path` of the version job.
 KINDS = {"cluster-patch": "cluster", "image": "node"}

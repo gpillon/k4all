@@ -574,34 +574,44 @@ Latest release, and that graph does not list %(version)s.
 **First the tests of the published files.** This run does them now: wait until
 all of it is green.
 
-**Then the lab run**, which can start now. Leave its input `graph` empty: the lab
-then takes the graph of this release%(lab_takes)s.
+**Then the lab run.** lab-candidate.yaml starts it by itself when this run has ended.
+To start it now, use these inputs and no other ones: the promotion counts no
+other run. Leave its input `graph` empty: the lab then takes the graph of this
+release%(lab_takes)s.
 
 ```bash
-gh workflow run lab.yaml --repo %(repository)s %(lab)s
+gh workflow run lab.yaml --repo %(repository)s --ref main %(lab)s
 ```
 
 **If one of the two is red, stop: never do step 4.** docs/upgrades.md says what to
 do then.
 
-**Then look at a dry run of the promotion.** It changes nothing. It finds what
-the steps below do not look for: a bad release that was blocked after
-%(version)s was built.
+**Then nothing: promotion.yaml makes it Latest on Thursday, at 07:37 UTC,** when
+both are green. It leaves a minor to you, and a release that moves Cilium: test
+that one on a cluster with Cilium first. The next command says what it would do,
+and changes nothing. With `-f dry_run=false` it promotes the release now, with the
+same checks: for one of these, or for one that cannot wait.
 
 ```bash
 gh workflow run promotion.yaml --repo %(repository)s -f version=%(version)s
 ```
 
 Open the run at https://github.com/%(repository)s/actions/workflows/promotion.yaml
-and read the lines of its summary, not its colour. "is waiting for a lab" may be
-there for now. Any other red line comes first: do what it says.
+and read the lines of its summary, not its colour. Every red line comes first: do
+what it says. "is waiting for a lab" means that the lab run did not end, or does
+not count, and says why.
 
-**Then look at the clock.** Do not start while clusters sync by themselves, or in
-the hours before. By default that is on Saturday, 02:30 to 04:30 in the local
-time of each node, and nodes installed from our ISOs have UTC. Around the world
-that is from Friday 12:30 UTC to Saturday 16:30 UTC.
+**First look at the clock.** Do not promote a release now, that way or by hand,
+while clusters sync by themselves, or in the hours before. By default that is on
+Saturday, 02:30 to 04:30 in the local time of each node, and nodes installed from
+our ISOs have UTC. Around the world that is from Friday 12:30 UTC to Saturday 16:30
+UTC.
 
-If both are green, do this by hand, in this order, in a checkout of main:
+**By hand, only when that workflow cannot do it.** Look at the dry run all the
+same: it finds what the steps below do not look for, a bad release that was blocked
+after %(version)s was built.
+
+If both are green, do this, in this order, in a checkout of main:
 
 1. Look at `releases.yaml` on main: if that blocks %(version)s, stop: a newer release
    takes it over. Then, is it still the highest tag? This must print `true`:
@@ -654,7 +664,7 @@ To take it back: docs/upgrades.md, "To take a promotion back".
 # What differs between the two classes.
 MAKE_LATEST_OF = {
     CLUSTER_PATCH: {
-        "lab": "-f scenario=sync -f size=lab-3node -f version=%s",
+        "lab": "-f scenario=sync -f size=lab-3node -f workloads=ceph-vm -f via=operator -f version=%s",
         "lab_takes": ", and the manifest that the graph names",
         "pinned": "sha256 of the manifest",
     },

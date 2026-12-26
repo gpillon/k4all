@@ -21,10 +21,11 @@ import pytest
 import yaml
 
 from conftest import REPO, ku
+from planner import UPGRADE     # puts release_planner on the path
+from release_planner import lab_gate
 from test_build_graph_cluster_patches import manifest_text, source_patch
 from test_cluster_patches import RELEASES, patch
 
-UPGRADE = os.path.join(REPO, "bootc", "upgrade")
 SCRIPT = os.path.join(UPGRADE, "release-path.py")
 RELEASE_GRAPH = os.path.join(UPGRADE, "release-graph.sh")
 CLEAR_STALE = os.path.join(UPGRADE, "clear-stale-assets.sh")
@@ -1861,8 +1862,8 @@ def test_the_steps_that_make_it_latest_are_in_order_and_the_same_in_the_docs():
         docs = " ".join(fh.read().replace("\\\n", " ").split())
     # the lab run, the highest tag, the file that the lab used, Latest, the proof
     commands = [
-        "gh workflow run lab.yaml --repo gpillon/k4all -f scenario=sync -f size=lab-3node "
-        "-f version=v2.8.1",
+        "gh workflow run lab.yaml --repo gpillon/k4all --ref main -f scenario=sync -f size=lab-3node "
+        "-f workloads=ceph-vm -f via=operator -f version=v2.8.1",
         # finds what the steps do not look for; a dispatch is a dry run by itself
         "gh workflow run promotion.yaml --repo gpillon/k4all -f version=v2.8.1",
         # not `origin`: it can be a fork, without the new tags
@@ -1908,8 +1909,11 @@ def test_the_steps_that_make_it_latest_are_in_order_and_the_same_in_the_docs():
         assert "after any other error stop" in where.lower()
         assert "https://github.com/gpillon/k4all/actions/workflows/promotion.yaml" in where
         assert "the lines of its summary, not its colour" in where
-        # the build leaves results: a missing one is not normal any more
-        assert '"is waiting for a lab" may be there for now' in where
+        assert "Every red line comes first" in where
+        assert '"is waiting for a lab" means that the lab run did not end, or does not count' in where
+        # the workflow does it by itself, and the steps are for when it cannot
+        assert "on Thursday, at 07:37 UTC" in where and "-f dry_run=false" in where
+        assert where.index("only when that workflow cannot do it") < where.index(commands[2])
         assert "To take it back" in where[where.index(commands[-1]):]
     # a red lab run: before the steps, and with the way out in the docs
     assert text.index("wait until all of it is green") < text.index(commands[0])
@@ -1925,10 +1929,15 @@ def test_the_steps_that_make_it_latest_are_in_order_and_the_same_in_the_docs():
 def test_the_steps_of_a_release_with_an_image_differ_only_where_the_class_does():
     image = rp.make_latest_steps(ku, "v2.8.2", "gpillon/k4all", rp.IMAGE)
     patch = rp.make_latest_steps(ku, "v2.8.2", "gpillon/k4all", rp.CLUSTER_PATCH)
-    # with the guest and Ceph: the promotion is to count only this test (k4all#259)
-    lab = ("-f scenario=hop -f size=lab-3node -f workloads=ceph-vm -f start=both "
-           "-f version=v2.8.2")
-    assert "gh workflow run lab.yaml --repo gpillon/k4all %s\n" % lab in image
+    # the promotion counts only the tests with these inputs (k4all#259)
+    lab = "gh workflow run lab.yaml --repo gpillon/k4all --ref main %s"
+    asked = {}
+    for kind, text in (("node", image), ("cluster", patch)):
+        [line] = [line for line in text.splitlines() if "run lab.yaml" in line]
+        asked[kind] = line.partition(" --ref main ")[2]
+        assert line == lab % asked[kind]
+        assert dict(word.split("=") for word in asked[kind].split() if word != "-f") == \
+            lab_gate.inputs_of(kind, "v2.8.2")
     assert "scenario=sync" not in image and "cluster patch" not in image
     assert "%" not in image.replace("%s", "") and "%s" not in image + patch
     # every other command is the same
@@ -1936,7 +1945,7 @@ def test_the_steps_of_a_release_with_an_image_differ_only_where_the_class_does()
                  and "lab.yaml" not in line] for text in (image, patch)]
     assert commands[0] == commands[1] and len(commands[0]) == 9
     with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
-        assert lab in " ".join(fh.read().replace("\\\n", " ").split())
+        assert lab % asked["node"] in " ".join(fh.read().replace("\\\n", " ").split())
 
 
 @pytest.mark.parametrize("version, lab", [

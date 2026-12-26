@@ -203,18 +203,22 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    A red check changes nothing on the release. If it was a flake, choose "Re-run
    failed jobs": the new result replaces the old one. GitHub runs a job again for
    30 days only, so a minor that waits longer keeps the results that it has.
-6. Run the lab on the published files, with these inputs and `graph` empty. It can
-   run at the same time as step 5 ([the hop scenario](lab-runner.md#the-hop-scenario)):
+6. The lab tests the published files, at the same time as step 5
+   ([the hop scenario](lab-runner.md#the-hop-scenario)). `lab-candidate.yaml` starts
+   that run by itself when the build has ended, and keeps trying while no lab is on
+   ([the lab test of a candidate](lab-runner.md#the-lab-test-of-a-candidate)). To
+   start it at once, use these inputs and no other ones:
 
    ```bash
-   gh workflow run lab.yaml --repo gpillon/k4all \
+   gh workflow run lab.yaml --repo gpillon/k4all --ref main \
      -f scenario=hop -f size=lab-3node -f workloads=ceph-vm -f start=both \
      -f version=v2.8.2
    ```
 
-7. When the lab run and the whole run of the tag are green, make it Latest: step 7
-   of the next section, with this version. The summary of the run has the commands
-   ready to copy.
+7. When the lab run and the whole run of the tag are green, the promotion makes it
+   Latest on Thursday. It leaves a minor to you, and a release that moves Cilium, for
+   which it opens an issue: step 7 of the next section, with this version. The
+   summary of the run has the commands ready to copy.
 
 **When a test of the published files or the lab is red**, and it is no flake, never
 make v2.8.2 Latest. Say on its release that it failed, and ship the fix as v2.8.3,
@@ -284,22 +288,27 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
    | `published-vm-sync` | `vm-sync` | the published graph and manifest, which the node reads at their URLs |
 
    The results, a red check and a re-run are as in step 5 of the section before.
-6. Run the lab on the published files. It can run at the same time as those tests.
-   Leave its input `graph` empty: the lab then takes the graph of this release, and
-   the manifest that the graph names
+6. The lab tests the published files. `lab-candidate.yaml` starts that run by
+   itself when the build has ended, and keeps trying while no lab is on
+   ([the lab test of a candidate](lab-runner.md#the-lab-test-of-a-candidate)).
+   To start it at once, use these inputs and no other ones: the promotion counts
+   no other run. Leave its input `graph` empty: the lab then takes the graph of
+   this release, and the manifest that the graph names
    ([the sync scenario](lab-runner.md#the-sync-scenario)):
 
    ```bash
-   gh workflow run lab.yaml --repo gpillon/k4all \
-     -f scenario=sync -f size=lab-3node -f version=v2.8.1
+   gh workflow run lab.yaml --repo gpillon/k4all --ref main \
+     -f scenario=sync -f size=lab-3node -f workloads=ceph-vm -f via=operator \
+     -f version=v2.8.1
    ```
 
-7. When the lab run and the whole run of the tag are green, make the release
-   Latest by hand.
-
-   **First look at a dry run of the promotion.** It changes nothing. It finds
-   what the steps below do not look for: a bad release that was blocked after
-   v2.8.1 was built.
+7. When the lab run and the whole run of the tag are green, `promotion.yaml` makes
+   the release Latest on Thursday, at 07:37 UTC. It leaves a minor to you, and a
+   release that moves Cilium, also with a new k4all-operator or image only. For that one it
+   opens an issue: test it on a cluster with Cilium first. The
+   next command says what it would do, and changes nothing. With `-f dry_run=false`
+   it promotes the release now, with the same checks: for one of these, or for one
+   that cannot wait.
 
    ```bash
    gh workflow run promotion.yaml --repo gpillon/k4all -f version=v2.8.1
@@ -307,15 +316,21 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
 
    Open the run at
    https://github.com/gpillon/k4all/actions/workflows/promotion.yaml and read
-   the lines of its summary, not its colour. "is waiting for a lab" may be there
-   for now. Any other red line comes first: do what it says. Only v2.8.1 may also
-   have "has no result of the check": its build is from before those results.
+   the lines of its summary, not its colour. Every red line comes first: do what it
+   says. "is waiting for a lab" means that the lab run did not end, or does not
+   count, and says why. Only v2.8.1 may have "has no result of the check": its
+   build is from before those results.
 
-   **Then look at the clock.** Do not start while clusters sync by themselves,
-   or in the hours before: people need time to read the notes first. By default
-   that is on Saturday, 02:30 to 04:30 in the local time of each node, and nodes
-   installed from our ISOs have UTC. Around the world that is from Friday 12:30
-   UTC to Saturday 16:30 UTC: on a Saturday it is safe for all only after that.
+   **First look at the clock.** Do not promote a release now, that way or by hand,
+   while clusters sync by themselves, or in the hours before: people need time to
+   read the notes first. By default that is on Saturday, 02:30 to 04:30 in the
+   local time of each node, and nodes installed from our ISOs have UTC. Around the
+   world that is from Friday 12:30 UTC to Saturday 16:30 UTC: on a Saturday it is
+   safe for all only after that.
+
+   **By hand, only when that workflow cannot do it.** Look at the dry run all the
+   same: it finds what the steps below do not look for, a bad release that was
+   blocked after v2.8.1 was built.
 
    The steps, in this order, in a checkout of main:
    1. Look at `releases.yaml` on main: if that blocks v2.8.1, stop: a newer release
@@ -508,6 +523,10 @@ rules make that enough, and tests hold them:
   by hand, so that no fix of the first one is lost;
 - the hop tests start from a release before v2.8.2, so they really move those pins.
 
+What v2.8.3 moves is always counted from the Latest release. So when v2.8.2 moves
+Cilium, v2.8.3 does too, and
+[waits for a person](lab-runner.md#a-release-that-moves-cilium-waits-for-a-person).
+
 What a new release cannot do:
 
 - **have a lower number than one that is published.** While v2.9.0 waits, or after it
@@ -562,23 +581,22 @@ Latest release, so none of them sees it yet. Its text says so: "In test: cluster
 do not take it yet". The **promotion** makes it Latest. Do not confuse it with a
 rehearsal (`vX.Y.Z-rc.N`), which is never promoted.
 
-What works today, and what does not yet
-([#254](https://github.com/gpillon/k4all/issues/254)):
-
-| Part | State |
+| What happens by itself | Where |
 |---|---|
-| Every final release is published as a candidate | by the build of its tag |
-| The published files are tested again, and leave results | by the same run |
-| The lab leaves a result | not yet ([#259](https://github.com/gpillon/k4all/issues/259)) |
-| `promotion.yaml` decides on Thursday, and by hand | yes. Without the lab's result it promotes nothing |
+| Every final release is published as a candidate | the build of its tag |
+| The published files are tested again on GitHub's runners, and leave results | the same run |
+| A lab tests them on three nodes, and leaves a result | `lab.yaml`, which `lab-candidate.yaml` starts |
+| The candidate becomes Latest on Thursday | `promotion.yaml` |
 
-**So for now a candidate is promoted by hand.** On Thursday the promotion is
-red for it, with "waiting for a lab", and opens its `ready-for-human` issue. The
-first green run after the promotion closes it. The steps by hand are 6 and 7 of
-["Cutting a cluster patch"](#cutting-a-cluster-patch), for every candidate: the
-lab run, a dry run of this workflow, the hours, the highest tag, the tested
-files, the record, Latest, and the check afterwards. The summary of the
-release's run prints them.
+**Nobody has to do anything for a release that is green.** Two kinds wait for the
+maintainer: a minor, and a release that moves Cilium. When the promotion is red it opens
+its `ready-for-human` issue. It opens the same issue, with another title, when a green
+release waits because of Cilium: a robot may have cut it, and nobody knows. The first run
+with nothing to say closes it.
+
+The steps by hand are only for when the workflow cannot do it. They are in step 7 of
+["Cutting a cluster patch"](#cutting-a-cluster-patch), for every candidate, and the
+summary of the release's run prints them.
 
 **The workflow** (`.github/workflows/promotion.yaml`) runs on Thursday at 07:37
 UTC, about 29 hours before the first default maintenance window opens anywhere.
@@ -596,15 +614,26 @@ not:
   it to the nodes;
 - each check of its class is green, on the assets that are published now:
   `kind-e2e`, `vm-sync` and `lab` for a cluster patch, `kind-e2e`, `vm-test`
-  and `lab` for a node patch or a minor. A result that is missing or cannot be read
-  is not green;
+  and `lab` for a node patch or a minor. A result that is missing or cannot be
+  read is not green. The result of `lab` comes from the lab's own run and from no
+  other place: ["The lab test of a candidate"](lab-runner.md#the-lab-test-of-a-candidate);
 - it was published at least 24 hours ago. Before that nobody has to act: the run
   is not red, also when a check did not end yet;
 - it is not a minor. A minor waits for the maintainer, and the run is not red
   for that;
+- it does not move Cilium, which no automatic test runs: not its version or its values
+  in the release manifest, and not with a k4all-operator or an image that has changes
+  about Cilium.
+  Such a release waits for a person too, and the run is not red when all else is green
+  ([why, and what to do](lab-runner.md#a-release-that-moves-cilium-waits-for-a-person));
 - it was not promoted before: it has no asset `promotion.json` or
   `promotion-TIME.json`;
 - it is Thursday in UTC. "Re-run" on another day promotes nothing.
+
+"vX.Y.Z is waiting for a lab since DATE" is red, and is no fault of the release: no
+lab has tested it yet, and DATE is the day of its publication. The text says what
+the last lab run did. "The check lab is not green" is a test that failed: see
+"When the lab run is red" above.
 
 It then adds the record of the promotion, the asset `promotion-TIME.json`
 (version, time, run, the sha256 of what was tested), and promotes the release. The
@@ -621,16 +650,18 @@ the change is right, leaves a new `promotion.json` on it
 (`gh release upload vX.Y.Z promotion.json --clobber`).
 
 The rules are in `release-planner.py promote`; the format of a result is in
-`bootc/upgrade/release_planner/promotion.py`. The weekly watch is red when the
+`bootc/upgrade/release_planner/promotion.py`, and what counts as a lab test in
+`lab_gate.py` next to it. The weekly watch is red when the
 promotion stops running.
 
-A dispatch promotes one release on any day: an urgent one, a minor, or one that
-was promoted before. The last four rules do not hold for it, and all the others
+A dispatch by a person promotes one release on any day: an urgent one, a minor, one
+that moves Cilium, or one that was promoted before. The last five rules do not hold for it, and all the others
 do, so it cannot promote a release without results either. It is also the way to
 finish a promotion that stopped after its record. Without `dry_run=false` it
 only says what it would do, and there the 24 hours count:
 
 ```bash
+# by a robot (a workflow, an app) it is always a dry run
 gh workflow run promotion.yaml -f version=vX.Y.Z                      # dry run
 gh workflow run promotion.yaml -f version=vX.Y.Z -f dry_run=false
 ```

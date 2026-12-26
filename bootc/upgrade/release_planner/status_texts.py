@@ -466,8 +466,9 @@ EN = {
                  "alsoManual": "It may also change something in {names}, which the automatic tests "
                                "do not cover. A manual test on a cluster with {names} is required "
                                "too, and can take place now."},
-    # what these are tested with: the operator sets the values of Cilium
-    "testedAs": {"cilium-cli": "Cilium", "k4all-operator": "Cilium"},
+    # what these are tested with: the operator sets the values of Cilium, and the system
+    # image opens the firewall for it
+    "testedAs": {"cilium-cli": "Cilium", "k4all-operator": "Cilium", "image": "Cilium"},
     "labDo": {"now": "Result of the current run.",
               "none": "A repeat of the lab test with an available lab. The last run has the cause of "
                       "the missing result."},
