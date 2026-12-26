@@ -5,8 +5,7 @@ cluster track cuts none of its own. Nothing here reads a file or the network."""
 import collections
 import datetime
 
-from release_planner import candidates, code, versions
-from release_planner.classifier import RELEASE_BOT
+from release_planner import bot_branches, candidates, code, versions
 
 # The promotion runs every Thursday and wants a release that is 24 hours old
 # (k4all#254): when nothing is wrong, a release waits for 8 days at most.
@@ -26,10 +25,14 @@ Release = collections.namedtuple("Release", "tag hangs since")
 Hold = collections.namedtuple("Hold", "why hangs since")
 
 # The branch of the release bot's own release pull request.
-BRANCH = "bot/release"
+BRANCH = "bot/release"          # or bot/release.2 and so on: bot_branches.py
 # A branch with one of these names and a version is somebody's release: release/v2.8.3,
 # release-v2.8.3. One without a version (release-notes-typo) is not.
 OF_A_RELEASE = ("release/", "release-")
+
+# What GitHub says that a person may do here: maintain is write there, and triage is read.
+# Everybody may read a public repository. Any other answer is none.
+WRITERS, STRANGERS = ("admin", "write"), ("read", "none")
 
 
 def too_old(when, now, limit=NORMAL):
@@ -105,7 +108,8 @@ def entry(version, begun, when, now):
 
 def is_the_bots(pull):
     """Whether an open pull request is the release bot's own release pull request."""
-    return (pull["headRef"], pull["author"], pull["sameRepo"]) == (BRANCH, RELEASE_BOT, True)
+    return (pull["sameRepo"] is True and bot_branches.is_the_bots(pull)
+            and bot_branches.is_one_of(BRANCH, pull["headRef"]))
 
 
 def _of_a_release(name, latest):
@@ -117,14 +121,16 @@ def _of_a_release(name, latest):
 
 
 def pulls(latest, on_main, found, now):
-    """[Hold] for the open release pull requests of somebody who can write here. One of a
-    fork is none: anybody can open it, and only we decide what stops the track. Once it
-    is merged, its entry on main counts. on_main: the versions that releases.yaml of main
-    lists. found: [({number, author, headRef, sameRepo, created}, the versions of its
-    releases.yaml, None when that cannot be read, or an empty list when it does not change
-    the file)]. ValueError."""
-    holds = []
+    """([Hold], [line]) for the open release pull requests: a Hold for one of somebody who
+    can write here, or of whom GitHub does not say it, and a line for one of a stranger,
+    which is left out. One of a fork is none. Anybody can open both, and only we decide what
+    stops the track. Once it is merged, its entry on main counts. on_main: the versions that
+    releases.yaml of main lists. found: [({number, author, headRef, sameRepo, created,
+    permission}, the versions of its releases.yaml, None when that cannot be read, or an
+    empty list when it does not change the file)]. KeyError, ValueError."""
+    holds, left_out = [], []
     for pull, listed in found:
+        permission = pull["permission"]
         if is_the_bots(pull) or not pull["sameRepo"]:
             continue
         new = sorted(set(listed or ()) - set(on_main), key=versions.tool().parse_version)
@@ -136,16 +142,25 @@ def pulls(latest, on_main, found, now):
             why = "its branch is %s" % code(pull["headRef"])
         else:
             continue
-        holds.append(Hold("#%d is an open release pull request (%s)" % (pull["number"], why),
-                          too_old(pull["created"], now), pull["created"]))
-    return holds
+        why = "#%d is an open release pull request (%s)" % (pull["number"], why)
+        if permission in STRANGERS:
+            left_out.append("Left out: %s, but its author cannot write to this repository, so it "
+                            "holds nothing" % why)
+            continue
+        if permission not in WRITERS:
+            why += (", and GitHub does not say whether its author can write to this repository, so "
+                    "it counts")
+        holds.append(Hold(why, too_old(pull["created"], now), pull["created"]))
+    return holds, left_out
 
 
 def branches(latest, names, found, since, now):
     """[Hold] for the release branches of this repository with no open pull request
-    (``found``, as for pulls()). since: {branch: when its first own commit was made}.
-    KeyError, ValueError."""
-    open_ones = {pull["headRef"] for pull, _ in found if pull["sameRepo"]}
+    (``found``, as for pulls()) that counts: who pushed the branch can write here, whoever
+    opened one from it. since: {branch: when its first own commit was made}. KeyError,
+    ValueError."""
+    open_ones = {pull["headRef"] for pull, _ in found
+                 if pull["sameRepo"] and pull["permission"] not in STRANGERS}
     return [Hold("the branch %s is there: somebody prepares a release. If nobody does, delete "
                  "it" % code(name), too_old(since[name], now, LONG), since[name])
             for name in sorted(names) if name not in open_ones and _of_a_release(name, latest)]

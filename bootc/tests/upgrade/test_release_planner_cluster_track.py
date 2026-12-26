@@ -550,17 +550,44 @@ def commit(email, committer=None, parents=1, verified=False):
             "verified": verified}
 
 
-def pull(*commits, number=300, auto_merge=False, labels=()):
-    return {"number": number, "head": "a" * 40, "autoMerge": auto_merge, "draft": False,
-            "labels": list(labels), "reviews": [],
-            "commits": [dict(each if isinstance(each, dict) else commit(each),
-                             sha="%07d" % i + "0" * 33) for i, each in enumerate(commits)]}
+def signed(email=BOT_EMAIL, **changes):
+    """A commit that GitHub made and signed."""
+    return commit(email, committer=WEB_FLOW, verified=True, **changes)
 
 
-def pull_request(tmp_path, pulls, title="chore(pins): x", red=False):
+def numbered(commits):
+    """An address alone is an ordinary commit of the bot, or of a person."""
+    return [dict(each if isinstance(each, dict) else signed() if each == BOT_EMAIL else commit(each),
+                 sha="%07d" % i + "0" * 33) for i, each in enumerate(commits)]
+
+
+def pull(*commits, number=300, auto_merge=False, labels=(), branch="bot/cluster-track",
+         author="k4all-release-bot[bot]"):
+    commits = numbered(commits)
+    return {"number": number, "branch": branch, "author": author, "head": commits[-1]["sha"],
+            "autoMerge": auto_merge, "draft": False, "labels": list(labels), "reviews": [],
+            "commits": commits}
+
+
+def left(name, *commits):
+    """A branch of the bot without an open pull request."""
+    commits = numbered(commits)
+    return {"branch": name, "head": commits[-1]["sha"] if commits else "b" * 40, "commits": commits}
+
+
+def on_github(folder, pulls, branches=()):
+    """What bot_branches of bot-lib.sh leaves in ``folder``."""
+    folder.mkdir(exist_ok=True)
+    (folder / "all-pulls.json").write_text(pulls if isinstance(pulls, str) else json.dumps(pulls))
+    (folder / "branches.json").write_text(json.dumps(list(branches)))
+    return folder
+
+
+def pull_request(tmp_path, pulls, title="chore(pins): x", red=False, branches=()):
     bump, verdict = tmp_path / "bump.json", tmp_path / "verdict.json"
     bump.write_text(json.dumps({"title": title, "body": "text", "moves": [], "red": red}))
-    proc = run("bot-pull-request", "--bump", bump, "--verdict", verdict, stdin=json.dumps(pulls))
+    proc = run("bot-pull-request", "--bump", bump, "--verdict", verdict, "--github",
+               on_github(tmp_path / "github", pulls, branches))
     reasons = json.loads(verdict.read_text())["red"]
     assert proc.returncode == (1 if reasons else 0)
     return json.loads(proc.stdout), reasons
@@ -591,21 +618,116 @@ def test_there_is_one_pull_request(tmp_path, pulls, title, red, action):
     commit("me@example.org", committer=WEB_FLOW, parents=2),
     commit(BOT_EMAIL, committer=WEB_FLOW),
     # what a person writes on GitHub's pages
-    commit("me@example.org", committer=WEB_FLOW, verified=True),
+    signed("me@example.org"),
+    # a conflict that he solved there looks like the merge of the button "Update branch"
+    signed("me@example.org", parents=2), signed(parents=2),
+    # anybody can write the bot's address in both places
+    commit(BOT_EMAIL), commit(BOT_EMAIL, verified=True),
 ])
 def test_the_work_of_somebody_else_is_never_dropped(tmp_path, theirs):
     decision, [reason] = pull_request(tmp_path, [pull(BOT_EMAIL, theirs)])
     assert decision["action"] == "leave" and "#300" in reason and "0000001" in reason
+    assert ('the button "Update branch"' in reason) is (theirs["parents"] == 2)
+    # nor when its pull request is closed: the next one comes from another branch
+    decision, reasons = pull_request(tmp_path, [], branches=[
+        left("bot/cluster-track", BOT_EMAIL, theirs)])
+    assert (decision["action"], decision["branch"], decision["head"], reasons) == (
+        "create", "bot/cluster-track.2", "", [])
+    [line] = json.loads((tmp_path / "verdict.json").read_text())["sections"][0]["lines"]
+    assert "`bot/cluster-track` has work of a person (0000001" in line
+    assert "and no open pull request" in line
+
+
+FIRST, SECOND, THIRD = "bot/cluster-track", "bot/cluster-track.2", "bot/cluster-track.3"
+A_PERSON = "me@example.org"
+
+
+@pytest.mark.parametrize("pulls, branches, branch, head, said", [
+    ([], [], FIRST, "", []),
+    # what only the bot wrote is replaced, from the commit that it has now
+    ([], [left(FIRST, BOT_EMAIL)], FIRST, "0" * 40, []),
+    ([], [left(FIRST)], FIRST, "b" * 40, []),           # main has it all
+    ([], [left(FIRST, A_PERSON), left(SECOND, BOT_EMAIL)], SECOND, "0" * 40, [FIRST]),
+    ([], [left(SECOND, A_PERSON), left(FIRST, A_PERSON)], THIRD, "", [FIRST, SECOND]),
+    ([], [left(SECOND, A_PERSON)], FIRST, "", []),
+    # GitHub takes one pull request from a branch
+    ([pull(BOT_EMAIL, author="me", number=666)], [], SECOND, "", []),
+    ([pull(BOT_EMAIL, author="me", number=666)], [left(SECOND, A_PERSON)], THIRD, "", [SECOND]),
+])
+def test_the_branch_of_a_new_pull_request(tmp_path, pulls, branches, branch, head, said):
+    decision, reasons = pull_request(tmp_path, pulls, branches=branches)
+    assert (decision["action"], decision["branch"], decision["head"]) == ("create", branch, head)
+    lines = json.loads((tmp_path / "verdict.json").read_text())["sections"][0]["lines"]
+    assert [re.search("`(.*?)`", line)[1] for line in lines] == said
+    # red, and the work goes on
+    assert reasons == (["close #666 and delete its branch `bot/cluster-track`: that is a branch of the "
+                        "release bot, and `me` opened the pull request"] if pulls else [])
+
+
+def test_an_open_one_is_updated_on_the_branch_that_it_has(tmp_path):
+    theirs = left(FIRST, A_PERSON)
+    decision, reasons = pull_request(tmp_path, [pull(BOT_EMAIL, branch=SECOND)], branches=[theirs])
+    assert (decision["action"], decision["branch"], decision["head"], reasons) == (
+        "update", SECOND, "0" * 40, [])
+    # what a stranger opened does not stop it, and is told
+    decision, [reason] = pull_request(tmp_path, [
+        pull(A_PERSON, author="me", number=666), pull(BOT_EMAIL, branch=SECOND)])
+    assert (decision["action"], decision["number"]) == ("update", 300) and "close #666" in reason
+    # a person opened a closed one again: that one is his, and the bot waits
+    decision, [reason] = pull_request(tmp_path, [
+        pull(BOT_EMAIL, branch=SECOND, number=301), pull(BOT_EMAIL, A_PERSON)])
+    assert decision["action"] == "leave" and "#300 has work that is not the bot's" in reason
 
 
 def test_a_commit_that_github_signed_for_the_bot_is_the_bots(tmp_path):
-    signed = commit(BOT_EMAIL, committer=WEB_FLOW, verified=True)
-    assert pull_request(tmp_path, [pull(signed, signed)])[0]["action"] == "update"
+    assert pull_request(tmp_path, [pull(signed(), signed())])[0]["action"] == "update"
 
 
-def test_main_merged_into_the_branch_by_github_is_not_somebodys_work(tmp_path):
-    merge = commit("me@example.org", committer=WEB_FLOW, parents=2, verified=True)
-    assert pull_request(tmp_path, [pull(BOT_EMAIL, merge)])[0]["action"] == "update"
+def no_decision(tmp_path, pulls, branches=(), title="chore(pins): x"):
+    """The one red reason, when the bot decides nothing at all."""
+    bump, verdict = tmp_path / "bump.json", tmp_path / "verdict.json"
+    bump.write_text(json.dumps({"title": title, "body": "text", "moves": [], "red": False}))
+    proc = run("bot-pull-request", "--bump", bump, "--verdict", verdict, "--github",
+               on_github(tmp_path / "github", pulls, branches))
+    assert proc.returncode == 1 and proc.stdout == "" and "error: " in proc.stderr
+    [reason] = json.loads(verdict.read_text())["red"]
+    return reason
+
+
+# GitHub answers late, or it has more commits than it lists
+@pytest.mark.parametrize("title", ["chore(pins): x", None])
+@pytest.mark.parametrize("commits", [[], [BOT_EMAIL], [BOT_EMAIL, A_PERSON]])
+def test_nothing_is_written_when_the_last_commit_is_not_in_the_list(tmp_path, title, commits):
+    late = dict(pull(BOT_EMAIL), head="c" * 40, commits=numbered(commits))
+    reason = no_decision(tmp_path, [late], title=title)
+    assert "GitHub does not list the last commit of `bot/cluster-track`" in reason
+    assert "delete" not in reason       # it can be the work of a person
+    if commits and title:
+        late = dict(left(FIRST, *commits), head="c" * 40)
+        assert "the last commit of `bot/cluster-track`" in no_decision(tmp_path, [], [late])
+
+
+def test_a_branch_that_does_not_begin_on_main_is_red_with_the_reason(tmp_path):
+    reason = no_decision(tmp_path, [], [dict(left(FIRST), commits=None)])
+    assert "the branch `bot/cluster-track` has no commit in common with main" in reason
+    assert "delete it, or give it another name" in reason
+    # not when nobody needs the name
+    assert pull_request(tmp_path, [pull(BOT_EMAIL)], branches=[
+        dict(left(SECOND), commits=None)])[0]["action"] == "update"
+
+
+@pytest.mark.parametrize("theirs, reason", [
+    ([BOT_EMAIL], "close #666 and delete its branch `bot/cluster-track`: that is a branch of the "
+                  "release bot, and `me` opened the pull request"),
+    ([BOT_EMAIL, A_PERSON], "close #666: `bot/cluster-track` is a branch of the release bot, and `me` "
+                            "opened the pull request. Keep the branch as long as somebody needs it: "
+                            "it has work of a person (0000001)")])
+def test_nobody_is_told_to_delete_the_work_of_a_person(tmp_path, theirs, reason):
+    stranger = pull(*theirs, author="me", number=666)
+    assert pull_request(tmp_path, [stranger])[1] == [reason]
+    # a list that is not complete stops nothing: he must not be able to do that
+    decision, [reason] = pull_request(tmp_path, [dict(stranger, head="c" * 40)])
+    assert decision["action"] == "create" and "delete" not in reason and "close #666" in reason
 
 
 @pytest.mark.parametrize("auto_merge", [True, False])
@@ -633,7 +755,7 @@ def test_a_pull_request_that_a_person_stopped_is_never_closed(tmp_path):
     ([], None, "changes no pull request. "),
     ([pull(BOT_EMAIL)], None, "closes #300, because nothing is left to move. "),
     ([pull(BOT_EMAIL, labels=["hold"])], None, "changes no pull request. "),
-    ([pull("me@example.org")], "chore(pins): x", "leaves #300 as it is. "),
+    ([pull(A_PERSON)], "chore(pins): x", "leaves #300 as it is. "),
 ])
 @pytest.mark.parametrize("switch", ["bot-owned", "report-only", "maybe"])
 def test_a_dry_run_says_what_the_bot_would_do(tmp_path, pulls, title, says, switch):
@@ -644,7 +766,7 @@ def test_a_dry_run_says_what_the_bot_would_do(tmp_path, pulls, title, says, swit
     with open(os.path.join(REPO, POLICY), encoding="utf-8") as fh:
         policy.write_text(re.sub("(?m)^autoMerge: .*$", "autoMerge: " + switch, fh.read()))
     proc = run("bot-pull-request", "--bump", tmp_path / "bump.json", "--dry-run", "--repo", tmp_path,
-               stdin=json.dumps(pulls))
+               "--github", on_github(tmp_path / "github", pulls))
     if switch == "maybe":
         assert proc.returncode == 1 and proc.stdout == "" and "autoMerge" in proc.stderr
         return
@@ -658,11 +780,17 @@ def test_a_dry_run_says_what_the_bot_would_do(tmp_path, pulls, title, says, swit
     assert "cluster-track.yaml --ref main -f dry_run=false" in proc.stdout
 
 
-@pytest.mark.parametrize("text", ["", "{}", "[{}]", "<html>"])
-def test_an_unreadable_list_of_pull_requests_is_no_decision(tmp_path, text):
+@pytest.mark.parametrize("text", ["", "null", "[{}]", "[1]", "{}", "<html>"])
+def test_an_unreadable_list_is_no_decision(tmp_path, text):
     (tmp_path / "bump.json").write_text('{"title": "x", "body": "x", "moves": [], "red": false}')
-    proc = run("bot-pull-request", "--bump", tmp_path / "bump.json", stdin=text)
-    if text != "{}":
+    folder = on_github(tmp_path / "github", text)
+    for name, other in (("all-pulls.json", "branches.json"), ("branches.json", "all-pulls.json")):
+        (folder / name).write_text(text)
+        (folder / other).write_text("[]")
+        proc = run("bot-pull-request", "--bump", tmp_path / "bump.json", "--github", folder)
+        assert proc.returncode == 1 and proc.stdout == "", (name, text)
+        (folder / name).unlink()
+        proc = run("bot-pull-request", "--bump", tmp_path / "bump.json", "--github", folder)
         assert proc.returncode == 1 and proc.stdout == ""
 
 
@@ -793,11 +921,21 @@ elif method == "GET" and parts[0] == "pulls" and not parts[2:]:
     out = shown(number_of(parts[1]))
 elif method == "GET" and parts[0] == "pulls" and parts[2:] == ["commits"]:
     ref = number_of(parts[1])["ref"]
-    out = [commit(sha) for sha in git("log", "--format=%H", "main.." + ref).split()]
+    out = [commit(sha) for sha in git("log", "--format=%H", "main.." + ref).split()
+           if sha != state.get("late")]     # GitHub does not know it yet
 elif method == "GET" and parts[0] == "pulls" and parts[2:] == ["files"]:
     ref = "refs/heads/" + number_of(parts[1])["ref"]
     git("update-ref", "refs/pull/%s/head" % parts[1], ref)
     out = [{"filename": name} for name in git("diff", "--name-only", "main..." + ref).split()]
+elif method == "GET" and parts[0] == "collaborators" and parts[2:] == ["permission"]:
+    # {login: what he may do}. Everybody may read a public repository, and of an App GitHub
+    # says "none", whatever it may do. None: GitHub does not answer
+    may = dict({"gpillon": "admin"}, **state.get("may", {}))
+    out = {"permission": may.get(parts[1], "none" if parts[1].endswith("[bot]") else "read")}
+    if out["permission"] is None:
+        save()
+        print(json.dumps({"message": "Server Error", "permission": "read"}))
+        sys.exit("gh: Server Error (HTTP 502)")
 elif method == "GET" and parts[0] == "commits" and parts[2:] == ["pulls"]:
     out = [shown(p) for p in state["pulls"] if p.get("merge_commit_sha") == parts[1]]
     if out and state.get("unknown", {}).get(parts[1]):
@@ -825,6 +963,12 @@ elif method == "GET" and parts == ["releases", "latest"]:
     out = {"tag_name": state["latest"]}
 elif method == "GET" and parts[0] == "compare":
     base, head = parts[1].split("...")
+    if subprocess.run(["git", "-C", os.environ["ORIGIN"], "merge-base", base, head],
+                      capture_output=True).returncode:
+        save()
+        said = "No common ancestor between %s and %s." % (base, head)
+        print(json.dumps({"message": said, "status": "404"}))
+        sys.exit("gh: %s (HTTP 404)" % said)
     out = {"commits": [commit(sha) for sha in
                        git("log", "--reverse", "--format=%H", base + ".." + head).split()],
            "behind_by": int(git("rev-list", "--count", head + ".." + base))}
@@ -839,6 +983,8 @@ elif method == "GET" and parts[0] == "issues" and parts[2:] == ["events"]:
 elif method == "GET" and parts[2:] == ["comments"]:
     out = [{"id": i, "user": {"login": BOT}, "body": body} for i, body in enumerate(state["comments"])]
 elif method == "POST" and parts == ["git", "trees"]:
+    if state.get("racer"):      # a person pushes while the bot makes its commit
+        git("update-ref", *state.pop("racer"))
     with tempfile.TemporaryDirectory() as work:
         index = {"GIT_INDEX_FILE": work + "/index"}
         git("read-tree", fields["base_tree"], **index)
@@ -877,6 +1023,8 @@ elif method == "POST" and parts == ["pulls"]:
     git("rev-parse", "--verify", "refs/heads/" + fields["head"])
     state["pulls"].append(dict(out, state="open", ref=fields["head"], title=fields["title"],
                                body=fields["body"]))
+    if state.get("between"):    # a person pushes before the bot adds the fragment
+        git("update-ref", *state.pop("between"))
 elif method == "POST" and parts[2:] == ["comments"]:
     state["comments"].append(fields["body"])
 elif method == "PATCH" and parts[:2] == ["issues", "comments"]:
@@ -997,6 +1145,28 @@ class GitHub:
     def pulls(self):
         return self.saved("pulls")
 
+    def persons_commit(self, branch, name="mine"):
+        """A person pushes a commit to ``branch``: its SHA."""
+        tree = self.path / "person"
+        shutil.rmtree(tree, ignore_errors=True)
+        self.git(self.path, "clone", "--quiet", "--branch", branch, self.origin, tree)
+        (tree / name).write_text("x")
+        self.commit(tree, branch)
+        return self.at(branch)
+
+    def at(self, branch):
+        return self.git(self.origin, "rev-parse", "refs/heads/" + branch).strip()
+
+    def branches(self):
+        """The ones of the bot."""
+        return self.git(self.origin, "for-each-ref", "--format=%(refname:lstrip=2)",
+                        "refs/heads/bot").split()
+
+    def close(self, **last):
+        """A person closes the last pull request."""
+        *others, mine = self.pulls()
+        self.save(pulls=others + [dict(mine, state="closed", **last)])
+
     def paths(self):
         return self.git(self.origin, "diff", "--name-only", "main", "bot/cluster-track").split()
 
@@ -1084,6 +1254,181 @@ def test_nothing_left_to_move_closes_it(github):
     assert [each["state"] for each in github.pulls()] == ["closed", "open"]
 
 
+# --- the branch that a closed one left ---
+def test_a_branch_with_a_persons_commit_stays_when_its_pull_request_is_closed(github, tmp_path):
+    output = tmp_path / "output"
+    github.run(1)
+    theirs = github.persons_commit(FIRST)
+    github.close()
+    github.env["GITHUB_OUTPUT"] = str(output)
+    proc, red = github.run(2)
+    assert proc.returncode == 0 and red == [], proc.stderr
+    assert "`bot/cluster-track` has work of a person (%s)" % theirs[:7] in proc.stdout
+    assert github.at(FIRST) == theirs
+    assert [(each["ref"], each["state"]) for each in github.pulls()] == [
+        (FIRST, "closed"), (SECOND, "open")]
+    assert output.read_text() == "head=%s\n" % github.at(SECOND)
+    # it has the bump and its fragment, and nothing of the person
+    assert github.git(github.origin, "diff", "--name-only", "main", SECOND).split() == [
+        MANIFEST, "bootc/upgrade/changes/301.yaml"]
+    # the next runs stay with that one, and close it when nothing is left
+    assert github.run(3)[1] == [] and len(github.pulls()) == 2
+    assert github.git(github.origin, "show", SECOND + ":" + MANIFEST) == github.bumped(3)[1]
+    assert github.run()[1] == [] and github.pulls()[1]["state"] == "closed"
+    assert github.branches() == [FIRST] and github.at(FIRST) == theirs
+
+
+def test_a_branch_that_only_the_bot_wrote_is_used_again(github):
+    github.run(1)
+    github.close()
+    old = github.at(FIRST)
+    proc, red = github.run(2)
+    assert proc.returncode == 0 and red == [], proc.stderr
+    assert github.branches() == [FIRST] and github.at(FIRST) != old
+    assert [each["state"] for each in github.pulls()] == ["closed", "open"]
+
+
+# When the person pushes: the bot read the branch before both.
+MOMENTS = ["while the bot makes its commit", "right before its push"]
+BETWEEN = "after the first of its two pushes for a new pull request"
+
+
+def race(hub, branch, start="main", moment=MOMENTS[1]):
+    """A person pushes to ``branch``, from ``start``, in this moment of the bot's next run."""
+    tree, git = hub.path / "racer", hub.path / "bin" / "git"
+    hub.git(hub.path, "clone", "--quiet", "--branch", start, hub.origin, tree)
+    (tree / "theirs").write_text("mine\n")
+    hub.commit(tree, "race")
+    sha, real = hub.git(hub.origin, "rev-parse", "race").strip(), shutil.which("git")
+    if moment != MOMENTS[1]:
+        hub.save(**{"between" if moment == BETWEEN else "racer": ["refs/heads/" + branch, sha]})
+        return sha
+    git.write_text('#!/bin/bash\nif [ "$1" = push ] && [ ! -e "$0.done" ]; then\n  touch "$0.done"\n'
+                   '  "%s" -C "$ORIGIN" update-ref "refs/heads/%s" %s\nfi\nexec "%s" "$@"\n'
+                   % (real, branch, sha, real))
+    git.chmod(0o755)
+    return sha
+
+
+def refused(branch):
+    """The red reason of a push that GitHub refused."""
+    return ("somebody changed `%s` while the release bot worked, and it left the branch as it is: "
+            "start the workflow again" % branch)
+
+
+@pytest.mark.parametrize("moment", MOMENTS)
+@pytest.mark.parametrize("there", ["nothing", "the branch of a closed one", "an open one"])
+def test_a_push_of_a_person_a_moment_before_the_bots_is_not_lost(github, there, moment):
+    if there != "nothing":
+        github.run(1)
+    if there == "the branch of a closed one":
+        github.close()
+    before = len(github.pulls())
+    theirs = race(github, FIRST, "main" if there == "nothing" else FIRST, moment)
+    proc, red = github.run(2)
+    # the issue says it, and the next run sees the commit
+    assert proc.returncode == 1 and red == [refused(FIRST)] and "stale info" in proc.stderr
+    assert github.at(FIRST) == theirs and len(github.pulls()) == before
+    proc, red = github.run(2)
+    assert github.at(FIRST) == theirs
+    assert (red == []) is (there != "an open one"), proc.stderr
+    assert github.branches() == [FIRST] + [SECOND] * (there != "an open one")
+
+
+def test_a_push_of_a_person_between_the_two_of_the_bot_is_not_lost(github):
+    theirs = race(github, FIRST, moment=BETWEEN)
+    proc, red = github.run(1)
+    assert proc.returncode == 1 and red == [refused(FIRST)], proc.stderr
+    assert github.at(FIRST) == theirs and len(github.pulls()) == 1
+
+
+def test_a_push_of_a_person_while_the_bot_closes_keeps_the_pull_request_open(github):
+    github.run(1)
+    theirs = race(github, FIRST, FIRST)
+    proc, red = github.run()
+    assert proc.returncode == 1 and red == [refused(FIRST)], proc.stderr
+    assert github.at(FIRST) == theirs and github.saved("comments") == []
+    assert [each["state"] for each in github.pulls()] == ["open"]
+
+
+# {name: (author, committer, whether GitHub signed it, whether it is a merge of main)}
+LOOK_ALIKES = {
+    "a conflict that a person solved on GitHub's page": ("me@example.org", WEB_FLOW, True, True),
+    "an amend with the bot's address": (BOT_EMAIL, BOT_EMAIL, False, False),
+    "a commit that GitHub does not list yet": ("me@example.org", "me@example.org", False, False),
+}
+
+
+def look_alike(hub, name, branch):
+    """The work of a person on ``branch`` that is hard to tell from the bot's: its SHA."""
+    author, committer, by_github, merge = LOOK_ALIKES[name]
+    tree = hub.path / "look-alike"
+    hub.git(hub.path, "clone", "--quiet", "--branch", branch, hub.origin, tree)
+    (tree / "theirs").write_text("mine\n")
+    hub.git(tree, "add", "-A")
+    sha = hub.git(tree, "-c", "author.name=x", "-c", "author.email=" + author, "-c",
+                  "committer.name=x", "-c", "committer.email=" + committer, "commit-tree",
+                  hub.git(tree, "write-tree").strip(), "-p", "HEAD",
+                  *(["-p", "origin/main"] if merge else []), "-m", "x").strip()
+    hub.git(tree, "push", "--quiet", hub.origin, sha + ":refs/heads/" + branch)
+    if by_github:
+        hub.save(signed=hub.saved("signed") + [sha])
+    if "not list" in name:
+        hub.save(late=sha)
+    return sha
+
+
+@pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.parametrize("name", LOOK_ALIKES)
+def test_what_only_looks_like_the_bots_is_never_lost(github, name, closed):
+    github.run(1)
+    theirs = look_alike(github, name, FIRST)
+    if closed:
+        github.close()
+    proc, red = github.run(2)
+    assert github.at(FIRST) == theirs
+    if closed:      # then its commits come from another question, with that one in it
+        assert (proc.returncode, red) == (0, []) and github.branches() == [FIRST, SECOND], proc.stderr
+    else:
+        [reason] = red
+        assert proc.returncode == 1 and ("does not list" in reason or theirs[:7] in reason)
+        # nor when there is nothing left to move
+        assert github.run()[1] == red and github.at(FIRST) == theirs
+        assert [each["state"] for each in github.pulls()] == ["open"]
+
+
+def test_the_branch_of_somebody_without_a_commit_of_main_stays(github):
+    tree = github.path / "seed"
+    sha = github.git(tree, "-c", "user.name=x", "-c", "user.email=me@example.org", "commit-tree",
+                     github.git(tree, "write-tree").strip(), "-m", "another beginning").strip()
+    github.git(tree, "push", "--quiet", github.origin, sha + ":refs/heads/" + FIRST)
+    proc, [reason] = github.run(1)
+    assert proc.returncode == 1 and "has no commit in common with main" in reason, proc.stderr
+    assert github.at(FIRST) == sha and github.pulls() == []
+    # any other failure of the same question is no answer
+    (github.path / "bin" / "gh").write_text(GH.replace("No common ancestor", "Server Error"))
+    proc, red = github.run(1)
+    assert proc.returncode != 0 and red is None
+
+
+def test_what_a_stranger_opened_from_the_bots_branch_stops_nothing(github, tmp_path):
+    github.run(1)
+    github.close()
+    old, output = github.at(FIRST), tmp_path / "output"
+    github.save(pulls=github.pulls() + [{"number": 666, "state": "open", "ref": FIRST, "title": "x",
+                                         "body": "y", "user": {"login": "somebody"}}])
+    github.env["GITHUB_OUTPUT"] = str(output)
+    for _ in range(2):      # it opens one, and updates it
+        output.write_text("")
+        proc, red = github.run(2)
+        # red, with the work done
+        assert proc.returncode == 1 and red == [
+            "close #666 and delete its branch `bot/cluster-track`: that is a branch of the release "
+            "bot, and `somebody` opened the pull request"]
+        assert output.read_text() == "head=%s\n" % github.at(SECOND)
+        assert github.at(FIRST) == old and len(github.pulls()) == 3
+
+
 # The job that makes the bump runs upstream's charts and has no secret; the job
 # with the App's token must not commit whatever the first one left.
 @pytest.mark.parametrize("change", [
@@ -1141,12 +1486,15 @@ def test_the_check_takes_every_move_the_track_can_make(tmp_path):
     assert (tmp_path / "repo" / MANIFEST).read_text() == new
 
 
-def test_a_push_that_fails_leaves_no_green_verdict(github):
+def test_a_push_that_fails_is_said(github):
     hook = github.origin / "hooks" / "pre-receive"
     hook.write_text("#!/bin/sh\nexit 1\n")
     hook.chmod(0o755)
     proc, red = github.run(1)
-    assert proc.returncode != 0 and red is None and github.pulls() == []
+    # nobody pushed
+    assert proc.returncode == 1 and red == [
+        "GitHub did not take the push of the release bot to `bot/cluster-track`: start the workflow "
+        "again"] and github.pulls() == []
 
 
 def test_a_tree_that_is_not_the_one_of_the_checkout_is_never_pushed(github):

@@ -12,7 +12,7 @@
 # answer of GitHub that does not come is one more look.
 #
 # Runs in a checkout of the repository, with GH_TOKEN (pull-requests and
-# checks: read) and GITHUB_REPOSITORY_OWNER.
+# checks: read), and BOT_BRANCH as bot-owned-facts.sh has it.
 set -uo pipefail
 
 MINUTES="$1" WRITTEN="$2"

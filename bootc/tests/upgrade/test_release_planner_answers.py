@@ -13,7 +13,8 @@ import yaml
 from conftest import REPO
 from planner import UPGRADE, run
 from test_release_planner_bump import MANIFEST, POLICY
-from test_release_planner_cluster_track import BOT_EMAIL, GH, GitHub
+from test_release_planner_cluster_track import (BOT_EMAIL, GH, LOOK_ALIKES, MOMENTS, GitHub,
+                                                look_alike, race, refused)
 from test_release_planner_holds import HOLDS
 from release_planner import answers, bot_owned
 from release_planner.holds import load_holds
@@ -937,20 +938,6 @@ def persons_commit(hub, branch, edit=lambda text: text + "# mine\n"):
     return hub.git(hub.origin, "rev-parse", "refs/heads/" + branch).strip()
 
 
-def race(hub, branch, start="main"):
-    """A person pushes to ``branch``, from ``start``, in the moment before the bot's next push."""
-    tree, git = hub.path / "racer", hub.path / "bin" / "git"
-    hub.git(hub.path, "clone", "--quiet", "--branch", start, hub.origin, tree)
-    (tree / "theirs").write_text("mine\n")
-    hub.commit(tree, "race")
-    sha, real = hub.git(hub.origin, "rev-parse", "race").strip(), shutil.which("git")
-    git.write_text('#!/bin/bash\nif [ "$1" = push ] && [ ! -e "$0.done" ]; then\n  touch "$0.done"\n'
-                   '  "%s" -C "$ORIGIN" update-ref "refs/heads/%s" %s\nfi\nexec "%s" "$@"\n'
-                   % (real, branch, sha, real))
-    git.chmod(0o755)
-    return sha
-
-
 def test_the_maintainers_own_day_that_was_merged_by_hand_stays(hub):
     hub.send(no())
     hub.script("answer-pull-request.sh")
@@ -990,16 +977,44 @@ def test_a_branch_with_a_persons_commit_stays_when_its_pull_request_is_closed(hu
         "gpillon", "o")
 
 
+@pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.parametrize("name", LOOK_ALIKES)
+def test_what_only_looks_like_the_bots_is_never_lost(hub, name, closed):
+    hub.send(later())
+    hub.script("answer-pull-request.sh")
+    theirs = look_alike(hub, name, "bot/answers")
+    if closed:
+        hub.save(pulls=[dict(hub.pulls()[0], state="closed")])
+    hub.send(no("gateway-api v9.0.0"), 513)     # so that the bot writes it again
+    proc = hub.script("answer-pull-request.sh")
+    assert hub.git(hub.origin, "rev-parse", "bot/answers").strip() == theirs
+    assert [pull["ref"] for pull in hub.pulls()] == ["bot/answers"] + ["bot/answers.2"] * closed
+    assert proc.returncode == (not closed), proc.stderr
+    assert "does not list" in proc.stderr or theirs[:7] in proc.stdout + proc.stderr
+
+
+def test_a_push_of_a_person_while_the_bot_closes_keeps_the_pull_request_open(hub):
+    hub.send(later())
+    hub.script("answer-pull-request.sh")
+    theirs = race(hub, "bot/answers", "bot/answers")
+    hub.save(sent=[])
+    proc = hub.script("answer-pull-request.sh")
+    assert proc.returncode == 1 and refused("bot/answers") in proc.stdout, proc.stdout + proc.stderr
+    assert hub.git(hub.origin, "rev-parse", "bot/answers").strip() == theirs
+    assert [pull["state"] for pull in hub.pulls()] == ["open"]
+
+
+@pytest.mark.parametrize("moment", MOMENTS)
 @pytest.mark.parametrize("there", [True, False])
-def test_a_push_of_a_person_a_moment_before_the_bots_is_not_lost(hub, there):
+def test_a_push_of_a_person_a_moment_before_the_bots_is_not_lost(hub, there, moment):
     hub.send(later())
     if there:
         hub.script("answer-pull-request.sh")
         hub.send(no("gateway-api v9.0.0"), 513)     # so that the bot writes it again
-    theirs = race(hub, "bot/answers", "bot/answers" if there else "main")
+    theirs = race(hub, "bot/answers", "bot/answers" if there else "main", moment)
     proc = hub.script("answer-pull-request.sh")
-    # no reason: report-run.sh says that the job left none
-    assert proc.returncode != 0 and hub.output == {} and hub.red == []
+    assert proc.returncode == 1 and hub.output == {} and refused("bot/answers") in proc.stdout
+    assert hub.red == [refused("bot/answers")]      # for the issue
     assert hub.git(hub.origin, "rev-parse", "bot/answers").strip() == theirs
 
 
@@ -1020,7 +1035,9 @@ def test_a_stranger_on_the_branch_that_was_left_stops_no_answer(hub):
     # red as long as it is open, also when nothing is left to write; and the answer gets its reply
     for replies in (True, False):
         proc, decision = hub.read()
-        assert proc.returncode == 1 and "close #666 and delete its branch" in proc.stdout
+        # without the commits, so not a word about the branch
+        assert proc.returncode == 1 and "delete" not in proc.stdout
+        assert "close #666: `bot/answers` is a branch of the release bot" in proc.stdout
         assert (decision["write"], decision["close"], decision["reply"]) == (False, False, replies)
         hub.script("answer-replies.sh")
     assert hub.saved("said")[-1] == [512, {"state": "closed", "state_reason": "completed"}]
@@ -1029,12 +1046,13 @@ def test_a_stranger_on_the_branch_that_was_left_stops_no_answer(hub):
     assert hub.read()[0].returncode == 0
 
 
-def test_a_stranger_on_the_branch_of_a_release_holds_no_answer(hub):
+@pytest.mark.parametrize("branch", ["bot/release", "bot/release.2"])
+def test_a_stranger_on_the_branch_of_a_release_holds_no_answer(hub, branch):
     hub.send(later())
     hub.script("answer-pull-request.sh")
     wrote = hub.output
-    hub.git(hub.origin, "update-ref", "refs/heads/bot/release", "main")
-    release = {"number": 667, "state": "open", "ref": "bot/release", "title": "x", "body": "y"}
+    hub.git(hub.origin, "update-ref", "refs/heads/" + branch, "main")
+    release = {"number": 667, "state": "open", "ref": branch, "title": "x", "body": "y"}
     hub.save(pulls=hub.pulls() + [release])         # the bot's own holds it
     assert "Merged" not in hub.merge().stdout
     hub.save(pulls=hub.pulls()[:-1] + [dict(release, user={"login": "stranger"})])
