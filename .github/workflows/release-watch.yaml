@@ -19,6 +19,7 @@ permissions:
   contents: read
   issues: write
   actions: read    # when the cluster track last ran
+cache-mode: none
 
 concurrency:
   group: release-watch

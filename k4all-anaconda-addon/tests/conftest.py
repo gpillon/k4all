@@ -5,10 +5,18 @@
 # so the addon code can be tested without a full Anaconda environment.
 # =============================================================================
 
+import os
 import sys
 import types
 import argparse
 from unittest.mock import MagicMock
+
+# No test writes into the repository that the environment names, as in
+# bootc/tests/upgrade/conftest.py, which says why (test_own_git.py there runs both).
+for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_CONFIG",
+             "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE",
+             "GIT_GRAFT_FILE", "GIT_NAMESPACE"):
+    os.environ.pop(name, None)
 
 # =============================================================================
 # Mock: dasbus

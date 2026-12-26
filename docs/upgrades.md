@@ -1023,6 +1023,25 @@ gh workflow run promotion.yaml -f version=vX.Y.Z -f dry_run=false
    gh release edit <the release before> --latest
    ```
 
+   A node that saved a plan for the bad release does not start it, and gives the
+   hop up when it has only downloaded the image: see
+   [Saved plans](#saved-plans). These nodes still go to the bad release:
+
+   - a node whose hop prepares or runs `kubeadm`, drains the node, or is past that;
+   - a node whose hop the k4all-operator asked for, once that hop has started. A
+     ClusterUpgrade starts no further node: it stops with the reason `NoPath`,
+     and the nodes that are done stay on the bad release;
+   - a node that has a saved plan and cannot read the published graph;
+   - for some minutes, a node that still gets the graph from before this step: not
+     every address of GitHub gives the new Latest release at once;
+   - a node with a saved plan whose release is older than v2.8.3. Its tool does not
+     look whether the graph still lists the release. Run
+     `sudo k4all-upgrade clear-hold --abandon` on it before the hop starts.
+
+   The nodes on the bad release and the ones on the release before it stay as they
+   are until the next release. When the two differ in the patch version of
+   Kubernetes, that is a mix which Kubernetes supports, also between control planes.
+
 3. Mark the bad one as a prerelease. Not before step 2: GitHub would choose the
    next Latest itself. Without the mark, the kind e2e of every pull request
    starts from the bad release, also the one of the fix:
@@ -1350,20 +1369,8 @@ window:
 
 In every mode the node also follows the k4all-operator's requests.
 
-A plan of the timer or of `k4all-upgrade run` is saved, and its hops can wait:
-with `autoAllow: minor`, the rest of a plan waits for the next window. From
-v2.6.6, before a hop starts (also a hop that waited), the tool checks it on the
-graph it would plan with now: the published one, or offline the image's, which
-lists no later release and so changes nothing. When a release was blocked
-since, a new patch now ends the stream, or a `minFrom` was raised, the plan is
-made again from the committed release: toward the same target, or, for the
-timer, toward the latest release when that target is gone, within `autoAllow`.
-The log says `plan changed:` and why, and so does the plan's history
-(`k4all-upgrade status --json`). A plan of the timer with nothing left that it
-may run is dropped (`plan dropped:`). A plan of `run` whose target no path
-reaches any more goes to HOLD. A hop past its preflight is never planned again.
-The k4all-operator plans at every reconcile and the agent checks each hop it
-asks for.
+A plan of the timer or of `k4all-upgrade run` is saved, and is checked on the
+upgrade graph before each hop: see [Saved plans](#saved-plans).
 
 `podStopMaxSeconds` (from v2.6.7, default 300) is the most time one pod gets
 to stop right before a reboot. Each pod gets its own grace period, at least
@@ -1397,6 +1404,69 @@ bootc ships its own `bootc-fetch-apply-updates.timer`, which runs
 Kubernetes minor without running kubeadm first, so k4all masks the timer.
 Don't unmask it.
 
+### Saved plans
+
+A plan of the timer or of `k4all-upgrade run` is saved, and its hops can wait:
+with `autoAllow: minor`, the rest of a plan waits for the next window. From
+v2.6.6, before a hop starts (also a hop that waited), the tool checks it on the
+graph it would plan with now: the published one, or offline the image's. The
+plan is made again from the committed release when a release was blocked
+since, a new patch now ends the stream, a `minFrom` was raised or, from v2.8.3,
+the published graph does not list the next release (it was
+[taken back](#promoting-a-candidate)). The new plan goes toward the same target
+or, for the timer, toward the latest release when that target is gone, within
+`autoAllow`. The log says `plan changed:` and why, and so does the plan's
+history (`k4all-upgrade status --json`).
+
+After a promotion, GitHub can serve the graph from before it for some minutes, and
+that graph does not list the new release either. So when the next release is only
+not listed, the tool reads the graph again after 2 minutes, and that answer counts.
+A release that is blocked needs no second look. The wait is that short because the
+node can be cordoned already. A good plan that is dropped all the same is made
+again: by the timer at its next pass in the window, or with `k4all-upgrade run`.
+
+A plan is dropped when nothing is left of it: a plan of the timer that has no
+hop it may run, and from v2.8.3 a plan of `run` whose target was taken back. The
+log says `plan dropped:` and why, and from v2.8.3 `status` has a `Dropped:`
+line. Nothing is on HOLD then: the timer plans again in its next window, and
+`k4all-upgrade run` makes a new plan. A plan of `run` whose target is blocked, or
+is listed but no path reaches it, goes to HOLD.
+
+From v2.8.3 the tool checks the graph once more when the image of the hop is
+downloaded, and when a hop goes on after a HOLD in its drain. When the release of
+the hop was blocked or taken back since, the tool gives the hop up: it removes the
+downloaded image, uncordons the node if it had cordoned it, lets the k4all-operator
+run again, and makes or drops the plan as above. A plan of `run` is dropped then,
+also when its target is blocked, and `run` ends with exit code 3.
+
+Two things can go wrong there. When the pause of the k4all-operator (the annotation
+`k4all.magesgate.com/upgrade-in-progress`) cannot be removed, or the node cannot be
+uncordoned, the hop goes to HOLD: `clear-hold` and `resume` give it up again. When
+the image cannot be removed, the log has a `WARNING:`, and the next hop stops in its
+preflight until the node was rebooted: a downloaded image does not survive a reboot.
+
+After that check the hop goes to its end: when Kubernetes changes, from the moment
+the tool prepares `kubeadm`, else from its drain. A hop that is on HOLD in its drain
+is checked again when it goes on, unless it has prepared `kubeadm`. From v2.8.3, a
+hop that goes on in one of these two steps and finds its image gone, after a reboot
+by hand for example, downloads it again first.
+
+When bootc cannot start the reboot, the hop is on HOLD in its drain, and the image can
+be set for the next boot already. A reboot by hand then boots the new release. From
+v2.8.3 `clear-hold` and `resume` see that, and go on with the checks after the reboot.
+
+A node that cannot read the published graph goes on with its plan. The image's
+graph lists no later release, so it cannot tell a release that was taken back from
+one that is newer than the image. The download needs a registry, not GitHub, and a
+node with a mirror of the images and no way to GitHub must still get its upgrades.
+
+A release that is not Latest, such as a candidate, is reached by its own graph:
+set `graphUrl` to it. The tool checks the plan on that graph, which lists it.
+
+The k4all-operator plans at every reconcile, and the agent checks each hop that it
+asks for before the hop starts, not after: the k4all-operator has cordoned and
+drained the node, and waits for the end of the hop.
+
 ## What a hop does
 
 1. **Preflight.** The node runs the release the hop starts from, and no other
@@ -1415,7 +1485,9 @@ Don't unmask it.
    `/var/lib/k4all/upgrade/backup/<from>-<to>/`.
 3. **Stage.** `bootc switch --download-only <image>`. It also adds the
    annotation `k4all.magesgate.com/upgrade-in-progress` on the Node, so the
-   k4all-operator pauses.
+   k4all-operator pauses. From v2.8.3 the tool then reads the upgrade graph again,
+   and gives the hop up when its release was blocked or taken back (see
+   [Saved plans](#saved-plans)).
 4. **Pre-reboot.** Only when Kubernetes changes, the control plane is upgraded
    first: `kubeadm upgrade apply` on the bootstrap node, `kubeadm upgrade node`
    on the others. kubeadm is the binary of the staged image. The kubelet stays
@@ -1735,7 +1807,12 @@ Since:     2026-12-19T00:21:10 (PREFLIGHT); the agent looks again every minute w
 A HOLD of PREFLIGHT is looked at again (from v2.8.0). The preflight of a
 hop refused it before anything started: nothing was downloaded, drained or
 changed. So the hop needs no `clear-hold`. Whoever owns the plan runs the
-preflight again, and the hop starts once the cause is gone:
+preflight again, and the hop starts once the cause is gone. From v2.8.3 a plan of the
+timer or of `run` is first checked on the upgrade graph (see
+[Saved plans](#saved-plans)): when its release was blocked or taken back, the plan is
+made again or dropped, and the HOLD ends with it. So the timer takes the release that
+replaces one which this node can never start. A plan of `run` whose target is blocked
+stays on HOLD, because a person chose that target.
 
 - the timer, inside the window, for its own plan;
 - the agent, every minute, while the k4all-operator's `upgrade-target`
@@ -1785,6 +1862,103 @@ clear-hold --sync-done` forgets the sync instead.
 While that sync is owed, no cluster patch is synced either. The HOLD of a
 cluster patch sync is another thing, with its own rules: see
 [A cluster patch sync on HOLD](#a-cluster-patch-sync-on-hold).
+
+### The new release booted before kubeadm was over
+
+A hop runs kubeadm on the old release, before its drain and its reboot. When a person
+boots the new release while the hop is on HOLD before that point, for example with
+`bootc switch <image> --apply`, the node has the new kubelet and the control plane can
+still run the old Kubernetes. From v2.8.3 `resume` does not go on then, whatever image
+the node booted with that version: the hop is on HOLD with `the node already runs
+<release>, but the hop stopped before its step with kubeadm was over`.
+
+What to do depends on one question: did somebody run `kubeadm upgrade` on this node
+since it runs the new release?
+
+**No.** Go back, and let the hop do its work. A control plane still has its pods and
+VMs, because the hop drains it only after kubeadm. So drain it first (a worker, and a
+node whose hop the k4all-operator asked for, are drained already):
+
+```bash
+kubectl drain <node> --ignore-daemonsets --delete-emptydir-data
+```
+
+On a single node there is no other node for them: stop the VMs instead. Then, on the
+node:
+
+```bash
+sudo bootc rollback
+sudo systemctl reboot
+# once the node is back on the old release:
+sudo k4all-upgrade clear-hold
+sudo k4all-upgrade resume
+```
+
+The hop downloads the image again, runs kubeadm and reboots. What kubeadm did before
+the HOLD is not lost: it is in `/etc` of the old release. At the end the hop uncordons a
+control plane, and the k4all-operator uncordons a node of its own. A worker that you
+drained stays cordoned until you run `kubectl uncordon <node>`.
+
+After the rollback the tool of the old release runs. When that release is older than
+v2.8.3, its `resume` does not see that the downloaded image is gone, and the hop can end
+in a HOLD right before its reboot. So on such a release start the hop anew, in place of
+`clear-hold` and `resume`:
+
+```bash
+sudo k4all-upgrade clear-hold --abandon
+sudo k4all-upgrade run
+```
+
+When the k4all-operator asked for the hop, do not type `run`. After the abandon, retry
+the ClusterUpgrade, from a control plane:
+
+```bash
+kubectl annotate clusterupgrade k4all k4all.magesgate.com/retry=now --overwrite
+```
+
+**Yes, or you do not know.** Do not go back. `/etc` belongs to a release: the old one
+has the old static pods, and an older etcd would start on the data of a newer one. The
+hop cannot end by itself here, so a person has to look:
+
+1. Did kubeadm end without an error? Its output says so. An upgrade that failed in its
+   last steps can already show the new version everywhere else. If it failed, or nobody
+   knows, stop here: the control plane needs a repair first. The backup of the hop is in
+   `/var/lib/k4all/upgrade/backup/<from>-<to>/`.
+2. When the node is a control plane, look at the pods of its own control plane. Do not
+   ask `kubectl version`: another control plane can answer it.
+
+   ```bash
+   kubectl -n kube-system get pods -l tier=control-plane \
+     --field-selector spec.nodeName=<node> \
+     -o 'custom-columns=NAME:.metadata.name,IMAGE:.spec.containers[0].image'
+   ```
+
+   The images of `kube-apiserver`, `kube-controller-manager` and `kube-scheduler` have
+   the version that `kubelet --version` prints on the node. The image of `etcd` is the
+   one of a control plane that has done the hop, when there is one. If an image is
+   another one, stop here too.
+3. `kubectl get nodes` shows the node Ready. Then give the hop up on the node. It starts
+   from the new release after that:
+
+   ```bash
+   sudo k4all-upgrade clear-hold --abandon
+   ```
+
+4. On the bootstrap node, sync the manifest of the new release, which the hop did not do:
+
+   ```bash
+   sudo k4all-upgrade sync-manifest
+   ```
+
+5. A node that was drained stays cordoned after the abandon. From a control plane:
+
+   ```bash
+   kubectl uncordon <node>
+   kubectl label node <node> k4all.magesgate.com/draining-
+   ```
+
+   When the k4all-operator asked for the hop, retry the ClusterUpgrade instead, as above:
+   the operator then uncordons the node.
 
 ## Disk space and old images
 

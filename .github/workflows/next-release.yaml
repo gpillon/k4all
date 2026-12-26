@@ -19,6 +19,7 @@ on:
 
 permissions:
   contents: read
+cache-mode: none
 
 # A push to the pull request cancels the check of the push before it.
 concurrency:

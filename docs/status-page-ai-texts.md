@@ -29,7 +29,7 @@ summary of the run, never on the page. The question is about release notes that 
 
     gh workflow run status-page.yaml --repo gpillon/k4all --ref main -f trial=true
 
-It costs one or two cents, and 10 cents at most. Only a person can start one. Before somebody
+It costs about one cent, and 10 cents at most. Only a person can start one. Before somebody
 switches the texts on, a person reads the answer of a trial.
 
 A text that is kept stays on the page as long as its update or its failed run is there, also after

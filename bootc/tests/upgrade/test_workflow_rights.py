@@ -1,17 +1,20 @@
-"""What every workflow says itself: the rights of its token, the exact code of the actions
-that it runs, and when a new run may cancel an old one.
+"""What every workflow says itself: the rights of its token, the exact code that it runs,
+when a new run may cancel an old one, and which jobs may use GitHub's Actions cache.
 
 An action runs with the token of its job. A tag like v3 can be moved to other code, a
 commit cannot. To check a new pin, its commit is the one of its tag (the line with ^{}
-when there is one):
+when there is one). Ask the repository itself, because GitHub also runs a commit that only
+a fork of it has:
     git ls-remote --tags https://github.com/OWNER/REPOSITORY
 """
 
+import os
 import re
 
 import pytest
 import yaml
 
+from conftest import REPO
 from test_lab_workflow import WORKFLOWS, triggers
 
 DOCS = {name: yaml.safe_load(text) for name, text in WORKFLOWS.items()}
@@ -51,6 +54,77 @@ def test_every_workflow_says_which_rights_its_token_has():
 def test_a_workflow_without_rights_is_found(top, job, wrong):
     text = "%s\njobs:\n  x:\n    runs-on: ubuntu-latest\n    %s\n" % (top, job)
     assert without_rights({"new.yaml": text}) == wrong
+
+
+# Every job that may write something, in any workflow, and every job that runs for a release
+# and does not simply read the repository: a right that is missing there shows only when a
+# release is on its way. This is GitHub's own token. The one of the release bot has its rights
+# in the step that makes it.
+RIGHTS = {
+    ("approval.yaml", "close"): "actions: write",
+    ("approval.yaml", "promote"): "contents: write, actions: read",
+    ("approval.yaml", "report"): "contents: read, actions: read, issues: write",
+    ("build.yaml", "build-image"): "contents: read, packages: write",
+    ("build.yaml", "push-manifest"): "packages: write",
+    ("build.yaml", "build-iso"): "contents: read, packages: read",
+    ("build.yaml", "vm-test"): "contents: read, actions: read",
+    ("build.yaml", "vm-summary"): "contents: read, actions: read",
+    ("build.yaml", "release"): "contents: write",
+    ("build.yaml", "cluster-patch"): "contents: read, actions: read",
+    ("build.yaml", "vm-sync"): "contents: read, actions: read",
+    ("build.yaml", "release-cluster-patch"): "contents: write",
+    ("build.yaml", "published-vm-sync"): "contents: read, actions: read",
+    ("build.yaml", "published-vm-test"): "contents: read, actions: read",
+    ("cluster-track.yaml", "report"): "contents: read, issues: write",
+    ("headlamp-plugin.yaml", "image"): "contents: read, packages: write",
+    ("history.yaml", "write"): "contents: write",
+    ("lab-candidate.yaml", "start"): "contents: read, actions: write",
+    ("promotion.yaml", "promote"): "contents: write, actions: read",
+    ("promotion.yaml", "report"): "contents: read, issues: write",
+    ("release-watch.yaml", "watch"): "contents: read, issues: write, actions: read",
+    ("status-page.yaml", "ai"): "contents: read, id-token: write",
+    ("status-page.yaml", "publish"): "pages: write, id-token: write",
+    ("update-answers.yaml", "reply"): "contents: read, issues: write, pull-requests: read",
+    ("vm-test.yaml", "plan"): "contents: read, actions: read",
+    ("vm-test.yaml", "vm"): "contents: read, actions: read",
+}
+
+
+def larger_rights(texts):
+    """{(workflow, job): its rights} of the jobs that belong into RIGHTS."""
+    docs = {name: yaml.safe_load(text) for name, text in texts.items()}
+    release = {"build.yaml"} | {job["uses"].rpartition("/")[2] for job in docs["build.yaml"]["jobs"].values()
+                                if job.get("uses", "").startswith("./")}
+    rights = {(name, job_name): job.get("permissions", doc.get("permissions")) or {}
+              for name, doc in docs.items() for job_name, job in doc["jobs"].items()}
+    return {where: said for where, said in rights.items() if "write" in said.values()
+            or where[0] in release and said != {"contents": "read"}}
+
+
+def test_a_job_has_the_rights_that_are_written_here_and_no_other():
+    assert larger_rights(WORKFLOWS) == {
+        where: yaml.safe_load("{%s}" % said) for where, said in RIGHTS.items()}
+
+
+@pytest.mark.parametrize("name, top, job, found", [
+    ("new.yaml", "contents: read", "", None),
+    ("new.yaml", "contents: read", "permissions: {contents: read, actions: read}", None),
+    ("new.yaml", "contents: read", "permissions: {id-token: write}", {"id-token": "write"}),
+    ("new.yaml", "contents: write", "", {"contents": "write"}),
+    ("build.yaml", "contents: read", "", None),
+    ("build.yaml", "contents: read", "permissions: {}", {}),
+    ("build.yaml", "contents: read", "permissions: {contents: read, actions: read}",
+     {"contents": "read", "actions": "read"}),
+    ("tests.yaml", "contents: read", "permissions: {contents: read, actions: read}",     # is called
+     {"contents": "read", "actions": "read"}),
+])
+def test_a_job_with_larger_rights_is_found(name, top, job, found):
+    text = "permissions: {%s}\njobs:\n  %s: {uses: ./.github/workflows/%s.yaml}\n"
+    texts = {"build.yaml": text % ("contents: read", "call", "tests"),
+             "tests.yaml": text % ("contents: read", "call", "tests")}
+    texts[name] = "permissions: {%s}\njobs:\n  call:\n    uses: ./.github/workflows/tests.yaml\n" \
+        "    permissions: {contents: read}\n  x:\n    runs-on: x\n    %s\n" % (top, job)
+    assert larger_rights(texts) == ({} if found is None else {(name, "x"): found})
 
 
 LEVELS = {"none": 0, "read": 1, "write": 2}
@@ -113,6 +187,15 @@ def test_every_action_is_pinned_by_its_commit():
     assert moving_actions(WORKFLOWS) == []
 
 
+def test_a_version_is_one_commit_or_one_digest():
+    # only a person can ask GitHub whether it is the right one: see above
+    text = "".join(WORKFLOWS.values())
+    actions = {(action, version, commit) for action, commit, version in
+               re.findall(r"uses: ([\w./-]+)@([0-9a-f]{40})  # (\S+)", text)}
+    for pins in (actions, set(PINNED_IMAGE.findall(text))):
+        assert len(pins) == len({pin[:2] for pin in pins}) == len({pin[::2] for pin in pins}) > 0
+
+
 COMMIT = "c94ce9fb468520275223c153574b00df6fe4bcc9"
 
 
@@ -150,6 +233,139 @@ def test_one_that_cannot_move_is_not(uses):
     assert moving_actions({"new.yaml": "jobs:\n  x:\n    steps:\n      - uses: %s\n" % uses}) == []
 
 
+# --- the programs that are no action ---------------------------------------------------
+def named_image(step):
+    """The image that an action of docker/ starts with --privileged, as the step names it.
+    None: the step runs none. An empty text: the newest one, whatever that is."""
+    given = step.get("with", {})
+    return {"docker/setup-qemu-action": str(given.get("image", "")),
+            "docker/setup-buildx-action": "".join(
+                re.findall(r"^image=(.*)$", str(given.get("driver-opts", "")), re.M)),
+            }.get(step.get("uses", "").partition("@")[0])
+
+
+PINNED_IMAGE = re.compile(r"([\w./-]+):([\w.-]+)@(sha256:[0-9a-f]{64})")
+RUNS_AN_IMAGE = re.compile(r"\b(?:docker|podman) (?:run|pull|create)\b|\bbuildx create\b")
+
+
+def moving_programs(texts):
+    """[(workflow, job, what it is)] of each image of named_image() without its version and
+    its digest, and of each download that nothing compares with a sha256 after it. Our own
+    releases are not among them: their tests compare the files themselves. In a job that can
+    write the repository or its packages also every other image without a digest, and a
+    download whose address cannot be read here."""
+    wrong = []
+    for name, text in texts.items():
+        doc = yaml.safe_load(text)
+        for job_name, job in doc["jobs"].items():
+            rights = job.get("permissions", doc.get("permissions")) or {}
+            publishes = "write" in (rights.get("contents"), rights.get("packages"))
+            images = [one["image"] if isinstance(one, dict) else one for one in
+                      [job.get("container"), *job.get("services", {}).values()] if one and publishes]
+            for step in job.get("steps", ()):
+                if named_image(step) is not None:
+                    images.append(named_image(step))
+                script = step.get("run", "").replace("\\\n", " ")
+                for line in script.splitlines():
+                    if publishes and RUNS_AN_IMAGE.search(line) and not PINNED_IMAGE.search(line):
+                        wrong.append((name, job_name, line.strip()))
+                    if not re.search(r"\b(?:curl|wget)\b", line):
+                        continue
+                    urls = re.findall(r"https://[^\s\"']+", line)
+                    [file] = re.findall(r" -\w*[oO] *\"?([^\s\"]+)", line) or [""]
+                    checked = file and re.search(r"  %s\" \| sha256sum --check$" % re.escape(file),
+                                                 script[script.index(line):], re.M)
+                    wrong += [(name, job_name, url) for url in urls
+                              if not url.startswith("https://github.com/${GITHUB_REPOSITORY}/")
+                              and ("/latest/" in url or not checked)]
+                    if publishes and not urls:
+                        wrong.append((name, job_name, line.strip()))
+            wrong += [(name, job_name, image) for image in images if not PINNED_IMAGE.fullmatch(image)]
+    return wrong
+
+
+def test_no_program_has_a_name_that_can_move():
+    assert moving_programs(WORKFLOWS) == []
+
+
+AN_IMAGE = "docker.io/tonistiigi/binfmt:qemu-v10.2.3-68"
+A_DIGEST = "@sha256:" + "0" * 64
+
+
+@pytest.mark.parametrize("step, wrong", [
+    ("{uses: docker/setup-qemu-action@v3}", ""),
+    ("{uses: docker/setup-qemu-action@v3, with: {image: '%s'}}" % AN_IMAGE, AN_IMAGE),
+    ("{uses: docker/setup-qemu-action@v3, with: {image: 'binfmt%s'}}" % A_DIGEST, "binfmt" + A_DIGEST),
+    ("{uses: docker/setup-qemu-action@v3, with: {image: '%s'}}" % (AN_IMAGE + A_DIGEST), None),
+    ("{uses: docker/setup-buildx-action@v3}", ""),
+    ("{uses: docker/setup-buildx-action@v3, with: {driver-opts: network=host}}", ""),
+    ("{uses: docker/setup-buildx-action@v3, with: {driver-opts: 'image=%s'}}" % AN_IMAGE, AN_IMAGE),
+    ("{uses: docker/setup-buildx-action@v3, with: {driver-opts: 'image=%s'}}" % (AN_IMAGE + A_DIGEST), None),
+    ("{uses: docker/login-action@v3}", None),
+])
+def test_an_image_that_can_move_is_found(step, wrong):
+    text = "jobs:\n  x:\n    steps: [%s]\n" % step
+    assert moving_programs({"new.yaml": text}) == [("new.yaml", "x", wrong)] * (wrong is not None)
+
+
+OF_ITS_VERSION = "https://github.com/o/r/releases/download/${V}/tool"
+THE_NEWEST = "https://github.com/o/r/releases/latest/download/tool"
+CHECK = 'echo "${SUM}  $RUNNER_TEMP/tool" | sha256sum --check'
+
+
+@pytest.mark.parametrize("lines, wrong", [
+    (['sudo wget -qO /usr/local/bin/tool ' + THE_NEWEST], THE_NEWEST),
+    (['curl -fsSL -o "$RUNNER_TEMP/tool" "%s"' % OF_ITS_VERSION], OF_ITS_VERSION),
+    (['curl -fsSL -o "$RUNNER_TEMP/tool" \\', '  "%s"' % OF_ITS_VERSION], OF_ITS_VERSION),
+    (['curl -fsSL -o "$RUNNER_TEMP/tool" "%s"' % OF_ITS_VERSION, CHECK], None),
+    # too early, another file, a check that ends nothing, and a sum that no name can keep
+    ([CHECK, 'curl -fsSL -o "$RUNNER_TEMP/tool" "%s"' % OF_ITS_VERSION], OF_ITS_VERSION),
+    (['curl -fsSL -o "$RUNNER_TEMP/tools" "%s"' % OF_ITS_VERSION, CHECK], OF_ITS_VERSION),
+    (['curl -fsSL -o "$RUNNER_TEMP/tool" "%s"' % OF_ITS_VERSION, CHECK + " || true"], OF_ITS_VERSION),
+    (['curl -fsSL -o "$RUNNER_TEMP/tool" "%s"' % THE_NEWEST, CHECK], THE_NEWEST),
+    (["curl -fsSL %s | sudo bash" % OF_ITS_VERSION], OF_ITS_VERSION),
+    (['curl -fsSL -o graph.json "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/graph.json"'], None),
+])
+def test_a_download_that_nobody_checks_is_found(lines, wrong):
+    text = "jobs:\n  x:\n    steps:\n      - run: |\n" + "".join("          %s\n" % line for line in lines)
+    assert moving_programs({"new.yaml": text}) == [("new.yaml", "x", wrong)] * (wrong is not None)
+
+
+@pytest.mark.parametrize("job", [
+    "steps: [{run: docker run --privileged %s}]", "steps: [{run: sudo podman pull %s}]",
+    "steps: [{run: 'docker buildx create --use --driver-opt image=%s'}]",
+    "{container: '%s', steps: []}", "{container: {image: '%s'}, steps: []}",
+    "{services: {db: {image: '%s'}}, steps: []}",
+])
+@pytest.mark.parametrize("rights", ["packages: write", "contents: write", "contents: read"])
+def test_a_job_that_can_publish_runs_no_image_that_can_move(job, rights):
+    def found(image):
+        text = "permissions: {%s}\njobs:\n  x: %s\n" % (
+            rights, job % image if job.startswith("{") else "{%s}" % (job % image))
+        return moving_programs({"new.yaml": text})
+    assert found(AN_IMAGE + A_DIGEST) == []
+    assert len(found(AN_IMAGE)) == ("write" in rights)
+
+
+@pytest.mark.parametrize("line, wrong", [
+    ('curl -fsSL -o tool "$URL"', True), ("wget http://example.org/tool", True),
+    ("docker manifest create a:v1 a:v1-amd64", False)])
+def test_a_job_that_can_publish_downloads_nothing_from_an_unknown_address(line, wrong):
+    text = "permissions: {packages: %s}\njobs:\n  x:\n    steps:\n      - run: |\n          %s\n"
+    assert moving_programs({"new.yaml": text % ("write", line)}) == [("new.yaml", "x", line)] * wrong
+    assert moving_programs({"new.yaml": text % ("read", line)}) == []
+
+
+def test_yq_is_the_one_of_the_node_image():
+    with open(os.path.join(REPO, "bootc", "Containerfile"), encoding="utf-8") as fh:
+        [version] = re.findall(r"^ARG YQ_VERSION=(\S+)", fh.read(), re.M)
+    workflows = "".join(WORKFLOWS.values())
+    sums = re.findall(r"^ +YQ_SHA256: ([0-9a-f]{64})  # (\S+)$", workflows, re.M)
+    assert len(sums) == workflows.count("/yq_linux_amd64") > 0
+    assert len(set(sums)) == 1 and sums[0][1] == version, \
+        "a new YQ_VERSION needs its own YQ_SHA256 in each workflow: the sha256 of its yq_linux_amd64"
+
+
 # --- what a new run cancels ---------------------------------------------------------
 class Context(dict):
     """A context of GitHub: what is not there is false, and no text."""
@@ -162,14 +378,18 @@ class Context(dict):
 
 
 WORDS = {"__builtins__": {}, "true": True, "false": False, "format": str.format,
-         "startsWith": str.startswith, "endsWith": str.endswith}
+         "startsWith": str.startswith, "endsWith": str.endswith,
+         "contains": lambda where, what: what in where}
 
 
 def value(text, contexts):
     """What GitHub makes of a text with ${{ }}, or of a text that is one."""
     def evaluate(expression):
         expression = re.sub(r"!(?!=)", " not ", expression).replace("&&", " and ").replace("||", " or ")
-        return eval(expression.strip(), WORDS, contexts)      # our own files
+        try:
+            return eval(expression.strip(), WORDS, contexts)      # our own files
+        except (NameError, SyntaxError) as exc:
+            raise AssertionError("value() cannot read ${{ %s }}, teach it: %s" % (expression, exc)) from None
     if not isinstance(text, str):
         return text
     whole = re.fullmatch(r"\$\{\{(((?!\}\}).)*)\}\}", text)
@@ -285,43 +505,96 @@ def test_a_run_that_must_not_be_cancelled_is_found(on, group, cancel, wrong, whe
     assert cancelled({"new.yaml": text}) == [("new.yaml", one) for one in wrong]
 
 
-# --- what a published image is made of ------------------------------------------------
-def cached_images(texts, is_tag="true"):
-    """[(workflow, job, what it is set to)] of the jobs that build an image and take
-    something from GitHub's Actions cache, or leave something there."""
-    contexts = {"needs": Context(version={"outputs": {"is_tag": is_tag}}), "matrix": Context(arch="amd64")}
-    found = []
+# --- the cache of GitHub Actions ------------------------------------------------------
+# The inputs that use it, with what they are when a step says nothing. The program of buildx
+# comes from there only with a `version`.
+CACHE_INPUTS = {"actions/setup-go": {"cache": True}, "actions/setup-node": {"cache": ""},
+                "actions/setup-python": {"cache": ""}, "docker/setup-qemu-action": {"cache-image": True},
+                "docker/setup-buildx-action": {"cache-binary": True},
+                "docker/build-push-action": {"cache-from": "", "cache-to": ""}}
+
+
+def cached(texts):
+    """{(workflow, job, kind of run, what)} of all that a job takes from the cache or leaves
+    there. The kinds are tag, branch and pull_request."""
+    found = set()
     for name, text in texts.items():
-        for job_name, job in yaml.safe_load(text)["jobs"].items():
-            steps = {step.get("uses", "").partition("@")[0]: step.get("with", {}) for step in job.get("steps", ())}
-            if "docker/build-push-action" not in steps:
-                continue
-            build = steps["docker/build-push-action"]
-            used = [value(build.get(way, ""), contexts) for way in ("cache-from", "cache-to")]
-            if steps.get("docker/setup-qemu-action", {"cache-image": False}).get("cache-image") is not False:
-                used.append("cache-image")
-            found += [(name, job_name, one) for one in used if one]
+        doc = yaml.safe_load(text)
+        for trigger, contexts in runs(doc):
+            kind = trigger if trigger == "pull_request" else contexts["github"].ref_type
+            contexts = dict(contexts, matrix=Context(arch="amd64"), needs=Context(
+                version={"outputs": {"is_tag": "true" if kind == "tag" else "false"}}))
+            for job_name, job in doc["jobs"].items():
+                for step in job.get("steps", ()):
+                    action = step.get("uses", "").partition("@")[0]
+                    used = {way: value(step.get("with", {}).get(way, default), contexts)
+                            for way, default in CACHE_INPUTS.get(action, {}).items()}
+                    used[action] = action.startswith("actions/cache")
+                    used["run"] = re.search(r"--cache-(from|to)\b", step.get("run", ""))
+                    found |= {(name, job_name, kind, way) for way, what in used.items() if what}
     return found
 
 
-def test_no_image_of_a_release_has_a_layer_from_the_cache():
-    # Every job that a push, the clock or a person starts on main can write the cache that
-    # the build of a tag reads, also a job with contents: read. Neither GitHub nor
-    # buildkit checks who wrote it, and the graph names whatever image came out.
-    assert cached_images(WORKFLOWS) == []
-    # a build of main or of a branch, which nobody installs, is minutes faster with it
-    assert cached_images(WORKFLOWS, is_tag="false") == [
-        ("build.yaml", "build-image", "type=gha,scope=amd64"),
-        ("build.yaml", "build-image", "type=gha,mode=max,scope=amd64")]
+def cache_rights(texts):
+    """{(workflow, job): its cache-mode} of the jobs that do not say none."""
+    docs = {name: yaml.safe_load(text) for name, text in texts.items()}
+    modes = {(name, job_name): job.get("cache-mode", doc.get("cache-mode"))
+             for name, doc in docs.items() for job_name, job in doc["jobs"].items()}
+    return {where: mode for where, mode in modes.items() if mode != "none"}
 
 
-@pytest.mark.parametrize("qemu, build, found", [
-    ("", "", ["cache-image"]),      # it is on when nobody says no
-    ("with: {cache-image: false}", "", []),
-    ("with: {cache-image: false}", "with: {cache-from: 'type=gha'}", ["type=gha"]),
-    ("with: {cache-image: false}", "with: {cache-to: 'type=gha'}", ["type=gha"]),
+def test_no_release_has_anything_from_the_cache():
+    # Neither GitHub nor buildkit checks who wrote what is in it. A layer from there would be
+    # in the image that the graph names, and a compiled test could say that a release is good.
+    assert cached(WORKFLOWS) == {
+        # a build of main or of a branch, which nobody installs, is minutes faster with it
+        ("build.yaml", "build-image", "branch", "cache-from"),
+        ("build.yaml", "build-image", "branch", "cache-to"),
+        # what a pull request leaves there, GitHub gives to that pull request alone
+        ("kind-e2e.yaml", "kind-e2e", "pull_request", "cache")}
+
+
+def test_only_a_job_that_uses_the_cache_has_a_right_to_it():
+    # Without a cache-mode the event decides: a pull request may write, but only its own.
+    # One that says write has it for every event, also for those that a stranger can cause.
+    # A job that calls a workflow limits that one.
+    assert cache_rights(WORKFLOWS) == {
+        ("build.yaml", "build-image"): "write", ("kind-e2e.yaml", "kind-e2e"): None}
+    assert triggers(DOCS["build.yaml"]) == {"push", "schedule", "workflow_dispatch"}
+
+
+@pytest.mark.parametrize("on, step, found", [
+    ("push", "{uses: actions/checkout@v4}", set()),
+    ("schedule", "{uses: actions/cache@v4}", {("branch", "actions/cache")}),
+    ("pull_request", "{uses: actions/cache/restore@v4}", {("pull_request", "actions/cache/restore")}),
+    ("schedule", "{uses: actions/setup-go@v5}", {("branch", "cache")}),
+    ("schedule", "{uses: actions/setup-go@v5, with: {cache: false}}", set()),
+    ("schedule", "{uses: actions/setup-node@v4, with: {cache: npm}}", {("branch", "cache")}),
+    ("schedule", "{uses: actions/setup-node@v4}", set()),
+    ("schedule", "{uses: docker/setup-qemu-action@v3}", {("branch", "cache-image")}),
+    ("schedule", "{uses: docker/setup-qemu-action@v3, with: {cache-image: false}}", set()),
+    ("schedule", "{uses: docker/setup-buildx-action@v3, with: {version: v0.39.1}}", {("branch", "cache-binary")}),
+    ("schedule", "{uses: docker/build-push-action@v6, with: {cache-to: type=gha}}", {("branch", "cache-to")}),
+    ("schedule", "{run: docker buildx build --cache-from type=gha .}", {("branch", "run")}),
+    ("push", "{uses: docker/build-push-action@v6, with: {cache-from: \"${{ github.ref_type != 'tag' && 'type=gha' || '' }}\"}}",
+     {("branch", "cache-from")}),
+    ("push", "{uses: docker/build-push-action@v6, with: {cache-from: type=gha}}",
+     {("branch", "cache-from"), ("tag", "cache-from")}),
 ])
-def test_an_image_from_the_cache_is_found(qemu, build, found):
-    text = ("jobs:\n  x:\n    steps:\n      - uses: docker/setup-qemu-action@v3\n        %s\n"
-            "      - uses: docker/build-push-action@v6\n        %s\n" % (qemu, build))
-    assert cached_images({"new.yaml": text}) == [("new.yaml", "x", one) for one in found]
+def test_what_uses_the_cache_is_found(on, step, found):
+    # also before another step with the same action
+    text = "on: %s\njobs:\n  x:\n    steps:\n      - %s\n      - {uses: docker/build-push-action@v6}\n" % (on, step)
+    assert cached({"new.yaml": text}) == {("new.yaml", "x", *one) for one in found}
+
+
+@pytest.mark.parametrize("top, job, rights", [
+    ("", "runs-on: x", {("new.yaml", "x"): None}),
+    ("cache-mode: none", "runs-on: x", {}),
+    ("cache-mode: none", "{runs-on: x, cache-mode: write}", {("new.yaml", "x"): "write"}),
+    ("cache-mode: read", "{runs-on: x, cache-mode: none}", {}),
+    ("cache-mode: read", "runs-on: x", {("new.yaml", "x"): "read"}),
+    ("", "uses: ./.github/workflows/checks.yaml", {("new.yaml", "x"): None}),
+])
+def test_a_job_with_a_right_to_the_cache_is_found(top, job, rights):
+    text = "%s\njobs:\n  x: %s\n" % (top, job if job.startswith("{") else "{%s}" % job)
+    assert cache_rights({"new.yaml": text}) == rights

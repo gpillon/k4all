@@ -179,14 +179,18 @@ when that one gets the same number.
 
 ## Workflows
 
-A file in `.github/workflows/` says four things itself, and
-[`test_workflow_rights.py`](bootc/tests/upgrade/test_workflow_rights.py) checks them.
+A file in `.github/workflows/` says four things itself.
+[`test_workflow_rights.py`](bootc/tests/upgrade/test_workflow_rights.py) reads all of these files
+and is red for what it knows: these rules, and a table with each job that may write. It
+has no network, and it does not know every way to download or to cache something: those
+are for whoever reads the change.
 
 - **What its token may do.** Each workflow has `permissions` at the top, nearly always
   `contents: read`. A job that needs more has its own `permissions`, and then it has only
   what stands there: name `contents: read` again. A job that calls another workflow gives
   it at least what the jobs there ask for, or GitHub does not start the run. So no
-  workflow depends on the default that is set for the repository.
+  workflow depends on the default that is set for the repository. A job that may write, and
+  one of a release that reads more than the repository, is in the table `RIGHTS` of the test.
 - **Which code it runs.** An action is named by its full commit, with its version beside it,
   because whoever controls an action can move its tag:
 
@@ -195,15 +199,24 @@ A file in `.github/workflows/` says four things itself, and
   ```
 
   `git ls-remote --tags https://github.com/docker/login-action` shows the commit of each
-  version (the line with `^{}`, when there is one). No tool looks for new versions: a
-  person moves a pin.
+  version (the line with `^{}`, when there is one). Look there also when somebody else
+  proposes a pin: GitHub runs a commit that only a fork of the action has, too. The two
+  images that build our images, binfmt and buildkit, have their version and their digest,
+  and a program that a step downloads has its version and its sha256. No tool looks for new
+  versions of all these: a person moves a pin. Only yq follows `YQ_VERSION` of the node
+  image, which the release watch looks at: a new one needs its sha256 in each workflow that
+  has `YQ_SHA256`.
 - **What a new run cancels.** Only the checks of a pull request: a push cancels those of
   the push before it, and `main` asks for the checks of the last commit alone. The build of
-  a tag, the nightly build, and whatever publishes or merges are never cancelled. The build
-  of a branch is, by the next push to that branch.
-- **What it takes from GitHub's Actions cache.** Nothing, for the image of a release or of
-  the Headlamp plugin: most jobs on `main` can write that cache, and nobody checks who
-  wrote what is in it. The build of a branch uses it.
+  a tag, the nightly build, and whatever publishes or merges are never cancelled while they
+  run. One that still waits for the run before it, like a promotion, gives its place to the
+  next one. The build of a branch is cancelled by the next push to that branch.
+- **What it takes from GitHub's Actions cache.** Nothing, and `cache-mode: none` at the top
+  takes the right to it away too, also for the workflows that it calls. Nobody checks who
+  wrote what is in the cache, so no image of a release or of the Headlamp plugin has a part
+  from there. Two jobs use it. The build of `main` or of a branch is minutes faster with
+  it. The kind e2e is more than a minute faster, only on a pull request: GitHub gives what
+  it leaves there to that pull request alone.
 
 ## When the release bot merges by itself
 
