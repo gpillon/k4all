@@ -256,9 +256,9 @@ font-weight:700;line-height:1.15;letter-spacing:-.015em;text-wrap:balance}
 
 .lead{color:var(--quiet);margin-top:.35rem;padding-bottom:1.75rem;max-width:44rem}
 
-.line{--rail:.625rem;--stop:1.75rem;display:grid;grid-template-columns:20rem 14.5rem 1fr;
+.line{--rail:.625rem;--stop:1.75rem;display:grid;grid-template-columns:20rem 14.5rem minmax(0,1fr);
 margin-top:2.1rem;padding-bottom:2rem}
-.line.first{grid-template-columns:20rem 1fr}
+.line.first{grid-template-columns:20rem minmax(0,1fr)}
 .line h2{font-size:1.0625rem;font-weight:400;line-height:1.5;letter-spacing:0;color:var(--quiet)}
 .line .version{height:3.75rem;font-size:3.5rem;font-weight:800;line-height:3.5rem;
 letter-spacing:-.035em;white-space:nowrap}
@@ -411,6 +411,14 @@ color:var(--quiet)}
 .foot p{max-width:42rem}
 .foot ul{columns:2;column-gap:2rem}
 .foot li{padding-bottom:.35rem;break-inside:avoid}
+@media (min-width:60.01rem) and (max-width:78rem){
+.line{grid-template-columns:12.5rem 13rem minmax(0,1fr)}
+.before .stop:first-child:nth-last-child(3){display:none}
+.before .stop:first-child:nth-last-child(3)+.stop::before{left:-50vw}
+.line .version{font-size:3rem}
+.next .thing{display:block}
+.next dl{margin-top:.9rem}
+}
 @media (max-width:60rem){
 body{font-size:1rem}
 .wide{width:calc(100% - 2.25rem)}

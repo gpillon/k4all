@@ -2688,7 +2688,7 @@ def test_two_releases_on_their_way_are_both_on_the_page(page):
     assert page.kinds() == ["candidate-runs"]
 
 
-# --- the last releases -------------------------------------------------------------------------
+# --- the releases -------------------------------------------------------------------------
 def test_the_last_releases(page):
     page.builds["v2.7.8"] = page.a_build(bot=True)
     page.make()
@@ -2828,6 +2828,67 @@ def test_a_test_that_was_not_done_or_is_not_known_is_never_passed(page):
     assert minor["changes"] is None and patch["tests"] is None and patch["by"] is None
     text = text_of(page)
     assert EN["changesNotKnown"] in text and "Validation Not on record" in text
+
+
+# --- the page of the releases -------------------------------------------------------------------
+def releases_page(state):
+    return status_html.pages(state, EN)["releases.html"]
+
+
+def article(text, version):
+    [found] = re.findall(r'<li [^>]*id="%s".*?(?=<li [^>]*id="v|</main>)' % re.escape(version),
+                         text, re.S)
+    return found
+
+
+def test_a_release_shows_four_points_of_a_group_and_folds_the_others(page):
+    page.make()
+    release = page.state["history"][0]
+    release["summary"] = "v2.8.0 is a minor release."
+    release["highlights"] = [{"group": "new", "text": "Thing %d" % n} for n in range(6)] + [
+        {"group": "fixed", "text": "Fault"}]
+    found = article(releases_page(page.state), "v2.8.0")
+    in_sight, _, folded = found.rpartition("<details")
+    assert re.findall("Thing [0-9]", in_sight) == ["Thing %d" % n for n in range(4)]
+    assert re.findall("Thing [0-9]", folded) == ["Thing 4", "Thing 5"]
+    assert "Fault" in in_sight and "v2.8.0 is a minor release." in in_sight
+    assert "1 component change and 2 further points" in folded
+    assert "TopoLVM" in folded and "17.3.0" in folded and "17.3.1" in folded
+
+
+def test_a_release_without_a_word_in_its_notes_is_there_too(page):
+    page.make()
+    for release in page.state["history"]:
+        release.update(summary=None, highlights=[])
+    text = releases_page(page.state)
+    assert [article(text, each["version"]) for each in page.state["history"]]
+    assert "None" not in text and 'class="highlights"' not in text
+
+
+def test_all_changes_of_the_upcoming_release_are_on_its_page(page):
+    page.a_published_patch()
+    page.make()
+    candidate = page.state["candidate"]
+    candidate.update(summary="v2.8.1 is a patch.", highlights=[
+        {"group": "fixed", "text": "A fault"}], changes=[
+        {"name": "part-%d" % n, "from": "1.%d" % n, "to": "2.%d" % n, "package": False}
+        for n in range(30)])
+    found = article(releases_page(page.state), "v2.8.1")
+    assert "v2.8.1 is a patch." in found and "A fault" in found and "30 component changes" in found
+    for n in range(30):
+        assert ">1.%d<" % n in found and ">2.%d<" % n in found
+
+
+def test_what_the_notes_say_is_a_text_and_nothing_else(page):
+    page.make()
+    bad = '<img src=x onerror=alert(1)> [x](https://example.com) <a href="javascript:x">y</a>'
+    page.state["history"][0].update(summary=bad, highlights=[{"group": "new", "text": bad}],
+                                    changes=[{"name": bad, "from": bad, "to": bad, "package": False}])
+    text = releases_page(page.state)
+    parsed = Parsed(text)
+    assert "img" not in parsed.tags and text.count("&lt;img src=x") == 5
+    assert all(site.is_ours(link) or not re.match(r"\w+:", link) or link == "data:,"
+               for link in parsed.links)
 
 
 # --- the page in a browser ----------------------------------------------------------------------

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The status page of the release automation (k4all#394): what it is doing, in
-plain words, and whether it needs the maintainer.
+"""The public status pages of k4all's releases (k4all#394): what is released,
+what comes next, what is open, and what the release automation does.
 
 Writes the site to --output, from the facts alone:
 
@@ -71,8 +71,8 @@ and four that need not be there. Without them the page is complete:
                      cut to a length, and it never changes a colour
 
 The state has the items with their colours (release_planner/status.py has the
-rules), the release that users have, the one on its way, the machines, and the
-last releases. "unread" is for the next page. "format" grows when a program that
+rules), the release that users have, the one on its way, the machines, and all
+releases since v2.7.0, each with what its notes say. "unread" is for the next page. "format" grows when a program that
 reads it would break.
 """
 
