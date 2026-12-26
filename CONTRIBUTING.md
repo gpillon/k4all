@@ -251,5 +251,7 @@ The bot has two more kinds of pull requests:
 - `bot/answers`: the maintainer's answers "Later" and "No" to those, in `holds.yaml`. The
   bot merges it when it is, byte for byte, what the answers say.
 
-Both have a switch of their own. How to answer, and how to stop them:
+When such a branch has a commit of a person and no open pull request, the bot leaves it alone and
+uses the next name, for example `bot/answers.2`. Both kinds have a switch of their own. How to
+answer, and how to stop them:
 [docs/upgrades.md](docs/upgrades.md#updates-that-need-the-maintainer).

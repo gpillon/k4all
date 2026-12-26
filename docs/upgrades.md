@@ -638,19 +638,30 @@ status page shows the same updates, with the same three links.
 | **Later** | Open the link "Later", and create the issue. The form is filled in; you can change the day | Writes a hold until that day, and closes the pull request and the issue |
 | **No** | Open the link "No", and create the issue | Writes a hold of one year for this line of versions (`17.4`), and closes the pull request and the issue. A newer line is a new question |
 
+**No hides repairs too.** While a hold lasts, nobody asks about the later versions of its line,
+also not about one with a security repair, and nothing here tells you about those. So for a
+component of which every update waits for you (`line: none` in `bump-policy.yaml`), where the line
+is the one that clusters run, a "No" ends after 90 days. "Later" does the same until its day.
+
+A newer line of a component with upgrade steps, such as Cilium, gets no pull request while an
+older line is on hold: a cluster takes one step at a time. Only the watch asks about it.
+
 The bot **never merges** such a pull request, with no switch and with no label. Two pull
 requests are open at a time, at most: the tests of each take up to an hour and a half, and
 each merge starts the tests of the other one again. The text of the open ones, and the summary of
 each run, name the updates that wait for a place.
 
-**No** is not for ever, and it is not only for one version. To be asked earlier, delete the
-entry in `bootc/upgrade/holds.yaml`. To say something that a form cannot say, for example
-about a group of updates, write the entry by hand, with a pull request.
+**To take an answer back**, close its issue before the bot has merged it. Later, delete the entry
+in `bootc/upgrade/holds.yaml`, and the update is asked again. To change the day or the words,
+edit the entry, there or in the pull request of the bot. What you write by hand counts, and not
+the form, as long as the number of the issue stays at the beginning of the reason, `No (#512)`.
+To say something that a form cannot say, for example about a group of updates, write the entry
+by hand, with a pull request.
 
 **Who may answer.** Everybody can open an issue. The bot asks GitHub what the person who sent
 it may do here, and only "write" or "admin" counts. An issue of anybody else changes nothing
 and gets no comment. Do not edit your issue after you sent it: a text that was changed does
-not count. Close it and send a new one.
+not count. Close it and send a new one. An old answer that you open again counts again.
 
 **How an answer gets to `main`.** `main` takes only pull requests, also from the bot. So the
 bot (`.github/workflows/update-answers.yaml`) writes all open answers into `holds.yaml`, in
@@ -659,12 +670,20 @@ makes the file again from the issues, and merges only when it is the same, byte 
 and nothing else changed. That takes about as long as the tests. You have nothing more to do.
 
 **What the pull request says.** What changes for a cluster, what was tested, what is not
-known, and what happens after the merge. "Not ready yet" means that a person has to add
-something first, for example an entry in `acceptances.yaml`. It was **not** tested in the lab.
+known, and what happens after the merge: also which release brings it. When a change on `main`
+waits for a node patch or a minor already, that one does. "Not ready yet" means that a person has
+to add something first, for example an entry in `acceptances.yaml`. It was **not** tested in the
+lab. Its release is, before users get it, and one that moves Cilium
+[two times](lab-runner.md#a-release-that-moves-cilium-is-tested-twice).
 
 A newer version of the same line updates the same pull request. When you push a commit to it,
 the bot leaves it to you: it writes nothing there any more, and does not close it, also not
-after an answer.
+after an answer. When you close it, its branch stays with your commit, and the next pull request
+comes from another one, for example `bot/update/metallb.2`. Delete the branch when nobody needs
+it. The same goes for `bot/answers`.
+
+**A pull request that a stranger opened** from a branch of the bot takes no place and stops
+nothing. The run is red after its work, and says which one to close.
 
 **What the bot does not prepare**, and only names in the summary of its run: Kubernetes, Helm
 and the other programs of the system image, and components that `bump-policy.yaml` marks with
@@ -674,7 +693,9 @@ and the other programs of the system image, and components that `bump-policy.yam
 for every update that nobody decided. To close the pull request is no answer: the bot
 opens it again.
 
-**The switches** are in `bootc/upgrade/bump-policy.yaml`, and both are off now:
+**The switches** are in `bootc/upgrade/bump-policy.yaml`, and both are off now. The two forms are
+there all the same. An answer from before the switch goes on gets no word, stays open, and is
+written on that day: close old ones first. The switches:
 
 - `updateAnswers: merge` lets the bot write the answers;
 - `readyUpdates: pull-requests` lets it open the pull requests. It needs the other one.
@@ -695,8 +716,9 @@ gh workflow disable update-answers.yaml --repo gpillon/k4all
 ```
 
 To stop only one pull request with answers, add the label `hold` to it, make it a draft, or
-ask for changes in a review. A switch that you turn off on `main` counts from the next
-write on, also in a run that already waits for the tests.
+ask for changes in a review. A switch that you turn off on `main` counts at once, also in a run
+that already waits for the tests: it merges nothing, and says so in one last comment on the pull
+request.
 
 ### One candidate at a time
 

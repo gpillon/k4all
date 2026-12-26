@@ -372,7 +372,7 @@ A recorded "not now" for an out-of-line update: the component, the version, a re
 _Avoid_: ignore, skip, snooze, blocked update
 
 **Ready update**:
-An out-of-line update that the release bot prepared as a pull request for the maintainer, from a branch `bot/update/...`. The bot never merges it. The maintainer gives one of three answers: accept (merge it), later (a **Hold** until a day) or no (a **Hold** of one year for that line).
+An out-of-line update that the release bot prepared as a pull request for the maintainer, from a branch `bot/update/...`. The bot never merges it. The maintainer gives one of three answers: accept (merge it), later (a **Hold** until a day) or no (a **Hold** of one year for that line, or of 90 days for a component of which the policy leaves every update to a person).
 _Avoid_: bump pull request (that one has the in-line updates), proposal, suggestion
 
 **Acknowledgement**:
