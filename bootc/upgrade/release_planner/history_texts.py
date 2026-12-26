@@ -40,7 +40,7 @@ EN = {
     # {kind: (its title, the facts under it)}
     "events": {
         "release-published": ("{release} published", ("{type}", "{as}")),
-        "release-current": ("{release} is the current release", ("{seen}",)),
+        "release-current": ("{release} became the current release", ("{seen}",)),
         "release-taken-back": ("{release} is no longer the current release",
                                ("Current release again: {current}", "Time of detection")),
         "release-blocked": ("{release} withdrawn", ("Replaced by {replacedBy}",)),
