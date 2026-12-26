@@ -709,7 +709,8 @@ comes from another one, for example `bot/update/metallb.2`. Delete the branch wh
 it. The same goes for `bot/answers`.
 
 **A pull request that a stranger opened** from a branch of the bot takes no place and stops
-nothing. The run is red after its work, and says which one to close.
+nothing. The run is red after its work, and says which one to close. The status page never shows
+it as "Accept".
 
 **What the bot does not prepare**, and only names in the summary of its run: Kubernetes, Helm
 and the other programs of the system image, and components that `bump-policy.yaml` marks with
@@ -721,7 +722,8 @@ opens it again.
 
 **The switches** are in `bootc/upgrade/bump-policy.yaml`, and both are off now. The two forms are
 there all the same. An answer from before the switch goes on gets no word, stays open, and is
-written on that day: close old ones first. The switches:
+written on that day: close old ones first
+(["Before a switch is turned on"](#before-a-switch-is-turned-on)). The switches:
 
 - `updateAnswers: merge` lets the bot write the answers;
 - `readyUpdates: pull-requests` lets it open the pull requests. It needs the other one.
@@ -745,6 +747,52 @@ To stop only one pull request with answers, add the label `hold` to it, make it 
 ask for changes in a review. A switch that you turn off on `main` counts at once, also in a run
 that already waits for the tests: it merges nothing, and says so in one last comment on the pull
 request.
+
+#### When a run is red
+
+Each of the two workflows has one issue of its own with the label `ready-for-human`, "Release
+automation: the workflow "Update answers" is red". The first red run opens it, the next one
+updates it, and a green run closes it. It names each reason, and the run. The status page shows it
+too, and both workflows with their last run.
+
+- A dry run does not touch the issue, and neither does a run with the switch off. When you turn a
+  switch off while its issue is open, close the issue yourself.
+- An answer that only waits for its tests is not red for a day: a run each morning tries again.
+  After that it is.
+- A commit of a person in the pull request with the answers is red only while an answer waits
+  for it.
+- A new attempt of an old run writes nothing, and says so only in the run. Start the workflow
+  itself again.
+
+#### Before a switch is turned on
+
+A switch is a line in a pull request of yours. Each of these things can be seen only on GitHub,
+and no test in this repository shows it.
+
+For `updateAnswers: merge`:
+
+1. A dry run of "Update answers" on `main` is green, and only its job `read` ran.
+2. With the switch still off, one real "Later" was sent from a phone: the form was filled in, a
+   run started by itself, its summary has the right line, and nothing was written. This answer is
+   the first one that the switch writes.
+3. No other issue of the two forms is open. Everything that is open is written when the switch
+   goes on, and `gh issue list` shows it.
+4. The first run after it, started with `-f dry_run=false`, is watched to its end: the required
+   checks start on `bot/answers`, GitHub lets the bot merge, only `holds.yaml` changed on `main`,
+   and the issue has its comment and is closed. The rules of `main` ask for no review. When GitHub
+   refuses the merge all the same, the run is red and the comment on the pull request has GitHub's
+   words; you can then merge it yourself.
+
+For `readyUpdates: pull-requests`:
+
+1. `updateAnswers` is on, and one answer went the whole way.
+2. A dry run of "Ready updates" on `main` is green, without the warning `classify.sh failed`, and
+   no text in it says "this run could not check that".
+3. There is an update to open. One that is on hold gets no pull request, so with a hold on each
+   of them the switch shows nothing: watch on the day when the first hold ends, or take one out
+   of `holds.yaml` for this.
+4. On the first pull request: its checks start, its text can be read on a phone, the next run
+   writes the results of the checks into it, and a "Later" closes it by itself.
 
 ### One candidate at a time
 

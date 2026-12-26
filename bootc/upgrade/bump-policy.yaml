@@ -113,8 +113,9 @@ autoCut: report-only
 #   report-only    never: each run says what it would write
 #   merge          it writes the answers of who can write to this repository in one pull
 #                  request, and merges that when main's required checks are green
-# Turn on updateAnswers first or both together: without it the links in the pull
-# requests do nothing. What counts is the value on main at the moment of the change.
+# Turn on updateAnswers first: without it the links in the pull requests do nothing. What
+# has to be seen before each: docs/upgrades.md, "Before a switch is turned on". What counts
+# is the value on main at the moment of the change.
 readyUpdates: report-only
 updateAnswers: report-only
 
