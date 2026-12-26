@@ -22,8 +22,9 @@ new release is built from: HEAD, or refs/tags/TAG. It writes
                      change count, and whitespace too. What each release writes for itself
                      does not
                      fragments: [{path, text}] of the change fragments that a commit brings,
-                     as main has them. pull: those of the pull request that the source is
-                     one commit of, or [] when main got it alone
+                     as main has them, and of the one with the number of its pull request,
+                     which can have come to main later. pull: those of the pull request that
+                     the source is one commit of, or [] when main got it alone
     image            the image release of LATEST when that is a cluster patch, or null
     unshipped        what a cluster patch has in its tree and no image has, the oldest
                      first: the commits on the first-parent line of main from `image` to
@@ -50,6 +51,7 @@ import sys
 
 import yaml
 
+from release_planner import fragments
 from release_planner.older_stream import OWN_FILES, OWN_FOLDERS
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -57,6 +59,10 @@ MANIFEST = "bootc/overlay/usr/local/share/k4all-release.yaml"
 MAIN = "refs/remotes/origin/main"
 RELEASES = "bootc/upgrade/releases.yaml"
 FRAGMENT = re.compile(r"bootc/upgrade/changes/[1-9][0-9]*\.yaml")
+# The number of its own pull request in a title: of a merge, and of a squash on main itself.
+# Elsewhere a number at the end is often the one of an issue. A rebase leaves none.
+MERGED = re.compile(r"^Merge pull request #([1-9][0-9]*)\b")
+SQUASHED = re.compile(r"\(#([1-9][0-9]*)\)$")
 REVERT = re.compile(r"^This reverts commit ([0-9a-f]{40})\b", re.M)
 SOURCE = re.compile(r"^\(cherry picked from commit ([0-9a-f]{40})\)\s*$", re.M)
 
@@ -99,11 +105,24 @@ def image_of(repo, latest, old):
                  if row["version"] == latest), None)
 
 
-def brought(repo, commit, paths, *refs):
-    """The change fragments among ``paths``, what ``commit`` changes. One that it deletes is
-    none. The text is the one of the first of ``refs`` that has it, or of ``commit``."""
-    return [{"path": path, "text": text_at(repo, path, *refs, commit)} for path in paths
-            if FRAGMENT.fullmatch(path) and git(repo, "ls-tree", "--name-only", commit, "--", path)]
+def title(repo, commit):
+    return git(repo, "log", "-1", "--format=%s", commit).strip()
+
+
+def brought(repo, commit, paths, line, *refs):
+    """The change fragments among ``paths``, what ``commit`` changes, and the one of its own
+    pull request. One that it deletes is none. The text is the one of the first of ``refs``
+    that has it, or of ``commit``, or the last one that main had. line: as in source()."""
+    found = {path: commit for path in paths if FRAGMENT.fullmatch(path)
+             and git(repo, "ls-tree", "--name-only", commit, "--", path)}
+    named = title(repo, commit)
+    number = MERGED.search(named) or commit in line and SQUASHED.search(named)
+    if number:
+        path = fragments.path_of(int(number.group(1)))
+        last = git(repo, "log", "-1", "--format=%H", "--diff-filter=AM", MAIN, "--", path).strip()
+        if last:
+            found.setdefault(path, last)
+    return [{"path": path, "text": text_at(repo, path, *refs, had)} for path, had in sorted(found.items())]
 
 
 def changed(repo, commit):
@@ -111,7 +130,7 @@ def changed(repo, commit):
     return names(git(repo, "diff", "--name-only", "--no-renames", "-z", commit + "^1", commit))
 
 
-def unshipped(repo, image, old, on_main):
+def unshipped(repo, image, old, on_main, line):
     if image is None:
         return []
     fetch_tag(repo, image)
@@ -123,8 +142,8 @@ def unshipped(repo, image, old, on_main):
         reverts = [name for name in REVERT.findall(git(repo, "log", "--format=%B", *only))
                    if name not in commits]
         found.append({
-            "commit": one, "subject": git(repo, "log", "-1", "--format=%s", one).strip(), "paths": paths,
-            "commits": commits, "fragments": brought(repo, one, paths, MAIN, old), "reverts": reverts,
+            "commit": one, "subject": title(repo, one), "paths": paths, "commits": commits,
+            "fragments": brought(repo, one, paths, line, MAIN, old), "reverts": reverts,
             "same": is_same(repo, one, [], reverts, on_main)})
     return found
 
@@ -193,9 +212,9 @@ def source(repo, commit, on_main, line):
     if commit not in line:
         after = set(git(repo, "rev-list", "--ancestry-path", "%s..%s" % (commit, MAIN)).split())
         merge = [one for one in line if one in after][-1]
-        pull = brought(repo, merge, changed(repo, merge), MAIN)
+        pull = brought(repo, merge, changed(repo, merge), line, MAIN)
     return {"commit": commit, "onMain": True, "paths": paths,
-            "fragments": brought(repo, commit, paths, MAIN), "pull": pull}
+            "fragments": brought(repo, commit, paths, line, MAIN), "pull": pull}
 
 
 def facts(repo, latest, commit):
@@ -218,7 +237,7 @@ def facts(repo, latest, commit):
                 same=is_same(repo, one, sources, reverts, on_main)))
     image = image_of(repo, latest, old)
     return {"latest": latest, "hasLatest": is_ancestor(repo, old, new), "fromMain": from_main,
-            "own": own, "image": image, "unshipped": unshipped(repo, image, old, on_main),
+            "own": own, "image": image, "unshipped": unshipped(repo, image, old, on_main, line),
             "gaveUp": given_up(repo, latest, old), "pins": {"own": pins(repo, new), "main": pins(repo, MAIN),
                                  "latest": pins(repo, old)}}
 

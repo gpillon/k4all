@@ -929,7 +929,8 @@ promotion ask the same questions. They are red when v2.8.4:
 - would ship a change of `class: minor` that the Latest release, a cluster patch, has in its tree;
 - picks a change with `class: minor` from main, of the host or of the release manifest, such as a
   new major version of a component. The class is the one that the change fragment has on main at
-  that moment;
+  that moment, also when the fragment came in a later pull request: it has the number of the pull
+  request of the change;
 - has a commit that names no source on main, and no such change that it takes back. A commit that
   changes only `docs/`, the change fragments, `releases.yaml` or `acceptances.yaml` needs none;
 - pins a component newer than main does, because v2.10.0 would take it back;

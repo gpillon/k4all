@@ -422,6 +422,46 @@ def test_a_component_of_a_cluster_patch_can(repo):
     assert said_of(picks(repo, pulled)) == ([], [])
 
 
+@pytest.mark.parametrize("squash", [False, True])
+@pytest.mark.parametrize("deleted", [False, True])
+def test_a_fragment_that_came_to_main_later_counts(repo, squash, deleted):
+    pulled = a_change_of_the_host(repo, None, squash=squash)
+    repo.commit("chore(release): the fragment that #450 had not", fragment(450, "minor"))
+    if deleted:         # by the release commit of the next minor
+        repo.git("rm", "-q", "-r", "bootc/upgrade/changes")
+        repo.commit("release: x", {})
+    repo.push("main")
+    repo.start().pick(*(() if squash else ("-m", "1")), pulled).release()
+    assert "picks 1 change of `class: minor` from main" in one(repo.path)
+    if not squash:      # one commit of it
+        red, look = said_of(picks(repo, pulled, merge=False))
+        assert red == [] and "is a part of a pull request of `class: minor`" in look[0]
+
+
+def test_a_number_that_a_commit_only_names_does_not_count(repo):
+    # "(#450)" at the end of a commit inside a pull request is often an issue
+    repo.git("checkout", "-q", "main")
+    repo.commit("chore: x", fragment(450, "minor"))
+    merge = repo.pull("other", "fix(host): what somebody saw (#450)", {HOST: "new\n"})
+    repo.push("main")
+    repo.start().pick(merge + "^2").release()
+    assert said_of(repo) == ([], [])
+
+
+def test_a_later_fragment_counts_in_the_tree_of_a_cluster_patch_too(tmp_path):
+    def then(repo):
+        repo.git("checkout", "-q", "main")
+        a_change_of_the_host(repo, None, files={HOST + "-new": "x\n"})
+    repo = Repository(tmp_path, image="v2.8.2", then=then)
+    red, look = said_of(repo.start().revert(repo.big).pick(repo.fix).release())
+    assert red == [] and "with 2 changes of the host" in look[0]
+    repo.git("checkout", "-q", "main")
+    repo.commit("chore(release): the fragment that #450 had not", fragment(450, "minor"))
+    repo.push("main")
+    red, _ = said_of(repo.start().revert(repo.big).pick(repo.fix).release())
+    assert len(red) == 1 and "would ship 1 change of `class: minor`" in red[0]
+
+
 @pytest.mark.parametrize("merge", [True, False])
 def test_a_pick_whose_class_nobody_can_read_is_said_to_a_person(repo, merge):
     pulled = a_change_of_the_host(repo, "big", apart=not merge)
