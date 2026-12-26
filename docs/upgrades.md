@@ -3538,10 +3538,11 @@ In the addon this is *Before you upgrade* on the Upgrades page: see
 [headlamp-plugin.md](headlamp-plugin.md#before-you-upgrade-from-v272). With `kubectl`:
 
 ```bash
-# ask for a check, then read what it found
+# ask for a check, then read what it found (a check takes some seconds)
 kubectl annotate clusterupgrade k4all k4all.magesgate.com/check-readiness=now --overwrite
 kubectl get clusterupgrade k4all -o jsonpath='{.status.readiness.message}'
-# what waits for you now, for each node
+# what the upgrade waits for, then what holds each node
+kubectl get clusterupgrade k4all -o jsonpath='{.status.message}'
 kubectl get clusterupgrade k4all -o json |
   jq '.status.nodes[] | select(.blockers) | {name, blockers}'
 ```

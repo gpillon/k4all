@@ -153,8 +153,8 @@ From k4all v2.7.2 (k4all-operator v0.7.0) the operator checks what each
 node's drain and reboot would do: every 30 minutes while a release is
 available or an upgrade runs, before each node's drain, and when you click
 **Check again** (with dry-run evictions). The **Before you upgrade** panel
-shows its verdict ("1 thing will stop the upgrade, 10 VMs will shut down, 7
-until their node is back", per hop when the path has several), then a card
+shows its verdict ("1 thing will stop the upgrade; 10 VMs will shut down, 7 of
+them until their node is back", per hop when the path has several), then a card
 per node in upgrade order:
 
 - what **stops the drain** (a single-instance database, a VM that cannot
