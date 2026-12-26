@@ -468,29 +468,46 @@ What happens, in one run:
    docs, stops nothing. The build of the tag is the one of every cluster patch: see steps 3 to 7
    of ["Cutting a cluster patch"](#cutting-a-cluster-patch).
 
+**What was tested when the tag is made.** Not the tagged commit as a whole:
+
+- A change that ships nothing can come to `main` while the checks of the release pull request
+  run. The tag has it, and those checks did not see it. It can also be a change of `build.yaml`
+  or of a script of the build.
+- `kind-e2e` is green on a release pull request without a test, because the release manifest
+  does not change there. So nothing has tested all the updates together yet.
+
+The tests come after the tag. Its build runs `lint-and-test` and the sync in VMs
+(`vm-sync`) before it publishes anything. `kind-e2e` and the lab test the published files
+before the promotion. So a bad commit costs a version number, and no cluster gets it. When
+the build of a tag fails, no issue says so at once: the track is red in its next run on a
+Monday, up to two weeks later, because the tag is in the way.
+
 **The version** is the next patch number of the stream of the Latest release. Cluster
 patches and node patches share the numbers. A number with a tag, a release or an entry
 is never used again.
 
-**What holds the cut.** These need nobody at first, and the run stays green:
+**What holds the cut.** These need nobody at first, and the run stays green. When one is
+there for too long, the run is red, and the issue of the track says what waits, since when,
+and what a person can do:
 
-- a release is on its way: a tag newer than the Latest release;
-- the tag of a rehearsal (`v2.8.3-rc.1`) that no final release has followed;
-- a draft release;
-- an open pull request that adds a version to `releases.yaml`, or one from a branch
-  `release/v2.8.3` or `release-v2.8.3`; also such a branch with no pull request. A branch
-  without a version in its name, like `release-notes-typo`, does not count, and a pull
-  request from a fork never does: anybody can open one;
-- an entry on `main` that has no tag and is not as the bot wrote it;
-- a change that needs a node patch or a minor.
+| What waits | Red after |
+|---|---|
+| a release on its way: a tag newer than the Latest release | 8 days |
+| the tag of a rehearsal (`v2.8.3-rc.1`) that no final release has followed; only the last one counts | 8 days |
+| an open pull request that adds a version to `releases.yaml`, or one from a branch `release/v2.8.3` or `release-v2.8.3` | 8 days |
+| an entry on `main` that a person wrote and that has no tag | 8 days |
+| the label `hold` on the release pull request of the bot, or when somebody made it a draft | 2 weeks |
+| a branch `release/v2.8.3` or `release-v2.8.3` with no pull request, since its first own commit | 4 weeks |
+| a change of the release manifest that needs a node patch or a minor, since its merge | 4 weeks |
+| a draft release on GitHub: it has no date | never |
+
+A branch without a version in its name, like `release-notes-typo`, does not count. A pull
+request from a fork never does: anybody can open one.
 
 A release that a person makes always goes first, and the track touches nothing of it. Its
 own open release pull request is then an old one, and the bot closes it with a comment. It
-does the same when nothing is left to ship. A tag or a pull request that is there for more
-than 8 days makes the run red. Of the rehearsals only the last one counts. A draft, a
-branch and an entry never do, so nobody gets a message about them. The summary of each run
-says what it waits for and since when. The same is in `decision.json` of the run's artifact
-`release`, as `waits`. For a draft the time is not known.
+does the same when nothing is left to ship. The summary of each run says what it waits for
+and since when. The same is in `decision.json` of the run's artifact `release`, as `waits`.
 
 **What makes the run red**, with the issue of the track:
 
@@ -501,14 +518,20 @@ says what it waits for and since when. The same is in `decision.json` of the run
 - a release pull request that waits for a human;
 - an entry of the bot on `main` with no tag, when this run will not make the tag. For
   example a person merged the release pull request, or turned the switch off after the
-  merge. The run says what to do.
+  merge. The run says what to do. It is red at once, also when a person changed the entry
+  or the notes since;
+- a switch that only the planner understands: write `autoCut: cluster-patch` or
+  `autoCut: report-only`, without quotes and with one space;
+- something that holds the cut for too long, as above.
 
 **To hold one release**, add the label `hold` to the release pull request, make it a draft,
-or ask for changes in a review. The run stays green. With the commit of a person on
+or ask for changes in a review. The run stays green; with the label or a draft only for two
+weeks, because a forgotten one also holds all that comes later. With the commit of a person on
 `bot/release` the pull request is not the bot's any more. The run is red and says so. Then
 that person merges it and tags the version on `main`, or closes it. The same is true for a
 person's change of the entry or of the notes on `main`, also when it was squashed into the
-bot's commit. The row in the table of this page is always the bot's: it writes it again.
+bot's commit: the run is red until that person tags the version, or takes the entry and the
+notes out. The row in the table of this page is always the bot's: it writes it again.
 
 **To stop the track for longer**, set `autoCut` to `report-only` on `main`. That is a pull
 request with the required checks, so it takes about half an hour. The bot reads the switch
