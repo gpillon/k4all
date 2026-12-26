@@ -95,7 +95,7 @@ save release-pull.json release_pull
 if [ "${2:-}" = pull ]; then
   mkdir -p "$facts/pull"
   branch="$(jq -r "$THE_BOTS.branch // \"bot/answers\"" "$facts/answers-pulls.json")"
-  BOT_BRANCH="$branch" bash "$UPGRADE/bot-owned-facts.sh" "$facts/pull" || status=1
+  BOT_BRANCH="${branch:-bot/answers}" bash "$UPGRADE/bot-owned-facts.sh" "$facts/pull" || status=1
   head="$(jq -r '.head // empty' "$facts/pull/pull.json")"
   if [ -n "$head" ]; then
     mkdir -p "$facts/pull/head"

@@ -187,7 +187,8 @@ def test_an_issue_of_a_stranger_starts_no_runner():
     # every other job needs that one
     needs = {name: job.get("needs") for name, job in ANSWERS["jobs"].items()}
     assert needs == {"read": None, "pull-request": "read", "wait": "pull-request", "merge": "wait",
-                     "reply": ["read", "merge"]}
+                     "reply": ["read", "merge"],
+                     "report": ["read", "pull-request", "wait", "merge", "reply"]}
     # the facts leave the same people out, and look for the same headings
     text = script("answer-facts.sh")
     assert 'IN(%s) | not)' % ", ".join('"%s"' % each for each in STRANGERS) in text
@@ -224,8 +225,8 @@ def test_the_key_is_in_the_jobs_that_write_and_gives_no_more(workflow):
 def test_near_the_key_runs_only_the_code_of_main(workflow):
     for name in with_the_key(workflow):
         steps = workflow["jobs"][name]["steps"]
-        [checkout] = steps_with(workflow["jobs"][name], "actions/checkout")
-        assert checkout["with"]["ref"] == "main"
+        checkouts = steps_with(workflow["jobs"][name], "actions/checkout")
+        assert [each["with"]["ref"] for each in checkouts] == ["main"] * (1 + (workflow is READY))
         # no installation from outside, no chart, no other program
         for step in steps:
             assert not re.search(r"\bpip\b|\bnpm\b|\bapt\b|\bhelm\b|chart-facts", step.get("run", ""))
@@ -238,8 +239,8 @@ def test_every_job_after_the_first_has_the_code_of_main(workflow):
     first, *others = workflow["jobs"]
     assert (first, bool(others)) == ("plan" if workflow is READY else "read", True)
     for name in others:
-        [checkout] = steps_with(workflow["jobs"][name], "actions/checkout")
-        assert checkout["with"]["ref"] == "main", name
+        refs = {each["with"]["ref"] for each in steps_with(workflow["jobs"][name], "actions/checkout")}
+        assert refs == {"main"}, name
     [checkout] = steps_with(workflow["jobs"][first], "actions/checkout")
     assert "ref" not in checkout["with"]
 
@@ -250,6 +251,74 @@ def test_the_plan_knows_what_waits_on_main():
     assert checkout["with"]["fetch-depth"] == 0     # the tags, and the merges since them
     [facts] = steps_with(job, "watch-facts/upstream.sh")
     assert "watch-facts/classify.sh facts ||" in facts["run"]
+
+
+def test_the_job_with_the_key_reads_upstream_itself_before_it_has_the_key():
+    """The other job renders other people's charts, so nothing that it says is a version, a digest
+    or a link of a pull request."""
+    steps = READY["jobs"]["pull-requests"]["steps"]
+    [reads], [token] = [[at for at, step in enumerate(steps) if text in str(step)]
+                        for text in ("watch-facts/upstream.sh", "actions/create-github-app-token")]
+    assert reads < token and steps[reads]["env"] == {"GH_TOKEN": "${{ github.token }}"}
+    [write] = steps_with(READY["jobs"]["pull-requests"], "ready-pull-requests.sh")
+    assert write["run"].endswith('ready-pull-requests.sh "$RUNNER_TEMP/ready" "$RUNNER_TEMP/upstream"')
+    assert '"$RUNNER_TEMP/upstream"' in steps[reads]["run"]
+    # and the other one gives it the plan alone
+    [upload] = steps_with(READY["jobs"]["plan"], "actions/upload-artifact")
+    [plan] = steps_with(READY["jobs"]["plan"], "ready-updates plan")
+    assert upload["with"]["path"] == "ready/"
+    assert set(re.findall(r"\bready/[\w.*-]*", plan["run"])) == {"ready/plan.json"}
+
+
+# --- the issue of the workflow ------------------------------------------------------------------
+@BOTH
+def test_the_last_job_keeps_the_issue_of_the_workflow(workflow):
+    *others, last = workflow["jobs"]
+    job = workflow["jobs"][last]
+    assert last == "report" and job["needs"] == others and "environment" not in job
+    assert job["permissions"] == {"contents": "read", "issues": "write"}
+    *_, step = job["steps"]
+    name, switch = (("ready-updates", "readyUpdates") if workflow is READY
+                    else ("update-answers", "updateAnswers"))
+    assert step["run"] == "bash bootc/upgrade/report-run.sh %s %s" % (name, switch)
+    assert step["env"]["NEEDS"] == "${{ toJSON(needs) }}"
+    assert step["env"].get("WAITS") == (None if workflow is READY
+                                        else "${{ needs.wait.outputs.waits }}")
+
+
+@pytest.mark.parametrize("given, reports", [
+    (started("schedule"), True), (started("workflow_dispatch", False), True),
+    (started("workflow_dispatch", True), False),
+    (started("workflow_dispatch", False, "refs/heads/x"), False)])
+@BOTH
+def test_a_dry_run_and_a_new_attempt_do_not_touch_the_issue(workflow, given, reports):
+    condition = workflow["jobs"]["report"]["if"]
+    assert "!cancelled()" in condition      # it has to start after a red job
+    for attempt in (1, 2):
+        for read in ("success", "failure"):
+            assert bool(evaluate(condition, github__run_attempt=attempt, needs__read__result=read,
+                                 **given)) is (reports and attempt == 1)
+
+
+def test_an_issue_that_is_no_answer_does_not_start_the_report():
+    condition = ANSWERS["jobs"]["report"]["if"]
+    for result in ("skipped", "success", "failure"):
+        assert bool(evaluate(condition, github__run_attempt=1, needs__read__result=result,
+                             **an_issue())) is (result != "skipped")
+
+
+@BOTH
+def test_the_reasons_come_from_each_job_but_not_from_the_one_with_the_charts(workflow):
+    told = {name for name, job in workflow["jobs"].items() if "verdict" in job.get("outputs", {})}
+    # `reply` has no planner command with a verdict: its result is told
+    assert told == ({"pull-requests"} if workflow is READY
+                    else {"read", "pull-request", "wait", "merge"})
+    for name in told:
+        value = re.fullmatch(r"\$\{\{ steps\.(\w+)\.outputs\.verdict \}\}",
+                             workflow["jobs"][name]["outputs"]["verdict"])
+        [step] = [step for step in workflow["jobs"][name]["steps"] if step.get("id") == value[1]]
+        writes = step["run"] + "".join(script(each) for each in SCRIPTS if each in step["run"])
+        assert re.search(r"verdict=\$\(jq -c '\{red\}' ", writes), name
 
 
 @BOTH
@@ -285,11 +354,11 @@ def test_the_judge_of_the_answers_has_no_key_and_takes_nothing_from_an_artifact(
 
 
 @BOTH
-def test_the_default_token_writes_only_the_comments(workflow):
+def test_the_default_token_writes_only_the_comments_and_the_issue_of_the_workflow(workflow):
     assert workflow["permissions"] == {"contents": "read"}
     writes = {(name, scope) for name, job in workflow["jobs"].items()
               for scope, access in job["permissions"].items() if access == "write"}
-    assert writes == (set() if workflow is READY else {("reply", "issues")})
+    assert writes == {("report", "issues")} | (set() if workflow is READY else {("reply", "issues")})
     assert "environment" not in ANSWERS["jobs"]["reply"]
 
 
@@ -323,7 +392,7 @@ def test_no_push_goes_over_a_commit_that_the_run_did_not_see():
 def test_only_the_answers_are_merged_and_never_an_update():
     assert "merge" not in " ".join(READY["jobs"]) and "bot-merge" not in WORKFLOWS["ready-updates.yaml"]
     [merges] = [step for job in ANSWERS["jobs"].values() for step in steps_with(job, "bot-merge.sh")]
-    assert merges["run"].rstrip().endswith('"$RUNNER_TEMP/verdict.json" answers')
+    assert '"$RUNNER_TEMP/verdict.json" answers || status=$?' in merges["run"]
     for name in SCRIPTS:
         code = re.sub(r"(?m)^\s*#.*$", "", script(name))
         calls = re.findall(r"gh pr merge[^\n]*", code)
@@ -352,5 +421,6 @@ def test_the_docs_describe_the_three_answers_and_how_to_stop():
                  "close its issue before the bot has merged it", "`bot/update/metallb.2`",
                  "**never merges**", "`updateAnswers: merge`", "`readyUpdates: pull-requests`",
                  "gh workflow run ready-updates.yaml", "gh workflow run update-answers.yaml",
-                 "gh workflow disable", "the label `hold`"):
+                 "gh workflow disable", "the label `hold`", "#### When a run is red",
+                 "#### Before a switch is turned on"):
         assert said in section, said

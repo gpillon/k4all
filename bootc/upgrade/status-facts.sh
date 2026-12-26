@@ -230,6 +230,8 @@ while read -r key workflow; do
 done << 'MACHINES'
 watch release-watch.yaml
 cluster cluster-track.yaml
+ready-updates ready-updates.yaml
+update-answers update-answers.yaml
 node node-track.yaml
 promotion promotion.yaml
 vm-weekly vm-test-weekly.yaml

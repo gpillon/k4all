@@ -21,7 +21,8 @@ name: History
 on:
   workflow_run:
     # the same as in status-page.yaml, which runs again after this one
-    workflows: [Watch, Cluster track, Promotion, Approval, VM test (weekly), Lab, Build K4All]
+    workflows: [Watch, Cluster track, Ready updates, Promotion, Approval, VM test (weekly), Lab,
+                Build K4All]
     types: [completed]
   schedule:   # half an hour before the status page
     - cron: "53 3 * * *"

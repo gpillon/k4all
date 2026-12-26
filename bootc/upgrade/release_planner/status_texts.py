@@ -465,6 +465,8 @@ EN = {
     # a correction is only seen by the next run of the same job
     "again": {"watch": "A new run of the weekly check then closes the ticket.",
               "cluster": "A new run of the update preparation then closes the ticket.",
+              "ready-updates": "A new run of the decision preparation then closes the ticket.",
+              "update-answers": "A new run of the decision processing then closes the ticket.",
               "node": "A new run of the system image release then closes the ticket.",
               "promotion": "The next promotion run without a finding closes the ticket."},
     # the forms on GitHub that ask for something
@@ -589,6 +591,8 @@ EN = {
     "machines": {
         "watch": ("Weekly check", "Updates, security advisories, end of support"),
         "cluster": ("Update preparation", "Component updates, every two weeks"),
+        "ready-updates": ("Decision preparation", "Updates that need a decision, daily"),
+        "update-answers": ("Decision processing", "Postponed and declined updates, daily"),
         "node": ("System image release", "System updates, every three months"),
         "promotion": ("Release promotion", "Validated release becomes current, Thursdays"),
         "vm-weekly": ("Weekly test", "Installation and upgrade of the current release"),

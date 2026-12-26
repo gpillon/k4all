@@ -143,11 +143,12 @@ PROMOTION_AGE = 24      # the promotion takes no release that is younger (promot
 # What runs by itself: (its key, its workflow). One that is not in the
 # repository is not built yet.
 MACHINES = (("watch", "release-watch.yaml"), ("cluster", "cluster-track.yaml"),
+            ("ready-updates", "ready-updates.yaml"), ("update-answers", "update-answers.yaml"),
             ("node", "node-track.yaml"), ("promotion", "promotion.yaml"),
             ("vm-weekly", "vm-test-weekly.yaml"), ("lab", "lab.yaml"))
 # A last run this many days ago is too old. last_runs.py has the watch and the
 # cluster track.
-LATE_DAYS = {"promotion": 8, "vm-weekly": 8}
+LATE_DAYS = {"promotion": 8, "vm-weekly": 8, "ready-updates": 2, "update-answers": 2}
 # Starts the test in the lab of a release by itself (k4all#259).
 LAB_STARTER = "lab-candidate.yaml"
 # What starts a run that counts, and how one ends that has a result. A fork's
@@ -578,11 +579,11 @@ class State:
         return sorted(runs, **order), since, bool(running)
 
     def _schedule(self, file):
-        """The cron of a workflow; None when only a person starts it."""
+        """The crons of a workflow; none when only a person starts it."""
         with open(self.facts.repo_path(".github/workflows/" + file), encoding="utf-8") as fh:
             workflow = yaml.safe_load(fh)
         on = workflow[True] if True in workflow else workflow["on"]     # YAML 1.1 reads on as true
-        return on["schedule"][0]["cron"] if "schedule" in on else None
+        return [each["cron"] for each in on["schedule"]] if "schedule" in on else []
 
     def _is_late(self, key, last):
         if key in last_runs.LIMITS:
@@ -599,14 +600,15 @@ class State:
             return machine
         page = "%s/actions/workflows/%s" % (site.OURS, file)
         try:
-            cron = self._schedule(file)
-            machine["byHand"] = cron is None
+            crons = self._schedule(file)
+            machine["byHand"] = not crons
             machine["onRelease"] = key == "lab" and self.lab_starts
         except BROKEN:
-            cron = None         # the page says that the next run is not known
-        if cron:
-            time = next_run(cron, self.now, lambda day: (
+            crons = []          # the page says that the next run is not known
+        if crons:
+            time = min(filter(None, (next_run(cron, self.now, lambda day: (
                 key != "cluster" or last_runs.cluster_track_is_due("schedule", day)))
+                for cron in crons)), default=None)
             machine["next"] = _iso(time and time.date())
             if key == "promotion":
                 self.next_promotion = time

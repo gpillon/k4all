@@ -21,8 +21,10 @@ name: Status page
 on:
   workflow_run:
     # their names; bootc/tests/upgrade/test_release_planner_status_page.py checks them.
-    # "Promotion" comes with k4all#254.
-    workflows: [Watch, Cluster track, Promotion, Approval, VM test (weekly), Lab, Build K4All, History]
+    # "Promotion" comes with k4all#254. Not "Update answers": every new issue, of anybody, starts
+    # one. An answer that it merges changes holds.yaml, and that starts "Ready updates".
+    workflows: [Watch, Cluster track, Ready updates, Promotion, Approval, VM test (weekly), Lab,
+                Build K4All, History]
     types: [completed]
   schedule:
     - cron: "23 4 * * *"

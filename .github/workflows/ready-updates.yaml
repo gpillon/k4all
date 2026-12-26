@@ -17,14 +17,16 @@ run-name: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow
 # when a hold, a pin or the policy changes on main, so that a pull request that was
 # answered closes at once.
 #
-# The rules are in the release planner (release-planner.py ready-updates), not here. Two
+# The rules are in the release planner (release-planner.py ready-updates), not here. The
 # jobs, so that the App's key and upstream's charts never meet:
 #   plan           reads upstream and renders the charts. It has no secret. Its artifact is
-#                  facts: upstream's versions, what chart-pins says against the new ones, and
-#                  which release ships a change now, from what waits on main.
+#                  facts: what chart-pins says against the new versions, and which release
+#                  ships a change now, from what waits on main.
 #   pull-requests  has the App's token. The environment release-bot gives the key to main
-#                  alone. It decides, and makes the texts and the manifest itself, with the
-#                  code of main and those facts.
+#                  alone. It reads upstream itself, before it has the token, decides, and
+#                  makes the texts and the manifest, with the code of main and those facts.
+#   report         opens, updates and closes the one issue of this workflow: red, or green
+#                  again. Not in a dry run, and not while the switch is off.
 
 on:
   schedule:
@@ -103,7 +105,6 @@ jobs:
           set -o pipefail
           python3 bootc/upgrade/release-planner.py ready-updates plan --today "$TODAY" \
             --facts facts --output ready/plan.json | tee -a "$GITHUB_STEP_SUMMARY"
-          cp facts/upstream.json ready/
           echo "on=$(jq -r .on ready/plan.json)" >> "$GITHUB_OUTPUT"
 
       - name: Say what the release bot would do, with the whole texts
@@ -136,7 +137,26 @@ jobs:
       contents: read
       pull-requests: read
       checks: read
+    outputs:
+      # An output and not an artifact: no other job of the run can replace it.
+      verdict: ${{ steps.write.outputs.verdict }}
     steps:
+      - name: Check out main as it is now
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Read upstream's versions
+        # Not the ones of the other job, which rendered other people's charts, and before this
+        # job has the key. What is missing is a red reason of the planner.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/upstream"
+          bash bootc/upgrade/watch-facts/upstream.sh "$RUNNER_TEMP/upstream" ||
+            echo "::warning::upstream.sh failed"
+
       - name: Token of the release bot
         # What the default token pushes or opens starts no workflow, so the required
         # checks of the pull request would never run.
@@ -148,7 +168,7 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
-      - name: Check out main as it is now
+      - name: Check out main again, now with the token that may push
         # With the switch of this moment, and never a commit that the other job names.
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
@@ -164,7 +184,32 @@ jobs:
           path: ${{ runner.temp }}/ready
 
       - name: Open, update and close the pull requests
+        id: write
         env:
           GH_TOKEN: ${{ github.token }}
           BOT_TOKEN: ${{ steps.app.outputs.token }}
-        run: bash bootc/upgrade/ready-pull-requests.sh "$RUNNER_TEMP/ready"
+        run: bash bootc/upgrade/ready-pull-requests.sh "$RUNNER_TEMP/ready" "$RUNNER_TEMP/upstream"
+
+  report:
+    name: report
+    needs: [plan, pull-requests]
+    # Also when they are red: that is what it tells. A new attempt of an old run writes nothing,
+    # so it says nothing either.
+    if: ${{ !cancelled() && github.run_attempt == 1 && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.dry_run == false) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out main as it is now
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Open, update or close the issue of this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: bash bootc/upgrade/report-run.sh ready-updates readyUpdates
