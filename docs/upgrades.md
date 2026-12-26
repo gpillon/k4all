@@ -1851,18 +1851,66 @@ the HOLD is not lost: it is in `/etc` of the old release. At the end the hop unc
 control plane, and the k4all-operator uncordons a node of its own. A worker that you
 drained stays cordoned until you run `kubectl uncordon <node>`.
 
+After the rollback the tool of the old release runs. When that release is older than
+v2.8.3, its `resume` does not see that the downloaded image is gone, and the hop can end
+in a HOLD right before its reboot. So on such a release start the hop anew, in place of
+`clear-hold` and `resume`:
+
+```bash
+sudo k4all-upgrade clear-hold --abandon
+sudo k4all-upgrade run
+```
+
+When the k4all-operator asked for the hop, do not type `run`. After the abandon, retry
+the ClusterUpgrade, from a control plane:
+
+```bash
+kubectl annotate clusterupgrade k4all k4all.magesgate.com/retry=now --overwrite
+```
+
 **Yes, or you do not know.** Do not go back. `/etc` belongs to a release: the old one
 has the old static pods, and an older etcd would start on the data of a newer one. The
 hop cannot end by itself here, so a person has to look:
 
-1. On a control plane, `kubectl version` shows the Kubernetes of the new release as the
-   server's version, and `kubectl get nodes` shows the node Ready with that version. If
-   not, stop here: the control plane needs a repair before anything else, and
-   the backup of the hop is in `/var/lib/k4all/upgrade/backup/<from>-<to>/`.
-2. Give the hop up, so that the node starts from the new release:
-   `sudo k4all-upgrade clear-hold --abandon`.
-3. On the bootstrap node, sync the manifest of the new release, which the hop did not do:
-   `sudo k4all-upgrade sync-manifest`.
+1. Did kubeadm end without an error? Its output says so. An upgrade that failed in its
+   last steps can already show the new version everywhere else. If it failed, or nobody
+   knows, stop here: the control plane needs a repair first. The backup of the hop is in
+   `/var/lib/k4all/upgrade/backup/<from>-<to>/`.
+2. When the node is a control plane, look at the pods of its own control plane. Do not
+   ask `kubectl version`: another control plane can answer it.
+
+   ```bash
+   kubectl -n kube-system get pods -l tier=control-plane \
+     --field-selector spec.nodeName=<node> \
+     -o 'custom-columns=NAME:.metadata.name,IMAGE:.spec.containers[0].image'
+   ```
+
+   The images of `kube-apiserver`, `kube-controller-manager` and `kube-scheduler` have
+   the version that `kubelet --version` prints on the node. The image of `etcd` is the
+   one of a control plane that has done the hop, when there is one. If an image is
+   another one, stop here too.
+3. `kubectl get nodes` shows the node Ready. Then give the hop up on the node. It starts
+   from the new release after that:
+
+   ```bash
+   sudo k4all-upgrade clear-hold --abandon
+   ```
+
+4. On the bootstrap node, sync the manifest of the new release, which the hop did not do:
+
+   ```bash
+   sudo k4all-upgrade sync-manifest
+   ```
+
+5. A node that was drained stays cordoned after the abandon. From a control plane:
+
+   ```bash
+   kubectl uncordon <node>
+   kubectl label node <node> k4all.magesgate.com/draining-
+   ```
+
+   When the k4all-operator asked for the hop, retry the ClusterUpgrade instead, as above:
+   the operator then uncordons the node.
 
 ## Disk space and old images
 
