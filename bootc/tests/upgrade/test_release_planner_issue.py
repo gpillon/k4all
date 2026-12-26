@@ -48,11 +48,6 @@ def test_a_red_verdict_opens_one_issue_with_the_reasons(tmp_path):
     assert RUN_URL in decision["body"]
 
 
-def test_a_reason_of_two_jobs_is_there_once(tmp_path):
-    decision = decide(tmp_path, OTHERS, verdict("a", "b"), verdict("b", person=["a"]))
-    assert ":\n\n- a\n- b\n\n" in decision["body"]
-
-
 def test_a_green_track_that_waits_for_a_person_opens_one_too(tmp_path):
     decision = decide(tmp_path, OTHERS, verdict(person=["test v2.8.1 on Cilium"]))
     assert decision["action"] == "open"
@@ -218,3 +213,8 @@ def test_the_script_opens_updates_and_closes(tmp_path):
 def test_the_script_fails_when_it_cannot_list_the_issues(tmp_path):
     proc, calls = track_issue(tmp_path, [], verdict("x"), GH_LIST_FAILS="1")
     assert proc.returncode != 0 and calls == []
+
+
+def test_a_reason_of_two_jobs_is_there_once(tmp_path):
+    decision = decide(tmp_path, OTHERS, verdict("a", "b"), verdict("b", person=["a"]))
+    assert ":\n\n- a\n- b\n\n" in decision["body"]
