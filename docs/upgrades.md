@@ -2360,9 +2360,21 @@ logins and in `k4all-upgrade status` (`Install:   STOPPED: …`); the log is
 - The restore runs again at every boot until it succeeds. Fix the cause and
   reboot, or install the node again.
 - Delete the archive and reboot only when the message says "Nothing was
-  restored", as for a refused backup: the node is then a new install. After a
+  restored", as for a refused backup. The node then restores the next backup
+  that it finds, and is a new install when there is none. After a
   restore that stopped halfway the node has the backup's config, hostname and
   certificates, and without the archive it would make a new cluster with them.
+- From v2.8.3, a file with a backup's name (`k4all-backup-*.tar.gz`) that is
+  cut, damaged or no k4all backup stops the first boot too. Nothing was
+  restored: put a good copy in its place and reboot. Before v2.8.3 the node was
+  set up as a new one, and the only sign was the line "No backup archive found"
+  in the log. That could happen with a good backup too
+  ([#423](https://github.com/gpillon/k4all/issues/423)).
+- The node looks for a backup in `/var/opt/k4all/restore` (where the installer
+  puts the one you chose), `/var/opt/k4all/backups`, `/run/media` and `/mnt`, in
+  this order. The first folder with such a file decides, and in it the last
+  name: of one node's backups the newest. When that file is not good, the node
+  takes no other one by itself, also not from the next folder.
 
 **Before the hop into v2.8.0**, look for a node that was set up although its
 restore failed, which releases before v2.8.0 allowed. Its restore still runs,

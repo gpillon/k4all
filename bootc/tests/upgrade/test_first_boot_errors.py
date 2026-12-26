@@ -166,6 +166,19 @@ def test_a_failed_join_is_said_until_it_works(joining):
     assert joining.stopped() is None
 
 
+def test_a_join_command_over_many_lines_is_taken(joining):
+    # printf writes line by line: with these lines it is still writing when a
+    # reader that stops at the match is gone.
+    path = joining.root / "etc/k4all-config.json"
+    command = base64.b64decode(json.loads(path.read_text())["autoJoin"]).decode()
+    command = command.replace(" --", " \\\n    --") + "\n" + "#\n" * 20000
+    path.write_text(json.dumps({"autoJoin": base64.b64encode(command.encode()).decode()}))
+    join(joining, 0)
+    proc = joining.run(JOIN)
+    assert "skipping" not in proc.stdout
+    assert proc.returncode == 0 and joined(joining)
+
+
 def test_the_joins_endpoint_check_keeps_its_own_words(joining):
     error = joining.root / "run/k4all/first-boot-error"
     join(joining, 1, 'mkdir -p "%s"; echo "no such name" > "%s"' % (error.parent, error))
