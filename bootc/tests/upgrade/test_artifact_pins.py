@@ -104,7 +104,8 @@ def test_a_job_that_may_write_unpacks_outside_of_its_checkout():
             ("history.yaml", "write"), ("promotion.yaml", "report")} <= set(seen)
 
 
-READ = [(name, job_name, position) for name, text in WORKFLOWS.items()
+# Sorted: each part of the CI job must see the same tests in the same order (parts.py).
+READ = [(name, job_name, position) for name, text in sorted(WORKFLOWS.items())
         for job_name, job in yaml.safe_load(text)["jobs"].items()
         for position, step in enumerate(job.get("steps", ())) if DOWNLOAD in step.get("uses", "")]
 
