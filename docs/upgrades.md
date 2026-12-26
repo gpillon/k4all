@@ -92,6 +92,7 @@ The 2.x upgrade path:
 | v2.7.8 | node patch with a ReleaseManifest sync, from v2.7.2 (`minFrom`, so v2.7.3 to v2.7.7 can be skipped): v2.7.7's release manifest and versions, unchanged; the preflight of a hop into v2.8.0 or later waits while the node finds keepalived, which k4all does not support from v2.8.0 ([keepalived](#keepalived-not-supported-from-v280)); every later release takes nodes from v2.7.8 on |
 | v2.8.0 | minor, from v2.7.8 (`minFrom`); Kubernetes stays on 1.36: keepalived is gone ([keepalived](#keepalived-not-supported-from-v280)); KubeVirt 1.10, CDI 1.67 and Traefik 3.8; k4all-operator v0.8.0, which refuses a change of the CNI on a running cluster; the first release that later cluster patches can build on (new component versions with no OS image and no reboot, [ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md)) |
 | v2.8.1 | the first cluster patch, on v2.8.0: no OS image, no drain and no reboot ([cluster patches](#cluster-patches-from-v280)); k4all-operator v0.8.1, which calls a component Installed only when it runs; and the components that need no minor: Cilium 1.20.6, Rook 1.21.5 with Ceph v20.2.6, cert-manager 1.22, Headlamp 0.47 and metrics-server v0.9.2 |
+| v2.8.2 | cluster patch, on v2.8.0: k4all-operator v0.8.2, which repairs faults around Calico (the address of a node, the pod network), your own MetalLB pools, network changes and upgrades, and the k4all add-on 0.7.2 for Headlamp |
 | v2.9.0 (planned) | Kubernetes 1.37 and CRI-O 1.37, once Cilium and TopoLVM support 1.37 |
 
 Declarative `kubeadm init` and `join` (unattended join) come when they are
@@ -415,7 +416,7 @@ pull request, with `fixedBy: v2.8.2`. Both are in
 ["One candidate at a time"](#one-candidate-at-a-time). The
 block alone can go to main before the fix is ready: `blocked: true`, and the
 other line when the number of the fix is known. The `notes` of v2.8.2 name the
-operator that main pins (`k4all-operator v0.8.1`): the check `next-release` and the
+operator that main pins (`k4all-operator v0.8.2`): the check `next-release` and the
 build of the tag ask that of each new release. `main` never pins an operator that is
 older than the one that the newest release names. Only while that release is withdrawn,
 and nothing has followed it, the pin may be the one that the withdrawn release names.

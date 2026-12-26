@@ -99,6 +99,22 @@ clusterPatches:
       with an init container and a volume first. Cilium's agents, Envoy and
       operator restart once. Ceph's daemons restart one after the other, also
       after the update is done.
+  - version: v2.8.2
+    imageRelease: v2.8.0
+    notes: >-
+      A cluster patch with k4all-operator v0.8.2: no drain and no reboot, and
+      the nodes stay on v2.8.0. It repairs faults around Calico, MetalLB,
+      network changes and upgrades, and brings the k4all add-on 0.7.2 for
+      Headlamp. After v2.8.1 no other component changes. A cluster on v2.8.0
+      gets everything of v2.8.1 too (Cilium, Rook with Ceph, cert-manager,
+      Headlamp, metrics-server): do everything under "Before the update" in
+      the notes of v2.8.1 first. With Calico, read the release notes before
+      it: calico-node restarts once, one node after the other; a node whose
+      pods use another network than Kubernetes moves to the address that
+      Kubernetes has; and a worker whose address from DHCP changes needs a
+      reboot from now on. If you added a second IP pool to Calico's
+      Installation, set calico to Unmanaged first. Change no network while it
+      runs.
 
 releases:
   - version: v2.2.4

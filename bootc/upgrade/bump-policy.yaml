@@ -336,6 +336,7 @@ components:
         for work on the nodes, and `ghcr.io/gpillon/k4all-tools:latest`, to test
         an NFS server
       "0.8.1": *operator-0-8
+      "0.8.2": *operator-0-8
     nodeImage: true
     byHand: >-
       the images that the operator starts by itself, in `moreImages` of
