@@ -284,19 +284,30 @@ class K4AllInstallationTask(Task):
     def _holds_nothing(partition):
         """Whether a partition is a plain Linux one with nothing on it.
 
-        The type too: the BIOS boot partition has no signature, and the boot
-        loader is in it.
+        setup-lvm.sh asks the same at the first boot. The type: the BIOS boot
+        partition has no signature, and the boot loader is in it. The first
+        MiB: a raw volume or an encrypted one can have no signature either.
         """
-        # 2: the probe of the device itself found no signature of anything
-        if subprocess.run(["blkid", "-p", partition], capture_output=True).returncode != 2:
-            log.info("%s is not free: it holds something", partition)
-            return False
-        kind = subprocess.run(["lsblk", "-dno", "PARTTYPE", partition],
-                              capture_output=True, text=True).stdout.strip().lower()
-        if kind not in FREE_PARTITION_TYPES:
-            log.info("%s is not free: its partition type is %s", partition, kind or "unknown")
-            return False
-        return True
+        def out(*cmd):
+            """What a command printed; None when it failed."""
+            result = subprocess.run(list(cmd), capture_output=True)
+            return result.stdout if result.returncode == 0 else None
+
+        kind = out("blkid", "-p", "-o", "value", "-s", "PART_ENTRY_TYPE", partition)
+        found = out("wipefs", "-n", partition)
+        start = out("head", "-c", "1048576", partition)
+        if kind is None or found is None or not start:
+            why = "it cannot be read"
+        elif kind.decode().strip().lower() not in FREE_PARTITION_TYPES:
+            why = "its type is not Linux data or Linux LVM"
+        elif found.strip():
+            why = "it has a file system or another signature"
+        elif start.strip(b"\0"):
+            why = "it holds data that k4all does not know"
+        else:
+            return True
+        log.warning("%s is not taken for vg_data: %s", partition, why)
+        return False
 
     def _copy_backup_for_restore(self):
         """Copy the chosen backup to where the first boot restores it from.

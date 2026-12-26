@@ -1,6 +1,6 @@
 """Which partition the installer takes for vg_data in a disk layout that a person
-made: only one that holds nothing (it used to take the first one that is not
-mounted, and pvcreate -f wrote over it, #465)."""
+made: only one that holds nothing (with --vg-data-disk it used to take the first
+one that is not mounted, and pvcreate -f wrote over it, #465)."""
 
 import subprocess
 from types import SimpleNamespace
@@ -12,6 +12,7 @@ from com_k4all_installer.service import installation
 LINUX = "0fc63daf-8483-4772-8e79-3d69d8477de4"
 LVM = "E6D6D379-F507-44C2-A23C-238F2A3DF928"
 BIOS_BOOT = "21686148-6449-6e6f-744e-656564454649"
+NTFS = "0x7"
 ESP = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
 
 BOOT = {"name": "sda1", "mount": "/boot", "holds": "xfs", "type": LINUX}
@@ -31,18 +32,25 @@ class Disk:
         name, last = cmd[0], self.partitions.get(cmd[-1])
         if name == "vgdisplay":
             return answer(0 if self.vg_data else 5)
-        if cmd[:3] == ["lsblk", "-no", "PKNAME"]:
-            return answer(0, "sda\n")
         if cmd[:2] == ["lsblk", "-lno"]:
             return answer(0, "sda disk\n" + "".join(
                 "%s part %s\n" % (p["name"], p.get("mount", ""))
                 for p in self.partitions.values()))
-        if cmd[:2] == ["lsblk", "-dno"]:
-            return answer(0, last["type"] + "\n")
         if name == "pvs":
             return answer(0 if last.get("pv") else 5)
+        # As a real partition answers (util-linux, on loop devices): blkid -p
+        # exits 0 for an empty one too, and 2 for one that cannot be read.
+        if name in ("blkid", "wipefs", "head") and last.get("broken") == name:
+            return answer(2 if name == "blkid" else 1, b"")
         if name == "blkid":
-            return answer(last.get("probe", 0 if last.get("holds") else 2))
+            assert cmd[1:-1] == ["-p", "-o", "value", "-s", "PART_ENTRY_TYPE"]
+            return answer(0, last["type"].encode() + b"\n")
+        if name == "wipefs":
+            assert cmd[1:-1] == ["-n"], "only looks"
+            return answer(0, b"DEVICE OFFSET TYPE\nsda4 0x438 %s\n"
+                          % last["holds"].encode() if last.get("holds") else b"")
+        if name == "head":
+            return answer(0, last.get("start", b"") + bytes(4096))
         if name in ("pvcreate", "vgcreate"):
             self.changes.append(cmd)
             return answer(0)
@@ -54,7 +62,9 @@ def setup(monkeypatch, tmp_path):
     def run(*partitions, **kwargs):
         disk = Disk([BOOT, ROOT, *partitions], **kwargs)
         monkeypatch.setattr(subprocess, "run", disk.run)
-        installation.K4AllInstallationTask(str(tmp_path), "bootstrap", {})._setup_vg_data()
+        installation.K4AllInstallationTask(
+            str(tmp_path), "bootstrap", {},
+            {"storage": {"vg_data": {"disk": "/dev/sda"}}})._setup_vg_data()
         return disk.changes
     return run
 
@@ -71,10 +81,15 @@ def test_an_empty_linux_partition_becomes_vg_data(setup, kind):
     {"holds": "vfat", "type": ESP},
     {"type": BIOS_BOOT},
     {"type": ""},
-    {"type": LINUX, "probe": 8},                    # blkid: more than one answer
+    {"type": NTFS},
+    {"type": LINUX, "start": b"rows of a database"},
+    {"type": LINUX, "broken": "blkid"},
+    {"type": LINUX, "broken": "wipefs"},
+    {"type": LINUX, "broken": "head"},
     {"type": LINUX, "mount": "/srv"},
     {"holds": "LVM2_member", "type": LVM, "pv": True},
-], ids=["data", "encrypted", "ESP", "BIOS boot", "type unknown", "not sure", "mounted", "PV"])
+], ids=["data", "encrypted", "ESP", "BIOS boot", "type unknown", "other type", "no signature",
+        "no type read", "no signature read", "no data read", "mounted", "PV"])
 def test_a_partition_with_something_on_it_is_never_taken(setup, partition):
     assert setup({"name": "sda4", **partition}) == []
     # number 5 was the last resort, whatever it held

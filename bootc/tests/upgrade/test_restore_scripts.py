@@ -364,13 +364,17 @@ BIOS_BOOT = "21686148-6449-6e6f-744e-656564454649"
 
 
 @pytest.mark.parametrize("partitions,taken", [
-    ({4: (2, LINUX_DATA)}, 4),
-    ({4: (0, LINUX_DATA)}, None),                       # it holds data
-    ({4: (2, BIOS_BOOT)}, None),
-    ({4: (8, LINUX_DATA)}, None),                       # blkid is not sure
-    ({4: (2, LINUX_DATA), 5: (0, LINUX_DATA)}, 4),      # 5 comes first, and is not free
-    ({4: (0, "0x83"), 6: (2, "0x8e")}, 6),
-], ids=["empty", "data", "BIOS boot", "not sure", "data on 5", "MBR"])
+    ({4: ("", LINUX_DATA)}, 4),
+    ({4: ("ext4", LINUX_DATA)}, None),
+    ({4: ("raw", LINUX_DATA)}, None),                   # data, and no signature
+    ({4: ("", BIOS_BOOT)}, None),
+    ({4: ("no-blkid", LINUX_DATA)}, None),
+    ({4: ("no-wipefs", LINUX_DATA)}, None),
+    ({4: ("no-head", LINUX_DATA)}, None),
+    ({4: ("", LINUX_DATA), 5: ("ext4", LINUX_DATA)}, 4),    # 5 comes first, and is not free
+    ({4: ("ext4", "0x83"), 6: ("", "0x8e")}, 6),
+], ids=["empty", "data", "raw data", "BIOS boot", "no type read", "no signature read",
+        "no data read", "data on 5", "MBR"])
 def test_the_first_boot_takes_only_an_empty_partition_for_vg_data(tmp_path, partitions, taken):
     bin_dir, root, dev = (tmp_path / name for name in ("bin", "root", "dev"))
     for path in (bin_dir, root, dev):
@@ -382,10 +386,16 @@ def test_the_first_boot_takes_only_an_empty_partition_for_vg_data(tmp_path, part
     fake(bin_dir, "pvdisplay", "exit 5\n")
     fake(bin_dir, "lvs", "")
     fake(bin_dir, "disk-helper.sh", "echo sda\n")
-    for number, (probe, kind) in partitions.items():
-        (dev / ("sda%d" % number)).write_text("%d %s\n" % (probe, kind))
-    fake(bin_dir, "blkid", '[ "$1" = -p ] || exit 1; read -r rc _ <"$2"; exit "$rc"\n')
-    fake(bin_dir, "lsblk", 'read -r _ kind <"${@: -1}"; echo "$kind"\n')
+    for number, (holds, kind) in partitions.items():
+        (dev / ("sda%d" % number)).write_text("%s,%s\n" % (holds, kind))
+    # They answer as for a real partition: blkid -p exits 0 for an empty one too.
+    what = 'IFS=, read -r holds kind <"${@: -1}"; '
+    fake(bin_dir, "blkid", what + '[ "$holds" != no-blkid ] || exit 2\n'
+         '[ "${*:1:5}" = "-p -o value -s PART_ENTRY_TYPE" ] && echo "$kind"\n')
+    fake(bin_dir, "wipefs", what + '[ "$1" = -n ] || exit 9; [ "$holds" != no-wipefs ] || exit 1\n'
+         'if [ "$holds" = ext4 ]; then echo "sda4 0x438 ext4"; fi\n')
+    fake(bin_dir, "head", what + 'printf "\\0\\0"; [ "$holds" != no-head ] || exit 1\n'
+         'if [ "$holds" = raw ]; then echo rows; fi\n')
     for cmd in ("pvcreate", "vgcreate", "lvcreate"):
         fake(bin_dir, cmd, 'echo "%s $*" >> "%s"\n' % (cmd, log))
     # A test cannot make block devices: plain files, in a /dev of its own.
@@ -403,6 +413,7 @@ def test_the_first_boot_takes_only_an_empty_partition_for_vg_data(tmp_path, part
                              "vgcreate vg_data %s/sda%d" % (dev, taken)]
     else:
         assert not calls and "No empty partition for vg_data" in proc.stdout
+        assert "%s/sda4 is not taken for vg_data: " % dev in proc.stdout
         assert (root / "opt/k4all/lvm-setup.done").exists()
 
 
