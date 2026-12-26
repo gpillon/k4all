@@ -288,9 +288,10 @@ def whole(stamp):
 
 def rows_of(text):
     """({uid: (host, time)} of the agents that somebody saw go, {uid: (when its new pod was
-    made or None, when it was Ready)}, {uid: when somebody last saw it wait}). A row that was
-    cut is no word of anybody. TEXT: cni-agents.txt"""
-    gone, made, waited = {}, {}, {}
+    made or None, when it was Ready)}, {uid: when somebody last saw it wait}, {uid: when
+    somebody last looked, with an answer or without}). A row that was cut is no word of
+    anybody. TEXT: cni-agents.txt"""
+    gone, made, waited, tried = {}, {}, {}, {}
     for row in map(str.split, text.splitlines()):
         if not row or not whole(row[-1]) and row[-1] != "never":
             continue
@@ -298,11 +299,14 @@ def rows_of(text):
         if len(row) == 4 and row[0] == "agent":             # agent UID HOST TIME
             gone.setdefault(row[1], (row[2], when(row[3])))
             waited.setdefault(row[1], when(row[3]))
+            tried.setdefault(row[1], when(row[3]))
         elif len(row) == 4 and row[0] == "waits":           # waits UID HOST TIME
-            waited[row[1]] = when(row[3])
+            waited[row[1]] = tried[row[1]] = when(row[3])
+        elif len(row) == 4 and row[0] == "no-answer":       # no-answer UID HOST TIME
+            tried[row[1]] = when(row[3])
         elif len(row) == 5 and row[0] == "new-pod":         # new-pod UID HOST MADE READY
             made.setdefault(row[1], (row[3] if whole(row[3]) else None, row[4]))     # or "not-made"
-    return gone, made, waited
+    return gone, made, waited, tried
 
 
 def judge_agents(rows, names, before, after, now):
@@ -310,13 +314,14 @@ def judge_agents(rows, names, before, after, now):
     agents_of() then and now. NOW: when the rows were asked for"""
     if not before or not after:
         return "WARN", "it is not known which agents of Cilium there were"
-    gone, made, waited = rows
+    gone, made, waited, tried = rows
     replaced = {uid: names.get(host, host) for uid, (host, _) in before.items() if uid not in after}
     missed = sorted(node for uid, node in replaced.items() if uid not in gone)
     said = ["nobody saw the agent go away on %s, so nobody made a pod there" % ", ".join(missed)] if missed else []
-    said += ["nobody looks at the new pod on %s since %s, and it still waited then" % (
-        names.get(host, host), clock(waited[uid]))
-        for uid, (host, _) in gone.items() if uid not in made and seconds(waited[uid], now) > UNSEEN]
+    said += ["nobody looks at the new pod on %s since %s, and %s then" % (
+        names.get(host, host), clock(tried[uid]),
+        "it still waited" if waited[uid] == tried[uid] else "the cluster did not answer")
+        for uid, (host, _) in gone.items() if uid not in made and seconds(tried[uid], now) > UNSEEN]
     if said:
         return "WARN", "; ".join(said)
     return "PASS", "each agent of Cilium that was replaced was seen going away: %s" % ", ".join(
@@ -326,7 +331,7 @@ def judge_agents(rows, names, before, after, now):
 def judge_new_pods(rows, names, hop, before, after, now):
     """(exit code, level, text). The same as in judge_agents(), which says what is missing"""
     limit = None if hop else LIMITS["new-pod"]
-    gone, made, waited = rows
+    gone, made, waited, tried = rows
     seen, missing = judge_agents(rows, names, before, after, now)
     if not gone:
         return 0, "WARN", "not measured: %s" % (
@@ -346,7 +351,7 @@ def judge_new_pods(rows, names, hop, before, after, now):
         elif limit is not None and seconds(first, waited[uid]) > limit:
             never.append("the pod that was made on %s at %s was seen waiting for %d s, more than %d" % (
                 node, clock(at), seconds(first, waited[uid]), limit))
-        elif seconds(waited[uid], now) > UNSEEN:
+        elif seconds(tried[uid], now) > UNSEEN:
             unseen.add(node)        # who looks lost its connection, or rebooted, in a hop
         else:
             later.append("the pod that was made on %s at %s has not been seen Ready" % (node, clock(at)))
