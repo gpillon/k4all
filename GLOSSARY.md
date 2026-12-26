@@ -387,6 +387,10 @@ _Avoid_: weekly watch, release watch (it is the **watch**), pipeline, channel, s
 A cluster patch or a node patch that the release automation cuts from in-line updates, with no person involved. The automatic patches of a stream share one row in the table of releases (docs/upgrades.md).
 _Avoid_: bot release, unattended release, nightly
 
+**Release pull request**:
+The pull request that prepares a release: it adds the release's entry to `releases.yaml`, and its notes. The release bot has one of its own for an automatic patch, from the branch `bot/release`, with three files and no other change. After its merge the tag is made on that merge.
+_Avoid_: release commit (of the release bot's), bump pull request (that one moves the pins)
+
 **Change fragment**:
 A small file in a pull request that says which class of release the change needs (a cluster patch, a node patch or a minor release) and whether it touches the work before the reboot. A pull request that touches the release manifest or the host has one, named after its number.
 _Avoid_: changelog entry, changeset, news fragment
@@ -404,8 +408,12 @@ A new upstream version outside the pinned line: a component minor or major, a ch
 _Avoid_: breaking update, major update, blocked update (a blocked release is something else)
 
 **Hold**:
-A recorded "not now" for an out-of-line update: the component, the version, a reason and an expiry date, reviewed in a pull request. While it lasts, the update and the later patches of its line do not turn the watch red. From its expiry date on, the update counts again. It is not a **HOLD**, which stops a hop.
+A recorded "not now" for an out-of-line update: the component, the version, a reason and an expiry date, reviewed in a pull request or written by the release bot from the maintainer's answer. While it lasts, the update and the later patches of its line do not turn the watch red. From its expiry date on, the update counts again. It is not a **HOLD**, which stops a hop.
 _Avoid_: ignore, skip, snooze, blocked update
+
+**Ready update**:
+An out-of-line update that the release bot prepared as a pull request for the maintainer, from a branch `bot/update/...`. The bot never merges it. The maintainer gives one of three answers: accept (merge it), later (a **Hold** until a day) or no (a **Hold** of one year for that line, or of 90 days for a component of which the policy leaves every update to a person).
+_Avoid_: bump pull request (that one has the in-line updates), proposal, suggestion
 
 **Acknowledgement**:
 A recorded "this does not matter for k4all" for a security advisory that affects the Latest release: the advisory, a reason and who decided, reviewed in a pull request. The watch still lists the advisory, but it does not turn the watch red and never starts a release. It has no expiry date; it is **stale** once no such advisory affects the Latest release. It is not a **Hold**, which is about a component update and only says "not now".
@@ -420,7 +428,7 @@ The record, kept in git on a branch of its own, of what happened to the releases
 _Avoid_: log, changelog, audit trail, timeline
 
 **Status page**:
-The public page that says how the releases are doing and what waits for a person. A program makes it from facts, and it changes nothing itself: its links lead to GitHub. It is for readers who do not know this glossary, so it has words of its own: "current release" for the **Latest release**, "upcoming release" for a **Candidate**, "withdrawn" for a **Blocked release**, "exception" for an **Acknowledgement**.
+The public page that says how the releases are doing and what waits for a person. A program makes it from facts, and it changes nothing itself: its links lead to GitHub. A short text of an AI can stand beside a fact, never in the place of one, and is named as that. It is for readers who do not know this glossary, so it has words of its own: "current release" for the **Latest release**, "upcoming release" for a **Candidate**, "withdrawn" for a **Blocked release**, "exception" for an **Acknowledgement**.
 _Avoid_: dashboard, release page (the page of one release)
 
 **Lab runner**:

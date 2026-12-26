@@ -80,15 +80,16 @@ class World:
         self.manifests = {}     # {tag: its k4all-release.yaml}
         self.lab = {}           # {tag: [(a run of lab.yaml, its lab.json or None)]}
         self.jobs = {}          # {id of a run of lab.yaml that did not end: its jobs}
-        self.compared = {}      # {tag: GitHub's comparison of its operator with Latest's}
-        self.changed = {}       # {tag: fields of GitHub's comparison of its image with Latest's}
+        # GitHub's comparisons of the operator of a release, and fields of those of its image,
+        # by {tag}, or by {(an older release, tag)} for the one with that release only
+        self.compared, self.changed = {}, {}
         self.commits = {}       # {tag: its commit, when it is not COMMIT}
         self.environment = PROTECTED        # None: GitHub does not have it
         self.requests = []      # [(a run of approval.yaml, what it asked for, its reviews)]
         self.components = {name: {"version": "1.0.0"} for name in (     # of the next release
             "calico", "cilium", "cilium-cli", "cert-manager", "multus-cni", "k4all-operator")}
         self.node("v2.7.8", prerelease=False)
-        self.node("v2.8.0", prerelease=False, isLatest=True)
+        self.node("v2.8.0", kind="minor", prerelease=False, isLatest=True)
 
     def publish(self, tag, prerelease=True, assets=None, **fields):
         self.releases.insert(0, dict(
@@ -96,7 +97,10 @@ class World:
              "publishedAt": "2026-12-29T10:00:00Z"}, **fields))
         self.tags.append(tag)
         self.assets[tag] = dict(ASSETS if assets is None else assets)
-        self.graphs[tag] = json.dumps(self.graph)       # what main says when it is built
+        # what main says when it is built, and build-graph.py adds
+        self.graphs[tag] = json.dumps(dict(self.graph, clusterPatches=[
+            dict(entry, manifest="https://x/k4all-release.yaml", manifestSha256="a" * 64)
+            for entry in self.graph["clusterPatches"]]))
         self.manifests[tag] = yaml.safe_dump({"kind": "ReleaseManifest", "spec": {
             "osImage": {"name": "k4all-bootc", "imageTag": tag}, "components": self.components}})
         if "k4all-release.yaml" in self.assets[tag]:
@@ -104,16 +108,16 @@ class World:
         if GRAPH in self.assets[tag]:
             self.assets[tag][GRAPH] = digest_of(self.graphs[tag])
 
-    def node(self, tag, blocked=False, kind="patch", checks=(), **fields):
+    def node(self, tag, blocked=False, kind="patch", checks=(), min_from="v2.7.0", **fields):
         self.graph["releases"].append(
-            release(tag, kind, "v2.7.0", "1.36.8", "1.36", 45, syncManifest=True,
+            release(tag, kind, min_from, "1.36.8", "1.36", 45, syncManifest=True,
                     blocked=blocked))
         self.publish(tag, **fields)
         for check in checks:
             self.passed(tag, check)
 
-    def cluster(self, tag, blocked=False, checks=CLUSTER, **fields):
-        self.graph["clusterPatches"].append(patch(tag, blocked=blocked))
+    def cluster(self, tag, blocked=False, checks=CLUSTER, image="v2.8.0", **fields):
+        self.graph["clusterPatches"].append(patch(tag, blocked=blocked, imageRelease=image))
         self.publish(tag, **fields)
         for check in checks:
             self.passed(tag, check)
@@ -183,18 +187,21 @@ class World:
                     {"name": name, "state": "uploaded", "digest": sha("f"), "created_at": time}
                     for name, (time, _) in self.records.get(tag, {}).items()]
 
-    def image_changes(self, tag):
+    def operator_changes(self, since, tag):
+        """GitHub's comparison of the operators of two releases, or None."""
+        return self.compared.get((since, tag), self.compared.get(tag))
+
+    def image_changes(self, since, tag):
         """GitHub's comparison of the image of ``tag`` with the one that clusters on
-        Latest run, or None: a cluster patch has no image, and with changed[tag] =
-        None nobody could read it. A test can break either list on purpose."""
+        ``since`` run, or None: a cluster patch has no image, and with None in
+        ``changed`` nobody could read it. A test can break either list on purpose."""
+        changed = self.changed.get((since, tag), self.changed.get(tag, {}))
         if tag not in [entry["version"] for entry in self.graph["releases"]
-                       if isinstance(entry, dict)] or self.changed.get(tag, {}) is None:
+                       if isinstance(entry, dict)] or changed is None:
             return None
-        latest = next((entry["tagName"] for entry in self.releases
-                       if isinstance(entry, dict) and entry.get("isLatest")), None)
-        images = {entry["version"]: entry["imageRelease"] for entry in self.graph["clusterPatches"]}
-        return dict({"from": images.get(latest, latest), "to": tag, "status": "ahead", "files": []},
-                    **self.changed.get(tag, {}))
+        images = {entry["version"]: entry["imageRelease"] for entry in self.graph["clusterPatches"]
+                  if isinstance(entry, dict)}
+        return dict({"from": images.get(since, since), "to": tag, "status": "ahead", "files": []}, **changed)
 
     def write_requests(self):
         shutil.rmtree(self.facts / "approval", ignore_errors=True)
@@ -224,12 +231,14 @@ class World:
                 json.dumps({"sha": self.commits.get(tag, COMMIT)}))
             (self.facts / tag / GRAPH).write_text(self.graphs[tag])
             (self.facts / tag / "k4all-release.yaml").write_text(self.manifests[tag])
-            (self.facts / tag / "operator.json").unlink(missing_ok=True)
-            if self.compared.get(tag):
-                (self.facts / tag / "operator.json").write_text(json.dumps(self.compared[tag]))
-            (self.facts / tag / "image.json").unlink(missing_ok=True)
-            if self.image_changes(tag):
-                (self.facts / tag / "image.json").write_text(json.dumps(self.image_changes(tag)))
+            shutil.rmtree(self.facts / tag / "since", ignore_errors=True)
+            for since in self.assets:
+                compared = self.facts / tag / "since" / since
+                compared.mkdir(parents=True)
+                for name, changes in (("operator.json", self.operator_changes(since, tag)),
+                                      ("image.json", self.image_changes(since, tag))):
+                    if changes:
+                        (compared / name).write_text(json.dumps(changes))
             shutil.rmtree(self.facts / tag / "lab", ignore_errors=True)
             (self.facts / tag / "lab").mkdir()
             runs = self.lab.get(tag, [])
@@ -625,9 +634,8 @@ def test_a_candidate_that_main_does_not_list_stays(world):
 
 
 def test_a_blocked_node_patch_with_green_results_is_not_promoted(world):
-    world.node("v2.8.1", blocked=True)
-    for check in NODE:
-        world.passed("v2.8.1", check)
+    world.node("v2.8.1", checks=NODE)
+    world.block("v2.8.1")
     assert world.ask()[0] == NOTHING
     stays(world, "v2.8.1 is blocked", candidate="v2.8.1")
     world.block("v2.8.1", False)
@@ -1436,7 +1444,8 @@ class GitHub:
                     "lab.json": left if isinstance(left, str) else json.dumps(left)}
         for repository, compared in [
                 ("k4all-operator", compared) for compared in world.compared.values()] + [
-                ("k4all", world.image_changes(tag)) for tag in world.assets if world.image_changes(tag)]:
+                ("k4all", world.image_changes(since, tag)) for tag in world.assets for since in world.assets
+                if world.image_changes(since, tag)]:
             api["repos/gpillon/%s/compare/%s...%s" % (repository, compared["from"], compared["to"])] = {
                 "status": compared["status"], "total_commits": 1, "files": [
                     dict(file, status="modified", sha="0") for file in compared["files"]]}
@@ -1547,10 +1556,14 @@ def test_the_build_fetches_only_what_says_what_is_on_its_way(world):
 def test_the_planner_reads_what_the_build_fetched(world, fields, code):
     world.cluster("v2.8.1")
     world.node("v2.8.2")
+    world.graph["releases"][-1]["notes"] = "with k4all-operator v0.8.1"
     world.releases = [entry for entry in world.releases if entry["tagName"] != "v2.8.2"]
     if fields:
         world.block("v2.8.1", **fields)
     world.write()
+    manifest = world.repo / "bootc/overlay/usr/local/share/k4all-release.yaml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("spec: {components: {k4all-operator: {version: v0.8.1}}}")
     out = world.path / "fetched"
     assert GitHub(world).script("promote-facts.sh", out, "next")[0].returncode == 0
     proc = run("next-release", "--tag", "v2.8.2", "--facts", out, "--repo", world.repo)
@@ -1624,7 +1637,7 @@ def test_the_two_operators_are_compared_when_they_are_not_the_same(world):
     world.facts = world.path / "fetched"
     proc, _ = github.script("promote-facts.sh", world.facts)
     assert proc.returncode == 0, proc.stderr
-    assert json.loads((world.facts / "v2.8.1" / "operator.json").read_text()) == {
+    assert json.loads((world.facts / "v2.8.1" / "since" / "v2.8.0" / "operator.json").read_text()) == {
         "from": "1.0.0", "to": "1.0.1", "status": "ahead", "files": [
             {"filename": "internal/hook.go", "previous_filename": None, "patch": "+x"},
             {"filename": "b.go", "previous_filename": "a.go", "patch": None}]}
@@ -1643,22 +1656,38 @@ def test_a_new_image_is_compared_with_the_one_that_clusters_run(world, latest):
     world.facts = world.path / "fetched"
     proc, _ = github.script("promote-facts.sh", world.facts)
     assert proc.returncode == 0, proc.stderr
-    assert json.loads((world.facts / tag / "image.json").read_text()) == {
+    assert json.loads((world.facts / tag / "since" / latest / "image.json").read_text()) == {
         "from": "v2.8.0", "to": tag, "status": "ahead", "files": [
             {"filename": "bootc/overlay/a", "previous_filename": None, "patch": "+x"}]}
     # a cluster patch has no image to compare
-    assert not (world.facts / "v2.8.1" / "image.json").exists()
+    assert not (world.facts / "v2.8.1" / "since" / "v2.8.0" / "image.json").exists()
 
 
-@pytest.mark.parametrize("gone", ["repos/gpillon/k4all/compare/v2.8.0...v2.8.1", "download v2.8.1"])
-def test_an_image_that_cannot_be_compared_leaves_a_gap(world, gone):
+@pytest.mark.parametrize("gone, why", [
+    ("repos/gpillon/k4all/compare/v2.8.0...v2.8.1", "no v2.8.1/since/v2.8.0/image.json"),
+    ("download v2.8.1", "no v2.8.1/upgrade-graph.json")])
+def test_an_image_that_cannot_be_compared_leaves_a_gap(world, gone, why):
     world.node("v2.8.1", checks=NODE)
     github = GitHub(world)
     github.api[gone] = None
     world.facts = world.path / "fetched"
     proc, _ = github.script("promote-facts.sh", world.facts)
-    assert proc.returncode == 1 and "no v2.8.1/image.json" in proc.stderr
-    assert not (world.facts / "v2.8.1" / "image.json").exists()
+    assert proc.returncode == 1 and why in proc.stderr
+    assert not (world.facts / "v2.8.1" / "since" / "v2.8.0" / "image.json").exists()
+
+
+def test_a_graph_that_does_not_offer_the_candidate_leaves_a_gap(world):
+    world.cluster("v2.8.1")
+    world.graphs["v2.8.1"] = world.graphs["v2.8.0"]
+    world.assets["v2.8.1"][GRAPH] = digest_of(world.graphs["v2.8.1"])
+    github = GitHub(world)
+    world.facts = world.path / "fetched"
+    proc, _ = github.script("promote-facts.sh", world.facts)
+    assert proc.returncode == 1 and "nothing to compare v2.8.1 with" in proc.stderr
+    # the rest is there all the same
+    assert (world.facts / "v2.8.1" / "lab" / "runs.json").exists()
+    stays(world, "v2.8.1/upgrade-graph.json does not say from which releases a cluster takes v2.8.1: "
+                 "it offers no cluster v2.8.1", write=False)
 
 
 @pytest.mark.parametrize("version", ["1.0.1", "../x", "1.0.1?a=b", "", None])
@@ -1670,13 +1699,61 @@ def test_operators_that_cannot_be_compared_leave_a_gap(world, version):
     github.api["repos/gpillon/k4all-operator/compare/1.0.0...1.0.1"] = None
     world.facts = world.path / "fetched"
     proc, calls = github.script("promote-facts.sh", world.facts)
-    assert proc.returncode == 1 and "no v2.8.1/operator.json" in proc.stderr
-    assert not (world.facts / "v2.8.1" / "operator.json").exists()
+    assert proc.returncode == 1 and "no v2.8.1/since/v2.8.0/operator.json" in proc.stderr
+    assert not (world.facts / "v2.8.1" / "since" / "v2.8.0" / "operator.json").exists()
     # and no text of a manifest gets into an address of GitHub
     assert len([call for call in calls if "/compare/" in " ".join(call)]) == (version == "1.0.1")
     # what nobody can read may be about Cilium: it is tested there, and nobody is asked
     decision = stays(world, "v2.8.1 is waiting for a lab with Cilium since", write=False)
     assert len(decision["red"]) == 1 and not decision["lab"]["needsPerson"]
+
+
+def after_a_cluster_patch(world, kind):
+    """v2.8.2 waits, Latest is v2.8.1, and a cluster on v2.8.0 can take v2.8.2 too. Each
+    has an operator of its own."""
+    def operator(version):
+        world.components = dict(world.components, **{"k4all-operator": {"version": version}})
+    operator("1.0.1")
+    world.cluster("v2.8.1", checks=[])
+    world.latest("v2.8.1")
+    operator("1.0.2")
+    getattr(world, kind)("v2.8.2", checks={"cluster": CLUSTER, "node": NODE}[kind])
+    world.compared = {(since, "v2.8.2"): {
+        "from": version, "to": "1.0.2", "status": "ahead", "files": [{"filename": "a.go", "patch": "+x"}]}
+        for since, version in (("v2.8.0", "1.0.0"), ("v2.8.1", "1.0.1"))}
+
+
+@pytest.mark.parametrize("kind", ["cluster", "node"])
+def test_the_facts_have_each_release_that_the_candidate_is_compared_with(world, kind):
+    after_a_cluster_patch(world, kind)
+    github = GitHub(world)
+    world.facts = world.path / "fetched"
+    proc, _ = github.script("promote-facts.sh", world.facts)
+    assert proc.returncode == 0, proc.stderr
+    fetched = tree(world.facts)
+    assert {"v2.8.0/release.json", "v2.8.0/k4all-release.yaml", "v2.8.1/k4all-release.yaml"} <= set(fetched)
+    assert {name: (doc["from"], doc["to"]) for name, doc in fetched.items() if "/since/" in name} == dict({
+        "v2.8.2/since/v2.8.0/operator.json": ("1.0.0", "1.0.2"),
+        "v2.8.2/since/v2.8.1/operator.json": ("1.0.1", "1.0.2")}, **({} if kind == "cluster" else {
+            "v2.8.2/since/v2.8.0/image.json": ("v2.8.0", "v2.8.2"),
+            "v2.8.2/since/v2.8.1/image.json": ("v2.8.0", "v2.8.2")}))
+    # and the planner misses nothing
+    code, decision, _ = world.ask(write=False)
+    assert (code, decision["version"]) == (PROMOTE, "v2.8.2"), decision["red"]
+
+
+@pytest.mark.parametrize("gone, why", [
+    (API + "releases/tags/v2.8.0", "could not check: no v2.8.0/"),
+    ("download v2.8.0", "could not check: no v2.8.0/k4all-release.yaml"),
+    # what nobody can read may be about Cilium
+    ("repos/gpillon/k4all-operator/compare/1.0.0...1.0.2", "waiting for a lab with Cilium")])
+def test_what_an_older_release_does_not_say_is_no_green(world, gone, why):
+    after_a_cluster_patch(world, "cluster")
+    github = GitHub(world)
+    github.api[gone] = None
+    world.facts = world.path / "fetched"
+    assert github.script("promote-facts.sh", world.facts)[0].returncode == 1
+    stays(world, why, write=False)
 
 
 @pytest.mark.parametrize("gone, why", [

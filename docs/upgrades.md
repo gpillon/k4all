@@ -130,7 +130,7 @@ maintainer. The newest run of
 file, and once GitHub Pages is on it is at <https://gpillon.github.io/k4all/>. No other job
 watches the one that makes it: when that stops, the page itself says after 26 hours that it is too
 old. The rules of its colours are in `bootc/upgrade/release_planner/status.py`, its sentences in
-`status_texts.py`.
+`status_texts.py`. An AI can add a few short texts to it: see [status-page-ai-texts.md](status-page-ai-texts.md).
 
 What happened to the releases, the updates and the decisions stays in git, on a branch of its own,
 and the status page shows it: see [release-history.md](release-history.md).
@@ -239,6 +239,9 @@ files again. No re-run uploads a file to a published release.
 A cluster patch on v2.8.2 can be cut only after v2.8.2 is promoted.
 
 ### Cutting a cluster patch
+
+This is how a person cuts one. The release automation can do steps 1 and 2 by itself:
+see ["The cluster track cuts a cluster patch"](#the-cluster-track-cuts-a-cluster-patch).
 
 A cluster patch has no OS image and no ISO. `releases.yaml` decides what a
 build does: a version listed in `clusterPatches` is a cluster patch, and its
@@ -413,9 +416,10 @@ pull request, with `fixedBy: v2.8.2`. Both are in
 ["One candidate at a time"](#one-candidate-at-a-time). The
 block alone can go to main before the fix is ready: `blocked: true`, and the
 other line when the number of the fix is known. The `notes` of v2.8.2 name the
-operator that main pins (`k4all-operator v0.8.2`): the unit tests ask that of the
-newest release that syncs. Only while that release is blocked, and nothing has
-followed it, the pin may be the one that the blocked release names.
+operator that main pins (`k4all-operator v0.8.2`): the check `next-release` and the
+build of the tag ask that of each new release. `main` never pins an operator that is
+older than the one that the newest release names. Only while that release is blocked,
+and nothing has followed it, the pin may be the one that the blocked release names.
 
 Only the run that the push of the tag starts publishes the release. A
 dispatch of the workflow with the version of a cluster patch stops in the
@@ -435,6 +439,193 @@ graph is still the one to publish: the graph of the Latest release is the
 one it was built on, and each digest and each manifest sha256 still matches.
 When another release went out in between, the job stops and says so. Then
 choose "Re-run all jobs": the graph is built again and the VM test syncs it.
+
+### The cluster track cuts a cluster patch
+
+Every two weeks, on a Monday, the cluster track (`.github/workflows/cluster-track.yaml`)
+moves the pins that have an in-line update. After that it cuts a cluster patch of all
+that `main` has then: its own updates, and the merged pull requests of people. The
+decision is in [ADR-0020](adr/0020-ci-cuts-patch-releases-when-every-gate-is-green.md).
+
+**The switch.** `autoCut` in `bootc/upgrade/bump-policy.yaml` is `report-only` now. The
+track then changes nothing. Each run says which release it would cut, and its summary
+shows the entry and the notes. With `cluster-patch` it cuts. The first such release is
+the maintainer's decision ([#260](https://github.com/gpillon/k4all/issues/260)).
+
+What happens, in one run:
+
+1. The release planner looks at `main`. Is there a change that a cluster patch ships?
+   Is something in the way? If all is well, it writes three files:
+   - the entry in `clusterPatches` of `releases.yaml`, with `automatic: true`;
+   - the notes, `docs/release-notes/<version>.md`;
+   - the shared row of the automatic patches in the table of this page.
+2. The release bot opens a **release pull request** with these three files, from the
+   branch `bot/release`. `main` takes no change in another way, also not from the bot.
+3. When the required checks are green, the planner makes the files again, from `main` as it
+   is then. The bot merges the pull request only when the merge gives `main` the same three
+   files, byte for byte, and nothing else.
+4. The planner asks all its questions once more, on `main` after the merge. Then the bot
+   tags the merge. If a change that ships came to `main` in the meantime, there is no tag,
+   and the next run makes the files again. A change that ships nothing, for example in the
+   docs, stops nothing. The build of the tag is the one of every cluster patch: see steps 3 to 7
+   of ["Cutting a cluster patch"](#cutting-a-cluster-patch).
+
+**What was tested when the tag is made.** Not the tagged commit as a whole:
+
+- A change that ships nothing can come to `main` while the checks of the release pull request
+  run. The tag has it, and those checks did not see it. It can also be a change of `build.yaml`
+  or of a script of the build.
+- `kind-e2e` is green on a release pull request without a test, because the release manifest
+  does not change there. So nothing has tested all the updates together yet.
+
+The tests come after the tag. Its build runs `lint-and-test` and the sync in VMs
+(`vm-sync`) before it publishes anything. `kind-e2e` and the lab test the published files
+before the promotion. So a bad commit costs a version number, and no cluster gets it. When
+the build of a tag fails, no issue says so at once: the track is red in its next run on a
+Monday, up to two weeks later, because the tag is in the way.
+
+**The version** is the next patch number of the stream of the Latest release. Cluster
+patches and node patches share the numbers. A number with a tag, a release or an entry
+is never used again.
+
+**What holds the cut.** These need nobody at first, and the run stays green. When one is
+there for too long, the run is red, and the issue of the track says what waits, since when,
+and what a person can do:
+
+| What waits | Red after |
+|---|---|
+| a release on its way: a tag newer than the Latest release | 8 days |
+| the tag of a rehearsal (`v2.8.3-rc.1`) that no final release has followed; only the last one counts | 8 days |
+| an open pull request that adds a version to `releases.yaml`, or one from a branch `release/v2.8.3` or `release-v2.8.3` | 8 days |
+| an entry on `main` that a person wrote and that has no tag | 8 days |
+| the label `hold` on the release pull request of the bot, a review that asks for changes, or when somebody made it a draft | 2 weeks |
+| a branch `release/v2.8.3` or `release-v2.8.3` with no pull request, since its first own commit | 4 weeks |
+| a change of the release manifest that needs a node patch or a minor, since its merge | 4 weeks |
+| a draft release on GitHub: it has no date | never |
+
+A branch without a version in its name, like `release-notes-typo`, does not count. A pull
+request from a fork never does: anybody can open one.
+
+A release that a person makes always goes first, and the track touches nothing of it. Its
+own open release pull request is then an old one, and the bot closes it with a comment. It
+does the same when nothing is left to ship. The summary of each run says what it waits for
+and since when. The same is in `decision.json` of the run's artifact `release`, as `waits`.
+
+**What makes the run red**, with the issue of the track:
+
+- a change of the release manifest that has no class;
+- a fact that cannot be read. That is never the same as "nothing is in the way";
+- a blocked release, when its entry does not say which release follows it
+  (["One candidate at a time"](#one-candidate-at-a-time)): a person writes that;
+- a release pull request that waits for a human;
+- an entry of the bot on `main` with no tag, when this run will not make the tag. For
+  example a person merged the release pull request, or turned the switch off after the
+  merge. The run says what to do. It is red at once, also when a person changed the entry
+  or the notes since;
+- a switch that is not exactly one line, `autoCut: cluster-patch` or
+  `autoCut: report-only`, without quotes and with one space. Change that line: with a
+  second one the bot writes nothing;
+- something that holds the cut for too long, as above.
+
+**To hold one release**, add the label `hold` to the release pull request, make it a draft,
+or ask for changes in a review. The run stays green for two weeks. Then it is red, because a
+forgotten stop also holds all that comes later, and the issue says who can end it. With the commit of a person on
+`bot/release` the pull request is not the bot's any more. The run is red and says so. Then
+that person merges it and tags the version on `main`, or closes it. The same is true for a
+person's change of the entry or of the notes on `main`, also when it was squashed into the
+bot's commit: the run is red until that person tags the version, or takes the entry and the
+notes out. The row in the table of this page is always the bot's: it writes it again.
+
+**To stop the track for longer**, set `autoCut` to `report-only` on `main`. That is a pull
+request with the required checks, so it takes about half an hour. The bot reads the switch
+again before each thing that it writes. When there is no time for that, see
+["Stop the track at once"](#stop-the-track-at-once).
+
+**When a run stops half-way**, start the track again. "Re-run failed jobs" does not help: a
+new attempt of an old run writes nothing for the release. The new run asks the same
+question: does `main` have the files of today? If not, it makes them. If a change that ships
+came to `main` in between, it makes them again, with the same version. If `main` has them,
+only the tag is missing, and the run makes only that. GitHub refuses a second tag with the
+same name, so two runs never make two.
+
+To see what the track would do now, start a dry run. It writes nothing: no pull request, no
+comment, no tag and no issue. Its summary says which pins would move, what would happen to
+the bot's pull request, and which release it would cut from `main` as it is now. The pins
+that would move first are not in that release yet:
+
+```bash
+gh workflow run cluster-track.yaml --repo gpillon/k4all --ref main
+```
+
+This one works as on a Monday. It moves the pins, and with the switch `autoCut` on it also
+cuts. With the switch off you get only the pins:
+
+```bash
+gh workflow run cluster-track.yaml --repo gpillon/k4all --ref main -f dry_run=false
+```
+
+The messages of the track that say "start the cluster track again" name the second one. A
+dry run does not count as a run of the track: when only dry runs happen, the watch still says that
+the track is late.
+
+A person can use the same writer in a checkout of `main`. `cut-facts.sh` needs `gh`,
+`helm`, `skopeo` and `jq`:
+
+```bash
+bash bootc/upgrade/cut-facts.sh facts notes
+python3 bootc/upgrade/release-planner.py in-flight --facts facts --now "$(date -u +%FT%TZ)"
+python3 bootc/upgrade/release-planner.py entry --facts facts --now "$(date -u +%FT%TZ)" --write
+```
+
+The operator that `main` pins may be newer than the one that the clusters have. It then
+waits for the next release, whoever cuts it, and the entry of that release names it. The
+check `next-release` refuses a release that does not.
+
+#### Stop the track at once
+
+1. Cancel the run. What it did until then stays:
+
+   ```bash
+   gh run list --repo gpillon/k4all --workflow cluster-track.yaml --limit 3
+   gh run cancel <the number of the run> --repo gpillon/k4all
+   ```
+
+2. Turn the workflow off, so that no other run starts. `enable` turns it on again:
+
+   ```bash
+   gh workflow disable cluster-track.yaml --repo gpillon/k4all
+   ```
+
+   The watch says after some time that the cluster track did not run. That is right.
+
+3. Look how far it came, with `V` as the version of the release pull request:
+
+   ```bash
+   V=v2.8.2
+   gh pr list --repo gpillon/k4all --head bot/release --state all --limit 1
+   git ls-remote https://github.com/gpillon/k4all "refs/tags/$V"
+   gh release view "$V" --repo gpillon/k4all --json isPrerelease,url
+   ```
+
+   - **The release pull request is open, and there is no tag.** Nothing happened. Close
+     the pull request, or leave it.
+   - **It is merged, and there is no tag.** `main` has the entry and the notes, and nobody
+     gets anything from them. Take both out with a pull request, or leave them there: with
+     the track on again, its next run makes the tag.
+   - **The tag is there, and no release.** The build of the tag runs. Cancel it, and look
+     that it published nothing. Then delete the tag, and take the entry and the notes out:
+
+     ```bash
+     gh run list --repo gpillon/k4all --workflow build.yaml --branch "$V"
+     gh run cancel <the number of the run> --repo gpillon/k4all
+     git push https://github.com/gpillon/k4all ":refs/tags/$V"
+     ```
+
+   - **The release is there, as a prerelease.** Never delete it, or its tag. No cluster takes
+     it by itself. Only the promotion makes it Latest. To keep it from that, set
+     `blocked: true` on its entry on `main`. Then the next release repairs it or takes it
+     over (["One candidate at a time"](#one-candidate-at-a-time)).
+   - **It is Latest.** Go on with the next section.
 
 ### Blocking a cluster patch
 
@@ -460,6 +651,100 @@ back", below.
 A release that was already built when you set the block does not have it in its
 graph. If one waits for its promotion, it stays a prerelease: let the next release
 take it over.
+
+### Updates that need the maintainer
+
+A new minor or major version of a component never ships by itself. The release bot prepares
+each one as a pull request, and you give one of three answers. All of it is on GitHub. The
+status page shows the same updates, with the same three links.
+
+| Your answer | What you do | What the bot does then |
+|---|---|---|
+| **Accept** | Merge the pull request, when its checks are green | Nothing. The change is on `main` and ships with the next release that fits |
+| **Later** | Open the link "Later", and create the issue. The form is filled in; you can change the day | Writes a hold until that day, and closes the pull request and the issue |
+| **No** | Open the link "No", and create the issue | Writes a hold of one year for this line of versions (`17.4`), and closes the pull request and the issue. A newer line is a new question |
+
+**No hides repairs too.** While a hold lasts, nobody asks about the later versions of its line,
+also not about one with a security repair, and nothing here tells you about those. So for a
+component of which every update waits for you (`line: none` in `bump-policy.yaml`), where the line
+is the one that clusters run, a "No" ends after 90 days. "Later" does the same until its day.
+
+A newer line of a component with upgrade steps, such as Cilium, gets no pull request while an
+older line is on hold: a cluster takes one step at a time. Only the watch asks about it.
+
+The bot **never merges** such a pull request, with no switch and with no label. Two pull
+requests are open at a time, at most: the tests of each take up to an hour and a half, and
+each merge starts the tests of the other one again. The text of the open ones, and the summary of
+each run, name the updates that wait for a place.
+
+**To take an answer back**, close its issue before the bot has merged it. Later, delete the entry
+in `bootc/upgrade/holds.yaml`, and the update is asked again. To change the day or the words,
+edit the entry, there or in the pull request of the bot. What you write by hand counts, and not
+the form, as long as the number of the issue stays at the beginning of the reason, `No (#512)`.
+To say something that a form cannot say, for example about a group of updates, write the entry
+by hand, with a pull request.
+
+**Who may answer.** Everybody can open an issue. The bot asks GitHub what the person who sent
+it may do here, and only "write" or "admin" counts. An issue of anybody else changes nothing
+and gets no comment. Do not edit your issue after you sent it: a text that was changed does
+not count. Close it and send a new one. An old answer that you open again counts again.
+
+**How an answer gets to `main`.** `main` takes only pull requests, also from the bot. So the
+bot (`.github/workflows/update-answers.yaml`) writes all open answers into `holds.yaml`, in
+one pull request from the branch `bot/answers`, and waits for the required checks. Then it
+makes the file again from the issues, and merges only when it is the same, byte for byte,
+and nothing else changed. That takes about as long as the tests. You have nothing more to do.
+
+**What the pull request says.** What changes for a cluster, what was tested, what is not
+known, and what happens after the merge: also which release brings it. When a change on `main`
+waits for a node patch or a minor already, that one does. "Not ready yet" means that a person has
+to add something first, for example an entry in `acceptances.yaml`. It was **not** tested in the
+lab. Its release is, before users get it, and one that moves Cilium
+[two times](lab-runner.md#a-release-that-moves-cilium-is-tested-twice).
+
+A newer version of the same line updates the same pull request. When you push a commit to it,
+the bot leaves it to you: it writes nothing there any more, and does not close it, also not
+after an answer. When you close it, its branch stays with your commit, and the next pull request
+comes from another one, for example `bot/update/metallb.2`. Delete the branch when nobody needs
+it. The same goes for `bot/answers`.
+
+**A pull request that a stranger opened** from a branch of the bot takes no place and stops
+nothing. The run is red after its work, and says which one to close.
+
+**What the bot does not prepare**, and only names in the summary of its run: Kubernetes, Helm
+and the other programs of the system image, and components that `bump-policy.yaml` marks with
+`byHand`. The watch asks about them, as before.
+
+**Without an answer** nothing ships and nothing is lost. After 14 days the watch turns red, as
+for every update that nobody decided. To close the pull request is no answer: the bot
+opens it again.
+
+**The switches** are in `bootc/upgrade/bump-policy.yaml`, and both are off now. The two forms are
+there all the same. An answer from before the switch goes on gets no word, stays open, and is
+written on that day: close old ones first. The switches:
+
+- `updateAnswers: merge` lets the bot write the answers;
+- `readyUpdates: pull-requests` lets it open the pull requests. It needs the other one.
+
+To see what the bot would do, with the whole texts, start a dry run. It writes nothing:
+
+```bash
+gh workflow run ready-updates.yaml --repo gpillon/k4all --ref main
+gh workflow run update-answers.yaml --repo gpillon/k4all --ref main
+```
+
+With `-f dry_run=false` each of them works as on its own days: every morning.
+
+**To stop it at once**, disable the workflow, and cancel its run when one is going on:
+
+```bash
+gh workflow disable update-answers.yaml --repo gpillon/k4all
+```
+
+To stop only one pull request with answers, add the label `hold` to it, make it a draft, or
+ask for changes in a review. A switch that you turn off on `main` counts at once, also in a run
+that already waits for the tests: it merges nothing, and says so in one last comment on the pull
+request.
 
 ### One candidate at a time
 
@@ -1171,7 +1456,8 @@ moves to v2.8.1. So a cluster has two releases:
   `Release:`, and the Node shows in its `release` annotation. A cluster
   patch never changes it;
 - the cluster's release, `spec.osImage.imageTag` of the cluster's
-  ReleaseManifest. `status` shows it as `Cluster:` on a control plane.
+  ReleaseManifest. `status` shows it as `Cluster:` on a control plane. A worker
+  may not read it, and its `status` says so from v2.8.3.
 
 ```text
 Release:   v2.8.0
@@ -1910,14 +2196,20 @@ Readiness: 1 blocks, 12 disrupts (k4all-operator, checked 2026-11-24T01:12:25Z, 
 ```
 
 Up to 3 findings follow, the ones that block first. A stale verdict has
-`(stale)` after its time. Without one the line is `Readiness: not reported
-by the k4all-operator`; an unreadable one is `Readiness: unreadable
-annotation`, with why. `status --json` has it under `readiness`: the
+`(stale)` after its time. Without one the line is `Readiness: no check yet; the
+k4all-operator makes one before it upgrades this node, and k4all-upgrade run uses
+its own` (before v2.8.3 `Readiness: not reported by the k4all-operator`); an
+unreadable one is `Readiness: unreadable annotation`, with why. A cluster patch
+drains nothing, so from v2.8.3 `plan` shows for it only a check that was made for
+that patch, and only on the node that syncs it. `status --json` has it under `readiness`: the
 verdict's fields and `state` (`fresh`, `stale`, `missing`, `malformed`, or
 `unknown` when the Node cannot be read).
 
 From v2.7.3, outside a plan, `status` reads a verdict for the release the
-node runs, or for an older one, as up to date, not stale (k4all#191). The
+node runs, or for an older one, as up to date, not stale (k4all#191). From
+v2.8.3 a control plane does the same after a cluster patch, for the release the
+cluster runs, when every node is Ready and on this node's release, and none is
+in an upgrade. The
 k4all-operator checks the newest release it can reach, every 30 minutes
 while there is one. After the last hop it has nothing newer to check, so
 its last verdict stays, for a release that is not ahead of the node, and

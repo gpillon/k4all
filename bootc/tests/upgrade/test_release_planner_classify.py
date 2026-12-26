@@ -23,8 +23,8 @@ def outside_actions(monkeypatch):
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
 
 
-def change(number, *paths, author="gpillon", commit="c" * 40):
-    return {"commit": commit, "pullRequest": number,
+def change(number, *paths, author="gpillon", commit="c" * 40, merged="2027-01-02T00:00:00Z"):
+    return {"commit": commit, "pullRequest": number, "merged": merged if number else None,
             "author": author if number else None, "paths": list(paths)}
 
 

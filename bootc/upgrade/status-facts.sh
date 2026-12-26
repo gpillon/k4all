@@ -109,8 +109,12 @@ reached() {
   jq . <<< "${runs}"
 }
 
+# The runs of a list that are no dry run: the name of a dry run says it.
+real='select((.display_title // "") | endswith(", dry run") | not)'
+
 # runs WORKFLOW: since when it is on main, and its last runs there. A run of
-# another branch is somebody's experiment.
+# another branch is somebody's experiment, and a dry run of the cluster track did
+# none of its work.
 runs() {
   local since test=''
   since="$(git log --first-parent -m --diff-filter=A --format=%cI -1 -- ".github/workflows/$1")"
@@ -118,7 +122,8 @@ runs() {
   if [ "$1" = lab.yaml ]; then test="+ {test: (.display_title | ${lab_test})}"; fi
   get "actions/workflows/$1/runs?branch=main&per_page=50" | jq -e --arg since "${since}" \
     "{since: \$since,
-      runs: [.workflow_runs[] | {id, created_at, event, status, conclusion} ${test}]}" |
+      runs: [.workflow_runs[] | ${real}
+             | {id, created_at, event, status, conclusion} ${test}]}" |
     if [ "$1" = lab.yaml ]; then reached; else cat; fi
 }
 
@@ -269,4 +274,13 @@ fi
 # The new versions of the components.
 ${STATUS_UPSTREAM:-bash bootc/upgrade/watch-facts/upstream.sh "${facts}"} ||
   { echo "status-facts: no upstream.json" >&2; status=1; }
+
+# The three answers to each update that needs the maintainer (k4all#396).
+choices() {
+  bash bootc/upgrade/ready-facts.sh "${work}/ready" >&2 &&
+    cp "${facts}/upstream.json" "${work}/ready/" &&
+    python3 bootc/upgrade/release-planner.py ready-updates choices --today "$(date -u +%F)" \
+      --facts "${work}/ready" --web "https://github.com/${GITHUB_REPOSITORY}"
+}
+if [ -e "${facts}/upstream.json" ]; then keep choices.json choices; fi
 exit "${status}"

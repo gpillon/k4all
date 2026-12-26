@@ -89,8 +89,34 @@
 #                bot-owned or not, and a human merges
 #   bot-owned    when the pull request is bot-owned, main's required checks
 #                are green, and nobody stopped it
-# What counts is the value on main at the moment of the merge.
+# What counts is the value on main at the moment of the merge. Change the line
+# itself: with a second one the bot merges nothing, and the run is red.
 autoMerge: report-only
+
+# autoCut: whether the cluster track cuts a cluster patch by itself
+# (docs/upgrades.md, "The cluster track cuts a cluster patch"; ADR-0020):
+#   report-only    never: each run says which release it would cut, with its
+#                  entry in releases.yaml and its notes, and changes nothing
+#   cluster-patch  when nothing is in the way, the release bot opens the release
+#                  pull request, merges it and tags the merge
+# It does not need autoMerge. What counts is the value on main: the bot reads it
+# there each time before it writes. The maintainer turns it on (k4all#260).
+# Change the line itself: with a second one nothing is cut, and the run is red.
+autoCut: report-only
+
+# readyUpdates: whether the release bot opens a pull request for each update that needs
+# the maintainer (docs/upgrades.md, "Updates that need the maintainer"):
+#   report-only    never: each run says which ones it would open, with their text
+#   pull-requests  it opens them, a few at a time, and keeps them up to date. It never
+#                  merges one, whatever autoMerge says
+# updateAnswers: whether the bot writes the answers "later" and "no" into holds.yaml:
+#   report-only    never: each run says what it would write
+#   merge          it writes the answers of who can write to this repository in one pull
+#                  request, and merges that when main's required checks are green
+# Turn on updateAnswers first or both together: without it the links in the pull
+# requests do nothing. What counts is the value on main at the moment of the change.
+readyUpdates: report-only
+updateAnswers: report-only
 
 components:
   # --- Networking ---
@@ -329,10 +355,8 @@ components:
       "0.8.2": *operator-0-8
     nodeImage: true
     byHand: >-
-      a release in bootc/upgrade/releases.yaml that syncs the release manifest
-      and names the new operator in its notes, and, when the operator's
-      install.yaml does not name them, the images that it starts by itself in
-      `moreImages` of bootc/upgrade/bump-policy.yaml
+      the images that the operator starts by itself, in `moreImages` of
+      bootc/upgrade/bump-policy.yaml, when its install.yaml does not name them
     pins: [k4all-operator.version, k4all-metadata.version]
 
   k4all-addon:

@@ -24,6 +24,7 @@ BASE, HEAD, OTHER = "b" * 40, "a" * 40, "c" * 40
 FRAGMENT = "bootc/upgrade/changes/300.yaml"
 RELEASES = "bootc/upgrade/releases.yaml"
 CHECKS = ["lint-and-test", "chart-pins", "coupled-pins", "kind-e2e"]
+AGAIN = "gh workflow run cluster-track.yaml --ref main -f dry_run=false"
 RUN_URL = "https://github.com/gpillon/k4all/actions/runs/7"
 NOW = TODAY + "T10:00:00Z"
 MARKER = "<!-- k4all: bot-owned -->\n"
@@ -52,16 +53,17 @@ class Pull(Upstream):
         self.tags = dict.fromkeys(["v2.7.8", "v2.8.0", "v2.9.0-rc.1", "v3"], "2026-11-01T00:00:00Z")
         self.pull = {"number": 300, "author": BOT, "draft": False, "base": "main", "head": HEAD,
                      "headRef": "bot/cluster-track", "headRepo": "gpillon/k4all",
-                     "baseRepo": "gpillon/k4all"}
+                     "baseRepo": "gpillon/k4all", "created": "2026-12-21T04:00:00Z"}
         self.labels = ["cluster"]
         self.checks = [self.check(i, name) for i, name in enumerate(CHECKS)]
         self.reviews = []
+        self.above = self.below = ""        # of the switch, in the policy of main
         self.commits = [self.commit(HEAD, BASE)]
         self.diff = MANIFEST_MOVES + FRAGMENT_IS_NEW
         self.main_changed = []
         self.rules = [{"type": "deletion"}, {"type": "required_status_checks", "parameters": {
             "required_status_checks": [{"context": check} for check in CHECKS]}}]
-        self.comments = []
+        self.comments, self.stops = [], []
         self.head = self.bumped()
         self.fragment = "class: cluster\npreReboot: false\n"
 
@@ -90,13 +92,13 @@ class Pull(Upstream):
         for name, doc in (("pull", self.pull), ("commits", {"base": BASE, "commits": self.commits}),
                           ("rules", self.rules), ("comments", self.comments),
                           ("checks", self.checks), ("reviews", self.reviews),
-                          ("labels", self.labels),
+                          ("labels", self.labels), ("stops", self.stops),
                           ("tags", self.tags), ("latest", self.latest),
                           ("upstream", {"sources": self.sources})):
             (facts / (name + ".json")).write_text(json.dumps(doc))
         (facts / "main" / "bootc" / "upgrade").mkdir(parents=True)
-        (facts / "main" / POLICY).write_text(yaml.safe_dump(
-            {} if self.switch is None else {"autoMerge": self.switch}))
+        (facts / "main" / POLICY).write_text(self.above + yaml.safe_dump(
+            {} if self.switch is None else {"autoMerge": self.switch}) + self.below)
         (facts / "main" / RELEASES).write_text(yaml.safe_dump(self.graph))
         (facts / "diff").write_text(self.diff)
         (facts / "main-changed").write_text("".join(path + "\0" for path in self.main_changed))
@@ -489,8 +491,8 @@ def test_an_answer_that_does_not_come_is_no_end_of_the_wait(pull, name):
 
 
 # --- how a person stops it -----------------------------------------------------------------
-def review(state, author="gpillon", association="OWNER"):
-    return {"author": author, "association": association, "state": state}
+def review(state, author="gpillon", association="OWNER", at=TODAY + "T09:00:00Z"):
+    return {"author": author, "association": association, "state": state, "at": at}
 
 
 @pytest.mark.parametrize("change, how", [
@@ -547,6 +549,94 @@ def test_a_red_check_is_red_also_when_a_person_stopped_it(pull):
     assert "main changed" in decision["text"] and "label `hold`" in decision["text"]
 
 
+def stop(at, event="labeled", label="hold"):
+    return {"event": event, "label": label if event == "labeled" else None, "at": at}
+
+
+LONG_AGO, JUST = "2026-12-08T09:59:59Z", "2026-12-08T10:00:00Z"     # 14 days before NOW
+DRAFT = "convert_to_draft"      # as GitHub calls it in the events of real pull requests
+FORGOTTEN = {
+    "the label": ({}, [stop(LONG_AGO)]),
+    "in another spelling": ({}, [stop(LONG_AGO, label="Hold")]),
+    "two of them": ({}, [stop("2026-10-01T00:00:00Z"), stop(LONG_AGO)]),
+    "another label since": ({}, [stop(LONG_AGO), stop(JUST, label="cluster")]),
+    "a draft since": ({}, [stop(LONG_AGO), stop(JUST, DRAFT)]),
+    "a draft": ({"draft": True}, [stop(LONG_AGO, DRAFT)]),
+    # GitHub does not say since when: since the opening at most
+    "no date": ({"created": LONG_AGO}, []),
+    "a draft from the start": ({"draft": True, "created": LONG_AGO}, []),
+}
+
+
+@pytest.mark.parametrize("name", FORGOTTEN)
+def test_a_stop_of_more_than_two_weeks_is_red(pull, name):
+    change, pull.stops = FORGOTTEN[name]
+    pull.pull.update(change)
+    draft = "draft" in change
+    pull.labels = [] if draft else ["cluster", "hold"]
+    decision, [why], text = pull.judge()
+    # nothing else changes: it is the bot's, and the comment says who stopped it
+    assert (decision["owned"], decision["merge"]) == (True, False) and "Somebody stopped #300" in text
+    assert "Somebody stopped this" in decision["text"]
+    # what waits, since when, and what to do
+    assert why.startswith("#300 %s since 2026-12-08. " % (
+        "is a draft" if draft else "has the label `hold`"))
+    assert ("Mark it as ready for review, or close it" if draft else
+            "Take the label away, or close it") in why
+    # with the switch off the bot merges nothing, so nobody waits for it
+    pull.switch = "report-only"
+    assert pull.judge()[1] == []
+
+
+@pytest.mark.parametrize("change, labels, stops", [
+    ({}, ["hold"], [stop(JUST)]),
+    # it was taken off in between
+    ({}, ["hold"], [stop(LONG_AGO), stop(JUST)]), ({}, ["hold"], [stop(JUST), stop(LONG_AGO)]),
+    ({"draft": True}, [], [stop(LONG_AGO), stop(JUST, DRAFT)]),
+    ({}, ["hold"], []),         # opened yesterday
+])
+def test_a_stop_of_two_weeks_is_no_news(pull, change, labels, stops):
+    pull.pull.update(change)
+    pull.labels, pull.stops = labels, stops
+    decision, red, _ = pull.judge()
+    assert decision["merge"] is False and red == []
+
+
+def test_a_stop_that_is_over_is_over(pull):
+    pull.stops = [stop(LONG_AGO), stop(LONG_AGO, DRAFT)]
+    pull.reviews = [review("CHANGES_REQUESTED", at=LONG_AGO), review("APPROVED"),
+                    review("DISMISSED", "x", at=LONG_AGO)]
+    assert pull.judge()[0]["merge"] is True
+
+
+@pytest.mark.parametrize("later", [[], [review("COMMENTED")], [review("APPROVED", "y")]])
+def test_a_review_of_more_than_two_weeks_that_asks_for_changes_is_red(pull, later):
+    pull.reviews = [review("CHANGES_REQUESTED", "x", "COLLABORATOR", LONG_AGO)] + later
+    decision, [why], text = pull.judge()
+    assert (decision["owned"], decision["merge"]) == (True, False) and "Somebody stopped #300" in text
+    # what waits, since when, and who can end it
+    assert why.startswith("#300 has a review of `x` that asks for changes since 2026-12-08. ")
+    assert "`x` has to approve it, or somebody who can write here dismisses that review" in why
+    pull.switch = "report-only"
+    assert pull.judge()[1] == []
+
+
+@pytest.mark.parametrize("reviews, red", [
+    ([review("CHANGES_REQUESTED", at=JUST)], 0),
+    # asked again since: that person looked at it
+    ([review("CHANGES_REQUESTED", at=LONG_AGO), review("CHANGES_REQUESTED", at=JUST)], 0),
+    # a stranger's stops nothing
+    ([review("CHANGES_REQUESTED", "x", "NONE", LONG_AGO)], 0),
+    ([review("CHANGES_REQUESTED", at=LONG_AGO), review("CHANGES_REQUESTED", "x", at=JUST)], 1),
+    ([review("CHANGES_REQUESTED", at=LONG_AGO), review("CHANGES_REQUESTED", "x", at=LONG_AGO)], 2),
+    # no date is no reason to wait in green
+    ([review("CHANGES_REQUESTED", at=None)], 1),
+])
+def test_each_review_has_its_own_two_weeks(pull, reviews, red):
+    pull.reviews = reviews
+    assert len(pull.judge()[1]) == red
+
+
 # --- a release on its way ---------------------------------------------------------------------
 # TODAY is 2026-12-22, and NOW 10 o'clock.
 @pytest.mark.parametrize("tags", [["v2.8.1"], ["v2.9.0", "v2.9.0-rc.1"], ["v2.8.10"]])
@@ -561,7 +651,7 @@ def test_no_merge_while_a_release_is_on_its_way(pull, tags, tagged):
     assert "#300 waits: " + why in text
     # and nothing starts the track after the promotion
     for said in (text, decision["text"]):
-        assert why in said and "v2.8.0" in said and "start the cluster track again" in said
+        assert why in said and "v2.8.0" in said and AGAIN in said
     assert "waits for a release" in decision["text"] and "by hand" not in decision["text"]
     decision, red, _ = pull.confirm()
     assert (decision["merge"], red) == (False, []) and why in decision["comment"]["body"]
@@ -573,7 +663,7 @@ def test_a_release_that_hangs_is_red(pull):
     pull.tags["v2.8.1"] = "2026-12-14T09:59:59Z"
     [reason] = pull.refused(owned=True)
     assert "the release v2.8.1 was tagged more than 8 days ago" in reason
-    assert "start the cluster track again" in reason
+    assert AGAIN in reason
     decision, red, _ = pull.confirm()
     assert decision["merge"] is False and len(red) == 1
     # one more that is only on its way changes nothing in that
@@ -625,7 +715,7 @@ def test_releases_that_cannot_be_read_are_never_a_yes(pull, latest, tags):
 # The last one is an error that no reader of a fact knows about (RecursionError).
 @pytest.mark.parametrize("text", [None, "[1]", "{", "[" * 100000], ids=["none", "other", "cut", "deep"])
 @pytest.mark.parametrize("name", ["commits.json", "diff", "main-changed", "rules.json",
-                                  "checks.json", "reviews.json", "labels.json", "tags.json",
+                                  "checks.json", "reviews.json", "labels.json", "stops.json", "tags.json",
                                   "latest.json",
                                   "upstream.json", "head/manifest.yaml", "base/" + MANIFEST,
                                   "base/" + POLICY, "main/" + POLICY, "main/" + RELEASES])
@@ -700,6 +790,17 @@ def test_a_switch_that_is_not_understood_is_off_and_red(pull, value):
     for decision, red, _ in (pull.judge(), pull.confirm()):
         assert decision["merge"] is False
         assert len(red) == 1 and "autoMerge is not report-only or bot-owned" in red[0]
+
+
+@pytest.mark.parametrize("more", ["autoMerge: bot-owned", "autoMerge: report-only",
+                                  '"autoMerge": bot-owned', "autoMerge : bot-owned"])
+@pytest.mark.parametrize("where", ["above", "below"])
+def test_a_switch_that_is_there_twice_is_off_and_red(pull, more, where):
+    # YAML takes the last one, and a person who stops the bot may have written the first
+    setattr(pull, where, more + "\n")
+    for decision, red, _ in (pull.judge(), pull.confirm()):
+        assert decision["merge"] is False
+        assert len(red) == 1 and "exactly one line has to begin with `autoMerge:`" in red[0]
 
 
 def test_the_switch_is_the_one_of_main_now(pull):
@@ -886,23 +987,29 @@ def test_the_texts_say_how_to_stop_it_and_what_the_yes_does_not_say(monkeypatch)
 # --- the jobs of cluster-track.yaml, on the fake GitHub ------------------------------------------
 TRACK = yaml.safe_load(WORKFLOWS["cluster-track.yaml"])
 SLEEP = """#!/usr/bin/env python3
-# A minute of the wait: the next of state["later"] happens.
-import json, os
+# A minute of the wait: the next of state["later"] happens; "main" is its new commit.
+import json, os, subprocess
 path = os.environ["STATE"]
 state = json.load(open(path))
 state["slept"] = state.get("slept", 0) + 1
 state.update((state.get("later") or [{}]).pop(0))
 assert state["slept"] < 20, "it waits for ever"
+if state.get("main"):
+    subprocess.run(["git", "-C", os.environ["ORIGIN"], "update-ref", "refs/heads/main",
+                    state.pop("main")], check=True)
 json.dump(state, open(path, "w"))
 """
 
 
 class Run:
     """One run of the cluster track: its jobs do what the workflow file says, step
-    by step. Only the job `bump` is played, and the actions, which are few."""
+    by step. Only the actions are played, which are few, and of the job `bump` all but
+    the step of a dry run (says())."""
 
-    def __init__(self, github, patch=1, attempt=1, wait=None, bump=True):
+    def __init__(self, github, patch=1, attempt=1, wait=None, bump=True, event="schedule",
+                 dry_run=None, ref="refs/heads/main"):
         self.github, self.attempt, self.wait = github, attempt, wait
+        self.given = {"github.event_name": event, "inputs.dry_run": dry_run, "github.ref": ref}
         self.sha = github.git(github.origin, "rev-parse", "main").strip()
         self.artifacts = github.path / "artifacts"
         shutil.rmtree(self.artifacts, ignore_errors=True)
@@ -918,16 +1025,29 @@ class Run:
         if kind in ("needs", "steps"):
             name, outputs, key = rest.split(".")
             assert outputs == "outputs"
-            known = self.jobs[name]["outputs"] if kind == "needs" else steps.get(name, {})
+            known = (self.jobs.get(name, {"outputs": {}})["outputs"] if kind == "needs"
+                     else steps.get(name, {}))
             return known.get(key, "")
         return {"github.token": "default-token", "github.server_url": "https://github.com",
                 "github.repository": "gpillon/k4all", "github.run_id": "7",
-                "github.ref": "refs/heads/main", "runner.temp": str(self.github.path / "temp"),
+                "runner.temp": str(self.github.path / "temp"), **self.given,
                 "vars.K4ALL_BOT_CLIENT_ID": "id", "secrets.K4ALL_BOT_PRIVATE_KEY": "key",
                 }[expression]
 
-    def expand(self, text, steps):
-        return re.sub(r"\$\{\{ (.+?) \}\}", lambda found: self.value(found[1], steps), str(text))
+    def expression(self, text, steps, needs=()):
+        """What GitHub makes of ``text``, for the few forms that the file has."""
+        if text == "toJSON(needs)":
+            return json.dumps({name: self.jobs[name] for name in needs if name in self.jobs})
+        text = re.sub(r"\b(needs|github|steps|vars|secrets|runner|inputs)\.[\w.-]+",
+                      lambda found: repr(self.value(found[0], steps)), text)
+        for old, new in (("!cancelled()", "True"), ("!(", "not ("), ("&&", " and "), ("||", " or "),
+                         ("success()", "True"), ("== false", "is False")):
+            text = text.replace(old, new)
+        return eval(text.strip(), {"__builtins__": {}})
+
+    def expand(self, text, steps, needs=()):
+        return re.sub(r"\$\{\{ (.+?) \}\}",
+                      lambda found: str(self.expression(found[1], steps, needs)), str(text))
 
     def starts(self, job):
         condition = job.get("if", "success()").replace("${{", "").replace("}}", "")
@@ -935,11 +1055,50 @@ class Run:
         if "cancelled()" not in condition and "always()" not in condition:
             if any(self.jobs[name]["result"] != "success" for name in needs):
                 return False
-        condition = re.sub(r"(needs|github)\.[\w.-]+", lambda found: repr(self.value(found[0], {})),
-                           condition)
-        for old, new in (("!cancelled()", "True"), ("&&", "and"), ("success()", "True")):
-            condition = condition.replace(old, new)
-        return eval(condition.strip(), {"__builtins__": {}})
+        return self.expression(condition, {})
+
+    def shell(self, job, step, steps, needs, work, temp):
+        """Runs one step; (what it prints, its outputs, its exit code)."""
+        output = temp / "output"
+        output.write_text("")
+        env = dict(self.github.env, GITHUB_OUTPUT=str(output), RUNNER_TEMP=str(temp),
+                   GITHUB_RUN_ATTEMPT=str(self.attempt), GITHUB_REPOSITORY="gpillon/k4all",
+                   GITHUB_STEP_SUMMARY=str(temp / "summary"))
+        env.pop("GH_TOKEN")
+        for holder in (TRACK, job, step):
+            env.update({key: self.expand(value, steps, needs)
+                        for key, value in holder.get("env", {}).items()})
+        if self.wait is not None:
+            env["WAIT_MINUTES"] = str(self.wait)
+        proc = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=work, env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              check=False, timeout=120)
+        return proc.stdout, dict(line.split("=", 1) for line in output.read_text().splitlines()), \
+            proc.returncode
+
+    def places(self):
+        """An empty work tree and an empty folder for a job."""
+        work, temp = self.github.path / "checkout", self.github.path / "temp"
+        for old in (work, temp):
+            shutil.rmtree(old, ignore_errors=True)
+            old.mkdir()
+        return work, temp
+
+    def says(self):
+        """The step of the job `bump` that says what the bot would do; its text, or None
+        when it does not run."""
+        job, steps = TRACK["jobs"]["bump"], {"bump": {"decided": "true"}}
+        [step] = [each for each in job["steps"] if "bot-pull-request.sh" in each.get("run", "")]
+        if not self.expression(step["if"].replace("${{", "").replace("}}", ""), steps):
+            return None
+        work, temp = self.places()
+        self.github.git(self.github.path, "clone", "--quiet", self.github.origin, work)
+        shutil.copytree(self.artifacts / "bump", work / "bump")
+        text, _, code = self.shell(job, step, steps, (), work, temp)
+        self.jobs["bump"]["log"] += text
+        if code:
+            self.jobs["bump"]["result"] = "failure"
+        return text
 
     def job(self, name):
         """Runs one job; its result, or "skipped"."""
@@ -948,45 +1107,35 @@ class Run:
         if not self.starts(job):
             return mine["result"]
         mine["result"] = "success"
-        work, temp = self.github.path / "checkout", self.github.path / "temp"
-        for old in (work, temp):
-            shutil.rmtree(old, ignore_errors=True)
-        temp.mkdir()
-        steps = {}
+        work, temp = self.places()
+        steps, needs = {}, job["needs"] if isinstance(job["needs"], list) else [job["needs"]]
         for step in job["steps"]:
             condition = step.get("if", "")
-            assert condition in ("", "${{ !cancelled() }}")
-            if mine["result"] == "failure" and not condition:
+            if condition != "${{ !cancelled() }}" and (
+                    mine["result"] == "failure"
+                    or condition and not self.expression(condition, steps)):
                 continue
             options = {key: self.expand(value, steps) for key, value in step.get("with", {}).items()}
             if "run" in step:
-                output = temp / "output"
-                output.write_text("")
-                env = dict(self.github.env, GITHUB_OUTPUT=str(output), RUNNER_TEMP=str(temp),
-                           GITHUB_RUN_ATTEMPT=str(self.attempt), GITHUB_REPOSITORY="gpillon/k4all",
-                           GITHUB_STEP_SUMMARY=str(temp / "summary"))
-                env.pop("GH_TOKEN")
-                for holder in (TRACK, job, step):
-                    env.update({key: self.expand(value, steps)
-                                for key, value in holder.get("env", {}).items()})
-                if self.wait is not None:
-                    env["WAIT_MINUTES"] = str(self.wait)
-                proc = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=work, env=env,
-                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                      check=False, timeout=120)
-                mine["log"] += proc.stdout
-                steps[step.get("id")] = dict(line.split("=", 1)
-                                             for line in output.read_text().splitlines())
-                if proc.returncode and not step.get("continue-on-error"):
+                text, steps[step.get("id")], code = self.shell(job, step, steps, needs, work, temp)
+                mine["log"] += text
+                if code and not step.get("continue-on-error"):
                     mine["result"] = "failure"
                 continue
             action = step["uses"].partition("@")[0]
             if action == "actions/create-github-app-token":
                 steps[step["id"]] = {"token": "app-token"}
+                mine["token"] = True
             elif action == "actions/checkout":
-                self.github.git(self.github.path, "clone", "--quiet", self.github.origin, work)
-                self.github.git(work, "checkout", "--quiet", "-B", "main",
-                                "origin/" + options["ref"] if "ref" in options else self.sha)
+                if (work / ".git").exists():        # a second one, over the first
+                    self.github.git(work, "fetch", "--quiet", "--prune", "origin")
+                    self.github.git(work, "clean", "--quiet", "-ffdx")
+                else:
+                    self.github.git(self.github.path, "clone", "--quiet", self.github.origin, work)
+                self.github.git(work, "checkout", "--quiet", "--force", "-B", "main",
+                                self.commit_of(options["ref"]) if "ref" in options else self.sha)
+            elif action == "azure/setup-helm":
+                assert options["version"].startswith("v")
             elif action == "actions/upload-artifact":
                 source = work / options["path"]
                 target = self.artifacts / options["name"]
@@ -1000,10 +1149,15 @@ class Run:
                 assert action == "actions/download-artifact"
                 for each in self.artifacts.iterdir():
                     if options.get("name", each.name) == each.name:
-                        shutil.copytree(each, work / options["path"], dirs_exist_ok=True)
+                        shutil.copytree(each, work / options["path"], symlinks=True,
+                                        dirs_exist_ok=True)
         mine["outputs"] = {key: self.expand(value, steps)
                            for key, value in job.get("outputs", {}).items()}
         return mine["result"]
+
+    @staticmethod
+    def commit_of(ref):
+        return ref if re.fullmatch("[0-9a-f]{40}", ref) else "origin/" + ref.removeprefix("refs/heads/")
 
     def decision(self):
         return json.loads(self.jobs["bot-owned"]["outputs"]["decision"])
@@ -1178,7 +1332,8 @@ def test_all_pages_of_what_github_lists_are_read(merging):
     assert merging.pull()["merged"] is True
     merging.git(merging.path / "seed", "pull", "--quiet", merging.origin, "main")
     merging.run(1)
-    said = [{"user": {"login": name}, "author_association": "OWNER", "state": state}
+    said = [{"user": {"login": name}, "author_association": "OWNER", "state": state,
+             "submitted_at": ago(1)}
             for name, state in (("a", "COMMENTED"), ("b", "APPROVED"), ("c", "CHANGES_REQUESTED"))]
     labels = [{"name": name} for name in ("cluster", "x", "hold")]
     for stop in ({"reviews": said}, {"reviews": [], "labels": labels}):
@@ -1348,7 +1503,7 @@ def test_a_verdict_about_somebody_elses_pull_request(merging, wrong):
 # --- a person ------------------------------------------------------------------------------------
 def test_a_stop_lasts_until_a_person_takes_it_back(merging):
     asks = {"user": {"login": "gpillon"}, "author_association": "OWNER",
-            "state": "CHANGES_REQUESTED"}
+            "state": "CHANGES_REQUESTED", "submitted_at": ago(1)}
     merging.run(1)
     for patch, stop, how in ((1, {"labels": [{"name": "hold"}]}, "the label `hold`"),
                              (2, {"labels": [], "draft": True}, "is a draft"),
@@ -1370,6 +1525,45 @@ def test_a_stop_lasts_until_a_person_takes_it_back(merging):
     merging.pull(reviews=[asks, dict(asks, state="DISMISSED")])
     merging.track(2)
     assert merging.pull()["merged"] is True
+
+
+def ago(days):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400))
+
+
+@pytest.mark.parametrize("since, red", [(20, True), (13, False)])
+@pytest.mark.parametrize("stop, over, how", [
+    # as GitHub answers: a draft's event has no label
+    (lambda when: {"draft": True, "events": [
+        {"event": "review_requested", "created_at": ago(40)},
+        {"event": "convert_to_draft", "created_at": when},
+        {"event": "labeled", "label": {"name": "cluster"}, "created_at": ago(40)}]},
+     {"draft": False}, "is a draft"),
+    (lambda when: {"reviews": [{"user": {"login": "x"}, "author_association": "COLLABORATOR",
+                                "state": "CHANGES_REQUESTED", "submitted_at": when}]},
+     {"reviews": []}, "has a review of `x` that asks for changes")])
+def test_since_when_a_person_stops_it(merging, stop, over, how, since, red):
+    merging.run(1)
+    merging.pull(created_at=ago(40), **stop(ago(since)))
+    assert results(merging.track()) == ["success", "failure" if red else "success", "success", "success"]
+    assert merging.merges() == []
+    assert ("#300 %s since %s. " % (how, ago(since)[:10]) in merging.issue()) if red else \
+        merging.issue() is None
+    merging.pull(**over)
+    merging.track()
+    assert merging.pull()["merged"] is True and merging.issue() is None
+
+
+def test_a_stop_that_somebody_forgot_reaches_the_issue(merging):
+    merging.run(1)
+    merging.pull(labels=[{"name": "hold"}], events=[
+        {"event": "labeled", "label": {"name": "hold"}, "created_at": "2026-01-02T03:04:05Z"}])
+    assert results(merging.track()) == ["success", "failure", "success", "success"]
+    assert merging.merges() == [] and "#300 has the label `hold` since 2026-01-02. " in merging.issue()
+    assert "Somebody stopped this" in merging.saved("comments")[0]
+    merging.pull(labels=[])
+    merging.track()
+    assert merging.pull()["merged"] is True and merging.issue() is None
 
 
 def test_a_stop_that_comes_after_the_verdict(merging):
@@ -1404,7 +1598,7 @@ def test_only_the_commit_that_this_run_pushed(merging):
     assert merging.git(merging.origin, "diff", pushed.strip(), "bot/cluster-track") == ""
     track.job("bot-owned")
     assert track.decision()["merge"] is False and track.decision()["owned"] is False
-    assert "not one that this run of the cluster track made" in track.jobs["bot-owned"]["log"]
+    assert "not one that this run made" in track.jobs["bot-owned"]["log"]
 
 
 def test_a_pull_request_to_another_branch_is_not_it(merging):

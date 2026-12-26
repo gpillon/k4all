@@ -607,6 +607,60 @@ there is one hop, as without `both`.
    cluster: a second readiness report, every node Ready and not cordoned, and no
    PodDisruptionBudget that would hold the next drain.
 
+**The new components on the old image.** The bootstrap node hops first, and then syncs the release
+manifest. From then on every other node runs the new components on the old image, until its own
+reboot: with three nodes 10 to 14 minutes on the first worker and 20 to 26 on the second. Nothing
+waits for them: the operator may cordon the next node two seconds after the sync, and does not ask
+whether every pod runs. So during the whole hop
+[`lab-old-image.sh`](../bootc/tests/lab/lab-old-image.sh) asks the API server every 15 seconds for
+the nodes, the pods and the release manifest, and writes down each look, also one without an
+answer. It only reads, and nothing waits for it: the hop is the one that a user has. After the hop
+[`lab-old-image-checks.py`](../bootc/tests/lab/lab-old-image-checks.py) judges the looks at each node
+between the sync and its reboot. Every pod counts, but for the lab's own and those of Jobs:
+
+- `old-image` judges what a DaemonSet or a Deployment has on a node as one, also when its pod is made
+  again and again. It runs when it was Ready for 60 seconds without a break. In real hops a good new
+  pod had 103 seconds at least before the reboot, and healthy programs that lost their lease ran for
+  53 to 62 seconds before they started again.
+  - Red, with the component, the pod, the node and the reason: it was not Ready there for more than
+    10 minutes in all. A DaemonSet that had a pod on the node before is not Ready as long as it has
+    none. A node may reboot before that. So what has an error (a container that cannot be made, an
+    image that cannot be pulled, a mount that fails, a pod that the kubelet refuses) is red after 2.5
+    minutes since it last ran, when it still has the error at the end. A registry that is away at
+    that moment is red too. A good pod takes up to 3 minutes, nearly all of it the download of its
+    image.
+  - A WARN and no PASS, when nobody knows: no look at the node for 2 minutes, because the API server
+    gave no answer, the node was not Ready or the one who looks was gone; a node that took more than
+    10 minutes to come back, or whose time with the old image is in no look; the cluster's warnings
+    could not be read, and only they tell of a mount that fails; something did not come to run in the
+    time that it had; a container that started again three times or more, and did not run for the
+    last 200 seconds; or a DaemonSet that is new and came to a worker only with the new image, or
+    whose new pod came to no worker before that. A user's node has no such component until its
+    reboot.
+  - Told in the line, and no reason for a WARN: something that did not come to run in less than 5
+    minutes, when the same images ran on another node with the old image; a worker that kept the old
+    pod of a DaemonSet until its reboot, when another one had the new pod; and a container that
+    started again three times or more, and ran for the last 200 seconds. When the control plane is
+    slow, healthy programs lose their lease and do that.
+  - Not found: a program that runs for more than a minute each time, and starts again fewer than
+    three times before the reboot, as it can be on the first worker; one that runs for more than 200
+    seconds each time; and what stops for good less than 2.5 minutes before the reboot.
+  - A component that may only be ready once the last node has the new image can go on the list
+    `LATE`, with its reason, which the line then tells. The list is empty;
+- `old-image-unseen`, always a WARN, names the other new pods that ran on no node with the old image,
+  or had too little time there. The drain takes the pods of a Deployment away long before the reboot,
+  on the first worker 1 to 8 minutes after the sync. So one that started again three times there is
+  here too. Where the only pod of a Deployment runs is chance. A DaemonSet is here only when no worker
+  has it at the end either: `traefik` runs on the control plane, so in the lab only on the node that
+  hops first. With more control-plane nodes a user may have it on the old image;
+- `old-image-avc` lists the SELinux denials on the old image since the sync, with the node, the time
+  and what was denied. Not those of the old release's allow-list, nor those that the same boot had
+  before the sync: they are the old release's own.
+
+A cluster with two nodes has one such node, for about 10 minutes. The hop that a sync makes first has
+the same checks, in `hop/`. The looks are in `evidence/cluster/old-image.jsonl`, and the cluster's
+warnings at the end in `old-image-events.json`.
+
 **A candidate that is not a release yet** needs its image, under its version as
 the tag, and a graph with the image's digest:
 
@@ -686,6 +740,10 @@ hardest to upgrade:
   console every 10 seconds, and never silent for more than 45 seconds from its start
   to the end of the test. It writes new bytes to its disk each time, and must read
   them back from Ceph, twice. A guest that was shut down and started again is red.
+  The seconds are between the times that the node's log gives the lines, so lines that
+  reach the log late are red too. `console.log` tells the two apart: when several lines
+  have the same time, and their `up` goes on in steps of about 10 seconds, the guest and
+  its disk never stood still.
 
 Every hop also tells the least free memory of the machine that runs the nodes
 (`memory`; a warning under 2 GiB). `evidence/cluster/samples.jsonl` has every
@@ -705,13 +763,22 @@ does not have. A run with a fault, of any scenario, is never green. When the che
 the fault is for was good, the job fails with "the fault NAME broke nothing". When that check
 gave no verdict, because the run ended before it, the line is "the fault NAME proved
 nothing", next to the line with the reason. Why the check is red is not looked at: read its
-line. With `ceph-vm` there are two more, and each must turn exactly one check red:
+line. With `ceph-vm` there are three more, and each is for exactly one check:
 
 - `ceph-unhealthy`: after all checks of the hop, one OSD stops, and Ceph is
   looked at once more. `ceph` passes the first time and fails the second;
 - `lost-vmi`: the hop starts with a guest that a drain shuts down, and that nothing
   starts again. Only `guest` fails. Its volume is `ReadWriteOnce`, so it cannot migrate:
-  KubeVirt's update leaves such a guest where it is, whatever the order of the nodes.
+  KubeVirt's update leaves such a guest where it is, whatever the order of the nodes;
+- `old-image`: on the worker that hops last, a directory in `/run` that `virt-handler` mounts is
+  a link to itself. The `virt-handler` that runs keeps what it has, and the new one cannot start.
+  After the reboot `/run` is new, so the hop ends well, and `old-image` fails. Its line can name
+  the other worker too: a DaemonSet replaces one pod at a time, so behind the broken one that
+  worker gets its new `virt-handler` only with its own reboot. KubeVirt ends its update some
+  minutes after the hop and then moves the guest, which can fall into the checks of the nodes:
+  `pods` fails too when it meets the new launcher before that runs. The guest may run on every
+  node but the broken one, or its drain would have no end. The start release and the candidate
+  must have another KubeVirt, else the fault breaks nothing, and the run says so.
 
 The artifact `lab-hop` has what `lab-install` has, and `evidence/cluster` with
 the ClusterUpgrade, the readiness reports and the budgets. `graph-server.log`
@@ -1106,8 +1173,9 @@ result after it. It cannot give the result of another check: the promotion takes
 job has a token that only reads the repository.
 
 **The lab for some cluster patches only.** The rule can let a cluster patch go without the lab
-that changes nothing but cert-manager, MetalLB or Traefik since the Latest release. It is built
-and switched off: today every release needs the lab. To switch it on, change one word of this
+that changes nothing but cert-manager, MetalLB or Traefik, also for a cluster that skips the
+[releases before it](#since-which-release). It is built and switched off: today every release
+needs the lab. To switch it on, change one word of this
 line in `lab_gate.py`, `ALWAYS` of `cluster` to `BY_COMPONENT` (its test and this line go with
 it):
 
@@ -1134,6 +1202,9 @@ release (`MUST_PASS` in `lab_gate.py`): it is red, it says why, and one more run
 | `guest`: nodes refused more migrations than there are nodes, or five migrations ended | yes | the first is more than the known race explains. With the second KubeVirt has deleted the older ones, with the pods of those that failed: nobody can say that all went well. The hops so far had two to four |
 | `sync-readiness`: the operator never checked the cluster | yes | the check did not happen |
 | `selinux-label`: a label that the policy does not know | yes | something in the release needs a label that its policy lacks. The next run says the same: fix it in the next release. When the label does no harm, or the number of the boot says that it is of the older release, add a line for it to [`avc-allow.txt`](../bootc/tests/vm/avc-allow.txt) on main and start the test again by hand |
+| `old-image`: nobody knows whether the new components run on the nodes with the old image | yes | the check did not happen, or not for every node, or a component did not come to run there in the time that it had. The line says which one, and why. A DaemonSet that comes only with the new image is here too: when that is meant, it goes on the list `LATE` |
+| `old-image-avc`: a new denial on the old image, or the denials could not be read | yes | the new components do something that the policy of the older release does not allow. It lasts as long as the hop, and what it breaks may show nowhere else. When it does no harm, add a line `before vX.Y.Z:` for it to [`avc-allow.txt`](../bootc/tests/vm/avc-allow.txt) on main, with the candidate's version, and start the test again by hand |
+| `old-image-unseen`: new pods of a Deployment that ran on no node with the old image, or too shortly | no | where the only pod of a Deployment runs is chance, so nearly every hop has the line. In a user's hop it may be another node: look there first when something fails on an old node |
 | `component`: not on this cluster | no, but for Cilium on a cluster with Cilium | the promotion lists it as NOT TESTED |
 | `component`: it is on this cluster, and no pod runs its new image (`k4all-metadata`, in every good sync) | no | the same: listed as NOT TESTED |
 | `component`: which ones change could not be read (a hop) | no | the promotion lists it. `components` of each node still compares every version |
@@ -1151,7 +1222,7 @@ release (`MUST_PASS` in `lab_gate.py`): it is red, it says why, and one more run
 | `images`: no check compared them | no | it is there in every run, and names them |
 | `components` of a node: a status that is not in the manifest any more | no | a leftover in a status |
 | `node`: it has no release annotation | no | `release` and `image` read the node itself |
-| `avc`: denials before the sync, or in a boot of the older release | no | they are not of this release |
+| `avc`: denials before the sync, or in a boot of the older release | no | they are not of this release. Those that came to an old node after the sync of a hop are in `old-image-avc` |
 | `systemd`: a failed unit from the list of known ones | no | each one has its reason in the list |
 | `crio-bridge`: finished pods that ran on it | no | a pod that runs there is red |
 | `pods`: a node refused the pod of a live migration (`UnexpectedAdmissionError`), and the guest runs in another one | no | KubeVirt tried again, and leaves the refused pod there. A node refuses it while KubeVirt replaces its `virt-handler`, and the operator drains the next node too early for that (k4all-operator #205). The run's report has the pod's name, and `guest` names the migration, and is a WARN when there are more of them than nodes. That holds only for a pod that the node refused before it ran. Any other failed pod is red, and any other migration that failed is a WARN of `guest` |
@@ -1161,7 +1232,8 @@ release (`MUST_PASS` in `lab_gate.py`): it is red, it says why, and one more run
 ### A release that moves Cilium is tested twice
 
 A cluster has one network, so one lab test says nothing about the other. A release needs two green
-ones, first with Calico and then with Cilium, when, since the Latest release,
+ones, first with Calico and then with Cilium, when, for a cluster on one of
+[two older releases](#since-which-release),
 
 - the release manifest changes `cilium` or `cilium-cli`; or
 - it has another k4all-operator, and GitHub's comparison of the two operators says "cilium"
@@ -1172,8 +1244,8 @@ ones, first with Calico and then with Cilium, when, since the Latest release,
 - it has an image, and k4all's own files for it (`bootc/overlay`, `bootc/systemd` and
   `bootc/Containerfile`) changed something about Cilium: its name, or `lxc+`, the interfaces of its
   pods. The scripts there open the firewall for Cilium and restart its agents: v2.7.4 let `lxc+`
-  through, and v2.6.5 changed the list of ports. The image is compared with the one that a cluster
-  on the Latest release runs. The rules are those of the operator. The release manifest is left out,
+  through, and v2.6.5 changed the list of ports. The image is compared with the one that the nodes
+  have on the older release. The rules are those of the operator. The release manifest is left out,
   because its entries are the first point.
 
 Nobody has to do anything for it. `lab-candidate.yaml` starts the second run at its first look
@@ -1184,10 +1256,38 @@ about Cilium needs the first test only. If somebody tests it with Cilium all the
 is red, it is not promoted.
 
 The rule is `OF_CILIUM`, `OPERATOR` and `IN_THE_IMAGE` in `lab_gate.py`, next to `NEEDS_LAB`. It asks
-often: of the last 15 releases until v2.8.1 it finds twelve. For three of them, v2.6.6, v2.7.5 and
-v2.7.6, Cilium was only in a comment or in a line beside the change, which costs one more run. It
-does not see a change for Cilium that never says its name, such as one in the operator's code for
-all charts, or in the packages of the image.
+often: of the 15 releases until v2.8.1 it finds fourteen. The word in a comment, or in a line beside
+the change, is enough, which costs one more run. It does not see a change for Cilium that never says
+its name, such as one in the operator's code for all charts, or in the packages of the image.
+
+#### Since which release
+
+A cluster can skip releases, and then gets at once what all of them changed. So a release is compared
+with two older ones, and one of them is enough to need the test with Cilium:
+
+- **the oldest release from which a cluster takes it in one step.** For a cluster patch that is its
+  image release: v2.8.2 can follow v2.8.0 directly, so it brings the Cilium of v2.8.1 too, whatever
+  it changes itself. For a node patch it is the oldest release that is not blocked and has one hop
+  to it, as a rule its `minFrom`. For a minor it is the last node patch before it;
+- **the Latest release.** Most clusters have it, and a release can take back what that one changed:
+  the older one never had it.
+
+So when a cluster patch moves Cilium, every later one on the same image needs both tests, and so does
+the next node patch when its `minFrom` is that image. A cluster patch on the new image does not.
+
+`steps_to()` in `lab_gate.py` asks `k4all-upgrade` itself which step a cluster takes, with the upgrade
+graph that the candidate publishes: it has no rule of its own for that. `lab-candidate.yaml`, the
+promotion and the status page all have the answer from there. For a look at one release:
+
+```bash
+bootc/upgrade/release-planner.py lab-since --graph upgrade-graph.json --version v2.8.2 --latest v2.8.1
+```
+
+The size, the workloads and `start` depend only on the class of the release, and the lab starts from
+the first of the two: a sync from the image release, and of the hops one from the oldest release with
+one hop. No lab starts from a cluster patch, which has no ISO. So when Latest is one, a cluster on
+Latest takes a way that no run takes. What moves on it moves in the lab too, except what the release
+takes back.
 
 ## The result of a run
 

@@ -32,8 +32,8 @@ from release_planner.commands import bump
 from release_planner.entries import EntryError
 from release_planner.facts import FactError
 from release_planner.holds import HOLDS, decision, load_holds
-from release_planner.policy import (POLICY, PinError, PolicyError, load_pinned, load_policy,
-                                    read_pin)
+from release_planner.policy import (POLICY, PinError, PolicyError, load_auto_merge, load_pinned,
+                                    load_policy, read_pin)
 
 FORMAT = 1
 COLOURS = ("green", "yellow", "orange", "red")      # the worst is last
@@ -91,7 +91,7 @@ KINDS = {
     "pull-waits": "yellow",         # the bot does not merge while a release is on its way
     "system-soon": "yellow",        # SYSTEM_SOON_DAYS to go, a high security problem, or an
                                     # update that is on main and in no release
-    "merged": "yellow",             # updates on main that no release has: a person makes it
+    "merged": "yellow",             # updates on main that no release has yet
     "security-unsure": "yellow",    # the list names no version: a person has to look
     "security-part": "yellow",      # a high security problem in a component of the clusters
     "needs-lab": "yellow",          # the bot takes it, and a lab must be on
@@ -126,7 +126,6 @@ SYSTEM_SOON_DAYS = 14
 MERGED_DAYS = 14
 HISTORY_FROM = "v2.7.0" # the oldest release on the page; status-facts.sh has it too
 NOTES = "docs/release-notes/%s.md"
-AI_LIMIT = 400          # characters
 TEXT_LIMIT = 300        # of any other text from outside; the longest reason of a hold has 204
 
 # How long something may take, in hours. After that it is not green any more.
@@ -1023,8 +1022,7 @@ class State:
 
     def _bot_merges(self):
         """Whether the bot merges by itself: the switch of k4all#256."""
-        with open(self.facts.repo_path(POLICY), encoding="utf-8") as fh:
-            return yaml.safe_load(fh)["autoMerge"] == "bot-owned"
+        return load_auto_merge(self.facts.repo_path(POLICY))
 
     def _pulls(self):
         pulls = self.facts.json("pulls.json")
@@ -1534,10 +1532,9 @@ class State:
 
     # --- what others add ---
     def _attach(self):
-        """The choices of the orange items, and the texts of an AI. Both come
-        after the colours, and cannot change them."""
+        """The choices of the orange items. They come after the colours, and
+        cannot change them. The texts of an AI come later still (ai_texts.py)."""
         choices = self._optional(self.facts.json, "choices.json")
-        ai = self._optional(self.facts.json, "ai.json")
         for item in self.items:
             given = choices.get(item["id"]) if isinstance(choices, dict) else None
             if item["colour"] == "orange" and isinstance(given, dict):
@@ -1546,9 +1543,6 @@ class State:
                     if link and form.fullmatch(link):
                         item["choices"][name] = link
                 item["tests"] = self._optional(_checks, given.get("tests")) or item["tests"]
-            text = ai.get(item["id"]) if isinstance(ai, dict) else None
-            if isinstance(text, str) and text.strip():
-                item["ai"] = _short(site.without_secrets(" ".join(text.split())), AI_LIMIT)
 
     # --- the last releases ---
     def _pins(self, tag):
