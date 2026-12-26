@@ -1962,6 +1962,21 @@ What v2.8.0 does with what is left of keepalived:
   kube-vip restores as usual, without that file. To install a new cluster
   instead, delete the archive in `/var/opt/k4all/restore` and reboot.
 
+### The backup during the installation (from v2.8.3)
+
+The installer copies the backups that it finds into its memory, the newest
+first, because their disk may be formatted. Its page offers a restore only for a
+backup that it could copy whole. For another one it says why not, for example
+that there is not enough free memory. When the chosen backup cannot be copied to
+the new system at the end, the installer says so and asks whether to go on. The
+copy in memory may then be the only one: the message says where it is, so that
+you can save it first.
+
+Before v2.8.3 the installer said nothing in these cases, and the node was set up
+as a new one ([#427](https://github.com/gpillon/k4all/issues/427)). Keep a copy
+of the backup on another machine or on a USB stick before you install a node
+again.
+
 ### A restore that fails (from v2.8.0)
 
 A restore that fails for any reason stops the first boot: the bootstrap node

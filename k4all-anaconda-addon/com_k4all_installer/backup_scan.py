@@ -11,7 +11,9 @@ keep, so it must not change any filesystem (an xfs log replay included).
 
 import glob
 import json
+import logging
 import os
+import shutil
 import subprocess
 import tarfile
 
@@ -21,6 +23,8 @@ except ImportError:
     yaml = None
 
 from com_k4all_installer.constants import KEEPALIVED_GONE
+
+log = logging.getLogger(__name__)
 
 ARCHIVE_PREFIX = "k4all-backup-"
 ARCHIVE_SUFFIX = ".tar.gz"
@@ -33,6 +37,9 @@ MAX_DEPTH = 5
 KNOWN_VAR_DIRS = ("opt/k4all/backups", "opt/k4all/restore")
 
 LV_TYPES = ("lvmlv", "lvmthinlv")
+
+# The installer's /tmp is in memory, and Anaconda writes there too.
+KEEP_FREE = 64 * 1024 * 1024
 
 
 def unpack(val):
@@ -212,22 +219,93 @@ def mount_read_only(dt_proxy, dev_name, mount_point, activated,
     return None
 
 
+def copy_whole(src, dst):
+    """Copy src to dst whole, or raise and leave nothing behind.
+
+    dst never has a cut copy: it would look like the backup (k4all#427).
+    """
+    part = dst + ".part"
+    try:
+        shutil.copy2(src, part)
+        copied, size = os.path.getsize(part), os.path.getsize(src)
+        if copied != size:
+            raise OSError("only %d of %d bytes were copied" % (copied, size))
+        os.replace(part, dst)
+    except BaseException:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise
+
+
+def keep(archive, safe_dir):
+    """Copy archive below safe_dir, where it survives partitioning.
+
+    Returns the path of the copy, also when an earlier scan made it. Raises
+    OSError with the reason when there is no whole copy.
+    """
+    if archive.startswith(safe_dir + os.sep):
+        return archive
+    st = os.stat(archive)
+    number = 0
+    while True:
+        # Another backup can have the same name: it gets a folder of its own.
+        folder = os.path.join(safe_dir, str(number)) if number else safe_dir
+        dst = os.path.join(folder, os.path.basename(archive))
+        if not os.path.exists(dst):
+            break
+        have = os.stat(dst)
+        if (have.st_size, int(have.st_mtime)) == (st.st_size, int(st.st_mtime)):
+            return dst
+        number += 1
+    os.makedirs(folder, exist_ok=True)
+    free = shutil.disk_usage(folder).free
+    if free < st.st_size + KEEP_FREE:
+        raise OSError("it has %d MB, and the installer has only %d MB free in "
+                      "memory" % (st.st_size >> 20, free >> 20))
+    copy_whole(archive, dst)
+    return dst
+
+
+def index_of(found, path):
+    """Where the backup with this path is in a scan's result, -1 if nowhere."""
+    for i, backup in enumerate(found):
+        if path and backup["path"] == path:
+            return i
+    return -1
+
+
 def scan(dt_proxy, mount_base, persist,
          static_dirs=("/mnt/sysimage", "/run/media", "/mnt", "/tmp"),
          run=subprocess.run):
     """Look for backups on every device and in static_dirs.
 
     persist(path) copies an archive somewhere that survives partitioning
-    and returns the copy's path. Returns [{"path", "info", "source"}].
+    and returns the copy's path, or raises OSError. Returns [{"path", "info",
+    "source"}]. A backup without a copy has the path "" and says why in
+    info["refused"]: its disk may be formatted before it is read again.
     """
     found = []
 
     def collect(base, source):
-        for archive in find_archives(base):
-            info = validate_backup(archive)
-            if info:
-                found.append({"path": persist(archive), "info": info,
-                              "source": source})
+        backups = [(archive, validate_backup(archive))
+                   for archive in find_archives(base)]
+        # The newest first: there may be no room for all of them.
+        for archive, info in sorted(
+                (b for b in backups if b[1]), reverse=True,
+                key=lambda b: str(b[1].get("timestamp", ""))):
+            path = ""
+            if not info["refused"]:
+                try:
+                    path = persist(archive)
+                except OSError as e:
+                    log.warning("No copy of the backup %s: %s", archive, e)
+                    info["refused"] = (
+                        "This backup cannot be restored: the installer could "
+                        "not copy it before the disks are formatted (%s)." % e)
+            found.append({"path": path, "info": info, "source": source,
+                          "name": os.path.basename(archive)})
 
     activated = []
     os.makedirs(mount_base, exist_ok=True)
@@ -263,7 +341,8 @@ def scan(dt_proxy, mount_base, persist,
     unique = []
     seen = set()
     for b in found:
-        if b["path"] not in seen:
-            seen.add(b["path"])
+        key = b["path"] or b["name"]
+        if key not in seen:
+            seen.add(key)
             unique.append(b)
     return unique

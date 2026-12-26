@@ -7,7 +7,6 @@
 import json
 import logging
 import os
-import shutil
 import subprocess
 from os.path import normpath, join as joinpath, dirname
 from os import makedirs
@@ -17,9 +16,13 @@ try:
 except ImportError:
     yaml = None
 
+from pyanaconda.modules.common.errors.installation import (
+    NonCriticalInstallationError,
+)
 from pyanaconda.modules.common.task import Task
 
 from com_k4all_installer.api_endpoint import api_endpoint_warning
+from com_k4all_installer.backup_scan import copy_whole
 from com_k4all_installer.constants import (
     K4ALL_CONFIG_PATH, K4ALL_NODE_TYPE_PATH,
     CR_API_VERSION, CR_KIND, CR_NAME,
@@ -147,10 +150,11 @@ class K4AllInstallationTask(Task):
         if warning:
             log.warning("K4All: %s", warning)
 
-        if self._restore_enabled and self._backup_archive_path:
-            self._copy_backup_for_restore()
-
         self._setup_vg_data()
+
+        # Last, because it can raise: the person may choose to go on.
+        if self._restore_enabled:
+            self._copy_backup_for_restore()
 
     def _setup_vg_data(self):
         """Create vg_data volume group if enabled in install config."""
@@ -272,18 +276,31 @@ class K4AllInstallationTask(Task):
         return None
 
     def _copy_backup_for_restore(self):
-        """Copy the selected backup archive into the installed system's restore directory."""
-        restore_dir = joinpath(self._sysroot, "var/opt/k4all/restore")
-        makedirs(restore_dir, exist_ok=True)
+        """Copy the chosen backup to where the first boot restores it from.
 
+        Without it the node would be set up as a new one, and the disk that
+        had the backup can be formatted already. Anaconda shows this error
+        and asks whether to go on.
+        """
         src = self._backup_archive_path
-        if not os.path.isfile(src):
-            log.warning("Backup archive not found at %s", src)
-            return
-
+        restore_dir = joinpath(self._sysroot, "var/opt/k4all/restore")
         dst = joinpath(restore_dir, os.path.basename(src))
         try:
-            shutil.copy2(src, dst)
-            log.info("Backup archive copied to %s for restore at first boot", dst)
-        except Exception as e:
-            log.warning("Failed to copy backup archive: %s", e)
+            if not src:
+                raise OSError("no backup was chosen")
+            makedirs(restore_dir, exist_ok=True)
+            copy_whole(src, dst)
+        except OSError as e:
+            log.error("K4All: the backup %s was not copied: %s", src, e)
+            message = ("The backup that you chose for the restore could not be "
+                       "copied to the new system: %s." % e)
+            if os.path.isfile(src):
+                message += (
+                    "\n\nThe installer still has it in memory, and this may be "
+                    "the only copy: %s\nCopy it to a USB stick or to another "
+                    "machine from the installer's shell before you answer."
+                    % src)
+            message += ("\n\nIf you go on, the node is set up as a new one, "
+                        "without the backup.")
+            raise NonCriticalInstallationError(message) from e
+        log.info("Backup archive copied to %s for restore at first boot", dst)
