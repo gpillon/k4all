@@ -367,6 +367,12 @@ EN = {
                     "{checked}.",
             "next": "Manual assessment, then a documented exception. A new release does not close "
                     "this notice."},
+        "security-part": {
+            # not "affects": the notice stays while nobody can compare the versions
+            "title": ("1 security advisory for {names}", "{count} security advisories for {names}"),
+            "text": "Rated \"high\" in the security list of Kubernetes. Found by the weekly check of "
+                    "{checked}.",
+            "next": "A component release with the fixed version, or a documented exception."},
         "needs-lab": {
             "title": "{short}: scheduled, lab test required",
             "state": ("Scheduled", (" for {next}", ", lab test required"))},
@@ -427,7 +433,7 @@ EN = {
               "ready": ("Merged", (", next system image",)),
               "merged": ("Merged", (", next component release",))},
 
-    "never": "None",
+    "never": "Never",
     "noTicket": "The run left no ticket, so the job itself is defective.",
     "nextRun": "The next one is on {next}.",
     # why the progress of the upcoming release is not known
@@ -470,8 +476,9 @@ EN = {
     # image opens the firewall for it
     "testedAs": {"cilium-cli": "Cilium", "k4all-operator": "Cilium", "image": "Cilium"},
     "labDo": {"now": "Result of the current run.",
-              "none": "A repeat of the lab test with an available lab. The last run has the cause of "
-                      "the missing result."},
+              "waits": "Activation of a lab. The test then starts automatically.",
+              "stuck": "A repeat of the lab test with an available lab. The last run has the cause of "
+                       "the missing result."},
     # what a tag waits for, by the state of the release before it
     "behindDo": {"waits": "After the promotion of {older}, a repeat of the stopped build.",
                  "stopped": "The next step of {older} first. If {older} stays unused, {version} "
@@ -493,6 +500,7 @@ EN = {
     "highIn": {"Kubernetes": ("in Kubernetes", "{count} in Kubernetes"),
                "the kernel": ("in the Linux kernel", "{count} in the Linux kernel")},
     "advisory": ("Advisory", "Advisories"),
+    "affected": ("{name} {version}", ", fixed in {fixed}"),
     "merges": "All tests passed. The merge is automatic.",
     "testing": "The tests are running. The merge follows them.",
     # why a release is stopped: (title, cause, next step)

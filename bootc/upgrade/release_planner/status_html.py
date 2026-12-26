@@ -127,7 +127,10 @@ class Words:
         if item["kind"] == "run-failed":
             words["noTicket"] = texts["noTicket"] if data["asked"] is False else None
         if item["kind"] == "late":
-            words["never"] = None if data["last"] else texts["never"]
+            # a run without a result is no last run, but it is not "never" either
+            known = data["last"] or any(each["unfinished"] for each in self.state["machines"]
+                                        if each["key"] == item["machine"])
+            words["never"] = None if known else texts["never"]
         if item["kind"] == "pull-runs":
             words[data["why"]] = texts[data["why"]]     # merges or testing
         if item["kind"] == "candidate-not-known":
@@ -137,7 +140,8 @@ class Words:
             words["runsNow"] = texts["runsNow"] if runs else None
             words["noResult"] = texts["noResult"]["stuck"] if data["stuck"] else \
                 None if runs else texts["noResult"]["waits"]
-            words["labDo"] = texts["labDo"]["now" if data["step"] == "lab" else "none"]
+            words["labDo"] = texts["labDo"]["now" if runs else "stuck" if data["stuck"]
+                                            else "waits"]
         if item["kind"] == "candidate-ready":
             words["labDone"] = texts["labDone"][data["lab"]]
         if data.get("untested") is not None:
@@ -159,6 +163,12 @@ class Words:
                              if each["key"] == item["machine"])
             words["nextRun"] = fill(texts["nextRun"], {"next": self.day(following)})
         return words
+
+    def affected(self, part):
+        """A component with a security advisory, and the version with the fix."""
+        return "".join(fill_all(self.texts["affected"], {
+            "name": self.component(part["name"])[0], "version": self.version(part["from"]),
+            "fixed": part["to"] and self.version(part["to"])}))
 
     def _untested(self, data, words):
         """The parts that no automatic test runs, each said once."""
@@ -366,9 +376,12 @@ def _thing(item, words, texts, heading=True):
         tests = texts["notTested"]
     elif item["tests"] or item["kind"] in TESTED:
         tests = _tests(item["tests"], texts)
-    if "entries" in data:       # with titles from outside
-        rows.append((fill(texts["advisory"], {"count": len(data["entries"])}), tag("ul", [
-            tag("li", _link(_short(entry["title"]), entry["link"])) for entry in data["entries"]])))
+    # titles from outside, or components with their versions
+    advisories = [(_short(entry["title"]), entry["link"]) for entry in data.get("entries", ())] + [
+        (words.affected(part), part["link"]) for part in data.get("parts", ())]
+    if advisories:
+        rows.append((fill(texts["advisory"], {"count": len(advisories)}), tag("ul", [
+            tag("li", _link(text, link)) for text, link in advisories])))
     if tests:
         rows.append((texts["validation"], tests))
     said, steps = fill_all(kind.get("text", ()), facts), fill_all(following, facts)
@@ -644,8 +657,11 @@ def _machine(machine, words, texts):
     else:
         following = texts["onRelease" if machine["onRelease"] else "byHand" if machine["byHand"]
                           else "notKnown"]
+    # not looked up, not a job of its own, or it never ran
+    last = {"off": texts["notKnown"], "not-known": texts["notKnown"],
+            "not-built": texts["none"]}.get(machine["result"], texts["never"])
     return [[tag("b", name), " ", tag("span", what, class_="quiet")],
-            words.day(machine["last"]) or texts["none"],
+            words.day(machine["last"] or machine["unfinished"]) or last,
             _state("ring" if machine["result"] == "never" else machine["colour"] or "dash", word,
                    "".join(more)), following]
 

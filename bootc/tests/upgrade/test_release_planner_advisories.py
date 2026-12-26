@@ -18,18 +18,20 @@ from planner import DATA, UPGRADE, run
 
 FIXTURES = os.path.join(DATA, "advisories")
 ACKNOWLEDGEMENTS = "bootc/upgrade/acknowledgements.yaml"
+POLICY = "bootc/upgrade/bump-policy.yaml"
 
 CRIO = "https://github.com/cri-o/cri-o/security/advisories/"
 
 
 class World:
     """The facts of a watch, which a test may change, and a repository that
-    has no acknowledgements yet."""
+    has the real bump policy and no acknowledgements yet."""
 
     def __init__(self, path, repo):
         self.path = path
         self.repo = repo
         (repo / ACKNOWLEDGEMENTS).parent.mkdir(parents=True)
+        shutil.copy(os.path.join(REPO, POLICY), repo / POLICY)
 
     def acknowledge(self, text):
         (self.repo / ACKNOWLEDGEMENTS).write_text(text)
