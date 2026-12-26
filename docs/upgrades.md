@@ -1272,26 +1272,10 @@ the API, and the environment cannot tell it from the person. So no agent and no 
 answers a real request, whatever it may do elsewhere. A trial can be answered that way:
 it changes nothing.
 
-**The setup**, once for a repository. The run asks nobody while the environment
-`release-approval` is not there, has no required reviewer, or lets an administrator go on
-without a review: a job in it would run without a yes. The issue of the promotion then says
-so. GitHub takes up to six reviewers, users or teams. Each needs read access to the
-repository. An administrator makes it, with the ids that `gh api users/NAME --jq .id` gives:
-
-```bash
-gh api --method PUT repos/OWNER/REPOSITORY/environments/release-approval --input - <<'EOF'
-{"wait_timer": 0, "prevent_self_review": false, "can_admins_bypass": false,
- "reviewers": [{"type": "User", "id": 1}, {"type": "User", "id": 2}],
- "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
-EOF
-gh api --method POST repos/OWNER/REPOSITORY/environments/release-approval/deployment-branch-policies \
-  -f name=main -f type=branch
-gh api repos/OWNER/REPOSITORY/environments/release-approval     # read it back
-```
-
-`prevent_self_review` stays off: GitHub counts who last changed the schedule as the one who
-started a daily run, and that person could not approve it. After a move of the repository to
-an organization, look at the environment again.
+**The setup**, once for a repository, is in
+[release-automation.md](release-automation.md#the-environment-for-the-approval): the environment
+`release-approval` with its reviewers. While it is not right, the run asks nobody, and the issue of the
+promotion says so.
 
 ### Rehearsing a release
 
