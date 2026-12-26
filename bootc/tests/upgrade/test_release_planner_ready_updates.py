@@ -18,7 +18,7 @@ from test_release_planner_answers import race
 from test_release_planner_bump import MANIFEST, OLD, POLICY, TODAY, YOUNG, Upstream
 from test_release_planner_cluster_track import BOT_EMAIL, GitHub, changed
 from test_release_planner_holds import HOLDS
-from release_planner import answers, bot_owned, ready
+from release_planner import answers, bot_branches, bot_owned, ready
 from release_planner.commands.ready_updates import World, prepared
 from release_planner.facts import Facts
 from release_planner.manifest_edit import EditError, add_step
@@ -417,10 +417,10 @@ def test_every_group_of_the_policy_can_be_the_name_of_a_branch():
     for branch in (answers.BRANCH, answers.BRANCH + ".12"):
         assert re.search(known["ANSWER_BRANCHES"], branch)
         assert not re.search(known["UPDATE_BRANCHES"], branch)
-        assert answers.branch_of({"headRef": branch}) == branch
+        assert bot_branches.named(answers.BRANCH, branch) == branch
     for branch in ("bot/answers.x", "bot/answers2", "x/bot/answers", "bot/release"):
         assert not re.search(known["ANSWER_BRANCHES"], branch)
-        assert answers.branch_of({"headRef": branch}) == answers.BRANCH
+        assert bot_branches.named(answers.BRANCH, branch) == answers.BRANCH
 
 
 @pytest.mark.parametrize("stop", [{"labels": ["hold"]}, {"draft": True}, {"reviews": [

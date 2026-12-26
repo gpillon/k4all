@@ -41,7 +41,7 @@ platforms.json. A fact that is missing is a red reason, never "nothing is in the
 import collections
 import os
 
-from release_planner import bot_owned, classifier, cluster_patches, entry, in_flight
+from release_planner import bot_branches, bot_owned, classifier, cluster_patches, entry, in_flight
 from release_planner import ladder, promotion, release_notes, versions
 from release_planner.facts import FactError, read_file
 from release_planner.manifest_edit import EditError
@@ -337,7 +337,8 @@ def body(version, image, run_url):
 def merge_message(pull, version, run_url):
     """(subject, text) of the merge commit; nothing in it is from the pull request."""
     return ("Merge pull request #%d from %s/%s" % (
-                pull["number"], pull["baseRepo"].partition("/")[0], in_flight.BRANCH),
+                pull["number"], pull["baseRepo"].partition("/")[0],
+                bot_branches.named(in_flight.BRANCH, pull["headRef"])),
             "The release files of %s. Merged by the release bot itself: it wrote every changed\n"
             "line, and the required checks were green (k4all#257).\n\nVerdict: %s\n"
             % (version, run_url))

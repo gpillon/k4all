@@ -19,8 +19,7 @@
 # not looked at further, and a text is only kept as text. A file is there only when its fetch
 # succeeded: the planner turns a gap into a red reason. It only reads.
 #
-# Runs in a checkout, with GH_TOKEN (contents, issues, pull-requests and checks: read) and
-# GITHUB_REPOSITORY_OWNER.
+# Runs in a checkout, with GH_TOKEN (contents, issues, pull-requests and checks: read).
 set -uo pipefail
 
 UPGRADE="$(dirname "$(readlink -f "$0")")"
@@ -87,7 +86,7 @@ permissions() {
 
 # Anybody can open a pull request from a branch that is there: only an App has a [ in its name.
 THE_BOTS='[.[] | select(.author | endswith("[bot]"))][0]'
-release_pull() { pulls_from '^bot/release$' | jq "$THE_BOTS.number"; }
+release_pull() { pulls_from "$RELEASE_BRANCHES" | jq "$THE_BOTS.number"; }
 
 save issues.json issues && save permissions.json permissions
 save answers-pulls.json pulls_from "$ANSWER_BRANCHES"

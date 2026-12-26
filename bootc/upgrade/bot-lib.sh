@@ -58,10 +58,11 @@ signed_commit() {
   git reset --quiet --soft "$commit"
 }
 
-# The names of the bot's branches of which there can be more than one: a closed pull request
+# The names of the bot's branches. There can be more than one of a kind: a closed pull request
 # leaves its branch, and a commit of a person on it stays (release_planner/bot_branches.py).
 # shellcheck disable=SC2034 # for the scripts that source this
-UPDATE_BRANCHES='^bot/update/[a-z0-9-]+([.][0-9]+)?$' ANSWER_BRANCHES='^bot/answers([.][0-9]+)?$'
+UPDATE_BRANCHES='^bot/update/[a-z0-9-]+([.][0-9]+)?$' ANSWER_BRANCHES='^bot/answers([.][0-9]+)?$' \
+  CLUSTER_BRANCHES='^bot/cluster-track([.][0-9]+)?$' RELEASE_BRANCHES='^bot/release([.][0-9]+)?$'
 
 # pulls_from NAMES
 # Prints [{number, branch, author, title, body}]: the open pull requests into main from the

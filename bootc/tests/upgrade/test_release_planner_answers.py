@@ -13,7 +13,7 @@ import yaml
 from conftest import REPO
 from planner import UPGRADE, run
 from test_release_planner_bump import MANIFEST, POLICY
-from test_release_planner_cluster_track import BOT_EMAIL, GH, GitHub
+from test_release_planner_cluster_track import BOT_EMAIL, GH, GitHub, race
 from test_release_planner_holds import HOLDS
 from release_planner import answers, bot_owned
 from release_planner.holds import load_holds
@@ -829,20 +829,6 @@ def persons_commit(hub, branch, edit=lambda text: text + "# mine\n"):
     return hub.git(hub.origin, "rev-parse", "refs/heads/" + branch).strip()
 
 
-def race(hub, branch, start="main"):
-    """A person pushes to ``branch``, from ``start``, in the moment before the bot's next push."""
-    tree, git = hub.path / "racer", hub.path / "bin" / "git"
-    hub.git(hub.path, "clone", "--quiet", "--branch", start, hub.origin, tree)
-    (tree / "theirs").write_text("mine\n")
-    hub.commit(tree, "race")
-    sha, real = hub.git(hub.origin, "rev-parse", "race").strip(), shutil.which("git")
-    git.write_text('#!/bin/bash\nif [ "$1" = push ] && [ ! -e "$0.done" ]; then\n  touch "$0.done"\n'
-                   '  "%s" -C "$ORIGIN" update-ref "refs/heads/%s" %s\nfi\nexec "%s" "$@"\n'
-                   % (real, branch, sha, real))
-    git.chmod(0o755)
-    return sha
-
-
 def test_the_maintainers_own_day_that_was_merged_by_hand_stays(hub):
     hub.send(no())
     hub.script("answer-pull-request.sh")
@@ -909,12 +895,13 @@ def test_a_stranger_on_the_branch_that_was_left_stops_no_answer(hub):
     assert hub.git(hub.origin, "rev-parse", "bot/answers") == left
 
 
-def test_a_stranger_on_the_branch_of_a_release_holds_no_answer(hub):
+@pytest.mark.parametrize("branch", ["bot/release", "bot/release.2"])
+def test_a_stranger_on_the_branch_of_a_release_holds_no_answer(hub, branch):
     hub.send(later())
     hub.script("answer-pull-request.sh")
     wrote = hub.output
-    hub.git(hub.origin, "update-ref", "refs/heads/bot/release", "main")
-    release = {"number": 667, "state": "open", "ref": "bot/release", "title": "x", "body": "y"}
+    hub.git(hub.origin, "update-ref", "refs/heads/" + branch, "main")
+    release = {"number": 667, "state": "open", "ref": branch, "title": "x", "body": "y"}
     hub.save(pulls=hub.pulls() + [release])         # the bot's own holds it
     assert "Merged" not in hub.merge().stdout
     hub.save(pulls=hub.pulls()[:-1] + [dict(release, user={"login": "stranger"})])

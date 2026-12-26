@@ -3,13 +3,14 @@ release-bot, and what the cluster track must not do."""
 
 import os
 import re
+import subprocess
 
 import pytest
 import yaml
 
 from planner import UPGRADE
 from test_lab_workflow import WORKFLOWS, triggers
-from release_planner import in_flight
+from release_planner import answers, bot_branches, bot_owned, in_flight, ready
 
 HOSTED = re.compile(r"ubuntu-(latest|\d\d\.\d\d)(-arm)?")
 SECRET = "K4ALL_BOT_PRIVATE_KEY"
@@ -278,6 +279,37 @@ def test_the_facts_are_of_the_branch_that_the_planner_names():
     # the other one is named in the job, and in cut-facts.sh
     owned = yaml.safe_load(WORKFLOWS["cluster-track.yaml"])["jobs"]["release-owned"]
     assert owned["env"]["BOT_BRANCH"] == in_flight.BRANCH
+
+
+def test_the_scripts_know_the_names_that_the_planner_gives():
+    kinds = {"CLUSTER_BRANCHES": BRANCH, "RELEASE_BRANCHES": in_flight.BRANCH,
+             "ANSWER_BRANCHES": answers.BRANCH, "UPDATE_BRANCHES": ready.PREFIX + "metallb"}
+    assert BRANCH == bot_owned.BRANCH
+    for name, first in kinds.items():
+        ends = ("", ".2", ".10", ".", ".x", ".2.2", ".2/x", "/2", ".\u0663") + (
+            () if first.startswith(ready.PREFIX) else ("2", "-x"))      # another component
+        proc = subprocess.run(["bash", "-c", '. "$1"; jq -R --arg names "${!2}" "test(\\$names)"', "x",
+                               os.path.join(UPGRADE, "bot-lib.sh"), name], text=True, check=True,
+                              input="".join(first + end + "\n" for end in ends), capture_output=True)
+        said = [end for end, line in zip(ends, proc.stdout.split()) if line == "true"]
+        assert said == ["", ".2", ".10"], name
+        assert said == [end for end in ends if bot_branches.is_one_of(first, first + end)], name
+
+
+def test_no_push_of_the_bot_goes_over_a_commit_that_it_did_not_see():
+    # a person can push to a branch of the bot at any time (k4all#396)
+    scripts = sorted(name for name in os.listdir(UPGRADE) if name.endswith(".sh"))
+    pushes = []
+    for name in scripts:
+        with open(os.path.join(UPGRADE, name), encoding="utf-8") as fh:
+            text = re.sub(r"\\\n\s*", "", re.sub(r"(?m)^\s*#.*$", "", fh.read()))
+        pushes += [(name, push) for push in re.findall(r"\bgit push .*", text)]
+    assert {name for name, _ in pushes} >= {"bot-pull-request.sh", "release-pull-request.sh"}
+    for name, push in pushes:
+        safe = re.sub(r'--force-with-lease="refs/heads/\$\{(BRANCH|branch)\}:\$\{(HEAD|head)\}"', "", push)
+        assert not re.search(r"--force|--mirror| -\w*f| \W?\+", safe), (name, push)
+        # a push that takes a branch away names its commit too
+        assert '":refs' not in safe or safe != push, (name, push)
 
 
 def test_the_cluster_track_runs_every_monday_and_the_watch_before_it():
