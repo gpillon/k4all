@@ -231,6 +231,14 @@ def test_near_the_key_runs_only_the_code_of_main(workflow):
             assert "uses" not in step or re.search(r"@[0-9a-f]{40}$", step["uses"])
 
 
+@BOTH
+def test_only_the_checkouts_that_push_keep_a_token(workflow):
+    keeps = {name for name, job in workflow["jobs"].items()
+             for checkout in steps_with(job, "actions/checkout")
+             if checkout["with"].get("persist-credentials") is not False}
+    assert keeps == {"pull-requests" if workflow is READY else "pull-request"}
+
+
 def test_the_judge_of_the_answers_has_no_key_and_takes_nothing_from_an_artifact():
     jobs = ANSWERS["jobs"]
     assert set(jobs["wait"]["permissions"].values()) == {"read"}
