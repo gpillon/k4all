@@ -1921,7 +1921,9 @@ verdict's fields and `state` (`fresh`, `stale`, `missing`, `malformed`, or
 `unknown` when the Node cannot be read).
 
 From v2.7.3, outside a plan, `status` reads a verdict for the release the
-node runs, or for an older one, as up to date, not stale (k4all#191). The
+node runs, or for an older one, as up to date, not stale (k4all#191). From
+v2.8.3 a control plane does the same after a cluster patch, for the release the
+cluster runs, when every node is Ready and on this node's release. The
 k4all-operator checks the newest release it can reach, every 30 minutes
 while there is one. After the last hop it has nothing newer to check, so
 its last verdict stays, for a release that is not ahead of the node, and

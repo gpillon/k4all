@@ -1926,6 +1926,31 @@ def test_status_after_a_cluster_patch_calls_its_check_up_to_date(cluster):
         and "the drain shuts" in printed(host, "status")[1], "a release ahead is no word of the past"
 
 
+def test_status_keeps_the_check_of_a_hop_that_the_bootstrap_node_did_first(cluster):
+    # That node's hop synced the manifest, so the cluster's release is newer
+    # than this node's, and it is no cluster patch.
+    host = cluster(version="v2.7.8", role="control", mode="manual", runs=R)
+    host.extra_nodes = [other("kube-bootstrap-0", node_type="bootstrap")]
+    checked_for(host, R)
+    out = printed(host, "status")[1]
+    assert "Cluster:   v2.8.0 (this node is still on v2.7.8)\n" in out
+    assert "1 blocks" in out and "the drain shuts" in out and "up to date" not in out
+    readiness = json.loads(printed(host, "status", "--json")[1])["readiness"]
+    assert readiness["state"] == "fresh" and "upToDate" not in readiness
+
+
+@pytest.mark.parametrize("node", [
+    other("worker-2", "v2.7.8"), other("worker-2", None), other("worker-2", ready=False)],
+    ids=["older", "no release", "not Ready"])
+def test_status_is_not_sure_of_a_cluster_patch_while_a_node_differs(cluster, node):
+    host = cluster(mode="manual", runs=C)
+    host.extra_nodes = [node]
+    checked_for(host, C)
+    out = printed(host, "status")[1]
+    assert "Cluster:   v2.8.1 (cluster patch)" in out
+    assert "the drain shuts" in out and "up to date" not in out
+
+
 def test_status_json_has_the_clusters_release(cluster):
     host = cluster()
     run_cli(host, "auto")
