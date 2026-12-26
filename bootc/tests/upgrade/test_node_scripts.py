@@ -815,7 +815,7 @@ def worker_join(tmp_path):
         env = dict(os.environ, PATH="%s:%s" % (bin_dir, os.environ["PATH"]),
                    KUBELET_CONF=str(kubelet_conf),
                    KUBELET_CLIENT_CERT=str(tmp_path / "cert.pem"))
-        command = "kubeadm join 198.51.100.200:6443 --token x"
+        command = "kubeadm join 198.51.100.200:6443 --token x --discovery-y z"
         code = base64.b64encode(command.encode()).decode()
         proc = subprocess.run(["bash", JOIN_WORKER, code], env=env,
                               capture_output=True, text=True, check=False)
@@ -834,7 +834,7 @@ def test_worker_join_is_verified_on_its_own_node(worker_join):
     assert calls[:4] == [
         "sudo /usr/local/bin/k4all-upgrade check-endpoint --join 198.51.100.200:6443",
         "sudo /usr/local/bin/k4all-node-ip",
-        "sudo bash -s", "stdin: kubeadm join 198.51.100.200:6443 --token x"], \
+        "sudo bash -s", "stdin: kubeadm join 198.51.100.200:6443 --token x --discovery-y z"], \
         "the endpoint is checked, then the kubelet's node IP is pinned, " \
         "before kubeadm starts it"
     gets = [c for c in calls if c.startswith("kubectl")]

@@ -12,14 +12,23 @@ if [ "$#" -gt 1 ]; then
     exit 1
 fi
 JOIN_CODE="${1:-}"
-if [ -z "$JOIN_CODE" ]; then
-    [ ! -t 0 ] || echo "Paste the join code that generate_join.sh printed, then press Enter:"
+if [ -z "$JOIN_CODE" ] || [ "$JOIN_CODE" = - ]; then
+    # "-": from this script itself, below
+    [ -n "$JOIN_CODE" ] || echo "Paste the join code that generate_join.sh printed, on one line, then press Enter:" >&2
     read -r JOIN_CODE || [ -n "$JOIN_CODE" ] || { echo "ERROR: no join code" >&2; exit 1; }
+fi
+# base64 wraps long lines, and a terminal can add a carriage return.
+JOIN_CODE=$(tr -d '[:space:]' <<<"$JOIN_CODE")
+# Not the start of a code, and not another line that was in the clipboard.
+if ! base64 -d <<<"$JOIN_CODE" 2>/dev/null | tr '\0\n' '  ' \
+        | grep -aE 'kubeadm join .* --(discovery-|config)' >/dev/null; then
+    echo "ERROR: this is not a whole join code: nothing was done. Make one on a control plane with generate_join.sh, and copy all of it as one line." >&2
+    exit 1
 fi
 
 # As root: the files of the join are root's. As core, whose sudo asks nothing,
 # kubeadm worked and the steps after it did not.
-[ "$(id -u)" = 0 ] || exec sudo bash "$0" <<<"$JOIN_CODE"
+[ "$(id -u)" = 0 ] || exec sudo bash "$0" - <<<"$JOIN_CODE"
 
 source /usr/local/bin/k4all-utils
 KUBELET_CONF="${KUBELET_CONF:-/etc/kubernetes/kubelet.conf}"

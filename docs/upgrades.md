@@ -2556,13 +2556,17 @@ cluster's certificates (valid for 2 hours). `sudo` writes each command line to t
 journal of the node, and a journal can end in a log server or in a bug report.
 
 - From v2.8.3, run `sudo /var/opt/k4all/bin/join_cluster.sh` without an argument
-  and paste the code when it asks. A program gives it on standard input. Nothing of
-  the code is then in the journal.
+  and paste the code, on one line, when it asks. A program gives it on standard
+  input. `sudo` then writes nothing of the code to the journal.
 - Before v2.8.3, and when the code is an argument, the journal of the new node has
-  it. When others can read that journal, delete the token on a control plane:
-  `sudo kubeadm token list`, then `sudo kubeadm token delete <token>`. The key of
-  the certificates stops working after 2 hours by itself; to end it at once, delete
-  the Secret: `kubectl -n kube-system delete secret kubeadm-certs`.
+  it. When others can read that journal and no join is under way, delete the
+  tokens on a control plane: `sudo kubeadm token list`, then for each one
+  `sudo kubeadm token delete <its first six characters>`. The key of the
+  certificates stops working after 2 hours by itself; to end it at once, delete the
+  Secret: `kubectl -n kube-system delete secret kubeadm-certs`.
+- The automatic join of a k4all 1.x install (`autoJoin`) still leaves the code in
+  the journal, also in v2.8.3: not in the text of the lines, but in their field
+  `_CMDLINE`, which `journalctl -o json` shows.
 
 #### A control plane whose join stopped halfway
 
