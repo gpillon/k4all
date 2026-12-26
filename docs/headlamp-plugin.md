@@ -212,7 +212,7 @@ upgrade from kubectl meanwhile: `kubectl get clusterupgrade k4all -w`,
 "Ask also for disruptions" in the upgrade settings makes a node wait for an
 answer to what would only disrupt too; off (the default), an unattended
 upgrade goes through them as reported. The same in the API, for kubectl:
-[Before you upgrade](upgrades.md#before-you-upgrade-from-v272).
+[upgrade-checks.md](upgrade-checks.md).
 
 ### When a node gets stuck
 

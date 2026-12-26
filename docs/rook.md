@@ -148,7 +148,7 @@ disk loses data.
   [Things to know](upgrades.md#things-to-know).
 - **`POOL_NO_REDUNDANCY`** stays on a pool of size 1. Both warnings let
   upgrades through on a cluster k4all created with `smallCluster: Allow`
-  (see [Before you upgrade](upgrades.md#before-you-upgrade-from-v272)).
+  (see [The checks before an upgrade](upgrade-checks.md#ceph)).
 
 ### Pools of one copy
 

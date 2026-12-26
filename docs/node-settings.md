@@ -117,7 +117,7 @@ until the cause is gone or the settings change.
 ## What holds a node
 
 Before a node drains, the operator makes the same check as before a hop, with the same fixes in the same modes
-(`spec.upgrades.remediations`): see [Before you upgrade](upgrades.md#before-you-upgrade-from-v272). A change of
+(`spec.upgrades.remediations`): see [The checks before an upgrade](upgrade-checks.md). A change of
 `maxPods` alone drains nothing and is not checked, and neither is a single node.
 
 Every finding that blocks holds the node before its cordon. A finding that only disrupts never waits: the rollout has no
