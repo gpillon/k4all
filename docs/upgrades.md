@@ -196,9 +196,9 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    runs a job again for 30 days only, so a minor that waits longer keeps the
    results that it has.
 6. The lab tests the published files, at the same time as step 5
-   ([the hop scenario](lab-runner.md#the-hop-scenario)). `lab-candidate.yaml` starts
+   ([the hop scenario](lab-tests.md#the-hop-scenario)). `lab-candidate.yaml` starts
    that run by itself when the build has ended, and keeps trying while no lab is on
-   ([the lab test of a candidate](lab-runner.md#the-lab-test-of-a-candidate)). To
+   ([the lab test of a candidate](lab-tests.md#the-lab-test-of-a-candidate)). To
    start it at once, use these inputs and no other ones:
 
    ```bash
@@ -210,7 +210,7 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
 7. When the lab run and the whole run of the tag are green, the promotion makes it
    Latest on Thursday. A minor waits for a click: see
    ["Approving a minor"](#approving-a-minor). A release that changes something about Cilium gets
-   [a second lab run](lab-runner.md#a-release-that-moves-cilium-is-tested-twice) by itself, with
+   [a second lab run](lab-tests.md#a-release-that-moves-cilium-is-tested-twice) by itself, with
    `-f cni=cilium`, and needs both. The summary of the run has the commands ready to copy.
 
 **When a test of the published files or the lab is red**, and it is no flake, never
@@ -286,11 +286,11 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
    The results, a red check and a re-run are as in step 5 of the section before.
 6. The lab tests the published files. `lab-candidate.yaml` starts that run by
    itself when the build has ended, and keeps trying while no lab is on
-   ([the lab test of a candidate](lab-runner.md#the-lab-test-of-a-candidate)).
+   ([the lab test of a candidate](lab-tests.md#the-lab-test-of-a-candidate)).
    To start it at once, use these inputs and no other ones: the promotion counts
    no other run. Leave its input `graph` empty: the lab then takes the graph of
    this release, and the manifest that the graph names
-   ([the sync scenario](lab-runner.md#the-sync-scenario)):
+   ([the sync scenario](lab-tests.md#the-sync-scenario)):
 
    ```bash
    gh workflow run lab.yaml --repo gpillon/k4all --ref main \
@@ -302,7 +302,7 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
    the release Latest on Thursday, at 07:37 UTC. A minor waits for a click:
    ["Approving a minor"](#approving-a-minor). A release
    that changes something about Cilium, also with a new k4all-operator or image only, gets
-   [a second lab run](lab-runner.md#a-release-that-moves-cilium-is-tested-twice) by
+   [a second lab run](lab-tests.md#a-release-that-moves-cilium-is-tested-twice) by
    itself, with `-f cni=cilium`, and needs both. The
    next command says what it would do, and changes nothing. With `-f dry_run=false`
    it promotes the release now, with the same checks: for a minor, or for one
@@ -686,7 +686,7 @@ known, and what happens after the merge: also which release brings it. When a ch
 waits for a node patch or a minor already, that one does. "Not ready yet" means that a person has
 to add something first, for example an entry in `acceptances.yaml`. It was **not** tested in the
 lab. Its release is, before users get it, and one that moves Cilium
-[two times](lab-runner.md#a-release-that-moves-cilium-is-tested-twice).
+[two times](lab-tests.md#a-release-that-moves-cilium-is-tested-twice).
 
 A newer version of the same line updates the same pull request. When you push a commit to it,
 the bot leaves it to you: it writes nothing there any more, and does not close it, also not
@@ -864,7 +864,7 @@ rules make that enough, and tests hold them:
 
 What v2.8.3 moves is always counted from the Latest release. So when v2.8.2 moves
 Cilium, v2.8.3 does too, and
-[is tested twice](lab-runner.md#a-release-that-moves-cilium-is-tested-twice).
+[is tested twice](lab-tests.md#a-release-that-moves-cilium-is-tested-twice).
 
 What a new release cannot do:
 
@@ -1078,10 +1078,10 @@ not:
   `kind-e2e`, `vm-sync` and `lab` for a cluster patch, `kind-e2e`, `vm-test`
   and `lab` for a node patch or a minor. A result that is missing or cannot be
   read is not green. The result of `lab` comes from the lab's own run and from no
-  other place: ["The lab test of a candidate"](lab-runner.md#the-lab-test-of-a-candidate).
+  other place: ["The lab test of a candidate"](lab-tests.md#the-lab-test-of-a-candidate).
   A release that changes something about Cilium, its version or its values in the release
   manifest, or a k4all-operator or an image with changes about it, needs `lab-cilium` too,
-  [the same test on a cluster with Cilium](lab-runner.md#a-release-that-moves-cilium-is-tested-twice);
+  [the same test on a cluster with Cilium](lab-tests.md#a-release-that-moves-cilium-is-tested-twice);
 - it was published at least 24 hours ago. Before that nobody has to act: the run
   is not red, also when a check did not end yet;
 - it is not a minor. A minor waits for the maintainer, and the run is not red
@@ -1682,9 +1682,19 @@ The state of the upgrade is in `/var/lib/k4all/upgrade/state.json`.
 ## Cluster patches (from v2.8.0)
 
 A cluster patch is a release with no OS image. It changes the cluster's
-ReleaseManifest and nothing on the nodes: the k4all-operator and the
-components update, and no node drains or reboots. The decision is
-[ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md).
+ReleaseManifest and nothing on the nodes. The k4all-operator and the
+components update, so their pods restart. No node drains or reboots. The
+decision is [ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md).
+
+**With a new Rook or Ceph, storage can wait for a moment.** Ceph's daemons
+restart one after the other, also after the end of the sync:
+
+- volumes stay in use. A new volume, a snapshot or an attachment can wait for 15
+  to 20 seconds at a time, while the mons elect a leader. That can happen some
+  times in the first minutes;
+- each node downloads the new Ceph image, 1.5 GB. If its disk is slow, programs
+  that write to it wait, and so do VMs with a disk on Ceph: up to about a minute
+  in the lab, where three nodes share one disk.
 
 A cluster patch belongs to one node release, its image release. `v2.8.1` can
 be a cluster patch of `v2.8.0`: the nodes stay on v2.8.0 and the cluster
@@ -3106,10 +3116,11 @@ In the addon this is *Before you upgrade* on the Upgrades page: see
 [headlamp-plugin.md](headlamp-plugin.md#before-you-upgrade-from-v272). With `kubectl`:
 
 ```bash
-# ask for a check, then read what it found
+# ask for a check, then read what it found (a check takes some seconds)
 kubectl annotate clusterupgrade k4all k4all.magesgate.com/check-readiness=now --overwrite
 kubectl get clusterupgrade k4all -o jsonpath='{.status.readiness.message}'
-# what waits for you now, for each node
+# what the upgrade waits for, then what holds each node
+kubectl get clusterupgrade k4all -o jsonpath='{.status.message}'
 kubectl get clusterupgrade k4all -o json |
   jq '.status.nodes[] | select(.blockers) | {name, blockers}'
 ```
