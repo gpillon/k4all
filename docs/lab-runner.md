@@ -915,6 +915,16 @@ What a cluster with Cilium does not have in these tests:
   ([networking.md](networking.md#the-cni-on-a-node-k4all-cni-switch-from-v280)): every lab cluster
   keeps the one that it was installed with.
 
+How long a run with Cilium takes, on three nodes. Each of these downloaded the ISOs (10 minutes) and
+installed its cluster (12 to 15 minutes). With Ceph and a guest it waited 17 minutes more until both
+ran: there were no golden disks with Cilium yet.
+
+| Run | Time |
+|---|---|
+| [Install](https://github.com/gpillon/k4all/actions/runs/51920644154) of v2.8.0, without Ceph and a guest | 28 minutes |
+| Sync from v2.8.0 to v2.8.1, with Ceph and a guest | [61](https://github.com/gpillon/k4all/actions/runs/51877290798) and [63](https://github.com/gpillon/k4all/actions/runs/51884264761) minutes, of which the sync 8 and 9 |
+| [The same sync](https://github.com/gpillon/k4all/actions/runs/51909320564), broken with `cilium-agent` | 106 minutes: the operator gives up after 48 |
+
 When an agent does not run, `evidence/cluster/cilium-agents.log` has its last 200 lines.
 
 To see it red, use `scenario` = `sync` and `fault` = `cilium-agent`: before the sync, the last
