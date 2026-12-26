@@ -29,6 +29,9 @@ traffic: a check for each probe, from the looks of a pod on each node once a sec
   cni-ingress    Traefik, asked from outside at the address of each node where it runs
                  (cni-traefik.txt, the names of the hosts)
   cni-guest      the guest, asked from each node
+  cni-traefik    a WARN, only when the ingress stood still for longer than its limit, and
+                 not longer than DOWNLOAD, in a sync that gives Traefik a new image
+                 (pods-before.json, pods.json)
   cni-new-pod    how long a pod waited that was made on a node when its Cilium agent
                  went away (cni-agents.txt, by lab-cni-agents.sh)
 
@@ -59,7 +62,8 @@ PROBES = {
 # Seconds. Twice and more what the first two good runs had, v2.8.0 to v2.8.1: 136 for policy,
 # 139 for a new pod, 3 for the others. Nearly all of the long ones is the download of the new
 # images: a node gets one after the other, and Envoy's can come after the agent's.
-LIMITS = {"service": 30, "policy": 300, "ingress": 30, "guest": 30, "new-pod": 300}
+DOWNLOAD = 300
+LIMITS = {"service": 30, "policy": DOWNLOAD, "ingress": 30, "guest": 30, "new-pod": DOWNLOAD}
 # A look comes every second, and one without an answer takes one more. After so many
 # seconds without any the looker itself was away: its node, in a hop.
 UNSEEN = 30
@@ -209,9 +213,9 @@ def said_limit(limit):
     return " (no limit: only told)" if limit is None else " (limit: %d s)" % limit
 
 
-def judge_probe(probe, seen, hop):
-    """(exit code, level, text). SEEN: {node: looks()}"""
-    later, never, told, limit = [], [], [], None if hop else LIMITS[probe]
+def judge_probe(probe, seen, hop, limit):
+    """(exit code, level, text). SEEN: {node: looks()}. LIMIT: seconds, or None"""
+    later, never, told = [], [], []
     if not seen:
         never.append("there is no node to ask")
     for node, rows in seen.items():
@@ -298,14 +302,30 @@ def cmd_answers(args):
     return 0
 
 
+def new_traefik(directory):
+    """"OLD -> NEW", the images of Traefik before the sync and now. None when they are the
+    same, or when one of them is not known."""
+    old, new = (sorted({image for pod in load(directory, name).get("items") or []
+                        if pod["metadata"].get("namespace") == "traefik" for image in images(pod)})
+                for name in ("pods-before.json", "pods.json"))
+    return "%s -> %s" % (", ".join(old), ", ".join(new)) if old and new and old != new else None
+
+
 def cmd_traffic(args):
     names, codes = names_of(args.dir), []
     began = load(args.dir, "cni-began.txt").strip()
     began = when(began) if began else None
     for probe in PROBES:
+        limit = None if args.hop else LIMITS[probe]
+        # Its old pod is gone before the new image is there, as with Envoy.
+        moved = new_traefik(args.dir) if probe == "ingress" and limit else None
         if probe in args.probes:
-            code, level, text = judge_probe(
-                probe, {node: looks(args.dir, node, probe, began) for node in nodes_of(args.dir, probe)}, args.hop)
+            seen = {node: looks(args.dir, node, probe, began) for node in nodes_of(args.dir, probe)}
+            code, level, text = judge_probe(probe, seen, args.hop, DOWNLOAD if moved else limit)
+            longest = max((stop[0] for rows in seen.values() for stop in stops(rows)), default=0)
+            if moved and level == "PASS" and longest > limit:
+                line("WARN", "cni-traefik", "the ingress stood still for %d s, more than the %d s that it may "
+                     "without a new image. Traefik's image changed: %s" % (longest, limit, moved))
         else:
             code, level, text = 0, "WARN", "not measured: this run has no guest"
         line(level, "cni-" + probe, text)

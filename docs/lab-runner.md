@@ -896,6 +896,13 @@ image of the next one is there, and a node downloads one image after the other: 
 So these limits are about the line of the lab as much as about Cilium. A run that is red for them
 alone says in the journal of the node (`evidence/NAME`, `Pulling image`) which of the two it was.
 
+Traefik is replaced in the same way: the old pod goes first. A k4all release with an image brings
+Traefik's with it, a cluster patch does not. So when a sync changes Traefik's image, the ingress may
+stand still for up to 300 s, and for more than 30 s there is a WARN of its own, `cni-traefik`, with
+the number and both images. No run has shown this yet. In the hop from v2.7.8 to v2.8.0, where
+nothing had to be downloaded, the change of Traefik took 15 s, and the image alone took about 8 s in
+the installs.
+
 What a cluster with Cilium does not have in these tests:
 
 - Calico and MetalLB. A component that the release changes and this cluster does not have is a
@@ -1049,6 +1056,7 @@ release (`MUST_PASS` in `lab_gate.py`): it is red, it says why, and one more run
 | `component`: which ones change could not be read (a hop) | no | the promotion lists it. `components` of each node still compares every version |
 | `cni-service`, `cni-policy`, `cni-ingress`, `cni-guest`: not measured | yes | they are what the test with Cilium is for |
 | `cni-new-pod`: no agent of Cilium went away | no | a release that restarts no agent is a good one |
+| `cni-traefik`: the ingress stood still for more than 30 s and at most 300 s, while Traefik got a new image | no | it is the download of the image, and the ingress came back. The run's report has the number. For longer, or with the same image, `cni-ingress` is red |
 | `ceph-settled` | no | it says how long Ceph took. `ceph-rollout` and `ceph` have the verdict |
 | `ceph-crash`: a daemon of Ceph crashed after the guest was ready, or a node could not be asked | yes | the lab's cluster is hours old, so most likely the release has a part in it. In a hop it can also be the older release, whose daemons run until their node is drained, or a disk of the lab that was too slow: look at the time of the crash and at which daemon it was. If it does no harm and comes with every hop from that release, take `ceph-crash` out of `MUST_PASS` in `lab_gate.py`. One from before that is a PASS |
 | `ceph`: a crash or a slow operation in its history | no | the operator lets an upgrade go with the same ones. The crash has its own line, `ceph-crash`. The slow operation says that a disk of the lab was slow |
@@ -1062,7 +1070,7 @@ release (`MUST_PASS` in `lab_gate.py`): it is red, it says why, and one more run
 | `avc`: denials before the sync, or in a boot of the older release | no | they are not of this release |
 | `systemd`: a failed unit from the list of known ones | no | each one has its reason in the list |
 | `crio-bridge`: finished pods that ran on it | no | a pod that runs there is red |
-| `pods`: a node refused the pod of a live migration (`UnexpectedAdmissionError`), and the guest runs in another one | no | KubeVirt tried again, and leaves the refused pod there. A node refuses it while KubeVirt replaces its `virt-handler`. `guest` has the verdict on the migration that failed. Any other failed pod is red |
+| `pods`: a node refused the pod of a live migration (`UnexpectedAdmissionError`), and the guest runs in another one | no | KubeVirt tried again, and leaves the refused pod there. A node refuses it while KubeVirt replaces its `virt-handler`, and the operator drains the next node too early for that (k4all-operator #205). The run's report has the pod's name. `guest` has the verdict on the migration that failed. Any other failed pod is red |
 | `drain-blocked`, `approval-wait`: still so at the end | no | only in a hop that is red |
 | `memory`, the golden disks, a stalled install | no | they tell of the lab |
 

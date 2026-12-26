@@ -1280,6 +1280,9 @@ def test_a_green_sync_with_cilium_is_the_second_test(tmp_path, world):
 def test_the_real_green_sync_with_cilium_has_what_a_release_needs():
     result = real("lab-sync-cilium-result-51877290798.json")
     assert result["passed"] and lab_gate.missing_checks(result, "cilium") == []
+    # an ingress that waited for Traefik's new image stops no release
+    slow = {"node": "cluster", "name": "cni-traefik", "result": "WARN", "text": "for 45 s"}
+    assert lab_gate.missing_checks(dict(result, checks=result["checks"] + [slow]), "cilium") == []
     # k4all-metadata has no pod in the lab, with either network
     assert [text.split()[0] for text in lab_gate.not_compared(result)] == ["k4all-metadata"]
 

@@ -249,6 +249,41 @@ def test_the_limits_have_room_for_what_the_good_runs_had(tmp_path):
     assert "301 s on worker1 is more than 300" in found["cni-new-pod"][1]
 
 
+def traefik(*images, namespace="traefik"):
+    return json.dumps({"items": [{"metadata": {"namespace": namespace}, "spec": {"containers": [{"image": image}]}}
+                                 for image in images] + [pod("other", "quay.io/x:v%d" % len(images))]})
+
+
+@pytest.mark.parametrize("stop, before, after, code, level, warns", [
+    (30, traefik("t:v1"), traefik("t:v2"), 0, "PASS", False),
+    (31, traefik("t:v1"), traefik("t:v2"), 0, "PASS", True),
+    (300, traefik("t:v1"), traefik("t:v2"), 0, "PASS", True),
+    (301, traefik("t:v1"), traefik("t:v2"), 1, "FAIL", False),
+    (30, traefik("t:v1"), traefik("t:v1"), 0, "PASS", False),
+    (31, traefik("t:v1"), traefik("t:v1"), 1, "FAIL", False),
+    # another pod with a new image says nothing
+    (31, traefik("t:v1", namespace="x"), traefik("t:v2", namespace="x"), 1, "FAIL", False),
+    # not known is not changed
+    (31, "", traefik("t:v2"), 1, "FAIL", False), (31, traefik(), traefik("t:v2"), 1, "FAIL", False),
+    (31, traefik("t:v1"), "", 1, "FAIL", False), (31, traefik("t:v1"), traefik(), 1, "FAIL", False),
+])
+def test_the_ingress_may_wait_for_a_new_image_of_traefik(tmp_path, stop, before, after, code, level, warns):
+    change = {"cni-ingress-control.txt": looks("ingress", stop=range(10, 10 + stop), length=400, log=False),
+              "pods-before.json": before, "pods.json": after}
+    rc, found = traffic(tmp_path, change)
+    assert (rc, found["cni-ingress"][0]) == (code, level) and "control %d s" % stop in found["cni-ingress"][1]
+    assert ("cni-traefik" in found) is warns
+    if warns:
+        said_level, text = found["cni-traefik"]
+        assert said_level == "WARN" and "for %d s, more than the 30 s" % stop in text
+        assert text.endswith("Traefik's image changed: t:v1 -> t:v2")
+    # for no other probe, and a hop has no limit to go over
+    change["cni-probe-control.txt"] = looks("service", stop=range(10, 41)) + looks("policy") + looks("guest")
+    assert traffic(tmp_path, change)[1]["cni-service"][0] == "FAIL"
+    rc, found = traffic(tmp_path, change, args=["--hop"])
+    assert rc == 0 and "cni-traefik" not in found
+
+
 @pytest.mark.parametrize("args", [(), ("--hop",)])
 def test_what_does_not_come_back_is_red_in_a_hop_too(tmp_path, args):
     seen = looks("service", stop=range(80, 100)) + looks("policy") + looks("guest")
