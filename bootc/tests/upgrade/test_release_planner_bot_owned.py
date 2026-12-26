@@ -1049,7 +1049,8 @@ class Run:
                 assert action == "actions/download-artifact"
                 for each in self.artifacts.iterdir():
                     if options.get("name", each.name) == each.name:
-                        shutil.copytree(each, work / options["path"], dirs_exist_ok=True)
+                        shutil.copytree(each, work / options["path"], symlinks=True,
+                                        dirs_exist_ok=True)
         mine["outputs"] = {key: self.expand(value, steps)
                            for key, value in job.get("outputs", {}).items()}
         return mine["result"]

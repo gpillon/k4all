@@ -16,7 +16,7 @@
 # about.
 set -euo pipefail
 
-PLAN="$(cd "$1" && pwd)"
+PLAN="$(cd "$1" && pwd -P)"
 VERDICT="$(realpath "$2")"
 UPGRADE="$(dirname "$(readlink -f "$0")")"
 cd "$(git rev-parse --show-toplevel)"
@@ -56,6 +56,11 @@ commit_files() {
   cd "$WORK/tree"
   mapfile -t PATHS < <(planner paths --plan "$PLAN")
   for path in "${PATHS[@]}"; do
+    # A link could name the .git/config of this checkout, which has the bot's token.
+    if [ "$(realpath "$PLAN/files/$path")" != "$PLAN/files/$path" ]; then
+      echo "::error::${path} of the job release is not a plain file"
+      exit 1
+    fi
     mkdir -p "$(dirname "$path")"
     cat "$PLAN/files/$path" > "$path"
   done

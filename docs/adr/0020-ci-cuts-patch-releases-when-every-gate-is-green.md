@@ -42,8 +42,9 @@ track will cut the node patches the same way. A minor stays a person's decision.
   put wrong files into a pull request that the bot then does not merge.
 - **One switch, off by default.** `autoCut` in `bootc/upgrade/bump-policy.yaml` is
   `report-only`, and each run only says what it would cut. A change of it is a pull request
-  that a person merges. The bot reads it on `main` each time before it writes. A dispatch is a dry run unless somebody says otherwise, and a dry run
-  writes nothing at all, the pull request with the pins included.
+  that a person merges. The bot reads it on `main` each time before it writes. A dispatch is
+  a dry run unless somebody says otherwise, and a dry run writes nothing at all, the pull
+  request with the pins included.
 - **A cut is not a promotion.** The tag makes a prerelease. No cluster takes it by itself
   before it passes the lab and the other checks, and is promoted.
 
