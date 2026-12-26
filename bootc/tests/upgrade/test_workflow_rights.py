@@ -109,9 +109,8 @@ def moving_actions(texts):
 
 
 def test_every_action_is_pinned_by_its_commit():
-    # test_artifact_pins.py knows more about this one
-    assert [one for one in moving_actions(WORKFLOWS)
-            if not one[1].startswith("actions/download-artifact@")] == []
+    # test_artifact_pins.py has more on what unpacks an artifact
+    assert moving_actions(WORKFLOWS) == []
 
 
 COMMIT = "c94ce9fb468520275223c153574b00df6fe4bcc9"
