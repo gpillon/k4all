@@ -3,7 +3,8 @@
 # it): when an agent of Cilium goes away, make a pod on its node, as a user would who
 # starts something there just then, and say how long it waited. Until the connection ends.
 #
-#   agent UID HOST TIME             the agent's pod is being deleted
+#   agent UID HOST TIME             the agent's pod is being deleted, or is gone: it has one
+#                                   second to end, so nobody may see it go
 #   new-pod UID HOST MADE READY     of the pod made for it, by the API's own times; READY
 #                                   is "never" after WAIT seconds
 #   alive                           every second, else this would outlive its connection
@@ -11,7 +12,7 @@
 # The pod has a controller: one without would stop the drain of a hop on that node.
 export KUBECONFIG=/etc/kubernetes/admin.conf
 NAMESPACE=k4all-lab-cni WAIT="${WAIT:-600}"
-seen=" "
+seen=" " known=
 
 new_pod() { # UID HOST
     name=new-$(echo "$1" | cut -c1-8) ready=never made=
@@ -43,16 +44,24 @@ YAML
     [ "$ready" = never ] || kubectl -n "$NAMESPACE" delete replicaset "$name" --wait=false >/dev/null
 }
 
+gone() { # UID HOST: once for each agent
+    case "$seen" in *" $1 "*) return ;; esac
+    seen="$seen$1 "
+    echo "agent $1 $2 $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    new_pod "$1" "$2" &
+}
+
 while echo alive; do
-    for agent in $(kubectl -n kube-system get pods -l k8s-app=cilium -o \
-            'jsonpath={range .items[*]}{.metadata.uid}={.spec.nodeName}={.metadata.deletionTimestamp} {end}'); do
-        uid=${agent%%=*} host=${agent#*=}
-        gone=${host#*=} host=${host%%=*}
-        [ -n "$gone" ] || continue
-        case "$seen" in *" $uid "*) continue ;; esac
-        seen="$seen$uid "
-        echo "agent $uid $host $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-        new_pod "$uid" "$host" &
+    # UID=HOST=TIME of its deletion. Without an answer nobody knows, and nothing is gone.
+    now=$(kubectl -n kube-system get pods -l k8s-app=cilium -o \
+        'jsonpath={range .items[*]}{.metadata.uid}={.spec.nodeName}={.metadata.deletionTimestamp} {end}') || now=
+    for agent in ${now:+$known}; do
+        case " $now" in *" ${agent%%=*}="*) ;; *) host=${agent#*=}; gone "${agent%%=*}" "${host%%=*}" ;; esac
+    done
+    known=${now:-$known}
+    for agent in $now; do
+        host=${agent#*=}
+        [ -z "${host#*=}" ] || gone "${agent%%=*}" "${host%%=*}"
     done
     sleep 1
 done

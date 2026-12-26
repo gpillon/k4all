@@ -3,6 +3,7 @@ notices (lab-cni-checks.py), the script that looks (lab-cni.sh), the one that ma
 when an agent goes away (lab-cni-agents.sh), and the scenarios around them."""
 
 import datetime
+import itertools
 import json
 import os
 import re
@@ -574,7 +575,7 @@ def test_a_wrong_call_is_refused(three, args):
 KUBECTL = r"""#!/bin/bash
 echo "kubectl $*" >>"$C/calls"
 case "$*" in
-*"get pods -l k8s-app=cilium"*) cat "$C/agents" ;;
+*"get pods -l k8s-app=cilium"*) cat "$C/agents" ;;      # not there: no API
 "apply -f -") [ ! -e "$C/no-api" ] || { rm "$C/no-api"; exit 1; }
     cat >>"$C/applied"; echo --- >>"$C/applied" ;;
 *"get replicaset new-"*) [ ! -s "$C/applied" ] || printf 2026-12-25T23:00:00Z ;;
@@ -601,7 +602,8 @@ def control(tmp_path):
 
 
 def row(proc, what):
-    return next(line for line in proc.stdout if line.startswith(what)).split()
+    # one "alive" a second: a row that does not come is red and not endless
+    return next(line for line in itertools.islice(proc.stdout, 40) if line.startswith(what)).split()
 
 
 def test_a_pod_is_made_where_an_agent_goes_away_and_only_there(control):
@@ -620,6 +622,20 @@ def test_a_pod_is_made_where_an_agent_goes_away_and_only_there(control):
     assert spec["nodeSelector"] == {"kubernetes.io/hostname": "kube-w1"} and doc["kind"] == "ReplicaSet"
     assert doc["spec"]["selector"]["matchLabels"] == doc["spec"]["template"]["metadata"]["labels"]
     assert (there / "calls").read_text().count("delete replicaset new-22222222") == 1
+
+
+def test_an_agent_that_went_between_two_looks_is_seen_too(control):
+    there, proc = control       # it has one second to end
+    assert next(proc.stdout) == next(proc.stdout) == "alive\n"       # it has looked once
+    (there / "agents").rename(there / "away")
+    for _ in range(3):          # nobody knows: the control plane does not answer
+        assert next(proc.stdout) == "alive\n"
+    (there / "away").write_text("11111111-a=kube-b= 33333333-c=kube-w1= ")
+    (there / "away").rename(there / "agents")
+    assert row(proc, "agent")[1:3] == ["22222222-b", "kube-w1"]
+    assert row(proc, "new-pod")[1:3] == ["22222222-b", "kube-w1"]
+    assert (there / "calls").read_text().count("get replicaset new-") == (there / "calls").read_text().count(
+        "get replicaset new-22222222")
 
 
 def test_a_pod_that_never_gets_ready_stays_for_its_events(control):
