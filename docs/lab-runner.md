@@ -1185,6 +1185,22 @@ how long it may take and how it ended:
 
 A run that is cancelled uploads nothing.
 
+A test waits until every pod is ready, and a pod that is only slow gets the whole time. The wait
+ends early when all that is left are pods that failed for good. The log then says `not waiting any
+longer`, with the pod, since when and why. After an install, a hop or a sync the run is red with the
+check `pods`, and before a hop or a sync with `can-start`. While Ceph and the guest are set up there
+is no check yet: the run says `Ceph or KubeVirt is not ready`. A pod has failed for good when its
+phase is `Failed`, that is five minutes old, and
+
+- nothing owns the pod, or
+- it belongs to a virtual machine that runs in another pod, which is not being deleted, and it was
+  not evicted.
+
+A failed pod of a Deployment, a DaemonSet, a StatefulSet or a Job may still be replaced, so for it
+the test waits as long as ever. So it does for a virtual machine that runs nowhere: KubeVirt may
+start it again. A pod that a node refused during a live migration, while the guest runs on, is only
+a WARN, and nobody waits for it (k4all-operator #205).
+
 The **report** job of the workflow runs on a GitHub runner and tells apart:
 
 - **passed** and **failed**: a lab ran the test. A test with a `fault` never passes;
