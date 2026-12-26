@@ -165,6 +165,17 @@ class MockTask:
 
 pyanaconda.modules.common.task.Task = MockTask
 
+# Errors of an installation step. Anaconda shows this one with its text and
+# asks whether to go on (pyanaconda/errors.py, _non_critical_error_handler).
+class MockNonCriticalInstallationError(Exception):
+    pass
+
+for _name in ("errors", "errors.installation"):
+    sys.modules["pyanaconda.modules.common." + _name] = types.ModuleType(
+        "pyanaconda.modules.common." + _name)
+sys.modules["pyanaconda.modules.common.errors.installation"]\
+    .NonCriticalInstallationError = MockNonCriticalInstallationError
+
 # Service mocks
 class MockKickstartService:
     """Mock base KickstartService class."""

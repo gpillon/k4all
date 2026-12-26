@@ -9,11 +9,16 @@ device is mounted read-only: the scan runs before the user chose what to
 keep, so it must not change any filesystem (an xfs log replay included).
 """
 
+import filecmp
 import glob
 import json
+import logging
 import os
+import shutil
 import subprocess
 import tarfile
+import tempfile
+import threading
 
 try:
     import yaml
@@ -21,6 +26,8 @@ except ImportError:
     yaml = None
 
 from com_k4all_installer.constants import KEEPALIVED_GONE
+
+log = logging.getLogger(__name__)
 
 ARCHIVE_PREFIX = "k4all-backup-"
 ARCHIVE_SUFFIX = ".tar.gz"
@@ -33,6 +40,12 @@ MAX_DEPTH = 5
 KNOWN_VAR_DIRS = ("opt/k4all/backups", "opt/k4all/restore")
 
 LV_TYPES = ("lvmlv", "lvmthinlv")
+
+# The installer's /tmp is in memory, and Anaconda writes there too.
+KEEP_FREE = 64 * 1024 * 1024
+
+# The graphical page scans in a thread when it opens and when it is asked to.
+_SCANNING = threading.Lock()
 
 
 def unpack(val):
@@ -212,43 +225,160 @@ def mount_read_only(dt_proxy, dev_name, mount_point, activated,
     return None
 
 
+def copy_whole(src, dst):
+    """Copy src to dst whole, or raise and leave nothing behind.
+
+    dst never has a cut copy: it would look like the backup (k4all#427).
+    """
+    fd, part = tempfile.mkstemp(suffix=".part", dir=os.path.dirname(dst))
+    os.close(fd)
+    try:
+        shutil.copy2(src, part)
+        copied, size = os.path.getsize(part), os.path.getsize(src)
+        if copied != size:
+            raise OSError("only %d of %d bytes were copied" % (copied, size))
+        with open(part, "rb") as fh:
+            os.fsync(fh.fileno())       # an error of a late write shows here
+        os.replace(part, dst)
+    except BaseException:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise
+
+
+def _same_file(one, two):
+    a, b = os.stat(one), os.stat(two)
+    if a.st_size != b.st_size:
+        return False
+    return (int(a.st_mtime) == int(b.st_mtime)
+            or filecmp.cmp(one, two, shallow=False))
+
+
+def keep(archive, safe_dir):
+    """Copy archive below safe_dir, where it survives partitioning.
+
+    Returns the path of the copy, also when an earlier scan made it. Raises
+    OSError with the reason when there is no whole copy.
+    """
+    if archive.startswith(safe_dir + os.sep):
+        return archive
+    number = 0
+    while True:
+        # Another backup can have the same name: it gets a folder of its own.
+        folder = os.path.join(safe_dir, str(number)) if number else safe_dir
+        dst = os.path.join(folder, os.path.basename(archive))
+        if not os.path.exists(dst):
+            break
+        if _same_file(archive, dst):
+            return dst
+        number += 1
+    os.makedirs(folder, exist_ok=True)
+    size = os.path.getsize(archive)
+    room = max(shutil.disk_usage(folder).free - KEEP_FREE, 0)
+    if size > room:
+        mb = 1024 * 1024
+        raise OSError(
+            "it needs %d MB of the installer's memory, and there is room for "
+            "%d MB. Start the installer again with the disk or USB stick of "
+            "this backup plugged in: the first scan copies the newest backups "
+            "first. If that is not enough, give the machine more memory"
+            % ((size + mb - 1) // mb, room // mb))
+    copy_whole(archive, dst)
+    return dst
+
+
+def index_of(found, path):
+    """Where the backup with this path is in a scan's result, -1 if nowhere."""
+    for i, backup in enumerate(found):
+        if path and backup["path"] == path:
+            return i
+    return -1
+
+
+def _refuse(info, why):
+    info["refused"] = ("This backup cannot be restored: the installer could "
+                       "not copy it before the disks are formatted (%s)." % why)
+
+
 def scan(dt_proxy, mount_base, persist,
          static_dirs=("/mnt/sysimage", "/run/media", "/mnt", "/tmp"),
          run=subprocess.run):
     """Look for backups on every device and in static_dirs.
 
     persist(path) copies an archive somewhere that survives partitioning
-    and returns the copy's path. Returns [{"path", "info", "source"}].
+    and returns the copy's path, or raises OSError. Returns [{"path", "info",
+    "source"}], the newest backup first. A backup without a copy has the path
+    "" and says why in info["refused"]: its disk may be formatted before it is
+    read again.
+
+    One scan at a time: a second one waits for the first.
     """
-    found = []
+    with _SCANNING:
+        return _scan(dt_proxy, mount_base, persist, static_dirs, run)
 
-    def collect(base, source):
-        for archive in find_archives(base):
-            info = validate_backup(archive)
-            if info:
-                found.append({"path": persist(archive), "info": info,
-                              "source": source})
 
+def _scan(dt_proxy, mount_base, persist, static_dirs, run):
     activated = []
-    os.makedirs(mount_base, exist_ok=True)
-    if dt_proxy is not None:
-        for dev_name in mountable_devices(dt_proxy):
-            mount_point = os.path.join(mount_base, dev_name.replace("/", "_"))
-            os.makedirs(mount_point, exist_ok=True)
+
+    def open_place(source, base):
+        """Make base readable. Returns what closes it again, or None."""
+        if source in devices:
+            os.makedirs(base, exist_ok=True)
+            if os.path.ismount(base):       # the first pass could not close it
+                return lambda: run(["umount", base], capture_output=True,
+                                   timeout=30)
             try:
-                unmount = mount_read_only(dt_proxy, dev_name, mount_point,
-                                          activated, run=run)
+                return mount_read_only(dt_proxy, source, base, activated,
+                                       run=run)
             except Exception:
-                unmount = None
-            if not unmount:
-                continue
-            try:
-                collect(mount_point, dev_name)
-            finally:
-                try:
-                    unmount()
-                except Exception:
-                    pass
+                return None
+        return (lambda: None) if os.path.isdir(base) else None
+
+    def close_place(close):
+        try:
+            close()
+        except Exception:
+            pass
+
+    os.makedirs(mount_base, exist_ok=True)
+    devices = mountable_devices(dt_proxy) if dt_proxy is not None else []
+    places = [(dev, os.path.join(mount_base, dev.replace("/", "_")))
+              for dev in devices]
+    places += [(folder, folder) for folder in static_dirs]
+
+    found = []
+    for source, base in places:
+        close = open_place(source, base)
+        if not close:
+            continue
+        try:
+            for archive in find_archives(base):
+                info = validate_backup(archive)
+                if info:
+                    found.append({"path": "", "info": info, "source": source,
+                                  "archive": archive, "base": base})
+        finally:
+            close_place(close)
+
+    # The newest of all disks is copied first: there may be no room for all.
+    found.sort(key=lambda b: str(b["info"].get("timestamp", "")), reverse=True)
+    for backup in found:
+        if backup["info"]["refused"]:
+            continue
+        close = open_place(backup["source"], backup["base"])
+        if not close:
+            _refuse(backup["info"], "its disk could not be read again")
+            continue
+        try:
+            backup["path"] = persist(backup["archive"])
+        except OSError as e:
+            log.warning("No copy of the backup %s: %s", backup["archive"], e)
+            _refuse(backup["info"], e)
+        finally:
+            close_place(close)
+
     # Leave the volume groups as the installer found them.
     for vg in activated:
         try:
@@ -256,14 +386,19 @@ def scan(dt_proxy, mount_base, persist,
         except Exception:
             pass
 
-    for static_dir in static_dirs:
-        if os.path.isdir(static_dir):
-            collect(static_dir, static_dir)
+    # The same backup can be found in two places. Without a copy, its name and
+    # what it says of itself tell; and a copy of it from elsewhere is enough.
+    def who(backup):
+        return (os.path.basename(backup["archive"]),
+                str(backup["info"].get("timestamp", "")),
+                str(backup["info"].get("hostname", "")))
 
-    unique = []
-    seen = set()
+    copied = {who(b) for b in found if b["path"]}
+    unique, seen = [], set()
     for b in found:
-        if b["path"] not in seen:
-            seen.add(b["path"])
-            unique.append(b)
+        key = b["path"] or who(b)
+        if key in seen or (not b["path"] and key in copied):
+            continue
+        seen.add(key)
+        unique.append(b)
     return unique

@@ -6,7 +6,6 @@
 
 import logging
 import os
-import shutil
 import threading
 
 from gi.repository import GLib, Gtk
@@ -64,7 +63,6 @@ class K4AllStorageSpoke(FirstbootSpokeMixIn, NormalSpoke):
         self._vg_checkboxes = {}
         self._disk_layout_applied = False
         self._layout_error = ""
-        self._safe_backup_path = ""
         self._disks_cache = []
 
         try:
@@ -113,7 +111,8 @@ class K4AllStorageSpoke(FirstbootSpokeMixIn, NormalSpoke):
         if self._backup_combo:
             self._backup_combo.connect("changed", self._on_backup_selected)
         if self._restore_check:
-            self._restore_check.connect("toggled", self._on_restore_toggled)
+            self._restore_check.connect(
+                "toggled", lambda _check: self._update_backup_details())
         if self._refresh_vg_button:
             self._refresh_vg_button.connect("clicked", self._on_refresh_vg)
         if self._apply_button:
@@ -142,20 +141,18 @@ class K4AllStorageSpoke(FirstbootSpokeMixIn, NormalSpoke):
         if not self._k4all_module:
             return
         try:
-            restore_on = (self._restore_check.get_active()
-                          if self._restore_check else False)
-            self._k4all_module.SetRestoreEnabled(restore_on)
-
-            if restore_on and self._safe_backup_path:
-                self._k4all_module.SetBackupArchivePath(self._safe_backup_path)
-            elif restore_on and self._found_backups:
-                idx = (self._backup_combo.get_active()
-                       if self._backup_combo else -1)
-                if 0 <= idx < len(self._found_backups):
-                    self._k4all_module.SetBackupArchivePath(
-                        self._found_backups[idx]["path"])
+            path = self._selected_path()
+            restore_on = bool(path and self._restore_check
+                              and self._restore_check.get_active())
+            # Off first: a call that fails must not leave an earlier choice on.
+            self._k4all_module.SetRestoreEnabled(False)
+            if restore_on:
+                self._k4all_module.SetBackupArchivePath(path)
+                self._k4all_module.SetRestoreEnabled(True)
         except Exception:
             log.error("K4AllStorage spoke: error during apply", exc_info=True)
+            if self._restore_check:
+                self._restore_check.set_active(False)
 
     def execute(self):
         pass
@@ -204,42 +201,37 @@ class K4AllStorageSpoke(FirstbootSpokeMixIn, NormalSpoke):
     # ------------------------------------------------------------------ #
 
     def _auto_scan_backups(self):
-        thread = threading.Thread(target=self._scan_worker, daemon=True)
-        thread.start()
+        self._start_scan()
 
     def _on_scan_clicked(self, button):
+        self._start_scan()
+
+    def _start_scan(self):
         if self._scan_spinner:
             self._scan_spinner.set_visible(True)
             self._scan_spinner.start()
         if self._scan_button:
             self._scan_button.set_sensitive(False)
+        if self._backup_details and not self._found_backups:
+            self._backup_details.set_text("Searching all disks for backups...")
         thread = threading.Thread(target=self._scan_worker, daemon=True)
         thread.start()
 
     def _scan_worker(self):
         try:
-            found = backup_scan.scan(self._dt_proxy, SCAN_MOUNT_BASE,
-                                     self._persist_backup)
+            found = backup_scan.scan(
+                self._dt_proxy, SCAN_MOUNT_BASE,
+                lambda path: backup_scan.keep(path, SAFE_BACKUP_DIR))
         except Exception:
             log.error("K4AllStorage spoke: backup scan failed", exc_info=True)
             found = []
         GLib.idle_add(self._scan_complete, found)
 
-    @staticmethod
-    def _persist_backup(archive_path):
-        if archive_path.startswith(SAFE_BACKUP_DIR):
-            return archive_path
-        os.makedirs(SAFE_BACKUP_DIR, exist_ok=True)
-        dst = os.path.join(SAFE_BACKUP_DIR, os.path.basename(archive_path))
-        if os.path.isfile(dst):
-            return dst
-        try:
-            shutil.copy2(archive_path, dst)
-            return dst
-        except Exception:
-            return archive_path
-
     def _scan_complete(self, found):
+        # A new scan can find more backups: the chosen one stays chosen.
+        chosen = backup_scan.index_of(found, self._selected_path())
+        if chosen < 0 and self._restore_check:
+            self._restore_check.set_active(False)
         self._found_backups = found
         if self._scan_spinner:
             self._scan_spinner.stop()
@@ -259,17 +251,21 @@ class K4AllStorageSpoke(FirstbootSpokeMixIn, NormalSpoke):
                     b["source"])
                 self._backup_combo.append_text(label)
             if found:
-                self._backup_combo.set_active(0)
+                self._backup_combo.set_active(max(chosen, 0))
 
         self._update_backup_details()
 
     def _on_backup_selected(self, combo):
         self._update_backup_details()
-        self._copy_backup_to_safe_location()
 
-    def _on_restore_toggled(self, check):
-        if check.get_active():
-            self._copy_backup_to_safe_location()
+    def _selected_path(self):
+        """The copy of the selected backup, "" when it cannot be restored."""
+        idx = self._backup_combo.get_active() if self._backup_combo else -1
+        if 0 <= idx < len(self._found_backups):
+            backup = self._found_backups[idx]
+            if not backup["info"].get("refused", ""):
+                return backup["path"]
+        return ""
 
     def _update_backup_details(self):
         if not self._backup_details:
@@ -303,25 +299,15 @@ class K4AllStorageSpoke(FirstbootSpokeMixIn, NormalSpoke):
                 size_mb = os.path.getsize(b["path"]) // (1024 * 1024)
             except Exception:
                 pass
-            safe = " (safe copy)" if self._safe_backup_path else ""
             self._backup_details.set_text(
                 "Found %d backup(s). Selected: %s (%s) — %s, "
-                "K4All %s, %dMB, source: %s%s" % (
+                "K4All %s, %dMB, source: %s (safe copy)" % (
                     len(self._found_backups),
                     info.get("hostname", "?"),
                     info.get("node_type", "?"),
                     info.get("timestamp", "?"),
                     info.get("k4all_version", "?"),
-                    size_mb, b["source"], safe))
-
-    def _copy_backup_to_safe_location(self):
-        idx = self._backup_combo.get_active() if self._backup_combo else -1
-        if idx < 0 or idx >= len(self._found_backups):
-            return
-        path = self._found_backups[idx]["path"]
-        if os.path.isfile(path):
-            self._safe_backup_path = path
-        self._update_backup_details()
+                    size_mb, b["source"]))
 
     # ------------------------------------------------------------------ #
     #  Existing VG detection                                              #

@@ -6,7 +6,6 @@
 
 import logging
 import os
-import shutil
 
 from simpleline.render.prompt import Prompt
 from simpleline.render.screen import InputState
@@ -60,7 +59,6 @@ class K4AllStorageSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
         self._found_backups = []
         self._selected_backup_idx = -1
         self._restore_enabled = False
-        self._safe_backup_path = ""
 
         self._existing_vgs = []
         self._keep_vgs = {}
@@ -173,20 +171,17 @@ class K4AllStorageSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
         if not self._k4all_module:
             return
         try:
-            if self._selected_refusal():
+            path = self._selected_path()
+            if not path:
                 self._restore_enabled = False
-            self._k4all_module.SetRestoreEnabled(self._restore_enabled)
+            # Off first: a call that fails must not leave an earlier choice on.
+            self._k4all_module.SetRestoreEnabled(False)
             if self._restore_enabled:
-                path = self._safe_backup_path
-                if (not path
-                        and 0 <= self._selected_backup_idx
-                        < len(self._found_backups)):
-                    path = self._found_backups[
-                        self._selected_backup_idx]["path"]
-                if path:
-                    self._k4all_module.SetBackupArchivePath(path)
+                self._k4all_module.SetBackupArchivePath(path)
+                self._k4all_module.SetRestoreEnabled(True)
         except Exception:
             log.error("K4AllStorage TUI: apply error", exc_info=True)
+            self._restore_enabled = False       # what the status shows
 
     def execute(self):
         pass
@@ -234,7 +229,13 @@ class K4AllStorageSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
                 (self._selected_backup_idx + 1) % len(self._found_backups))
             if self._selected_refusal():
                 self._restore_enabled = False
-            self._copy_backup_to_safe()
+
+    def _selected_path(self):
+        """The copy of the selected backup, "" when it cannot be restored."""
+        if (0 <= self._selected_backup_idx < len(self._found_backups)
+                and not self._selected_refusal()):
+            return self._found_backups[self._selected_backup_idx]["path"]
+        return ""
 
     def _selected_refusal(self):
         """Why the selected backup cannot be restored, "" when it can."""
@@ -245,8 +246,6 @@ class K4AllStorageSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
 
     def _toggle_restore(self, data):
         self._restore_enabled = not self._restore_enabled
-        if self._restore_enabled:
-            self._copy_backup_to_safe()
 
     def _toggle_vg(self, name):
         self._keep_vgs[name] = not self._keep_vgs.get(name, False)
@@ -386,35 +385,17 @@ class K4AllStorageSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
         return False
 
     def _scan_for_backups(self):
+        chosen = self._selected_path()
         try:
             self._found_backups = backup_scan.scan(
-                self._dt_proxy, SCAN_MOUNT_BASE, self._persist_backup)
+                self._dt_proxy, SCAN_MOUNT_BASE,
+                lambda path: backup_scan.keep(path, SAFE_BACKUP_DIR))
         except Exception:
             log.error("K4AllStorage TUI: backup scan failed", exc_info=True)
             self._found_backups = []
-        if self._found_backups and self._selected_backup_idx < 0:
-            self._selected_backup_idx = 0
-
-    @staticmethod
-    def _persist_backup(archive_path):
-        """Copy to SAFE_BACKUP_DIR so the path survives unmount."""
-        if archive_path.startswith(SAFE_BACKUP_DIR):
-            return archive_path
-        os.makedirs(SAFE_BACKUP_DIR, exist_ok=True)
-        dst = os.path.join(SAFE_BACKUP_DIR, os.path.basename(archive_path))
-        if os.path.isfile(dst):
-            return dst
-        try:
-            shutil.copy2(archive_path, dst)
-            return dst
-        except Exception:
-            return archive_path
-
-    def _copy_backup_to_safe(self):
-        """Set _safe_backup_path. Backups are already persisted during scan."""
-        if (self._selected_backup_idx < 0
-                or self._selected_backup_idx >= len(self._found_backups)):
-            return
-        path = self._found_backups[self._selected_backup_idx]["path"]
-        if os.path.isfile(path):
-            self._safe_backup_path = path
+        # A new scan can find more backups: the chosen one stays chosen.
+        idx = backup_scan.index_of(self._found_backups, chosen)
+        if idx < 0:
+            self._restore_enabled = False
+            idx = 0 if self._found_backups else -1
+        self._selected_backup_idx = idx
