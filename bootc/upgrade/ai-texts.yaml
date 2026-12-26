@@ -24,7 +24,7 @@ price:
 # The limit of the Claude Console comes on top.
 limits:
   perRun: 1           # questions of one run of the page
-  perMonth: 40        # questions of a calendar month
+  perMonth: 40        # questions of a calendar month. 0 switches the questions off
   tries: 2            # for one text, when the answer cannot be used
   notes: 16000        # characters of upstream's release notes in a question
   log: 12000          # characters of a log in a question

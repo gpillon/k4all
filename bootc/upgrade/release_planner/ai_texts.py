@@ -52,11 +52,13 @@ def settings(root=REPO):
     with open(os.path.join(root, SETTINGS), encoding="utf-8") as fh:
         doc = yaml.safe_load(fh)
     try:
-        numbers = [*doc["price"].values(), *doc["limits"].values(), doc["keepDays"]]
+        numbers = [*doc["price"].values(), doc["keepDays"], *(
+            limit for name, limit in doc["limits"].items() if name != "perMonth")]
         good = doc["kind"] in KINDS and isinstance(doc["model"], str) and all(
             isinstance(number, (int, float)) and number > 0 for number in numbers) and set(
                 doc["price"]) == {"input", "output"} and set(doc["limits"]) == {
-                    "perRun", "perMonth", "tries", "notes", "log", "output", "seconds"}
+                    "perRun", "perMonth", "tries", "notes", "log", "output", "seconds"
+                } and _is_count(doc["limits"]["perMonth"])
     except (AttributeError, KeyError, TypeError) as exc:
         raise SettingsError("%s: %s" % (SETTINGS, exc)) from exc
     if not good:

@@ -52,6 +52,9 @@ costs less than 6 dollars. Each question counts before it is asked, in the artif
 the run, which also keeps the texts. When that artifact cannot be read, nothing is asked. The limit
 of the Claude Console comes on top.
 
+`perMonth: 0` in `ai-texts.yaml` switches the questions off. A kept text stays on the page as
+long as its update or its failed run is there.
+
 ## What is not trusted
 
 Anybody may have written a part of the release notes or of a log. The job that asks can write

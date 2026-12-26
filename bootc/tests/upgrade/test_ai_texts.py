@@ -63,13 +63,24 @@ def test_the_worst_text_and_the_worst_month_cost_what_the_settings_say():
 
 @pytest.mark.parametrize("change", [
     {"kind": "x"}, {"model": None}, {"price": {"input": 1}}, {"keepDays": 0}, {"limits": {}},
-    {"limits": dict(LIMITS, perRun=-1)}, {"limits": dict(LIMITS, output="many")}, {"price": None}])
+    {"limits": dict(LIMITS, perRun=-1)}, {"limits": dict(LIMITS, output="many")},
+    {"limits": dict(LIMITS, perMonth=-1)}, {"price": None}])
 def test_settings_that_cannot_be_used(tmp_path, change):
     path = tmp_path / ai_texts.SETTINGS
     path.parent.mkdir(parents=True)
     path.write_text(yaml.safe_dump({**SETTINGS, **change}))
     with pytest.raises(ai_texts.SettingsError):
         ai_texts.settings(tmp_path)
+
+
+def test_a_month_without_questions_switches_them_off(tmp_path):
+    path = tmp_path / ai_texts.SETTINGS
+    path.parent.mkdir(parents=True)
+    path.write_text(yaml.safe_dump({**SETTINGS, "limits": {**LIMITS, "perMonth": 0}}))
+    limits = ai_texts.settings(tmp_path)["limits"]
+    store = kept({"format": 1, "texts": {"k": {
+        "text": GOOD, "tries": 1, "why": None, "seen": "2026-12-20"}}, "months": {}}, **limits)
+    assert not store.may_ask("new") and store.see("k") == GOOD
 
 
 # --- the check of an answer ---------------------------------------------------------------
