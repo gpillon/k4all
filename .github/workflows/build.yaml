@@ -571,7 +571,7 @@ jobs:
         # Not for a published release: nothing is uploaded to it again, and
         # after 3 days the artifacts are gone.
         if: steps.published.outputs.published == 'false'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           path: isos
           pattern: isos-*
@@ -1017,7 +1017,7 @@ jobs:
         # Not for a published release: nothing is uploaded to it again, and
         # after 14 days the artifact is gone.
         if: steps.published.outputs.published == 'false'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: cluster-patch
           path: assets
