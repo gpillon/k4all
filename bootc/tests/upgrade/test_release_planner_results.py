@@ -1,0 +1,460 @@
+"""What the build of a tag says about the published files (#254):
+release-planner.py published-assets, same-files, check-results and
+release-text. The jobs that use them are tested in test_published_checks.py."""
+
+import hashlib
+import json
+import re
+import subprocess
+import sys
+
+import pytest
+
+from planner import SCRIPT, run
+from release_planner import lab_gate, promotion, release_notes, results
+
+VERSION = "v2.8.1"
+RUN_URL = "https://github.com/gpillon/k4all/actions/runs/7"
+FILES = {"k4all-bridge.sh": "bridge", "k4all-release.yaml": "manifest",
+         "upgrade-graph.json": "graph"}
+
+
+def digest(text):
+    return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+
+
+ASSETS = {name: digest(text) for name, text in FILES.items()}
+
+
+def asset(name, **fields):
+    return dict({"name": name, "state": "uploaded", "digest": ASSETS.get(name, digest(name)),
+                 "created_at": "2026-12-25T17:20:49Z"}, **fields)
+
+
+def release(*others, **fields):
+    """A release, as GitHub's API gives it."""
+    return dict({"tag_name": VERSION, "draft": False, "prerelease": True,
+                 "assets": [asset(name) for name in FILES] + list(others)}, **fields)
+
+
+# --- published-assets -------------------------------------------------------------
+def test_the_assets_are_the_ones_that_a_result_names():
+    proc = run("published-assets", VERSION, stdin=json.dumps(release(asset("promotion.json"))))
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.count("\n") == 1                 # one line: a job output
+    # a record of a promotion can come later, and is no file to test
+    assert json.loads(proc.stdout) == ASSETS
+
+
+@pytest.mark.parametrize("doc, why", [
+    (release(tag_name="v2.8.0"), "v2.8.0"),
+    (release(draft=True), "draft"),
+    (release(assets=[]), "no asset"),
+    (release(asset("k4all.iso", state="starter")), "k4all.iso is not uploaded"),
+    (release(asset("k4all.iso", digest=None)), "no sha256"),
+    ({"message": "Not Found"}, "not a release"), ([], "not a release"), ("", "cannot read"),
+])
+def test_a_release_that_cannot_be_tested_has_no_assets(doc, why):
+    proc = run("published-assets", VERSION, stdin=json.dumps(doc) if doc != "" else "")
+    assert (proc.returncode, proc.stdout) == (1, ""), proc.stdout
+    assert why in proc.stderr and "Traceback" not in proc.stderr
+
+
+# --- same-files -------------------------------------------------------------------
+ISO = "k4all-bootstrap-v2.9.0-x86_64.iso.zst"
+PARTS = {ISO + ".part-aa": "one", ISO + ".part-ab": "two"}
+
+
+def same_files(tmp_path, found, *patterns, assets=None):
+    for name, text in found.items():
+        (tmp_path / name).write_text(text)
+    published = dict(ASSETS, **{name: digest(text) for name, text in PARTS.items()})
+    return run("same-files", "--assets", json.dumps(published if assets is None else assets),
+               "--dir", tmp_path, *patterns)
+
+
+@pytest.mark.parametrize("found, patterns", [
+    (FILES, ["upgrade-graph.json", "k4all-release.yaml"]),
+    (PARTS, [ISO + "*"]),
+    (dict(FILES, other="x"), ["upgrade-graph.json"]),       # nobody asked for the other one
+])
+def test_the_files_that_are_the_published_ones_pass(tmp_path, found, patterns):
+    proc = same_files(tmp_path, found, *patterns)
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize("found, patterns, why", [
+    (dict(FILES, **{"upgrade-graph.json": "another"}), ["upgrade-graph.json"],
+     "upgrade-graph.json"),
+    ({}, ["upgrade-graph.json"], "upgrade-graph.json"),
+    # a part that was not downloaded, and one that the release does not have
+    ({ISO + ".part-aa": "one"}, [ISO + "*"], ".part-ab"),
+    (dict(PARTS, **{ISO + ".part-ac": "x"}), [ISO + "*"], ".part-ac"),
+    (FILES, ["k4all-control-*"], "k4all-control-*"),        # no such file, no such asset
+    # each pattern counts
+    (FILES, ["upgrade-graph.json", "k4all-control-*"], "k4all-control-*"),
+])
+def test_a_file_that_is_not_the_published_one_fails(tmp_path, found, patterns, why):
+    proc = same_files(tmp_path, found, *patterns)
+    assert proc.returncode == 1
+    assert why in proc.stderr and "Traceback" not in proc.stderr
+
+
+@pytest.mark.parametrize("assets", ["", "null", "[]", '"x"', "{}", '{"upgrade-graph.json": null}'])
+def test_without_the_published_digests_nothing_is_the_same(tmp_path, assets):
+    (tmp_path / "upgrade-graph.json").write_text("graph")
+    proc = run("same-files", "--assets", assets, "--dir", tmp_path, "upgrade-graph.json")
+    assert proc.returncode == 1 and "Traceback" not in proc.stderr
+
+
+# --- check-results ----------------------------------------------------------------
+def needs(path="cluster-patch", assets=ASSETS, **found):
+    """toJSON(needs) of the job. ``found``: {job: another result}."""
+    ran = {"cluster-patch": ("published-kind-e2e", "published-vm-sync"),
+           "image": ("published-kind-e2e", "published-vm-test")}[path]
+    doc = {name: {"result": "success" if name in ran + ("test", "published", "version")
+                  else "skipped", "outputs": {}}
+           for name in ("version", "test", "published", "published-kind-e2e", "published-vm-sync",
+                        "published-vm-test")}
+    doc["version"]["outputs"] = {"version": VERSION, "path": path, "is_tag": "true"}
+    doc["published"]["outputs"] = {"assets": json.dumps(assets)} if assets else {}
+    for name, result in found.items():
+        doc[name.replace("_", "-")]["result"] = result
+    return doc
+
+
+def check_results(tmp_path, doc):
+    out = tmp_path / "results"
+    proc = run("check-results", "--needs", "-", "--run", RUN_URL, "--dir", out,
+               stdin=json.dumps(doc))
+    assert "Traceback" not in proc.stderr, proc.stderr
+    files = {path.name: json.loads(path.read_text()) for path in out.iterdir()} \
+        if out.exists() else {}
+    return proc, files
+
+
+@pytest.mark.parametrize("path, checks", [
+    ("cluster-patch", {"kind-e2e", "vm-sync", "lint-and-test"}),
+    ("image", {"kind-e2e", "vm-test", "lint-and-test"})])
+def test_each_check_of_the_class_leaves_a_result_that_the_promotion_takes(tmp_path, path, checks):
+    proc, files = check_results(tmp_path, needs(path))
+    assert proc.returncode == 0, proc.stderr
+    assert set(files) == {check + ".json" for check in checks}
+    for check in checks:
+        found = files[check + ".json"]
+        assert found == {"check": check, "version": VERSION, "result": "passed",
+                         "assets": ASSETS, "run": RUN_URL}
+        assert promotion.why_not_green(check, VERSION, found, ASSETS) is None
+        assert "| %s | [passed](%s) |" % (check, RUN_URL) in proc.stdout
+
+
+def test_every_check_of_a_class_has_its_job():
+    # the lab's result is not the build's: it is in the lab's own run
+    for kind, checks in promotion.CHECKS.items():
+        assert set(checks) <= set(results.JOBS), kind
+    assert lab_gate.LAB not in results.JOBS
+
+
+@pytest.mark.parametrize("word", ["failure", "cancelled", "skipped"])
+def test_a_check_that_did_not_pass_leaves_a_result_too(tmp_path, word):
+    proc, files = check_results(tmp_path, needs(published_vm_sync=word))
+    assert proc.returncode == 0                 # the check is red, not the writer
+    assert files["vm-sync.json"]["result"] == word
+    assert word in promotion.why_not_green("vm-sync", VERSION, files["vm-sync.json"], ASSETS)
+    assert files["kind-e2e.json"]["result"] == "passed"
+
+
+def test_a_red_check_can_say_why(tmp_path):
+    # for a download that was refused (k4all#398): the called workflow gives it
+    doc = needs(published_kind_e2e="failure")
+    why = "ecr-public.aws.com answered 429\nfor the image of Redis"
+    doc["published-kind-e2e"]["outputs"] = {"reason": why}
+    doc["published-vm-sync"]["outputs"] = {"reason": "a try before was refused"}
+    proc, files = check_results(tmp_path, doc)
+    assert proc.returncode == 0, proc.stderr
+    kind = files["kind-e2e.json"]
+    assert (kind["result"], kind["reason"]) == ("failure", " ".join(why.split()))
+    assert promotion.why_not_green("kind-e2e", VERSION, kind, ASSETS) == (
+        "the check kind-e2e is not green: failure: `%s` (%s)" % (kind["reason"], RUN_URL))
+    assert "`%s`" % kind["reason"] in proc.stdout
+    # green is green
+    assert "reason" not in files["vm-sync.json"]
+
+
+@pytest.mark.parametrize("outputs", [{}, None, {"reason": ""}, {"reason": None}, {"other": "x"}])
+def test_a_red_check_without_a_reason_is_as_before(tmp_path, outputs):
+    doc = needs(published_kind_e2e="failure")
+    doc["published-kind-e2e"]["outputs"] = outputs
+    proc, files = check_results(tmp_path, doc)
+    assert proc.returncode == 0, proc.stderr
+    assert "reason" not in files["kind-e2e.json"]
+    assert promotion.why_not_green("kind-e2e", VERSION, files["kind-e2e.json"], ASSETS) == (
+        "the check kind-e2e is not green: failure (%s)" % RUN_URL)
+
+
+def test_a_reason_is_text_and_no_markdown(tmp_path):
+    doc = needs(published_kind_e2e="failure")
+    doc["published-kind-e2e"]["outputs"] = {"reason": "a`b` | [c](https://d) `@somebody"}
+    proc, files = check_results(tmp_path, doc)
+    row = [line for line in proc.stdout.splitlines() if line.startswith("| kind-e2e |")]
+    assert row == ["| kind-e2e | [failure](%s) `a'b' / [c](https://d) '@somebody` |" % RUN_URL]
+    assert "`a'b' | [c](https://d) '@somebody`" in promotion.why_not_green(
+        "kind-e2e", VERSION, files["kind-e2e.json"], ASSETS)
+
+
+def test_a_reason_is_never_a_whole_log(tmp_path):
+    doc = needs(published_kind_e2e="failure")
+    doc["published-kind-e2e"]["outputs"] = {"reason": "x" * 5000}
+    assert len(check_results(tmp_path, doc)[1]["kind-e2e.json"]["reason"]) <= 300
+
+
+def test_a_release_that_nobody_read_has_no_green_result(tmp_path):
+    doc = needs(assets=None, published="failure", published_kind_e2e="skipped",
+                published_vm_sync="skipped")
+    proc, files = check_results(tmp_path, doc)
+    assert proc.returncode == 0 and len(files) == 3
+    for name, found in files.items():
+        assert found["result"] != "passed" and found["assets"] == {}
+        assert promotion.why_not_green(name[:-5], VERSION, found, ASSETS)
+    # lint and tests passed, but nobody can tell for which files
+    assert "assets" in files["lint-and-test.json"]["result"]
+
+
+def test_a_job_that_is_not_in_the_list_is_not_green(tmp_path):
+    doc = needs()
+    del doc["published-vm-sync"]
+    proc, files = check_results(tmp_path, doc)
+    assert proc.returncode == 0
+    assert "published-vm-sync" in files["vm-sync.json"]["result"]
+
+
+@pytest.mark.parametrize("change", [
+    lambda doc: doc.pop("version"),
+    lambda doc: doc["version"]["outputs"].update(path=""),
+    lambda doc: doc["version"]["outputs"].update(version=""),
+    lambda doc: doc["published"]["outputs"].update(assets="not JSON"),
+    lambda doc: doc["published"]["outputs"].update(assets="[]"),
+])
+def test_a_list_of_jobs_that_cannot_be_read_writes_nothing(tmp_path, change):
+    doc = needs()
+    change(doc)
+    proc, files = check_results(tmp_path, doc)
+    assert proc.returncode == 1 and files == {}
+    assert "cannot read" in proc.stderr
+
+
+# --- release-text -----------------------------------------------------------------
+BODY = """## K4All v2.8.1
+
+A cluster patch: `a|b` and $(c).
+
+### Update existing systems
+
+Do this.
+"""
+CHANGED = "\n\n## What's Changed\n* a change by @somebody\n"
+IN_TEST = "In test"
+
+
+def release_text(tmp_path, stage, body, decision=None):
+    args = []
+    if decision is not None:
+        (tmp_path / "decision.json").write_text(json.dumps(decision))
+        args = ["--decision", tmp_path / "decision.json"]
+    # `gh ... --jq .body` ends the text with one more line end
+    proc = run("release-text", stage, *args, stdin=body + "\n" * (stage == "promoted"))
+    assert "Traceback" not in proc.stderr, proc.stderr
+    return proc
+
+
+DECISION = {"version": VERSION, "results": [
+    {"check": "kind-e2e", "result": "passed", "run": RUN_URL},
+    {"check": "vm-sync", "result": "passed", "run": RUN_URL}]}
+
+
+def test_a_candidate_says_that_no_cluster_takes_it_yet(tmp_path):
+    proc = release_text(tmp_path, "candidate", BODY)
+    assert proc.returncode == 0, proc.stderr
+    text = proc.stdout
+    title, rest = text.split("\n", 1)
+    assert title == "## K4All v2.8.1"
+    assert text.index(IN_TEST) < text.index("A cluster patch")      # before anything else
+    said = " ".join(text[:text.index("A cluster patch")].replace("> ", "").split())
+    assert "clusters do not take it yet" in said
+    # it stays true when somebody promotes it by hand and forgets the text
+    assert "As long as GitHub shows this release as a pre-release" in said
+    # nothing of the text is lost, and all else is a comment or empty
+    assert rest.endswith(BODY.split("\n", 1)[1] + "\n<!-- k4all:tested -->\n"
+                         "<!-- /k4all:tested -->\n")
+
+
+def test_the_promotion_takes_the_mark_away_and_says_what_was_tested(tmp_path):
+    candidate = release_text(tmp_path, "candidate", BODY).stdout + CHANGED
+    # what a person changed on the release in between stays
+    candidate = candidate.replace("Do this.", "Do this, by hand.")
+    text = release_text(tmp_path, "promoted", candidate, DECISION).stdout
+    assert IN_TEST not in text and "k4all:in-test" not in text
+    assert text.startswith("## K4All v2.8.1\n\nA cluster patch: `a|b` and $(c).\n")
+    assert "Do this, by hand.\n" in text and text.endswith(CHANGED)
+    tested = text[text.index("<!-- k4all:tested -->"):text.index("<!-- /k4all:tested -->")]
+    assert "### What was tested" in tested
+    # the text of k4all#258, which also says what was not tested
+    assert tested == "<!-- k4all:tested -->\n" + release_notes.tests_section([
+        {"level": "kind", "result": "passed", "link": RUN_URL},
+        {"level": "vm", "name": results.LEVELS["vm-sync"][1], "result": "passed",
+         "link": RUN_URL}])
+    assert "| Several nodes in a lab | not tested |" in tested and "arm64" in tested
+    # once more, as after a promotion that stopped halfway: the same text
+    assert release_text(tmp_path, "promoted", text, DECISION).stdout == text
+
+
+def test_by_hand_only_the_mark_goes_away(tmp_path):
+    candidate = release_text(tmp_path, "candidate", BODY).stdout + CHANGED
+    proc = release_text(tmp_path, "promoted", candidate)
+    assert proc.returncode == 0
+    assert IN_TEST not in proc.stdout and "What was tested" not in proc.stdout
+    assert "<!-- k4all:tested -->\n<!-- /k4all:tested -->\n" in proc.stdout
+
+
+def test_every_check_has_its_place_in_what_was_tested():
+    checks = {results.LINT, lab_gate.LAB}.union(*promotion.CHECKS.values())
+    assert set(results.LEVELS) == checks
+    assert {level for level, _ in results.LEVELS.values()} == set(release_notes.LEVELS)
+    text = results.tested([{"check": check, "result": "passed", "run": RUN_URL}
+                           for check in sorted(checks)])
+    assert text.count("[passed](%s)" % RUN_URL) == len(checks)
+
+
+# What people do to the text of a release while it waits.
+TEXTS = {
+    "none of the marks": BODY,
+    "no line end": BODY.rstrip("\n"),
+    "many line ends": BODY + "\n\n\n",
+    "spaces and tabs": "## T  \n\n  a\t\n\n\n\nb   ",
+    "CRLF": (BODY + CHANGED).replace("\n", "\r\n"),
+    "other letters": "## T\n\n\u00e8 \u2013 \U0001f680 \\1 \\g<0> `$(id)` <!-- a comment -->\n",
+    "what was tested, by hand": BODY + "### What was tested\n\nBy me.\n",
+}
+
+
+def promoted_bytes(tmp_path, body, decision):
+    """`release-text promoted`, in bytes: text mode would hide the line ends. The
+    text comes from `gh ... --jq .body`, which ends it with one more line end."""
+    (tmp_path / "decision.json").write_text(json.dumps(decision))
+    proc = subprocess.run(
+        [sys.executable, SCRIPT, "release-text", "promoted",
+         *(["--decision", tmp_path / "decision.json"] if decision else [])],
+        input=body.encode() + b"\n", capture_output=True, check=True)
+    return proc.stdout.decode(), proc.stderr.decode()
+
+
+@pytest.mark.parametrize("name", TEXTS)
+def test_a_text_without_the_marks_gets_what_was_tested_at_its_end(tmp_path, name):
+    # a candidate from before this, as v2.8.1, or a text that somebody wrote again
+    body = TEXTS[name]
+    assert promoted_bytes(tmp_path, body, None) == (body, "")
+    text, said = promoted_bytes(tmp_path, body, DECISION)
+    assert text.startswith(body) and said == ""
+    added = text[len(body):]
+    assert added.lstrip("\r\n") == "<!-- k4all:tested -->\n%s<!-- /k4all:tested -->\n" \
+        % results.tested(DECISION["results"])
+    # behind one empty line, or Markdown takes it for a part of the last one
+    ends = len(re.search(r"(?:\r?\n)*\Z", body).group().replace("\r", ""))
+    assert len(added) - len(added.lstrip("\n")) == max(0, 2 - ends)
+    # a promotion that is done again finds its place, and adds no second one
+    assert promoted_bytes(tmp_path, text, DECISION)[0] == text
+
+
+@pytest.mark.parametrize("name", TEXTS)
+@pytest.mark.parametrize("decision", [None, DECISION])
+def test_only_the_two_places_change(tmp_path, name, decision):
+    # byte for byte, in front of, between and behind them
+    parts = TEXTS[name], TEXTS[name] + "\n\n## More\n\n\n", TEXTS[name]
+    notice = "<!-- k4all:in-test -->\nwhat somebody made of it\n<!-- /k4all:in-test -->\n"
+    place = "<!-- k4all:tested -->%s<!-- /k4all:tested -->"
+    before = parts[0] + notice + parts[1] + place % "\nold\n" + parts[2]
+    text, said = promoted_bytes(tmp_path, before, decision)
+    assert said == ""
+    assert text == parts[0] + parts[1] + (
+        place % ("\n" + results.tested(DECISION["results"])) if decision else place % "\nold\n"
+    ) + parts[2]
+
+
+def test_only_the_empty_line_after_the_notice_goes_with_it(tmp_path):
+    body = "## T\n\n<!-- k4all:in-test -->\nx\n<!-- /k4all:in-test -->\n\n\n\nMore\n"
+    assert promoted_bytes(tmp_path, body, None)[0] == "## T\n\n\n\nMore\n"
+
+
+def test_what_was_tested_is_text_and_no_pattern(tmp_path):
+    link = "https://example.org/\\1\\g<0>"
+    decision = {"results": [{"check": "vm-sync", "result": "passed", "run": link}]}
+    candidate = release_text(tmp_path, "candidate", BODY).stdout
+    assert "[passed](%s)" % link in promoted_bytes(tmp_path, candidate, decision)[0]
+
+
+@pytest.mark.parametrize("change", [
+    # somebody wrote other words, and lost a mark
+    lambda text: text.replace("<!-- k4all:in-test -->\n", "").replace(
+        "In test: clusters do not take it yet", "Clusters do not take it yet"),
+    lambda text: text.replace("<!-- k4all:in-test -->\n", ""),
+    lambda text: text.replace("<!-- /k4all:in-test -->\n", ""),
+    # both marks are gone, and the words are there
+    lambda text: text.replace("<!-- k4all:in-test -->\n", "").replace(
+        "<!-- /k4all:in-test -->\n", "")])
+@pytest.mark.parametrize("decision", [None, DECISION])
+def test_a_notice_that_stays_is_said(tmp_path, change, decision):
+    # Latest, and "clusters do not take it yet": somebody has to take it out
+    candidate = release_text(tmp_path, "candidate", BODY).stdout
+    lost = change(candidate)
+    assert lost != candidate
+    text, said = promoted_bytes(tmp_path, lost, decision)
+    assert "lusters do not take it yet" in text and "Do this." in text
+    assert "warning" in said and "In test" in said and "by hand" in said
+    assert promoted_bytes(tmp_path, candidate, decision)[1] == ""
+
+
+def test_a_mark_that_is_there_twice_takes_no_text_away(tmp_path):
+    # the first one has no end: what is between them is somebody's text
+    text = "## T\n\n<!-- k4all:tested -->\n\nkept\n\n" \
+        "<!-- k4all:tested -->\n<!-- /k4all:tested -->\n"
+    assert "\nkept\n" in promoted_bytes(tmp_path, text, DECISION)[0]
+
+
+@pytest.mark.parametrize("decision", [None, DECISION])
+def test_a_text_that_was_edited_in_the_browser_is_understood(tmp_path, decision):
+    # GitHub's form sends CRLF
+    candidate = release_text(tmp_path, "candidate", BODY).stdout
+    text, said = promoted_bytes(tmp_path, candidate.replace("\n", "\r\n"), decision)
+    assert text.startswith("## K4All v2.8.1\r\n\r\nA cluster patch") and said == ""
+    assert ("What was tested" in text) is (decision is not None)
+
+
+def test_one_mark_that_is_lost_takes_no_text_away(tmp_path):
+    candidate = release_text(tmp_path, "candidate", BODY).stdout
+    lost = candidate.replace("<!-- /k4all:in-test -->\n", "")
+    assert lost != candidate
+    text = release_text(tmp_path, "promoted", lost, DECISION).stdout
+    assert "A cluster patch" in text and "Do this." in text
+
+
+@pytest.mark.parametrize("stage", ["candidate", "promoted"])
+@pytest.mark.parametrize("body", ["", "\n"])
+def test_an_empty_text_is_an_error(tmp_path, stage, body):
+    # `gh release view` failed in a pipe: the release must not lose its text
+    proc = release_text(tmp_path, stage, body)
+    assert (proc.returncode, proc.stdout) == (1, "")
+
+
+@pytest.mark.parametrize("decision", [
+    {}, {"results": []}, {"results": [{}]}, {"results": "x"}])
+def test_a_decision_without_results_changes_no_text(tmp_path, decision):
+    candidate = release_text(tmp_path, "candidate", BODY).stdout
+    proc = release_text(tmp_path, "promoted", candidate, decision)
+    assert (proc.returncode, proc.stdout) == (1, "")
+
+
+def test_a_check_without_a_place_is_named(tmp_path):
+    decision = {"results": [{"check": "new", "result": "passed", "run": RUN_URL}]}
+    proc = release_text(tmp_path, "promoted", BODY, decision)
+    assert (proc.returncode, proc.stdout) == (1, "")
+    assert "no level for the check new" in proc.stderr

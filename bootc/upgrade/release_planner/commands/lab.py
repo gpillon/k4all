@@ -17,6 +17,15 @@ failed, error, no-lab and passed that one of them has:
            switched off, the job ran into its timeout, the redaction refused),
            or its answer is of another test than the one asked for
 
+With --run and --check-result it also writes the check result of the lab, which
+`promote` reads, when the run has the name of the lab test of a candidate
+(release_planner/lab_gate.py). With the inputs of one, too, it has to have every
+check that a release needs: without one it is an error, also when the lab says that
+it passed.
+
+--files has the sha256 of what the lab got. A lab says what it used: another
+graph or manifest is another test.
+
 --untested names a cluster patch that is Latest, when the run was started
 without a version: it has no ISO, so the run tested its image release. The report
 says first that Latest was not tested; the outcome is about --version.
@@ -29,7 +38,7 @@ import datetime
 import json
 import sys
 
-from release_planner import verdict
+from release_planner import lab_gate, verdict
 
 HELP = "tell a passed lab test from a failed one, and from no lab at all"
 
@@ -62,6 +71,14 @@ def add_arguments(parser):
     parser.add_argument("--fault", required=True, help="what was broken on purpose, or none")
     parser.add_argument("--untested", metavar="VERSION",
                         help="the Latest release, a cluster patch, when the run took its image release")
+    parser.add_argument("--files", metavar="JSON", default="",
+                        help="for a hop and a sync, the sha256 of the files: {graph: as the release "
+                             "has it, given: as the lab got it, manifest: of the cluster patch}")
+    parser.add_argument("--asked-start", metavar="START", default="",
+                        help="the input `start` of the run, as somebody gave it")
+    parser.add_argument("--run", dest="this_run", metavar="FILE", help="the run, as GitHub's API returns it")
+    parser.add_argument("--check-result", metavar="FILE",
+                        help="write the check result there, for the lab test of a candidate")
     parser.add_argument("--output", metavar="FILE", help="add outcome=... to this file")
 
 
@@ -188,6 +205,7 @@ def decide(jobs, name, result, asked):
                 if result["golden"].get("warn", True) else "No golden disks", result["golden"]["reason"]))
         if "hop_seconds" in result:
             lines.append(hop_time(result))
+            lines += ["NOT TESTED: %s" % text for text in lab_gate.not_compared(result)]
             lines += drains_blocked(result)
         if "sync_seconds" in result:
             lines.append(sync_time(result))
@@ -231,11 +249,42 @@ def not_latest(latest, version):
         "To test %s, start the scenario `sync` with version `%s`" % (latest, latest)])
 
 
+def check_result(args, files, outcome, results):
+    """The section about the check result, or None when the run has not the name of
+    the lab test of a candidate. Writes --check-result."""
+    title = "The lab test of a candidate"
+    try:
+        with open(args.this_run, encoding="utf-8") as fh:
+            this = json.load(fh)
+        if not lab_gate.test_of(this):
+            return None
+        inputs = {"size": args.size, "workloads": args.workloads, "via": args.via,
+                  "start": args.asked_start}
+        said = lab_gate.check_result(this, inputs, outcome, results, {
+            lab_gate.GRAPH: files.get("graph"), lab_gate.MANIFEST: files.get("manifest")})
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return title, ["could not check whether this run is one: %r" % exc], []
+    with open(args.check_result, "w", encoding="utf-8") as fh:
+        json.dump(said, fh, indent=2)
+        fh.write("\n")
+    kind = lab_gate.test_of(this)[0]
+    others = ["%s is %r, and the lab test of a candidate has %r" % (key, said[key], text)
+              for key, text in lab_gate.unnamed(kind).items() if said[key] != text]
+    if others:
+        return title, [], ["This run does not count for %s: %s"
+                           % (said["version"], "; ".join(others))]
+    red = ["No lab test of %s: it does not have %s" % (said["version"], text)
+           for text in said["missing"]]
+    return "%s: %s" % (title, said["result"]), red, [
+        "%s of %s: %s" % (name, said["version"], digest) for name, digest in said["assets"].items()]
+
+
 def run(args):
     if not len(args.job) == len(args.result) == len(args.start):
         print("release-planner: one --start and one --result for each --job", file=sys.stderr)
         return 2
-    sections, outcomes = [], set()
+    sections, outcomes, results = [], set(), []
+    files = json.loads(args.files) if args.files else {}
     for name, start, path in zip(args.job, args.start, args.result):
         asked = {"scenario": args.scenario, "version": args.version, "start": start,
                  "fault": args.fault,
@@ -243,10 +292,15 @@ def run(args):
                  "workloads": args.workloads if args.scenario in ("hop", "sync") else ""}
         if args.scenario == "sync":
             asked["via"] = args.via
+        if files and args.fault == "none":
+            asked["graph_sha256"] = files["given"]
+            if args.scenario == "sync":
+                asked["manifest_sha256"] = files["manifest"]
+        results.append(read_result(path))
         try:
             with open(args.jobs, encoding="utf-8") as fh:
                 jobs = json.load(fh)["jobs"]
-            outcome, red, lines = decide(jobs, name, read_result(path), asked)
+            outcome, red, lines = decide(jobs, name, results[-1], asked)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             outcome, red, lines = "error", ["could not check: the run's jobs: %r" % exc], []
         outcomes.add(outcome)
@@ -255,6 +309,11 @@ def run(args):
     if args.untested:
         sections.insert(0, not_latest(args.untested, args.version))
     outcome = next(o for o in ("failed", "error", "no-lab", "passed") if o in outcomes)
+    section = check_result(args, files, outcome, results) if args.check_result else None
+    if section:
+        sections.append(section)
+        if section[1] and outcome == "passed":
+            outcome = "error"
     print(verdict.markdown(sections))
     if args.output:
         with open(args.output, "a", encoding="utf-8") as fh:

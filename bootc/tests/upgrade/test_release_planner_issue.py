@@ -30,8 +30,8 @@ def decide(tmp_path, issues, *verdicts, track="watch"):
     return json.loads(proc.stdout)
 
 
-def verdict(*red, track="watch"):
-    return json.dumps({"track": track, "red": list(red), "sections": []})
+def verdict(*red, track="watch", person=()):
+    return json.dumps({"track": track, "red": list(red), "person": list(person), "sections": []})
 
 
 def opened(tmp_path, *red, number=300, track="watch"):
@@ -46,6 +46,41 @@ def test_a_red_verdict_opens_one_issue_with_the_reasons(tmp_path):
     assert "watch" in decision["title"].lower()
     assert "- Kubernetes 1.36 ends\n- Fedora 45 ends\n" in decision["body"]
     assert RUN_URL in decision["body"]
+
+
+def test_a_green_track_that_waits_for_a_person_opens_one_too(tmp_path):
+    decision = decide(tmp_path, OTHERS, verdict(person=["test v2.8.1 on Cilium"]))
+    assert decision["action"] == "open"
+    assert decision["title"] == "Release automation: the watch waits for a person"
+    assert "is green, and waits for a person:\n\n- test v2.8.1 on Cilium\n" in decision["body"]
+    assert "is red" not in decision["body"] and RUN_URL in decision["body"]
+
+
+def test_red_comes_first_and_the_title_says_what_it_is_now(tmp_path):
+    waits = verdict(person=["test it"])
+    issue = dict(opened(tmp_path, "x"), number=300)
+    assert decide(tmp_path, [issue], verdict("y"))["title"] == ""      # it is right
+    decision = decide(tmp_path, [issue], waits)
+    assert (decision["action"], decision["numbers"]) == ("update", [300])
+    assert decision["title"].endswith("waits for a person") and "- test it\n" in decision["comment"]
+    issue.update(title=decision["title"], body=decision["body"])
+    assert decide(tmp_path, [issue], waits)["title"] == decide(tmp_path, [issue], waits)["comment"] == ""
+    both = decide(tmp_path, [issue], verdict("broken", person=["test it"]))
+    assert both["title"].endswith("is red") and "is red" in both["body"]
+    assert "- broken\n- test it\n" in both["body"]
+    # a title that a person gave it stays
+    assert decide(tmp_path, [dict(issue, title="My own")], verdict("x"))["title"] == ""
+    assert decide(tmp_path, [issue], verdict())["action"] == "close"
+
+
+@pytest.mark.parametrize("person", ['"x"', "{}", "[1]", "null"])
+def test_a_list_for_a_person_that_cannot_be_read_is_red(tmp_path, person):
+    text = '{"track": "watch", "red": [], "person": %s}' % person
+    assert "could not check: no verdict in" in decide(tmp_path, [], text)["body"]
+
+
+def test_a_verdict_from_before_the_list_for_a_person_is_one(tmp_path):
+    assert decide(tmp_path, [], '{"track": "watch", "red": []}')["action"] == "none"
 
 
 def test_the_next_red_run_updates_that_issue(tmp_path):
@@ -162,6 +197,11 @@ def test_the_script_opens_updates_and_closes(tmp_path):
 
     _, calls = track_issue(tmp_path, [issue], verdict("other"))
     assert [call[:3] for call in calls] == [["issue", "edit", "300"], ["issue", "comment", "300"]]
+
+    assert "--title" not in calls[0]
+    issue["title"] = create[create.index("--title") + 1]
+    _, calls = track_issue(tmp_path, [issue], verdict(person=["test it"]))
+    assert calls[0][calls[0].index("--title") + 1] == "Release automation: the watch waits for a person"
 
     _, calls = track_issue(tmp_path, [issue], verdict())
     assert [call[:3] for call in calls] == [["issue", "comment", "300"], ["issue", "close", "300"]]

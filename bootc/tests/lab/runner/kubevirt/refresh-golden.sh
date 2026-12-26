@@ -1,0 +1,83 @@
+#!/bin/bash
+# refresh-golden.sh: keeps the golden disks of a lab on Kubernetes at the releases
+# that the next tests start from (docs/lab-runner.md, "Golden disks"). The CronJob of
+# golden-refresh.yaml runs it once a day: after a promotion the upgrade graph of
+# the Latest release is another one, and names other releases.
+#
+# The lab does this by itself, and GitHub knows nothing of it: no job, no
+# credential, and nothing here can hold a release. When it fails, the next test
+# installs its cluster, and takes longer.
+#
+# It builds only while the lab is idle: no VM, no job, and not paused. A job that
+# comes during a build goes first: the build is stopped, its VM and disks go, and
+# it starts again when the lab is idle. The golden disks that are there stay until
+# the new ones are ready (build-golden.sh).
+#
+# The sets: the newest release with an image that the graph of Latest has, and its
+# minFrom, each with the size and the workloads of the lab test of a candidate
+# (TESTS in bootc/upgrade/release_planner/lab_gate.py).
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+GRAPH="${GRAPH:-https://github.com/gpillon/k4all/releases/latest/download/upgrade-graph.json}"
+SET_OF="${SET_OF:-lab-3node/ceph-vm}"
+WAIT="${WAIT:-39600}"           # seconds for all of it, less than the CronJob's
+POLL="${POLL:-10}"
+GOLDEN=k4all-lab-golden
+
+k() { timeout 20 kubectl --namespace "${LAB_NAMESPACE:-k4all-lab}" "$@"; }
+say() { echo "$(date -u +%FT%TZ) $*"; }
+
+# pods: ARC's pods, one for each job. idle, and so a build, needs an answer that there
+# is none; a build ends only for one that is there.
+pods() { k get pod -l actions-ephemeral-runner=True -o name; }
+idle() {
+    local jobs vms places
+    jobs=$(pods) && [ -z "$jobs" ] && vms=$(k get vm,vmi -o name) && [ -z "$vms" ] || return 1
+    # 0 is a pause: its owner needs the machine
+    places=$(k get autoscalingrunnerset -o 'jsonpath={.items[*].spec.maxRunners}') || return 1
+    [ -n "$places" ] && [ "$places" != 0 ]
+}
+
+SETS=$(curl -fsSL --retry 5 "$GRAPH" | jq -r --arg of "$SET_OF" '
+    def numbers: ltrimstr("v") | split(".") | map(tonumber);
+    [.releases[] | select((.blocked | not) and (.version | test("^v\\d+\\.\\d+\\.\\d+$")))]
+    | max_by(.version | numbers) | [.version, .minFrom]
+    | map(select(. != null and test("^v\\d+\\.\\d+\\.\\d+$")) + "/" + $of) | unique | join(" ")')
+[ -n "$SETS" ] || { say "FAIL: no release in $GRAPH"; exit 1; }
+# Of the newest one that is ready: the launcher gives that one to a job.
+HAS=$(k get volumesnapshot -l "app.kubernetes.io/name=$GOLDEN" -o json | jq -r '
+    [.items[] | select(.status.readyToUse and (.metadata.deletionTimestamp | not))]
+    | max_by(.metadata.name).metadata.annotations["k4all.magesgate.com/lab-golden-sets"] // ""
+    ')
+MISSING=$(jq -rn --arg sets "$SETS" --arg has "$HAS" '($sets | split(" ")) - ($has | split(" ")) | join(" ")')
+if [ -z "$MISSING" ]; then
+    say "the golden disks are the ones that the next tests need: $SETS"
+    exit 0
+fi
+say "missing: $MISSING; there: ${HAS:-none that is known}"
+
+BUILD=
+trap '[ -z "$BUILD" ] || kill "$BUILD" 2>/dev/null; wait; exit 143' TERM INT
+while [ "$SECONDS" -lt "$WAIT" ]; do
+    if ! idle; then
+        sleep "$POLL" & wait $!
+        continue
+    fi
+    read -ra NAMES <<<"$SETS"
+    TIMEOUT=$((WAIT - SECONDS)) "$HERE/build-golden.sh" "${NAMES[@]}" &
+    BUILD=$! STOPPED=
+    while kill -0 "$BUILD" 2>/dev/null; do
+        # Without its VM the build only waits for the snapshot, and is in nobody's way.
+        if [ -z "$STOPPED" ] && [ -n "$(pods)" ] && [ -n "$(k get vm -l app.kubernetes.io/name=k4all-lab-template -o name)" ]; then
+            say "a job came: it goes first"
+            STOPPED=yes
+            kill "$BUILD" 2>/dev/null || true
+        fi
+        sleep "$POLL" & wait $!
+    done
+    RC=0
+    wait "$BUILD" || RC=$?
+    BUILD=
+    [ -n "$STOPPED" ] || exit "$RC"
+done
+say "the lab was not idle for long enough: again tomorrow"

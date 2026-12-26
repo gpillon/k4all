@@ -137,9 +137,9 @@ minor. The decision and the check are in
 
 Publishing an exit patch, with v2.6.9 after v2.7.x as the example. The order
 matters. Nodes read the upgrade graph of the Latest GitHub release, which is
-the highest tag (except while a cluster patch waits for its lab run), and a
-published release keeps its graph. So the exit patch reaches nodes only
-through the next release from main.
+the highest tag (except while a candidate waits for its
+[promotion](#promoting-a-candidate)), and a published release keeps its graph. So
+the exit patch reaches nodes only through the next release from main.
 
 1. Fix the hop on main first, and merge it.
 2. Branch from the tag of the stream's latest patch (`v2.6.8`) and
@@ -153,13 +153,85 @@ through the next release from main.
    from v2.6.2 on have a safe workflow, one that gives Latest only to the
    highest tag and writes `indexDigest` (ADR-0009). So streams before 2.6
    cannot get an exit patch this way
-   ([#79](https://github.com/gpillon/k4all/issues/79)).
+   ([#79](https://github.com/gpillon/k4all/issues/79)). A branch that has the
+   tests of the published files ("Cutting a node patch or a minor") publishes it
+   as a prerelease, and runs them. The promotion never takes it: it is older than
+   the Latest release.
 4. On main, in the next release's PR, add the same v2.6.9 entry to
    `releases.yaml`. If the hop needs the fix, raise v2.7.0's `minFrom` to
    `v2.6.9`. CI reads v2.6.9's manifest from its tag, so the tag has to
    exist first.
-5. Publish that release. It becomes Latest, and its `upgrade-graph.json` is
-   the first one that gives nodes v2.6.9.
+5. Publish that release, and promote it. Its `upgrade-graph.json` is the first
+   one that gives nodes v2.6.9. If v2.6.9 is a prerelease, take the mark and the
+   notice "In test" off then, and do not make it Latest:
+
+   ```bash
+   gh release view v2.6.9 --json body --jq .body \
+     | python3 bootc/upgrade/release-planner.py release-text promoted > notes.md \
+     && gh release edit v2.6.9 --prerelease=false --latest=false --notes-file notes.md
+   ```
+
+### Cutting a node patch or a minor
+
+With v2.8.2 as the example. The build of the tag never makes a release Latest: it
+publishes a [candidate](#promoting-a-candidate), and tests its files.
+
+1. On main, in one pull request: the entry in `releases` of `releases.yaml`, and
+   `docs/release-notes/v2.8.2.md`. When another candidate waits, the same pull
+   request takes it over: see
+   ["One candidate at a time"](#one-candidate-at-a-time).
+2. Tag `v2.8.2` on main and push the tag.
+3. The first job of the build looks for another candidate. Then the build checks the
+   pins and the graph, builds the image and the ISOs, and tests them on nodes in
+   VMs: a fresh install, and the hops from the release before and from `minFrom`. A
+   red test stops here, with nothing published. If it is no flake, ship the fix as
+   v2.8.3, which blocks v2.8.2 all the same: the graph of v2.8.3 would offer it.
+4. The job `release` makes a draft with all the files, compares their sha256 with
+   the ones of the build, and publishes it as a prerelease, not as Latest. The
+   text of the release says that clusters do not take it yet. The summary of the
+   run prints the commands of steps 6 and 7.
+5. The same run then tests the published files, about 15 minutes. Each check
+   downloads them from the release and compares their sha256:
+
+   | Job | Check | What it takes |
+   |---|---|---|
+   | `published-kind-e2e` | `kind-e2e` | the release manifest of the tag, which the image has |
+   | `published-vm-test` | `vm-test` | the published ISO and the published `upgrade-graph.json`: a fresh install and the hops |
+
+   The job `check-results` leaves one result for each check, as the artifact
+   `check-result-CHECK` of the run, also for a check that failed or did not run.
+   A red check changes nothing on the release. If it was a flake, choose "Re-run
+   failed jobs": the new result replaces the old one. A result with
+   `refused download: ADDRESS (ANSWER)` says nothing about the release: the test
+   stopped there. Re-run the failed jobs. Any other red result needs a look. GitHub
+   runs a job again for 30 days only, so a minor that waits longer keeps the
+   results that it has.
+6. The lab tests the published files, at the same time as step 5
+   ([the hop scenario](lab-runner.md#the-hop-scenario)). `lab-candidate.yaml` starts
+   that run by itself when the build has ended, and keeps trying while no lab is on
+   ([the lab test of a candidate](lab-runner.md#the-lab-test-of-a-candidate)). To
+   start it at once, use these inputs and no other ones:
+
+   ```bash
+   gh workflow run lab.yaml --repo gpillon/k4all --ref main \
+     -f scenario=hop -f size=lab-3node -f workloads=ceph-vm -f start=both \
+     -f version=v2.8.2
+   ```
+
+7. When the lab run and the whole run of the tag are green, the promotion makes it
+   Latest on Thursday. It leaves a minor to you, and a release that moves Cilium, for
+   which it opens an issue: step 7 of the next section, with this version. The
+   summary of the run has the commands ready to copy.
+
+**When a test of the published files or the lab is red**, and it is no flake, never
+make v2.8.2 Latest. Say on its release that it failed, and ship the fix as v2.8.3,
+which blocks it (["One candidate at a time"](#one-candidate-at-a-time) has both).
+
+"Re-run all jobs" for a published release does not build its image again, because
+nodes follow the tag and the graph has the digest. It only tests the published
+files again. No re-run uploads a file to a published release.
+
+A cluster patch on v2.8.2 can be cut only after v2.8.2 is promoted.
 
 ### Cutting a cluster patch
 
@@ -180,10 +252,12 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
 1. On main, in one pull request: add the entry to `clusterPatches` in
    `releases.yaml` (`version: v2.8.1`, `imageRelease: v2.8.0`, `notes`), and
    add `docs/release-notes/v2.8.1.md`. The release manifest of main at the
-   tag is what ships, all of it.
+   tag is what ships, all of it. When another candidate waits, the same pull
+   request takes it over: see
+   ["One candidate at a time"](#one-candidate-at-a-time).
 2. Tag `v2.8.1` on main and push the tag.
-3. The build (`.github/workflows/build.yaml`, section 5) checks the cut
-   first, and each check stops it with a message:
+3. The build (`.github/workflows/build.yaml`, section 5) looks for another
+   candidate first. Then it checks the cut, and each check stops it with a message:
    - the tag is on main;
    - the version is not in `releases` too, and its entry is not blocked;
    - the image release is in `releases`, is not blocked, and is a published
@@ -202,28 +276,78 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
    the versions of the new manifest, and `k4all-upgrade status` says the
    cluster runs v2.8.1.
 5. The job `release-cluster-patch` then makes a draft with the three assets
-   and publishes it, marked as a prerelease and not as Latest. There the job
-   ends. No cluster takes v2.8.1 by itself yet, and none finds it by its name
-   (`--to v2.8.1`, `spec.targetRelease`): clusters read the graph of the
-   Latest release, and that graph does not list it. The summary of the run
-   prints the commands of the next two steps.
-6. Run the lab on the published files. Leave its input `graph` empty: the lab
-   then takes the graph of this release, and the manifest that the graph names
+   and publishes it, marked as a prerelease and not as Latest. No cluster takes
+   v2.8.1 by itself yet, and none finds it by its name (`--to v2.8.1`,
+   `spec.targetRelease`): clusters read the graph of the Latest release, and that
+   graph does not list it. The text of the release says so. The summary of the
+   run prints the commands of the next two steps.
+
+   The same run then tests the published files, about 12 minutes. Each check
+   downloads them from the release and compares their sha256:
+
+   | Job | Check | What it takes |
+   |---|---|---|
+   | `published-kind-e2e` | `kind-e2e` | the published `k4all-release.yaml` |
+   | `published-vm-sync` | `vm-sync` | the published graph and manifest, which the node reads at their URLs |
+
+   The results, a red check and a re-run are as in step 5 of the section before.
+6. The lab tests the published files. `lab-candidate.yaml` starts that run by
+   itself when the build has ended, and keeps trying while no lab is on
+   ([the lab test of a candidate](lab-runner.md#the-lab-test-of-a-candidate)).
+   To start it at once, use these inputs and no other ones: the promotion counts
+   no other run. Leave its input `graph` empty: the lab then takes the graph of
+   this release, and the manifest that the graph names
    ([the sync scenario](lab-runner.md#the-sync-scenario)):
 
    ```bash
-   gh workflow run lab.yaml --repo gpillon/k4all \
-     -f scenario=sync -f size=lab-3node -f version=v2.8.1
+   gh workflow run lab.yaml --repo gpillon/k4all --ref main \
+     -f scenario=sync -f size=lab-3node -f workloads=ceph-vm -f via=operator \
+     -f version=v2.8.1
    ```
 
-7. When the lab run is green, make the release Latest by hand, in this order,
-   in a checkout of main:
-   1. Check that it is still the highest tag. This must print `true`:
+7. When the lab run and the whole run of the tag are green, `promotion.yaml` makes
+   the release Latest on Thursday, at 07:37 UTC. It leaves a minor to you, and a
+   release that moves Cilium, also with a new k4all-operator or image only. For that one it
+   opens an issue: test it on a cluster with Cilium first. The
+   next command says what it would do, and changes nothing. With `-f dry_run=false`
+   it promotes the release now, with the same checks: for one of these, or for one
+   that cannot wait.
+
+   ```bash
+   gh workflow run promotion.yaml --repo gpillon/k4all -f version=v2.8.1
+   ```
+
+   Open the run at
+   https://github.com/gpillon/k4all/actions/workflows/promotion.yaml and read
+   the lines of its summary, not its colour. Every red line comes first: do what it
+   says. "is waiting for a lab" means that the lab run did not end, or does not
+   count, and says why. Only v2.8.1 may have "has no result of the check": its
+   build is from before those results.
+
+   **First look at the clock.** Do not promote a release now, that way or by hand,
+   while clusters sync by themselves, or in the hours before: people need time to
+   read the notes first. By default that is on Saturday, 02:30 to 04:30 in the
+   local time of each node, and nodes installed from our ISOs have UTC. Around the
+   world that is from Friday 12:30 UTC to Saturday 16:30 UTC: on a Saturday it is
+   safe for all only after that.
+
+   **By hand, only when that workflow cannot do it.** Look at the dry run all the
+   same: it finds what the steps below do not look for, a bad release that was
+   blocked after v2.8.1 was built.
+
+   The steps, in this order, in a checkout of main:
+   1. Look at `releases.yaml` on main: if that blocks v2.8.1, stop: a newer release
+      takes it over. Then check that it is still the highest tag. This must print
+      `true`:
 
       ```bash
       git ls-remote --tags --refs https://github.com/gpillon/k4all \
         | python3 bootc/upgrade/release-checks.py latest v2.8.1
       ```
+
+      `false` means that a higher tag exists. If its release is published, stop:
+      v2.8.1 is never made Latest. If it has none, go on: its build does not go on
+      while v2.8.1 waits. Re-run its failed jobs after step 5.
 
    2. Check that the lab used the graph of this release. The lab run keeps it
       as its artifact `lab-graph`. Both commands must print the same sha256:
@@ -238,15 +362,30 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
       The graph has the sha256 of `k4all-release.yaml`, and the lab checks it.
       The lab does not use `k4all-bridge.sh`. The summary of the release's run
       has the sha256 of all three.
-   3. Take the prerelease mark off and make it Latest, in one command. Not in
-      the hours before Saturday 02:30, when clusters sync it by themselves by
-      default: people need time to read the notes first.
+   3. Leave the record of the promotion on the release. With it, a release that
+      somebody takes back later is never promoted again by the schedule
+      ("Promoting a candidate"). Only the name of the file counts:
 
       ```bash
-      gh release edit v2.8.1 --repo gpillon/k4all --prerelease=false --latest
+      echo '{"version": "v2.8.1", "run": "by hand"}' > promotion.json \
+        && gh release upload v2.8.1 promotion.json --repo gpillon/k4all
       ```
 
-   4. Check that it worked, after a minute. This must print `v2.8.1` and the
+      If GitHub says that the file exists, go on. After any other error stop:
+      without the record, do not go on.
+
+   4. Take the prerelease mark off and make it Latest, in one command. Not in
+      the hours above. The first line takes the notice "In test" out of the text
+      of the release. It needs PyYAML; when it fails, nothing changes.
+
+      ```bash
+      gh release view v2.8.1 --repo gpillon/k4all --json body --jq .body \
+        | python3 bootc/upgrade/release-planner.py release-text promoted > notes.md \
+        && gh release edit v2.8.1 --repo gpillon/k4all --prerelease=false --latest \
+          --notes-file notes.md
+      ```
+
+   5. Check that it worked, after a minute. This must print `v2.8.1` and the
       sha256 of the graph. If not, run the command before it again: a release
       without the mark that is not Latest reaches no cluster, but the kind e2e
       of every pull request starts from it.
@@ -257,22 +396,18 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
         | sha256sum
       ```
 
-**Push no higher tag between steps 5 and 7.** The build of a release from main
-with a higher number stops with "no manifest for cluster patch v2.8.1": it
-takes the sha256 of v2.8.1 from the graph of the Latest release, which does
-not have it yet. The first check of step 7 then prints `false`, because it
-reads tags. When that is the only reason, make v2.8.1 Latest all the same, if
-its lab run was green, and re-run the failed jobs of the other build. When the
-higher tag has a published release, v2.8.1 is never made Latest. A release
-with a lower number that is cut in that time, such as a v2.7.9, does not
-become Latest.
+   To take it back, see "To take a promotion back" in
+   ["Promoting a candidate"](#promoting-a-candidate).
 
-**When the lab run is red**, never make v2.8.1 Latest. Set `blocked: true` on
-its entry in `releases.yaml`, on main. A pull request that does only this
-passes the unit tests, so it does not have to wait for the fix. Then ship the
-fix as v2.8.2, added after it as in step 1. Its `notes` name the operator that
-main pins (`k4all-operator v0.8.1`): the unit tests ask that of the newest
-release that syncs. Only while that release is withdrawn, and nothing has
+**When the lab run is red**, never make v2.8.1 Latest. The same holds for a test of
+the published files that is red and is no flake. Say on its release that it failed.
+Ship the fix as v2.8.2, added after it as in step 1, and block v2.8.1 in the same
+pull request, with `fixedBy: v2.8.2`. Both are in
+["One candidate at a time"](#one-candidate-at-a-time). The
+block alone can go to main before the fix is ready: `blocked: true`, and the
+other line when the number of the fix is known. The `notes` of v2.8.2 name the
+operator that main pins (`k4all-operator v0.8.1`): the unit tests ask that of the
+newest release that syncs. Only while that release is withdrawn, and nothing has
 followed it, the pin may be the one that the withdrawn release names.
 
 Only the run that the push of the tag starts publishes the release. A
@@ -296,6 +431,10 @@ choose "Re-run all jobs": the graph is built again and the VM test syncs it.
 
 ### Blocking a cluster patch
 
+This is for one that was Latest, so clusters can have it. A candidate, which no
+cluster takes by itself, is blocked by the next release: see
+["One candidate at a time"](#one-candidate-at-a-time).
+
 Set `blocked: true` on its entry in `releases.yaml`, on main. Never delete
 the entry: the next release's build fails when a cluster patch of the graph
 before is gone or changed.
@@ -308,7 +447,261 @@ needs no image and no ISO.
 
 The stop that needs no release: make the release before the bad one Latest
 again (`gh release edit <the release before> --latest`). Its graph does not
-list the bad cluster patch.
+list the bad cluster patch. Then also take the steps of "To take a promotion
+back", below.
+
+A release that was already built when you set the block does not have it in its
+graph. If one waits for its promotion, it stays a prerelease: let the next release
+take it over.
+
+### One candidate at a time
+
+Only one release at a time waits for its promotion
+([#255](https://github.com/gpillon/k4all/issues/255)). The graph of a second one
+would offer the first one to the nodes, before its tests are done. So a new release
+has two ways:
+
+- **It waits.** Merge its pull request when the other one is Latest. If its tag
+  exists already, its build stopped in the first job, with nothing built: re-run the
+  failed jobs of that run after the promotion.
+- **It takes the other one over.** An urgent release does this. The other one never
+  becomes Latest, and its content goes out in the new release.
+
+A release that is listed and has no tag is not on its way: nobody ever had it. Take
+its entry out in the pull request of the new one, with its file in
+`docs/release-notes/`. That goes for a higher one too, whose build failed: the graph
+of the new release would offer it to the nodes.
+
+A takeover is two lines on the entry of the *old* release in `releases.yaml`, in the
+same pull request that adds the new one. With v2.8.2, which waits, and v2.8.3:
+
+```yaml
+  - version: v2.8.2
+    blocked: true
+    takenOverBy: v2.8.3
+```
+
+When v2.8.2 failed its tests, or its build failed before it was published, write
+`fixedBy: v2.8.3` in place of `takenOverBy`. It says that v2.8.3 does not have the
+content of v2.8.2 as it was, but a repair of it.
+
+No cluster takes a candidate by itself, but somebody can have installed v2.8.2 by
+hand: from its ISO, or with `graphUrl`. On such a cluster the operator does not take
+a component back when the repair does: the update stops on HOLD, and the message names
+the annotation that allows it (["Things to know"](#things-to-know)). So say on the
+release that it failed. Its text still says that it is in test, and this command puts
+the warning in the place of that:
+
+```bash
+{ printf '> [!CAUTION]\n> **It failed its tests. Do not install it.**\n\n'
+  gh release view v2.8.2 --repo gpillon/k4all --json body --jq .body \
+    | python3 bootc/upgrade/release-planner.py release-text promoted
+} > notes.md && gh release edit v2.8.2 --repo gpillon/k4all --notes-file notes.md
+```
+
+This command writes the lines, after the entry of v2.8.3 is there. With `--failed
+v2.8.2` it writes `fixedBy`, and also for a release that somebody blocked already
+without the second line. It changes nothing when it cannot take everything over, and
+it never blocks a release that was Latest before: only a person does that.
+
+```bash
+bootc/upgrade/promote-facts.sh /tmp/facts next
+python3 bootc/upgrade/release-planner.py take-over v2.8.3 --facts /tmp/facts
+```
+
+The check `next-release` of the pull request says in one sentence what is missing.
+It is red too when v2.8.3 has to wait: re-run it after the promotion of v2.8.2. The
+first job of the build of the tag asks the same questions again. No release and no
+tag with a release is ever deleted: v2.8.2 stays a prerelease.
+
+**The tests of a takeover** are the ones of the new release's own class. No test syncs
+v2.8.2 alone any more: no cluster will do that either. When v2.8.3 is a node patch,
+its hop ends with the sync of its own manifest, which has the pins of both. Three
+rules make that enough, and tests hold them:
+
+- v2.8.3 syncs its manifest when v2.8.2 does;
+- no pin of v2.8.3 is older than in v2.8.2. That is not for `fixedBy`: the repair of a
+  release that failed may take a component back. When the release that failed had
+  taken another one over, that goes for the pins of both, and the check asks for a look
+  by hand, so that no fix of the first one is lost;
+- the hop tests start from a release before v2.8.2, so they really move those pins.
+
+What v2.8.3 moves is always counted from the Latest release. So when v2.8.2 moves
+Cilium, v2.8.3 does too, and
+[waits for a person](lab-runner.md#a-release-that-moves-cilium-waits-for-a-person).
+
+What a new release cannot do:
+
+- **have a lower number than one that is published.** While v2.9.0 waits, or after it
+  failed, there is no v2.8.3: it would never become Latest. Its changes need a number
+  above v2.9.0. When the higher tag has no release, only one of the two can be built.
+  If the build of the higher one does not run any more, delete that tag, which
+  published nothing, and tag it again later;
+- **take over a release with an image, as a cluster patch.** It has no image to carry
+  the changes. Make it a node patch;
+- **have an older Kubernetes or CRI-O than the release before it in the list**, also as
+  the repair of one that failed. The tools of the nodes compare the neighbours in the
+  list, blocked or not, and refuse the whole graph. When the new Kubernetes is what
+  failed, the fix waits for a newer one. A way to take such a release out of the list
+  is not built yet ([#413](https://github.com/gpillon/k4all/issues/413));
+- **take over a release that syncs its manifest, without a sync of its own**, as a
+  minor with `syncManifest: false`: a cluster that hops to it would not get the
+  changes. Wait, or cut a node patch. When a minor that was given up closes both ways,
+  the next minor syncs.
+
+**A minor is never blocked.** A node cannot go past a blocked minor, so nobody could
+reach the release after it. When v2.9.0 failed, or something urgent cannot wait for
+it: take its entry out of `releases`, with its file in `docs/release-notes/`, and make
+the next release the next minor, v2.10.0. What v2.9.0 had taken over names v2.10.0
+then. A minor that was Latest and was taken back is followed in the same way: see "To
+take a promotion back" below.
+
+**What a minor costs while it waits, and after it failed.** Once v2.9.0 is published,
+the v2.8 stream is closed: no v2.8.4 can go out, also not an urgent one, and also not
+after v2.9.0 was given up. The next release is v2.10.0, and:
+
+- no node takes it by itself. By default nodes take patches only (`autoAllow`), and
+  the promotion on Thursday takes no minor. A person has to do both, also for a
+  security fix;
+- the hop into the minor cannot be repaired from its start. The tool of the release
+  that a node runs does the hop, so such a repair belongs in v2.8.4.
+
+So tag a minor only when nothing urgent is open, and promote it or give it up soon. A
+way to give up a published minor and keep the stream before it open does not exist
+yet.
+
+If the build of v2.9.0 failed before it published anything, v2.8.4 can still go out:
+delete the tag v2.9.0, and take its entry out. Main has the changes of v2.9.0 by then,
+so v2.8.4 comes from a branch that starts at the tag of v2.8.3, as an exit patch does
+(["How releases are cut"](#how-releases-are-cut)). List it on main too: the promotion
+reads `releases.yaml` there.
+
+### Promoting a candidate
+
+A **candidate** is a release that is published with its final name, but that
+GitHub shows as a prerelease. Nodes and operators read the upgrade graph of the
+Latest release, so none of them sees it yet. Its text says so: "In test: clusters
+do not take it yet". The **promotion** makes it Latest. Do not confuse it with a
+rehearsal (`vX.Y.Z-rc.N`), which is never promoted.
+
+| What happens by itself | Where |
+|---|---|
+| Every final release is published as a candidate | the build of its tag |
+| The published files are tested again on GitHub's runners, and leave results | the same run |
+| A lab tests them on three nodes, and leaves a result | `lab.yaml`, which `lab-candidate.yaml` starts |
+| The candidate becomes Latest on Thursday | `promotion.yaml` |
+
+**Nobody has to do anything for a release that is green.** Two kinds wait for the
+maintainer: a minor, and a release that moves Cilium. When the promotion is red it opens
+its `ready-for-human` issue. It opens the same issue, with another title, when a green
+release waits because of Cilium: a robot may have cut it, and nobody knows. The first run
+with nothing to say closes it.
+
+The steps by hand are only for when the workflow cannot do it. They are in step 7 of
+["Cutting a cluster patch"](#cutting-a-cluster-patch), for every candidate, and the
+summary of the release's run prints them.
+
+**The workflow** (`.github/workflows/promotion.yaml`) runs on Thursday at 07:37
+UTC, about 29 hours before the first default maintenance window opens anywhere.
+It promotes the candidate when all of this holds, and otherwise it says why
+not:
+
+- it is the only candidate, and no newer final release is published. A newer tag
+  without a release does not count: its build stopped
+  (["One candidate at a time"](#one-candidate-at-a-time));
+- `releases.yaml` on main says of every older release that never became Latest which
+  release followed it;
+- `releases.yaml` on main lists it, and does not block it;
+- its own upgrade graph has every block of main. A candidate that was built
+  before a bad release was blocked has the content of that release, and offers
+  it to the nodes;
+- each check of its class is green, on the assets that are published now:
+  `kind-e2e`, `vm-sync` and `lab` for a cluster patch, `kind-e2e`, `vm-test`
+  and `lab` for a node patch or a minor. A result that is missing or cannot be
+  read is not green. The result of `lab` comes from the lab's own run and from no
+  other place: ["The lab test of a candidate"](lab-runner.md#the-lab-test-of-a-candidate);
+- it was published at least 24 hours ago. Before that nobody has to act: the run
+  is not red, also when a check did not end yet;
+- it is not a minor. A minor waits for the maintainer, and the run is not red
+  for that;
+- it does not move Cilium, which no automatic test runs: not its version or its values
+  in the release manifest, and not with a k4all-operator or an image that has changes
+  about Cilium.
+  Such a release waits for a person too, and the run is not red when all else is green
+  ([why, and what to do](lab-runner.md#a-release-that-moves-cilium-waits-for-a-person));
+- it was not promoted before: it has no asset `promotion.json` or
+  `promotion-TIME.json`;
+- it is Thursday in UTC. "Re-run" on another day promotes nothing.
+
+"vX.Y.Z is waiting for a lab since DATE" is red, and is no fault of the release: no
+lab has tested it yet, and DATE is the day of its publication. The text says what
+the last lab run did. "The check lab is not green" is a test that failed: see
+"When the lab run is red" above.
+
+It then adds the record of the promotion, the asset `promotion-TIME.json`
+(version, time, run, the sha256 of what was tested), and promotes the release. The
+same command changes its text: the notice "In test" goes away, and "What was tested"
+says which tests ran, with their runs, and which did not. All other text stays as
+it is, also what somebody changed by hand. If the comments that mark the place are
+gone, "What was tested" comes at the end. A promotion by hand does not write it.
+
+Then the workflow compares the Latest release, and the graph that nodes download,
+with what was tested. GitHub gets ten minutes to show the new release everywhere. A
+Latest release that does not have the files of its newest record is red every
+Thursday, also when another candidate is red, until somebody takes it back or, when
+the change is right, leaves a new `promotion.json` on it
+(`gh release upload vX.Y.Z promotion.json --clobber`).
+
+The rules are in `release-planner.py promote`; the format of a result is in
+`bootc/upgrade/release_planner/promotion.py`, and what counts as a lab test in
+`lab_gate.py` next to it. The weekly watch is red when the
+promotion stops running.
+
+A dispatch by a person promotes one release on any day: an urgent one, a minor, one
+that moves Cilium, or one that was promoted before. The last five rules do not hold for it, and all the others
+do, so it cannot promote a release without results either. It is also the way to
+finish a promotion that stopped after its record. Without `dry_run=false` it
+only says what it would do, and there the 24 hours count:
+
+```bash
+# by a robot (a workflow, an app) it is always a dry run
+gh workflow run promotion.yaml -f version=vX.Y.Z                      # dry run
+gh workflow run promotion.yaml -f version=vX.Y.Z -f dry_run=false
+```
+
+**To take a promotion back**, in this order:
+
+1. If the release was promoted by hand without a record, leave one on it: the
+   third step of step 7 of "Cutting a cluster patch".
+2. Make the release before it Latest again. From here on nodes read the graph
+   that does not list the bad release:
+
+   ```bash
+   gh release edit <the release before> --latest
+   ```
+
+3. Mark the bad one as a prerelease. Not before step 2: GitHub would choose the
+   next Latest itself. Without the mark, the kind e2e of every pull request
+   starts from the bad release, also the one of the fix:
+
+   ```bash
+   gh release edit <the bad release> --prerelease
+   ```
+
+4. Set `blocked: true` on it in `releases.yaml`, on main. This does not have to
+   wait for the fix, as in "When the lab run is red".
+
+   **Not for a minor**, such as v2.9.0: a node cannot go past a blocked minor. Make the
+   next release the next minor, v2.10.0. The same pull request takes the entry of
+   v2.9.0 out of `releases.yaml`, and its file out of `docs/release-notes/`. Nodes on
+   v2.8.z and on v2.9.0 both go to v2.10.0. No test compares v2.9.0 with it any more,
+   so look yourself: no component of the release manifest, Kubernetes, CRI-O and Fedora
+   may be older in v2.10.0 than in v2.9.0. No v2.9.1 and no v2.8.4 can go out: nodes on
+   v2.8.z would have no way to the first one, and v2.9.0 is higher than the second.
+
+Until it is blocked, or a newer minor is listed in its place, the promotion is red
+every Thursday. It does not promote the release again: the record says that it was
+promoted before. Do not delete the record.
 
 ### Rehearsing a release
 
@@ -381,6 +774,10 @@ To rehearse the cluster patch v2.8.1 on v2.8.0, before v2.8.0 is tagged:
    (`v2.8.0-rc.N`) is not served by this graph: it does not list that
    release.
 
+7. The run then tests the published files and leaves the results, as for a final
+   release. This is the only way to rehearse those jobs: they run for a tag. A
+   rehearsal is never promoted, whatever its results say.
+
 A second rehearsal, `v2.8.1-rc.2`, replaces the entry of the first one, or
 gives it `blocked: true`. The graph before is the Latest release's, which
 never lists a rehearsal, so the build has no manifest for `v2.8.1-rc.1`.
@@ -429,32 +826,22 @@ over.
 The step that uploads the assets of a release can stall: for v2.7.8 it
 uploaded 11 of 18 assets in two minutes and then hung. The steps that write
 to a GitHub release have a timeout, so the job fails instead of waiting for
-hours: 30 minutes, and 60 for the second upload of the ISOs to a published
-release.
+hours: 30 minutes.
 
-What to do depends on what was created:
+Nothing was published: every release, a rehearsal too, is a draft until all its
+files are there with the right sha256. Re-run the failed jobs of the run. The re-run
+first deletes from the draft the assets that did not finish uploading (GitHub keeps
+them in the state `starter`, and refuses a new upload with the same name) and those
+that are not the file of this build. Then it uploads what is missing.
+`bootc/upgrade/clear-stale-assets.sh <version>` is that first step, and it can be
+run by hand. It never touches a published release.
 
-- **A final release, and every cluster patch.** Nothing was published: the
-  release is a draft until every asset is there. Re-run the failed jobs of
-  the run. The re-run first deletes from the draft the assets that did not
-  finish uploading (GitHub keeps them in the state `starter`, and refuses a
-  new upload with the same name), then uploads everything again.
-  `bootc/upgrade/clear-stale-assets.sh <version>` is that first step, and it
-  can be run by hand. It never touches a published release.
-- **A prerelease with an image** (`vX.Y.Z-rc.N` on the image path). The
-  release action publishes a prerelease as soon as it creates it, so the
-  prerelease is there with the assets that finished. A re-run finds a
-  published release: it builds no graph and no bridge, clears nothing, and
-  only uploads the ISOs again, with an hour for that step. An asset left in
-  the state `starter` still holds its name. The clean way out is to delete
-  the prerelease and keep its tag, then re-run the failed jobs: the job
-  then builds and uploads everything.
+The run keeps the ISOs for 3 days. After that choose "Re-run all jobs": it builds the
+image and the ISOs again, which is allowed as long as nothing was published.
 
-  ```bash
-  gh release delete vX.Y.Z-rc.N --yes      # no --cleanup-tag: the tag stays
-  ```
-
-  No cluster reads a prerelease by default: it is never Latest.
+GitHub makes the sha256 of a file after its upload. The job waits 12 minutes for it.
+When it stops with "GitHub has no sha256 yet", the files are there: do not delete the
+draft, and re-run the failed jobs later.
 
 ### Before the v2.8.0 tag
 
