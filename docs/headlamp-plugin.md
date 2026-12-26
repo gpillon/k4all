@@ -483,6 +483,10 @@ earlier one start collapsed.
 
 ### Before you plug in a new NIC
 
+From v2.8.3 the default route of k4all's main bridge wins over the one of any
+other NIC, so a new NIC does not take the node off the network. The rest of this
+part is for a node on an older release, and for a node without the main bridge.
+
 A NIC that you add to a running node can take the node off the other networks.
 NetworkManager gives a new Ethernet NIC a profile of its own, with DHCP. When
 the DHCP server of that network also gives a gateway, the node gets a second
