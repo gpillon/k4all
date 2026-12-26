@@ -33,8 +33,6 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != fals
 #   reply         comments on the issues and closes them.
 
 on:
-  push:   # TEMP(#396)
-    branches: [ra/396-ready-updates]
   issues:
     types: [opened]
   schedule:
@@ -102,25 +100,6 @@ jobs:
             echo "write=$(jq '.write or .close' answers/decision.json)"
             echo "reply=$(jq .reply answers/decision.json)"
           } >> "$GITHUB_OUTPUT"
-
-      - name: TEMP(#396) may this token ask who can write, and a whole answer with invented issues
-        if: ${{ always() }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          jq -c . facts/issues.json facts/permissions.json facts/answers-pull.json facts/release-pull.json
-          for login in "$GITHUB_REPOSITORY_OWNER" octocat; do
-            gh api "repos/{owner}/{repo}/collaborators/${login}/permission" --jq .permission
-          done
-          cp bootc/upgrade/bump-policy.yaml facts/main/bootc/upgrade/
-          jq -n '[{number: 900, type: "User", author: "a", edited: false, created: "2026-12-26T10:00:00Z",
-            body: "### Update to decline\n\nmetallb v0.99.0\n\n### Why (optional)\n\n_No response_"},
-            {number: 901, type: "User", author: "octocat", edited: false, created: "2026-12-26T10:00:00Z",
-            body: "### Update to decline\n\nmetallb v0.98.0\n\n### Why (optional)\n\n_No response_"}]' > facts/issues.json
-          echo '{"a": "admin", "octocat": "read"}' > facts/permissions.json
-          python3 bootc/upgrade/release-planner.py answers plan --facts facts --output answers --dry-run
-          cat answers/decision.json; tail -5 answers/files/bootc/upgrade/holds.yaml
-          mkdir pulls && bash bootc/upgrade/answer-facts.sh pulls pull; ls pulls pulls/pull
 
   pull-request:
     name: pull request

@@ -335,7 +335,8 @@ def test_without_the_switch_and_in_a_dry_run_it_only_says_it(it, args, switch, s
 
 
 def test_a_new_attempt_of_an_old_run_writes_nothing(it):
-    it.issues = [issue(later())]
+    it.issues = [issue(later()), issue(later(day="soon"), 513)]
+    assert set(it.refused(*it.issues)) == {513}
     decision, _, report = it.plan("--attempt", "2", code=1)
     assert not decision["write"] and "a new attempt" in report
     proc = run("answers", "replies", "--facts", it.facts, "--attempt", "2")
