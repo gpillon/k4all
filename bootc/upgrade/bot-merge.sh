@@ -1,12 +1,14 @@
 #!/bin/bash
-# bot-merge.sh TOLD VERDICT
+# bot-merge.sh TOLD VERDICT [cut]
 #
 # Merges the release bot's pull request, when it still may, and writes the one
 # comment that says why it waits for a human. TOLD is the decision of
 # "release-planner.py bot-owned judge", from the job without the bot's key. It
 # is not believed: "bot-owned confirm" looks at GitHub and at main again, right
 # before the merge. GitHub merges only the commit that was judged, and only when
-# main's required checks are green.
+# main's required checks are green. With "cut" it is the release pull request, and
+# the planner's command is "cut" and not "bot-owned".
+# The step's output "commit" is the merge that it made, or nothing.
 # VERDICT, for track-issue.sh, is written when everything worked, or when a
 # human must act; a verdict that is missing is red. Exit 1 when red.
 #
@@ -19,6 +21,7 @@ set -euo pipefail
 
 TOLD="$(realpath "$1")"
 VERDICT="$(realpath "$2")"
+COMMAND="${3:-bot-owned}"
 UPGRADE="$(dirname "$(readlink -f "$0")")"
 cd "$(git rev-parse --show-toplevel)"
 WORK="$(mktemp -d)"
@@ -29,7 +32,7 @@ planner() {
   local mode="$1" told="$2"
   shift 2
   rm -f "$WORK/decision.json" "$WORK/verdict.json"
-  python3 "$UPGRADE/release-planner.py" bot-owned "$mode" --told "$told" --facts "$WORK/facts" \
+  python3 "$UPGRADE/release-planner.py" "$COMMAND" "$mode" --told "$told" --facts "$WORK/facts" \
     --decision "$WORK/decision.json" --verdict "$WORK/verdict.json" "$@" |
     tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 }
@@ -42,7 +45,12 @@ merged() {
 
 mkdir "$WORK/facts"
 # what could not be fetched is a reason of the planner
-bash "$UPGRADE/bot-owned-facts.sh" "$WORK/facts" || true
+if [ "$COMMAND" = cut ]; then
+  # with the bot's token, which only reads here: another one sees no draft release
+  GH_TOKEN="${BOT_TOKEN:?}" bash "$UPGRADE/cut-facts.sh" "$WORK/facts" pull || true
+else
+  bash "$UPGRADE/bot-owned-facts.sh" "$WORK/facts" || true
+fi
 status=0
 planner confirm "$TOLD" --now "$(date -u +%FT%TZ)" --attempt "${GITHUB_RUN_ATTEMPT:?}" \
   --run-url "${RUN_URL:?}" || status=$?
@@ -54,6 +62,8 @@ if [ "$(field .merge)" = true ]; then
       --match-head-commit "$(field .head)" --subject "$(field .subject)" \
       --body-file "$WORK/message" > "$WORK/answer" 2>&1 || merged; then
     echo "Merged #${NUMBER}." | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+    COMMIT="$(gh api "repos/{owner}/{repo}/pulls/${NUMBER}" --jq .merge_commit_sha)"
+    echo "commit=${COMMIT}" >> "${GITHUB_OUTPUT:-/dev/null}"
   else
     cat "$WORK/answer"
     mv "$WORK/decision.json" "$WORK/confirmed.json"
