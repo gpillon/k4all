@@ -5,16 +5,21 @@
              writes the release manifest with all of these updates: what `chart-pins plan
              --new` and chart-facts.sh start from.
   plan       --today DAY --facts DIR --output FILE
-             writes {on, red}. on: whether the switch says that the bot writes. red:
-             {component: [the reasons of `chart-pins` against its new version]}. No more:
-             this job rendered other people's charts, and must not write a sentence of a
-             pull request. The job with the bot's key makes those, from main.
+             writes {on, checked, red, ships}. on: whether the switch says that the bot
+             writes. checked: {group: [the moves that this job looked at]}. red: {component:
+             [the reasons of `chart-pins` against its new version]}. ships: {cluster, node:
+             the class of the release that brings a change of that class now, or null when
+             that is not known}. No more: this job rendered other people's charts, and must
+             not write a sentence of a pull request. The job with the bot's key makes those,
+             from main.
   decide     --plan FILE --facts DIR --web URL --today DAY --attempt N --output DIR
              [--dry-run]
              prints what the bot does with the pull requests, and writes decision.json:
                {actions: [{action, key, number, head, branch, title, body, fragment, comment,
-                           stopAutoMerge}]}
+                           stopAutoMerge}], red}
              action: create, update (its commits and its text), text (only that), close.
+             head: what the branch has to be at still, "" for a branch that is not there. red:
+             reasons that stop no action, and make the run red after them.
              Without --dry-run red, and no action, when one of the switches `readyUpdates` and
              `updateAnswers` in bootc/upgrade/bump-policy.yaml is off, or in a new attempt
              of an old run. With it the whole texts are printed.
@@ -26,7 +31,8 @@
 Which updates: the ones of `bump` that are out of line and on no hold, of the cluster track.
 The rules and the texts are in release_planner/ready.py. Facts, in one directory:
 upstream.json (watch-facts/upstream.sh), charts/ (chart-facts.sh, for the plan.json of the
-candidate), and pulls.json, the open pull requests of the bot's branches (ready-facts.sh).
+candidate), classify-*.json (watch-facts/classify.sh), and pulls.json and branches.json, what
+GitHub has of the bot's branches (ready-facts.sh).
 
 Nothing here merges, and no answer of a person is needed to keep it like that.
 """
@@ -36,10 +42,12 @@ import importlib.util
 import json
 import os
 
-from release_planner import REPO, bot_owned, coupled, error, ready, status_texts, verdict
+from release_planner import (REPO, answers, bot_branches, bot_owned, classifier, coupled, error,
+                             ready, status_texts, verdict)
 from release_planner.commands import bump, cluster_bump
 from release_planner.entries import EntryError
 from release_planner.facts import FactError, Facts
+from release_planner.fragments import CLASSES
 from release_planner.holds import HOLDS, load_holds
 from release_planner.manifest_edit import EditError, add_step, apply
 from release_planner.policy import (MANIFEST, POLICY, PolicyError, load_pinned, load_policy,
@@ -151,82 +159,109 @@ def _names():
 
 # --- plan ---------------------------------------------------------------------------------
 def candidate(world):
-    """The manifest with every offer that can be written."""
-    text = world.manifest
+    """(the manifest with every offer that can be written, {group: what moves})."""
+    text, moved = world.manifest, {}
     for offer in world.offers:
         try:
             text = _moved(text, offer, world.components)
+            moved[offer.key] = ready.moved(offer)
         except EditError as exc:
-            error("%s: %s" % (offer.key, exc))      # `plan` tells it too
-    return text
+            error("%s: %s" % (offer.key, exc))      # `decide` tells it too
+    return text, moved
+
+
+def ships(facts):
+    """{class: the class of the release that brings such a change now, or None: not known}. What
+    waits on main for a later release takes it along (classifier.py)."""
+    node, cluster = (classifier.classify(track, facts) for track in ("node", "cluster"))
+    after = "minor" if node["class"] == "minor" else None if node["red"] else "node"
+    return {"node": after, "minor": "minor",
+            "cluster": after if cluster["waitsFor"] else None if cluster["red"] else "cluster"}
 
 
 def plan(world):
-    """{on, red}, as above."""
-    red = {}
-    if world.offers:
+    """{on, checked, red, ships}, as above."""
+    red, checked = {}, candidate(world)[1]
+    if checked:
         for name, _, reasons in cluster_bump.chart_checks(world.facts):
             red.setdefault(name, []).extend(reasons)
-    return {"on": load_ready_updates(world.facts.repo_path(POLICY)), "red": red}
+    return {"on": load_ready_updates(world.facts.repo_path(POLICY)), "checked": checked, "red": red,
+            "ships": ships(world.facts)}
 
 
 # --- decide -------------------------------------------------------------------------------
-def _red(path):
-    """The red reasons that the plan has. FactError."""
+def _texts(value):
+    return isinstance(value, list) and all(isinstance(each, str) for each in value)
+
+
+def _read_plan(path):
+    """What the plan says. FactError."""
     try:
         with open(path, encoding="utf-8") as fh:
-            red = json.load(fh)["red"]
-        if not all(isinstance(reasons, list) and all(isinstance(reason, str) for reason in reasons)
-                   for reasons in red.values()):
-            raise ValueError("red has no lists of reasons")
-        return red
+            doc = json.load(fh)
+        if not all(map(_texts, [*doc["red"].values(), *doc["checked"].values()])):
+            raise ValueError("no lists of texts")
+        if set(doc["ships"]) != set(CLASSES) or not set(doc["ships"].values()) <= {None, *CLASSES}:
+            raise ValueError("no classes of the next releases")
+        return doc
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise FactError("cannot read the plan: %r" % exc) from None
 
 
-def prepared(world, red):
-    """([(Offer, what ready.body() needs to know of it)], what is told)."""
+def prepared(world, told_by):
+    """([(Offer, what ready.body() needs to know of it)], what is told). told_by: the plan. An
+    offer that it did not check is none in this run: main can change between the two jobs."""
     found, told, kind = [], list(world.told), _kind(world.facts, world.components)
+    entries = {entry.name: entry for entry in world.policy}
     for offer in world.offers:
         try:
             text = world.moved(offer)
         except EditError as exc:
             told.append((offer.key, "%s: %s" % (ready.title(offer), exc)))
             continue
+        if told_by["checked"].get(offer.key) != ready.moved(offer):
+            world.unread.add(offer.key)
+            told.append((offer.key, "%s: could not check it, because `main` changed during this run. "
+                                    "The next run does" % ready.title(offer)))
+            continue
         reasons = [reason for name in ready.touched(offer.updates, world.components)
-                   for reason in red.get(name, ())]
+                   for reason in told_by["red"].get(name, ())]
         klass, why = ready.release_class(offer, world.components, reasons)
         found.append((offer, {
             "class": klass, "why": why, "kind": kind, "names": _names(),
+            "ships": told_by["ships"][klass],
+            "lasts": {update["name"]: answers.lasts(entries[update["name"]])
+                      for update in ready.asking(offer)},
             "needs": ready.needs(offer, world.policy, reasons, _coupled(world, text))}))
     return found, told
 
 
-def _pulls(facts):
-    pulls = facts.json("pulls.json")
-    if not isinstance(pulls, list):
-        raise FactError("pulls.json is no list")
-    return pulls
+def _list(facts, name):
+    found = facts.json(name)
+    if not isinstance(found, list):
+        raise FactError("%s is no list" % name)
+    return found
 
 
 def decide(world, path, web):
-    """([the actions, with their texts], lines)."""
-    offers, told = prepared(world, _red(path))
+    """([the actions, with their texts], lines, the red reasons that stop none of them)."""
+    offers, told = prepared(world, _read_plan(path))
     rows = {offer.key: (offer, row) for offer, row in offers}
 
     def written(offer):
         return {"manifest": world.moved(offer),
                 "fragment": ready.fragment(rows[offer.key][1]["class"])}
 
-    pulls = {pull["number"]: pull for pull in _pulls(world.facts)}
+    pulls = {pull["number"]: pull for pull in _list(world.facts, "pulls.json")}
     found, waiting = ready.decide(
-        [(offer, bool(row["needs"])) for offer, row in offers], list(pulls.values()), world.unread,
+        [(offer, bool(row["needs"])) for offer, row in offers], list(pulls.values()),
+        _list(world.facts, "branches.json"), world.unread,
         lambda key: ready.why_gone(key, world.updates, world.policy, world.holds,
                                    world.facts.today, told), written)
     actions, lines = [], [action.line for action in found]
     for action in found:
         doing = {"action": action.action, "key": action.key, "number": action.number,
-                 "head": action.head, "branch": ready.PREFIX + action.key,
+                 "head": action.head, "branch": action.branch,
                  "comment": action.comment, "stopAutoMerge": action.stop_auto_merge}
         if action.action in ("create", "update", "text"):
             offer, row = rows[action.key]
@@ -242,7 +277,7 @@ def decide(world, path, web):
     lines += ["waits for a place: %s. At most %d are open at a time" % (name, ready.OPEN_AT_MOST)
               for name in waiting]
     lines += ["no pull request for %s" % line for _, line in told]
-    return actions, lines
+    return actions, lines, bot_branches.strangers(pulls.values())
 
 
 def _shown(actions):
@@ -264,18 +299,18 @@ def apply_one(world, key):
 def choices(world, web):
     """{item of the status page: {accept, later, no, tests}} for each undecided update. No
     link that does nothing: Later and No only with their switch on."""
-    answers = load_update_answers(world.facts.repo_path(POLICY))
-    pulls = {pull["branch"]: pull for pull in _pulls(world.facts)
-             if pull["author"] == ready.classifier.RELEASE_BOT}
+    on = load_update_answers(world.facts.repo_path(POLICY))
+    pulls = {ready.key_of(pull["branch"]): pull for pull in _list(world.facts, "pulls.json")
+             if bot_branches.is_the_bots(pull)}
     groups = {entry.name: entry.group for entry in world.policy}
     found = {}
     for update in world.updates["outOfLine"]:
         if ready.decision(update, world.holds, world.facts.today).held:
             continue
         name, given = update["name"], {}
-        if answers:
+        if on:
             given.update(ready.answer_links(web, [(name, update["to"])], world.facts.today))
-        pull = pulls.get(ready.PREFIX + groups[name])
+        pull = pulls.get(groups[name])
         if pull and pull["title"].startswith("chore(pins): ") and \
                 "%s %s" % (name, update["to"]) in pull["title"][len("chore(pins): "):].split(", "):
             given["accept"] = "%s/pull/%d" % (web, pull["number"])
@@ -288,7 +323,7 @@ def choices(world, web):
 
 # --- the command ---------------------------------------------------------------------------------
 def _decided(args, world):
-    """(red reasons, lines, the actions)."""
+    """(red reasons, lines, the actions, the red reasons that stop none of them)."""
     red = []
     if not args.dry_run:
         if args.attempt != 1:
@@ -298,16 +333,16 @@ def _decided(args, world):
             red.append(OFF)
         elif not load_update_answers(world.facts.repo_path(POLICY)):
             red.append(NO_ANSWERS)
-    actions, lines = decide(world, args.plan, args.web) if not red else ([], [])
-    return red, lines, actions
+    actions, lines, alarms = decide(world, args.plan, args.web) if not red else ([], [], [])
+    return red, lines, actions, alarms
 
 
 def run(args):
-    red, lines, actions = [], [], []
+    red, lines, actions, alarms = [], [], [], []
     try:
         world = World(Facts(args.facts, args.today, args.repo))
         if args.mode == "candidate":
-            _write(args.manifest, candidate(world))
+            _write(args.manifest, candidate(world)[0])
             return 0
         if args.mode == "apply":
             apply_one(world, args.key)
@@ -320,7 +355,7 @@ def run(args):
             print("%d updates can get a pull request, %d cannot" % (len(world.offers),
                                                                     len(world.told)))
             return 0
-        red, lines, actions = _decided(args, world)
+        red, lines, actions, alarms = _decided(args, world)
     except (PolicyError, FactError, EditError, EntryError, KeyError, TypeError, ValueError) as exc:
         red = ["could not check the updates: %s" % (exc if str(exc) else repr(exc))]
     if args.mode != "decide":
@@ -330,8 +365,8 @@ def run(args):
     if args.dry_run:
         lines.insert(0, "Nothing is changed: this only says what the bot would do.")
     _write(os.path.join(args.output, "decision.json"),
-           json.dumps({"actions": actions}, indent=1, ensure_ascii=False) + "\n")
-    print(verdict.markdown([(TITLE, red, lines)]) + (_shown(actions) if args.dry_run else ""))
-    for reason in red:
+           json.dumps({"actions": actions, "red": alarms}, indent=1, ensure_ascii=False) + "\n")
+    print(verdict.markdown([(TITLE, red + alarms, lines)]) + (_shown(actions) if args.dry_run else ""))
+    for reason in red + alarms:
         error(reason)
     return 1 if red else 0

@@ -811,6 +811,10 @@ elif method == "GET" and parts[0] == "contents":
     sys.exit()
 elif method == "GET" and parts[:2] == ["releases", "tags"]:
     out = {"assets": []}
+elif method == "GET" and parts[:3] == ["git", "matching-refs", "heads"]:
+    out = [{"ref": line.split()[1], "object": {"sha": line.split()[0]}} for line in git(
+        "for-each-ref", "--format=%(objectname) %(refname)",
+        "refs/heads/" + "/".join(parts[3:])).splitlines()]
 elif method == "GET" and parts[:3] == ["git", "ref", "tags"]:
     out = {"object": {"sha": git("rev-parse", "refs/tags/" + parts[3]).strip()}}
 elif method == "GET" and parts[0] == "pulls" and parts[2:] == ["reviews"]:

@@ -20,7 +20,8 @@ run-name: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow
 # The rules are in the release planner (release-planner.py ready-updates), not here. Two
 # jobs, so that the App's key and upstream's charts never meet:
 #   plan           reads upstream and renders the charts. It has no secret. Its artifact is
-#                  facts: upstream's versions, and what chart-pins says against the new ones.
+#                  facts: upstream's versions, what chart-pins says against the new ones, and
+#                  which release ships a change now, from what waits on main.
 #   pull-requests  has the App's token. The environment release-bot gives the key to main
 #                  alone. It decides, and makes the texts and the manifest itself, with the
 #                  code of main and those facts.
@@ -68,6 +69,7 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
+          fetch-depth: 0   # with the tags: what came to main since the last releases
           persist-credentials: false
 
       - name: Which Helm the image ships
@@ -93,6 +95,7 @@ jobs:
             --old "$MANIFEST" --new facts/candidate.yaml > facts/charts/plan.json &&
           bash bootc/upgrade/chart-facts.sh facts/charts/plan.json facts/charts ||
             echo "::warning::a chart or a manifest is missing"
+          bash bootc/upgrade/watch-facts/classify.sh facts || echo "::warning::classify.sh failed"
 
       - name: Which updates get a pull request
         id: plan

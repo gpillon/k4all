@@ -70,11 +70,11 @@ class Answers:
         self.tree = self.facts / "main"
         main_tree(self.tree)
         self.issues, self.permissions = [], {"maintainer": "admin", "helper": "write"}
-        self.pull = self.release = None
+        self.pulls, self.release = [], None
 
     def write(self):
         for name, value in (("issues", self.issues), ("permissions", self.permissions),
-                            ("answers-pull", self.pull), ("release-pull", self.release)):
+                            ("answers-pulls", self.pulls), ("release-pull", self.release)):
             (self.facts / (name + ".json")).write_text(json.dumps(value))
 
     def plan(self, *args, code=0):
@@ -139,7 +139,11 @@ def test_the_forms_ask_what_the_bot_reads():
 
 def test_the_form_says_what_no_means_before_it_is_sent():
     with open(os.path.join(FORMS, "update-no.yml"), encoding="utf-8") as fh:
-        assert "not asked again for one year" in fh.read()
+        text = " ".join(fh.read().split())
+    for said in ("not asked again for one year", "after 90 days", "hides its later versions",
+                 "also one with a security repair", "nothing here tells you about those"):
+        assert said in text, said
+    assert (answers.YEAR.days, answers.QUARTER.days) == (365, 90)
 
 
 # --- what an answer becomes ---------------------------------------------------------------
@@ -150,6 +154,15 @@ def test_later_is_a_hold_until_the_day(it):
 
 def test_no_is_a_hold_of_one_year_for_the_line(it):
     assert it.holds(issue(no())) == [("topolvm", "17.4.0", "No (#512)", "2027-12-22")]
+
+
+def test_no_is_shorter_for_a_line_that_clusters_run(it):
+    # `line: none`: its later versions are the repairs of what is there
+    policy = yaml.safe_load((it.tree / POLICY).read_text())["components"]
+    assert policy["kube-vip"]["line"] == "none"
+    assert it.holds(issue(no("kube-vip v9.0.0, topolvm 17.4.0"))) == [
+        ("kube-vip", "v9.0.0", "No (#512)", "2027-03-22"),
+        ("topolvm", "17.4.0", "No (#512)", "2027-12-22")]
 
 
 def test_an_answer_about_two_that_move_together(it):
@@ -197,6 +210,7 @@ def test_who_can_write_here_may_answer(it):
 
 def test_nobodys_name_is_in_the_rule():
     for name in ("release_planner/answers.py", "release_planner/commands/answers.py",
+                 "release_planner/bot_branches.py", "bot-lib.sh",
                  "release_planner/ready.py", "release_planner/commands/ready_updates.py",
                  "answer-facts.sh", "answer-pull-request.sh", "answer-replies.sh",
                  "ready-facts.sh", "ready-pull-requests.sh"):
@@ -217,6 +231,7 @@ def test_an_answer_that_was_changed_does_not_count(it):
     (later("topolvm"), "is not a component and its version"),
     (later("topolvm 17.4"), "is not a component and its version"),
     (later("topolvm 17.4.0-rc.1"), "is not a component and its version"),
+    (later("topolvm 17.4." + "9" * 5000), "is not a component and its version"),
     (later("topolvm 17.3.1"), "topolvm has `17.3.1` already"),
     (later("topolvm 16.0.0"), "topolvm has `17.3.1` already"),
     (later("topolvm 17.4.0, topolvm 17.5.0"), "it names topolvm two times"),
@@ -287,7 +302,7 @@ def test_an_issue_that_is_not_the_form_is_left_alone(it, body):
 def test_facts_that_cannot_be_read_write_nothing(it):
     it.issues = [issue(later())]
     it.write()
-    for name in ("issues", "permissions", "answers-pull"):
+    for name in ("issues", "permissions", "answers-pulls"):
         text = (it.facts / (name + ".json")).read_text()
         (it.facts / (name + ".json")).unlink()
         proc = run("answers", "plan", "--facts", it.facts, "--output", it.path / "none")
@@ -310,6 +325,42 @@ def test_what_main_has_is_done_and_its_issue_closes(it):
     comments = it.refused(sent)
     assert comments[512].startswith("Done") and \
         "topolvm 17.4.0: on hold until 2027-03-01" in comments[512]
+    assert "hides the later versions of the same line too, also one with a security repair" in \
+        comments[512]
+
+
+def on_main(it, reason="No (#512)", version="17.4.0", day="2027-02-01"):
+    """main has a hold for TopoLVM."""
+    path = it.tree / HOLDS
+    path.write_text(path.read_text() + "  - component: topolvm\n    version: %s\n    reason: %s\n"
+                                       "    expires: %s\n" % (version, json.dumps(reason), day))
+
+
+@pytest.mark.parametrize("changes", [
+    {}, {"reason": "No (#512): and my own words"}, {"version": "17.4.1"}, {"day": "2029-01-01"}])
+@pytest.mark.parametrize("edited", [False, True])
+def test_what_the_maintainer_changed_by_hand_counts_and_not_the_form(it, changes, edited):
+    # the same number: its own day, words or version is what main has now
+    on_main(it, **changes)
+    sent = issue(no(), edited=edited)       # also when the edit came after the merge
+    assert it.holds(sent) == []
+    comment = it.refused(sent)[512]
+    assert comment.startswith("Done") and "Nothing changed" not in comment
+    assert "topolvm %s: on hold until %s" % (changes.get("version", "17.4.0"),
+                                             changes.get("day", "2027-02-01")) in comment
+
+
+@pytest.mark.parametrize("reason", ["No (#51)", "No (#5120)", "see No (#512)", "No #512", "No (#512)x"])
+def test_a_hold_of_another_reason_is_not_this_answer(it, reason):
+    on_main(it, reason, day="2026-12-30")
+    assert [hold[2] for hold in it.holds(issue(no()))][-1] == "No (#512)"
+
+
+def test_an_older_answer_does_not_come_after_a_newer_one_that_is_done(it):
+    on_main(it, "Later (#513)")
+    sent = [issue(no(), 512), issue(later(), 513)]
+    assert it.holds(*sent) == []
+    assert "there is a newer answer, #513" in it.refused(*sent)[512]
 
 
 def test_a_hold_that_ended_does_not_stop_a_new_answer(it):
@@ -324,7 +375,7 @@ def test_a_hold_that_ended_does_not_stop_a_new_answer(it):
     ((), "report-only", "`updateAnswers` in"), (("--dry-run",), "merge", "this is a dry run")])
 def test_without_the_switch_and_in_a_dry_run_it_only_says_it(it, args, switch, says):
     main_tree(it.tree, ON.replace("updateAnswers: merge", "updateAnswers: " + switch))
-    it.pull = 700
+    it.pulls = [{"number": 700, "branch": "bot/answers", "author": BOT}]
     it.issues = [issue(later()), issue(no("nothing 1.0.0"), 513)]
     decision, text, report = it.plan(*args)
     assert not decision["write"] and not decision["close"] and not decision["reply"]
@@ -365,7 +416,6 @@ class Merging(Answers):
             "reviews.json": [], "labels.json": []}
         self.diff = ":100644 100644 %s %s M\0%s\0" % ("1" * 40, "2" * 40, HOLDS)
         self.head = self.plan()[1]
-        self.pull = 700
 
     def put(self):
         self.write()
@@ -544,8 +594,16 @@ def test_the_numbers_of_the_answers_are_checked(merging, numbers):
 MORE = '''
 if args[:2] == ["api", "graphql"]:
     assert TOKEN == "default-token"
-    print(json.dumps({"data": {"repository": {"issues": {
-        "nodes": state["open"], "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}))
+    # as GitHub: only what the query asks for, and the next pages only for who asks for them
+    [query] = [arg for arg in args if arg.startswith("query=")]
+    rows = [{key: value for key, value in each.items() if key in query} for each in state["sent"]
+            if each["state"] == "OPEN" or "states: OPEN" not in query]
+    size = state.get("page", 100)
+    pages = [rows[at:at + size] for at in range(0, len(rows), size)] or [[]]
+    if not ("--paginate" in args and "after: $endCursor" in query and "hasNextPage endCursor" in query):
+        pages = pages[:1]
+    for page in pages:
+        print(json.dumps({"data": {"repository": {"issues": {"nodes": page}}}}))
     sys.exit()
 if args[0] == "api" and "/collaborators/" in args[1]:
     login = args[1].split("/")[4]
@@ -560,7 +618,8 @@ if args[0] == "api" and args[1] == "-X" and args[3].split("/")[3] == "issues" an
     number, fields = int(args[3].split("/")[4]), json.load(sys.stdin)
     state["said"].append([number, fields])
     if fields.get("state") == "closed":
-        state["open"] = [each for each in state["open"] if each["number"] != number]
+        [mine] = [each for each in state["sent"] if each["number"] == number]
+        mine["state"] = "CLOSED"
     save()
     sys.exit()
 assert args.pop(0) == "api"
@@ -573,13 +632,18 @@ class Hub(GitHub):
         self.env.update(GITHUB_RUN_ATTEMPT="1", RUN_URL=RUN_URL, GH_TOKEN="default-token",
                         BOT_TOKEN="app-token", GITHUB_OUTPUT=str(self.path / "output"))
         (self.path / "bin" / "gh").write_text(GH.replace('\nassert args.pop(0) == "api"\n', MORE))
-        self.save(open=[], writers=["maintainer"], asked=[], said=[])
+        self.save(sent=[], writers=["maintainer"], asked=[], said=[])
 
     def send(self, body, number=512, author="maintainer", association="OWNER", **changes):
-        self.save(open=self.saved("open") + [dict({
-            "number": number, "createdAt": SENT, "lastEditedAt": None, "includesCreatedEdit": False,
+        self.save(sent=self.saved("sent") + [dict({
+            "number": number, "state": "OPEN", "createdAt": SENT, "lastEditedAt": None, "includesCreatedEdit": False,
             "body": body, "authorAssociation": association,
             "author": {"login": author, "__typename": "User"}}, **changes)])
+
+    def change(self, **changes):
+        """Something happens to the last issue."""
+        *others, last = self.saved("sent")
+        self.save(sent=others + [dict(last, **changes)])
 
     def script(self, name, *args):
         checkout = self.path / "checkout"
@@ -628,7 +692,8 @@ def test_from_the_issue_to_main_and_back(hub):
 
     hub.script("answer-pull-request.sh")        # a run after one that stopped
     assert [pull["state"] for pull in hub.pulls()] == ["open"]
-    hub.env["BOT_BRANCH"] = answers.BRANCH      # the wait is for this pull request
+    assert hub.output["branch"] == answers.BRANCH
+    hub.env["BOT_BRANCH"] = hub.output["branch"]    # the wait is for this pull request
     wrote = hub.output
     waited = hub.script("wait-for-checks.sh", 0, wrote["head"])
     assert waited.returncode == 0 and "did not end" not in waited.stdout, waited.stdout
@@ -664,7 +729,7 @@ def test_a_strangers_form_does_nothing_at_all(hub, association, asked):
 def test_an_answer_that_is_taken_back_closes_the_pull_request(hub):
     hub.send(later())
     hub.script("answer-pull-request.sh")
-    hub.save(open=[])
+    hub.change(state="CLOSED")
     proc = hub.script("answer-pull-request.sh")
     assert proc.returncode == 0 and [pull["state"] for pull in hub.pulls()] == ["closed"]
     assert "bot/answers" not in hub.git(hub.origin, "branch")
@@ -674,8 +739,7 @@ def test_an_edit_during_the_wait_stops_the_merge(hub):
     hub.send(later())
     hub.script("answer-pull-request.sh")
     before = hub.show("main", HOLDS)
-    [sent] = hub.saved("open")
-    hub.save(open=[dict(sent, lastEditedAt="2026-12-22T22:00:00Z")])
+    hub.change(lastEditedAt="2026-12-22T22:00:00Z")
     hub.merge()
     assert hub.judged.returncode == 1 and "its text was changed" in hub.judged.stdout
     assert hub.show("main", HOLDS) == before
@@ -693,7 +757,7 @@ def test_a_commit_that_somebody_added_is_never_merged_and_never_dropped(hub):
     hub.merge()
     assert hub.judged.returncode == 1 and hub.show("main", HOLDS) == before
     proc = hub.script("answer-pull-request.sh")
-    assert proc.returncode == 1 and "is not only the release bot's" in proc.stderr
+    assert proc.returncode == 1 and "#300 has work of a person (%s)" % theirs[:7] in proc.stderr
     assert hub.git(hub.origin, "rev-parse", "bot/answers") == theirs
 
 
@@ -706,3 +770,153 @@ def test_the_switch_that_goes_off_during_the_wait_stops_the_merge(hub):
     before = hub.show("main", HOLDS)
     hub.merge()
     assert hub.show("main", HOLDS) == before
+
+
+# --- what the facts leave out -----------------------------------------------------------------------------
+def test_a_closed_answer_does_not_count_again(hub):
+    # its hold may be gone: a person deleted it to be asked earlier
+    hub.send(no(), 511, state="CLOSED")
+    for name in ("answer-pull-request.sh", "answer-replies.sh"):
+        assert hub.script(name).returncode == 0
+    assert hub.pulls() == [] and hub.saved("said") == []
+    hub.send(later())
+    hub.script("answer-pull-request.sh")
+    assert hub.output["answers"] == "512"
+
+
+def test_an_answer_behind_many_open_issues_is_read(hub):
+    for number in range(500, 505):
+        hub.send("a bug", number)
+    hub.send(later())
+    hub.save(page=2)
+    assert hub.script("answer-pull-request.sh").returncode == 0
+    assert hub.output["answers"] == "512"
+
+
+@pytest.mark.parametrize("sign", [{"lastEditedAt": "2026-12-22T22:00:00Z"}, {"includesCreatedEdit": True}])
+def test_each_sign_of_an_edit_counts(hub, sign):
+    hub.send(later(), **sign)
+    hub.script("answer-pull-request.sh")
+    assert hub.pulls() == []
+    hub.script("answer-replies.sh")
+    assert "its text was changed after it was sent" in hub.saved("said")[0][1]["body"]
+
+
+def test_an_author_that_github_does_not_know_stops_nobody_else(hub):
+    gh = hub.path / "bin" / "gh"
+    gh.write_text(gh.read_text().replace('    if login not in state["writers"]:', """
+    if login == "gone":
+        sys.exit("gh: Not Found (HTTP 404)")
+    if login == "later":
+        sys.exit("gh: Server Error (HTTP 502)")
+    if login not in state["writers"]:""".lstrip("\n")))
+    hub.send(no(), 511, author="gone", association="CONTRIBUTOR")
+    hub.send(later())
+    assert hub.script("answer-pull-request.sh").returncode == 0 and hub.output["answers"] == "512"
+    # any other answer than that is no answer
+    hub.send(no(), 513, author="later", association="CONTRIBUTOR")
+    assert hub.script("answer-pull-request.sh").returncode != 0
+
+
+# --- the work of a person, and of a stranger ----------------------------------------------------------------
+def persons_commit(hub, branch, edit=lambda text: text + "# mine\n"):
+    """A person pushes a commit to the branch: its name."""
+    tree = hub.path / "person"
+    shutil.rmtree(tree, ignore_errors=True)
+    hub.git(hub.path, "clone", "--quiet", "--branch", branch, hub.origin, tree)
+    (tree / HOLDS).write_text(edit((tree / HOLDS).read_text()))
+    hub.commit(tree, branch)
+    return hub.git(hub.origin, "rev-parse", "refs/heads/" + branch).strip()
+
+
+def race(hub, branch, start="main"):
+    """A person pushes to ``branch``, from ``start``, in the moment before the bot's next push."""
+    tree, git = hub.path / "racer", hub.path / "bin" / "git"
+    hub.git(hub.path, "clone", "--quiet", "--branch", start, hub.origin, tree)
+    (tree / "theirs").write_text("mine\n")
+    hub.commit(tree, "race")
+    sha, real = hub.git(hub.origin, "rev-parse", "race").strip(), shutil.which("git")
+    git.write_text('#!/bin/bash\nif [ "$1" = push ] && [ ! -e "$0.done" ]; then\n  touch "$0.done"\n'
+                   '  "%s" -C "$ORIGIN" update-ref "refs/heads/%s" %s\nfi\nexec "%s" "$@"\n'
+                   % (real, branch, sha, real))
+    git.chmod(0o755)
+    return sha
+
+
+def test_the_maintainers_own_day_that_was_merged_by_hand_stays(hub):
+    hub.send(no())
+    hub.script("answer-pull-request.sh")
+    persons_commit(hub, "bot/answers", lambda text: text.replace("2027-12-22", "2027-02-01"))
+    hub.git(hub.origin, "update-ref", "refs/heads/main", "refs/heads/bot/answers")
+    hub.git(hub.origin, "update-ref", "-d", "refs/heads/bot/answers")
+    hub.save(pulls=[dict(hub.pulls()[0], state="closed", merged=True)])
+    before = hub.show("main", HOLDS)
+    assert "2027-02-01" in before
+    assert hub.script("answer-pull-request.sh").returncode == 0
+    assert len(hub.pulls()) == 1 and hub.output == {} and hub.show("main", HOLDS) == before
+    hub.script("answer-replies.sh")
+    [[_, comment], [_, state]] = hub.saved("said")
+    assert "on hold until 2027-02-01" in comment["body"] and state["state"] == "closed"
+
+
+def test_a_branch_with_a_persons_commit_stays_when_its_pull_request_is_closed(hub):
+    hub.send(later())
+    hub.script("answer-pull-request.sh")
+    theirs = persons_commit(hub, "bot/answers")
+    hub.save(pulls=[dict(hub.pulls()[0], state="closed")])
+    proc = hub.script("answer-pull-request.sh")
+    assert proc.returncode == 0, proc.stderr
+    assert "`bot/answers` has work of a person (%s)" % theirs[:7] in proc.stdout
+    assert hub.git(hub.origin, "rev-parse", "bot/answers").strip() == theirs
+    assert hub.pulls()[-1]["ref"] == hub.output["branch"] == "bot/answers.2"
+    # and the rest goes its way: the wait, the judge and the merge look at that one
+    wrote, hub.env["BOT_BRANCH"] = hub.output, hub.output["branch"]
+    waited = hub.script("wait-for-checks.sh", 0, wrote["head"])
+    assert "did not end" not in waited.stdout and "did not write" not in waited.stdout, waited.stdout
+    del hub.env["BOT_BRANCH"]
+    hub.output = wrote
+    proc = hub.merge()
+    assert "Merged #301." in proc.stdout, proc.stdout + proc.stderr
+    assert 'reason: "Later (#512)"' in hub.show("main", HOLDS)
+    assert "o/bot/answers.2" in hub.git(hub.origin, "log", "-1", "--format=%s", "main").replace(
+        "gpillon", "o")
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_a_push_of_a_person_a_moment_before_the_bots_is_not_lost(hub, there):
+    hub.send(later())
+    if there:
+        hub.script("answer-pull-request.sh")
+        hub.send(no("gateway-api v9.0.0"), 513)     # so that the bot writes it again
+    theirs = race(hub, "bot/answers", "bot/answers" if there else "main")
+    proc = hub.script("answer-pull-request.sh")
+    assert proc.returncode != 0 and hub.output == {}
+    assert hub.git(hub.origin, "rev-parse", "bot/answers").strip() == theirs
+
+
+def test_a_stranger_on_the_branch_that_was_left_stops_no_answer(hub):
+    hub.send(later())
+    hub.script("answer-pull-request.sh")
+    stranger = {"number": 666, "state": "open", "ref": "bot/answers", "title": "x", "body": "y",
+                "user": {"login": "stranger"}}
+    hub.save(pulls=[dict(hub.pulls()[0], state="closed"), stranger])
+    left = hub.git(hub.origin, "rev-parse", "bot/answers")
+    proc = hub.script("answer-pull-request.sh")
+    # red, with the work done
+    assert proc.returncode == 1 and "close #666 and delete its branch `bot/answers`" in proc.stderr
+    assert hub.output["branch"] == "bot/answers.2" and hub.output["answers"] == "512"
+    assert "Merged #302." in hub.merge().stdout
+    assert hub.git(hub.origin, "rev-parse", "bot/answers") == left
+
+
+def test_a_stranger_on_the_branch_of_a_release_holds_no_answer(hub):
+    hub.send(later())
+    hub.script("answer-pull-request.sh")
+    wrote = hub.output
+    hub.git(hub.origin, "update-ref", "refs/heads/bot/release", "main")
+    release = {"number": 667, "state": "open", "ref": "bot/release", "title": "x", "body": "y"}
+    hub.save(pulls=hub.pulls() + [release])         # the bot's own holds it
+    assert "Merged" not in hub.merge().stdout
+    hub.save(pulls=hub.pulls()[:-1] + [dict(release, user={"login": "stranger"})])
+    hub.output = wrote
+    assert "Merged #300." in hub.merge().stdout

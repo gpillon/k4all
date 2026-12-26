@@ -170,7 +170,8 @@ def test_a_dry_run_and_the_switch_that_is_off_start_no_job_with_the_key():
     assert '${DRY_RUN:+"$DRY_RUN"}' in plan["run"]
     jobs = ANSWERS["jobs"]
     assert jobs["pull-request"]["if"].startswith("${{ needs.read.outputs.write == 'true' && ")
-    assert jobs["wait"]["if"] == "${{ needs.pull-request.outputs.head != '' }}"
+    assert jobs["wait"]["if"] == \
+        "${{ !cancelled() && needs.pull-request.outputs.head != '' }}"
     assert "needs.wait.outputs.decision != ''" in jobs["merge"]["if"]
     assert "needs.read.outputs.reply == 'true'" in jobs["reply"]["if"]
 
@@ -232,6 +233,26 @@ def test_near_the_key_runs_only_the_code_of_main(workflow):
 
 
 @BOTH
+def test_every_job_after_the_first_has_the_code_of_main(workflow):
+    # the branch of a pull request must not bring the scripts that judge it
+    first, *others = workflow["jobs"]
+    assert (first, bool(others)) == ("plan" if workflow is READY else "read", True)
+    for name in others:
+        [checkout] = steps_with(workflow["jobs"][name], "actions/checkout")
+        assert checkout["with"]["ref"] == "main", name
+    [checkout] = steps_with(workflow["jobs"][first], "actions/checkout")
+    assert "ref" not in checkout["with"]
+
+
+def test_the_plan_knows_what_waits_on_main():
+    job = READY["jobs"]["plan"]
+    [checkout] = steps_with(job, "actions/checkout")
+    assert checkout["with"]["fetch-depth"] == 0     # the tags, and the merges since them
+    [facts] = steps_with(job, "watch-facts/upstream.sh")
+    assert "watch-facts/classify.sh facts ||" in facts["run"]
+
+
+@BOTH
 def test_only_the_checkouts_that_push_keep_a_token(workflow):
     keeps = {name for name, job in workflow["jobs"].items()
              for checkout in steps_with(job, "actions/checkout")
@@ -243,7 +264,11 @@ def test_the_judge_of_the_answers_has_no_key_and_takes_nothing_from_an_artifact(
     jobs = ANSWERS["jobs"]
     assert set(jobs["wait"]["permissions"].values()) == {"read"}
     assert "artifact" not in WORKFLOWS["update-answers.yaml"].replace("not an artifact", "")
-    assert jobs["wait"]["env"]["BOT_BRANCH"] == answers.BRANCH
+    # the pull request that this run wrote, whatever its branch is called
+    for output, name in (("branch", "BOT_BRANCH"), ("head", "WRITTEN"), ("answers", "ANSWERS")):
+        assert jobs["wait"]["env"][name] == "${{ needs.pull-request.outputs.%s }}" % output
+        assert jobs["pull-request"]["outputs"][output] == "${{ steps.write.outputs.%s }}" % output
+        assert 'echo "%s=' % output in script("answer-pull-request.sh")
     assert jobs["wait"]["timeout-minutes"] >= jobs["wait"]["env"]["WAIT_MINUTES"] + 15
     # the token lives one hour, and the wait can be longer
     assert "wait-for-checks" not in yaml.safe_dump(jobs["merge"])
@@ -271,6 +296,17 @@ def test_every_action_has_a_sha(workflow):
     text = WORKFLOWS["ready-updates.yaml" if workflow is READY else "update-answers.yaml"]
     for action in re.findall(r"uses: (.*)", text):
         assert re.fullmatch(r"[\w./-]+@[0-9a-f]{40}  # v\d+\.\d+\.\d+", action), action
+
+
+# --- the pushes ------------------------------------------------------------------------------------
+def test_no_push_goes_over_a_commit_that_the_run_did_not_see():
+    for name in ("ready-pull-requests.sh", "answer-pull-request.sh"):
+        code = script(name).replace("\\\n", " ")
+        pushes = re.findall(r"git push [^\n]*", code)
+        assert pushes, name
+        for push in pushes:
+            assert re.search(r'--force-with-lease="refs/heads/\$\{(branch|BRANCH)\}:\$\{(head|HEAD)\}" ', push) \
+                or push.split() == ["git", "push", "--quiet", "origin", '"HEAD:refs/heads/${branch}"'], push
 
 
 # --- the merge -------------------------------------------------------------------------------------
@@ -302,6 +338,8 @@ def test_the_docs_describe_the_three_answers_and_how_to_stop():
     with open(os.path.join(UPGRADE, "release_planner", "ready.py"), encoding="utf-8") as fh:
         assert "#updates-that-need-the-maintainer" in fh.read()
     for said in ("| **Accept** |", "| **Later** |", "| **No** |", "a hold of one year",
+                 "after 90 days", "**No hides repairs too.**", "close old ones first",
+                 "close its issue before the bot has merged it", "`bot/update/metallb.2`",
                  "**never merges**", "`updateAnswers: merge`", "`readyUpdates: pull-requests`",
                  "gh workflow run ready-updates.yaml", "gh workflow run update-answers.yaml",
                  "gh workflow disable", "the label `hold`"):

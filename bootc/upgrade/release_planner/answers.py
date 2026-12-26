@@ -7,6 +7,9 @@ Every open issue of a form is looked at in each run, so a run that did not end l
 nothing. An answer is a function of its issue alone: the same issue gives the same hold on
 every day, or the bot could not make the file again before it merges it.
 
+An answer is done when main has a hold with its number. What that hold says is not compared:
+the maintainer may have changed it by hand, and then that counts and not the form.
+
 Whose answer counts: a person who can write to the repository at this moment. What anybody
 else sends has no effect, no comment and no error. All of the text is of somebody else, also
 in an answer that counts: it becomes a component of the policy, a version, a date, and one
@@ -23,7 +26,7 @@ from release_planner.bot_owned import MARKER, listed
 from release_planner.cluster_track import cell
 from release_planner.holds import Hold
 
-BRANCH = "bot/answers"
+BRANCH = "bot/answers"          # or bot/answers.2 and so on: bot_branches.py
 LATER, NO = "Later", "No"
 # {answer: the labels of its form, in their order}. GitHub writes each as a heading of the
 # issue, and under it what was filled in.
@@ -34,11 +37,17 @@ FORMS = {
 EMPTY = "_No response_"
 WRITERS = ("admin", "write")    # what GitHub says of who can write; maintain is write there
 YEAR = datetime.timedelta(days=365)
+# How long a "No" holds where the policy leaves every update to a person (`line: none`): the
+# line is then the one that clusters run, and its later versions are the repairs of it.
+QUARTER = datetime.timedelta(days=90)
 REASON = 200                    # letters of it that the file gets
 UPDATES = 5                     # in one answer; the largest group has two
-UPDATE = re.compile(r"([a-z0-9-]+) (v?\d+\.\d+\.\d+)")
+# Python reads no number of more than 4300 digits
+UPDATE = re.compile(r"([a-z0-9-]+) (v?\d{1,9}\.\d{1,9}\.\d{1,9})")
+# How the reason of a hold begins that is of an answer
+NUMBER = re.compile(r"(?:%s|%s) \(#(\d{1,9})\)(?::|$)" % (LATER, NO))
 
-# to_write: {number: [Hold]}. done: the same, for what main has already. refused: {number:
+# to_write: {number: [Hold]}. done: the same, as main has them already. refused: {number:
 # why}, all of people whose answers count.
 Plan = collections.namedtuple("Plan", "to_write done refused")
 
@@ -105,6 +114,11 @@ def _reason(text):
     return text if len(text) <= REASON else text[:REASON - 1].rstrip() + "…"
 
 
+def lasts(entry):
+    """How long a "No" to an update of this policy entry holds."""
+    return QUARTER if entry.line == "none" else YEAR
+
+
 def holds_of(issue, pinned):
     """[Hold] of an issue. Refused."""
     if issue["edited"]:
@@ -112,10 +126,11 @@ def holds_of(issue, pinned):
     kind, fields = read_form(issue["body"])
     sent = datetime.datetime.strptime(issue["created"], "%Y-%m-%dT%H:%M:%SZ").date()
     updates = _updates(fields[0], pinned)
-    until = _day(fields[1], sent) if kind == LATER else sent + YEAR
+    until = _day(fields[1], sent) if kind == LATER else None
     why = _reason(fields[-1])
     reason = "%s (#%d)%s" % (kind, issue["number"], ": " + why if why else "")
-    return [Hold(name, version, reason, until) for name, version in updates]
+    return [Hold(name, version, reason, until or sent + lasts(pinned[name][0]))
+            for name, version in updates]
 
 
 def counts(issue, permissions):
@@ -129,28 +144,34 @@ def _line(hold):
     return hold.component, bumps.parse(hold.version)[:2]
 
 
-def _same(hold):
-    return hold.component, hold.version, hold.reason, hold.expires
+def _there(holds):
+    """{number of an answer: [its Holds]}"""
+    found = {}
+    for hold in holds:
+        number = NUMBER.match(hold.reason)
+        if number:
+            found.setdefault(int(number[1]), []).append(hold)
+    return found
 
 
 def plan(issues, permissions, pinned, holds):
     """The Plan. issues: the open ones. holds: the ones of main."""
     found, refused = collections.OrderedDict(), collections.OrderedDict()
+    done, there = collections.OrderedDict(), _there(holds)
     for issue in sorted(issues, key=lambda issue: issue["number"]):
         if not counts(issue, permissions):
+            continue
+        if issue["number"] in there:    # the first question: an edit comes too late then
+            done[issue["number"]] = there[issue["number"]]
             continue
         try:
             found[issue["number"]] = holds_of(issue, pinned)
         except Refused as exc:
             refused[issue["number"]] = str(exc)
-    there = {_same(hold) for hold in holds}
-    done = {number: mine for number, mine in found.items()
-            if all(_same(hold) in there for hold in mine)}
-    newest = {_line(hold): number for number, mine in found.items() for hold in mine}
+    newest = {_line(hold): number for number, mine in sorted({**found, **done}.items())
+              for hold in mine}
     to_write = collections.OrderedDict()
     for number, mine in found.items():
-        if number in done:
-            continue
         later = sorted({newest[_line(hold)] for hold in mine} - {number})
         longer = [hold for hold in holds for own in mine
                   if _line(hold) == _line(own) and hold.expires >= own.expires]
@@ -195,8 +216,9 @@ def body(to_write):
     return ("The maintainer answered these on GitHub, and this writes the answers into "
             "`bootc/upgrade/holds.yaml`:\n\n%s\n\nNobody has to do anything. When the checks are "
             "green, the release bot makes this file again from the answers, compares it, and merges "
-            "it. An answer whose issue was closed or changed in the meantime does not count.\n\n"
-            "To stop it, add the label `hold`.\n" % "\n".join(rows))
+            "it.\n\nTo take an answer back, close its issue: it does not count then. To change one, edit "
+            "the file here and merge this yourself: what you write counts, as long as the number stays "
+            "in the reason. To stop this, add the label `hold`.\n" % "\n".join(rows))
 
 
 def reply(mine=(), refused=None):
@@ -204,9 +226,10 @@ def reply(mine=(), refused=None):
     if refused:
         return ("This answer was not written, because %s. Nothing changed. To answer again, open "
                 "the form from the pull request of the update.\n" % refused)
-    return ("Done, and in `bootc/upgrade/holds.yaml`:\n\n%s\n\nThen you are asked again. To change "
-            "it, change the entry in that file. The pull request of the update closes by itself.\n"
-            % "\n".join("- " + _until(hold) for hold in mine))
+    return ("Done, and in `bootc/upgrade/holds.yaml`:\n\n%s\n\nThen you are asked again. Until then "
+            "this hides the later versions of the same line too, also one with a security repair. To "
+            "change it, change the entry in that file. The pull request of this version closes by "
+            "itself, or goes on with a newer line.\n" % "\n".join("- " + _until(hold) for hold in mine))
 
 
 def waits(reasons, stopped):
@@ -219,10 +242,15 @@ def waits(reasons, stopped):
                      "problem.\n" % listed(reasons))
 
 
+def branch_of(pull):
+    """The name that the branch of ``pull`` may have: its own, when that is one of these."""
+    return pull["headRef"] if re.fullmatch(re.escape(BRANCH) + r"(\.\d+)?", pull["headRef"]) else BRANCH
+
+
 def merge_message(pull, answers, run_url):
     """(subject, text) of the merge commit, with nothing that somebody wrote."""
     return ("Merge pull request #%d from %s/%s" % (
-                pull["number"], pull["baseRepo"].partition("/")[0], BRANCH),
+                pull["number"], pull["baseRepo"].partition("/")[0], branch_of(pull)),
             "Merged by the release bot: it holds the answers of %s, and the bot made the same\n"
             "file again from them (k4all#396).\n\nVerdict: %s\n"
             % (", ".join("#%d" % number for number in answers), run_url))

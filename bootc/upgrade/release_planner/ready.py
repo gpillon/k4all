@@ -12,9 +12,8 @@ import datetime
 import re
 import urllib.parse
 
-from release_planner import bot_owned, bumps, classifier, lab_gate, one_line
+from release_planner import answers, bot_branches, bot_owned, bumps, lab_gate, one_line
 from release_planner.cluster_track import cell
-from release_planner.commands.bot_pull_request import is_somebodys
 from release_planner.holds import decision
 from release_planner.policy import image_uses, read_steps
 
@@ -29,7 +28,7 @@ OPEN_AT_MOST = 2
 # "Later" proposes the first day of a month that is at least so far away: a date that
 # changed each day would change the text each day.
 LATER_DAYS = 45
-SHORT_LIST = 10     # lines about a part that a text lists; the rest is counted
+REASON = 500        # letters of what a check says: GitHub takes no text over 65536
 CLASSES = ("cluster", "node", "minor")      # the later one wins, as in CONTRIBUTING.md
 MOVES_WITH = "moves with "                  # how bumps.decide begins that reason
 # How chart_pins begins a change of a CRD that is not additive: no other reason of it names
@@ -121,6 +120,11 @@ def choose(bump, policy, components, holds, today):
     return offers, told, unread
 
 
+def moved(offer):
+    """What the job that rendered the charts looked at, and the other one asks for."""
+    return [_move(update) for update in offer.updates]
+
+
 def _move(update):
     return "%s %s → %s" % (update["name"], update["from"], update["to"])
 
@@ -175,6 +179,11 @@ def release_class(offer, components, red):
     return "cluster", "only the release manifest changes"
 
 
+def _said(reason):
+    """What a check says, as code."""
+    return cell(reason if len(reason) <= REASON else reason[:REASON - 1] + "…")
+
+
 def needs(offer, policy, red, coupled):
     """What a person has to add before this can be merged, as Markdown texts. red, coupled:
     the reasons of the checks `chart-pins` and `coupled-pins`."""
@@ -192,10 +201,10 @@ def needs(offer, policy, red, coupled):
         found.append(
             "a new version of stored data (CRD) is not compatible with the old one: %s. Copy the "
             "entry that the red check `chart-pins` prints into `bootc/upgrade/acceptances.yaml`, "
-            "with your reason, or answer No" % "; ".join(map(cell, bot_owned.short(crds))))
+            "with your reason, or answer No" % "; ".join(map(_said, bot_owned.short(crds))))
     others = [reason for reason in red if not is_crd(reason)]
-    found += ["the check `chart-pins` says: %s" % cell(reason) for reason in bot_owned.short(others)]
-    return found + ["the check `coupled-pins` says: %s" % cell(reason)
+    found += ["the check `chart-pins` says: %s" % _said(reason) for reason in bot_owned.short(others)]
+    return found + ["the check `coupled-pins` says: %s" % _said(reason)
                     for reason in bot_owned.short(coupled)]
 
 
@@ -247,23 +256,59 @@ def _line(update):
     return "%s %s" % (update["name"], update["line"].replace("chart ", "chart major "))
 
 
-SHIPS = {
-    "cluster": "It ships with the next cluster patch",
-    "node": "It ships with the next node patch, and **until then no cluster patch comes out**",
-    "minor": "It ships with the next minor release, and **until then no cluster patch comes out**",
-}
+NEXT = {"cluster": "the next cluster patch", "node": "the next node patch",
+        "minor": "the next minor release"}
 
 
-def _answers(offer, klass, links, today, ready):
+def _ships(plan):
+    """The release that brings it. plan["ships"]: that one's class, which can be later than the
+    class of the change, or None: not known."""
+    klass, ships = plan["class"], plan["ships"]
+    if ships is None:
+        return ("It ships with %s, if nothing on `main` waits for a later release: this run could "
+                "not check that" % NEXT[klass])
+    return "It ships with %s%s%s" % (
+        NEXT[ships], "" if ships == klass else ", because a change on `main` waits for that one already",
+        "" if ships == "cluster" else ", and **until then no cluster patch comes out**")
+
+
+def _for_how_long(offer, lasts, today):
+    """How long a "No" of today holds. lasts: {component: answers.lasts()}."""
+    found = collections.OrderedDict()
+    for update in asking(offer):
+        found.setdefault(lasts[update["name"]], []).append(_line(update))
+    texts = []
+    for time, lines in found.items():
+        until = today + time
+        # the month alone: a day would change the text every day
+        texts.append("**not asked again for %s**: %s, until about %s %d" % (
+            "one year" if time == answers.YEAR else "%d days" % time.days, " and ".join(lines),
+            calendar.month_name[until.month], until.year))
+    return "; ".join(texts)
+
+
+def _newer(offer, components):
+    """What happens to the lines after the one that got a "No"."""
+    asked_about = [update["name"] for update in asking(offer)]
+    stepped = [name for name, _ in steps(offer, components) if name in asked_about]
+    return ("A newer line of %s gets no pull request before that day, because a cluster takes one "
+            "step at a time: only the weekly check of the releases asks about it"
+            % " and ".join(stepped) if stepped else "A newer line is a new question")
+
+
+def _answers(offer, components, plan, links, today, ready):
     # a list and no table: a phone shows it whole
     lines = " and ".join(map(_line, asking(offer)))
     first = "" if ready else "first see \"Not ready yet\" below, then "
     return ("- **Accept**: %smerge this pull request when its checks are green. %s.\n"
-            "- **Later**: [open this form](%s) and create the issue. This closes, and you are asked "
-            "again about %s on %s, or on the day that you write in the form.\n"
-            "- **No**: [open this form](%s) and create the issue. This closes, and **this line is not "
-            "asked again for one year**: %s. A newer line is."
-            % (first, SHIPS[klass], links["later"], lines, later_day(today), links["no"], lines))
+            "- **Later**: [open this form](%s) and create the issue. You are asked again about %s on "
+            "%s, or on the day that you write in the form. Its later versions wait until then too.\n"
+            "- **No**: [open this form](%s) and create the issue. This line is then %s. That hides its "
+            "later versions too, **also one with a security repair**, and nothing here tells you "
+            "about those. %s.\n\n"
+            "After Later or No this closes by itself, or it goes on with a newer line when there is one."
+            % (first, _ships(plan), links["later"], lines, later_day(today), links["no"],
+               _for_how_long(offer, plan["lasts"], today), _newer(offer, components)))
 
 
 REASONS = {
@@ -318,8 +363,8 @@ def _tested(offer, components, checks, head, kind):
     return text
 
 
-def _unknown(offer, components, kind, klass):
-    names = touched(offer.updates, components)
+def _unknown(offer, components, plan):
+    names, kind = touched(offer.updates, components), plan["kind"]
     lines = ["Nobody has read the changes of the new version. The link above has them.",
              "`kind-e2e` is a small test cluster: no applications and no data of yours."]
     lines += ["`kind-e2e` does not install %s: %s." % (name, kind.left_out[name])
@@ -328,28 +373,36 @@ def _unknown(offer, components, kind, klass):
               for pods, why in kind.pods.items()
               if any(pods.startswith(name) for name in names if name not in kind.left_out)]
     lines.append("It did not run in the lab, on real nodes." + (
-        " That comes before users get it: see below." if _lab_first(klass) else ""))
+        " That comes before users get it: see below." if _lab_first(plan) else ""))
     return "### What is not known\n\n" + "\n".join("- " + one_line(line) for line in lines)
 
 
-def _lab_first(klass):
-    """Whether no release of this kind gets to users without the test in the lab."""
-    return lab_gate.NEEDS_LAB.get(klass) == lab_gate.ALWAYS
+def _lab_first(plan):
+    """Whether no release that can bring it gets to users without the test in the lab."""
+    return lab_gate.NEEDS_LAB.get(plan["ships"] or plan["class"]) == lab_gate.ALWAYS
 
 
-def _after(klass):
-    text = {
-        "cluster": "It waits on `main` for the next cluster patch, which clusters take without a new "
-                   "system image.",
-        "node": "It waits on `main` for the next node patch. Until that one is out, no cluster patch "
-                "can be cut, also not one with other fixes.",
-        "minor": "It waits on `main` for the next minor release. Until that one is out, no cluster "
-                 "patch can be cut, also not one with other fixes.",
-    }[klass]
-    if _lab_first(klass):
+def _after(offer, components, plan):
+    klass, ships = plan["class"], plan["ships"]
+    text = "It waits on `main` for %s" % NEXT[ships or klass]
+    if ships is None:
+        text += (". When another change there needs a later release, it waits for that one: this run "
+                 "could not check it.")
+    elif ships == "cluster":
+        text += ", which clusters take without a new system image."
+    else:
+        text += (".%s Until that one is out, no cluster patch can be cut, also not one with other "
+                 "fixes." % ("" if ships == klass else " Another change there needs that one already."))
+    if _lab_first(plan):
         text += (" Its release then has to pass the test in the lab, on several nodes, before it "
                  "becomes the current one.")
-    return ("### What happens after the merge\n\n%s The merge alone changes no cluster." % text)
+        if set(touched(offer.updates, components)) & set(lab_gate.OF_CILIUM):
+            text += (" It moves Cilium, so it is tested there two times: on a cluster with Calico, and "
+                     "then on one with Cilium. Both tests start by themselves, and both have to be "
+                     "green.")
+        text += (" The lab tests only what its clusters have. The report of the promotion lists the "
+                 "rest as NOT TESTED.")
+    return "### What happens after the merge\n\n%s The merge alone changes no cluster." % text
 
 
 # What `kind-e2e` cannot say. left_out: {component: why it is not in the test}. pods: {start of
@@ -359,11 +412,13 @@ Kind = collections.namedtuple("Kind", "left_out pods")
 
 def body(offer, components, plan, checks, head, web, today, waiting=()):
     """The text of the pull request. plan: {class, why, needs, kind: Kind, names: {component:
-    (name, what it is)}}. waiting: the names of the updates that wait for a place."""
+    (name, what it is)}, ships: as _ships() has it, lasts: {component: how long a "No" holds}}.
+    waiting: the names of the updates that wait for a place."""
     wants = plan["needs"]
     parts = ["**%s: your decision.** The release bot made this and never merges it."
              % ", ".join("%s %s" % (update["name"], cell(update["to"])) for update in offer.updates),
-             _answers(offer, plan["class"], answer_links(web, asked(offer), today), today, not wants)]
+             _answers(offer, components, plan, answer_links(web, asked(offer), today), today,
+                      not wants)]
     for update, hold in offer.ended:
         parts.append("You decided on this before: not until %s. The reason was: %s"
                      % (hold.expires, cell(hold.reason)))
@@ -372,8 +427,7 @@ def body(offer, components, plan, checks, head, web, today, waiting=()):
                      "request first:\n\n" + "\n".join("- %s." % one_line(want) for want in wants))
     parts += [_changes(offer, components, plan["class"], plan["why"], plan["names"], web),
               _tested(offer, components, checks, head, plan["kind"]),
-              _unknown(offer, components, plan["kind"], plan["class"]),
-              _after(plan["class"])]
+              _unknown(offer, components, plan), _after(offer, components, plan)]
     if waiting:
         parts.append("### Other updates that wait for you\n\nAt most %d of these pull requests are "
                      "open at a time. When this one is decided, the next one comes: %s."
@@ -395,7 +449,8 @@ def fragment(klass):
 
 
 # --- what to do with the pull requests --------------------------------------------------------------
-Action = collections.namedtuple("Action", "action key number head comment stop_auto_merge line")
+# head: the commit that the branch has to be at still, or "": there is no such branch.
+Action = collections.namedtuple("Action", "action key number branch head comment stop_auto_merge line")
 
 
 def _same(mine, theirs):
@@ -403,18 +458,20 @@ def _same(mine, theirs):
     return mine.strip() == (theirs or "").replace("\r\n", "\n").strip()
 
 
+def key_of(branch):
+    """The group of pins that a branch is about."""
+    return bot_branches.base(branch)[len(PREFIX):]
+
+
 def _on_open(pull, offer, why_not, unread, written):
-    """The Action on an open pull request of the bot's branches. written(offer): {manifest,
-    fragment} as the bot would write them on main now."""
-    key, name = pull["branch"][len(PREFIX):], "#%d" % pull["number"]
+    """The Action on an open pull request of the bot. written(offer): {manifest, fragment} as the
+    bot would write them on main now."""
+    key, name = key_of(pull["branch"]), "#%d" % pull["number"]
 
     def act(action, line, comment="", stop=False):
-        return Action(action, key, pull["number"], pull["head"], comment, stop, line)
+        return Action(action, key, pull["number"], pull["branch"], pull["head"], comment, stop, line)
 
-    if pull["author"] != classifier.RELEASE_BOT:
-        return act("leave", "%s has a branch of the bot and is of %s: the bot leaves it alone"
-                   % (name, cell(pull["author"])))
-    theirs = [commit["sha"][:7] for commit in pull["commits"] if is_somebodys(commit)]
+    theirs = bot_branches.theirs(pull["commits"])
     if theirs:
         return act("leave", "%s has work of a person (%s): the bot leaves it to them"
                    % (name, ", ".join(theirs)))
@@ -424,7 +481,7 @@ def _on_open(pull, offer, why_not, unread, written):
             return act("text", "%s is up to date: %s" % (name, title(offer)))
         return act("update", "%s gets %s" % (name, title(offer)), stop=pull["autoMerge"])
     if key in unread:
-        return act("leave", "%s stays as it is: could not check its versions" % name)
+        return act("leave", "%s stays as it is: could not check its new version" % name)
     stopped = bot_owned.stops(pull["draft"], pull["labels"], pull["reviews"])
     if stopped:
         return act("leave", "%s has nothing left to decide, but somebody stopped it (%s): it stays "
@@ -448,13 +505,15 @@ def why_gone(key, bump, policy, holds, today, told):
     return "`main` has the version already, or the project took it back"
 
 
-def decide(offers, pulls, unread, gone, written):
+def decide(offers, pulls, branches, unread, gone, written):
     """([Action], the names of the offers that wait for a place). offers: [(Offer, whether a
-    person has to add something)]. gone(key): why_gone()."""
+    person has to add something)]. pulls: from the bot's branches; one that is not the bot's
+    changes nothing here (bot_branches.strangers). branches: as bot_branches.free() has them.
+    gone(key): why_gone()."""
     by_key = {offer.key: offer for offer, _ in offers}
-    actions = [_on_open(pull, by_key.get(pull["branch"][len(PREFIX):]),
-                        gone(pull["branch"][len(PREFIX):]), unread, written)
-               for pull in sorted(pulls, key=lambda pull: pull["number"])]
+    actions = [_on_open(pull, by_key.get(key), gone(key), unread, written)
+               for pull in sorted(pulls, key=lambda pull: pull["number"]) if bot_branches.is_the_bots(pull)
+               for key in [key_of(pull["branch"])]]
     there = {action.key for action in actions}
     places = OPEN_AT_MOST - sum(action.action != "close" for action in actions)
     # what the maintainer can decide with one tap first, then what waits longest
@@ -464,8 +523,9 @@ def decide(offers, pulls, unread, gone, written):
     for _, _, key in new:
         if places > 0:
             places -= 1
-            actions.append(Action("create", key, None, None, "", False,
-                                  "a new pull request: %s" % title(by_key[key])))
+            branch, head, left = bot_branches.free(PREFIX + key, pulls, branches)
+            actions.append(Action("create", key, None, branch, head, "", False, "; ".join(
+                ["a new pull request: %s" % title(by_key[key])] + left)))
         else:
             waiting.append(", ".join("%s %s" % pair for pair in asked(by_key[key])))
     return actions, waiting

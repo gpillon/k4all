@@ -7,8 +7,9 @@
 #                      anybody ever changed the text
 #   permissions.json   {login: what GitHub says that person may do here now}, for each of
 #                      their authors
-#   answers-pull.json  the number of the bot's open pull request with answers, or null
-#   release-pull.json  the number of its open release pull request, or null
+#   answers-pulls.json the open pull requests from the bot's branches for answers, of anybody:
+#                      pulls_from of bot-lib.sh
+#   release-pull.json  the number of the bot's open release pull request, or null
 #   main/              the files of main, as it is now, that the answers are checked with
 # and with "pull", to decide on a merge:
 #   pull/              the bot's open pull request with answers (bot-owned-facts.sh), with
@@ -24,6 +25,8 @@ set -uo pipefail
 
 UPGRADE="$(dirname "$(readlink -f "$0")")"
 MAIN=refs/remotes/origin/main
+# shellcheck source=bootc/upgrade/bot-lib.sh
+. "$UPGRADE/bot-lib.sh"
 FILES=(bootc/upgrade/holds.yaml bootc/upgrade/bump-policy.yaml bootc/Containerfile
        bootc/overlay/usr/local/share/k4all-release.yaml bootc/overlay/etc/yum.repos.d)
 
@@ -72,26 +75,27 @@ permissions() {
   local login found='{}' permission
   for login in $(jq -r '[.[] | select(.type == "User") | .author] | unique[]
                         | select(test("^[A-Za-z0-9-]+$"))' "${facts}/issues.json"); do
+    # an author that GitHub does not know any more must not stop the answers of the others
     permission="$(gh api "repos/{owner}/{repo}/collaborators/${login}/permission" \
-      --jq .permission)" || return 1
+      --jq .permission 2> "${facts}/permission.err")" ||
+      { grep 'HTTP 404' "${facts}/permission.err" >&2 && permission=none; } || return 1
     found="$(jq --arg login "$login" --arg permission "$permission" \
       '. + {($login): $permission}' <<< "$found")" || return 1
   done
   jq . <<< "$found"
 }
 
-# pull_of BRANCH: the number of the open pull request, or null
-pull_of() {
-  gh api "repos/{owner}/{repo}/pulls?state=open&base=main&head=${GITHUB_REPOSITORY_OWNER:?}:$1" |
-    jq '.[0].number'
-}
+# Anybody can open a pull request from a branch that is there: only an App has a [ in its name.
+THE_BOTS='[.[] | select(.author | endswith("[bot]"))][0]'
+release_pull() { pulls_from '^bot/release$' | jq "$THE_BOTS.number"; }
 
 save issues.json issues && save permissions.json permissions
-save answers-pull.json pull_of bot/answers
-save release-pull.json pull_of bot/release
+save answers-pulls.json pulls_from "$ANSWER_BRANCHES"
+save release-pull.json release_pull
 if [ "${2:-}" = pull ]; then
   mkdir -p "$facts/pull"
-  BOT_BRANCH=bot/answers bash "$UPGRADE/bot-owned-facts.sh" "$facts/pull" || status=1
+  branch="$(jq -r "$THE_BOTS.branch // \"bot/answers\"" "$facts/answers-pulls.json")"
+  BOT_BRANCH="$branch" bash "$UPGRADE/bot-owned-facts.sh" "$facts/pull" || status=1
   head="$(jq -r '.head // empty' "$facts/pull/pull.json")"
   if [ -n "$head" ]; then
     mkdir -p "$facts/pull/head"

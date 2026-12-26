@@ -7,7 +7,11 @@ title: "No: "
 body:
   - type: markdown
     attributes:
-      value: This line of versions is not asked again for one year. A newer line is.
+      value: >-
+        This line of versions is not asked again for one year. That hides its later versions too,
+        also one with a security repair, and nothing here tells you about those. For a component
+        of which every update waits for you, it ends after 90 days. The pull request says which,
+        and the answer of the bot has the day.
   - type: input
     id: update
     attributes:

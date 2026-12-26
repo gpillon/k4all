@@ -1458,7 +1458,7 @@ def test_only_the_commit_that_this_run_pushed(merging):
     assert merging.git(merging.origin, "diff", pushed.strip(), "bot/cluster-track") == ""
     track.job("bot-owned")
     assert track.decision()["merge"] is False and track.decision()["owned"] is False
-    assert "not one that this run of the cluster track made" in track.jobs["bot-owned"]["log"]
+    assert "not one that this run made" in track.jobs["bot-owned"]["log"]
 
 
 def test_a_pull_request_to_another_branch_is_not_it(merging):

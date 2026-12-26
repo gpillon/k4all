@@ -9,10 +9,13 @@ the two forms into bootc/upgrade/holds.yaml, through a pull request (k4all#396).
                 answer is left. reply: whether an issue gets its comment.
                 All of them are false in a dry run, and while the switch `updateAnswers`
                 in bootc/upgrade/bump-policy.yaml is not `merge`.
-  pull-request  --plan DIR < the open pull requests of the bot's branch
-                prints {action, number, head, branch, title, body, stopAutoMerge}: create,
-                update, close, none, or leave, when the work of somebody else is in it
-                (exit 1).
+  pull-request  --plan DIR --github DIR
+                prints {action, number, head, branch, title, body, stopAutoMerge, say, red}:
+                create, update, close, none, or leave, when the work of a person is in it
+                (exit 1). head: what the branch has to be at still, "" for a branch that is
+                not there. say: lines for the summary. red: reasons that stop nothing, and
+                make the run red after it.
+                --github: all-pulls.json and branches.json of bot_branches (bot-lib.sh).
   judge         --facts DIR --written SHA --answers N,N --now TIME --decision FILE
                 may the bot merge it? In a job without the bot's key, once the checks ended.
   confirm       --facts DIR --told FILE --now TIME --attempt N --run-url URL --decision FILE
@@ -34,12 +37,10 @@ The facts are of bootc/upgrade/answer-facts.sh. release_planner/answers.py has t
 import json
 import os
 import re
-import sys
 
-from release_planner import answers, bot_owned, classifier, error, verdict
+from release_planner import answers, bot_branches, bot_owned, error, verdict
 from release_planner.bot_owned import cell
 from release_planner.commands import bot_owned as merge
-from release_planner.commands.bot_pull_request import is_somebodys
 from release_planner.entries import EntryError
 from release_planner.facts import FactError, Facts
 from release_planner.holds import HOLDS, load_holds
@@ -71,6 +72,7 @@ def add_arguments(parser):
             mode.add_argument("--dry-run", action="store_true")
         if name == "pull-request":
             mode.add_argument("--plan", required=True, metavar="DIR")
+            mode.add_argument("--github", required=True, metavar="DIR")
         if name in ("plan", "replies"):
             mode.add_argument("--attempt", type=int, default=1, metavar="N")
         if name == "judge":
@@ -149,14 +151,14 @@ def _on(facts):
 def plan(facts, output, dry, attempt):
     """(red reasons, lines), with the files written."""
     found, text = _plan(facts)
-    open_pull = facts.json("answers-pull.json")
+    pulls = facts.json("answers-pulls.json")
     acts, red = _on(facts) and not dry, []
     if acts and attempt != 1:
         acts, red = False, ["this is a new attempt of an older run, and those write nothing: "
                             + AGAIN]
     decision = {
         "write": acts and bool(found.to_write),
-        "close": acts and not found.to_write and open_pull is not None,
+        "close": acts and not found.to_write and any(map(bot_branches.is_the_bots, pulls)),
         "reply": acts and bool(found.done or found.refused),
         "answers": list(found.to_write),
         "title": answers.title(found.to_write) if text else None,
@@ -187,21 +189,27 @@ def replies(facts, attempt):
 
 
 # --- the pull request ----------------------------------------------------------------------------
-def pull_request(doc, pulls):
-    """(the decision, red reasons). doc: the decision of `plan`."""
-    decision = {"action": "create" if doc["write"] else "none", "number": None, "head": None,
-                "branch": answers.BRANCH, "title": doc["title"], "body": doc["body"],
-                "stopAutoMerge": False}
-    if not pulls:
+def pull_request(doc, pulls, branches):
+    """(the decision, the red reasons that stop it). doc: the decision of `plan`. pulls,
+    branches: as bot_branches.free() has them."""
+    decision = {"action": "none", "number": None, "head": None, "branch": None,
+                "title": doc["title"], "body": doc["body"], "stopAutoMerge": False,
+                "say": [], "red": bot_branches.strangers(pulls)}
+    mine = [pull for pull in pulls if bot_branches.is_the_bots(pull)]
+    if not mine:
+        if doc["write"]:
+            branch, head, left = bot_branches.free(answers.BRANCH, pulls, branches)
+            decision.update(action="create", branch=branch, head=head, say=left)
         return decision, []
-    pull = pulls[0]     # GitHub allows one for a branch and its base
-    decision.update(action="none", number=pull["number"], head=pull["head"])
-    theirs = [commit["sha"][:7] for commit in pull["commits"] if is_somebodys(commit)]
-    if pull["author"] != classifier.RELEASE_BOT or theirs:
+    # there are two only when a person opened a closed one again
+    pull = max(mine, key=lambda pull: len(bot_branches.theirs(pull["commits"])))
+    decision.update(number=pull["number"], head=pull["head"], branch=pull["branch"])
+    theirs = bot_branches.theirs(pull["commits"])
+    if theirs:
         decision["action"] = "leave"
-        return decision, ["#%d is not only the release bot's (%s), so the answers wait: merge it or "
-                          "close it, and the next run opens a new one" % (
-                              pull["number"], ", ".join(theirs) or cell(pull["author"]))]
+        return decision, ["#%d has work of a person (%s), so the answers wait: merge it or close it, "
+                          "and the next run opens a new one. Close the issue of each answer that you "
+                          "took out of it" % (pull["number"], ", ".join(theirs))]
     if doc["write"]:
         decision.update(action="update", stopAutoMerge=pull["autoMerge"])
     elif doc["close"] and not bot_owned.stops(pull["draft"], pull["labels"], pull["reviews"]):
@@ -251,7 +259,8 @@ def _look(facts, pull, written, numbers):
         return found
 
     theirs = _pull_facts(facts)
-    others = ask(bot_owned.wrong_pull, pull, answers.BRANCH) + bot_owned.wrong_head(pull, written)
+    others = ask(bot_owned.wrong_pull, pull, answers.branch_of(pull)) \
+        + bot_owned.wrong_head(pull, written)
     others += ask(merge.read_commits, theirs, pull)
     others += ask(_wrong_file, facts, numbers)
     others += ask(lambda: bot_owned.wrong_rules(theirs.json("rules.json")))
@@ -298,8 +307,12 @@ def judge(facts, written, numbers, now):
 
 def confirm(facts, told, now, attempt, run_url):
     """(the decision, red reasons, lines)."""
+    try:
+        pull = merge.read_pull(_pull_facts(facts))
+    except FactError:
+        pull = None     # look_again() says why
     return merge.look_again(
-        _pull_facts(facts), told, now, attempt, answers.BRANCH,
+        _pull_facts(facts), told, now, attempt, answers.branch_of(pull) if pull else answers.BRANCH,
         lambda pull, told: _look(facts, pull, told["head"], _numbers(told["answers"])), _weigh,
         lambda pull, told: answers.merge_message(pull, _numbers(told["answers"]), run_url),
         again=AGAIN)
@@ -309,12 +322,14 @@ def confirm(facts, told, now, attempt, run_url):
 def _on_pull_request(args):
     try:
         with open(os.path.join(args.plan, "decision.json"), encoding="utf-8") as fh:
-            decision, red = pull_request(json.load(fh), json.load(sys.stdin))
-    except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+            github = Facts(args.github, None, None)
+            decision, red = pull_request(json.load(fh), github.json("all-pulls.json"),
+                                         github.json("branches.json"))
+    except (FactError, OSError, ValueError, KeyError, TypeError) as exc:
         error("cannot read the plan or the open pull requests: %r" % exc)
         return 1
     print(json.dumps(decision, indent=1, ensure_ascii=False))
-    for reason in red:
+    for reason in red + decision["red"]:
         error(reason)
     return 1 if red else 0
 

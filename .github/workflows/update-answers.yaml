@@ -114,6 +114,7 @@ jobs:
       pull-requests: read
     outputs:
       head: ${{ steps.write.outputs.head }}   # the commit that it pushed, or nothing
+      branch: ${{ steps.write.outputs.branch }}
       answers: ${{ steps.write.outputs.answers }}
     steps:
       - name: Token of the release bot
@@ -143,7 +144,9 @@ jobs:
   wait:
     name: wait
     needs: pull-request
-    if: ${{ needs.pull-request.outputs.head != '' }}
+    # Also when that job is red: a pull request of a stranger from a branch of the bot makes it
+    # red after its work, and must not stop an answer.
+    if: ${{ !cancelled() && needs.pull-request.outputs.head != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -156,7 +159,7 @@ jobs:
       decision: ${{ steps.judge.outputs.decision }}
     env:
       GH_TOKEN: ${{ github.token }}
-      BOT_BRANCH: bot/answers
+      BOT_BRANCH: ${{ needs.pull-request.outputs.branch }}
       WRITTEN: ${{ needs.pull-request.outputs.head }}
       ANSWERS: ${{ needs.pull-request.outputs.answers }}
       WAIT_MINUTES: 100   # as in cluster-track.yaml

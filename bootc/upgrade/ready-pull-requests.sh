@@ -9,7 +9,12 @@
 # It never merges one. When a person turned GitHub's auto-merge on, an update turns it off
 # first: that yes was for the lines before it.
 #
-# A run that stops half-way repairs itself: the next one looks at what is there.
+# No push goes over a commit that this run did not see: --force-with-lease names the one that
+# the branch has, or none for a branch that is not there. A branch with a commit of a person
+# whose pull request was closed stays, and "decide" names another one.
+#
+# A run that stops half-way repairs itself: the next one looks at what is there. Exit 1, after
+# all the work, when a stranger opened a pull request from a branch of the bot.
 #
 # Runs in a checkout of main as it is now, whose origin accepts pushes of the release bot,
 # with its token as BOT_TOKEN, and with GH_TOKEN (contents, pull-requests and checks: read),
@@ -78,7 +83,8 @@ for ((at = 0; at < count; at++)); do
       move_pins
       signed_commit "$MANIFEST"
       # A branch left by a pull request that was closed is replaced.
-      git push --quiet --force origin "HEAD:refs/heads/${branch}"
+      git push --quiet --force-with-lease="refs/heads/${branch}:${head}" origin \
+        "HEAD:refs/heads/${branch}"
       number="$(jq '{title, body, head: .branch, base: "main"}' "$WORK/action.json" |
         gh api -X POST "repos/{owner}/{repo}/pulls" --input - --jq .number)"
       # The fragment is named after the number, which only exists now.
@@ -108,3 +114,4 @@ for ((at = 0; at < count; at++)); do
   esac
   echo "- done: ${action} #${number}" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 done
+[ "$(jq '.red | length' "$WORK/decision.json")" = 0 ]

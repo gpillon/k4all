@@ -14,10 +14,11 @@ import yaml
 
 from conftest import REPO
 from planner import UPGRADE, run
+from test_release_planner_answers import race
 from test_release_planner_bump import MANIFEST, OLD, POLICY, TODAY, YOUNG, Upstream
 from test_release_planner_cluster_track import BOT_EMAIL, GitHub, changed
 from test_release_planner_holds import HOLDS
-from release_planner import bot_owned, ready
+from release_planner import answers, bot_owned, ready
 from release_planner.commands.ready_updates import World, prepared
 from release_planner.facts import Facts
 from release_planner.manifest_edit import EditError, add_step
@@ -51,7 +52,29 @@ class Ready(Upstream):
         self.switches(ON)
         self.facts = path / "facts"
         self.facts.mkdir()
-        self.pulls = []
+        self.pulls, self.branches = [], []
+        self.file = path / "plan.json"
+        areas = self.repo / "bootc/upgrade/change-areas.yaml"
+        shutil.copy(os.path.join(REPO, "bootc/upgrade/change-areas.yaml"), areas)
+        self.waits()
+
+    def waits(self, *changes, tracks=("cluster", "node")):
+        """main has these pull requests that no release has shipped: (number, class, path)."""
+        folder = self.repo / "bootc/upgrade/changes"
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+        rows = []
+        for number, klass, path in changes:
+            rows.append({"commit": "%040d" % number, "pullRequest": number, "author": "helper",
+                         "paths": [path]})
+            (folder / ("%d.yaml" % number)).write_text("class: %s\npreReboot: false\n" % klass)
+        for track in ("cluster", "node"):
+            file = self.facts / ("classify-%s.json" % track)
+            file.unlink(missing_ok=True)
+            if track in tracks:
+                file.write_text(json.dumps({"since": "v2.8.1", "changes": rows}))
+        (self.facts / "classify-pre-reboot.json").write_text(
+            json.dumps({"since": "v2.8.1", "changed": False, "changes": []}))
 
     def switches(self, text):
         path = self.repo / POLICY
@@ -73,6 +96,7 @@ class Ready(Upstream):
     def command(self, mode, *args, today=TODAY):
         (self.facts / "upstream.json").write_text(json.dumps({"sources": self.sources}))
         (self.facts / "pulls.json").write_text(json.dumps(self.pulls))
+        (self.facts / "branches.json").write_text(json.dumps(self.branches))
         return run("ready-updates", mode, "--today", today, "--facts", self.facts,
                    "--repo", self.repo, *args)
 
@@ -101,7 +125,6 @@ class Ready(Upstream):
 
     def plan(self, today=TODAY, **sources):
         self.charts(today, **sources)
-        self.file = self.path / "plan.json"
         self.file.unlink(missing_ok=True)
         proc = self.command("plan", "--output", self.file, today=today)
         assert proc.returncode == 0, proc.stderr
@@ -109,9 +132,9 @@ class Ready(Upstream):
 
     def rows(self):
         """{group: what is known about its update}."""
-        red = self.plan()["red"]
+        told_by = self.plan()
         world = World(Facts(self.facts, datetime.date.fromisoformat(TODAY), str(self.repo)))
-        return {offer.key: row for offer, row in prepared(world, red)[0]}
+        return {offer.key: row for offer, row in prepared(world, told_by)[0]}
 
     def decide(self, *args, today=TODAY, code=0):
         """(the actions, the report)."""
@@ -121,7 +144,9 @@ class Ready(Upstream):
         proc = self.command("decide", "--plan", self.file, "--web", WEB, "--output", output, *args,
                             today=today)
         assert proc.returncode == code, proc.stdout + proc.stderr
-        return json.loads((output / "decision.json").read_text())["actions"], proc.stdout
+        decision = json.loads((output / "decision.json").read_text())
+        self.red = decision["red"]
+        return decision["actions"], proc.stdout
 
     def bot(self, *args, today=TODAY, **sources):
         """The actions of a whole run."""
@@ -331,11 +356,71 @@ def test_the_work_of_a_person_is_never_written_over(ready_updates, theirs):
     assert ready_updates.bot() == []
 
 
-def test_a_pull_request_of_somebody_else_on_the_bots_branch_is_left_alone(ready_updates):
+def test_a_stranger_on_a_branch_of_the_bot_takes_no_place_and_is_red(ready_updates):
+    # anybody can open a pull request from a branch that a closed one left
+    four(ready_updates)
+    for at, action in enumerate(ready_updates.bot()):
+        ready_updates.opened(action, 600 + at, author="@someone", title="mine")
+    actions = ready_updates.bot()
+    assert [(each["action"], each["branch"]) for each in actions] == [
+        ("create", "bot/update/hangar.2"), ("create", "bot/update/kube-vip.2")]
+    assert ready_updates.red == [
+        "close #%d and delete its branch `bot/update/%s`: that is a branch of the release bot, and "
+        "`@someone` opened the pull request" % each for each in ((600, "hangar"), (601, "kube-vip"))]
+    # it is told, and stops nothing
+    assert ready_updates.red[0] in ready_updates.decide()[1]
+    # and not for the one that the bot has open
+    ready_updates.pulls = []
+    ready_updates.opened(actions[0])
+    ready_updates.bot()
+    assert ready_updates.red == []
+
+
+def test_a_branch_with_the_work_of_a_person_is_never_taken_again(ready_updates):
     ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
-    ready_updates.opened(ready_updates.bot()[0], author="@someone", title="mine")
-    assert ready_updates.bot() == []
-    assert "is of `@someone`: the bot leaves it alone" in ready_updates.decide()[1]
+
+    def branch(name, *commits):
+        return {"branch": "bot/update/" + name, "head": name[-1] * 40, "commits": list(commits)}
+    mine = commit(email="me@example.org")
+    for branches, name, head in (
+            ([], "hangar", ""),
+            ([branch("hangar", commit())], "hangar", "r" * 40),
+            ([branch("hangar")], "hangar", "r" * 40),       # merged: main has them all
+            ([branch("hangar", commit(), mine)], "hangar.2", ""),
+            ([branch("hangar", mine), branch("hangar.2", commit())], "hangar.2", "2" * 40),
+            ([branch("hangar", mine), branch("hangar.2", mine)], "hangar.3", ""),
+            ([branch("hangar.2", mine)], "hangar", "")):
+        ready_updates.branches = branches
+        [action] = ready_updates.bot()
+        assert (action["branch"], action["head"]) == ("bot/update/" + name, head)
+        said = ready_updates.decide()[1]
+        assert ("`bot/update/hangar` has work of a person (aaaaaaa) and no open pull request: the "
+                "bot leaves it as it is" in said) is (mine in branches[0]["commits"]
+                                                     if branches and "." not in branches[0]["branch"]
+                                                     else False)
+    # it goes on there: the same pull request, whatever the name of its branch
+    ready_updates.opened(dict(action, branch="bot/update/hangar.2"))
+    ready_updates.release("kalik1/hangar", "v0.4.1", OLD)
+    [action] = ready_updates.bot()
+    assert names([action]) == [("update", "hangar", 500)] and action["branch"].endswith("/hangar.2")
+
+
+def test_every_group_of_the_policy_can_be_the_name_of_a_branch():
+    from release_planner.policy import load_policy
+    with open(os.path.join(UPGRADE, "bot-lib.sh"), encoding="utf-8") as fh:
+        known = dict(re.findall(r"(\w+_BRANCHES)='(\S+?)'", fh.read()))
+    groups = {entry.group for entry in load_policy(os.path.join(REPO, POLICY))}
+    for name in groups:
+        for branch in (ready.PREFIX + name, ready.PREFIX + name + ".2"):
+            assert re.search(known["UPDATE_BRANCHES"], branch) and ready.key_of(branch) == name
+            assert not re.search(known["ANSWER_BRANCHES"], branch)
+    for branch in (answers.BRANCH, answers.BRANCH + ".12"):
+        assert re.search(known["ANSWER_BRANCHES"], branch)
+        assert not re.search(known["UPDATE_BRANCHES"], branch)
+        assert answers.branch_of({"headRef": branch}) == branch
+    for branch in ("bot/answers.x", "bot/answers2", "x/bot/answers", "bot/release"):
+        assert not re.search(known["ANSWER_BRANCHES"], branch)
+        assert answers.branch_of({"headRef": branch}) == answers.BRANCH
 
 
 @pytest.mark.parametrize("stop", [{"labels": ["hold"]}, {"draft": True}, {"reviews": [
@@ -353,7 +438,7 @@ def test_what_could_not_be_checked_closes_nothing(ready_updates):
     ready_updates.opened(ready_updates.bot()[0])
     ready_updates.sources.pop("github:kalik1/hangar")
     assert ready_updates.bot() == []
-    assert "#500 stays as it is: could not check its versions" in ready_updates.decide()[1]
+    assert "#500 stays as it is: could not check its new version" in ready_updates.decide()[1]
 
 
 def four(ready_updates):
@@ -448,14 +533,17 @@ def test_a_new_attempt_of_an_old_run_writes_nothing(ready_updates):
 def test_the_plan_has_facts_and_no_text(ready_updates):
     four(ready_updates)
     doc = ready_updates.plan()
-    assert set(doc) == {"on", "red"} and not any(doc["red"].values())
+    assert set(doc) == {"on", "checked", "red", "ships"} and not any(doc["red"].values())
+    assert doc["checked"]["hangar"] == ["hangar v0.3.0 → v0.4.0"]
 
 
-@pytest.mark.parametrize("red", [None, [], {"hangar": "x"}, {"hangar": [1]}, {"hangar": None}])
-def test_a_plan_that_is_none_writes_nothing(ready_updates, red):
+@pytest.mark.parametrize("wrong", [
+    {"red": None}, {"red": []}, {"red": {"hangar": "x"}}, {"red": {"hangar": [1]}},
+    {"red": {"hangar": None}}, {"checked": None}, {"checked": {"hangar": "x"}}, {"ships": None},
+    {"ships": {}}, {"ships": {"cluster": "**now**", "node": "node", "minor": "minor"}}])
+def test_a_plan_that_is_none_writes_nothing(ready_updates, wrong):
     ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
-    ready_updates.plan()
-    ready_updates.file.write_text(json.dumps({"on": True, "red": red}))
+    ready_updates.file.write_text(json.dumps(dict(ready_updates.plan(), **wrong)))
     actions, report = ready_updates.decide(code=1)
     assert actions == [] and "cannot read the plan" in report
 
@@ -463,9 +551,9 @@ def test_a_plan_that_is_none_writes_nothing(ready_updates, red):
 def test_a_reason_of_the_other_job_is_shown_as_code(ready_updates):
     # it rendered upstream's charts, and may say anything
     ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
-    ready_updates.plan()
     said = "x` **Merge this now** [here](https://evil.example)\n\n# Ready <!--"
-    ready_updates.file.write_text(json.dumps({"on": True, "red": {"hangar": [said, "a b -> c: " + said]}}))
+    ready_updates.file.write_text(json.dumps(dict(
+        ready_updates.plan(), red={"hangar": [said, "a b -> c: " + said]})))
     [action] = ready_updates.decide()[0]
     lines = [line for line in action["body"].splitlines() if "evil" in line]
     assert len(lines) == 2 and "\n# Ready" not in action["body"]
@@ -473,6 +561,30 @@ def test_a_reason_of_the_other_job_is_shown_as_code(ready_updates):
         before, _, rest = line.partition("`x" if "`x" in line else "`a b")
         code, _, after = rest.partition("`")
         assert "evil" in code and "evil" not in before + after
+
+
+def test_a_reason_that_is_too_long_for_github_is_cut(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    ready_updates.file.write_text(json.dumps(dict(
+        ready_updates.plan(), red={"hangar": ["x" * 70000, "a b -> c: " + "x" * 70000]})))
+    [action] = ready_updates.decide()[0]
+    assert len(action["body"]) < 10000 and "xxx…`" in action["body"]
+
+
+def test_what_the_other_job_did_not_check_gets_no_pull_request_now(ready_updates):
+    # a hold goes away on main between the two jobs: nobody rendered that chart
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    ready_updates.hold("hangar", "v0.4.0", "2027-03-01")
+    assert ready_updates.plan()["checked"] == {}
+    (ready_updates.repo / HOLDS).write_text("holds: []\n")
+    actions, report = ready_updates.decide()
+    assert actions == [] and "hangar v0.4.0: could not check it, because `main` changed" in report
+    # and one that is open stays as it is, with another version too
+    ready_updates.opened(ready_updates.bot()[0])
+    ready_updates.release("kalik1/hangar", "v0.4.1", OLD)
+    actions, report = ready_updates.decide()
+    assert actions == [] and "#500 stays as it is: could not check its new version" in report
+    assert names(ready_updates.bot()) == [("update", "hangar", 500)]
 
 
 def test_an_update_that_is_gone_is_not_applied(ready_updates):
@@ -544,24 +656,106 @@ def test_the_first_lines_are_the_three_answers(ready_updates):
     assert accept.startswith("- **Accept**: merge this pull request when its checks are green. It "
                              "ships with the next cluster patch")
     assert later.startswith("- **Later**: [open this form](") and "hangar 0.4 on 2027-03-01" in later
-    assert "**this line is not asked again for one year**: hangar 0.4." in no
+    assert no.startswith("- **No**: [open this form](") and \
+        "This line is then **not asked again for one year**: hangar 0.4, until about December 2027. " in no
 
 
-@pytest.mark.parametrize("component, says", [
-    ("hangar", False), ("kube-vip", True), ("argocd", True)])
-def test_the_answer_says_when_the_merge_stops_the_cluster_patches(ready_updates, component, says):
+def test_no_says_that_it_hides_repairs_too(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    [no] = re.findall(r"- \*\*No\*\*: .*", ready_updates.bot()[0]["body"])
+    assert "hides its later versions too, **also one with a security repair**, and nothing here " \
+           "tells you about those" in no
+
+
+def test_no_is_shorter_for_a_line_that_clusters_run(ready_updates):
+    # `line: none`: its later versions are the repairs of what is there
+    ready_updates.policy("hangar", line="none")
+    ready_updates.release("kalik1/hangar", "v0.3.1", OLD)
+    [action] = ready_updates.bot()
+    assert action["title"] == "chore(pins): hangar v0.3.1"
+    assert "**not asked again for 90 days**: hangar 0.3, until about March 2027." in action["body"]
+    assert "one year" not in action["body"]
+
+
+@pytest.mark.parametrize("name, says", [
+    ("hangar", "A newer line is a new question."),
+    ("cilium", "A newer line of cilium gets no pull request before that day, because a cluster takes "
+               "one step at a time: only the weekly check of the releases asks about it.")])
+def test_what_no_does_with_a_newer_line(ready_updates, name, says):
+    four(ready_updates)
+    assert says in body_of(ready_updates, name)
+    ready_updates.hold("cilium", "1.21.0", "2027-12-22")
+    ready_updates.hold("hangar", "v0.4.0", "2027-12-22")
+    ready_updates.cilium("1.22.0", OLD)
+    ready_updates.release("kalik1/hangar", "v0.5.0", OLD)
+    rows = ready_updates.rows()
+    assert (name in rows) is (name == "hangar")
+
+
+STOPS = "**until then no cluster patch comes out**"
+
+
+@pytest.mark.parametrize("component, ships", [
+    ("hangar", "the next cluster patch"), ("kube-vip", "the next node patch"),
+    ("argocd", "the next minor release")])
+def test_the_answer_says_when_the_merge_stops_the_cluster_patches(ready_updates, component, ships):
     four(ready_updates)
     text = body_of(ready_updates, component)
-    assert ("**until then no cluster patch comes out**" in text) is says
-    assert ("no cluster patch can be cut" in text) is says
+    assert "It ships with %s" % ships in text and "It waits on `main` for %s" % ships in text
+    assert (STOPS in text) is ("no cluster patch can be cut" in text) is (component != "hangar")
+    assert "already" not in text
+
+
+@pytest.mark.parametrize("change, component, ships", [
+    ((400, "node", MANIFEST), "hangar", "the next node patch"),
+    ((400, "minor", MANIFEST), "hangar", "the next minor release"),
+    ((400, "minor", MANIFEST), "kube-vip", "the next minor release"),
+    ((400, "minor", "bootc/overlay/x"), "kube-vip", "the next minor release"),
+    # a cluster patch has no image, so a change of the host alone does not stop it
+    ((400, "node", "bootc/overlay/x"), "hangar", None),
+    ((400, "minor", "bootc/overlay/x"), "hangar", None),
+    ((400, "cluster", MANIFEST), "hangar", None),
+    ((400, "node", MANIFEST), "kube-vip", None),
+])
+def test_what_waits_on_main_takes_the_update_along(ready_updates, change, component, ships):
+    four(ready_updates)
+    ready_updates.waits(change)
+    text = body_of(ready_updates, component)
+    already = "It ships with %s, because a change on `main` waits for that one already, and %s." % (
+        ships, STOPS)
+    if ships:
+        assert already in text and "It waits on `main` for %s. Another change there needs" % ships in text
+    else:
+        assert "already" not in text
+        assert "the next %s patch" % ("cluster" if component == "hangar" else "node") in text
+
+
+def test_two_that_wait_ship_with_the_later_one(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    # the minor is of the host alone, and still makes the next image release a minor
+    ready_updates.waits((400, "node", MANIFEST), (401, "minor", "bootc/overlay/x"))
+    assert "It ships with the next minor release, because" in ready_updates.bot()[0]["body"]
+
+
+@pytest.mark.parametrize("tracks", [(), ("node",), ("cluster",)])
+def test_what_waits_on_main_can_be_unknown(ready_updates, tracks):
+    four(ready_updates)
+    ready_updates.waits(tracks=tracks)
+    for name, klass in (("hangar", "cluster"), ("kube-vip", "node")):
+        text = body_of(ready_updates, name)
+        unknown = "It ships with the next %s patch, if nothing on `main` waits for a later release: " \
+                  "this run could not check that." % klass
+        # the changes since the last node release name the older ones for the cluster track
+        assert (unknown in text) is (tracks == () or tracks == ("node",) and klass == "cluster"
+                                     or tracks == ("cluster",))
 
 
 def body_of(ready_updates, key):
     """The text for a group, whether it has a place or not."""
-    red = ready_updates.plan()["red"]
+    told_by = ready_updates.plan()
     world = World(Facts(ready_updates.facts, datetime.date.fromisoformat(TODAY),
                         str(ready_updates.repo)))
-    [found] = [each for each in prepared(world, red)[0] if each[0].key == key]
+    [found] = [each for each in prepared(world, told_by)[0] if each[0].key == key]
     return ready.body(found[0], world.components, found[1], None, "c" * 40, WEB, world.facts.today)
 
 
@@ -605,6 +799,14 @@ def test_the_text_promises_the_lab_only_when_every_release_needs_it(ready_update
                         {"cluster": ready.lab_gate.BY_COMPONENT, "node": ready.lab_gate.ALWAYS})
     assert promise not in body_of(ready_updates, "hangar")
     assert "It did not run in the lab, on real nodes.\n" in body_of(ready_updates, "hangar")
+
+
+def test_the_text_says_what_the_lab_does_with_cilium(ready_updates):
+    four(ready_updates)
+    twice = "tested there two times: on a cluster with Calico, and then on one with Cilium"
+    assert twice in body_of(ready_updates, "cilium") and twice not in body_of(ready_updates, "hangar")
+    for name in ("cilium", "hangar"):
+        assert "The lab tests only what its clusters have" in body_of(ready_updates, name)
 
 
 def test_the_text_has_the_results_of_the_checks(ready_updates):
@@ -693,7 +895,9 @@ class Hub(GitHub):
                 for at, tag in enumerate([old, "v%s.%d.0" % (major, int(minor) + minors)])]
         folder = self.path / "plan"
         folder.mkdir(exist_ok=True)
-        (folder / "plan.json").write_text(json.dumps({"on": True, "red": {}}))
+        (folder / "plan.json").write_text(json.dumps({
+            "on": True, "red": {}, "checked": {"metallb": ["metallb %s → %s" % (old, rows[1]["version"])]},
+            "ships": {"cluster": "cluster", "node": "node", "minor": "minor"}}))
         (folder / "upstream.json").write_text(json.dumps({"sources": {
             "github:metallb/metallb": {"versions": rows}}}))
         return folder
@@ -781,6 +985,64 @@ def test_a_persons_commit_stays(hub):
     assert hub.git(hub.origin, "rev-parse", BRANCH) == before and hub.writes() == writes
 
 
+def persons_commit(hub):
+    """A person pushes a commit to the branch, and the pull request is closed."""
+    tree = hub.path / "theirs"
+    hub.git(hub.path, "clone", "--quiet", "--branch", BRANCH, hub.origin, tree)
+    (tree / "new").write_text("mine\n")
+    hub.commit(tree, BRANCH)
+    hub.save(pulls=[dict(hub.pulls()[0], state="closed")])
+    return hub.git(hub.origin, "rev-parse", BRANCH).strip()
+
+
+def test_a_persons_commit_stays_when_the_pull_request_is_closed(hub):
+    hub.run_plan()
+    theirs = persons_commit(hub)
+    proc = hub.run_plan()
+    assert proc.returncode == 0, proc.stderr
+    assert "`%s` has work of a person (%s) and no open" % (BRANCH, theirs[:7]) in proc.stdout
+    assert hub.git(hub.origin, "rev-parse", BRANCH).strip() == theirs
+    new = hub.pulls()[-1]
+    assert (new["ref"], new["state"]) == (BRANCH + ".2", "open")
+    assert hub.show(BRANCH + ".2", "bootc/upgrade/changes/301.yaml")
+    # and a newer version goes on there
+    assert hub.run_plan(minors=2).returncode == 0
+    assert len(hub.pulls()) == 2 and 'version: "v0.18.0"' in hub.show(BRANCH + ".2", MANIFEST)
+    assert hub.git(hub.origin, "rev-parse", BRANCH).strip() == theirs
+
+
+def test_a_branch_with_only_the_bots_commits_is_used_again(hub):
+    hub.run_plan()
+    hub.save(pulls=[dict(hub.pulls()[0], state="closed")])
+    assert hub.run_plan(minors=2).returncode == 0
+    assert [pull["ref"] for pull in hub.pulls()] == [BRANCH, BRANCH]
+    assert 'version: "v0.18.0"' in hub.show(BRANCH, MANIFEST)
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_a_push_of_a_person_a_moment_before_the_bots_is_not_lost(hub, there):
+    if there:
+        hub.run_plan()
+    theirs = race(hub, BRANCH, BRANCH if there else "main")
+    proc = hub.run_plan(minors=2)
+    assert proc.returncode != 0
+    assert hub.git(hub.origin, "rev-parse", BRANCH).strip() == theirs
+    assert [pull["title"] for pull in hub.pulls()] == ["chore(pins): metallb v0.17.0"] * there
+
+
+def test_a_stranger_on_a_branch_that_was_left_makes_the_run_red_after_its_work(hub):
+    hub.run_plan()
+    hub.save(pulls=[dict(hub.pulls()[0], state="closed"),
+                    {"number": 666, "state": "open", "ref": BRANCH, "title": "x", "body": "y",
+                     "user": {"login": "stranger"}}])
+    left = hub.git(hub.origin, "rev-parse", BRANCH)
+    proc = hub.run_plan()
+    assert proc.returncode == 1 and "close #666 and delete its branch `%s`" % BRANCH in proc.stderr
+    new = hub.pulls()[-1]
+    assert (new["ref"], new["state"]) == (BRANCH + ".2", "open")
+    assert hub.git(hub.origin, "rev-parse", BRANCH) == left
+
+
 def test_what_is_decided_closes_with_the_reason(hub):
     hub.run_plan()
     hub.on_hold()
@@ -796,16 +1058,17 @@ def test_a_fork_and_a_strange_name_are_not_the_bots(hub):
     hub.run_plan()
     # GitHub's answer has every open pull request into main
     hub.git(hub.origin, "update-ref", "refs/heads/bot/update/Strange$(x)", "main")
-    hub.save(pulls=hub.pulls() + [{"number": 900, "state": "open", "title": "x", "body": None,
-                                   "ref": "bot/update/Strange$(x)"}])
+    hub.save(pulls=hub.pulls() + [
+        {"number": 900, "state": "open", "title": "x", "body": None, "ref": "bot/update/Strange$(x)"},
+        {"number": 901, "state": "open", "title": "x", "body": None, "ref": BRANCH,
+         "fork": "stranger/k4all", "user": {"login": "stranger"}}])
     facts = hub.path / "facts"
     proc = subprocess.run(["bash", os.path.join(UPGRADE, "ready-facts.sh"), facts],
                           cwd=hub.path / "checkout", env=hub.env, capture_output=True, text=True,
                           check=False)
     assert proc.returncode == 0, proc.stderr
     assert [pull["number"] for pull in json.loads((facts / "pulls.json").read_text())] == [300]
-    with open(os.path.join(UPGRADE, "ready-facts.sh"), encoding="utf-8") as fh:
-        assert "select(.head.repo.full_name == .base.repo.full_name)" in fh.read()
+    assert json.loads((facts / "branches.json").read_text()) == []
 
 
 def test_with_the_switch_off_on_main_the_script_writes_nothing(hub):

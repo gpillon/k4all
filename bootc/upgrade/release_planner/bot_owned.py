@@ -89,10 +89,10 @@ def wrong_pull(pull, branch=BRANCH):
 
 
 def wrong_head(pull, written):
-    """``written``: the commit that this run of the cluster track pushed, or
+    """``written``: the commit that this run of the workflow pushed, or
     nothing. Its checks are then of today, and so are the lines."""
     return [] if written and pull["head"] == written else [
-        "its last commit is not one that this run of the cluster track made"]
+        "its last commit is not one that this run made"]
 
 
 def _wrong_commit(commit):
