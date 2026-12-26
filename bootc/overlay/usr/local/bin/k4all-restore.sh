@@ -741,18 +741,20 @@ touch "$RESTORE_DONE"
 rm -f "$RESTORE_STARTED_FILE"
 log "Restore completed successfully from: $ARCHIVE"
 
-# NetworkManager reads its profiles when it starts, which is after this unit. It
-# runs already when an earlier try in this boot failed, or when somebody started
-# this one by hand. The node would then go on without the backup's network: with
-# no main bridge, kube-vip has no interface and the cluster no API address. The
-# next boot has all of it, and skips the restore.
-if [ -d "$WORK_DIR/network/nm-connections" ] && systemctl is-active --quiet NetworkManager; then
-    log "NetworkManager started before the network profiles of the backup were there: rebooting once"
+# NetworkManager starts after this unit. It runs already when an earlier try in
+# this boot failed (kubelet pulls the restore in again), or when somebody started
+# this one by hand. Two things are then missing in this boot. The units that
+# require the restore have failed with the first try, and nothing starts them
+# again. And NetworkManager reads its profiles only when it starts: with no main
+# bridge, kube-vip has no interface and the cluster no API address. The next boot
+# has all of it, and skips the restore.
+if systemctl is-active --quiet NetworkManager; then
+    log "The first boot went on before this restore succeeded: rebooting once"
     if systemctl reboot; then
         finish 0 ""
         trap - EXIT ERR
         # The units after this one must not start now. The reboot ends the wait.
         exec sleep 600
     fi
-    warn "The reboot did not start: reboot this node by hand, or it goes on without the backup's network"
+    warn "The reboot did not start: reboot this node by hand. Until then its setup and the backup's network are missing"
 fi

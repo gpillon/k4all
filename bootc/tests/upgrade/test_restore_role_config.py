@@ -308,11 +308,13 @@ def test_a_restore_before_networkmanager_does_not_reboot(node):
     assert "systemctl reboot" not in node.ran()
 
 
-def test_a_restore_after_networkmanager_started_reboots_once(node):
-    # The first try of this boot failed, and NetworkManager started without the
-    # profiles: no main bridge, so no kube-vip and no API address.
+@pytest.mark.parametrize("files", [PROFILE, {}], ids=["with a network", "without one"])
+@pytest.mark.parametrize("role", ROLES)
+def test_a_restore_after_networkmanager_started_reboots_once(node, role, files):
+    # The first try of this boot failed. The steps that require the restore do
+    # not come again in this boot, and NetworkManager has not the profiles.
     networkmanager(node, runs=True)
-    back_up(node, "bootstrap", PROFILE)
+    back_up(node, role, files)
     ok(node.run(RESTORE))
     assert [c for c in node.ran() if c.startswith(("systemctl reboot", "sleep"))] \
         == ["systemctl reboot", "sleep 600"], "the units after it wait for the reboot"
@@ -323,9 +325,8 @@ def test_a_restore_after_networkmanager_started_reboots_once(node):
     assert not node.calls.exists(), "the next boot restores nothing and reboots no more"
 
 
-def test_no_reboot_for_a_backup_without_a_network(node):
+def test_a_node_without_a_backup_does_not_reboot(node):
     networkmanager(node, runs=True)
-    back_up(node, "worker")
     ok(node.run(RESTORE))
     assert "systemctl reboot" not in node.ran()
 
