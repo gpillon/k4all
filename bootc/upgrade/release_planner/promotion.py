@@ -484,7 +484,9 @@ def _decide(facts, name, kind, now, decision):
     lines += candidates.compare_by_hand(version, entries, once_latest)
     red += ["%s: on main, %s" % (problem.what, problem.edit)
             for problem in candidates.problems(
-                version, latest.tag, [tag for tag in tags if not _is_newer(tag, candidate)], entries,
+                version, latest.tag, [tag for tag in tags if not _is_newer(tag, candidate)],
+                # nor what main prepares: the graph of the candidate is older than that
+                {tag: entry for tag, entry in entries.items() if not _is_newer(tag, candidate)},
                 once_latest,
                 {entry.tag for entry in releases if not entry.draft}) if not problem.wait]
     if GRAPH in assets:

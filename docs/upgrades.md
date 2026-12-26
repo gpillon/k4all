@@ -217,8 +217,8 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    ready to copy.
 
 **When a test of the published files or the lab is red**, and it is no flake, never
-make v2.8.2 Latest. Ship the fix as v2.8.3, which blocks it
-(["One candidate at a time"](#one-candidate-at-a-time)).
+make v2.8.2 Latest. Say on its release that it failed, and ship the fix as v2.8.3,
+which blocks it (["One candidate at a time"](#one-candidate-at-a-time) has both).
 
 "Re-run all jobs" for a published release does not build its image again, because
 nodes follow the tag and the graph has the digest. It only tests the published
@@ -382,9 +382,10 @@ The steps, with v2.8.1 on the image release v2.8.0 as the example:
    ["Promoting a candidate"](#promoting-a-candidate).
 
 **When the lab run is red**, never make v2.8.1 Latest. The same holds for a test of
-the published files that is red and is no flake. Ship the fix as v2.8.2, added
-after it as in step 1, and block v2.8.1 in the same pull request, with
-`fixedBy: v2.8.2` (["One candidate at a time"](#one-candidate-at-a-time)). The
+the published files that is red and is no flake. Say on its release that it failed.
+Ship the fix as v2.8.2, added after it as in step 1, and block v2.8.1 in the same
+pull request, with `fixedBy: v2.8.2`. Both are in
+["One candidate at a time"](#one-candidate-at-a-time). The
 block alone can go to main before the fix is ready: `blocked: true`, and the
 other line when the number of the fix is known. The `notes` of v2.8.2 name the
 operator that main pins (`k4all-operator v0.8.1`): the unit tests ask that of the
@@ -412,8 +413,8 @@ choose "Re-run all jobs": the graph is built again and the VM test syncs it.
 
 ### Blocking a cluster patch
 
-This is for one that was Latest, so clusters can have it. A candidate that no
-cluster has is blocked by the next release: see
+This is for one that was Latest, so clusters can have it. A candidate, which no
+cluster takes by itself, is blocked by the next release: see
 ["One candidate at a time"](#one-candidate-at-a-time).
 
 Set `blocked: true` on its entry in `releases.yaml`, on main. Never delete
@@ -448,9 +449,10 @@ has two ways:
 - **It takes the other one over.** An urgent release does this. The other one never
   becomes Latest, and its content goes out in the new release.
 
-A release that is listed and has no tag yet is not on its way: nobody ever had it.
-Take its entry out in the pull request of the new one, with its file in
-`docs/release-notes/`.
+A release that is listed and has no tag is not on its way: nobody ever had it. Take
+its entry out in the pull request of the new one, with its file in
+`docs/release-notes/`. That goes for a higher one too, whose build failed: the graph
+of the new release would offer it to the nodes.
 
 A takeover is two lines on the entry of the *old* release in `releases.yaml`, in the
 same pull request that adds the new one. With v2.8.2, which waits, and v2.8.3:
@@ -464,6 +466,20 @@ same pull request that adds the new one. With v2.8.2, which waits, and v2.8.3:
 When v2.8.2 failed its tests, or its build failed before it was published, write
 `fixedBy: v2.8.3` in place of `takenOverBy`. It says that v2.8.3 does not have the
 content of v2.8.2 as it was, but a repair of it.
+
+No cluster takes a candidate by itself, but somebody can have installed v2.8.2 by
+hand: from its ISO, or with `graphUrl`. On such a cluster the operator does not take
+a component back when the repair does: the update stops on HOLD, and the message names
+the annotation that allows it (["Things to know"](#things-to-know)). So say on the
+release that it failed. Its text still says that it is in test, and this command puts
+the warning in the place of that:
+
+```bash
+{ printf '> [!CAUTION]\n> **It failed its tests. Do not install it.**\n\n'
+  gh release view v2.8.2 --repo gpillon/k4all --json body --jq .body \
+    | python3 bootc/upgrade/release-planner.py release-text promoted
+} > notes.md && gh release edit v2.8.2 --repo gpillon/k4all --notes-file notes.md
+```
 
 This command writes the lines, after the entry of v2.8.3 is there. With `--failed
 v2.8.2` it writes `fixedBy`, and also for a release that somebody blocked already
@@ -486,8 +502,10 @@ its hop ends with the sync of its own manifest, which has the pins of both. Thre
 rules make that enough, and tests hold them:
 
 - v2.8.3 syncs its manifest when v2.8.2 does;
-- no pin of v2.8.3 is older than in v2.8.2. That is not for `fixedBy`: no cluster had
-  the release that failed, and its repair may go back to the older version;
+- no pin of v2.8.3 is older than in v2.8.2. That is not for `fixedBy`: the repair of a
+  release that failed may take a component back. When the release that failed had
+  taken another one over, that goes for the pins of both, and the check asks for a look
+  by hand, so that no fix of the first one is lost;
 - the hop tests start from a release before v2.8.2, so they really move those pins.
 
 What a new release cannot do:
@@ -499,9 +517,15 @@ What a new release cannot do:
   published nothing, and tag it again later;
 - **take over a release with an image, as a cluster patch.** It has no image to carry
   the changes. Make it a node patch;
+- **have an older Kubernetes or CRI-O than the release before it in the list**, also as
+  the repair of one that failed. The tools of the nodes compare the neighbours in the
+  list, blocked or not, and refuse the whole graph. When the new Kubernetes is what
+  failed, the fix waits for a newer one. A way to take such a release out of the list
+  is not built yet ([#413](https://github.com/gpillon/k4all/issues/413));
 - **take over a release that syncs its manifest, without a sync of its own**, as a
   minor with `syncManifest: false`: a cluster that hops to it would not get the
-  changes. Wait, or cut a node patch.
+  changes. Wait, or cut a node patch. When a minor that was given up closes both ways,
+  the next minor syncs.
 
 **A minor is never blocked.** A node cannot go past a blocked minor, so nobody could
 reach the release after it. When v2.9.0 failed, or something urgent cannot wait for

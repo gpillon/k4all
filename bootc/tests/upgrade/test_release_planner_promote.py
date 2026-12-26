@@ -333,6 +333,15 @@ def test_a_newer_tag_without_a_release_waits_for_the_candidate(world, make, tag)
         assert "re-run the failed jobs" in report
 
 
+@pytest.mark.parametrize("kind", ["patch", "minor"])
+def test_a_newer_entry_without_a_tag_waits_too(world, kind):
+    # main prepares the next release. The graph of v2.8.1 does not list it
+    world.cluster("v2.8.1")
+    world.node("v2.8.2" if kind == "patch" else "v2.9.0", kind=kind)
+    world.releases.pop(0), world.tags.pop()
+    assert world.ask()[0] == PROMOTE
+
+
 def test_a_newer_release_that_is_blocked_takes_nobodys_place(world):
     world.cluster("v2.8.1")
     world.cluster("v2.8.2", blocked=True)

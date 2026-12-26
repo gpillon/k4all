@@ -82,7 +82,9 @@ release manifest pins must be at most the one in S's.
   manifest. A blocked A counts too, because clusters may still run it. So does a
   candidate that another release took over (`takenOverBy`, k4all#255): its content
   goes out in that one. Only a candidate that failed does not count (`fixedBy`): no
-  cluster ever had it, and its repair may go back to the older version.
+  cluster got it by itself, and its repair may take a component back. On a cluster
+  where somebody installed it by hand, the operator then keeps the newer component, and
+  the update stops on HOLD.
 - Versions compare as semver. The leading `v` is optional, a prerelease sorts
   before its release, and build metadata does not count. A pin that is not
   semver (`latest`, `master` or empty, as in v2.2.4 and v2.3.0) has nothing

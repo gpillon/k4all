@@ -47,9 +47,18 @@ def look(args):
     coming = candidates.on_its_way(latest.tag, listed, listed)
     asked = [args.tag] if args.tag else [version for version in coming if version not in tags]
     before = promotion.was_latest(facts, releases, latest)
-    return [(version, [] if version in published else candidates.problems(
-        version, latest.tag, tags, listed, before, published),
-             candidates.compare_by_hand(version, listed, before))
+
+    both = [candidates.only_one(asked)] if len(asked) > 1 else []
+
+    def reasons(version):
+        if version in published:
+            return []
+        # What is wrong with the other ones that it asks about is in ``both``.
+        alone = {tag: entry for tag, entry in listed.items()
+                 if tag == version or tag not in asked}
+        return both + candidates.problems(version, latest.tag, tags, alone, before, published)
+
+    return [(version, reasons(version), candidates.compare_by_hand(version, listed, before))
             for version in asked], listed, [
                 version for version in coming if version in tags and version not in published]
 
@@ -65,7 +74,7 @@ def run(args):
         return 1
     red = [candidates.advice(version, problem, bool(args.tag))
            for version, problems, _ in found for problem in problems]
-    for reason in red:
+    for reason in dict.fromkeys(red):       # two versions can have one in common
         error(reason)
     for version, problems, by_hand in found:
         if problems:

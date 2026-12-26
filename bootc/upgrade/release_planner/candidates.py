@@ -11,9 +11,9 @@ releases.yaml says that the one before it never becomes Latest, and why:
       takenOverBy: v2.8.3     # its content goes out as it is, in v2.8.3
       fixedBy: v2.8.3         # or this one: it failed, and v2.8.3 has the repair
 
-Either field also says that no cluster ever had v2.8.2. A release that was Latest
-and was taken back has `blocked: true` and none of them. They are for the planner:
-the published graph has only `blocked`.
+Either field also says that v2.8.2 was never Latest: no cluster got it by itself, only
+somebody by hand. A release that was Latest and was taken back has `blocked: true`
+and none of them. They are for the planner: the published graph has only `blocked`.
 """
 
 import collections
@@ -77,8 +77,8 @@ def entries(doc):
 
 def failed(doc):
     """The versions that failed, as releases.yaml says, and those whose content went
-    out in one that failed. No cluster ever had one, and the release with the repair
-    may take a pin back (ADR-0010)."""
+    out in one that failed. The release with the repair may take a pin back
+    (ADR-0010)."""
     listed, found = entries(doc)[0], set()
     for version in sorted(listed, key=versions.release_key, reverse=True):
         entry = listed[version]
@@ -139,8 +139,15 @@ def _say(old, version, listed, block="set "):
         block, TAKEN_OVER, version, old, REPAIRED)
 
 
+def _sync(version):
+    return "`syncManifest: true` on %s" % version
+
+
 def _without(old, where="releases.yaml"):
     return "take the entry of %s out of %s" % (old, where)
+
+
+NOTES = "with its file in docs/release-notes"
 
 
 def _minor(old, version, listed, was_latest, state):
@@ -181,15 +188,21 @@ def _blocked(old, version, tagged, listed, was_latest):
     why = entry.field == TAKEN_OVER and entry.next in listed and _cannot_carry(
         listed[entry.next], entry)
     if why:
-        return Problem("%s cannot take over %s: %s" % (entry.next, old, why),
-                       "let a node patch take %s over, or take `blocked` and `%s` off it and wait "
-                       "until it is Latest" % (old, TAKEN_OVER))
+        ways = ["let a node patch take %s over" % old,
+                "take `blocked` and `%s` off it and wait until it is Latest" % TAKEN_OVER]
+        if entry.syncs and not listed[entry.next].syncs:
+            # after a minor that was given up, no patch follows and no older one is promoted
+            ways.append("when neither is possible, set %s" % _sync(entry.next))
+        return Problem("%s cannot take over %s: %s" % (entry.next, old, why), ", or ".join(ways))
     if entry.next != version:
         if entry.next in tagged and entry.next in listed and not _is_minor(entry.next):
             return None     # that one has the problem, if there is one
         # The line ends at a minor that was given up: what it took over is nobody's.
+        how = _say(old, version, listed)
+        if entry.syncs and not listed[version].syncs:
+            how += ", or `%s: %s` and %s" % (TAKEN_OVER, version, _sync(version))
         return Problem("%s names %s as the release that follows it, and not %s"
-                       % (old, entry.next, version), _say(old, version, listed))
+                       % (old, entry.next, version), how)
     return None
 
 
@@ -249,14 +262,18 @@ def problems(version, latest, tags, listed, was_latest=(), published=()):
     if higher:
         return [higher]
     found = []
-    for old in sorted((old for old in tagged | set(listed) if key(latest) < key(old) < key(version)),
-                      key=key):
+    for old in sorted((old for old in tagged | set(listed)
+                       if key(old) > key(latest) and old != version), key=key):
         state = "waits for its promotion" if old in published else "is tagged and not published yet"
-        if old not in tagged:
+        if key(old) > key(version):
+            # The graph of ``version`` would offer it. One with a tag: _higher().
+            found.append(Problem("releases.yaml lists %s, which is newer than %s and is not published"
+                                 % (old, version), "%s, %s" % (_without(old), NOTES)))
+        elif old not in tagged:
             # Its own tag is no way out any more when ``version`` has one.
             found.append(Problem(
                 "%s is listed before %s and has no tag, so nobody ever had it" % (old, version),
-                "%s, with its file in docs/release-notes" % _without(old),
+                "%s, %s" % (_without(old), NOTES),
                 None if version in tagged else _latest(old)))
         elif _is_minor(old):
             found.append(_minor(old, version, listed, was_latest, state))
@@ -267,14 +284,40 @@ def problems(version, latest, tags, listed, was_latest=(), published=()):
     return [problem for problem in found if problem]
 
 
+def only_one(prepared):
+    """The Problem of the versions ``prepared``, the oldest first: releases.yaml of a
+    pull request lists each of them, and none has a tag. Which one it brings, only its
+    author knows."""
+    return Problem("releases.yaml prepares %s, which have no tag, and only one release can be the "
+                   "next one" % " and ".join(prepared),
+                   "take out each of these entries that it does not bring, %s" % NOTES,
+                   _latest("the older one"))
+
+
+def _went_out_in(old, version, listed):
+    """The release that had taken ``old`` over and failed, when ``version`` follows
+    both, or None."""
+    bad = None
+    while old in listed and listed[old].next and old != version:
+        if listed[old].field == REPAIRED:
+            bad = bad or old
+        old = listed[old].next
+    return bad if old == version else None
+
+
 def compare_by_hand(version, listed, was_latest):
-    """[a sentence for each release that ``version`` follows, that was Latest before
-    and that has no entry]: a minor. The check of the pins (ADR-0010) does not see it."""
+    """[a sentence for each release that ``version`` follows, and that the check of the
+    pins (ADR-0010) does not see]: a minor that was Latest before and has no entry,
+    and one whose content went out in a release that failed."""
     key = versions.release_key
+    lost = [(old, _went_out_in(old, version, listed)) for old in sorted(listed, key=key)]
     return ["%s was Latest before, so clusters can run it, and no test compares it with %s: check "
             "by hand that no component of %s is older than in %s" % (old, version, version, old)
             for old in sorted(was_latest, key=key)
-            if key(old) < key(version) and old not in listed]
+            if key(old) < key(version) and old not in listed] + [
+                "%s went out in %s, which failed, and no test compares it with %s: check by hand "
+                "that %s loses no fix of %s" % (old, bad, version, version, old)
+                for old, bad in lost if bad not in (None, old)]
 
 
 def after_taking_back(version):
