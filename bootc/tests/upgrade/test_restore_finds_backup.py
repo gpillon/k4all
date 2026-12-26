@@ -13,8 +13,9 @@ import tarfile
 
 import pytest
 
-from test_no_keepalived import BIN, RESTORE, YQ, Node
-from test_restore_scripts import fake
+from conftest import REPO
+from test_no_keepalived import BIN, RESTORE, YQ, Node, config
+from test_restore_scripts import fake, read
 
 RESTORE_DIR = "var/opt/k4all/restore"
 BACKUPS = "var/opt/k4all/backups"
@@ -140,13 +141,51 @@ def test_a_file_that_cannot_be_opened_is_named_with_the_reason(node):
     assert ".tar.gz: Cannot open: Input/output error" in node.stopped()
 
 
+# --- the only copy: a new installation clears the disk ---------------------------
+ONLY_COPY = "If the backup on this node is the only copy, first copy it to another place."
+
+
+@pytest.mark.parametrize("case,advice", [
+    ("bad file", "install the node again"), ("good file", "install the node again"),
+    ("halfway", "install the node again"), ("keepalived", "v2.7.8 ISO")])
+def test_the_message_saves_the_only_copy_before_a_new_installation(node, case, advice):
+    data = BAD["cut"][0] if case == "bad file" else GOOD
+    if case == "good file":                 # /tmp is too small to unpack it
+        fake(node.bin, "tar", 'case "$1" in -x*) echo "tar: No space left on device" >&2; exit 2 ;; esac\n'
+             'exec /usr/bin/env PATH="%s" tar "$@"' % os.environ["PATH"])
+    if case == "halfway":
+        data = archive(after=[("network/nm-connections/x", 1)])
+        (node.root / "etc/NetworkManager").write_text("a file, not a directory\n")
+    if case == "keepalived":
+        node.backup({"config/k4all-config.yaml": config("keepalived")})
+        (path,) = (node.root / RESTORE_DIR).iterdir()
+    else:
+        path = put(node, data)
+    assert node.run(RESTORE).returncode != 0
+    said = node.stopped()
+    assert ("A part of the backup" in said) == (case == "halfway")
+    assert "%s The file: /%s/%s\n" % (ONLY_COPY, RESTORE_DIR, path.name) in said
+    assert said.index(ONLY_COPY) < said.index(advice)
+
+
+@pytest.mark.parametrize("start,end,advice", [
+    ("### A restore that fails", "\n### ", ("install the node again", "Delete the archive")),
+    ("- **A backup of a cluster with keepalived is not restored.**", "\n### ", ("v2.7.8 ISO",)),
+])
+def test_the_docs_save_the_only_copy_before_a_new_installation(start, end, advice):
+    text = read(REPO, "docs", "upgrades.md").split(start, 1)[1].split(end, 1)[0]
+    text = " ".join(text.split())
+    said = text.index(ONLY_COPY.rstrip("."))
+    assert all(said < text.index(words) for words in advice)
+
+
 def test_a_failure_without_a_backup_does_not_speak_of_one(node):
     fake(node.bin, "touch", "exit 1")       # restore.done cannot be written
     assert node.run(RESTORE).returncode == 1
     said = node.stopped()
     assert said.startswith("There is no backup to restore, but this step failed: "
                            "this command failed: touch ")
-    assert "Fix the cause and reboot" in said and "remove" not in said
+    assert "Fix the cause and reboot" in said and "remove" not in said and ONLY_COPY not in said
 
 
 def test_an_older_backup_is_not_taken_instead(node):

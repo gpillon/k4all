@@ -465,6 +465,12 @@ LAST_ERROR=""        # the last err()
 RESTORE_STARTED=""   # set before the first write to the node
 REPORTED=""          # set when the login prompt already says why
 
+# Before every advice to install the node again: that clears the disk, and the
+# file with it.
+only_copy() {
+    echo "If the backup on this node is the only copy, first copy it to another place. The file: $ARCHIVE"
+}
+
 # The end of the script. fck8s-k8s-setup-ph3 and fck8s-auto-join require this
 # unit, so a restore that fails stops the first boot: say so at the login
 # prompt, with what to do. The unit runs again at every boot until it succeeds.
@@ -485,9 +491,11 @@ finish() {
     elif [ -n "$REPORTED" ]; then
         return 0
     elif [ -n "$RESTORE_STARTED" ]; then
-        todo="A part of the backup is already on this node: do not delete the backup to go on without it. Fix the cause and reboot (every boot tries the restore again), or install the node again."
+        todo="$(only_copy)
+A part of the backup is already on this node: do not delete the backup to go on without it. Fix the cause and reboot (every boot tries the restore again), or install the node again."
     else
-        todo="Nothing was restored. The safe way to a full restore: install the node again with a good copy of the backup. If you only fix the cause (or put a good copy in the place of the file) and reboot, the backup's data comes back, but the firewall and role settings of the installer can stay. To go on without this backup, remove $ARCHIVE and reboot: the node then restores the next backup that it finds, or is a new install when there is none."
+        todo="$(only_copy)
+Nothing was restored. The safe way to a full restore: fix the cause, then install the node again with a good copy of the backup. If you only fix the cause (or put a good copy in the place of the file) and reboot, the backup's data comes back, but the firewall and role settings of the installer can stay. To go on without this backup, remove $ARCHIVE and reboot: the node then restores the next backup that it finds, or is a new install when there is none."
     fi
     echo "[k4all-restore] $todo" >&2
     report_first_boot_error "$what: ${LAST_ERROR:-this command failed: $failed}
@@ -526,7 +534,8 @@ fi
 BACKUP_CONFIG="$WORK_DIR/config/k4all-config.yaml"
 [ -f "$BACKUP_CONFIG" ] || BACKUP_CONFIG="$WORK_DIR/config/k4all-config.json"   # k4all 1.x
 if ! refuse_keepalived "the node config in the backup $(basename "$ARCHIVE")" \
-    "Nothing was restored. Restore this backup with the k4all v2.7.8 ISO, move the API address to kube-vip there, and make a new backup. For a new install without it, delete $ARCHIVE and reboot." \
+    "$(only_copy)
+Nothing was restored. Restore this backup with the k4all v2.7.8 ISO, move the API address to kube-vip there, and make a new backup. For a new install without it, delete $ARCHIVE and reboot." \
     "$BACKUP_CONFIG"; then
     REPORTED=1
     LAST_ERROR="its ha.type is keepalived"
