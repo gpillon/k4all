@@ -12,6 +12,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import time
 import urllib.request
 
@@ -222,10 +223,33 @@ GRAPH = {"schema": 1, "image": "ghcr.io/gpillon/k4all-bootc", "releases": [
                                      ("v2.7.8", "v2.7.6", "08"))]}
 
 
+TAKEN = []      # sockets that hold, until this process ends, the ports it was given
+
+
 def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return str(sock.getsockname()[1])
+    """A port for a script that listens later. Tests run next to each other, so no
+    other process may get it until then: the kernel by itself gives out higher ones
+    (from 32768 on), and here the same UDP port says that it is taken."""
+    for port in range(20000, 32000):
+        mark = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            mark.bind(("127.0.0.1", port))
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", port))
+        except OSError:
+            mark.close()
+            continue
+        TAKEN.append(mark)
+        return str(port)
+    raise AssertionError("no free port")
+
+
+def test_no_two_tests_get_the_same_port():
+    ask = [sys.executable, "-c", "from test_lab_cluster import free_port; print(free_port())"]
+    mine = [free_port(), free_port()]
+    other = subprocess.run(ask, cwd=os.path.dirname(__file__), capture_output=True, text=True,
+                           check=True).stdout.strip()
+    assert len({*mine, other}) == 3
 
 
 def children(lab):
