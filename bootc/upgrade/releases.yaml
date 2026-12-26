@@ -45,9 +45,9 @@
 #                 graph.
 #   fixedBy       the same for one that failed its tests, or whose build did:
 #                 that newer release has the fix. One of the two, never both
-# A new minor is never blocked, also not one that was Latest and was taken
-# back: no node can go past a blocked minor. Take its entry out, and make the
-# next release the next minor.
+# A minor that never was Latest is not blocked: no node can go past a blocked
+# minor. It moves to `givenUp`, below. One that was Latest is blocked until
+# the pull request of the next minor moves it there.
 # docs/upgrades.md, "One candidate at a time". `release-planner.py take-over`
 # writes the two fields, and `next-release` checks them.
 #

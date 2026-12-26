@@ -270,6 +270,11 @@ GRAPHS = {
         doc_of(gave_up(replacedBy="v2.10.0", kubernetesGoesBack=True),
                more=[of_28("v2.10.0", kind="minor")]),
         {"v2.8.0": ["v2.10.0"], "v2.9.0": ["v2.10.0"]}),
+    # a later release with the newer Kubernetes is no way round it
+    "and a minor after it that has the newer one again": (
+        doc_of(gave_up(replacedBy="v2.10.0", kubernetesGoesBack=True),
+               more=[of_28("v2.10.0", kind="minor"), of_137("v2.11.0", "v2.10.0")]),
+        {"v2.9.0": ["v2.10.0", "v2.11.0"]}),
     # the bad patch had raised the Kubernetes version
     "a node patch": (doc_of(gave_up("v2.8.4", replacedBy="v2.8.5"), more=[of_28("v2.8.5")]),
                      {"v2.8.0": ["v2.8.5"], "v2.8.4": ["v2.8.5"]}),
