@@ -17,6 +17,7 @@ import pytest
 import yaml
 
 from conftest import REPO, release
+from older_stream_repo import Repository
 from planner import UPGRADE, run
 from release_planner import promotion as rules
 from release_planner.commands import promoted as promoted_command
@@ -85,6 +86,7 @@ class World:
         self.compared = {}      # {tag: GitHub's comparison of its operator with Latest's}
         self.changed = {}       # {tag: fields of GitHub's comparison of its image with Latest's}
         self.commits = {}       # {tag: its commit, when it is not COMMIT}
+        self.branches = {}      # {tag: where its commits come from, of branch-facts.py}
         self.environment = PROTECTED        # None: GitHub does not have it
         self.requests = []      # [(a run of approval.yaml, what it asked for, its reviews)]
         self.components = {name: {"version": "1.0.0"} for name in (     # of the next release
@@ -199,7 +201,8 @@ class World:
         """GitHub's comparison of the image of ``tag`` with the one that clusters on
         Latest run, or None: a cluster patch has no image, and with changed[tag] =
         None nobody could read it. A test can break either list on purpose."""
-        if tag not in [entry["version"] for entry in self.graph["releases"]
+        nodes = [*self.graph["releases"], *(self.graph.get("givenUp") or [])]
+        if tag not in [entry["version"] for entry in nodes
                        if isinstance(entry, dict)] or self.changed.get(tag, {}) is None:
             return None
         latest = next((entry["tagName"] for entry in self.releases
@@ -234,6 +237,9 @@ class World:
                 json.dumps({"assets": self.listed(tag)}))
             (self.facts / tag / "commit.json").write_text(
                 json.dumps({"sha": self.commits.get(tag, COMMIT)}))
+            (self.facts / tag / "branch.json").unlink(missing_ok=True)
+            if tag in self.branches:
+                (self.facts / tag / "branch.json").write_text(json.dumps(self.branches[tag]))
             (self.facts / tag / GRAPH).write_text(self.graphs[tag])
             (self.facts / tag / "k4all-release.yaml").write_text(self.manifests[tag])
             (self.facts / tag / "operator.json").unlink(missing_ok=True)
@@ -767,6 +773,104 @@ def test_no_lab_tests_a_release_that_was_given_up(world):
     assert due()[0] == "v2.9.0"
     world.give_up("v2.9.0")
     assert due() == (None, "v2.8.0", None, "no candidate is newer than the Latest release v2.8.0")
+
+
+def from_a_branch(world, **fields):
+    """v2.9.0 is given up, and v2.8.1 is a patch from a branch at v2.8.0."""
+    world.node("v2.9.0", kind="minor", checks=NODE)
+    world.give_up("v2.9.0")
+    world.node("v2.8.1", checks=NODE)
+    pins = {name: spec["version"] for name, spec in world.components.items()}
+    commit = {"commit": "a" * 40, "subject": "fix: the bug", "paths": ["bootc/x"], "sources": [
+        {"commit": "b" * 40, "onMain": True, "paths": ["bootc/x"]}]}
+    world.branches["v2.8.1"] = dict({"latest": "v2.8.0", "hasLatest": True, "fromMain": [], "own": [commit],
+                                     "pins": {"own": pins, "main": pins, "latest": pins}}, **fields)
+    return pins
+
+
+@pytest.mark.parametrize("prepares", [False, True])
+def test_a_patch_from_a_branch_is_promoted_below_a_given_up_minor(world, prepares):
+    from_a_branch(world)
+    if prepares:    # main is already on the way to the next minor, which has no tag
+        world.graph["releases"].append(release("v2.10.0", "minor", "v2.7.0", "1.36.8", "1.36", 45,
+                                               syncManifest=True))
+    code, decision, report = world.ask()
+    assert (code, decision["version"]) == (PROMOTE, "v2.8.1"), report
+    assert "comes from a branch that starts at v2.8.0, with 1 change of main: `fix: the bug`" in report
+    assert rules.for_the_lab(Facts(str(world.facts), None, str(world.repo)))[0::3] == ("v2.8.1", None)
+
+
+def test_the_content_of_a_given_up_minor_is_never_promoted(world):
+    from_a_branch(world, fromMain=[{"commit": "d" * 40, "subject": "feat!: Cilium 1.21"}])
+    for name in ("", "v2.8.1"):
+        (reason,) = stays(world, candidate=name, kind="dispatch" if name else "schedule")["red"]
+        assert "v2.8.1 has 1 commit of main that v2.8.0 does not have" in reason
+        assert "main has the content of v2.9.0, which was given up: `feat!: Cilium 1.21`" in reason
+        assert "the next patch has the repair, and v2.8.1 gets `fixedBy`" in reason
+        says_where_to_look(reason, "Giving up a minor")
+
+
+def test_nobody_promotes_a_patch_when_git_could_not_be_asked(world):
+    from_a_branch(world)
+    del world.branches["v2.8.1"]
+    assert "could not check: no v2.8.1/branch.json" in stays(world)["red"][0]
+
+
+def test_a_cluster_patch_below_a_given_up_minor_is_not_promoted(world):
+    world.node("v2.9.0", kind="minor", checks=NODE)
+    world.give_up("v2.9.0")
+    world.cluster("v2.8.1")
+    stays(world, "v2.8.1 is a cluster patch, which only main can build")
+
+
+def test_what_git_cannot_tell_is_said_before_the_promotion(world):
+    pins = from_a_branch(world)
+    moved = dict(pins, cilium="1.0.1")
+    world.branches["v2.8.1"]["pins"].update(own=moved, main=moved)
+    code, _, report = world.ask()
+    assert code == PROMOTE and "moves cilium from 1.0.0 to 1.0.1: check by hand" in report
+
+
+def test_a_given_up_patch_still_stops_an_older_candidate(world):
+    world.cluster("v2.8.1")
+    world.node("v2.8.2", checks=NODE)
+    world.give_up("v2.8.2")
+    stays(world, "v2.8.2 is published, is newer than v2.8.1, and never becomes Latest")
+
+
+def test_a_graph_that_offers_a_given_up_release_is_not_promoted(world):
+    world.node("v2.9.0", kind="minor", checks=NODE)
+    world.node("v2.10.0", kind="minor", checks=NODE)      # its graph has v2.9.0 as a good one
+    world.give_up("v2.9.0")
+    stays(world, "v2.10.0 was built before v2.9.0 was given up: its graph offers it to the nodes")
+
+
+def test_a_given_up_release_is_no_question_after_its_replacement(world):
+    world.node("v2.9.0", kind="minor", checks=NODE)
+    world.give_up("v2.9.0")
+    world.node("v2.10.0", kind="minor", checks=NODE, prerelease=False)
+    world.latest("v2.10.0")
+    code, _, report = world.ask()
+    assert code == NOTHING and "v2.9.0" not in report
+
+
+def test_git_is_asked_for_a_patch_of_the_older_stream(world, tmp_path):
+    """The real promote-facts.sh and the real git."""
+    from_a_branch(world)
+    del world.branches["v2.8.1"]
+    (tmp_path / "git").mkdir()
+    repo = Repository(tmp_path / "git", "v2.8.0", "v2.8.1")
+    repo.start().pick(repo.fix).release()
+    tree = repo.as_the_runner_has_it(tmp_path / "runner", "main")
+    github, out = GitHub(world), tmp_path / "fetched"
+    proc, _ = github.script("promote-facts.sh", out, cwd=tree, REAL_GIT=shutil.which("git"),
+                            BRANCH_FACTS_REPO=str(tree))
+    assert proc.returncode == 0, proc.stderr
+    found = json.loads((out / "v2.8.1" / "branch.json").read_text())
+    assert [row["subject"] for row in found["own"]] == ["fix: the bug", "release: v2.8.1"]
+    assert not (out / "v2.9.0" / "branch.json").exists()
+    world.facts = out
+    assert world.ask(write=False)[0] == PROMOTE
 
 
 def test_a_list_that_cannot_be_read_promotes_nothing(world):
@@ -1349,8 +1453,9 @@ def option(name):
 if name == "date":
     assert args == ["-u", "+%FT%TZ"], args
     print(os.environ["NOW"])
+elif name == "git" and args[0] != "ls-remote":
+    os.execv(os.environ["REAL_GIT"], ["git"] + args)
 elif name == "git":
-    assert args[0] == "ls-remote", args
     sys.stdout.write(answer("tags"))
 elif name == "curl":
     with open(args[args.index("-o") + 1], "w") as fh:

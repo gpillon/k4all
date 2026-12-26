@@ -545,47 +545,93 @@ What a new release cannot do:
 
 - **have a lower number than one that is published.** While v2.9.0 waits, or after it
   failed, there is no v2.8.3: it would never become Latest. Its changes need a number
-  above v2.9.0. When the higher tag has no release, only one of the two can be built.
+  above v2.9.0, or v2.9.0 is [given up](#giving-up-a-minor) first. When the higher tag
+  has no release, only one of the two can be built.
   If the build of the higher one does not run any more, delete that tag, which
   published nothing, and tag it again later;
 - **take over a release with an image, as a cluster patch.** It has no image to carry
   the changes. Make it a node patch;
 - **have an older Kubernetes or CRI-O than the release before it in the list**, also as
   the repair of one that failed. The tools of the nodes compare the neighbours in the
-  list, blocked or not, and refuse the whole graph. When the new Kubernetes is what
-  failed, the fix waits for a newer one. A way to take such a release out of the list
-  is not built yet ([#413](https://github.com/gpillon/k4all/issues/413));
+  list, blocked or not, and refuse the whole graph. When the new Kubernetes of a node
+  patch is what failed, that patch leaves the list: it moves to `givenUp`, as a minor
+  does ([below](#giving-up-a-minor)). Only when it was never Latest;
 - **take over a release that syncs its manifest, without a sync of its own**, as a
   minor with `syncManifest: false`: a cluster that hops to it would not get the
   changes. Wait, or cut a node patch. When a minor that was given up closes both ways,
   the next minor syncs.
 
-**A minor is never blocked.** A node cannot go past a blocked minor, so nobody could
-reach the release after it. When v2.9.0 failed, or something urgent cannot wait for
-it: take its entry out of `releases`, with its file in `docs/release-notes/`, and make
-the next release the next minor, v2.10.0. What v2.9.0 had taken over names v2.10.0
-then. A minor that was Latest and was taken back is followed in the same way: see "To
-take a promotion back" below.
-
-**What a minor costs while it waits, and after it failed.** Once v2.9.0 is published,
-the v2.8 stream is closed: no v2.8.4 can go out, also not an urgent one, and also not
-after v2.9.0 was given up. The next release is v2.10.0, and:
-
-- no node takes it by itself. By default nodes take patches only (`autoAllow`), and
-  the promotion on Thursday takes no minor. A person has to do both, also for a
-  security fix;
-- the hop into the minor cannot be repaired from its start. The tool of the release
-  that a node runs does the hop, so such a repair belongs in v2.8.4.
-
-So tag a minor only when nothing urgent is open, and promote it or give it up soon. A
-way to give up a published minor and keep the stream before it open does not exist
-yet.
+**A minor that waits closes the stream before it.** Once v2.9.0 is published, no v2.8.4
+can go out, also not an urgent one. So tag a minor only when nothing urgent is open, and
+promote it or [give it up](#giving-up-a-minor) soon. A minor is not blocked: a node
+cannot go past a blocked minor, so nobody could reach the release after it.
 
 If the build of v2.9.0 failed before it published anything, v2.8.4 can still go out:
 delete the tag v2.9.0, and take its entry out. Main has the changes of v2.9.0 by then,
 so v2.8.4 comes from a branch that starts at the tag of v2.8.3, as an exit patch does
 (["How releases are cut"](#how-releases-are-cut)). List it on main too: the promotion
 reads `releases.yaml` there.
+
+### Giving up a minor
+
+A minor that failed, or that an urgent fix cannot wait for, can be given up. The stream
+before it is open again at once: with v2.9.0 given up, v2.8.4 can go out. The next minor
+takes the place of v2.9.0, and that is v2.10.0. The number v2.9.0 is never used again, and
+there is no v2.9.1. This needs no new node image and no new operator: the published tools and
+operators, from v2.2.4 on, understand the upgrade graph with a given-up minor.
+
+Only a person gives a release up. The steps, for a v2.9.0 that was never Latest:
+
+1. In a pull request on main, move its entry in `releases.yaml` from `releases` to
+   `givenUp`, and the entries of its patches too:
+
+   ```yaml
+   givenUp:
+     - version: v2.9.0
+       date: 2027-01-08
+       reason: Cilium 1.21 loses the routes of a node that restarts.
+       wasLatest: false
+   ```
+
+   The published graph has this list, so the `reason` is a sentence for everybody. The file
+   in `docs/release-notes/` stays.
+2. When it is merged, put the warning on the GitHub release of v2.9.0: the command is in
+   ["One candidate at a time"](#one-candidate-at-a-time). Add the reason, and what a cluster
+   on v2.9.0 does (below).
+3. The next release says what became of the releases that v2.9.0 had taken over: they name
+   v2.8.4 or v2.10.0 now, the one that comes first. The check `next-release` asks for it.
+
+**A patch of the stream before**, such as v2.8.4, brings an urgent fix while v2.10.0 is not
+there yet. main has the content of v2.9.0, so v2.8.4 comes from a branch:
+
+1. Merge the fix into main. v2.10.0 has it from there.
+2. Make a branch from the tag of the Latest release, v2.8.3, and pick the fix with
+   `git cherry-pick -x`. After a conflict, git leaves out the line that names the commit of
+   main: write it in the message, `(cherry picked from commit SHA)`, with the full SHA.
+3. On the branch, move the entry of v2.9.0 to `givenUp` as on main, and add v2.8.4 to
+   `releases`. It is a patch with an image of its own. It may sync its manifest.
+4. Tag v2.8.4 on the branch. Then add the same entry to `releases.yaml` on main: the promotion
+   reads it there. It is a candidate like every other one, with the same tests and the same
+   promotion.
+
+The check `next-release` of a pull request into the branch, the first job of the build, and the
+promotion ask the same questions. They are red when v2.8.4:
+
+- does not contain the Latest release, or has another commit of main that the Latest release
+  does not have: it would bring the content of v2.9.0 to the nodes;
+- has a commit that names no source on main. A commit that changes only `docs/`, the change
+  fragments, `releases.yaml` or `acceptances.yaml` needs none;
+- pins a component newer than main does, because v2.10.0 would take it back;
+- is a cluster patch. Only main builds one.
+
+They cannot know why v2.9.0 was given up. So they name each component that v2.8.4 moves, and
+each commit that changes more than its source: a person looks at those.
+
+The stream is closed again when v2.10.0 has a tag.
+
+**A cluster on the given-up v2.9.0**, which somebody installed by hand, stays as it is. Neither
+the node's tool nor the operator does anything, and it gets no fix. When v2.10.0 is Latest, its
+nodes go there like the ones on v2.8.
 
 ### Promoting a candidate
 

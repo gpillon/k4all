@@ -11,7 +11,8 @@
 # they have not the same one, and of their images, when the prerelease has one. For
 # the maintainer's yes to a minor (release_planner/approval.py): the commit of the
 # prerelease's tag, the protection of the environment, and the requests that runs of
-# approval.yaml left, with their reviews. A file is there only when its fetch
+# approval.yaml left, with their reviews. For a patch of the stream before a minor that was
+# given up: where its commits come from (branch-facts.py). A file is there only when its fetch
 # succeeded: the planner turns a gap into a red reason, or into a lab test with
 # Cilium too. Exit 1 when something is missing.
 #
@@ -202,6 +203,12 @@ assets() {
     --jq '{assets: [.assets[] | {name, state, digest, created_at}]}'
 }
 
+# branch_of LATEST TAG: where the commits of TAG come from
+branch_of() {
+  git fetch --quiet --no-tags origin "+refs/tags/$2:refs/tags/$2" &&
+    python3 "$UPGRADE/branch-facts.py" "$1" "refs/tags/$2"
+}
+
 # older_stream ARG...: the releases that have to come from a branch, one in a line of
 # $WORK/older
 older_stream() {
@@ -239,10 +246,14 @@ if keep releases.json gh release list --repo "$REPOSITORY" --limit 1000 \
         --dir "$OUT/$tag/records" || status=1
     fi
   done
+  older_stream
   # Only what can be a candidate at all; the planner decides.
   for tag in $(final '.isPrerelease and (.isDraft | not)'); do
     keep "$tag/release.json" assets "$tag" && keep "$tag/k4all-release.yaml" manifest "$tag"
     keep "$tag/commit.json" commit "$tag"
+    if grep -qxF "$tag" "$WORK/older"; then
+      keep "$tag/branch.json" branch_of "$latest" "$tag"
+    fi
     from="$(operator_of "$latest")"
     to="$(operator_of "$tag")"
     [ "$from" = "$to" ] || keep "$tag/operator.json" compared gpillon/k4all-operator "$from" "$to"

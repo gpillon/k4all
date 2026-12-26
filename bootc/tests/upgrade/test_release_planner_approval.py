@@ -619,7 +619,8 @@ def test_the_request_says_that_no_patch_goes_out_and_the_two_ways_on(world):
         assert word in line
     link = re.search(r'\["One candidate at a time"\]\(%s/blob/main/docs/upgrades\.md#([a-z-]+)\)' % URL, line)
     assert link[1] == "one-candidate-at-a-time"
-    assert "take its entry out of `releases`" in part_of_the_docs("One candidate at a time")
+    assert "[give it up](#giving-up-a-minor)" in part_of_the_docs("One candidate at a time")
+    assert "from `releases` to\n   `givenUp`" in part_of_the_docs("Giving up a minor")
     # what is still to be built is for the docs, and the page says what can be done today
     assert "#413" not in head and "#413" in part_of_the_docs()
 
