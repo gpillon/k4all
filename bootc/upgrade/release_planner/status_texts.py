@@ -265,16 +265,18 @@ EN = {
         "candidate-big": {
             "title": "{version} awaits approval",
             "text": ("Published, not yet the current release. A minor release always has a manual "
-                     "approval.", "No other release becomes the current release before it."),
+                     "approval.", "Before it, no component update and no system image becomes the current "
+                     "release."),
             "facts": (("Approval request", "open since {since}"),),
             "next": "Approval or rejection of the request on GitHub."},
         "candidate-rejected": {
             "title": "{version} rejected",
             "text": ("Published, and not approved as the current release.",
                      "{current} remains the current release.",
-                     "No other release becomes the current release before {version} is approved."),
+                     "Before its approval, no component update and no system image becomes the "
+                     "current release."),
             "facts": (("Rejected", "{since}"),),
-            "next": "A new approval request."},
+            "next": "A new approval request, or a newer minor release in its place."},
         "candidate-no-review": {
             "title": "{version}: approval not possible",
             "text": "Published, not yet the current release. A minor release always has a manual "

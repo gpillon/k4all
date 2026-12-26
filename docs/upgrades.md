@@ -725,7 +725,7 @@ deployments**, tick `release-approval`, and one of the two:
 | Button | What happens |
 |---|---|
 | **Approve and deploy** | The run asks every question of the promotion again, with facts fetched now. When all is green and nothing changed, the minor becomes Latest, on any day. Anything else stops it, and the issue of the promotion says why |
-| **Reject** | The minor stays a prerelease, and nobody is asked again for the same files. No other release is promoted either: see below |
+| **Reject** | The minor stays a prerelease, and nobody is asked again for the same files. No patch is promoted either: see below |
 
 One click of one reviewer is enough. Do not approve from Friday 12:30 to Saturday 16:30
 UTC: somewhere clusters update by themselves then. Nothing checks that.
@@ -738,12 +738,16 @@ again too, and only the approval of a person counts: GitHub lets an app approve 
 the click was lost, as when the job after it was cancelled, the issue says so, and the next run
 asks again.
 
-**While a minor waits, and after a rejection, no other release is promoted**, an urgent patch
-included. Only one candidate may wait, and with two the promotion is red for both. So answer
-soon, and tag a minor only when nothing urgent is open. What can be done today:
+**While a minor waits, and after a rejection, no patch is promoted**, an urgent one included.
+Only one candidate may wait, and with two the promotion is red for both. So answer soon, and
+tag a minor only when nothing urgent is open. There are two ways on:
 
-- approve the minor. An urgent patch can go out after it, as v2.9.1;
-- after a rejection, ask once more, `gh workflow run approval.yaml`, and approve it then.
+- **approve the minor.** After a rejection, ask once more, `gh workflow run approval.yaml`, and
+  approve it then. An urgent patch can go out after it, as v2.9.1;
+- **give the minor up**, and make the next release the next minor, v2.10.0, with the urgent fix
+  in it. The same pull request takes the entry of v2.9.0 out of `releases.yaml`: ["One candidate
+  at a time"](#one-candidate-at-a-time) has the steps, and what that costs. v2.10.0 waits for
+  its own approval.
 
 Do not block the minor: no node can go past a blocked minor, so nobody could reach the release
 after it. A way to give up a minor that was never Latest, so that a patch can go out, is still
@@ -758,7 +762,7 @@ the minor change, that is a new question, and the next daily run asks it.
 
 **A rejection counts for 90 days** from its request, as long as GitHub keeps that. Then the
 planner does not know of it any more, and the issue is closed, although the minor still keeps
-every other release from its promotion. The minor would be asked for again, but as a rule its
+every patch from its promotion. The minor would be asked for again, but as a rule its
 test results are older and gone too, and then nobody is asked and it cannot become Latest.
 
 More about the requests:
@@ -770,7 +774,8 @@ More about the requests:
   asks again. The same goes for a run that somebody cancels: that is no rejection.
 - **"Re-run"** asks nobody and promotes nothing.
 - **A request that can promote nothing any more** is cancelled by the next daily run: the
-  minor has another result, or is Latest. One that somebody answered is never cancelled.
+  minor has another result, is Latest or was given up, or a second candidate was published.
+  One that somebody answered is never cancelled.
 - **By hand**, without a click: a dispatch of `promotion.yaml` with the name of the minor, as
   above.
 

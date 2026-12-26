@@ -25,8 +25,9 @@ A rejection is a decision and no fault: nothing is red for it. The issue of the
 promotion stays open for what a person can do next (`person` in the verdict).
 
 Only one candidate may wait (promotion.py). So a minor that waits, or was rejected,
-keeps every other release from its promotion. A block is no way out: no node can go
-past a blocked minor. The texts here say it.
+keeps every patch from its promotion. A block is no way out: no node can go past a
+blocked minor. It can only be given up for the next minor (candidates.py). The texts
+here say it.
 
 Facts, written by promote-facts.sh:
 
@@ -45,7 +46,7 @@ Facts, written by promote-facts.sh:
 import collections
 import re
 
-from release_planner import one_line, results
+from release_planner import candidates, one_line, results
 from release_planner.facts import FactError
 
 ENVIRONMENT = "release-approval"
@@ -193,9 +194,11 @@ def look(facts, request, ready):
     if rejected:
         return state(REJECTED, last, None, request if ready else None), (
             "%s was rejected on %s (%s), and stays a prerelease. Nobody is asked again for the same "
-            "files. Until it is approved, no other release is promoted, an urgent patch included. "
-            "What can be done: ask once more with `%s`, and approve it. Do not block it: no node can "
-            "go past a blocked minor (%s)" % (version, last.day, last.url, ASK, DOCS))
+            "files. Until it is approved, no patch is promoted, an urgent one included. What can be "
+            "done: ask once more with `%s`, and approve it. Or give it up, and make the next release "
+            "the next minor, %s (docs/upgrades.md, \"%s\"). Do not block it: no node can go past a "
+            "blocked minor (%s)" % (version, last.day, last.url, ASK, candidates.minor_after(version),
+                                    candidates.DOCS, DOCS))
     return state(DUE, None, None, request), (
         "every check is green. The next run of approval.yaml asks for the approval")
 
@@ -242,9 +245,9 @@ Open **Review deployments** on this page, tick `{environment}`, then:
 | Button | What it does |
 |---|---|
 | **Approve and deploy** | Every check is asked again. When all are green and nothing changed, {version} becomes the Latest release, and clusters are offered it. A node takes it by itself only with `autoAllow: minor` |
-| **Reject** | {version} stays a prerelease, and no cluster is offered it. Nobody is asked again for these files for {remembered} days |
+| **Reject** | {version} stays a prerelease, and no cluster is offered it. Nobody is asked again for these files, for {remembered} days from this request |
 
-**Until {version} is approved, no other release goes out, an urgent patch included.** That is so while it waits, and also after **Reject**. What can be done then: ask once more, `{ask}`, and approve it. Do not block it: no node can go past a blocked minor.
+**Until {version} is approved, no patch goes out, an urgent one included.** That is so while it waits, and also after **Reject**. There are two ways on. Approve it: after a rejection, ask once more with `{ask}`. Or give it up, and make the next release the next minor, {next}: ["{up}"]({url}/blob/main/docs/upgrades.md#{part}) has the steps. Do not block it: no node can go past a blocked minor.
 
 Do not approve from Friday 12:30 to Saturday 16:30 UTC: somewhere clusters update by themselves then. Without an answer the request ends after {days} days, and a new one comes.
 
@@ -275,7 +278,8 @@ def markdown(request, notes, url):
         files = "\n".join("| %s | %s |" % (_cell(name), digest.partition(":")[2])
                           for name, digest in sorted(request["assets"].items()))
         parts = [SHOWN.format(environment=ENVIRONMENT, days=DAYS, remembered=REMEMBERED, ask=ASK,
-                              url=url, **{
+                              url=url, next=candidates.minor_after(request["version"]),
+                              up=candidates.DOCS, part=candidates.DOCS.lower().replace(" ", "-"), **{
                      field: request[field] for field in ("version", "latest", "published")}),
                  results.tested(request["results"]).strip()]
         parts += _list("Not tested in the lab", request["notTested"])

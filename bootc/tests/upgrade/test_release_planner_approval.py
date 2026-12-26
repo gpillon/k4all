@@ -267,10 +267,11 @@ def test_a_rejection_is_a_decision_and_no_fault(world):
     (reason,) = decision["person"]
     assert "%s was rejected on 2026-12-31 (%s)" % (MINOR, RUNS % OLD) in reason
     assert "stays a prerelease" in reason and report.count(reason) == 1
-    for word in ("no other release is promoted, an urgent patch included",
-                 "`gh workflow run approval.yaml`", "Do not block it"):
+    for word in ("no patch is promoted, an urgent one included", "`gh workflow run approval.yaml`",
+                 "give it up, and make the next release the next minor, v2.10.0", "Do not block it"):
         assert word in reason
-    says_where_to_look(reason, "Approving a minor")
+    for part in ("Approving a minor", "One candidate at a time"):
+        says_where_to_look(reason, part)
     assert reason_kind(reason)[0] == "approval"      # the status page knows it
     # the daily run says it in the same words, so nobody gets a second mail
     assert ask(world, code=NOBODY)[1] == [] and for_a_person(world) == [reason]
@@ -599,7 +600,7 @@ def test_the_request_says_what_is_approved_and_what_was_tested(world):
     head, _, rest = text.partition("### What was tested")
     # first what it is and what the two buttons do, then everything else
     for word in ("minor", "v2.8.0", "Approve and deploy", "Reject", "release-approval", "30 days",
-                 "for these files for 90 days"):
+                 "for 90 days from this request"):
         assert word in head
     assert "2026-12-29" in head and URL + "/releases/tag/v2.9.0" in head
     assert "| Several nodes in a lab | [passed](" in rest
@@ -609,19 +610,23 @@ def test_the_request_says_what_is_approved_and_what_was_tested(world):
         assert "| %s | %s |" % (name, digest.partition(":")[2]) in rest
 
 
-def test_the_request_says_that_no_other_release_goes_out(world):
+def test_the_request_says_that_no_patch_goes_out_and_the_two_ways_on(world):
     head = shown(world, ask(world)[0]["request"]).partition("### What was tested")[0]
-    (line,) = [line for line in head.splitlines() if "no other release" in line]
-    for word in ("an urgent patch included", "while it waits", "after **Reject**",
-                 "`gh workflow run approval.yaml`", "Do not block it"):
+    (line,) = [line for line in head.splitlines() if "no patch goes out" in line]
+    for word in ("an urgent one included", "while it waits", "after **Reject**",
+                 "`gh workflow run approval.yaml`",
+                 "give it up, and make the next release the next minor, v2.10.0", "Do not block it"):
         assert word in line
+    link = re.search(r'\["One candidate at a time"\]\(%s/blob/main/docs/upgrades\.md#([a-z-]+)\)' % URL, line)
+    assert link[1] == "one-candidate-at-a-time"
+    assert "take its entry out of `releases`" in part_of_the_docs("One candidate at a time")
     # what is still to be built is for the docs, and the page says what can be done today
     assert "#413" not in head and "#413" in part_of_the_docs()
 
 
-def part_of_the_docs():
+def part_of_the_docs(title="Approving a minor"):
     with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
-        return fh.read().partition("### Approving a minor\n")[2].partition("\n### ")[0]
+        return fh.read().partition("\n### %s\n" % title)[2].partition("\n### ")[0]
 
 
 @pytest.mark.parametrize("notes", ["```\nnot closed", "<!-- not closed", "</details>\n\n# Approved"])
@@ -1226,7 +1231,7 @@ def test_a_run_that_waits_holds_no_other_run_up():
 @pytest.mark.parametrize("patch", ["v2.8.1", "v2.9.1"])
 @pytest.mark.parametrize("answer", [None, REJECTED])
 @pytest.mark.parametrize("kind", ["schedule", "dispatch"])
-def test_but_the_minor_keeps_every_other_release_from_its_promotion(world, patch, answer, kind):
+def test_but_the_minor_keeps_every_patch_from_its_promotion(world, patch, answer, kind):
     # the rule of one candidate: the request, the issue and the docs say it (k4all#413 changes it)
     asked(world, status="completed" if answer else "waiting", reviews=answer or [])
     if patch == "v2.8.1":
@@ -1237,12 +1242,50 @@ def test_but_the_minor_keeps_every_other_release_from_its_promotion(world, patch
     assert code == STAY and "are both candidates, and only one may wait" in decision["red"][0]
 
 
+@pytest.mark.parametrize("answer", [None, REJECTED])
+def test_a_minor_that_was_given_up_makes_room_for_the_next_one(world, answer):
+    # the second way that the texts name: its entry leaves releases.yaml on main
+    old = asked(world, status="completed" if answer else "waiting", reviews=answer or [])
+    world.graph["releases"].pop()
+    world.node("v2.10.0", kind="minor", checks=NODE)
+    decision, red, _ = ask(world)
+    assert red == [] and decision["request"]["version"] == "v2.10.0" != old["version"]
+    assert decision["close"] == ([] if answer else [OLD]) and for_a_person(world) == []
+    assert "the next minor, v2.11.0" in shown(world, decision["request"])
+    # it needs a yes of its own, or its name by hand
+    code, decision, _ = world.ask()
+    assert code == NOTHING and decision["approval"]["state"] == "due" and decision["person"] == []
+    assert world.ask("v2.10.0", kind="dispatch")[0] == PROMOTE
+    # the old answer promotes nothing, and neither does its name
+    assert world.ask(MINOR, kind="dispatch")[0] == STAY
+
+
+@pytest.mark.parametrize("patch", ["v2.8.1", "v2.9.1"])
+def test_but_no_patch_goes_out_in_its_place(world, patch):
+    # "no patch goes out": k4all#413 changes it
+    world.graph["releases"].pop()
+    if patch == "v2.8.1":
+        world.cluster(patch)
+    else:
+        world.node(patch, checks=NODE)
+    for name, kind in (("", "schedule"), (patch, "dispatch")):
+        assert world.ask(name, kind=kind)[0] == STAY
+
+
+def test_a_second_candidate_cancels_the_open_request(world):
+    asked(world)
+    world.cluster("v2.8.1")
+    assert ask(world, code=NOBODY)[0]["close"] == [OLD]
+    text = " ".join(part_of_the_docs().split())
+    assert "is Latest or was given up, or a second candidate was published" in text
+
+
 def test_a_block_of_the_minor_is_no_way_out(world):
     # so no text here names it. An older release cannot follow, and no node gets past it
     world.block(MINOR)
     world.cluster("v2.8.1")
     code, decision, _ = world.ask()
-    assert code == STAY and "neither becomes Latest" in decision["red"][0]
+    assert code == STAY and "never becomes Latest: v2.8.1 does not either" in decision["red"][0]
     tool = versions.tool()
     listed = [dict({"kubernetes": "1.36.9", "crio": "1.36.6", "fedora": 44, "kind": "minor", "minFrom": before},
                    version=version, **more)
