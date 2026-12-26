@@ -762,9 +762,9 @@ def test_a_file_without_an_ha_section_gets_one():
 
 
 def test_the_docs_example_is_what_the_generator_prints():
-    with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
+    with open(os.path.join(REPO, "docs", "old-releases.md"), encoding="utf-8") as fh:
         text = fh.read()
-    section = text[text.index("### kube-vip on HA clusters"):]
+    section = text[text.index("## kube-vip on HA clusters"):]
     example = section.split("```yaml\n", 1)[1].split("```", 1)[0]
     assert yaml.safe_load(example) == ku.kube_vip_pod(
         "ADDRESS", "INTERFACE", "VERSION", "/etc/kubernetes/super-admin.conf")
