@@ -33,7 +33,8 @@ track will cut the node patches the same way. A minor stays a person's decision.
   the merge that the other job judged, and it wants that tree and no other one.
 - **One switch, off by default.** `autoCut` in `bootc/upgrade/bump-policy.yaml` is
   `report-only`, and each run only says what it would cut. A change of it is a pull request
-  that a person merges. A dispatch is a dry run unless somebody says otherwise.
+  that a person merges. A dispatch is a dry run unless somebody says otherwise, and a dry run
+  writes nothing at all, the pull request with the pins included.
 - **A cut is not a promotion.** The tag makes a prerelease. No cluster takes it by itself
   before it passes the lab and the other checks, and is promoted.
 

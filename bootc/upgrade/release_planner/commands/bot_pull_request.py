@@ -30,24 +30,35 @@ is the bot's when the bot is its author, and its committer is the bot too, or
 GitHub with its signature, as for every commit that the bot makes now: `git
 commit --amend` keeps the author. A merge is nobody's work when GitHub made it
 (the "Update branch" button): one made by hand can have any edit in it.
+
+With --dry-run it prints no decision, but says in words what the release bot would do.
 """
 
 import json
+import os
 import sys
 
-from release_planner import error, verdict
+from release_planner import REPO, error, verdict
 from release_planner.bot_owned import BRANCH, EMAIL, FRAGMENT, WEB_FLOW, stops
+from release_planner.policy import POLICY, PolicyError, load_auto_merge
 
 HELP = "decide what to do with the pull request of the cluster track"
 TITLE = "Pull request of the cluster track"
 CLOSED = ("Nothing is left to move: main has these pins, or their updates are no longer in "
           "line.")
+WOULD = {"create": "opens a pull request with this bump", "update": "updates #%s with this bump",
+         "close": "closes #%s, because nothing is left to move", "leave": "leaves #%s as it is",
+         "none": "changes no pull request"}
 
 
 def add_arguments(parser):
     parser.add_argument("--bump", required=True, metavar="FILE")
     parser.add_argument("--verdict", metavar="FILE",
                         help="also write the verdict there, for the issue command")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="only say what the release bot would do")
+    parser.add_argument("--repo", default=REPO, metavar="DIR",
+                        help="the repository with the switch of the merge (default: this one)")
 
 
 def is_somebodys(commit):
@@ -85,14 +96,30 @@ def decide(bump, pulls):
     return decision, [], []
 
 
+def would(decision, merges):
+    """What a run that is no dry run would do, in one line. merges: the switch autoMerge."""
+    text = WOULD[decision["action"]]
+    if "%s" in text:
+        text %= decision["number"]
+    if decision["action"] in ("create", "update"):
+        text += ", waits for its checks, and " + (
+            "merges it when it is bot-owned and nobody stopped it" if merges else
+            "leaves the merge to a person: `autoMerge` in `%s` is not `bot-owned`" % POLICY)
+    return ("This is a dry run, and nothing is changed. Without it the release bot %s. To do that: "
+            "`gh workflow run cluster-track.yaml --ref main -f dry_run=false`" % text)
+
+
 def run(args):
     try:
         with open(args.bump, encoding="utf-8") as fh:
             decision, red, lines = decide(json.load(fh), json.load(sys.stdin))
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        error("cannot read the bump or the open pull requests: %r" % exc)
+        if args.dry_run:
+            lines = [would(decision, load_auto_merge(os.path.join(args.repo, POLICY)))] + lines
+    except (OSError, ValueError, KeyError, TypeError, PolicyError) as exc:
+        error("cannot read the bump, the open pull requests or the policy: %r" % exc)
         return 1
-    print(json.dumps(decision, indent=1))
+    print(verdict.markdown([(TITLE, red, lines)]) if args.dry_run else
+          json.dumps(decision, indent=1))
     for reason in red:
         error(reason)
     if args.verdict:

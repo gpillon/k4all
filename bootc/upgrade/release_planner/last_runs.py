@@ -6,7 +6,7 @@ track and the cluster track checks the watch (k4all#230, story 18). The watch
 checks the promotion (promotion.yaml) too. Facts,
 written by watch-facts/last-runs.sh: last-runs-<track>.json, {"since": when
 the workflow file came to main, "runs": [{created_at, event, conclusion}]},
-the completed runs on main.
+the completed runs on main. A dry run of the cluster track is not in them.
 """
 
 import datetime
@@ -24,6 +24,9 @@ DONE = ("success", "failure")
 EVENTS = {"watch": ("schedule", "workflow_dispatch"), "cluster": ("schedule", "workflow_dispatch"),
           # a dispatch is about one release, and most often a dry run
           "promotion": ("schedule",)}
+# How a person makes up for a run that did not come.
+START = {"watch": ", and start it by hand",
+         "cluster": ", and start it by hand, with dry_run turned off", "promotion": ""}
 
 
 def cluster_track_is_due(event, day):
@@ -73,6 +76,5 @@ def check(track, facts):
             else "it never ran, and is on main since %s" % since)
     if facts.today >= late:
         return ["The %s did not run for %d days or more: %s. Look at its scheduled runs%s"
-                % (TRACKS[track], LIMITS[track], last,
-                   ", and start it by hand" if "workflow_dispatch" in EVENTS[track] else "")], []
+                % (TRACKS[track], LIMITS[track], last, START[track])], []
     return [], ["The %s: %s. With no other run it is red from %s" % (TRACKS[track], last, late)]

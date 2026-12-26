@@ -36,7 +36,7 @@ def run(args):
         error("could not check: %s" % exc)
         return 1
     for hold in world.holds:
-        print("- " + hold.why)
+        print("- " + hold.why + cut.since(hold.since))
         if hold.hangs:
             error("it is there for more than %d days: %s" % (in_flight.NORMAL.days, hold.why))
     if not world.holds:

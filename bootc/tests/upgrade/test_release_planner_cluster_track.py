@@ -627,6 +627,37 @@ def test_a_pull_request_that_a_person_stopped_is_never_closed(tmp_path):
     assert "somebody stopped #300 (it has the label `hold`)" in lines[0]
 
 
+@pytest.mark.parametrize("pulls, title, says", [
+    ([], "chore(pins): x", "opens a pull request with this bump, waits for its checks, and "),
+    ([pull(BOT_EMAIL)], "chore(pins): x", "updates #300 with this bump, waits for its checks, and "),
+    ([], None, "changes no pull request. "),
+    ([pull(BOT_EMAIL)], None, "closes #300, because nothing is left to move. "),
+    ([pull(BOT_EMAIL, labels=["hold"])], None, "changes no pull request. "),
+    ([pull("me@example.org")], "chore(pins): x", "leaves #300 as it is. "),
+])
+@pytest.mark.parametrize("switch", ["bot-owned", "report-only", "maybe"])
+def test_a_dry_run_says_what_the_bot_would_do(tmp_path, pulls, title, says, switch):
+    (tmp_path / "bump.json").write_text(json.dumps(
+        {"title": title, "body": "x", "moves": [], "red": False}))
+    policy = tmp_path / POLICY
+    policy.parent.mkdir(parents=True)
+    with open(os.path.join(REPO, POLICY), encoding="utf-8") as fh:
+        policy.write_text(re.sub("(?m)^autoMerge: .*$", "autoMerge: " + switch, fh.read()))
+    proc = run("bot-pull-request", "--bump", tmp_path / "bump.json", "--dry-run", "--repo", tmp_path,
+               stdin=json.dumps(pulls))
+    if switch == "maybe":
+        assert proc.returncode == 1 and proc.stdout == "" and "autoMerge" in proc.stderr
+        return
+    # red when the real run would be
+    theirs = "leaves" in says
+    assert proc.returncode == theirs and ("not the bot's" in proc.stdout) is theirs
+    assert "This is a dry run, and nothing is changed. Without it the release bot " + says in proc.stdout
+    if says.endswith("and "):
+        assert ("merges it when" in proc.stdout) is (switch == "bot-owned")
+        assert ("leaves the merge to a person" in proc.stdout) is (switch == "report-only")
+    assert "cluster-track.yaml --ref main -f dry_run=false" in proc.stdout
+
+
 @pytest.mark.parametrize("text", ["", "{}", "[{}]", "<html>"])
 def test_an_unreadable_list_of_pull_requests_is_no_decision(tmp_path, text):
     (tmp_path / "bump.json").write_text('{"title": "x", "body": "x", "moves": [], "red": false}')
@@ -728,6 +759,7 @@ while args:
     elif not arg.startswith("--"): url = arg
 state["calls"].append([method, url, sorted(fields)])
 if method != "GET":
+    save()      # who tried it is known, also without the right to do it
     only_the_bot()
 def commit(sha):
     author, committer = git("log", "-1", "--format=%ae %ce", sha).split()
@@ -753,7 +785,7 @@ if method == "GET" and parts == ["pulls"]:
 elif method == "GET" and parts[0] == "pulls" and not parts[2:]:
     out = shown(number_of(parts[1]))
 elif method == "GET" and parts[0] == "pulls" and parts[2:] == ["commits"]:
-    ref = state["pulls"][-1]["ref"]
+    ref = number_of(parts[1])["ref"]
     out = [commit(sha) for sha in git("log", "--format=%H", "main.." + ref).split()]
 elif method == "GET" and parts[0] == "pulls" and parts[2:] == ["files"]:
     ref = "refs/heads/" + number_of(parts[1])["ref"]

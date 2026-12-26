@@ -63,6 +63,32 @@ branches() {
   git ls-remote --heads origin | sed 's#^.*refs/heads/##' | jq -R . | jq -s .
 }
 
+# What git log prints for a commit: when it was made, as tag-dates.json has it.
+WHEN=(--date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)
+
+# {release branch: when its first commit was made that main does not have}, for the names
+# of OF_A_RELEASE in release_planner/in_flight.py. A branch with none has no date.
+branch_dates() {
+  local ref
+  git fetch --quiet --no-tags --prune origin "+refs/heads/release/*:refs/cut/heads/release/*" \
+    "+refs/heads/release-*:refs/cut/heads/release-*" || return 1
+  git for-each-ref refs/cut/heads --format='%(refname)' | while IFS= read -r ref; do
+    TZ=UTC git log "${WHEN[@]}" "HEAD..${ref}" | tail -1 |
+      jq -R --arg branch "${ref#refs/cut/heads/}" '{($branch): .}'
+  done | jq -s 'add // {}'
+}
+
+# {version of releases.yaml without a tag: when its entry came to main}
+listed_since() {
+  local version
+  sed -n 's/^  - version: \(v[0-9A-Za-z.-]*\)$/\1/p' "$RELEASES" | while read -r version; do
+    if jq -e --arg tag "$version" 'has($tag)' "${facts}/tag-dates.json" > /dev/null; then continue; fi
+    TZ=UTC git log -1 --first-parent -m "${WHEN[@]}" --pickaxe-regex \
+      -S"^  - version: ${version//./\\.}\$" -- "$RELEASES" |
+      jq -R --arg version "$version" '{($version): .}'
+  done | jq -s 'add // {}'
+}
+
 # The open pull requests into main, and whether each changes releases.yaml.
 pulls() {
   local number changes
@@ -110,9 +136,13 @@ save head.json head_json
 "$UPGRADE/promote-facts.sh" "$facts" next || status=1
 save tag-dates.json dates
 save branches.json branches
+save branch-dates.json branch_dates
 save pulls.json pulls
 rm -f "$facts"/*.part
-[ ! -f "$facts/tag-dates.json" ] || save written-by.json written_by
+if [ -f "$facts/tag-dates.json" ]; then
+  save written-by.json written_by
+  save listed-since.json listed_since
+fi
 bash "$UPGRADE/watch-facts/classify.sh" "$facts" || status=1
 latest="$(jq -r '.[] | select(.isLatest) | .tagName' "$facts/releases.json" |
   grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+')"

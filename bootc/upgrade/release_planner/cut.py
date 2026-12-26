@@ -23,6 +23,10 @@ The facts, of bootc/upgrade/cut-facts.sh, in one directory:
                    sameRepo, created, releases}]. releases: whether it changes
                    releases.yaml; then pulls/NUMBER.yaml is that file at its head
   branches.json    the names of the branches of this repository
+  branch-dates.json, listed-since.json
+                   {release branch: when its first commit was made that main does not
+                   have} and {version without a tag: when its entry came to main}. Only
+                   for people: without them a run says less, and decides the same
   classify-*.json  what came to main since the last release (watch-facts/classify.sh)
   written-by.json  {version without a tag: the addresses of who last changed its entry
                    in releases.yaml and its notes}
@@ -49,8 +53,9 @@ OTHER = 3       # exit code: nothing is red, and nothing may be cut
 # the release bot wrote on main and that has no tag, or None.
 World = collections.namedtuple("World", "latest tags releases published was_latest doc holds mine")
 
-# red: reasons for a person. waits: what a cut waits for, nobody has to act.
-Plan = collections.namedtuple("Plan", "action version image files red waits lines")
+# red: reasons for a person. waits: what a cut waits for, nobody has to act. since:
+# {one of these texts: since when, when that is known}.
+Plan = collections.namedtuple("Plan", "action version image files red waits lines since")
 
 
 # --- the facts ----------------------------------------------------------------------
@@ -83,6 +88,21 @@ def _pulls(facts):
     return found
 
 
+def _dates(facts, name):
+    """{name: time} of the fact ``name``, of what can be read."""
+    try:
+        found = facts.json(name)
+    except FactError:
+        return {}
+    return {key: when for key, when in (found.items() if isinstance(found, dict) else ())
+            if isinstance(when, str)}
+
+
+def since(when):
+    """The end of a line about something that is there since ``when``."""
+    return " (since %s)" % when[:10] if when else ""
+
+
 def _is_the_bots(facts, doc, version):
     """Whether the release bot wrote the entry of ``version`` and its notes, and nobody
     changed them since."""
@@ -104,7 +124,7 @@ def read_world(facts, now):
         dates = facts.json("tag-dates.json")
         if set(tags) - set(dates):
             raise FactError("tag-dates.json does not have the tag %s" % min(set(tags) - set(dates)))
-        holds = [in_flight.Hold(bot_owned.held(release, latest.tag), release.hangs)
+        holds = [in_flight.Hold(bot_owned.held(release, latest.tag), release.hangs, release.since)
                  for release in in_flight.releases(latest.tag, dates, doc, now)]
         holds += in_flight.rehearsals(dates, now)
         holds += in_flight.drafts(latest.tag, [release.tag for release in releases
@@ -113,13 +133,15 @@ def read_world(facts, now):
         mine = [version for version in ready if _is_the_bots(facts, doc, version)]
         if len(ready) != 1:
             mine = []       # one of them is not the bot's, or a person has to choose
+        listed_since = _dates(facts, "listed-since.json")
         holds += [in_flight.Hold(
             "releases.yaml on main lists %s, which has no tag, and it is not as the release bot "
-            "wrote it: a person makes that release" % version, False)
+            "wrote it: a person makes that release" % version, False, listed_since.get(version))
             for version in ready if version not in mine]
         pulls = _pulls(facts)
         holds += in_flight.pulls(latest.tag, _listed(doc), pulls, now)
-        holds += in_flight.branches(latest.tag, _list(facts, "branches.json"), pulls)
+        holds += in_flight.branches(latest.tag, _list(facts, "branches.json"), pulls,
+                                    _dates(facts, "branch-dates.json"))
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise FactError("the facts are not in the format of cut-facts.sh: %r" % exc) from None
     return World(latest.tag, tags, releases,
@@ -215,11 +237,12 @@ def version_of(world):
 def decide(facts, now, sections):
     """The Plan. sections(world): the text of the notes on the versions and the images,
     and why it is not complete."""
-    plan = Plan(STOP, None, None, {}, [], [], [])
+    plan = Plan(STOP, None, None, {}, [], [], [], {})
     try:
         world = read_world(facts, now)
         red, waits, ships = stands_in_the_way(facts, world)
-        plan = plan._replace(red=red, waits=waits, lines=classifier.lines(ships))
+        plan = plan._replace(red=red, waits=waits, lines=classifier.lines(ships),
+                             since={hold.why: hold.since for hold in world.holds})
         if red or waits:
             return plan._replace(action=STOP if red else WAIT)
         if ships["class"] is None:

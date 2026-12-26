@@ -476,7 +476,10 @@ is never used again.
 - a change that needs a node patch or a minor.
 
 A release that a person makes always goes first, and the track touches nothing of it. A
-tag or a pull request that is there for more than 8 days makes the run red.
+tag or a pull request that is there for more than 8 days makes the run red. A draft, a
+branch and an entry never do, so nobody gets a message about them. The summary of each run
+says what it waits for and since when. The same is in `decision.json` of the run's artifact
+`release`, as `waits`. For a draft the time is not known.
 
 **What makes the run red**, with the issue of the track:
 
@@ -498,18 +501,25 @@ that person merges it and tags the version on `main`, or closes it.
 tag is missing, and the run makes only that. GitHub refuses a second tag with the same
 name, so two runs never make two.
 
-To see what the track would cut now, start a dry run. It moves the pins as on a Monday,
-and it cuts nothing:
+To see what the track would do now, start a dry run. It writes nothing: no pull request, no
+comment, no tag and no issue. Its summary says which pins would move, what would happen to
+the bot's pull request, and which release it would cut from `main` as it is now. The pins
+that would move first are not in that release yet:
 
 ```bash
 gh workflow run cluster-track.yaml --repo gpillon/k4all --ref main
 ```
 
-With the switch on, this one cuts:
+This one works as on a Monday. It moves the pins, and with the switch `autoCut` on it also
+cuts. With the switch off you get only the pins:
 
 ```bash
 gh workflow run cluster-track.yaml --repo gpillon/k4all --ref main -f dry_run=false
 ```
+
+Wherever a message says "start the cluster track again", it means the second one. A dry run
+does not count as a run of the track: when only dry runs happen, the watch still says that
+the track is late.
 
 A person can use the same writer in a checkout of `main`. `cut-facts.sh` needs `gh`,
 `helm`, `skopeo` and `jq`:

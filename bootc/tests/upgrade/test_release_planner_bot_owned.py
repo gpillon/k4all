@@ -899,7 +899,8 @@ json.dump(state, open(path, "w"))
 
 class Run:
     """One run of the cluster track: its jobs do what the workflow file says, step
-    by step. Only the job `bump` is played, and the actions, which are few."""
+    by step. Only the actions are played, which are few, and of the job `bump` all but
+    the step of a dry run (says())."""
 
     def __init__(self, github, patch=1, attempt=1, wait=None, bump=True, event="schedule",
                  dry_run=None, ref="refs/heads/main"):
@@ -935,7 +936,7 @@ class Run:
             return json.dumps({name: self.jobs[name] for name in needs if name in self.jobs})
         text = re.sub(r"\b(needs|github|steps|vars|secrets|runner|inputs)\.[\w.-]+",
                       lambda found: repr(self.value(found[0], steps)), text)
-        for old, new in (("!cancelled()", "True"), ("&&", " and "), ("||", " or "),
+        for old, new in (("!cancelled()", "True"), ("!(", "not ("), ("&&", " and "), ("||", " or "),
                          ("success()", "True"), ("== false", "is False")):
             text = text.replace(old, new)
         return eval(text.strip(), {"__builtins__": {}})
@@ -952,6 +953,49 @@ class Run:
                 return False
         return self.expression(condition, {})
 
+    def shell(self, job, step, steps, needs, work, temp):
+        """Runs one step; (what it prints, its outputs, its exit code)."""
+        output = temp / "output"
+        output.write_text("")
+        env = dict(self.github.env, GITHUB_OUTPUT=str(output), RUNNER_TEMP=str(temp),
+                   GITHUB_RUN_ATTEMPT=str(self.attempt), GITHUB_REPOSITORY="gpillon/k4all",
+                   GITHUB_STEP_SUMMARY=str(temp / "summary"))
+        env.pop("GH_TOKEN")
+        for holder in (TRACK, job, step):
+            env.update({key: self.expand(value, steps, needs)
+                        for key, value in holder.get("env", {}).items()})
+        if self.wait is not None:
+            env["WAIT_MINUTES"] = str(self.wait)
+        proc = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=work, env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              check=False, timeout=120)
+        return proc.stdout, dict(line.split("=", 1) for line in output.read_text().splitlines()), \
+            proc.returncode
+
+    def places(self):
+        """An empty work tree and an empty folder for a job."""
+        work, temp = self.github.path / "checkout", self.github.path / "temp"
+        for old in (work, temp):
+            shutil.rmtree(old, ignore_errors=True)
+        temp.mkdir()
+        return work, temp
+
+    def says(self):
+        """The step of the job `bump` that says what the bot would do; its text, or None
+        when it does not run."""
+        job, steps = TRACK["jobs"]["bump"], {"bump": {"decided": "true"}}
+        [step] = [each for each in job["steps"] if "bot-pull-request.sh" in each.get("run", "")]
+        if not self.expression(step["if"].replace("${{", "").replace("}}", ""), steps):
+            return None
+        work, temp = self.places()
+        self.github.git(self.github.path, "clone", "--quiet", self.github.origin, work)
+        shutil.copytree(self.artifacts / "bump", work / "bump")
+        text, _, code = self.shell(job, step, steps, (), work, temp)
+        self.jobs["bump"]["log"] += text
+        if code:
+            self.jobs["bump"]["result"] = "failure"
+        return text
+
     def job(self, name):
         """Runs one job; its result, or "skipped"."""
         job = TRACK["jobs"][name]
@@ -959,10 +1003,7 @@ class Run:
         if not self.starts(job):
             return mine["result"]
         mine["result"] = "success"
-        work, temp = self.github.path / "checkout", self.github.path / "temp"
-        for old in (work, temp):
-            shutil.rmtree(old, ignore_errors=True)
-        temp.mkdir()
+        work, temp = self.places()
         steps, needs = {}, job["needs"] if isinstance(job["needs"], list) else [job["needs"]]
         for step in job["steps"]:
             condition = step.get("if", "")
@@ -971,24 +1012,9 @@ class Run:
                 continue
             options = {key: self.expand(value, steps) for key, value in step.get("with", {}).items()}
             if "run" in step:
-                output = temp / "output"
-                output.write_text("")
-                env = dict(self.github.env, GITHUB_OUTPUT=str(output), RUNNER_TEMP=str(temp),
-                           GITHUB_RUN_ATTEMPT=str(self.attempt), GITHUB_REPOSITORY="gpillon/k4all",
-                           GITHUB_STEP_SUMMARY=str(temp / "summary"))
-                env.pop("GH_TOKEN")
-                for holder in (TRACK, job, step):
-                    env.update({key: self.expand(value, steps, needs)
-                                for key, value in holder.get("env", {}).items()})
-                if self.wait is not None:
-                    env["WAIT_MINUTES"] = str(self.wait)
-                proc = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=work, env=env,
-                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                      check=False, timeout=120)
-                mine["log"] += proc.stdout
-                steps[step.get("id")] = dict(line.split("=", 1)
-                                             for line in output.read_text().splitlines())
-                if proc.returncode and not step.get("continue-on-error"):
+                text, steps[step.get("id")], code = self.shell(job, step, steps, needs, work, temp)
+                mine["log"] += text
+                if code and not step.get("continue-on-error"):
                     mine["result"] = "failure"
                 continue
             action = step["uses"].partition("@")[0]

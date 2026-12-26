@@ -5,7 +5,10 @@
                 what the track does now, on the main that is checked out. Writes into
                 the output directory
                   decision.json     {action, go, version, image, commit, tree, judged,
-                                    title, body}
+                                    waits, title, body}. waits: [{why, since}], what a
+                                    cut waits for and since when (null: not known), for
+                                    whoever shows it: it can be there for long, and is
+                                    never red
                   files/PATH        the files of the release pull request
                 and prints the version, the entry and the notes. action:
                   nothing  main has nothing that a cluster patch ships
@@ -181,9 +184,13 @@ def plan_now(facts, now, dry):
     decision = {"action": cut.STOP if red else plan.action, "go": plan.action if cuts else "",
                 "version": plan.version,
                 "image": plan.image, "commit": head.get("commit"),
-                "tree": head.get("tree"), "judged": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
-    lines = ([] if red else [_next_step(plan, cuts, dry)]) + [
-        "Waits: %s" % why for why in plan.waits] + plan.lines
+                "tree": head.get("tree"), "judged": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "waits": [{"why": why, "since": plan.since.get(why)} for why in plan.waits]}
+    lines = [] if red else [_next_step(plan, cuts, dry)]
+    if dry:
+        lines.append("This is about main as it is now, without the pins that this run would move.")
+    lines += ["Waits: %s%s" % (why, cut.since(plan.since.get(why))) for why in plan.waits]
+    lines += plan.lines
     return decision, plan, red, lines
 
 

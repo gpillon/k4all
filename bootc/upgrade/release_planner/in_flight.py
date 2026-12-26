@@ -13,12 +13,13 @@ from release_planner.classifier import RELEASE_BOT
 NORMAL = datetime.timedelta(days=8)
 
 # A final version that is tagged and not the Latest release yet. hangs: it
-# waits for longer than it should.
-Release = collections.namedtuple("Release", "tag hangs")
+# waits for longer than it should. since: when it was tagged.
+Release = collections.namedtuple("Release", "tag hangs since")
 
 # Why the cluster track cuts nothing now. why: the same text in each run. hangs: it
-# is there for longer than it should be, so a person has to look.
-Hold = collections.namedtuple("Hold", "why hangs")
+# is there for longer than it should be, so a person has to look. since: since when it
+# is there, a time in UTC, or None when nobody knows.
+Hold = collections.namedtuple("Hold", "why hangs since")
 
 # The branch of the release bot's own release pull request.
 BRANCH = "bot/release"
@@ -40,7 +41,7 @@ def releases(latest, tags, graph, now):
     if versions.release_key(latest) is None or latest not in tags:
         raise ValueError("the Latest release %r is not one of the tags" % latest)
     listed, _ = candidates.entries(graph)
-    return [Release(tag, _too_old(tags[tag], now))
+    return [Release(tag, _too_old(tags[tag], now), tags[tag])
             for tag in candidates.on_its_way(latest, tags, listed)]
 
 
@@ -55,15 +56,16 @@ def rehearsals(tags, now):
     found = [tag for tag in tags if tool.is_version(tag) and versions.release_key(tag) is None
              and tool.parse_version(tag) > newest]
     return [Hold("the rehearsal %s is tagged, and no final release is newer: somebody prepares "
-                 "one. If nobody does, delete that tag" % tag, _too_old(tags[tag], now))
+                 "one. If nobody does, delete that tag" % tag, _too_old(tags[tag], now),
+                 tags[tag])
             for tag in sorted(found, key=tool.parse_version)]
 
 
 def drafts(latest, names):
     """[Hold] for the draft releases ``names`` that are newer than ``latest``. Only a token
-    that may write sees a draft."""
+    that may write sees a draft. The date that GitHub gives can be the one of its commit."""
     tool = versions.tool()
-    return [Hold("%s is a draft release on GitHub: somebody prepares it" % name, False)
+    return [Hold("%s is a draft release on GitHub: somebody prepares it" % name, False, None)
             for name in sorted(names) if tool.is_version(name)
             and tool.parse_version(name) > versions.release_key(latest)]
 
@@ -109,14 +111,14 @@ def pulls(latest, on_main, found, now):
         else:
             continue
         holds.append(Hold("#%d is an open release pull request (%s)" % (pull["number"], why),
-                          _too_old(pull["created"], now)))
+                          _too_old(pull["created"], now), pull["created"]))
     return holds
 
 
-def branches(latest, names, found):
+def branches(latest, names, found, since):
     """[Hold] for the release branches of this repository with no open pull request
-    (``found``, as for pulls())."""
+    (``found``, as for pulls()). since: {branch: when its first own commit was made}."""
     open_ones = {pull["headRef"] for pull, _ in found if pull["sameRepo"]}
     return [Hold("the branch %s is there: somebody prepares a release. If nobody does, delete "
-                 "it" % code(name), False)
+                 "it" % code(name), False, since.get(name))
             for name in sorted(names) if name not in open_ones and _of_a_release(name, latest)]

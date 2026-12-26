@@ -3932,6 +3932,14 @@ def test_the_facts_are_the_ones_the_page_reads(tmp_path):
     assert state["latest"] == {"version": "v2.8.0", "date": "2026-12-24"}
 
 
+def test_a_dry_run_of_the_cluster_track_is_no_run_of_it(tmp_path):
+    # it would say that the track is on time, and it did nothing
+    rows = [dict(a_row(number, "2026-12-20", event="workflow_dispatch"), display_title=title)
+            for number, title in ((21, "Cluster track, dry run"), (22, "Cluster track"))]
+    _, files, _ = fetch(tmp_path, dict({"cluster-track.yaml/runs": {"workflow_runs": rows}}, **ANSWERS))
+    assert [run["id"] for run in files["runs-cluster.json"]["runs"]] == [22]
+
+
 def test_when_the_pins_of_main_changed_is_a_fact(tmp_path):
     repo = tmp_path / "small"
     script = repo / "bootc/upgrade/status-facts.sh"

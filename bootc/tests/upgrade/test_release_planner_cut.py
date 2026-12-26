@@ -65,6 +65,7 @@ class World:
         self.changes = [change(431, MANIFEST, author=BOT)]
         self.before = []        # since the last image, and in the Latest release
         self.written_by, self.missing = {}, set()
+        self.dates = {"branch-dates.json": {}, "listed-since.json": {}}
         self.upstream = {"github:metallb/metallb": {"versions": [
             {"version": version, "date": "2026-12-01T00:00:00Z",
              "url": "https://github.com/metallb/metallb/releases/tag/" + version}
@@ -129,6 +130,8 @@ class World:
                                          "changes": self.before + self.changes})
         self.json("classify-pre-reboot.json", {"since": "v2.8.0", "changed": False, "changes": []})
         self.json("written-by.json", self.written_by)
+        for name, dates in self.dates.items():
+            self.json(name, dates)
         self.json("head.json", {"commit": SHA, "tree": TREE})
         self.json("latest.yaml", at_v281(MANIFEST))
         self.json("upstream.json", {"sources": self.upstream})
@@ -303,6 +306,8 @@ def test_a_dry_run_changes_nothing_with_the_switch_on(world):
     decision, said, red = world.plan(dry=True)
     assert red == [] and (decision["action"], decision["go"]) == ("write", "")
     assert "this is a dry run" in said and "The next release: v2.8.2" in said
+    assert "without the pins that this run would move" in said
+    assert "would move" not in world.plan()[1]
     world.merged()
     decision, said, _ = world.plan(dry=True)
     assert (decision["action"], decision["go"]) == ("tag", "")
@@ -396,6 +401,41 @@ def test_a_release_in_flight_holds_the_cut(world, name):
     decision, text, red = world.plan()
     assert (decision["action"], decision["go"], red) == ("wait", "", [])
     assert "Waits: " in text and said in text and world.made() == {}
+
+
+# {name of IN_FLIGHT: since when it holds the cut}
+SINCE = {
+    "a candidate": "2027-01-02T00:00:00Z", "a tag alone": "2027-01-02T00:00:00Z",
+    "a rehearsal": "2027-01-02T00:00:00Z", "a pull request": "2027-01-02T00:00:00Z",
+    "a branch": "2026-11-05T00:00:00Z", "an entry": "2026-11-06T00:00:00Z",
+    "a draft": None,        # GitHub gives no date that is surely the one of the draft
+}
+
+
+@pytest.mark.parametrize("name", SINCE)
+def test_the_run_leaves_the_reason_and_since_when(world, name):
+    IN_FLIGHT[name][0](world)
+    world.dates = {"branch-dates.json": {"release/v2.8.2": SINCE["a branch"]},
+                   "listed-since.json": {"v2.8.2": SINCE["an entry"]}}
+    decision, said, _ = world.plan()
+    [found] = decision["waits"]
+    assert IN_FLIGHT[name][1] in found["why"] and found["since"] == SINCE[name]
+    day = SINCE[name] and "(since %s)" % SINCE[name][:10]
+    for text in (said, world.in_flight()[1]):
+        assert (day in text) if day else "(since" not in text
+
+
+@pytest.mark.parametrize("doc", [None, "[]", "{}", "null", "x", '{"release/v2.8.2": 1, "v2.8.2": []}'])
+def test_a_date_that_nobody_knows_changes_no_decision(world, doc):
+    world.cluster("v2.8.2").branches.append("release/v2.8.2")
+    world.dates = {} if doc is None else dict.fromkeys(world.dates, doc)
+    decision, _, red = world.plan()
+    assert (decision["action"], red) == ("wait", [])
+    assert [each["since"] for each in decision["waits"]] == [None, None]
+
+
+def test_nothing_waits_when_a_release_is_cut(world):
+    assert world.plan()[0]["waits"] == []
 
 
 NOT_IN_FLIGHT = {

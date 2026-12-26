@@ -218,8 +218,9 @@ never merges: start the cluster track itself again.
 A release on its way always holds the merge, and that is red only when its tag is
 older than 8 days: a promotion takes no longer when nothing is wrong. Nothing
 starts the cluster track after the promotion. Start it by hand, or the pull
-request waits for the next run, up to two weeks. A start by hand moves the pins as
-on a Monday, but it cuts a release only with `-f dry_run=false`.
+request waits for the next run, up to two weeks. A start by hand is a dry run, which
+writes nothing and says what it would do. With `-f dry_run=false` it works as on a
+Monday.
 
 To stop a merge, do one of these on the pull request:
 

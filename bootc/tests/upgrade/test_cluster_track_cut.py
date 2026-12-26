@@ -138,6 +138,7 @@ class Cutting(Merging):
     def cut(self, jobs=JOBS, patch=1, **options):
         """One whole run."""
         track = Run(self, patch, **options)
+        track.says()
         for name in jobs:
             track.job(name)
         return track
@@ -202,20 +203,79 @@ def test_the_track_cuts_a_cluster_patch(cutting):
     assert results(track) == ["success"] + ["skipped"] * 3 and cutting.issue() is None
 
 
-@pytest.mark.parametrize("options, off", [
-    ({"event": "workflow_dispatch", "dry_run": True}, False), ({}, True),
-    ({"event": "workflow_dispatch", "dry_run": False}, True)])
-def test_a_dry_run_and_the_switch_stop_before_anything(cutting, options, off):
-    if off:
-        cutting.cuts_on_main("report-only")
+@pytest.mark.parametrize("options", [{}, {"event": "workflow_dispatch", "dry_run": False}])
+def test_with_the_switch_off_the_run_only_bumps(cutting, options):
+    cutting.cuts_on_main("report-only")
     track = cutting.cut(**options)
     assert results(track) == ["success"] + ["skipped"] * 3, log(track)
     said = track.jobs["release"]["log"]
-    for text in ("The next release: " + cutting.next, "imageRelease: ", "| metallb |",
-                 "`autoCut`" if off else "this is a dry run"):
+    for text in ("The next release: " + cutting.next, "imageRelease: ", "| metallb |", "`autoCut`"):
         assert text in said
+    assert [pull["merged"] for pull in cutting.of("bot/cluster-track")] == [True]
     assert cutting.tags() == [] and cutting.of("bot/release") == []
     assert cutting.entries()[-1] != cutting.next and cutting.issue() is None
+
+
+def everything(cutting):
+    """All that a run could change on GitHub."""
+    # refs/pull is GitHub's own: the fake makes it when somebody asks
+    return [cutting.git(cutting.origin, "for-each-ref", "refs/heads", "refs/tags")] + [
+        cutting.saved(key) for key in ("pulls", "comments", "issues", "signed")]
+
+
+def both_open(cutting):
+    """Both pull requests of the bot wait, and the track has its issue."""
+    cutting.save(checks=dict(cutting.saved("checks"), **{"kind-e2e": "failure"}))
+    cutting.ship()
+    cutting.cut()
+    assert [pull["state"] for pull in cutting.pulls()] == ["closed", "open", "open"]
+    assert cutting.issue() is not None and cutting.saved("comments")
+    cutting.save(checks=dict.fromkeys(cutting.saved("checks"), "success"))
+
+
+def with_a_commit_of_a_person(cutting):
+    both_open(cutting)
+    cutting.push_to_the_branch()
+
+
+# {name: (what is there before, how many versions the bump moves, what the run says)}
+DRY = {
+    "nothing is open": (lambda c: None, 1, "the release bot opens a pull request with this bump"),
+    "both are open": (both_open, 2, "the release bot updates #301 with this bump"),
+    "nothing is left to move": (both_open, 0, "the release bot closes #301"),
+    "a person's work": (with_a_commit_of_a_person, 2, "#301 has work that is not the bot's"),
+}
+
+
+@pytest.mark.parametrize("name, options", [
+    *((name, {"dry_run": True}) for name in DRY),
+    # on another branch every run is one
+    ("both are open", {"dry_run": False, "ref": "refs/heads/ra/x"})])
+def test_a_dry_run_writes_nothing_at_all(cutting, name, options):
+    before, patch, said = DRY[name]
+    before(cutting)
+    cutting.ship(801)
+    cutting.git(cutting.origin, "branch", "ra/x", "main")
+    was, calls = everything(cutting), len(cutting.saved("calls"))
+    track = cutting.cut(patch=patch, event="workflow_dispatch", **options)
+    assert everything(cutting) == was, log(track)
+    # and it did not even try
+    asked = cutting.saved("calls")[calls:]
+    assert asked and all(call[0] == "GET" for call in asked), asked
+    assert [name for name in JOBS if track.jobs[name]["result"] != "skipped"] == ["release"]
+    # it says what it would do, with the version, the entry and the notes
+    for text in ("This is a dry run", said):
+        assert text in track.jobs["bump"]["log"]
+    # red where the real run would be
+    assert track.jobs["bump"]["result"] == ("failure" if "person" in name else "success")
+    for text in ("The next release: " + cutting.next, "imageRelease: ", "| metrics-server |",
+                 "this is a dry run", "without the pins that this run would move"):
+        assert text in track.jobs["release"]["log"]
+
+
+def test_a_run_that_writes_is_no_dry_run(cutting):
+    assert Run(cutting).says() is None
+    assert Run(cutting, event="workflow_dispatch", dry_run=False).says() is None
 
 
 def test_a_dispatch_that_is_no_dry_run_cuts(cutting):
@@ -485,6 +545,48 @@ def test_a_release_that_a_person_makes_goes_first(cutting, name):
         assert results(track) == ["success"] + ["skipped"] * 3
         assert cutting.pulls() == before[1]
         assert "Waits: " in track.jobs["release"]["log"]
+
+
+def on(day):
+    return dict.fromkeys(("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"), day + "T10:00:00+0100")
+
+
+def test_the_run_leaves_since_when_a_person_prepares_a_release(cutting):
+    # for whoever shows it: such a release is never red, whatever its age
+    cutting.ship()
+    cutting.switch_on_main("report-only")
+    tree, env = cutting.path / "person", cutting.env
+    cutting.git(cutting.path, "clone", "--quiet", cutting.origin, tree)
+
+    def commit(day, *more):
+        cutting.env = dict(env, **on(day))
+        cutting.git(tree, "-c", "user.name=x", "-c", "user.email=me@example.org", *(
+            more or ("commit", "--quiet", "--allow-empty", "-a", "-m", "x")))
+        cutting.env = env
+    # a branch, since its first own commit
+    cutting.git(tree, "switch", "--quiet", "-c", "release/v9.9.9")
+    commit("2026-12-10")
+    commit("2026-12-12")
+    # an entry, since its merge into main, and not since somebody wrote it
+    cutting.git(tree, "switch", "--quiet", "-c", "fix/x", "main")
+    text = (tree / RELEASES).read_text()
+    (tree / RELEASES).write_text(text.replace(
+        "\nreleases:\n", "\n  - version: %s\n    imageRelease: v2.8.0\n    notes: x\n\nreleases:\n"
+        % cutting.next, 1))
+    commit("2026-12-11")
+    cutting.git(tree, "switch", "--quiet", "main")
+    commit("2026-12-14", "merge", "--quiet", "--no-ff", "-m", "x", "fix/x")
+    (tree / RELEASES).write_text((tree / RELEASES).read_text() + "# later\n")
+    commit("2026-12-15")
+    cutting.git(tree, "push", "--quiet", cutting.origin, "main", "release/v9.9.9")
+    track = cutting.cut()
+    decision = json.loads((track.artifacts / "release/decision.json").read_text())
+    assert decision["action"] == "wait" and cutting.issue() is None, log(track)
+    found = {each["why"]: each["since"] for each in decision["waits"]}
+    [entry] = [since for why, since in found.items() if "lists " + cutting.next in why]
+    [branch] = [since for why, since in found.items() if "`release/v9.9.9`" in why]
+    assert (entry, branch) == ("2026-12-14T09:00:00Z", "2026-12-10T09:00:00Z")
+    assert "(since 2026-12-10)" in track.jobs["release"]["log"]
 
 
 def test_a_job_that_died_reaches_the_issue(cutting):

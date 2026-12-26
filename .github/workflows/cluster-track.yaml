@@ -1,4 +1,7 @@
 name: Cluster track
+# The facts about the last runs leave a dry run out, by this name (watch-facts/last-runs.sh
+# and status-facts.sh): it does none of the work.
+run-name: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) && 'Cluster track' || 'Cluster track, dry run' }}
 
 # The cluster track of the release automation (k4all#230): every two weeks it
 # moves the pins of the release manifest that have an in-line update, in one
@@ -15,8 +18,9 @@ name: Cluster track
 # makes it Latest. A red run means that a human is needed: read the run's summary, or
 # the one open ready-for-human issue of the track.
 #
-# A dispatch bumps as on a Monday. It cuts nothing unless dry_run is turned off, and on
-# another branch than main it never does.
+# A dispatch is a dry run unless dry_run is turned off, and on another branch than main it
+# always is. A dry run only says what it would do, and writes nothing: no pull request, no
+# comment, no tag, no issue. With dry_run off a dispatch works as on a Monday.
 #
 # The rules are in the release planner, not here: which Mondays
 # (release-planner.py cluster-due), what moves and what the pull request says
@@ -25,9 +29,9 @@ name: Cluster track
 #
 # Nine jobs, so that the App's key and what other people write never meet:
 #   bump          reads upstream and leaves the new manifest and the text of
-#                 the pull request as an artifact. It has no secret, so on
-#                 another branch than main it is the dry run: the jobs with the
-#                 key, and the report, are skipped.
+#                 the pull request as an artifact. It has no secret. In a dry run
+#                 it also says what the bot would do with its pull request; the jobs
+#                 with the key, bot-owned, and the report are then skipped.
 #   pull-request  has the App's token. The environment release-bot gives the key
 #                 to main alone, and this file must keep the job on a hosted
 #                 runner (bootc/tests/upgrade/test_bot_workflows.py). Of the
@@ -36,8 +40,7 @@ name: Cluster track
 #   bot-owned     waits for the required checks of the commit that the job before
 #                 it pushed, at most WAIT_MINUTES. Then it reads the pull
 #                 request back from GitHub and upstream's versions again, by
-#                 itself, and gives the verdict. No secret: on another branch it
-#                 is part of the dry run.
+#                 itself, and gives the verdict. No secret.
 #   merge         has the App's token, made after the wait: it lives one hour. It
 #                 does not believe the verdict: main's planner of now looks at the
 #                 switch, the pull request and its checks again, and only then
@@ -68,7 +71,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Dry run: say which release it would cut, and cut none"
+        description: "Dry run: say what it would do, and write nothing"
         type: boolean
         default: true
 
@@ -76,7 +79,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: cluster-track
+  # A dry run has a group of its own: it would cancel a real run that waits.
+  group: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) && 'cluster-track' || 'cluster-track-dry-run' }}
   cancel-in-progress: false
 
 env:
@@ -90,6 +94,7 @@ jobs:
     permissions:
       contents: read
       actions: read   # when the watch last ran
+      pull-requests: read
     outputs:
       due: ${{ steps.due.outputs.due }}
       decided: ${{ steps.bump.outputs.decided }}
@@ -159,6 +164,11 @@ jobs:
           fi
           exit "$status"
 
+      - name: Say what the release bot would do, in a dry run
+        # It reads the bot's open pull request, and writes nothing.
+        if: ${{ !cancelled() && steps.bump.outputs.decided == 'true' && !(github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false)) }}
+        run: bash bootc/upgrade/bot-pull-request.sh bump dry-run
+
       - name: Upload the bump
         if: ${{ !cancelled() && steps.due.outputs.due == 'true' }}
         uses: actions/upload-artifact@v4
@@ -172,7 +182,7 @@ jobs:
     name: pull request
     needs: bump
     # Also when the bump is red: what could be checked still moves.
-    if: ${{ !cancelled() && needs.bump.outputs.decided == 'true' && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && needs.bump.outputs.decided == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) }}
     runs-on: ubuntu-24.04
     environment: release-bot
     timeout-minutes: 10
@@ -222,8 +232,8 @@ jobs:
     name: bot-owned
     needs: [bump, pull-request]
     # Also when they are red: with a person's commit on the branch the comment
-    # has to say why the pull request waits.
-    if: ${{ !cancelled() && needs.bump.outputs.due == 'true' }}
+    # has to say why the pull request waits. A dry run wrote nothing to judge.
+    if: ${{ !cancelled() && needs.bump.outputs.due == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -287,7 +297,7 @@ jobs:
     name: merge
     needs: bot-owned
     # Also when the verdict is red: the comment has to say why.
-    if: ${{ !cancelled() && needs.bot-owned.outputs.decision != '' && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && needs.bot-owned.outputs.decision != '' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) }}
     runs-on: ubuntu-24.04
     environment: release-bot
     timeout-minutes: 10
@@ -404,7 +414,7 @@ jobs:
   release-pull-request:
     name: release pull request
     needs: release
-    if: ${{ !cancelled() && needs.release.outputs.go == 'write' && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && needs.release.outputs.go == 'write' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) }}
     runs-on: ubuntu-24.04
     environment: release-bot
     timeout-minutes: 10
@@ -523,7 +533,7 @@ jobs:
     name: cut
     needs: [release, release-owned]
     # Also when the verdict is red: the comment has to say why.
-    if: ${{ !cancelled() && (needs.release.outputs.go == 'tag' || needs.release-owned.outputs.decision != '') && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && (needs.release.outputs.go == 'tag' || needs.release-owned.outputs.decision != '') && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) }}
     runs-on: ubuntu-24.04
     environment: release-bot
     timeout-minutes: 20
@@ -573,8 +583,9 @@ jobs:
     name: report
     needs: [bump, pull-request, bot-owned, merge, release, release-pull-request, release-owned, cut]
     # Not on a Monday that is not the track's: a run that checked nothing must
-    # not close the issue. A bump job that died says nothing about the day.
-    if: ${{ !cancelled() && needs.bump.outputs.due != 'false' && github.ref == 'refs/heads/main' }}
+    # not close the issue. A bump job that died says nothing about the day. The issue
+    # is about the runs that write, so a dry run does not touch it.
+    if: ${{ !cancelled() && needs.bump.outputs.due != 'false' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

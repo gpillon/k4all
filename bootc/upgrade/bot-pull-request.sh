@@ -1,6 +1,7 @@
 #!/bin/bash
 # Opens, updates or closes the one bump pull request of the cluster track:
 #   bot-pull-request.sh BUMP_DIR VERDICT
+#   bot-pull-request.sh BUMP_DIR dry-run    only says what it would do
 # BUMP_DIR has what "release-planner.py cluster-bump decide" wrote.
 # "release-planner.py bot-pull-request" decides; this script only fetches the
 # open pull request and applies the decision. It never tags, and never merges
@@ -12,7 +13,7 @@
 #
 # Runs in a checkout of main whose origin accepts pushes of the release bot,
 # with its token as GH_TOKEN: with the default token of the workflow the
-# checks of the pull request would not start.
+# checks of the pull request would not start. A dry run only reads, with any token.
 set -euo pipefail
 
 BUMP="$(cd "$1" && pwd)"
@@ -34,6 +35,10 @@ BRANCH="$(decide <<< '[]' | jq -r .branch)"
 open_pulls "$BRANCH"
 
 status=0
+if [ "$2" = dry-run ]; then
+  decide --dry-run < "$WORK/pulls.json" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}" || status=$?
+  exit "$status"
+fi
 decide --verdict "$WORK/verdict.json" < "$WORK/pulls.json" > "$WORK/decision.json" || status=$?
 if [ "$status" != 0 ]; then
   if [ -f "$WORK/verdict.json" ]; then mv "$WORK/verdict.json" "$VERDICT"; fi

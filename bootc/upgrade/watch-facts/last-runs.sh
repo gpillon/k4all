@@ -1,7 +1,8 @@
 #!/bin/bash
 # Facts of the watch and of the cluster track: when each of the two, and the
 # promotion, last ran on main, as last-runs-{watch,cluster,promotion}.json in the
-# directory $1 (release_planner/last_runs.py). A file is there only when its fetch
+# directory $1 (release_planner/last_runs.py). A dry run of the cluster track did none of
+# its work, so it is no run here: its name says it. A file is there only when its fetch
 # succeeded. Needs the history of main, and GH_TOKEN with actions: read.
 set -uo pipefail
 
@@ -16,7 +17,9 @@ fetch() {
   if [ -n "${since}" ] && RATE_LIMIT_NOTE="${file}.rate-limit" python3 bootc/upgrade/github_api.py \
       "repos/{owner}/{repo}/actions/workflows/$2/runs?branch=main&status=completed&per_page=100" |
       jq -e --arg since "${since}" \
-        '{since: $since, runs: [.workflow_runs[] | {created_at, event, conclusion}]}' \
+        '{since: $since, runs: [.workflow_runs[]
+           | select((.display_title // "") | endswith(", dry run") | not)
+           | {created_at, event, conclusion}]}' \
         > "${file}.part"; then
     mv "${file}.part" "${file}"
   else

@@ -62,6 +62,9 @@ def test_a_misplaced_key_is_found(job):
 # have none.
 WITH_THE_KEY = ["pull-request", "merge", "release-pull-request", "cut"]
 JUDGES = {"bot-owned": "merge", "release-owned": "cut"}
+# When a run writes. In every other one, a dry run, no job starts that can write.
+WRITES = ("github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || "
+          "inputs.dry_run == false)")
 
 
 def test_the_cluster_track_uses_the_key_on_main_only_and_in_four_jobs():
@@ -69,7 +72,7 @@ def test_the_cluster_track_uses_the_key_on_main_only_and_in_four_jobs():
     assert triggers(workflow) == {"schedule", "workflow_dispatch"}
     assert [name for name, job in workflow["jobs"].items() if "environment" in job] == WITH_THE_KEY
     for name in WITH_THE_KEY + ["report"]:
-        assert "github.ref == 'refs/heads/main'" in workflow["jobs"][name]["if"]
+        assert workflow["jobs"][name]["if"].endswith(" && %s }}" % WRITES), name
 
 
 def test_what_a_pull_request_starts_never_has_the_key():
@@ -183,14 +186,19 @@ def test_the_key_gives_what_its_jobs_need_and_no_more():
 
 
 # --- the release (k4all#257) ----------------------------------------------------------------
-def test_a_dispatch_cuts_nothing_unless_somebody_says_so():
+def test_a_dispatch_writes_nothing_unless_somebody_says_so():
     workflow = yaml.safe_load(WORKFLOWS["cluster-track.yaml"])
     given = workflow[True]["workflow_dispatch"]["inputs"]["dry_run"]
     assert (given["type"], given["default"]) == ("boolean", True)
+    assert "write nothing" in given["description"]
     [plan] = steps_with(workflow["jobs"]["release"], "cut plan")
-    assert plan["env"]["DRY_RUN"] == (
-        "${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || "
-        "inputs.dry_run == false) && 'false' || 'true' }}")
+    assert plan["env"]["DRY_RUN"] == "${{ %s && 'false' || 'true' }}" % WRITES
+    # what a run did not write has no verdict
+    assert WRITES in workflow["jobs"]["bot-owned"]["if"]
+    # in every other run the job that makes the bump says what the bot would do
+    [says] = steps_with(workflow["jobs"]["bump"], "bot-pull-request.sh")
+    assert says["run"] == "bash bootc/upgrade/bot-pull-request.sh bump dry-run"
+    assert says["if"].endswith(" && !(%s) }}" % WRITES)
     # no job that writes starts without the planner's word
     for name, wants in (("release-pull-request", "needs.release.outputs.go == 'write'"),
                         ("release-owned", "needs.release.outputs.go == 'write'"),
@@ -255,9 +263,20 @@ def test_the_cluster_track_runs_every_monday_and_the_watch_before_it():
 
 
 def test_a_second_run_of_the_cluster_track_waits_for_the_first():
-    # it must not cut the merge in the middle
+    # it must not cut the merge in the middle. A dry run has a group of its own: in the
+    # same one it would cancel a run of Monday that waits
     assert yaml.safe_load(WORKFLOWS["cluster-track.yaml"])["concurrency"] == {
-        "group": "cluster-track", "cancel-in-progress": False}
+        "group": "${{ %s && 'cluster-track' || 'cluster-track-dry-run' }}" % WRITES,
+        "cancel-in-progress": False}
+
+
+def test_a_dry_run_is_no_run_of_the_track():
+    # it would hide that the track stopped: the facts leave it out, by its name
+    assert yaml.safe_load(WORKFLOWS["cluster-track.yaml"])["run-name"] == \
+        "${{ %s && 'Cluster track' || 'Cluster track, dry run' }}" % WRITES
+    for name in ("status-facts.sh", os.path.join("watch-facts", "last-runs.sh")):
+        with open(os.path.join(UPGRADE, name), encoding="utf-8") as fh:
+            assert 'select((.display_title // "") | endswith(", dry run") | not)' in fh.read()
 
 
 def test_the_default_token_of_the_cluster_track_writes_only_the_issue():
