@@ -79,7 +79,8 @@ it:
   the code of its own tree, and an old image release can lack these rules. So the
   check reads what came to main between the image release and the cluster patch.
   It refuses a change of the host with `class: minor` until the branch takes it
-  back with `git revert`, and it names the other ones to a person.
+  back with `git revert`, and it names the other ones to a person. What main took
+  back itself before the tag does not count.
 
 Git cannot know why v2.9.0 was given up. So the check names what a person has to look
 at: a component that both releases move, a change of the host that no image of the

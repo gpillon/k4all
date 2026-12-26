@@ -16,16 +16,18 @@ new release is built from: HEAD, or refs/tags/TAG. It writes
                      merge only what it has from no side. sources: the commits that its
                      message names, in the line of `git cherry-pick -x`:
                      [{commit, onMain, paths}]. reverts: the commits that its message
-                     names, in the line of `git revert`. same: whether its patch is the one
-                     of its sources, or, when it has none, the opposite of what it reverts,
-                     by `git patch-id`; null when it names none. The lines around a change count, and
-                     whitespace too. What each release writes for itself does not
+                     names, in the line of `git revert`. same: whether its patch
+                     is the one of its sources, or, when it has none, the opposite of what it
+                     reverts, by `git patch-id`; null when it names none. The lines around a
+                     change count, and whitespace too. What each release writes for itself
+                     does not
     image            the image release of LATEST when that is a cluster patch, or null
     unshipped        what a cluster patch has in its tree and no image has, the oldest
                      first: the commits on the first-parent line of main from `image` to
-                     LATEST, [{commit, subject, paths, commits, fragments}]. commits: it
-                     and those that it merged. fragments: [{path, text}] of the change
-                     fragments that it brought, as main has them, or else LATEST
+                     LATEST, [{commit, subject, paths, commits, fragments, reverts, same}].
+                     commits: it and those that it merged. fragments: [{path, text}] of
+                     the change fragments that it brings, as main has them, or else LATEST. reverts: what the messages of `commits` name, and is not
+                     one of them
     pins             {own, main, latest}: {component: version} of the three release
                      manifests
     gaveUp           {version: {before, own}}: the same of each release newer than LATEST
@@ -94,19 +96,33 @@ def image_of(repo, latest, old):
                  if row["version"] == latest), None)
 
 
-def unshipped(repo, image, old):
+def brought(repo, commit, paths, *refs):
+    """The change fragments among ``paths``, what ``commit`` changes. One that it deletes is
+    none. The text is the one of the first of ``refs`` that has it, or of ``commit``."""
+    return [{"path": path, "text": text_at(repo, path, *refs, commit)} for path in paths
+            if FRAGMENT.fullmatch(path) and git(repo, "ls-tree", "--name-only", commit, "--", path)]
+
+
+def changed(repo, commit):
+    """What ``commit`` changes on its line: of a merge, all that it brings."""
+    return names(git(repo, "diff", "--name-only", "--no-renames", "-z", commit + "^1", commit))
+
+
+def unshipped(repo, image, old, on_main):
     if image is None:
         return []
     fetch_tag(repo, image)
     found = []
     for one in git(repo, "rev-list", "--first-parent", "--reverse", old,
                    "^refs/tags/%s^{commit}" % image).split():
-        paths = names(git(repo, "diff", "--name-only", "--no-renames", "-z", one + "^1", one))
+        paths, only = changed(repo, one), (one, "^" + one + "^1")
+        commits = git(repo, "rev-list", *only).split()
+        reverts = [name for name in REVERT.findall(git(repo, "log", "--format=%B", *only))
+                   if name not in commits]
         found.append({
             "commit": one, "subject": git(repo, "log", "-1", "--format=%s", one).strip(), "paths": paths,
-            "commits": git(repo, "rev-list", one, "^" + one + "^1").split(),
-            "fragments": [{"path": path, "text": text_at(repo, path, MAIN, old, one)}
-                          for path in paths if FRAGMENT.fullmatch(path)]})
+            "commits": commits, "fragments": brought(repo, one, paths, MAIN, old), "reverts": reverts,
+            "same": is_same(repo, one, [], reverts, on_main)})
     return found
 
 
@@ -154,25 +170,22 @@ def patch_id(repo, pairs):
                           stdout=subprocess.PIPE, check=True).stdout.split()[:1]
 
 
-def is_same(repo, row, there):
-    """`same` of an own commit. there: the commits that it can name."""
-    # the pick of a revert names both, and is compared with its source
-    named = [each["commit"] for each in row["sources"]] or row["reverts"]
-    if not named:
+def is_same(repo, commit, sources, reverts, there):
+    """`same` of ``commit``. The pick of a revert names both, and is compared with its source.
+    there: the commits that it can name."""
+    if not sources and not reverts:
         return None
-    if not set(named) <= there:
+    if not set(sources or reverts) <= there:
         return False
-    return patch_id(repo, [(row["commit"] + "^1", row["commit"])]) == patch_id(
-        repo, [(each["commit"] + "^1", each["commit"]) for each in row["sources"]]
-        or [(one, one + "^1") for one in row["reverts"]])
+    return patch_id(repo, [(commit + "^1", commit)]) == patch_id(
+        repo, [(one + "^1", one) for one in sources] or [(one, one + "^1") for one in reverts])
 
 
 def source(repo, commit, on_main):
     if commit not in on_main:
         return {"commit": commit, "onMain": False, "paths": []}
     # what a merge brings is what somebody picks of it
-    return {"commit": commit, "onMain": True, "paths": names(git(
-        repo, "diff", "--name-only", "--no-renames", "-z", commit + "^1", commit))}
+    return {"commit": commit, "onMain": True, "paths": changed(repo, commit)}
 
 
 def facts(repo, latest, commit):
@@ -187,14 +200,14 @@ def facts(repo, latest, commit):
         if one in on_main:
             from_main.append(row)
         else:
-            own.insert(0, dict(row, paths=own_paths(repo, one), sources=[
-                source(repo, name, on_main) for name in SOURCE.findall(message)],
-                               reverts=REVERT.findall(message)))
+            sources, reverts = SOURCE.findall(message), REVERT.findall(message)
+            own.insert(0, dict(
+                row, paths=own_paths(repo, one), reverts=reverts,
+                sources=[source(repo, name, on_main) for name in sources],
+                same=is_same(repo, one, sources, reverts, on_main)))
     image = image_of(repo, latest, old)
-    for row in own:
-        row["same"] = is_same(repo, row, on_main)
     return {"latest": latest, "hasLatest": is_ancestor(repo, old, new), "fromMain": from_main,
-            "own": own, "image": image, "unshipped": unshipped(repo, image, old),
+            "own": own, "image": image, "unshipped": unshipped(repo, image, old, on_main),
             "gaveUp": given_up(repo, latest, old), "pins": {"own": pins(repo, new), "main": pins(repo, MAIN),
                                  "latest": pins(repo, old)}}
 

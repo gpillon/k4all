@@ -10,7 +10,7 @@ import sys
 
 import pytest
 
-from older_stream_repo import FIX, Repository, fragment
+from older_stream_repo import FIX, HOST, Repository, fragment
 from planner import UPGRADE, run
 from release_planner import candidates, given_up, older_stream
 from release_planner.facts import FactError
@@ -47,13 +47,6 @@ def reasons(tree, commit="HEAD"):
 def one(tree):
     (reason,) = reasons(tree)
     return reason
-
-
-def said_of(repo):
-    """([why it may not go out], [what a person looks at]) of the branch."""
-    branch = facts_of(repo.path)
-    return ([problem.what for problem in older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch)],
-            older_stream.compare_by_hand("v2.8.4", LISTED, branch))
 
 
 # --- what may go out -----------------------------------------------------------------------------
@@ -186,7 +179,7 @@ def test_a_change_that_comes_back_on_the_branch_is_there(after_a_cluster_patch, 
         repo.pick(repo.big + "^2")
     else:
         repo.git("revert", "--no-edit", "HEAD")
-    assert reasons(repo.path) != []
+    assert len(reasons(repo.path)) == 1
 
 
 def test_only_what_a_cluster_patch_has_can_be_taken_back(after_a_cluster_patch):
@@ -244,6 +237,100 @@ def test_a_change_with_no_class_is_named(after_a_cluster_patch, text):
         {"path": "bootc/upgrade/changes/440.yaml", "text": text}]
     assert older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch) == []
     assert "with 2 changes of the host" in older_stream.compare_by_hand("v2.8.4", LISTED, branch)[0]
+
+
+def said_of(repo):
+    """([why it may not go out], [what a person looks at]) of the branch."""
+    branch = facts_of(repo.path)
+    return ([problem.what for problem in older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch)],
+            older_stream.compare_by_hand("v2.8.4", LISTED, branch))
+
+
+def with_a_try(repo):
+    """The revert is one of three commits, and the other two are a try and its end."""
+    repo.git("checkout", "-q", "-b", "try")
+    repo.revert(repo.big).commit("fix: a try", {HOST + "-try": "x\n"})
+    repo.revert("HEAD")
+    repo.git("checkout", "-q", "main")
+    repo.git("merge", "-q", "--no-ff", "-m", "Merge pull request #1 from try", "try")
+
+
+@pytest.mark.parametrize("then", [
+    with_a_try,
+    lambda repo: repo.pull_a_revert(repo.big),          # GitHub's button
+    lambda repo: repo.pull_a_revert(repo.big + "^2"),   # somebody named the commit, not its merge
+    lambda repo: repo.revert(repo.big)])                # with no pull request
+def test_what_main_took_back_itself_is_not_asked_of_the_branch(tmp_path, then):
+    # the revert deletes the change fragment too
+    repo = Repository(tmp_path, image="v2.8.2", then=then)
+    repo.start().pick(repo.fix).release()
+    red, look = said_of(repo)
+    assert red == [] and len(look) == 1
+    # only #441, and not the revert, which is nothing new for a node
+    assert "with 1 change of the host" in look[0] and repo.small[:12] in look[0]
+
+
+def test_a_revert_on_main_that_is_not_the_opposite_is_said_to_a_person(tmp_path):
+    repo = Repository(tmp_path, image="v2.8.2", then=lambda repo: repo.pull_a_revert(
+        repo.big, "one\nTWO\nthree\nfour\nfive\nsix\nseven\neight\nNINE\n"))
+    red, look = said_of(repo.start().pick(repo.fix).release())
+    assert red == [] and "with 2 changes of the host" in look[0] and "from revert-" in look[0]
+
+
+def test_a_revert_on_main_of_what_nodes_have_is_a_change(tmp_path):
+    def then(repo):
+        repo.git("checkout", "-q", "main")
+        repo.revert(repo.shipped)
+    repo = Repository(tmp_path, image="v2.8.2", then=then)
+    red, look = said_of(repo.start().revert(repo.big).pick(repo.fix).release())
+    assert red == [] and "with 2 changes of the host" in look[0] and "Revert \"feat: a tool\"" in look[0]
+
+
+def test_a_revert_on_main_that_also_takes_back_what_nodes_have_is_a_change(tmp_path):
+    def then(repo):
+        repo.git("checkout", "-q", "-b", "both")
+        repo.revert(repo.big).revert(repo.shipped)
+        repo.git("checkout", "-q", "main")
+        repo.git("merge", "-q", "--no-ff", "-m", "Merge pull request #1 from both", "both")
+    red, look = said_of(Repository(tmp_path, image="v2.8.2", then=then).start())
+    assert red == [] and "with 2 changes of the host" in look[0] and "from both" in look[0]
+
+
+def bring_it_back(repo):
+    repo.gone = repo.pull_a_revert(repo.big)
+    repo.again = repo.pull_a_revert(repo.gone)
+
+
+def test_what_main_brought_back_does_not_go_out(tmp_path):
+    repo = Repository(tmp_path, image="v2.8.2", then=bring_it_back)
+    red, _ = said_of(repo.start().pick(repo.fix).release())
+    assert len(red) == 1 and "would ship 1 change of `class: minor`" in red[0]
+    # the branch takes back the change, or the one that brought it back
+    for commit in (repo.big, repo.again):
+        red, look = said_of(repo.start().revert(commit).pick(repo.fix).release())
+        assert red == [] and "with 1 change of the host" in look[0] and repo.small[:12] in look[0]
+
+
+def test_nor_what_the_branch_brings_back(tmp_path):
+    repo = Repository(tmp_path, image="v2.8.2", then=lambda repo: setattr(
+        repo, "gone", repo.pull_a_revert(repo.big)))
+    red, _ = said_of(repo.start().revert(repo.gone).pick(repo.fix).release())
+    assert len(red) == 1 and "would ship 1 change of `class: minor`" in red[0] and repo.big[:12] in red[0]
+
+
+def test_a_part_of_a_change_that_main_took_back_leaves_the_rest(tmp_path):
+    def then(repo):
+        repo.git("checkout", "-q", "-b", "two")
+        repo.commit("feat(host)!: one half", dict(fragment(442, "minor"), **{HOST + "-a": "a\n"}))
+        half = repo.commit("feat(host)!: the other half", {HOST + "-b": "b\n"})
+        repo.git("checkout", "-q", "main")
+        repo.git("merge", "-q", "--no-ff", "-m", "Merge pull request #1 from two", "two")
+        repo.two = repo.head()
+        repo.pull_a_revert(half)
+        repo.pull_a_revert(repo.big)
+    repo = Repository(tmp_path, image="v2.8.2", then=then)
+    red, _ = said_of(repo.start().pick(repo.fix).release())
+    assert len(red) == 1 and "1 change of `class: minor`" in red[0] and repo.two[:12] in red[0]
 
 
 def test_a_checkout_with_one_commit_is_enough_for_that_too(after_a_cluster_patch, tmp_path):

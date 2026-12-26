@@ -913,7 +913,8 @@ there yet. main has the content of v2.9.0, so v2.8.4 comes from a branch:
    When the Latest release is a cluster patch, its tag is on main, and its tree can have changes
    of the host that no image has shipped. v2.8.4 has an image of its own, so it ships them. Take
    each one with `class: minor` back on the branch, with `git revert` (a merge needs `-m 1`), and
-   keep the line `This reverts commit SHA`. The other ones may stay.
+   keep the line `This reverts commit SHA`. The other ones may stay. What main reverted itself
+   before the tag v2.8.3 needs nothing.
 3. On the branch, move the entry of v2.9.0 to `givenUp` as on main, and add v2.8.4 to
    `releases`. It is a patch with an image of its own. It may sync its manifest.
 4. Tag v2.8.4 on the branch. Then add the same entry to `releases.yaml` on main: the promotion

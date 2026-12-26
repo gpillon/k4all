@@ -78,6 +78,12 @@ def check(branch, latest):
     def shas(found):
         return all(SHA.fullmatch(sha) for sha in found)
 
+    def brought(found):
+        return all(isinstance(each["path"], str) and isinstance(each["text"], str) for each in found)
+
+    def compared(row, names):
+        return shas(row["reverts"]) and row["same"] in ((True, False) if names else (None,))
+
     def commits(rows):
         return all(SHA.fullmatch(row["commit"]) and isinstance(row["subject"], str) for row in rows)
     try:
@@ -87,16 +93,13 @@ def check(branch, latest):
                  and all(SHA.fullmatch(source["commit"]) and isinstance(source["onMain"], bool)
                          and isinstance(source["paths"], list)
                          for row in branch["own"] for source in row["sources"])
-                 and all(shas(row["reverts"]) and row["same"] in (
-                     (True, False) if row["sources"] or row["reverts"] else (None,))
-                         for row in branch["own"])
+                 and all(compared(row, row["sources"] or row["reverts"]) for row in branch["own"])
                  and (isinstance(branch["image"], str) if branch["unshipped"]
                       else branch["image"] is None or isinstance(branch["image"], str))
                  and commits(branch["unshipped"])
-                 and all(shas(row["commits"]) and isinstance(path, str)
-                         for row in branch["unshipped"] for path in row["paths"])
-                 and all(isinstance(each["path"], str) and isinstance(each["text"], str)
-                         for row in branch["unshipped"] for each in row["fragments"])
+                 and all(shas(row["commits"]) and brought(row["fragments"])
+                         and compared(row, row["reverts"]) for row in branch["unshipped"])
+                 and all(isinstance(path, str) for row in branch["unshipped"] for path in row["paths"])
                  and all(isinstance(version, str) for name in ("own", "main", "latest")
                          for version in branch["pins"][name].values())
                  and all(isinstance(version, str) for gone in branch["gaveUp"].values()
@@ -142,21 +145,50 @@ def _newer_than_main(pins):
 
 
 def _taken_back(branch):
-    """The commits of `unshipped` that the branch reverts, and does not pick again later."""
-    gone = set()
+    """The commits of `unshipped` that bring nothing: main or the branch took them back, or
+    they are the exact revert of others of them. Who takes a revert back brings again what
+    that one took."""
+    gone, exact, took = set(), set(), {}
+
+    def undo(commit):
+        gone.add(commit)
+        for other in took[commit]:
+            redo(other)
+
+    def redo(commit):
+        if commit not in exact:
+            gone.discard(commit)
+        for other in took[commit]:
+            undo(other)
+
+    before = []
+    for change in branch["unshipped"]:
+        reverts = set(change["reverts"])
+        # by its name on main, or by all that it merged
+        found = [old for old in before if old["commit"] in reverts
+                 or set(old["commits"]) - {old["commit"]} and set(old["commits"]) - {old["commit"]} <= reverts]
+        took[change["commit"]] = [old["commit"] for old in found]
+        for old in found:
+            undo(old["commit"])
+        if found and change["same"] and reverts <= {name for old in found for name in old["commits"]}:
+            exact.add(change["commit"])
+            gone.add(change["commit"])
+        before.append(change)
     for row in branch["own"]:
-        gone |= {change["commit"] for change in branch["unshipped"] if change["commit"] in row["reverts"]}
-        back = {source["commit"] for source in row["sources"]}
-        gone -= {change["commit"] for change in branch["unshipped"] if back & set(change["commits"])}
+        picked = {source["commit"] for source in row["sources"]}
+        for change in branch["unshipped"]:
+            if change["commit"] in row["reverts"]:
+                undo(change["commit"])
+            if picked & set(change["commits"]):
+                redo(change["commit"])
     return gone
 
 
-def _class_of(change):
-    """The latest class of the fragments that ``change`` brought, or None when nobody can
-    tell: a pull request that collects others has theirs too."""
+def _class_of(brought):
+    """The latest class of the change fragments ``brought``, or None when nobody can tell: a
+    pull request that collects others has theirs too."""
     try:
-        found = [fragments.parse(each["text"], each["path"]).release_class
-                 for each in change["fragments"]]
+        found = [fragments.parse(each["text"], each["path"]).release_class for each in brought]
     except fragments.FragmentError:
         return None
     return max(found, key=fragments.CLASSES.index, default=None)
@@ -168,7 +200,7 @@ def _first_shipped(branch):
     gone, minor, other = _taken_back(branch), [], []
     for change in branch["unshipped"]:
         if change["commit"] not in gone and "host" in fragments.touched(REPO, change["paths"]):
-            (minor if _class_of(change) == "minor" else other).append(change)
+            (minor if _class_of(change["fragments"]) == "minor" else other).append(change)
     return minor, other
 
 
