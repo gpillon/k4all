@@ -26,7 +26,7 @@ import re
 
 import yaml
 
-from release_planner import bumps, cluster_patches, last_runs, site, versions
+from release_planner import bumps, cluster_patches, highlights, last_runs, site, versions
 from release_planner.commands import bump
 from release_planner.entries import EntryError
 from release_planner.facts import FactError
@@ -120,7 +120,8 @@ SYSTEM_DAYS = 90
 SYSTEM_SOON_DAYS = 14
 # An update that is on main gets to nobody before a person makes the release.
 MERGED_DAYS = 14
-HISTORY = 5             # releases on the page
+HISTORY_FROM = "v2.7.0" # the oldest release on the page; status-facts.sh has it too
+NOTES = "docs/release-notes/%s.md"
 AI_LIMIT = 400          # characters
 TEXT_LIMIT = 300        # of any other text from outside; the longest reason of a hold has 204
 
@@ -207,6 +208,9 @@ TESTS = (("code", r"test( / |$)"), ("install", r"vm-test / fresh$"),
 PUBLISHED = ("published-kind-e2e", "published-vm-sync", "published-vm-test")
 EXPECTED = {"minor": ("code", "install", "upgrade"), "node": ("code", "install", "upgrade"),
             "cluster": ("code", "sync")}
+# The first release whose build had the tests in VMs. Before it a person did them,
+# and the build does not say what came of it.
+VM_TESTS_FROM = "v2.7.4"
 RESULTS = {"success": "passed", "failure": "failed", "timed_out": "failed", "cancelled": "failed",
            "startup_failure": "failed", "action_required": "failed", "skipped": "not-needed",
            "neutral": "not-needed", None: "running"}
@@ -1053,7 +1057,9 @@ class State:
             # skipped is what a release of another kind has
             rows = [row for row in rows if row["result"] != "not-needed"]
             if not rows and name in EXPECTED.get(self.graph.get(tag, (None,))[0], ()):
-                rows = [{"name": name, "from": None, "result": "not-run"}]
+                by_hand = versions.release_key(tag) < versions.release_key(VM_TESTS_FROM)
+                rows = [{"name": name, "from": None,
+                         "result": "not-known" if by_hand else "not-run"}]
             found += rows
         for name in PUBLISHED:
             results = {_result(job["conclusion"] if job["status"] == "completed" else None)
@@ -1104,7 +1110,9 @@ class State:
         by_itself = works and kind in ("cluster", "node") \
             and item not in ("candidate-ready", "candidate-person")
         candidate = {"version": version, "step": step, "stopped": stopped, "byItself": by_itself,
-                     "steps": step and _steps(step, stopped, lab, item)}
+                     "steps": step and _steps(step, stopped, lab, item),
+                     "changes": self._changes(version, self._latest()["tag"]),
+                     **self._notes(version)}
         stuck, untested = lab == "stuck", said.untested if said else []
         if lab in ("waits", "stuck"):
             lab = "not-run"
@@ -1494,14 +1502,24 @@ class State:
                 for name, version in sorted(new.items(), key=lambda pin: pin[0] != "kubernetes")
                 if old.get(name) != version]
 
+    def _notes(self, tag):
+        """{summary, highlights} of a release: what it is, or None, and [{group,
+        text}] of what it brings (highlights.py)."""
+        def read():
+            with open(self.facts.repo_path(NOTES % tag), encoding="utf-8") as fh:
+                return highlights.read(fh.read(), tag)
+        return self._optional(read) or {"summary": None, "highlights": []}
+
     def _history(self):
         if self.releases is None:
             return None
         # the ones that users got, and the ones that were taken back
         given = [each for each in self.releases if self._withdrawn(each["tag"]) or (
             not each["candidate"] and each["key"] <= self._latest()["key"])]
-        rows = []
-        for at, release in enumerate(given[:HISTORY]):
+        rows, first = [], versions.release_key(HISTORY_FROM)
+        for at, release in enumerate(given):
+            if release["key"] < first:
+                break
             tag, build = release["tag"], self._build(release["tag"])
             kind = self.graph.get(tag, (None,))[0]
             before = next((each["tag"] for each in given[at + 1:]
@@ -1511,8 +1529,8 @@ class State:
                 tests.append({"name": "lab", "from": None, "result": lab})
             rows.append({
                 "version": tag, "date": release["date"], "kind": kind,
-                "withdrawn": self._withdrawn(tag), "changes": self._changes(tag, before),
-                "tests": tests,
+                "withdrawn": self._withdrawn(tag), **self._notes(tag),
+                "changes": self._changes(tag, before), "tests": tests,
                 "by": build and ("bot" if build.get("bot") is True else "hand")})
         return rows
 
