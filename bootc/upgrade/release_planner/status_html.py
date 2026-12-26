@@ -9,9 +9,12 @@ index.html        the condition of k4all in one line, the release line with the
                   that are no update)
 releases.html     the upcoming release and all the others, with what they brought
 components.html   the updates of the components
-automation.html   the jobs"""
+automation.html   the jobs
+
+history.html and the page of each release are in history_html.py."""
 
 import datetime
+import re
 import string
 
 from release_planner import site
@@ -22,10 +25,11 @@ DAYS = ("asks", "checked", "counts", "end", "ended", "first", "last", "later", "
         "released", "since", "sinceReady", "skipped", "until")
 # These have tests: when nothing is known of them, the page says that.
 TESTED = ("stopped", "candidate-lab", "candidate-no-lab", "candidate-ready", "candidate-big",
-          "candidate-person", "pull", "pull-failed", "pull-held", "pull-stuck")
+          "candidate-rejected", "candidate-no-review", "candidate-person", "pull", "pull-failed", "pull-held", "pull-stuck")
 # The release is published, so it has a page with its notes.
 PUBLISHED = ("candidate-lab", "candidate-no-lab", "candidate-ready", "candidate-big",
-             "candidate-person", "candidate-lab-waits", "candidate-lab-again")
+             "candidate-rejected", "candidate-no-review", "candidate-person",
+             "candidate-lab-waits", "candidate-lab-again")
 # The colours whose things wait for the project, and so have a filled button.
 OPEN = ("red", "orange")
 # The step of the release line at which a candidate is, by its place in STEPS.
@@ -120,12 +124,17 @@ class Words:
             for key, text in zip(("stoppedTitle", "stoppedWhy", "stoppedDo"),
                                  texts["stopped"][data["why"]]):
                 words[key] = fill(text, words)
+        if item["kind"] == "candidate-next":
+            words["behindDo"] = fill(texts["behindDo"][data["why"]], words)
         if item["kind"] in ("candidate-runs", "candidate-lab-waits"):
             words["stepNow"] = fill(texts["stepNow"][data["step"]], words)
         if item["kind"] == "run-failed":
             words["noTicket"] = texts["noTicket"] if data["asked"] is False else None
         if item["kind"] == "late":
-            words["never"] = None if data["last"] else texts["never"]
+            # a run without a result is no last run, but it is not "never" either
+            known = data["last"] or any(each["unfinished"] for each in self.state["machines"]
+                                        if each["key"] == item["machine"])
+            words["never"] = None if known else texts["never"]
         if item["kind"] == "pull-runs":
             words[data["why"]] = texts[data["why"]]     # merges or testing
         if item["kind"] == "candidate-not-known":
@@ -135,7 +144,8 @@ class Words:
             words["runsNow"] = texts["runsNow"] if runs else None
             words["noResult"] = texts["noResult"]["stuck"] if data["stuck"] else \
                 None if runs else texts["noResult"]["waits"]
-            words["labDo"] = texts["labDo"]["now" if data["step"] == "lab" else "none"]
+            words["labDo"] = texts["labDo"]["now" if runs else "stuck" if data["stuck"]
+                                            else "waits"]
         if item["kind"] == "candidate-ready":
             words["labDone"] = texts["labDone"][data["lab"]]
         if data.get("untested") is not None:
@@ -157,6 +167,12 @@ class Words:
                              if each["key"] == item["machine"])
             words["nextRun"] = fill(texts["nextRun"], {"next": self.day(following)})
         return words
+
+    def affected(self, part):
+        """A component with a security advisory, and the version with the fix."""
+        return "".join(fill_all(self.texts["affected"], {
+            "name": self.component(part["name"])[0], "version": self.version(part["from"]),
+            "fixed": part["to"] and self.version(part["to"])}))
 
     def _untested(self, data, words):
         """The parts that no automatic test runs, each said once."""
@@ -275,6 +291,16 @@ def _notes(version, texts, button=None):
     return _link(texts["notes"], "%s/releases/tag/%s" % (site.OURS, version), version, button)
 
 
+def release_file(version):
+    """The page of a release (history_html.py), or None: no page has this name."""
+    return "release-%s.html" % version if re.fullmatch(r"v\d+\.\d+\.\d+", version, re.A) else None
+
+
+def _details(version, texts):
+    file = release_file(version)
+    return _link(texts["history"]["release"]["details"], file, version) if file else None
+
+
 def _test_names(rows, texts):
     """[(name, result)] of tests."""
     named = []
@@ -364,9 +390,12 @@ def _thing(item, words, texts, heading=True):
         tests = texts["notTested"]
     elif item["tests"] or item["kind"] in TESTED:
         tests = _tests(item["tests"], texts)
-    if "entries" in data:       # with titles from outside
-        rows.append((fill(texts["advisory"], {"count": len(data["entries"])}), tag("ul", [
-            tag("li", _link(_short(entry["title"]), entry["link"])) for entry in data["entries"]])))
+    # titles from outside, or components with their versions
+    advisories = [(_short(entry["title"]), entry["link"]) for entry in data.get("entries", ())] + [
+        (words.affected(part), part["link"]) for part in data.get("parts", ())]
+    if advisories:
+        rows.append((fill(texts["advisory"], {"count": len(advisories)}), tag("ul", [
+            tag("li", _link(text, link)) for text, link in advisories])))
     if tests:
         rows.append((texts["validation"], tests))
     said, steps = fill_all(kind.get("text", ()), facts), fill_all(following, facts)
@@ -548,6 +577,7 @@ def _releases(state, words, texts):
             (texts["columns"]["state"], item and _link(
                 [sign(item["colour"]), tag("span", _title(item, words))], "index.html#upcoming")),
             (None, _notes(version, texts) if item and item["kind"] in PUBLISHED else None),
+            (None, _details(version, texts)),
             (texts["validation"], _validation(item["tests"], texts) if item else None),
         ], "ring", "coming"))
     for release in state["history"] or ():
@@ -562,6 +592,7 @@ def _releases(state, words, texts):
             (texts["columns"]["kind"], ", ".join(kind) if kind else texts["notKnown"]),
             (texts["columns"]["by"], texts["by"].get(release["by"], texts["notKnown"])),
             (None, _notes(version, texts)),
+            (None, _details(version, texts)),
             (texts["validation"], _validation(release["tests"], texts, current)),
         ], "ring", *(("current",) if current else ())))
     return rows
@@ -642,8 +673,11 @@ def _machine(machine, words, texts):
     else:
         following = texts["onRelease" if machine["onRelease"] else "byHand" if machine["byHand"]
                           else "notKnown"]
+    # not looked up, not a job of its own, or it never ran
+    last = {"off": texts["notKnown"], "not-known": texts["notKnown"],
+            "not-built": texts["none"]}.get(machine["result"], texts["never"])
     return [[tag("b", name), " ", tag("span", what, class_="quiet")],
-            words.day(machine["last"]) or texts["none"],
+            words.day(machine["last"] or machine["unfinished"]) or last,
             _state("ring" if machine["result"] == "never" else machine["colour"] or "dash", word,
                    "".join(more)), following]
 

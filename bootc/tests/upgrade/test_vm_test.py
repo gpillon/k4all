@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 
 import pytest
@@ -804,6 +805,64 @@ def test_settled_waits_until_no_pod_is_on_the_crio_bridge(tmp_path, capsys):
     edit(d, "pods.json", lambda p: p["items"].append(pod("early", "10.85.0.4")))
     assert node_checks.main(["settled", str(d)]) == 1
     assert "10.85.0.4" in capsys.readouterr().out
+
+
+def launcher(name, **changes):
+    """A pod that KubeVirt made for a migration of the guest, as in the lab run 51893845161."""
+    made = pod(name, "10.100.0.7")
+    made["metadata"]["labels"] = {"kubevirt.io": "virt-launcher", "kubevirt.io/created-by": "u1",
+                                  "kubevirt.io/migrationJobUID": "f64df281-7268-466f-90e5-0aafaaf367c6"}
+    made["metadata"].update(changes.pop("metadata", {}))
+    made["status"].update(changes)
+    return made
+
+
+NO_NAME = {"kubevirt.io": "virt-launcher", "kubevirt.io/migrationJobUID": "x"}
+# virt-handler was being replaced on that node, and KubeVirt tried another one 18 s later.
+REFUSED = {"phase": "Failed", "reason": "UnexpectedAdmissionError", "containerStatuses": None, "message":
+           "Pod was rejected: Allocate failed due to no healthy devices present; cannot allocate "
+           "unhealthy devices devices.kubevirt.io/tun, which is unexpected"}
+
+
+def test_a_migration_that_a_node_refused_leaves_a_pod_that_nobody_waits_for(tmp_path, capsys):
+    d, graph = evidence(tmp_path)
+    edit(d, "pods.json", lambda p: p["items"].extend([launcher("js4p9", **REFUSED), launcher("rz6l4")]))
+    assert run_check(d, graph) == 0
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.split()[1] == "pods"]
+    assert [line.split()[0] for line in lines] == ["PASS", "WARN"]
+    assert "5 pods" in lines[0] and "ns/js4p9" in lines[1] and "k4all-operator #205" in lines[1] and "rz6l4" not in lines[1]
+    assert node_checks.main(["settled", str(d)]) == 0
+
+
+@pytest.mark.parametrize("refused, other", [
+    (launcher("bad", **REFUSED), None),                                         # the guest runs nowhere
+    (launcher("bad", **REFUSED), launcher("good", containerStatuses=[{"ready": False}])),
+    (launcher("bad", **REFUSED), launcher("good", phase="Succeeded")),
+    (launcher("bad", **REFUSED), launcher("good", metadata={"namespace": "another"})),
+    # one that is ready is not the whole pod
+    (launcher("bad", **REFUSED), launcher("good", containerStatuses=[{"ready": True}, {"ready": False}])),
+    # another guest, with the same host name
+    (launcher("bad", **REFUSED), launcher("good", metadata={"labels": {
+        "kubevirt.io": "virt-launcher", "kubevirt.io/created-by": "u2", "vm.kubevirt.io/name": "guest"}})),
+    (launcher("bad", **dict(REFUSED, reason="Evicted")), launcher("good")),     # another reason
+    (launcher("bad", **dict(REFUSED, phase="Pending")), launcher("good")),
+    (launcher("bad", **dict(REFUSED, containerStatuses=[{"ready": False}])), launcher("good")),  # it ran
+    (launcher("bad", metadata={"labels": {"kubevirt.io/created-by": "u1", "kubevirt.io": "virt-launcher"}},
+              **REFUSED), launcher("good")),                                    # no migration's
+    (launcher("bad", metadata={"labels": {"kubevirt.io/migrationJobUID": "x", "kubevirt.io/created-by": "u1"}},
+              **REFUSED), launcher("good")),                                    # not KubeVirt's
+    # what cannot be read
+    (launcher("bad", **dict(REFUSED, reason=None)), launcher("good")),
+    (launcher("bad", **REFUSED), launcher("good", containerStatuses=None)),
+    (launcher("bad", **REFUSED), launcher("good", metadata={"labels": None})),
+    (launcher("bad", metadata={"labels": NO_NAME}, **REFUSED), launcher("good", metadata={"labels": NO_NAME})),
+])
+def test_any_other_failed_pod_is_red(tmp_path, capsys, refused, other):
+    d, graph = evidence(tmp_path)
+    edit(d, "pods.json", lambda p: p["items"].extend([refused] + ([other] if other else [])))
+    assert run_check(d, graph) == 1
+    assert re.search(r"FAIL pods .*ns/bad ", capsys.readouterr().out)
+    assert node_checks.main(["settled", str(d)]) == 1
 
 
 PRUNE = {

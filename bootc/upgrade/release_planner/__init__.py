@@ -9,11 +9,13 @@ import sys
 UPGRADE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(os.path.dirname(UPGRADE_DIR))
 
-# The tracks of the release automation (GLOSSARY.md), and their names.
+# The tracks of the release automation (GLOSSARY.md), and their names. The
+# promotion is not a track, but it keeps its own issue as each of them does.
 TRACKS = {
     "watch": "watch",
     "cluster": "cluster track",
     "node": "node track",
+    "promotion": "promotion",
 }
 
 
@@ -26,8 +28,15 @@ def modules_of(package):
 
 def one_line(text):
     """``text`` without line breaks: a reason, or an annotation, is one line,
-    whatever an upstream text or a file name in it contains."""
-    return " ".join(text.split())
+    whatever an upstream text or a file name in it contains. And without a command:
+    GitHub's runner takes `##[` for one anywhere in a line of the log, and `::` only
+    where the line begins."""
+    return " ".join(text.split()).replace("##[", "## [")
+
+
+def code(text):
+    """``text`` from outside as code in Markdown: it makes no link and names nobody."""
+    return "`%s`" % one_line(text).replace("`", "'")
 
 
 def error(message):

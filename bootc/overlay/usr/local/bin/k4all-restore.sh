@@ -113,27 +113,35 @@ restore_etcd_snapshot_podman() {
         "${extra_args[@]}"
 }
 
+# find_backup_archive: sets ARCHIVE to the backup to restore, "" when no file
+# has a backup's name. The first folder with such a file decides, and in it the
+# last path by name: of one node's backups next to each other the newest. When
+# that file is no backup that can be read, it fails, with the reason in
+# LAST_ERROR and in the log. It does not go on to another one: that may be
+# older, or of another node, and nobody would know. Not for $(...), which would
+# lose both variables.
 find_backup_archive() {
-    local search_paths=(
-        "$RESTORE_DIR"
-        "/var/opt/k4all/backups"
-        "/run/media"
-        "/mnt"
-    )
-
-    for dir in "${search_paths[@]}"; do
-        if [ -d "$dir" ]; then
-            local found
-            found=$(find "$dir" -maxdepth 3 -name 'k4all-backup-*.tar.gz' -type f 2>/dev/null | sort -r | head -1)
-            if [ -n "$found" ]; then
-                if tar -tzf "$found" 2>/dev/null | grep -Eq '(^|/)metadata/backup-info\.json$'; then
-                    echo "$found"
-                    return 0
-                fi
-            fi
+    local dir names reason
+    ARCHIVE=""
+    for dir in "$RESTORE_DIR" /var/opt/k4all/backups /run/media /mnt; do
+        [ -d "$dir" ] || continue
+        ARCHIVE="$(find "$dir" -maxdepth 3 -name 'k4all-backup-*.tar.gz' -type f 2>/dev/null \
+            | sort | tail -n 1)" || true
+        [ -n "$ARCHIVE" ] || continue
+        # All names first, then the search in them. Behind a pipe, grep -q ends
+        # at the match, tar dies of SIGPIPE, and with pipefail a good backup
+        # counts as none (#423).
+        if ! names="$(tar -tzf "$ARCHIVE" 2>&1)"; then
+            reason="$(awk '/^(tar|gzip)( \(child\))?: / && !n++' <<<"$names")"
+            err "$ARCHIVE cannot be read, it may be cut or damaged: ${reason:-tar failed}"
+            return 1
         fi
+        if ! grep -Eq '(^|/)metadata/backup-info\.json$' <<<"$names"; then
+            err "$ARCHIVE is not a k4all backup: it has no metadata/backup-info.json"
+            return 1
+        fi
+        return 0
     done
-    return 1
 }
 
 restore_selinux_contexts() {
@@ -457,35 +465,48 @@ LAST_ERROR=""        # the last err()
 RESTORE_STARTED=""   # set before the first write to the node
 REPORTED=""          # set when the login prompt already says why
 
+# Before every advice to install the node again: that clears the disk, and the
+# file with it.
+only_copy() {
+    echo "If the backup on this node is the only copy, first copy it to another place. The file: $ARCHIVE"
+}
+
 # The end of the script. fck8s-k8s-setup-ph3 and fck8s-auto-join require this
 # unit, so a restore that fails stops the first boot: say so at the login
 # prompt, with what to do. The unit runs again at every boot until it succeeds.
 finish() {
-    local rc="$1" failed="$2" todo
+    local rc="$1" failed="$2" todo what="The restore of the backup ${ARCHIVE##*/} failed"
     [ -z "$WORK_DIR" ] || rm -rf "$WORK_DIR"
     if [ "$rc" -eq 0 ]; then
         clear_first_boot_error
         return 0
     fi
-    if [ -f /opt/k4all/k8s-setup-init.done ] || [ -f /opt/k4all/auto-join.done ]; then
+    if [ -z "$ARCHIVE" ]; then
+        what="There is no backup to restore, but this step failed"
+        todo="Fix the cause and reboot: every boot tries this step again."
+    elif [ -f /opt/k4all/k8s-setup-init.done ] || [ -f /opt/k4all/auto-join.done ]; then
         # Moving the archive away is not enough: find_backup_archive then
         # takes one of the node's own backups.
         todo="This node was set up without this backup, and every boot tries the restore again. To keep the node as it is: touch $RESTORE_DONE"
     elif [ -n "$REPORTED" ]; then
         return 0
     elif [ -n "$RESTORE_STARTED" ]; then
-        todo="A part of the backup is already on this node: do not delete the backup to go on without it. Fix the cause and reboot (every boot tries the restore again), or install the node again."
+        todo="$(only_copy)
+A part of the backup is already on this node: do not delete the backup to go on without it. Fix the cause and reboot (every boot tries the restore again), or install the node again."
     else
-        todo="Nothing was restored. Fix the cause and reboot (every boot tries the restore again). For a new install without the backup, delete it from $RESTORE_DIR and reboot."
+        todo="$(only_copy)
+Nothing was restored. The safe way to a full restore: fix the cause, then install the node again with a good copy of the backup. If you only fix the cause (or put a good copy in the place of the file) and reboot, the backup's data comes back, but the firewall and role settings of the installer can stay. To go on without this backup, remove $ARCHIVE and reboot: the node then restores the next backup that it finds, or is a new install when there is none."
     fi
     echo "[k4all-restore] $todo" >&2
-    report_first_boot_error "The restore of the backup ${ARCHIVE##*/} failed: ${LAST_ERROR:-this command failed: $failed}
+    report_first_boot_error "$what: ${LAST_ERROR:-this command failed: $failed}
 $todo
 The log: journalctl -u fck8s-restore"
 }
 trap 'finish "$?" "$BASH_COMMAND"' EXIT
 
-ARCHIVE="$(find_backup_archive || true)"
+# A file that is there and cannot be used is not "no backup": the node would be
+# set up as a new one. finish says what to do.
+find_backup_archive || exit 1
 
 if [ -z "$ARCHIVE" ]; then
     log "No backup archive found — fresh installation, skipping restore."
@@ -513,7 +534,8 @@ fi
 BACKUP_CONFIG="$WORK_DIR/config/k4all-config.yaml"
 [ -f "$BACKUP_CONFIG" ] || BACKUP_CONFIG="$WORK_DIR/config/k4all-config.json"   # k4all 1.x
 if ! refuse_keepalived "the node config in the backup $(basename "$ARCHIVE")" \
-    "Nothing was restored. Restore this backup with the k4all v2.7.8 ISO, move the API address to kube-vip there, and make a new backup. For a new install without it, delete $ARCHIVE and reboot." \
+    "$(only_copy)
+Nothing was restored. Restore this backup with the k4all v2.7.8 ISO, move the API address to kube-vip there, and make a new backup. For a new install without it, delete $ARCHIVE and reboot." \
     "$BACKUP_CONFIG"; then
     REPORTED=1
     LAST_ERROR="its ha.type is keepalived"
