@@ -637,7 +637,9 @@ def check_components(rep, before, cluster, patch, pods):
 
 
 def owner_of(pod, manifest):
-    """The components that a pod may be of, by its image, else by its namespace."""
+    """The components that a pod may be of, by its image, else by its namespace, else by the
+    name that the component's own files give it: the manifest has no namespace for
+    snapshot-controller, hangar-node-agent and hangar-guest-bridge."""
     images = [str(c.get("image")) for c in (pod.get("spec") or {}).get("containers") or []]
     own = {name: (split_image(str(comp.get("image")).replace("{{ version }}", "x"))[0],)
            for name, comp in manifest.items() if (comp or {}).get("image")}
@@ -646,8 +648,10 @@ def owner_of(pod, manifest):
             if any(is_image(image, repo) for image in images for repo in repos):
                 return [name]
     space = pod["metadata"].get("namespace")
-    return [name for name, comp in manifest.items()
-            if space != "kube-system" and (comp or {}).get("namespace") == space]
+    found = [name for name, comp in manifest.items()
+             if space != "kube-system" and (comp or {}).get("namespace") == space]
+    own_name = (pod["metadata"].get("labels") or {}).get("app.kubernetes.io/name")
+    return found or ([own_name] if own_name in manifest else [])
 
 
 def seconds_of(event):

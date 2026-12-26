@@ -282,12 +282,21 @@ def is_joined(node, answer="Ready"):
              "status": {"conditions": [{"type": "Ready", "status": status}]}})))
 
 
-def by_hand(node):
-    code = json.loads((node.root / "etc/k4all-config.json").read_text())["autoJoin"]
+def join_code(node):
+    return json.loads((node.root / "etc/k4all-config.json").read_text())["autoJoin"]
+
+
+JOIN_WITH_ARGUMENT = '/var/opt/k4all/bin/join_cluster.sh "%s"\n'
+
+
+def by_hand(node, how=JOIN_WITH_ARGUMENT):
     script = node.root / "tmp/by-hand.sh"
     # the node's own path: Node.run moves it below the root
-    script.write_text('/var/opt/k4all/bin/join_cluster.sh "%s"\n' % code)
+    script.write_text(how % join_code(node))
     return node.run(str(script))
+
+
+STDIN = "/var/opt/k4all/bin/join_cluster.sh <<<'%s'\n"
 
 
 def test_a_control_plane_that_joins_is_done(control):
@@ -320,7 +329,9 @@ def test_a_half_join_is_not_done_and_not_tried_again(control, after):
     assert member < reset, "reset first can wipe a member that still votes"
     # without sudo the script prints an error and a join command that must
     # not be used; without its path it is not found
-    assert "then sudo /var/opt/k4all/bin/generate_join.sh control\n" in said
+    assert "Then sudo /var/opt/k4all/bin/generate_join.sh control\n" in said
+    # #379: the delete can wait for TopoLVM, and a person interrupts it
+    assert "about 5 minutes: do not interrupt it" in said and "no longer lists node-1" in said
 
     # the next boot: /run is empty, the state is not
     for path in (control.root / "run").rglob("*"):
@@ -379,7 +390,7 @@ def test_a_join_that_changed_nothing_says_what_to_do(control, role):
     assert "If the join command has expired (a control plane's after 2 hours, " \
            "a worker's after a day)" in said, "a condition: the cause is not guessed"
     make = said.index("sudo /var/opt/k4all/bin/generate_join.sh %s\n" % role)
-    assert make < said.index("sudo /var/opt/k4all/bin/join_cluster.sh '<the new one>'")
+    assert make < said.index("paste the new code: sudo /var/opt/k4all/bin/join_cluster.sh\n")
     assert "does not need to be installed again" in said
     assert state(control) is None and control.stopped() is None
 
@@ -458,7 +469,7 @@ def test_a_join_by_hand_on_a_node_that_joined_since_does_nothing(control):
 
 
 @pytest.mark.parametrize("role", ["control", "worker"])
-def test_a_join_by_hand_as_core_runs_as_root(control, role):
+def test_a_join_by_hand_as_core_runs_as_root(control, role, how=JOIN_WITH_ARGUMENT):
     # As core, kubeadm (with sudo) worked, and the removal of the state did not.
     control.install(os.path.join(BIN, "overrides", role, "join_cluster.sh"),
                     "var/opt/k4all/bin/join_cluster.sh").chmod(0o755)
@@ -471,11 +482,98 @@ def test_a_join_by_hand_as_core_runs_as_root(control, role):
     kubeadm_join(control, 0, ["kubelet.conf", "admin.conf"])
     if role == "control":
         set_state(control, "half")
-    proc = by_hand(control)
+    proc = by_hand(control, how)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     whole = [c for c in control.ran() if c.startswith("as root: ")]
     assert len(whole) == 1 and "join_cluster.sh" in whole[0], "all of it, not some steps"
     assert joins(control) == 1 and state(control) is None
+
+
+# --- the code is a secret (#372) -------------------------------------------------------
+@pytest.mark.parametrize("as_core", [False, True], ids=["as root", "as core"])
+@pytest.mark.parametrize("role", ["control", "worker"])
+def test_sudo_never_sees_the_join_code(control, role, as_core):
+    # sudo writes its command line to the journal.
+    control.install(os.path.join(BIN, "overrides", role, "join_cluster.sh"),
+                    "var/opt/k4all/bin/join_cluster.sh").chmod(0o755)
+    if as_core:
+        fake(control.bin, "id", '[ -n "$AS_ROOT" ] && echo 0 || echo 1000')
+    fake(control.bin, "sudo", 'echo "sudo $*" >> "%s"\nAS_ROOT=1 exec "$@"' % control.calls)
+    fake(control.bin, "systemctl", "exit 0")
+    kubeadm_join(control, 0, ["kubelet.conf", "admin.conf"])
+    proc = by_hand(control, STDIN)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.stderr.count("Paste the join code") == 1, "asked once, also without a terminal"
+    code = join_code(control)
+    command = base64.b64decode(code).decode()
+    (joined_with,) = [c for c in control.ran() if c.startswith("kubeadm join")]
+    assert joined_with.split() == command.split(), "the whole command arrives"
+    seen = [c for c in control.ran() if c.startswith("sudo ")]
+    assert len(seen) >= (3 if as_core else 2)
+    token = command.split("--token ")[1].split()[0]
+    for text in seen + [proc.stdout, proc.stderr]:
+        assert code not in text and token not in text
+
+
+JOIN_SH = "/var/opt/k4all/bin/join_cluster.sh"
+
+
+@pytest.mark.parametrize("how,error", [
+    (JOIN_SH + " </dev/null # %s\n", "no join code"),
+    ("printf '\\n%%s\\n' '%s' | " + JOIN_SH + "\n", "not a whole join code"),
+    ("echo 'join_cluster.sh %s' | " + JOIN_SH + "\n", "not a whole join code"),
+    ("echo '%s' | fold -w 76 | " + JOIN_SH + "\n", "not a whole join code"),
+    ("echo 'kubeadm join --discovery-token x' | " + JOIN_SH + " # %s\n", "not a whole join code"),
+], ids=["nothing", "a blank line first", "the old command line", "wrapped", "clear text"])
+@pytest.mark.parametrize("role", ["control", "worker"])
+def test_what_is_not_a_join_code_does_nothing(control, role, how, error):
+    role_joins(control, role)
+    kubeadm_join(control, 0)
+    proc = by_hand(control, how)
+    assert proc.returncode == 1 and error in proc.stderr
+    assert joins(control) == 0 and state(control) is None
+
+
+@pytest.mark.parametrize("how", [
+    JOIN_SH + " \"$(echo '%s' | fold -w 76)\"\n",
+    "printf '%%s\\r\\n' '%s' | " + JOIN_SH + "\n",
+    "printf '%%s' '%s' | " + JOIN_SH + "\n",
+], ids=["a wrapped argument", "CRLF", "no last newline"])
+@pytest.mark.parametrize("role", ["control", "worker"])
+def test_a_whole_code_arrives_whole(control, role, how):
+    # As core: the script runs itself again as root, and gives the code on.
+    test_a_join_by_hand_as_core_runs_as_root(control, role, how)
+    (joined_with,) = [c for c in control.ran() if c.startswith("kubeadm join")]
+    assert joined_with.split() == base64.b64decode(join_code(control)).decode().split()
+
+
+@pytest.mark.parametrize("role", ["control", "worker"])
+def test_the_code_that_generate_join_prints_is_the_one_to_paste(control, role):
+    command = ("kubeadm join 192.0.2.234:6443 --token abcdef.0123456789abcdef "
+               "--discovery-token-ca-cert-hash sha256:" + "a" * 64)
+    fake(control.bin, "kubeadm", """\
+        case "$*" in
+          "token create "*) echo "%s " ;;
+          "init phase upload-certs "*) echo "a message"; echo %s ;;
+        esac""" % (command, "c" * 64))
+    fake(control.bin, "kubectl", 'cat "%s/nodes"; echo -n " node-9" >> "%s/nodes"' % (
+        (control.root / "tmp",) * 2))
+    fake(control.bin, "sleep", "exit 0")
+    (control.root / "tmp/nodes").write_text("node-1")
+    script = control.root / "tmp/generate.sh"
+    script.write_text(open(os.path.join(BIN, "overrides/bootstrap-control/generate_join.sh"),
+                           encoding="utf-8").read().replace('"$@"', role))
+    proc = control.run(str(script))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = [line.strip() for line in proc.stdout.replace(str(control.root), "").splitlines()]
+    assert "sudo /var/opt/k4all/bin/join_cluster.sh" in lines, "no code on that command line"
+    assert any("older than k4all v2.8.3" in line and line.endswith("join_cluster.sh <code>")
+               for line in lines)
+    code = lines[lines.index("The code. Keep it secret: it lets a node into the cluster.") + 1]
+    made = base64.b64decode(code).decode().split()
+    want = command.split() + (["--control-plane", "--certificate-key", "c" * 64]
+                              if role == "control" else [])
+    assert made == want
 
 
 # --- what counts as left over ---------------------------------------------------------

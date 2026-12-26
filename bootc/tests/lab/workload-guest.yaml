@@ -3,7 +3,8 @@
 # disk "data" is on Ceph, which both nodes of a migration open at once.
 # @EVICTION@, @RUN@ and @ACCESS@: LiveMigrate, Always and ReadWriteMany.
 # LAB_FAULT=lost-vmi sets None, Once and ReadWriteOnce, so that nothing can migrate
-# it, a drain shuts it down and nothing starts it again.
+# it, a drain shuts it down and nothing starts it again. @NOT_ON@: nothing. With
+# LAB_FAULT=old-image the node where it may never be.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -38,6 +39,7 @@ spec:
       # preferred, or it could not migrate at all.
       affinity:
         nodeAffinity:
+          # @NOT_ON@
           preferredDuringSchedulingIgnoredDuringExecution:
             - weight: 100
               preference:

@@ -16,7 +16,8 @@ settled: exit 0 once the cluster in DIR (releasemanifest.json, pods.json)
 has settled: every component in a final state, every pod Running and ready,
 or Succeeded, and none that goes on with an address of CRI-O's bridge. A pod
 of a live migration that a node refused does not count (refused_launchers). Else
-exit 1 and say what it waits for.
+exit 1 and say what it waits for; or exit 3 and say why it is no use to wait: all
+that is left are pods that failed for good (dead_pods), 300 seconds ago or more.
 
 units: the failed units of `systemctl --failed --plain --no-legend` on
 stdin, as test-iso-install.sh sees them right after the install: print the
@@ -55,11 +56,13 @@ prints them after a sync, and `clusterSync` and the history of state.json.
 """
 
 import argparse
+import datetime
 import ipaddress
 import json
 import os
 import re
 import sys
+import time
 
 import yaml
 
@@ -70,6 +73,10 @@ FINAL_STATES = ("Installed", "Skipped", "Unmanaged", "Removed")
 # The operator's message of a component its feature gate or the CNI leaves
 # out (k4all-operator, reconcileInactiveComponents).
 SKIPPED_MESSAGE = "disabled by ClusterConfig feature gate"
+# Seconds from when a pod failed until nobody waits for it any more (dead_pods): time for
+# whoever may still take the pod away. And short beside the hour of the whole wait.
+FAILED_FOR = 300
+NEVER = 3     # the exit code of settled then
 # Conditions that say something is wrong while True.
 BAD_CONDITIONS = ("DowngradeRefused", "ValuesDropRefused", "MigrationsAhead",
                   "PodNetworkOverlap")
@@ -194,6 +201,70 @@ def pod_problems(pods):
     return problems
 
 
+def name_of(pod):
+    meta = pod.get("metadata") or {}
+    return "%s/%s" % (meta.get("namespace"), meta.get("name"))
+
+
+def guest_of(pod):
+    """The uid of the VirtualMachineInstance that the pod belongs to, None when it is of none."""
+    owners = (pod.get("metadata") or {}).get("ownerReferences") or []
+    return next((o.get("uid") for o in owners if o.get("kind") == "VirtualMachineInstance"), None)
+
+
+def failure_of(status):
+    """(when, whether it ever ran, why) of a pod in the phase Failed. When: the last time that
+    the pod knows of, None when it knows none."""
+    ran = (status.get("initContainerStatuses") or []) + (status.get("containerStatuses") or [])
+    ends = [(c.get("name"), end) for c in ran for end in [(c.get("state") or {}).get("terminated")] if end]
+    times = []
+    for text in [end.get("finishedAt") for _, end in ends] + [status.get("startTime")] + [
+            c.get("lastTransitionTime") for c in status.get("conditions") or []]:
+        try:
+            times.append(datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00")))
+        except ValueError:
+            pass
+    why = [status[key] for key in ("reason", "message") if status.get(key)] or [
+        "%s ended with %s, exit code %s" % (name, end.get("reason"), end.get("exitCode"))
+        for name, end in ends if end.get("exitCode")]
+    why = " ".join(", ".join(why).split()) or "none"
+    return max(times, default=None), bool(ran), why if len(why) <= 300 else why[:300] + "..."
+
+
+def dead_pods(pods):
+    """{NAMESPACE/NAME: (when it failed, a sentence)} of the pods that failed for good. A pod in
+    the phase Failed never runs again, and of two kinds it is sure that nobody takes it away or
+    puts another one in its place either. A pod that nothing owns. And a pod of a virtual
+    machine that runs in another one: KubeVirt leaves the failed one there while the guest
+    lives. Not when that other one is being deleted: the guest is being stopped, and the failed
+    pod goes with it. And not one that was evicted: that is the node's trouble, and the guest
+    is well.
+
+    Any other owner may still replace its pod, or did (Deployment, DaemonSet, StatefulSet, Job),
+    and a guest that runs nowhere may be started again: whoever waits for these goes on as ever.
+    The pods of refused_launchers() are not here: nobody waits for them, and they are not red."""
+    items, refused, dead = (pods or {}).get("items") or [], refused_launchers(pods), {}
+    alive = {guest_of(pod) for pod in items if (pod.get("status") or {}).get("phase") == "Running"
+             and not (pod.get("metadata") or {}).get("deletionTimestamp")
+             and not pod_problems({"items": [pod]})} - {None}
+    for pod in items:
+        meta, status, name = pod.get("metadata") or {}, pod.get("status") or {}, name_of(pod)
+        if status.get("phase") != "Failed" or meta.get("deletionTimestamp") or name in refused:
+            continue
+        if not meta.get("ownerReferences"):
+            because = "nothing owns it, so nothing makes another one"
+        elif guest_of(pod) in alive and status.get("reason") != "Evicted":
+            because = "its virtual machine runs in another pod, and nothing starts this one again"
+        else:
+            continue
+        when, ran, why = failure_of(status)
+        if when:
+            dead[name] = when, "the pod %s failed on %s UTC on the node %s, %s: %s. The reason it gives: %s" % (
+                name, when.strftime("%Y-%m-%d at %H:%M:%S"), (pod.get("spec") or {}).get("nodeName"),
+                "and will never run again" if ran else "before it ran, and will never run", because, why)
+    return dead
+
+
 def pods_on_bridge(pods):
     """The pods with an address of CRI-O's bridge: those that go on, those
     that have finished."""
@@ -248,11 +319,22 @@ def cmd_settled(args):
     if rm is None or pods is None:
         print("no ReleaseManifest or pods yet")
         return 1
-    waits = component_waits(rm) + pod_problems(pods) + pods_on_bridge(pods)[0]
-    if waits:
-        print("waiting for: %s" % ", ".join(waits))
-        return 1
-    return 0
+
+    def waits(items):
+        found = {"items": items}
+        return component_waits(rm) + pod_problems(found) + pods_on_bridge(found)[0]
+    items = pods.get("items") or []
+    left = waits(items)
+    if not left:
+        return 0
+    dead = {name: said for name, (when, said) in dead_pods(pods).items()
+            if time.time() - when.timestamp() >= FAILED_FOR}
+    # The others get their time: the checks would call red what is only not ready yet.
+    if not waits([pod for pod in items if name_of(pod) not in dead]):
+        print("not waiting any longer: %s" % "; ".join(dead.values()))
+        return NEVER
+    print("waiting for: %s" % ", ".join(left))
+    return 1
 
 
 # ---------------------------------------------------------------------------
@@ -592,7 +674,8 @@ def check_pods(rep, d):
     problems, refused = pod_problems(pods), refused_launchers(pods)
     on_bridge, finished = pods_on_bridge(pods)
     if problems:
-        rep.fail("pods", "not Running and ready: %s" % ", ".join(problems))
+        rep.fail("pods", "; ".join(["not Running and ready: %s" % ", ".join(problems)]
+                                   + [said for _, said in dead_pods(pods).values()]))
     else:
         rep.ok("pods", "%d pods, each Running and ready, or Succeeded%s"
                % (len(pods.get("items") or []), ", but for the next line" if refused else ""))
