@@ -134,6 +134,30 @@ Try it first. The scenarios `install`, `hop` and `sync` make a cluster: see
 Build the template again when GitHub's runner is too old to connect, or when
 the recipe changes.
 
+### Keep a red run
+
+A lab can keep the nodes of a run that was not green, to look into them. In the
+VM, before you take the template:
+
+```bash
+sudo install -d -m 700 -o runner -g runner /var/lib/k4all-lab/red
+```
+
+It must be on the same disk as the runner's folder.
+
+After such a run the nodes' disks are in `work` there and the results in `out`.
+After a green one the directory is empty. The nodes were switched off, not shut
+down, so they start as after a power cut. Nodes from golden disks need the same
+golden disk again.
+
+The reset of the VM deletes all of it: make a snapshot or a copy of the VM's
+disk first. With `reset-loop.sh` this must be a part of `VM_RESET`, before the
+reset itself, because the loop resets the VM some seconds after it is off. On
+Kubernetes the disk goes with the VM, so nothing is kept there.
+
+A job was root on that disk. Start it only in a VM that is cut off from your
+network like the runner itself, and never mount it on your hypervisor.
+
 ## Registration
 
 `LAB_REGISTRATION` in the settings file says how the lab stays registered
