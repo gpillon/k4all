@@ -33,8 +33,8 @@ A change goes to one node at a time, by itself. What a node does depends on its 
 | `kubelet.cpuManagerPolicy`, `reservedSystemCPUs`, `topologyManagerPolicy`, `topologyManagerScope` | it is drained, then kubelet restarts | `drain-restart` |
 | `hugepages`, `iommu` | it is drained, then it reboots with the new kernel arguments | `drain-reboot` |
 
-**On a cluster of one node nothing can move.** The node is cordoned and not drained, and its workloads stop for the
-reboot.
+**On a cluster of one node nothing can move.** For a change that drains, the node is only cordoned. Hugepages and the
+IOMMU reboot it, and its workloads stop for that time. The CPU and topology settings restart kubelet alone.
 
 ## A field that you leave out
 
@@ -61,8 +61,8 @@ feature gate `CPUManager`, which is off by default. Without the gate no node get
 Turn the gate on in one of two ways:
 
 - in the addon, on the Virtualization page, under KubeVirt feature gates
-  (`/k4all/settings/virtualization#feature-gates`). The Node settings page says so when the static policy is set and
-  the gate is off;
+  (`/k4all/settings/virtualization#feature-gates`). With Virtualization on, the Node settings page says
+  so when the static policy is set and the gate is off;
 - in the ClusterConfig:
 
   ```yaml
@@ -75,8 +75,8 @@ Turn the gate on in one of two ways:
 
 The nodes have the label within about a minute, and the VM then starts, pinned. Neither KubeVirt nor a running VM
 restarts. KubeVirt picks the node by itself. In a `nodeSelector` or an affinity of your own, use
-`kubevirt.io/cpumanager: "true"`. A label `cpumanager` without the prefix can be on older nodes: nothing keeps it up to
-date.
+`kubevirt.io/cpumanager: "true"`. A label `cpumanager` without the prefix can be on older nodes: from v2.8.0
+nothing keeps it up to date.
 
 ## The rollout
 
@@ -85,16 +85,18 @@ last of all. For each node it:
 
 1. checks what the drain would do, and can hold the node before it is cordoned: see
    [What holds a node](#what-holds-a-node);
-2. cordons and drains the node, with the drain of an upgrade and its `spec.drain` (timeout, settle time,
-   `continueOnTimeout`). The class `restart` needs neither;
+2. cordons and drains the node, with the drain of an upgrade. Its settings are `spec.drain` of the ClusterUpgrade
+   `k4all`: by default 30 minutes for the drain and 10 minutes to settle. The class `restart` needs neither;
 3. gives the node its settings. The node restarts kubelet or reboots, and says when kubelet is Ready with them;
-4. uncordons the node when it is Ready;
+4. uncordons the node when it is Ready. A node that you had cordoned yourself stays cordoned;
 5. waits for the PodDisruptionBudgets to have their healthy pods back, at most the settle time, and goes on.
 
-No node starts while another one is not Ready.
+No node starts while any node of the cluster is not Ready. A node that is gone for good holds the rollout until you
+delete it from the cluster.
 
 - **To stop it**, set `spec.nodes.rollout.paused: true`, or use **Pause** in the addon. The node in progress finishes.
-- **A new change while a node drains** goes to that node at once.
+- **A new change while a node drains** goes to that node at once. When you take the change back, or what is left needs no
+  drain, the node is uncordoned without it. A node that restarts or reboots already ends its step first.
 - **A node on a release older than v2.7.0** is skipped, with a message, and gets the settings after its upgrade.
 - **A node that joins later** gets its step too. The kubelet settings it has from kubeadm already.
 - **An upgrade and the rollout never run together.** The rollout starts no node while a ClusterUpgrade is Progressing or
@@ -103,28 +105,32 @@ No node starts while another one is not Ready.
 
 ### What is refused
 
-The operator checks the settings before it writes anything, and names the node that they do not fit:
+The API server refuses a value that is wrong in itself when you save it: another word for a policy, `maxPods` outside of
+10 to 1000, `static` without `reservedSystemCPUs`, a page size other than `1Gi` and `2Mi`.
+
+The operator checks the rest before it writes anything, and names the node that the settings do not fit:
 
 - the reserved CPUs must exist on every node, and leave a CPU for its pods;
-- the hugepages may take at most 80 % of the memory of the smallest node. The addon warns from 50 %;
+- the hugepages may take at most 80 % of the memory of the smallest node. The addon warns above 50 %;
 - `maxPods` must fit the pod CIDR of each node. With Cilium's /24 that is 250. Calico has no such limit.
 
 A node refuses kernel arguments that clash with yours: hugepages that you set by hand, or another value for the
 IOMMU. Remove yours (`sudo rpm-ostree kargs --delete=...`), or leave the setting out. It also refuses the IOMMU on a
-CPU that is neither Intel's nor AMD's, and a reboot while another deployment is staged. The rollout waits at this node
-until the cause is gone or the settings change.
+CPU that is neither Intel's nor AMD's, and a reboot while another deployment is staged. The rollout waits at this node:
+see [`NodeRefused`](#when-it-does-not-go-on).
 
 ## What holds a node
 
-Before a node drains, the operator makes the same check as before a hop, with the same fixes in the same modes
-(`spec.upgrades.remediations`): see [Before you upgrade](upgrades.md#before-you-upgrade-from-v272). A change of
+Before a node drains, the operator makes the same check as before a hop, from v2.7.2 on, with the same fixes in the same
+modes (`spec.upgrades.remediations`): see [Before you upgrade](upgrades.md#before-you-upgrade-from-v272). A change of
 `maxPods` alone drains nothing and is not checked, and neither is a single node.
 
 Every finding that blocks holds the node before its cordon. A finding that only disrupts never waits: the rollout has no
-`confirmDisruptions`.
+`confirmDisruptions`. While a node drains, an eviction that is refused becomes a blocker too (`EvictionRefused`).
 
-The answers are the rollout's own, in `spec.nodes.rollout.approvals`. They belong to the settings that they were given
-for, not to a release:
+You answer in the addon, with **Apply fix** and **Accept** on the Node settings page, or in
+`spec.nodes.rollout.approvals`. An answer counts at once, also while the node drains. It belongs to the settings that it
+was given for, not to a release:
 
 ```yaml
 spec:
@@ -135,7 +141,8 @@ spec:
           target: {group: apps, kind: Deployment, namespace: shop, name: api}
           decision: Apply                   # Apply (also when left out) or Accept
           settingsHash: 3f9c0a1b2c3d4e5f    # status.nodes.settingsHash
-          # node: worker-2                  # only this node's drain; left out: every node
+          # node: worker-2                  # only this node's drain; left out: every node.
+          #                                   An Accept of ceph-wait-health needs it
 ```
 
 An approval for another `settingsHash` is ignored, so it never carries over to the next change of `spec.nodes`. Writing
@@ -148,7 +155,7 @@ an upgrade or has settings that do not fit, when `spec.nodes` changes, and when 
 **The rollout has no retry and no "Put back now"**, neither as an annotation nor in the addon:
 
 - a fix that could not be applied holds its node (`RemediationFailed`), until an Accept, or an approval of another fix of
-  the same finding;
+  the same finding, or until you have repaired the cause yourself;
 - a put-back that failed holds the rollout (`RestoreFailed`). Fix the cause: the operator tries again by itself.
 
 An upgrade and the rollout also wait for each other's changes to be put back. The message of the one that waits names the
@@ -166,17 +173,19 @@ kubectl get clusterconfig -o jsonpath='{.items[0].status.nodes}' | jq
   `message` and its `blockers`;
 - `remediations`: what the fixes changed. The hop is `nodes-<settingsHash>`.
 
+What holds a node, and each change of a fix, is also an Event on the ClusterConfig and on the object.
+
 The condition `NodeSettingsRollout` is True (`RolledOut`) once every node has the settings. Otherwise its reason says
 why not:
 
 | Reason | What it means, and what to do |
 |---|---|
-| `Rolling` | it goes on, or waits for a node to be Ready or for a budget. The message says which |
+| `Rolling` | it goes on, or waits for a node to be Ready or for a budget. The message says which. **A node that never gets Ready holds it here** |
 | `Paused` | `spec.nodes.rollout.paused` is true |
 | `Invalid` | the settings do not fit a node: change them |
 | `UpgradeInProgress` | an upgrade runs, or has a change to put back. The rollout goes on after it |
-| `NodeRefused` | a node refuses the settings. The message has the node's reason |
-| `DrainBlocked` | something keeps the drain from ending, and there is no fix to approve, or the fix failed: see [Drains that never end](upgrades.md#drains-that-never-end) and [Pods that declare no controller](upgrades.md#pods-that-declare-no-controller) |
+| `NodeRefused` | a node refuses the settings, or could not apply them. If it was drained, it stays cordoned. The message says why. Remove the cause: the node tries again within a minute, or after its next boot when it booted without the kernel arguments. Or change the settings: the operator then lets the node go |
+| `DrainBlocked` | a finding that blocks has no fix that you can approve, or a fix failed. `perNode[].blockers` names it: [a budget](upgrades.md#drains-that-never-end), [a pod that declares no controller](upgrades.md#pods-that-declare-no-controller), a VM that cannot move, or Ceph that is not healthy, which holds every node. Repair the cause, or let the node go on with an Accept, where the finding offers one |
 | `WaitingForApproval` | a fix waits for your answer in `spec.nodes.rollout.approvals` |
 | `Remediating` | a fix is applied before the drain |
 | `DrainTimeout` | the drain took longer than its timeout. The node stays cordoned and the drain goes on: let the pods go, or set `spec.drain.continueOnTimeout` of the ClusterUpgrade `k4all` |
@@ -200,6 +209,13 @@ kernel argument makes a new deployment of the same release. So `bootc rollback` 
 previous kernel arguments, and the release before it cannot be reached by a rollback any more. The next hop keeps the
 kernel arguments.
 
+**k4all does not notice such a rollback.** The node still counts as `Done`, although it runs without the new arguments. A later
+change that needs no drain, such as `maxPods`, stops at this node with `NodeRefused`. What to do:
+
+- you want the arguments back: `sudo bootc rollback` once more, then reboot the node. The two deployments change places
+  again;
+- you do not want them: take the setting out of `spec.nodes`. That goes for every node.
+
 ## How the operator and a node talk
 
 Through annotations on the Node, as for upgrades. Why that way:
@@ -216,7 +232,7 @@ Through annotations on the Node, as for upgrades. Why that way:
 The settings themselves are in the ConfigMap `kube-system/kubelet-config`, which is kubeadm's KubeletConfiguration for
 every node. The operator writes its fields there, and the rest in its annotation `k4all.magesgate.com/node-settings`:
 the hash, the hugepages and the IOMMU, and what each field had before. A field of k4all's that somebody changes there
-gets k4all's value back.
+gets k4all's value back within ten minutes, but not during an upgrade.
 
 On the node, `k4all-upgrade agent` looks every minute. When the target is not what it applied, it:
 
