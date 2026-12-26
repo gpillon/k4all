@@ -59,14 +59,14 @@ def decide(track, red, person, issues, run_url):
     mine = sorted((issue for issue in issues
                    if marker(track) in issue["body"].splitlines()),
                   key=lambda issue: issue["number"])
+    reasons = list(dict.fromkeys(reasons))      # two jobs can find the same one
     decision = {"action": "none", "numbers": [], "title": "", "body": "", "comment": ""}
     if not reasons:
         if mine:
             decision.update(action="close", numbers=[issue["number"] for issue in mine],
                             comment="Green again: %s" % run_url)
         return decision
-    # two jobs can find the same one
-    listed = "".join("- %s\n" % reason for reason in dict.fromkeys(reasons))
+    listed = "".join("- %s\n" % reason for reason in reasons)
     titles = ["Release automation: the %s %s" % (TRACKS[track], what)
               for what in ("is red", "waits for a person")]
     text = ("%s\nThe %s of the release automation is red and needs a human:\n\n%s\n"

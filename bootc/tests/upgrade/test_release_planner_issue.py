@@ -216,5 +216,5 @@ def test_the_script_fails_when_it_cannot_list_the_issues(tmp_path):
 
 
 def test_a_reason_of_two_jobs_is_there_once(tmp_path):
-    decision = decide(tmp_path, OTHERS, verdict("a", "b"), verdict("b", person=["a"]))
+    decision = decide(tmp_path, OTHERS, verdict("a", "b"), verdict("b", "a"))
     assert ":\n\n- a\n- b\n\n" in decision["body"]
