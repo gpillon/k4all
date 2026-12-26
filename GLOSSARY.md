@@ -359,6 +359,10 @@ _Avoid_: ignore, waiver, exception, suppression, dismissal
 A recorded "this may ship in the next minor release" for the CRD changes of one component update that are not additive: the component, the version, the minor release, each change, a reason and who decided, reviewed in the pull request that moves the version. It never counts in a patch, and the release commit of its minor removes it, or the next pull request when the release moves the version itself. It is not an **Acknowledgement**, which is about a security advisory, nor a **Hold**, which keeps an update out.
 _Avoid_: waiver, exception, override, allowlist
 
+**History**:
+The record, kept in git on a branch of its own, of what happened to the releases, the component updates and the decisions about them: one file for each **event**, only ever added. An event that was put together afterwards says so. The tags and the releases on GitHub are the truth, and the history is not.
+_Avoid_: log, changelog, audit trail, timeline
+
 **Lab runner**:
 A VM that a lab owner lends to the release automation: a self-hosted GitHub runner with the label `k4all-lab`, which runs k4all nodes as VMs inside it, takes one job and is then reset from its template, or made anew for each job on a Kubernetes lab. It holds no credential that can publish.
 _Avoid_: lab (the place it runs in), self-hosted runner, lab node (a node is a k4all node)

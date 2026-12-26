@@ -1,0 +1,114 @@
+name: History
+
+# The history of the releases, the component updates and the decisions (k4all#399):
+# one small file for each event, on the branch `history`, which has no commit in
+# common with main. The status page shows it. docs/release-history.md has the format
+# and how the branch is made.
+#
+# No other workflow sends an event. This one looks at what is there on GitHub, the
+# releases, the runs on main, the merges and the tickets, and makes an event of what
+# the history does not have. So one that a run missed is found by the next one, and
+# the same event twice is one file. Two jobs:
+#   events   reads the facts and makes the new files. It can only read, so on another
+#            branch than main it is the dry run. They are in the artifact history-events
+#   write    the only job of all workflows that writes the branch. It runs on main
+#            alone, and not before the branch is there, and history-write.sh can only
+#            add files
+#
+# Never for a pull request, and nothing is read from what started the run: neither its
+# branch nor a title.
+
+on:
+  workflow_run:
+    # the same as in status-page.yaml, which runs again after this one
+    workflows: [Watch, Cluster track, Promotion, VM test (weekly), Lab, Build K4All]
+    types: [completed]
+  schedule:   # half an hour before the status page
+    - cron: "53 3 * * *"
+    - cron: "53 15 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# To save work only: two of them at the same time lose nothing.
+concurrency:
+  group: history-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  events:
+    name: events
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read         # the runs
+      issues: read          # the tickets of the tracks
+      pull-requests: read   # who merged
+    outputs:
+      new: ${{ steps.find.outputs.new }}
+      branch: ${{ steps.find.outputs.branch }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0   # the merges since v2.7.0, and the tags
+          persist-credentials: false
+
+      - name: Fetch the facts
+        # What cannot be fetched is found by the next run.
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --quiet pyyaml
+          bash bootc/upgrade/history-facts.sh facts || echo "::warning::a fact is missing"
+
+      - name: Find the new events
+        id: find
+        # Red when nobody knows what the history has.
+        run: |
+          set -o pipefail
+          python3 bootc/upgrade/release-planner.py history-events --facts facts \
+            --now "$(date -u +%FT%TZ)" --output new | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ -d new ]; then echo "new=true" >> "$GITHUB_OUTPUT"; fi
+          if [ "$(jq .branch facts/known.json)" = true ]; then
+            echo "branch=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=History::The branch is not there yet, so nothing is written. docs/release-history.md says how it is made."
+          fi
+
+      - name: Keep the new events
+        if: ${{ steps.find.outputs.new == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: history-events
+          path: new/
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: error
+
+  write:
+    name: write
+    needs: events
+    if: ${{ needs.events.outputs.new == 'true' && needs.events.outputs.branch == 'true' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write   # GitHub has nothing smaller to push one branch
+    steps:
+      - name: Check out main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0   # the writer refuses a branch that has commits of main
+
+      - name: Take the new events
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: history-events
+          path: new
+
+      - name: Add them to the history
+        # python3-yaml is on GitHub's runners. When it is not, this is red, and loses
+        # nothing: no package from elsewhere is installed in the job that may write.
+        run: bash bootc/upgrade/history-write.sh new

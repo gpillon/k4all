@@ -22,7 +22,7 @@ on:
   workflow_run:
     # their names; bootc/tests/upgrade/test_release_planner_status_page.py checks them.
     # "Promotion" comes with k4all#254.
-    workflows: [Watch, Cluster track, Promotion, VM test (weekly), Lab, Build K4All]
+    workflows: [Watch, Cluster track, Promotion, VM test (weekly), Lab, Build K4All, History]
     types: [completed]
   schedule:
     - cron: "23 4 * * *"
@@ -64,6 +64,7 @@ jobs:
         run: |
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --quiet pyyaml
           bash bootc/upgrade/status-facts.sh facts || echo "::warning::a fact is missing"
+          bash bootc/upgrade/history-read.sh facts/history || echo "::warning::the history is missing"
 
       - name: Make the page
         # Red when there is no page: nothing else would tell.

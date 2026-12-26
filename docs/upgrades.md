@@ -131,6 +131,9 @@ watches the one that makes it: when that stops, the page itself says after 26 ho
 old. The rules of its colours are in `bootc/upgrade/release_planner/status.py`, its sentences in
 `status_texts.py`.
 
+What happened to the releases, the updates and the decisions stays in git, on a branch of its own,
+and the status page shows it: see [release-history.md](release-history.md).
+
 A minor syncs the ReleaseManifest only when the sync is what makes it a
 minor. The decision and the check are in
 [ADR-0010](adr/0010-releases-come-from-main-in-version-order.md).
