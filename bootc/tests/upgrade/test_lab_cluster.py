@@ -726,7 +726,8 @@ def test_an_installed_node_gives_the_boot_it_was_installed_with(tmp_path):
     log = tmp_path / "server.log"
     log.touch()
     for name, text in (
-            ("vm-ssh.sh", 'case "$*" in *boot_id*) echo boot-0 ;; *"k4all-upgrade plan"*) '
+            # it reads what is piped into it, as the real one does: else the writer can die of SIGPIPE
+            ("vm-ssh.sh", '[ -t 0 ] || cat >/dev/null; case "$*" in *boot_id*) echo boot-0 ;; *"k4all-upgrade plan"*) '
                           'echo \'%s - - [x] "GET /upgrade-graph.json HTTP/1.1" 200 -\' >>%s ;; esac'
              % (WORKER1, log)),
             ("collect.sh", "true")):

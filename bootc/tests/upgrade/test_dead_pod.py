@@ -254,6 +254,7 @@ date() { if [ "$*" = +%s ]; then echo $((1000 + $(slept))); else command date "$
 """
 # The pod failed when the wait began, by the clock of the one who judges.
 SSH = r"""#!/bin/bash
+[ -t 0 ] || cat >/dev/null      # as the real one: else who pipes into it can die of SIGPIPE
 case "$*" in
 *boot_id*) echo boot-0 ;;
 *"k4all-upgrade plan"*) echo '10.0.0.1 - - [x] "GET /upgrade-graph.json HTTP/1.1" 200 -' >>"$C/server.log" ;;
