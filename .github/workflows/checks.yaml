@@ -56,6 +56,12 @@ jobs:
       - name: Install test dependencies
         run: python3 -m pip install --user pytest==9.2.0 pytest-xdist==3.8.0 execnet==2.1.2 pyyaml 'jsonschema>=4.18'
 
+      - name: Install Anthropic's package
+        # test_ai_texts.py asks a service of its own with it
+        run: |
+          python3 -m pip install --user \
+            --require-hashes --only-binary :all: --no-deps -r bootc/upgrade/ai-requirements.txt
+
       - name: Install yq (the version the image ships)
         # test_ingress_scripts.py runs the node scripts with mikefarah yq v4;
         # without it those tests are skipped.

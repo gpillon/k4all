@@ -428,7 +428,7 @@ The record, kept in git on a branch of its own, of what happened to the releases
 _Avoid_: log, changelog, audit trail, timeline
 
 **Status page**:
-The public page that says how the releases are doing and what waits for a person. A program makes it from facts, and it changes nothing itself: its links lead to GitHub. It is for readers who do not know this glossary, so it has words of its own: "current release" for the **Latest release**, "upcoming release" for a **Candidate**, "withdrawn" for a **Blocked release**, "exception" for an **Acknowledgement**.
+The public page that says how the releases are doing and what waits for a person. A program makes it from facts, and it changes nothing itself: its links lead to GitHub. A short text of an AI can stand beside a fact, never in the place of one, and is named as that. It is for readers who do not know this glossary, so it has words of its own: "current release" for the **Latest release**, "upcoming release" for a **Candidate**, "withdrawn" for a **Blocked release**, "exception" for an **Acknowledgement**.
 _Avoid_: dashboard, release page (the page of one release)
 
 **Lab runner**:
