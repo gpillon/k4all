@@ -190,9 +190,9 @@ def test_the_vm_of_the_recipe_takes_every_size(tmp_path, size):
 def test_two_smaller_nodes_need_a_smaller_machine(tmp_path):
     small = (8, 16, 72)
     assert preflight(tmp_path, "lab-2node", *small, NODE_MEM_MB="4608")[1] == []
-    for size, node in (("lab-2node", "8192"), ("lab-2node", ""), ("lab-3node", "4608")):
-        _, failed = preflight(tmp_path, size, *small, NODE_MEM_MB=node)
-        assert any("RAM" in line for line in failed), (size, node, failed)
+    for node in ("8192", ""):
+        _, failed = preflight(tmp_path, "lab-2node", *small, NODE_MEM_MB=node)
+        assert any("RAM" in line for line in failed), (node, failed)
     # the reason names the nodes, whose size the lab's owner can change
     _, [failed] = preflight(tmp_path, "lab-2node", *small, NODE_MEM_MB="8192")
     assert failed == ("FAIL RAM, GiB: 15, at least 22 needed: "
@@ -205,6 +205,39 @@ def test_two_smaller_nodes_need_a_smaller_machine(tmp_path):
 def test_nodes_too_small_for_k4all_are_refused(tmp_path, node):
     _, failed = preflight(tmp_path, "lab-2node", 12, 48, 400, NODE_MEM_MB=node)
     assert len(failed) == 1 and failed[0].startswith("FAIL NODE_MEM_MB: '%s'" % node), failed
+
+
+# lab-cluster.sh gives the setting to three nodes too. Bigger ones would not fit
+# in the machine that the check asks for.
+@pytest.mark.parametrize("node", ["4608", "8192", "12288", "16384", "junk"])
+def test_three_nodes_have_the_memory_that_ceph_needs(tmp_path, node):
+    _, failed = preflight(tmp_path, "lab-3node", 12, 48, 400, NODE_MEM_MB=node)
+    assert len(failed) == 1 and failed[0].startswith("FAIL NODE_MEM_MB: '%s'" % node), failed
+    for same in ("", "13312"):
+        assert preflight(tmp_path, "lab-3node", 12, 48, 400, NODE_MEM_MB=same)[1] == []
+
+
+@pytest.mark.parametrize("env,more", [({}, []), ({"NODE_MEM_MB": ""}, []),
+                                      ({"NODE_MEM_MB": "8192"}, ["NODE_MEM_MB=8192"])])
+def test_the_runner_gives_every_job_its_hooks_and_the_memory_of_a_node(tmp_path, env, more):
+    # Exactly these six lines of install.sh, and nothing else of it: what follows them makes
+    # a service that switches the machine off. They write to RUNNER_DIR only, and PATH has
+    # no command but cat.
+    with open(os.path.join(RECIPE, "install.sh"), encoding="utf-8") as fh:
+        text = fh.read()
+    [part] = re.findall(r'^cat >"\$RUNNER_DIR/\.env" <<CONF\n(?:[A-Z_]+=[\w./$-]+\n){3}CONF\n'
+                        r'\[ -z "\$\{NODE_MEM_MB:-\}" \] \|\| echo "NODE_MEM_MB=\$NODE_MEM_MB" >>?"\$RUNNER_DIR/\.env"\n',
+                        text, re.M)
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "cat").symlink_to(shutil.which("cat"))
+    for _ in range(2):      # installed again, nothing is there twice
+        subprocess.run([shutil.which("bash"), "--noprofile", "--norc", "-euo", "pipefail", "-c", part],
+                       cwd=tmp_path, check=True, timeout=HANG,
+                       env={"PATH": str(tmp_path / "bin"), "HOME": str(tmp_path),
+                            "RUNNER_DIR": str(tmp_path), "LIB": "/lib/k4all-lab", **env})
+        assert (tmp_path / ".env").read_text().splitlines() == [
+            "LANG=C.UTF-8", "ACTIONS_RUNNER_HOOK_JOB_STARTED=/lib/k4all-lab/job-started.sh",
+            "ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/lib/k4all-lab/job-completed.sh"] + more
 
 
 @pytest.mark.parametrize("scenario,steps", [("install", 5), ("hop", 9)])

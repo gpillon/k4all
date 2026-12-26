@@ -2,9 +2,9 @@
 # lab-sampler.sh OUT: until it is stopped, write down every 10 s what nobody can
 # ask for afterwards, in OUT/evidence/cluster:
 #
-# samples.jsonl  the free memory of this machine, which runs the nodes, and Ceph's
-#                health, mons, OSDs and placement groups, and what each mon says
-#                of itself
+# samples.jsonl  the free memory and disk of this machine, which runs the nodes, and
+#                Ceph's health, mons, OSDs and placement groups, and what each mon
+#                says of itself
 # console.log    all that the guest wrote on its console, with the nodes' times
 #
 # Ceph and the guest only once lab-workloads.sh has made CLUSTER_DIR/sample-workloads.

@@ -7,11 +7,14 @@
 #
 # NODE_MEM_MB: the memory of a node, when the runner sets it (lab-cluster.sh).
 # Two nodes never have Ceph, so smaller ones will do, and with them a smaller
-# machine.
+# machine. Three nodes have it in the test of a release: no other size for them.
 set -euo pipefail
 FAILED=0 WHY=""
 case "${1:-}" in
-    lab-3node) CPUS=12 MEM_GIB=46 DISK_GB=360 ;;
+    lab-3node)
+        CPUS=12 MEM_GIB=46 DISK_GB=360      # the memory is for nodes of 13312 MiB (lab-cluster.sh)
+        [ "${NODE_MEM_MB:-13312}" = 13312 ] || {
+            echo "FAIL NODE_MEM_MB: '$NODE_MEM_MB', three nodes need 13312 (MiB) for Ceph: do not set it"; exit 1; } ;;
     lab-2node)
         # The nodes' disks are thin: a fresh install and a hop wrote 26 GB
         CPUS=8 DISK_GB=60 NODE="${NODE_MEM_MB:-12288}"

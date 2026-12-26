@@ -39,10 +39,14 @@ installer below with `NODE_MEM_MB`, the MiB of one node:
 sudo NODE_MEM_MB=8192 bootc/tests/lab/runner/install.sh ~/settings.env
 ```
 
-The VM then needs twice that and 6 GiB more: 24 GiB for nodes of 8192, 16 GiB
-for nodes of 4608, a size that no job has tried yet. Less than 4096, what k4all itself needs, is refused. A job
-that finds too little memory ends red at its first check, which says how much
-is missing. The smoke job and `lab-3node` do not look at this setting.
+The VM's system must then see twice that and 6 GiB more. Give the VM a bit more
+than this sum, because its kernel takes a part: 24 GiB for nodes of 8192,
+16 GiB for nodes of 4608. The smaller of the two is not proven. Less than 4096,
+what k4all itself needs, is refused. A job that finds too little memory ends
+red at its first check, which says how much is needed.
+
+Do not set it for `lab-3node`: its nodes run Ceph and need 13312, and the check
+refuses any other value. The smoke job does not use it.
 
 ## What the lab gives away, and what it does not
 
@@ -661,7 +665,7 @@ hardest to upgrade:
 
 Every hop also tells the least free memory of the machine that runs the nodes
 (`memory`; a warning under 2 GiB). `evidence/cluster/samples.jsonl` has every
-sample, and `console.log` all that the guest wrote. `ceph-logs/` has the logs of the
+sample, also of the free disk, and `console.log` all that the guest wrote. `ceph-logs/` has the logs of the
 mons, the MDS and Rook's operator of each node, also of the pods that a drain deleted.
 `rook-logs-before.txt` and `rook-logs-after.txt` list the log files that Ceph's tools leave
 on each node, in `/var/lib/rook/rook-ceph/log`: before the hop or the sync, and at the end of

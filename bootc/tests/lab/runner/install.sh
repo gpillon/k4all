@@ -4,7 +4,8 @@
 # repository, inside the VM. SETTINGS: your copy of settings.env.example.
 #
 # In persistent mode, give a registration token on stdin.
-# NODE_MEM_MB, when it is set: the memory of a node in every job (docs, "Smaller nodes").
+# NODE_MEM_MB, when it is set: the memory of a node in every job of a cluster, for
+# a lab of two nodes only (docs, "Smaller nodes").
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LAB="$(dirname "$HERE")"
