@@ -385,6 +385,25 @@ def test_an_old_commit_of_main_brings_no_old_scripts(cutting):
     assert cutting.git(cutting.origin, "rev-parse", "bot/release^").strip() == old
 
 
+@pytest.mark.parametrize("link", ["file", "folder"])
+def test_a_link_in_the_files_of_the_other_job_is_not_followed(cutting, link):
+    # the checkout next to them has the token in its .git/config
+    track, secret = lies(cutting, go="write"), cutting.path / "secret"
+    secret.mkdir()
+    (secret / (cutting.next + ".md")).write_text("the token\n")
+    notes = track.artifacts / "release/files/docs/release-notes"
+    if link == "file":
+        (notes / (cutting.next + ".md")).unlink()
+        (notes / (cutting.next + ".md")).symlink_to(secret / (cutting.next + ".md"))
+    else:
+        shutil.rmtree(notes)
+        notes.symlink_to(secret)
+    assert track.job("release-pull-request") == "failure", log(track)
+    assert "is not a plain file" in track.jobs["release-pull-request"]["log"]
+    assert cutting.of("bot/release") == [] and "bot/release" not in cutting.git(
+        cutting.origin, "branch", "--list")
+
+
 def test_with_the_switch_off_there_is_no_token_whatever_a_job_says(cutting):
     cutting.cuts_on_main("report-only")
     for go in ("write", "close"):
