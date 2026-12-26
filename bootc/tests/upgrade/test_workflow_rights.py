@@ -162,7 +162,7 @@ class Context(dict):
         return ""
 
 
-WORDS = {"__builtins__": {}, "true": True, "false": False,
+WORDS = {"__builtins__": {}, "true": True, "false": False, "format": str.format,
          "startsWith": str.startswith, "endsWith": str.endswith}
 
 
@@ -284,3 +284,45 @@ def test_a_run_that_must_not_be_cancelled_is_found(on, group, cancel, wrong, whe
     top, job = (block, "runs-on: x") if where == "top" else ("", block)
     text = "on: %s\n%s\njobs:\n  x:\n    %s\n" % (on, top, job)
     assert cancelled({"new.yaml": text}) == [("new.yaml", one) for one in wrong]
+
+
+# --- what a published image is made of ------------------------------------------------
+def cached_images(texts, is_tag="true"):
+    """[(workflow, job, what it is set to)] of the jobs that build an image and take
+    something from GitHub's Actions cache, or leave something there."""
+    contexts = {"needs": Context(version={"outputs": {"is_tag": is_tag}}), "matrix": Context(arch="amd64")}
+    found = []
+    for name, text in texts.items():
+        for job_name, job in yaml.safe_load(text)["jobs"].items():
+            steps = {step.get("uses", "").partition("@")[0]: step.get("with", {}) for step in job.get("steps", ())}
+            if "docker/build-push-action" not in steps:
+                continue
+            build = steps["docker/build-push-action"]
+            used = [value(build.get(way, ""), contexts) for way in ("cache-from", "cache-to")]
+            if steps.get("docker/setup-qemu-action", {"cache-image": False}).get("cache-image") is not False:
+                used.append("cache-image")
+            found += [(name, job_name, one) for one in used if one]
+    return found
+
+
+def test_no_image_of_a_release_has_a_layer_from_the_cache():
+    # Every job that a push, the clock or a person starts on main can write the cache that
+    # the build of a tag reads, also a job with contents: read. Neither GitHub nor
+    # buildkit checks who wrote it, and the graph names whatever image came out.
+    assert cached_images(WORKFLOWS) == []
+    # a build of main or of a branch, which nobody installs, is minutes faster with it
+    assert cached_images(WORKFLOWS, is_tag="false") == [
+        ("build.yaml", "build-image", "type=gha,scope=amd64"),
+        ("build.yaml", "build-image", "type=gha,mode=max,scope=amd64")]
+
+
+@pytest.mark.parametrize("qemu, build, found", [
+    ("", "", ["cache-image"]),      # it is on when nobody says no
+    ("with: {cache-image: false}", "", []),
+    ("with: {cache-image: false}", "with: {cache-from: 'type=gha'}", ["type=gha"]),
+    ("with: {cache-image: false}", "with: {cache-to: 'type=gha'}", ["type=gha"]),
+])
+def test_an_image_from_the_cache_is_found(qemu, build, found):
+    text = ("jobs:\n  x:\n    steps:\n      - uses: docker/setup-qemu-action@v3\n        %s\n"
+            "      - uses: docker/build-push-action@v6\n        %s\n" % (qemu, build))
+    assert cached_images({"new.yaml": text}) == [("new.yaml", "x", one) for one in found]
