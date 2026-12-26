@@ -274,7 +274,7 @@ jobs:
             | "$LAB/lab-redact.py" filter --words "$RUNNER_TEMP/words"
 
       - name: Download the graph
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: lab-graph
           path: ${{ runner.temp }}/graph
@@ -327,9 +327,11 @@ jobs:
 
       - name: Download the results
         continue-on-error: true   # none when no lab took the job
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          pattern: lab-*      # each in a directory of its name
+          # Each in a directory of its name. A single one would have none, but
+          # lab-graph is always there beside a result.
+          pattern: lab-*
           path: result
 
       - name: What happened
