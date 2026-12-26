@@ -254,7 +254,9 @@ def test_the_workflow_starts_every_part_and_hears_from_each():
 def test_what_runs_the_tests_has_a_fixed_version():
     # a new pytest must not turn the required check red on a day of its own choice
     for name in ("tests", "lint"):
-        [install] = [step["run"] for step in CHECKS[name]["steps"] if "pip install" in step.get("run", "")]
+        installs = [step["run"] for step in CHECKS[name]["steps"] if "pip install" in step.get("run", "")]
+        [install] = [run for run in installs if "pytest" in run]
+        assert all("--require-hashes" in run for run in installs if run != install)
         assert set(re.findall(r"\b(?:pytest\S*|execnet\S*)", install)) \
             == set(re.findall(r"\b(?:pytest(?:-xdist)?|execnet)==[\d.]+(?!\S)", install)), install
 

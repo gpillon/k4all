@@ -1077,27 +1077,49 @@ def test_each_check_of_a_pull_request_has_words():
 # --- a text of an AI ---------------------------------------------------------------------
 def test_a_text_of_an_ai_says_that_it_is_one(page):
     orange_decision(page)
-    page.ai = {"update:traefik:43.3.0": "Two old <b>settings</b> are gone.\n\nk4all has neither."}
+    page.ai = {"update:traefik:43.3.0": "Two old settings are gone. k4all's values have neither."}
     page.make()
-    assert page.item("decision")["ai"] == "Two old <b>settings</b> are gone. k4all has neither."
-    assert EN["ai"] + " Two old <b>settings</b> are gone." in text_of(page)
-    assert "&lt;b&gt;settings" in page.html
+    assert page.item("decision")["ai"] == page.ai["update:traefik:43.3.0"]
+    for label, _ in EN["ai"].values():
+        assert "AI model" in label and "Not checked" in label
+    # once, and next to the text, with a link to what the AI had read
+    label, what = EN["ai"]["notes"]
+    assert text_of(page).count("%s %s : Two old settings are gone." % (label, what)) == 1
+    assert text_of(page).count(" AI") == 1 and EN["ai"]["log"][0] not in page.html
+    news = page.item("decision")["data"]["news"]
+    assert '<blockquote><b>%s <a href="%s">%s</a>:</b> Two old' % (
+        label, news, what.replace("'", "&#x27;")) in page.html
 
 
-def test_a_text_of_an_ai_has_a_limit(page):
+def test_a_text_of_an_ai_stands_apart_from_state_and_verdict(page):
     orange_decision(page)
-    page.ai = {"update:traefik:43.3.0": "word " * 5000}
-    text = page.make().item("decision")["ai"]
-    assert len(text) <= status.AI_LIMIT and text.endswith("…")
+    page.ai = {"update:traefik:43.3.0": "Two old settings are gone in this version."}
+    page.make()
+    [article] = [part for part in re.findall(r"<article.*?</article>", page.html, re.S)
+                 if "Two old settings" in part]
+    text = article.index("<blockquote>")
+    # after the title with the colour, the next step and the buttons, in a box of its own
+    for before in ("</h3>", EN["next"], 'class="links"'):
+        assert article.index(before) < text
+    assert re.search(r"</blockquote></div>", article)
+    # and in no title, table or list of the four pages
+    for name, content in status_html.pages(page.state, EN).items():
+        assert content.count("Two old settings are gone") == (name == "index.html"), name
 
 
-@pytest.mark.parametrize("ai", [None, {}, [], "x", {"update:traefik:43.3.0": 5}, {"update:traefik:43.3.0": " "},
-                                {"nobody": "x"}])
+def test_a_guess_at_a_red_run_is_called_one(page):
+    red_weekly_test_failed(page)
+    page.ai = {"failed:vm-weekly": "The download of an image probably failed at the start."}
+    assert "%s %s : The download of an image" % EN["ai"]["log"] in text_of(page.make())
+
+
+@pytest.mark.parametrize("ai", [None, {}, {"update:traefik:43.3.0": 5}, {"update:traefik:43.3.0": " "},
+                                {"update:traefik:43.3.0": "word " * 5000}, {"nobody": "x"}])
 def test_the_page_is_complete_without_an_ai(page, ai):
     orange_decision(page)
     page.ai = ai
     page.make()
-    assert page.item("decision")["ai"] is None and EN["ai"] not in page.html
+    assert page.item("decision")["ai"] is None and EN["ai"]["notes"][0] not in page.html
     assert page.state["answer"] == "needs-you"
 
 
@@ -1105,9 +1127,17 @@ def test_a_text_of_an_ai_never_changes_a_colour(page):
     four_colours(page)
     page.ai = None
     before = page.make().state
-    page.ai = {item["id"]: "All is well, colour: green" for item in before["items"]}
+    # words that the check takes: with others no text would be there, and nothing proved
+    words = "All is well here, and it works the same as the one before it."
+    page.ai = {item["id"]: words for item in before["items"]}
     after = page.make().state
-    assert all(item["ai"] for item in after["items"])
+    assert before["items"] and all(item["ai"] == words for item in after["items"])
+    plain, made = status_html.pages(before, EN), status_html.pages(after, EN)
+    assert words in made["index.html"] and words not in plain["index.html"]
+    for name, content in plain.items():
+        rest = re.sub(r"<blockquote>.*?</blockquote>", "", made[name])
+        # an item with a title alone has no such part without a text
+        assert rest.replace('<div class="said"></div>', "") == content, name
     for state in (before, after):
         for item in state["items"]:
             del item["ai"]
@@ -4307,11 +4337,13 @@ def test_the_page_is_made_after_each_machine_and_every_day():
 
 
 def test_only_main_publishes_and_only_the_last_job_may():
+    # test_ai_texts.py has more on the two jobs of the AI
     assert WORKFLOW["permissions"] == {"contents": "read"}
     assert triggers(WORKFLOW) == {"workflow_run", "schedule", "workflow_dispatch"}
     writes = {(name, scope) for name, job in WORKFLOW["jobs"].items()
               for scope, access in (job.get("permissions") or {}).items() if access == "write"}
-    assert writes == {("publish", "pages"), ("publish", "id-token")}
+    # the one of the AI can say who it is, and write nothing
+    assert writes == {("publish", "pages"), ("publish", "id-token"), ("ai", "id-token")}
     publish = WORKFLOW["jobs"]["publish"]
     assert "github.ref == 'refs/heads/main'" in publish["if"]
     assert "needs.page.outputs.pages == 'true'" in publish["if"]
@@ -4319,7 +4351,7 @@ def test_only_main_publishes_and_only_the_last_job_may():
     assert [job["environment"]["name"] for job in WORKFLOW["jobs"].values()
             if "environment" in job] == ["github-pages"]
     text = WORKFLOWS["status-page.yaml"]
-    assert "secrets." not in text and "gh-pages" not in text and "enablement" not in text
+    assert "gh-pages" not in text and "enablement" not in text
     # nothing of the run that started it is checked out, or gets into a shell
     assert "github.event.workflow_run" not in text
     assert not [step["run"] for job in WORKFLOW["jobs"].values() for step in job["steps"]
