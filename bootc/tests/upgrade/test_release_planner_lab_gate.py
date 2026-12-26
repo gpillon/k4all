@@ -612,6 +612,9 @@ OWN_FILES = "bootc/overlay/usr/local/"
     ([{"filename": OWN_FILES + "bin/x", "patch": "@@\n+  (lxc.*|cali.*)"}], OWN_FILES + "bin/x"),
     ([{"filename": OWN_FILES + "bin/k4all-upgrade"}],
      OWN_FILES + "bin/k4all-upgrade (GitHub does not show its change)"),
+    # what the image has from another place
+    ([{"filename": "bootc/systemd/k4all-cilium.service", "patch": "+[Unit]"}], "bootc/systemd/k4all-cilium.service"),
+    ([{"filename": "bootc/Containerfile", "patch": "@@\n+RUN cilium version"}], "bootc/Containerfile"),
     # one that left the image
     ([{"filename": "old/x", "previous_filename": OWN_FILES + "bin/cilium-x"}],
      "old/x"),
@@ -1042,15 +1045,21 @@ GIVEN, SHA_MANIFEST = "1" * 64, "2" * 64
 OF_THIS = {"graph_sha256": GIVEN}
 
 
+def of_today(result):
+    """With the line that the lab writes since then, on whether a daemon of Ceph crashed."""
+    return dict(result, checks=result["checks"] + [
+        {"node": "cluster", "name": "ceph-crash", "result": "PASS", "text": "crashes of Ceph: none, on 3 nodes"}])
+
+
 def real_sync(**fields):
     """The result.json of run 51821197797: the lab test of v2.8.1, by hand."""
-    return dict(real("lab-sync-result-51821197797.json"), **dict(
+    return dict(of_today(real("lab-sync-result-51821197797.json")), **dict(
         OF_THIS, manifest_sha256=SHA_MANIFEST, **fields))
 
 
 def real_hop(**fields):
     """The one of run 51784554115, a hop from v2.7.2 to v2.7.8."""
-    return dict(real("lab-hop-result-51784554115.json"), **dict(OF_THIS, **fields))
+    return dict(of_today(real("lab-hop-result-51784554115.json")), **dict(OF_THIS, **fields))
 
 
 class Report:
@@ -1191,7 +1200,7 @@ def needed(scenario):
 def test_what_the_lab_has_to_look_at():
     # a line that is lost here makes the gate weaker, and nothing else says so
     both = {"cluster: ceph", "cluster: guest", "cluster: nodes", "cluster: pdb", "cluster: readiness-after",
-            "cluster: ceph-rollout", "cluster: kubevirt"} | {
+            "cluster: ceph-rollout", "cluster: kubevirt", "cluster: ceph-crash"} | {
         "%s: %s" % (node, name) for node in ("control", "worker1", "worker2")
         for name in ("boots", "image", "release", "pods", "systemd", "manifest", "node", "upgrade-status",
                      "up-to-date", "apiserver", "avc")}
@@ -1279,7 +1288,9 @@ def green_runs():
     # its scripts were older than this check
     ("51751438438", ["cluster: ceph-rollout"])])
 def test_the_real_green_runs_have_what_a_release_needs(run, gone):
-    assert lab_gate.missing_checks(green_runs()[run]) == gone
+    assert lab_gate.missing_checks(of_today(green_runs()[run])) == gone
+    # none of them had this line yet
+    assert lab_gate.missing_checks(green_runs()[run]) == gone + ["cluster: ceph-crash"]
 
 
 @pytest.mark.parametrize("scenario, name", [
@@ -1305,10 +1316,9 @@ def test_a_label_that_the_policy_does_not_know_stops_a_release(result):
 @pytest.mark.parametrize("level, stops", [("WARN", True), ("PASS", False)])
 def test_a_crash_of_ceph_stops_a_release_unless_it_is_from_before_it(result, level, stops):
     # `ceph` is a WARN then, as the operator would say of a cluster in use, and stops nothing
-    line = {"node": "cluster", "name": "ceph-crash", "result": level, "text": "crashes of Ceph: 1"}
-    found = turned(result(), "cluster", "ceph", "WARN")
-    assert lab_gate.missing_checks(dict(found, checks=found["checks"] + [line])) == (
-        ["cluster: ceph-crash: crashes of Ceph: 1"] if stops else [])
+    found = turned(turned(result(), "cluster", "ceph", "WARN"), "cluster", "ceph-crash", level)
+    found["checks"][-1]["text"] = "crashes of Ceph: 1"
+    assert lab_gate.missing_checks(found) == (["cluster: ceph-crash: crashes of Ceph: 1"] if stops else [])
 
 
 @pytest.mark.parametrize("scenario, name", [

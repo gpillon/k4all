@@ -103,7 +103,7 @@ def test_a_hop_and_a_sync_leave_etcds_log_and_the_list_of_rooks(request, tmp_pat
     assert all("-name '*Z_*'" in c and "-exec" not in c and ";" not in c for c in dumps)
     assert (asked.count(LIST), len(dumps), len(asked)) == ((6, 3, 9) if name.endswith("ceph") else (0, 0, 0))
     # they answered, and named no dump
-    assert crashes(there) == []
+    assert crashes(there) == ([("PASS", "crashes of Ceph: none, on 3 nodes")] if name.endswith("ceph") else [])
     # what the job does before it uploads anything
     assert redact("tree", there / "out", tmp_path=tmp_path).returncode == 0
     for path in [etcd] + [path for path in lists if path.exists()]:

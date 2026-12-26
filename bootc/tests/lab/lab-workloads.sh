@@ -112,7 +112,7 @@ rook_logs() {
     done <"$CLUSTER_DIR/nodes" >"$FACTS/rook-logs-$1.txt"
 }
 
-# crashes SINCE: a line when a daemon of Ceph crashed. Ceph itself may not know it yet:
+# crashes SINCE: whether a daemon of Ceph crashed. Ceph itself may not know it yet:
 # ceph-crash tells it of new dumps every ten minutes, and in a sync the last daemons are
 # updated less than that before the end. So each node is asked for its dumps: for their
 # names, which have the time, and never for what is in them.

@@ -36,8 +36,7 @@ group:
                     "approval-wait" (one for each time), and with workloads
                     "ceph-rollout" and "ceph-settled" (the wait for Ceph before the
                     node checks, never red), "ceph", "ceph-hop" (Ceph during the
-                    hop), "ceph-crash" (only when a daemon crashed), "kubevirt" and
-                    "guest"
+                    hop), "ceph-crash", "kubevirt" and "guest"
 
   a hop and a sync:
   golden            the golden disks it looked for: {used, set, built, reason, warn}.

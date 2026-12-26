@@ -50,9 +50,10 @@ KubeVirt's own update, are WARNs. kubevirt --sync warns too. ceph-rollout, after
 after a sync: Rook has restarted every daemon with the versions of the ReleaseManifest;
 exit 10 and a WARN until then. ceph-sync: ceph-hop's limits but for FS_DEGRADED, for the time of the sync. RESTART_LIMIT, and
 a Ceph that warns although the cluster patch does not change it, are untested: a WARN.
-ceph-crash: the crashes of Ceph's daemons, with a line only when there is one: a WARN, or
-a PASS when all of them are from before T. A cluster in use has old ones, so `ceph`
-accepts them. This one is hours old, and before T only the older release was on it.
+ceph-crash: the crashes of Ceph's daemons: a PASS without one, or when all of them are
+from before T, else a WARN. A cluster in use has old ones, so `ceph` accepts them. This
+one is hours old, and before T only the older release was on it. They are all old when
+Ceph counts no more of them than there are old dumps: not each crash leaves one.
 crash-dumps.txt: the paths of the dumps on each node after "## NODE", or "not read".
 memory: the free memory of the machine that runs the nodes, from T until now.
 
@@ -741,41 +742,50 @@ def cmd_ceph_hop(args):
     return code
 
 
+def how_many(message):
+    """The number with which one of Ceph's warnings begins. Without one: any number."""
+    found = re.match(r"\d+", str(message))
+    return int(found[0]) if found else float("inf")
+
+
 def judge_crashes(said, dumps, since):
-    """(level, text), or None without a crash. SAID: {name: message} of Ceph's own
-    warnings. DUMPS: the lines of crash-dumps.txt."""
-    new, old, unread, node = [], [], [], None
+    """(level, text). SAID: {name: message} of Ceph's own warnings. DUMPS: the lines of
+    crash-dumps.txt."""
+    new, old, unread, nodes = [], [], [], []
     for text in dumps:
         found = DUMP_RE.search(text)
         if text.startswith("## "):
-            node = text[3:]
+            nodes.append(text[3:])
         elif text == "not read":
-            unread.append(node)
+            unread += nodes[-1:]
         elif found:
             at = "%sT%sZ" % found.groups()
-            (new if when(at) >= since else old).append("%s at %s" % (node, at))
+            (new if when(at) >= since else old).append("%s at %s" % (nodes[-1], at))
+    counted = sum(how_many(said[name]) for name in CRASHED if name in said)
 
     def named(found):
         return ", ".join(found[:NAMED]) + (" and %d more" % len(found[NAMED:]) if found[NAMED:] else "")
     told = ["%s (%s)" % (name, said[name]) for name in CRASHED if name in said]
     parts = ["Ceph says " + ", ".join(told)] if told else []
+    parts += ["Ceph counts more of them than there are dumps"] if counted > len(old + new) else []
     parts += ["%d since the guest was ready: %s" % (len(new), named(new))] if new else []
     parts += ["the crash dumps on %s could not be read" % ", ".join(unread)] if unread else []
     parts += ["%d before that, of the older release: %s" % (len(old), named(old))] if old else []
-    if not parts:
-        return None
-    return "WARN" if new or unread or not old else "PASS", "crashes of Ceph: " + "; ".join(parts)
+    parts += [] if nodes else ["no node was asked for its crash dumps"]
+    return ("WARN" if new or unread or not nodes or counted > len(old) else "PASS",
+            "crashes of Ceph: " + ("; ".join(parts) or "none, on %d nodes" % len(nodes)))
 
 
 def cmd_ceph_crash(args):
-    said = {}
-    for row in load_samples(args.dir):
-        said.update((row.get("ceph") or {}).get("checks") or {})
     ceph = (load(args.dir, "cephcluster.json").get("status") or {}).get("ceph") or {}
-    said.update({name: (check or {}).get("message") for name, check in (ceph.get("details") or {}).items()})
-    found = judge_crashes(said, load(args.dir, "crash-dumps.txt").splitlines(), when(args.since))
-    if found:
-        line(found[0], "ceph-crash", found[1])
+    looks = [(row.get("ceph") or {}).get("checks") or {} for row in load_samples(args.dir)] + [
+        {name: (check or {}).get("message") for name, check in (ceph.get("details") or {}).items()}]
+    said = {}
+    for name, message in ((name, look[name]) for look in looks for name in look):
+        # Rook's last look can be older than one of the sampler: the highest number counts
+        said[name] = max(said.get(name, message), message, key=how_many)
+    level, text = judge_crashes(said, load(args.dir, "crash-dumps.txt").splitlines(), when(args.since))
+    line(level, "ceph-crash", text)
     return 0
 
 

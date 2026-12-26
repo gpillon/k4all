@@ -618,8 +618,8 @@ hardest to upgrade:
   mon was electing or joining, or the mons did not agree on their quorum; they have no
   limit. Slow operations or a clock skew
   that pass are a WARN: they tell of the lab, not of the release.
-  A daemon of Ceph that crashed and is back has a line of its own, `ceph-crash`, which is
-  there only then. Ceph says it (`RECENT_CRASH`), but up to ten minutes later. So the lab
+  Whether a daemon of Ceph crashed has a line of its own, `ceph-crash`, also when it is back
+  and all is well. Ceph says it (`RECENT_CRASH`), but up to ten minutes later. So the lab
   also reads the names of the crash dumps on each node, which have the time;
 - KubeVirt in software emulation, with a small guest whose data disk is on Ceph.
   It prefers the bootstrap node, which the operator drains first. KubeVirt's own update
@@ -767,7 +767,7 @@ wrong is red. For a release that is not enough: see
 | Check | Red | WARN |
 |---|---|---|
 | `ceph` | not HEALTH_OK, or an OSD missing, 10 minutes after Rook is done | a crash or a slow operation in its history |
-| `ceph-crash` | never | there only when a daemon of Ceph crashed after the guest was ready, or a node did not list its crash dumps. A PASS: only the older release had one |
+| `ceph-crash` | never | a daemon of Ceph crashed after the guest was ready, Ceph counts more crashes than there are dumps from before that, or a node did not list its dumps |
 | `guest` | another guest or another boot than before the sync, shut down, a round of its disk that failed, or silent at the end | silent for more than 45 s in between; a migration that failed or is not KubeVirt's own update |
 | `ceph-rollout` | never | a daemon without the Rook and Ceph versions of the cluster patch after 30 minutes. `component` is then red for its image |
 | `ceph-settled` | never | `ceph-rollout` or `ceph` did not get there. Else it says how long after the end of the sync, at most, every daemon had its version and Ceph was healthy: the sync may be over before Rook is done with the daemons. The time includes the wait for Rook's next look at Ceph |
@@ -1026,7 +1026,7 @@ release (`MUST_PASS` in `lab_gate.py`): it is red, it says why, and one more run
 | `cni-service`, `cni-policy`, `cni-ingress`, `cni-guest`: not measured | yes | they are what the test with Cilium is for |
 | `cni-new-pod`: no agent of Cilium went away | no | a release that restarts no agent is a good one |
 | `ceph-settled` | no | it says how long Ceph took. `ceph-rollout` and `ceph` have the verdict |
-| `ceph-crash`: a daemon of Ceph crashed after the guest was ready, or a node could not be asked | yes | the lab's cluster is hours old: only the release can have a part in it. One from before that is a PASS |
+| `ceph-crash`: a daemon of Ceph crashed after the guest was ready, or a node could not be asked | yes | the lab's cluster is hours old, so most likely the release has a part in it. In a hop it can also be the older release, whose daemons run until their node is drained, or a disk of the lab that was too slow: look at the time of the crash and at which daemon it was. If it does no harm and comes with every hop from that release, take `ceph-crash` out of `MUST_PASS` in `lab_gate.py`. One from before that is a PASS |
 | `ceph`: a crash or a slow operation in its history | no | the operator lets an upgrade go with the same ones. The crash has its own line, `ceph-crash`. The slow operation says that a disk of the lab was slow |
 | `ceph-hop`: Ceph was slow, CephFS was degraded for more than 60 s, or Rook replaced a mon | no | each has a limit after which it is red, or heals by itself, and `ceph` looks at the end |
 | `ceph-sync`: slow, or one of its two proposed limits | no | what a hop may not do either is red. The rest is told until more runs show what is normal |
@@ -1052,11 +1052,12 @@ ones, first with Calico and then with Cilium, when, since the Latest release,
   one can restart every agent with other settings, as in v2.6.4 and v2.7.1. Tests, `docs/` and
   Markdown files do not count. A comparison that cannot be read, has 300 files (GitHub lists no
   more) or does not show the change of a file does count; or
-- it has an image, and k4all's own files in it, `bootc/overlay`, changed something about Cilium:
-  its name, or `lxc+`, the interfaces of its pods. Those scripts open the firewall for Cilium and
-  restart its agents: v2.7.4 let `lxc+` through, and v2.6.5 changed the list of ports. The image is
-  compared with the one that a cluster on the Latest release runs. The rules are those of the
-  operator. The release manifest is left out, because its entries are the first point.
+- it has an image, and k4all's own files for it (`bootc/overlay`, `bootc/systemd` and
+  `bootc/Containerfile`) changed something about Cilium: its name, or `lxc+`, the interfaces of its
+  pods. The scripts there open the firewall for Cilium and restart its agents: v2.7.4 let `lxc+`
+  through, and v2.6.5 changed the list of ports. The image is compared with the one that a cluster
+  on the Latest release runs. The rules are those of the operator. The release manifest is left out,
+  because its entries are the first point.
 
 Nobody has to do anything for it. `lab-candidate.yaml` starts the second run at its first look
 after the first one is green, so three hours later at most: one lab does one job at a time. The
@@ -1065,7 +1066,7 @@ names both in its record and in "What was tested" of the release. A release that
 about Cilium needs the first test only. If somebody tests it with Cilium all the same and that test
 is red, it is not promoted.
 
-The rule is `OF_CILIUM`, `OPERATOR` and `OVERLAY` in `lab_gate.py`, next to `NEEDS_LAB`. It asks
+The rule is `OF_CILIUM`, `OPERATOR` and `IN_THE_IMAGE` in `lab_gate.py`, next to `NEEDS_LAB`. It asks
 often: of the last 15 releases until v2.8.1 it finds twelve. For three of them, v2.6.6, v2.7.5 and
 v2.7.6, Cilium was only in a comment or in a line beside the change, which costs one more run. It
 does not see a change for Cilium that never says its name, such as one in the operator's code for

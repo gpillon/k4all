@@ -76,7 +76,7 @@ OF_CILIUM = ("cilium", "cilium-cli")
 # agents. There a pod's interface can be the only word, "lxc+". The release manifest is
 # one of them, and its entries are compared above.
 OPERATOR, ABOUT = "k4all-operator", re.compile(r"cilium|lxc[+*.]", re.IGNORECASE)
-IMAGE, OVERLAY = "image", "bootc/overlay/"
+IMAGE, IN_THE_IMAGE = "image", ("bootc/overlay/", "bootc/systemd/", "bootc/Containerfile")
 ASIDE = re.compile(r"(_test\.go|\.md)$|(^|/)(tests?|testdata|docs)/")
 MOST_FILES = 300                # GitHub lists no more, and does not say that there are more
 NAMED = 5                       # files in the reason
@@ -118,7 +118,7 @@ DROPPED = datetime.timedelta(hours=23)
 # release: `node` on every node, the others where they are named.
 ON_NODES = ("boots", "image", "release", "manifest", "node", "apiserver", "upgrade-status",
             "up-to-date", "pods", "systemd", "avc")
-AT_THE_END = ("nodes", "pdb", "readiness-after", "ceph-rollout", "ceph", "kubevirt", "guest")
+AT_THE_END = ("nodes", "pdb", "readiness-after", "ceph-rollout", "ceph", "kubevirt", "guest", "ceph-crash")
 CHECKS = {
     "sync": {"node": ON_NODES + ("evidence", "no-reboot", "sync-status"),
              "control": ("cluster-sync", "sync-asked"),
@@ -133,8 +133,8 @@ NODES = {"lab-3node": ("control", "worker1", "worker2"), "lab-2node": ("control"
 # Here a WARN is not good enough, because no person reads it before the release goes
 # out: the operator never checked the cluster before the sync; Rook, KubeVirt or CDI did
 # not finish their own update in time; the guest stood still, or a migration of it failed;
-# a label that the policy does not know, or a crash of Ceph (selinux-label and ceph-crash
-# are there only when they found one).
+# a crash of Ceph; or a label that the policy does not know (selinux-label is there only
+# when it found one).
 # Every other WARN of the lab, and why it does not stop a release: docs/lab-runner.md,
 # "What a WARN means for a release".
 MUST_PASS = {"sync-readiness", "ceph-rollout", "kubevirt", "guest", "selinux-label", "ceph-crash"}
@@ -433,7 +433,7 @@ def _in_the_operator(path):
 
 
 def _in_the_image(path):
-    return path.startswith(OVERLAY) and path != policy.MANIFEST and not ASIDE.search(path)
+    return path.startswith(IN_THE_IMAGE) and path != policy.MANIFEST and not ASIDE.search(path)
 
 
 def _image_of(facts, version, latest):

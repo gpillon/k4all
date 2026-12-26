@@ -80,12 +80,15 @@ LATEST_ONE = NEW_ONE.replace("2026", "2099")
 
 
 @pytest.mark.parametrize("health,sampled,dumps,level,want", [
-    ([], [], [], None, None),
-    (["BLUESTORE_SLOW_OP_ALERT"], ["SLOW_OPS"], ["## a", "/var/lib/rook/rook-ceph/crash/posted", "## b"], None, None),
+    # there is always a line: that nobody looked is not that nothing was found
+    ([], [], [], "WARN", "crashes of Ceph: no node was asked for its crash dumps"),
+    ([], [], ["## a", "## b"], "PASS", "crashes of Ceph: none, on 2 nodes"),
+    (["BLUESTORE_SLOW_OP_ALERT"], ["SLOW_OPS"], ["## a", "/var/lib/rook/rook-ceph/crash/posted", "## b", "## c"],
+     "PASS", "crashes of Ceph: none, on 3 nodes"),
     # Ceph says it, at the end or in one look
-    (["RECENT_CRASH"], [], [], "WARN", "Ceph says RECENT_CRASH (why)"),
-    (["RECENT_MGR_MODULE_CRASH"], [], [], "WARN", "Ceph says RECENT_MGR_MODULE_CRASH (why)"),
-    ([], ["RECENT_CRASH"], [], "WARN", "Ceph says RECENT_CRASH (x)"),
+    (["RECENT_CRASH"], [], ["## a"], "WARN", "Ceph says RECENT_CRASH (1 why)"),
+    (["RECENT_MGR_MODULE_CRASH"], [], ["## a"], "WARN", "Ceph says RECENT_MGR_MODULE_CRASH (1 why)"),
+    ([], ["RECENT_CRASH"], ["## a"], "WARN", "Ceph says RECENT_CRASH (1 x)"),
     # Ceph does not know it yet: ceph-crash looks every ten minutes
     ([], [], ["## a", "## b", DUMP % NEW_ONE], "WARN", "1 since the guest was ready: b at 2026-12-24T01:20:03Z"),
     ([], [], ["## a", POSTED % "2026-12-24_01:20:03.1Z"], "WARN", "1 since the guest was ready: a at 2026-12-24T01:20:03Z"),
@@ -98,12 +101,29 @@ LATEST_ONE = NEW_ONE.replace("2026", "2099")
     (["RECENT_CRASH"], ["RECENT_CRASH"], ["## a", POSTED % OLD_ONE], "PASS",
      "1 before that, of the older release: a at 2026-12-24T00:59:59Z"),
     (["RECENT_CRASH"], [], ["## a", POSTED % OLD_ONE, DUMP % NEW_ONE], "WARN", "1 since the guest was ready"),
+    # one of the two left no dump
+    (["RECENT_CRASH", "RECENT_MGR_MODULE_CRASH"], [], ["## a", POSTED % OLD_ONE], "WARN",
+     "Ceph counts more of them than there are dumps"),
 ])
 def test_a_crash_of_ceph_is_told_and_is_only_old_when_its_dump_is(health, sampled, dumps, level, want):
-    said = dict({name: "x" for name in sampled}, **{name: "why" for name in health})
+    said = dict({name: "1 x" for name in sampled}, **{name: "1 why" for name in health})
     found = WORKLOADS.judge_crashes(said, dumps, WORKLOADS.when(SINCE))
-    assert (found and found[0]) == level
-    assert level is None or want in found[1], found
+    assert found[0] == level and want in found[1], found
+
+
+@pytest.mark.parametrize("message,old,level", [
+    ("1 daemons have recently crashed", 1, "PASS"), ("2 daemons have recently crashed", 2, "PASS"),
+    # Ceph does not know one yet
+    ("1 daemons have recently crashed", 2, "PASS"),
+    # one crash is of nobody knows when, and left no dump
+    ("2 daemons have recently crashed", 1, "WARN"), ("3 daemons have recently crashed", 1, "WARN"),
+    ("daemons have recently crashed", 1, "WARN"), (None, 1, "WARN")])
+def test_a_crash_is_only_old_when_ceph_counts_no_more_of_them_than_there_are_old_dumps(message, old, level):
+    dumps = ["## a"] + [POSTED % OLD_ONE] * old
+    found = WORKLOADS.judge_crashes({"RECENT_CRASH": message}, dumps, WORKLOADS.when(SINCE))
+    assert found[0] == level, found
+    assert ("Ceph counts more of them than there are dumps" in found[1]) is (level == "WARN")
+
 
 # ---------------------------------------------------------------------------
 # The guest
@@ -758,15 +778,27 @@ def test_without_the_digest_of_both_isos_there_is_no_key(assets):
 
 
 def test_a_crash_that_only_one_look_of_the_sampler_saw_is_told(tmp_path, capsys):
-    # Rook's last look at Ceph is older than that
-    (tmp_path / "cephcluster.json").write_text(json.dumps(ceph()))
-    rows = samples([look(), look("HEALTH_WARN", RECENT_CRASH="1 daemons have recently crashed"), look()])
-    ask = ["ceph-crash", str(tmp_path), "--since", SINCE]
-    for some, said in ((rows[::2], ""), (rows, "WARN ceph-crash         crashes of Ceph: Ceph says RECENT_CRASH "
-                                               "(1 daemons have recently crashed)\n")):
+    rows = samples([look(), look("HEALTH_WARN", RECENT_CRASH="10 daemons have recently crashed"), look()])
+    (tmp_path / "crash-dumps.txt").write_text("## a\n%s\n## b\n%s\n## c\n" % (2 * (POSTED % OLD_ONE,)))
+
+    def said(some, health):
+        # Rook's last look at Ceph can be older than that
+        (tmp_path / "cephcluster.json").write_text(json.dumps(health))
         (tmp_path / "samples.jsonl").write_text("".join(json.dumps(row) + "\n" for row in some))
-        assert WORKLOADS.main(ask) == 0
-        assert capsys.readouterr().out == said
+        assert WORKLOADS.main(["ceph-crash", str(tmp_path), "--since", SINCE]) == 0
+        [row] = capsys.readouterr().out.splitlines()
+        return row
+
+    fewer = ceph("HEALTH_WARN", ["RECENT_CRASH"])
+    fewer["status"]["ceph"]["details"]["RECENT_CRASH"]["message"] = "2 daemons have recently crashed"
+    assert said(rows[::2], ceph()).startswith("PASS ceph-crash         crashes of Ceph: 2 before that")
+    assert said(rows[::2], fewer).startswith("PASS ceph-crash ")
+    for health in (ceph(), fewer):
+        assert said(rows, health).startswith(
+            "WARN ceph-crash         crashes of Ceph: Ceph says RECENT_CRASH (10 daemons have recently crashed); ")
+    (tmp_path / "crash-dumps.txt").unlink()
+    assert said(rows[::2], ceph()) == \
+        "WARN ceph-crash         crashes of Ceph: no node was asked for its crash dumps"
 
 
 def booted_facts(boot="new", ready="True", started="2026-12-24T01:05:00Z"):
@@ -947,14 +979,14 @@ def test_a_hop_with_ceph_and_a_guest(world):
     got = result(world)
     assert (got["passed"], got["workloads"]) == (True, "ceph-vm")
     assert {"guest-before": "PASS", "ceph": "PASS", "guest": "PASS"}.items() <= cluster_checks(got).items()
-    assert {"ceph-hop": "PASS", "kubevirt": "PASS", "memory": "PASS"}.items() <= cluster_checks(got).items()
+    assert {"ceph-hop": "PASS", "ceph-crash": "PASS", "kubevirt": "PASS", "memory": "PASS"}.items() <= cluster_checks(got).items()
     [seen] = [c["text"] for c in got["checks"] if c["name"] == "ceph-hop"]
     assert "never less than 2 mons and 2 OSDs of 3" in seen and "MON_DOWN" in seen
     assert got["least_memory_mb"] > 0
     assert got["migrations"] == [{"by": "drain", "seconds": 42}]
     assert isinstance(got["workloads_seconds"], int) and got["boot_seconds"] is None
     assert got["golden"]["used"] is False and "there are no golden disks of " + SET in got["golden"]["reason"]
-    assert "ceph-crash" not in cluster_checks(got)      # there only when there was a crash
+    assert [c["text"] for c in got["checks"] if c["name"] == "ceph-crash"] == ["crashes of Ceph: none, on 3 nodes"]
     # each node has a blank disk for Ceph, and k4all sets both up
     assert len([c for c in calls(world, "qemu-img") if c.endswith("data.qcow2 30G")]) == 3
     [patch] = [c for c in calls(world, "ssh") if "patch clusterconfig" in c]
@@ -1074,8 +1106,8 @@ def test_the_node_checks_wait_until_rook_has_moved_every_daemon(world):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     checks = [c for c in result(world)["checks"] if c["node"] == "cluster"]
     names = [c["name"] for c in checks]
-    # ceph-hop comes last: it judges the time of this wait too
-    assert [n for n in names if n.startswith("ceph")] == ["ceph-rollout", "ceph-settled", "ceph", "ceph-hop"]
+    # the last two come after this wait: they judge its time too
+    assert [n for n in names if n.startswith("ceph")] == ["ceph-rollout", "ceph-settled", "ceph", "ceph-hop", "ceph-crash"]
     assert {c["result"] for c in checks} == {"PASS"}
     assert re.match(r"at most \d+ s after the lab saw the end of the hop every daemon",
                     checks[names.index("ceph-settled")]["text"])
