@@ -1,0 +1,47 @@
+name: Next release
+
+# May the release that this pull request prepares be tagged, while another one is
+# on its way to become Latest (k4all#255)? Only one candidate waits at a time, so
+# the new release waits too, or releases.yaml says in the same pull request that it
+# takes the other one over. The rules are in the release planner
+# (bootc/upgrade/release-planner.py next-release --help), and the build of the tag
+# asks them again. The verdict is in the run's summary, and each reason is an error
+# on the pull request's checks.
+#
+# A red run changes by itself: when the other release is Latest, re-run it.
+#
+# On every pull request, with no path filter: the job reports success when
+# releases.yaml did not change, so that it can be a required check of main. The
+# branch protection would name the job: "next-release".
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  next-release:
+    name: next-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the pull request, merged into its base
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2   # the merge commit and its parents
+
+      - name: One candidate at a time
+        # The merge commit's first parent is the tip of the base branch.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet HEAD^1 HEAD -- bootc/upgrade/releases.yaml; then
+            echo "releases.yaml does not change" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          bootc/upgrade/promote-facts.sh "$RUNNER_TEMP/facts" next
+          python3 bootc/upgrade/release-planner.py next-release --facts "$RUNNER_TEMP/facts" |
+            tee -a "$GITHUB_STEP_SUMMARY"

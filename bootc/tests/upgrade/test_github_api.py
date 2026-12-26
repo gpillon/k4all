@@ -224,7 +224,8 @@ def test_the_scripts_of_one_job_share_the_wait(clock, gh, monkeypatch, tmp_path)
 
 
 @pytest.mark.parametrize("script, facts, check", [
-    ("last-runs.sh", ["last-runs-watch.json", "last-runs-cluster.json"], "last run"),
+    ("last-runs.sh", ["last-runs-watch.json", "last-runs-cluster.json", "last-runs-promotion.json"],
+     "last run"),
     ("classify.sh", ["classify-cluster.json", "classify-node.json", "classify-pre-reboot.json"],
      "would ship"),
     ("manifests.sh", ["manifests.json"], "manifests"),

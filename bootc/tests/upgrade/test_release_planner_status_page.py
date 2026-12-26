@@ -26,7 +26,8 @@ from status_facts import (APPS, CHECKS, MANIFEST, NOW, OLD, PINS, SCENARIOS, WEB
 import test_release_planner_advisories as advisories_tests
 from test_lab_workflow import WORKFLOWS, triggers
 
-from release_planner import modules_of, site, status, status_html, status_texts, watch_checks
+from release_planner import (modules_of, promotion, site, status, status_html, status_texts,
+                             watch_checks)
 from release_planner.commands import watch
 from release_planner.facts import Facts
 from release_planner.policy import POLICY, load_policy
@@ -222,10 +223,28 @@ def yellow_a_person_started_a_second_test(page):
 
 def yellow_an_older_release_waits_too(page):
     page.a_published_patch()
+    a_second_patch(page, conclusion="success", jobs=("test / lint-and-test", "vm-sync / sync from "
+                                                     "v2.8.0", "release"))
+    page.releases.append(page.a_release("v2.8.2", "2026-12-25", prerelease=True))
+    page.the_lab_starts_by_itself()
+    page.thursday_will("promote", version="v2.8.2", lab="green")
+
+
+def a_second_patch(page, **build):
+    """v2.8.2 is tagged. By default its build stopped in the first job, because
+    v2.8.1 waits for its promotion (k4all#255)."""
     page.graph["clusterPatches"].append({"version": "v2.8.2", "imageRelease": "v2.8.0",
                                          "notes": "x"})
     page.tags.append("v2.8.2")
-    page.builds["v2.8.2"] = page.a_build(None, vm=None)
+    page.builds["v2.8.2"] = page.a_build(**build or {
+        "conclusion": "failure", "jobs": ("version", "test / lint-and-test"), "version": "failure"})
+
+
+def yellow_a_newer_tag_waits_for_the_release_before_it(page):
+    page.the_lab_starts_by_itself()
+    page.a_published_patch()
+    page.thursday_will("promote", lab="green")
+    a_second_patch(page)
 
 
 def yellow_a_release_holds_the_pull_request(page):
@@ -471,6 +490,7 @@ COLOUR_RULES = [
     ("yellow", "candidate-lab-again", yellow_a_person_started_a_second_test),
     ("yellow", "candidate-early", yellow_misses_the_next_thursday),
     ("yellow", "candidate-overtaken", yellow_an_older_release_waits_too),
+    ("yellow", "candidate-next", yellow_a_newer_tag_waits_for_the_release_before_it),
     ("yellow", "pull-waits", yellow_a_release_holds_the_pull_request),
     ("yellow", "lab-extra", yellow_a_test_that_does_not_count_failed),
     ("yellow", "candidate-not-known", yellow_candidate_not_known),
@@ -1390,17 +1410,19 @@ def test_the_states_of_the_lab_are_the_ones_of_the_promotion():
     # what the page calls these is what they are tested with
     for name, tested in gate.NEEDS_PERSON.items():
         assert (EN["testedAs"].get(name) or EN["components"][name][0]) == tested, name
-    # the operator sets the values of Cilium
-    assert EN["testedAs"][gate.OPERATOR] == "Cilium"
+    # the operator sets the values of Cilium, and the image has the firewall's rules for it
+    assert EN["testedAs"][gate.OPERATOR] == EN["testedAs"][gate.IMAGE] == "Cilium"
 
 
 NEW_OPERATOR = ("v2.8.1 has an operator that changes something about Cilium (k4all-operator v0.8.0 -> "
                 "v0.8.1: internal/cilium.go), and no automatic test runs Cilium: test it on a "
                 "cluster with Cilium, then promote it by hand: " + BY_COMMAND)
+NEW_IMAGE = NEW_OPERATOR.replace("an operator", "an image").replace("k4all-operator v0.8.0 -> v0.8.1: internal/", (
+    "k4all v2.8.0 -> v2.8.1: bootc/overlay/"))
 
 
 @pytest.mark.parametrize("untested, why", [
-    (["cilium"], MOVES_CILIUM["lab"]["why"]), (["k4all-operator"], NEW_OPERATOR),
+    (["cilium"], MOVES_CILIUM["lab"]["why"]), (["k4all-operator"], NEW_OPERATOR), (["image"], NEW_IMAGE),
     (["cilium", "k4all-operator"], NEW_OPERATOR.replace("v2.8.1 has", "v2.8.1 moves Cilium and has"))])
 def test_the_ticket_of_a_release_that_waits_for_a_person_is_the_same_thing(page, untested, why):
     # the run of the promotion is green, and it opens its issue all the same (k4all#259)
@@ -2386,6 +2408,78 @@ def test_published_files_that_fail_a_test_are_not_a_build_that_failed(page, job)
     assert rows[job.partition(" ")[0]] == "failed"
 
 
+REDIS = "refused download: ecr-public.aws.com/docker/library/redis:8.6.4-alpine (HTTP 429)"
+
+
+def published_tests_fail(page, *jobs, more=(), reasons=None):
+    """The build of v2.8.1 is red for ``jobs``, and the promotion gives ``reasons``
+    {check: why}."""
+    page.promotes_on_thursday()
+    page.a_published_patch()
+    build = page.builds["v2.8.1"]
+    build["conclusion"] = "failure"
+    build["jobs"] += [{"name": name, "status": "completed", "conclusion": "failure"}
+                      for name in (*("published-%s / x" % check for check in jobs), *more)]
+    page.thursday_will("stay", *(promotion.why_not_green(check, "v2.8.1", {
+        "check": check, "version": "v2.8.1", "result": "failure", "assets": {},
+        "run": WEB + "/actions/runs/9", **({"reason": why} if why else {})}, {})
+        for check, why in (reasons or {}).items()))
+    page.make()
+    return page.item("stopped")
+
+
+def test_a_test_that_is_red_only_for_a_refused_download_says_so(page):
+    item = published_tests_fail(page, "kind-e2e", reasons={"kind-e2e": REDIS})
+    assert (item["colour"], item["data"]["why"]) == ("red", "refused-download")
+    text = text_of(page)
+    assert "v2.8.1: download refused during a test" in text
+    assert ("The only cause of the failure is a refused download: ecr-public.aws.com/docker/"
+            "library/redis:8.6.4-alpine (HTTP 429).") in text
+    assert "A repeat of the failed jobs." in text
+    # nothing is wrong with the release, so no other release has to follow
+    assert "a fix in the next release" not in text and "files failed a test" not in text
+
+
+def test_a_refused_download_is_named_while_a_newer_tag_waits(page):
+    published_tests_fail(page, "kind-e2e", reasons={"kind-e2e": REDIS})
+    a_second_patch(page)
+    page.make()
+    assert page.kinds() == ["candidate-next", "stopped"]
+    data = page.item("stopped")["data"]
+    assert (data["version"], data["why"]) == ("v2.8.1", "refused-download")
+
+
+def test_two_tests_that_are_red_for_refused_downloads(page):
+    item = published_tests_fail(page, "kind-e2e", "vm-sync", more=["check-results"], reasons={
+        "kind-e2e": REDIS, "vm-sync": "refused download: github.com (timeout)"})
+    assert item["data"]["refused"] == REDIS.partition(": ")[2] + ", github.com (timeout)"
+
+
+@pytest.mark.parametrize("jobs, more, reasons", [
+    (["kind-e2e"], [], {"kind-e2e": None}),
+    (["kind-e2e"], [], {"kind-e2e": "something else"}),
+    (["kind-e2e"], [], {"kind-e2e": "refused download: <b>x</b> (HTTP 429)"}),
+    (["kind-e2e"], [], {"vm-sync": REDIS}),
+    (["kind-e2e", "vm-sync"], [], {"kind-e2e": REDIS, "vm-sync": None}),
+    (["kind-e2e", "vm-sync"], [], {"kind-e2e": REDIS}),
+    (["kind-e2e"], ["another job"], {"kind-e2e": REDIS}),
+    # the test from before the publishing has no reason of its own
+    (["vm-sync"], ["vm-sync / sync from v2.8.0"], {"vm-sync": REDIS}),
+])
+def test_one_test_that_is_red_for_another_reason_needs_a_look(page, jobs, more, reasons):
+    item = published_tests_fail(page, *jobs, more=more, reasons=reasons)
+    assert item["data"]["why"] == "published-tests" and "refused" not in item["data"]
+    assert "refused" not in text_of(page)
+
+
+@pytest.mark.parametrize("change", [{"version": "v2.8.2"}, None])
+def test_the_reason_of_another_release_does_not_count(page, change):
+    published_tests_fail(page, "kind-e2e", reasons={"kind-e2e": REDIS})
+    page.promotion = change and dict(page.promotion, **change)
+    page.make()
+    assert page.item("stopped")["data"]["why"] == "published-tests"
+
+
 def test_the_published_files_are_in_the_list_of_tests_once(page):
     page.builds["v2.8.0"]["jobs"] += [
         {"name": name, "status": "completed", "conclusion": "success"} for name in (
@@ -2691,6 +2785,42 @@ def test_two_releases_on_their_way_are_both_on_the_page(page):
     assert page.kinds() == ["candidate-runs"]
 
 
+def test_a_tag_that_waits_for_the_release_before_it_did_not_fail(page):
+    yellow_a_newer_tag_waits_for_the_release_before_it(page)
+    page.make()
+    assert page.kinds() == ["candidate-next", "candidate-runs"]
+    assert page.state["candidate"]["version"] == "v2.8.1"
+    text = text_of(page)
+    assert "v2.8.2 waits for v2.8.1" in text and PROMISE + " 31 December" in text
+    assert "build failed" not in text and "superseded" not in text
+    # and when v2.8.1 is Latest, a repeat of the failed jobs is what v2.8.2 needs
+    for each in page.releases:
+        each.update(isLatest=each["tagName"] == "v2.8.1", isPrerelease=False)
+    page.make()
+    assert page.kinds() == ["stopped"] and page.item("stopped")["data"]["version"] == "v2.8.2"
+    assert "One repeat of the failed jobs" in text_of(page)
+
+
+def test_a_release_that_takes_the_one_before_it_over_is_the_next_one(page):
+    page.a_published_patch()
+    page.graph["clusterPatches"][0].update(blocked=True, takenOverBy="v2.8.2")
+    a_second_patch(page, conclusion=None, vm=None)
+    page.make()
+    assert page.kinds() == ["candidate-runs"]
+    assert page.state["candidate"]["version"] == "v2.8.2"
+
+
+def test_a_minor_that_was_given_up_is_not_the_next_release(page):
+    # no node can pass a blocked minor, so its entry went away (k4all#255)
+    page.tags += ["v2.9.0", "v2.10.0"]
+    page.releases.append(page.a_release("v2.9.0", "2026-12-25", prerelease=True))
+    page.graph["releases"].append({"version": "v2.10.0", "kind": "minor"})
+    page.builds["v2.10.0"] = page.a_build(None, vm=None)
+    page.make()
+    assert page.kinds() == ["candidate-runs"]
+    assert page.state["candidate"]["version"] == "v2.10.0"
+
+
 # --- the releases -------------------------------------------------------------------------
 def test_the_last_releases(page):
     page.builds["v2.7.8"] = page.a_build(bot=True)
@@ -2938,7 +3068,7 @@ def test_a_lab_result_that_nobody_can_assign_is_not_denied(page):
 @pytest.mark.parametrize("why, word", [
     ("build", "Failed"), ("tests", "Failed"), ("lab", "Failed"), ("slow", "Overdue"),
     ("no-lab", "Blocked"), ("held", "Blocked"), ("publish", "Blocked"),
-    ("published-tests", "Blocked"), ("unknown", "Blocked")])
+    ("published-tests", "Blocked"), ("refused-download", "Blocked"), ("unknown", "Blocked")])
 def test_a_step_failed_only_when_it_was_done(page, why, word):
     page.a_patch()
     page.candidate = {"version": "v2.8.1", "step": "building", "lab": True, "stopped": "build"}
