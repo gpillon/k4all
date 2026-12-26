@@ -7,7 +7,9 @@ bootc/upgrade/fetch-upstream.py wrote, and prints a JSON object:
     inLine     [{group, lab, track, updates}]: what may ship by itself. A
                group moves whole or not at all: a part whose newer versions are
                all out of line, or too young, keeps the other parts back.
-               track: cluster, or node for a pin of the Containerfile.
+               track: cluster, or node for a pin of the Containerfile. Such
+               an update has since too: the date of the oldest version of its
+               line that is newer than the pin.
     outOfLine  [update + {line, since, versions, why}]: what needs a human,
                one per newer line. since is the date of the first version of
                the line, so a new patch of it does not make it look new.
@@ -28,7 +30,11 @@ to}], with digest {from, to} for an image pinned by digest.
 Rules: an update is out of line when it is a component minor or major, a
 chart major, a new component upgrade path step, or a pin whose policy says
 `line: none`. A version counts when it is at least 7 days old; its date is
-the one of the project's GitHub release where the policy names one.
+the one of the project's GitHub release where the policy names one. The chart,
+the tag in the registry and the images pinned by digest must be 7 days old too,
+and one of them without a date is an error. The dates of a Helm index and of
+ghcr.io are what the publisher wrote. What a manifest from GitHub is made of has
+no date here.
 
 Exit 1 when there is an error, with the output complete all the same.
 """

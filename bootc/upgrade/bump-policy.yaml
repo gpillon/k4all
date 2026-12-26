@@ -11,9 +11,11 @@
 #                                        on quay.io or ghcr.io
 #                github:OWNER/REPO       the final GitHub releases
 #   releases   github:OWNER/REPO, when source is not GitHub: the release of
-#              the same version gives the date for the 7-day rule and the
-#              link to the notes. Leave it out only where the project makes
-#              no releases; then the date is the source's own.
+#              the same version gives the date and the link to the notes.
+#              Leave it out only where the project makes no releases; then the
+#              date is the source's own. The 7-day rule counts from the
+#              youngest of the release, the chart or tag, and the images that
+#              are pinned by digest.
 #   tagPrefix  what its GitHub tags have before the version (a v needs none).
 #   notes      a link to the notes, with {version}, where there is no release.
 #   line       which updates are in line:
@@ -37,6 +39,18 @@
 #              for a project whose prereleases have ordinary numbers.
 #   variants   suffixes of the tags that must exist too, or the version does
 #              not count. Nothing pins them: they are derived from the tag.
+#   moreImages the images that the component starts by itself, or with a
+#              setting of the administrator: no chart or manifest names them, so
+#              the list of new images in the release notes has not got them. One
+#              text for administrators, with {version}, for each "X.Y" that
+#              somebody looked up in the source of that version, or for one
+#              "X.Y.Z" where a patch can change it. The notes print it when the
+#              component moves (`release-planner.py release-notes`), and a
+#              version without a text is an error: another minor starts other
+#              images. A pinned version without one fails the tests.
+#   imageArgs  the arguments with which the component's own manifest can name
+#              those images (`--tools-image`). A version whose manifest has all
+#              of them needs no text: its images are in the list.
 #   pins       every place with this version. In the release manifest
 #              (bootc/overlay/usr/local/share/k4all-release.yaml):
 #                COMPONENT.version    its upgradePath steps are found with it,
@@ -64,15 +78,52 @@
 #
 # notBumped: the pins for which no update is looked for, each with its reason.
 # A pin that is in neither list fails the tests.
+#
+# autoMerge: whether the release bot merges its own pull request by itself
+# (CONTRIBUTING.md, "When the release bot merges by itself"):
+#   report-only  never: each run of the cluster track prints its verdict,
+#                bot-owned or not, and a human merges
+#   bot-owned    when the pull request is bot-owned, main's required checks
+#                are green, and nobody stopped it
+# What counts is the value on main at the moment of the merge.
+autoMerge: report-only
+
 components:
   # --- Networking ---
   calico:
     source: github:projectcalico/calico
+    # Do not move it: when Calico's entry in the release manifest changes, the
+    # operator applies Calico again. Up to v0.8.1 that can give the pods of a
+    # cluster with its own podNetwork addresses of the wrong network
+    # (gpillon/k4all-operator#213). Until gpillon/k4all-operator#214 is fixed it
+    # deletes a second IP pool that an admin added to Calico's Installation, and
+    # the pods in it lose their way to the outside. It waits for an operator
+    # with both fixes. So change nothing in that entry, by hand either. No
+    # update is looked for in its upgradePath meanwhile. To lift it, delete this
+    # line and the hold on calico in holds.yaml.
+    line: none
+    # pkg/components/calico.go of the tigera-operator that the version pins
+    moreImages:
+      "3.33": >-
+        the operator starts `calico`, `node` and `third-party-cni-plugins` from
+        `quay.io/calico/`, all with the tag `v{version}`
+      "3.32": >-
+        the operator starts `apiserver`, `cni`, `csi`, `kube-controllers`,
+        `node`, `node-driver-registrar`, `pod2daemon-flexvol` and `typha` from
+        `quay.io/calico/`, all with the tag `v{version}`
     pins: [calico.version]
 
   cilium:
     source: oci:quay.io/cilium/charts/cilium
     releases: github:cilium/cilium
+    # hubble.relay.image and hubble.ui in the values of the chart
+    moreImages:
+      "1.20": &hubble >-
+        with Hubble on, also `quay.io/cilium/hubble-relay:v{version}`, and
+        `quay.io/cilium/hubble-ui` and `quay.io/cilium/hubble-ui-backend` with
+        the tags in the values of the chart (`helm show values
+        oci://quay.io/cilium/charts/cilium --version {version}`)
+      "1.19": *hubble
     group: cilium
     lab: true
     pins: [cilium.version]
@@ -140,6 +191,12 @@ components:
   rook-ceph:
     source: helm:https://charts.rook.io/release#rook-ceph
     releases: github:rook/rook
+    moreImages:
+      "1.21": >-
+        the operator also starts `csi-attacher`, `csi-node-driver-registrar`,
+        `csi-provisioner`, `csi-resizer` and `csi-snapshotter` from
+        `registry.k8s.io/sig-storage/`; their tags are in
+        [Rook's list](https://github.com/rook/rook/blob/v{version}/deploy/examples/images.txt)
     lab: true
     pins: [rook-ceph.version]
 
@@ -168,6 +225,8 @@ components:
     pins: [quay.io/cephcsi/cephcsi]
 
   csi-driver-nfs:
+    # Its index gives every chart the date of the newest one, so for 7 days
+    # after a release nothing of it moves.
     source: helm:https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts#csi-driver-nfs
     releases: github:kubernetes-csi/csi-driver-nfs
     pins: [csi-driver-nfs.version]
@@ -220,6 +279,23 @@ components:
   # --- Virtualization ---
   kubevirt:
     source: github:kubevirt/kubevirt
+    # pkg/virt-operator/util/config.go. The feature gate Template is on by
+    # default from 1.9 (pkg/virt-config/featuregate/active.go).
+    moreImages:
+      "1.10": &virt-with-templates >-
+        KubeVirt starts `virt-api`, `virt-controller`, `virt-exportproxy`,
+        `virt-exportserver`, `virt-handler` and `virt-launcher` from
+        `quay.io/kubevirt/`, all with the tag `v{version}`, and
+        `quay.io/kubevirt/virt-template-apiserver` and
+        `quay.io/kubevirt/virt-template-controller` with the tag in
+        [this file](https://github.com/kubevirt/kubevirt/blob/v{version}/pkg/virt-operator/resource/generate/components/data/virt-template/install-virt-operator.yaml)
+      "1.9": *virt-with-templates
+      "1.8": &virt >-
+        KubeVirt starts `virt-api`, `virt-controller`, `virt-exportproxy`,
+        `virt-exportserver`, `virt-handler` and `virt-launcher` from
+        `quay.io/kubevirt/`, all with the tag `v{version}`
+      "1.7": *virt
+      "1.6": *virt
     lab: true
     pins: [kubevirt.version, virtctl.version]
 
@@ -231,10 +307,24 @@ components:
   # --- k4all's own projects: the same rules; tagging them stays human ---
   k4all-operator:
     source: github:gpillon/k4all-operator
+    # DefaultNodeRunnerImage in internal/controller/node_runner.go, and
+    # defaultToolsImage in internal/controller/hooks/nfs_hook.go. For one
+    # version: a patch can move busybox. Delete moreImages here when the
+    # operator's install.yaml has both arguments.
+    imageArgs: [--node-runner-image, --tools-image]
+    moreImages:
+      "0.8.0": &operator-0-8 >-
+        the operator also starts
+        `docker.io/library/busybox:1.37-musl@sha256:ab3c17bffe320906cb217e1ef8d840a2c188a4a133b53216f6f10acb6360981d`,
+        for work on the nodes, and `ghcr.io/gpillon/k4all-tools:latest`, to test
+        an NFS server
+      "0.8.1": *operator-0-8
     nodeImage: true
     byHand: >-
       a release in bootc/upgrade/releases.yaml that syncs the release manifest
-      and names the new operator in its notes
+      and names the new operator in its notes, and, when the operator's
+      install.yaml does not name them, the images that it starts by itself in
+      `moreImages` of bootc/upgrade/bump-policy.yaml
     pins: [k4all-operator.version, k4all-metadata.version]
 
   k4all-addon:
@@ -264,6 +354,10 @@ components:
 
   cloister:
     source: github:kalik1/cloister
+    moreImages:
+      "0.1": >-
+        the control planes and the nodes of your hosted clusters have images of
+        their own, for the Kubernetes version of each cluster
     pins: [cloister.version, cloister-engine.version, ghcr.io/kalik1/cloister-headlamp-plugin]
 
   galleria:

@@ -14,8 +14,11 @@ TOO_YOUNG = "younger than %d days" % MINIMUM_AGE_DAYS
 VERSION = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:\+[0-9A-Za-z.-]+)?$")
 APP_LINE = re.compile(r"^v?(\d+)\.(\d+)(?![0-9])")
 
-# A final version of a source: key is its order; date is a datetime.
-Version = collections.namedtuple("Version", "key date app notes")
+# A final version of a source: key is its order; date is a datetime, its
+# release's. newest is the youngest date of that and of what the pins take: the
+# chart or tag itself, and the images pinned by digest. It is what the 7 days
+# count from: something can be pushed again under a version of last month.
+Version = collections.namedtuple("Version", "key date newest app notes")
 # What a pin can move to in one line: the newest version old enough (or
 # None), the newest one that is too young (or None), the date of the first.
 Line = collections.namedtuple("Line", "versions best young since")
@@ -69,6 +72,9 @@ def _rows(sources, source, prefix="", final=None):
     return rows
 
 
+read_rows = _rows       # for the release notes
+
+
 class Candidates:
     """The upstream versions of one policy entry. digests: {pin: digest} of
     its images that are pinned by digest."""
@@ -83,16 +89,42 @@ class Candidates:
                             - datetime.timedelta(days=MINIMUM_AGE_DAYS))
         self.rows = _rows(sources, entry.source, "" if entry.releases else entry.tag_prefix,
                           entry.final)
-        self.tags = {str(row.get("version")) for row in sources[entry.source]["versions"]}
+        self.tags = {str(row.get("version")): row for row in sources[entry.source]["versions"]}
         self.releases = (_rows(sources, entry.releases, entry.tag_prefix)
                          if entry.releases else None)
 
-    def old_enough(self, version):
-        return version.date <= self.newest_date
+    def too_young(self, version):
+        """Why the 7-day rule keeps the version back, or None."""
+        if version.newest <= self.newest_date:
+            return None
+        return TOO_YOUNG if version.date > self.newest_date else "its chart or image is " + TOO_YOUNG
+
+    def _taken(self, key):
+        """(source, row) of each thing that the pins take at the version ``key``:
+        what the source or the registry says about it. What is not there is left
+        out."""
+        row = self.rows[key]
+        yield self.entry.source, row
+        for variant in self.entry.variants:
+            yield self.entry.source, self.tags.get(str(row["version"]) + variant)
+        for pin, rows in self.images.items():
+            yield "oci:" + pin, rows.get(key if pin in self.entry.pins
+                                         else parse(row.get("appVersion")))
+
+    def _dates(self, key):
+        """When each of those was made or pushed. CheckError when one does not
+        say: it may be of today."""
+        for source, row in self._taken(key):
+            if row:
+                date = read_date(row.get("date"))
+                if date is None:
+                    raise CheckError("%s: no date for %s" % (source, row["version"]))
+                yield date
 
     def version(self, key):
         """The Version ``key``, dated by its GitHub release where the policy
-        names a repository. CheckError without a date."""
+        names a repository. CheckError without a date of the release, or of
+        something that the pins take."""
         row, release = self.rows[key], None
         date = read_date(row.get("date"))
         if self.releases is not None:
@@ -111,7 +143,7 @@ class Candidates:
         notes = (release or row).get("url")
         if not notes and self.entry.notes:
             notes = self.entry.notes.replace("{version}", number(key))
-        return Version(key, date, row.get("appVersion"), notes)
+        return Version(key, date, max([date, *self._dates(key)]), row.get("appVersion"), notes)
 
     def app(self, key):
         """The application's version of the chart ``key``, for appPins."""
@@ -161,8 +193,8 @@ class Candidates:
 
     def assess(self, keys):
         versions = [self.version(key) for key in keys]
-        best = [version for version in versions if self.old_enough(version)]
-        young = [version for version in versions if not self.old_enough(version)]
+        best = [version for version in versions if not self.too_young(version)]
+        young = [version for version in versions if self.too_young(version)]
         return Line(versions, best[-1] if best else None, young[-1] if young else None,
                     min(version.date for version in versions))
 
@@ -217,8 +249,8 @@ def _pinned(pins):
 
 
 def _check(entry, components, sources, today):
-    """(moves, out of line) of an entry. moves: [(group, update, usable)],
-    not usable when the version is too young."""
+    """(moves, out of line) of an entry. moves: [(group, update, why it is too
+    young or None)]."""
     candidates = Candidates(entry, sources, today, read_digests(components, entry))
     pins, steps = read_pins(components, entry), read_steps(components, entry)
     app_pins = read_app_pins(components, entry)
@@ -226,8 +258,9 @@ def _check(entry, components, sources, today):
 
     def in_line(group, pinned, some_pins, line, app_pins=()):
         version = line.best or line.young
-        moves.append((group, _update(entry, candidates, pinned, some_pins, version, app_pins),
-                      bool(line.best)))
+        update = _update(entry, candidates, pinned, some_pins, version, app_pins)
+        moves.append((group, dict(update, since=write_date(line.since)),
+                      candidates.too_young(version)))
 
     pinned = _pinned(pins)
     lines = candidates.newer(pinned)
@@ -243,7 +276,7 @@ def _check(entry, components, sources, today):
             version = found.best or found.young
             update = _update(entry, candidates, pinned, pins, version, app_pins)
             if not found.best:
-                moves.append((None, update, False))
+                moves.append((None, update, candidates.too_young(version)))
                 continue
             update.update(line=candidates.line_name(version.key), since=write_date(found.since),
                           versions=[number(version.key) for version in found.versions],
@@ -277,11 +310,11 @@ def decide(policy, components, sources, today):
                 and entry.group not in [group for group, _, _ in moves]:
             # it has something newer, and nothing of that is in line
             blocked.setdefault(entry.group, []).append(entry.name)
-        for group, update, usable in moves:
-            if usable:
+        for group, update, too_young in moves:
+            if not too_young:
                 groups.setdefault(group, []).append(update)
             else:
-                doc["notYet"].append(_not_yet(update, group, TOO_YOUNG))
+                doc["notYet"].append(_not_yet(update, group, too_young))
                 if group:
                     blocked.setdefault(group, []).append(entry.name)
     # A group moves whole or not at all (k4all#230, story 24): a part keeps the

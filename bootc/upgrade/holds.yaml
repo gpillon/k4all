@@ -80,3 +80,16 @@ holds:
       not part of v2.8.0 or of the cluster patch v2.8.1; planned for a later
       cluster patch. Remove it when that patch moves the pin
     expires: 2027-02-15
+  - component: calico
+    # the next patch of the pinned minor, not out yet on 2026-12-25
+    version: v3.33.2
+    reason: >-
+      do not move it: when Calico's entry in the release manifest changes, the
+      operator applies Calico again. Up to v0.8.1 that can give the pods of a
+      cluster with its own podNetwork addresses of the wrong network
+      (gpillon/k4all-operator#213). Until gpillon/k4all-operator#214 is fixed it
+      deletes a second IP pool that an admin added to Calico's Installation, and
+      the pods in it lose their way to the outside. It waits for an operator
+      with both fixes. Then delete this hold, and `line: none` of calico in
+      bump-policy.yaml
+    expires: 2027-02-28

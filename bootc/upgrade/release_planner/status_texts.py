@@ -1,0 +1,671 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Every sentence of the status site (k4all#394). Another language is another
+dictionary with the same keys; nothing else has a sentence.
+
+The page is a public window on the state of k4all. It states facts and speaks to
+nobody:
+
+- No reader and no writer: no "you", "we" or "our", no "a person", no question.
+  What the project has to do is a fact too: "Next step", as a noun phrase.
+- A title is a noun phrase or a state. A sentence only for a cause, an effect or a
+  next step, short and in the present tense.
+- A state is one of the words of STATES, and the same word everywhere. A date or a
+  condition can follow it: "On hold until 31 March 2027".
+- The usual words of the trade (release, chart, node, cluster), never the internal
+  ones of GLOSSARY.md. What is not known is "Not available".
+
+Tests refuse a word of address, a question mark, an internal word and a state that
+is not in STATES. The reason of a hold is shown as holds.yaml has it.
+
+{name} is a fact. A sentence with a fact that is not known, or does not apply, is
+left out, so a sentence needs no "if". A pair is (for one, for {count}).
+"""
+
+STATES = (
+    # the condition of k4all, and of each thing on the page: the four colours
+    "Problem", "Action pending", "Notice", "Normal",
+    # a test, a step of a release, a run
+    "Passed", "Failed", "Running", "Queued", "Pending", "Scheduled", "Overdue", "Blocked",
+    "No result", "Not run", "Not required", "Not available",
+    # a release
+    "Withdrawn",
+    # an update of a component
+    "Decision open", "On hold", "Merged", "Manual",
+    # a job
+    "Ticket open", "Resolved", "Disabled",
+)
+
+EN = {
+    "lang": "en",
+    "site": "k4all release status",
+    "name": ("k4all", "Release status"),
+    # the first sentence of README.md
+    "about": "k4all installs a ready-to-use Kubernetes node on home servers and virtual machines.",
+    "description": "Release status of k4all: the current and the upcoming release, component "
+                   "updates, automation and release history. k4all installs a ready-to-use "
+                   "Kubernetes node on home servers and virtual machines.",
+    "weekdays": ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"),
+    "months": ("January", "February", "March", "April", "May", "June", "July", "August",
+               "September", "October", "November", "December"),
+    "and": "{first} and {last}",
+    "none": "–",
+
+    # --- the age, and the end of the page ---
+    "made": "Updated {day}, {time} UTC",
+    "ageNew": "(under 2 h ago)",
+    "ageHours": "({n} h ago)",
+    "ageDays": "({n} days ago)",
+    "wrongClock": "(age not available: the clock of this device is behind)",
+    "madeNote": "Updated every 12 hours. A page that is more than a day old is out of date.",
+    "oldTitle": "This page is out of date.",
+    "oldText": "{made}. Updates come every 12 hours, so the job that generates the page has "
+               "stopped.",
+    "oldLink": "Status page runs",
+    "oldAnswer": "Status not available: page out of date",
+    "source": "Generated from public data on GitHub.",
+    "footer": {"repository": "Source code", "docs": "Documentation", "releases": "All releases",
+               "wiki": "Wiki", "data": "Status as JSON", "runs": "Status page runs"},
+
+    # --- the condition ---
+    # the four colours: a word of STATES
+    "colours": {"red": "Problem", "orange": "Action pending", "yellow": "Notice",
+                "green": "Normal"},
+    "status": "Status: {state}.",
+    "conditions": {"nothing": "No open problems or actions", "look": "No open problems or actions",
+                   "not-known": "Status incomplete: some data is not available"},
+    "counts": {"red": ("1 problem", "{count} problems"),
+               "orange": ("1 pending action", "{count} pending actions"),
+               "yellow": ("1 notice", "{count} notices"),
+               "updates": ("1 component update", "{count} component updates")},
+
+    # --- the pages ---
+    "pages": {"index.html": "Overview", "releases.html": "Releases",
+              "components.html": "Components", "automation.html": "Automation"},
+    "navigation": "Pages",
+    "aboutPage": {"releases.html": "The upcoming release, the current one and the ones before it.",
+                  "components.html": "Newer versions of the components of k4all, and when they "
+                                     "enter a release.",
+                  "automation.html": "The jobs that check, prepare, test and publish the releases."},
+
+    # --- the headings ---
+    "headings": {"previous": "Previous releases", "current": "Current release",
+                 "upcoming": "Upcoming release", "red": "Problems", "orange": "Pending actions",
+                 "yellow": "Notices"},
+    "next": "Next step",
+    "command": "Command",
+    "validation": "Validation",
+    "ai": "AI-generated summary, not verified:",
+    "notTested": "Not run. The tests run on the pull request of the update.",
+    "choices": {"accept": "Accept the update", "later": "Postpone", "no": "Decline"},
+    "buttons": "Each choice opens a prepared form or pull request on GitHub and takes effect after "
+               "its confirmation there.",
+
+    # --- the links, by what they open: the first part of an address that fits ---
+    "links": (("/issues/", "Ticket"), ("/pull/", "Pull request"), ("/actions/runs/", "Run details"),
+              ("/workflows/lab.yaml", "Lab runs"), ("/workflows/promotion.yaml", "Promotion runs"),
+              ("/workflows/status-page.yaml", "Status page runs"),
+              ("/workflows/build.yaml", "Build runs"), ("/workflows/", "Workflow"),
+              ("/releases/tag/", "Release notes"), ("holds.yaml", "Updates on hold"),
+              ("bump-policy.yaml", "Update policy"), ("#acknowledgements", "Exception procedure"),
+              ("#promoting", "Promotion procedure"), ("/docs/", "Release procedure")),
+    "otherLink": "Details",
+    "news": "Upstream release notes",
+    "notes": "Release notes",
+
+    # --- the type of an update ---
+    "why": {"major": "major version", "feature": "new features",
+            "package": "changes of the chart settings",
+            "step": "additional upgrade step for older clusters",
+            "always": "manual approval by policy"},
+
+    # --- the things, by kind ---
+    # title, text (sentences: cause and effect), facts ((label, value), ...) and next.
+    # An update is a row of the table: state is a word of STATES and what follows it,
+    # with the comma or the space between them, and the facts are the details.
+    "kinds": {
+        "stopped": {
+            "title": "{stoppedTitle}",
+            "text": ("{stoppedWhy}", "{current} remains the current release."),
+            "next": "{stoppedDo}"},
+        "security": {
+            "title": ("1 security advisory affects the current release",
+                      "{count} security advisories affect the current release"),
+            "text": "The severity does not allow waiting for the next scheduled release.",
+            "facts": (("Found by", "Weekly check"),),
+            "next": ("A release with the fix, or a documented exception.", "{again}")},
+        "lab-release": {
+            "title": "{version}, the current release, failed a lab test",
+            "facts": (("Test date", "{last}"), ("Environment", "Multi-node cluster")),
+            "next": "One repeat of the test. After a second failure, a fix in the next release."},
+        # the same, when the current release has the system image of that one
+        "lab-release-image": {
+            "title": "{version} failed a lab test",
+            "text": "{newest}, the current release, has the system image of {version}.",
+            "facts": (("Test date", "{last}"), ("Environment", "Multi-node cluster")),
+            "next": "One repeat of the test. After a second failure, a fix in the next system "
+                    "image."},
+        "weekly-failed": {
+            "title": "Weekly test of the current release failed",
+            "text": "The release itself is unchanged, so the cause is outside, for example a "
+                    "download. After a second failure, new installations are probably affected.",
+            "facts": (("Test date", "{last}"),),
+            "next": "A repeat of the test, and a repair of the failed step."},
+        # the same, when it ran before the current release was there
+        "weekly-before": {
+            "title": "Weekly test of {last} failed",
+            "text": "The run tested the release before {version}.",
+            "next": "A repeat of the test with {version}."},
+        "run-failed": {
+            "title": "{machine} failed",
+            "text": "{noTicket}",
+            "facts": (("Last run", "{last}"),),
+            "next": "A repeat of the run. After a second failure, a repair of the job."},
+        "late": {
+            "title": "{machine} overdue",
+            "text": "Changes since the last run may be missing on this page.",
+            "facts": (("Last run", "{last}"), ("Last run", "{never}")),
+            "next": ("A manual start of the workflow.", "{form}")},
+        "off": {
+            "title": "{machine} disabled",
+            "text": "GitHub disables a scheduled workflow after a long time without activity. It "
+                    "can also be disabled by hand.",
+            "next": "Activation of the workflow."},
+        "end-of-life-over": {
+            "title": "{product} {version} without support since {end}",
+            "text": "k4all releases are based on it, and new security problems in it stay open.",
+            "next": "A minor release with a newer {product}."},
+        "changed-files": {
+            "title": "Files of the current release differ from the tested files",
+            "text": "They were changed after the tests, and installations use the changed files.",
+            "next": "Withdrawal of the release, or documentation of an intended change."},
+        "published-files": {
+            "title": "Published file missing or incorrect",
+            "text": "Clusters that need the file cannot upgrade.",
+            "next": ("Restoration of the file that the ticket names.", "{again}")},
+        "pull-failed": {
+            "title": "Prepared component updates failed a test",
+            "facts": (("Content", "{what}"),),
+            "next": "A repair in the pull request, or closing it. The next update preparation "
+                    "then creates a new one."},
+        "own-work": {
+            "title": "Prepared component updates changed by hand",
+            "text": "Automatic updates are paused while the pull request is open.",
+            "next": "Merge or closing of the pull request."},
+        "refused": {
+            "title": ("1 component update incompatible: {names}",
+                      "{count} component updates incompatible: {names}"),
+            "text": "The new chart rejects the k4all settings, or no longer has a required part.",
+            "next": ("A correction of the incompatibility that the ticket names.", "{again}")},
+        "unchecked": {
+            "title": ("{machine} incomplete: 1 check without a result",
+                      "{machine} incomplete: {count} checks without a result"),
+            "text": "Unread data can hide a problem.",
+            "next": ("A repeat of the run, which is often sufficient.", "{again}")},
+        "not-known-long": {
+            "title": "Status data not available since {since}",
+            "facts": (("Not available", "{missing}"),),
+            "next": "A repair of the job that generates this page."},
+        "updates-not-known-long": {
+            "title": "Versions of {names} not available since {since}",
+            "text": "The upstream source does not respond. New versions and security fixes stay "
+                    "undetected.",
+            "next": "A correction of the source address in the update policy."},
+        "asked": {
+            "title": "{machine} opened a ticket",
+            "text": "The subject of the ticket has no classification here.",
+            "next": ("Processing of the ticket.", "{again}")},
+
+        "withdrawn": {
+            "title": "Current release {version} withdrawn",
+            "text": "Clusters no longer upgrade to it. Clusters that already run it stay on it.",
+            "next": "A new release."},
+        "pull": {
+            "title": "Prepared component updates await approval",
+            "facts": (("Content", "{what}"),),
+            "next": "Merge of the pull request, or closing it until the next update preparation."},
+        "pull-held": {
+            "title": "Prepared component updates paused",
+            "facts": (("Content", "{what}"), ("Cause", "{stopped}")),
+            "next": "End of the pause, or closing the pull request. The next update "
+                    "preparation then creates a new one."},
+        "pull-stuck": {
+            "title": "Prepared component updates stalled",
+            "facts": (("Content", "{what}"), ("Cause", "{stuck}")),
+            "next": "Review of the pull request, or closing it. The next update preparation then "
+                    "creates a new one."},
+        "candidate-lab": {
+            "title": "{version}: lab result not available",
+            "text": "Published, not yet the current release. A lab run that names no release "
+                    "cannot be assigned to this version.",
+            "next": "Lab result, then approval. A passed lab run of the published files is "
+                    "sufficient."},
+        "candidate-no-lab": {
+            "title": "{version} without a lab result",
+            "text": ("Published, not yet the current release.", "{noResult}", "{runsNow}",
+                     "{alsoManual}"),
+            "facts": (("Published", "{since}"),),
+            "next": "{labDo}"},
+        "candidate-ready": {
+            "title": "{version} awaits approval",
+            "text": ("Published, not yet the current release.", "{labDone}"),
+            "next": "Approval, which makes {version} the current release."},
+        "candidate-person": {
+            "title": "{version} awaits a manual test",
+            "text": ("Published, not yet the current release.", "{untestedWhy}",
+                     "Component updates are paused until the approval."),
+            "facts": (("Published", "{since}"),),
+            "next": ("{untestedDo}", "{thenDo}")},
+        "candidate-big": {
+            "title": "{version} awaits approval",
+            "text": "Published, not yet the current release. A minor release always has a manual "
+                    "approval.",
+            "next": "Start of the promotion workflow with version {version} and without dry run."},
+        "decision": {
+            "title": "{short}: decision open",
+            "state": ("Decision open", (", overdue since {overdueFrom}", ", due {askUntil}")),
+            "facts": (("Current version", "{from}"), ("New version", "{to}"),
+                      ("Released", "{released}"), ("First of its line", "{first}"),
+                      ("Also available", "{also}"), ("Type of change", "{whys}"),
+                      ("Hold expired", "{ended}"), ("Decision due", "{askUntil}"),
+                      ("Decision overdue", "since {overdueFrom}")),
+            "next": "Approval with a pull request that changes the version, or an entry in the "
+                    "list of updates on hold with a reason and an end date.",
+            "nextChoices": "Approval, postponement or refusal of the update."},
+        "by-hand": {
+            "title": "{short}: manual update required",
+            "text": "The update is more than a change of version, so automation does not prepare "
+                    "it.",
+            "state": ("Manual", (", pull request required",)),
+            "facts": (("Current version", "{from}"), ("New version", "{to}"),
+                      ("Released", "{released}")),
+            "next": "A pull request with the new version. The entry {key} in the update policy "
+                    "has the requirements."},
+        "by-hands": {
+            "title": ("1 component update requires manual preparation",
+                      "{count} component updates require manual preparation"),
+            "text": "Details are not available here: the upstream versions could not be read.",
+            "next": "A pull request for each update that the ticket names."},
+        "system-due": {
+            "title": "Next system image due",
+            "text": "{highs}",
+            "facts": (("Open since", "{skipped}"), ("Merged since", "{sinceReady}"),
+                      ("Content", "{brings}")),
+            "next": "A system image release with all of these updates."},
+        "merged-long": {
+            "title": ("1 merged component update without a release",
+                      "{count} merged component updates without a release"),
+            "facts": (("Content", "{changes}"), ("Merged since", "{since}")),
+            "next": "A component release with all merged updates."},
+        "end-of-life": {
+            "title": "{product} {version}: end of support on {end}",
+            "text": "k4all releases are based on it.",
+            "next": "A minor release with a newer {product}."},
+        "lab-other": {
+            "title": "{version} failed a lab test",
+            "text": "This is not the current release.",
+            "facts": (("Test date", "{last}"),),
+            "next": "A fix, or a lab test of the newest release if {version} is no longer "
+                    "relevant."},
+        "decisions": {
+            "title": ("1 decision about a component update open",
+                      "{count} decisions about component updates open"),
+            "text": "Details are not available here: the upstream versions could not be read.",
+            "next": "A decision for each update that the ticket names."},
+
+        "not-known": {
+            "title": "Status data not available",
+            "text": "The next update of this page repeats the query.",
+            "facts": (("Not available", "{missing}"),)},
+        "updates-not-known": {
+            "title": "Versions of {names} not available",
+            "text": "The upstream source did not respond. The next update of this page repeats the "
+                    "query."},
+        "candidate-not-known": {
+            "title": "{version}: progress not available", "text": "{unsure}"},
+        "candidate-lab-waits": {
+            "title": "{stepNow}",
+            "text": ("Published, not yet the current release.", "{noResult}", "{runsNow}",
+                     "{alsoManual}"),
+            "facts": (("Published", "{since}"),),
+            "next": "Lab result. After three days without one, the release needs a manual check."},
+        "candidate-lab-again": {
+            "title": "{version}: second lab test pending",
+            "text": ("The first lab test passed. A second one was started by hand, and the release "
+                     "waits for its end. If no lab takes it within a day, the first result counts.",
+                     "{alsoManual}")},
+        "candidate-early": {
+            "title": "{version} scheduled for {later}",
+            "text": "All tests passed. The release is less than a day old at the next promotion, so "
+                    "the following one includes it."},
+        "candidate-overtaken": {
+            "title": "{version} superseded by {newer}",
+            "text": "Published, never the current release. {newer} takes its place."},
+        "pull-waits": {
+            "title": "Prepared component updates wait for {release}",
+            "text": "All tests passed. No update is merged while a release is in progress. The next "
+                    "update preparation after {release} includes them.",
+            "facts": (("Content", "{what}"),)},
+        "system-soon": {
+            "title": "{systemTitle}",
+            "text": ("{highs}", "{starts}"),
+            "facts": (("Due", "{asks}"), ("Merged since", "{sinceReady}"),
+                      ("Content", "{brings}"))},
+        "merged": {
+            "title": ("1 merged component update without a release",
+                      "{count} merged component updates without a release"),
+            "facts": (("Content", "{changes}"), ("Merged since", "{since}"),
+                      ("Release due", "{asks}"))},
+        "security-unsure": {
+            "title": ("1 security advisory: affected versions not stated",
+                      "{count} security advisories: affected versions not stated"),
+            "text": "Rated \"high\" in the security list of {lists}. Found by the weekly check of "
+                    "{checked}.",
+            "next": "Manual assessment, then a documented exception. A new release does not close "
+                    "this notice."},
+        "needs-lab": {
+            "title": "{short}: scheduled, lab test required",
+            "state": ("Scheduled", (" for {next}", ", lab test required"))},
+        "asks-soon": {
+            "title": "{short}: decision from {counts}",
+            "state": ("Pending", (", decision from {counts}",))},
+        "hold-ends": {
+            "title": "{short}: on hold until {until}",
+            "state": ("On hold", (" until {until}",)),
+            "facts": (("Reason", "{reason}"), ("First of its line", "{first}"),
+                      ("Also available", "{also}"))},
+        "answered": {
+            "title": ("{machine}: 1 finding resolved", "{machine}: {count} findings resolved"),
+            "text": "The run on {next} closes the ticket if it has no new finding."},
+        "no-result": {
+            "title": "{machine} of {last} without a result",
+            "text": ("The run was cancelled, or exceeded its time limit.", "{nextRun}")},
+        # the same in the lab, where a run has no schedule
+        "no-result-lab": {
+            "title": "Lab test of {last} without a result",
+            "text": "The run was cancelled, exceeded its time limit, found no lab or had invalid "
+                    "input. It says nothing about a release."},
+        "lab-extra": {
+            "title": "Additional lab test of {version} failed",
+            "text": "The approval of the release does not depend on this test.",
+            "facts": (("Test date", "{last}"),)},
+        "lab-failed": {
+            "title": "Lab test of {last} failed",
+            "text": "The run was started by hand and names no release. A deliberate failure is "
+                    "possible."},
+
+        "candidate-runs": {"title": "{stepNow}"},
+        "pull-runs": {
+            "title": "Prepared component updates in validation",
+            "text": ("{merges}", "{testing}"),
+            "facts": (("Content", "{what}"),)},
+        "next-update": {
+            "title": "{short}", "state": ("Scheduled", (" for {next}",))},
+        "security-later": {
+            "title": "Security advisories of {version} not checked yet",
+            "facts": (("Next check", "{next}"),)},
+        "system": {
+            "title": "Next system image",
+            "text": "{starts}", "facts": (("Content", "{brings}"), ("Due", "{asks}"))},
+        "together": {
+            "title": "{short}", "state": ("Pending", (", together with {with}",))},
+        "too-new": {
+            "title": "{short}", "state": ("Pending", (", available from {counts}",)),
+            "facts": (("Reason", "Waiting period of 7 days after the release"),)},
+        "on-hold": {
+            "title": "{short}",
+            "state": ("On hold", (" until {until}",)),
+            "facts": (("Reason", "{reason}"), ("First of its line", "{first}"),
+                      ("Also available", "{also}"))},
+    },
+    # an update that is a part of a thing with more of them
+    "parts": {"system": ("Pending", (", next system image",)),
+              "ready": ("Merged", (", next system image",)),
+              "merged": ("Merged", (", next component release",))},
+
+    "never": "None",
+    "noTicket": "The run left no ticket, so the job itself is defective.",
+    "nextRun": "The next one is on {next}.",
+    # why the progress of the upcoming release is not known
+    "unsure": {"tests": "The results of its tests could not be read.",
+               "promotion": "Its tests passed. The decision of the next promotion could not be "
+                            "read."},
+    # a correction is only seen by the next run of the same job
+    "again": {"watch": "A new run of the weekly check then closes the ticket.",
+              "cluster": "A new run of the update preparation then closes the ticket.",
+              "node": "A new run of the system image release then closes the ticket.",
+              "promotion": "The next promotion run without a finding closes the ticket."},
+    # the forms on GitHub that ask for something
+    "form": {"promotion": "It requires a version, and a dry run is sufficient."},
+    # why the pull request with the updates is paused, and why it does not move
+    "held": {"label": "Label \"hold\"", "draft": "Draft",
+             "changes": "Changes requested in the review"},
+    "stuck": {"conflict": "Merge conflict", "tests": "Incomplete test results",
+              "open": "Not merged, although all tests passed"},
+    "stepNow": {"building": "{version}: build running", "testing": "{version}: tests running",
+                "lab": "{version}: lab test running", "lab-waits": "{version} waits for a lab",
+                "waiting": "{version} becomes the current release on {next}"},
+    # of a release that waits for the lab
+    "noResult": {"waits": "The lab test starts automatically when a lab is available.",
+                 "stuck": "The last lab run had no result, and no further one starts "
+                          "automatically."},
+    "runsNow": "One run is in progress.",
+    # a release with a new version of something that no automatic test runs
+    "untested": {"why": "It may change something in {names}, which the automatic tests do not "
+                        "cover.",
+                 "do": "Manual test on a cluster with {names}.",
+                 "whyNot": "The automatic tests do not cover all of its changes.",
+                 "doNot": "Manual test as described in the latest promotion run.",
+                 "command": "Then approval with the command:",
+                 "form": "Then approval in the promotion workflow, with version {version} and "
+                         "without dry run.",
+                 "alsoManual": "It may also change something in {names}, which the automatic tests "
+                               "do not cover. A manual test on a cluster with {names} is required "
+                               "too, and can take place now."},
+    # what these are tested with: the operator sets the values of Cilium
+    "testedAs": {"cilium-cli": "Cilium", "k4all-operator": "Cilium"},
+    "labDo": {"now": "Result of the current run.",
+              "none": "A repeat of the lab test with an available lab. The last run has the cause of "
+                      "the missing result."},
+    "labDone": {"passed": "The lab test passed.", "not-needed": "No lab test is required."},
+    # the updates of the system image, and its advisories that do not make a check red
+    "systemTitle": {"soon": "Next system image due soon",
+                    "ready": ("1 merged system update without a release",
+                              "{count} merged system updates without a release"),
+                    "high": ("1 security advisory for the current system image",
+                             "{count} security advisories for the current system image")},
+    "starts": {"person": "The next system image is started by hand.",
+               "itself": "The next system image starts automatically."},
+    "highs": ("The weekly check of {checked} found 1 security advisory rated \"high\" {found}. The "
+              "next system image includes the fix.",
+              "The weekly check of {checked} found {count} security advisories rated \"high\": "
+              "{found}. The next system image includes the fixes."),
+    "listOf": {"Kubernetes": "Kubernetes", "the kernel": "the Linux kernel"},
+    "highIn": {"Kubernetes": ("in Kubernetes", "{count} in Kubernetes"),
+               "the kernel": ("in the Linux kernel", "{count} in the Linux kernel")},
+    "advisory": ("Advisory", "Advisories"),
+    "merges": "All tests passed. The merge is automatic.",
+    "testing": "The tests are running. The merge follows them.",
+    # why a release is stopped: (title, cause, next step)
+    "stopped": {
+        "build": ("{version}: build failed", "The build did not finish.",
+                  "One repeat of the failed jobs. After a second failure, a fix in the next "
+                  "release; {version} then stays unused."),
+        "tests": ("{version}: tests failed", "The build is complete, but a test failed.",
+                  "One repeat of the failed test. After a second failure, a fix in the next "
+                  "release."),
+        "lab": ("{version}: lab test failed", "The test on a multi-node cluster failed.",
+                "One repeat of the lab test. After a second failure, a fix in the next release."),
+        "held": ("{version}: promotion blocked",
+                 "Published, but a required check is missing or failed.",
+                 "A repair of the check, or a new release."),
+        "slow": ("{version}: build overdue", "The build has been running for more than 6 hours.",
+                 "A restart of the job that does not end."),
+        "published-tests": ("{version}: published files failed a test",
+                            "A test of the files as published failed.",
+                            "One repeat of the failed test. After a second failure, a fix in the "
+                            "next release."),
+        "no-lab": ("{version}: no lab available",
+                   "The release requires a lab test, and no lab is online.",
+                   "Activation of a lab, and a repeat of the lab test."),
+        "publish": ("{version}: publication failed",
+                    "Build and tests passed, but the publication failed.",
+                    "A repeat of the failed job."),
+        "unknown": ("{version}: release blocked", "The cause is not available.",
+                    "An evaluation of the run."),
+    },
+
+    # --- the release line ---
+    "published": "Published {date}",
+    "noCandidate": "None in progress",
+    "notKnown": "Not available",
+    "steps": {"built": "Build", "tested": "Tests", "lab": "Lab test", "thursday": "Promotion",
+              "yes": "Approval", "out": "Current release"},
+    # (its sign, a word of STATES)
+    "marks": {"done": ("check", "Passed"), "now": ("running", "Running"),
+              "next": ("ring", "Pending"), "stopped": ("cross", "Failed"),
+              "waits": ("dash", "No result"), "waits-by-itself": ("clock", "Queued"),
+              "not-needed": ("dash", "Not required"), "not-known": ("unknown", "Not available"),
+              # of the last steps, where nothing runs, and of a release that did not fail
+              "scheduled": ("clock", "Scheduled"), "approval": ("hold", "Action pending"),
+              "blocked": ("cross", "Blocked"), "overdue": ("clock", "Overdue")},
+
+    # --- the tables ---
+    "columns": {"component": "Component", "from": "Current", "to": "New", "released": "Released",
+                "state": "State", "machine": "Job", "last": "Last run", "result": "Result",
+                "next": "Next run", "kind": "Type", "by": "Process",
+                "part": "Component", "old": "From", "new": "To"},
+    "holdNote": "An update on hold comes up for decision again on the date given.",
+    "noUpdates": "No newer versions.",
+    "updatesNotKnown": "Newer versions: not available.",
+    "upcomingNotKnown": "Upcoming release: not available.",
+
+    # --- the jobs: (name, what it does) ---
+    "machines": {
+        "watch": ("Weekly check", "Updates, security advisories, end of support"),
+        "cluster": ("Update preparation", "Component updates, every two weeks"),
+        "node": ("System image release", "System updates, every three months"),
+        "promotion": ("Release promotion", "Validated release becomes current, Thursdays"),
+        "vm-weekly": ("Weekly test", "Installation and upgrade of the current release"),
+        "lab": ("Lab test", "Upgrades on a multi-node cluster"),
+    },
+    # (a word of STATES, what follows it), as above
+    "results": {"fine": ("Passed", None), "asked": ("Ticket open", None),
+                "answered": ("Resolved", None),
+                "failed": ("Failed", None), "late": ("Overdue", None),
+                "on-purpose": ("Passed", ", deliberate failure detected"),
+                "off": ("Disabled", None), "never": ("Pending", ", first run"),
+                "not-built": ("Manual", ", not automated"),
+                "not-known": ("Not available", None)},
+    # its last run is fine, and something else about it is not
+    "lastRunFine": ", last run passed",
+    "runningNow": ", running now",
+    "unfinished": ", run of {unfinished} without a result",
+    "byHand": "Started by hand",
+    "onRelease": "With the next release, or by hand",
+
+    # --- the releases ---
+    # (type, what it means for a cluster)
+    "releaseKinds": {
+        "minor": ("Minor release", "restart required, mandatory step"),
+        "node": ("System image", "restart required"),
+        "cluster": ("Component update", "no restart"),
+    },
+    # what a release brings: the points of its notes, and its components
+    "groups": {"new": "New", "fixed": "Fixed", "changed": "Changed"},
+    "changes": ("1 component change", "{count} component changes"),
+    # no number: the notes have more than the state does
+    "points": "further points",
+    "selection": "Selection from the release notes",
+    "noChanges": "No component changes.",
+    "changesNotKnown": "Component changes: not available.",
+    "by": {"bot": "Automatic", "hand": "Manual"},
+    "withdrawn": "Withdrawn",
+    "labNote": "A lab run that names no release cannot be assigned to a release.",
+    "otherIssues": ("1 further ticket on GitHub is reserved for manual work.",
+                    "{count} further tickets on GitHub are reserved for manual work."),
+    "otherTickets": "Tickets",
+
+    # --- the tests: those of a release, and the checks of a pull request ---
+    "tests": {
+        "code": "Unit tests", "install": "Installation",
+        "upgrade": ("Upgrade from {from}", "Upgrade"),
+        "sync": ("Cluster update from {from}", "Cluster update"),
+        "lab": "Lab test", "lint-and-test": "Unit tests",
+        "chart-pins": "Chart compatibility",
+        "coupled-pins": "Consistency of coupled versions",
+        "kind-e2e": "End-to-end test",
+        "change-fragment": "Entry for the release notes",
+        "release pins (report only)": "Availability of the referenced files",
+        "published-kind-e2e": "End-to-end test of the published files",
+        "published-vm-sync": "Cluster update with the published files",
+        "published-vm-test": "Installation and upgrade with the published files",
+        "test": "Unit tests of the web console", "helm-template": "Chart of the web console",
+    },
+    # (its sign, a word of STATES), the worst first
+    "testResults": {"failed": ("red", "Failed"), "not-known": ("unknown", "Not available"),
+                    "not-run": ("ring", "Not run"), "running": ("running", "Running"),
+                    "not-needed": ("dash", "Not required"), "passed": ("green", "Passed")},
+
+    # --- facts that can be missing ---
+    "facts": {
+        "releases": "release list", "tags": "version tags", "graph": "release types",
+        "candidate": "progress of the upcoming release", "issues": "open tickets",
+        "pulls": "pull request with the prepared updates", "upstream": "upstream versions",
+        "holds": "updates on hold", "workflows": "state of the workflows",
+        "runs-watch": "runs of the weekly check", "runs-cluster": "runs of the update preparation",
+        "runs-node": "runs of the system image release",
+        "runs-promotion": "runs of the release promotion",
+        "promotion": "decision of the next promotion",
+        "runs-vm-weekly": "runs of the weekly test", "runs-lab": "runs of the lab test",
+        "merged": "merged updates without a release", "previous": "status data of the last update",
+        "advisories": "security advisories of the system image",
+    },
+
+    # a version, where a chart has numbers of its own
+    "versions": {"plain": "{version}", "package": "chart {version}",
+                 "both": "{app} (chart {version})"},
+
+    # --- the parts of k4all: (name, what it is for) ---
+    # One line for each entry of bump-policy.yaml.
+    "components": {
+        "calico": ("Calico", "Cluster network"),
+        "cilium": ("Cilium", "Cluster network"),
+        "cilium-cli": ("Cilium CLI", "Installation of Cilium"),
+        "metallb": ("MetalLB", "Load balancer"),
+        "gateway-api": ("Gateway API", "Routing API"),
+        "nmstate": ("nmstate", "Node network settings"),
+        "kube-vip": ("kube-vip", "Control plane address"),
+        "traefik": ("Traefik", "Ingress controller"),
+        "multus-cni": ("Multus", "Additional networks"),
+        "ovs-cni": ("OVS CNI", "Network bridges"),
+        "topolvm": ("TopoLVM", "Local storage"),
+        "snapshot-controller": ("Snapshot controller", "Volume snapshots"),
+        "rook-ceph": ("Rook", "Operator for Ceph"),
+        "ceph": ("Ceph", "Distributed storage"),
+        "ceph-csi-drivers": ("Ceph CSI drivers", "Volumes on Ceph"),
+        "cephcsi": ("Ceph CSI image", "Volumes on Ceph"),
+        "csi-driver-nfs": ("NFS CSI driver", "Volumes on NFS"),
+        "velero": ("Velero", "Backup"),
+        "velero-server": ("Velero", "Backup"),
+        "velero-plugin-for-aws": ("Velero plugin for S3", "Backup to S3"),
+        "kubevirt-velero-plugin": ("Velero plugin for KubeVirt", "Backup of virtual machines"),
+        "cert-manager": ("cert-manager", "TLS certificates"),
+        "headlamp": ("Headlamp", "Web console"),
+        "metrics-server": ("metrics-server", "Resource metrics"),
+        "argocd": ("Argo CD", "Applications from Git"),
+        "kubevirt": ("KubeVirt", "Virtual machines"),
+        "cdi": ("CDI", "Disk images of virtual machines"),
+        "k4all-operator": ("k4all operator", "Component management"),
+        "k4all-addon": ("k4all plugin for Headlamp", "k4all in the web console"),
+        "hangar": ("Hangar", "Virtual machine console"),
+        "cairn": ("Cairn", "Storage console"),
+        "cellar": ("Cellar", "Backup console"),
+        "cloister": ("Cloister", "Hosted clusters"),
+        "galleria": ("Galleria", "Application store"),
+        "kubernetes": ("Kubernetes", "Container orchestration"),
+        "yq": ("yq", "YAML processor"),
+        "helm": ("Helm", "Package manager"),
+    },
+}
+
+LANGUAGES = {"en": EN}

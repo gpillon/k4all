@@ -1,0 +1,6 @@
+# actionlint 1.7.12 does not know this key, which GitHub added on 2026-09-10. Take
+# the exception out when a newer version does.
+paths:
+  .github/workflows/lab.yaml:
+    ignore:
+      - '^unexpected key "cache-mode" for "workflow" section'

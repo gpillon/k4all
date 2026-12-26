@@ -183,6 +183,12 @@ lends: [docs/lab-runner.md](docs/lab-runner.md).
 
 ## Development
 
+What the release automation is doing, and whether it needs a person, is on one
+page: the newest run of
+[Status page](https://github.com/gpillon/k4all/actions/workflows/status-page.yaml)
+has it as a file, and once GitHub Pages is on it is at
+<https://gpillon.github.io/k4all/>.
+
 Next features:
 
 - [x] Kubernetes and OS upgrades ([docs/upgrades.md](docs/upgrades.md))

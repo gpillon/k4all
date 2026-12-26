@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The public status pages of k4all's releases (k4all#394): what is released,
+what comes next, what is open, and what the release automation does.
+
+Writes the site to --output, from the facts alone:
+
+    status.json   the state, for programs: codes and dates, no sentence
+    index.html    the overview, made from status.json, as releases.html,
+                  components.html and automation.html are. They load nothing
+
+It prints the condition of k4all, and always exits 0 when the files are there: a
+fact that is missing is on the pages as "Not available".
+
+Facts (status-facts.sh fetches them; no fact stops the others):
+
+    releases.json    [{tagName, publishedAt, isDraft, isPrerelease, isLatest}]
+    tags.json        the tags that begin with v
+    workflows.json   [{path, state}]
+    issues.json      the open ready-for-human issues, [{number, title, body, bot}];
+                     bot: github-actions[bot] wrote it. Only those are the
+                     questions of a track: anybody can write the marker line
+    pulls.json       the open pull request of the cluster track, [{number, title,
+                     draft, labels, changesAsked, committed, state, checks}].
+                     committed: the time of its last commit; state: GitHub's
+                     mergeable_state; checks: [{id, name, app, status,
+                     conclusion, completed}]
+    upstream.json    of fetch-upstream.py
+    runs-KEY.json    {since, runs: [{id, created_at, event, status, conclusion}]};
+                     KEY as in MACHINES of release_planner/status.py. A run of the
+                     lab has "test" too, what its name says: {scenario, version
+                     ("latest": the one of that day), fault (null: none), graph
+                     (whether it had another upgrade graph)}, or null; and
+                     "reached" when it failed: false when no lab took it, so it
+                     tested nothing
+    builds/TAG.json  the build of a release: {id, started, status, conclusion,
+                     bot, jobs: [{name, status, conclusion}]}
+    tags/TAG/...     the files with the pins of a release, at their own paths
+    merged.json      the times at which these files changed on main, the newest
+                     first, from a release that is older than all that users can
+                     have; and merged/N/...: the files after the change number N.
+                     An update that no release has waits since the oldest one of
+                     them that has it
+    previous.json    {"unread": ...} of the last status.json: what that page could
+                     not read, and since when. A gap of a day is red
+    advisories.json  of the last weekly check: {run, day, lines: what it says of
+                     the security problems that it does not call red}
+
+and four that need not be there. Without them the page is complete:
+
+    promotion.json   what `promote` decides about the release that waits, for its
+                     next Thursday (k4all#254): {action, version, red, lab: its
+                     test in the lab (k4all#259), {state, run, needsPerson,
+                     untested, why} or null}. Only
+                     "promote" makes the page say when users get that release,
+                     and only it knows that somebody changed the files of the
+                     Latest one. Not known when the promotion runs without it
+    candidate.json   the release on its way, from a program that knows:
+                     {"version": "v2.8.1" or null, "step": building | testing |
+                     lab (it is tested there now) | waiting,
+                     "lab": whether it needs the lab, and at "waiting" that it
+                     passed there (null: not known, and the page asks for it),
+                     "stopped": null | build | tests | lab | no-lab | publish,
+                     "run": the run to look at}.
+                     Without it the page looks at the tags, their builds and the
+                     runs of the lab
+    choices.json     {item id: {accept, later, no, tests}} for orange items: the
+                     link to a pull request, two links to a prefilled new
+                     issue, and the checks [{name, conclusion}]. A button is
+                     there only when its link is
+    ai.json          {item id: text} written by an AI. It is shown as that, it is
+                     cut to a length, and it never changes a colour
+
+The state has the items with their colours (release_planner/status.py has the
+rules), the release that users have, the one on its way, the machines, and all
+releases since v2.7.0, each with what its notes say. "unread" is for the next page. "format" grows when a program that
+reads it would break.
+"""
+
+import json
+import os
+
+from release_planner import REPO, site, status, status_html, status_texts
+from release_planner.facts import Facts
+
+HELP = "write the status page of the release automation"
+
+
+def add_arguments(parser):
+    parser.add_argument("--now", required=True, type=status.read_time,
+                        metavar="YYYY-MM-DDTHH:MM:SSZ", help="when the facts were fetched")
+    parser.add_argument("--facts", required=True, metavar="DIR",
+                        help="the directory with the fetched facts")
+    parser.add_argument("--output", required=True, metavar="DIR", help="where the site goes")
+    parser.add_argument("--repo", default=REPO, metavar="DIR",
+                        help="the repository with the pins (default: this one)")
+
+
+def run(args):
+    state = status.State(Facts(args.facts, args.now.date(), args.repo), args.now).doc
+    text = json.dumps(state, indent=1, ensure_ascii=False) + "\n"
+    os.makedirs(args.output, exist_ok=True)
+    # the pages are made from what others can read, and from nothing else
+    state = json.loads(text)
+    texts = status_texts.EN
+    for name, content in {"status.json": text, **status_html.pages(state, texts)}.items():
+        with open(os.path.join(args.output, name), "w", encoding="utf-8") as fh:
+            fh.write(content)
+    print("%s. %s" % (site.made_at(texts, args.now), status_html.answer(state, texts)))
+    return 0

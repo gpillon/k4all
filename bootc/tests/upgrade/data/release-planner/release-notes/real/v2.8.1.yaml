@@ -1,0 +1,802 @@
+newImages:
+- docker.io/rook/ceph:v1.21.5
+- ghcr.io/gpillon/k4all-metadata:v0.8.1
+- ghcr.io/gpillon/k4all-operator:v0.8.1
+- ghcr.io/headlamp-k8s/headlamp:v0.47.0
+- quay.io/ceph/ceph:v20.2.6
+- quay.io/cilium/cilium-envoy:v1.39.6-1797429936-be3ad306cce229ce1db92133f22896ce20ebaae8@sha256:1e8c95f83ea8b4837790e8277d0cacf585e8dfca29bcb0807967bc1a2c6e8411
+- quay.io/cilium/cilium:v1.19.12@sha256:399b1b1ce05dd902d6aca409b8eba2d146498d7017963ff7b256f4d33f52687a
+- quay.io/cilium/cilium:v1.20.6@sha256:1c74d06a0214bb81b427a4b1f975834664348aad8519b0a1b070b90a0db6fee7
+- quay.io/cilium/operator-generic:v1.19.12@sha256:2f8022870a042862f734ee604242fc57356fac84dfbe3a1f0753f30330460e7a
+- quay.io/cilium/operator-generic:v1.20.6@sha256:f921e4fa5085f5b9f4d58778e41abe523c67ddc06903968c28554506fb37ad6c
+- quay.io/jetstack/cert-manager-acmesolver:v1.21.4
+- quay.io/jetstack/cert-manager-acmesolver:v1.22.0
+- quay.io/jetstack/cert-manager-cainjector:v1.21.4
+- quay.io/jetstack/cert-manager-cainjector:v1.22.0
+- quay.io/jetstack/cert-manager-controller:v1.21.4
+- quay.io/jetstack/cert-manager-controller:v1.22.0
+- quay.io/jetstack/cert-manager-startupapicheck:v1.21.4
+- quay.io/jetstack/cert-manager-startupapicheck:v1.22.0
+- quay.io/jetstack/cert-manager-webhook:v1.21.4
+- quay.io/jetstack/cert-manager-webhook:v1.22.0
+- registry.k8s.io/metrics-server/metrics-server:v0.9.2
+renders:
+  ceph-csi-drivers-1.1.2: []
+  cert-manager-v1.21.4:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: cert-manager-cainjector
+      namespace: cert-manager
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          serviceAccountName: cert-manager-cainjector
+          enableServiceLinks: false
+          containers:
+          - name: cert-manager-cainjector
+            image: quay.io/jetstack/cert-manager-cainjector:v1.21.4
+            args:
+            - --v=2
+            - --leader-election-namespace=kube-system
+            env: []
+          nodeSelector:
+            kubernetes.io/os: linux
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: cert-manager
+      namespace: cert-manager
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          serviceAccountName: cert-manager
+          enableServiceLinks: false
+          containers:
+          - name: cert-manager-controller
+            image: quay.io/jetstack/cert-manager-controller:v1.21.4
+            args:
+            - --v=2
+            - --cluster-resource-namespace=$(POD_NAMESPACE)
+            - --leader-election-namespace=kube-system
+            - --acme-http01-solver-image=quay.io/jetstack/cert-manager-acmesolver:v1.21.4
+            - --max-concurrent-challenges=60
+            env: []
+          nodeSelector:
+            kubernetes.io/os: linux
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: cert-manager-webhook
+      namespace: cert-manager
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          serviceAccountName: cert-manager-webhook
+          enableServiceLinks: false
+          containers:
+          - name: cert-manager-webhook
+            image: quay.io/jetstack/cert-manager-webhook:v1.21.4
+            args:
+            - --v=2
+            - --secure-port=10250
+            - --dynamic-serving-ca-secret-namespace=$(POD_NAMESPACE)
+            - --dynamic-serving-ca-secret-name=cert-manager-webhook-ca
+            - --dynamic-serving-dns-names=cert-manager-webhook
+            - --dynamic-serving-dns-names=cert-manager-webhook.$(POD_NAMESPACE)
+            - --dynamic-serving-dns-names=cert-manager-webhook.$(POD_NAMESPACE).svc
+            env: []
+          nodeSelector:
+            kubernetes.io/os: linux
+  - apiVersion: batch/v1
+    kind: Job
+    metadata:
+      name: cert-manager-startupapicheck
+      namespace: cert-manager
+    spec:
+      backoffLimit: 4
+      template:
+        metadata: {}
+        spec:
+          restartPolicy: OnFailure
+          serviceAccountName: cert-manager-startupapicheck
+          enableServiceLinks: false
+          containers:
+          - name: cert-manager-startupapicheck
+            image: quay.io/jetstack/cert-manager-startupapicheck:v1.21.4
+            args:
+            - check
+            - api
+            - --wait=1m
+            - -v
+            env: []
+          nodeSelector:
+            kubernetes.io/os: linux
+  cert-manager-v1.22.0:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: cert-manager-cainjector
+      namespace: cert-manager
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          serviceAccountName: cert-manager-cainjector
+          enableServiceLinks: false
+          containers:
+          - name: cert-manager-cainjector
+            image: quay.io/jetstack/cert-manager-cainjector:v1.22.0
+            args:
+            - --v=2
+            - --leader-election-namespace=kube-system
+            env: []
+          nodeSelector:
+            kubernetes.io/os: linux
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: cert-manager
+      namespace: cert-manager
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          serviceAccountName: cert-manager
+          enableServiceLinks: false
+          containers:
+          - name: cert-manager-controller
+            image: quay.io/jetstack/cert-manager-controller:v1.22.0
+            args:
+            - --v=2
+            - --cluster-resource-namespace=$(POD_NAMESPACE)
+            - --leader-election-namespace=kube-system
+            - --acme-http01-solver-image=quay.io/jetstack/cert-manager-acmesolver:v1.22.0
+            - --max-concurrent-challenges=60
+            env: []
+          nodeSelector:
+            kubernetes.io/os: linux
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: cert-manager-webhook
+      namespace: cert-manager
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          serviceAccountName: cert-manager-webhook
+          enableServiceLinks: false
+          containers:
+          - name: cert-manager-webhook
+            image: quay.io/jetstack/cert-manager-webhook:v1.22.0
+            args:
+            - --v=2
+            - --secure-port=10250
+            - --dynamic-serving-ca-secret-namespace=$(POD_NAMESPACE)
+            - --dynamic-serving-ca-secret-name=cert-manager-webhook-ca
+            - --dynamic-serving-dns-names=cert-manager-webhook
+            - --dynamic-serving-dns-names=cert-manager-webhook.$(POD_NAMESPACE)
+            - --dynamic-serving-dns-names=cert-manager-webhook.$(POD_NAMESPACE).svc
+            env: []
+          nodeSelector:
+            kubernetes.io/os: linux
+  - apiVersion: batch/v1
+    kind: Job
+    metadata:
+      name: cert-manager-startupapicheck
+      namespace: cert-manager
+    spec:
+      backoffLimit: 4
+      template:
+        metadata: {}
+        spec:
+          restartPolicy: OnFailure
+          serviceAccountName: cert-manager-startupapicheck
+          enableServiceLinks: false
+          containers:
+          - name: cert-manager-startupapicheck
+            image: quay.io/jetstack/cert-manager-startupapicheck:v1.22.0
+            args:
+            - check
+            - api
+            - --wait=1m
+            - -v
+            env: []
+          nodeSelector:
+            kubernetes.io/os: linux
+  cilium-1.19.12:
+  - apiVersion: apps/v1
+    kind: DaemonSet
+    metadata:
+      name: cilium
+      namespace: kube-system
+    spec:
+      template:
+        metadata: {}
+        spec:
+          containers:
+          - name: cilium-agent
+            image: quay.io/cilium/cilium:v1.19.12@sha256:399b1b1ce05dd902d6aca409b8eba2d146498d7017963ff7b256f4d33f52687a
+            command:
+            - cilium-agent
+            args:
+            - --config-dir=/tmp/cilium/config-map
+            env:
+            - name: CILIUM_CLUSTERMESH_CONFIG
+              value: /var/lib/cilium/clustermesh/
+            - name: KUBE_CLIENT_BACKOFF_BASE
+              value: '1'
+            - name: KUBE_CLIENT_BACKOFF_DURATION
+              value: '120'
+          initContainers:
+          - name: config
+            image: quay.io/cilium/cilium:v1.19.12@sha256:399b1b1ce05dd902d6aca409b8eba2d146498d7017963ff7b256f4d33f52687a
+            command:
+            - cilium-dbg
+            - build-config
+            env: []
+          - name: mount-cgroup
+            image: quay.io/cilium/cilium:v1.19.12@sha256:399b1b1ce05dd902d6aca409b8eba2d146498d7017963ff7b256f4d33f52687a
+            env:
+            - name: CGROUP_ROOT
+              value: /run/cilium/cgroupv2
+            - name: BIN_PATH
+              value: /opt/cni/bin
+            command:
+            - bash
+            - -ec
+            - 'cp /usr/bin/cilium-mount /hostbin/cilium-mount;
+
+              nsenter --cgroup=/hostproc/1/ns/cgroup --mount=/hostproc/1/ns/mnt "${BIN_PATH}/cilium-mount"
+              $CGROUP_ROOT;
+
+              rm /hostbin/cilium-mount
+
+              '
+          - name: apply-sysctl-overwrites
+            image: quay.io/cilium/cilium:v1.19.12@sha256:399b1b1ce05dd902d6aca409b8eba2d146498d7017963ff7b256f4d33f52687a
+            env:
+            - name: BIN_PATH
+              value: /opt/cni/bin
+            command:
+            - bash
+            - -ec
+            - 'cp /usr/bin/cilium-sysctlfix /hostbin/cilium-sysctlfix;
+
+              nsenter --mount=/hostproc/1/ns/mnt "${BIN_PATH}/cilium-sysctlfix";
+
+              rm /hostbin/cilium-sysctlfix
+
+              '
+          - name: mount-bpf-fs
+            image: quay.io/cilium/cilium:v1.19.12@sha256:399b1b1ce05dd902d6aca409b8eba2d146498d7017963ff7b256f4d33f52687a
+            args:
+            - mount | grep "/sys/fs/bpf type bpf" || mount -t bpf bpf /sys/fs/bpf
+            command:
+            - /bin/bash
+            - -c
+            - --
+          - name: clean-cilium-state
+            image: quay.io/cilium/cilium:v1.19.12@sha256:399b1b1ce05dd902d6aca409b8eba2d146498d7017963ff7b256f4d33f52687a
+            command:
+            - /init-container.sh
+            env: []
+          - name: install-cni-binaries
+            image: quay.io/cilium/cilium:v1.19.12@sha256:399b1b1ce05dd902d6aca409b8eba2d146498d7017963ff7b256f4d33f52687a
+            command:
+            - /install-plugin.sh
+          restartPolicy: Always
+          priorityClassName: system-node-critical
+          serviceAccountName: cilium
+          automountServiceAccountToken: true
+          terminationGracePeriodSeconds: 1
+          hostNetwork: true
+          affinity:
+            podAntiAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchLabels:
+                    k8s-app: cilium
+                topologyKey: kubernetes.io/hostname
+          nodeSelector:
+            kubernetes.io/os: linux
+          tolerations:
+          - operator: Exists
+  - apiVersion: apps/v1
+    kind: DaemonSet
+    metadata:
+      name: cilium-envoy
+      namespace: kube-system
+    spec:
+      template:
+        metadata: {}
+        spec:
+          containers:
+          - name: cilium-envoy
+            image: quay.io/cilium/cilium-envoy:v1.39.6-1797429936-be3ad306cce229ce1db92133f22896ce20ebaae8@sha256:1e8c95f83ea8b4837790e8277d0cacf585e8dfca29bcb0807967bc1a2c6e8411
+            command:
+            - /usr/bin/cilium-envoy-starter
+            args:
+            - --
+            - -c /var/run/cilium/envoy/bootstrap-config.json
+            - --base-id 0
+            - --log-level info
+            env: []
+          restartPolicy: Always
+          priorityClassName: system-node-critical
+          serviceAccountName: cilium-envoy
+          automountServiceAccountToken: true
+          terminationGracePeriodSeconds: 1
+          hostNetwork: true
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                - matchExpressions:
+                  - key: cilium.io/no-schedule
+                    operator: NotIn
+                    values:
+                    - 'true'
+            podAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchLabels:
+                    k8s-app: cilium
+                topologyKey: kubernetes.io/hostname
+            podAntiAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchLabels:
+                    k8s-app: cilium-envoy
+                topologyKey: kubernetes.io/hostname
+          nodeSelector:
+            kubernetes.io/os: linux
+          tolerations:
+          - operator: Exists
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: cilium-operator
+      namespace: kube-system
+    spec:
+      replicas: 2
+      template:
+        metadata: {}
+        spec:
+          containers:
+          - name: cilium-operator
+            image: quay.io/cilium/operator-generic:v1.19.12@sha256:2f8022870a042862f734ee604242fc57356fac84dfbe3a1f0753f30330460e7a
+            command:
+            - cilium-operator-generic
+            args:
+            - --config-dir=/tmp/cilium/config-map
+            - --debug=$(CILIUM_DEBUG)
+            env: []
+          hostNetwork: true
+          restartPolicy: Always
+          priorityClassName: system-cluster-critical
+          serviceAccountName: cilium-operator
+          automountServiceAccountToken: true
+          affinity:
+            podAntiAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchLabels:
+                    io.cilium/app: operator
+                topologyKey: kubernetes.io/hostname
+          nodeSelector:
+            kubernetes.io/os: linux
+          tolerations:
+          - key: node-role.kubernetes.io/control-plane
+            operator: Exists
+          - key: node-role.kubernetes.io/master
+            operator: Exists
+          - key: node.kubernetes.io/not-ready
+            operator: Exists
+          - key: node.cloudprovider.kubernetes.io/uninitialized
+            operator: Exists
+          - key: node.cilium.io/agent-not-ready
+            operator: Exists
+  cilium-1.20.6:
+  - apiVersion: apps/v1
+    kind: DaemonSet
+    metadata:
+      name: cilium
+      namespace: kube-system
+    spec:
+      template:
+        metadata: {}
+        spec:
+          containers:
+          - name: cilium-agent
+            image: quay.io/cilium/cilium:v1.20.6@sha256:1c74d06a0214bb81b427a4b1f975834664348aad8519b0a1b070b90a0db6fee7
+            command:
+            - cilium-agent
+            args:
+            - --config-dir=/tmp/cilium/config-map
+            env:
+            - name: CILIUM_CLUSTERMESH_CONFIG
+              value: /var/lib/cilium/clustermesh/
+            - name: KUBE_CLIENT_BACKOFF_BASE
+              value: '1'
+            - name: KUBE_CLIENT_BACKOFF_DURATION
+              value: '120'
+          initContainers:
+          - name: config
+            image: quay.io/cilium/cilium:v1.20.6@sha256:1c74d06a0214bb81b427a4b1f975834664348aad8519b0a1b070b90a0db6fee7
+            command:
+            - cilium-dbg
+            - build-config
+            - --k8s-api-server-urls=
+            env: []
+          - name: mount-cgroup
+            image: quay.io/cilium/cilium:v1.20.6@sha256:1c74d06a0214bb81b427a4b1f975834664348aad8519b0a1b070b90a0db6fee7
+            env:
+            - name: CGROUP_ROOT
+              value: /run/cilium/cgroupv2
+            - name: BIN_PATH
+              value: /opt/cni/bin
+            command:
+            - bash
+            - -ec
+            - 'cp /usr/bin/cilium-mount /hostbin/cilium-mount;
+
+              nsenter --cgroup=/hostproc/1/ns/cgroup --mount=/hostproc/1/ns/mnt "${BIN_PATH}/cilium-mount"
+              $CGROUP_ROOT;
+
+              rm /hostbin/cilium-mount
+
+              '
+          - name: apply-sysctl-overwrites
+            image: quay.io/cilium/cilium:v1.20.6@sha256:1c74d06a0214bb81b427a4b1f975834664348aad8519b0a1b070b90a0db6fee7
+            env:
+            - name: BIN_PATH
+              value: /opt/cni/bin
+            command:
+            - bash
+            - -ec
+            - 'cp /usr/bin/cilium-sysctlfix /hostbin/cilium-sysctlfix;
+
+              nsenter --mount=/hostproc/1/ns/mnt "${BIN_PATH}/cilium-sysctlfix";
+
+              rm /hostbin/cilium-sysctlfix
+
+              '
+          - name: mount-bpf-fs
+            image: quay.io/cilium/cilium:v1.20.6@sha256:1c74d06a0214bb81b427a4b1f975834664348aad8519b0a1b070b90a0db6fee7
+            args:
+            - mount | grep "/sys/fs/bpf type bpf" || mount -t bpf bpf /sys/fs/bpf
+            command:
+            - /bin/bash
+            - -c
+            - --
+          - name: clean-cilium-state
+            image: quay.io/cilium/cilium:v1.20.6@sha256:1c74d06a0214bb81b427a4b1f975834664348aad8519b0a1b070b90a0db6fee7
+            command:
+            - /init-container.sh
+            env: []
+          - name: install-cni-binaries
+            image: quay.io/cilium/cilium:v1.20.6@sha256:1c74d06a0214bb81b427a4b1f975834664348aad8519b0a1b070b90a0db6fee7
+            command:
+            - /install-plugin.sh
+          restartPolicy: Always
+          priorityClassName: system-node-critical
+          serviceAccountName: cilium
+          automountServiceAccountToken: true
+          terminationGracePeriodSeconds: 1
+          hostNetwork: true
+          hostUsers: true
+          affinity:
+            podAntiAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchLabels:
+                    k8s-app: cilium
+                topologyKey: kubernetes.io/hostname
+          nodeSelector:
+            kubernetes.io/os: linux
+          tolerations:
+          - operator: Exists
+  - apiVersion: apps/v1
+    kind: DaemonSet
+    metadata:
+      name: cilium-envoy
+      namespace: kube-system
+    spec:
+      template:
+        metadata: {}
+        spec:
+          containers:
+          - name: cilium-envoy
+            image: quay.io/cilium/cilium-envoy:v1.39.6-1797429936-be3ad306cce229ce1db92133f22896ce20ebaae8@sha256:1e8c95f83ea8b4837790e8277d0cacf585e8dfca29bcb0807967bc1a2c6e8411
+            command:
+            - /usr/bin/cilium-envoy-starter
+            args:
+            - --
+            - -c /var/run/cilium/envoy/bootstrap-config.json
+            - --base-id 0
+            - --log-level info
+            env: []
+          restartPolicy: Always
+          priorityClassName: system-node-critical
+          serviceAccountName: cilium-envoy
+          automountServiceAccountToken: true
+          terminationGracePeriodSeconds: 1
+          hostNetwork: true
+          hostUsers: true
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                - matchExpressions:
+                  - key: cilium.io/no-schedule
+                    operator: NotIn
+                    values:
+                    - 'true'
+            podAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchLabels:
+                    k8s-app: cilium
+                topologyKey: kubernetes.io/hostname
+            podAntiAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchLabels:
+                    k8s-app: cilium-envoy
+                topologyKey: kubernetes.io/hostname
+          nodeSelector:
+            kubernetes.io/os: linux
+          tolerations:
+          - operator: Exists
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: cilium-operator
+      namespace: kube-system
+    spec:
+      replicas: 2
+      template:
+        metadata: {}
+        spec:
+          containers:
+          - name: cilium-operator
+            image: quay.io/cilium/operator-generic:v1.20.6@sha256:f921e4fa5085f5b9f4d58778e41abe523c67ddc06903968c28554506fb37ad6c
+            command:
+            - cilium-operator-generic
+            args:
+            - --config-dir=/tmp/cilium/config-map
+            - --debug=$(CILIUM_DEBUG)
+            env: []
+          hostNetwork: true
+          hostUsers: true
+          restartPolicy: Always
+          priorityClassName: system-cluster-critical
+          serviceAccountName: cilium-operator
+          automountServiceAccountToken: true
+          affinity:
+            podAntiAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchLabels:
+                    io.cilium/app: operator
+                topologyKey: kubernetes.io/hostname
+          nodeSelector:
+            kubernetes.io/os: linux
+          tolerations:
+          - key: node-role.kubernetes.io/control-plane
+            operator: Exists
+          - key: node-role.kubernetes.io/master
+            operator: Exists
+          - key: node-role.kubernetes.io/etcd
+            operator: Exists
+          - key: node.kubernetes.io/not-ready
+            operator: Exists
+          - key: node.cloudprovider.kubernetes.io/uninitialized
+            operator: Exists
+          - key: node.cilium.io/agent-not-ready
+            operator: Exists
+  headlamp-0.47.0:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: headlamp
+      namespace: headlamp
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          serviceAccountName: headlamp
+          automountServiceAccountToken: true
+          hostUsers: true
+          initContainers:
+          - command:
+            - sh
+            - -c
+            - cp -R /plugins/k4all-headlamp-plugin/. /k4all-plugin/
+            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.7.1
+            name: k4all-plugin
+          - command:
+            - sh
+            - -c
+            - cp -R /plugins/hangar-headlamp-plugin/. /hangar-plugin/
+            image: ghcr.io/kalik1/hangar-headlamp-plugin:0.3.1
+            name: hangar-plugin
+          - command:
+            - sh
+            - -c
+            - cp -R /plugins/cairn-headlamp-plugin/. /cairn-plugin/
+            image: ghcr.io/kalik1/cairn-headlamp-plugin:0.3.0
+            name: cairn-plugin
+          - command:
+            - sh
+            - -c
+            - cp -R /plugins/cellar-headlamp-plugin/. /cellar-plugin/
+            image: ghcr.io/kalik1/cellar-headlamp-plugin:0.1.1
+            name: cellar-plugin
+          - command:
+            - sh
+            - -c
+            - cp -R /plugins/cloister-headlamp-plugin/. /cloister-plugin/
+            image: ghcr.io/kalik1/cloister-headlamp-plugin:0.1.5
+            name: cloister-plugin
+          - command:
+            - sh
+            - -c
+            - cp -R /plugins/galleria-headlamp-plugin/. /galleria-plugin/
+            image: ghcr.io/kalik1/galleria-headlamp-plugin:0.1.1
+            name: galleria-plugin
+          containers:
+          - name: headlamp
+            image: ghcr.io/headlamp-k8s/headlamp:v0.47.0
+            env:
+            - name: XDG_CONFIG_HOME
+              value: /tmp/.config
+            - name: XDG_CACHE_HOME
+              value: /tmp/.cache
+            - name: XDG_DATA_HOME
+              value: /tmp/.local/share
+            args:
+            - -in-cluster
+            - -in-cluster-context-name=main
+            - -watch-plugins-changes
+            - -plugins-dir=/headlamp/plugins
+            - -session-ttl=86400
+            - -kubeconfig=/headlamp/cloister/config
+  k4all-operator-v0.8.1:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: k4all-operator-controller-manager
+      namespace: k4all-operator-system
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          affinity:
+            nodeAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - preference:
+                  matchExpressions:
+                  - key: k4all.magesgate.com/draining
+                    operator: NotIn
+                    values:
+                    - 'true'
+                weight: 100
+          containers:
+          - args:
+            - --metrics-bind-address=:8443
+            - --leader-elect
+            - --health-probe-bind-address=:8081
+            command:
+            - /manager
+            env: []
+            image: ghcr.io/gpillon/k4all-operator:v0.8.1
+            name: manager
+          serviceAccountName: k4all-operator-controller-manager
+          terminationGracePeriodSeconds: 10
+          tolerations:
+          - effect: NoSchedule
+            key: node.kubernetes.io/unschedulable
+            operator: Exists
+  metrics-server-v0.9.2:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: metrics-server
+      namespace: kube-system
+    spec:
+      template:
+        metadata: {}
+        spec:
+          containers:
+          - args:
+            - --cert-dir=/tmp
+            - --secure-port=10250
+            - --kubelet-preferred-address-types=InternalIP,ExternalIP,Hostname
+            - --kubelet-use-node-status-port
+            - --metric-resolution=15s
+            image: registry.k8s.io/metrics-server/metrics-server:v0.9.2
+            name: metrics-server
+          nodeSelector:
+            kubernetes.io/os: linux
+          priorityClassName: system-cluster-critical
+          serviceAccountName: metrics-server
+  rook-ceph-1.21.5:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: ceph-csi-controller-manager
+      namespace: rook-ceph
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          containers:
+          - args:
+            - --leader-elect
+            command:
+            - /manager
+            env:
+            - name: CSI_SERVICE_ACCOUNT_PREFIX
+              value: ''
+            - name: WATCH_NAMESPACE
+              value: ''
+            - name: KUBERNETES_CLUSTER_DOMAIN
+              value: cluster.local
+            image: quay.io/cephcsi/ceph-csi-operator:v1.1.0
+            name: manager
+          nodeSelector: {}
+          priorityClassName: null
+          serviceAccountName: ceph-csi
+          terminationGracePeriodSeconds: 10
+          tolerations: []
+          topologySpreadConstraints: []
+  - kind: Deployment
+    apiVersion: apps/v1
+    metadata:
+      name: rook-ceph-operator
+      namespace: rook-ceph
+    spec:
+      replicas: 1
+      template:
+        metadata: {}
+        spec:
+          tolerations:
+          - effect: NoExecute
+            key: node.kubernetes.io/unreachable
+            operator: Exists
+            tolerationSeconds: 5
+          containers:
+          - name: rook-ceph-operator
+            image: docker.io/rook/ceph:v1.21.5
+            args:
+            - ceph
+            - operator
+            env:
+            - name: ROOK_CURRENT_NAMESPACE_ONLY
+              value: 'false'
+            - name: ROOK_RECONCILE_CONCURRENT_CLUSTERS
+              value: '1'
+            - name: ROOK_HOSTPATH_REQUIRES_PRIVILEGED
+              value: 'true'
+            - name: ROOK_DISABLE_DEVICE_HOTPLUG
+              value: 'false'
+            - name: ROOK_DISCOVER_DEVICES_INTERVAL
+              value: 60m
+            - name: ROOK_UNREACHABLE_NODE_TOLERATION_SECONDS
+              value: '5'
+          serviceAccountName: rook-ceph-system

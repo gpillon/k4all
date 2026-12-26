@@ -1,0 +1,249 @@
+newImages: []
+renders:
+  kubevirt-v1.6.6:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: virt-operator
+      namespace: kubevirt
+    spec:
+      replicas: 2
+      template:
+        metadata:
+          name: virt-operator
+        spec:
+          affinity:
+            podAntiAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - podAffinityTerm:
+                  labelSelector:
+                    matchExpressions:
+                    - key: kubevirt.io
+                      operator: In
+                      values:
+                      - virt-operator
+                  topologyKey: kubernetes.io/hostname
+                weight: 1
+          containers:
+          - args:
+            - --port
+            - '8443'
+            - -v
+            - '2'
+            command:
+            - virt-operator
+            env:
+            - name: VIRT_OPERATOR_IMAGE
+              value: quay.io/kubevirt/virt-operator:v1.6.6
+            - name: KUBEVIRT_VERSION
+              value: v1.6.6
+            image: quay.io/kubevirt/virt-operator:v1.6.6
+            name: virt-operator
+          nodeSelector:
+            kubernetes.io/os: linux
+          priorityClassName: kubevirt-cluster-critical
+          serviceAccountName: kubevirt-operator
+          tolerations:
+          - key: CriticalAddonsOnly
+            operator: Exists
+  kubevirt-v1.7.4:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: virt-operator
+      namespace: kubevirt
+    spec:
+      replicas: 2
+      template:
+        metadata:
+          name: virt-operator
+        spec:
+          affinity:
+            nodeAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - preference:
+                  matchExpressions:
+                  - key: node-role.kubernetes.io/worker
+                    operator: DoesNotExist
+                weight: 100
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                - matchExpressions:
+                  - key: node-role.kubernetes.io/control-plane
+                    operator: Exists
+                - matchExpressions:
+                  - key: node-role.kubernetes.io/master
+                    operator: Exists
+            podAntiAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - podAffinityTerm:
+                  labelSelector:
+                    matchExpressions:
+                    - key: kubevirt.io
+                      operator: In
+                      values:
+                      - virt-operator
+                  topologyKey: kubernetes.io/hostname
+                weight: 1
+          containers:
+          - args:
+            - --port
+            - '8443'
+            - -v
+            - '2'
+            command:
+            - virt-operator
+            env:
+            - name: VIRT_OPERATOR_IMAGE
+              value: quay.io/kubevirt/virt-operator:v1.7.4
+            - name: KUBEVIRT_VERSION
+              value: v1.7.4
+            image: quay.io/kubevirt/virt-operator:v1.7.4
+            name: virt-operator
+          nodeSelector:
+            kubernetes.io/os: linux
+          priorityClassName: kubevirt-cluster-critical
+          serviceAccountName: kubevirt-operator
+          tolerations:
+          - key: CriticalAddonsOnly
+            operator: Exists
+          - effect: NoSchedule
+            key: node-role.kubernetes.io/control-plane
+            operator: Exists
+          - effect: NoSchedule
+            key: node-role.kubernetes.io/master
+            operator: Exists
+  kubevirt-v1.8.4:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: virt-operator
+      namespace: kubevirt
+    spec:
+      replicas: 2
+      template:
+        metadata:
+          name: virt-operator
+        spec:
+          affinity:
+            nodeAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - preference:
+                  matchExpressions:
+                  - key: node-role.kubernetes.io/worker
+                    operator: DoesNotExist
+                weight: 100
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                - matchExpressions:
+                  - key: node-role.kubernetes.io/control-plane
+                    operator: Exists
+                - matchExpressions:
+                  - key: node-role.kubernetes.io/master
+                    operator: Exists
+            podAntiAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - podAffinityTerm:
+                  labelSelector:
+                    matchExpressions:
+                    - key: kubevirt.io
+                      operator: In
+                      values:
+                      - virt-operator
+                  topologyKey: kubernetes.io/hostname
+                weight: 1
+          containers:
+          - args:
+            - --port
+            - '8443'
+            - -v
+            - '2'
+            command:
+            - virt-operator
+            env:
+            - name: VIRT_OPERATOR_IMAGE
+              value: quay.io/kubevirt/virt-operator:v1.8.4
+            - name: KUBEVIRT_VERSION
+              value: v1.8.4
+            image: quay.io/kubevirt/virt-operator:v1.8.4
+            name: virt-operator
+          nodeSelector:
+            kubernetes.io/os: linux
+          priorityClassName: kubevirt-cluster-critical
+          serviceAccountName: kubevirt-operator
+          tolerations:
+          - key: CriticalAddonsOnly
+            operator: Exists
+          - effect: NoSchedule
+            key: node-role.kubernetes.io/control-plane
+            operator: Exists
+          - effect: NoSchedule
+            key: node-role.kubernetes.io/master
+            operator: Exists
+  kubevirt-v1.9.1:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: virt-operator
+      namespace: kubevirt
+    spec:
+      replicas: 2
+      template:
+        metadata:
+          name: virt-operator
+        spec:
+          affinity:
+            nodeAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - preference:
+                  matchExpressions:
+                  - key: node-role.kubernetes.io/worker
+                    operator: DoesNotExist
+                weight: 100
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                - matchExpressions:
+                  - key: node-role.kubernetes.io/control-plane
+                    operator: Exists
+                - matchExpressions:
+                  - key: node-role.kubernetes.io/master
+                    operator: Exists
+            podAntiAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - podAffinityTerm:
+                  labelSelector:
+                    matchExpressions:
+                    - key: kubevirt.io
+                      operator: In
+                      values:
+                      - virt-operator
+                  topologyKey: kubernetes.io/hostname
+                weight: 1
+          containers:
+          - args:
+            - --port
+            - '8443'
+            - -v
+            - '2'
+            command:
+            - virt-operator
+            env:
+            - name: VIRT_OPERATOR_IMAGE
+              value: quay.io/kubevirt/virt-operator:v1.9.1
+            - name: KUBEVIRT_VERSION
+              value: v1.9.1
+            image: quay.io/kubevirt/virt-operator:v1.9.1
+            name: virt-operator
+          nodeSelector:
+            kubernetes.io/os: linux
+          priorityClassName: kubevirt-cluster-critical
+          serviceAccountName: kubevirt-operator
+          tolerations:
+          - key: CriticalAddonsOnly
+            operator: Exists
+          - effect: NoSchedule
+            key: node-role.kubernetes.io/control-plane
+            operator: Exists
+          - effect: NoSchedule
+            key: node-role.kubernetes.io/master
+            operator: Exists

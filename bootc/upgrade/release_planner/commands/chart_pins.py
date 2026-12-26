@@ -139,10 +139,16 @@ def _manifest_objects(facts, render):
     return docs
 
 
-def _crds(facts, render):
-    """The CRDs of a render. ValueError when it is missing or unreadable."""
+def objects_of(facts, render):
+    """The objects of a render of the plan, in the directory ``facts``.
+    ValueError when it is missing or unreadable."""
     read = _manifest_objects if "urls" in render else _chart_objects
-    return crds.crds_of(read(facts, render))
+    return read(facts, render)
+
+
+def _crds(facts, render):
+    """The CRDs of a render. ValueError as objects_of."""
+    return crds.crds_of(objects_of(facts, render))
 
 
 def _refuse_blind(render):
