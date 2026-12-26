@@ -23,6 +23,14 @@ TOOL = os.path.join(REPO, "bootc", "overlay", "usr", "local", "bin", "k4all-upgr
 # Seconds. Only so that a script that hangs ends the test: no test may need it.
 HANG = 300
 
+# Tests make repositories of their own. git writes into the one that these name
+# instead: a git hook sets some, and so does a person who works from another folder.
+# The repository of this checkout is found by its folder, with its tags.
+for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_CONFIG",
+             "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE",
+             "GIT_GRAFT_FILE", "GIT_NAMESPACE"):
+    os.environ.pop(name, None)
+
 
 def wait_until(condition):
     """Wait for what another process does, however slow the machine is."""
