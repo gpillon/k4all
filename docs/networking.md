@@ -142,7 +142,9 @@ What it takes from where:
   node only, so a control plane that joins gets them into that file
   (`--save-ha`, from v2.7.7). One that joined earlier gets them at its next hop
   from v2.8.0 on, or with
-  `sudo k4all-upgrade kube-vip-manifest --write --save-ha`;
+  `sudo k4all-upgrade kube-vip-manifest --write --save-ha`. On v2.7.7 and v2.7.8
+  that command writes nothing on a node that was installed from an ISO, and says
+  `its spec.cluster.ha is not as k4all writes it`;
 - the version from `/etc/k4all-release.yaml`, else from the image's release
   manifest, or from `--version <tag>`;
 - the kubeconfig that the pod mounts: `super-admin.conf` on the bootstrap node
@@ -169,8 +171,8 @@ node also holds the API address as a fixed address of its bridge
 (`features.ovsBridge`). While the node is up and its API server is not (a
 restart, an upgrade, a fault), the API address answers only part of the time,
 even though the other control planes work. Before v2.8.0 that lasts as long as
-its API server is away; from v2.8.0 it is limited to some seconds at each boot
-of that node. A cluster installed from v2.8.0 on does not have this fixed
+its API server is away; from v2.8.0 it is limited to about half a minute at each
+boot of that node. A cluster installed from v2.8.0 on does not have this fixed
 address (k4all-operator v0.8.0). An upgrade does not remove it.
 
 Nodes that got their address by DHCP do not have it. To see it, on the
