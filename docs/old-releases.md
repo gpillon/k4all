@@ -1,22 +1,23 @@
 # Before you leave an old release
 
 For who runs a cluster on a release before v2.8.0: what to do by hand, and before which hop. A cluster on v2.8.0 or later
-needs nothing from this page. `k4all-upgrade status` says which release a node runs.
+needs no step from this page. `k4all-upgrade status` says which release a node runs. A node without that command is on
+v2.2.3 or older.
 
 Find your cluster in the first two columns, and do the step **before** the hop into the release of the third.
 
 | You are on | And your cluster | Before the hop into | Do this |
 |---|---|---|---|
 | v2.0 to v2.2.3 | any | v2.2.4 | [The bridge](#the-bridge-from-v20-to-v223) |
-| v2.0 to v2.3 | has kube-vip | v2.4.0 | [kube-vip on HA clusters](#kube-vip-on-ha-clusters) |
+| v2.0 to v2.2.3 | has kube-vip | v2.2.4, and best at once | [kube-vip on HA clusters](#kube-vip-on-ha-clusters) |
 | v2.0 to v2.3 | has Virtualization on, and you changed its StorageProfile | v2.4.0 | [Save the StorageProfile](#save-the-storageprofile-the-hop-into-v240) |
 | v2.0 to v2.3 | any | v2.4.0 | nothing, but the routes are down for some minutes: [Traefik takes over](#traefik-takes-over-the-hop-into-v240) |
-| v2.6.0 to v2.6.3 | has KubeVirt, and one control plane with workers | v2.6.4 | [KubeVirt with one control plane](#kubevirt-with-one-control-plane-the-hop-into-v264) |
-| v2.6.0 to v2.6.3 | has Cilium and the OVS bridge, and nodes that are not Ready after a reboot | v2.6.4 | [Cilium on the OVS bridge](#cilium-on-the-ovs-bridge-the-hop-into-v264) |
-| v2.7.0 or v2.7.1 | any | v2.7.2, and before a change of `spec.nodes` | [kubelet's CRI endpoint](#kubelets-cri-endpoint-the-hop-into-v272) |
+| before v2.6.4 | has KubeVirt, and one control plane with workers | v2.6.4 or later | [KubeVirt with one control plane](#kubevirt-with-one-control-plane-the-hop-into-v264) |
+| v2.6.0 to v2.6.3 | has Cilium and the OVS bridge, and nodes that are not Ready after a reboot | v2.6.4 or later | [Cilium on the OVS bridge](#cilium-on-the-ovs-bridge-the-hop-into-v264) |
+| v2.7.0 or v2.7.1 | any | v2.7.2, and before each change of `spec.nodes` | [kubelet's CRI endpoint](#kubelets-cri-endpoint-the-hop-into-v272) |
 | before v2.7.2 | has Cilium, and one control plane with workers | v2.7.2 | [Cilium with one control plane](#cilium-with-one-control-plane-the-hop-into-v272) |
 | before v2.8.0 | has keepalived | v2.8.0 | [keepalived](#keepalived-not-supported-from-v280) |
-| before v2.8.0 | has Cilium, and a CiliumLoadBalancerIPPool | v2.8.0 | [Services without a class](#services-without-a-class-the-hop-into-v280) |
+| before v2.8.0 | has Cilium, MetalLB and a CiliumLoadBalancerIPPool | v2.8.0 | [Services without a class](#services-without-a-class-the-hop-into-v280) |
 
 How a hop works, and what to do when one stops, is in [upgrades.md](upgrades.md).
 
@@ -50,10 +51,6 @@ On a cluster with more nodes:
   # on the node: k4all-bridge.sh --now
   kubectl uncordon <node>
   ```
-
-  Right before the reboot the bridge stops kubelet and the pods left on the
-  node (DaemonSets). Each gets its own grace period, from 30 to 300 seconds
-  with the script of v2.6.7 or later, and 30 seconds with older copies.
 - After the bridge the node has the default policy: `mode: auto`, which runs
   patch hops on its own inside the window (Saturday 02:30), on each node
   apart and in no order. On a cluster with more nodes, right after the
@@ -96,7 +93,7 @@ sudo grep -c manager /etc/kubernetes/manifests/kube-vip.yaml
 while the VIP does not answer. Write the file again: kubelet starts kube-vip
 as soon as it changes. Below is an **example**, what
 `k4all-upgrade kube-vip-manifest` prints for a bootstrap node (from v2.4.0;
-on v2.2.4 and v2.3.0 add `--version <tag>`, see below).
+on v2.2.4 and v2.3.0 add `--version <tag>`).
 Fill in `ADDRESS` (`spec.cluster.ha.apiControlEndpoint` in
 `/etc/k4all-config.yaml`), `INTERFACE` (`spec.cluster.ha.interface`; for
 `auto` the device of the default route, `ip route show default`:
@@ -178,9 +175,10 @@ spec:
       path: /etc/kubernetes/super-admin.conf
 ```
 
-The bridge and v2.3.0 have the generator too, but their release manifests say kube-vip `latest`. There it writes nothing without
-`--version`, and says so in `upgrade-message` during a hop. What it writes:
-[upgrades.md](upgrades.md#kube-vip-on-ha-clusters).
+On v2.2.4 and v2.3.0 the release manifest says kube-vip `latest`. There
+`kube-vip-manifest` writes nothing without `--version`, and a hop says so in
+`upgrade-message`. What it writes, and when:
+[networking.md](networking.md#kube-vip-what-k4all-writes).
 
 ## Traefik takes over: the hop into v2.4.0
 
@@ -194,9 +192,8 @@ metrics-server, nmstate and TopoLVM. Plan for some minutes without routes.
 The Traefik image ships with the node image, so Traefik does not wait on a
 pull.
 
-Clusters installed before v2.4.0 have `spec.ingress.nginx`
-instead, which moves to `spec.ingress.traefik` with the same values: on
-each node `k4all-migrate-config.sh` moves it in `/etc/k4all-config.yaml` at
+The settings move from `spec.ingress.nginx` to `spec.ingress.traefik`, with the
+same values. On each node `k4all-migrate-config.sh` moves it in `/etc/k4all-config.yaml` at
 the first boot of v2.4.0 (the file as it was stays in
 `/etc/k4all-config.yaml.ingress-nginx.migrated`), and the k4all-operator
 moves it in the ClusterConfig during the v2.4.0 sync. Until then Traefik
@@ -215,12 +212,14 @@ changed the profile's spec, save it before the hop to v2.4.0 and put it
 back once the v2.4.0 sync is done (`topolvm` Installed, the class
 WaitForFirstConsumer). Only the spec goes back: the new profile has a new
 uid, so the saved object as a whole cannot be applied.
-```sh
+
+```bash
 # before the hop to v2.4.0
 kubectl get storageprofile topolvm-provisioner -o json | jq '{spec}' > storageprofile-spec.json
 # after the v2.4.0 sync
 kubectl patch storageprofile topolvm-provisioner --type merge --patch-file storageprofile-spec.json
 ```
+
 The clone strategy alone can also live on the class, where no
 recreation loses it: CDI uses the class's annotation
 `cdi.kubevirt.io/clone-strategy` (`copy`, `snapshot` or `csi-clone`)
@@ -232,7 +231,8 @@ the class Immediate. An annotation is changed in place, the class is not
 recreated. The override then pins the list: compare it with the
 ReleaseManifest's after a release that changes TopoLVM's
 `storageClasses`.
-```sh
+
+```bash
 kubectl get releasemanifest k4all -o json | jq '{spec:{componentOverrides:{topolvm:{values:{storageClasses:
   (.spec.components.topolvm.values.storageClasses
    | map(if .name == "topolvm-provisioner"
@@ -245,9 +245,8 @@ kubectl patch clusterconfig k4all-cluster-config --type merge --patch-file topol
 Up to v2.6.3 KubeVirt's operator and infra (virt-api, virt-controller,
 virt-exportproxy) run on control planes only. So with KubeVirt on, the drain
 of a cluster's only control plane never ends: their PodDisruptionBudgets
-(minAvailable 1) let nothing move. The hop that
-brings v2.6.4 drains with the old placement, so on such a cluster apply it
-first, on the control plane:
+(minAvailable 1) let nothing move. The hop that leaves such a release drains
+with this placement, so apply the one of v2.6.4 first, on the control plane:
 
 ```bash
 kubectl -n kubevirt patch deployment virt-operator --type strategic -p \
@@ -304,9 +303,8 @@ done
   containers too, and the Cilium pods roll once. Where the values are set
   already, it changes nothing.
 - The values stay right through the hop: k4all-operator v0.7.0 sets the
-  same through the chart (`k8sServiceHost` and `k8sServicePort`,
-  k4all-operator#91), and after the bootstrap node's reboot `k4all-upgrade`
-  sets them where they are missing (#172). Nothing to undo. At the sync the
+  same through the chart (`k8sServiceHost` and `k8sServicePort`), and after the bootstrap node's reboot `k4all-upgrade`
+  sets them where they are missing. Nothing to undo. At the sync the
   Cilium agents roll twice (the chart takes the values over, then Cilium
   1.20.5), cilium-envoy and cilium-operator once.
 - **If the hop already holds** there (the workers' agents log `Kubernetes
@@ -373,8 +371,8 @@ Nodes installed or joined from a v2.6.0 or later ISO have the file
     || printf 'containerRuntimeEndpoint: "unix:///var/run/crio/crio.sock"\n' > "$f"
   ```
 
-- **By hand,** on a node that hit it with a node-settings rollout on v2.7.0 or v2.7.1, or
-  after a kubeadm run of your own: as root on the node,
+- **By hand,** on a node that hit it with a node-settings rollout on v2.7.0 or
+  v2.7.1, or after a kubeadm run of your own: as root on the node,
 
   ```bash
   cp -p /var/lib/kubelet/config.yaml /var/lib/kubelet/config.yaml.before-cri-fix
@@ -459,7 +457,8 @@ What v2.8.0 does with what is left of keepalived:
 
 ## Services without a class: the hop into v2.8.0
 
-From v2.8.0 a Service of type LoadBalancer without a class is MetalLB's, while k4all runs MetalLB: see
+From v2.8.0 a Service of type LoadBalancer without a class is MetalLB's, while
+k4all runs MetalLB: see
 [Ingress: Traefik](upgrades.md#ingress-traefik-v240).
 
 - **Before the upgrade, look for Services without a class that use a

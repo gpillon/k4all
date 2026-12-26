@@ -108,6 +108,93 @@ still answer on their own addresses. A change of the main bridge moves the
 address too: see
 [The bridge on the main interface](headlamp-plugin.md#the-bridge-on-the-main-interface).
 
+## kube-vip: what k4all writes
+
+On a cluster with `spec.cluster.ha.type: kubevip`, kube-vip is a static pod on
+every control plane, `/etc/kubernetes/manifests/kube-vip.yaml`. That file
+belongs to the host: the ReleaseManifest has kube-vip `Unmanaged`, and the
+operator leaves it alone. It holds the API address and the LoadBalancer
+Services of the class `kube-vip.io/kube-vip-class`. MetalLB takes the Services
+without a class, so no address has two announcers.
+
+`k4all-upgrade` writes the file:
+
+```bash
+sudo k4all-upgrade kube-vip-manifest            # prints what it should be
+sudo k4all-upgrade kube-vip-manifest --write    # writes it when it differs
+```
+
+It does so by itself:
+
+- on the bootstrap node at the installation, and on a control plane right after
+  its join;
+- after the reboot of each hop, before the health checks that go through the
+  API address, and once more after them.
+
+What it takes from where:
+
+- the HA settings from the ClusterConfig when the API answers, else from the
+  node's `/etc/k4all-config.yaml`. The installer asks for them on the bootstrap
+  node only, so a control plane that joins gets them into that file
+  (`--save-ha`, from v2.7.7). One that joined earlier gets them at its next hop
+  from v2.8.0 on, or with
+  `sudo k4all-upgrade kube-vip-manifest --write --save-ha`;
+- the version from `/etc/k4all-release.yaml`, else from the image's release
+  manifest, or from `--version <tag>`;
+- the kubeconfig that the pod mounts: `super-admin.conf` on the bootstrap node
+  where it is there, else `admin.conf`.
+
+Without a version or a kubeconfig it writes nothing, says why and exits with 2.
+At the installation that stops the bootstrap node.
+
+What it changes:
+
+- a file that is missing, or has the image alone, is written new;
+- a file of k4all's keeps its settings. It gets `cp_enable`, `svc_enable` and
+  `lb_class_only`, the kube-vip version of the release (never an older one), the
+  kubeconfig, and with `interface: auto` the device of the default route of that
+  moment;
+- a file that cannot be read stays as it is. The hop goes on and says so in
+  `upgrade-message`;
+- the old file goes to `/var/lib/k4all/upgrade/backup/`.
+
+### The API address fixed on the bootstrap node's bridge
+
+On a cluster with kube-vip whose bootstrap node has a static address, that
+node also holds the API address as a fixed address of its bridge
+(`features.ovsBridge`). While the node is up and its API server is not (a
+restart, an upgrade, a fault), the API address answers only part of the time,
+even though the other control planes work. Before v2.8.0 that lasts as long as
+its API server is away; from v2.8.0 it is limited to some seconds at each boot
+of that node. A cluster installed from v2.8.0 on does not have this fixed
+address (k4all-operator v0.8.0). An upgrade does not remove it.
+
+Nodes that got their address by DHCP do not have it. To see it, on the
+bootstrap node:
+
+```bash
+nmcli -g ipv4.addresses con show ovs-bridge-if
+```
+
+Two addresses, the node's and the API address: the node has it. The policy
+`ovs-bridge-<bootstrap node>` then has the API address in its list too.
+
+To remove it, on a control plane, best before the upgrade to v2.8.0, put in the
+name of the bootstrap node (once) and the API address (twice):
+
+```bash
+P=ovs-bridge-<bootstrap node>
+i=$(kubectl get nncp $P -o json | jq '[.spec.desiredState.interfaces|to_entries[]|select(.value.name=="ovs-bridge" and .value.type=="ovs-interface")|.key][0]')
+j=$(kubectl get nncp $P -o json | jq --arg v <API address> --argjson i "$i" '[.spec.desiredState.interfaces[$i].ipv4.address|to_entries[]|select(.value.ip==$v)|.key][0]')
+kubectl patch nncp $P --type=json -p '[{"op":"test","path":"/spec/desiredState/interfaces/'$i'/ipv4/address/'$j'/ip","value":"<API address>"},{"op":"remove","path":"/spec/desiredState/interfaces/'$i'/ipv4/address/'$j'"}]'
+```
+
+The patch first tests that the item it removes is the API address. If it is
+not, the patch fails and changes nothing. Then look with `nmcli` again: one
+address. If the bootstrap node holds the API address at that moment, the
+address is away for a few seconds (1 to 3 in lab runs). The change stays after a restart of the
+operator and after a reboot.
+
 ## LoadBalancer addresses from the control plane
 
 kubeadm labels every control-plane node

@@ -130,8 +130,9 @@ While waiting you could listen to a nice Kubernetes song:
 
 Nodes upgrade one release at a time with `k4all-upgrade`. Patch releases
 install automatically in the Saturday 02:30 window. Minor releases (a new
-Kubernetes minor, a new Fedora) wait for `sudo k4all-upgrade run`. Nodes on
-v2.0 – v2.2.3 first move to the v2.2.4 bridge with `k4all-bridge.sh`.
+Kubernetes minor, a new Fedora) wait for `sudo k4all-upgrade run`. A cluster on
+a release before v2.8.0 can need a step by hand first: see
+[docs/old-releases.md](docs/old-releases.md).
 
 From v2.4.0 the whole cluster can also be upgraded from Headlamp
 (**k4all > Upgrades**), one node at a time, drained first.
