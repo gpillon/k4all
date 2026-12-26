@@ -343,6 +343,14 @@ def test_lines_that_came_late_are_told_with_the_seconds(sync):
                          "came late"), text
 
 
+def test_an_uptime_that_makes_up_for_a_part_of_the_stop_makes_the_lines_late():
+    """The limit of the rule: 30 s of a disk that hung and a pause of 30 s, and 50 s later the
+    uptime jumps by the pause. Nobody can tell that from a log that was late, so it says that."""
+    said = WORKLOADS.spoken(lines_of(*runs(310, 210, 10), (140, 120), *runs(130, 90, 160), *runs(80, 0, 240)))
+    quiet, text = WORKLOADS.heard(said, NOW)
+    assert max(quiet)[0] <= WORKLOADS.SILENCE and re.match(r"; \d lines came late .* 30 s at most", text), (quiet, text)
+
+
 def test_no_silence_is_hidden_when_the_log_comes_in_time():
     """Guests that hang, or are paused, at any moment of a round, with an uptime that goes on or
     not, and up to three times. The log has the truth then, and the uptime takes nothing from it."""

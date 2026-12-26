@@ -748,7 +748,8 @@ hardest to upgrade:
 
   | What | `guest` in a hop |
   |---|---|
-  | the guest is paused, or its disk hangs, for more than 45 s, or one after the other | red, whether the uptime stops meanwhile, goes on, or makes up for it later in one jump |
+  | the guest is paused, or its disk hangs, for more than 45 s | red, whether the uptime stops meanwhile, goes on, or makes up for it later in one jump |
+  | one after the other, for more than 45 s together | red, when the uptime stops or goes on. When it makes up for it later, it can be a PASS that tells of late lines |
   | the lines still do not come at the end | red after 400 seconds: nobody knows whether the guest runs |
   | from some line on, the log is behind until the end | red: it looks like a pause |
   | the uptime jumps ahead, and the log has a line every 10 seconds | PASS, and the line has the seconds |
