@@ -83,7 +83,7 @@ say_join_starts() {
 say_join_changed_nothing() {
     echo "ERROR: the join failed before it changed anything: see kubeadm's error above.
 If the join command has expired (a control plane's after 2 hours, a worker's after a day), make a new one on a control plane of the cluster: sudo /var/opt/k4all/bin/generate_join.sh $1
-Then run here: sudo /var/opt/k4all/bin/join_cluster.sh '<the new one>'
+Then run here, and paste the new code: sudo /var/opt/k4all/bin/join_cluster.sh
 This join changed nothing on this node: it does not need to be installed again." >&2
 }
 
@@ -156,8 +156,8 @@ First, on a control plane that works: kubectl get nodes. If it shows $name Ready
 If not, clean up in this order. Left on this node: ${left:-nothing any more}. Its etcd member may be left in the cluster.
 1. On a control plane that works: remove this node's etcd member, if there is one.
 2. On this node: sudo kubeadm reset --force
-3. On that control plane: kubectl delete node $name (if it is listed), then sudo /var/opt/k4all/bin/generate_join.sh control
-4. On this node: sudo /var/opt/k4all/bin/join_cluster.sh '<the new join command>'
+3. On that control plane: kubectl delete node $name (if it is listed). It can take about 5 minutes: do not interrupt it, and go on only when kubectl get nodes no longer lists $name. Then sudo /var/opt/k4all/bin/generate_join.sh control
+4. On this node, and paste the new code: sudo /var/opt/k4all/bin/join_cluster.sh
 The commands: https://github.com/gpillon/k4all/blob/main/docs/upgrades.md#a-control-plane-whose-join-stopped-halfway
 The log: journalctl -u fck8s-auto-join, or the output of join_cluster.sh"
     echo "ERROR: $message" >&2

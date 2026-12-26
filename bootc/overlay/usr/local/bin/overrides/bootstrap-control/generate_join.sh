@@ -91,8 +91,11 @@ elif [[ $debug -eq 1 ]]; then
 else
     # Encode in base64 by default
     JOIN_COMMAND_BASE64=$(echo "${JOIN_COMMAND}" | base64 -w0)
-    echo "Join token generated successfully. Now you can use the following command to join a new node to the cluster:"
-    echo "    join_cluster.sh ${JOIN_COMMAND_BASE64}"
+    echo "Join token generated successfully. On the new node, run this command and paste the code below:"
+    echo "    sudo /var/opt/k4all/bin/join_cluster.sh"
+    echo "The code. Keep it secret: it lets a node into the cluster."
+    echo "    ${JOIN_COMMAND_BASE64}"
+    echo "On a node older than k4all v2.8.3, give the code as an argument: sudo /var/opt/k4all/bin/join_cluster.sh <code>"
 
     if [[ $mode == "worker" ]]; then
         # Wait for a new node to join
