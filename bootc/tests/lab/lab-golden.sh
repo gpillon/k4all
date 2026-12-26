@@ -9,8 +9,9 @@
 # Golden disks: the disks of a whole cluster that was installed, joined, settled
 # and shut down cleanly. A hop or a sync starts from them in place of an install.
 # SET is RELEASE/SIZE/WORKLOADS, as v2.7.7/lab-3node/ceph-vm, with -cilium after it
-# for a cluster with Cilium; lab-golden.py has the rules. Each node keeps its name, its certificates and its address, which
-# the private bridge gives it again: a set is one cluster, never two at once.
+# for a cluster with Cilium; lab-golden.py has the rules. Each node keeps its name, its
+# certificates and its address, which the private bridge gives it again: a set is one
+# cluster, never two at once.
 #
 # LAB_GOLDEN is their directory. In a lab on Kubernetes it is a disk of its own,
 # with the file system label k4all-golden (runner/kubevirt/build-golden.sh). No

@@ -1343,11 +1343,13 @@ def test_a_hop_with_more_than_that_is_none(tmp_path, world, name, level, word):
     assert told_to(world, "v2.8.1", report)[0] != PROMOTE
 
 
-def test_the_real_green_sync_with_cilium_has_what_a_release_needs():
-    result = real("lab-sync-cilium-result-51877290798.json")
+@pytest.mark.parametrize("name, unseen", [
+    ("lab-sync-cilium-result-51877290798.json", "k4all-metadata"),      # it has no pod in the lab, with either network
+    ("lab-hop-cilium-result-51924805907.json", "kube-vip")])            # no lab cluster has it
+def test_the_real_green_runs_with_cilium_have_what_a_release_needs(name, unseen):
+    result = real(name)
     assert result["passed"] and lab_gate.missing_checks(result, "cilium") == []
-    # k4all-metadata has no pod in the lab, with either network
-    assert [text.split()[0] for text in lab_gate.not_compared(result)] == ["k4all-metadata"]
+    assert [text.split()[0] for text in lab_gate.not_compared(result)] == [unseen]
 
 
 def green_runs():

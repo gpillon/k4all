@@ -153,10 +153,10 @@ def component_waits(rm):
 
 def refused_launchers(pods):
     """{NAMESPACE/NAME: uid of the migration} of the pods that their node refused before they
-    ran, each made for a live migration, while the guest runs in another pod. KubeVirt tries again with a new pod, and the
-    refused one stays as it is, Failed, until the guest goes. A node refuses one while
-    KubeVirt replaces its virt-handler there (lab run 51893845161): k4all-operator #205,
-    after which this can go."""
+    ran, each made for a live migration, while the guest runs in another pod. KubeVirt tries
+    again with a new pod, and the refused one stays as it is, Failed, until the guest goes. A
+    node refuses one while KubeVirt replaces its virt-handler there (lab run 51893845161):
+    k4all-operator #205, after which this can go."""
     guests, refused = set(), {}
     for pod in (pods or {}).get("items") or []:
         meta, status = pod.get("metadata") or {}, pod.get("status") or {}

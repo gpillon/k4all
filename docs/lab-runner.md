@@ -350,6 +350,8 @@ and then for those with Cilium.
 
 - It works only while the lab is idle: no VM in the namespace, no job, not
   [paused](#keep-it-going). It waits up to 11 hours for that, for both builds together.
+- The two sets with Calico, of v2.7.8 and v2.8.0, hold 84 GB of the thin disk. How much the two
+  with Cilium add, and how long their build takes, is not measured yet.
 - A job that comes during a build goes first: the build is stopped, its VM and its disks go,
   and it begins again when the lab is idle. The sets of a build that ended stay.
 - It is a thing of the lab: GitHub does not know of it and gives it no credential, and it
@@ -900,9 +902,9 @@ alone says in the journal of the node (`evidence/NAME`, `Pulling image`) which o
 Traefik is replaced in the same way: the old pod goes first. A k4all release with an image brings
 Traefik's with it, a cluster patch does not. So when a sync changes Traefik's image, the ingress may
 stand still for up to 300 s, and for more than 30 s there is a WARN of its own, `cni-traefik`, with
-the number and both images. No run has shown this yet. In the hop from v2.7.8 to v2.8.0, where
-nothing had to be downloaded, the change of Traefik took 15 s, and the image alone took about 8 s in
-the installs.
+the number and both images. No run has shown this yet. In two hops from v2.7.8 to v2.8.0, where
+nothing had to be downloaded, the change of Traefik took 15 and 19 s, and the image alone took about
+8 s in the installs.
 
 What a cluster with Cilium does not have in these tests:
 
@@ -924,6 +926,7 @@ ran: there were no golden disks with Cilium yet.
 | [Install](https://github.com/gpillon/k4all/actions/runs/51920644154) of v2.8.0, without Ceph and a guest | 28 minutes |
 | Sync from v2.8.0 to v2.8.1, with Ceph and a guest | [61](https://github.com/gpillon/k4all/actions/runs/51877290798) and [63](https://github.com/gpillon/k4all/actions/runs/51884264761) minutes, of which the sync 8 and 9 |
 | [The same sync](https://github.com/gpillon/k4all/actions/runs/51909320564), broken with `cilium-agent` | 106 minutes: the operator gives up after 48 |
+| [Hop](https://github.com/gpillon/k4all/actions/runs/51924805907) from v2.7.8 to v2.8.0, with Ceph and a guest | 82 minutes, of which the hop 32 |
 
 When an agent does not run, `evidence/cluster/cilium-agents.log` has its last 200 lines.
 
