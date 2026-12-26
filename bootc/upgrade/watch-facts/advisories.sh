@@ -1,9 +1,9 @@
 #!/bin/bash
 # Facts of the watch: what the image of the Latest release ships (for a cluster
-# patch, that of its image release), and the security advisories about it, as
-# advisories-*.json in the directory $1 (release_planner/watch_checks/advisories.py;
-# docs/security-advisories.md says why these feeds). A file is there only when
-# its fetch succeeded.
+# patch, that of its image release), its own release manifest, and the security
+# advisories about them, as advisories-*.json in the directory $1
+# (release_planner/watch_checks/advisories.py; docs/security-advisories.md says
+# why these feeds). A file is there only when its fetch succeeded.
 #
 # Every address can be replaced through the environment, to see what an
 # unreachable feed does.
@@ -43,14 +43,18 @@ fetch() {
   curl -fsSL --retry 3 --retry-max-time 180 --max-time 60 -o "$1" "$2"
 }
 
+# latest= is that release, install= the one whose image its nodes run
+releases="$(REPOSITORY="${REPOSITORY}" RATE_LIMIT_NOTE="${facts}/advisories-shipped.json.rate-limit" \
+  "${upgrade}/latest-release.sh")" || releases=""
+
 # The packages of the image that the nodes run on the Latest release: Fedora
 # decides the versions of the kernel, runc, crun and CRI-O when the image is
 # built, so no file of the repository has them. The fact names the release of
 # that image.
 shipped() {
   local release image
-  release="$(REPOSITORY="${REPOSITORY}" RATE_LIMIT_NOTE="${facts}/advisories-shipped.json.rate-limit" \
-    "${upgrade}/latest-release.sh" | sed -n 's/^install=//p')" || return 1
+  release="$(sed -n 's/^install=//p' <<< "${releases}")"
+  [ -n "${release}" ] || return 1
   image="${IMAGE}:${release}"
   docker pull --quiet "${image}" >&2 || return 1
   docker run --rm --network none --entrypoint rpm "${image}" \
@@ -61,6 +65,20 @@ shipped() {
     "${work}/packages" > "${work}/shipped.json"
 }
 if shipped; then keep shipped.json; else failed "the packages of the Latest release"; fi
+
+# The components of the Latest release itself: a cluster patch has other ones
+# than the release whose image it keeps. From its tag, as in status-facts.sh.
+manifest() {
+  local release
+  release="$(sed -n 's/^latest=//p' <<< "${releases}")"
+  [ -n "${release}" ] || return 1
+  git -C "${upgrade}" show "${release}:bootc/overlay/usr/local/share/k4all-release.yaml" |
+    python3 -c 'import json, sys, yaml
+components = yaml.safe_load(sys.stdin)["spec"]["components"]
+json.dump({"release": sys.argv[1], "components": components}, sys.stdout)' \
+      "${release}" > "${work}/manifest.json"
+}
+if manifest; then keep manifest.json; else failed "the release manifest of the Latest release"; fi
 
 for repo in opencontainers/runc containers/crun cri-o/cri-o; do
   name="${repo#*/}.json"

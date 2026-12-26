@@ -46,6 +46,12 @@ class GitHub:
                 "curl": "[url] = [a for a in args if a.startswith('https://')]\n"
                         "if url not in web: sys.exit(22)\n"
                         "open(args[args.index('-o') + 1], 'w').write(json.dumps(web[url]))\n",
+                # `git show TAG:FILE`: a manifest that says which tag it is of
+                "git": "import re\n"
+                       "found = re.fullmatch('(v[0-9.]+|):bootc/overlay/usr/local/share/k4all-release.yaml', args[-1])\n"
+                       # `git show :FILE` is the file of the checkout
+                       "if args[-2] != 'show' or not found or 'git' in api: sys.exit(128)\n"
+                       "print('spec: {components: {headlamp: {version: \"0.46.0\", of: %s}}}' % found[1])\n",
                 "docker": "print(' '.join(args), file=open(%r, 'a'))\n"
                           "if args[0] == 'run': print('runc\\t1.5.4-1.fc45\\nkernel-core\\t7.3.9-300.fc45')\n"
                           % str(path / "docker.log")}.items():
@@ -243,6 +249,22 @@ def test_the_advisories_are_about_the_image_release(hub, tmp_path, tag):
         "release": "v2.8.0", "packages": {"runc": "1.5.4-1.fc45", "kernel-core": "7.3.9-300.fc45"}}
     images = {word for word in (hub.path / "docker.log").read_text().split() if "k4all-bootc" in word}
     assert images == {"ghcr.io/gpillon/k4all-bootc:v2.8.0"}
+    # what the clusters have on it is in the manifest of Latest itself
+    assert json.loads((facts / "advisories-manifest.json").read_text()) == {
+        "release": tag, "components": {"headlamp": {"version": "0.46.0", "of": tag}}}
+
+
+@pytest.mark.parametrize("broken", ["latest", "git"])
+def test_no_manifest_is_a_fact_that_is_missing(hub, tmp_path, broken):
+    facts = tmp_path / "facts"
+    facts.mkdir()
+    hub.latest("v2.8.2" if broken == "latest" else "v2.8.0")
+    if broken == "git":
+        hub.api["git"] = None
+    proc = hub.run("bash", os.path.join(UPGRADE, "watch-facts", "advisories.sh"), str(facts))
+    assert proc.returncode == 1 and not (facts / "advisories-manifest.json").exists()
+    assert "could not fetch the release manifest of the Latest release" in proc.stderr
+    assert (facts / "advisories-shipped.json").exists() is (broken == "git")
 
 
 def test_a_rate_limit_of_the_release_is_noted_for_the_watch(hub, tmp_path):
