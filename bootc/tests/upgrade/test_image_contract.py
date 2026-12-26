@@ -17,6 +17,7 @@ import pytest
 import yaml
 
 from conftest import REPO, ku, release
+from older_stream_repo import Repository
 from planner import UPGRADE  # noqa: F401 (puts release_planner on the path)
 from release_planner import cluster_patches, given_up
 from test_graph import RELEASE_MANIFEST_PATH, missing_tag, rp
@@ -39,10 +40,18 @@ def releases_yaml():
     return yaml.safe_load(read(BOOTC, "upgrade", "releases.yaml"))
 
 
-def given_up_minor(doc, show=rp.git_show):
+def in_history(ref, repo):
+    """Whether HEAD of ``repo`` contains ``ref``."""
+    proc = subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", ref, "HEAD"], check=False)
+    assert proc.returncode in (0, 1), "git cannot say whether HEAD contains %s" % ref
+    return proc.returncode == 0
+
+
+def given_up_minor(doc, show=rp.git_show, repo=REPO):
     """(version, its entry in `releases`, its operator) of the newest minor that was given up,
     while no newer release is listed: main still has what it brought (k4all#413). The list
-    does not say that, so its tag does. None otherwise."""
+    does not say that, so its tag does. None otherwise, and on the branch of a patch of the
+    stream before: that one lists it as given up too, and must not have what it brought."""
     listed = [row["version"] for name in ("releases", "clusterPatches") for row in doc.get(name) or []]
     newest = max((version for version in given_up.read(doc) if given_up.is_minor(version)),
                  key=ku.parse_version, default=None)
@@ -52,6 +61,8 @@ def given_up_minor(doc, show=rp.git_show):
              for path in ("bootc/upgrade/releases.yaml", RELEASE_MANIFEST_PATH)]
     if None in texts:
         missing_tag(newest)
+    if not in_history("refs/tags/" + newest, repo):
+        return None
     before, manifest = map(yaml.safe_load, texts)
     (entry,) = [row for row in before["releases"] if row["version"] == newest]
     return newest, entry, manifest["spec"]["components"]["k4all-operator"]["version"]
@@ -62,10 +73,14 @@ def test_containerfile_versions_match_the_latest_release_entry():
     # or the minor that was given up last, until main lists the next one
     args, _ = containerfile_args()
     doc = releases_yaml()
-    entries = [ku.load_graph(doc)[-1].to_dict()]
-    entries += [entry for _, entry, _ in filter(None, [given_up_minor(doc)])]
-    assert (args["KUBERNETES_VERSION"], args["CRIO_MINOR"], int(args["FEDORA_MAJOR"])) in [
-        (entry["kubernetes"], entry["crio"], entry["fedora"]) for entry in entries]
+    assert (args["KUBERNETES_VERSION"], args["CRIO_MINOR"], int(args["FEDORA_MAJOR"])) in \
+        image_versions(doc, given_up_minor(doc))
+
+
+def image_versions(doc, gone):
+    """[(Kubernetes, CRI-O, Fedora)] that the image may have. gone: given_up_minor()."""
+    entries = [ku.load_graph(doc)[-1].to_dict()] + [entry for _, entry, _ in filter(None, [gone])]
+    return [(entry["kubernetes"], entry["crio"], entry["fedora"]) for entry in entries]
 
 
 def test_crio_package_follows_the_crio_line():
@@ -238,7 +253,7 @@ def test_a_release_that_is_prepared_names_the_operator_that_main_pins(pinned, ri
     (["v2.8.0", "v2.10.0"], ["v2.9.0"], None),                      # that one names it
     (["v2.8.0"], ["v2.8.1"], None),                                 # a patch: the next one names it
 ])
-def test_main_keeps_what_a_given_up_minor_brought(releases, gone, found):
+def test_main_keeps_what_a_given_up_minor_brought(monkeypatch, releases, gone, found):
     doc = {"releases": [{"version": version} for version in releases], "givenUp": [
         {"version": version, "date": "2027-01-08", "reason": "r", "wasLatest": False} for version in gone]}
 
@@ -247,7 +262,25 @@ def test_main_keeps_what_a_given_up_minor_brought(releases, gone, found):
         return yaml.safe_dump({"spec": {"components": {"k4all-operator": {
             "version": version.replace("v2.", "v0.")}}}} if path == RELEASE_MANIFEST_PATH else
                               {"releases": [{"version": "v2.8.0"}, {"version": version}]})
+    monkeypatch.setitem(globals(), "in_history", lambda ref, repo: True)
     assert given_up_minor(doc, show) == found
+
+
+@pytest.mark.parametrize("where, kubernetes", [("main", ["1.36.8", "1.37.1"]), ("branch", ["1.36.8"])])
+def test_the_branch_of_an_older_patch_does_not_get_the_kubernetes_of_the_minor(tmp_path, where, kubernetes):
+    # both list v2.9.0 as given up, and only main has what it brought
+    repo = Repository(tmp_path)
+    if where == "branch":
+        repo.start().pick(repo.fix).release()
+    v29 = release("v2.9.0", "minor", "v2.8.0", "1.37.1", "1.37", 45)
+    doc = {"releases": [release("v2.8.0", "minor", "v2.7.8", "1.36.8", "1.36", 45)],
+           "givenUp": [{"version": "v2.9.0", "date": "2027-01-08", "reason": "r", "wasLatest": False}]}
+
+    def show(ref, path):
+        return yaml.safe_dump({"spec": {"components": {"k4all-operator": {"version": "v0.9.0"}}}}
+                              if path == RELEASE_MANIFEST_PATH else {"releases": [v29]})
+    gone = given_up_minor(doc, show, repo.path)
+    assert [versions[0] for versions in image_versions(doc, gone)] == kubernetes
 
 
 @pytest.mark.parametrize("patches, version", [
