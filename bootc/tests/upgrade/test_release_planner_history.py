@@ -260,6 +260,17 @@ def test_who_decided_is_never_guessed(world):
     assert world.make().one("release-current")["by"] is None
 
 
+def test_a_record_that_could_not_be_read_waits_for_the_next_run(world):
+    """history-facts.sh leaves no run then, and the event would have nobody for ever."""
+    became_current(world, run=None)
+    world.runs["promotion"] = [a_run(811, "2026-12-26")]
+    assert world.make().files == {}
+    assert "the run that left promotion-2026-12-26T073712Z.json cannot be read" in world.said
+    world.releases[0]["records"][0]["run"] = 811
+    found = world.make().one("release-current")
+    assert found["by"] == "automation" and found["proof"] == WEB + "/actions/runs/811"
+
+
 def test_a_red_request_for_approval_is_no_problem_of_the_history(world):
     """The issue of the promotion says it, and only what a track keeps has a ticket."""
     world.make().add()
