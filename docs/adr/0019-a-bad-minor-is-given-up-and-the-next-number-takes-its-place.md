@@ -86,9 +86,10 @@ it:
 
 Git cannot know why v2.9.0 was given up. So the check names what a person has to
 look at: a component that both releases move, a change of the host that no image
-of the stream has, a commit that is not the same change as its source on main, and
-a single commit out of a pull request of `class: minor`. The schedule does not
-promote a release that has one of these. A person does.
+of the stream has, a commit that is not the same change as its source on main, a
+single commit out of a pull request of `class: minor`, and a pick whose change
+fragment has no class that can be read. The schedule does not promote a release
+that has one of these. A person does.
 
 Unlike an exit patch, it may carry any fix and may sync its manifest. It is always
 a node patch: the build refuses a cluster patch that is not cut from main, and

@@ -187,12 +187,17 @@ def _taken_back(branch):
 
 def _class_of(brought):
     """The latest class of the change fragments ``brought``, or None when nobody can tell: a
-    pull request that collects others has theirs too."""
-    try:
-        found = [fragments.parse(each["text"], each["path"]).release_class for each in brought]
-    except fragments.FragmentError:
+    pull request that collects others has theirs too. One that cannot be read can say any
+    class, but no later one than `minor`."""
+    found, latest = [], fragments.CLASSES[-1]
+    for each in brought:
+        try:
+            found.append(fragments.parse(each["text"], each["path"]).release_class)
+        except fragments.FragmentError:
+            found.append(None)
+    if None in found and latest not in found:
         return None
-    return max(found, key=fragments.CLASSES.index, default=None)
+    return max(filter(None, found), key=fragments.CLASSES.index, default=None)
 
 
 def _first_shipped(branch):
@@ -207,10 +212,11 @@ def _first_shipped(branch):
 
 def _picked_of_a_minor(branch):
     """([the own commits that pick a change of `class: minor`], [those that pick one commit
-    of such a pull request]), of those that change something for a cluster. What a cluster
-    patch has in its tree is in _first_shipped()."""
+    of such a pull request], [those with a fragment that nobody can read]), of those that
+    change something for a cluster. What a cluster patch has in its tree is in
+    _first_shipped()."""
     there = {commit for change in branch["unshipped"] for commit in change["commits"]}
-    whole, part = [], []
+    whole, part, unread = [], [], []
     for row in branch["own"]:
         sources = [source for source in row["sources"] if source["commit"] not in there]
         if not fragments.touched(REPO, row["paths"]):
@@ -219,7 +225,10 @@ def _picked_of_a_minor(branch):
             whole.append(row)
         elif any(_class_of(source["pull"]) == "minor" for source in sources):
             part.append(row)
-    return whole, part
+        elif any(brought and _class_of(brought) is None
+                 for source in sources for brought in (source["fragments"], source["pull"])):
+            unread.append(row)
+    return whole, part, unread
 
 
 def _says_why(row, branch):
@@ -258,7 +267,7 @@ def problems(version, latest, listed, branch):
                                 "it" if len(minor) == 1 else "them", _commits(minor)),
             "take each of them back on the branch with git revert (a merge needs -m 1), and keep the line "
             "\"This reverts commit SHA\"", branch=True))
-    picked, _ = _picked_of_a_minor(branch)
+    picked, _, _ = _picked_of_a_minor(branch)
     if picked:
         found.append(Problem(
             "%s picks %s of `class: minor` from main, which only a minor can bring: %s" % (
@@ -309,9 +318,11 @@ def compare_by_hand(version, listed, branch):
             "%s is the first image of its stream with %s of the host, which %s, a cluster patch, has in its "
             "tree, and which went out in %s: %s. Check by hand that none of this is why %s was given up"
             % (version, _many(first, "change", "changes"), branch["latest"], gone, _commits(first), gone))
+    _, part, unread = _picked_of_a_minor(branch)
     found += ["%s: its commit %s is a part of a pull request of `class: minor`: check by hand that this "
-              "part does not need a minor" % (version, _commits([row]))
-              for row in _picked_of_a_minor(branch)[1]]
+              "part does not need a minor" % (version, _commits([row])) for row in part]
+    found += ["%s: its commit %s has a change fragment on main that has no readable class: check by hand "
+              "that it does not need a minor" % (version, _commits([row])) for row in unread]
     for row in branch["own"]:
         if row["same"] is not False:
             continue

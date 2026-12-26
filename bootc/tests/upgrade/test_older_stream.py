@@ -422,6 +422,28 @@ def test_a_component_of_a_cluster_patch_can(repo):
     assert said_of(picks(repo, pulled)) == ([], [])
 
 
+@pytest.mark.parametrize("merge", [True, False])
+def test_a_pick_whose_class_nobody_can_read_is_said_to_a_person(repo, merge):
+    pulled = a_change_of_the_host(repo, "big", apart=not merge)
+    red, look = said_of(picks(repo, pulled, merge))
+    title = "Merge pull request #450 from host" if merge else "feat(host): a new tool"
+    assert red == [] and look == [
+        "v2.8.4: its commit `%s` (%s) has a change fragment on main that has no readable class: check by hand that "
+        "it does not need a minor" % (title, repo.git("rev-parse", "HEAD~1")[:12])]
+
+
+def test_a_class_that_nobody_can_read_does_not_hide_a_minor(repo, tmp_path):
+    collects = {**fragment(449, "big"), **fragment(451, "node"), HOST: "new\n"}
+    pulled = a_change_of_the_host(repo, "minor", files=collects)
+    assert "picks 1 change of `class: minor` from main" in one(picks(repo, pulled).path)
+    # and in the tree of a cluster patch
+    os.makedirs(tmp_path / "other")
+    repo = Repository(tmp_path / "other", image="v2.8.2", then=lambda repo: a_change_of_the_host(
+        repo, "minor", files={**fragment(449, "big"), HOST + "-new": "x\n"}))
+    red, _ = said_of(repo.start().revert(repo.big).pick(repo.fix).release())
+    assert len(red) == 1 and "would ship 1 change of `class: minor`" in red[0]
+
+
 def test_only_what_the_pick_brings_to_a_node_counts(repo):
     # somebody left the change of the host out, and kept what is written about it
     pulled = a_change_of_the_host(repo, "minor")

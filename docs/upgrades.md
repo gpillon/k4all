@@ -942,8 +942,8 @@ They cannot know why v2.9.0 was given up. So they name, for a person to look at:
   cluster patch;
 - each commit that is not the same change as its source on main, or that stands between other
   lines there;
-- each pick of a single commit out of a pull request of `class: minor`, when it changes the host or
-  the release manifest.
+- each pick of a single commit out of a pull request of `class: minor`, and each pick whose change
+  fragment has no class that can be read, when it changes the host or the release manifest.
 
 With one of these, the promotion on Thursday waits. Its run is green, and the issue of the
 promotion says what to look at. When all of it is right, a person promotes the release:
