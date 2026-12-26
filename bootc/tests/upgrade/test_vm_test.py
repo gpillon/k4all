@@ -830,7 +830,7 @@ def test_a_migration_that_a_node_refused_leaves_a_pod_that_nobody_waits_for(tmp_
     assert run_check(d, graph) == 0
     lines = [line for line in capsys.readouterr().out.splitlines() if line.split()[1] == "pods"]
     assert [line.split()[0] for line in lines] == ["PASS", "WARN"]
-    assert "5 pods" in lines[0] and "ns/js4p9" in lines[1] and "rz6l4" not in lines[1]
+    assert "5 pods" in lines[0] and "ns/js4p9" in lines[1] and "k4all-operator #205" in lines[1] and "rz6l4" not in lines[1]
     assert node_checks.main(["settled", str(d)]) == 0
 
 

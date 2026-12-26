@@ -266,6 +266,24 @@ def test_a_hop_says_when_a_drain_was_blocked(tmp_path):
     assert "fine" not in proc.stdout
 
 
+def test_a_hop_says_when_a_node_refused_a_migration(tmp_path):
+    text = "a node refused a live migration (k4all-operator #205), and the guest runs elsewhere: k4all-lab-guest/x"
+    checks = [{"node": node, "name": "pods", "result": level, "text": said}
+              for node in ("control", "worker1", "worker2") for level, said in (("PASS", "105 pods"), ("WARN", text))]
+    result = dict(PASSED, scenario="hop", version="v2.7.7", start="v2.7.6", path=["v2.7.7"], nodes=3,
+                  size="lab-3node", download_seconds=1, install_seconds=1, hop_seconds=1500, workloads="none",
+                  checks=checks)
+    asked = {"name": "hop", "version": "v2.7.7", "start": "v2.7.6"}
+    proc, output = report(tmp_path, [job(name="hop")], result, **asked)
+    # once, though every node saw it
+    assert output == "outcome=passed\n" and proc.stdout.count("- pods: WARN %s\n" % text) == 1
+    assert "105 pods" not in proc.stdout
+    # in the hop before a sync too
+    sync = dict(result, scenario="sync", version="v2.7.8", hop=dict(result), checks=[], sync_seconds=60, image="v2.7.7")
+    proc, _ = report(tmp_path, [job(name="sync")], sync, name="sync", version="v2.7.8", start="v2.7.6")
+    assert "- In that hop, pods: WARN %s\n" % text in proc.stdout
+
+
 # GitHub's docs disagree on the conclusion of a job nobody took in 24 hours.
 @pytest.mark.parametrize("conclusion", ["cancelled", "failure"])
 def test_no_lab_was_on(tmp_path, conclusion):

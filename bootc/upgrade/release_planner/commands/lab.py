@@ -138,7 +138,9 @@ def workloads(result):
              if check.get("node") == "cluster"
              and check.get("name") in ("memory", "ceph", "ceph-hop", "ceph-rollout", "ceph-settled", "ceph-sync",
                                       "kubevirt", "guest")]
-    return lines
+    # Every node looks at the pods of the whole cluster.
+    return lines + sorted({"pods: WARN %s" % check["text"] for check in result.get("checks") or []
+                           if (check.get("name"), check.get("result")) == ("pods", "WARN")})
 
 
 def with_cilium(result):

@@ -155,7 +155,8 @@ def refused_launchers(pods):
     """[NAMESPACE/NAME] of the pods for a live migration that their node refused before they
     ran, while the guest runs in another pod. KubeVirt tries again with a new pod, and the
     refused one stays as it is, Failed, until the guest goes. A node refuses one while
-    KubeVirt replaces its virt-handler there (lab run 51893845161)."""
+    KubeVirt replaces its virt-handler there (lab run 51893845161): k4all-operator #205,
+    after which this can go."""
     guests, refused = set(), {}
     for pod in (pods or {}).get("items") or []:
         meta, status = pod.get("metadata") or {}, pod.get("status") or {}
@@ -589,7 +590,8 @@ def check_pods(rep, d):
         rep.ok("pods", "%d pods, each Running and ready, or Succeeded%s"
                % (len(pods.get("items") or []), ", but for the next line" if refused else ""))
     if refused:
-        rep.warn("pods", "a node refused a live migration, and the guest runs elsewhere: %s" % ", ".join(refused))
+        rep.warn("pods", "a node refused a live migration (k4all-operator #205), and the guest runs "
+                 "elsewhere: %s" % ", ".join(refused))
     if on_bridge:
         rep.fail("crio-bridge", "pods on CRI-O's bridge %s: %s"
                  % (CRIO_BRIDGE, ", ".join(on_bridge)))
