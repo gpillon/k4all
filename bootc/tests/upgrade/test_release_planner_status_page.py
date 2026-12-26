@@ -222,10 +222,28 @@ def yellow_a_person_started_a_second_test(page):
 
 def yellow_an_older_release_waits_too(page):
     page.a_published_patch()
+    a_second_patch(page, conclusion="success", jobs=("test / lint-and-test", "vm-sync / sync from "
+                                                     "v2.8.0", "release"))
+    page.releases.append(page.a_release("v2.8.2", "2026-12-25", prerelease=True))
+    page.the_lab_starts_by_itself()
+    page.thursday_will("promote", version="v2.8.2", lab="green")
+
+
+def a_second_patch(page, **build):
+    """v2.8.2 is tagged. By default its build stopped in the first job, because
+    v2.8.1 waits for its promotion (k4all#255)."""
     page.graph["clusterPatches"].append({"version": "v2.8.2", "imageRelease": "v2.8.0",
                                          "notes": "x"})
     page.tags.append("v2.8.2")
-    page.builds["v2.8.2"] = page.a_build(None, vm=None)
+    page.builds["v2.8.2"] = page.a_build(**build or {
+        "conclusion": "failure", "jobs": ("version", "test / lint-and-test"), "version": "failure"})
+
+
+def yellow_a_newer_tag_waits_for_the_release_before_it(page):
+    page.the_lab_starts_by_itself()
+    page.a_published_patch()
+    page.thursday_will("promote", lab="green")
+    a_second_patch(page)
 
 
 def yellow_a_release_holds_the_pull_request(page):
@@ -471,6 +489,7 @@ COLOUR_RULES = [
     ("yellow", "candidate-lab-again", yellow_a_person_started_a_second_test),
     ("yellow", "candidate-early", yellow_misses_the_next_thursday),
     ("yellow", "candidate-overtaken", yellow_an_older_release_waits_too),
+    ("yellow", "candidate-next", yellow_a_newer_tag_waits_for_the_release_before_it),
     ("yellow", "pull-waits", yellow_a_release_holds_the_pull_request),
     ("yellow", "lab-extra", yellow_a_test_that_does_not_count_failed),
     ("yellow", "candidate-not-known", yellow_candidate_not_known),
@@ -2687,6 +2706,42 @@ def test_two_releases_on_their_way_are_both_on_the_page(page):
     page.releases = [each for each in page.releases if each["tagName"] != "v2.8.1"]
     page.make()         # its build never published it, so nobody waits for it
     assert page.kinds() == ["candidate-runs"]
+
+
+def test_a_tag_that_waits_for_the_release_before_it_did_not_fail(page):
+    yellow_a_newer_tag_waits_for_the_release_before_it(page)
+    page.make()
+    assert page.kinds() == ["candidate-next", "candidate-runs"]
+    assert page.state["candidate"]["version"] == "v2.8.1"
+    text = text_of(page)
+    assert "v2.8.2 waits for v2.8.1" in text and PROMISE + " 31 December" in text
+    assert "build failed" not in text and "superseded" not in text
+    # and when v2.8.1 is Latest, a repeat of the failed jobs is what v2.8.2 needs
+    for each in page.releases:
+        each.update(isLatest=each["tagName"] == "v2.8.1", isPrerelease=False)
+    page.make()
+    assert page.kinds() == ["stopped"] and page.item("stopped")["data"]["version"] == "v2.8.2"
+    assert "One repeat of the failed jobs" in text_of(page)
+
+
+def test_a_release_that_takes_the_one_before_it_over_is_the_next_one(page):
+    page.a_published_patch()
+    page.graph["clusterPatches"][0].update(blocked=True, takenOverBy="v2.8.2")
+    a_second_patch(page, conclusion=None, vm=None)
+    page.make()
+    assert page.kinds() == ["candidate-runs"]
+    assert page.state["candidate"]["version"] == "v2.8.2"
+
+
+def test_a_minor_that_was_given_up_is_not_the_next_release(page):
+    # no node can pass a blocked minor, so its entry went away (k4all#255)
+    page.tags += ["v2.9.0", "v2.10.0"]
+    page.releases.append(page.a_release("v2.9.0", "2026-12-25", prerelease=True))
+    page.graph["releases"].append({"version": "v2.10.0", "kind": "minor"})
+    page.builds["v2.10.0"] = page.a_build(None, vm=None)
+    page.make()
+    assert page.kinds() == ["candidate-runs"]
+    assert page.state["candidate"]["version"] == "v2.10.0"
 
 
 # --- the releases -------------------------------------------------------------------------

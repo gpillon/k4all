@@ -340,6 +340,11 @@ EN = {
         "candidate-overtaken": {
             "title": "{version} superseded by {newer}",
             "text": "Published, never the current release. {newer} takes its place."},
+        "candidate-next": {
+            "title": "{version} waits for {older}",
+            "text": "Tagged, not published. Only one release is in progress at a time, so the build "
+                    "stops until {older} is the current release.",
+            "next": "After the promotion of {older}, a repeat of the stopped build."},
         "pull-waits": {
             "title": "Prepared component updates wait for {release}",
             "text": "All tests passed. No update is merged while a release is in progress. The next "
