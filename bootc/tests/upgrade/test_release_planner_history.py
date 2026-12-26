@@ -231,6 +231,53 @@ def test_a_promotion_with_a_record_has_its_time_its_run_and_who_decided(world, e
     assert found["data"] == {"seen": False}
 
 
+def became_current(world, run=811):
+    """The history has everything until then, and a run made v2.8.1 the Latest release."""
+    world.make().add()
+    world.releases[0].update(latest=True, prerelease=False, records=[
+        {"name": "promotion-2026-12-26T073712Z.json", "created": "2026-12-26T07:37:12Z", "run": run}])
+    world.releases[1]["latest"] = False
+
+
+@pytest.mark.parametrize("event", ["schedule", "workflow_dispatch"])
+def test_what_somebody_approved_with_a_click_is_a_decision_of_the_maintainer(world, event):
+    """Also when a schedule started the run that asked."""
+    became_current(world)
+    world.runs["promotion"] = [a_run(810, "2026-12-26")]
+    world.runs["approval"] = [a_run(811, "2026-12-26", event=event)]
+    [found] = world.make().events.values()
+    assert found["by"] == "maintainer" and found["proof"] == WEB + "/actions/runs/811"
+    assert found["data"] == {"seen": False}
+
+
+def test_who_decided_is_never_guessed(world):
+    """An event is never changed: it waits until the runs can be read."""
+    became_current(world)
+    world.runs["promotion"] = [a_run(810, "2026-12-26")]
+    assert world.make().files == {} and "runs-approval.json" in world.said
+    # GitHub does not have that run in either list
+    world.runs["approval"] = [a_run(812, "2026-12-26")]
+    assert world.make().one("release-current")["by"] is None
+
+
+def test_a_record_that_could_not_be_read_waits_for_the_next_run(world):
+    """history-facts.sh leaves no run then, and the event would have nobody for ever."""
+    became_current(world, run=None)
+    world.runs["promotion"] = [a_run(811, "2026-12-26")]
+    assert world.make().files == {}
+    assert "the run that left promotion-2026-12-26T073712Z.json cannot be read" in world.said
+    world.releases[0]["records"][0]["run"] = 811
+    found = world.make().one("release-current")
+    assert found["by"] == "automation" and found["proof"] == WEB + "/actions/runs/811"
+
+
+def test_a_red_request_for_approval_is_no_problem_of_the_history(world):
+    """The issue of the promotion says it, and only what a track keeps has a ticket."""
+    world.make().add()
+    world.runs["approval"] = [a_run(811, "2026-12-26", conclusion="failure")]
+    assert world.make().files == {}
+
+
 def test_a_release_that_became_current_without_a_record_was_seen(world):
     world.make().add()
     world.releases[0].update(latest=True, prerelease=False)

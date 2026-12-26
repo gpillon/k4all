@@ -472,7 +472,7 @@ def test_a_click_is_not_for_more_that_was_not_tested(world):
     less_was_tested(world)
     code, decision, _ = approve(world)
     (reason,) = decision["red"]
-    assert code == STAY and "what the lab did not test changed since the request" in reason
+    assert code == STAY and "what was not tested changed since the request" in reason
     # and a request that still waits is made again
     world.requests.clear()
     asked(world)
@@ -645,6 +645,38 @@ def test_what_the_lab_did_not_test_is_shown(world):
     text = shown(world, request)
     assert "multus-cni" in text.partition("### Not tested")[2].partition("###")[0]
     assert "### Not tested" not in shown(world, dict(request, notTested=[]))
+
+
+def test_a_click_is_not_for_a_comparison_that_nobody_was_told_of(tmp_path):
+    # v2.8.1 went out in v2.8.2, and that one in the minor
+    world = World(tmp_path)
+    for old, new in ("v2.8.1", "v2.8.2"), ("v2.8.2", MINOR):
+        world.cluster(old)
+        world.block(old, takenOverBy=new)
+    world.node(MINOR, kind="minor", checks=NODE)
+    old = answered(world)
+    assert old["notTested"] == [] and approve(world)[0] == PROMOTE
+    # main says now that v2.8.2 failed
+    world.block("v2.8.2", takenOverBy=None, fixedBy=MINOR)
+    code, decision, _ = approve(world)
+    (reason,) = decision["red"]
+    assert code == STAY and "what was not tested changed since the request" in reason
+    # the next request shows it, at one place, and that click counts
+    world.requests.clear()
+    request = answered(world)
+    said = "check by hand that v2.9.0 loses no fix of v2.8.1"
+    assert [said in line for line in request["notTested"]] == [True]
+    assert not any(said in line for line in request["lines"])
+    assert said in shown(world, request).partition("### Not tested")[2].partition("###")[0]
+    assert approve(world)[0] == PROMOTE
+
+
+def test_a_click_still_counts_when_something_else_happened(world):
+    """What does not change what was tested, as the tag of a rehearsal, stops no click."""
+    answered(world)
+    world.publish("v2.9.2-rc.1")
+    code, decision, _ = approve(world)
+    assert code == PROMOTE and any("v2.9.2-rc.1" in line for line in decision["lines"])
 
 
 def test_what_else_a_person_should_know_is_shown(world):
@@ -846,7 +878,9 @@ class Run:
                     result = "failure"
             elif "download-artifact" in step["uses"]:
                 assert step["with"]["merge-multiple"] is True
-                shutil.copytree(self.artifacts, cwd / step["with"]["path"])
+                # outside of the checkout, whose scripts the next step runs
+                assert step["with"]["path"] == "${{ runner.temp }}/verdicts"
+                shutil.copytree(self.artifacts, cwd / "temp" / "verdicts")
             elif "upload-artifact" in step["uses"]:
                 self.upload(step["with"], cwd)
         self.summary += summary.read_text() if summary.exists() else ""
@@ -870,7 +904,7 @@ class Run:
         github.api.update(self.api.get(name, {}))
         proc, calls = github.bash("-e", "-c", step["run"], cwd=cwd, **dict(
             env, NOW=self.now, GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary),
-            GITHUB_RUN_ID=str(OWN), GITHUB_REPOSITORY="gpillon/k4all"))
+            RUNNER_TEMP=str(cwd / "temp"), GITHUB_RUN_ID=str(OWN), GITHUB_REPOSITORY="gpillon/k4all"))
         assert "Traceback" not in proc.stderr, proc.stderr
         self.writes += writes_of(calls)
         self.bodies += github.api["bodies"]
