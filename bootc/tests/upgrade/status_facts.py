@@ -17,6 +17,7 @@ import yaml
 
 import planner      # finds release_planner
 from release_planner.commands import status_page
+from release_planner.status_html import PAGES
 
 assert planner.UPGRADE in sys.path
 NOW = "2026-12-25T17:00:00Z"        # a Friday
@@ -284,7 +285,8 @@ class Status:
         self.facts.mkdir(exist_ok=True)
 
     def make(self, output=None):
-        """Makes the page; afterwards state and html are what it says."""
+        """Makes the site; afterwards state is what it says, files its pages, and
+        html all of them."""
         self.write()
         output = output or self.path / "page"
         parser, said = argparse.ArgumentParser(), io.StringIO()
@@ -297,8 +299,11 @@ class Status:
         self.said = said.getvalue()
         with open(os.path.join(output, "status.json"), encoding="utf-8") as fh:
             self.state = json.load(fh)
-        with open(os.path.join(output, "index.html"), encoding="utf-8") as fh:
-            self.html = fh.read()
+        self.files = {}
+        for name in PAGES:
+            with open(os.path.join(output, name), encoding="utf-8") as fh:
+                self.files[name] = fh.read()
+        self.html = "".join(self.files.values())
         return self
 
     # --- what the page says ----------------------------------------------------------

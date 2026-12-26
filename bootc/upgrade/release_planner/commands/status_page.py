@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The status page of the release automation (k4all#394): what it is doing, in
-plain words, and whether it needs the maintainer.
+"""The public status pages of k4all's releases (k4all#394): what is released,
+what comes next, what is open, and what the release automation does.
 
-Writes two files to --output, from the facts alone:
+Writes the site to --output, from the facts alone:
 
     status.json   the state, for programs: codes and dates, no sentence
-    index.html    the page, made from status.json. It loads nothing
+    index.html    the overview, made from status.json, as releases.html,
+                  components.html and automation.html are. They load nothing
 
-It prints the answer to "does it need you?", and always exits 0 when the two
-files are there: a fact that is missing is on the page as "not known".
+It prints the condition of k4all, and always exits 0 when the files are there: a
+fact that is missing is on the pages as "Not available".
 
 Facts (status-facts.sh fetches them; no fact stops the others):
 
@@ -70,8 +71,8 @@ and four that need not be there. Without them the page is complete:
                      cut to a length, and it never changes a colour
 
 The state has the items with their colours (release_planner/status.py has the
-rules), the release that users have, the one on its way, the machines, and the
-last releases. "unread" is for the next page. "format" grows when a program that
+rules), the release that users have, the one on its way, the machines, and all
+releases since v2.7.0, each with what its notes say. "unread" is for the next page. "format" grows when a program that
 reads it would break.
 """
 
@@ -98,12 +99,11 @@ def run(args):
     state = status.State(Facts(args.facts, args.now.date(), args.repo), args.now).doc
     text = json.dumps(state, indent=1, ensure_ascii=False) + "\n"
     os.makedirs(args.output, exist_ok=True)
-    # the page is made from what others can read, and from nothing else
+    # the pages are made from what others can read, and from nothing else
     state = json.loads(text)
     texts = status_texts.EN
-    for name, content in (("status.json", text), ("index.html", status_html.today(state, texts))):
+    for name, content in {"status.json": text, **status_html.pages(state, texts)}.items():
         with open(os.path.join(args.output, name), "w", encoding="utf-8") as fh:
             fh.write(content)
-    print("%s. %s %s" % (site.made_at(texts, args.now), texts["question"],
-                         status_html.answer(state, texts)))
+    print("%s. %s" % (site.made_at(texts, args.now), status_html.answer(state, texts)))
     return 0
