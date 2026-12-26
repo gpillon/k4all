@@ -26,7 +26,7 @@ class TestK4AllData:
 
     def test_install_defaults(self):
         data = self._make_data()
-        assert data.install_config["storage"]["vg_data"]["enabled"] == "true"
+        assert data.install_config["storage"]["vg_data"]["disk"] == "auto"
 
     # -------------------------------------------------------------------------
     # handle_header tests
@@ -129,11 +129,6 @@ class TestK4AllData:
         data = self._make_data()
         data.handle_header(["--firewalld"])
         assert data.cluster_config["networking"]["firewalld"]["enabled"] is True
-
-    def test_parse_no_vg_data(self):
-        data = self._make_data()
-        data.handle_header(["--no-vg-data"])
-        assert data.install_config["storage"]["vg_data"]["enabled"] == "false"
 
     def test_parse_vg_data_disk(self):
         data = self._make_data()
@@ -267,7 +262,7 @@ class TestK4AllData:
             data.finalize()
 
     # -------------------------------------------------------------------------
-    # ingress: Traefik; the ingress-nginx options are gone (v2.8.0)
+    # ingress: Traefik; the options that are gone
     # -------------------------------------------------------------------------
     def _ingress(self, args):
         data = self._make_data()
@@ -287,9 +282,11 @@ class TestK4AllData:
         (["--no-ingress-nginx"], "use --no-ingress-traefik"),
         (["--ingress-nginx-ip=10.0.0.6"], "use --ingress-traefik-ip"),
         (["--ingress-nginx-ip", "10.0.0.6"], "use --ingress-traefik-ip"),
+        (["--role=worker", "--no-vg-data"],
+         "--no-vg-data is not accepted from k4all v2.8.3: it had no effect, remove it"),
         (["--ingress-default=nginx"], "nginx is not accepted from k4all v2.8.0: use traefik"),
     ])
-    def test_the_nginx_options_are_refused_and_name_the_new_ones(self, args, use):
+    def test_an_option_that_is_gone_says_what_to_do(self, args, use):
         with pytest.raises(KickstartParseError) as err:
             self._make_data().handle_header(args, line_number=5)
         assert use in err.value.message
@@ -349,13 +346,6 @@ class TestK4AllData:
         assert "--virt" in s
         assert "--argocd" in s
         assert "--firewalld" in s
-
-    def test_str_no_vg_data(self):
-        data = self._make_data()
-        data.handle_header(["--no-vg-data"])
-        data.finalize()
-        s = str(data)
-        assert "--no-vg-data" in s
 
     def test_str_vg_data_disk(self):
         data = self._make_data()

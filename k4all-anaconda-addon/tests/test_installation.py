@@ -163,22 +163,6 @@ class TestK4AllInstallationTask:
         assert cluster_config["networking"]["cni"]["type"] == "calico", \
             "the installer's own copy is left as it is"
 
-    def test_vg_data_disabled_skips(self):
-        from com_k4all_installer.constants import DEFAULT_INSTALL_CONFIG
-        install_config = copy.deepcopy(DEFAULT_INSTALL_CONFIG)
-        install_config["storage"]["vg_data"]["enabled"] = "false"
-
-        task = self._make_task(install_config=install_config)
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=1)
-            task.run()
-
-        vg_calls = [
-            c for c in mock_run.call_args_list
-            if "vgdisplay" in str(c) or "vgcreate" in str(c) or "pvcreate" in str(c)
-        ]
-        assert len(vg_calls) == 0
-
     def test_vg_data_already_exists_skips(self):
         task = self._make_task()
         with patch("subprocess.run") as mock_run:

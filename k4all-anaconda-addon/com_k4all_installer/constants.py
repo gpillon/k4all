@@ -258,7 +258,6 @@ DEFAULT_INSTALL_CONFIG = {
     },
     "storage": {
         "vg_data": {
-            "enabled": "true",
             "disk": "auto",
             "size": "remaining"
         }

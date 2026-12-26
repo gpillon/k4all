@@ -157,12 +157,8 @@ class K4AllInstallationTask(Task):
             self._copy_backup_for_restore()
 
     def _setup_vg_data(self):
-        """Create vg_data volume group if enabled in install config."""
+        """Create the vg_data volume group where the disk layout did not."""
         storage_config = self._install_config.get("storage", {}).get("vg_data", {})
-        if storage_config.get("enabled", "true") != "true":
-            log.info("vg_data creation disabled in config")
-            return
-
         result = subprocess.run(
             ["vgdisplay", "vg_data"],
             capture_output=True,

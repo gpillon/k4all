@@ -30,12 +30,15 @@ from com_k4all_installer.cluster_config import check_crd_rules
 
 log = logging.getLogger(__name__)
 
-# Options gone from k4all v2.8.0 and what replaces them. Traefik replaced
-# ingress-nginx in v2.4.0; these were aliases since.
+# Options that are gone, since when, and what to do. Traefik replaced
+# ingress-nginx in v2.4.0; these were aliases since. --no-vg-data never kept
+# vg_data off the node: the disk layout and the first boot made it all the same
+# (#388).
 REMOVED_OPTIONS = {
-    "--ingress-nginx": "--ingress-traefik",
-    "--no-ingress-nginx": "--no-ingress-traefik",
-    "--ingress-nginx-ip": "--ingress-traefik-ip",
+    "--ingress-nginx": ("v2.8.0", "use --ingress-traefik"),
+    "--no-ingress-nginx": ("v2.8.0", "use --no-ingress-traefik"),
+    "--ingress-nginx-ip": ("v2.8.0", "use --ingress-traefik-ip"),
+    "--no-vg-data": ("v2.8.3", "it had no effect, remove it"),
 }
 
 
@@ -92,9 +95,10 @@ class K4AllData(AddonData):
         for arg in args:
             option = arg.split("=", 1)[0]
             if option in REMOVED_OPTIONS:
+                since, todo = REMOVED_OPTIONS[option]
                 raise KickstartParseError(
-                    f"{option} is not accepted from k4all v2.8.0: use "
-                    f"{REMOVED_OPTIONS[option]}", lineno=line_number)
+                    f"{option} is not accepted from k4all {since}: {todo}",
+                    lineno=line_number)
 
         op = KSOptionParser(
             prog="%addon com_k4all_installer",
@@ -116,8 +120,6 @@ class K4AllData(AddonData):
                          dest="firewalld", version=VERSION, help="")
         op.add_argument("--vg-data-disk", default="auto",
                          dest="vg_data_disk", version=VERSION, help="")
-        op.add_argument("--no-vg-data", action="store_true", default=False,
-                         dest="no_vg_data", version=VERSION, help="")
         op.add_argument("--api-hostname", choices=["false", "true", "short"],
                          default="false", dest="api_hostname", version=VERSION, help="")
         op.add_argument("--custom-api-endpoint", default="",
@@ -172,7 +174,6 @@ class K4AllData(AddonData):
 
         # Install config (not in CR)
         icfg = self.install_config
-        icfg["storage"]["vg_data"]["enabled"] = "false" if ns.no_vg_data else "true"
         icfg["storage"]["vg_data"]["disk"] = ns.vg_data_disk
 
     def handle_line(self, line, line_number=None):
@@ -360,9 +361,7 @@ class K4AllData(AddonData):
 
         # Install-only settings
         icfg = self.install_config
-        if icfg.get("storage", {}).get("vg_data", {}).get("enabled") == "false":
-            section += " --no-vg-data"
-        elif icfg.get("storage", {}).get("vg_data", {}).get("disk", "auto") != "auto":
+        if icfg.get("storage", {}).get("vg_data", {}).get("disk", "auto") != "auto":
             section += f" --vg-data-disk={icfg['storage']['vg_data']['disk']}"
 
         api_host = cfg["cluster"].get("apiEndPointUseHostName", False)

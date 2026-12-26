@@ -120,7 +120,6 @@ class TestConstants:
         from com_k4all_installer.constants import DEFAULT_INSTALL_CONFIG
         storage = DEFAULT_INSTALL_CONFIG["storage"]
         assert "vg_data" in storage
-        assert storage["vg_data"]["enabled"] == "true"
         assert storage["vg_data"]["disk"] == "auto"
         assert storage["vg_data"]["size"] == "remaining"
 
