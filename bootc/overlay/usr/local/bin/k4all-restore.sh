@@ -97,7 +97,11 @@ restore_etcd_snapshot_podman() {
     snapshot_dir="$(dirname "$snapshot_path")"
     snapshot_file="$(basename "$snapshot_path")"
 
-    if podman run --rm \
+    # Early in the boot there may be no D-Bus, which podman asks systemd for a
+    # cgroup with, and there is no network. The restore needs neither.
+    local run=(podman run --rm --cgroups=disabled --network=none)
+
+    if "${run[@]}" \
         --entrypoint /usr/local/bin/etcdutl \
         -v "$snapshot_dir:/backup:ro,Z" \
         -v "$restore_dir:/restore:Z" \
@@ -108,7 +112,7 @@ restore_etcd_snapshot_podman() {
         return 0
     fi
 
-    podman run --rm \
+    "${run[@]}" \
         --entrypoint /usr/local/bin/etcdctl \
         -v "$snapshot_dir:/backup:ro,Z" \
         -v "$restore_dir:/restore:Z" \
@@ -546,6 +550,9 @@ finish() {
         clear_first_boot_error
         return 0
     fi
+    # What is copied already has the label of /tmp, which NetworkManager may not
+    # read, and it starts after a restore that failed too.
+    [ -z "$RESTORE_STARTED" ] || restore_selinux_contexts
     if [ -z "$ARCHIVE" ] && [ -n "$RESTORE_STARTED" ]; then
         what="The restore of a backup is not finished"
         todo="A part of the backup is already on this node: it can become neither the old node nor a new one. Put the backup into $RESTORE_DIR and reboot, or install the node again."
@@ -733,3 +740,19 @@ echo "$BACKUP_VERSION" > /opt/k4all/restored-from-version
 touch "$RESTORE_DONE"
 rm -f "$RESTORE_STARTED_FILE"
 log "Restore completed successfully from: $ARCHIVE"
+
+# NetworkManager reads its profiles when it starts, which is after this unit. It
+# runs already when an earlier try in this boot failed, or when somebody started
+# this one by hand. The node would then go on without the backup's network: with
+# no main bridge, kube-vip has no interface and the cluster no API address. The
+# next boot has all of it, and skips the restore.
+if [ -d "$WORK_DIR/network/nm-connections" ] && systemctl is-active --quiet NetworkManager; then
+    log "NetworkManager started before the network profiles of the backup were there: rebooting once"
+    if systemctl reboot; then
+        finish 0 ""
+        trap - EXIT ERR
+        # The units after this one must not start now. The reboot ends the wait.
+        exec sleep 600
+    fi
+    warn "The reboot did not start: reboot this node by hand, or it goes on without the backup's network"
+fi

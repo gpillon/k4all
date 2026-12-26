@@ -114,6 +114,11 @@ def test_the_restore_runs_before_networkmanager_and_set_hostname():
     assert "Before=fck8s-set-hostname.service" in unit
 
 
+def test_the_restore_waits_for_dbus():
+    # On the first boot D-Bus comes seconds after the local file systems (#493).
+    assert "After=dbus.socket\n" in read(BOOTC, "systemd", "fck8s-restore.service")
+
+
 def test_the_restored_hostname_is_kept():
     script = read(RESTORE)
     hostname_block = script[script.index('cp -f "$WORK_DIR/config/hostname" /etc/hostname'):]
@@ -142,6 +147,18 @@ def podman(tmp_path):
 def test_etcd_is_restored_from_the_image_k4all_ships(podman):
     proc = run_restore_function("prepare_etcd_image registry.k8s.io/etcd:3.5.21-0", podman)
     assert proc.stdout.strip() == "registry.k8s.io/etcd:3.6.8-0"
+
+
+def test_the_container_of_the_etcd_restore_needs_no_dbus_and_no_network(podman, tmp_path):
+    # crun asks systemd for a cgroup over D-Bus, which may not run yet (#493).
+    calls = tmp_path / "calls"
+    fake(tmp_path / "bin", "podman", 'echo "$*" >> "%s"; exit 1' % calls)
+    run_restore_function("restore_etcd_snapshot_podman /x/snapshot.db %s image" % (tmp_path / "out"), podman)
+    runs = calls.read_text().splitlines()
+    assert len(runs) == 2, "etcdutl, then etcdctl"
+    for run in runs:
+        options = run[:run.index("--entrypoint")].split()
+        assert options[0] == "run" and {"--rm", "--cgroups=disabled", "--network=none"} <= set(options)
 
 
 def test_an_etcd_image_already_in_local_storage_is_used_as_it_is(podman):

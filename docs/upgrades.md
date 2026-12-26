@@ -3114,6 +3114,19 @@ as a new one ([#427](https://github.com/gpillon/k4all/issues/427)). Keep a copy
 of the backup on another machine or on a USB stick before you install a node
 again.
 
+### A restored node without its network (before v2.8.3)
+
+With v2.8.0 to v2.8.2, a node that restores a backup right after its installation
+comes up without the network profiles of the backup. When kube-vip's address was
+on the main bridge, the cluster does not come up at all: `kubectl` finds no
+server, and `k4all-upgrade status` names no error
+([#493](https://github.com/gpillon/k4all/issues/493)).
+
+Reboot such a node once: it then has the network of the backup. From v2.8.3 this
+is not needed. When a restore succeeds only after the network has started, for
+example because you started `fck8s-restore` by hand, the node reboots once by
+itself.
+
 ### A restore that fails (from v2.8.0)
 
 A restore that fails for any reason stops the first boot: the bootstrap node

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A restored node keeps the kubeadm configuration of its backup (#432), and a
-second try after a failed restore is a full restore (#431).
+"""A restored node keeps the kubeadm configuration of its backup (#432) and its
+network (#493), and a second try after a failed restore is a full restore (#431).
 
 k4all-restore.sh and k4all-role-dispatcher.sh run one after the other, as at the
 first boot, on a node made of temporary folders.
@@ -66,9 +66,18 @@ def own(role):
 def node(tmp_path, monkeypatch):
     monkeypatch.setenv("OVERRIDES_BASE", OVERRIDES)
     made = Node(tmp_path)
-    fake(made.bin, "systemctl", 'echo "systemctl $*" >> "%s"' % made.calls)
+    networkmanager(made, runs=False)
     (made.root / "etc/node-type").write_text("worker\n")        # chosen in the installer
     return made
+
+
+def networkmanager(node, runs, reboots=True):
+    """Does NetworkManager run already, and does `systemctl reboot` work?"""
+    fake(node.bin, "systemctl", """\
+        echo "systemctl $*" >> "%s"
+        case "$1" in is-active) exit %d ;; reboot) exit %d ;; esac
+    """ % (node.calls, 0 if runs else 3, 0 if reboots else 1))
+    fake(node.bin, "sleep", 'echo "sleep $*" >> "%s"' % node.calls)
 
 
 def ok(proc):
@@ -285,6 +294,58 @@ def test_later_boots_leave_the_file_alone(node):
     ok(node.run(RESTORE))
     assert "refreshing scripts" in ok(node.run(DISPATCHER))
     assert (node.root / CONFIG).read_text() == own("control") + "# edited\n"
+
+
+# --- the network of the backup (#493) -------------------------------------------
+PROFILE = {"network/nm-connections/ovs-bridge-if.nmconnection": "[connection]\nid=ovs-bridge-if\n"}
+PROFILES = "etc/NetworkManager/system-connections"
+
+
+def test_a_restore_before_networkmanager_does_not_reboot(node):
+    back_up(node, "bootstrap", PROFILE)
+    ok(node.run(RESTORE))
+    assert (node.root / PROFILES / "ovs-bridge-if.nmconnection").exists()
+    assert "systemctl reboot" not in node.ran()
+
+
+def test_a_restore_after_networkmanager_started_reboots_once(node):
+    # The first try of this boot failed, and NetworkManager started without the
+    # profiles: no main bridge, so no kube-vip and no API address.
+    networkmanager(node, runs=True)
+    back_up(node, "bootstrap", PROFILE)
+    ok(node.run(RESTORE))
+    assert [c for c in node.ran() if c.startswith(("systemctl reboot", "sleep"))] \
+        == ["systemctl reboot", "sleep 600"], "the units after it wait for the reboot"
+    assert (node.root / "opt/k4all/restore.done").exists() and node.stopped() is None
+    assert not list((node.root / "tmp").glob("k4all-restore.*"))
+    node.calls.unlink()
+    ok(node.run(RESTORE))
+    assert not node.calls.exists(), "the next boot restores nothing and reboots no more"
+
+
+def test_no_reboot_for_a_backup_without_a_network(node):
+    networkmanager(node, runs=True)
+    back_up(node, "worker")
+    ok(node.run(RESTORE))
+    assert "systemctl reboot" not in node.ran()
+
+
+def test_a_reboot_that_does_not_start_is_said(node):
+    networkmanager(node, runs=True, reboots=False)
+    back_up(node, "worker", PROFILE)
+    assert "reboot this node by hand" in ok(node.run(RESTORE))
+    assert not [c for c in node.ran() if c.startswith("sleep")]
+    assert (node.root / "opt/k4all/restore.done").exists()
+
+
+def test_a_restore_that_stops_halfway_leaves_readable_profiles(node):
+    # No etcdutl, and a podman that fails. The profiles are copied by then, from
+    # a folder in /tmp: with its label NetworkManager may not read them.
+    node.backup({"etcd/snapshot.db": "x", **PROFILE}, node_type="bootstrap")
+    fake(node.bin, "podman", '[ "$1" != run ]')
+    assert node.run(RESTORE).returncode != 0
+    assert (node.root / PROFILES / "ovs-bridge-if.nmconnection").exists()
+    assert [c for c in node.ran() if c.startswith("restorecon -RF") and PROFILES in c]
 
 
 def test_the_docs_name_what_the_scripts_write():
