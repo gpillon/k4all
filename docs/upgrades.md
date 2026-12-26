@@ -24,6 +24,9 @@ journalctl -fu k4all-upgrade-run       # the hop up to the reboot; Ctrl-C ends o
 journalctl -u k4all-upgrade-resume     # after the reboot: "upgrade finished: ..."
 ```
 
+On a release before v2.8.0 add `--to`, as in
+[old-releases.md](old-releases.md#stop-before-each-step).
+
 The terminal shows only `Running as unit: k4all-upgrade-run.service`: an error
 is in the first log. After the reboot that unit "could not be found", which is
 normal, but its log is still there. The same command typed twice says `was
@@ -2223,6 +2226,9 @@ session. There, start the hop as a unit of its own:
 sudo systemd-run --unit k4all-upgrade-run --collect /usr/local/bin/k4all-upgrade run --yes
 journalctl -fu k4all-upgrade-run    # Ctrl-C ends the reading, not the hop
 ```
+
+On a release before v2.8.0 add `--to`, as in
+[old-releases.md](old-releases.md#stop-before-each-step).
 
 After the reboot the hop never depends on a session: `k4all-upgrade-resume`
 goes on at boot.
