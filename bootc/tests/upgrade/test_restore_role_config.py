@@ -365,6 +365,20 @@ def test_a_running_member_of_a_cluster_is_never_restored(node, mark):
     assert node.files() == before and "systemctl reboot" not in node.ran()
 
 
+def test_a_running_member_of_a_cluster_keeps_the_reason_of_the_boot(node):
+    (node.root / "opt/k4all").mkdir(exist_ok=True)
+    (node.root / "opt/k4all/k8s-setup-init.done").touch()
+    _, path = stop_halfway(node)
+    said = node.stopped()
+    networkmanager(node, runs=True)
+    assert node.run(RESTORE).returncode == 1
+    assert node.stopped() == said and "runs in a cluster already" not in said
+    # without the archive it goes on, whenever the try is
+    path.unlink()
+    ok(node.run(RESTORE))
+    assert node.stopped() is None and (node.root / "opt/k4all/restore.done").exists()
+
+
 @pytest.mark.parametrize("reboots", [True, False], ids=["never comes", "does not start"])
 def test_a_reboot_that_does_not_come_is_said(node, reboots):
     networkmanager(node, runs=True, reboots=reboots)

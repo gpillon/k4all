@@ -618,6 +618,8 @@ log "Found backup archive: $ARCHIVE"
 # The restore puts an old etcd in the place of the one that runs.
 if node_is_set_up && too_late; then
     err "this node runs in a cluster already"
+    # The reason of the try at the boot says more.
+    [ ! -e "$FIRST_BOOT_ERROR_FILE" ] || trap - EXIT ERR
     exit 1
 fi
 
