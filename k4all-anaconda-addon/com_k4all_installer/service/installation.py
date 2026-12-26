@@ -293,14 +293,15 @@ class K4AllInstallationTask(Task):
         except OSError as e:
             log.error("K4All: the backup %s was not copied: %s", src, e)
             message = ("The backup that you chose for the restore could not be "
-                       "copied to the new system: %s." % e)
+                       "copied to the new system: %s.\n\nWhatever you answer, "
+                       "this node has no backup, and its first boot sets it up "
+                       "as a new one. Install it again to restore the backup."
+                       % e)
             if os.path.isfile(src):
                 message += (
-                    "\n\nThe installer still has it in memory, and this may be "
-                    "the only copy: %s\nCopy it to a USB stick or to another "
-                    "machine from the installer's shell before you answer."
-                    % src)
-            message += ("\n\nIf you go on, the node is set up as a new one, "
-                        "without the backup.")
+                    "\n\nBefore you answer, save the installer's copy. It may be "
+                    "the only one, and it is gone when the machine restarts: "
+                    "%s\nCopy it to a USB stick or to another machine from the "
+                    "installer's shell (Ctrl+Alt+F1, then Ctrl+B and 2)." % src)
             raise NonCriticalInstallationError(message) from e
         log.info("Backup archive copied to %s for restore at first boot", dst)

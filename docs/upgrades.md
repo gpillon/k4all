@@ -1964,13 +1964,14 @@ What v2.8.0 does with what is left of keepalived:
 
 ### The backup during the installation (from v2.8.3)
 
-The installer copies the backups that it finds into its memory, the newest
-first, because their disk may be formatted. Its page offers a restore only for a
+The installer copies the backups of all disks into its memory, the newest first,
+because their disk may be formatted. Its page offers a restore only for a
 backup that it could copy whole. For another one it says why not, for example
 that there is not enough free memory. When the chosen backup cannot be copied to
 the new system at the end, the installer says so and asks whether to go on. The
-copy in memory may then be the only one: the message says where it is, so that
-you can save it first.
+copy in memory may then be the only one, and it is gone when the machine
+restarts: the message says where it is, so that you can save it before you
+answer. The node has to be installed again to restore it.
 
 Before v2.8.3 the installer said nothing in these cases, and the node was set up
 as a new one ([#427](https://github.com/gpillon/k4all/issues/427)). Keep a copy

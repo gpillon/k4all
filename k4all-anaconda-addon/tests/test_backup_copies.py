@@ -4,12 +4,16 @@ The disk that has the backup can be formatted by the same installation. A cut
 copy, or none, would then be found out when the good one is gone.
 """
 
+import functools
+import inspect
 import io
 import json
 import os
 import shutil
 import sys
 import tarfile
+import threading
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -89,6 +93,17 @@ def test_a_copy_that_is_shorter_without_an_error_is_no_copy(tmp_path, monkeypatc
     assert files(tmp_path / "safe") == []
 
 
+def test_the_same_backup_with_another_time_is_kept_once(tmp_path):
+    one = make_backup(tmp_path / "sda" / NAME)
+    two = tmp_path / "sdb" / NAME
+    two.parent.mkdir()
+    shutil.copyfile(one, two)
+    os.utime(two, (1, 1))
+    safe = str(tmp_path / "safe")
+    assert backup_scan.keep(str(one), safe) == backup_scan.keep(str(two), safe)
+    assert files(safe) == [NAME]
+
+
 def test_two_backups_with_the_same_name_are_both_kept(tmp_path):
     one = make_backup(tmp_path / "sda" / NAME, size=4096)
     two = make_backup(tmp_path / "sdb" / NAME, size=9000)
@@ -106,7 +121,7 @@ def test_the_memory_of_the_installer_is_not_filled(tmp_path, monkeypatch):
     free = backup_scan.KEEP_FREE + src.stat().st_size
     usage = SimpleNamespace(free=free - 1)
     monkeypatch.setattr(shutil, "disk_usage", lambda path: usage)
-    with pytest.raises(OSError, match="only 64 MB free"):
+    with pytest.raises(OSError, match="needs 1 MB .* room for 0 MB"):
         backup_scan.keep(str(src), str(tmp_path / "safe"))
     usage.free = free
     assert backup_scan.keep(str(src), str(tmp_path / "safe"))
@@ -144,6 +159,122 @@ def test_the_newest_backup_gets_the_room_first(tmp_path, monkeypatch):
     assert [bool(b["path"]) for b in found] == [True, False, False]
 
 
+def test_the_newest_of_all_disks_is_first(tmp_path):
+    make_backup(tmp_path / "sda" / "k4all-backup-n-1.tar.gz", "20260101-000000")
+    make_backup(tmp_path / "sdb" / "k4all-backup-n-2.tar.gz", "20260102-000000")
+    asked = []
+    found = backup_scan.scan(
+        None, str(tmp_path / "m"), lambda path: asked.append(path) or path,
+        static_dirs=(str(tmp_path / "sda"), str(tmp_path / "sdb")))
+    names = ["k4all-backup-n-2.tar.gz", "k4all-backup-n-1.tar.gz"]
+    assert [os.path.basename(a) for a in asked] == names
+    assert [os.path.basename(b["path"]) for b in found] == names
+
+
+def test_two_backups_without_a_copy_are_two_lines(tmp_path, full_disk):
+    for disk, day in (("sda", 1), ("sdb", 2)):
+        make_backup(tmp_path / disk / NAME, "2026010%d-000000" % day)
+    make_backup(tmp_path / "sdc" / NAME, "20260101-000000")     # as on sda
+    found = backup_scan.scan(
+        None, str(tmp_path / "m"),
+        lambda path: backup_scan.keep(path, str(tmp_path / "safe")),
+        static_dirs=tuple(str(tmp_path / d) for d in ("sda", "sdb", "sdc")))
+    assert [b["info"]["timestamp"][:8] for b in found] == ["20260102", "20260101"]
+
+
+class Devices:
+    """Two disks. Each has a backup while it is mounted."""
+
+    def __init__(self, bad=(), once=()):
+        self.bad, self.once, self.mounts = bad, once, []
+
+    def GetDevices(self):
+        return ["sda", "sdb"]
+
+    def FindOpticalMedia(self):
+        return []
+
+    def GetFormatData(self, dev):
+        return {"mountable": True, "type": "xfs"}
+
+    def GetDeviceData(self, dev):
+        return {"type": "partition", "path": ""}
+
+    def MountDevice(self, dev, mount_point, options):
+        if dev in self.bad or (dev in self.once and dev in self.mounts):
+            raise RuntimeError("cannot mount")
+        self.mounts.append(dev)
+        day = 1 + self.GetDevices().index(dev)
+        make_backup(Path(mount_point) / ("k4all-backup-%s.tar.gz" % dev),
+                    "2026010%d-000000" % day)
+
+    def UnmountDevice(self, dev, mount_point):
+        shutil.rmtree(mount_point)
+
+
+def scan_devices(tmp_path, tree):
+    return backup_scan.scan(
+        tree, str(tmp_path / "m"),
+        lambda path: backup_scan.keep(path, str(tmp_path / "safe")), static_dirs=())
+
+
+def test_a_disk_that_cannot_be_mounted_does_not_end_the_scan(tmp_path):
+    (backup,) = scan_devices(tmp_path, Devices(bad=("sda",)))
+    assert backup["source"] == "sdb" and os.path.isfile(backup["path"])
+
+
+def test_a_disk_that_cannot_be_read_again_is_said(tmp_path):
+    new, old = scan_devices(tmp_path, Devices(once=("sdb",)))
+    assert "could not be read again" in new["info"]["refused"]
+    assert new["path"] == "" and os.path.isfile(old["path"])
+
+
+def test_two_scans_do_not_run_at_the_same_time(tmp_path, monkeypatch):
+    # A click on "Scan All Disks" while the first scan still copies.
+    src = make_backup(tmp_path / "disk" / NAME)
+    copying, go_on, inside = threading.Event(), threading.Event(), []
+    real = shutil.copy2
+
+    def copy2(source, dst, **kwargs):
+        inside.append(source)
+        copying.set()
+        assert go_on.wait(10)
+        return real(source, dst, **kwargs)
+
+    monkeypatch.setattr(shutil, "copy2", copy2)
+    results = []
+    scans = [threading.Thread(target=lambda: results.append(
+        scan(tmp_path / "disk", tmp_path / "safe"))) for _ in range(2)]
+    scans[0].start()
+    assert copying.wait(10)
+    scans[1].start()
+    scans[1].join(0.3)
+    assert scans[1].is_alive() and len(inside) == 1
+    go_on.set()
+    for thread in scans:
+        thread.join(10)
+    assert len(inside) == 1                 # the second one found the copy
+    assert [b[0]["info"]["refused"] for b in results] == ["", ""]
+    assert Path(results[1][0]["path"]).read_bytes() == src.read_bytes()
+
+
+def test_two_copies_to_one_place_do_not_share_a_file(tmp_path, monkeypatch):
+    src = make_backup(tmp_path / "disk" / NAME)
+    parts = []
+    real = shutil.copy2
+
+    def copy2(source, dst, **kwargs):
+        parts.append(dst)
+        if len(parts) == 1:
+            backup_scan.copy_whole(source, str(tmp_path / "copy"))
+        return real(source, dst, **kwargs)
+
+    monkeypatch.setattr(shutil, "copy2", copy2)
+    backup_scan.copy_whole(str(src), str(tmp_path / "copy"))
+    assert len(set(parts)) == 2
+    assert (tmp_path / "copy").read_bytes() == src.read_bytes()
+
+
 # --- the pages -----------------------------------------------------------------
 
 class Module:
@@ -152,11 +283,14 @@ class Module:
     def __init__(self):
         self.RestoreEnabled = False
         self.path = ""
+        self.fails = False
 
     def SetRestoreEnabled(self, value):
         self.RestoreEnabled = value
 
     def SetBackupArchivePath(self, value):
+        if self.fails:
+            raise RuntimeError("no answer")
         self.path = value
 
 
@@ -263,10 +397,12 @@ def page(request, monkeypatch, tmp_path):
     monkeypatch.setattr(module, "SAFE_BACKUP_DIR", str(tmp_path / "safe"))
     monkeypatch.setattr(module, "SCAN_MOUNT_BASE", str(tmp_path / "mounts"))
     real = backup_scan.scan
-    monkeypatch.setattr(
-        module.backup_scan, "scan",
-        lambda proxy, base, persist: real(None, base, persist,
-                                          static_dirs=(str(tmp_path / "disk"),)))
+
+    @functools.wraps(real)
+    def scan_the_disk(proxy, base, persist):
+        return real(None, base, persist, static_dirs=(str(tmp_path / "disk"),))
+
+    monkeypatch.setattr(module.backup_scan, "scan", scan_the_disk)
     spoke = module.K4AllStorageSpoke.__new__(module.K4AllStorageSpoke)
     spoke._k4all_module, spoke._dt_proxy = Module(), None
     spoke._found_backups = []
@@ -315,7 +451,75 @@ def test_the_page_offers_no_restore_without_a_copy(page, tmp_path, full_disk):
     assert page.spoke._k4all_module.path == str(tmp_path / "safe" / NAME)
 
 
+def test_a_choice_that_is_not_sent_leaves_no_earlier_one(page, tmp_path):
+    for day in (1, 2):
+        make_backup(tmp_path / "disk" / ("k4all-backup-n-%d.tar.gz" % day),
+                    "2026010%d-000000" % day)
+    page.scan()
+    page.restore()
+    page.spoke.apply()
+    assert page.spoke._k4all_module.RestoreEnabled is True
+    page.choose(1)
+    page.spoke._k4all_module.fails = True
+    page.spoke.apply()
+    assert page.spoke._k4all_module.RestoreEnabled is False
+
+
+def test_the_copies_are_in_a_folder_that_is_scanned_too(page):
+    # So a copy is found again when its disk is formatted or gone.
+    default = inspect.signature(backup_scan.scan.__wrapped__).parameters[
+        "static_dirs"].default
+    assert "/tmp" in default
+    source = Path(page.module.__file__).read_text()
+    assert 'SAFE_BACKUP_DIR = "/tmp/k4all-safe-backup"\n' in source
+
+
+def test_the_text_page_opened_again_restores_no_other_backup(page, tmp_path):
+    if not isinstance(page, TextPage):
+        pytest.skip("only the text page scans each time it is opened")
+    for day in (1, 2):
+        make_backup(tmp_path / "disk" / ("k4all-backup-n-%d.tar.gz" % day),
+                    "2026010%d-000000" % day)
+    page.spoke._detect_existing_vgs = lambda: None
+    page.spoke.setup()
+    page.choose(1)
+    page.restore()
+    page.spoke.apply()
+    page.spoke.setup()
+    assert page.spoke._selected_backup_idx == 1
+    assert page.spoke._restore_enabled is True
+    shutil.rmtree(tmp_path / "safe")
+    os.remove(tmp_path / "disk" / "k4all-backup-n-1.tar.gz")
+    page.spoke.setup()
+    assert page.spoke._restore_enabled is False
+
+
+def test_the_first_scan_of_the_graphical_page_looks_as_a_later_one(page, monkeypatch):
+    if not isinstance(page, GraphicalPage):
+        pytest.skip("the text page scans before it shows anything")
+    started = []
+    monkeypatch.setattr(page.module.threading, "Thread", lambda **kwargs:
+                        SimpleNamespace(start=lambda: started.append(kwargs)))
+    for start in (page.spoke._auto_scan_backups,
+                  lambda: page.spoke._on_scan_clicked(None)):
+        page.spoke._scan_button = Check()
+        page.spoke._scan_button.sensitive = True
+        start()
+        assert page.spoke._scan_button.sensitive is False
+    assert len(started) == 2
+
+
 # --- the last copy, to the new system --------------------------------------------
+
+def test_the_service_gives_the_choice_to_the_installation(tmp_path):
+    from com_k4all_installer.service.k4all import K4All
+    service = K4All()
+    service.set_backup_archive_path("/x/" + NAME)
+    service.set_restore_enabled(True)
+    (task,) = [t for t in service.install_with_tasks()
+               if hasattr(t, "_backup_archive_path")]
+    assert (task._backup_archive_path, task._restore_enabled) == ("/x/" + NAME, True)
+
 
 def install(tmp_path, path):
     from com_k4all_installer.service.installation import K4AllInstallationTask
@@ -347,7 +551,7 @@ def test_a_failed_last_copy_is_an_error_that_says_where_the_backup_is(
         install(tmp_path, src)
     text = str(error.value)
     assert "No space left on device" in text and str(src) in text
-    assert "set up as a new one" in text
+    assert "sets it up as a new one" in text
     assert files(tmp_path / "root/var/opt/k4all/restore") == []
 
 

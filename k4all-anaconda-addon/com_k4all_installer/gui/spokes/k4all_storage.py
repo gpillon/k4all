@@ -144,9 +144,11 @@ class K4AllStorageSpoke(FirstbootSpokeMixIn, NormalSpoke):
             path = self._selected_path()
             restore_on = bool(path and self._restore_check
                               and self._restore_check.get_active())
-            self._k4all_module.SetRestoreEnabled(restore_on)
+            # Off first: a call that fails must not leave an earlier choice on.
+            self._k4all_module.SetRestoreEnabled(False)
             if restore_on:
                 self._k4all_module.SetBackupArchivePath(path)
+                self._k4all_module.SetRestoreEnabled(True)
         except Exception:
             log.error("K4AllStorage spoke: error during apply", exc_info=True)
 
@@ -197,10 +199,12 @@ class K4AllStorageSpoke(FirstbootSpokeMixIn, NormalSpoke):
     # ------------------------------------------------------------------ #
 
     def _auto_scan_backups(self):
-        thread = threading.Thread(target=self._scan_worker, daemon=True)
-        thread.start()
+        self._start_scan()
 
     def _on_scan_clicked(self, button):
+        self._start_scan()
+
+    def _start_scan(self):
         if self._scan_spinner:
             self._scan_spinner.set_visible(True)
             self._scan_spinner.start()

@@ -174,9 +174,11 @@ class K4AllStorageSpoke(FirstbootSpokeMixIn, NormalTUISpoke):
             path = self._selected_path()
             if not path:
                 self._restore_enabled = False
-            self._k4all_module.SetRestoreEnabled(self._restore_enabled)
+            # Off first: a call that fails must not leave an earlier choice on.
+            self._k4all_module.SetRestoreEnabled(False)
             if self._restore_enabled:
                 self._k4all_module.SetBackupArchivePath(path)
+                self._k4all_module.SetRestoreEnabled(True)
         except Exception:
             log.error("K4AllStorage TUI: apply error", exc_info=True)
 
