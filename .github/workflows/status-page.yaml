@@ -31,6 +31,7 @@ on:
 
 permissions:
   contents: read
+cache-mode: none
 
 # The next one waits for the one that runs: a deployment is not cut in the middle.
 concurrency:

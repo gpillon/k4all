@@ -19,6 +19,7 @@ on:
 
 permissions:
   contents: read
+cache-mode: none
 
 # A push to a pull request cancels the checks of the push before it: main asks only
 # for those of the last commit. The new ones start when lint-and-test of the old ones

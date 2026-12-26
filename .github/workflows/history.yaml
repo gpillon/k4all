@@ -30,6 +30,7 @@ on:
 
 permissions:
   contents: read
+cache-mode: none
 
 # To save work only: two of them at the same time lose nothing.
 concurrency:

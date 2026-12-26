@@ -31,6 +31,8 @@ concurrency:
 # For a job that says nothing else. What a job writes with is at that job.
 permissions:
   contents: read
+# Also for the workflows that are called here.
+cache-mode: none
 
 env:
   IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/k4all-bootc
@@ -227,6 +229,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+    cache-mode: write   # but not for a tag: see cache-from
     strategy:
       matrix:
         arch: [amd64, arm64]
@@ -282,9 +285,9 @@ jobs:
           provenance: false
           tags: |
             ${{ env.IMAGE_NAME }}:${{ needs.version.outputs.version }}-${{ matrix.arch }}
-          # Not for a tag: many jobs on main can write this cache, and nobody checks who
-          # wrote a layer. It costs a release no time: its version is in the environment
-          # of every RUN, so the cache has none of them.
+          # Not for a tag: nobody checks who wrote a layer that is in the cache. It costs a
+          # release no time: its version is in the environment of every RUN, so the cache
+          # has none of them.
           cache-from: ${{ needs.version.outputs.is_tag != 'true' && format('type=gha,scope={0}', matrix.arch) || '' }}
           cache-to: ${{ needs.version.outputs.is_tag != 'true' && format('type=gha,mode=max,scope={0}', matrix.arch) || '' }}
 

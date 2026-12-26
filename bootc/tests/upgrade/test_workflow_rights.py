@@ -1,5 +1,5 @@
 """What every workflow says itself: the rights of its token, the exact code that it runs,
-and when a new run may cancel an old one.
+when a new run may cancel an old one, and which jobs may use GitHub's Actions cache.
 
 An action runs with the token of its job. A tag like v3 can be moved to other code, a
 commit cannot. To check a new pin, its commit is the one of its tag (the line with ^{}
@@ -397,9 +397,9 @@ def cached_images(texts, is_tag="true"):
 
 
 def test_no_image_of_a_release_has_a_layer_from_the_cache():
-    # Every job that a push, the clock or a person starts on main can write the cache that
-    # the build of a tag reads, also a job with contents: read. Neither GitHub nor
-    # buildkit checks who wrote it, and the graph names whatever image came out.
+    # The build of a tag could read what a job on main left there, also one with contents:
+    # read. Neither GitHub nor buildkit checks who wrote a layer, and the graph names
+    # whatever image came out.
     assert cached_images(WORKFLOWS) == []
     # a build of main or of a branch, which nobody installs, is minutes faster with it
     assert cached_images(WORKFLOWS, is_tag="false") == [
@@ -417,3 +417,68 @@ def test_an_image_from_the_cache_is_found(qemu, build, found):
     text = ("jobs:\n  x:\n    steps:\n      - uses: docker/setup-qemu-action@v3\n        %s\n"
             "      - uses: docker/build-push-action@v6\n        %s\n" % (qemu, build))
     assert cached_images({"new.yaml": text}) == [("new.yaml", "x", one) for one in found]
+
+
+# --- who may use the cache -------------------------------------------------------------
+def uses_cache(step):
+    """Does a step take something from GitHub's Actions cache, or leave something there?"""
+    action, given = step.get("uses", "").partition("@")[0], step.get("with", {})
+    return (action.startswith("actions/cache")
+            # these two do when nobody says no
+            or action == "actions/setup-go" and given.get("cache") is not False
+            or action == "docker/setup-qemu-action" and given.get("cache-image") is not False
+            or action in ("actions/setup-node", "actions/setup-python") and bool(given.get("cache"))
+            or "type=gha" in "%s %s" % (given.get("cache-from"), given.get("cache-to")))
+
+
+def cache_jobs(texts):
+    """({(workflow, job): its cache-mode} of those that do not say none, [(workflow, job)] of
+    those that use the cache). A job that calls a workflow limits that one, and uses none."""
+    rights, users = {}, []
+    for name, text in texts.items():
+        doc = yaml.safe_load(text)
+        for job_name, job in doc["jobs"].items():
+            mode = job.get("cache-mode", doc.get("cache-mode"))
+            if mode != "none":
+                rights[name, job_name] = mode
+            if any(map(uses_cache, job.get("steps", ()))):
+                users.append((name, job_name))
+    return rights, users
+
+
+def test_only_a_job_that_uses_the_cache_has_a_right_to_it():
+    rights, users = cache_jobs(WORKFLOWS)
+    assert sorted(rights) == sorted(users)
+    # Without a cache-mode GitHub gives a workflow of its choice the right to write. One that
+    # says write has it for every event, also for those of a stranger: not for a pull request.
+    assert rights == {("build.yaml", "build-image"): "write", ("kind-e2e.yaml", "kind-e2e"): None}
+    assert triggers(DOCS["build.yaml"]) == {"push", "schedule", "workflow_dispatch"}
+
+
+def test_the_kind_e2e_keeps_its_cache_for_one_pull_request():
+    # GitHub gives what a pull request leaves there to that pull request alone. A run on
+    # main would leave it to all of them, and to the test of a published release.
+    doc = DOCS["kind-e2e.yaml"]
+    [cache] = [step["with"]["cache"] for step in doc["jobs"]["kind-e2e"]["steps"] if uses_cache(step)]
+    assert {(trigger, value(cache, contexts)) for trigger, contexts in runs(doc)} == {
+        ("pull_request", True), ("workflow_dispatch", False), ("workflow_call", False)}
+
+
+@pytest.mark.parametrize("top, job, right, used", [
+    ("", "steps: [{run: make}]", {None}, False),
+    ("cache-mode: none", "steps: [{run: make}]", set(), False),
+    ("cache-mode: none", "{cache-mode: write, steps: [{run: make}]}", {"write"}, False),
+    ("cache-mode: read", "{cache-mode: none, steps: [{uses: actions/cache@v4}]}", set(), True),
+    ("cache-mode: read", "steps: [{uses: actions/cache/restore@v4}]", {"read"}, True),
+    ("", "steps: [{uses: actions/setup-go@v5}]", {None}, True),
+    ("", "steps: [{uses: actions/setup-go@v5, with: {cache: false}}]", {None}, False),
+    ("", "steps: [{uses: actions/setup-node@v4, with: {cache: npm}}]", {None}, True),
+    ("", "steps: [{uses: actions/setup-node@v4, with: {node-version: 22}}]", {None}, False),
+    ("", "steps: [{uses: docker/setup-qemu-action@v3}]", {None}, True),
+    ("", "steps: [{uses: docker/build-push-action@v6, with: {cache-to: 'type=gha,mode=max'}}]", {None}, True),
+    ("", "uses: ./.github/workflows/checks.yaml", {None}, False),
+])
+def test_the_right_to_the_cache_and_its_use_are_found(top, job, right, used):
+    text = "%s\njobs:\n  x: %s\n" % (top, job if job.startswith("{") else "{%s}" % job)
+    rights, users = cache_jobs({"new.yaml": text})
+    assert (set(rights.values()), bool(users)) == (right, used)
