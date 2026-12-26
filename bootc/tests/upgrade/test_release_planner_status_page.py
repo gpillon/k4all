@@ -1135,7 +1135,9 @@ def test_a_text_of_an_ai_never_changes_a_colour(page):
     plain, made = status_html.pages(before, EN), status_html.pages(after, EN)
     assert words in made["index.html"] and words not in plain["index.html"]
     for name, content in plain.items():
-        assert re.sub(r"<blockquote>.*?</blockquote>", "", made[name]) == content, name
+        rest = re.sub(r"<blockquote>.*?</blockquote>", "", made[name])
+        # an item with a title alone has no such part without a text
+        assert rest.replace('<div class="said"></div>', "") == content, name
     for state in (before, after):
         for item in state["items"]:
             del item["ai"]
