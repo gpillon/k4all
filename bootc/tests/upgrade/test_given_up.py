@@ -14,9 +14,11 @@ import yaml
 from conftest import REPO, release
 from planner import UPGRADE
 from release_planner import given_up
-from test_graph import shipped_tool
+from release_planner.versions import release_key
+from test_graph import RELEASE_MANIFEST_PATH, missing_tag, rp, shipped_tool
 
 BUILD_GRAPH = os.path.join(UPGRADE, "build-graph.py")
+RELEASES = "bootc/upgrade/releases.yaml"
 WHY = "Cilium 1.21 loses the routes of a node that restarts."
 
 
@@ -93,6 +95,8 @@ def test_a_file_without_the_list_gives_an_empty_one(tmp_path, doc):
     (doc_of(gave_up(wasLatest="false")), "When it is not sure, it was Latest"),
     (doc_of(gave_up(waslatest=False)), "none of its own: waslatest"),
     (doc_of(gave_up(replacedBy="2.10")), "is no version"),
+    (doc_of(gave_up(kubernetesGoesBack="yes")), "it is `true` or not there"),
+    (doc_of(gave_up(wasLatest=True, kubernetesGoesBack=True)), "only for a release that was never Latest"),
     (doc_of(gave_up(), gave_up()), "in `givenUp` twice"),
     # a number is never used again
     (doc_of(gave_up(), more=[of_137("v2.9.0", "v2.8.0")]), "v2.9.0 was given up, and is listed"),
@@ -128,6 +132,8 @@ def test_what_is_wrong_with_the_list_stops_the_graph(tmp_path, doc, why):
     doc_of(gave_up(wasLatest=True, replacedBy="v2.10.0"),
            gave_up("v2.9.1", wasLatest=True, replacedBy="v2.10.0"),
            more=[of_137("v2.10.0", "v2.8.0")]),
+    # a person accepted that Kubernetes goes back
+    doc_of(gave_up(replacedBy="v2.10.0", kubernetesGoesBack=True), more=[of_28("v2.10.0", kind="minor")]),
     # two minors in a row
     doc_of(gave_up(replacedBy="v2.11.0"), gave_up("v2.10.0", replacedBy="v2.11.0"),
            more=[of_137("v2.11.0", "v2.8.0")]),
@@ -136,6 +142,97 @@ def test_what_is_wrong_with_the_list_stops_the_graph(tmp_path, doc, why):
 def test_what_is_right(tmp_path, doc):
     proc = build(tmp_path, doc)
     assert proc.returncode == 0, proc.stderr
+
+
+# --- what may be older after it ----------------------------------------------------------------
+def goes_back(old, new, kubernetes=("1.37.1", "1.37.2"), version="v2.10.0", **fields):
+    (entry,) = given_up.read({"givenUp": [gave_up(replacedBy=version, **fields)]}).values()
+    return given_up.goes_back(entry, version, (old, kubernetes[0]), (new, kubernetes[1]))
+
+
+NEWER = {"cilium": "1.21.0", "k4all-operator": "v0.9.0", "kube-vip": "latest"}
+
+
+@pytest.mark.parametrize("new, was_latest, found", [
+    ({"cilium": "1.21.1", "k4all-operator": "v0.9.1", "kube-vip": "latest"}, True, []),
+    # nobody has it by itself: the component that was bad goes back
+    ({"cilium": "1.20.6", "k4all-operator": "v0.9.0"}, False, []),
+    ({"cilium": "1.20.6", "k4all-operator": "v0.9.0"}, True, ["cilium"]),
+    # an older operator does nothing on a cluster that had the newer one
+    ({"cilium": "1.20.6", "k4all-operator": "v0.8.2"}, False, ["k4all-operator"]),
+    ({"cilium": "1.20.6", "k4all-operator": "v0.8.2"}, True, ["cilium", "k4all-operator"]),
+    ({"cilium": "1.21.0"}, False, [])])         # it is taken out, which is another question
+def test_which_component_may_go_back(new, was_latest, found):
+    said = goes_back(NEWER, new, wasLatest=was_latest)
+    assert len(said) == len(found)
+    for name, text in zip(found, said):
+        assert text == "v2.10.0 pins %s %s, and v2.9.0, which was given up, had %s: a cluster on it " \
+            "would go back" % (name, new[name], NEWER[name])
+
+
+def test_a_person_accepts_that_kubernetes_goes_back_a_minor():
+    (said,) = goes_back({}, {}, ("1.37.1", "1.36.9"))
+    for word in ("v2.10.0 has Kubernetes 1.36.9, and v2.9.0, which was given up, had 1.37.1",
+                 "has to be installed again", "`kubernetesGoesBack: true` on v2.9.0 in `givenUp`",
+                 "the text of its GitHub release"):
+        assert word in said
+    assert goes_back({}, {}, ("1.37.1", "1.36.9"), kubernetesGoesBack=True) == []
+    assert goes_back({}, {}, ("1.37.2", "1.37.1")) == []            # a patch is no minor
+
+
+@pytest.mark.parametrize("new", ["1.36.9", "1.37.0"])
+def test_nobody_can_accept_it_for_a_release_that_was_latest(new):
+    (said,) = goes_back({}, {}, ("1.37.1", new), wasLatest=True)
+    assert "clusters run it, and Kubernetes does not go back" in said and "accept" not in said
+
+
+def after_a_given_up_release(doc, show):
+    """given_up.goes_back() of each release in releases.yaml that is newer than a given-up
+    one. show(tag, path): a file at a tag, or of the tree for the newest release, which may
+    have no tag yet."""
+    def pins(text):
+        return {name: str(spec["version"]) for name, spec in yaml.safe_load(text)["spec"]["components"].items()
+                if spec.get("version") and spec.get("management") != "Removed"}
+    found = []
+    for entry in given_up.read(doc).values():
+        (kubernetes,) = [row["kubernetes"] for row in yaml.safe_load(show(entry.version, RELEASES))["releases"]
+                         if row["version"] == entry.version]
+        old = pins(show(entry.version, RELEASE_MANIFEST_PATH)), kubernetes
+        for row in doc["releases"]:
+            if release_key(row["version"]) > release_key(entry.version) and not row.get("blocked"):
+                new = pins(show(row["version"], RELEASE_MANIFEST_PATH)) if row.get("syncManifest") else {}
+                found += given_up.goes_back(entry, row["version"], old, (new, row["kubernetes"]))
+    return found
+
+
+def test_no_release_takes_back_what_a_given_up_one_had():
+    with open(os.path.join(REPO, RELEASES), encoding="utf-8") as fh:
+        doc = yaml.safe_load(fh)
+    newest = max((row["version"] for row in doc["releases"]), key=release_key)
+
+    def show(tag, path):
+        text = rp.git_show("refs/tags/" + tag, path)
+        if text is None and tag != newest:
+            missing_tag(tag)
+        if text is None:
+            with open(os.path.join(REPO, path), encoding="utf-8") as fh:
+                return fh.read()
+        return text
+    assert after_a_given_up_release(doc, show) == []
+
+
+def test_that_check_reads_the_tags():
+    def show(tag, path):
+        old = tag == "v2.9.0"
+        if path == RELEASES:
+            return yaml.safe_dump({"releases": UNTIL_28 + [of_137("v2.9.0", "v2.8.0")]})
+        return yaml.safe_dump({"spec": {"components": {
+            "k4all-operator": {"version": "v0.9.0" if old else "v0.8.2"}, "cilium": {"version": "1.21.0"}}}})
+    doc = doc_of(gave_up(), more=[of_28("v2.8.4", syncManifest=True)])
+    assert after_a_given_up_release(doc, show) == []        # it is older, and brings nothing to v2.9.0
+    doc = doc_of(gave_up(), more=[of_28("v2.10.0", kind="minor", syncManifest=True)])
+    operator, kubernetes = after_a_given_up_release(doc, show)
+    assert "k4all-operator v0.8.2" in operator and "Kubernetes 1.36.8" in kubernetes
 
 
 def test_a_given_up_release_is_never_forgotten(tmp_path):
@@ -168,6 +265,11 @@ GRAPHS = {
         doc_of(gave_up(replacedBy="v2.10.0"), more=[of_28("v2.8.4"), of_137("v2.10.0", "v2.8.4")]),
         {"v2.7.8": ["v2.8.0", "v2.8.4", "v2.10.0"], "v2.8.0": ["v2.8.4", "v2.10.0"],
          "v2.9.0": ["v2.10.0"]}),
+    # nothing in the tools stops the way back to an older Kubernetes minor
+    "then the next minor with the older Kubernetes": (
+        doc_of(gave_up(replacedBy="v2.10.0", kubernetesGoesBack=True),
+               more=[of_28("v2.10.0", kind="minor")]),
+        {"v2.8.0": ["v2.10.0"], "v2.9.0": ["v2.10.0"]}),
     # the bad patch had raised the Kubernetes version
     "a node patch": (doc_of(gave_up("v2.8.4", replacedBy="v2.8.5"), more=[of_28("v2.8.5")]),
                      {"v2.8.0": ["v2.8.5"], "v2.8.4": ["v2.8.5"]}),

@@ -8,6 +8,7 @@ ADR-0019). Nothing here reads a file or the network.
         reason: Cilium 1.21 loses the routes of a node that restarts.
         wasLatest: false
         replacedBy: v2.10.0     # once that one is listed
+        kubernetesGoesBack: true    # only then, and only when a person accepts it
 
 A minor cannot be blocked: no node gets past a blocked minor. So a bad one leaves
 `releases`, for good, and the next minor number takes its place. Its patches leave with
@@ -23,11 +24,15 @@ import datetime
 from release_planner import versions
 
 LIST = "givenUp"
-FIELDS = ("version", "date", "reason", "wasLatest", "replacedBy")
+FIELDS = ("version", "date", "reason", "wasLatest", "replacedBy", "kubernetesGoesBack")
+OPERATOR = "k4all-operator"
 
 # An entry of the list. was_latest: whether a cluster can have got it by itself, as the
 # person says who wrote it. replaced_by: the release that took its place, or None.
-GivenUp = collections.namedtuple("GivenUp", "version date reason was_latest replaced_by")
+# kubernetes_back: a person accepted that a cluster that was installed from it cannot go
+# on: see goes_back().
+GivenUp = collections.namedtuple("GivenUp", "version date reason was_latest replaced_by kubernetes_back",
+                                 defaults=(False,))
 
 
 def _day(value):
@@ -63,7 +68,11 @@ def _read(row, number):
                                         and versions.release_key(replaced_by)):
         raise ValueError("%s in `%s` has `replacedBy: %s`, which is no version vX.Y.Z"
                          % (version, LIST, replaced_by))
-    return GivenUp(version, date, " ".join(reason.split()), row["wasLatest"], replaced_by)
+    back = row.get("kubernetesGoesBack", False)
+    if not isinstance(back, bool) or back and row["wasLatest"]:
+        raise ValueError("%s in `%s` has `kubernetesGoesBack: %s`: it is `true` or not there, and "
+                         "only for a release that was never Latest" % (version, LIST, back))
+    return GivenUp(version, date, " ".join(reason.split()), row["wasLatest"], replaced_by, back)
 
 
 def read(doc):
@@ -86,7 +95,8 @@ def as_rows(found):
     """The list as the published graph has it."""
     return [{"version": entry.version, "date": entry.date, "reason": entry.reason,
              "wasLatest": entry.was_latest,
-             **({"replacedBy": entry.replaced_by} if entry.replaced_by else {})}
+             **({"replacedBy": entry.replaced_by} if entry.replaced_by else {}),
+             **({"kubernetesGoesBack": True} if entry.kubernetes_back else {})}
             for entry in found.values()]
 
 
@@ -170,3 +180,39 @@ def lost(before, doc):
     now = read(doc)
     return ["%s was given up in the graph of the release before, and `%s` does not have it: it "
             "stays there for good" % (version, LIST) for version in read(before) if version not in now]
+
+
+def _is_older(new, old):
+    """Whether the version ``new`` of a component is older than ``old``. One that is no
+    version, as latest, is no older one: nothing can be said of it."""
+    tool = versions.tool()
+    keys = [tool.parse_version(text.split("+", 1)[0]) if tool.is_version(text.split("+", 1)[0])
+            else None for text in (new, old)]
+    return None not in keys and keys[0] < keys[1]
+
+
+def goes_back(entry, version, old, new):
+    """[a sentence]: what ``version``, a release after the given-up ``entry``, may not take
+    back. old, new: ({component: version}, the version of Kubernetes) of the two.
+
+    A release that was never Latest is on no cluster by itself, so its components may go
+    back. Not the operator: an older one that finds the migrations of a newer one does
+    nothing any more. And Kubernetes only when a person accepts what that means."""
+    names = [name for name in sorted(old[0]) if name in new[0]
+             and (entry.was_latest or name == OPERATOR) and _is_older(new[0][name], old[0][name])]
+    found = ["%s pins %s %s, and %s, which was given up, had %s: a cluster on it would go back"
+             % (version, name, new[0][name], entry.version, old[0][name]) for name in names]
+    minors = [versions.tool().k8s_minor(kubernetes) for kubernetes in (new[1], old[1])]
+    if entry.was_latest and _is_older(new[1], old[1]):
+        found.append("%s has Kubernetes %s, and %s, which was Latest and was given up, had %s: "
+                     "clusters run it, and Kubernetes does not go back"
+                     % (version, new[1], entry.version, old[1]))
+    elif minors[0] < minors[1] and not entry.kubernetes_back:
+        found.append(
+            "%s has Kubernetes %s, and %s, which was given up, had %s. Kubernetes does not support the "
+            "way back to an older minor, and no tool of a node stops it: a cluster that somebody "
+            "installed from %s must not go to %s, and has to be installed again. When a person accepts "
+            "that: write `kubernetesGoesBack: true` on %s in `%s`, and put it into the text of its "
+            "GitHub release (docs/upgrades.md, \"Giving up a minor\")" % (
+                version, new[1], entry.version, old[1], entry.version, version, entry.version, LIST))
+    return found
