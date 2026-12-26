@@ -5,6 +5,7 @@ images are built for."""
 import functools
 import json
 import os
+import re
 import shutil
 import subprocess
 
@@ -495,6 +496,25 @@ def test_a_link_of_upstream_is_a_web_address(case):
     table = section(green(case.changes("--upstream", file)), "Component versions")
     assert "javascript" not in table
     assert "| `1.20.6` | [releases](https://github.com/cilium/cilium/releases) |" in table
+
+
+def test_only_the_sources_of_what_moved_are_fetched(case):
+    wanted = json.loads(green(case.notes("sources")))["sources"]
+    # each that `changes` reads, and no other one
+    empty = case.changes("--upstream", case.json("empty.json", {"sources": {}})).stderr
+    asked = {line.partition(": not fetched")[0].rpartition(" ")[2] for line in empty.splitlines()
+             if ": not fetched" in line}
+    assert asked and set(wanted) == asked
+    assert "github:metallb/metallb" not in wanted
+    # with the new versions, as bump-sources writes them: the fetcher stops at the last one
+    assert wanted["github:k8snetworkplumbingwg/multus-cni"] == [bare(case, "multus-cni")]
+    assert all(versions and not re.match(r"v\d", version)
+               for versions in wanted.values() for version in versions)
+
+
+def bare(case, component):
+    doc = yaml.safe_load((case.path / "new.yaml").read_text())
+    return doc["spec"]["components"][component]["version"].removeprefix("v")
 
 
 def test_an_upstream_file_of_another_kind_is_named(case):

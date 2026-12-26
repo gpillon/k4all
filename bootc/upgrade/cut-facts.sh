@@ -9,7 +9,7 @@
 #
 #   notes       also what the notes need: the charts and manifests that changed
 #               (chart-facts.sh, it needs helm), the architectures of the new images
-#               (image-facts.sh, it needs skopeo) and upstream's versions
+#               (image-facts.sh, it needs skopeo) and upstream's versions of what moved
 #   pull        also the release bot's open release pull request, in DIR/pull
 #               (bot-owned-facts.sh), with what its merge into this checkout would give:
 #                 merged.json  {tree, main}. main: the last commit of main by now
@@ -123,12 +123,16 @@ notes() {
   save charts/plan.json "${PLANNER[@]}" release-notes plan --old "$facts/latest.yaml" \
     --new "$MANIFEST" || return 0
   bash "$UPGRADE/chart-facts.sh" "$plan" "$facts/charts" || status=1
-  bash "$UPGRADE/watch-facts/upstream.sh" "$facts" || status=1
+  # Only of what moved: GitHub's rate limit is one for all the jobs of an hour.
+  save sources.json "${PLANNER[@]}" release-notes sources --old "$facts/latest.yaml" \
+    --new "$MANIFEST" && save upstream.json fetch_upstream
   # With a chart that is missing the list is not complete, and the planner says so.
   "${PLANNER[@]}" release-notes images --old "$facts/latest.yaml" --new "$MANIFEST" \
     --facts "$facts/charts" > "$facts/images.txt" || status=1
   bash "$UPGRADE/image-facts.sh" < "$facts/images.txt" > "$facts/platforms.json" || status=1
 }
+
+fetch_upstream() { python3 "$UPGRADE/fetch-upstream.py" < "$facts/sources.json"; }
 
 merged_json() {
   git fetch --quiet --no-tags origin "+refs/heads/main:refs/cut/main" || return 1

@@ -40,6 +40,13 @@ jq -R . | jq -s 'map({(.): ["amd64", "arm64"]}) | add // {}'
 """
 
 
+# only what somebody asked for
+UPSTREAM = """import json, os, sys
+rows = json.load(open(os.environ["UPSTREAM"]))["sources"]
+json.dump({"sources": {name: rows[name] for name in json.load(sys.stdin)["sources"]}}, sys.stdout)
+"""
+
+
 class Cutting(Merging):
     """main of this repository after its newest release, which is Latest. Both switches
     are on."""
@@ -95,6 +102,7 @@ class Cutting(Merging):
         super().seed(tree)
         (tree / "bootc/upgrade/chart-facts.sh").write_text(CHARTS)
         (tree / "bootc/upgrade/image-facts.sh").write_text(IMAGES)
+        (tree / "bootc/upgrade/fetch-upstream.py").write_text(UPSTREAM)
         shutil.copytree(os.path.join(REPO, "docs/release-notes"), tree / "docs/release-notes")
         shutil.copy(os.path.join(REPO, LADDER), tree / LADDER)
         self.cuts("cluster-patch", tree)

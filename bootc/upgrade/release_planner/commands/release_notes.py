@@ -6,6 +6,9 @@ Markdown for the people who run k4all.
            prints, as JSON, the charts and manifests that differ, a change of
            k4all's values included: bootc/upgrade/chart-facts.sh fetches and
            renders them into a directory, the DIR of --facts.
+  sources  --old MANIFEST --new MANIFEST [--repo DIR]
+           prints, as `bump-sources`, the sources that `changes` needs: what
+           bootc/upgrade/fetch-upstream.py takes on stdin.
   images   --old MANIFEST --new MANIFEST --facts DIR [--repo DIR]
            prints the new component images, complete references, one a line:
            what bootc/upgrade/image-facts.sh takes on stdin.
@@ -22,7 +25,7 @@ Removed` counts as not there. DIR of --repo has the bump policy (default: this
 repository).
 
 Files:
-  --upstream   upstream.json of watch-facts/upstream.sh. Without it, or for a
+  --upstream   what fetch-upstream.py printed. Without it, or for a
                version that is not in it, the link goes to the project's list of
                releases, and a chart has no application version. Without it, or
                when a source in it could not be read: a warning.
@@ -66,6 +69,7 @@ HELP = "print the component versions, the new images and the tests for a release
 def add_arguments(parser):
     modes = parser.add_subparsers(dest="mode", required=True)
     for name, text in (("plan", "which charts and manifests to fetch"),
+                       ("sources", "which versions of upstream to fetch, for fetch-upstream.py"),
                        ("images", "the new component images"),
                        ("changes", "the sections on the versions and the images")):
         mode = modes.add_parser(name, help=text)
@@ -73,7 +77,7 @@ def add_arguments(parser):
         mode.add_argument("--new", required=True, metavar="MANIFEST")
         mode.add_argument("--repo", default=REPO, metavar="DIR",
                           help="the repository with the bump policy (default: this one)")
-        if name != "plan":
+        if name not in ("plan", "sources"):
             mode.add_argument("--facts", required=True, metavar="DIR",
                               help="what chart-facts.sh wrote for the plan")
         if name == "changes":
@@ -164,6 +168,11 @@ def run(args):
         elif args.mode == "plan":
             pins = [_manifest(path)[1] for path in (args.old, args.new)]
             text, code = json.dumps(plan(*pins, {}, values=True), indent=2) + "\n", 0
+        elif args.mode == "sources":
+            old, new = [_manifest(path)[0]["spec"]["components"] for path in (args.old, args.new)]
+            text, code = json.dumps({"sources": release_notes.sources_to_fetch(
+                release_notes.moved(load_policy(os.path.join(args.repo, POLICY)), old, new))},
+                indent=2) + "\n", 0
         else:
             text, code = _changes(args)
     except (OSError, ValueError, PolicyError) as exc:
