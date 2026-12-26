@@ -194,6 +194,8 @@ declined() {
 paths=(bootc/Containerfile bootc/overlay/usr/local/share/k4all-release.yaml
        bootc/upgrade/releases.yaml bootc/upgrade/holds.yaml bootc/upgrade/acceptances.yaml
        bootc/upgrade/acknowledgements.yaml)
+# Where the pins are, in the words of each tree. A merge that changes it alone is no event.
+policy=bootc/upgrade/bump-policy.yaml
 
 # changes: the merges into main that touched one of them. One whose pull request
 # could not be read is left out, so that the next run finds it with all that it has.
@@ -218,7 +220,7 @@ changes() {
     for when in before after; do
       from="${sha}"
       if [ "${when}" = before ]; then from="${sha}^1"; fi
-      for path in "${paths[@]}"; do
+      for path in "${paths[@]}" "${policy}"; do
         mkdir -p "$(dirname "${facts}/changes/${at}/${when}/${path}")"
         if git cat-file -e "${from}:${path}" 2> /dev/null; then
           git show "${from}:${path}" > "${facts}/changes/${at}/${when}/${path}" || return 1

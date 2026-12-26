@@ -13,6 +13,7 @@ from history_facts import (ACCEPTANCES, ACKNOWLEDGEMENTS, SHA, World, a_build, a
                            a_run, a_ticket)
 from planner import run
 from release_planner import entries, history, history_events, status
+from release_planner.policy import POLICY
 from status_facts import HOLDS, MANIFEST, RELEASES, WEB
 from test_lab_workflow import WORKFLOWS
 
@@ -358,8 +359,11 @@ def test_a_test_in_the_lab_belongs_to_its_release(world):
     a_lab_run(fault="hold"), a_lab_run(graph=True), a_lab_run(named=False),
     a_lab_run(status="in_progress", conclusion=None), a_lab_run(version="v2.8.1-rc.1"),
     a_lab_run(created="2026-12-25T10:00:00Z", ended="2026-12-25T11:00:00Z"),
-    a_lab_run(version="v2.6.8"), a_lab_run(version="v9.9.9")],
-    ids=["on-purpose", "graph", "no-name", "runs", "rehearsal", "before-it-was-out", "old", "unknown"])
+    a_lab_run(version="v2.6.8"), a_lab_run(version="v9.9.9"),
+    # "the newest release": which one that was is in nothing that stays
+    a_lab_run(version="latest", scenario="hop"), a_lab_run(version="latest")],
+    ids=["on-purpose", "graph", "no-name", "runs", "rehearsal", "before-it-was-out", "old", "unknown",
+         "newest", "newest-sync"])
 def test_a_run_of_the_lab_that_says_nothing_about_a_release_is_no_event(world, run):
     world.lab = [run]
     assert not world.make().of("lab-tested")
@@ -371,18 +375,6 @@ def test_a_run_of_the_lab_that_says_nothing_about_a_release_is_no_event(world, r
 def test_a_run_that_no_lab_took_tested_nothing(world, conclusion, reached, result):
     world.lab = [a_lab_run(conclusion=conclusion, reached=reached)]
     assert world.make().one("lab-tested")["data"]["result"] == result
-
-
-def test_the_newest_release_of_the_lab_is_the_image_of_that_day(world):
-    world.releases[0].update(latest=True, prerelease=False, records=[
-        {"name": "promotion.json", "created": "2026-12-26T01:00:00Z", "run": None}])
-    world.releases[1]["latest"] = False
-    world.lab = [a_lab_run(1, version="latest", scenario="hop"),
-                 a_lab_run(2, version="latest", scenario="hop", created="2026-12-24T12:00:00Z")]
-    world.make().add()      # the events of the promotion are needed first
-    world.known = {path: text for path, text in world.known.items() if "/lab-" not in path}
-    assert {event["id"] for event in world.make().of("lab-tested")} == {
-        "releases/v2.8.0/lab-1-1", "releases/v2.7.0/lab-2-1"}
 
 
 # --- the updates and the decisions ----------------------------------------------------------------------
@@ -398,7 +390,14 @@ def test_a_merge_that_moves_pins_says_what_moved_and_who_decided(world):
     # in the place of an older one, one more, one less, and a move in the list
     (["1.19.10"], ["1.19.11"], [("1.19.10", "1.19.11")]), ([], ["1.19.11"], [(None, "1.19.11")]),
     (["1.18.4", "1.19.11"], ["1.18.4"], [("1.19.11", None)]), (["1.18.4"], ["1.18.4"], []),
-    (["1.18.4"], ["1.18.5", "1.19.11"], [("1.18.4", "1.18.5"), (None, "1.19.11")])])
+    (["1.18.4"], ["1.18.5", "1.19.11"], [("1.18.4", "1.18.5"), (None, "1.19.11")]),
+    # the oldest ones go, and another one moves: each with its own minor
+    (["v1.15.5", "v1.16.5", "v1.19.4"], ["v1.19.5"],
+     [("v1.15.5", None), ("v1.16.5", None), ("v1.19.4", "v1.19.5")]),
+    (["1.18.4"], ["1.19.11"], [("1.18.4", None), (None, "1.19.11")]),
+    # two of one minor: nothing says which of them the new one replaces
+    (["1.19.1", "1.19.4"], ["1.19.5"], [("1.19.1", None), ("1.19.4", None), (None, "1.19.5")]),
+    (["v1.19.4"], ["1.19.4"], []), (["edge"], ["main"], [("edge", None), (None, "main")])])
 def test_a_step_of_an_upgrade_path_is_a_change_too(world, before, after, rows):
     trees = [{MANIFEST: {"spec": {"components": {"cilium": {
         "version": version, "upgradePath": [{"version": step} for step in steps]}}}}}
@@ -407,6 +406,46 @@ def test_a_step_of_an_upgrade_path_is_a_change_too(world, before, after, rows):
     changes = [row for row in world.make().one("updates-merged")["data"]["changes"] if row["name"] == "cilium"]
     assert [(row["from"], row["to"], row["step"]) for row in changes] == [("1.20.5", "1.20.6", False)] + [
         (*row, True) for row in rows]
+
+
+TRAEFIK = {"name": "traefik", "package": True, "step": False}
+
+
+def moved_from_an_argument(version, policy="ARG TRAEFIK_VERSION"):
+    """The tree of a day on which traefik was a build argument, and its policy said so."""
+    return {MANIFEST: {"spec": {"components": {"cilium": {"version": "1.20.5"}}}},
+            "bootc/Containerfile": "ARG KUBERNETES_VERSION=1.36.8\nARG TRAEFIK_VERSION=%s\n" % version,
+            POLICY: {"components": {"traefik": {"pins": [policy]}}}}
+
+
+@pytest.mark.parametrize("version, changes", [
+    ("42.4.3", []), ("v42.4.3", []), ("42.0.0", [dict(TRAEFIK, **{"from": "42.0.0", "to": "42.4.3"})])])
+def test_a_pin_that_moves_to_another_place_is_no_update(world, version, changes):
+    after = {MANIFEST: {"spec": {"components": {"cilium": {"version": "1.20.5"},
+                                                "traefik": {"version": "42.4.3"}}}}}
+    world.change(before=moved_from_an_argument(version), after=after)
+    # and back to where it was, which the policy of today does not say either
+    world.change("e" * 40, before=after, after=moved_from_an_argument(version))
+    found = {event["id"][-1]: event["data"]["changes"] for event in world.make().of("updates-merged")}
+    assert found == ({"d": changes, "e": [dict(TRAEFIK, **{"from": "42.4.3", "to": "42.0.0"})]}
+                     if changes else {})
+    assert "commit" not in world.said
+
+
+def test_a_component_that_was_not_there_is_new_whatever_the_old_policy_says(world):
+    world.change(before=moved_from_an_argument("42.0.0", "ARG SOMETHING_ELSE"),
+                 after={MANIFEST: {"spec": {"components": {"traefik": {"version": "42.4.3"},
+                                                           "cilium": {"version": "1.20.5"}}}}})
+    assert world.make().one("updates-merged")["data"]["changes"] == [
+        dict(TRAEFIK, **{"from": None, "to": "42.4.3"})]
+
+
+def test_the_steps_of_an_upgrade_path_move_with_their_component(world):
+    row = {"version": "1.20.5", "upgradePath": [{"version": "1.19.11"}]}
+    world.change(before={MANIFEST: {"spec": {"components": {"cni": row}}},
+                         POLICY: {"components": {"cilium": {"pins": ["cni.version"]}}}},
+                 after={MANIFEST: {"spec": {"components": {"cilium": row}}}})
+    assert not world.make().of("updates-merged") and "commit" not in world.said
 
 
 def test_a_commit_without_a_pull_request_has_no_decider(world):

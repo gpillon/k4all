@@ -12,7 +12,6 @@ these are seen, and seeing them twice is one event too.
 """
 
 import datetime
-import itertools
 import os
 import re
 
@@ -91,7 +90,7 @@ class Events:
         self.facts, self.now, self.known = facts, now, known
         self.there = {event["id"] for event in known}
         self.found, self.missing = {}, []
-        self.graph, self.images = {}, {}
+        self.graph = {}
         self.releases, self.commits, self.builds, self.tickets = [], {}, {}, None
         # the later ones need what the ones before them found
         for name, read in (("releases.yaml", self._graph), ("tags", self._tags),
@@ -138,7 +137,6 @@ class Events:
                       for row in doc["releases"]}
         for patch in cluster_patches.read(doc)[0]:
             self.graph[patch.version] = "cluster"
-            self.images[patch.version] = patch.image_release
 
     def _tags(self):
         self.commits = dict(self.facts.json("tags.json"))
@@ -227,15 +225,14 @@ class Events:
     def _lab(self):
         """The runs that tested the files of a release as they are published. One that
         was broken on purpose says something about the test, and one with another graph
-        about a release that is not there yet."""
+        about a release that is not there yet. One of "the newest release" is of no release
+        here: nothing that stays says which one that was."""
         published = {row["tag"]: row["published"] for row in self.releases}
         for run in self.facts.json("lab.json"):
             test, created = run["test"], status.read_time(run["created"])
             if test is None or test["fault"] or test["graph"] or run["status"] != "completed":
                 continue
-            tag = test["version"]
-            if tag == "latest":
-                tag = None if test["scenario"] == "sync" else self._image_at(created)
+            tag = test["version"]       # or "latest", which is no release
             if tag not in published or created < published[tag]:
                 continue
             result = CONCLUSIONS.get(run["conclusion"], "no-result")
@@ -245,12 +242,6 @@ class Events:
                 tag, int(run["id"]), int(run["attempt"])), run["ended"],
                       _run(run["id"], run["attempt"]), release=tag, result=result,
                       scenario=test["scenario"], network=test["network"])
-
-    def _image_at(self, time):
-        """The release whose system image the Latest one had then."""
-        tag = history.current([event for event in self._all()
-                               if event["time"] and status.read_time(event["time"]) <= time])
-        return self.images.get(tag) if self.graph.get(tag) == "cluster" else tag
 
     # --- what main says ---
     def _changes(self):
@@ -471,29 +462,59 @@ def _ended_at(jobs, tests):
 
 def _pins(root, policy):
     """{component: [its version, *the steps of its upgrade path]} of a tree, {} when it has
-    no pins."""
+    no pins. A pin that is not where ``policy``, the one of today, has it is looked for where
+    the policy of the tree itself has it."""
     if not os.path.exists(os.path.join(root, "bootc/Containerfile")):
         return {}
     components, pins = load_pinned(lambda path: os.path.join(root, path)), {}
+    places = _places(root)
     for entry in policy:
-        try:
-            pins[entry.name] = [history.cleaned(version, 60) for version in (
-                read_pin(components, entry.pins[0])[0],
-                *(version for _, version in read_steps(components, entry)))]
-        except PinError:
-            continue            # it was not part of k4all then
+        for there in filter(None, (entry.pins, places.get(entry.name))):
+            try:
+                pins[entry.name] = [history.cleaned(version, 60) for version in (
+                    read_pin(components, there[0])[0],
+                    *(version for _, version in read_steps(components, entry._replace(pins=there))))]
+                break
+            except PinError:
+                continue        # when it is in no place, it was not part of k4all then
     return pins
+
+
+def _places(root):
+    """{component: its pins} as the policy of a tree itself says, {} when it has none."""
+    path = os.path.join(root, POLICY)
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as fh:
+        return {name: entry["pins"] for name, entry in yaml.safe_load(fh)["components"].items()}
+
+
+def _bare(version):
+    """A version without its v: the same one can be written both ways in two places."""
+    return version and version.removeprefix("v")
+
+
+def _minor(version):
+    """The first two numbers of a version, or None."""
+    found = re.match(r"(\d+\.\d+)\.", _bare(version), re.A)
+    return found and found.group(1)
 
 
 def _moved(old, new):
     """[(from, to, whether it is a step of the upgrade path)] of what changed between two
-    values of _pins. A step that is gone, and a new one, are one change as long as both
-    are there."""
+    values of _pins. A step that is gone and a new one are one change when they are the only
+    ones of the same minor: nothing says it of any others."""
     pins = [(*old[:1], None)[0], (*new[:1], None)[0]]
-    gone, come = ([each for each in one[1:] if each not in other[1:]]
+    gone, come = ([each for each in one[1:] if _bare(each) not in map(_bare, other[1:])]
                   for one, other in ((old, new), (new, old)))
-    return [(*pins, False)] * (pins[0] != pins[1]) + [
-        (*steps, True) for steps in itertools.zip_longest(gone, come)]
+    rows = [(*pins, False)] * (_bare(pins[0]) != _bare(pins[1]))
+    for minor in dict.fromkeys(map(_minor, gone + come)):
+        out, into = ([each for each in steps if _minor(each) == minor] for steps in (gone, come))
+        if minor and len(out) == len(into) == 1:
+            rows.append((*out, *into, True))
+        else:
+            rows += [(each, None, True) for each in out] + [(None, each, True) for each in into]
+    return rows
 
 
 def _added(before, after, path, *key):

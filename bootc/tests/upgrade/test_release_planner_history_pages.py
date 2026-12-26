@@ -326,9 +326,13 @@ def test_a_red_that_ended_has_its_begin(page):
 @pytest.mark.parametrize("changes, said", [
     ([("cilium", "1.20.5", "1.20.6"), ("cilium", "1.19.10", "1.19.11", True)],
      "Cilium 1.20.5 → 1.20.6, Cilium, intermediate upgrade version 1.19.10 → 1.19.11 Pull"),
+    # a component and its chart are one line
+    ([("velero", "1", "2"), ("velero-server", "3", "4")] + [(name, "1", "2") for name in ("cdi", "ceph", "cilium")],
+     "4 components Velero"),
     ([("cdi", None, "v1.66.1", True)], "CDI, intermediate upgrade version 1.66.1 Pull"),
     ([("cdi", "v1.66.1", None, True)], "CDI, intermediate upgrade version 1.66.1 removed Pull"),
-    ([("cilium", "1", "2")] + [("cilium", None, str(at), True) for at in range(3, 6)], "1 component Cilium 1 → 2")])
+    ([("cilium", "1", "2")] + [("cilium", None, str(at), True) for at in range(3, 6)], "1 component Cilium 1 → 2"),
+    ([("cilium", "1", "2")] + [("cdi", None, str(at), True) for at in range(3, 6)], "2 components Cilium 1 → 2")])
 def test_a_step_of_an_upgrade_path_is_no_version_of_its_component(page, changes, said):
     page.add(a_merge(None, *changes))
     page.make()

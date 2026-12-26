@@ -119,11 +119,13 @@ class Told(Words):
     def changes(self, data):
         """What a merge changed, in a line that opens."""
         said = self.of_history
+        rows = status_html._changes([each for each in data["changes"] if not each["step"]], self)
         names = [said["change" if not old else "changeFrom" if new else "changeGone"].format(
-            **{"name": name, "from": old, "to": new}) for name, old, new in status_html._changes(
-                [each for each in data["changes"] if not each["step"]], self)]
+            **{"name": name, "from": old, "to": new}) for name, old, new in rows]
+        parts = {name for name, _, _ in rows}       # a component and its chart are one
         for each in data["changes"]:
             if each["step"]:
+                parts.add(self.component(each["name"])[0])
                 name = said["step"].format(name=self.component(each["name"])[0])
                 old, new = (each[key] and self.version(each[key], None, each["package"])
                             for key in ("from", "to"))
@@ -131,8 +133,7 @@ class Told(Words):
                     **{"name": name, "from": old, "to": new}))
         if len(names) < 4:
             return ", ".join(names)
-        count = len({each["name"] for each in data["changes"]})
-        return status_html._folded(fill(said["changes"], {"count": count}),
+        return status_html._folded(fill(said["changes"], {"count": len(parts)}),
                                    tag("ul", [tag("li", name) for name in names]))
 
 

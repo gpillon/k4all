@@ -14,6 +14,7 @@ from history_facts import World
 from planner import SCRIPT, UPGRADE
 import git_files
 from release_planner import history, history_events, history_files
+from release_planner.policy import POLICY
 from status_facts import HOLDS, WEB
 from test_release_planner_status_page import FAKE_API
 
@@ -442,6 +443,7 @@ def github(tmp_path):
         (place.seed / ".github/workflows").mkdir(parents=True, exist_ok=True)
         (place.seed / ".github/workflows" / (name + ".yaml")).write_text("name: x\n")
     (place.seed / HOLDS).write_text("holds: []\n")
+    (place.seed / POLICY).write_text("components: {}\n")
     place.commit(place.seed, "the first")
     place.git("tag", "v2.7.0", cwd=place.seed)
     return place
@@ -483,6 +485,7 @@ def test_a_merge_is_a_fact_with_its_files_and_who_decided(github):
     seed = github.seed
     github.git("checkout", "-q", "-b", "bot", cwd=seed)
     (seed / HOLDS).write_text("holds: [{component: ceph}]\n")
+    (seed / POLICY).write_text("components: {ceph: {}}\n")
     github.commit(seed, "x")
     github.git("checkout", "-q", "main", cwd=seed)
     github.git("merge", "-q", "--no-ff", "-m", "Merge pull request #288 from gpillon/x", "bot", cwd=seed)
@@ -491,6 +494,9 @@ def test_a_merge_is_a_fact_with_its_files_and_who_decided(github):
     # a commit that only says the number of another pull request
     (seed / HOLDS).write_text("holds: []\n")
     github.commit(seed, "x (#288)")
+    # and one that changes neither a pin nor a decision
+    (seed / POLICY).write_text("components: {ceph: {lab: true}}\n")
+    github.commit(seed, "the policy alone")
     proc, files = github.fetch(dict(ANSWERS, **{"/pulls/288": pull}))
     assert proc.returncode == 0, proc.stderr
     other, first = files["changes.json"]
@@ -499,6 +505,9 @@ def test_a_merge_is_a_fact_with_its_files_and_who_decided(github):
     root = github.path / "facts/changes/1"
     assert ((root / "before" / HOLDS).read_text(), (root / "after" / HOLDS).read_text()) == (
         "holds: []\n", "holds: [{component: ceph}]\n")
+    # each tree says itself where its pins are
+    assert ((root / "before" / POLICY).read_text(), (root / "after" / POLICY).read_text()) == (
+        "components: {}\n", "components: {ceph: {}}\n")
     assert not (root / "after/bootc/Containerfile").exists()
     # one whose pull request cannot be read waits for the next run
     proc, files = github.fetch()

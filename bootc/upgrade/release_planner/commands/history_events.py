@@ -19,8 +19,8 @@ Facts (history-facts.sh fetches them; no fact stops the others):
                     tag started; by: bot or person. []: GitHub has none any more
     lab.json        [{id, attempt, created, ended, status, conclusion, reached,
                     test}] of the runs of the lab on main; test: what its name says,
-                    {scenario, version (latest: the one of that day), network,
-                    graph, fault} or null; reached: false when no lab took it
+                    {scenario, version (latest: the newest one, not known
+                    which), network, graph, fault} or null; reached: false when no lab took it
     runs-JOB.json   {complete: whether these are all of them, runs: [{id, created,
                     ended, event, conclusion}]} on main; JOB as in MACHINES of
                     status.py
@@ -33,7 +33,8 @@ Facts (history-facts.sh fetches them; no fact stops the others):
     changes.json    [{commit, time, pull: {number, by, author} or null}]: the merges
                     into main that touched one of the files with the pins and the
                     decisions; by: who merged it, author: who opened it. The files
-                    before and after it are in changes/N/before and changes/N/after
+                    before and after it are in changes/N/before and changes/N/after,
+                    with bump-policy.yaml, which says where the pins were
 
 A fact that is missing is a warning: its events are found by the next run. Exit 1
 only when it is not known what the history has.

@@ -95,8 +95,11 @@ the page says that.
 An entry that got its `public` after its pull request still brings it into the event, as long as
 the event is not recorded. After that it stays as it is.
 
-A run of the lab counts for a release when its name says what it tested. One that was broken on
-purpose, or had another upgrade graph, says nothing about a release and is no event.
+A run of the lab counts for a release when its name says which one it tested. One of "the newest
+release", one that was broken on purpose, and one with another upgrade graph are no events.
+
+A pin that moves to another place with the same version is no update. Where it was before is in the
+`bump-policy.yaml` of that time.
 
 ## Making the branch
 
