@@ -483,9 +483,11 @@ earlier one start collapsed.
 
 ### Before you plug in a new NIC
 
-From v2.8.3 the default route of k4all's main bridge wins over the one of any
-other NIC, so a new NIC does not take the node off the network. The rest of this
-part is for a node on an older release, and for a node without the main bridge.
+From v2.8.3 the default route of the main bridge `ovs-bridge` wins over the one of
+a new NIC, when the bridge gets its address from DHCP (metric 90). So a new NIC
+does not take such a node off the network. The rest of this part is for a node on
+an older release, a node with a static address (`ip route` shows the metric 100 for
+its default route), and a node without `ovs-bridge`.
 
 A NIC that you add to a running node can take the node off the other networks.
 NetworkManager gives a new Ethernet NIC a profile of its own, with DHCP. When
