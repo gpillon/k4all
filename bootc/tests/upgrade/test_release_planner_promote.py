@@ -18,7 +18,9 @@ import yaml
 
 from conftest import REPO, release
 from planner import UPGRADE, run
+from release_planner import promotion as rules
 from release_planner.commands import promoted as promoted_command
+from release_planner.facts import Facts
 from release_planner.release_text import candidate as candidate_text
 from test_lab_workflow import WORKFLOWS, triggers
 
@@ -123,6 +125,16 @@ class World:
         (entry,) = [entry for entry in self.graph["releases"] + self.graph["clusterPatches"]
                     if entry["version"] == tag]
         entry.update(fields, blocked=blocked)
+
+    def give_up(self, tag, **fields):
+        """On main, after it was published: its entry moves to `givenUp` (k4all#413).
+        Returns the entry that it had."""
+        (entry,) = [entry for entry in self.graph["releases"] if entry["version"] == tag]
+        self.graph["releases"].remove(entry)
+        self.graph.setdefault("givenUp", []).append(dict(
+            {"version": tag, "date": "2027-01-08", "reason": "It loses routes.", "wasLatest": False},
+            **fields))
+        return entry
 
     def latest(self, tag):
         """``tag`` is Latest, and so no prerelease."""
@@ -592,19 +604,21 @@ def test_a_release_that_is_neither_a_candidate_nor_latest_needs_a_human(world):
 
 
 @pytest.mark.parametrize("prerelease", [False, True])
-def test_a_minor_that_was_taken_back_is_not_blocked_but_followed(world, prerelease):
-    # a node cannot pass a blocked minor
+def test_a_minor_that_was_taken_back_is_blocked_until_its_replacement(world, prerelease):
+    # nodes can have a saved plan that names it, and none can pass a blocked minor
     world.node("v2.9.0", kind="minor", checks=NODE, prerelease=prerelease)
     if prerelease:
         world.promoted_before("v2.9.0")
     (reason,) = stays(world)["red"]
-    assert "blocked: true" not in reason
-    assert ("make the next release the next minor, v2.10.0, and take the entry of v2.9.0 out of "
-            "releases.yaml") in reason
+    assert ("set `blocked: true` for v2.9.0 in releases.yaml on main, make the next release the next "
+            "minor, v2.10.0, and in its pull request move the entry of v2.9.0 from `releases` to "
+            "`givenUp`, with `wasLatest: true` and `replacedBy: v2.10.0`") in reason
     says_where_to_look(reason, "To take a promotion back")
-    # and when that is done it is no question any more
+    # once it is blocked it is no question any more
     world.promoted_before("v2.9.0")
-    del world.graph["releases"][-1]
+    world.block("v2.9.0")
+    assert world.ask()[0] == NOTHING
+    world.give_up("v2.9.0", wasLatest=True, replacedBy="v2.10.0")
     world.node("v2.10.0", kind="minor", checks=NODE)
     code, _, report = world.ask("v2.10.0", kind="dispatch")
     assert code == PROMOTE, report
@@ -714,9 +728,9 @@ def test_a_takeover_that_was_slower_than_the_promotion_stops(world):
 
 # --- a minor that was given up ------------------------------------------------------
 @pytest.mark.parametrize("name", ["", "v2.10.0", "v2.9.0"])
-def test_a_minor_that_left_the_list_is_no_candidate(world, name):
+def test_a_minor_that_was_given_up_is_no_candidate(world, name):
     world.node("v2.9.0", kind="minor", checks=NODE)
-    minor = world.graph["releases"].pop()
+    minor = world.give_up("v2.9.0")
     world.node("v2.10.0", kind="minor", checks=NODE)
     kind = "dispatch" if name else "schedule"
     code, decision, report = world.ask(name, kind=kind)
@@ -724,13 +738,41 @@ def test_a_minor_that_left_the_list_is_no_candidate(world, name):
         assert code == STAY and "it is never promoted" in report
         assert decision["version"] != "v2.10.0"
     else:
-        assert "v2.9.0 is a minor that releases.yaml does not list: it is not promoted" in report
+        assert "v2.9.0 was given up: it is not promoted" in report
         assert decision["version"] == "v2.10.0"
         assert (code == PROMOTE) is bool(name)      # the schedule promotes no minor
     # blocked in its place, no node could reach v2.10.0
+    world.graph["givenUp"].clear()
     world.graph["releases"].insert(-1, dict(minor, blocked=True))
     (reason,) = stays(world, candidate="v2.10.0", kind="dispatch")["red"]
     assert "v2.9.0 is a blocked minor, and no node can pass one" in reason
+
+
+def test_an_entry_that_is_only_taken_out_gives_nothing_up(world):
+    world.node("v2.9.0", kind="minor", checks=NODE)
+    world.graph["releases"].pop()
+    for name in "v2.9.0", "":
+        stays(world, "releases.yaml on main has no entry for v2.9.0", candidate=name,
+              kind="dispatch" if name else "schedule")
+    world.node("v2.10.0", kind="minor", checks=NODE)
+    stays(world, "v2.9.0 and v2.10.0 are both candidates", candidate="v2.10.0", kind="dispatch")
+
+
+def test_no_lab_tests_a_release_that_was_given_up(world):
+    world.node("v2.9.0", kind="minor", checks=NODE)
+
+    def due():
+        world.write()
+        return rules.for_the_lab(Facts(str(world.facts), None, str(world.repo)))
+    assert due()[0] == "v2.9.0"
+    world.give_up("v2.9.0")
+    assert due() == (None, "v2.8.0", None, "no candidate is newer than the Latest release v2.8.0")
+
+
+def test_a_list_that_cannot_be_read_promotes_nothing(world):
+    world.cluster("v2.8.1")
+    world.graph["givenUp"] = [{"version": "v2.9.0"}]
+    assert "could not check: releases.yaml: v2.9.0 in `givenUp` has no `date`" in stays(world)["red"][0]
 
 
 # --- stay: the release that the maintainer names ---------------------------------
@@ -1191,10 +1233,10 @@ GO_BACK = ("gh release edit v2.8.0 --latest", "gh release edit v2.8.1 --prerelea
            "`blocked: true` for v2.8.1 in releases.yaml on main")
 
 
-def test_the_way_back_from_a_minor_blocks_nothing():
+def test_the_way_back_from_a_minor_names_the_next_one():
     way = promoted_command.go_back({"latest": "v2.8.3", "version": "v2.9.0"})
-    assert "blocked" not in way and "gh release edit v2.9.0 --prerelease, then make the next " \
-        "release the next minor, v2.10.0, and take the entry of v2.9.0 out" in way
+    assert "gh release edit v2.9.0 --prerelease, then set `blocked: true` for v2.9.0 in releases.yaml " \
+        "on main, make the next release the next minor, v2.10.0, and in its pull request move" in way
 
 
 def says_how_to_go_back(red):

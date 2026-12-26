@@ -57,7 +57,7 @@ def _of(facts, version, failed):
     waiting = candidates.on_its_way(latest.tag, tagged, listed)
     fields = {}
     for old in sorted(tagged, key=key):
-        if key(old)[2] == 0:
+        if key(old)[2] == 0 or old in listed and listed[old].given_up:
             continue        # a minor: what to do is in its Problem
         if old in waiting:
             fields[old] = candidates.REPAIRED if old in failed else candidates.TAKEN_OVER

@@ -142,7 +142,7 @@ def test_a_patch_is_never_asked_for(tmp_path):
     lambda world: world.latest(MINOR),
     lambda world: world.promoted_before(MINOR),
     lambda world: world.node("v2.9.1", checks=NODE),
-    lambda world: world.graph["releases"].pop()])
+    lambda world: world.give_up(MINOR)])
 def test_what_is_no_candidate_is_not_asked_for(world, make):
     make(world)
     assert ask(world, "--again", code=NOBODY)[0]["candidate"] is None
@@ -507,7 +507,7 @@ def test_the_click_is_for_what_was_shown_and_for_nothing_else(world, change, wha
     (lambda world: world.lab.clear(), STAY),
     (lambda world: world.lab_run(MINOR, left=None, after=600, status="queued", conclusion=None), STAY),
     (lambda world: world.promoted_before(MINOR), STAY),
-    (lambda world: world.graph["releases"].pop(), STAY)])
+    (lambda world: world.give_up(MINOR), STAY), (lambda world: world.graph["releases"].pop(), STAY)])
 def test_the_click_makes_nothing_green(world, change, code):
     answered(world)
     change(world)
@@ -1244,9 +1244,9 @@ def test_but_the_minor_keeps_every_patch_from_its_promotion(world, patch, answer
 
 @pytest.mark.parametrize("answer", [None, REJECTED])
 def test_a_minor_that_was_given_up_makes_room_for_the_next_one(world, answer):
-    # the second way that the texts name: its entry leaves releases.yaml on main
+    # the second way that the texts name
     old = asked(world, status="completed" if answer else "waiting", reviews=answer or [])
-    world.graph["releases"].pop()
+    world.give_up(MINOR)
     world.node("v2.10.0", kind="minor", checks=NODE)
     decision, red, _ = ask(world)
     assert red == [] and decision["request"]["version"] == "v2.10.0" != old["version"]
@@ -1263,7 +1263,7 @@ def test_a_minor_that_was_given_up_makes_room_for_the_next_one(world, answer):
 @pytest.mark.parametrize("patch", ["v2.8.1", "v2.9.1"])
 def test_but_no_patch_goes_out_in_its_place(world, patch):
     # "no patch goes out": k4all#413 changes it
-    world.graph["releases"].pop()
+    world.give_up(MINOR)
     if patch == "v2.8.1":
         world.cluster(patch)
     else:

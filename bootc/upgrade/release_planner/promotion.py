@@ -333,9 +333,6 @@ def _refused(name, releases, latest, entries, tags):
                 "(ADR-0010)" % (name, latest.tag))
     if name in entries and entries[name].why:
         return "%s: it is never promoted" % entries[name].why
-    if not candidates.on_its_way(latest.tag, [name], entries):
-        return ("%s is a minor that releases.yaml on main does not list, and it lists a newer "
-                "release: it is never promoted" % name)
     return None
 
 
@@ -346,9 +343,7 @@ def above(latest, releases, entries, tags, blocked_on_main):
                     if entry.key and entry.key > latest.key and not entry.draft),
                    key=lambda entry: entry.key)
     waiting = candidates.on_its_way(latest.tag, [entry.tag for entry in newer], entries)
-    lines = ["%s: it is not promoted" % (
-                 entries[entry.tag].why if entry.tag in entries else
-                 "%s is a minor that releases.yaml does not list" % entry.tag)
+    lines = ["%s: it is not promoted" % entries[entry.tag].why
              for entry in newer if entry.tag not in waiting]
     lines += ["%s is a prerelease older than the Latest release: it is not promoted" % entry.tag
               for entry in releases if entry.key and entry.key < latest.key and entry.prerelease
