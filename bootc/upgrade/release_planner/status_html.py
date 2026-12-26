@@ -120,6 +120,8 @@ class Words:
             for key, text in zip(("stoppedTitle", "stoppedWhy", "stoppedDo"),
                                  texts["stopped"][data["why"]]):
                 words[key] = fill(text, words)
+        if item["kind"] == "candidate-next":
+            words["behindDo"] = fill(texts["behindDo"][data["why"]], words)
         if item["kind"] in ("candidate-runs", "candidate-lab-waits"):
             words["stepNow"] = fill(texts["stepNow"][data["step"]], words)
         if item["kind"] == "run-failed":

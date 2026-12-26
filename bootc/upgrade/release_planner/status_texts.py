@@ -343,8 +343,8 @@ EN = {
         "candidate-next": {
             "title": "{version} waits for {older}",
             "text": "Tagged, not published. Only one release is in progress at a time, so the build "
-                    "stops until {older} is the current release.",
-            "next": "After the promotion of {older}, a repeat of the stopped build."},
+                    "does not go on while {older} is in progress.",
+            "next": "{behindDo}"},
         "pull-waits": {
             "title": "Prepared component updates wait for {release}",
             "text": "All tests passed. No update is merged while a release is in progress. The next "
@@ -479,6 +479,13 @@ EN = {
               "waits": "Activation of a lab. The test then starts automatically.",
               "stuck": "A repeat of the lab test with an available lab. The last run has the cause of "
                        "the missing result."},
+    # what a tag waits for, by the state of the release before it
+    "behindDo": {"waits": "After the promotion of {older}, a repeat of the stopped build.",
+                 "stopped": "The next step of {older} first. If {older} stays unused, {version} "
+                            "replaces it and needs a new tag.",
+                 # only the next minor can follow a minor that nobody uses
+                 "minor": "The next step of {older} first. If {older} stays unused, the next "
+                          "release is {minor}, not {version}."},
     "labDone": {"passed": "The lab test passed.", "not-needed": "No lab test is required."},
     # the updates of the system image, and its advisories that do not make a check red
     "systemTitle": {"soon": "Next system image due soon",

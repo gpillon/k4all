@@ -2959,6 +2959,61 @@ def test_a_tag_that_waits_for_the_release_before_it_did_not_fail(page):
     assert "One repeat of the failed jobs" in text_of(page)
 
 
+def test_of_two_tags_that_are_not_published_the_older_one_is_the_next_release(page):
+    # only that one can be built: the build of v2.8.2 stopped for it
+    page.a_patch()
+    page.builds["v2.8.1"] = page.a_build(None, vm=None)
+    a_second_patch(page)
+    page.make()
+    assert page.kinds() == ["candidate-next", "candidate-runs"]
+    assert page.state["candidate"]["version"] == "v2.8.1"
+    text = text_of(page)
+    assert "v2.8.2 waits for v2.8.1" in text and "failed" not in text
+    assert "After the promotion of v2.8.1, a repeat of the stopped build." in text
+    # and when its build really failed, that is what the page says
+    page.builds["v2.8.1"] = page.a_build("failure", fresh="failure")
+    page.make()
+    assert page.kinds() == ["candidate-next", "stopped"]
+    data = page.item("stopped")["data"]
+    assert (data["version"], data["why"]) == ("v2.8.1", "tests")
+    text = text_of(page)
+    assert "v2.8.1: tests failed" in text and "v2.8.2: build failed" not in text
+
+
+@pytest.mark.parametrize("fail", [
+    lambda page: published_tests_fail(page, "kind-e2e"), lambda page: red_the_lab_failed(page),
+    lambda page: red_the_promotion_refuses(page)])
+def test_a_tag_behind_a_release_that_failed_waits_for_no_promotion(page, fail):
+    fail(page)
+    a_second_patch(page)
+    page.make()
+    assert page.kinds() == ["candidate-next", "stopped"]
+    text = text_of(page)
+    assert "v2.8.2 waits for v2.8.1" in text and "After the promotion of v2.8.1" not in text
+    assert ("The next step of v2.8.1 first. If v2.8.1 stays unused, v2.8.2 replaces it and needs a "
+            "new tag.") in text
+
+
+@pytest.mark.parametrize("later, said", [
+    ("v2.9.1", "the next release is v2.10.0, not v2.9.1."),
+    ("v2.10.0", "v2.10.0 replaces it and needs a new tag.")])
+def test_only_the_next_minor_replaces_a_minor_that_failed(page, later, said):
+    # what the build of the later one says (candidates.py)
+    page.tags += ["v2.9.0", later]
+    page.graph["releases"] += [{"version": "v2.9.0", "kind": "minor"},
+                               {"version": later, "kind": "patch" if later == "v2.9.1" else "minor"}]
+    page.builds["v2.9.0"] = page.a_build("failure", fresh="failure")
+    page.make()
+    assert page.kinds() == ["candidate-next", "stopped"]
+    assert page.item("stopped")["data"]["version"] == "v2.9.0"
+    text = text_of(page)
+    assert "The next step of v2.9.0 first. If v2.9.0 stays unused, " + said in text
+    # while it goes on, both wait for its promotion
+    page.builds["v2.9.0"] = page.a_build(None, vm=None)
+    page.make()
+    assert "After the promotion of v2.9.0, a repeat of the stopped build." in text_of(page)
+
+
 def test_a_release_that_takes_the_one_before_it_over_is_the_next_one(page):
     page.a_published_patch()
     page.graph["clusterPatches"][0].update(blocked=True, takenOverBy="v2.8.2")
