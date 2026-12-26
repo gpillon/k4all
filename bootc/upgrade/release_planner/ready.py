@@ -435,6 +435,8 @@ def _on_open(pull, offer, why_not, unread, written):
 def why_gone(key, bump, policy, holds, today, told):
     """Why the bot does not offer the group ``key`` any more, in one line."""
     names = {entry.name for entry in policy if entry.group == key}
+    if not names:
+        return "no component has this name any more"
     held = [state.hold for update in bump["outOfLine"] if update["name"] in names
             for state in [decision(update, holds, today)] if state.held]
     if held:
@@ -471,26 +473,3 @@ def decide(offers, pulls, unread, gone, written):
 
 def same_text(pull, new_title, new_body):
     return pull["title"] == new_title and _same(new_body, pull["body"])
-
-
-# --- the moves, in the job with the bot's key ----------------------------------------------------------
-def wrong_moves(offer, policy, components):
-    """Why the moves of ``offer`` are not ones that the bot makes. They come from a job that
-    rendered other people's charts, so only the pins that the policy gives the cluster track
-    move, to a newer final version, written as before."""
-    known = {pin for entry in policy if entry.track == "cluster" and not entry.by_hand
-             and entry.group == offer.key for pin in entry.pins + entry.app_pins}
-    wrong = []
-    for move in moves(offer):
-        old, new = bumps.parse(move["from"]), bumps.parse(move["to"])
-        digest = move.get("digest")
-        if move["pin"] not in known:
-            wrong.append("%s is no pin of %s" % (cell(move["pin"]), cell(offer.key)))
-        elif not (old and new and new > old and move["to"] == bumps.restyle(move["from"], new)
-                  and (digest is None or DIGEST.fullmatch(digest["to"]))):
-            wrong.append("%s from %s to %s is no update"
-                         % (cell(move["pin"]), cell(move["from"]), cell(move["to"])))
-    return wrong
-
-
-DIGEST = re.compile(r"sha256:[0-9a-f]{64}")

@@ -1,11 +1,12 @@
 #!/bin/bash
-# ready-pull-requests.sh PLAN
+# ready-pull-requests.sh DIR
 #
 # Opens, updates and closes the pull requests of the updates that need the maintainer
-# (k4all#396). PLAN is of "release-planner.py ready-updates plan", from a job without the
-# bot's key: data, which the planner checks again here. "ready-updates decide" says what to
-# do, from the pull requests as they are on GitHub now; this script only applies it. It
-# never merges one. When a person turned GitHub's auto-merge on, an update turns it off
+# (k4all#396). DIR has upstream.json (watch-facts/upstream.sh), and plan.json of
+# "release-planner.py ready-updates plan": facts from a job without the bot's key. What to do,
+# the lines to change and every sentence come from "ready-updates decide" here, with the
+# code of main and the pull requests as they are on GitHub now. This script only applies it.
+# It never merges one. When a person turned GitHub's auto-merge on, an update turns it off
 # first: that yes was for the lines before it.
 #
 # A run that stops half-way repairs itself: the next one looks at what is there.
@@ -16,6 +17,7 @@
 set -euo pipefail
 
 PLAN="$(realpath "$1")"
+TODAY="$(date -u +%F)"
 UPGRADE="$(dirname "$(readlink -f "$0")")"
 cd "$(git rev-parse --show-toplevel)"
 WORK="$(mktemp -d)"
@@ -27,8 +29,9 @@ MANIFEST=bootc/overlay/usr/local/share/k4all-release.yaml
 MAIN="$(git rev-parse HEAD)"
 
 bash "$UPGRADE/ready-facts.sh" "$WORK/facts"
-python3 "$UPGRADE/release-planner.py" ready-updates decide --plan "$PLAN" --facts "$WORK/facts" \
-  --web "${GITHUB_SERVER_URL:?}/${GITHUB_REPOSITORY:?}" --today "$(date -u +%F)" \
+cp "$PLAN/upstream.json" "$WORK/facts/"
+python3 "$UPGRADE/release-planner.py" ready-updates decide --plan "$PLAN/plan.json" \
+  --facts "$WORK/facts" --web "${GITHUB_SERVER_URL:?}/${GITHUB_REPOSITORY:?}" --today "$TODAY" \
   --attempt "${GITHUB_RUN_ATTEMPT:?}" --output "$WORK" --repo . |
   tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
@@ -48,8 +51,8 @@ write_fragment() {
 # The pins of the action, moved in the work tree, on main.
 move_pins() {
   git switch --quiet --detach "$MAIN"
-  python3 "$UPGRADE/release-planner.py" ready-updates apply --plan "$PLAN" --key "$(field key)" \
-    --repo .
+  python3 "$UPGRADE/release-planner.py" ready-updates apply --facts "$WORK/facts" \
+    --today "$TODAY" --key "$(field key)" --repo .
   jq -j '"\(.title)\n\nPrepared by the release bot for the maintainer (k4all#396).\n"' \
     "$WORK/action.json" > "$WORK/message"
 }

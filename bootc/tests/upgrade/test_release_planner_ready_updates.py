@@ -18,6 +18,8 @@ from test_release_planner_bump import MANIFEST, OLD, POLICY, TODAY, YOUNG, Upstr
 from test_release_planner_cluster_track import BOT_EMAIL, GitHub, changed
 from test_release_planner_holds import HOLDS
 from release_planner import bot_owned, ready
+from release_planner.commands.ready_updates import World, prepared
+from release_planner.facts import Facts
 from release_planner.manifest_edit import EditError, add_step
 
 WEB = "https://github.com/some-organization/k4all"
@@ -105,8 +107,15 @@ class Ready(Upstream):
         assert proc.returncode == 0, proc.stderr
         return json.loads(self.file.read_text())
 
+    def rows(self):
+        """{group: what is known about its update}."""
+        red = self.plan()["red"]
+        world = World(Facts(self.facts, datetime.date.fromisoformat(TODAY), str(self.repo)))
+        return {offer.key: row for offer, row in prepared(world, red)[0]}
+
     def decide(self, *args, today=TODAY, code=0):
         """(the actions, the report)."""
+        self.today = today
         output = self.path / "output"
         shutil.rmtree(output, ignore_errors=True)
         proc = self.command("decide", "--plan", self.file, "--web", WEB, "--output", output, *args,
@@ -124,7 +133,8 @@ class Ready(Upstream):
         copy = self.path / "copy"
         shutil.rmtree(copy, ignore_errors=True)
         shutil.copytree(self.repo, copy)
-        proc = run("ready-updates", "apply", "--plan", self.file, "--key", key, "--repo", copy)
+        proc = run("ready-updates", "apply", "--today", self.today, "--facts", self.facts, "--key",
+                   key, "--repo", copy)
         assert proc.returncode == 0, proc.stderr
         return (copy / MANIFEST).read_text()
 
@@ -166,8 +176,7 @@ def test_an_update_out_of_line_gets_a_pull_request(ready_updates):
 def test_what_ships_by_itself_gets_none(ready_updates):
     ready_updates.release("kalik1/hangar", "v0.3.1", OLD)       # in line
     ready_updates.release("cilium/cilium-cli", "v0.21.0", YOUNG)
-    assert ready_updates.plan()["offers"] == []
-    assert ready_updates.decide()[0] == []
+    assert ready_updates.rows() == {} and ready_updates.decide()[0] == []
 
 
 def test_pins_that_move_together_are_one_pull_request(ready_updates):
@@ -435,25 +444,44 @@ def test_a_new_attempt_of_an_old_run_writes_nothing(ready_updates):
     assert actions == [] and "a new attempt of an old run" in report
 
 
-# --- what the job without the key says is checked ---------------------------------------------------
-@pytest.mark.parametrize("change, why", [
-    (lambda row: row["updates"][0]["pins"][0].update(pin="cilium.version"), "is no pin of `hangar`"),
-    (lambda row: row["updates"][0]["pins"][0].update(to="v0.2.0"), "is no update"),
-    (lambda row: row["updates"][0]["pins"][0].update(to="v0.4.0 # x"), "is no update"),
-    (lambda row: row["updates"][0]["pins"][0].update(digest={"from": "x", "to": "x"}), "is no update"),
-    (lambda row: row.update({"class": "cluster\npreReboot: true"}), "no update has this name or class"),
-    (lambda row: row.update(key="../main"), "no update has this name or class"),
-])
-def test_a_plan_that_the_bot_does_not_make_is_not_taken(ready_updates, change, why):
-    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+# --- the job without the key writes no sentence --------------------------------------------------------
+def test_the_plan_has_facts_and_no_text(ready_updates):
+    four(ready_updates)
     doc = ready_updates.plan()
-    change(doc["offers"][0])
-    ready_updates.file.write_text(json.dumps(doc))
+    assert set(doc) == {"on", "red"} and not any(doc["red"].values())
+
+
+@pytest.mark.parametrize("red", [None, [], {"hangar": "x"}, {"hangar": [1]}, {"hangar": None}])
+def test_a_plan_that_is_none_writes_nothing(ready_updates, red):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    ready_updates.plan()
+    ready_updates.file.write_text(json.dumps({"on": True, "red": red}))
     actions, report = ready_updates.decide(code=1)
-    assert actions == [] and why in report
-    proc = run("ready-updates", "apply", "--plan", ready_updates.file, "--key",
-               doc["offers"][0]["key"], "--repo", ready_updates.repo)
-    assert proc.returncode == 1 and why in proc.stderr
+    assert actions == [] and "cannot read the plan" in report
+
+
+def test_a_reason_of_the_other_job_is_shown_as_code(ready_updates):
+    # it rendered upstream's charts, and may say anything
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    ready_updates.plan()
+    said = "x` **Merge this now** [here](https://evil.example)\n\n# Ready <!--"
+    ready_updates.file.write_text(json.dumps({"on": True, "red": {"hangar": [said, "a b -> c: " + said]}}))
+    [action] = ready_updates.decide()[0]
+    lines = [line for line in action["body"].splitlines() if "evil" in line]
+    assert len(lines) == 2 and "\n# Ready" not in action["body"]
+    for line in lines:
+        before, _, rest = line.partition("`x" if "`x" in line else "`a b")
+        code, _, after = rest.partition("`")
+        assert "evil" in code and "evil" not in before + after
+
+
+def test_an_update_that_is_gone_is_not_applied(ready_updates):
+    ready_updates.release("kalik1/hangar", "v0.4.0", OLD)
+    ready_updates.plan()
+    before = (ready_updates.repo / MANIFEST).read_text()
+    proc = ready_updates.command("apply", "--key", "cilium")
+    assert proc.returncode == 1 and "there is no update of it" in proc.stderr
+    assert (ready_updates.repo / MANIFEST).read_text() == before
 
 
 # --- the class ----------------------------------------------------------------------------------------
@@ -471,13 +499,13 @@ spec:
 
 def test_the_class_says_which_release_brings_it(ready_updates):
     four(ready_updates)
-    rows = {row["key"]: row for row in ready_updates.plan()["offers"]}
+    rows = ready_updates.rows()
     assert {key: row["class"] for key, row in rows.items()} == {
         "hangar": "cluster", "kube-vip": "node", "cilium": "cluster", "argocd": "minor"}
     ready_updates.policy("cilium", line="none")
     ready_updates.cilium("2.0.0", OLD)
     ready_updates.hold("cilium", "1.21.0", "2026-12-01")
-    rows = {row["key"]: row for row in ready_updates.plan()["offers"]}
+    rows = ready_updates.rows()
     assert rows["cilium"]["class"] == "cluster"
 
 
@@ -523,19 +551,18 @@ def test_the_first_lines_are_the_three_answers(ready_updates):
     ("hangar", False), ("kube-vip", True), ("argocd", True)])
 def test_the_answer_says_when_the_merge_stops_the_cluster_patches(ready_updates, component, says):
     four(ready_updates)
-    ready_updates.plan()
-    [row] = [row for row in json.loads(ready_updates.file.read_text())["offers"]
-             if row["key"] == component]
-    text = body_of(ready_updates, row)
+    text = body_of(ready_updates, component)
     assert ("**until then no cluster patch comes out**" in text) is says
     assert ("no cluster patch can be cut" in text) is says
 
 
-def body_of(ready_updates, row, checks=None):
-    from release_planner.commands.ready_updates import _offer
-    components = yaml.safe_load((ready_updates.repo / MANIFEST).read_text())["spec"]["components"]
-    return ready.body(_offer(row), components, dict(row, kind=ready.Kind(**row["kind"])), checks,
-                      "c" * 40, WEB, datetime.date.fromisoformat(TODAY))
+def body_of(ready_updates, key):
+    """The text for a group, whether it has a place or not."""
+    red = ready_updates.plan()["red"]
+    world = World(Facts(ready_updates.facts, datetime.date.fromisoformat(TODAY),
+                        str(ready_updates.repo)))
+    [found] = [each for each in prepared(world, red)[0] if each[0].key == key]
+    return ready.body(found[0], world.components, found[1], None, "c" * 40, WEB, world.facts.today)
 
 
 def test_the_links_open_a_form_that_is_filled_in(ready_updates):
@@ -561,26 +588,23 @@ def test_later_is_the_first_day_of_a_month(today, day):
 
 def test_the_text_says_what_the_test_cluster_leaves_out(ready_updates):
     four(ready_updates)
-    rows = {row["key"]: row for row in ready_updates.plan()["offers"]}
-    text = body_of(ready_updates, rows["kube-vip"])
+    text = body_of(ready_updates, "kube-vip")
     assert ("`kind-e2e` does not install kube-vip: the host writes its static pod, for a cluster "
             "with HA." in text)
     assert "`kind-e2e` installs" not in text
     # hangar has no feature gate in the fixture, so the test installs it
-    assert "`kind-e2e` installs hangar, hangar-node-agent, headlamp." in body_of(
-        ready_updates, rows["hangar"])
+    assert "`kind-e2e` installs hangar, hangar-node-agent, headlamp." in body_of(ready_updates, "hangar")
 
 
 def test_the_text_promises_the_lab_only_when_every_release_needs_it(ready_updates, monkeypatch):
     four(ready_updates)
-    rows = {row["key"]: row for row in ready_updates.plan()["offers"]}
     promise = "has to pass the test in the lab"
-    assert promise in body_of(ready_updates, rows["hangar"])
-    assert promise not in body_of(ready_updates, rows["argocd"])        # a minor
+    assert promise in body_of(ready_updates, "hangar")
+    assert promise not in body_of(ready_updates, "argocd")        # a minor
     monkeypatch.setattr(ready.lab_gate, "NEEDS_LAB",
                         {"cluster": ready.lab_gate.BY_COMPONENT, "node": ready.lab_gate.ALWAYS})
-    assert promise not in body_of(ready_updates, rows["hangar"])
-    assert "It did not run in the lab, on real nodes.\n" in body_of(ready_updates, rows["hangar"])
+    assert promise not in body_of(ready_updates, "hangar")
+    assert "It did not run in the lab, on real nodes.\n" in body_of(ready_updates, "hangar")
 
 
 def test_the_text_has_the_results_of_the_checks(ready_updates):
@@ -659,22 +683,27 @@ class Hub(GitHub):
                         GITHUB_SERVER_URL="https://github.com", GITHUB_RUN_ATTEMPT="1",
                         GITHUB_REPOSITORY="gpillon/k4all")
 
-    def plan(self, minors=1, offers=True):
-        """The plan with a new minor of MetalLB, or without."""
+    def plan(self, minors=1):
+        """The facts of the job `plan`, with a new minor of MetalLB."""
         old = yaml.safe_load((self.path / "seed" / MANIFEST).read_text())[
             "spec"]["components"]["metallb"]["version"]
         major, minor, _ = old[1:].split(".")
-        new = "v%s.%d.0" % (major, int(minor) + minors)
-        update = {"name": "metallb", "from": old, "to": new, "released": "2026-12-01T00:00:00Z",
-                  "since": "2026-12-01T00:00:00Z", "versions": [new[1:]], "line": new[1:-2],
-                  "why": ["component minor"], "notes": None,
-                  "pins": [{"pin": "metallb.version", "from": old, "to": new}]}
-        row = {"key": "metallb", "updates": [update], "ended": [], "class": "cluster", "why": "x",
-               "kind": {"left_out": {}, "pods": {}}, "names": {}, "needs": []}
-        path = self.path / "plan.json"
-        path.write_text(json.dumps({"offers": [row] if offers else [], "told": [], "unread": [],
-                                    "gone": {"metallb": "it is on hold"}}))
-        return path
+        rows = [{"version": tag, "date": "2026-12-0%dT00:00:00Z" % (at + 1), "prerelease": False,
+                 "url": "https://github.com/metallb/metallb/releases/tag/" + tag}
+                for at, tag in enumerate([old, "v%s.%d.0" % (major, int(minor) + minors)])]
+        folder = self.path / "plan"
+        folder.mkdir(exist_ok=True)
+        (folder / "plan.json").write_text(json.dumps({"on": True, "red": {}}))
+        (folder / "upstream.json").write_text(json.dumps({"sources": {
+            "github:metallb/metallb": {"versions": rows}}}))
+        return folder
+
+    def on_hold(self):
+        """main gets a hold for the new minor."""
+        holds = self.path / "seed" / HOLDS
+        holds.write_text(holds.read_text() + "  - component: metallb\n    version: v0.17.0\n"
+                                             "    reason: it can wait\n    expires: 2099-01-01\n")
+        self.commit(self.path / "seed", "main")
 
     def run_plan(self, *args, **kwargs):
         plan, checkout = self.plan(*args, **kwargs), self.path / "checkout"
@@ -745,18 +774,21 @@ def test_a_persons_commit_stays(hub):
     (tree / "new").write_text("mine\n")
     hub.commit(tree, BRANCH)
     before, writes = hub.git(hub.origin, "rev-parse", BRANCH), hub.writes()
-    for args in ({"minors": 2}, {"offers": False}):
-        proc = hub.run_plan(**args)
-        assert proc.returncode == 0 and "has work of a person" in proc.stdout
+    assert "has work of a person" in hub.run_plan(minors=2).stdout
+    hub.on_hold()
+    proc = hub.run_plan()
+    assert proc.returncode == 0 and "has work of a person" in proc.stdout
     assert hub.git(hub.origin, "rev-parse", BRANCH) == before and hub.writes() == writes
 
 
 def test_what_is_decided_closes_with_the_reason(hub):
     hub.run_plan()
-    proc = hub.run_plan(offers=False)
+    hub.on_hold()
+    proc = hub.run_plan()
     assert proc.returncode == 0, proc.stderr
     assert [pull["state"] for pull in hub.pulls()] == ["closed"]
-    assert hub.saved("comments") == ["Closed: it is on hold."]
+    assert hub.saved("comments") == [
+        "Closed: metallb v0.17.0 is on hold until 2099-01-01 (`it can wait`)."]
     assert BRANCH not in hub.git(hub.origin, "branch")
 
 

@@ -20,10 +20,10 @@ run-name: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow
 # The rules are in the release planner (release-planner.py ready-updates), not here. Two
 # jobs, so that the App's key and upstream's charts never meet:
 #   plan           reads upstream and renders the charts. It has no secret. Its artifact is
-#                  data: the versions, and what is known about them.
+#                  facts: upstream's versions, and what chart-pins says against the new ones.
 #   pull-requests  has the App's token. The environment release-bot gives the key to main
-#                  alone. It checks the data again, and makes the texts and the manifest
-#                  itself, with the code of main.
+#                  alone. It decides, and makes the texts and the manifest itself, with the
+#                  code of main and those facts.
 
 on:
   schedule:
@@ -97,8 +97,10 @@ jobs:
       - name: Which updates get a pull request
         id: plan
         run: |
+          set -o pipefail
           python3 bootc/upgrade/release-planner.py ready-updates plan --today "$TODAY" \
             --facts facts --output ready/plan.json | tee -a "$GITHUB_STEP_SUMMARY"
+          cp facts/upstream.json ready/
           echo "on=$(jq -r .on ready/plan.json)" >> "$GITHUB_OUTPUT"
 
       - name: Say what the release bot would do, with the whole texts
@@ -106,6 +108,7 @@ jobs:
         # writes nothing.
         if: ${{ steps.plan.outputs.on != 'true' || !(github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.dry_run == false)) }}
         run: |
+          set -o pipefail
           bash bootc/upgrade/ready-facts.sh facts
           python3 bootc/upgrade/release-planner.py ready-updates decide --dry-run \
             --today "$TODAY" --facts facts --plan ready/plan.json --output dry-run \
@@ -159,4 +162,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BOT_TOKEN: ${{ steps.app.outputs.token }}
-        run: bash bootc/upgrade/ready-pull-requests.sh "$RUNNER_TEMP/ready/plan.json"
+        run: bash bootc/upgrade/ready-pull-requests.sh "$RUNNER_TEMP/ready"
