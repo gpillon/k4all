@@ -15,6 +15,30 @@ elif [ -f "$DONE_FILE" ]; then
     rm -f "$DONE_FILE"
 fi
 
+# holds_nothing DEVICE: a plain Linux partition with nothing on it. A disk
+# layout made by hand can have partitions that hold data and are not mounted.
+# The type: the BIOS boot partition has no signature, and the boot loader is in
+# it. The first MiB: a raw volume or an encrypted one can have no signature
+# either. The installer asks the same (_holds_nothing in the addon's
+# installation.py).
+holds_nothing() {
+    local kind found start why=""
+    if ! kind=$(blkid -p -o value -s PART_ENTRY_TYPE "$1" 2>/dev/null) \
+            || ! found=$(wipefs -n "$1" 2>/dev/null) \
+            || ! start=$(head -c 1048576 "$1" 2>/dev/null | tr -d '\0' | wc -c); then
+        why="it cannot be read, or has more than one signature"
+    elif ! [[ "${kind,,}" =~ ^(0fc63daf-8483-4772-8e79-3d69d8477de4|e6d6d379-f507-44c2-a23c-238f2a3df928|0x83|0x8e)$ ]]; then
+        why="its type is not Linux data or Linux LVM"
+    elif [ -n "$found" ]; then
+        why="it has a file system or another signature"
+    elif [ "$start" -ne 0 ]; then
+        why="it holds data that k4all does not know"
+    fi
+    [ -z "$why" ] && return 0
+    echo "$1 is not taken for vg_data: $why"
+    return 1
+}
+
 # Check if vg_data already exists (created during install by Anaconda addon)
 if vgdisplay vg_data &>/dev/null; then
     echo "Volume group vg_data already exists."
@@ -51,7 +75,7 @@ else
     for num in 5 6 7 4; do
         candidate="/dev/${disk_name}${partition_suffix}${num}"
         if [ -b "$candidate" ]; then
-            if ! pvs "$candidate" &>/dev/null; then
+            if ! pvs "$candidate" &>/dev/null && holds_nothing "$candidate"; then
                 partition_name="$candidate"
                 break
             fi
@@ -59,7 +83,7 @@ else
     done
 
     if [ -z "$partition_name" ]; then
-        echo "WARNING: No partition available for vg_data - skipping LVM setup"
+        echo "WARNING: No empty partition for vg_data on $disk_name (5, 6, 7 and 4 were looked at) - skipping LVM setup"
         echo "To use TopoLVM storage, create a partition and rerun this service"
         mkdir -p "$ROOT/opt/k4all"
         touch "$DONE_FILE"
