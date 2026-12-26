@@ -260,6 +260,16 @@ def test_only_the_checkouts_that_push_keep_a_token(workflow):
     assert keeps == {"pull-requests" if workflow is READY else "pull-request"}
 
 
+def test_the_plan_cannot_replace_a_script_of_main():
+    """download-artifact up to v6.0.0 lets `x/../../../y` out of its folder, and the job that
+    unpacks has the key. This is the version that was tried with such archives."""
+    [step] = [step for step in READY["jobs"]["pull-requests"]["steps"]
+              if "download-artifact" in step.get("uses", "")]
+    assert step["uses"] == "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
+    assert step["with"] == {"name": "ready-updates", "path": "${{ runner.temp }}/ready"}
+    assert WORKFLOWS["ready-updates.yaml"].count("download-artifact") == 1
+
+
 def test_the_judge_of_the_answers_has_no_key_and_takes_nothing_from_an_artifact():
     jobs = ANSWERS["jobs"]
     assert set(jobs["wait"]["permissions"].values()) == {"read"}
