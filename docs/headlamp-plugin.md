@@ -153,8 +153,8 @@ From k4all v2.7.2 (k4all-operator v0.7.0) the operator checks what each
 node's drain and reboot would do: every 30 minutes while a release is
 available or an upgrade runs, before each node's drain, and when you click
 **Check again** (with dry-run evictions). The **Before you upgrade** panel
-shows its verdict ("1 thing will stop the upgrade, 10 VMs will shut down, 7
-until their node is back", per hop when the path has several), then a card
+shows its verdict ("1 thing will stop the upgrade; 10 VMs will shut down, 7 of
+them until their node is back", per hop when the path has several), then a card
 per node in upgrade order:
 
 - what **stops the drain** (a single-instance database, a VM that cannot
@@ -212,7 +212,7 @@ upgrade from kubectl meanwhile: `kubectl get clusterupgrade k4all -w`,
 "Ask also for disruptions" in the upgrade settings makes a node wait for an
 answer to what would only disrupt too; off (the default), an unattended
 upgrade goes through them as reported. The same in the API, for kubectl:
-[Before you upgrade](upgrades.md#before-you-upgrade-from-v272).
+[upgrade-checks.md](upgrade-checks.md).
 
 ### When a node gets stuck
 
