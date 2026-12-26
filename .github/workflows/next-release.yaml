@@ -20,6 +20,11 @@ on:
 permissions:
   contents: read
 
+# A push to the pull request cancels the check of the push before it.
+concurrency:
+  group: next-release-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   next-release:
     name: next-release
@@ -27,7 +32,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Check out the pull request, merged into its base
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 2   # the merge commit and its parents
 

@@ -22,6 +22,11 @@ on:
 permissions:
   contents: read
 
+# A push to the pull request cancels the check of the push before it.
+concurrency:
+  group: chart-pins-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   chart-pins:
     name: chart-pins
@@ -31,7 +36,7 @@ jobs:
       MANIFEST: bootc/overlay/usr/local/share/k4all-release.yaml
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           # The merge commit of the pull request and its parents: the first
           # one is the tip of the base branch.
