@@ -89,7 +89,7 @@ KINDS = {
     "pull-waits": "yellow",         # the bot does not merge while a release is on its way
     "system-soon": "yellow",        # SYSTEM_SOON_DAYS to go, a high security problem, or an
                                     # update that is on main and in no release
-    "merged": "yellow",             # updates on main that no release has: a person makes it
+    "merged": "yellow",             # updates on main that no release has yet
     "security-unsure": "yellow",    # the list names no version: a person has to look
     "security-part": "yellow",      # a high security problem in a component of the clusters
     "needs-lab": "yellow",          # the bot takes it, and a lab must be on

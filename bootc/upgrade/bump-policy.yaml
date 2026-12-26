@@ -92,6 +92,16 @@
 # What counts is the value on main at the moment of the merge.
 autoMerge: report-only
 
+# autoCut: whether the cluster track cuts a cluster patch by itself
+# (docs/upgrades.md, "The cluster track cuts a cluster patch"; ADR-0020):
+#   report-only    never: each run says which release it would cut, with its
+#                  entry in releases.yaml and its notes, and changes nothing
+#   cluster-patch  when nothing is in the way, the release bot opens the release
+#                  pull request, merges it and tags the merge
+# It does not need autoMerge. What counts is the value on main at the moment of
+# the merge and of the tag. The maintainer turns it on (k4all#260).
+autoCut: report-only
+
 components:
   # --- Networking ---
   calico:
@@ -328,10 +338,8 @@ components:
       "0.8.1": *operator-0-8
     nodeImage: true
     byHand: >-
-      a release in bootc/upgrade/releases.yaml that syncs the release manifest
-      and names the new operator in its notes, and, when the operator's
-      install.yaml does not name them, the images that it starts by itself in
-      `moreImages` of bootc/upgrade/bump-policy.yaml
+      the images that the operator starts by itself, in `moreImages` of
+      bootc/upgrade/bump-policy.yaml, when its install.yaml does not name them
     pins: [k4all-operator.version, k4all-metadata.version]
 
   k4all-addon:

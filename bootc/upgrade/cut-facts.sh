@@ -1,0 +1,175 @@
+#!/bin/bash
+# cut-facts.sh DIR [notes] [pull] [commit SHA]
+#
+# The facts of "release-planner.py cut", "entry" and "in-flight" in the directory DIR
+# (release_planner/cut.py says what each file has): GitHub's releases and tags, the
+# open pull requests, the release branches, what came to main since the last release,
+# and the commit that this checkout has. A file is there only when its fetch
+# succeeded: the planner turns a gap into a red reason. Exit 1 when one is missing.
+#
+#   notes       also what the notes need: the charts and manifests that changed
+#               (chart-facts.sh, it needs helm), the architectures of the new images
+#               (image-facts.sh, it needs skopeo) and upstream's versions
+#   pull        also the release bot's open release pull request, in DIR/pull
+#               (bot-owned-facts.sh), with what its merge into this checkout would give:
+#                 merged.json  {tree, main}. main: the last commit of main by now
+#                 merged-diff  git diff --raw -z to that tree
+#                 merged/      the files of that tree that the diff names
+#   commit SHA  also commit.json, {commit, tree, onMain} of the commit to tag
+#
+# It only reads. Runs in a checkout of main with its history and all tags, with
+# GH_TOKEN (contents, pull-requests and checks: read), GITHUB_REPOSITORY and
+# GITHUB_REPOSITORY_OWNER. Only a token with contents: write sees a draft release.
+set -uo pipefail
+
+UPGRADE="$(dirname "$(readlink -f "$0")")"
+MANIFEST=bootc/overlay/usr/local/share/k4all-release.yaml
+RELEASES=bootc/upgrade/releases.yaml
+PLANNER=(python3 "$UPGRADE/release-planner.py")
+
+mkdir -p "$1" && facts="$(cd "$1" && pwd)" && cd "$UPGRADE/../.." || exit 1
+shift
+status=0
+
+# save NAME COMMAND...
+save() {
+  local file="${facts}/$1"
+  shift
+  mkdir -p "$(dirname "$file")"
+  if "$@" > "${file}.part"; then
+    mv "${file}.part" "${file}"
+  else
+    rm -f "${file}.part"
+    echo "cut-facts: could not write ${file#"$facts/"}" >&2
+    status=1
+    return 1
+  fi
+}
+
+head_json() {
+  jq -n --arg commit "$(git rev-parse HEAD)" --arg tree "$(git rev-parse 'HEAD^{tree}')" \
+    '{$commit, $tree}'
+}
+
+# In a place of their own: a tag of this checkout stays as it is.
+dates() {
+  git fetch --quiet --no-tags --prune origin "+refs/tags/v*:refs/cut/tags/v*" &&
+    TZ=UTC git for-each-ref refs/cut/tags \
+      --format='%(refname:lstrip=3) %(creatordate:format-local:%Y-%m-%dT%H:%M:%SZ)' |
+    jq -R 'split(" ") | {(.[0]): .[1]}' | jq -s add
+}
+
+branches() {
+  git ls-remote --heads origin | sed 's#^.*refs/heads/##' | jq -R . | jq -s .
+}
+
+# The open pull requests into main, and whether each changes releases.yaml.
+pulls() {
+  local number changes
+  gh api --paginate "repos/{owner}/{repo}/pulls?state=open&base=main&per_page=100" |
+    jq -s '[.[][] | {number, author: .user.login, headRef: .head.ref, created: .created_at,
+                     sameRepo: (.head.repo.full_name == .base.repo.full_name)}]' \
+      > "${facts}/pulls.part" || return 1
+  for number in $(jq -r '.[].number' "${facts}/pulls.part"); do
+    gh api --paginate "repos/{owner}/{repo}/pulls/${number}/files?per_page=100" |
+      jq -s --arg path "$RELEASES" 'any(.[][]; .filename == $path)' \
+        > "${facts}/changes.part" || return 1
+    changes="$(cat "${facts}/changes.part")"
+    [ -n "$changes" ] || return 1
+    if [ "$changes" = true ]; then
+      # A fork's too. Its file is only read. Without it, its versions are not known.
+      git fetch --quiet --no-tags origin "refs/pull/${number}/head" || return 1
+      save "pulls/${number}.yaml" git cat-file blob "FETCH_HEAD:${RELEASES}" || true
+    fi
+    jq --argjson number "$number" --argjson changes "$changes" \
+      'map(if .number == $number then . + {releases: $changes} else . end)' \
+      "${facts}/pulls.part" > "${facts}/next.part" &&
+      mv "${facts}/next.part" "${facts}/pulls.part" || return 1
+  done
+  cat "${facts}/pulls.part"
+}
+
+# {version: the addresses of who last changed its entry, and its notes} for each file of
+# notes whose version has no tag. A merge is nobody's change.
+written_by() {
+  local file version entry notes
+  for file in docs/release-notes/v*.md; do
+    version="$(basename "$file" .md)"
+    if [ ! -f "$file" ] || jq -e --arg tag "$version" 'has($tag)' "${facts}/tag-dates.json" \
+        > /dev/null; then continue; fi
+    grep -qx -- "  - version: ${version}" "$RELEASES" || continue
+    entry="$(git log -1 -s --no-merges --format=%ae \
+      -L "/^  - version: ${version//./\\.}\$/,/^ *\$/:${RELEASES}")" || return 1
+    notes="$(git log -1 --no-merges --format=%ae -- "$file")" || return 1
+    jq -n --arg version "$version" --arg entry "$entry" --arg notes "$notes" \
+      '{($version): ([$entry, $notes] | unique)}'
+  done | jq -s 'add // {}'
+}
+
+save head.json head_json
+"$UPGRADE/promote-facts.sh" "$facts" next || status=1
+save tag-dates.json dates
+save branches.json branches
+save pulls.json pulls
+rm -f "$facts"/*.part
+[ ! -f "$facts/tag-dates.json" ] || save written-by.json written_by
+bash "$UPGRADE/watch-facts/classify.sh" "$facts" || status=1
+latest="$(jq -r '.[] | select(.isLatest) | .tagName' "$facts/releases.json" |
+  grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+')"
+save latest.yaml git show "refs/cut/tags/${latest}:${MANIFEST}"
+
+notes() {
+  local plan="$facts/charts/plan.json"
+  save charts/plan.json "${PLANNER[@]}" release-notes plan --old "$facts/latest.yaml" \
+    --new "$MANIFEST" || return 0
+  bash "$UPGRADE/chart-facts.sh" "$plan" "$facts/charts" || status=1
+  bash "$UPGRADE/watch-facts/upstream.sh" "$facts" || status=1
+  # With a chart that is missing the list is not complete, and the planner says so.
+  "${PLANNER[@]}" release-notes images --old "$facts/latest.yaml" --new "$MANIFEST" \
+    --facts "$facts/charts" > "$facts/images.txt" || status=1
+  bash "$UPGRADE/image-facts.sh" < "$facts/images.txt" > "$facts/platforms.json" || status=1
+}
+
+merged_json() {
+  git fetch --quiet --no-tags origin "+refs/heads/main:refs/cut/main" || return 1
+  jq -n --arg tree "$1" --arg main "$(git rev-parse refs/cut/main)" '{$tree, $main}'
+}
+
+pull() {
+  local head tree path
+  mkdir -p "$facts/pull"
+  BOT_BRANCH=bot/release bash "$UPGRADE/bot-owned-facts.sh" "$facts/pull" || status=1
+  head="$(jq -r '.head // empty' "$facts/pull/pull.json")"
+  [ -n "$head" ] || return 0
+  # Two sides that do not merge have no tree: the planner then says that it is missing.
+  if ! tree="$(git merge-tree --write-tree HEAD "$head" 2> /dev/null)"; then
+    echo "cut-facts: the pull request does not merge into this commit" >&2
+    status=1
+    return 0
+  fi
+  save pull/merged.json merged_json "$tree"
+  save pull/merged-diff git diff --raw -z --no-renames --no-abbrev --no-ext-diff HEAD "$tree"
+  git diff --name-only -z --no-renames --diff-filter=d HEAD "$tree" > "$facts/pull/names"
+  while IFS= read -r -d '' path; do
+    save "pull/merged/${path}" git cat-file blob "${tree}:${path}"
+  done < "$facts/pull/names"
+}
+
+commit_json() {
+  local on_main=false
+  git fetch --quiet --no-tags origin "+refs/heads/main:refs/cut/main" || return 1
+  if git merge-base --is-ancestor "$1" refs/cut/main; then on_main=true; fi
+  jq -n --arg commit "$1" --arg tree "$(git rev-parse "$1^{tree}")" --argjson onMain "$on_main" \
+    '{$commit, $tree, $onMain}'
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    notes) notes ;;
+    pull) pull ;;
+    commit) save commit.json commit_json "$2"; shift ;;
+    *) echo "cut-facts: unknown part '$1'" >&2; exit 1 ;;
+  esac
+  shift
+done
+exit "$status"

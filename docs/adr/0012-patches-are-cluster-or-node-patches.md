@@ -112,3 +112,8 @@ release that waits as a candidate the lab test in CI replaces the round by hand
   until now stops the release: an update of Ceph or KubeVirt that did not finish, a guest
   that stood still.
 - arm64 gets no lab test, as before.
+
+## Amendment, 2026-12-26: who cuts a patch
+
+The release automation can cut a cluster patch by itself, when every gate is green:
+[ADR-0020](0020-ci-cuts-patch-releases-when-every-gate-is-green.md).

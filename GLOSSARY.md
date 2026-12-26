@@ -347,6 +347,10 @@ _Avoid_: weekly watch, release watch (it is the **watch**), pipeline, channel, s
 A cluster patch or a node patch that the release automation cuts from in-line updates, with no person involved. The automatic patches of a stream share one row in the table of releases (docs/upgrades.md).
 _Avoid_: bot release, unattended release, nightly
 
+**Release pull request**:
+The pull request that prepares a release: it adds the release's entry to `releases.yaml`, and its notes. The release bot has one of its own for an automatic patch, from the branch `bot/release`, with three files and no other change. After its merge the tag is made on that merge.
+_Avoid_: release commit (of the release bot's), bump pull request (that one moves the pins)
+
 **Change fragment**:
 A small file in a pull request that says which class of release the change needs (a cluster patch, a node patch or a minor release) and whether it touches the work before the reboot. A pull request that touches the release manifest or the host has one, named after its number.
 _Avoid_: changelog entry, changeset, news fragment

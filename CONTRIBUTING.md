@@ -218,7 +218,8 @@ never merges: start the cluster track itself again.
 A release on its way always holds the merge, and that is red only when its tag is
 older than 8 days: a promotion takes no longer when nothing is wrong. Nothing
 starts the cluster track after the promotion. Start it by hand, or the pull
-request waits for the next run, up to two weeks.
+request waits for the next run, up to two weeks. A start by hand moves the pins as
+on a Monday, but it cuts a release only with `-f dry_run=false`.
 
 To stop a merge, do one of these on the pull request:
 
@@ -235,3 +236,8 @@ The switch for all of it is `autoMerge` in the same file. With `report-only` eac
 run prints the verdict and the bot merges nothing; only a required check that is
 not green makes it red. With `bot-owned` it merges. The value on `main` at the
 moment of the merge counts.
+
+After the merge the same run can cut a cluster patch, with a second pull request of
+the bot from the branch `bot/release`. That has a switch of its own, `autoCut`, and
+the same ways to stop it:
+[docs/upgrades.md](docs/upgrades.md#the-cluster-track-cuts-a-cluster-patch).

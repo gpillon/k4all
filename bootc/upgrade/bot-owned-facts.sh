@@ -29,7 +29,7 @@
 # (contents, pull-requests and checks: read) and GITHUB_REPOSITORY_OWNER.
 set -uo pipefail
 
-BRANCH=bot/cluster-track
+BRANCH="${BOT_BRANCH:-bot/cluster-track}"
 MAIN=refs/remotes/origin/main
 MANIFEST=bootc/overlay/usr/local/share/k4all-release.yaml
 POLICY=bootc/upgrade/bump-policy.yaml

@@ -901,8 +901,10 @@ class Run:
     """One run of the cluster track: its jobs do what the workflow file says, step
     by step. Only the job `bump` is played, and the actions, which are few."""
 
-    def __init__(self, github, patch=1, attempt=1, wait=None, bump=True):
+    def __init__(self, github, patch=1, attempt=1, wait=None, bump=True, event="schedule",
+                 dry_run=None, ref="refs/heads/main"):
         self.github, self.attempt, self.wait = github, attempt, wait
+        self.given = {"github.event_name": event, "inputs.dry_run": dry_run, "github.ref": ref}
         self.sha = github.git(github.origin, "rev-parse", "main").strip()
         self.artifacts = github.path / "artifacts"
         shutil.rmtree(self.artifacts, ignore_errors=True)
@@ -918,16 +920,29 @@ class Run:
         if kind in ("needs", "steps"):
             name, outputs, key = rest.split(".")
             assert outputs == "outputs"
-            known = self.jobs[name]["outputs"] if kind == "needs" else steps.get(name, {})
+            known = (self.jobs.get(name, {"outputs": {}})["outputs"] if kind == "needs"
+                     else steps.get(name, {}))
             return known.get(key, "")
         return {"github.token": "default-token", "github.server_url": "https://github.com",
                 "github.repository": "gpillon/k4all", "github.run_id": "7",
-                "github.ref": "refs/heads/main", "runner.temp": str(self.github.path / "temp"),
+                "runner.temp": str(self.github.path / "temp"), **self.given,
                 "vars.K4ALL_BOT_CLIENT_ID": "id", "secrets.K4ALL_BOT_PRIVATE_KEY": "key",
                 }[expression]
 
-    def expand(self, text, steps):
-        return re.sub(r"\$\{\{ (.+?) \}\}", lambda found: self.value(found[1], steps), str(text))
+    def expression(self, text, steps, needs=()):
+        """What GitHub makes of ``text``, for the few forms that the file has."""
+        if text == "toJSON(needs)":
+            return json.dumps({name: self.jobs[name] for name in needs if name in self.jobs})
+        text = re.sub(r"\b(needs|github|steps|vars|secrets|runner|inputs)\.[\w.-]+",
+                      lambda found: repr(self.value(found[0], steps)), text)
+        for old, new in (("!cancelled()", "True"), ("&&", " and "), ("||", " or "),
+                         ("success()", "True"), ("== false", "is False")):
+            text = text.replace(old, new)
+        return eval(text.strip(), {"__builtins__": {}})
+
+    def expand(self, text, steps, needs=()):
+        return re.sub(r"\$\{\{ (.+?) \}\}",
+                      lambda found: str(self.expression(found[1], steps, needs)), str(text))
 
     def starts(self, job):
         condition = job.get("if", "success()").replace("${{", "").replace("}}", "")
@@ -935,11 +950,7 @@ class Run:
         if "cancelled()" not in condition and "always()" not in condition:
             if any(self.jobs[name]["result"] != "success" for name in needs):
                 return False
-        condition = re.sub(r"(needs|github)\.[\w.-]+", lambda found: repr(self.value(found[0], {})),
-                           condition)
-        for old, new in (("!cancelled()", "True"), ("&&", "and"), ("success()", "True")):
-            condition = condition.replace(old, new)
-        return eval(condition.strip(), {"__builtins__": {}})
+        return self.expression(condition, {})
 
     def job(self, name):
         """Runs one job; its result, or "skipped"."""
@@ -952,7 +963,7 @@ class Run:
         for old in (work, temp):
             shutil.rmtree(old, ignore_errors=True)
         temp.mkdir()
-        steps = {}
+        steps, needs = {}, job["needs"] if isinstance(job["needs"], list) else [job["needs"]]
         for step in job["steps"]:
             condition = step.get("if", "")
             assert condition in ("", "${{ !cancelled() }}")
@@ -967,7 +978,7 @@ class Run:
                            GITHUB_STEP_SUMMARY=str(temp / "summary"))
                 env.pop("GH_TOKEN")
                 for holder in (TRACK, job, step):
-                    env.update({key: self.expand(value, steps)
+                    env.update({key: self.expand(value, steps, needs)
                                 for key, value in holder.get("env", {}).items()})
                 if self.wait is not None:
                     env["WAIT_MINUTES"] = str(self.wait)
@@ -986,7 +997,9 @@ class Run:
             elif action == "actions/checkout":
                 self.github.git(self.github.path, "clone", "--quiet", self.github.origin, work)
                 self.github.git(work, "checkout", "--quiet", "-B", "main",
-                                "origin/" + options["ref"] if "ref" in options else self.sha)
+                                self.commit_of(options["ref"]) if "ref" in options else self.sha)
+            elif action == "azure/setup-helm":
+                assert options["version"].startswith("v")
             elif action == "actions/upload-artifact":
                 source = work / options["path"]
                 target = self.artifacts / options["name"]
@@ -1004,6 +1017,10 @@ class Run:
         mine["outputs"] = {key: self.expand(value, steps)
                            for key, value in job.get("outputs", {}).items()}
         return mine["result"]
+
+    @staticmethod
+    def commit_of(ref):
+        return ref if re.fullmatch("[0-9a-f]{40}", ref) else "origin/" + ref.removeprefix("refs/heads/")
 
     def decision(self):
         return json.loads(self.jobs["bot-owned"]["outputs"]["decision"])

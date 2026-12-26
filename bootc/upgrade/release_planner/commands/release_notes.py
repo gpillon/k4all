@@ -49,6 +49,7 @@ component's images are missing, and the release must not go out like this. Exit 
 and nothing printed, when a file cannot be read.
 """
 
+import collections
 import json
 import os
 import sys
@@ -102,7 +103,37 @@ def _manifest(path):
     return manifest, pins
 
 
-def _sources(path):
+# What changes between two release manifests. moves: of release_notes.moved().
+# problems: why the list of images is not complete; the release must not go out then.
+Changes = collections.namedtuple("Changes", "moves images unread unknown problems")
+
+
+def compare(old, new, facts, repo):
+    """The Changes between the manifests in the files ``old`` and ``new``. facts: the
+    directory of chart-facts.sh. ValueError, PolicyError."""
+    manifests, pins = zip(*(_manifest(path) for path in (old, new)))
+    entries = load_policy(os.path.join(repo, POLICY))
+    images, unread, named = release_notes.new_images(
+        *manifests, plan(*pins, {}, values=True), lambda render: objects_of(facts, render),
+        {name: entry.image_args for entry in entries if entry.image_args
+         for name in release_notes.components_of(entry)})
+    problems = ["cannot read the images of %s %s: %s" % (name, version, why)
+                for side in unread for (name, version), why in side.items()]
+    moves = release_notes.moved(
+        entries, *(manifest["spec"]["components"] for manifest in manifests))
+    unknown = release_notes.not_looked_up(moves, unread[1], named)
+    return Changes(moves, images, unread[1], unknown, problems + list(unknown.values()))
+
+
+def sections(changes, since, sources, platforms):
+    """The two sections of `changes`, as Markdown."""
+    return "\n".join([
+        release_notes.components_section(changes.moves, since, sources),
+        release_notes.images_section(changes.images, since, changes.moves, changes.unread,
+                                     changes.unknown, platforms)])
+
+
+def read_sources(path):
     """The `sources` of upstream.json. ValueError."""
     sources = read_file(path, dict).get("sources")
     if not isinstance(sources, dict):
@@ -110,47 +141,31 @@ def _sources(path):
     return sources
 
 
-def _changes(args, manifests, difference):
+def _changes(args):
     """(the text, the exit code) of `images` and `changes`."""
-    old, new = manifests
-    entries = load_policy(os.path.join(args.repo, POLICY))
-    images, unread, named = release_notes.new_images(
-        old, new, difference, lambda render: objects_of(args.facts, render),
-        {name: entry.image_args for entry in entries if entry.image_args
-         for name in release_notes.components_of(entry)})
-    for side in unread:
-        for (name, version), why in side.items():
-            error("cannot read the images of %s %s: %s" % (name, version, why))
-    moves = release_notes.moved(
-        entries, *(manifest["spec"]["components"] for manifest in manifests))
-    unknown = release_notes.not_looked_up(moves, unread[1], named)
-    for what_to_do in unknown.values():
-        error(what_to_do)
-    code = 1 if any(unread) or unknown else 0
+    changes = compare(args.old, args.new, args.facts, args.repo)
+    for why in changes.problems:
+        error(why)
+    code = 1 if changes.problems else 0
     if args.mode == "images":
-        return "".join(image + "\n" for image in images), code
-    sources = _sources(args.upstream) if args.upstream else None
-    for why in (release_notes.unread_sources(moves, sources) if args.upstream else
+        return "".join(image + "\n" for image in changes.images), code
+    sources = read_sources(args.upstream) if args.upstream else None
+    for why in (release_notes.unread_sources(changes.moves, sources) if args.upstream else
                 ["no --upstream: the links go to each project's list of releases"]):
         warning("Release notes", why)
     platforms = release_notes.read_platforms(args.platforms) if args.platforms else None
-    return "\n".join([
-        release_notes.components_section(moves, args.since, sources),
-        release_notes.images_section(
-            images, args.since, moves, unread[1], unknown, platforms)]), code
+    return sections(changes, args.since, sources, platforms), code
 
 
 def run(args):
     try:
         if args.mode == "tests":
             text, code = release_notes.tests_section(read_file(args.results, list)), 0
+        elif args.mode == "plan":
+            pins = [_manifest(path)[1] for path in (args.old, args.new)]
+            text, code = json.dumps(plan(*pins, {}, values=True), indent=2) + "\n", 0
         else:
-            manifests, pins = zip(*(_manifest(path) for path in (args.old, args.new)))
-            difference = plan(*pins, {}, values=True)
-            if args.mode == "plan":
-                text, code = json.dumps(difference, indent=2) + "\n", 0
-            else:
-                text, code = _changes(args, manifests, difference)
+            text, code = _changes(args)
     except (OSError, ValueError, PolicyError) as exc:
         error(str(exc))
         return 1

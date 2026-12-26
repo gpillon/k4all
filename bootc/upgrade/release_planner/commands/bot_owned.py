@@ -88,7 +88,7 @@ OVER, NOT_YET, NOT_IT = 0, 1, 3     # exit codes of `ended`; argparse has 2
 Look = collections.namedtuple("Look", "others releases checks stopped unknown lines")
 
 
-def _time(text):
+def time_of(text):
     return datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -105,7 +105,7 @@ def add_arguments(parser):
         if name in ("confirm", "refused"):
             mode.add_argument("--told", required=True, metavar="FILE")
         if name in ("judge", "confirm"):
-            mode.add_argument("--now", required=True, type=_time, metavar="YYYY-MM-DDTHH:MM:SSZ")
+            mode.add_argument("--now", required=True, type=time_of, metavar="YYYY-MM-DDTHH:MM:SSZ")
         if name == "confirm":
             mode.add_argument("--attempt", required=True, type=int, metavar="N",
                               help="which attempt of the workflow run this is")
@@ -119,7 +119,7 @@ def add_arguments(parser):
 
 
 # --- the facts ----------------------------------------------------------------------
-def _text(facts, name):
+def read_text(facts, name):
     """The fact ``name`` as it is, line ends included; a byte that is no UTF-8
     becomes a character that no text has. FactError."""
     try:
@@ -132,7 +132,7 @@ def _text(facts, name):
         raise FactError("cannot read %s: %s" % (name, exc)) from None
 
 
-def _pull(facts):
+def read_pull(facts):
     """The open pull request of the bot's branch, or None. FactError."""
     pull = facts.json("pull.json")
     if pull is None:
@@ -143,7 +143,7 @@ def _pull(facts):
     return pull
 
 
-def _checked(check, *args):
+def checked(check, *args):
     """(what ``check`` gives, what could not be checked). Whatever goes wrong in
     it is no yes: some of what it reads is of the pull request."""
     try:
@@ -166,18 +166,18 @@ def _merges(facts):
     return load_auto_merge(_tree(facts, "main").repo_path(POLICY))
 
 
-def _commits(facts, pull):
+def read_commits(facts, pull):
     doc = facts.json("commits.json")
     return bot_owned.wrong_commits(doc["base"], pull["head"], doc["commits"])
 
 
 def _files(facts, pull):
-    return bot_owned.wrong_files(bot_owned.read_diff(_text(facts, "diff")), pull["number"])
+    return bot_owned.wrong_files(bot_owned.read_diff(read_text(facts, "diff")), pull["number"])
 
 
 def _fragment(facts):
     path = os.path.join(facts.directory, "head", "fragment.yaml")
-    if os.path.exists(path) and _text(facts, "head/fragment.yaml") == bot_owned.FRAGMENT:
+    if os.path.exists(path) and read_text(facts, "head/fragment.yaml") == bot_owned.FRAGMENT:
         return []
     return ["its change fragment is not the one that the bot writes"]
 
@@ -185,12 +185,12 @@ def _fragment(facts):
 def _lines(facts, updates):
     """updates: the output of `bump` for the tree that the branch was made on."""
     groups, _ = cluster_track.choose(updates)
-    return bot_owned.wrong_lines(_text(facts, "base/" + MANIFEST),
-                                 _text(facts, "head/manifest.yaml"), groups)
+    return bot_owned.wrong_lines(read_text(facts, "base/" + MANIFEST),
+                                 read_text(facts, "head/manifest.yaml"), groups)
 
 
 def _main(facts):
-    return bot_owned.wrong_main(bot_owned.read_names(_text(facts, "main-changed")))
+    return bot_owned.wrong_main(bot_owned.read_names(read_text(facts, "main-changed")))
 
 
 def _releases(facts, now):
@@ -201,7 +201,7 @@ def _releases(facts, now):
             for release in in_flight.releases(latest, facts.json("tags.json"), graph, now)]
 
 
-def _stops(facts, pull):
+def read_stops(facts, pull):
     return bot_owned.stops(pull["draft"], facts.json("labels.json"), facts.json("reviews.json"))
 
 
@@ -211,19 +211,19 @@ def _look(facts, pull, written, now, remake):
     unknown, lines = [], []
 
     def ask(check, *args):
-        found, unread = _checked(check, *args)
+        found, unread = checked(check, *args)
         unknown.extend(unread)
         return found
 
     others = ask(bot_owned.wrong_pull, pull) + bot_owned.wrong_head(pull, written)
-    others += ask(_commits, facts, pull)
+    others += ask(read_commits, facts, pull)
     before = len(unknown)
     files = ask(_files, facts, pull)
     others += files
     if not files and len(unknown) == before:    # else a text is blamed for what its file is
         others += ask(_fragment, facts)
     if remake:
-        updates, unread = _checked(bump.decide, _tree(facts, "base"), "upstream.json")
+        updates, unread = checked(bump.decide, _tree(facts, "base"), "upstream.json")
         unknown += unread
         if updates:
             others += ask(_lines, facts, updates)
@@ -240,14 +240,18 @@ def _look(facts, pull, written, now, remake):
         bot_owned.short(others) + [why for why, hangs in releases if hangs],
         [why for why, hangs in releases if not hangs],
         ask(lambda: bot_owned.wrong_checks(facts.json("checks.json"))),
-        ask(_stops, facts, pull), unknown, lines)
+        ask(read_stops, facts, pull), unknown, lines)
 
 
 def _weigh(facts, pull, look):
     """(whether to merge, the text of the comment, red reasons, lines)."""
-    name = "#%d" % pull["number"]
-    merges, unread = _checked(_merges, facts)
-    merges, unknown = merges is True, unread + look.unknown
+    merges, unread = checked(_merges, facts)
+    return weigh(pull, look._replace(unknown=unread + look.unknown), merges is True)
+
+
+def weigh(pull, look, merges):
+    """What _weigh() gives, for a Look. merges: whether the switch is on."""
+    name, unknown = "#%d" % pull["number"], look.unknown
     said = ["%s waits for a human: %s" % (name, reason) for reason in look.others]
     red = (["could not check %s: %s" % (name, text) for text in unknown]
            + ["%s waits for a human: %s" % (name, reason) for reason in look.checks])
@@ -273,7 +277,7 @@ def judge(facts, written, now):
     decision = {"number": None, "head": None, "judged": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "owned": False, "merge": False, "text": None}
     try:
-        pull = _pull(facts)
+        pull = read_pull(facts)
     except FactError as exc:
         return decision, ["could not check the open pull request of the bot: %s" % exc], []
     if pull is None:
@@ -285,7 +289,7 @@ def judge(facts, written, now):
 
 
 # --- right before the merge -----------------------------------------------------------
-def _read_told(path):
+def read_told(path):
     """The decision of `judge`. FactError: it is taken as a whole or not at all."""
     try:
         with open(path, encoding="utf-8") as fh:
@@ -294,7 +298,7 @@ def _read_told(path):
             told["text"] is None or told["text"].startswith(bot_owned.MARKER))
         if told["number"] is not None:
             right = right and type(told["number"]) is int and bot_owned.SHA.fullmatch(told["head"])
-        told["judged"] = _time(told["judged"])
+        told["judged"] = time_of(told["judged"])
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         right = False
     if not right:
@@ -302,27 +306,50 @@ def _read_told(path):
     return told
 
 
-def _comment(facts, text):
+def comment_of(facts, text):
     """(the comment to write, lines); none when the ones that are there are not
     known."""
-    found, unread = _checked(lambda: bot_owned.comment(facts.json("comments.json"), text))
+    found, unread = checked(lambda: bot_owned.comment(facts.json("comments.json"), text))
     return found or None, ["The comments could not be read, so none was written: " + each
                            for each in unread]
 
 
 def confirm(facts, told, now, attempt, run_url):
     """(the decision, red reasons, lines)."""
+    return look_again(
+        facts, told, now, attempt, bot_owned.BRANCH,
+        lambda pull, told: _look(facts, pull, told["head"], now, False)[1],
+        lambda pull, look: _weigh(facts, pull, look),
+        lambda pull, told: bot_owned.merge_message(pull, run_url))
+
+
+def late(told, now, attempt):
+    """Why the verdict ``told`` does not count any more."""
+    reasons = []
+    if attempt != 1:
+        reasons.append("this is a new attempt of an older run, and those never merge: start the "
+                       "cluster track itself again")
+    if not datetime.timedelta() <= now - told["judged"] <= YES:
+        reasons.append("the verdict was older than %d minutes: start the cluster track again"
+                       % (YES.total_seconds() / 60))
+    return reasons
+
+
+def look_again(facts, told, now, attempt, branch, look_now, weigh_now, message):
+    """(the decision, red reasons, lines) of the job with the bot's key. told: the path
+    of the decision of the job before. look_now(pull, told): the Look. weigh_now(pull,
+    look): what weigh() gives. message(pull, told): of the merge commit."""
     decision = {"number": None, "head": None, "merge": False, "subject": "", "message": "",
                 "comment": None}
     try:
-        told = _read_told(told)
+        told = read_told(told)
         if told["number"] is None:
             return decision, [], ["There is no pull request to merge."]
-        pull = _pull(facts)
+        pull = read_pull(facts)
         if pull is None:
             return decision, [], ["#%d is no longer open: somebody merged or closed it."
                                   % told["number"]]
-        wrong = bot_owned.wrong_told(told, pull)
+        wrong = bot_owned.wrong_told(told, pull, branch)
     except (FactError, KeyError) as exc:
         wrong = ["it could not check: %s" % exc]
     if wrong:
@@ -331,16 +358,11 @@ def confirm(facts, told, now, attempt, run_url):
     name = "#%d" % pull["number"]
     merge, text, red, lines = False, told["text"], [], ["%s is not merged." % name]
     if told["merge"]:
-        _, look = _look(facts, pull, told["head"], now, False)
-        if attempt != 1:
-            look.others.append("this is a new attempt of an older run, and those never merge: "
-                               "start the cluster track itself again")
-        if not datetime.timedelta() <= now - told["judged"] <= YES:
-            look.others.append("the verdict was older than %d minutes: start the cluster track "
-                               "again" % (YES.total_seconds() / 60))
-        merge, text, red, lines = _weigh(facts, pull, look)
-    comment, unread = _comment(facts, text)
-    subject, message = bot_owned.merge_message(pull, run_url)
+        look = look_now(pull, told)
+        look.others.extend(late(told, now, attempt))
+        merge, text, red, lines = weigh_now(pull, look)
+    comment, unread = comment_of(facts, text)
+    subject, message = message(pull, told)
     if merge:
         lines.append("The bot merges %s at %s." % (name, pull["head"][:7]))
     decision.update(number=pull["number"], head=pull["head"], merge=merge, subject=subject,
@@ -355,7 +377,7 @@ def refused(facts, told, answer):
         decision = json.load(fh)
     with open(answer, encoding="utf-8", errors="replace") as fh:
         reason = "GitHub did not merge it: %s" % cluster_track.cell(fh.read()[:500])
-    comment, unread = _comment(facts, bot_owned.waits([reason], [], [], True))
+    comment, unread = comment_of(facts, bot_owned.waits([reason], [], [], True))
     return (dict(decision, merge=False, comment=comment),
             ["#%d waits for a human: %s" % (decision["number"], reason)], unread)
 
@@ -364,7 +386,7 @@ def ended(facts, written):
     """(the exit code, why in words): OVER, NOT_YET or NOT_IT."""
     if not written:
         return OVER, "This run pushed nothing."
-    pull = _pull(facts)
+    pull = read_pull(facts)
     if pull is None:
         return NOT_IT, "The bot has no open pull request."
     if pull["head"] != written:

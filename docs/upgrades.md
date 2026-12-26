@@ -235,6 +235,9 @@ A cluster patch on v2.8.2 can be cut only after v2.8.2 is promoted.
 
 ### Cutting a cluster patch
 
+This is how a person cuts one. The release automation can do steps 1 and 2 by itself:
+see ["The cluster track cuts a cluster patch"](#the-cluster-track-cuts-a-cluster-patch).
+
 A cluster patch has no OS image and no ISO. `releases.yaml` decides what a
 build does: a version listed in `clusterPatches` is a cluster patch, and its
 build makes no image. The shape of the tag decides nothing. A version in both
@@ -406,9 +409,10 @@ pull request, with `fixedBy: v2.8.2`. Both are in
 ["One candidate at a time"](#one-candidate-at-a-time). The
 block alone can go to main before the fix is ready: `blocked: true`, and the
 other line when the number of the fix is known. The `notes` of v2.8.2 name the
-operator that main pins (`k4all-operator v0.8.1`): the unit tests ask that of the
-newest release that syncs. Only while that release is withdrawn, and nothing has
-followed it, the pin may be the one that the withdrawn release names.
+operator that main pins (`k4all-operator v0.8.1`): the check `next-release` and the
+build of the tag ask that of each new release. `main` never pins an operator that is
+older than the one that the newest release names. Only while that release is withdrawn,
+and nothing has followed it, the pin may be the one that the withdrawn release names.
 
 Only the run that the push of the tag starts publishes the release. A
 dispatch of the workflow with the version of a cluster patch stops in the
@@ -428,6 +432,97 @@ graph is still the one to publish: the graph of the Latest release is the
 one it was built on, and each digest and each manifest sha256 still matches.
 When another release went out in between, the job stops and says so. Then
 choose "Re-run all jobs": the graph is built again and the VM test syncs it.
+
+### The cluster track cuts a cluster patch
+
+Every two weeks, on a Monday, the cluster track (`.github/workflows/cluster-track.yaml`)
+moves the pins that have an in-line update. After that it cuts a cluster patch of all
+that `main` has then: its own updates, and the merged pull requests of people. The
+decision is in [ADR-0020](adr/0020-ci-cuts-patch-releases-when-every-gate-is-green.md).
+
+**The switch.** `autoCut` in `bootc/upgrade/bump-policy.yaml` is `report-only` now. The
+track then changes nothing. Each run says which release it would cut, and its summary
+shows the entry and the notes. With `cluster-patch` it cuts. The first such release is
+the maintainer's decision ([#260](https://github.com/gpillon/k4all/issues/260)).
+
+What happens, in one run:
+
+1. The release planner looks at `main`. Is there a change that a cluster patch ships?
+   Is something in the way? If all is well, it writes three files:
+   - the entry in `clusterPatches` of `releases.yaml`, with `automatic: true`;
+   - the notes, `docs/release-notes/<version>.md`;
+   - the shared row of the automatic patches in the table of this page.
+2. The release bot opens a **release pull request** with these three files, from the
+   branch `bot/release`. `main` takes no change in another way, also not from the bot.
+3. When the required checks are green, the planner makes the files again. The bot merges
+   the pull request only when the merge gives `main` the same three files, byte for byte,
+   and nothing else.
+4. The planner asks all its questions once more, on `main` after the merge. Then the bot
+   tags the merge. The build of the tag is the one of every cluster patch: see steps 3 to 7
+   of ["Cutting a cluster patch"](#cutting-a-cluster-patch).
+
+**The version** is the next patch number of the stream of the Latest release. Cluster
+patches and node patches share the numbers. A number with a tag, a release or an entry
+is never used again.
+
+**What holds the cut.** These need nobody at first, and the run stays green:
+
+- a release is on its way: a tag newer than the Latest release;
+- the tag of a rehearsal (`v2.8.3-rc.1`) that no final release has followed;
+- a draft release;
+- an open pull request that adds a version to `releases.yaml`, or one from a branch
+  `release/...`; also such a branch with no pull request;
+- an entry on `main` that has no tag and is not as the bot wrote it;
+- a change that needs a node patch or a minor.
+
+A release that a person makes always goes first, and the track touches nothing of it. A
+tag or a pull request that is there for more than 8 days makes the run red.
+
+**What makes the run red**, with the issue of the track:
+
+- a change of the release manifest that has no class;
+- a fact that cannot be read. That is never the same as "nothing is in the way";
+- a release that was given up, when its entry does not say which release follows it
+  (["One candidate at a time"](#one-candidate-at-a-time)): a person writes that;
+- a release pull request that waits for a human.
+
+**To stop it**, add the label `hold` to the release pull request, make it a draft, or ask
+for changes in a review. Or set `autoCut` to `report-only` on `main`: the bot reads it
+again right before the merge and before the tag. With the commit of a person on
+`bot/release` the pull request is not the bot's any more. The run is red and says so. Then
+that person merges it and tags the version on `main`, or closes it.
+
+**When a run stops half-way**, start the track again. It asks the same question: does
+`main` have the files of today? If not, it makes them. If a change that ships came to
+`main` in between, it makes them again, with the same version. If `main` has them, only the
+tag is missing, and the run makes only that. GitHub refuses a second tag with the same
+name, so two runs never make two.
+
+To see what the track would cut now, start a dry run. It moves the pins as on a Monday,
+and it cuts nothing:
+
+```bash
+gh workflow run cluster-track.yaml --repo gpillon/k4all --ref main
+```
+
+With the switch on, this one cuts:
+
+```bash
+gh workflow run cluster-track.yaml --repo gpillon/k4all --ref main -f dry_run=false
+```
+
+A person can use the same writer in a checkout of `main`. `cut-facts.sh` needs `gh`,
+`helm`, `skopeo` and `jq`:
+
+```bash
+bash bootc/upgrade/cut-facts.sh facts notes
+python3 bootc/upgrade/release-planner.py in-flight --facts facts --now "$(date -u +%FT%TZ)"
+python3 bootc/upgrade/release-planner.py entry --facts facts --now "$(date -u +%FT%TZ)" --write
+```
+
+The operator that `main` pins may be newer than the one that the clusters have. It then
+waits for the next release, whoever cuts it, and the entry of that release names it. The
+check `next-release` refuses a release that does not.
 
 ### Blocking a cluster patch
 

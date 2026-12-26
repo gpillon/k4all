@@ -37,7 +37,16 @@ def read(doc, published=False):
 def load(path, published=False):
     """The document for read() in the file at ``path``, every entry of its
     `releases` with a version. ValueError, which names the file."""
-    doc = read_file(path, dict, yaml=not published)
+    return _checked(read_file(path, dict, yaml=not published), path)
+
+
+def load_text(text):
+    """load(), of releases.yaml as a text."""
+    import yaml
+    return _checked(yaml.safe_load(text), RELEASES)
+
+
+def _checked(doc, path):
     if not isinstance(doc.get("releases"), list):
         raise unreadable(path, "`releases` is not a list")
     for number, entry in enumerate(doc["releases"], 1):

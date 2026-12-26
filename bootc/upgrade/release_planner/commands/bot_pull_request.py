@@ -50,7 +50,7 @@ def add_arguments(parser):
                         help="also write the verdict there, for the issue command")
 
 
-def _is_somebodys(commit):
+def is_somebodys(commit):
     """Whether an update of the branch would drop a person's work."""
     by_github = commit["committer"] == WEB_FLOW and commit["verified"]
     if commit["parents"] > 1:
@@ -67,7 +67,7 @@ def decide(bump, pulls):
         return decision, [], []
     pull = pulls[0]     # GitHub allows one for a branch and its base
     decision.update(number=pull["number"], head=pull["head"])
-    others = [commit["sha"][:7] for commit in pull["commits"] if _is_somebodys(commit)]
+    others = [commit["sha"][:7] for commit in pull["commits"] if is_somebodys(commit)]
     if others:
         decision["action"] = "leave"
         return decision, ["#%d has work that is not the bot's (%s), so it was not "

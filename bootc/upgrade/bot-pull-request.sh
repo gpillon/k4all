@@ -21,6 +21,8 @@ UPGRADE="$(dirname "$(readlink -f "$0")")"
 cd "$(git rev-parse --show-toplevel)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
+# shellcheck source=bootc/upgrade/bot-lib.sh
+. "$UPGRADE/bot-lib.sh"
 
 decide() {
   python3 "$UPGRADE/release-planner.py" bot-pull-request --bump "$BUMP/bump.json" "$@"
@@ -29,25 +31,7 @@ field() { jq -r ".$1 // empty" "$WORK/decision.json"; }
 
 # With no pull request the decision still names the branch.
 BRANCH="$(decide <<< '[]' | jq -r .branch)"
-gh api "repos/{owner}/{repo}/pulls?state=open&base=main&head=${GITHUB_REPOSITORY_OWNER:?}:${BRANCH}" \
-  > "$WORK/open.json"
-echo '[]' > "$WORK/pulls.json"
-for number in $(jq -r '.[].number' "$WORK/open.json"); do
-  gh api --paginate "repos/{owner}/{repo}/pulls/${number}/commits" |
-    jq -s '[.[][] | {sha, email: .commit.author.email, committer: .commit.committer.email,
-                     parents: (.parents | length), verified: .commit.verification.verified}]' \
-      > "$WORK/commits.json"
-  gh api --paginate "repos/{owner}/{repo}/pulls/${number}/reviews?per_page=100" |
-    jq -s '[.[][] | {author: .user.login, association: .author_association, state}]' \
-      > "$WORK/reviews.json"
-  jq --argjson number "$number" --slurpfile pulls "$WORK/pulls.json" \
-    --slurpfile commits "$WORK/commits.json" --slurpfile reviews "$WORK/reviews.json" \
-    '$pulls[0] + [.[] | select(.number == $number)
-                  | {number, head: .head.sha, commits: $commits[0], reviews: $reviews[0],
-                     draft, labels: [.labels[].name], autoMerge: (.auto_merge != null)}]' \
-    "$WORK/open.json" > "$WORK/next.json"
-  mv "$WORK/next.json" "$WORK/pulls.json"
-done
+open_pulls "$BRANCH"
 
 status=0
 decide --verdict "$WORK/verdict.json" < "$WORK/pulls.json" > "$WORK/decision.json" || status=$?
@@ -57,34 +41,6 @@ if [ "$status" != 0 ]; then
 fi
 ACTION="$(field action)" NUMBER="$(field number)" HEAD="$(field head)" PUSHED=""
 echo "Pull request of the cluster track: ${ACTION} ${NUMBER}"
-
-# signed_commit PATH...
-# Commits the PATHs on HEAD, with the message in $WORK/message, through GitHub's
-# API: GitHub signs what the App's token asks for, and names the bot. A
-# `git commit` of this script would have no signature, and with it the pull
-# request is not bot-owned.
-signed_commit() {
-  local path tree commit
-  git add -- "$@"
-  jq -n --arg base "$(git rev-parse 'HEAD^{tree}')" '{base_tree: $base, tree: []}' \
-    > "$WORK/tree.json"
-  for path in "$@"; do
-    jq --arg path "$path" --rawfile content "$path" \
-      '.tree += [{$path, mode: "100644", type: "blob", $content}]' "$WORK/tree.json" \
-      > "$WORK/next.json"
-    mv "$WORK/next.json" "$WORK/tree.json"
-  done
-  tree="$(gh api -X POST "repos/{owner}/{repo}/git/trees" --input - --jq .sha < "$WORK/tree.json")"
-  if [ "$tree" != "$(git write-tree)" ]; then
-    echo "::error::GitHub made another tree than this checkout"
-    exit 1
-  fi
-  commit="$(jq -n --rawfile message "$WORK/message" --arg tree "$tree" \
-      --arg parent "$(git rev-parse HEAD)" '{$message, $tree, parents: [$parent]}' |
-    gh api -X POST "repos/{owner}/{repo}/git/commits" --input - --jq .sha)"
-  git fetch --quiet --no-tags origin "$commit"
-  git reset --quiet --soft "$commit"
-}
 
 # write_fragment NUMBER; FRAGMENT is its path
 write_fragment() {

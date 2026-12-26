@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Blocks a release in the text of releases.yaml, for the release bot (k4all#255).
-Only the lines of its entry change: a YAML round trip would lose the comments and
-the layout."""
+"""Changes releases.yaml as a text, for the release bot: it blocks a release
+(k4all#255), or writes the entry of a cluster patch that the cluster track cuts
+(k4all#257). Only the lines of that entry change: a YAML round trip would lose the
+comments and the layout."""
 
 import copy
+import textwrap
 
 from release_planner import versions
 from release_planner.manifest_edit import EditError
@@ -48,4 +50,55 @@ def block(text, version, field, release):
     if written != wanted:
         raise EditError("the entry of %s in releases.yaml is not written as the others: block it "
                         "by hand" % version)
+    return text
+
+
+WIDTH = 78      # of the lines of releases.yaml
+
+
+def _entry_text(version, image, notes):
+    return ("  - version: %s\n    imageRelease: %s\n    automatic: true\n    notes: >-\n%s\n"
+            % (version, image, textwrap.fill(
+                " ".join(notes.split()), WIDTH, initial_indent=" " * 6,
+                subsequent_indent=" " * 6, break_long_words=False, break_on_hyphens=False)))
+
+
+def put_cluster_patch(text, version, image, notes):
+    """``text`` with the entry of the cluster patch ``version`` at the end of
+    `clusterPatches`, with `automatic: true`. An entry of it that is the last one
+    there is written again. EditError, and no text, when that cannot be done."""
+    import yaml
+    doc = yaml.safe_load(text)
+    found, patches = _rows(doc, version), doc.get("clusterPatches")
+    if not isinstance(patches, list) or not patches:
+        raise EditError("releases.yaml has no list `clusterPatches`")
+    if found not in ([], [("clusterPatches", len(patches) - 1)]):
+        raise EditError("releases.yaml lists %s already, and not as its last cluster patch" % version)
+    lists = {key.value: (key, value)
+             for key, value in yaml.compose(text, Loader=yaml.SafeLoader).value}
+    # The line of the key that comes after the list, or the end of the file.
+    after = min((key.start_mark.line for key, _ in lists.values()
+                 if key.start_mark.line > lists["clusterPatches"][0].start_mark.line),
+                default=None)
+    lines = text.splitlines(keepends=True)
+    after = len(lines) if after is None else after
+    last = lists["clusterPatches"][1].value[-1].start_mark.line
+    end = after
+    # A comment there is about what follows the list.
+    while end > last + 1 and (not lines[end - 1].strip() or lines[end - 1].startswith("#")):
+        end -= 1
+    start = last if found else end
+    text = ("".join(lines[:start]) + ("" if found else "\n") + _entry_text(version, image, notes)
+            + "".join(lines[end:]))
+    wanted = copy.deepcopy(doc)
+    del wanted["clusterPatches"][len(patches) - len(found):]
+    wanted["clusterPatches"].append({"version": version, "imageRelease": image, "automatic": True,
+                                     "notes": " ".join(notes.split())})
+    try:
+        written = yaml.safe_load(text)
+    except yaml.YAMLError:
+        written = None
+    if written != wanted:
+        raise EditError("the list `clusterPatches` of releases.yaml is not written as before: add "
+                        "the entry of %s by hand" % version)
     return text

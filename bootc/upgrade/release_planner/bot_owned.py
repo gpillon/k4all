@@ -68,14 +68,15 @@ def read_diff(text):
 
 
 # --- the reasons -------------------------------------------------------------------
-def wrong_pull(pull):
-    """The pull request itself: whose it is, from where and to where."""
+def wrong_pull(pull, branch=BRANCH):
+    """The pull request itself: whose it is, from where and to where. branch: the bot's
+    branch of this kind of pull request."""
     wrong = []
     if pull["author"] != classifier.RELEASE_BOT:
         wrong.append("it was opened by %s, not by the release bot" % cell(pull["author"]))
     if not pull["headRepo"] or pull["headRepo"] != pull["baseRepo"]:
         wrong.append("it comes from the repository %s" % cell(pull["headRepo"]))
-    if pull["headRef"] != BRANCH:
+    if pull["headRef"] != branch:
         wrong.append("its branch is %s, not the bot's" % cell(pull["headRef"]))
     if pull["base"] != "main":
         wrong.append("it goes into %s, not into main" % cell(pull["base"]))
@@ -245,7 +246,7 @@ def held(release, latest):
 
 
 # --- what the job with the bot's key was told --------------------------------------------
-def wrong_told(told, pull):
+def wrong_told(told, pull, branch=BRANCH):
     """Why the verdict ``told`` is not about ``pull``, the open pull request that
     GitHub shows now, or about a pull request of the bot."""
     wrong = []
@@ -254,7 +255,7 @@ def wrong_told(told, pull):
     if told["head"] != pull["head"]:
         wrong.append("the last commit is %s, and the verdict is about %s"
                      % (pull["head"][:7], told["head"][:7]))
-    return wrong + wrong_pull(pull)
+    return wrong + wrong_pull(pull, branch)
 
 
 # --- the texts -------------------------------------------------------------------------
