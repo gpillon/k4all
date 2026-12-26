@@ -561,7 +561,7 @@ RUNS = {"status": "in_progress", "conclusion": None}
 def test_an_answer_that_only_waits_for_its_tests_is_not_red(merging, change, waits):
     change(merging.files["checks.json"])
     decision, proc = merging.judge()
-    assert decision["merge"] is False and decision["waits"] is waits
+    assert decision["merge"] is False
     assert proc.returncode == (0 if waits else 1), proc.stdout
     assert "the required check" in proc.stdout and "the required check" in decision["text"]
     # the job with the key takes that no as it is: it only writes the comment
@@ -579,9 +579,9 @@ def test_an_answer_that_only_waits_for_its_tests_is_not_red(merging, change, wai
 def test_an_answer_does_not_wait_for_its_tests_for_ever(merging):
     merging.files["checks.json"][0].update(RUNS)
     # SENT, and the run of the day after it
-    assert merging.judge(now="2026-12-23T21:00:00Z")[0]["waits"] is True
+    assert merging.judge(now="2026-12-23T21:00:00Z")[1].returncode == 0
     decision, proc = merging.judge(now="2026-12-23T21:00:01Z")
-    assert decision["waits"] is False and proc.returncode == 1
+    assert decision["merge"] is False and proc.returncode == 1
     assert "did not end in time" in proc.stdout
     # a newer answer in the same pull request does not start the time again
     merging.issues.append(issue(no("gateway-api v9.0.0"), 513, created="2026-12-23T20:00:00Z"))
@@ -590,23 +590,18 @@ def test_an_answer_does_not_wait_for_its_tests_for_ever(merging):
     # and the time is that of the answers in it, not of another one
     merging.issues[0]["body"] = "a bug"
     merging.head = merging.plan()[1]
-    assert merging.judge(numbers="513", now="2026-12-23T21:00:01Z")[0]["waits"] is True
+    decision, proc = merging.judge(numbers="513", now="2026-12-23T21:00:01Z")
+    assert decision["merge"] is False and proc.returncode == 0
 
 
 def test_what_is_wrong_besides_the_tests_is_red_at_once(merging):
     merging.files["checks.json"][0].update(RUNS)
     merging.issues[0]["edited"] = True
-    decision, proc = merging.judge()
-    assert decision["waits"] is False and proc.returncode == 1
+    assert merging.judge()[1].returncode == 1
+    merging.issues[0]["edited"] = False
+    assert merging.judge()[1].returncode == 0
     merging.files["checks.json"] = "?"
-    assert merging.judge()[0]["waits"] is False
-
-
-def test_a_yes_and_no_pull_request_wait_for_nothing(merging):
-    assert merging.judge()[0]["waits"] is False
-    merging.files["pull.json"] = None
-    decision, proc = merging.judge()
-    assert decision["waits"] is False and proc.returncode == 0, proc.stdout
+    assert merging.judge()[1].returncode == 1
 
 
 def test_another_commit_than_the_judged_one_is_never_merged(merging):
@@ -719,6 +714,14 @@ class Hub(GitHub):
         # what the job says to report-run.sh, or None
         self.red = json.loads(self.output.pop("verdict", '{"red": null}'))["red"]
         return proc
+
+    def read(self, *args):
+        """The job `read`: (the process of the planner, its decision)."""
+        facts, output = self.path / "read", self.path / "read-output"
+        shutil.rmtree(facts, ignore_errors=True)
+        self.script("answer-facts.sh", facts)
+        proc = run("answers", "plan", "--facts", facts, "--output", output, *args)
+        return proc, json.loads((output / "decision.json").read_text())
 
     def merge(self):
         """The jobs `wait` and `merge`: what the bot said, and whether it merged."""
@@ -1014,6 +1017,16 @@ def test_a_stranger_on_the_branch_that_was_left_stops_no_answer(hub):
     assert hub.output["branch"] == "bot/answers.2" and hub.output["answers"] == "512"
     assert "Merged #302." in hub.merge().stdout
     assert hub.git(hub.origin, "rev-parse", "bot/answers") == left
+    # red as long as it is open, also when nothing is left to write; and the answer gets its reply
+    for replies in (True, False):
+        proc, decision = hub.read()
+        assert proc.returncode == 1 and "close #666 and delete its branch" in proc.stdout
+        assert (decision["write"], decision["close"], decision["reply"]) == (False, False, replies)
+        hub.script("answer-replies.sh")
+    assert hub.saved("said")[-1] == [512, {"state": "closed", "state_reason": "completed"}]
+    assert hub.read("--dry-run")[0].returncode == 0
+    hub.save(pulls=[dict(pull, state="closed") for pull in hub.pulls()])
+    assert hub.read()[0].returncode == 0
 
 
 def test_a_stranger_on_the_branch_of_a_release_holds_no_answer(hub):

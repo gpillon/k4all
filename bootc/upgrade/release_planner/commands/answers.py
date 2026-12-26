@@ -18,7 +18,6 @@ the two forms into bootc/upgrade/holds.yaml, through a pull request (k4all#396).
                 --github: all-pulls.json and branches.json of bot_branches (bot-lib.sh).
   judge         --facts DIR --written SHA --answers N,N --now TIME --decision FILE
                 may the bot merge it? In a job without the bot's key, once the checks ended.
-                Its decision has `waits`: it is only not merged yet, and nothing is red.
   confirm       --facts DIR --told FILE --now TIME --attempt N --run-url URL --decision FILE
                 the same again, right before the merge, in the job with the key.
   refused       GitHub did not merge it: as `bot-owned refused`.
@@ -167,6 +166,9 @@ def plan(facts, output, dry, attempt):
         "answers": list(found.to_write),
         "title": answers.title(found.to_write) if text else None,
         "body": answers.body(found.to_write) if text else None}
+    if acts and not (decision["write"] or decision["close"]):
+        # else the job that writes the pull request says it, after its work
+        red += bot_branches.strangers(pulls)
     _write(os.path.join(output, "decision.json"),
            json.dumps(decision, indent=1, ensure_ascii=False) + "\n")
     if text:
@@ -312,7 +314,7 @@ def _numbers(value):
 def judge(facts, written, numbers, now):
     """(the decision, red reasons, lines)."""
     decision = {"number": None, "head": None, "judged": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "merge": False, "text": None, "answers": [], "waits": False}
+                "merge": False, "text": None, "answers": []}
     try:
         numbers, pull = _numbers(numbers), merge.read_pull(_pull_facts(facts))
     except FactError as exc:
@@ -320,8 +322,7 @@ def judge(facts, written, numbers, now):
     if pull is None:
         return decision, [], ["The bot has no open pull request with answers."]
     yes, text, red, lines = _weigh(pull, _look(facts, pull, written, numbers, now))
-    decision.update(number=pull["number"], head=pull["head"], merge=yes, text=text, answers=numbers,
-                    waits=not yes and not red)
+    decision.update(number=pull["number"], head=pull["head"], merge=yes, text=text, answers=numbers)
     return decision, red, lines
 
 

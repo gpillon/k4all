@@ -118,9 +118,16 @@ def test_a_job_that_left_no_reason_is_told(report):
         for name in ("last", "other", "text")]
 
 
+def test_a_reason_counts_also_when_its_job_is_green(report):
+    # a step that loses its exit code must not close the issue
+    report.switches(OFF.replace("updateAnswers: report-only", "updateAnswers: merge"))
+    [create] = report("update-answers", "updateAnswers", read=job("success", "close #7"))[1]
+    assert "\n\n- close #7\n\n" in create[create.index("--body-file") + 1]
+
+
 def test_an_answer_that_waits_neither_opens_nor_closes_the_issue(report):
     report.switches(OFF.replace("updateAnswers: report-only", "updateAnswers: merge"))
-    waits = {"read": job(), "wait": job(waits="true")}
+    waits = {"read": job(), "wait": job()}
     proc, calls = report("update-answers", "updateAnswers", waits="true", **waits)
     assert proc.returncode == 0 and calls == [] and "an answer waits" in proc.stdout
     _, [create] = report("update-answers", "updateAnswers", waits="false",

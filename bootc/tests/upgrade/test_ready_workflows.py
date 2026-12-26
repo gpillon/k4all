@@ -4,6 +4,8 @@ do, and where the release bot's key may go."""
 import json
 import os
 import re
+import shutil
+import subprocess
 
 import pytest
 import yaml
@@ -65,7 +67,8 @@ class Value:
 def evaluate(text, **given):
     """What GitHub makes of the expression ``text``. given: the contexts, "." as "__"."""
     text = " ".join(text.split()).removeprefix("${{").removesuffix("}}")
-    known = {name.replace("__", "."): value for name, value in given.items()}
+    known = {name.replace("__", ".").replace("pull_request", "pull-request"): value
+             for name, value in given.items()}
     text = re.sub(r"\b(?:github|inputs|needs|steps)\.[\w.-]+",
                   lambda found: "Value(%r)" % (known.get(found[0]),), text)
     for old, new in (("!cancelled()", "True"), ("!(", "not ("), ("&&", " and "), ("||", " or ")):
@@ -282,8 +285,19 @@ def test_the_last_job_keeps_the_issue_of_the_workflow(workflow):
                     else ("update-answers", "updateAnswers"))
     assert step["run"] == "bash bootc/upgrade/report-run.sh %s %s" % (name, switch)
     assert step["env"]["NEEDS"] == "${{ toJSON(needs) }}"
-    assert step["env"].get("WAITS") == (None if workflow is READY
-                                        else "${{ needs.wait.outputs.waits }}")
+    assert ("WAITS" in step["env"]) is (workflow is ANSWERS)
+
+
+@pytest.mark.parametrize("head, commit, waits", [
+    ("b" * 40, "", True),       # not merged: the tests run, or a person stopped it, in any of the looks
+    ("b" * 40, None, True),     # `merge` did not start
+    ("b" * 40, "c" * 40, False), ("", None, False), (None, None, False)])
+def test_an_answer_waits_until_it_is_merged(head, commit, waits):
+    *_, step = ANSWERS["jobs"]["report"]["steps"]
+    assert evaluate(step["env"]["WAITS"], needs__pull_request__outputs__head=head,
+                    needs__merge__outputs__commit=commit) is waits
+    assert ANSWERS["jobs"]["merge"]["outputs"]["commit"] == "${{ steps.merge.outputs.commit }}"
+    assert re.search(r'^    echo "commit=\$\{COMMIT\}" >> "\$\{GITHUB_OUTPUT', script("bot-merge.sh"), re.M)
 
 
 @pytest.mark.parametrize("given, reports", [
@@ -321,12 +335,59 @@ def test_the_reasons_come_from_each_job_but_not_from_the_one_with_the_charts(wor
         assert re.search(r"verdict=\$\(jq -c '\{red\}' ", writes), name
 
 
+PLAN, NO = {"write": False, "close": False, "reply": True}, {"merge": False}
+
+
+@pytest.mark.parametrize("job, code, decision, red, outputs", [
+    ("read", 0, dict(PLAN, write=True), [], {"verdict": {"red": []}, "write": True, "reply": True}),
+    ("read", 0, dict(PLAN, close=True), [], {"verdict": {"red": []}, "write": True, "reply": True}),
+    # an issue gets its comment also when the run is red
+    ("read", 1, PLAN, ["why"], {"verdict": {"red": ["why"]}, "write": False, "reply": True}),
+    ("read", 1, None, ["no facts"], {"verdict": {"red": ["no facts"]}}),
+    ("read", 2, None, None, {"verdict": ""}),
+    ("wait", 0, NO, [], {"decision": NO, "verdict": {"red": []}}),
+    ("wait", 1, NO, ["a", "b"], {"decision": NO, "verdict": {"red": ["a", "b"]}}),
+    ("wait", 2, None, None, {"decision": "", "verdict": ""}),
+    ("merge", 0, None, [], {"verdict": {"red": []}}),
+    ("merge", 1, None, ["no"], {"verdict": {"red": ["no"]}}),
+    ("merge", 1, None, None, {})])
+def test_a_job_is_red_when_its_planner_is_and_says_why(tmp_path, job, code, decision, red, outputs):
+    """The scripts in the workflow, with a planner and a bot-merge.sh that only leave their files."""
+    [step] = [step for step in ANSWERS["jobs"][job]["steps"]
+              if step.get("id") in ("plan", "judge", "merge")]
+    upgrade = tmp_path / "bootc" / "upgrade"
+    upgrade.mkdir(parents=True)
+    (tmp_path / "answers").mkdir()
+    leaves = "#!/bin/bash\necho told\n"
+    for name, doc in (("answers/decision.json" if job == "read" else "decision.json", decision),
+                      ("verdict.json", red if red is None else {"track": "x", "red": red, "sections": []})):
+        if doc is not None:
+            leaves += "cat > %s <<'X'\n%s\nX\n" % (name, json.dumps(doc, indent=1))
+    for path in (tmp_path / "python3", upgrade / "bot-merge.sh"):
+        path.write_text(leaves + "exit %d\n" % code)
+        path.chmod(0o755)
+    (upgrade / "answer-facts.sh").write_text("exit 1\n")       # a gap is a reason of the planner
+    # as GitHub runs a step
+    proc = subprocess.run(
+        [shutil.which("bash"), "-e", "-c", step["run"]], cwd=tmp_path, capture_output=True, text=True,
+        check=False, env=dict(
+            os.environ, PATH="%s:%s" % (tmp_path, os.environ["PATH"]), RUNNER_TEMP=str(tmp_path),
+            GITHUB_OUTPUT=str(tmp_path / "output"), GITHUB_STEP_SUMMARY=str(tmp_path / "summary"),
+            GITHUB_RUN_ATTEMPT="1", DRY_RUN="", WRITTEN="a", ANSWERS="1", DECISION="{}"))
+    assert (proc.returncode != 0) is (code != 0), proc.stdout + proc.stderr
+    left = tmp_path / "output"
+    found = dict(line.split("=", 1) for line in (left.read_text() if left.exists() else "").splitlines())
+    assert {name: value and json.loads(value) for name, value in found.items()} == outputs
+    assert set(found) <= set(ANSWERS["jobs"][job]["outputs"])
+
+
 @BOTH
 def test_only_the_checkouts_that_push_keep_a_token(workflow):
-    keeps = {name for name, job in workflow["jobs"].items()
+    keeps = [(name, checkout["with"].get("token")) for name, job in workflow["jobs"].items()
              for checkout in steps_with(job, "actions/checkout")
-             if checkout["with"].get("persist-credentials") is not False}
-    assert keeps == {"pull-requests" if workflow is READY else "pull-request"}
+             if checkout["with"].get("persist-credentials") is not False]
+    assert keeps == [("pull-requests" if workflow is READY else "pull-request",
+                      "${{ steps.app.outputs.token }}")]
 
 
 def test_the_plan_cannot_replace_a_script_of_main():

@@ -104,11 +104,13 @@ jobs:
             --attempt "$GITHUB_RUN_ATTEMPT" --verdict verdict.json ${DRY_RUN:+"$DRY_RUN"} |
             tee -a "$GITHUB_STEP_SUMMARY" || status=$?
           echo "verdict=$(jq -c '{red}' verdict.json)" >> "$GITHUB_OUTPUT"
-          [ "$status" = 0 ] || exit "$status"
-          {
-            echo "write=$(jq '.write or .close' answers/decision.json)"
-            echo "reply=$(jq .reply answers/decision.json)"
-          } >> "$GITHUB_OUTPUT"
+          if [ -e answers/decision.json ]; then
+            {
+              echo "write=$(jq '.write or .close' answers/decision.json)"
+              echo "reply=$(jq .reply answers/decision.json)"
+            } >> "$GITHUB_OUTPUT"
+          fi
+          exit "$status"
 
   pull-request:
     name: pull request
@@ -167,7 +169,6 @@ jobs:
     outputs:
       # An output and not an artifact: no other job of the run can replace it.
       decision: ${{ steps.judge.outputs.decision }}
-      waits: ${{ steps.judge.outputs.waits }}
       verdict: ${{ steps.judge.outputs.verdict }}
     env:
       GH_TOKEN: ${{ github.token }}
@@ -199,7 +200,6 @@ jobs:
             --verdict verdict.json | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
           {
             echo "decision=$(jq -c . decision.json)"
-            echo "waits=$(jq .waits decision.json)"
             echo "verdict=$(jq -c '{red}' verdict.json)"
           } >> "$GITHUB_OUTPUT"
           exit "$status"
@@ -218,6 +218,7 @@ jobs:
       pull-requests: read
       checks: read
     outputs:
+      commit: ${{ steps.merge.outputs.commit }}   # the merge that it made, or nothing
       verdict: ${{ steps.merge.outputs.verdict }}
     steps:
       - name: Token of the release bot
@@ -299,5 +300,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}
-          WAITS: ${{ needs.wait.outputs.waits }}
+          WAITS: ${{ needs.pull-request.outputs.head != '' && needs.merge.outputs.commit == '' }}
         run: bash bootc/upgrade/report-run.sh update-answers updateAnswers

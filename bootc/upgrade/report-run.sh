@@ -6,10 +6,10 @@
 # closes it. It does nothing while SWITCH, in bootc/upgrade/bump-policy.yaml of main now, is off.
 #
 # NEEDS is toJSON(needs) of the job: the result of each job before it, and its output "verdict"
-# (release_planner/verdict.py) with the reasons when it has one. A job that is red without a
-# reason is told too. An output and not an artifact: no other job of the run can replace it.
-# With WAITS=true an answer only waits, for its tests for example: that is not red, and not
-# green either, so the issue stays as it is.
+# (release_planner/verdict.py) with the reasons when it has one. A reason counts whatever the
+# result is, and a job that is red without a reason is told too. An output and not an artifact: no other job of the run can replace it.
+# With WAITS=true an answer is not on main yet, because its tests run for example: that is not
+# red, and not green either, so the issue stays as it is.
 #
 # Runs in a checkout of main as it is now, with GH_TOKEN (issues: write).
 set -euo pipefail
@@ -25,9 +25,10 @@ if [ "$ON" != true ]; then
   exit 0
 fi
 jq --arg track "$TRACK" '{$track, red: [to_entries[]
-  | select(.value.result | IN("success", "skipped") | not) | .key as $job | .value.result as $result
+  | .key as $job | .value.result as $result
   | [.value.outputs.verdict | strings | fromjson? | objects | .red | arrays | .[] | strings] as $red
-  | if $red == [] then "the job `\($job)` ended with `\($result)` and left no reason: the run has more"
+  | if $red == [] and ($result | IN("success", "skipped") | not)
+    then "the job `\($job)` ended with `\($result)` and left no reason: the run has more"
     else $red[] end]}' \
   <<< "${NEEDS:?}" > "$VERDICT"
 if [ "${WAITS:-}" = true ] && [ "$(jq '.red | length' "$VERDICT")" = 0 ]; then
