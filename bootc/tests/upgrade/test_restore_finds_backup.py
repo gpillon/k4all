@@ -14,6 +14,7 @@ import tarfile
 import pytest
 
 from test_no_keepalived import BIN, RESTORE, YQ, Node
+from test_restore_scripts import fake
 
 RESTORE_DIR = "var/opt/k4all/restore"
 BACKUPS = "var/opt/k4all/backups"
@@ -28,16 +29,16 @@ def node(tmp_path):
     return Node(tmp_path)
 
 
-def archive(before=(), after=(), marker=MARKER):
+def archive(before=(), after=(), marker=MARKER, top="./"):
     """The bytes of a worker's backup: what is before and after the marker
-    file, as (name, size) of files of zeros."""
+    file, as (name, size) of files of zeros. top: what is before each name."""
     info = json.dumps({"marker": "K4ALL_BACKUP_V2", "hostname": "old-1",
                        "node_type": "worker", "k4all_version": "2.7.7"}).encode()
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w:gz", compresslevel=1) as tar:
         for name, data in [(n, bytes(size)) for n, size in before] + [(marker, info)] \
                 + [(n, bytes(size)) for n, size in after]:
-            member = tarfile.TarInfo("./" + name)
+            member = tarfile.TarInfo(top + name)
             member.size = len(data)
             tar.addfile(member, io.BytesIO(data))
     return out.getvalue()
@@ -92,7 +93,22 @@ def test_a_backup_that_this_release_makes_is_found(node):
     assert restored_from(node) == str(made)
 
 
-@pytest.mark.parametrize("folder", [RESTORE_DIR, BACKUPS, "run/media/core/stick", "mnt/data"])
+def test_a_backup_packed_by_hand_is_found(node):
+    path = put(node, archive(top=""))       # `tar -czf FILE *`: no ./ before the names
+    assert node.run(RESTORE).returncode == 0
+    assert restored_from(node) == str(path)
+
+
+def test_a_path_with_spaces_and_a_folder_with_a_backups_name(node):
+    path = put(node, GOOD, "run/media/core/my stick", "k4all-backup-old 1.tar.gz")
+    (path.parent / "k4all-backup-z.tar.gz").mkdir()     # sorted last, and no file
+    proc = node.run(RESTORE)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert restored_from(node) == str(path)
+
+
+# On a node /mnt is a link, which the search does not follow (#429).
+@pytest.mark.parametrize("folder", [RESTORE_DIR, BACKUPS, "run/media/core/my stick", "mnt/data"])
 @pytest.mark.parametrize("bad", BAD)
 def test_a_file_that_is_no_good_backup_stops_the_first_boot(node, bad, folder):
     data, reason = BAD[bad]
@@ -106,7 +122,31 @@ def test_a_file_that_is_no_good_backup_stops_the_first_boot(node, bad, folder):
     assert "/%s/%s" % (folder, path.name) in said and reason in said
     assert "Nothing was restored." in said
     assert "remove /%s/%s and reboot" % (folder, path.name) in said
+    assert "install the node again with a good copy" in said
+    assert "firewall and role settings of the installer can stay" in said
     assert node.files() == before, "no restore.done: the next boot tries again"
+
+
+def test_a_file_that_cannot_be_opened_is_named_with_the_reason(node):
+    # The tests run as root, who can open every file: tar's own words.
+    put(node, GOOD)
+    fake(node.bin, "tar", """\
+        echo "tar (child): $2: Cannot open: Input/output error" >&2
+        echo "tar (child): Error is not recoverable: exiting now" >&2
+        echo "tar: Child returned status 2" >&2
+        exit 2
+    """)
+    assert node.run(RESTORE).returncode == 1
+    assert ".tar.gz: Cannot open: Input/output error" in node.stopped()
+
+
+def test_a_failure_without_a_backup_does_not_speak_of_one(node):
+    fake(node.bin, "touch", "exit 1")       # restore.done cannot be written
+    assert node.run(RESTORE).returncode == 1
+    said = node.stopped()
+    assert said.startswith("There is no backup to restore, but this step failed: "
+                           "this command failed: touch ")
+    assert "Fix the cause and reboot" in said and "remove" not in said
 
 
 def test_an_older_backup_is_not_taken_instead(node):
