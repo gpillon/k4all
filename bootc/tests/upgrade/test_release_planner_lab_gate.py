@@ -397,11 +397,128 @@ def test_a_release_that_does_not_move_cilium_needs_one_run_as_before(world, comp
     assert due(world)[0] is False
 
 
-def test_what_the_latest_release_has_was_moved_before(world):
+# --- since which release: a cluster can skip the ones between ---------------------------------------
+IN_ONE_STEP = SECOND + ". That is for a cluster on %s, which takes it in one step"
+
+
+@pytest.mark.parametrize("kind", ["cluster", "node"])
+def test_what_a_release_moves_for_a_cluster_that_skips_one_needs_both_tests(world, kind):
+    # a cluster on v2.8.0 gets the Cilium of v2.8.1 with v2.8.2
     moving(world, cilium=MOVED)
     world.latest("v2.8.1")
-    moving(world, "v2.8.2", cert_manager=MOVED)
-    assert world.ask()[0] == PROMOTE
+    moving(world, "v2.8.2", kind=kind, lab=None, cert_manager=MOVED)
+    decision = stays(world, "v2.8.2 is waiting for a lab since")
+    assert "v2.8.2 moves cilium: " + IN_ONE_STEP % "v2.8.0" in decision["lines"]
+    inputs = dict({"cluster": SYNC, "node": HOP}[kind], version="v2.8.2")
+    assert lab_due(world)[1]["inputs"] == inputs
+    # the first one is not enough, and says so itself
+    world.lab_run("v2.8.2", result={"notCompared": ["cilium 1.0.0 -> 1.0.1: not installed on this cluster"]})
+    stays(world, "v2.8.2 is waiting for a lab with Cilium since")
+    assert lab_due(world)[1]["inputs"] == dict(inputs, cni="cilium")
+    # also one that somebody started with these inputs
+    world.lab_run("v2.8.2", cilium=True, after=120)
+    code, decision, report = world.ask()
+    assert code == PROMOTE and "NOT TESTED" not in report
+    assert decision["lab"]["tests"] == each_test(("green", 502), ("green", 503)) and not due(world)[0]
+
+
+def test_after_a_node_patch_no_cluster_skips_what_was_before_it(world):
+    moving(world, cilium=MOVED)
+    world.latest("v2.8.1")
+    moving(world, "v2.8.2", kind="node")
+    world.latest("v2.8.2")
+    # a cluster gets to v2.8.3 from the image of v2.8.2 only
+    world.components = dict(world.components, traefik=MOVED)
+    world.cluster("v2.8.3", image="v2.8.2", checks=OTHERS["cluster"])
+    world.lab_run("v2.8.3")
+    code, decision, _ = world.ask()
+    assert (code, decision["version"]) == (PROMOTE, "v2.8.3"), decision["red"]
+    assert not any(SECOND in line for line in decision["lines"])
+
+
+@pytest.mark.parametrize("min_from, both", [("v2.8.0", True), ("v2.8.2", False)])
+def test_the_minfrom_of_a_node_patch_says_what_a_node_can_skip(world, min_from, both):
+    # two node patches, and only the first one changes something for Cilium
+    cilium = {"files": [{"filename": OWN_FILES + "bin/k4all-utils", "patch": "+cilium"}]}
+    world.changed = {("v2.8.0", "v2.8.2"): cilium, ("v2.8.0", "v2.8.3"): cilium}
+    moving(world, "v2.8.2", kind="node")
+    world.latest("v2.8.2")
+    world.node("v2.8.3", min_from=min_from, checks=OTHERS["node"])
+    world.lab_run("v2.8.3")
+    code, decision, _ = world.ask()
+    assert (code == STAY) is both
+    text = ("v2.8.3 has an image that changes something about Cilium (k4all v2.8.0 -> v2.8.3: "
+            "%sbin/k4all-utils): %s" % (OWN_FILES, IN_ONE_STEP % "v2.8.0"))
+    assert (text in decision["lines"]) is both
+
+
+@pytest.mark.parametrize("since, more", [
+    ("v2.8.0", ". That is for a cluster on v2.8.0, which takes it in one step"),
+    # what the newer one takes back is new only for a cluster that has the older one
+    ("v2.8.1", "")])
+def test_an_operator_is_compared_with_that_of_each_of_the_two(world, since, more):
+    moving(world, k4all_operator=MOVED)
+    world.latest("v2.8.1")
+    old = {"v2.8.0": "1.0.0", "v2.8.1": "1.0.1"}
+    world.compared = {(tag, "v2.8.2"): {
+        "from": old[tag], "to": "1.0.2", "status": "ahead",
+        "files": [{"filename": "a.go", "patch": "+cilium" if tag == since else "+x"}]} for tag in old}
+    moving(world, "v2.8.2", k4all_operator={"version": "1.0.2"})
+    decision = stays(world, "v2.8.2 is waiting for a lab with Cilium since")
+    assert ("v2.8.2 has an operator that changes something about Cilium (k4all-operator %s -> 1.0.2: a.go): "
+            % old[since] + SECOND + more) in decision["lines"]
+
+
+def test_a_release_that_was_taken_back_is_no_start(world):
+    moving(world, "v2.8.1", kind="node", cilium=MOVED)
+    world.block("v2.8.1", fixedBy="v2.8.2")
+    world.node("v2.8.2", min_from="v2.8.1")
+    # nobody else goes there in one step: what is left is Latest
+    assert lab_gate.steps_to(json.loads(world.graphs["v2.8.2"]), "v2.8.2", "v2.8.0") == [("v2.8.0", "v2.8.0")]
+
+
+@pytest.mark.parametrize("change", [
+    lambda graph: {}, lambda graph: [], lambda graph: dict(graph, releases=[{}]),
+    lambda graph: dict(graph, clusterPatches=[]),
+    lambda graph: dict(graph, clusterPatches=[dict(graph["clusterPatches"][0], blocked=True)]),
+    lambda graph: dict(graph, clusterPatches=[dict(graph["clusterPatches"][0], imageRelease="v2.8.9")])])
+def test_a_graph_that_offers_no_cluster_the_candidate_is_red_and_starts_nothing(waiting, change):
+    waiting.graphs["v2.8.1"] = json.dumps(change(json.loads(waiting.graphs["v2.8.1"])))
+    waiting.assets["v2.8.1"][GRAPH] = digest_of(waiting.graphs["v2.8.1"])
+    waiting.lab_run("v2.8.1")
+    decision = stays(waiting, "could not check: v2.8.1/upgrade-graph.json ")
+    assert decision["lab"] is None and lab_due(waiting)[0].returncode == 1
+    proc = run("lab-since", "--graph", waiting.facts / "v2.8.1" / GRAPH, "--version", "v2.8.1",
+               "--latest", "v2.8.0")
+    assert (proc.returncode, proc.stdout) == (1, "") and "Traceback" not in proc.stderr
+
+
+def every_release():
+    """The graph of releases.yaml as it is published, and each release that a cluster can take."""
+    with open(os.path.join(UPGRADE, "releases.yaml"), encoding="utf-8") as fh:
+        graph = yaml.safe_load(fh)
+    for entry in graph["releases"]:
+        entry["indexDigest"] = sha("a")
+    for entry in graph["clusterPatches"]:
+        entry.update(manifest="https://x/k4all-release.yaml", manifestSha256="a" * 64)
+    return graph, [("node", entry["version"]) for entry in graph["releases"][1:] if not entry.get("blocked")] + [
+        ("cluster", entry["version"]) for entry in graph["clusterPatches"] if not entry.get("blocked")]
+
+
+@pytest.mark.parametrize("kind, version", every_release()[1])
+def test_the_lab_starts_from_the_oldest_release_that_takes_it_in_one_step(tmp_path, kind, version):
+    # so a component that moves on that way moves in the lab too
+    graph = tmp_path / "graph.json"
+    graph.write_text(json.dumps(every_release()[0]))
+    (since, _), *_ = lab_gate.steps_to(every_release()[0], version, version)
+    start = lab_gate.unnamed(kind)["start"]
+    if kind == "cluster":
+        command = [os.path.join(LAB, "lab-sync-checks.py"), "plan", graph, version, "--from", start,
+                   "-o", tmp_path / "sync.json"]
+    else:
+        command = [os.path.join(LAB, "..", "vm", "vm-graph.py"), "hops", graph, version, "--from", start]
+    said = json.loads(subprocess.run(command, capture_output=True, text=True, check=True).stdout)
+    assert since in ([said["start"]] if kind == "cluster" else [hop["start"] for hop in said])
 
 
 def test_what_a_release_took_over_is_moved_by_it(world):
@@ -989,6 +1106,19 @@ def test_by_component_every_other_change_needs_it(by_component, change, name):
     facts = Facts(str(by_component.facts), None, str(by_component.repo))
     needed, why = lab_gate.need(facts, "v2.8.1", "v2.8.0", "cluster")
     assert needed and name in why
+
+
+def test_by_component_what_a_cluster_skips_counts_too(by_component):
+    by_component.changes(rook_ceph=NEW)
+    older = by_component.manifests["v2.8.0"]
+    by_component.latest("v2.8.1")
+    by_component.assets["v2.8.0"][MANIFEST] = digest_of(older)
+    by_component.changes("v2.8.2", traefik=NEW)
+    by_component.manifests["v2.8.0"] = older
+    promote, start = in_process(by_component)
+    assert start["inputs"] == dict(SYNC, version="v2.8.2") and promote["action"] == "stay"
+    facts = Facts(str(by_component.facts), None, str(by_component.repo))
+    assert lab_gate.need(facts, "v2.8.2", "v2.8.1", "cluster") == (True, "v2.8.2 changes rook-ceph")
 
 
 def test_by_component_the_state_says_that_no_lab_is_needed(by_component):
