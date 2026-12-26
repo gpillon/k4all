@@ -4,6 +4,11 @@ For who runs a cluster on a release before v2.8.0: what to do by hand, and befor
 later needs no step from this page. `k4all-upgrade status` says which release a node runs. A 2.x node without that
 command is on v2.2.3 or older. A k4all 1.x cluster does not upgrade to 2.x: it is installed again, with a backup.
 
+**These steps were not tried as a whole on clusters of those releases.** So first run `sudo k4all-backup.sh` on each
+control plane, and copy the file from `/var/opt/k4all/backups/` to another machine. Go one node at a time, and look
+after each step whether it worked. When something is not as this page says, stop, and open an
+[issue](https://github.com/gpillon/k4all/issues).
+
 ## Stop before each step
 
 **`k4all-upgrade run` asks once, and then does every hop up to the newest release.** It does not stop for the steps of
@@ -14,8 +19,10 @@ keep the timer away, on each node:
 printf 'mode: manual\n' | sudo tee /etc/k4all-upgrade.yaml     # replaces the file; with settings of your own, change only "mode"
 ```
 
-Then go in parts. All nodes finish one part before the next part starts. `--to` stops there. In Headlamp, choose that
-release as the target.
+Then go in parts. `--to` stops at the end of a part. In Headlamp, choose that release as the target. All nodes finish
+one part before the next part starts, the bootstrap node first in each one: see [Hops from the command
+line](upgrades.md#hops-from-the-command-line). **After each part read the table below again**, with the release that
+your nodes run then.
 
 | From | Command | Before it |
 |---|---|---|
@@ -52,9 +59,11 @@ Find your cluster in the first two columns. More than one line can be yours.
 | before v2.6.4 | has KubeVirt, and one control plane with workers | **each hop**, and the bridge | [KubeVirt with one control plane](#kubevirt-with-one-control-plane-the-hop-into-v264) |
 | v2.2.4 to v2.6.6 | is one node with VMs | **each hop** | Stop the VMs with `virtctl stop`, and start them after it. Each pod gets 30 seconds, then a VM is cut off as in a power cut |
 | v2.4.0 to v2.6.6 | has pods that no controller owns | **each hop** with a ClusterUpgrade | Delete them, or make them again as a Deployment or a Job. The drain deletes them without a word |
+| v2.2.4 or v2.3.0 | has a Cilium that k4all manages, and the OVS bridge | the hop into v2.4.0 | Look at the nodes after it: [Cilium on the OVS bridge](#cilium-on-the-ovs-bridge-the-hop-into-v264) |
 | v2.4.0 or v2.5.0 | has a Cilium that k4all manages, and the OVS bridge | the next hop, also when all nodes are Ready | [Cilium on the OVS bridge](#cilium-on-the-ovs-bridge-the-hop-into-v264) |
 | v2.6.0 to v2.6.3 | the same, and nodes that are not Ready after a reboot | the hop into v2.6.7 | [Cilium on the OVS bridge](#cilium-on-the-ovs-bridge-the-hop-into-v264) |
 | v2.7.1 or older | any | the hop into v2.7.2, and each change of `spec.nodes`. From an older release stop on v2.7.0, and do it there | [kubelet's CRI endpoint](#kubelets-cri-endpoint-the-hop-into-v272) |
+| v2.2.4 to v2.5.0 | has Cilium, and one control plane with workers | the hops into v2.3.0 and v2.6.0 | Look at the agents of the workers during it: [Cilium with one control plane](#cilium-with-one-control-plane-the-hop-into-v272) |
 | v2.7.1 or older | has Cilium, and one control plane with workers | the hop into v2.7.2. Stop on v2.7.0, and do it there, not earlier | [Cilium with one control plane](#cilium-with-one-control-plane-the-hop-into-v272) |
 | v2.7.8 or older | has keepalived | the hop into v2.8.0, when every node is on v2.7.8 | [keepalived](#keepalived-not-supported-from-v280) |
 | v2.7.8 or older | has Cilium, MetalLB and a CiliumLoadBalancerIPPool | the hop into v2.8.0 | [Services without a class](#services-without-a-class-the-hop-into-v280) |
@@ -84,10 +93,16 @@ the other control planes, then the workers. On a single node do only the steps 2
    pod gets its own time to stop, between 30 and 300 seconds. Without `--now` the node goes to the bridge at its next
    reboot.
 
-   **On a control plane that you drained it stops with `nodes not Ready: <node>`**: it takes a drained node for one that
-   is not Ready. Look at `kubectl get nodes`. When every node says `Ready`, and only this one
-   `Ready,SchedulingDisabled`, run the script with `--now --force`. `--force` skips the other warnings too, so use it
-   for nothing else.
+   **On a control plane that you drained it stops with `nodes not Ready: <node>`**, and has changed nothing: it takes a
+   drained node for one that is not Ready. Look at `kubectl get nodes`, then run it again with `--now --force`, but only
+   when all of this is true:
+
+   - the message names only the node that you drained;
+   - that node says `Ready,SchedulingDisabled`, and every other node says `Ready`.
+
+   `--force` also goes on when the script does not know the image or the release of the node, or cannot reach the
+   cluster. So never use it for another message, or for a node that says `NotReady`: repair that first. A worker does
+   not ask the cluster, and needs no `--force`.
 
 3. Wait until `kubectl get nodes` shows the node Ready, and `sudo k4all-upgrade status` on it says `Release:   v2.2.4`.
    Then:
@@ -280,7 +295,7 @@ The clone strategy alone can also live on the class, where no
 recreation loses it: CDI uses the class's annotation
 `cdi.kubevirt.io/clone-strategy` (`copy`, `snapshot` or `csi-clone`)
 when the profile's spec sets no `cloneStrategy`. Set it through
-`componentOverrides.topolvm` after the v2.4.0 sync. The override's
+`componentOverrides.topolvm.values` after the v2.4.0 sync. The override's
 `storageClasses` replaces the manifest's whole list, so build it from the
 ReleaseManifest the cluster runs: a list copied from v2.3.0 would keep
 the class Immediate. An annotation is changed in place, the class is not
@@ -320,6 +335,10 @@ The Cilium of v2.4.0 to v2.6.3 does not find the OVS bridge when its agent start
 bridge was there goes on, so the cluster looks healthy until the next reboot. Then the node is not Ready, and the agent
 stops with `unable to determine direct routing device`.
 
+- **On the way into v2.4.0** nobody has looked at this. The sync of that hop brings the new Cilium, and starts the
+  agents again while the bridge is there. So look after the sync, before you go on to the next node:
+  `kubectl get nodes`, and `kubectl -n kube-system get pods -l k8s-app=cilium`. When an agent stops with the line above,
+  name the bridge at once.
 - **On v2.4.0 or v2.5.0** the reboot of the next hop does that to a healthy node, and going back to the old image does
   not repair it. So name the bridge before that hop.
 - **On v2.6.0 to v2.6.3** the hop into v2.6.7 repairs it by itself. But it does not start while a node is not Ready. So
@@ -350,7 +369,11 @@ nothing in v2.7.2 can heal it there. The hop can then hold in PRE_REBOOT:
 did not complete in 1m0s`), because the Job's pod runs on a worker that
 cannot reach the API server.
 
-On the bootstrap node, as root, before the hop:
+**The hops into v2.3.0 and v2.6.0 run kubeadm too**, and nobody has looked whether the same happens there. So look at
+the agents of the workers during these hops: `kubectl -n kube-system get pods -o wide -l k8s-app=cilium`. When they stop
+with `Kubernetes service is not ready`, reboot the workers.
+
+On the bootstrap node of v2.7.0 or v2.7.1, as root, before the hop into v2.7.2:
 
 ```bash
 # The API server's endpoint: kubeadm's controlPlaneEndpoint, else the server in admin.conf
@@ -443,8 +466,8 @@ Nodes installed or joined from a v2.6.0 or later ISO have the file
   v2.7.1, or after a kubeadm run of your own: as root on the node,
 
   ```bash
-  cp -p /var/lib/kubelet/config.yaml /var/lib/kubelet/config.yaml.before-cri-fix
-  cp -p /var/lib/kubelet/instance-config.yaml /var/lib/kubelet/instance-config.yaml.before-cri-fix
+  cp -pn /var/lib/kubelet/config.yaml /var/lib/kubelet/config.yaml.before-cri-fix
+  cp -pn /var/lib/kubelet/instance-config.yaml /var/lib/kubelet/instance-config.yaml.before-cri-fix
   sed -i 's#^containerRuntimeEndpoint: ""$#containerRuntimeEndpoint: unix:///var/run/crio/crio.sock#' /var/lib/kubelet/config.yaml
   printf 'containerRuntimeEndpoint: "unix:///var/run/crio/crio.sock"\n' > /var/lib/kubelet/instance-config.yaml
   systemctl restart kubelet
