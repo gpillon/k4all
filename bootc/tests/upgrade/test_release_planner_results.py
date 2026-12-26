@@ -4,12 +4,15 @@ release-text. The jobs that use them are tested in test_published_checks.py."""
 
 import hashlib
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 
 import pytest
 
+from conftest import REPO
 from planner import SCRIPT, run
 from release_planner import lab_gate, promotion, release_notes, results
 
@@ -175,8 +178,8 @@ def test_a_red_check_can_say_why(tmp_path):
     kind = files["kind-e2e.json"]
     assert (kind["result"], kind["reason"]) == ("failure", " ".join(why.split()))
     assert promotion.why_not_green("kind-e2e", VERSION, kind, ASSETS) == (
-        "the check kind-e2e is not green: failure: %s (%s)" % (kind["reason"], RUN_URL))
-    assert kind["reason"] in proc.stdout
+        "the check kind-e2e is not green: failure: `%s` (%s)" % (kind["reason"], RUN_URL))
+    assert "`%s`" % kind["reason"] in proc.stdout
     # green is green
     assert "reason" not in files["vm-sync.json"]
 
@@ -190,6 +193,16 @@ def test_a_red_check_without_a_reason_is_as_before(tmp_path, outputs):
     assert "reason" not in files["kind-e2e.json"]
     assert promotion.why_not_green("kind-e2e", VERSION, files["kind-e2e.json"], ASSETS) == (
         "the check kind-e2e is not green: failure (%s)" % RUN_URL)
+
+
+def test_a_reason_is_text_and_no_markdown(tmp_path):
+    doc = needs(published_kind_e2e="failure")
+    doc["published-kind-e2e"]["outputs"] = {"reason": "a`b` | [c](https://d) `@somebody"}
+    proc, files = check_results(tmp_path, doc)
+    row = [line for line in proc.stdout.splitlines() if line.startswith("| kind-e2e |")]
+    assert row == ["| kind-e2e | [failure](%s) `a'b' / [c](https://d) '@somebody` |" % RUN_URL]
+    assert "`a'b' | [c](https://d) '@somebody`" in promotion.why_not_green(
+        "kind-e2e", VERSION, files["kind-e2e.json"], ASSETS)
 
 
 def test_a_reason_is_never_a_whole_log(tmp_path):
@@ -252,7 +265,7 @@ def release_text(tmp_path, stage, body, decision=None):
         (tmp_path / "decision.json").write_text(json.dumps(decision))
         args = ["--decision", tmp_path / "decision.json"]
     # `gh ... --jq .body` ends the text with one more line end
-    proc = run("release-text", stage, *args, stdin=body + "\n" * (stage == "promoted"))
+    proc = run("release-text", stage, *args, stdin=body + "\n" * (stage != "candidate"))
     assert "Traceback" not in proc.stderr, proc.stderr
     return proc
 
@@ -327,12 +340,12 @@ TEXTS = {
 }
 
 
-def promoted_bytes(tmp_path, body, decision):
+def promoted_bytes(tmp_path, body, decision, stage="promoted"):
     """`release-text promoted`, in bytes: text mode would hide the line ends. The
     text comes from `gh ... --jq .body`, which ends it with one more line end."""
     (tmp_path / "decision.json").write_text(json.dumps(decision))
     proc = subprocess.run(
-        [sys.executable, SCRIPT, "release-text", "promoted",
+        [sys.executable, SCRIPT, "release-text", stage,
          *(["--decision", tmp_path / "decision.json"] if decision else [])],
         input=body.encode() + b"\n", capture_output=True, check=True)
     return proc.stdout.decode(), proc.stderr.decode()
@@ -427,7 +440,130 @@ def test_one_mark_that_is_lost_takes_no_text_away(tmp_path):
     assert "A cluster patch" in text and "Do this." in text
 
 
-@pytest.mark.parametrize("stage", ["candidate", "promoted"])
+# --- the text of a release that failed ----------------------------------------------
+FAILED = "**It failed its tests. Do not install it.**"
+
+
+def test_a_release_that_failed_says_so_in_the_place_of_the_notice(tmp_path):
+    candidate = release_text(tmp_path, "candidate", BODY).stdout + CHANGED
+    proc = release_text(tmp_path, "failed", candidate)
+    assert (proc.returncode, proc.stderr) == (0, "")
+    text = proc.stdout
+    assert text.count(FAILED) == 1 and IN_TEST not in text
+    assert text.index("## K4All v2.8.1") < text.index(FAILED) < text.index("A cluster patch")
+    # all else is as it was
+    end = "<!-- /k4all:in-test -->\n"
+    assert text.partition(end)[2] == candidate.partition(end)[2]
+    assert release_text(tmp_path, "failed", text).stdout == text
+    # a repeat of the test passed, and the release is promoted after all
+    assert release_text(tmp_path, "promoted", text, DECISION).stdout == \
+        release_text(tmp_path, "promoted", candidate, DECISION).stdout
+
+
+MARKED = "<!-- k4all:in-test -->\n> [!CAUTION]\n> %s\n<!-- /k4all:in-test -->" % FAILED
+
+
+@pytest.mark.parametrize("name", TEXTS)
+def test_a_text_without_the_marks_gets_the_warning_after_its_title(tmp_path, name):
+    # byte for byte, also the line ends
+    title, rest = re.fullmatch(r"([^\r\n]*)(.*)", TEXTS[name], re.S).groups()
+    text = title + "\n\n" + MARKED + "\n" + rest
+    assert promoted_bytes(tmp_path, TEXTS[name], None, "failed") == (text, "")
+    assert promoted_bytes(tmp_path, text, None, "failed") == (text, "")
+
+
+@pytest.mark.parametrize("name", TEXTS)
+def test_the_warning_changes_nothing_but_the_place_of_the_notice(tmp_path, name):
+    notice = "<!-- k4all:in-test -->\r\nwhat somebody made of it\r\n<!-- /k4all:in-test -->"
+    text = TEXTS[name] + "%s" + "\r\n\n" + TEXTS[name]
+    text = text.replace("%s", MARKED), text.replace("%s", notice)
+    assert promoted_bytes(tmp_path, text[1], None, "failed") == (text[0], "")
+
+
+@pytest.mark.parametrize("change", [
+    lambda text: text.replace("<!-- k4all:in-test -->\n", ""),
+    lambda text: text.replace("<!-- /k4all:in-test -->\n", ""),
+    lambda text: re.sub("<!-- /?k4all:in-test -->\n", "", text),
+    lambda text: re.sub("<!-- /?k4all:in-test -->\n", "", text).replace("\n", "\r\n")])
+@pytest.mark.parametrize("decision", [None, DECISION])
+def test_a_promoted_release_that_still_says_do_not_install_it_is_said(tmp_path, change, decision):
+    marked = release_text(tmp_path, "failed", BODY).stdout
+    text, said = promoted_bytes(tmp_path, change(marked), decision)
+    assert FAILED in text
+    assert "warning" in said and "failed" in said and "by hand" in said
+    assert promoted_bytes(tmp_path, marked, decision)[1] == ""
+
+
+def test_a_failed_release_that_still_says_in_test_is_said(tmp_path):
+    lost = release_text(tmp_path, "candidate", BODY).stdout.replace("<!-- k4all:in-test -->\n", "")
+    proc = release_text(tmp_path, "failed", lost)
+    assert FAILED in proc.stdout and "Do this." in proc.stdout
+    assert "warning" in proc.stderr and "by hand" in proc.stderr
+
+
+# The last argument is the expression of --jq, or the file with the text.
+FAKE_GH = """#!/bin/bash
+echo "gh $1 $2 $3" >> calls
+[[ " $* " == *" --repo gpillon/k4all "* ]] || exit 1
+case "$1 $2" in
+  "release view") jq -r "${@: -1}" "$3.json" ;;
+  "release edit") jq --rawfile body "${@: -1}" '.body = $body' "$3.json" > new && mv new "$3.json" ;;
+esac
+"""
+
+
+def the_docs():
+    with open(os.path.join(REPO, "docs", "upgrades.md"), encoding="utf-8") as fh:
+        (command,) = [block for block in re.findall(r"```bash\n(.*?)```", fh.read(), re.S)
+                      if "release-text failed" in block]
+    return command
+
+
+def docs_command(tmp_path, body, stage="failed", **release):
+    """(exit code, text of v2.8.2 after it, calls of gh) of the command in the docs."""
+    folder = tmp_path / "docs"
+    (folder / "bin").mkdir(parents=True)
+    os.symlink(os.path.join(REPO, "bootc"), folder / "bootc")
+    (folder / "bin" / "gh").write_text(FAKE_GH)
+    (folder / "bin" / "gh").chmod(0o755)
+    if body is not None:
+        (folder / "v2.8.2.json").write_text(json.dumps({"isPrerelease": True, "body": body, **release}))
+    proc = subprocess.run(
+        ["bash", "-c", the_docs().replace("text failed", "text " + stage)], cwd=folder,
+        env=dict(os.environ, PATH="%s:%s" % (folder / "bin", os.environ["PATH"])),
+        capture_output=True, text=True)
+    calls = (folder / "calls").read_text().splitlines()
+    text = json.loads((folder / "v2.8.2.json").read_text())["body"] if body is not None else None
+    shutil.rmtree(folder)
+    return proc.returncode, text, calls
+
+
+def test_the_command_of_the_docs_marks_a_release_that_failed(tmp_path):
+    candidate = release_text(tmp_path, "candidate", BODY).stdout + CHANGED
+    marked = release_text(tmp_path, "failed", candidate).stdout
+    assert FAILED in marked
+    calls = ["gh release view v2.8.2", "gh release edit v2.8.2"]
+    assert docs_command(tmp_path, candidate) == (0, marked, calls)
+    assert docs_command(tmp_path, marked) == (0, marked, calls)     # a second time
+    # the other way, as the docs say
+    code, text, _ = docs_command(tmp_path, marked, "promoted")
+    assert code == 0 and FAILED not in text and "k4all:in-test" not in text
+
+
+@pytest.mark.parametrize("body, release", [
+    (BODY, {"isPrerelease": False}),        # Latest, or it was
+    ("", {}), (None, {})])                  # no text, and no such release
+def test_the_command_of_the_docs_writes_only_into_a_prerelease_with_a_text(tmp_path, body, release):
+    code, text, calls = docs_command(tmp_path, body, **release)
+    assert code != 0 and text == body and calls == ["gh release view v2.8.2"]
+
+
+def test_the_command_of_the_docs_names_the_release_once():
+    # with two versions, one release would lose its text
+    assert re.findall(r"v\d+\.\d+\.\d+", the_docs()) == ["v2.8.2"]
+
+
+@pytest.mark.parametrize("stage", ["candidate", "promoted", "failed"])
 @pytest.mark.parametrize("body", ["", "\n"])
 def test_an_empty_text_is_an_error(tmp_path, stage, body):
     # `gh release view` failed in a pipe: the release must not lose its text

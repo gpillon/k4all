@@ -46,6 +46,10 @@ on:
         description: 'Its files, {"name": "sha256:..."} (release-planner.py published-assets)'
         type: string
         required: true
+    outputs:
+      reason:
+        description: "Red only for a refused download: which one (bootc/tests/refused.py). Empty: a real failure, or green"
+        value: ${{ jobs.kind-e2e.outputs.reason }}
 
 permissions:
   contents: read
@@ -70,6 +74,8 @@ jobs:
     name: kind-e2e
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    outputs:
+      reason: ${{ steps.refused.outputs.reason }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -175,6 +181,7 @@ jobs:
           kind create cluster --name "$KIND_CLUSTER" --image "$KIND_NODE_IMAGE" --wait 2m
 
       - name: Install the latest release's components, then upgrade
+        id: suite
         if: steps.decide.outputs.run == 'true'
         working-directory: operator
         env:
@@ -189,9 +196,10 @@ jobs:
               ../bootc/tests/kind/second-address.sh "$KIND_CLUSTER-control-plane"
           done &
           trap 'kill $!' EXIT
-          go test ./test/e2e/ -v -ginkgo.v -timeout 75m
+          go test ./test/e2e/ -v -ginkgo.v -timeout 75m -ginkgo.json-report="$RUNNER_TEMP/suite.json"
 
       - name: Every component and its pods settle
+        id: settled
         if: steps.decide.outputs.run == 'true'
         # An image pin that does not exist shows only here: see "settled" in
         # kind-e2e.py.
@@ -215,6 +223,29 @@ jobs:
           sed 's/^/::error::/' "$RUNNER_TEMP/problems"
           { echo "### Not settled after 10 minutes"; echo; sed 's/^/- /' "$RUNNER_TEMP/problems"; } >> "$GITHUB_STEP_SUMMARY"
           exit 1
+
+      - name: Only a refused download?
+        id: refused
+        if: failure() && steps.decide.outputs.run == 'true'
+        env:
+          SUITE: ${{ steps.suite.outcome }}
+          SETTLED: ${{ steps.settled.outcome }}
+        # When it cannot tell, the failure is a real one (k4all#398).
+        run: |
+          set -euo pipefail
+          if [ "$SUITE" != failure ] && [ "$SETTLED" != failure ]; then
+            python3 bootc/tests/refused.py download "$RUNNER_TEMP/download-failed"
+            exit 0
+          fi
+          kubectl get releasemanifest k4all -o json > "$RUNNER_TEMP/release.json"
+          kubectl get pods -A -o json > "$RUNNER_TEMP/pods.json"
+          if [ "$SUITE" = failure ]; then
+            WHAT=(--report "$RUNNER_TEMP/suite.json")
+          else
+            WHAT=(--manifest operator/k4all/to.yaml)
+          fi
+          python3 bootc/tests/kind/kind-e2e.py refused "${WHAT[@]}" \
+            --release "$RUNNER_TEMP/release.json" --pods "$RUNNER_TEMP/pods.json"
 
       - name: State of the cluster
         if: always() && steps.decide.outputs.run == 'true'

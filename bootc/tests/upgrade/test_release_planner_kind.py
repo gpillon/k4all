@@ -27,6 +27,7 @@ def due(event, *changed, repo=REPO):
     (["README.md", MANIFEST], "true"),
     ([THIS], "true"),
     (["bootc/tests/download.sh"], "true"),
+    (["bootc/tests/refused.py"], "true"),
     ([".github/workflows/kind-e2e.yaml"], "true"),
     (["bootc/upgrade/release_planner/commands/kind_manifests.py"], "true"),
     (["README.md", "bootc/Containerfile"], "false"),
