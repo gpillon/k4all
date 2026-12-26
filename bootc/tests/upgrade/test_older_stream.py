@@ -49,6 +49,13 @@ def one(tree):
     return reason
 
 
+def said_of(repo):
+    """([why it may not go out], [what a person looks at]) of the branch."""
+    branch = facts_of(repo.path)
+    return ([problem.what for problem in older_stream.problems("v2.8.4", "v2.8.3", LISTED, branch)],
+            older_stream.compare_by_hand("v2.8.4", LISTED, branch))
+
+
 # --- what may go out -----------------------------------------------------------------------------
 def test_a_branch_at_the_latest_release_with_a_picked_fix_may_go_out(repo):
     repo.start().pick(repo.fix).release()
@@ -249,6 +256,19 @@ def test_a_checkout_with_one_commit_is_enough_for_that_too(after_a_cluster_patch
 def test_a_release_with_an_image_of_its_own_has_nothing_unshipped(repo):
     branch = facts_of(repo.start().pick(repo.fix).release().path)
     assert (branch["image"], branch["unshipped"]) == (None, [])
+
+
+# --- what the branch picks ------------------------------------------------------------------------------
+def test_a_fix_can_be_a_revert(repo):
+    repo.git("checkout", "-q", "main")
+    repo.revert(repo.shipped)
+    fix = repo.head()
+    repo.push("main")
+    repo.start().pick(fix).release()
+    # its message names what it reverts, and the commit of main that it comes from
+    message = repo.git("log", "-1", "--format=%B", "HEAD~1")
+    assert "This reverts commit" in message and "(cherry picked from commit" in message
+    assert said_of(repo) == ([], [])
 
 
 # --- what the given-up minor moved -------------------------------------------------------------------

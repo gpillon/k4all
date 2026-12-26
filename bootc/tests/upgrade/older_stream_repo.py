@@ -7,7 +7,8 @@
       v2.8.4: a branch at the tag v2.8.3
 
 With `image`, the Latest release is a cluster patch for that image release. Two changes of
-the host came to main between the two, #440 with `class: minor` and #441 with `class: node`.
+the host came to main between the two, #440 with `class: minor` and #441 with `class: node`,
+and after them what `then` does.
 """
 
 import os
@@ -33,7 +34,7 @@ def fragment(number, release_class):
 
 
 class Repository:
-    def __init__(self, path, latest="v2.8.3", patch="v2.8.4", image=None):
+    def __init__(self, path, latest="v2.8.3", patch="v2.8.4", image=None, then=None):
         self.origin, self.path = path / "origin.git", path / "clone"
         self.latest, self.patch, self.branch = latest, patch, "release/" + patch
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True)
@@ -42,12 +43,15 @@ class Repository:
         self.pins = {"cilium": "1.20.6", "k4all-operator": "v0.8.1", "traefik": "43.3.1"}
         self.commit("feat: everything", {FIX: "bug\n", RELEASES: listing(image or latest), "other": "1\n",
                                          HOST: "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n"})
+        self.shipped = self.commit("feat: a tool", {HOST + "-tool": "x\n"})
         if image:
             self.git("tag", image)
             self.big = self.pull("big", "feat(host)!: a contract that hops rely on", dict(
                 fragment(440, "minor"), **{HOST: "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n"}))
             self.small = self.pull("small", "feat(host): a small thing", dict(
                 fragment(441, "node"), **{HOST: "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nNINE\n"}))
+            if then:
+                then(self)
             self.commit("release: " + latest, {RELEASES: listing(latest, image), "docs/notes": "x\n"})
         self.git("tag", latest)
         self.pull("cilium", "feat(cilium)!: Cilium 1.21", {}, cilium="1.21.0")
@@ -85,6 +89,19 @@ class Repository:
         self.git("merge", "-q", "--no-ff", "-m", "Merge pull request #1 from " + branch, branch)
         return self.head()
 
+    def pull_a_revert(self, commit, text=None):
+        """A pull request that takes ``commit`` of main back, as GitHub's button does. text:
+        what the file HOST has then, when it is not just the revert. Its merge."""
+        name = "revert-" + commit[:12]
+        self.git("checkout", "-q", "-b", name)
+        self.revert(commit)
+        if text:
+            (self.path / HOST).write_text(text)
+            self.git("commit", "-q", "-a", "--amend", "--no-edit")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "Merge pull request #1 from " + name, name)
+        return self.head()
+
     def head(self):
         return self.git("rev-parse", "HEAD")
 
@@ -102,8 +119,9 @@ class Repository:
         self.git("cherry-pick", "-x", *args)
         return self
 
-    def revert(self, merge):
-        self.git("revert", "--no-edit", "-m", "1", merge)
+    def revert(self, commit):
+        merge = len(self.git("rev-list", "--parents", "-1", commit).split()) > 2
+        self.git("revert", "--no-edit", *(("-m", "1") if merge else ()), commit)
         return self
 
     def release(self):

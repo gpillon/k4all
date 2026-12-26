@@ -17,8 +17,8 @@ new release is built from: HEAD, or refs/tags/TAG. It writes
                      message names, in the line of `git cherry-pick -x`:
                      [{commit, onMain, paths}]. reverts: the commits that its message
                      names, in the line of `git revert`. same: whether its patch is the one
-                     of its sources, or the opposite of what it reverts, by `git patch-id`;
-                     null when it names none. The lines around a change count, and
+                     of its sources, or, when it has none, the opposite of what it reverts,
+                     by `git patch-id`; null when it names none. The lines around a change count, and
                      whitespace too. What each release writes for itself does not
     image            the image release of LATEST when that is a cluster patch, or null
     unshipped        what a cluster patch has in its tree and no image has, the oldest
@@ -156,14 +156,15 @@ def patch_id(repo, pairs):
 
 def is_same(repo, row, there):
     """`same` of an own commit. there: the commits that it can name."""
-    named = [each["commit"] for each in row["sources"]] + row["reverts"]
+    # the pick of a revert names both, and is compared with its source
+    named = [each["commit"] for each in row["sources"]] or row["reverts"]
     if not named:
         return None
     if not set(named) <= there:
         return False
     return patch_id(repo, [(row["commit"] + "^1", row["commit"])]) == patch_id(
         repo, [(each["commit"] + "^1", each["commit"]) for each in row["sources"]]
-        + [(one, one + "^1") for one in row["reverts"]])
+        or [(one, one + "^1") for one in row["reverts"]])
 
 
 def source(repo, commit, on_main):
