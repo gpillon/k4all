@@ -201,8 +201,11 @@ publishes a [candidate](#promoting-a-candidate), and tests its files.
    The job `check-results` leaves one result for each check, as the artifact
    `check-result-CHECK` of the run, also for a check that failed or did not run.
    A red check changes nothing on the release. If it was a flake, choose "Re-run
-   failed jobs": the new result replaces the old one. GitHub runs a job again for
-   30 days only, so a minor that waits longer keeps the results that it has.
+   failed jobs": the new result replaces the old one. A result with
+   `refused download: ADDRESS (ANSWER)` says nothing about the release: the test
+   stopped there. Re-run the failed jobs. Any other red result needs a look. GitHub
+   runs a job again for 30 days only, so a minor that waits longer keeps the
+   results that it has.
 6. The lab tests the published files, at the same time as step 5
    ([the hop scenario](lab-runner.md#the-hop-scenario)). `lab-candidate.yaml` starts
    that run by itself when the build has ended, and keeps trying while no lab is on

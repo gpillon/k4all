@@ -518,6 +518,9 @@ EN = {
                             "A test of the files as published failed.",
                             "One repeat of the failed test. After a second failure, a fix in the "
                             "next release."),
+        "refused-download": ("{version}: download refused during a test",
+                             "The only cause of the failure is a refused download: {refused}.",
+                             "A repeat of the failed jobs."),
         "no-lab": ("{version}: no lab available",
                    "The release requires a lab test, and no lab is online.",
                    "Activation of a lab, and a repeat of the lab test."),
