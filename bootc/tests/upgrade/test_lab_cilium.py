@@ -333,7 +333,7 @@ def test_a_node_from_which_nobody_asked_is_red(tmp_path):
     assert code == 1 and found["cni-probes"][0] == "FAIL"
     # what cannot get well any more is not waited for, whatever else may still come
     code, _ = traffic(tmp_path, {"cni-probe-worker2.txt": "", "cni-ingress-control.txt": looks(
-        "ingress", stop=range(60, 100), log=False)})
+        "ingress", stop=range(80, 100), log=False)})
     assert code == 1
 
 

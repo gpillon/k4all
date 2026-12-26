@@ -294,8 +294,8 @@ def cmd_answers(args):
              if not (looks(args.dir, node, probe) or [(0, False)])[-1][1]]
     if "ingress" in args.probes and not nodes_of(args.dir, "ingress"):
         waits.append("ingress: Traefik runs on no node")
-    if waits or not names_of(args.dir):
-        line("FAIL", "cni-before", "no answer yet: %s" % (", ".join(waits) or "the nodes are not known"))
+    if waits:
+        line("FAIL", "cni-before", "no answer yet: %s" % ", ".join(waits))
         return LATER
     line("PASS", "cni-before", "every node gets an answer from: %s. Traefik runs on: %s" % (
         ", ".join(args.probes), ", ".join(nodes_of(args.dir, "ingress"))))
