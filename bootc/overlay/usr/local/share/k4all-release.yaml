@@ -1002,9 +1002,11 @@ spec:
         # Upgrades page, the CNI that runs and its switch where the operator
         # has it, the bridge on the main interface on the Network page only,
         # no delete of a bridge in use).
+        # k4all v2.8.2: the k4all addon 0.7.2 (the Storage page says that a DVD
+        # drive is skipped, k4all#390).
         initContainers:
           - name: k4all-plugin
-            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.7.1
+            image: ghcr.io/gpillon/k4all-headlamp-plugin:0.7.2
             imagePullPolicy: IfNotPresent
             command:
               - sh
