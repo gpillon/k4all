@@ -3,28 +3,39 @@
 What a k4all release is tested on, how to start a lab test, and how to read its result. For who
 makes releases. Who lends a lab reads [lab-runner.md](lab-runner.md).
 
-A lab test runs on a cluster of several nodes, with Ceph and a guest. GitHub's own runners are too
-small for that, so it runs on a machine that somebody lends
+The lab test of a release runs on a cluster of three nodes, with Ceph and a guest. GitHub's own runners
+are too small for that, so it runs on a machine that somebody lends
 ([ADR-0023](adr/0023-the-lab-is-one-borrowed-vm-with-the-nodes-inside.md)).
 
 ## What each class of release is tested on
 
 | When | Cluster patch | Node patch and minor |
 |---|---|---|
-| on every pull request | linters and unit tests; the operator's end-to-end test in kind, when the pull request changes the release manifest | the same |
-| after the tag, before the release is published | one node in a VM: the sync from the image release | one node in a VM: a fresh install from the ISO, a hop from the newest release before it, and one from its `minFrom` |
+| on every pull request | linters and unit tests; the operator's end-to-end test in kind, when the pull request changes the release manifest or that test | the same |
+| after the tag, before the release is published | one node in a VM: the sync from the image release | one node in a VM: a fresh install from the ISO, a hop from the newest release before it, and one from its `minFrom` when that is another one |
 | after that, with the published files | kind again, and the sync in a VM again | kind again, and the VM tests again |
-| the lab: three nodes, with Ceph and a guest | [the sync](#the-sync-scenario) from the image release | [the hop](#the-hop-scenario) from the newest release before it, and one from its `minFrom` |
+| the lab: three nodes, with Ceph and a guest | [the sync](#the-sync-scenario) from the image release | [the hop](#the-hop-scenario) from the newest release before it, and one from its `minFrom` when that is another one |
 | the lab, on a cluster with Cilium | the same sync, [when it changes something about Cilium](#a-release-that-moves-cilium-is-tested-twice) | the same hops, by the same rule |
 
 The promotion makes no release Latest before all that applies to it is green. Nobody has to start any
 of it: see [The lab test of a candidate](#the-lab-test-of-a-candidate). Every Sunday a VM test looks
-at the Latest release again, with a node of an old release that climbs the whole ladder to it.
+at the Latest release again, with a node of an old release that climbs the whole ladder to it. When Latest is a
+cluster patch, the ladder ends at its image release, and one more VM syncs the cluster patch.
+
+**Multus, OVS CNI, Argo CD, Cloister and the NFS driver are tested in kind only**: they are installed and
+updated there. So no test shows that a pod gets a second network, or what a hop does to them.
 
 **What no program tests:**
 
 - arm64. Its images are built, and never started;
-- more than one control-plane node, Multus, Argo CD, and a Service of type LoadBalancer;
+- the hop of a cluster that has a cluster patch. Every test hops from a release with an image, although most
+  clusters have the cluster patch while that is Latest;
+- a fresh install of several nodes from the ISOs of the release. When the installer or the join changed, start the
+  scenario [`install`](#the-install-scenario) by hand;
+- the attended ISO, with the questions of the installer, and the ISO for more control-plane nodes;
+- more than one control-plane node, and kube-vip;
+- Velero and Cellar;
+- a Service of type LoadBalancer;
 - real hardware: GPUs, RAID controllers, network cards, old CPUs;
 - a KubeVirt guest at native speed: in the lab it runs in emulation;
 - the switch of a cluster from one network to the other
@@ -46,9 +57,11 @@ for it.
 | [`sync`](#the-sync-scenario) | a cluster patch | `version`, `start`, `size`, `workloads`, `via`, `cni` |
 
 `size` is `lab-3node` or `lab-2node`. `workloads` = `ceph-vm` adds Rook/Ceph and a KubeVirt guest, and
-needs three nodes. `cni` = `cilium` makes [a cluster with Cilium](#a-cluster-with-cilium). `fault`
+needs three nodes. Without the two a run has two nodes and no workloads, and does not count for a release.
+`cni` = `cilium` makes [a cluster with Cilium](#a-cluster-with-cilium). `fault`
 breaks something on purpose, to see the test red. `fresh=true` installs the start release also when the
-lab has [golden disks](lab-runner.md#golden-disks) of it.
+lab has [golden disks](lab-runner.md#golden-disks) of it. `graph` gives a hop or a sync another upgrade graph: with it
+a release can be tested before it is published.
 
 For example, the test that a node patch needs before it can become Latest:
 
@@ -82,13 +95,15 @@ The **report** job of the workflow runs on a GitHub runner and says what happene
 - **passed** and **failed**: a lab ran the test. A test with a `fault` never passes;
 - **no-lab**: no lab took the job, or none that offers its size. GitHub drops a job after 24 hours in the
   queue. It says nothing about the release;
-- **error**: a lab took the job and left no clear answer, for example because
+- **error**: no clear answer. A job before the lab was red, for example because the inputs do not fit
+  together: then no lab was asked. Or a lab took the job and left no clear answer, for example because
   it was switched off, or `result.json` is not of the scenario, version, start and
   fault that were asked for, or of another graph or manifest than the lab was given. The lab
   test of a candidate is an error too when it is green without a check that a release needs.
 
 When a run is red, read the report first: it has the red checks, each with its reason. Then the
-artifact: a directory for each node with its journal, its consoles and what the checks read.
+artifact. For each node it has two directories: `nodes/NAME` with the consoles and the log of the install, and
+`evidence/NAME` with the journal and what the checks read.
 
 Each artifact has a `result.json`, which a program can read:
 `passed` is the verdict, `version` the release under test. For a cluster it also
@@ -496,7 +511,7 @@ status is read every 10 to 15 seconds from the mons on the nodes, also while the
 | `ceph-rollout` | never | after 30 minutes a daemon still has not the versions of the release |
 | `ceph-settled` | never | Ceph did not get there in time. Else it says how long after the end of the hop, at most, every daemon had its version and Ceph was healthy |
 | `ceph` | after the hop Ceph is not healthy, by a look of Rook's that is newer than the last reboot, or a node has no OSD | a crash or a slow operation in its history |
-| `ceph-crash` | never | a daemon of Ceph crashed, also when it is back and all is well |
+| `ceph-crash` | never | a daemon of Ceph crashed after the guest was ready, also when it is back and all is well; or a node did not list its crashes |
 
 **When the hop ends**, Rook may still have daemons of the old Ceph to replace, one at a time, and a
 node check would find one that is not ready. So the node checks start only when every daemon has the
@@ -525,9 +540,10 @@ limit, because Rook may replace a mon: it does so when a node is away for more t
 the line then names both mons and how long each was away.
 
 How exact that is: a look is 12 to 15 seconds after the last one, so a shorter state may not be seen, and
-a green `ceph-hop` does not say that there was none. A time counts from the first look that saw the state
-to the last one, so it may have been up to two looks longer. The line has both numbers, as in "for 28 to
-54 s", or "for 20 s or more" when the first look already saw it. Each mon is asked for its own state too,
+a green `ceph-hop` does not say that there was none. The limit for one time counts from the first look that saw
+the state to the last one, so it may have been up to two looks longer. The limit for the whole hop counts until
+the next good look. For CephFS the line has both numbers, as in "for 28 to 54 s", or "for 20 s or more" when the
+first look already saw it. For a lost quorum it has the longer one, "for 39 s at most". Each mon is asked for its own state too,
 so one that is outside the quorum is not taken for a lost quorum. The line names the looks in which a mon
 was electing or joining, or the mons did not agree on their quorum; they have no limit. Slow operations or
 a clock skew that pass are a WARN: they tell of the lab, not of the release.
@@ -846,7 +862,7 @@ The times have limits too (`LIMITS` and `HOP_LIMIT` in `lab-cni-checks.py`), and
 | `cni-policy`, through Envoy | 300 s | 300 s |
 | `cni-new-pod` | 300 s | only told |
 
-**In a sync** the short times are some seconds, and the long ones one to two minutes. Nearly all of the long
+**In a sync** the short times are some seconds, and the long ones half a minute to two and a half minutes. Nearly all of the long
 times is the download of the new images. An Envoy is stopped before the image of the next one is there, and a
 node downloads one image after the other. So these limits are about the line of the lab as much as about
 Cilium. A run that is red for them alone says in the journal of the node (`evidence/NAME`, `Pulling image`)
@@ -854,7 +870,8 @@ which of the two it was.
 
 **In a hop** a node that reboots takes its own traffic and its probe with it. So the time in which nobody
 looked on that node does not count, but it may be 600 s at most. It is not the reboot alone: before the node's
-Cilium agent is back no pod starts there, and so no probe.
+Cilium agent is back no pod starts there, and so no probe. In a good hop the traffic stands still for less than
+a minute, and a node is away for two to four minutes.
 
 Traefik is replaced like Envoy: the old pod goes first. A k4all release with an image brings Traefik's with
 it, a cluster patch does not. So when a sync changes Traefik's image, the ingress may stand still for up to
@@ -878,7 +895,7 @@ How long a run with Cilium takes, on three nodes:
 | install, without Ceph and a guest | half an hour |
 | sync with Ceph and a guest, from golden disks | half an hour, of which the sync 6 to 9 minutes |
 | the same, without golden disks | an hour |
-| the same, broken with `cilium-agent` | nearly two hours: the operator gives up after 48 minutes |
+| the same, without golden disks, broken with `cilium-agent` | nearly two hours: the operator gives up after 48 minutes |
 | hop with Ceph and a guest, without golden disks | 80 minutes, of which the hop half an hour |
 
 When an agent does not run, `evidence/cluster/cilium-agents.log` has its last 200 lines.
