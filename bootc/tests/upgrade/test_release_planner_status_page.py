@@ -4120,7 +4120,7 @@ def test_the_answers_to_each_update_are_a_fact(tmp_path):
     # what is in it: test_release_planner_ready_updates.py. Here, that the script asks for it
     upstream = tmp_path / "upstream.sh"
     upstream.write_text("echo '{\"sources\": {}}' > \"$1/upstream.json\"\n")
-    answers = dict({"/pulls?state=open&base=main": []}, **ANSWERS)
+    answers = dict({"/pulls?state=open&base=main": [], "/git/matching-refs/heads/bot/": []}, **ANSWERS)
     proc, files, _ = fetch(tmp_path, answers, STATUS_UPSTREAM="bash %s %s" % (
         upstream, tmp_path / "facts"))
     assert files.get("choices.json") == {}, proc.stderr
