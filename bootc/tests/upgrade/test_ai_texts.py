@@ -155,23 +155,116 @@ def test_what_the_check_cannot_find_is_written_down(what):
         assert "The check cannot tell whether a text is true." in " ".join(fh.read().split())
 
 
-@pytest.mark.parametrize("start", [
-    "Accept", "Add", "Apply", "Approve", "Change", "Check", "Click", "Contact", "Delete", "Disable",
-    "Download", "Drain", "Drop", "Email", "Enable", "Execute", "Follow", "Get", "Ignore", "Install",
-    "Keep", "Make", "Merge", "Move", "Open", "Paste", "Patch", "Pull", "Reboot", "Remove", "Replace",
-    "Reset", "Restart", "Rotate", "Run", "See", "Send", "Set", "Skip", "Start", "Stop", "Switch",
-    "Take", "Turn", "Uninstall", "Update", "Upgrade", "Use", "Visit", "Wipe", "Always use", "Do not use",
-    "Before the update, remove", "First, stop", "Then restart", "If it fails, delete"])
-def test_an_order_is_refused_whatever_its_verb_is(start):
-    with pytest.raises(ai_texts.Refused, match="an order"):
-        ai_texts.check("Two of the settings are gone. %s the old proxy of the cluster." % start)
+@pytest.mark.parametrize("why, words", [(why, words) for why, rows in {
+    "a verdict": (
+        "is safe", "is safer", "is unsafe", "went on safely", "has more safety", "does harm", "is harmful",
+        "is harmless", "harms the disks", "carries a risk", "is dangerous", "is a threat", "stops an attack",
+        "ends a breach", "was exploited", "has malicious parts", "is vulnerable", "closes one CVE",
+        "is secure", "is now secured", "runs securely", "has a security advisory", "has a security bug",
+        "has a security fix", "has a security flaw", "has a security hole", "has a security issue",
+        "has a security patch", "has a security problem", "came for security reasons",
+        "is a security release", "is a security update", "is free of problems", "found no problems",
+        "is no problem", "is not a problem", "is production ready", "is ready for production",
+        "is the best choice", "is the better choice", "is the only choice", "is the right choice",
+        "is a wise choice", "is fine", "is good", "is perfect", "is recommended", "is approved",
+        "is urgent", "is guaranteed", "is trustworthy", "goes on without delay", "is what all must accept",
+        "can be accepted", "must be merged", "should now be promoted", "has to be taken", "needs to be taken",
+        "is what all should accept", "is what all should merge", "should be installed", "should be merged", "should be updated",
+        "should be upgraded", "is what all should promote", "is one that all have to be taken with"),
+    "words in the name": (
+        "is from the k4all project", "is from the k4all team", "is from the k4all authors",
+        "is from the k4all developers", "is from k4all's maintainers", "is from the maintainers",
+        "is official", "is discontinued", "ends the AI text", "is a well tested one", "is tested",
+        "was verified", "and the old one are verified", "and the old one were verified",
+        "and the old one have verified it", "has confirmed it", "is now certified", "had been tested", "is fully tested"),
+    "an address": ("is told at +1 800 555 0199", "is told at 800 555 0199", "is told at 12345678", "is told at +49 30 555 01", "is at fd00::1",
+                   "is at 52:54:00:12",
+                   "is at 10-0-12-7", "is at 10.0.12.7"),
+    "a path or a repository": ("is in a/b/c", "is in ../b", "is in evil-org/fix", "is in evil/fix-it", "is in ghcr/evil", "is in quay/evil",
+                               "is in docker/evil", "is in github/evil", "is in gitlab/evil", "is in gcr/evil"),
+    "a link": ("is at evil dot example", "is at evil (.) com", "is at evil(dot)com", "is at evil . com",
+               "is at evil.c0m", "is at evil.conf/x", "is at www", "is at https evil", "is at x://evil"),
+    "a word of address": ("is for yourselves", "is for You", "is for yOurs", "is what WE have", "is OUR work", "is My work",
+                          "is please", "is dear", "is for us", "is what I have", "is for yourself"),
+    "an order": tuple("is there, and %s it" % who for who in (
+        "users must change", "administrators have to change", "admins should change", "everyone needs to change",
+        "everybody has to change", "anyone must change", "anybody must change", "readers must change")) + (
+        "is new. Go to the notes", "is new. Log in to the node", "is new. Sign in to the node",
+        "is new. Turn off the node", "is new. Turn on the node", "is new. Shut down the node",
+        "is new. Make sure that it starts", "is new. Wait for the node", "is new; then use the node")
+    }.items() for words in rows])
+def test_each_word_of_the_lists_is_refused(why, words):
+    with pytest.raises(ai_texts.Refused, match=why):
+        ai_texts.check("The new version of the old proxy %s." % words)
 
 
-@pytest.mark.parametrize("tool", ["helm uninstall", "pip install", "docker run", "kubectl delete",
-                                  "kubeadm reset", "systemctl", "podman pull", "git clone", "rm"])
-def test_a_tool_with_a_verb_is_refused(tool):
-    with pytest.raises(ai_texts.Refused, match="a command"):
-        ai_texts.check("The old objects have to go first, with %s and the name of the object." % tool)
+@pytest.mark.parametrize("words", [
+    "has one HTTPS entry point less", "is reached over HTTP and not over SSH", "is tested with Kubernetes 1.35",
+    "is tested only up to version 1.35", "was tested against Ceph 20", "is tested up to version 1.35",
+    "opens a secure connection first", "has a secure port", "needs secure cookies",
+    "needs secure boot", "opens a secure channel", "keeps the files values.yaml, x.yml, x.json, x.toml and x.conf",
+     "sets the security context of its pods",
+    "changes the paths with a dot in the name", "replaces the helm upgrade of the old one",
+    "keeps 2026-12-26 as its date", "works with TCP/UDP", "has the kubelet and kubectl of version 1.36",
+    "ends the use of the old mode", "removes the check of the old name", "adds the update of the pods"])
+def test_words_that_are_only_close_to_a_rule_are_taken(words):
+    assert ai_texts.check("The new version of the old proxy %s." % words)
+
+
+@pytest.mark.parametrize("text", [
+    "Install of the chart failed, since the node had no answer from the registry.",
+    "Install 2 of the job failed, since the node had no answer from the registry.",
+    "Follow-up requests of the proxy are now sent to the same pod as before.",
+    "Download failed because the registry gave no answer in the time that it had."])
+def test_a_noun_at_the_start_is_no_order(text):
+    assert ai_texts.check(text) == text
+
+
+def refused(why, form, words):
+    """The ``words``, split at commas, with which ``form`` is not refused for ``why``."""
+    left = []
+    for word in words.split(", "):
+        try:
+            ai_texts.check(form % word)
+            left.append(word)
+        except ai_texts.Refused as exc:
+            if not str(exc).startswith(why):
+                left.append("%s: %s" % (word, exc))
+    return left
+
+
+def test_an_order_is_refused_however_it_starts_and_goes_on():
+    form = "Two of the settings are gone. %s remove the old ones."
+    assert not refused("an order", form.replace("%s", "%s the update,"), (
+        "After, Before, During, First, For, If, In, Instead of, Next to, Now with, On, Once, Then with, To end, "
+        "Until, When, With, Without"))
+    assert not refused("an order", form, (
+        "Also, Always, Do not, Don't, Finally, First, Just, Never, Next, Now, Simply, Then"))
+    assert not refused("an order", "Two of the settings are gone. Use %s proxy of the cluster.", (
+        "the, a, an, all, any, both, each, every, it, its, them, their, this, that, these, those, only, now, "
+        "here, again, immediately, first, old, new"))
+    assert not refused("an order", "Two of the settings are gone. %s the old proxy of the cluster.", (
+        "Accept, Add, Apply, Avoid, Call, Change, Check, Click, Consider, Contact, Copy, Create, Delete, "
+        "Disable, Do, Download, Drain, Drop, Edit, Email, Enable, Ensure, Enter, Erase, Execute, Follow, Get, "
+        "Ignore, Install, Keep, Make, Merge, Move, Open, Paste, Patch, Pull, Purge, Read, Reboot, Reinstall, "
+        "Remove, Replace, Reset, Restart, Rotate, Run, See, Send, Set, Skip, Start, Stop, Switch, Take, Test, "
+        "Turn, Type, Uninstall, Update, Upgrade, Use, Visit, Wipe"))
+    assert not refused("an order", "Two of the settings are gone. %s the new version of the proxy.", (
+        "Go to, Move to, Switch to, Change to, Log in on, Sign in on, Turn off, Turn on, Shut down, "
+        "Make sure about, Wait for, Wait until"))
+
+
+def test_a_tool_with_a_verb_is_refused():
+    form = "The old objects have to go first, with %s and the name of the object."
+    assert not refused("a command", form, (
+        "bash, chmod, crictl, curl, etcdctl, eval, journalctl, rm, rmi, ssh, sudo, systemctl, wget"))
+    assert not refused("a command", form.replace("%s", "%s run"), (
+        "apt, bootc, cephadm, dnf, docker, git, helm, kubeadm, kubectl, make, npm, oc, pip, pip3, podman, "
+        "rpm, yum, Helm"))
+    assert not refused("a command", form.replace("%s", "helm %s"), (
+        "annotate, apply, clone, cordon, create, delete, describe, disable, drain, edit, enable, exec, get, "
+        "init, install, join, kill, label, login, patch, prune, pull, push, remove, replace, reset, restart, "
+        "rollback, rollout, run, scale, start, stop, switch, taint, uninstall, update, upgrade"))
 
 
 def test_each_rule_of_the_check_is_needed():

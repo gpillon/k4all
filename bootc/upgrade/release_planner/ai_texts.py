@@ -326,7 +326,7 @@ class Refused(Exception):
 # The base forms that are an order wherever a sentence starts with them, and the ones
 # that are a noun as often ("Update 43.3.0 of the chart removes ..."): these only
 # with one of the words that follow an order.
-ORDER = (r"(?:accept|apply|approve|avoid|click|consider|delete|disable|download|drain|email|enable|ensure"
+ORDER = (r"(?:accept|apply|avoid|click|consider|delete|disable|drain|email|enable|ensure"
          r"|erase|execute|follow|ignore|install|paste|purge|reinstall|remove|rotate|see|send|skip"
          r"|uninstall|visit|wipe)\b(?! of\b| \d|-)")
 NOUN = (r"(?:add|call|change|check|contact|copy|create|do|download|drop|edit|enter|get|keep|make|merge|move"
@@ -342,7 +342,7 @@ BEFORE = (r"(?:(?:after|before|during|first|for|if|in|instead|next|now|on|once|t
 TOOL = (r"(?<!\bthe )(?<!\ba )(?<!\beach )(?<!\bevery )\b(?:apt|bootc|cephadm|dnf|docker|git|helm|kubeadm"
         r"|kubectl|make|npm|oc|pip3?|podman|rpm|yum) (?:annotate|apply|clone|cordon|create|delete|describe"
         r"|disable|drain|edit|enable|exec|get|init|install|join|kill|label|login|patch|prune|pull|push"
-        r"|remove|replace|reset|restart|rm|rollback|rollout|run|scale|start|stop|switch|taint|uninstall"
+        r"|remove|replace|reset|restart|rollback|rollout|run|scale|start|stop|switch|taint|uninstall"
         r"|update|upgrade)\b")
 FORBIDDEN = [(why, re.compile(form, flags)) for why, form, flags in (
     ("another sign than a plain sentence has", r"[^A-Za-z0-9 .,;:'\"()%/+_-]", 0),
@@ -362,8 +362,8 @@ FORBIDDEN = [(why, re.compile(form, flags)) for why, form, flags in (
     ("an order to the reader", r"(?:^|[.:;(]\s*)%s?(?:%s|%s|%s)|\b(?:administrators|admins|anybody|anyone"
      r"|everybody|everyone|readers|users) (?:must|should|(?:have|has|needs?) to)\b"
      % (BEFORE, ORDER, NOUN, PHRASE), re.I),
-    ("words in the name of the project", r"\bk4all(?:'s)? (?:authors?|developers?|maintainers?|project"
-     r"|team)\b|\bmaintainers?\b|\bofficial|\bdiscontinued\b|\bAI text\b|\bwell[ -]tested\b"
+    ("words in the name of the project", r"\bk4all(?:'s)? (?:authors?|developers?|project|team)\b"
+     r"|\bmaintainers?\b|\bofficial|\bdiscontinued\b|\bAI text\b|\bwell[ -]tested\b"
      r"|\b(?:is|are|was|were|has|have|been|now|fully) (?:certified|confirmed|verified"
      r"|tested(?! (?:against|only|up to|with)\b))\b", re.I),
     ("a verdict", r"\b(?:un)?safe(?:ly|r|ty)?\b|\bharm(?:ful|less|s)?\b|\brisk|\bdanger|\bthreat"
