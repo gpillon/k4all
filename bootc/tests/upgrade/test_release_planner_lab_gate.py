@@ -434,6 +434,21 @@ def test_one_test_after_the_other(world, calico, cilium, start, states, person):
     assert world.ask("v2.8.1", kind="dispatch")[0] == STAY
 
 
+def test_what_a_person_reads_of_the_second_test(world):
+    moving(world, lab=None, cilium=MOVED)
+    said = " ".join(stays(world)["red"])
+    assert "a lab since 2026-12-29: no lab run of it began yet. lab-candidate.yaml starts one" in said
+    assert "with Cilium since 2026-12-29: no lab run of it began yet. It starts when the one with Calico is green" in said
+    world.lab_run("v2.8.1", after=90)
+    assert "with Cilium since 2026-12-29: no lab run of it began yet. lab-candidate.yaml starts one" in " ".join(
+        stays(world)["red"])
+    # when one is red nobody waits for the other one
+    world.lab["v2.8.1"].pop()
+    world.lab_run("v2.8.1", "failed", after=90)
+    [red] = stays(world)["red"]
+    assert "the check lab is not green" in red
+
+
 def test_the_second_test_that_gave_no_answer_twice_is_started_by_hand(world):
     moving(world, cilium=MOVED)
     for after in (90, 180):
