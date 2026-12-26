@@ -340,6 +340,11 @@ EN = {
         "candidate-overtaken": {
             "title": "{version} superseded by {newer}",
             "text": "Published, never the current release. {newer} takes its place."},
+        "candidate-next": {
+            "title": "{version} waits for {older}",
+            "text": "Tagged, not published. Only one release is in progress at a time, so the build "
+                    "stops until {older} is the current release.",
+            "next": "After the promotion of {older}, a repeat of the stopped build."},
         "pull-waits": {
             "title": "Prepared component updates wait for {release}",
             "text": "All tests passed. No update is merged while a release is in progress. The next "
@@ -461,8 +466,9 @@ EN = {
                  "alsoManual": "It may also change something in {names}, which the automatic tests "
                                "do not cover. A manual test on a cluster with {names} is required "
                                "too, and can take place now."},
-    # what these are tested with: the operator sets the values of Cilium
-    "testedAs": {"cilium-cli": "Cilium", "k4all-operator": "Cilium"},
+    # what these are tested with: the operator sets the values of Cilium, and the system
+    # image opens the firewall for it
+    "testedAs": {"cilium-cli": "Cilium", "k4all-operator": "Cilium", "image": "Cilium"},
     "labDo": {"now": "Result of the current run.",
               "none": "A repeat of the lab test with an available lab. The last run has the cause of "
                       "the missing result."},
@@ -595,6 +601,7 @@ EN = {
         "coupled-pins": "Consistency of coupled versions",
         "kind-e2e": "End-to-end test",
         "change-fragment": "Entry for the release notes",
+        "next-release": "Order of the releases",
         "release pins (report only)": "Availability of the referenced files",
         "published-kind-e2e": "End-to-end test of the published files",
         "published-vm-sync": "Cluster update with the published files",

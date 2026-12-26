@@ -26,7 +26,8 @@ import re
 
 import yaml
 
-from release_planner import bumps, cluster_patches, highlights, last_runs, site, versions
+from release_planner import (bumps, candidates, cluster_patches, highlights, last_runs, site,
+                             versions)
 from release_planner.commands import bump
 from release_planner.entries import EntryError
 from release_planner.facts import FactError
@@ -83,6 +84,7 @@ KINDS = {
     "candidate-lab-again": "yellow",    # it passed there, and a person started a second one
     "candidate-early": "yellow",    # not a day old on the next Thursday: one later
     "candidate-overtaken": "yellow",    # a newer one is on its way
+    "candidate-next": "yellow",     # a tag whose build waits for the release before it
     "updates-not-known": "yellow",
     "pull-waits": "yellow",         # the bot does not merge while a release is on its way
     "system-soon": "yellow",        # SYSTEM_SOON_DAYS to go, a high security problem, or an
@@ -111,7 +113,7 @@ NOT_KNOWN = ("not-known", "candidate-not-known", "updates-not-known")
 CANDIDATE = ("stopped", "candidate-lab", "candidate-no-lab", "candidate-person", "candidate-ready",
              "candidate-big", "candidate-not-known", "candidate-lab-waits", "candidate-lab-again",
              "candidate-early",
-             "candidate-runs", "candidate-overtaken")
+             "candidate-runs", "candidate-overtaken", "candidate-next")
 HOLD_ENDS_DAYS = 14
 # The updates of the system image wait for a release that a person makes about
 # every three months. The days count from the oldest version that was skipped.
@@ -359,6 +361,7 @@ class State:
         self.packages = {entry.name for entry in self.policy if entry.line == "chart"}
 
         self.releases = self._read("releases", self._releases)
+        self.listed = {}                # what candidates.py reads in releases.yaml
         self.graph = self._read("graph", self._graph) or {}
         self.issues = self._read("issues", self._issues)
         self.workflows = self._read("workflows", self._workflows) or {}
@@ -489,6 +492,7 @@ class State:
         patches = cluster_patches.read(doc)[0]
         found.update({patch.version: ("cluster", bool(patch.withdrawn())) for patch in patches})
         self.images = {patch.version: patch.image_release for patch in patches}
+        self.listed = candidates.entries(doc)[0]
         return found
 
     def _image_of(self, tag):
@@ -1084,6 +1088,9 @@ class State:
         for older in self._overtaken(version):
             self._item("candidate-overtaken", "candidate:" + older, "%s/releases/tag/%s"
                        % (site.OURS, older), version=older, newer=version)
+        for later in self._behind(version):
+            self._item("candidate-next", "candidate:" + later, "%s/actions/workflows/build.yaml"
+                       % site.OURS, version=later, older=version)
         by_itself = works and kind in ("cluster", "node") \
             and item not in ("candidate-ready", "candidate-person")
         candidate = {"version": version, "step": step, "stopped": stopped, "byItself": by_itself,
@@ -1142,6 +1149,11 @@ class State:
         return [tag for tag in self._optional(self._newer) or []
                 if tag != version and self._published(tag)
                 and versions.release_key(tag) < versions.release_key(version)]
+
+    def _behind(self, version):
+        """The tags whose build does not go on before ``version`` is Latest."""
+        return [tag for tag in self._optional(self._newer) or []
+                if versions.release_key(tag) > versions.release_key(version)]
 
     def _waits_for_the_lab(self, version, stuck):
         """The kind of a release that waits for its test in the lab, or has it
@@ -1270,22 +1282,21 @@ class State:
                 "lab": lab if isinstance(lab, bool) else None, "run": doc.get("run")}
 
     def _newer(self):
-        """The final versions above Latest that are not blocked, the newest last."""
+        """The final versions above Latest that nobody gave up, the newest last."""
         tags, latest = self.facts.json("tags.json"), self._latest()
         if not isinstance(tags, list) or latest["tag"] not in tags:
             raise FactError("not the tags of this repository")
-        newer = {tag: versions.release_key(tag) for tag in tags if versions.release_key(tag)}
-        newer.update({each["tag"]: each["key"] for each in self.releases})
-        return sorted((tag for tag, key in newer.items()
-                       if key > latest["key"] and not self._withdrawn(tag)), key=newer.get)
+        return candidates.on_its_way(
+            latest["tag"], {*tags, *(each["tag"] for each in self.releases)}, self.listed)
 
     def _found_candidate(self):
         """What the tags and the builds say, while nothing writes candidate.json:
-        the newest version above Latest that is not blocked."""
+        the newest one that is published. The build of a newer tag does not go on
+        while that one waits (k4all#255), so a tag alone counts only without it."""
         newer = self._newer()
         if not newer:
             return {"version": None}
-        version = newer[-1]
+        version = ([tag for tag in newer if self._published(tag)] or newer)[-1]
         build, found = self._build(version), {"version": version, "step": None, "stopped": None,
                                               "lab": None, "run": None}
         if build is None:

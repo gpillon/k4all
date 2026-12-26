@@ -1,0 +1,247 @@
+{
+ "v2.6.5": {
+  "from": "v2.6.4",
+  "to": "v2.6.5",
+  "status": "ahead",
+  "files": [
+   {
+    "filename": "bootc/overlay/usr/local/bin/k4all-cni-firewalld",
+    "patch": "@@ -0,0 +1,34 @@\n+    echo \"No configuration of a CNI k4all knows (calico, cilium, flannel) in $CNI_NET_DIR yet.\""
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/k4all-utils",
+    "patch": "@@ -125,6 +125,77 @@ handover_crio_bridge() {\n+cilium  8472/udp   VXLAN (Cilium's tunnel, routingMode tunnel)\n+cilium  4240/tcp   Cilium health checks\n+cilium  4244/tcp   Hubble server"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/overrides/bootstrap-control/setup-k8s-ph3.sh",
+    "patch": "@@ -21,9 +21,14 @@ if [ -f \"/opt/k4all/setup-ph3.done\" ]; then"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/overrides/bootstrap/generate-kubelet-config.sh",
+    "patch": "@@ -38,6 +38,7 @@ clusterDNS:"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/overrides/bootstrap/k8s-config-bootstrap.yaml",
+    "patch": "@@ -89,3 +89,12 @@ nodeRegistration:\n+# KubeVirt); it still fits the /24 Cilium gives each node."
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/reinstall.sh",
+    "patch": "@@ -5,13 +5,13 @@ set -euo pipefail"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/set-hostname.sh",
+    "patch": "@@ -1,13 +1,43 @@"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/setup-k8s-ph2.sh",
+    "patch": "@@ -62,47 +62,19 @@ if systemctl is-enabled --quiet firewalld; then\n-    \"cilium\")\n-      echo \"Configuring firewalld for Cilium...\"\n-      add_firewalld_rule_if_not_exists 8472/udp  # VXLAN (Cilium's tunnel, routingMode tunnel)"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/share/k4all-release.yaml",
+    "patch": "@@ -218,6 +218,64 @@ spec:"
+   },
+   {
+    "filename": "bootc/tests/upgrade/test_cni_firewalld.py",
+    "patch": "@@ -0,0 +1,220 @@\n+CILIUM = {\"cniVersion\": \"0.3.1\", \"name\": \"cilium\",\n+          \"plugins\": [{\"type\": \"cilium-cni\", \"enable-debug\": False}]}\n+MULTUS_ON_CILIUM = {\"cniVersion\": \"0.3.1\", \"name\": \"multus-cni-network\","
+   },
+   {
+    "filename": "bootc/tests/upgrade/test_first_boot.py",
+    "patch": "@@ -0,0 +1,299 @@\n+CILIUM = \"5: cilium_host    inet 10.0.1.229/32 scope global cilium_host\"\n+    ([CILIUM, CNI0], False, False),  # pod-network addresses are not a network"
+   },
+   {
+    "filename": "bootc/upgrade/releases.yaml",
+    "patch": "@@ -199,3 +199,37 @@ releases:\n       nothing to move). firewalld opens Cilium's VXLAN port. Same components"
+   }
+  ]
+ },
+ "v2.6.6": {
+  "from": "v2.6.5",
+  "to": "v2.6.6",
+  "status": "ahead",
+  "files": [
+   {
+    "filename": "bootc/overlay/usr/local/bin/k4all-backup.sh",
+    "patch": "@@ -24,7 +24,46 @@ BACKUP_MARKER=\"K4ALL_BACKUP_V2\""
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/k4all-upgrade",
+    "patch": "@@ -67,6 +67,10 @@ ANNOTATION_PHASE = \"k4all.magesgate.com/upgrade-phase\"\n             before = self._cilium_config(kc)\n             self._cilium_after_sync(before, before_rm)"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/share/k4all-release.yaml",
+    "patch": "@@ -614,7 +614,17 @@ spec:"
+   },
+   {
+    "filename": "bootc/tests/test-image.sh",
+    "patch": "@@ -2,8 +2,13 @@\n-    setup-cni-cilium.sh"
+   },
+   {
+    "filename": "bootc/tests/upgrade/test_graph.py",
+    "patch": "@@ -175,23 +175,27 @@ def in_ci():\n+        \"v2.5.0\": components(k4all_operator=\"v0.5.0\", cilium=\"1.20.4\"),\n+        \"v2.5.6\": components(k4all_operator=\"v0.5.0\", cilium=\"1.20.4\"),\n+        \"v2.5.7\": components(k4all_operator=\"v0.5.4\", cilium=\"1.20.4\"),"
+   },
+   {
+    "filename": "docs/upgrades.md",
+    "patch": "@@ -56,10 +56,53 @@ The 2.x upgrade path:"
+   }
+  ]
+ },
+ "v2.7.3": {
+  "from": "v2.7.2",
+  "to": "v2.7.3",
+  "status": "ahead",
+  "files": [
+   {
+    "filename": "bootc/overlay/usr/local/bin/k4all-upgrade",
+    "patch": "@@ -1798,7 +1798,8 @@ def decode_drain_readiness(value):"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/share/k4all-release.yaml",
+    "patch": "@@ -641,10 +641,14 @@ spec:"
+   },
+   {
+    "filename": "bootc/upgrade/releases.yaml",
+    "patch": "@@ -415,3 +415,45 @@ releases:\n+    # Cilium endpoint), so no hop into v2.7.3 runs kubeadm."
+   },
+   {
+    "filename": "docs/release-notes/v2.7.3.md",
+    "patch": "@@ -0,0 +1,69 @@\n+- **Not in v2.7.3:** moving an existing Cilium cluster off a pod pool that overlaps KubeVirt's masquerade net"
+   },
+   {
+    "filename": "docs/upgrades.md",
+    "patch": "@@ -68,6 +68,7 @@ The 2.x upgrade path:"
+   }
+  ]
+ },
+ "v2.7.4": {
+  "from": "v2.7.3",
+  "to": "v2.7.4",
+  "status": "ahead",
+  "files": [
+   {
+    "filename": "bootc/overlay/usr/local/bin/k4all-cni-firewalld",
+    "patch": "@@ -1,13 +1,25 @@"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/k4all-utils",
+    "patch": "@@ -459,6 +459,29 @@ flannel 8472/udp   VXLAN\n+# devices; Cilium's pkg/defaults (cilium_host, cilium_net, cilium_vxlan,\n+# cilium_geneve, cilium_ipip4/6), its WireGuard device and its \"lxc\"\n+cilium  lxc+             the pods' veths"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/share/k4all-release.yaml",
+    "patch": "@@ -646,9 +646,11 @@ spec:"
+   },
+   {
+    "filename": "bootc/tests/upgrade/test_cni_firewalld.py",
+    "patch": "@@ -1,5 +1,6 @@\n def test_the_cilium_ports_include_its_tunnel_and_health(node):\n+    assert interfaces(node, \"cilium\") == [\"lxc+\", \"cilium_+\"]\n+    for cni in (\"calico\", \"cilium\", \"flannel\"):"
+   },
+   {
+    "filename": "bootc/tests/upgrade/test_release_checks.py",
+    "patch": "@@ -1,12 +1,14 @@\n+            \"cilium\": {\"type\": \"helm-oci\", \"version\": \"1.20.5\",\n+                       \"repo\": \"quay.io/cilium/charts/cilium\"},\n+            \"cilium-cli\": {\"type\": \"binary\", \"version\": \"v0.20.3\","
+   },
+   {
+    "filename": "bootc/tests/upgrade/test_vm_test.py",
+    "patch": "@@ -0,0 +1,434 @@\n+            \"cilium\": {\"version\": \"1.20.5\"},\n+                \"cilium\": {\"state\": \"Skipped\","
+   }
+  ]
+ },
+ "v2.7.8": {
+  "from": "v2.7.7",
+  "to": "v2.7.8",
+  "status": "ahead",
+  "files": [
+   {
+    "filename": "bootc/overlay/usr/local/bin/k4all-upgrade",
+    "patch": "@@ -174,6 +174,9 @@ KUBE_VIP_MANIFEST = \"/etc/kubernetes/manifests/kube-vip.yaml"
+   },
+   {
+    "filename": "docs/upgrades.md",
+    "patch": "@@ -73,6 +73,7 @@ The 2.x upgrade path:"
+   }
+  ]
+ },
+ "v2.8.0": {
+  "from": "v2.7.8",
+  "to": "v2.8.0",
+  "status": "ahead",
+  "files": [
+   {
+    "filename": "CONTRIBUTING.md",
+    "patch": "@@ -42,6 +42,30 @@ release. Otherwise it is `false`.\n whether the other part had to move, for example Cilium without cilium-cli:"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/deploy-operator.sh",
+    "patch": "@@ -24,6 +24,46 @@ export KUBECONFIG"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/k4all-backup.sh",
+    "patch": "@@ -348,11 +348,6 @@ if command -v nmcli >/dev/null 2>&1; then"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/k4all-cni-switch",
+    "patch": "@@ -0,0 +1,728 @@\n+    k4all-cni-switch clean --from calico|cilium --id ID [--lend-bridge]\n+    \"cilium\": {\n+        \"type\": \"cilium-cni\","
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/k4all-image-prune",
+    "patch": "@@ -0,0 +1,442 @@"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/k4all-restore.sh",
+    "patch": "@@ -27,7 +27,7 @@ NC='\\033[0m'"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/k4all-upgrade"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/k4all-utils",
+    "patch": "@@ -4,6 +4,184 @@"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/node-ready-and-schedulable.sh",
+    "patch": "@@ -1,19 +1,41 @@"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/overrides/bootstrap-control/control-plane-utils",
+    "patch": "@@ -36,7 +36,7 @@ function get_ha_ep_ip() {"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/overrides/bootstrap-control/setup-k8s-ph3.sh",
+    "patch": "@@ -22,6 +22,12 @@ if [ -f \"/opt/k4all/setup-ph3.done\" ]; then"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/overrides/bootstrap/k8s-config-bootstrap.yaml",
+    "patch": "@@ -11,7 +11,7 @@ caCertificateValidityPeriod: 87600h0m0s"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/overrides/bootstrap/setup-k8s-init.sh",
+    "patch": "@@ -12,6 +12,28 @@ source /usr/local/bin/k4all-utils"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/overrides/control-worker/auto-join.sh",
+    "patch": "@@ -22,13 +22,39 @@ if [ -f \"$DONE_FILE\" ]; then"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/overrides/control/join_cluster.sh",
+    "patch": "@@ -7,7 +7,13 @@ if [ \"$#\" -ne 1 ]; then"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/overrides/worker/join_cluster.sh",
+    "patch": "@@ -7,6 +7,10 @@ if [ \"$#\" -ne 1 ]; then"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/bin/reinstall.sh",
+    "patch": "@@ -103,7 +103,7 @@ Instead:"
+   },
+   {
+    "filename": "bootc/overlay/usr/local/share/k4all-release.yaml",
+    "patch": "@@ -131,7 +131,13 @@ spec:\n+        # 1.7 for it, and Cilium pins 1.6 (gateway-api above).\n         - cilium\n+      # keeps its pods, and stays out of Cilium's devices"
+   },
+   {
+    "filename": "bootc/tests/lab/lab-sync-checks.py",
+    "patch": "@@ -0,0 +1,650 @@\n+# v2.7.8, but for cilium and rook-ceph, which that cluster did not have). A name\n+    \"cilium\": (\"quay.io/cilium/cilium\", \"quay.io/cilium/operator-generic\"),"
+   },
+   {
+    "filename": "bootc/tests/upgrade/conftest.py",
+    "patch": "@@ -11,11 +11,22 @@\n         self.object_patches = []    # (\"daemonset/cilium\", JSON patch), in order\n         self.patch_fails = set()    # \"daemonset/cilium\": its patch is refused"
+   }
+  ]
+ }
+}

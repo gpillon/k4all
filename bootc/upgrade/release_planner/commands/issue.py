@@ -7,12 +7,14 @@ JSON object, which bootc/upgrade/track-issue.sh applies:
 
   action    open | update | close | none
   numbers   the issues to update or close
-  title     of the issue to open
+  title     of the issue to open, or the new one of the issue to update (empty: it
+            keeps its own)
   body      of the issue to open or update
   comment   to add when it updates (empty: none) or closes
 
 Red opens the track's issue, or updates the open one, with a comment only
-when the reasons changed. Green closes it. A verdict file that is missing or
+when the reasons changed. So does a reason for a person in a green verdict, and
+the title says which of the two it is. Green without one closes it. A verdict file that is missing or
 cannot be read is a red reason: a job that died never looks green. The issue
 is found by a marker line in its body, never by its title. Exit 1, and no
 decision, when the issue list cannot be read.
@@ -38,19 +40,22 @@ def marker(track):
     return "<!-- k4all-track: %s -->" % track
 
 
-def red_reasons(paths, track):
-    reasons = []
+def reasons_in(paths, track):
+    """(the red reasons, the ones for a person)"""
+    red, person = [], []
     for path in paths:
         try:
-            reasons += verdict.read_red(path, track)
+            more = verdict.read(path, track)
         except ValueError as exc:
-            reasons.append("could not check: no verdict in %s (%s)"
-                           % (os.path.basename(path), exc))
-    return reasons
+            more = ["could not check: no verdict in %s (%s)" % (os.path.basename(path), exc)], []
+        red += more[0]
+        person += more[1]
+    return red, person
 
 
-def decide(track, reasons, issues, run_url):
+def decide(track, red, person, issues, run_url):
     """The decision (see the module) on ``issues``, the open ones."""
+    reasons = red + person
     mine = sorted((issue for issue in issues
                    if marker(track) in issue["body"].splitlines()),
                   key=lambda issue: issue["number"])
@@ -61,16 +66,23 @@ def decide(track, reasons, issues, run_url):
                             comment="Green again: %s" % run_url)
         return decision
     listed = "".join("- %s\n" % reason for reason in reasons)
-    decision["body"] = (
-        "%s\nThe %s of the release automation is red and needs a human:\n\n%s\n"
-        "Last red run: %s\n\n"
-        "The next red run updates this issue, and the next green run closes it.\n"
-        % (marker(track), TRACKS[track], listed, run_url))
+    titles = ["Release automation: the %s %s" % (TRACKS[track], what)
+              for what in ("is red", "waits for a person")]
+    text = ("%s\nThe %s of the release automation is red and needs a human:\n\n%s\n"
+            "Last red run: %s\n\n"
+            "The next red run updates this issue, and the next green run closes it.\n")
+    if not red:
+        titles.reverse()
+        text = ("%s\nThe %s of the release automation is green, and waits for a person:\n\n%s\n"
+                "Last run: %s\n\n"
+                "The next run updates this issue, or closes it when nobody has to act any more.\n")
+    decision["body"] = text % (marker(track), TRACKS[track], listed, run_url)
     if not mine:
-        decision.update(action="open",
-                        title="Release automation: the %s is red" % TRACKS[track])
+        decision.update(action="open", title=titles[0])
         return decision
-    decision.update(action="update", numbers=[mine[0]["number"]])
+    decision.update(action="update", numbers=[mine[0]["number"]],
+                    # one that a person gave it stays
+                    title=titles[0] if mine[0].get("title") == titles[1] else "")
     if "\n\n%s\n" % listed not in mine[0]["body"].replace("\r\n", "\n"):
         decision["comment"] = "The reasons changed (%s):\n\n%s" % (run_url, listed)
     return decision
@@ -81,7 +93,7 @@ def run(args):
         issues = json.loads(sys.stdin.read())
         if not isinstance(issues, list):
             raise ValueError("not a JSON array")
-        decision = decide(args.track, red_reasons(args.verdicts, args.track),
+        decision = decide(args.track, *reasons_in(args.verdicts, args.track),
                           issues, args.run_url)
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         error("cannot read the list of open issues: %r" % exc)
