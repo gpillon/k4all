@@ -12,10 +12,11 @@
 #               (image-facts.sh, it needs skopeo) and upstream's versions of what moved
 #   pull        also the release bot's open release pull request, in DIR/pull
 #               (bot-owned-facts.sh), with what its merge into this checkout would give:
-#                 merged.json  {tree, main}. main: the last commit of main by now
 #                 merged-diff  git diff --raw -z to that tree
 #                 merged/      the files of that tree that the diff names
-#   commit SHA  also commit.json, {commit, tree, onMain} of the commit to tag
+#   commit SHA  also commit.json, {commit, onMain} of the commit to tag. onMain: it is
+#               one of the merges into main, or what they started from, and no commit of
+#               a merged branch. And commit/, with releases.yaml and the notes that it has
 #
 # It only reads. Runs in a checkout of main with its history and all tags, with
 # GH_TOKEN (contents, pull-requests and checks: read), GITHUB_REPOSITORY and
@@ -46,10 +47,7 @@ save() {
   fi
 }
 
-head_json() {
-  jq -n --arg commit "$(git rev-parse HEAD)" --arg tree "$(git rev-parse 'HEAD^{tree}')" \
-    '{$commit, $tree}'
-}
+head_json() { jq -n --arg commit "$(git rev-parse HEAD)" '{$commit}'; }
 
 # In a place of their own: a tag of this checkout stays as it is.
 dates() {
@@ -89,21 +87,22 @@ listed_since() {
   done | jq -s 'add // {}'
 }
 
-# The open pull requests into main, and whether each changes releases.yaml.
+# The open pull requests into main, and whether each changes releases.yaml. Of a fork's
+# nobody asks: it holds nothing (release_planner/in_flight.py).
 pulls() {
   local number changes
   gh api --paginate "repos/{owner}/{repo}/pulls?state=open&base=main&per_page=100" |
     jq -s '[.[][] | {number, author: .user.login, headRef: .head.ref, created: .created_at,
-                     sameRepo: (.head.repo.full_name == .base.repo.full_name)}]' \
-      > "${facts}/pulls.part" || return 1
-  for number in $(jq -r '.[].number' "${facts}/pulls.part"); do
+                     sameRepo: (.head.repo.full_name == .base.repo.full_name),
+                     releases: false}]' > "${facts}/pulls.part" || return 1
+  for number in $(jq -r '.[] | select(.sameRepo) | .number' "${facts}/pulls.part"); do
     gh api --paginate "repos/{owner}/{repo}/pulls/${number}/files?per_page=100" |
       jq -s --arg path "$RELEASES" 'any(.[][]; .filename == $path)' \
         > "${facts}/changes.part" || return 1
     changes="$(cat "${facts}/changes.part")"
     [ -n "$changes" ] || return 1
     if [ "$changes" = true ]; then
-      # A fork's too. Its file is only read. Without it, its versions are not known.
+      # Its file is only read. Without it, its versions are not known.
       git fetch --quiet --no-tags origin "refs/pull/${number}/head" || return 1
       save "pulls/${number}.yaml" git cat-file blob "FETCH_HEAD:${RELEASES}" || true
     fi
@@ -115,8 +114,17 @@ pulls() {
   cat "${facts}/pulls.part"
 }
 
+# last_writers GIT-LOG-ARGUMENT...
+# The address of the author of the last commit, and of each co-author that it names, one a
+# line: a squash of the bot's commit and a person's has the bot as its author. A co-author
+# without an address is there as he is: he is not the bot. A merge is nobody's change.
+last_writers() {
+  git log -1 --no-merges --format='%ae%n%B' "$@" |
+    sed -E '1b; /^[[:space:]]*co-authored-by:/I!d; s/.*<([^<>]*)>.*/\1/'
+}
+
 # {version: the addresses of who last changed its entry, and its notes} for each file of
-# notes whose version has no tag. A merge is nobody's change.
+# notes whose version has no tag.
 written_by() {
   local file version entry notes
   for file in docs/release-notes/v*.md; do
@@ -124,11 +132,11 @@ written_by() {
     if [ ! -f "$file" ] || jq -e --arg tag "$version" 'has($tag)' "${facts}/tag-dates.json" \
         > /dev/null; then continue; fi
     grep -qx -- "  - version: ${version}" "$RELEASES" || continue
-    entry="$(git log -1 -s --no-merges --format=%ae \
+    entry="$(last_writers -s \
       -L "/^  - version: ${version//./\\.}\$/,/^ *\$/:${RELEASES}")" || return 1
-    notes="$(git log -1 --no-merges --format=%ae -- "$file")" || return 1
+    notes="$(last_writers -- "$file")" || return 1
     jq -n --arg version "$version" --arg entry "$entry" --arg notes "$notes" \
-      '{($version): ([$entry, $notes] | unique)}'
+      '{($version): ([$entry, $notes | split("\n")[]] | unique)}'
   done | jq -s 'add // {}'
 }
 
@@ -164,24 +172,19 @@ notes() {
 
 fetch_upstream() { python3 "$UPGRADE/fetch-upstream.py" < "$facts/sources.json"; }
 
-merged_json() {
-  git fetch --quiet --no-tags origin "+refs/heads/main:refs/cut/main" || return 1
-  jq -n --arg tree "$1" --arg main "$(git rev-parse refs/cut/main)" '{$tree, $main}'
-}
-
 pull() {
   local head tree path
   mkdir -p "$facts/pull"
   BOT_BRANCH=bot/release bash "$UPGRADE/bot-owned-facts.sh" "$facts/pull" || status=1
   head="$(jq -r '.head // empty' "$facts/pull/pull.json")"
   [ -n "$head" ] || return 0
-  # Two sides that do not merge have no tree: the planner then says that it is missing.
+  # Two sides that do not merge have no tree: the planner then says that the diff is
+  # missing.
   if ! tree="$(git merge-tree --write-tree HEAD "$head" 2> /dev/null)"; then
     echo "cut-facts: the pull request does not merge into this commit" >&2
     status=1
     return 0
   fi
-  save pull/merged.json merged_json "$tree"
   save pull/merged-diff git diff --raw -z --no-renames --no-abbrev --no-ext-diff HEAD "$tree"
   git diff --name-only -z --no-renames --diff-filter=d HEAD "$tree" > "$facts/pull/names"
   while IFS= read -r -d '' path; do
@@ -191,17 +194,25 @@ pull() {
 
 commit_json() {
   local on_main=false
-  git fetch --quiet --no-tags origin "+refs/heads/main:refs/cut/main" || return 1
-  if git merge-base --is-ancestor "$1" refs/cut/main; then on_main=true; fi
-  jq -n --arg commit "$1" --arg tree "$(git rev-parse "$1^{tree}")" --argjson onMain "$on_main" \
-    '{$commit, $tree, $onMain}'
+  if [[ "$1" =~ ^[0-9a-f]{40}$ ]] &&
+      git rev-list --first-parent HEAD | grep -xF "$1" > /dev/null; then on_main=true; fi
+  jq -n --arg commit "$1" --argjson onMain "$on_main" '{$commit, $onMain}'
+}
+
+commit() {
+  save commit.json commit_json "$1"
+  # Only of a commit that git found on main: the name comes from another job.
+  if [ "$(jq -r .onMain "$facts/commit.json")" = true ]; then
+    mkdir -p "$facts/commit"
+    git archive "$1" -- "$RELEASES" docs/release-notes | tar -x -C "$facts/commit" || status=1
+  fi
 }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     notes) notes ;;
     pull) pull ;;
-    commit) save commit.json commit_json "$2"; shift ;;
+    commit) commit "$2"; shift ;;
     *) echo "cut-facts: unknown part '$1'" >&2; exit 1 ;;
   esac
   shift

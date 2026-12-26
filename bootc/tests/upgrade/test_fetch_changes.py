@@ -5,6 +5,7 @@ import importlib.machinery
 import importlib.util
 import os
 import subprocess
+import time
 
 import pytest
 
@@ -103,3 +104,49 @@ def test_nothing_since_the_release_is_an_empty_list(repo):
     path, _ = repo
     subprocess.run(["git", "-C", path, "tag", "v1.0.1"], check=True)
     assert load().fetch(path, "v1.0.1", None) == {"since": "v1.0.1", "changes": []}
+
+
+# --- a merge of a moment ago -------------------------------------------------------------
+@pytest.fixture
+def sleeps(monkeypatch):
+    found = []
+    monkeypatch.setattr("time.sleep", found.append)
+    return found
+
+
+def merged_by_github(path, minutes=0):
+    """A commit that GitHub made on main, so many minutes ago; its SHA."""
+    when = str(int(time.time()) - minutes * 60)
+    env = dict(os.environ, GIT_COMMITTER_EMAIL="noreply@github.com",
+               GIT_COMMITTER_DATE=when + " +0000")
+    subprocess.run(["git", "-C", path, "commit", "-q", "--allow-empty", "-m", "x"], check=True, env=env)
+    return subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def test_a_fresh_merge_is_asked_for_again(repo, sleeps, capsys):
+    # GitHub knows the pull request of a merge only some seconds later
+    path, commits = repo
+    fresh = merged_by_github(path)
+    answers = {fresh: [[], [pull(9, None, merged=None)], [pull(9, fresh)]]}
+    doc = load().fetch(path, "v1.0.0", lambda commit: answers[commit].pop(0) if commit == fresh
+                       else [pull(7, commit)])
+    assert doc["changes"][-1]["pullRequest"] == 9 and sleeps == [5, 10]
+    assert "does not know the pull request of %s yet" % fresh[:7] in capsys.readouterr().err
+
+
+def test_what_has_no_pull_request_is_not_waited_for_for_ever(repo, sleeps):
+    path, _ = repo
+    first, second = merged_by_github(path), merged_by_github(path)
+    asked = []
+    doc = load().fetch(path, "v1.0.0", lambda commit: asked.append(commit) or [])
+    # for all of them together a minute, and a commit that a person pushed gets none
+    assert sum(sleeps) == 65 and asked.count(first) == 5 and asked.count(second) == 1
+    assert len(asked) == 5 + 4 and {change["pullRequest"] for change in doc["changes"]} == {None}
+
+
+def test_an_old_merge_without_one_is_not_waited_for(repo, sleeps):
+    path, _ = repo
+    merged_by_github(path, minutes=16)
+    load().fetch(path, "v1.0.0", lambda commit: [])
+    assert sleeps == []

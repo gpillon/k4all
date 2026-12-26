@@ -16,7 +16,8 @@ track will cut the node patches the same way. A minor stays a person's decision.
   being made. The required checks of `main` are green. A fact that cannot be read is a no.
 - **A person's release goes first.** A tag, a rehearsal, a draft, an open release pull
   request, a release branch or an entry that is not the bot's holds the track. It never
-  changes or closes any of them.
+  changes or closes any of them. Only who can write to the repository can hold it: a pull
+  request from a fork never does.
 - **The files of the release go to `main` through a pull request.** The bot opens a second
   one, after the one with the pins. It has three files: the graph entry, the notes and the
   row in the table of releases. See below for the reason.
@@ -25,15 +26,23 @@ track will cut the node patches the same way. A minor stays a person's decision.
   `main` have the files that the planner would write now? If not, the bot makes them. If yes,
   only the tag is missing. A run that stopped at any point is finished by the next one.
 - **What is tagged is what the notes describe.** The tag goes on the merge of the release
-  pull request, and only when that merge has exactly the content that was judged. When a
-  change came to `main` in between, there is no tag, and the files are made again.
-- **The job with the bot's key believes no other job.** It asks the same questions again,
-  with the scripts of `main`, before the merge and before the tag. It never renders
-  upstream's charts: the job that does has no key. For the notes it knows only the tree of
-  the merge that the other job judged, and it wants that tree and no other one.
+  pull request, and only when the entry and the notes there are the ones of all that `main`
+  ships at that moment. When a change that ships came to `main` in between, there is no tag,
+  and the files are made again. A change that ships nothing does not stop the release: `main`
+  moves many times a day.
+- **The jobs with the bot's key run only `main`'s scripts, and believe no other job.** The job
+  that writes the notes renders upstream's charts, so it has no key, and what it says may be
+  wrong. The first job with a key asks GitHub, before it makes a token and before it has any
+  file of the repository, whether the switch is on and whether the commit of the files is on
+  `main`. The last one asks all the questions again before the merge and before the tag, and
+  makes the files again. One thing it cannot make: the two sections of the notes on versions
+  and images, which need the charts. It knows only their sha256, from the job that made them
+  a second time. So the worst that a bad chart can do is a wrong text in these two sections
+  of a release, when it takes over both jobs. With one of them it can make the run red, or
+  put wrong files into a pull request that the bot then does not merge.
 - **One switch, off by default.** `autoCut` in `bootc/upgrade/bump-policy.yaml` is
   `report-only`, and each run only says what it would cut. A change of it is a pull request
-  that a person merges. A dispatch is a dry run unless somebody says otherwise, and a dry run
+  that a person merges. The bot reads it on `main` each time before it writes. A dispatch is a dry run unless somebody says otherwise, and a dry run
   writes nothing at all, the pull request with the pins included.
 - **A cut is not a promotion.** The tag makes a prerelease. No cluster takes it by itself
   before it passes the lab and the other checks, and is promoted.
@@ -67,10 +76,14 @@ And a release often ships only what people merged, when there is no pin to move.
 
 - Each automatic patch makes two pull requests, and the checks run twice. A run takes about
   an hour, most of it waiting.
-- `main` can have the entry of a release that has no tag yet, after a run that stopped. The
-  next run of the track makes the tag. Until then the run's issue says so.
-- Whoever changes one of the three files, or puts a commit on `bot/release`, takes the
-  release over from the bot, and tags it.
+- `main` can have the entry of a release that has no tag yet: after a run that stopped, after
+  a person merged the bot's pull request, or when the switch went off after the merge. The
+  next run of the track makes the tag. Until then the track is red and its issue says so,
+  with the command that starts it.
+- Whoever changes the entry or the notes, or puts a commit on `bot/release`, takes the
+  release over from the bot, and tags it. A squash that names a co-author counts as that
+  person's. The row in the table of `docs/upgrades.md` is always the bot's: a release that it
+  cuts has the row as the planner writes it.
 - `main` can pin an operator that no release has brought to the clusters yet. The release that
   ships it has to name it, and `next-release` checks that. Before, the pin and the release had
   to come in one pull request, so no release could be cut from it by itself.

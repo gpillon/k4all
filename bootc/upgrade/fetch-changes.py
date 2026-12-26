@@ -14,7 +14,9 @@ the first-parent line from TAG to HEAD, oldest first, it writes
                  with both names
 
 into {"since": TAG, "changes": [...]}. GitHub is asked for the pull request,
-not the commit message: "(#273)" in a message is often an issue. Needs the
+not the commit message: "(#273)" in a message is often an issue. In the first
+seconds after a merge GitHub may not know it yet: a commit of the last minutes
+that has none is asked for again, a few times. Needs the
 tags and the history, and `gh` with GH_TOKEN; a rate limit is waited out
 (github_api.py). Exit 1, and no file, when a
 part of it cannot be read: a list with a gap would hide a change.
@@ -24,11 +26,16 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 import github_api
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MAIN = "main"
+# The committer of the commits that GitHub makes itself: a merge or a squash.
+WEB_FLOW = "noreply@github.com"
+FRESH = 15 * 60                 # seconds
+WAITS = (5, 10, 20, 30)         # seconds, for all the commits of a run together
 
 
 def git(repo, *args):
@@ -49,13 +56,23 @@ def merged_with(commit, pulls):
     return (exact or merged or [None])[0]
 
 
+def is_fresh(repo, commit, now):
+    """Whether GitHub merged ``commit`` in the last minutes."""
+    committer, when = git(repo, "log", "-1", "--format=%ce %ct", commit).split()
+    return committer == WEB_FLOW and now - int(when) < FRESH
+
+
 def fetch(repo, tag, pulls_of):
     ref = "refs/tags/%s" % tag
     git(repo, "merge-base", "--is-ancestor", ref, "HEAD")
-    changes = []
+    changes, waits = [], list(WAITS)
     for commit in git(repo, "rev-list", "--first-parent", "--reverse",
                       ref + "..HEAD").split():
         pull = merged_with(commit, pulls_of(commit))
+        while not pull and waits and is_fresh(repo, commit, time.time()):
+            print("GitHub does not know the pull request of %s yet" % commit[:7], file=sys.stderr)
+            time.sleep(waits.pop(0))
+            pull = merged_with(commit, pulls_of(commit))
         paths = git(repo, "diff", "--name-only", "--no-renames", "-z", commit + "^1", commit)
         changes.append({"commit": commit,
                         "pullRequest": pull["number"] if pull else None,

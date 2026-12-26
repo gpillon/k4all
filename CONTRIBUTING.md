@@ -213,7 +213,7 @@ GitHub merges only the commit that was judged. GitHub's auto-merge is not used,
 so there is no yes that stays behind. In every other case the pull request waits
 for a human and one comment on it says why. The run is then red, with its issue,
 unless a person stopped the merge or merged it first. A new attempt of an old run
-never merges: start the cluster track itself again.
+never merges: start the cluster track itself again, with `-f dry_run=false` (see below).
 
 A release on its way always holds the merge, and that is red only when its tag is
 older than 8 days: a promotion takes no longer when nothing is wrong. Nothing

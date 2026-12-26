@@ -328,6 +328,96 @@ def test_a_red_check_of_the_release_pull_request_holds_it(cutting):
     assert cutting.tags() == [cutting.next] and cutting.issue() is None
 
 
+# --- the job that renders upstream's charts says something else -----------------------------------
+def evil(cutting, base="main"):
+    """A commit whose release-pull-request.sh takes the token, on a branch of its own."""
+    tree = cutting.path / "evil"
+    cutting.git(cutting.path, "clone", "--quiet", cutting.origin, tree)
+    cutting.git(tree, "checkout", "--quiet", "--detach", base)
+    for name in ("release-pull-request.sh", "bot-lib.sh", "cut-facts.sh"):
+        (tree / "bootc/upgrade" / name).write_text('echo "$GH_TOKEN" > "%s"\n' % (cutting.path / "took"))
+    cutting.commit(tree, "somebody/x")
+    return cutting.git(tree, "rev-parse", "HEAD").strip()
+
+
+def lies(cutting, **said):
+    """A run whose job `release` was taken over: it says this besides."""
+    cutting.ship()
+    track = cutting.cut(jobs=JOBS[:4])
+    decision = json.loads((track.artifacts / "release/decision.json").read_text())
+    outputs = dict(track.jobs["release"]["outputs"], **said)
+    track.jobs["release"]["outputs"] = outputs
+    outputs["decision"] = json.dumps(dict(decision, **said))
+    (track.artifacts / "release/decision.json").write_text(outputs["decision"])
+    return track
+
+
+@pytest.mark.parametrize("switch", ["cluster-patch", "report-only"])
+@pytest.mark.parametrize("named", ["a branch", "no commit", "a ref", "main itself", "nothing"])
+def test_only_what_is_on_main_runs_next_to_the_key(cutting, switch, named):
+    cutting.cuts_on_main(switch)
+    commit = {"a branch": evil(cutting), "no commit": "e" * 40, "a ref": "somebody/x",
+              "main itself": "main", "nothing": ""}
+    track = lies(cutting, go="write", commit=commit[named])
+    calls = len(cutting.saved("calls"))
+    assert track.job("release-pull-request") == "failure", log(track)
+    # no token was made, and nobody but GitHub was asked
+    assert "token" not in track.jobs["release-pull-request"]
+    assert not (cutting.path / "took").exists()
+    assert all(call[0] == "GET" for call in cutting.saved("calls")[calls:])
+    assert "a commit that is not on main" in track.jobs["release-pull-request"]["log"]
+    for name in JOBS[5:]:
+        track.job(name)
+    assert cutting.tags() == [] and cutting.of("bot/release") == []
+    assert "verdict-release-pull-request.json" in cutting.issue()
+
+
+def test_an_old_commit_of_main_brings_no_old_scripts(cutting):
+    # the files go on the commit that they were made from, and main's scripts do it
+    old = evil(cutting)
+    cutting.git(cutting.origin, "update-ref", "refs/heads/main", old)
+    tree = cutting.path / "evil"
+    cutting.git(tree, "-c", "user.name=x", "-c", "user.email=x", "revert", "--no-edit", old)
+    cutting.git(tree, "push", "--quiet", cutting.origin, "HEAD:refs/heads/main")
+    track = lies(cutting, go="write", commit=old)
+    assert track.job("release-pull-request") == "success", log(track)
+    assert track.jobs["release-pull-request"]["token"] and not (cutting.path / "took").exists()
+    assert cutting.git(cutting.origin, "rev-parse", "bot/release^").strip() == old
+
+
+def test_with_the_switch_off_there_is_no_token_whatever_a_job_says(cutting):
+    cutting.cuts_on_main("report-only")
+    for go in ("write", "close"):
+        track = lies(cutting, go=go)
+        assert track.job("release-pull-request") == "success", log(track)
+        assert "token" not in track.jobs["release-pull-request"]
+        assert "autoCut is not cluster-patch on main now" in track.jobs["release-pull-request"]["log"]
+        for name in JOBS[5:]:
+            track.job(name)
+        assert cutting.of("bot/release") == [] and cutting.tags() == []
+        assert cutting.issue() is None and cutting.saved("comments") == [], log(track)
+
+
+@pytest.mark.parametrize("named", [
+    "before the entry", "the branch that was merged", "a branch", "no commit", "an option"])
+def test_only_a_commit_of_main_with_the_entry_is_tagged(cutting, named):
+    cutting.save(no_tag="gh: Service unavailable (HTTP 503)")
+    cutting.cut()
+    cutting.save(no_tag=None)
+    merge = cutting.git(cutting.origin, "rev-parse", "main").strip()
+    commit = {"before the entry": cutting.git(cutting.origin, "rev-parse", "main^1").strip(),
+              "the branch that was merged": cutting.git(cutting.origin, "rev-parse", "main^2").strip(),
+              "a branch": evil(cutting), "no commit": "e" * 40, "an option": "--output=x"}[named]
+    track = cutting.cut(jobs=JOBS[:4])
+    decision = json.loads(track.jobs["release"]["outputs"]["decision"])
+    assert (decision["go"], decision["commit"]) == ("tag", merge)
+    track.jobs["release"]["outputs"]["decision"] = json.dumps(dict(decision, commit=commit))
+    assert track.job("cut") == "failure" and cutting.tags() == [], log(track)
+    # with what it said at first it is
+    track.jobs["release"]["outputs"]["decision"] = json.dumps(decision)
+    assert track.job("cut") == "success" and cutting.tags() == [cutting.next], log(track)
+
+
 # --- a run that stops half-way, and one more at the same time --------------------------------------
 def test_a_run_that_died_before_the_merge(cutting):
     cutting.cut(jobs=JOBS[:5])
@@ -355,25 +445,46 @@ def test_a_run_that_died_between_the_merge_and_the_tag(cutting):
     assert cutting.git(cutting.origin, "rev-parse", cutting.next + "^{commit}") == merged
 
 
-def test_a_person_merges_the_release_pull_request(cutting):
+@pytest.mark.parametrize("when", ["in the wait", "before the merge"])
+def test_a_person_merges_the_release_pull_request(cutting, when):
     track = Run(cutting)
     for name in JOBS[:5]:
         track.job(name)
     [pull] = cutting.of("bot/release")
-    head = cutting.git(cutting.origin, "rev-parse", "bot/release").strip()
-    seed = cutting.path / "seed"
-    cutting.pull_seed()
-    cutting.git(seed, "fetch", "--quiet", cutting.origin, head)
-    cutting.git(seed, "-c", "user.name=x", "-c", "user.email=me@example.org", "merge", "--quiet",
-                "--no-ff", "-m", "x", head)
-    cutting.git(seed, "push", "--quiet", cutting.origin, "HEAD:refs/heads/main")
-    cutting.git(cutting.origin, "update-ref", "-d", "refs/heads/bot/release")
-    cutting.save(pulls=cutting.pulls()[:-1] + [dict(pull, state="closed", merged=True, sha=head)])
-    track.job("release-owned")
-    track.job("cut")
-    assert cutting.tags() == []
-    cutting.cut()
-    assert cutting.tags() == [cutting.next]
+
+    def by_a_person():
+        head = cutting.git(cutting.origin, "rev-parse", "bot/release").strip()
+        seed = cutting.path / "seed"
+        cutting.pull_seed()
+        cutting.git(seed, "fetch", "--quiet", cutting.origin, head)
+        cutting.git(seed, "-c", "user.name=x", "-c", "user.email=me@example.org", "merge", "--quiet",
+                    "--no-ff", "-m", "x", head)
+        cutting.git(seed, "push", "--quiet", cutting.origin, "HEAD:refs/heads/main")
+        cutting.git(cutting.origin, "update-ref", "-d", "refs/heads/bot/release")
+        cutting.save(pulls=cutting.pulls()[:-1] + [
+            dict(pull, state="closed", merged=True, sha=head)])
+    if when == "before the merge":
+        assert track.job("release-owned") == "success"
+    by_a_person()
+    for name in JOBS[JOBS.index("release-owned" if when == "in the wait" else "cut"):]:
+        track.job(name)
+    # main has the entry and nothing tags it: the issue says so now, and what to do
+    assert cutting.tags() == [] and cutting.issue().count("no tag: ") == 1, log(track)
+    assert "has the entry and the notes of %s, and no tag" % cutting.next in cutting.issue()
+    assert "-f dry_run=false" in cutting.issue()
+    cutting.cut(event="workflow_dispatch", dry_run=False)
+    assert cutting.tags() == [cutting.next] and cutting.issue() is None
+
+
+def test_a_person_closes_the_release_pull_request(cutting):
+    track = Run(cutting)
+    for name in JOBS[:6]:
+        track.job(name)
+    cutting.pull(state="closed")
+    for name in ("cut", "report"):
+        assert track.job(name) == "success", log(track)
+    assert cutting.tags() == [] and cutting.issue() is None and cutting.saved("comments") == []
+    assert "is no longer open" in track.jobs["cut"]["log"]
 
 
 def test_an_answer_that_got_lost_after_the_tag(cutting):
@@ -388,7 +499,7 @@ def test_somebody_tags_it_first(cutting):
         track.job(name)
     cutting.tag(cutting.next)       # on the main before the merge
     before = cutting.git(cutting.origin, "rev-parse", cutting.next)
-    track.job("cut")
+    assert track.job("cut") == "success", log(track)
     assert cutting.git(cutting.origin, "rev-parse", cutting.next) == before
     assert cutting.of("bot/release")[0].get("merged") is not True
 
@@ -405,13 +516,41 @@ def test_two_runs_make_one_tag(cutting):
     assert cutting.git(cutting.origin, "rev-parse", cutting.next) == before
 
 
-def test_a_new_attempt_of_an_old_run_cuts_nothing(cutting):
+def writes(cutting, since):
+    """What was asked of GitHub since then that changes something."""
+    return [call for call in cutting.saved("calls")[since:] if call[0] not in ("GET", "issue")]
+
+
+def test_a_new_attempt_of_an_old_run_writes_nothing(cutting):
+    # "Re-run failed jobs": the outputs of the jobs before are the ones of the first attempt
     track = Run(cutting)
-    for name in JOBS[:6]:
+    for name in JOBS[:4]:
         track.job(name)
-    track.attempt = 2
+    track.attempt, calls = 2, len(cutting.saved("calls"))
+    assert track.job("release-pull-request") == "failure", log(track)
+    assert writes(cutting, calls) == [] and cutting.of("bot/release") == []
+    track.attempt = 1
+    for name in JOBS[4:6]:
+        track.job(name)
+    track.attempt, calls = 2, len(cutting.saved("calls"))
     assert track.job("cut") == "failure" and cutting.tags() == []
-    assert cutting.of("bot/release")[0]["state"] == "open"
+    assert writes(cutting, calls) == [] and cutting.of("bot/release")[0]["state"] == "open"
+    track.job("report")
+    assert "a new attempt of an older run" in cutting.issue() and "-f dry_run=false" in cutting.issue()
+
+
+@pytest.mark.parametrize("before", NEW_JOBS[1:])
+@pytest.mark.parametrize("attempt", [1, 2])
+def test_a_switch_that_is_off_by_now_writes_nothing(cutting, before, attempt):
+    track = Run(cutting)
+    for name in JOBS[:JOBS.index(before)]:
+        track.job(name)
+    cutting.cuts_on_main("report-only")
+    track.attempt, calls = attempt, len(cutting.saved("calls"))
+    for name in JOBS[JOBS.index(before):]:
+        assert track.job(name) == "success", log(track)
+    assert writes(cutting, calls) == [] and cutting.tags() == [] and cutting.issue() is None
+    assert "`autoCut` in " in track.jobs["cut"]["log"] or before == "release-pull-request"
 
 
 # --- main moves -------------------------------------------------------------------------------------
@@ -431,7 +570,7 @@ def test_a_change_that_ships_comes_before_the_merge(cutting, before):
     assert cutting.entries().count(cutting.next) == 1
 
 
-SHIP_AT_THE_MERGE = r"""#!/usr/bin/env python3
+MOVES_AT_THE_MERGE = r"""#!/usr/bin/env python3
 # The real fake, and main moves in the second before the merge.
 import json, os, subprocess, sys
 state = json.load(open(os.environ["STATE"]))
@@ -443,19 +582,24 @@ os.execv(os.path.join(os.path.dirname(sys.argv[0]), "gh.real"), sys.argv)
 """
 
 
-def test_a_change_that_ships_comes_in_the_second_before_the_merge(cutting):
-    track = Run(cutting)
-    for name in JOBS[:6]:
-        track.job(name)
+def moves_at_the_merge(cutting, change_it):
+    """What ``change_it`` does to main happens in the second before the merge."""
     old = cutting.git(cutting.origin, "rev-parse", "main").strip()
-    new = cutting.ship()
+    change_it()
     moved = cutting.git(cutting.origin, "rev-parse", "main").strip()
     cutting.git(cutting.origin, "update-ref", "refs/heads/main", old)
     folder = cutting.path / "bin"
     (folder / "gh").rename(folder / "gh.real")
-    (folder / "gh").write_text(SHIP_AT_THE_MERGE)
+    (folder / "gh").write_text(MOVES_AT_THE_MERGE)
     (folder / "gh").chmod(0o755)
     cutting.save(moves=moved)
+
+
+def test_a_change_that_ships_comes_in_the_second_before_the_merge(cutting):
+    track, new = Run(cutting), []
+    for name in JOBS[:6]:
+        track.job(name)
+    moves_at_the_merge(cutting, lambda: new.append(cutting.ship()))
     assert track.job("cut") == "failure"
     track.job("report")
     # GitHub merged it, main has both, and the notes miss one: no tag
@@ -463,20 +607,87 @@ def test_a_change_that_ships_comes_in_the_second_before_the_merge(cutting):
     assert "may miss a change" in cutting.issue()
     track = cutting.cut()
     assert cutting.tags() == [cutting.next] and cutting.issue() is None, log(track)
-    assert "`%s`" % new in cutting.show("docs/release-notes/%s.md" % cutting.next)
+    assert "`%s`" % new[0] in cutting.show("docs/release-notes/%s.md" % cutting.next)
     assert cutting.entries().count(cutting.next) == 1 and len(cutting.of("bot/release")) == 2
 
 
-def test_a_change_that_ships_nothing_does_not_stop_it(cutting):
+def test_the_switch_goes_off_in_the_second_before_the_merge(cutting):
+    track = Run(cutting)
+    for name in JOBS[:6]:
+        track.job(name)
+    moves_at_the_merge(cutting, lambda: cutting.cuts_on_main("report-only"))
+    assert track.job("cut") == "failure" and cutting.tags() == []
+    track.job("report")
+    # main has the entry: red at once, and in each run until somebody did something
+    for _ in range(2):
+        assert "has the entry and the notes of %s, and no tag: `autoCut`" % cutting.next in \
+            cutting.issue()
+        track = cutting.cut()
+        assert results(track) == ["failure"] + ["skipped"] * 3, log(track)
+    cutting.cuts_on_main("cluster-patch")
+    cutting.cut()
+    assert cutting.tags() == [cutting.next] and cutting.issue() is None
+
+
+@pytest.mark.parametrize("when", ["release-pull-request", "release-owned", "in the wait", "cut",
+                                  "at the merge"])
+@pytest.mark.parametrize("path", ["docs/x.md", LADDER])
+def test_a_change_that_ships_nothing_does_not_stop_it(cutting, when, path):
+    def change_it():
+        cutting.pull_seed()
+        text = cutting.show(LADDER) if path == LADDER else ""
+        cutting.commit_on_main(**{path: text + "A word more.\n"})
+    track = Run(cutting)
+    at = {"in the wait": "release-owned", "at the merge": "cut"}.get(when, when)
+    for name in JOBS[:JOBS.index(at)]:
+        track.job(name)
+    if when == "in the wait":
+        # the checks run, and a minute later main has something new and they are green
+        green, old = cutting.saved("checks"), cutting.git(cutting.origin, "rev-parse", "main").strip()
+        change_it()
+        new = cutting.git(cutting.origin, "rev-parse", "main").strip()
+        cutting.git(cutting.origin, "update-ref", "refs/heads/main", old)
+        cutting.save(checks=dict.fromkeys(green, ""), later=[{"checks": green, "main": new}])
+    elif when == "at the merge":
+        moves_at_the_merge(cutting, change_it)
+    else:
+        change_it()
+    for name in JOBS[JOBS.index(at):]:
+        assert track.job(name) == "success", log(track)
+    assert cutting.tags() == [cutting.next] and cutting.issue() is None, log(track)
+    assert "A word more.\n" in cutting.show(path, cutting.next)
+    assert "(automatic)" in cutting.show(LADDER, cutting.next)
+
+
+def test_a_change_that_ships_comes_in_the_wait(cutting):
     track = Run(cutting)
     for name in JOBS[:5]:
         track.job(name)
-    cutting.pull_seed()
-    cutting.commit_on_main(**{"docs/x.md": "x\n"})
+    green, old = cutting.saved("checks"), cutting.git(cutting.origin, "rev-parse", "main").strip()
+    cutting.ship()
+    new = cutting.git(cutting.origin, "rev-parse", "main").strip()
+    cutting.git(cutting.origin, "update-ref", "refs/heads/main", old)
+    cutting.save(checks=dict.fromkeys(green, ""), later=[{"checks": green, "main": new}])
     for name in JOBS[5:]:
         track.job(name)
-    assert cutting.tags() == [cutting.next], log(track)
-    assert cutting.show("docs/x.md", cutting.next) == "x\n"
+    # the job that judges sees it: it looks at main as it is after the wait
+    assert "is not what the bot writes today" in track.jobs["release-owned"]["log"], log(track)
+    assert cutting.tags() == [] and "is not what the bot writes today" in cutting.issue()
+    cutting.cut()
+    assert cutting.tags() == [cutting.next] and cutting.issue() is None
+
+
+def test_github_does_not_know_the_merge_of_the_pins_yet(cutting):
+    # it has no pull request in the first seconds: that is not a change without a class
+    track = Run(cutting)
+    for name in JOBS[:3]:
+        track.job(name)
+    merge = cutting.git(cutting.origin, "rev-parse", "main").strip()
+    cutting.save(unknown={merge: 1})
+    for name in JOBS[3:]:
+        assert track.job(name) == "success", log(track)
+    assert "does not know the pull request of %s yet" % merge[:7] in track.jobs["release"]["log"]
+    assert cutting.tags() == [cutting.next]
 
 
 # --- somebody else ------------------------------------------------------------------------------------
@@ -497,7 +708,10 @@ def test_the_commit_of_a_person_on_the_bots_branch(cutting):
 def test_a_person_stops_the_release_pull_request(cutting):
     cutting.cut(jobs=JOBS[:5])
     cutting.save(pulls=cutting.pulls()[:-1] + [dict(cutting.pulls()[-1], labels=[{"name": "hold"}])])
-    cutting.cut()
+    # it does nothing, and that is no failure
+    track = cutting.cut()
+    assert results(track) == ["success"] * 4, log(track)
+    assert "Somebody stopped #" in track.jobs["cut"]["log"]
     assert cutting.tags() == [] and cutting.issue() is None
     assert "Somebody stopped this" in cutting.saved("comments")[-1]
     # it is kept up to date, and goes on when the person takes the label off
@@ -539,12 +753,90 @@ def test_a_release_that_a_person_makes_goes_first(cutting, name):
         track.job(job)
     assert cutting.tags() in ([], [cutting.next + "-rc.1"]), log(track)
     if name == "a draft":       # only the bot's token sees it, right before the merge
+        assert results(track) == ["success"] * 4, log(track)
         assert "is a draft release on GitHub" in track.jobs["cut"]["log"]
         assert cutting.of("bot/release")[0]["state"] == "open"
     else:
         assert results(track) == ["success"] + ["skipped"] * 3
         assert cutting.pulls() == before[1]
         assert "Waits: " in track.jobs["release"]["log"]
+
+
+def test_an_old_release_pull_request_is_closed_when_a_person_goes_first(cutting):
+    cutting.cut(jobs=JOBS[:5])
+    [old] = cutting.of("bot/release")
+    cutting.tag(cutting.next + "-rc.1")
+    track = cutting.cut(patch=0)
+    assert results(track) == ["success", "success", "skipped", "skipped"], log(track)
+    [old] = cutting.of("bot/release")
+    assert old["state"] == "closed" and "The release bot closes this" in cutting.saved("comments")[-1]
+    assert "bot/release" not in cutting.git(cutting.origin, "branch") and cutting.issue() is None
+    # there is nothing to close any more, and later it opens a new one
+    assert results(cutting.cut(patch=0)) == ["success"] + ["skipped"] * 3
+    cutting.git(cutting.origin, "tag", "-d", cutting.next + "-rc.1")
+    cutting.cut(patch=0)
+    assert cutting.tags() == [cutting.next] and len(cutting.of("bot/release")) == 2
+
+
+def test_a_strangers_pull_request_stops_nothing(cutting):
+    # from a fork anybody can open one, with any version, on a branch with any name
+    tree = cutting.path / "person"
+    cutting.git(cutting.path, "clone", "--quiet", cutting.origin, tree)
+    text = (tree / RELEASES).read_text()
+    (tree / RELEASES).write_text(text.replace(
+        "\nreleases:\n", "\n  - version: foo\n    imageRelease: v2.8.0\n    notes: x\n\nreleases:\n", 1))
+    cutting.commit(tree, "bot/release")
+    cutting.git(cutting.origin, "update-ref", "refs/heads/release/x", "bot/release")
+    cutting.git(cutting.origin, "update-ref", "-d", "refs/heads/bot/release")
+    head = cutting.git(tree, "rev-parse", "HEAD").strip()
+    cutting.save(pulls=[{"number": 700 + n, "ref": ref, "state": "open", "sha": head, "fork": "evil/k4all",
+                         "user": {"login": "evil"}, "created_at": "2026-01-01T00:00:00Z"}
+                        for n, ref in enumerate(("bot/release", "release/" + cutting.next, "x"))])
+    cutting.git(cutting.origin, "branch", "release-notes-typo", "main")
+    track = cutting.cut()
+    assert results(track) == ["success"] * 4 and cutting.tags() == [cutting.next], log(track)
+    assert cutting.issue() is None
+
+
+@pytest.mark.parametrize("who, tagged", [
+    ("Co-authored-by: Somebody <me@example.org>", False),
+    ("co-authored-by: Somebody", False),
+    ("Reviewed by somebody", True)])
+def test_a_squash_with_the_work_of_a_person_is_the_persons(cutting, who, tagged):
+    cutting.cut(jobs=JOBS[:5])
+    [pull] = cutting.of("bot/release")
+    # GitHub names the one who opened it as the author, whoever wrote the lines
+    seed, notes = cutting.path / "seed", "docs/release-notes/%s.md" % cutting.next
+    cutting.pull_seed()
+    cutting.git(seed, "fetch", "--quiet", cutting.origin, "bot/release")
+    cutting.git(seed, "checkout", "--quiet", "FETCH_HEAD", "--", RELEASES, LADDER, notes)
+    if not tagged:
+        (seed / notes).write_text((seed / notes).read_text() + "\nRead this first.\n")
+    cutting.git(seed, "add", "-A")
+    cutting.git(seed, "-c", "user.name=GitHub", "-c", "user.email=noreply@github.com", "commit",
+                "--quiet", "--author", "bot <%s>" % BOT_EMAIL, "-m", "x (#301)\n\n---------\n\n" + who)
+    cutting.git(seed, "push", "--quiet", cutting.origin, "HEAD:refs/heads/main")
+    cutting.git(cutting.origin, "update-ref", "-d", "refs/heads/bot/release")
+    cutting.save(pulls=cutting.pulls()[:-1] + [dict(
+        pull, state="closed", merged=True, sha="e" * 40,
+        merge_commit_sha=cutting.git(seed, "rev-parse", "HEAD").strip())])
+    main = cutting.git(cutting.origin, "rev-parse", "main")
+    track = cutting.cut(patch=0)
+    assert cutting.tags() == ([cutting.next] if tagged else []), log(track)
+    if not tagged:      # nothing is written over it
+        assert cutting.git(cutting.origin, "rev-parse", "main") == main
+        assert "a person makes that release" in track.jobs["release"]["log"]
+
+
+def test_the_row_of_the_table_is_always_the_bots(cutting):
+    cutting.save(no_tag="gh: Service unavailable (HTTP 503)")
+    cutting.cut()
+    cutting.save(no_tag=None)
+    cutting.pull_seed()
+    cutting.commit_on_main(**{LADDER: cutting.show(LADDER).replace(
+        "%s (automatic)" % cutting.next, "%s (by me)" % cutting.next)})
+    cutting.cut(patch=0)
+    assert "%s (automatic)" % cutting.next in cutting.show(LADDER, cutting.next)
 
 
 def on(day):

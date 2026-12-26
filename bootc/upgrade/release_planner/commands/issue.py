@@ -55,7 +55,7 @@ def reasons_in(paths, track):
 
 def decide(track, red, person, issues, run_url):
     """The decision (see the module) on ``issues``, the open ones."""
-    reasons = red + person
+    reasons = list(dict.fromkeys(red + person))     # two jobs can find the same one
     mine = sorted((issue for issue in issues
                    if marker(track) in issue["body"].splitlines()),
                   key=lambda issue: issue["number"])

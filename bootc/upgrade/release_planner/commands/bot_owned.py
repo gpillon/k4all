@@ -80,6 +80,9 @@ PULL = {"number": int, "head": str, "headRef": str, "base": str}
 # A yes is for now: a job that waited longer for its runner, or for somebody's
 # approval, asks again.
 YES = datetime.timedelta(minutes=30)
+NEW_ATTEMPT = "this is a new attempt of an older run, and those merge and tag nothing: " + \
+    bot_owned.AGAIN
+SAID_NO = "the job that makes the files again said no: the summary of the run has its reasons"
 OVER, NOT_YET, NOT_IT = 0, 1, 3     # exit codes of `ended`; argparse has 2
 
 # Why the bot does not merge. others: what is no news while a human merges
@@ -327,18 +330,19 @@ def late(told, now, attempt):
     """Why the verdict ``told`` does not count any more."""
     reasons = []
     if attempt != 1:
-        reasons.append("this is a new attempt of an older run, and those never merge: start the "
-                       "cluster track itself again")
+        reasons.append(NEW_ATTEMPT)
     if not datetime.timedelta() <= now - told["judged"] <= YES:
-        reasons.append("the verdict was older than %d minutes: start the cluster track again"
-                       % (YES.total_seconds() / 60))
+        reasons.append("the verdict was older than %d minutes: %s"
+                       % (YES.total_seconds() / 60, bot_owned.AGAIN))
     return reasons
 
 
-def look_again(facts, told, now, attempt, branch, look_now, weigh_now, message):
+def look_again(facts, told, now, attempt, branch, look_now, weigh_now, message, believes=True):
     """(the decision, red reasons, lines) of the job with the bot's key. told: the path
     of the decision of the job before. look_now(pull, told): the Look. weigh_now(pull,
-    look): what weigh() gives. message(pull, told): of the merge commit."""
+    look): what weigh() gives. message(pull, told): of the merge commit. believes: whether
+    a no of that job is taken as it is, with its comment. Else only what is found here
+    gets into the comment: a job that ran upstream's charts must not write one."""
     decision = {"number": None, "head": None, "merge": False, "subject": "", "message": "",
                 "comment": None}
     try:
@@ -357,9 +361,11 @@ def look_again(facts, told, now, attempt, branch, look_now, weigh_now, message):
                           for reason in wrong], []
     name = "#%d" % pull["number"]
     merge, text, red, lines = False, told["text"], [], ["%s is not merged." % name]
-    if told["merge"]:
+    if told["merge"] or not believes:
         look = look_now(pull, told)
         look.others.extend(late(told, now, attempt))
+        if not told["merge"] and not any(look[:5]):
+            look.others.append(SAID_NO)
         merge, text, red, lines = weigh_now(pull, look)
     comment, unread = comment_of(facts, text)
     subject, message = message(pull, told)

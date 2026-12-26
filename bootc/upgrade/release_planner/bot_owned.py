@@ -38,6 +38,11 @@ OUTSIDERS = ("CONTRIBUTOR", "FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR", "MANNEQUIN"
 # making whose last commit must stay the last one.
 DECIDES = (MANIFEST, POLICY, RELEASES)
 
+# What a person does when a text says so: without dry_run=false it only says what it
+# would do.
+AGAIN = ("start the cluster track again with "
+         "`gh workflow run cluster-track.yaml --ref main -f dry_run=false`")
+
 SHORT_LIST = 10     # reasons that a text lists; the rest is counted
 FILE, NONE = "100644", "000000"
 RAW = re.compile(r":(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z])")
@@ -237,12 +242,10 @@ def held(release, latest):
     once."""
     if release.hangs:
         return ("the release %s was tagged more than %d days ago, and Latest is still %s: promote "
-                "it or give it up in `%s` (docs/upgrades.md, \"One candidate at a time\"), then "
-                "start the cluster track again"
-                % (release.tag, in_flight.NORMAL.days, latest, RELEASES))
-    return ("the release %s is on its way, and Latest is still %s. After its promotion start the "
-            "cluster track again, or this waits for the next run, up to two weeks"
-            % (release.tag, latest))
+                "it or give it up in `%s` (docs/upgrades.md, \"One candidate at a time\"), then %s"
+                % (release.tag, in_flight.NORMAL.days, latest, RELEASES, AGAIN))
+    return ("the release %s is on its way, and Latest is still %s. This waits for the next run after "
+            "its promotion, up to two weeks. To be faster, %s" % (release.tag, latest, AGAIN))
 
 
 # --- what the job with the bot's key was told --------------------------------------------
@@ -292,9 +295,8 @@ def waits(reasons, on_the_way, stopped, merges):
                 + listed(reasons))
     elif merges:
         text = ("This waits for a human. The release bot did not merge it:\n\n%s\n\nMerge it by "
-                "hand, or start the cluster track again: it makes a new commit and looks again. "
-                "Close it when somebody else's work is in it: the next run then opens a new one."
-                % listed(reasons))
+                "hand, or %s: it makes a new commit and looks again. Close it when somebody else's "
+                "work is in it: the next run then opens a new one." % (listed(reasons), AGAIN))
     elif reasons:
         text = REPORT_ONLY + "Otherwise it would not merge it now either:\n\n" + listed(reasons)
     else:
