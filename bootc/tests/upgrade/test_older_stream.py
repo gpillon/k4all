@@ -151,7 +151,7 @@ def test_a_change_of_a_minor_that_no_image_has_does_not_go_out(after_a_cluster_p
     (problem,) = older_stream.problems("v2.8.4", "v2.8.3", LISTED, facts_of(repo.path))
     assert ("v2.8.4 would ship 1 change of `class: minor`: v2.8.3 is a cluster patch, its tag is on main, and "
             "no image has it yet: `Merge pull request #1 from big` (%s)" % repo.big[:12]) == problem.what
-    assert "take each of them back on the branch with git revert" in problem.edit and problem.branch
+    assert "take each of them back on the branch" in problem.edit and problem.branch
 
 
 def test_the_branch_can_take_it_back_and_the_other_ones_are_named(after_a_cluster_patch):
@@ -346,19 +346,29 @@ def test_a_release_with_an_image_of_its_own_has_nothing_unshipped(repo):
 
 
 # --- what the branch picks ------------------------------------------------------------------------------
-def a_change_of_the_host(repo, release_class, apart=False, **more):
-    """A pull request on main that changes the host. apart: its fragment is a commit of its
-    own."""
+def a_change_of_the_host(repo, release_class, apart=False, squash=False, files=None, **pins):
+    """Pull request #450 on main, which changes the host, or ``files`` and ``pins``. apart:
+    its fragment is a commit of its own. release_class: None for no fragment."""
     repo.git("checkout", "-q", "main")
     repo.git("checkout", "-q", "-b", "host")
+    said = fragment(450, release_class) if release_class else {}
     if apart:
-        repo.commit("chore(release): the change fragment", fragment(450, release_class))
+        repo.commit("chore(release): the change fragment", said)
     repo.host = repo.commit("feat(host): a new tool", dict(
-        {} if apart else fragment(450, release_class), **{HOST: "new\n"}))
+        {} if apart else said, **({HOST: "new\n"} if files is None else files)), **pins)
     repo.git("checkout", "-q", "main")
-    repo.git("merge", "-q", "--no-ff", "-m", "Merge pull request #450", "host")
+    if squash:
+        repo.git("merge", "-q", "--squash", "host")
+        repo.git("commit", "-q", "-m", "feat(host): a new tool, see #440 (#450)")
+    else:
+        repo.git("merge", "-q", "--no-ff", "-m", "Merge pull request #450 from host", "host")
     repo.push("main")
     return repo.head()
+
+
+def picks(repo, pulled, merge=True):
+    """The branch with a pull request of main, or with the one commit ``repo.host`` of it."""
+    return repo.start().pick(*(("-m", "1", pulled) if merge else (repo.host,))).release()
 
 
 @pytest.mark.parametrize("merge", [True, False])
@@ -366,7 +376,7 @@ def test_a_change_of_a_minor_cannot_be_picked(repo, merge):
     pulled = a_change_of_the_host(repo, "minor")
     repo.start().pick(*(("-m", "1", pulled) if merge else (repo.host,))).pick(repo.fix).release()
     (problem,) = older_stream.problems("v2.8.4", "v2.8.3", LISTED, facts_of(repo.path))
-    title = "Merge pull request #450" if merge else "feat(host): a new tool"
+    title = "Merge pull request #450 from host" if merge else "feat(host): a new tool"
     assert problem.what.startswith("v2.8.4 picks 1 change of `class: minor` from main, which only a minor "
                                    "can bring: `%s` (" % title)
     assert "start its branch at the tag v2.8.3 again" in problem.edit and problem.branch
@@ -398,6 +408,124 @@ def test_a_part_of_a_change_of_a_minor_is_said_to_a_person(repo):
     assert red == [] and look == [
         "v2.8.4: its commit `feat(host): a new tool` (%s) is a part of a pull request of `class: minor`: check by "
         "hand that this part does not need a minor" % repo.git("rev-parse", "HEAD~2")[:12]]
+
+
+@pytest.mark.parametrize("merge", [True, False])
+def test_a_component_of_a_minor_cannot_be_picked_either(repo, merge):
+    # a new major version: only the release manifest changes
+    pulled = a_change_of_the_host(repo, "minor", files={}, traefik="44.0.0")
+    assert "picks 1 change of `class: minor` from main" in one(picks(repo, pulled, merge).path)
+
+
+def test_a_component_of_a_cluster_patch_can(repo):
+    pulled = a_change_of_the_host(repo, "cluster", files={}, traefik="43.3.2")
+    assert said_of(picks(repo, pulled)) == ([], [])
+
+
+@pytest.mark.parametrize("squash", [False, True])
+@pytest.mark.parametrize("deleted", [False, True])
+def test_a_fragment_that_came_to_main_later_counts(repo, squash, deleted):
+    pulled = a_change_of_the_host(repo, None, squash=squash)
+    repo.commit("chore(release): the fragment that #450 had not", fragment(450, "minor"))
+    if deleted:         # by the release commit of the next minor
+        repo.git("rm", "-q", "-r", "bootc/upgrade/changes")
+        repo.commit("release: x", {})
+    repo.push("main")
+    repo.start().pick(*(() if squash else ("-m", "1")), pulled).release()
+    assert "picks 1 change of `class: minor` from main" in one(repo.path)
+    if not squash:      # one commit of it
+        red, look = said_of(picks(repo, pulled, merge=False))
+        assert red == [] and "is a part of a pull request of `class: minor`" in look[0]
+
+
+def test_a_number_that_a_commit_only_names_does_not_count(repo):
+    # "(#450)" at the end of a commit inside a pull request is often an issue
+    repo.git("checkout", "-q", "main")
+    repo.commit("chore: x", fragment(450, "minor"))
+    merge = repo.pull("other", "fix(host): what somebody saw (#450)", {HOST: "new\n"})
+    repo.push("main")
+    repo.start().pick(merge + "^2").release()
+    assert said_of(repo) == ([], [])
+
+
+def test_a_later_fragment_counts_in_the_tree_of_a_cluster_patch_too(tmp_path):
+    def then(repo):
+        repo.git("checkout", "-q", "main")
+        a_change_of_the_host(repo, None, files={HOST + "-new": "x\n"})
+    repo = Repository(tmp_path, image="v2.8.2", then=then)
+    red, look = said_of(repo.start().revert(repo.big).pick(repo.fix).release())
+    assert red == [] and "with 2 changes of the host" in look[0]
+    repo.git("checkout", "-q", "main")
+    repo.commit("chore(release): the fragment that #450 had not", fragment(450, "minor"))
+    repo.push("main")
+    red, _ = said_of(repo.start().revert(repo.big).pick(repo.fix).release())
+    assert len(red) == 1 and "would ship 1 change of `class: minor`" in red[0]
+
+
+@pytest.mark.parametrize("merge", [True, False])
+def test_a_pick_whose_class_nobody_can_read_is_said_to_a_person(repo, merge):
+    pulled = a_change_of_the_host(repo, "big", apart=not merge)
+    red, look = said_of(picks(repo, pulled, merge))
+    title = "Merge pull request #450 from host" if merge else "feat(host): a new tool"
+    assert red == [] and look == [
+        "v2.8.4: its commit `%s` (%s) has a change fragment on main that has no readable class: check by hand that "
+        "it does not need a minor" % (title, repo.git("rev-parse", "HEAD~1")[:12])]
+
+
+def test_a_class_that_nobody_can_read_does_not_hide_a_minor(repo, tmp_path):
+    collects = {**fragment(449, "big"), **fragment(451, "node"), HOST: "new\n"}
+    pulled = a_change_of_the_host(repo, "minor", files=collects)
+    assert "picks 1 change of `class: minor` from main" in one(picks(repo, pulled).path)
+    # and in the tree of a cluster patch
+    os.makedirs(tmp_path / "other")
+    repo = Repository(tmp_path / "other", image="v2.8.2", then=lambda repo: a_change_of_the_host(
+        repo, "minor", files={**fragment(449, "big"), HOST + "-new": "x\n"}))
+    red, _ = said_of(repo.start().revert(repo.big).pick(repo.fix).release())
+    assert len(red) == 1 and "would ship 1 change of `class: minor`" in red[0]
+
+
+def after_the_tag(repo, commit, **more):
+    """main takes ``commit`` back when v2.8.3 has its tag already. The merge of that."""
+    repo.git("checkout", "-q", "main")
+    merge = repo.pull_a_revert(commit, **more)
+    repo.push("main")
+    return merge
+
+
+def pick_a_pull(repo, commit, merge):
+    return repo.pick(*(("-m", "1", commit) if merge else (commit + "^2",)))
+
+
+@pytest.mark.parametrize("merge", [True, False])
+def test_the_branch_can_pick_the_revert_of_main(after_a_cluster_patch, merge):
+    # the title of the merge does not say what it reverts, the commit in it does
+    repo = after_a_cluster_patch
+    revert = after_the_tag(repo, repo.big)
+    pick_a_pull(repo.start(), revert, merge).pick(repo.fix).release()
+    red, look = said_of(repo)
+    assert red == [] and len(look) == 1
+    assert "with 1 change of the host" in look[0] and repo.small[:12] in look[0]
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("second", [True, False])
+def test_but_not_with_the_one_that_brings_the_change_back(after_a_cluster_patch, first, second):
+    # the fragment of #440 stayed, as CONTRIBUTING.md says, so no diff of the two has it
+    repo = after_a_cluster_patch
+    gone = after_the_tag(repo, repo.big, keep_fragments=True)
+    again = after_the_tag(repo, gone)
+    assert said_of(pick_a_pull(repo.start(), gone, first).pick(repo.fix).release())[0] == []
+    red, _ = said_of(pick_a_pull(pick_a_pull(repo.start(), gone, first), again, second).release())
+    assert len(red) == 1 and "would ship 1 change of `class: minor`" in red[0] and repo.big[:12] in red[0]
+
+
+def test_the_message_names_both_ways_to_take_a_change_back(after_a_cluster_patch):
+    repo = after_a_cluster_patch
+    (problem,) = older_stream.problems("v2.8.4", "v2.8.3", LISTED, facts_of(
+        repo.start().pick(repo.fix).release().path))
+    assert problem.edit == (
+        "take each of them back on the branch: pick the commit of main that reverted it, if there is one, or "
+        "use git revert (a merge needs -m 1), and keep the line \"This reverts commit SHA\"")
 
 
 def test_only_what_the_pick_brings_to_a_node_counts(repo):
@@ -649,13 +777,11 @@ def test_a_change_of_a_minor_in_the_tree_of_a_cluster_patch_stops_it(main, tmp_p
 
 
 @pytest.mark.parametrize("ask", ["build", "pull"])
-def test_a_picked_change_of_a_minor_stops_it(main, tmp_path, ask):
+@pytest.mark.parametrize("change", [{}, {"files": {}, "traefik": "44.0.0"}])
+def test_a_picked_change_of_a_minor_stops_it(main, tmp_path, ask, change):
     os.makedirs(tmp_path / "git")
-
-    def picks(repo):
-        pulled = a_change_of_the_host(repo, "minor")
-        repo.start().pick("-m", "1", pulled).release()
-    with_facts(main.node("v2.8.2"), tmp_path, picks)
+    with_facts(main.node("v2.8.2"), tmp_path,
+               lambda repo: picks(repo, a_change_of_the_host(repo, "minor", **change)))
     good, said = main.tag("v2.8.2", published=False).build("v2.8.2") if ask == "build" else main.pull()
     assert not good and "v2.8.2 picks 1 change of `class: minor` from main, which only a minor can bring" in said
 

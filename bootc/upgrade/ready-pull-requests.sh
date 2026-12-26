@@ -1,11 +1,12 @@
 #!/bin/bash
-# ready-pull-requests.sh DIR
+# ready-pull-requests.sh PLAN UPSTREAM
 #
 # Opens, updates and closes the pull requests of the updates that need the maintainer
-# (k4all#396). DIR has upstream.json (watch-facts/upstream.sh), and plan.json of
-# "release-planner.py ready-updates plan": facts from a job without the bot's key. What to do,
-# the lines to change and every sentence come from "ready-updates decide" here, with the
-# code of main and the pull requests as they are on GitHub now. This script only applies it.
+# (k4all#396). The directory PLAN has plan.json of "release-planner.py ready-updates plan": facts
+# from the job that renders upstream's charts. UPSTREAM has upstream.json (watch-facts/upstream.sh),
+# which that job must not give: it has the versions, the digests and the links. What to do, the
+# lines to change and every sentence come from "ready-updates decide" here, with the code of main
+# and the pull requests as they are on GitHub now. This script only applies it.
 # It never merges one. When a person turned GitHub's auto-merge on, an update turns it off
 # first: that yes was for the lines before it.
 #
@@ -14,7 +15,8 @@
 # whose pull request was closed stays, and "decide" names another one.
 #
 # A run that stops half-way repairs itself: the next one looks at what is there. Exit 1, after
-# all the work, when a stranger opened a pull request from a branch of the bot.
+# all the work, when a stranger opened a pull request from a branch of the bot. The output
+# "verdict" of the step says why it is red, for report-run.sh.
 #
 # Runs in a checkout of main as it is now, whose origin accepts pushes of the release bot,
 # with its token as BOT_TOKEN, and with GH_TOKEN (contents, pull-requests and checks: read),
@@ -22,29 +24,35 @@
 set -euo pipefail
 
 PLAN="$(cd "$1" && pwd -P)"
+UPSTREAM="$(realpath "$2")"
 TODAY="$(date -u +%F)"
 UPGRADE="$(dirname "$(readlink -f "$0")")"
 cd "$(git rev-parse --show-toplevel)"
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+at_the_end() {
+  if [ -e "$WORK/verdict.json" ]; then
+    echo "verdict=$(jq -c '{red}' "$WORK/verdict.json")" >> "${GITHUB_OUTPUT:-/dev/null}"
+  fi
+  rm -rf "$WORK"
+}
+trap at_the_end EXIT
 # shellcheck source=bootc/upgrade/bot-lib.sh
 . "$UPGRADE/bot-lib.sh"
 
 MANIFEST=bootc/overlay/usr/local/share/k4all-release.yaml
 MAIN="$(git rev-parse HEAD)"
 
-for file in plan.json upstream.json; do
-  # A link could name the .git/config of this checkout, which has the bot's token.
-  if [ "$(realpath "$PLAN/$file")" != "$PLAN/$file" ]; then
-    echo "::error::${file} of the job plan is not a plain file"
-    exit 1
-  fi
-done
+# A link could name the .git/config of this checkout, which has the bot's token.
+if [ "$(realpath "$PLAN/plan.json")" != "$PLAN/plan.json" ]; then
+  echo "::error::plan.json of the job plan is not a plain file"
+  exit 1
+fi
 bash "$UPGRADE/ready-facts.sh" "$WORK/facts"
-cp "$PLAN/upstream.json" "$WORK/facts/"
+# without it the planner says that it could not check
+cp "$UPSTREAM"/upstream.json* "$WORK/facts/" || true
 python3 "$UPGRADE/release-planner.py" ready-updates decide --plan "$PLAN/plan.json" \
   --facts "$WORK/facts" --web "${GITHUB_SERVER_URL:?}/${GITHUB_REPOSITORY:?}" --today "$TODAY" \
-  --attempt "${GITHUB_RUN_ATTEMPT:?}" --output "$WORK" --repo . |
+  --attempt "${GITHUB_RUN_ATTEMPT:?}" --output "$WORK" --verdict "$WORK/verdict.json" --repo . |
   tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
 # From here on with the bot's token: it is the bot that writes.

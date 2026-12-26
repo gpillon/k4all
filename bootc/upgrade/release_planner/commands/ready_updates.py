@@ -13,7 +13,7 @@
              not write a sentence of a pull request. The job with the bot's key makes those,
              from main.
   decide     --plan FILE --facts DIR --web URL --today DAY --attempt N --output DIR
-             [--dry-run]
+             [--dry-run] [--verdict FILE]
              prints what the bot does with the pull requests, and writes decision.json:
                {actions: [{action, key, number, head, branch, title, body, fragment, comment,
                            stopAutoMerge}], red}
@@ -22,7 +22,8 @@
              reasons that stop no action, and make the run red after them.
              Without --dry-run red, and no action, when one of the switches `readyUpdates` and
              `updateAnswers` in bootc/upgrade/bump-policy.yaml is off, or in a new attempt
-             of an old run. With it the whole texts are printed.
+             of an old run. With it the whole texts are printed. --verdict: the red reasons,
+             for report-run.sh and the issue of this workflow.
   apply      --today DAY --facts DIR --key GROUP
              moves the pins of the repository's own manifest for one of them.
   choices    --today DAY --facts DIR --web URL
@@ -54,6 +55,7 @@ from release_planner.policy import (MANIFEST, POLICY, PolicyError, load_pinned, 
                                     load_ready_updates, load_update_answers)
 
 HELP = "prepare the pull requests of the updates that need the maintainer"
+TRACK = "ready-updates"
 TITLE = "Updates that need the maintainer"
 KIND = "bootc/tests/kind/kind-e2e.py"
 OFF = "`readyUpdates` in `%s` is not `pull-requests` on main" % POLICY
@@ -86,6 +88,7 @@ def add_arguments(parser):
             mode.add_argument("--attempt", type=int, default=1, metavar="N",
                               help="which attempt of the workflow run this is")
             mode.add_argument("--dry-run", action="store_true")
+            mode.add_argument("--verdict", metavar="FILE", help="also write the verdict there")
         if name == "apply":
             mode.add_argument("--key", required=True, metavar="GROUP")
 
@@ -210,7 +213,8 @@ def _read_plan(path):
 
 def prepared(world, told_by):
     """([(Offer, what ready.body() needs to know of it)], what is told). told_by: the plan. An
-    offer that it did not check is none in this run: main can change between the two jobs."""
+    offer that it did not check is none in this run: main and upstream can change between the two
+    jobs."""
     found, told, kind = [], list(world.told), _kind(world.facts, world.components)
     entries = {entry.name: entry for entry in world.policy}
     for offer in world.offers:
@@ -221,8 +225,8 @@ def prepared(world, told_by):
             continue
         if told_by["checked"].get(offer.key) != ready.moved(offer):
             world.unread.add(offer.key)
-            told.append((offer.key, "%s: could not check it, because `main` changed during this run. "
-                                    "The next run does" % ready.title(offer)))
+            told.append((offer.key, "%s: could not check it, because `main` or upstream changed during "
+                                    "this run. The next run does" % ready.title(offer)))
             continue
         reasons = [reason for name in ready.touched(offer.updates, world.components)
                    for reason in told_by["red"].get(name, ())]
@@ -366,7 +370,10 @@ def run(args):
         lines.insert(0, "Nothing is changed: this only says what the bot would do.")
     _write(os.path.join(args.output, "decision.json"),
            json.dumps({"actions": actions, "red": alarms}, indent=1, ensure_ascii=False) + "\n")
-    print(verdict.markdown([(TITLE, red + alarms, lines)]) + (_shown(actions) if args.dry_run else ""))
+    sections = [(TITLE, red + alarms, lines)]
+    print(verdict.markdown(sections) + (_shown(actions) if args.dry_run else ""))
+    if args.verdict:
+        verdict.write(args.verdict, TRACK, sections)
     for reason in red + alarms:
         error(reason)
     return 1 if red else 0
