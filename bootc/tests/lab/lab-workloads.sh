@@ -105,6 +105,10 @@ rollout_state() {
 guest_ready() { guest_facts; checks guest-ready "$FACTS" ${LOST:+--stays}; }
 guest_state() { guest_facts; checks guest "$FACTS" --nodes "$NODES" ${SYNC:+--sync}; }
 
+# What held the guest's console, when it came late. It is for a person: no verdict, and
+# red for nothing, also when it cannot be said.
+guest_log() { checks guest-log "$FACTS" | tee -a "$FACTS/checks.txt" || true; }
+
 # rook_logs WHEN: the names, sizes and times of the log files that Ceph's tools leave on
 # each node, in rook-logs-WHEN.txt. Never what is in them, which can be a key. No check
 # reads it: Rook 1.21.5 deletes ceph-volume.log there, and this shows it.
@@ -214,6 +218,7 @@ check() {
     # A release may move KubeVirt itself, which then migrates every guest once more.
     conclude "$KUBEVIRT_TIMEOUT" kubevirt_state || rc=1
     conclude "$GUEST_TIMEOUT" guest_state || rc=1
+    guest_log
     # Last: from before the first drain until Ceph has recovered from the last one.
     checks ceph-hop "$FACTS" --nodes "$NODES" --since "$WATCHED" \
         --hops "${LAB_HOPS:-1}" | tee -a "$FACTS/checks.txt" || rc=1
@@ -247,6 +252,7 @@ check_sync() {
     settled conclude sync || rc=1
     conclude "$KUBEVIRT_TIMEOUT" kubevirt_state || true
     conclude "$GUEST_TIMEOUT" guest_state || [ "$(tail -1 <<<"$LAST_TEXT" | cut -d' ' -f1)" != FAIL ] || rc=1
+    guest_log
     checks ceph-sync "$FACTS" --nodes "$NODES" --since "$(cat "$CLUSTER_DIR/watched-since")" \
         | tee -a "$FACTS/checks.txt" || rc=1
     crashes "$(cat "$CLUSTER_DIR/watched-since")" || rc=1
