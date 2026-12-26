@@ -153,8 +153,8 @@ jobs:
           set -euo pipefail
           case "$SCENARIO $FAULT" in
             *" none" | "install no-join" | "hop no-join" | "hop stuck-pdb" | "hop failed-unit" \
-              | "hop ceph-unhealthy" | "hop lost-vmi" | "sync no-join" | "sync wrong-sha256" | "sync hold" \
-              | "sync cilium-agent") ;;
+              | "hop ceph-unhealthy" | "hop lost-vmi" | "hop old-image" | "sync no-join" \
+              | "sync wrong-sha256" | "sync hold" | "sync cilium-agent") ;;
             *) echo "::error::the scenario ${SCENARIO} has no fault ${FAULT}"; exit 1 ;;
           esac
           if [ "$SCENARIO" = sync ] && [ -z "$VERSION_ASKED" ]; then
