@@ -15,6 +15,21 @@ elif [ -f "$DONE_FILE" ]; then
     rm -f "$DONE_FILE"
 fi
 
+# holds_nothing DEVICE: a plain Linux partition with nothing on it. A disk
+# layout made by hand can have partitions that hold data and are not mounted,
+# and the BIOS boot partition has no signature. The installer asks the same
+# (_holds_nothing in the addon's installation.py).
+holds_nothing() {
+    local rc=0
+    blkid -p "$1" &>/dev/null || rc=$?
+    [ "$rc" -eq 2 ] || return 1        # 2: no signature of anything was found
+    case "$(lsblk -dno PARTTYPE "$1" 2>/dev/null | tr '[:upper:]' '[:lower:]')" in
+        0fc63daf-8483-4772-8e79-3d69d8477de4 | e6d6d379-f507-44c2-a23c-238f2a3df928 \
+            | 0x83 | 0x8e) return 0 ;;
+    esac
+    return 1
+}
+
 # Check if vg_data already exists (created during install by Anaconda addon)
 if vgdisplay vg_data &>/dev/null; then
     echo "Volume group vg_data already exists."
@@ -51,7 +66,7 @@ else
     for num in 5 6 7 4; do
         candidate="/dev/${disk_name}${partition_suffix}${num}"
         if [ -b "$candidate" ]; then
-            if ! pvs "$candidate" &>/dev/null; then
+            if ! pvs "$candidate" &>/dev/null && holds_nothing "$candidate"; then
                 partition_name="$candidate"
                 break
             fi
@@ -59,7 +74,7 @@ else
     done
 
     if [ -z "$partition_name" ]; then
-        echo "WARNING: No partition available for vg_data - skipping LVM setup"
+        echo "WARNING: No empty partition for vg_data on $disk_name - skipping LVM setup"
         echo "To use TopoLVM storage, create a partition and rerun this service"
         mkdir -p "$ROOT/opt/k4all"
         touch "$DONE_FILE"
