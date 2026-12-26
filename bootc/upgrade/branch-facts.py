@@ -20,13 +20,14 @@ new release is built from: HEAD, or refs/tags/TAG. It writes
                      The lines around a change count, and whitespace too. What each release
                      writes for itself does not.
                      sources: the commits that its message names, in the line of
-                     `git cherry-pick -x`: [{commit, onMain, paths, fragments, pull, undoes}].
-                     fragments: [{path, text}] of the change fragments that a commit
+                     `git cherry-pick -x`: [{commit, onMain, paths, fragments, pull, undoes,
+                     same}]. fragments: [{path, text}] of the change fragments that a commit
                      brings, as main has them, and of the one with the number of its pull
                      request, which can have come to main later. pull: those of the pull
                      request that the source is one commit of, or [] when main got it alone.
                      undoes: [[the commits that it reverts, or that what it merged does],
-                     [the ones that these revert], ...]
+                     [the ones that these revert], ...]. same: whether each of these reverts
+                     is the opposite of what it names; null when it reverts nothing
     image            the image release of LATEST when that is a cluster patch, or null
     unshipped        what a cluster patch has in its tree and no image has, the oldest
                      first: the commits on the first-parent line of main from `image` to
@@ -212,29 +213,32 @@ def is_same(repo, commit, sources, reverts, there):
 
 
 def undone(repo, commit, on_main):
-    """`undoes` of a source. A message only names commits that are older, so there
+    """(`undoes`, `same`) of a source. A message only names commits that are older, so there
     is an end."""
-    levels, now = [], [commit]
+    levels, exact, now = [], [], [commit]
     while now:
-        now = sorted({name for one in now if one in on_main for name in merged(repo, one)[1]})
+        named = {one: merged(repo, one)[1] for one in now if one in on_main}
+        exact += [is_same(repo, one, [], reverts, on_main) for one, reverts in named.items() if reverts]
+        now = sorted(set().union(*named.values()))
         levels += [now] if now else []
-    return levels
+    return levels, all(exact) if exact else None
 
 
 def source(repo, commit, on_main, line):
     """line: the first-parent line of main, the newest first."""
     if commit not in on_main:
         return {"commit": commit, "onMain": False, "paths": [], "fragments": [], "pull": [],
-                "undoes": []}
+                "undoes": [], "same": None}
     # what a merge brings is what somebody picks of it
     paths, pull = changed(repo, commit), []
     if commit not in line:
         after = set(git(repo, "rev-list", "--ancestry-path", "%s..%s" % (commit, MAIN)).split())
         merge = [one for one in line if one in after][-1]
         pull = brought(repo, merge, changed(repo, merge), line, MAIN)
+    undoes, same = undone(repo, commit, on_main)
     return {"commit": commit, "onMain": True, "paths": paths,
-            "fragments": brought(repo, commit, paths, line, MAIN), "pull": pull,
-            "undoes": undone(repo, commit, on_main)}
+            "fragments": brought(repo, commit, paths, line, MAIN), "pull": pull, "undoes": undoes,
+            "same": same}
 
 
 def facts(repo, latest, commit):

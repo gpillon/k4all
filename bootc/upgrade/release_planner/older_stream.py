@@ -92,6 +92,7 @@ def check(branch, latest):
                  and all(isinstance(path, str) for row in branch["own"] for path in row["paths"])
                  and all(SHA.fullmatch(source["commit"]) and isinstance(source["onMain"], bool)
                          and all(map(shas, source["undoes"]))
+                         and source["same"] in ((True, False) if source["undoes"] else (None,))
                          and isinstance(source["paths"], list)
                          and brought(source["fragments"]) and brought(source["pull"])
                          for row in branch["own"] for source in row["sources"])
@@ -332,6 +333,12 @@ def compare_by_hand(version, listed, branch):
               "part does not need a minor" % (version, _commits([row])) for row in part]
     found += ["%s: its commit %s has a change fragment on main that has no readable class: check by hand "
               "that it does not need a minor" % (version, _commits([row])) for row in unread]
+    there = {commit for change in branch["unshipped"] for commit in change["commits"]}
+    found += ["%s: its commit %s picks a revert of main that is not the exact opposite of the change that it "
+              "takes back: check by hand what is left of that change" % (version, _commits([row]))
+              for row in branch["own"] if any(
+                  source["same"] is False and there & set().union(*source["undoes"][::2])
+                  for source in row["sources"])]
     for row in branch["own"]:
         if row["same"] is not False:
             continue
