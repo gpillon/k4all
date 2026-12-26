@@ -272,7 +272,7 @@ def test_what_main_took_back_itself_is_not_asked_of_the_branch(tmp_path, then):
 
 def test_a_revert_on_main_that_is_not_the_opposite_is_said_to_a_person(tmp_path):
     repo = Repository(tmp_path, image="v2.8.2", then=lambda repo: repo.pull_a_revert(
-        repo.big, "one\nTWO\nthree\nfour\nfive\nsix\nseven\neight\nNINE\n"))
+        repo.big, text="one\nTWO\nthree\nfour\nfive\nsix\nseven\neight\nNINE\n"))
     red, look = said_of(repo.start().pick(repo.fix).release())
     assert red == [] and "with 2 changes of the host" in look[0] and "from revert-" in look[0]
 
@@ -484,10 +484,10 @@ def test_a_class_that_nobody_can_read_does_not_hide_a_minor(repo, tmp_path):
     assert len(red) == 1 and "would ship 1 change of `class: minor`" in red[0]
 
 
-def after_the_tag(repo, commit, **more):
-    """main takes ``commit`` back when v2.8.3 has its tag already. The merge of that."""
+def after_the_tag(repo, *commits, **more):
+    """main takes ``commits`` back when v2.8.3 has its tag already. The merge of that."""
     repo.git("checkout", "-q", "main")
-    merge = repo.pull_a_revert(commit, **more)
+    merge = repo.pull_a_revert(*commits, **more)
     repo.push("main")
     return merge
 
@@ -517,6 +517,38 @@ def test_but_not_with_the_one_that_brings_the_change_back(after_a_cluster_patch,
     assert said_of(pick_a_pull(repo.start(), gone, first).pick(repo.fix).release())[0] == []
     red, _ = said_of(pick_a_pull(pick_a_pull(repo.start(), gone, first), again, second).release())
     assert len(red) == 1 and "would ship 1 change of `class: minor`" in red[0] and repo.big[:12] in red[0]
+
+
+@pytest.mark.parametrize("one_by_one", [True, False])
+def test_the_revert_of_two_changes_and_what_brings_them_back(after_a_cluster_patch, one_by_one):
+    repo = after_a_cluster_patch
+    gone = after_the_tag(repo, repo.big, repo.small, keep_fragments=True)
+    again = after_the_tag(repo, gone, keep_fragments=True)
+
+    def picks():
+        repo.start()
+        return repo.pick(gone + "^2^").pick(gone + "^2") if one_by_one else pick_a_pull(repo, gone, True)
+    assert said_of(picks().pick(repo.fix).release()) == ([], [])
+    red, look = said_of(pick_a_pull(picks(), again, True).release())
+    assert len(red) == 1 and "would ship 1 change of `class: minor`" in red[0] and repo.big[:12] in red[0]
+    assert "with 1 change of the host" in look[0] and repo.small[:12] in look[0]
+
+
+@pytest.mark.parametrize("merge", [True, False])
+def test_the_branch_took_it_back_itself_and_picks_what_brings_it_back(after_a_cluster_patch, merge):
+    repo = after_a_cluster_patch
+    again = after_the_tag(repo, after_the_tag(repo, repo.big, keep_fragments=True), keep_fragments=True)
+    red, _ = said_of(pick_a_pull(repo.start().revert(repo.big), again, merge).pick(repo.fix).release())
+    assert len(red) == 1 and "would ship 1 change of `class: minor`" in red[0] and repo.big[:12] in red[0]
+
+
+def test_only_the_last_one_of_three_reverts_can_be_picked(after_a_cluster_patch):
+    # main took it back, brought it back and took it back
+    repo = after_a_cluster_patch
+    first = after_the_tag(repo, repo.big, keep_fragments=True)
+    third = after_the_tag(repo, after_the_tag(repo, first, keep_fragments=True), keep_fragments=True)
+    red, look = said_of(pick_a_pull(repo.start(), third, True).pick(repo.fix).release())
+    assert red == [] and len(look) == 1 and repo.small[:12] in look[0]
 
 
 def test_the_message_names_both_ways_to_take_a_change_back(after_a_cluster_patch):

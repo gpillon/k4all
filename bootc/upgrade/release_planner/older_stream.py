@@ -90,8 +90,8 @@ def check(branch, latest):
         right = (branch["latest"] == latest and isinstance(branch["hasLatest"], bool)
                  and commits(branch["fromMain"]) and commits(branch["own"])
                  and all(isinstance(path, str) for row in branch["own"] for path in row["paths"])
-                 and all(shas([source["commit"], source["merge"], *source["reverts"]])
-                         and isinstance(source["onMain"], bool)
+                 and all(SHA.fullmatch(source["commit"]) and isinstance(source["onMain"], bool)
+                         and all(map(shas, source["undoes"]))
                          and isinstance(source["paths"], list)
                          and brought(source["fragments"]) and brought(source["pull"])
                          for row in branch["own"] for source in row["sources"])
@@ -179,16 +179,14 @@ def _taken_back(branch):
             exact.add(change["commit"])
             gone.add(change["commit"])
         before.append(change)
-    by_pick = {}        # {a commit of main that the branch picked: what it took back}
     for row in branch["own"]:
-        picked = {name for source in row["sources"] for name in (source["commit"], source["merge"])}
-        reverts = set(row["reverts"]).union(*(source["reverts"] for source in row["sources"]))
-        for commit in {commit for name in reverts & set(by_pick) for commit in by_pick[name]}:
-            redo(commit)
-        found = [change["commit"] for change in named(branch["unshipped"], reverts)]
-        for commit in found:
-            undo(commit)
-        by_pick.update(dict.fromkeys(picked, found))
+        picked = {source["commit"] for source in row["sources"]}
+        # a pick has the message of its source, so the first level is there twice
+        for levels in [[row["reverts"]]] + [source["undoes"] for source in row["sources"]]:
+            for level, reverts in enumerate(levels):
+                for change in named(branch["unshipped"], set(reverts)):
+                    # what a revert took back comes again when somebody takes the revert back
+                    (redo if level % 2 else undo)(change["commit"])
         for change in branch["unshipped"]:
             if picked & set(change["commits"]):
                 redo(change["commit"])

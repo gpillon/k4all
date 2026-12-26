@@ -89,17 +89,21 @@ class Repository:
         self.git("merge", "-q", "--no-ff", "-m", "Merge pull request #1 from " + branch, branch)
         return self.head()
 
-    def pull_a_revert(self, commit, text=None, keep_fragments=False):
-        """A pull request that takes ``commit`` of main back, as GitHub's button does. text:
-        what the file HOST has then, when it is not just the revert. Its merge."""
+    def pull_a_revert(self, commit, *also, text=None, keep_fragments=False, then={}):
+        """A pull request that takes ``commit`` of main back, as GitHub's button does, and
+        ``also``, each in a commit of its own. text: what the file HOST has then, when it is
+        not just the revert. then: {title: files} of more commits in it. Its merge."""
         name = "revert-" + commit[:12]
         self.git("checkout", "-q", "-b", name)
-        self.revert(commit)
-        if text:
-            (self.path / HOST).write_text(text)
-        if keep_fragments:
-            self.git("checkout", "HEAD^1", "--", "bootc/upgrade/changes")
-        self.git("commit", "-q", "-a", "--amend", "--no-edit")
+        for one in (commit, *also):
+            self.revert(one)
+            if text:
+                (self.path / HOST).write_text(text)
+            if keep_fragments:
+                self.git("checkout", "HEAD^1", "--", "bootc/upgrade/changes")
+            self.git("commit", "-q", "-a", "--amend", "--no-edit")
+        for title, files in then.items():
+            self.commit(title, files)
         self.git("checkout", "-q", "main")
         self.git("merge", "-q", "--no-ff", "-m", "Merge pull request #1 from " + name, name)
         return self.head()

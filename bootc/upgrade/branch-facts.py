@@ -12,22 +12,21 @@ new release is built from: HEAD, or refs/tags/TAG. It writes
     fromMain         the commits of main in COMMIT that LATEST does not have, the newest
                      first: [{commit, subject}]
     own              its other commits that LATEST does not have, the oldest first:
-                     [{commit, subject, paths, sources}]. paths: what it changes, and of a
-                     merge only what it has from no side. sources: the commits that its
-                     message names, in the line of `git cherry-pick -x`:
-                     [{commit, merge, onMain, paths, fragments, pull, reverts}]. merge: the
-                     commit on the first-parent line of main that brought the source, or the
-                     source itself. Its `reverts` are those of all that it merged. reverts:
-                     the commits that
-                     its message names, in the line of `git revert`. same: whether its patch
-                     is the one of its sources, or, when it has none, the opposite of what it
-                     reverts, by `git patch-id`; null when it names none. The lines around a
-                     change count, and whitespace too. What each release writes for itself
-                     does not
-                     fragments: [{path, text}] of the change fragments that a commit brings,
-                     as main has them, and of the one with the number of its pull request,
-                     which can have come to main later. pull: those of the pull request that
-                     the source is one commit of, or [] when main got it alone
+                     [{commit, subject, paths, sources, reverts, same}]. paths: what it
+                     changes, and of a merge only what it has from no side. reverts: the
+                     commits that its message names, in the line of `git revert`. same:
+                     whether its patch is the one of its sources, or, when it has none, the
+                     opposite of what it reverts, by `git patch-id`; null when it names none.
+                     The lines around a change count, and whitespace too. What each release
+                     writes for itself does not.
+                     sources: the commits that its message names, in the line of
+                     `git cherry-pick -x`: [{commit, onMain, paths, fragments, pull, undoes}].
+                     fragments: [{path, text}] of the change fragments that a commit
+                     brings, as main has them, and of the one with the number of its pull
+                     request, which can have come to main later. pull: those of the pull
+                     request that the source is one commit of, or [] when main got it alone.
+                     undoes: [[the commits that it reverts, or that what it merged does],
+                     [the ones that these revert], ...]
     image            the image release of LATEST when that is a cluster patch, or null
     unshipped        what a cluster patch has in its tree and no image has, the oldest
                      first: the commits on the first-parent line of main from `image` to
@@ -212,20 +211,30 @@ def is_same(repo, commit, sources, reverts, there):
         repo, [(one + "^1", one) for one in sources] or [(one, one + "^1") for one in reverts])
 
 
+def undone(repo, commit, on_main):
+    """`undoes` of a source. A message only names commits that are older, so there
+    is an end."""
+    levels, now = [], [commit]
+    while now:
+        now = sorted({name for one in now if one in on_main for name in merged(repo, one)[1]})
+        levels += [now] if now else []
+    return levels
+
+
 def source(repo, commit, on_main, line):
     """line: the first-parent line of main, the newest first."""
     if commit not in on_main:
-        return {"commit": commit, "merge": commit, "onMain": False, "paths": [], "fragments": [],
-                "pull": [], "reverts": []}
+        return {"commit": commit, "onMain": False, "paths": [], "fragments": [], "pull": [],
+                "undoes": []}
     # what a merge brings is what somebody picks of it
-    paths, pull, merge = changed(repo, commit), [], commit
+    paths, pull = changed(repo, commit), []
     if commit not in line:
         after = set(git(repo, "rev-list", "--ancestry-path", "%s..%s" % (commit, MAIN)).split())
         merge = [one for one in line if one in after][-1]
         pull = brought(repo, merge, changed(repo, merge), line, MAIN)
-    return {"commit": commit, "merge": merge, "onMain": True, "paths": paths,
+    return {"commit": commit, "onMain": True, "paths": paths,
             "fragments": brought(repo, commit, paths, line, MAIN), "pull": pull,
-            "reverts": merged(repo, commit)[1]}
+            "undoes": undone(repo, commit, on_main)}
 
 
 def facts(repo, latest, commit):
