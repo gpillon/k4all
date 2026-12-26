@@ -5,7 +5,8 @@ name: Promotion
 # release, and from then on every node and every operator reads its upgrade
 # graph. With no candidate it does nothing. A red run means that a candidate
 # stays a prerelease and a human is needed: read the run's summary, or the one
-# open ready-for-human issue of the promotion.
+# open ready-for-human issue of the promotion. A minor that the maintainer rejected
+# is no fault: the run is green, and that issue is open for what comes next.
 #
 # The rules are in the release planner, not here (release-planner.py promote;
 # release_planner/promotion.py has the checks and the format of a result).
