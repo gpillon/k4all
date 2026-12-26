@@ -1,0 +1,52 @@
+{
+ "format": 1,
+ "id": "updates/merged-6c1aca010d",
+ "kind": "updates-merged",
+ "time": "2026-12-14T16:21:13Z",
+ "release": null,
+ "by": "maintainer",
+ "proof": "https://github.com/gpillon/k4all/pull/231",
+ "recorded": "2026-12-26T17:21:06Z",
+ "later": true,
+ "data": {
+  "changes": [
+   {
+    "name": "cellar",
+    "from": null,
+    "to": "v0.1.0",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "kubevirt-velero-plugin",
+    "from": null,
+    "to": "v0.9.1",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "velero",
+    "from": null,
+    "to": "12.2.5",
+    "package": true,
+    "step": false
+   },
+   {
+    "name": "velero-plugin-for-aws",
+    "from": null,
+    "to": "v1.15.0",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "velero-server",
+    "from": null,
+    "to": "v1.19.0",
+    "package": false,
+    "step": false
+   }
+  ],
+  "prepared": "maintainer"
+ },
+ "ai": null
+}

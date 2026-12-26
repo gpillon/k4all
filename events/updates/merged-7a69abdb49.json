@@ -1,0 +1,24 @@
+{
+ "format": 1,
+ "id": "updates/merged-7a69abdb49",
+ "kind": "updates-merged",
+ "time": "2026-12-14T23:43:22Z",
+ "release": null,
+ "by": "maintainer",
+ "proof": "https://github.com/gpillon/k4all/pull/267",
+ "recorded": "2026-12-26T17:21:06Z",
+ "later": true,
+ "data": {
+  "changes": [
+   {
+    "name": "cairn",
+    "from": "v0.2.0",
+    "to": "v0.3.0",
+    "package": false,
+    "step": false
+   }
+  ],
+  "prepared": "maintainer"
+ },
+ "ai": null
+}

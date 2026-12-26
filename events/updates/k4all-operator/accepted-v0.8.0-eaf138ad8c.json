@@ -1,0 +1,18 @@
+{
+ "format": 1,
+ "id": "updates/k4all-operator/accepted-v0.8.0-eaf138ad8c",
+ "kind": "change-accepted",
+ "time": "2026-12-24T16:43:18Z",
+ "release": "v2.8.0",
+ "by": "maintainer",
+ "proof": "https://github.com/gpillon/k4all/pull/358",
+ "recorded": "2026-12-26T17:21:06Z",
+ "later": true,
+ "data": {
+  "name": "k4all-operator",
+  "version": "v0.8.0",
+  "package": false,
+  "reason": "The removed option selected keepalived, which is not part of v2.8.0, and a cluster with keepalived does not start the update to v2.8.0."
+ },
+ "ai": null
+}

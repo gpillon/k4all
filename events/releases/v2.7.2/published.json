@@ -1,0 +1,17 @@
+{
+ "format": 1,
+ "id": "releases/v2.7.2/published",
+ "kind": "release-published",
+ "time": "2026-11-30T13:22:03Z",
+ "release": "v2.7.2",
+ "by": "maintainer",
+ "proof": "https://github.com/gpillon/k4all/releases/tag/v2.7.2",
+ "recorded": "2026-12-26T17:21:06Z",
+ "later": true,
+ "data": {
+  "as": "current",
+  "type": "node",
+  "commit": "e4acc70e8087c8877fcc0ea1e4d68611e9d31ddf"
+ },
+ "ai": null
+}

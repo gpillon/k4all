@@ -1,0 +1,52 @@
+{
+ "format": 1,
+ "id": "updates/merged-d0f9284342",
+ "kind": "updates-merged",
+ "time": "2026-12-23T15:29:11Z",
+ "release": null,
+ "by": "maintainer",
+ "proof": "https://github.com/gpillon/k4all/pull/288",
+ "recorded": "2026-12-26T17:21:06Z",
+ "later": true,
+ "data": {
+  "changes": [
+   {
+    "name": "argocd",
+    "from": "10.19.1",
+    "to": "10.20.12",
+    "package": true,
+    "step": false
+   },
+   {
+    "name": "ceph",
+    "from": "v20.2.4",
+    "to": "v20.2.5",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "cilium",
+    "from": "1.19.10",
+    "to": "1.19.11",
+    "package": false,
+    "step": true
+   },
+   {
+    "name": "rook-ceph",
+    "from": "1.21.3",
+    "to": "1.21.4",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "velero",
+    "from": "12.2.5",
+    "to": "12.2.6",
+    "package": true,
+    "step": false
+   }
+  ],
+  "prepared": "automation"
+ },
+ "ai": null
+}

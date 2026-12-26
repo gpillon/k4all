@@ -1,0 +1,31 @@
+{
+ "format": 1,
+ "id": "updates/merged-e73540e9c4",
+ "kind": "updates-merged",
+ "time": "2026-12-18T16:29:50Z",
+ "release": null,
+ "by": "maintainer",
+ "proof": "https://github.com/gpillon/k4all/pull/270",
+ "recorded": "2026-12-26T17:21:06Z",
+ "later": true,
+ "data": {
+  "changes": [
+   {
+    "name": "cloister",
+    "from": null,
+    "to": "v0.1.3",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "galleria",
+    "from": null,
+    "to": "0.1.1",
+    "package": false,
+    "step": false
+   }
+  ],
+  "prepared": "maintainer"
+ },
+ "ai": null
+}

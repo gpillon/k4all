@@ -1,0 +1,38 @@
+{
+ "format": 1,
+ "id": "updates/merged-875fd51dfe",
+ "kind": "updates-merged",
+ "time": "2026-12-08T17:20:49Z",
+ "release": null,
+ "by": "maintainer",
+ "proof": "https://github.com/gpillon/k4all/pull/209",
+ "recorded": "2026-12-26T17:21:06Z",
+ "later": true,
+ "data": {
+  "changes": [
+   {
+    "name": "hangar",
+    "from": "v0.2.0",
+    "to": "v0.3.0",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "k4all-addon",
+    "from": "0.3.0",
+    "to": "0.3.1",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "k4all-operator",
+    "from": "v0.7.0",
+    "to": "v0.7.1",
+    "package": false,
+    "step": false
+   }
+  ],
+  "prepared": "maintainer"
+ },
+ "ai": null
+}

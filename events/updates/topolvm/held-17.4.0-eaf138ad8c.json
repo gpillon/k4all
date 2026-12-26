@@ -1,0 +1,20 @@
+{
+ "format": 1,
+ "id": "updates/topolvm/held-17.4.0-eaf138ad8c",
+ "kind": "update-held",
+ "time": "2026-12-24T16:43:18Z",
+ "release": null,
+ "by": "maintainer",
+ "proof": "https://github.com/gpillon/k4all/pull/358",
+ "recorded": "2026-12-26T17:21:06Z",
+ "later": true,
+ "data": {
+  "name": "topolvm",
+  "version": "17.4.0",
+  "package": true,
+  "also": [],
+  "until": "2027-02-15",
+  "reason": "The new version is planned for a component update after v2.8.1."
+ },
+ "ai": null
+}

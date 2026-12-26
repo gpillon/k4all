@@ -1,0 +1,18 @@
+{
+ "format": 1,
+ "id": "updates/cdi/accepted-v1.67.0-eaf138ad8c",
+ "kind": "change-accepted",
+ "time": "2026-12-24T16:43:18Z",
+ "release": "v2.8.0",
+ "by": "maintainer",
+ "proof": "https://github.com/gpillon/k4all/pull/358",
+ "recorded": "2026-12-26T17:21:06Z",
+ "later": true,
+ "data": {
+  "name": "cdi",
+  "version": "v1.67.0",
+  "package": false,
+  "reason": "The removed setting, for the deletion of finished disk imports, was already obsolete in CDI and is not used by k4all."
+ },
+ "ai": null
+}

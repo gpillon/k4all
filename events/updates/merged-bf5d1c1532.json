@@ -1,0 +1,87 @@
+{
+ "format": 1,
+ "id": "updates/merged-bf5d1c1532",
+ "kind": "updates-merged",
+ "time": "2026-12-25T16:17:36Z",
+ "release": null,
+ "by": "maintainer",
+ "proof": "https://github.com/gpillon/k4all/pull/334",
+ "recorded": "2026-12-26T17:21:06Z",
+ "later": true,
+ "data": {
+  "changes": [
+   {
+    "name": "ceph",
+    "from": "v20.2.5",
+    "to": "v20.2.6",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "ceph-csi-drivers",
+    "from": "1.1.0",
+    "to": "1.1.2",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "cert-manager",
+    "from": "v1.21.3",
+    "to": "v1.22.0",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "cert-manager",
+    "from": null,
+    "to": "v1.21.4",
+    "package": false,
+    "step": true
+   },
+   {
+    "name": "cilium",
+    "from": "1.20.5",
+    "to": "1.20.6",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "cilium",
+    "from": "1.19.11",
+    "to": "1.19.12",
+    "package": false,
+    "step": true
+   },
+   {
+    "name": "headlamp",
+    "from": "0.46.0",
+    "to": "0.47.0",
+    "package": true,
+    "step": false
+   },
+   {
+    "name": "k4all-operator",
+    "from": "v0.8.0",
+    "to": "v0.8.1",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "metrics-server",
+    "from": "v0.9.1",
+    "to": "v0.9.2",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "rook-ceph",
+    "from": "1.21.4",
+    "to": "1.21.5",
+    "package": false,
+    "step": false
+   }
+  ],
+  "prepared": "maintainer"
+ },
+ "ai": null
+}

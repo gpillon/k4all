@@ -1,0 +1,20 @@
+{
+ "format": 1,
+ "id": "updates/gateway-api/held-v1.7.1-eaf138ad8c",
+ "kind": "update-held",
+ "time": "2026-12-24T16:43:18Z",
+ "release": null,
+ "by": "maintainer",
+ "proof": "https://github.com/gpillon/k4all/pull/358",
+ "recorded": "2026-12-26T17:21:06Z",
+ "later": true,
+ "data": {
+  "name": "gateway-api",
+  "version": "v1.7.1",
+  "package": false,
+  "also": [],
+  "until": "2027-03-31",
+  "reason": "Cilium 1.20 is made for Gateway API 1.6."
+ },
+ "ai": null
+}

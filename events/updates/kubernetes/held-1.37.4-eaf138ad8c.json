@@ -1,0 +1,20 @@
+{
+ "format": 1,
+ "id": "updates/kubernetes/held-1.37.4-eaf138ad8c",
+ "kind": "update-held",
+ "time": "2026-12-24T16:43:18Z",
+ "release": null,
+ "by": "maintainer",
+ "proof": "https://github.com/gpillon/k4all/pull/358",
+ "recorded": "2026-12-26T17:21:06Z",
+ "later": true,
+ "data": {
+  "name": "kubernetes",
+  "version": "1.37.4",
+  "package": false,
+  "also": [],
+  "until": "2027-02-28",
+  "reason": "Cilium 1.20 and TopoLVM 0.43 support Kubernetes up to 1.36, and the update is planned for v2.9.0."
+ },
+ "ai": null
+}

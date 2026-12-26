@@ -1,0 +1,20 @@
+{
+ "format": 1,
+ "id": "updates/ceph/held-v21.2.2-eaf138ad8c",
+ "kind": "update-held",
+ "time": "2026-12-24T16:43:18Z",
+ "release": null,
+ "by": "maintainer",
+ "proof": "https://github.com/gpillon/k4all/pull/358",
+ "recorded": "2026-12-26T17:21:06Z",
+ "later": true,
+ "data": {
+  "name": "ceph",
+  "version": "v21.2.2",
+  "package": false,
+  "also": [],
+  "until": "2027-03-31",
+  "reason": "An update to a new major version of Ceph cannot be undone, and version 21 is not tested with k4all."
+ },
+ "ai": null
+}

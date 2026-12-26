@@ -1,0 +1,24 @@
+{
+ "format": 1,
+ "id": "updates/merged-e6aa9a4ed5",
+ "kind": "updates-merged",
+ "time": "2026-12-23T17:06:43Z",
+ "release": null,
+ "by": "maintainer",
+ "proof": "https://github.com/gpillon/k4all/pull/290",
+ "recorded": "2026-12-26T17:21:06Z",
+ "later": true,
+ "data": {
+  "changes": [
+   {
+    "name": "cloister",
+    "from": "v0.1.4",
+    "to": "v0.1.5",
+    "package": false,
+    "step": false
+   }
+  ],
+  "prepared": "maintainer"
+ },
+ "ai": null
+}

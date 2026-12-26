@@ -1,0 +1,101 @@
+{
+ "format": 1,
+ "id": "updates/merged-e17053abec",
+ "kind": "updates-merged",
+ "time": "2026-11-30T01:29:50Z",
+ "release": null,
+ "by": "maintainer",
+ "proof": "https://github.com/gpillon/k4all/pull/183",
+ "recorded": "2026-12-26T17:21:06Z",
+ "later": true,
+ "data": {
+  "changes": [
+   {
+    "name": "argocd",
+    "from": "10.18.0",
+    "to": "10.19.1",
+    "package": true,
+    "step": false
+   },
+   {
+    "name": "cairn",
+    "from": "v0.1.1",
+    "to": "v0.1.2",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "cephcsi",
+    "from": null,
+    "to": "v3.18.2",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "cilium",
+    "from": "1.20.4",
+    "to": "1.20.5",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "csi-driver-nfs",
+    "from": null,
+    "to": "4.13.6",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "hangar",
+    "from": "v0.1.1",
+    "to": "v0.2.0",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "k4all-addon",
+    "from": "0.2.1",
+    "to": "0.3.0",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "k4all-operator",
+    "from": "v0.6.1",
+    "to": "v0.7.0",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "kubernetes",
+    "from": "1.36.6",
+    "to": "1.36.7",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "rook-ceph",
+    "from": "1.21.2",
+    "to": "1.21.3",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "snapshot-controller",
+    "from": "v8.7.0",
+    "to": "v8.7.1",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "traefik",
+    "from": "42.4.0",
+    "to": "42.4.3",
+    "package": true,
+    "step": false
+   }
+  ],
+  "prepared": "maintainer"
+ },
+ "ai": null
+}

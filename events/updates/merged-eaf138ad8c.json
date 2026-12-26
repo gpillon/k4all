@@ -1,0 +1,94 @@
+{
+ "format": 1,
+ "id": "updates/merged-eaf138ad8c",
+ "kind": "updates-merged",
+ "time": "2026-12-24T16:43:18Z",
+ "release": null,
+ "by": "maintainer",
+ "proof": "https://github.com/gpillon/k4all/pull/358",
+ "recorded": "2026-12-26T17:21:06Z",
+ "later": true,
+ "data": {
+  "changes": [
+   {
+    "name": "cdi",
+    "from": "v1.66.1",
+    "to": "v1.67.0",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "cdi",
+    "from": null,
+    "to": "v1.66.1",
+    "package": false,
+    "step": true
+   },
+   {
+    "name": "helm",
+    "from": "v3.22.1",
+    "to": "v3.22.2",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "k4all-addon",
+    "from": "0.6.0",
+    "to": "0.7.1",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "k4all-operator",
+    "from": "v0.7.5",
+    "to": "v0.8.0",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "kube-vip",
+    "from": "v1.3.1",
+    "to": "v1.3.3",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "kubevirt",
+    "from": "v1.9.1",
+    "to": "v1.10.0",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "kubevirt",
+    "from": null,
+    "to": "v1.9.1",
+    "package": false,
+    "step": true
+   },
+   {
+    "name": "kubevirt-velero-plugin",
+    "from": "v0.9.1",
+    "to": "v0.10.0",
+    "package": false,
+    "step": false
+   },
+   {
+    "name": "traefik",
+    "from": "42.4.3",
+    "to": "43.3.1",
+    "package": true,
+    "step": false
+   },
+   {
+    "name": "yq",
+    "from": "v4.53.3",
+    "to": "v4.55.1",
+    "package": false,
+    "step": false
+   }
+  ],
+  "prepared": "maintainer"
+ },
+ "ai": null
+}

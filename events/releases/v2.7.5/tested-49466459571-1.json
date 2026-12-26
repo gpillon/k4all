@@ -1,0 +1,38 @@
+{
+ "format": 1,
+ "id": "releases/v2.7.5/tested-49466459571-1",
+ "kind": "release-tested",
+ "time": "2026-12-15T05:37:41Z",
+ "release": "v2.7.5",
+ "by": null,
+ "proof": "https://github.com/gpillon/k4all/actions/runs/49466459571",
+ "recorded": "2026-12-26T17:21:06Z",
+ "later": true,
+ "data": {
+  "result": "failed",
+  "tests": [
+   {
+    "name": "code",
+    "from": null,
+    "result": "passed"
+   },
+   {
+    "name": "install",
+    "from": null,
+    "result": "passed"
+   },
+   {
+    "name": "upgrade",
+    "from": "v2.7.4",
+    "result": "passed"
+   },
+   {
+    "name": "upgrade",
+    "from": "v2.7.2",
+    "result": "passed"
+   }
+  ],
+  "at": "publication"
+ },
+ "ai": null
+}

@@ -1,0 +1,20 @@
+{
+ "format": 1,
+ "id": "updates/calico/held-v3.33.2-db3fe3b1eb",
+ "kind": "update-held",
+ "time": "2026-12-25T19:24:23Z",
+ "release": null,
+ "by": "maintainer",
+ "proof": "https://github.com/gpillon/k4all/pull/405",
+ "recorded": "2026-12-26T17:21:06Z",
+ "later": false,
+ "data": {
+  "name": "calico",
+  "version": "v3.33.2",
+  "package": false,
+  "also": [],
+  "until": "2027-02-28",
+  "reason": "An update of Calico can interrupt the pod network of clusters with a custom network configuration until a fix of the k4all operator is released."
+ },
+ "ai": null
+}

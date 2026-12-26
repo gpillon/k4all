@@ -1,0 +1,23 @@
+{
+ "format": 1,
+ "id": "releases/v2.7.3/tested-48120141800-1",
+ "kind": "release-tested",
+ "time": "2026-12-08T18:32:32Z",
+ "release": "v2.7.3",
+ "by": null,
+ "proof": "https://github.com/gpillon/k4all/actions/runs/48120141800",
+ "recorded": "2026-12-26T17:21:06Z",
+ "later": true,
+ "data": {
+  "result": "passed",
+  "tests": [
+   {
+    "name": "code",
+    "from": null,
+    "result": "passed"
+   }
+  ],
+  "at": null
+ },
+ "ai": null
+}
