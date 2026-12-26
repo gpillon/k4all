@@ -329,8 +329,9 @@ The last command tells which of two forms you have:
 These steps are for a **cluster of one node**. They were run on one node only,
 never on a cluster of several nodes: there, open an
 [issue](https://github.com/gpillon/k4all/issues) first. The whole cluster stops
-for some minutes. MetalLB is gone already, with its pools: have the files of
-your own `IPAddressPool` and `L2Advertisement` ready.
+for some minutes. On a release before v2.8.2, MetalLB is gone already, with its
+pools. From v2.8.2 it stays while you have pools of your own. Have the files of
+your own `IPAddressPool` and `L2Advertisement` ready in both cases.
 
 You choose which CNI the cluster gets: `calico`, the way back, or `cilium`.
 Both ways are open in both forms. Run all commands on the node, as `core`.

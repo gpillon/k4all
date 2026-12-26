@@ -18,8 +18,10 @@ without any other character than SAFE.
 download  what download.sh left when it gave up: it ends its step, so nothing
           else failed.
 jobs      the jobs of a matrix. Each leaves DIRECTORY/*/why.json, also a green
-          one: {"id", "result", "attempt", "reason"}. The reason of the workflow
-          is there when each red job has one.
+          one: {"id", "result", "attempt", "reason"}. The file of a matrix with
+          one job is DIRECTORY/why.json: download-artifact makes a directory for
+          each artifact only when there are several. The reason of the workflow is
+          there when each red job has one.
 """
 
 import argparse
@@ -92,7 +94,7 @@ def of_jobs(directory, plan, matrix, attempt):
     if plan:
         return plan
     left, jobs = [], sorted(job["id"] for job in matrix)
-    for path in glob.glob(os.path.join(directory, "*", "why.json")):
+    for path in glob.glob(os.path.join(directory, "**", "why.json"), recursive=True):
         with open(path, encoding="utf-8") as fh:
             left.append(json.load(fh))
     # The run can have another VM test, with jobs of its own.
