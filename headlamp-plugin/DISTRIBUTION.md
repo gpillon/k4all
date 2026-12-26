@@ -114,8 +114,15 @@ against the release file with the new chart version.
 | v2.7.8 | v0.7.5 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.6.0 |
 | v2.8.0 | v0.8.0 | 1.36 | 0.46.0 / v0.46.0 | 0.14.0 | 0.7.1 |
 | v2.8.1 | v0.8.1 | 1.36 | 0.47.0 / v0.47.0 | 0.14.0 | 0.7.1 |
+| v2.8.2 | v0.8.2 | 1.36 | 0.47.0 / v0.47.0 | 0.14.0 | 0.7.2 |
 
 ## Changelog
+
+### 0.7.2
+
+- Settings > Storage: a DVD drive says "DVD drive: skipped" in the list of
+  disks, and a device with no size says "no medium: skipped". Before, an
+  empty DVD drive "becomes an OSD" (gpillon/k4all#390).
 
 ### 0.7.1
 
