@@ -1221,6 +1221,7 @@ def test_a_failed_test_of_something_that_is_no_release_is_worth_a_look(page, cha
 
 @pytest.mark.parametrize("test", [None, 5, {}, {"version": "v2.8.0"}, {
     "scenario": "hop", "version": None, "fault": None, "graph": False}, {
+    "scenario": "hop", "version": "v2.8.0", "fault": None, "graph": False, "cni": "<b>"}, {
     "scenario": "hop", "version": "<b>", "fault": 5, "graph": "x"}])
 def test_a_lab_run_whose_name_says_nothing_is_not_on_purpose(page, test):
     page.runs["lab"].insert(0, dict(a_lab_run("2026-12-25", "failure"), test=test))
@@ -1252,21 +1253,21 @@ def test_the_name_of_a_lab_run_says_what_it_tests():
         return json.loads(proc.stdout)
 
     assert read(version="v2.8.1") == {
-        "scenario": "sync", "version": "v2.8.1", "graph": False, "fault": None}
-    # a test with Cilium counts for the release as the one with Calico
-    assert read(version="v2.8.1", cni="cilium") == read(version="v2.8.1")
+        "scenario": "sync", "version": "v2.8.1", "graph": False, "fault": None, "cni": "calico"}
+    # a test with Cilium is another one
+    assert read(version="v2.8.1", cni="cilium") == dict(read(version="v2.8.1"), cni="cilium")
     assert read(version="v2.8.1", cni="cilium", graph="https://x/y", fault="hold") == {
-        "scenario": "sync", "version": "v2.8.1", "graph": True, "fault": "hold"}
+        "scenario": "sync", "version": "v2.8.1", "graph": True, "fault": "hold", "cni": "cilium"}
     assert read(scenario="smoke") == {
-        "scenario": "smoke", "version": "latest", "graph": False, "fault": None}
+        "scenario": "smoke", "version": "latest", "graph": False, "fault": None, "cni": "calico"}
     assert read(version="v2.9.0-rc.1", graph="https://x/y", fault="wrong-sha256") == {
-        "scenario": "sync", "version": "v2.9.0-rc.1", "graph": True, "fault": "wrong-sha256"}
+        "scenario": "sync", "version": "v2.9.0-rc.1", "graph": True, "fault": "wrong-sha256", "cni": "calico"}
     inputs = yaml.safe_load(WORKFLOWS["lab.yaml"])[True]["workflow_dispatch"]["inputs"]
     for scenario in inputs["scenario"]["options"]:
         for fault in inputs["fault"]["options"]:
             assert read(scenario=scenario, version="v2.8.1", fault=fault) == {
                 "scenario": scenario, "version": "v2.8.1", "graph": False,
-                "fault": None if fault == "none" else fault}
+                "fault": None if fault == "none" else fault, "cni": "calico"}
     # somebody's words are no version
     assert read(version="v2.8.1, or pve1.lan") is None
 
@@ -1634,6 +1635,7 @@ def test_a_release_that_no_lab_tested_is_never_promised(page, fact):
 @pytest.mark.parametrize("run, known", [
     (a_lab_run("2026-12-25T10:00:00Z"), True),
     (a_lab_run("2026-12-25T10:00:00Z", fault="hold"), False),       # it cannot pass
+    (a_lab_run("2026-12-25T10:00:00Z", cni="cilium"), False),       # each release needs the one with Calico
     (a_lab_run("2026-12-25T10:00:00Z", graph=True), False),     # not the published files
     (a_lab_run("2026-12-25T10:00:00Z", scenario="smoke"), False),       # one computer
     (a_lab_run("2026-12-25T10:00:00Z", scenario="install"), False),     # not the update of a cluster
@@ -2521,6 +2523,39 @@ def test_a_second_test_after_a_green_one_is_no_missing_result(page, state, day, 
     assert ("can take place now" in text) is bool(untested)
     assert {"name": "lab", "from": None, "result": "passed"} in item["tests"]
     assert item["link"] == WEB + "/actions/runs/502"
+
+
+@pytest.mark.parametrize("other", ["waiting", "running"])
+def test_a_second_test_does_not_hide_the_missing_one_with_cilium(page, other):
+    yellow_a_person_started_a_second_test(page)
+    mine = {"cni": "calico", "state": "waiting", "run": WEB + "/actions/runs/502"}
+    for state, kinds in (("green", ["candidate-lab-again"]), (other, ["candidate-no-lab"])):
+        page.promotion["lab"]["tests"] = [mine, {"cni": "cilium", "state": state, "run": None}]
+        page.make()
+        assert page.kinds() == kinds
+        assert ("the first result counts" in text_of(page)) is (state == "green")
+
+
+@pytest.mark.parametrize("red, green", [("cilium", "calico"), ("calico", "cilium")])
+def test_a_red_test_is_not_hidden_by_a_later_green_one_with_the_other_network(page, red, green):
+    page.runs["lab"].insert(0, a_lab_run("2026-12-25T10:00:00Z", "failure", "v2.8.0", "hop", number=1801, cni=red))
+    page.make()
+    assert "lab-release" in page.kinds()
+    page.runs["lab"].insert(0, a_lab_run("2026-12-25T12:00:00Z", "success", "v2.8.0", "hop", number=1802, cni=green))
+    page.make()
+    assert "lab-release" in page.kinds() and page.item("lab-release")["link"].endswith("/1801")
+    page.runs["lab"].insert(0, a_lab_run("2026-12-25T14:00:00Z", "success", "v2.8.0", "hop", number=1803, cni=red))
+    page.make()
+    assert "lab-release" not in page.kinds()
+
+
+def test_a_red_test_with_cilium_stops_the_next_release_too(page):
+    # without the word of the promotion
+    page.a_published_patch()
+    page.runs["lab"][:0] = [a_lab_run("2026-12-25T12:00:00Z", number=1802),
+                            a_lab_run("2026-12-25T10:00:00Z", "failure", number=1801, cni="cilium")]
+    page.make()
+    assert page.kinds() == ["stopped"]
 
 
 def test_a_second_test_does_not_hide_another_red_check(page):
@@ -3586,7 +3621,7 @@ def test_the_facts_are_the_ones_the_page_reads(tmp_path):
          "status": "completed", "conclusion": "success"}]
     assert "test" not in files["runs-watch.json"]["runs"][0]
     assert files["runs-lab.json"]["runs"][0]["test"] == {
-        "scenario": "sync", "version": "v2.8.1", "graph": False, "fault": "wrong-sha256"}
+        "scenario": "sync", "version": "v2.8.1", "graph": False, "fault": "wrong-sha256", "cni": "calico"}
     # whether a lab took the ones that failed: yes, no, and not known; nobody asks about the others
     assert [run.get("reached", "-") for run in files["runs-lab.json"]["runs"]] == [
         "-", True, False, None, "-"]

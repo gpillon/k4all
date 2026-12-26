@@ -469,6 +469,11 @@ def _decide(facts, name, kind, now, decision):
     lab = lab_gate.verdict(facts, version, latest.tag, entries[version].kind, published.date())
     decision["lab"] = lab.state
     red += results + lab.red
+    if kind == SCHEDULE and lab.missing and not lab.state["needsPerson"]:
+        # Nobody has to do anything for it, but the next Thursday is a week away.
+        later = " (the promotion of the next Thursday takes %s when all is green. Sooner: %s)" % (version, by_hand)
+        lab.missing[:] = [text + later for text in lab.missing]
+        lab.state["why"] += later
     missing += lab.missing
     lines += ["%(check)s: %(result)s (%(run)s)" % one for one in green] + lab.lines
     # For "What was tested" in the text of the release: the build's and the lab's.

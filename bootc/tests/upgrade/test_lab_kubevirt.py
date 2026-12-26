@@ -870,6 +870,7 @@ BUILDS = ["build " + " ".join(NEXT), "build " + " ".join(NEXT + WITH_CILIUM)]
 # A build that ended leaves one snapshot, with the sets that it was asked for.
 BUILD_GOLDEN = r"""#!/bin/bash
 echo "build $*" >>"$C/log"
+echo "$TIMEOUT" >>"$C/timeouts"
 [ ! -e "$C/build" ] || . "$C/build"
 jq -n --arg sets "$*" '{items: [{metadata: {name: "k4all-lab-golden-20261225000000", annotations: {
     "k4all.magesgate.com/lab-golden-sets": $sets}}, status: {readyToUse: true}}]}' >"$C/snapshots"
@@ -964,6 +965,13 @@ def test_a_job_that_comes_in_the_second_build_waits_for_nothing_and_loses_nothin
     (idle_lab / "build").write_text('echo pod/x >"$C/pods"')
     proc, log = refresh(idle_lab, WAIT="3")
     assert (proc.returncode, log) == (0, BUILDS[:1]) and "not idle for long enough" in proc.stdout
+
+
+def test_the_second_build_gets_only_the_time_that_is_left(idle_lab):
+    (idle_lab / "build").write_text('rm "$C/build"; sleep 2')
+    assert refresh(idle_lab)[1] == BUILDS
+    first, second = map(int, (idle_lab / "timeouts").read_text().split())
+    assert 58 <= first <= 60 and second <= first - 2
 
 
 @pytest.mark.parametrize("name, text", [

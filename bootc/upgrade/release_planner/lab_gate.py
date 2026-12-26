@@ -139,7 +139,8 @@ NODES = {"lab-3node": ("control", "worker1", "worker2"), "lab-2node": ("control"
 # "What a WARN means for a release".
 MUST_PASS = {"sync-readiness", "ceph-rollout", "kubevirt", "guest", "selinux-label", "ceph-crash"}
 # What a cluster with Cilium has too (lab-cni-checks.py). A probe that nobody could ask is
-# a WARN. For cni-new-pod that is good enough: a release that restarts no agent has none.
+# a WARN. For cni-new-pod that is good enough, but not in a sync that moves Cilium itself:
+# a release that restarts no agent has none, and in a hop the one who looks reboots too.
 WITH_CILIUM = ("cni", "cni-service", "cni-policy", "cni-ingress", "cni-guest", "cni-new-pod")
 MUST_PASS |= set(WITH_CILIUM) - {"cni-new-pod"}
 
@@ -251,6 +252,11 @@ def missing_checks(result, cni=CALICO):
     if cni == CILIUM:
         gone += ["cluster: component: %s" % text for text in not_compared(result)
                  if _component(text) in OF_CILIUM]
+        if result["scenario"] == "sync" and any(
+                check.get("result") == "PASS" and _component(check.get("text")) == "cilium"
+                for check in found.get(("cluster", "component"), [])):
+            gone += ["cluster: cni-new-pod: %s, and Cilium has a new version" % check.get("text")
+                     for check in found.get(("cluster", "cni-new-pod"), []) if check.get("result") != "PASS"]
     return gone
 
 
@@ -500,6 +506,8 @@ Said = collections.namedtuple("Said", "cni state run person why")
 
 def _say(found, kind, version, cni, since, turn):
     name = CHECK[CALICO] + WITH[cni]
+    # The run of the other test is not the one that says something of this one.
+    own = found.open if found.open and (test_of(found.open) or (kind, version, cni))[2] == cni else None
     if found.word == FAILED:
         return Said(cni, RED, found.run, True,
                     "the check %s is not green: the test failed (%s). A test that failed never starts "
@@ -514,7 +522,7 @@ def _say(found, kind, version, cni, since, turn):
                     % (waits, found.run["html_url"], found.again["html_url"]))
     if found.word == PASSED:
         return Said(cni, GREEN, found.run, False, None)
-    return Said(cni, RUNNING if found.at_work else WAITING, found.at_work or found.open or found.run,
+    return Said(cni, RUNNING if found.at_work else WAITING, found.at_work or own or found.run,
                 not found.open and found.tries >= TRIES,
                 "%s: %s" % (waits, _why_waiting(found, kind, version, cni, turn)))
 

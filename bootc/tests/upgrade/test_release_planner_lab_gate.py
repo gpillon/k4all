@@ -432,7 +432,45 @@ def test_one_test_after_the_other(world, calico, cilium, start, states, person):
     lab = stays(world)["lab"]
     assert tuple(test["state"] for test in lab["tests"]) == states
     assert lab["needsPerson"] is person
+    # each has its own run, and never that of the other one
+    numbers = [RUNS + str(501 + number) for number in range(len(calico + cilium))]
+    for test, own in zip(lab["tests"], (numbers[:len(calico)], numbers[len(calico):])):
+        assert test["run"] in (own or [None])
     assert world.ask("v2.8.1", kind="dispatch")[0] == STAY
+
+
+def test_a_run_whose_name_says_nothing_may_be_of_each_test(world):
+    moving(world, lab=None, cilium=MOVED)
+    world.lab_run("v2.8.1", title="Lab", **QUEUED)
+    assert stays(world)["lab"]["tests"] == each_test(("waiting", 501), ("waiting", 501))
+
+
+def test_both_tests_are_red_and_both_are_told(world):
+    moving(world, lab="failed", cilium=MOVED)
+    world.lab_run("v2.8.1", "failed", cilium=True, after=90)
+    assert len(stays(world, "the check lab is not green: the test failed (%s501)" % RUNS,
+                     "the check lab with Cilium is not green: the test failed (%s502)" % RUNS)["red"]) == 2
+
+
+def test_a_test_with_cilium_from_before_the_files_were_uploaded_is_none(world):
+    moving(world, cilium=MOVED)
+    world.lab_run("v2.8.1", cilium=True, after=-60 * 24 * 60)
+    stays(world, "with Cilium since 2026-12-29: no lab run of it began yet")
+    assert lab_due(world)[1]["inputs"]["cni"] == "cilium"
+
+
+def test_the_thursday_that_has_no_result_yet_says_when_the_release_goes_out(world):
+    later = ("the promotion of the next Thursday takes v2.8.1 when all is green. Sooner: gh workflow run "
+             "promotion.yaml -f version=v2.8.1 -f dry_run=false")
+    moving(world, cilium=MOVED)
+    assert len(stays(world, "with Cilium since", later)["red"]) == 1
+    # who starts it by hand is there, and may do it again
+    for kind in ("dispatch", "dry-run"):
+        assert later not in str(stays(world, "with Cilium since", candidate="v2.8.1", kind=kind)["red"])
+    # and first a person has to look at the test
+    for after in (90, 180):
+        world.lab_run("v2.8.1", "error", cilium=True, after=after)
+    assert later not in str(stays(world, "It was try 2")["red"])
 
 
 def test_what_a_person_reads_of_the_second_test(world):
@@ -469,6 +507,11 @@ def test_a_red_test_with_cilium_counts_for_a_release_that_does_not_need_it(world
     world.lab_run("v2.8.1", "failed", cilium=True, after=90)
     stays(world, "the check lab with Cilium is not green: the test failed (%s502)" % RUNS)
     assert due(world)[0] is False
+    # and none starts to tell more of a release that is red
+    calico = world.lab["v2.8.1"].pop(0)
+    start, why = due(world)
+    assert start is False and "the lab test with Cilium of v2.8.1 failed" in why
+    world.lab["v2.8.1"].insert(0, calico)
     world.lab["v2.8.1"].pop()
     # one without an answer is no matter, and a green one is told
     world.lab_run("v2.8.1", "error", cilium=True, after=90)
@@ -1244,13 +1287,33 @@ def test_a_test_with_cilium_looked_at_cilium(result):
     assert lab_gate.missing_checks(good, "cilium") == []
     for name in CNI:
         assert lab_gate.missing_checks(without(good, "cluster", name), "cilium") == ["cluster: " + name]
-        # a probe that nobody could ask is a WARN. No agent goes away when nothing moves Cilium
+        # a probe that nobody could ask is a WARN
         missing = lab_gate.missing_checks(turned(good, "cluster", name, "WARN"), "cilium")
-        assert missing == ([] if name == "cni-new-pod" else ["cluster: %s: x" % name])
+        assert missing == {
+            ("cni-new-pod", "hop"): [],
+            ("cni-new-pod", "sync"): ["cluster: cni-new-pod: x, and Cilium has a new version"],
+        }.get((name, good["scenario"]), ["cluster: %s: x" % name])
     # each of the two has to have its own cluster
     assert lab_gate.missing_checks(good) == ["the lab made a cluster with cilium, not calico"]
     del good["cni"]
     assert lab_gate.missing_checks(good, "cilium") == ["the lab made a cluster with calico, not cilium"]
+
+
+@pytest.mark.parametrize("text, enough", [
+    ("cilium 1.20.5 -> 1.20.6: installed", False), ("cilium: installed", False),
+    ("cilium-cli 0.19.6 -> 0.19.7: installed", True), ("k4all-operator v0.8.1 -> v0.8.2: installed", True)])
+def test_no_agent_went_away_is_only_true_when_cilium_stays(text, enough):
+    result = turned(with_cilium(real_sync()), "cluster", "cni-new-pod", "WARN")
+    result["checks"] = [check for check in result["checks"] if not str(check["text"]).startswith("cilium")
+                        ] + [{"node": "cluster", "name": "component", "result": "PASS", "text": text}]
+    assert (lab_gate.missing_checks(result, "cilium") == []) is enough
+    # one that nobody compared has a word of its own
+    result["checks"][-1]["result"] = "WARN"
+    assert not any("cni-new-pod" in one for one in lab_gate.missing_checks(result, "cilium"))
+    # in a hop the one who looks reboots with the control plane
+    hop = turned(with_cilium(real_hop()), "cluster", "cni-new-pod", "WARN")
+    hop["checks"].append({"node": "cluster", "name": "component", "result": "PASS", "text": text})
+    assert lab_gate.missing_checks(hop, "cilium") == []
 
 
 @pytest.mark.parametrize("name", ["cilium", "cilium-cli"])
