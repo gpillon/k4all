@@ -516,8 +516,8 @@ with the consoles and the log of the install, and `evidence/NAME` with the
 journal and what the checks read. `evidence/control/etcd.log` is etcd's own log, its
 last 20 MB, the newest file first, in a hop also from before the reboot. A node that
 does not answer has its consoles only, and the control plane an empty `etcd.log`. The
-scenario stops itself after 4 hours at most, because a job that GitHub stops uploads
-nothing. To see it red, start it with `fault` = `no-join`.
+scenario stops itself after 4 hours at most, or 5 with [Cilium](#a-cluster-with-cilium), because a
+job that GitHub stops uploads nothing. To see it red, start it with `fault` = `no-join`.
 
 ## The hop scenario
 
@@ -876,6 +876,25 @@ for as long as the test takes. These checks come from there, and from the cluste
 | `cni-ingress` | the same for the ingress, asked from outside at the address of each node where Traefik runs. That is the control plane | the same, for these nodes |
 | `cni-guest` | the same for the guest | the same; WARN without a guest |
 | `cni-new-pod` | a pod that was made on a node when its agent went away never got Ready | how long it waited, on each node; WARN when no agent went away |
+
+In a sync the times have limits too (`LIMITS` in `lab-cni-checks.py`), and a longer one is red. In
+a hop they are only told: a node that reboots takes its own traffic with it. The first two good
+syncs, v2.8.0 to v2.8.1 with Cilium 1.20.5 to 1.20.6, had these times on the control plane, the
+first worker and the second one:
+
+| | [First run](https://github.com/gpillon/k4all/actions/runs/51877290798) | [Second run](https://github.com/gpillon/k4all/actions/runs/51884264761) | Limit |
+|---|---|---|---|
+| `cni-policy`, through Envoy | 37, 103, 55 s | 28, 136, 48 s | 300 s |
+| `cni-new-pod` | 106, 106, 87 s | 113, 139, 87 s | 300 s |
+| `cni-service` | 0, 0, 0 s | 2, 1, 1 s | 30 s |
+| `cni-ingress`, control plane only | 0 s | 3 s | 30 s |
+| `cni-guest` | 0, 0, 0 s | 0, 3, 3 s | 30 s |
+
+Nearly all of the long times is the download of the new images. An Envoy is stopped before the
+image of the next one is there, and a node downloads one image after the other: the 103 and the
+136 seconds are Envoy's image behind the agent's, and in the second run behind the operator's too.
+So these limits are about the line of the lab as much as about Cilium. A run that is red for them
+alone says in the journal of the node (`evidence/NAME`, `Pulling image`) which of the two it was.
 
 What a cluster with Cilium does not have in these tests:
 

@@ -204,8 +204,10 @@ def test_each_node_has_its_longest_stop_and_when_it_began(tmp_path):
     # until the next look that had an answer
     assert "control 0 s, worker1 17 s from 23:00:20, worker2 0 s" in found["cni-policy"][1]
     assert "worker1 0 s" in found["cni-service"][1] and "control 2 s from 23:00:01" in found["cni-ingress"][1]
-    # nobody has seen yet what is normal: it is told, and says that it is only told
-    assert all("no limit: only told" in found[name][1] for name in ("cni-policy", "cni-ingress"))
+    assert found["cni-policy"][1].endswith("worker2 0 s (limit: 300 s)")
+    # a node that reboots takes its own traffic with it
+    _, found = traffic(tmp_path, args=["--hop"])
+    assert found["cni-policy"][1].endswith("worker2 0 s (no limit: only told)")
 
 
 @pytest.mark.parametrize("probe, file", [("service", "probe"), ("policy", "probe"), ("guest", "probe"),
@@ -224,13 +226,34 @@ def test_a_limit_makes_a_long_stop_red_and_a_hop_has_none(tmp_path, probe, file)
     assert code == 0 and "worker2 20 s" in found["cni-" + probe][1]
 
 
+def test_the_limits_have_room_for_what_the_good_runs_had(tmp_path):
+    """The longest of the runs 51877290798 and 51884264761, by node."""
+    policy = dict(zip(NODES, (37, 136, 55)))
+    change = {"cni-probe-%s.txt" % node: looks("service") + looks("policy", stop=range(10, 10 + wait), length=300) + looks("guest")
+              for node, wait in policy.items()}
+    agents = "".join(agent(node, 10, wait) for node, wait in zip(NODES, (113, 139, 87)))
+    code, found = traffic(tmp_path, change, agents=agents)
+    assert code == 0 and {level for level, _ in found.values()} == {"PASS"}, found
+    # twice as long, as with a slower line for the images
+    change = {"cni-probe-worker1.txt": looks("service") + looks("policy", stop=range(10, 282), length=400) + looks("guest")}
+    assert traffic(tmp_path, change, agents=agent("worker1", 10, 278))[0] == 0
+    # and none for one that stays away for long
+    change = {"cni-probe-worker1.txt": looks("service", stop=range(10, 45)) + looks("policy") + looks("guest")}
+    code, found = traffic(tmp_path, change)
+    assert code == 1 and "35 s on worker1 is more than 30" in found["cni-service"][1]
+    change = {"cni-probe-worker1.txt": looks("service") + looks("policy", stop=range(10, 311), length=400) + looks("guest")}
+    code, found = traffic(tmp_path, change, agents=agent("worker1", 10, 301))
+    assert code == 1 and "301 s on worker1 is more than 300" in found["cni-policy"][1]
+    assert "301 s on worker1 is more than 300" in found["cni-new-pod"][1]
+
+
 @pytest.mark.parametrize("args", [(), ("--hop",)])
 def test_what_does_not_come_back_is_red_in_a_hop_too(tmp_path, args):
-    seen = looks("service", stop=range(60, 100)) + looks("policy") + looks("guest")
+    seen = looks("service", stop=range(80, 100)) + looks("policy") + looks("guest")
     code, found = traffic(tmp_path, {"cni-probe-control.txt": seen}, args=args)
     # it may still come
     assert code == 10 and found["cni-service"][0] == "FAIL"
-    assert "it has not come back on control since 23:01:00" in found["cni-service"][1]
+    assert "it has not come back on control since 23:01:20" in found["cni-service"][1]
 
 
 @pytest.mark.parametrize("args", [(), ("--hop",)])
@@ -246,7 +269,7 @@ def test_the_ingress_is_asked_where_traefik_runs(tmp_path):
     change = {"cni-traefik.txt": NODES["control"] + "\n", "cni-ingress-worker1.txt": "", "cni-ingress-worker2.txt": ""}
     code, found = traffic(tmp_path, change)
     assert (code, found["cni-ingress"][0]) == (0, "PASS")
-    assert "for at most: control 0 s (no limit" in found["cni-ingress"][1]
+    assert "for at most: control 0 s (limit: 30 s)" in found["cni-ingress"][1]
     proc = checks("answers", tmp_path, "--probes", ALL)
     assert proc.returncode == 0 and said(proc)["cni-before"][1].endswith("Traefik runs on: control")
     code, found = traffic(tmp_path, {"cni-traefik.txt": ""})

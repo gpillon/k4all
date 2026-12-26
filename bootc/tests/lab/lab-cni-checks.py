@@ -56,8 +56,10 @@ PROBES = {
     "ingress": "the ingress, at the nodes where Traefik runs,",
     "guest": "the guest",
 }
-# Seconds. None: no good run has shown yet what is normal, and the number is only told.
-LIMITS = {"service": None, "policy": None, "ingress": None, "guest": None, "new-pod": None}
+# Seconds. Twice and more what the first two good runs had, v2.8.0 to v2.8.1: 136 for policy,
+# 139 for a new pod, 3 for the others. Nearly all of the long ones is the download of the new
+# images: a node gets one after the other, and Envoy's can come after the agent's.
+LIMITS = {"service": 30, "policy": 300, "ingress": 30, "guest": 30, "new-pod": 300}
 # A look comes every second, and one without an answer takes one more. After so many
 # seconds without any the looker itself was away: its node, in a hop.
 UNSEEN = 30
@@ -203,6 +205,10 @@ def away(seen):
     return [(seconds(one, two), one) for (one, _), (two, _) in zip(seen, seen[1:]) if seconds(one, two) > UNSEEN]
 
 
+def said_limit(limit):
+    return " (no limit: only told)" if limit is None else " (limit: %d s)" % limit
+
+
 def judge_probe(probe, seen, hop):
     """(exit code, level, text). SEEN: {node: looks()}"""
     later, never, told, limit = [], [], [], None if hop else LIMITS[probe]
@@ -223,9 +229,7 @@ def judge_probe(probe, seen, hop):
         told.append("%s %d s%s%s" % (
             node, longest, " from %s" % clock(first) if first else "",
             ", and nobody looked there for %d s from %s" % (max(gaps)[0], clock(max(gaps)[1])) if gaps else ""))
-    text = "%s stood still at a time for at most: %s" % (PROBES[probe], ", ".join(told) or "not known")
-    if limit is None:
-        text += " (no limit: only told)"
+    text = "%s stood still at a time for at most: %s%s" % (PROBES[probe], ", ".join(told) or "not known", said_limit(limit))
     if later or never:
         return NEVER if never else LATER, "FAIL", "; ".join(never + later + [text])
     return 0, "PASS", text
@@ -259,7 +263,7 @@ def judge_new_pods(text, names, hop):
                   for node, (wait, _) in waits.items() if wait > limit]
     said = "a pod that was made on a node when its Cilium agent went away waited: %s%s" % (
         ", ".join("%s %d s from %s" % (node, wait, clock(at)) for node, (wait, at) in sorted(waits.items())) or "not known",
-        " (no limit: only told)" if limit is None else "")
+        said_limit(limit))
     if unseen:
         said += ". Not seen to its end on %s" % ", ".join(sorted(unseen))
     others = sorted(set(names.values()) - {names.get(host, host) for host, _ in gone.values()})
