@@ -89,14 +89,26 @@ listed_since() {
   done | jq -s 'add // {}'
 }
 
-# The open pull requests into main, and whether each changes releases.yaml. Of a fork's
-# nobody asks: it holds nothing (release_planner/in_flight.py).
+# The open pull requests into main, what the author of each may do here, and whether it
+# changes releases.yaml. Of a fork's nobody asks: it holds nothing
+# (release_planner/in_flight.py). Of an App (a [ in its name) nobody asks either: GitHub
+# says "none" of each, also of one that can write.
 pulls() {
-  local number changes
+  local number changes login permission
   gh api --paginate "repos/{owner}/{repo}/pulls?state=open&base=main&per_page=100" |
     jq -s '[.[][] | {number, author: .user.login, headRef: .head.ref, created: .created_at,
                      sameRepo: (.head.repo.full_name == .base.repo.full_name),
-                     releases: false}]' > "${facts}/pulls.part" || return 1
+                     permission: null, releases: false}]' > "${facts}/pulls.part" || return 1
+  for login in $(jq -r '[.[] | select(.sameRepo) | .author // empty] | unique[]
+                        | select(test("^[A-Za-z0-9-]+$"))' "${facts}/pulls.part"); do
+    # without an answer it stays null, and the pull request counts
+    permission="$(gh api "repos/{owner}/{repo}/collaborators/${login}/permission" \
+      --jq .permission)" || continue
+    jq --arg login "$login" --arg permission "$permission" \
+      'map(if .sameRepo and .author == $login then .permission = $permission else . end)' \
+      "${facts}/pulls.part" > "${facts}/next.part" &&
+      mv "${facts}/next.part" "${facts}/pulls.part" || return 1
+  done
   for number in $(jq -r '.[] | select(.sameRepo) | .number' "${facts}/pulls.part"); do
     gh api --paginate "repos/{owner}/{repo}/pulls/${number}/files?per_page=100" |
       jq -s --arg path "$RELEASES" 'any(.[][]; .filename == $path)' \

@@ -101,10 +101,14 @@ class World:
         return self
 
     def pull(self, number=500, head="fix/x", author="gpillon", same=True, releases=None,
-             created="2027-01-02T00:00:00Z"):
-        """An open pull request. releases: its releases.yaml, when it changes that."""
+             created="2027-01-02T00:00:00Z", permission="admin"):
+        """An open pull request. releases: its releases.yaml, when it changes that. permission:
+        what GitHub says that the author may do; nobody asks for an App or for a fork."""
+        if author == BOT or not same:
+            permission = None
         self.pulls.append(({"number": number, "author": author, "headRef": head, "sameRepo": same,
-                            "created": created, "releases": releases is not None}, releases))
+                            "created": created, "permission": permission,
+                            "releases": releases is not None}, releases))
         return self
 
     # --- the facts ---
@@ -527,6 +531,105 @@ def test_what_is_no_release_in_flight(world, name):
     assert world.plan()[0]["go"] == "write"
 
 
+# --- the pull request of a stranger, from a branch of this repository ---------------------------
+def by(permission, name, world, **changes):
+    """One of these pull requests, of somebody who has that right."""
+    world.pull(author="somebody", permission=permission, **dict({
+        "with a version": {"releases": with_version(world.files[RELEASES])},
+        "with a version that is none": {"releases": with_version(world.files[RELEASES], "foo")},
+        "with a broken file": {"releases": "{"},
+        "from a branch of a release": {"head": "release/v2.8.2"},
+        "from the bot's branch": {"head": "bot/release",
+                                  "releases": with_version(world.files[RELEASES])}}[name], **changes))
+
+
+# {pull request: what it would be}
+OF_A_RELEASE = {
+    "with a version": "it lists v2.8.2",
+    "with a version that is none": "it changes releases.yaml, and its versions cannot be read",
+    "with a broken file": "it changes releases.yaml, and its versions cannot be read",
+    "from a branch of a release": "its branch is `release/v2.8.2`",
+    "from the bot's branch": "it lists v2.8.2",
+}
+
+
+@pytest.mark.parametrize("permission", ["read", "none"])
+@pytest.mark.parametrize("name", OF_A_RELEASE)
+def test_the_pull_request_of_a_stranger_holds_nothing_and_the_run_says_so(world, name, permission):
+    by(permission, name, world, created=OLD)
+    line = ("Left out: #500 is an open release pull request (%s), but its author cannot write to "
+            "this repository, so it holds nothing" % OF_A_RELEASE[name])
+    assert world.in_flight() == (
+        0, "- %s\nNo release is being made. The Latest release is v2.8.1\n" % line)
+    decision, said, red = world.plan()
+    assert (decision["action"], decision["go"], decision["waits"], red) == ("write", "write", [], [])
+    assert said.count("#500") == 1 and line in said
+
+
+def test_a_pull_request_of_a_stranger_that_is_no_release_needs_no_line(world):
+    world.pull(author="somebody", permission="read")
+    world.pull(501, author="somebody", permission="read", releases="# x\n" + world.files[RELEASES])
+    assert "#50" not in world.in_flight()[1] and "#50" not in world.plan()[1]
+
+
+@pytest.mark.parametrize("permission", [None, "", "maintain", "READ", 1, True, ["read"], {}])
+@pytest.mark.parametrize("name", OF_A_RELEASE)
+def test_an_author_whose_right_github_does_not_say_holds_the_cut(world, name, permission):
+    by(permission, name, world)
+    why = ("#500 is an open release pull request (%s), and GitHub does not say whether its author can "
+           "write to this repository, so it counts" % OF_A_RELEASE[name])
+    code, text = world.in_flight()
+    assert code == 3 and why in text and "Left out" not in text
+    decision, said, red = world.plan()
+    assert (decision["action"], decision["go"], red) == ("wait", "", [])
+    assert [each["why"] for each in decision["waits"]] == [why] and "Left out" not in said
+    # and it is red when it is there for too long, with the same words
+    assert world.plan(now="2027-01-12T00:00:00Z")[2] == [why + " (since 2027-01-02)"]
+
+
+@pytest.mark.parametrize("permission", ["admin", "write"])
+@pytest.mark.parametrize("name", OF_A_RELEASE)
+def test_one_who_can_write_holds_the_cut(world, name, permission):
+    by(permission, name, world)
+    decision, said, _ = world.plan()
+    assert [each["why"] for each in decision["waits"]] == [
+        "#500 is an open release pull request (%s)" % OF_A_RELEASE[name]]
+    assert "Left out" not in said and world.in_flight()[0] == 3
+
+
+def test_a_stranger_does_not_hide_what_a_person_makes(world):
+    # who pushed that branch can write here, and a pull request from it takes that not away
+    world.branches.append("release/v2.8.2")
+    world.dates["release/v2.8.2"] = "2026-12-10T00:00:00Z"
+    by("read", "from a branch of a release", world)
+    decision, said, _ = world.plan()
+    [found] = decision["waits"]
+    assert "the branch `release/v2.8.2` is there" in found["why"]
+    assert found["since"] == "2026-12-10T00:00:00Z" and "Left out: #500" in said
+    # and of two pull requests the one of the person counts
+    world.pull(501, releases=with_version(world.files[RELEASES]))
+    assert any("#501 is" in each["why"] for each in world.plan()[0]["waits"])
+
+
+@pytest.mark.parametrize("break_it", [
+    lambda w: w.missing.add("classify-cluster.json"),
+    lambda w: setattr(w, "since", "v2.8.0")], ids=["no answer", "another Latest release"])
+def test_a_stranger_is_told_too_when_the_run_is_red(world, break_it):
+    by("read", "with a version", world)
+    break_it(world)
+    decision, said, red = world.plan()
+    assert decision["action"] == "stop" and red and "Left out: #500" in said
+
+
+@pytest.mark.parametrize("name", ["with a version", "from a branch of a release"])
+def test_a_right_that_is_no_fact_at_all_is_red(world, name):
+    by("read", name, world)
+    del world.pulls[0][0]["permission"]
+    decision, _, [why] = world.plan()
+    assert decision["action"] == "stop" and "could not check" in why
+    assert world.in_flight()[0] == 1
+
+
 def for_another_class(world, when, release_class="node"):
     world.changes.append(change(440, MANIFEST, merged=when))
     world.files["bootc/upgrade/changes/440.yaml"] = fragment(release_class)
@@ -939,7 +1042,7 @@ def test_the_switch_and_the_attempt_are_asked_when_it_writes(world, pulls, told)
 def test_an_old_release_pull_request_is_closed(world, branch):
     # a release of a person goes first, or nothing is left to ship
     old = ({"number": 300, "author": BOT, "headRef": branch, "sameRepo": True,
-            "created": OLD, "releases": True}, with_version(world.files[RELEASES]))
+            "created": OLD, "permission": None, "releases": True}, with_version(world.files[RELEASES]))
     for change_it in (lambda: world.tag("v2.8.2"), lambda: world.changes.clear()):
         change_it()
         world.pulls = []

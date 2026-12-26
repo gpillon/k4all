@@ -926,6 +926,15 @@ elif method == "GET" and parts[0] == "pulls" and parts[2:] == ["files"]:
     ref = "refs/heads/" + number_of(parts[1])["ref"]
     git("update-ref", "refs/pull/%s/head" % parts[1], ref)
     out = [{"filename": name} for name in git("diff", "--name-only", "main..." + ref).split()]
+elif method == "GET" and parts[0] == "collaborators" and parts[2:] == ["permission"]:
+    # {login: what he may do}. Everybody may read a public repository, and of an App GitHub
+    # says "none", whatever it may do. None: GitHub does not answer
+    may = dict({"gpillon": "admin"}, **state.get("may", {}))
+    out = {"permission": may.get(parts[1], "none" if parts[1].endswith("[bot]") else "read")}
+    if out["permission"] is None:
+        save()
+        print(json.dumps({"message": "Server Error", "permission": "read"}))
+        sys.exit("gh: Server Error (HTTP 502)")
 elif method == "GET" and parts[0] == "commits" and parts[2:] == ["pulls"]:
     out = [shown(p) for p in state["pulls"] if p.get("merge_commit_sha") == parts[1]]
     if out and state.get("unknown", {}).get(parts[1]):

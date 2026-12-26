@@ -499,13 +499,18 @@ and what a person can do:
 | an open pull request that adds a version to `releases.yaml`, or one from a branch `release/v2.8.3` or `release-v2.8.3` | 8 days |
 | an entry on `main` that a person wrote and that has no tag | 8 days |
 | the label `hold` on the release pull request of the bot, a review that asks for changes, or when somebody made it a draft | 2 weeks |
-| a branch `release/v2.8.3` or `release-v2.8.3` with no pull request, since its first own commit | 4 weeks |
+| a branch `release/v2.8.3` or `release-v2.8.3` with no pull request that counts, since its first own commit | 4 weeks |
 | a change of the release manifest that needs a node patch or a minor, since its merge | 4 weeks |
 | a [given-up minor](#giving-up-a-minor), until the next minor is Latest, since the `date` of its entry | 4 weeks |
 | a draft release on GitHub: it has no date | never |
 
-A branch without a version in its name, like `release-notes-typo`, does not count. A pull
-request from a fork never does: anybody can open one.
+A branch without a version in its name, like `release-notes-typo`, does not count.
+
+Anybody can open a pull request, so only one of somebody who can write to this repository
+counts. One from a fork never does. One from a branch of this repository does not when GitHub
+says that its author cannot write here: the summary of the run names it, with `Left out`.
+When GitHub does not say what the author may do, it counts, and the reason says so. GitHub never
+says it of an App. Close such a pull request when it is not for a release.
 
 A release that a person makes always goes first, and the track touches nothing of it. Its
 own open release pull request is then an old one, and the bot closes it with a comment. It
