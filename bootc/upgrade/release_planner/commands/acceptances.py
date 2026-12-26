@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Checks the acceptances (bootc/upgrade/acceptances.yaml) and lists them.
 
-Exit 1 when one is not complete, names a release that is not a minor, or when
-two are about the same move. Whether they match the CRDs, and whether they are
+Exit 1 when one is not complete, names a release that is not a minor, has a
+sentence for the status page that is not plain, or when two are about the same
+move. Whether they match the CRDs, and whether they are
 still needed, is what `chart-pins check` says on a pull request.
 
 With --notes vX.Y.0 it prints their section of the release notes of that minor
@@ -15,7 +16,7 @@ import os
 
 from release_planner import REPO, error
 from release_planner.acceptances import ACCEPTANCES, load_acceptances, name, notes
-from release_planner.entries import EntryError
+from release_planner.entries import EntryError, not_public
 
 HELP = "check the accepted CRD changes and list them, or print their release notes"
 
@@ -32,6 +33,11 @@ def run(args):
         entries = load_acceptances(os.path.join(args.repo, ACCEPTANCES))
     except EntryError as exc:
         error(str(exc))
+        return 1
+    wrong = not_public(ACCEPTANCES, entries)
+    for message in wrong:
+        error(message)
+    if wrong:
         return 1
     if args.notes:
         others = [entry for entry in entries if entry.release != args.notes]
