@@ -808,6 +808,19 @@ def test_updates_with_the_same_hold_are_one_line_with_the_reason(page):
     assert "waits for the summer" in text_of(page) and "30 June 2027" in text_of(page)
 
 
+@pytest.mark.parametrize("public", ["The new version is not tested yet.", None])
+def test_only_the_public_sentence_of_a_hold_is_on_the_page(page, public):
+    green_on_hold(page)
+    page.holds.clear()
+    page.hold("topolvm", "17.4.0", "2027-02-15", public)
+    page.make()
+    assert page.item("on-hold")["data"]["reason"] == public
+    assert ("Reason The new version is not tested yet." in text_of(page)) is bool(public)
+    assert "On hold until 15 February 2027" in text_of(page)
+    assert WEB + "/blob/main/bootc/upgrade/holds.yaml" in Parsed(page.html).links
+    assert "colleagues" not in page.html + json.dumps(page.state)
+
+
 def test_a_new_version_counts_when_seven_days_are_over(page):
     page.upstream("cert-manager", "v1.21.4", "2026-12-23T10:00:00Z")
     page.make()
@@ -3511,7 +3524,7 @@ ADDRESS = re.compile(r"\b(you|your|yours|yourself|we|our|ours|us|me|my|I|somebod
 def test_each_page_is_whole_and_needs_nothing_from_elsewhere(page, scenario):
     scenario(page)
     page.make()
-    assert list(page.files) == list(status_html.PAGES) == list(EN["pages"])
+    assert list(page.files) == list(status_html.PAGES) + ["history.html"] == list(EN["pages"])
     for text in page.files.values():
         parsed = Parsed(text)
         assert text.startswith("<!doctype html>\n<html lang=\"en\"")
@@ -3532,7 +3545,7 @@ def test_each_page_leads_to_the_others(page):
     page.make()
     for name, text in page.files.items():
         parsed = Parsed(text)
-        assert [link for link in parsed.links if link in page.files] [:4] == list(page.files)
+        assert [link for link in parsed.links if link in page.files][:5] == list(page.files)
         [current] = re.findall(r'<a href="([^"]*)" aria-current="page">', text)
         assert current == name
 
@@ -3684,7 +3697,7 @@ def test_text_from_outside_adds_no_html_and_no_script(page):
     assert set(parsed.tags) <= tags | {"blockquote", "ol"}      # an AI's text, the steps
     assert parsed.tags.count("script") == len(page.files)
     assert not [name for _, name, _ in parsed.attributes if name.startswith("on")]
-    own = set(page.files) | {"data:,", "status.json", "index.html#upcoming"}
+    own = {*page.files, *page.more, "data:,", "status.json", "index.html#upcoming"}
     assert all(site.is_ours(link) or link in own or link.startswith("#") or link.startswith("https://docs.ceph.com/")
                or re.match(r"https://github\.com/(traefik|topolvm|cert-manager|kube-vip)/", link)
                for link in parsed.links), parsed.links
@@ -3982,7 +3995,7 @@ def a_row(number, day, conclusion="success", event="schedule", branch="main"):
 ANSWERS = {
     "/releases/latest": {"tag_name": "v2.8.0"},
     "/releases?": [{"tag_name": "v2.8.0", "draft": False, "prerelease": False, "body": "long",
-                    "published_at": "2026-12-24T17:49:47Z"},
+                    "published_at": "2026-12-24T17:49:47Z", "updated_at": "2026-12-24T23:16:09Z"},
                    {"tag_name": "v2.7.8", "draft": False, "prerelease": False,
                     "published_at": "2026-12-24T00:41:50Z"}],
     "/git/matching-refs/tags/v": [{"ref": "refs/tags/v2.7.8"}, {"ref": "refs/tags/v2.8.0"}],
@@ -4066,7 +4079,7 @@ def test_the_facts_are_the_ones_the_page_reads(tmp_path):
     proc, files, _ = fetch(tmp_path, ANSWERS)
     assert files["releases.json"][0] == {
         "tagName": "v2.8.0", "isDraft": False, "isPrerelease": False, "isLatest": True,
-        "publishedAt": "2026-12-24T17:49:47Z"}
+        "publishedAt": "2026-12-24T17:49:47Z", "updatedAt": "2026-12-24T23:16:09Z"}
     assert files["tags.json"] == ["v2.7.8", "v2.8.0"]
     assert files["runs-watch.json"]["runs"] == [
         {"id": 1, "created_at": "2026-12-20T06:00:00Z", "event": "schedule",
