@@ -124,6 +124,8 @@ check_command "crio" "CRI-O is installed (crio binary)"
 info "2. PACKAGES - Networking, firewall"
 check_command "ovs-vsctl" "Open vSwitch is installed"
 check_command "nmcli" "NetworkManager is installed"
+check "NetworkManager reads the metric of the main bridge's default route" \
+    "NetworkManager --print-config | grep -A3 '^\[connection-k4all-main-bridge\]' | grep -qx 'ipv4.route-metric=90'"
 check_command "firewall-cmd" "firewalld is installed"
 check "keepalived is not in the image (gone from v2.8.0)" "! command -v keepalived"
 
