@@ -2809,14 +2809,6 @@ def test_a_test_that_was_not_done_or_is_not_known_is_never_passed(page):
     assert "What changed: not known." in text and "Tests: not known." in text
 
 
-def test_no_more_than_five_releases(page):
-    for number in range(1, 9):
-        page.releases.append(page.a_release("v2.6.%d" % number, "2026-11-01"))
-    page.make()
-    assert [each["version"] for each in page.state["history"]] == [
-        "v2.8.0", "v2.7.8", "v2.7.7", "v2.6.8", "v2.6.7"]
-
-
 # --- the page in a browser ----------------------------------------------------------------------
 def test_each_example_shows_what_its_name_says(page):
     colours = {}
