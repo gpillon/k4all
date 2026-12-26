@@ -107,7 +107,7 @@ jobs:
       MANIFEST: bootc/overlay/usr/local/share/k4all-release.yaml
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 0   # when each track's workflow came to main
           persist-credentials: false
@@ -175,7 +175,7 @@ jobs:
 
       - name: Upload the bump
         if: ${{ !cancelled() && steps.due.outputs.due == 'true' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: bump
           path: bump/
@@ -444,16 +444,18 @@ jobs:
           gh api -H "Accept: application/vnd.github.raw+json" \
             "${REPO}/contents/bootc/upgrade/bump-policy.yaml?ref=main" > "$RUNNER_TEMP/policy"
           # The planner reads YAML, and this step one line. A spelling that only the planner
-          # understands is red: else each run says that it cuts, and writes nothing.
-          if grep -Eq '^autoCut: cluster-patch *(#.*)?$' "$RUNNER_TEMP/policy"; then
+          # understands is red: else each run says that it cuts, and writes nothing. So is a
+          # second line: YAML takes the last one, and a person may have written the first.
+          LINES="$(grep -c '^autoCut:' "$RUNNER_TEMP/policy" || true)"
+          if [ "$LINES" = 1 ] && grep -Eq '^autoCut: cluster-patch *(#.*)?$' "$RUNNER_TEMP/policy"; then
             echo "write=true" >> "$GITHUB_OUTPUT"
             exit 0
-          elif grep -Eq '^autoCut: report-only *(#.*)?$' "$RUNNER_TEMP/policy"; then
+          elif [ "$LINES" = 1 ] && grep -Eq '^autoCut: report-only *(#.*)?$' "$RUNNER_TEMP/policy"; then
             RED=false WHY="The release bot writes nothing: autoCut is report-only on main now."
           else
             RED=true WHY="The release bot writes nothing, because it cannot read the switch: in \
-          bootc/upgrade/bump-policy.yaml on main write exactly \`autoCut: cluster-patch\` or \
-          \`autoCut: report-only\`, without quotes and with one space"
+          bootc/upgrade/bump-policy.yaml on main write exactly one line \`autoCut: cluster-patch\` \
+          or \`autoCut: report-only\`, without quotes and with one space"
           fi
           echo "$WHY" | tee -a "$GITHUB_STEP_SUMMARY"
           jq -n --arg why "$WHY" --argjson red "$RED" '
@@ -650,7 +652,7 @@ jobs:
       issues: write
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Download the verdicts
         # A verdict that is not there is a red reason of its own.

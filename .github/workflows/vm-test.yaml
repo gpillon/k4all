@@ -165,13 +165,17 @@ jobs:
   plan:
     name: test graph
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # the assets of another run (sync_run_id)
+      actions: read
     outputs:
       matrix: ${{ steps.plan.outputs.matrix || steps.sync.outputs.matrix }}
       digest: ${{ steps.plan.outputs.digest }}
       reason: ${{ steps.refused.outputs.reason }}
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Download the cluster patch's assets (this run)
         if: inputs.sync_from != '' && inputs.sync_assets == 'artifact' && inputs.sync_run_id == ''
@@ -346,7 +350,7 @@ jobs:
         run: python3 bootc/tests/refused.py download "$RUNNER_TEMP/download-failed"
 
       - name: Upload the test graph
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: ${{ inputs.graph_artifact || 'vm-test-graph' }}
           path: vm-test/
@@ -368,7 +372,7 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: KVM for the runner user
         run: |
@@ -493,7 +497,7 @@ jobs:
 
       - name: Upload what this job knows
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: ${{ inputs.evidence_name || 'vm-test' }}-why-${{ matrix.id }}
           path: ${{ runner.temp }}/why/why.json
@@ -502,7 +506,7 @@ jobs:
 
       - name: Upload the evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: ${{ inputs.evidence_name || 'vm-test' }}-${{ matrix.id }}
           path: |
@@ -524,7 +528,7 @@ jobs:
       reason: ${{ steps.refused.outputs.reason }}
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: What each job knows
         if: needs.plan.result == 'success'

@@ -342,6 +342,17 @@ def test_a_switch_that_nobody_can_read_is_no_yes(world, value):
         load_auto_cut(world.repo / POLICY)
 
 
+@pytest.mark.parametrize("first, last", [
+    ("autoCut: report-only", "autoCut: cluster-patch"), ("autoCut: cluster-patch", "autoCut: report-only"),
+    ("autoCut: cluster-patch", "autoCut: cluster-patch"),
+    ("autoCut: report-only", '"autoCut": cluster-patch'), ("autoCut: report-only", "autoCut : cluster-patch")])
+def test_a_switch_that_is_there_twice_is_no_yes(world, first, last):
+    # YAML takes the last one, and a person who stops the bot may have written the first
+    world.files[POLICY] = re.sub("(?m)^autoCut: .*$", "%s\n%s" % (first, last), world.files[POLICY])
+    decision, _, red = world.plan()
+    assert decision["go"] == "" and "exactly one line has to begin with `autoCut:`" in red[0]
+
+
 # --- nothing to cut ----------------------------------------------------------------------
 @pytest.mark.parametrize("changes", [[], [change(432, "docs/x.md")],
                                      [change(433, "bootc/Containerfile")]])
@@ -1097,7 +1108,7 @@ def test_the_comment_has_no_text_of_the_job_with_the_charts(judged):
 @pytest.mark.parametrize("stop", [
     lambda w: w.doc.update(labels=["hold"]), lambda w: w.doc["pull"].update(draft=True),
     lambda w: w.doc.update(reviews=[{"author": "gpillon", "association": "OWNER",
-                                     "state": "CHANGES_REQUESTED"}]),
+                                     "state": "CHANGES_REQUESTED", "at": NOW}]),
     lambda w: w.files.update({POLICY: with_switch(w.files[POLICY], "report-only")})])
 def test_a_person_stops_it_and_that_is_not_red(judged, stop):
     judged.judge()
@@ -1116,7 +1127,10 @@ def test_a_person_stops_it_and_that_is_not_red(judged, stop):
 @pytest.mark.parametrize("how, change_it", [
     ("has the label `hold`", lambda doc: doc.update(labels=["hold"], stops=[
         {"event": "labeled", "label": "hold", "at": "2026-12-01T00:00:00Z"}])),
-    ("is a draft", lambda doc: doc["pull"].update(draft=True, created="2026-12-01T00:00:00Z"))])
+    ("is a draft", lambda doc: doc["pull"].update(draft=True, created="2026-12-01T00:00:00Z")),
+    ("has a review of `x` that asks for changes", lambda doc: doc.update(reviews=[
+        {"author": "x", "association": "OWNER", "state": "CHANGES_REQUESTED",
+         "at": "2026-12-01T00:00:00Z"}]))])
 def test_a_stop_that_somebody_forgot_is_red(judged, how, change_it):
     change_it(judged.doc)
     for decision, [why], _ in (judged.judge(), judged.confirm()):

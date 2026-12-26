@@ -421,11 +421,14 @@ def test_with_the_switch_off_there_is_no_token_whatever_a_job_says(cutting):
 
 # The first three are on for the planner, which reads YAML: it says in each run that it cuts.
 @pytest.mark.parametrize("line", ['autoCut: "cluster-patch"', "autoCut: 'cluster-patch'",
-                                  "autoCut:  cluster-patch", "autoCut: on", "", "#autoCut: report-only"])
+                                  "autoCut:  cluster-patch", "autoCut: on", "", "#autoCut: report-only",
+                                  # a person who stops the bot may have written the first line
+                                  "autoCut: report-only\nautoCut: cluster-patch",
+                                  "autoCut: cluster-patch\nautoCut: report-only"])
 def test_a_switch_that_only_the_planner_understands_is_red(cutting, line):
     cutting.cuts_on_main("cluster-patch")
     cutting.commit_on_main(**{POLICY: cutting.show(POLICY).replace("autoCut: cluster-patch\n", line + "\n")})
-    if "cluster-patch" in line:
+    if "cluster-patch" in line and "\n" not in line:
         track = cutting.cut(jobs=JOBS[:4])
         assert "The release bot opens the release pull request" in track.jobs["release"]["log"]
     else:
@@ -437,8 +440,8 @@ def test_a_switch_that_only_the_planner_understands_is_red(cutting, line):
     assert "token" not in track.jobs["release-pull-request"]
     assert cutting.of("bot/release") == [] and cutting.tags() == []
     # which file, and how to write it
-    for text in ("it cannot read the switch", "in bootc/upgrade/bump-policy.yaml on main write exactly",
-                 "`autoCut: cluster-patch` or `autoCut: report-only`"):
+    for text in ("it cannot read the switch", "in bootc/upgrade/bump-policy.yaml on main write exactly one line",
+                 "`autoCut: cluster-patch` or `autoCut: report-only`, without quotes"):
         assert text in cutting.issue()
 
 

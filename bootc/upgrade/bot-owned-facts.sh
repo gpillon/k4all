@@ -69,7 +69,8 @@ checks() {
 
 reviews() {
   gh api --paginate "repos/{owner}/{repo}/pulls/${number}/reviews?per_page=100" |
-    jq -s '[.[][] | {author: .user.login, association: .author_association, state}]'
+    jq -s '[.[][] | {author: .user.login, association: .author_association, state,
+                     at: .submitted_at}]'
 }
 
 labels() {
@@ -79,7 +80,7 @@ labels() {
 
 stops() {
   gh api --paginate "repos/{owner}/{repo}/issues/${number}/events?per_page=100" |
-    jq -s '[.[][] | select(.event == "labeled" or .event == "converted_to_draft") |
+    jq -s '[.[][] | select(.event == "labeled" or .event == "convert_to_draft") |
             {event, label: .label.name, at: .created_at}]'
 }
 

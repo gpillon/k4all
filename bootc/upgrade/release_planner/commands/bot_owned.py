@@ -56,9 +56,9 @@ Everything else, and everything that cannot be read, is a no.
 
 Red (exit 1, with the decision complete all the same): a required check that is
 not green and whatever could not be checked, always; with the switch on also
-every other reason, unless a person stopped the merge: that person knows. Only a
-label `hold` or a draft that is there for more than two weeks is red: it may be
-forgotten. A release on its way is not red in the days that it normally takes.
+every other reason, unless a person stopped the merge: that person knows. A stop
+that is there for more than two weeks is red all the same: it may be forgotten.
+A release on its way is not red in the days that it normally takes.
 
 The facts, in one directory, are of bot-owned-facts.sh, and `judge`
 needs upstream.json too (watch-facts/upstream.sh).
@@ -212,7 +212,8 @@ def read_stops(facts, pull):
 
 
 def read_forgotten(facts, pull, now):
-    return bot_owned.forgotten(pull, facts.json("labels.json"), facts.json("stops.json"), now)
+    return bot_owned.forgotten(pull, facts.json("labels.json"), facts.json("reviews.json"),
+                               facts.json("stops.json"), now)
 
 
 # --- the verdict --------------------------------------------------------------------
