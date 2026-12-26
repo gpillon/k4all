@@ -42,7 +42,7 @@ can_start() {
     save releasemanifest get releasemanifest k4all && save pods get pods -A \
         && save nodes get nodes && save clusterupgrade get clusterupgrade k4all \
         || { echo "the cluster does not answer"; return 10; }
-    "$HERE/../vm/node-checks.py" settled "$FACTS" || return 10
+    "$HERE/../vm/node-checks.py" settled "$FACTS" || return $(($? == 3 ? 1 : 10))    # 3: never
     if [ "$(jq -r .spec.graphUrl "$FACTS/clusterupgrade.json")" != "$GRAPH_URL" ]; then
         patch_upgrade "{\"spec\": {\"graphUrl\": \"$GRAPH_URL\"}}" || true
         echo "the operator gets the graph of this lab"

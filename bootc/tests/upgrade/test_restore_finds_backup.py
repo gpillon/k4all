@@ -101,15 +101,26 @@ def test_a_backup_packed_by_hand_is_found(node):
 
 
 def test_a_path_with_spaces_and_a_folder_with_a_backups_name(node):
-    path = put(node, GOOD, "run/media/core/my stick", "k4all-backup-old 1.tar.gz")
+    path = put(node, GOOD, RESTORE_DIR + "/my copy", "k4all-backup-old 1.tar.gz")
     (path.parent / "k4all-backup-z.tar.gz").mkdir()     # sorted last, and no file
     proc = node.run(RESTORE)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert restored_from(node) == str(path)
 
 
-# On a node /mnt is a link, which the search does not follow (#429).
-@pytest.mark.parametrize("folder", [RESTORE_DIR, BACKUPS, "run/media/core/my stick", "mnt/data"])
+# A backup there is chosen on the installer's Restore page. Who installs a new
+# node next to a disk with old backups does not get the old node back (#429).
+@pytest.mark.parametrize("data", [archive(), b""], ids=["good", "empty"])
+def test_a_backup_on_another_disk_is_not_taken_by_itself(node, data):
+    for folder in ("run/media/core/stick", "mnt/data", "var/mnt/data"):
+        put(node, data, folder)
+    proc = node.run(RESTORE)
+    assert proc.returncode == 0, proc.stderr
+    assert "fresh installation" in proc.stdout
+    assert restored_from(node) is None and node.stopped() is None
+
+
+@pytest.mark.parametrize("folder", [RESTORE_DIR, BACKUPS])
 @pytest.mark.parametrize("bad", BAD)
 def test_a_file_that_is_no_good_backup_stops_the_first_boot(node, bad, folder):
     data, reason = BAD[bad]
@@ -123,8 +134,8 @@ def test_a_file_that_is_no_good_backup_stops_the_first_boot(node, bad, folder):
     assert "/%s/%s" % (folder, path.name) in said and reason in said
     assert "Nothing was restored." in said
     assert "remove /%s/%s and reboot" % (folder, path.name) in said
+    assert "put a good copy of the backup in the place of the file, and reboot" in said
     assert "install the node again with a good copy" in said
-    assert "firewall and role settings of the installer can stay" in said
     assert node.files() == before, "no restore.done: the next boot tries again"
 
 

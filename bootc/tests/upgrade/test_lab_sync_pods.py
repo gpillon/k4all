@@ -110,6 +110,48 @@ def test_cilium_s_envoy_is_of_cilium(tmp_path):
     assert said.startswith("PASS") and said.endswith("replaced: cert-manager 1, cilium 1"), said
 
 
+# As in the lab run 51958997066: these components have no namespace in the manifest, and the
+# image of hangar's node agent is only a shell.
+@pytest.mark.parametrize("name, space, image", [
+    ("snapshot-controller", "kube-system", "registry.k8s.io/sig-storage/snapshot-controller:v8.7.1"),
+    ("hangar-node-agent", "hangar-system", "docker.io/library/busybox:1.37.0-musl"),
+    ("hangar-guest-bridge", "hangar-system", "ghcr.io/kalik1/hangar-guest-bridge:0.3.1"),
+])
+def test_a_pod_with_the_name_of_a_component_is_of_it(tmp_path, name, space, image):
+    def named(uid, restarts=0):
+        made = pod(name + "-1", image, uid, space, restarts=restarts)
+        made["metadata"]["labels"] = {"app.kubernetes.io/name": name}
+        return made
+
+    def known(facts):
+        for manifest in ("releasemanifest.json", "releasemanifest-before.json"):
+            facts[manifest] = copy.deepcopy(facts[manifest])
+            facts[manifest]["spec"]["components"][name] = {"version": "v1"}
+    [said] = lines(judged(tmp_path, known, both(named("u", 3), before=[named("u")])), "no-drain")
+    assert "%s, which the cluster patch does not change: %s/%s-1 restarted 3 times" % (name, space, name) in said
+    [said] = lines(judged(tmp_path, known, both(named("new"), before=[named("old")])), "no-drain")
+    assert "%s, which the cluster patch does not change: %s/%s-1 was replaced" % (name, space, name) in said
+    # one that the manifest does not have stays unknown
+    [said] = lines(judged(tmp_path, both(named("new"), before=[named("old")])), "no-drain")
+    assert "%s/%s-1 was replaced, and is of no component that is known here" % (space, name) in said
+
+
+def test_the_image_says_more_than_the_name(tmp_path):
+    made = [pod("p", CALICO, uid) for uid in ("new", "old")]
+    for each in made:
+        each["metadata"]["labels"] = {"app.kubernetes.io/name": "cert-manager"}
+    [said] = lines(judged(tmp_path, both(made[0], before=[made[1]])), "no-drain")
+    assert "calico, which the cluster patch does not change: x/p was replaced" in said
+
+
+def test_the_namespace_says_more_than_the_name(tmp_path):
+    made = [pod("p", "example.org/odd:1", uid, "traefik") for uid in ("new", "old")]
+    for each in made:
+        each["metadata"]["labels"] = {"app.kubernetes.io/name": "cert-manager"}
+    [said] = lines(judged(tmp_path, namespaces(traefik={"namespace": "traefik"}), both(made[0], before=[made[1]])), "no-drain")
+    assert "traefik, which the cluster patch does not change: traefik/p was replaced" in said
+
+
 @pytest.mark.parametrize("change", [
     put("events.json", events((-5, "NodeNotSchedulable", "Node", "w"), (9, "Pulled", "Pod", "p"))),  # the hop's
     both(pod("job", OPERATOR, "new", owner="Job", phase="Succeeded"), before=[pod("job", OPERATOR, "old", owner="Job")]),

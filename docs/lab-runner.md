@@ -17,17 +17,36 @@ This page is for lab owners. The recipe is in
 | Label | Nodes | vCPU | RAM | Disk |
 |---|---|---|---|---|
 | `lab-3node` | 3 | about 12 | about 48 GiB | about 400 GB |
-| `lab-2node` | 2 | about 8 | about 32 GiB | about 280 GB |
+| `lab-2node` | 2 | about 8 | about 32 GiB, or less with [smaller nodes](#smaller-nodes) | about 80 GB |
 
 The label says which jobs your lab takes. Each nested node of a cluster gets 4
 vCPU, 12 GiB and a thin disk of 100 GB; the rest is for the VM itself, which
-keeps the nodes' disks in its cache. The smoke job asks for no size: every lab
-takes it. A job that asks for a size no lab offers waits, and ends after 24
-hours as [no-lab](#the-result-of-a-run).
+keeps the nodes' disks in its cache. Two nodes never have Ceph, and fill little
+of their disks: a fresh install and a hop wrote 26 GB. The smoke job asks for
+no size: every lab takes it. A job that asks for a size no lab offers waits,
+and ends after 24 hours as [no-lab](#the-result-of-a-run).
 
 The VM needs nested virtualization: turn it on in the hypervisor and give
 the VM the host's CPU type. It also needs direct HTTPS access to the internet
 (no proxy). Nothing has to reach the VM from the internet.
+
+### Smaller nodes
+
+A lab that offers `lab-2node` only can give its nodes less memory. Run the
+installer below with `NODE_MEM_MB`, the MiB of one node:
+
+```bash
+sudo NODE_MEM_MB=8192 bootc/tests/lab/runner/install.sh ~/settings.env
+```
+
+The VM's system must then see twice that and 6 GiB more. Give the VM a bit more
+than this sum, because its kernel takes a part: 24 GiB for nodes of 8192,
+16 GiB for nodes of 4608. The smaller of the two is not proven. Less than 4096,
+what k4all itself needs, is refused. A job that finds too little memory ends
+red at its first check, which says how much is needed.
+
+Do not set it for `lab-3node`: its nodes run Ceph and need 13312, and the check
+refuses any other value. The smoke job does not use it.
 
 ## What the lab gives away, and what it does not
 
@@ -114,6 +133,30 @@ Try it first. The scenarios `install`, `hop` and `sync` make a cluster: see
 
 Build the template again when GitHub's runner is too old to connect, or when
 the recipe changes.
+
+### Keep a red run
+
+A lab can keep the nodes of a run that was not green, to look into them. In the
+VM, before you take the template:
+
+```bash
+sudo install -d -m 700 -o runner -g runner /var/lib/k4all-lab/red
+```
+
+It must be on the same disk as the runner's folder.
+
+After such a run the nodes' disks are in `work` there and the results in `out`.
+After a green one the directory is empty. The nodes were switched off, not shut
+down, so they start as after a power cut. Nodes from golden disks need the same
+golden disk again.
+
+The reset of the VM deletes all of it: make a snapshot or a copy of the VM's
+disk first. With `reset-loop.sh` this must be a part of `VM_RESET`, before the
+reset itself, because the loop resets the VM some seconds after it is off. On
+Kubernetes the disk goes with the VM, so nothing is kept there.
+
+A job was root on that disk. Start it only in a VM that is cut off from your
+network like the runner itself, and never mount it on your hypervisor.
 
 ## Registration
 
@@ -646,7 +689,7 @@ hardest to upgrade:
 
 Every hop also tells the least free memory of the machine that runs the nodes
 (`memory`; a warning under 2 GiB). `evidence/cluster/samples.jsonl` has every
-sample, and `console.log` all that the guest wrote. `ceph-logs/` has the logs of the
+sample, also of the free disk, and `console.log` all that the guest wrote. `ceph-logs/` has the logs of the
 mons, the MDS and Rook's operator of each node, also of the pods that a drain deleted.
 `rook-logs-before.txt` and `rook-logs-after.txt` list the log files that Ceph's tools leave
 on each node, in `/var/lib/rook/rook-ceph/log`: before the hop or the sync, and at the end of
@@ -1165,6 +1208,22 @@ how long it may take and how it ended:
 ```
 
 A run that is cancelled uploads nothing.
+
+A test waits until every pod is ready, and a pod that is only slow gets the whole time. The wait
+ends early when all that is left are pods that failed for good. The log then says `not waiting any
+longer`, with the pod, since when and why. After an install, a hop or a sync the run is red with the
+check `pods`, and before a hop or a sync with `can-start`. While Ceph and the guest are set up there
+is no check yet: the run says `Ceph or KubeVirt is not ready`. A pod has failed for good when its
+phase is `Failed`, that is five minutes old, and
+
+- nothing owns the pod, or
+- it belongs to a virtual machine that runs in another pod, which is not being deleted, and it was
+  not evicted.
+
+A failed pod of a Deployment, a DaemonSet, a StatefulSet or a Job may still be replaced, so for it
+the test waits as long as ever. So it does for a virtual machine that runs nowhere: KubeVirt may
+start it again. A pod that a node refused during a live migration, while the guest runs on, is only
+a WARN, and nobody waits for it (k4all-operator #205).
 
 The **report** job of the workflow runs on a GitHub runner and tells apart:
 
