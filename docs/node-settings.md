@@ -1,64 +1,69 @@
 # Node settings
 
-## Node settings (from v2.7.0)
+For who runs a cluster: how to set max pods, the CPU manager, hugepages and the IOMMU, what that does to the
+nodes, and what to do when it does not go on.
 
-From k4all v2.7.0 (k4all-operator v0.6.0) the ClusterConfig sets node
-settings for every node in `spec.nodes` (#60). The k4all addon writes them on
-its Nodes page (`/k4all/settings/nodes`).
+The settings are in the ClusterConfig, in `spec.nodes`, and are the same for every node. There is no setting for
+one node only. The k4all addon has them on its page
+[Node settings](headlamp-plugin.md#node-settings-v270) (`/k4all/settings/nodes`), and the installer takes them in the
+body of its `%addon` section. A node on a release older than v2.7.0 does not get them.
 
 ```yaml
 spec:
   nodes:
     kubelet:
-      maxPods: 250
+      maxPods: 250                      # 10 to 1000
       cpuManagerPolicy: static          # none | static
       reservedSystemCPUs: "0-1"         # required with static
-      topologyManagerPolicy: single-numa-node
+      topologyManagerPolicy: single-numa-node   # none | best-effort | restricted | single-numa-node
       topologyManagerScope: container   # container | pod
     hugepages:
-      "1Gi": 4                          # pages per node; 0 or absent: none
+      "1Gi": 4                          # pages per node; 0: none
       "2Mi": 0
-    iommu: true                         # intel_iommu=on / amd_iommu=on, iommu=pt
+    iommu: true                         # intel_iommu=on or amd_iommu=on, and iommu=pt
     rollout:
-      paused: false                     # stop before the next node
+      paused: false                     # true: stop before the next node
 ```
 
-A field left out is not k4all's. k4all writes nothing for it and leaves what
-kubeadm or the admin set. A cluster that moves to v2.7.0 changes nothing until
-someone sets a field. Clearing a field undoes what k4all had written for it,
-and only that. A kubelet field gets back the value `kubelet-config` had
-before k4all first wrote it: a cluster's maxPods goes back to the 250 kubeadm
-gave it, not to the kubelet's default of 110. A field that was not there
-before goes again. The kernel arguments k4all added are removed. Putting a
-value back is a rollout like any other, with the action class of what
-changes back.
+A change goes to one node at a time, by itself. What a node does depends on its heaviest change:
 
-| Setting | Where k4all writes it | What the node does (action class) |
+| Setting | What each node does | Class |
 |---|---|---|
-| `kubelet.maxPods` | `kube-system/kubelet-config` | `restart`: kubelet restarts; no drain |
-| `kubelet.cpuManagerPolicy`, `reservedSystemCPUs`, `topologyManagerPolicy`, `topologyManagerScope` | `kube-system/kubelet-config` | `drain-restart`: drained; the CPU and memory manager state files are removed; kubelet restarts |
-| `hugepages`, `iommu` | kernel arguments (`rpm-ostree kargs`) | `drain-reboot`: drained, then reboots |
+| `kubelet.maxPods` | kubelet restarts. No drain, the pods keep running | `restart` |
+| `kubelet.cpuManagerPolicy`, `reservedSystemCPUs`, `topologyManagerPolicy`, `topologyManagerScope` | it is drained, then kubelet restarts | `drain-restart` |
+| `hugepages`, `iommu` | it is drained, then it reboots with the new kernel arguments | `drain-reboot` |
 
-`kube-system/kubelet-config` is kubeadm's KubeletConfiguration for every
-node. Nodes that join later get it, and `kubeadm upgrade` keeps it. A node
-does what its heaviest change needs. Only maxPods changes: a restart. Hugepages
-change too: a drain and a reboot.
+**On a cluster of one node nothing can move.** The node is cordoned and not drained, and its workloads stop for the
+reboot.
 
-### Dedicated CPUs for VMs
+## A field that you leave out
 
-`cpuManagerPolicy: static` is not enough for a VM with dedicated CPUs
-(`dedicatedCpuPlacement: true`). Such a VM also needs KubeVirt's
-`CPUManager` feature gate (#111). On KubeVirt 1.9 (k4all v2.7.x) and 1.10
-(v2.8.0) that gate is Alpha and off by default. Without it, virt-handler never
-labels the nodes `kubevirt.io/cpumanager=true`, and the VM stays
-`ErrorUnschedulable` ("didn't match Pod's node affinity/selector").
+A field that is not in `spec.nodes` is not k4all's. k4all writes nothing for it, and leaves what kubeadm or you set.
+
+When you clear a field, k4all undoes what it wrote for it, and only that:
+
+- a kubelet field gets back the value that `kube-system/kubelet-config` had before k4all first wrote it, or goes, if
+  there was none;
+- the kernel arguments that k4all added are removed. One that you set by hand is never touched.
+
+Clearing is a change like any other, with the same drains and reboots.
+
+A new cluster has `maxPods: 250` in its ClusterConfig. In an older one the field can be missing. Then the limit is
+what `kubelet-config` has: 250 in a cluster installed from v2.6.5, kubelet's default of 110 before that. To raise it,
+set `maxPods`.
+
+## Dedicated CPUs for VMs
+
+A VM with dedicated CPUs (`dedicatedCpuPlacement: true`) needs two things: `cpuManagerPolicy: static`, and KubeVirt's
+feature gate `CPUManager`, which is off by default. Without the gate no node gets the label
+`kubevirt.io/cpumanager=true`, and the VM stays `ErrorUnschedulable` ("didn't match Pod's node affinity/selector").
 
 Turn the gate on in one of two ways:
 
-- in the addon's Virtualization page, under KubeVirt feature gates
-  (`/k4all/settings/virtualization#feature-gates`). From v2.7.1 the Node
-  settings page says so when the static policy is set and the gate is off;
-- or in the ClusterConfig:
+- in the addon, on the Virtualization page, under KubeVirt feature gates
+  (`/k4all/settings/virtualization#feature-gates`). The Node settings page says so when the static policy is set and
+  the gate is off;
+- in the ClusterConfig:
 
   ```yaml
   spec:
@@ -68,156 +73,58 @@ Turn the gate on in one of two ways:
           featureGates: [CPUManager]
   ```
 
-virt-handler labels the nodes within about a minute, and the VM then
-schedules, pinned. KubeVirt picks the node by that label on its own. Up to
-KubeVirt 1.9 the nodes also had a label `cpumanager` without the prefix. From
-1.10 (v2.8.0) nothing writes it: nodes that had it keep its last value, new
-nodes never get it. In a `nodeSelector` or an affinity of your own, use
-`kubevirt.io/cpumanager: "true"`.
+The nodes have the label within about a minute, and the VM then starts, pinned. Neither KubeVirt nor a running VM
+restarts. KubeVirt picks the node by itself. In a `nodeSelector` or an affinity of your own, use
+`kubevirt.io/cpumanager: "true"`. A label `cpumanager` without the prefix can be on older nodes: nothing keeps it up to
+date.
 
-Turning the gate on restarts neither KubeVirt's infra nor running VMs.
+## The rollout
 
-### The rollout
+The operator takes the workers first, then the control planes, then the bootstrap node, and the node that it runs on
+last of all. For each node it:
 
-The operator takes one node at a time: the workers, then the control planes,
-then the bootstrap node, and the node that runs the operator last. It talks
-to each node through annotations on its Node, as for upgrades
-([ADR-0011](adr/0011-node-settings-roll-out-through-node-annotations.md)).
+1. checks what the drain would do, and can hold the node before it is cordoned: see
+   [What holds a node](#what-holds-a-node);
+2. cordons and drains the node, with the drain of an upgrade and its `spec.drain` (timeout, settle time,
+   `continueOnTimeout`). The class `restart` needs neither;
+3. gives the node its settings. The node restarts kubelet or reboots, and says when kubelet is Ready with them;
+4. uncordons the node when it is Ready;
+5. waits for the PodDisruptionBudgets to have their healthy pods back, at most the settle time, and goes on.
 
-| Annotation (`k4all.magesgate.com/…`) | Written by | Meaning |
-|---|---|---|
-| `node-settings-target` | operator | settings hash the node must apply, written once it is drained |
-| `node-settings-applied` | node | settings hash the node applied, once kubelet is Ready with it |
-| `node-settings-message` | node | why the node waits (`waiting: …`) or refuses the settings (any other text); removed with `applied` |
-| `node-settings-step` | operator | the node is in its step, from the cordon to the uncordon (JSON: hash, action class, who cordoned it, the drain's start) |
-| `draining` (a label) | operator | from the cordon to the uncordon, as in an upgrade |
+No node starts while another one is not Ready.
 
-On `kube-system/kubelet-config` the operator keeps the annotation
-`k4all.magesgate.com/node-settings`. It is JSON with the settings hash, the
-kubelet fields k4all wrote, what each of them had before k4all first wrote
-it, the hugepages and IOMMU, and the settings of older hashes some node still
-has. The nodes read the kernel arguments from there.
+- **To stop it**, set `spec.nodes.rollout.paused: true`, or use **Pause** in the addon. The node in progress finishes.
+- **A new change while a node drains** goes to that node at once.
+- **A node on a release older than v2.7.0** is skipped, with a message, and gets the settings after its upgrade.
+- **A node that joins later** gets its step too. The kubelet settings it has from kubeadm already.
+- **An upgrade and the rollout never run together.** The rollout starts no node while a ClusterUpgrade is Progressing or
+  Paused, while a hop runs on a node, also one started by hand, or while a cluster patch is synced. A node in its step
+  finishes.
 
-For each node, the operator:
+### What is refused
 
-1. writes the settings into `kubelet-config`, the first time for these
-   settings;
-2. cordons and drains the node, with the drain of a ClusterUpgrade and its
-   `spec.drain` (timeout, PDB settle time, `continueOnTimeout`). A single node
-   is cordoned only: its workloads stop for the reboot. A `restart` needs no
-   drain, so the node is not cordoned. A node whose drain could never end
-   (a budget that allows no disruption) is not cordoned, as in an upgrade;
-3. writes `node-settings-target`;
-4. waits for `node-settings-applied` to name the target and the node to be
-   Ready, then uncordons the node;
-5. waits for the PodDisruptionBudgets to have their healthy pods back, at most
-   the settle time, and goes on with the next node.
+The operator checks the settings before it writes anything, and names the node that they do not fit:
 
-On the node, `k4all-upgrade agent` (every minute) sees a target other than
-`applied`:
+- the reserved CPUs must exist on every node, and leave a CPU for its pods;
+- the hugepages may take at most 80 % of the memory of the smallest node. The addon warns from 50 %;
+- `maxPods` must fit the pod CIDR of each node. With Cilium's /24 that is 250. Calico has no such limit.
 
-- While an upgrade hop runs on the node, it waits and says so in the message.
-- It checks that `kubelet-config` carries that settings hash.
-- It refuses, with a message, kernel arguments set by hand that would clash
-  (hand-set hugepages, or another IOMMU value), and a CPU manager or kernel
-  argument change on a node that is not cordoned.
-- It runs `kubeadm upgrade node phase kubelet-config`, which writes
-  `/var/lib/kubelet/config.yaml` from `kubelet-config`.
-- When the CPU manager policy or the reserved CPUs change, it stops kubelet
-  and removes `/var/lib/kubelet/cpu_manager_state` and
-  `memory_manager_state`.
-- It sets or removes only the kernel arguments it added itself. It keeps
-  their list in `/etc/k4all/node-settings.json`, and a kernel argument set by
-  hand is never touched.
-- It restarts kubelet, or reboots when the kernel arguments changed, the same
-  way a hop does: kubelet and the pods are stopped first.
-- Once kubelet is Ready, it writes `node-settings-applied`.
+A node refuses kernel arguments that clash with yours: hugepages that you set by hand, or another value for the
+IOMMU. Remove yours (`sudo rpm-ostree kargs --delete=...`), or leave the setting out. It also refuses the IOMMU on a
+CPU that is neither Intel's nor AMD's, and a reboot while another deployment is staged. The rollout waits at this node
+until the cause is gone or the settings change.
 
-`spec.nodes.rollout.paused: true` stops the rollout before the next node; the
-node in progress finishes. Settings changed while a node drains go to that
-node at once. A node that refuses the settings holds the rollout until the
-cause is fixed or the settings change.
+## What holds a node
 
-The rollout does not start a node while a ClusterUpgrade is Progressing or
-Paused, or while a node runs a hop (also one started by hand). It does not
-write `kubelet-config` then either. A node in its step finishes.
+Before a node drains, the operator makes the same check as before a hop, with the same fixes in the same modes
+(`spec.upgrades.remediations`): see [Before you upgrade](upgrades.md#before-you-upgrade-from-v272). A change of
+`maxPods` alone drains nothing and is not checked, and neither is a single node.
 
-Nodes on a release older than v2.7.0 have no agent for the settings. They
-are skipped, with a message, and get them after their upgrade. A
-Kubernetes hop's kubeadm also writes `config.yaml` from `kubelet-config`.
-So a node the rollout has not reached yet (paused, or older) can get new CPU
-manager settings without their reset. From v2.7.0 the hop then removes the
-two state files before its reboot, when kubelet and every pod are stopped.
+Every finding that blocks holds the node before its cordon. A finding that only disrupts never waits: the rollout has no
+`confirmDisruptions`.
 
-### Status and validation
-
-`status.nodes` of the ClusterConfig shows the rollout:
-
-- `settingsHash`: the settings every node must have;
-- `rollout.phase`: `Idle` (every node has them), `Rolling`, `Paused` or
-  `Blocked`, with `currentNode` and `message`;
-- `perNode`: each node's `appliedHash`, `phase` (`Done`, `Pending`,
-  `Draining`, `Applying`, `Skipped`) and `message`.
-
-The condition `NodeSettingsRollout` is True once every node has the settings.
-Otherwise it is False, and its reason says why:
-
-| Reason | Meaning |
-|---|---|
-| `Rolling` | the rollout is moving |
-| `Paused` | `spec.nodes.rollout.paused` |
-| `Invalid` | the settings do not fit a node |
-| `UpgradeInProgress` | a ClusterUpgrade or a hop runs, or (v2.7.2) a ClusterUpgrade still has a change to put back (see [the rollout and a ClusterUpgrade](#the-node-settings-rollout)) |
-| `NodeRefused` | a node's agent refuses the settings |
-| `DrainBlocked` | a budget that allows no disruption, or a pod that declares no controller, keeps a node's drain from ending (the message names them; see [Drains that never end](upgrades.md#drains-that-never-end) and [Pods that declare no controller](upgrades.md#pods-that-declare-no-controller)) |
-| `DrainTimeout` | a drain took longer than the timeout; the node stays cordoned and the drain goes on |
-| `WaitingForApproval` (v2.7.2) | a fix in mode `ask` waits for an approval in `spec.nodes.rollout.approvals` (see [Before you upgrade](#the-node-settings-rollout)) |
-| `Remediating` (v2.7.2) | a fix is applied before the node's drain |
-| `Restoring` (v2.7.2) | the node is done, and what k4all changed for its drain is put back |
-| `RestoreFailed` (v2.7.2) | a put-back failed: fix the cause; the operator tries it again at each reconcile |
-| `NodesSkipped` | the nodes left are older than v2.7.0 |
-| `KubeletConfigMissing` | there is no `kube-system/kubelet-config` |
-
-The operator refuses settings that do not fit, before it writes anything, and
-names the node:
-
-- the reserved CPUs must exist on every node and leave CPUs for its pods;
-- the hugepages may take at most 80 % of the smallest node's memory (the
-  addon warns from 50 %);
-- maxPods must fit each node's pod CIDR. That is at most 250 with Cilium's
-  /24 (`cluster-pool-ipv4-mask-size` of `cilium-config`), or each node's
-  `spec.podCIDR`. Calico takes its address blocks on demand, so there is no
-  limit.
-
-To follow a rollout:
-
-```bash
-kubectl get clusterconfig -o jsonpath='{.items[0].status.nodes}'
-kubectl get node <name> -o jsonpath='{.metadata.annotations}'
-sudo cat /etc/k4all/node-settings.json; sudo rpm-ostree kargs
-```
-
-Kernel arguments live in the OS deployment, like
-`/etc/k4all/node-settings.json`. A `bootc rollback` therefore boots the
-previous deployment with the kernel arguments it had. A change of kernel
-arguments (hugepages, IOMMU) makes a new deployment of the same release. So
-after such a change, `bootc rollback` boots the same release with the
-previous kernel arguments, and the release before it can no longer be
-reached by rollback. The next hop's image keeps the kernel arguments.
-
-## The node-settings rollout
-
-The node-settings rollout gets the same check before each node that drains
-(CPU manager, reserved CPUs, topology manager, hugepages, IOMMU; a `maxPods`
-change drains nothing and is not checked, and neither is a single node),
-and the same fixes with the same modes, `spec.upgrades.remediations`. Every
-Blocks finding holds the node before its cordon; v2.7.1 held it only on a
-budget that never allows a disruption and on pods that declare no
-controller. Its blockers are in `status.nodes.perNode[].blockers` of the
-ClusterConfig, its records in `status.nodes.remediations`, with the hop
-`nodes-<settingsHash>`. Its approvals are its own,
-`spec.nodes.rollout.approvals`, bound to the settings they were given for
-instead of a release:
+The answers are the rollout's own, in `spec.nodes.rollout.approvals`. They belong to the settings that they were given
+for, not to a release:
 
 ```yaml
 spec:
@@ -231,50 +138,96 @@ spec:
           # node: worker-2                  # only this node's drain; left out: every node
 ```
 
-- **An approval counts only for its `settingsHash`.** An approval for
-  another hash is ignored, so it never carries over to the next change of
-  `spec.nodes`. Writing approvals does not change the hash.
-- **The rollout has no `confirmDisruptions`:** a Disrupts finding does not
-  wait.
-- **A budget that never allows a disruption** held the v2.7.1 rollout with
-  `DrainBlocked`. It offers `pdb-scale-up` or `pdb-relax-for-node`, both
-  `ask` by default, so the rollout now reports `WaitingForApproval`, with
-  the same message as v2.7.1. With both fixes `off`, or neither offered, it
-  is `DrainBlocked`.
-- **Put back.** A node's fixes are put back once it reports the new
-  settings, is Ready and is out of its step (k4all's cordon lifted: a node
-  you cordoned yourself gets them back too). The next node waits for that.
-  The records of a node not in its step come back at once when the rollout
-  is paused, waits for a ClusterUpgrade, has settings that do not fit, or
-  `spec.nodes` changes, and when the node is gone.
-- **No retry, restore or Put back now in this release.** The rollout has
-  no `retry` or `restore` annotation, and the addon no **Put back now** for
-  its records. A failed put-back holds the rollout with `RestoreFailed`: fix
-  the cause, and the operator tries it again at each reconcile. A fix that
-  could not be applied holds its node (`RemediationFailed`) until an
-  Accept.
-- While a node drains, a refused eviction becomes an `EvictionRefused`
-  blocker with the fixes of the node's findings, and an answer to it is
-  applied at once.
-- The condition `NodeSettingsRollout` gets the reasons
-  `WaitingForApproval`, `Remediating`, `Restoring` and `RestoreFailed`,
-  next to `DrainBlocked`. The Events go on the ClusterConfig and on the
-  changed object.
-- The installer refuses `nodes.rollout.approvals` in a kickstart: a new
-  cluster has no rollout to answer.
+An approval for another `settingsHash` is ignored, so it never carries over to the next change of `spec.nodes`. Writing
+approvals does not change the hash. The installer refuses approvals in a kickstart.
 
-**A ClusterUpgrade and the rollout never run together**, so an object
-carries the records of one of them at a time. Each waits while the other
-still has a change to put back, and its message names the record and says
-what to do:
+**What a fix changed is put back** once the node has the settings, is Ready and is out of its step. The next node waits
+for that. The changes made for a node that is not in its step come back at once when the rollout is paused, waits for
+an upgrade or has settings that do not fit, when `spec.nodes` changes, and when the node is gone.
 
-- **The rollout waits** (reason `UpgradeInProgress`) while a ClusterUpgrade
-  record is on its object: "it has changes to put back (`<fix>` on
-  `<object>` for `<node>`): it does once that node is done with its hop; if
-  its restore failed (ClusterUpgrade RestoreFailed), fix the cause, then
-  annotate the ClusterUpgrade with k4all.magesgate.com/retry".
-- **A ClusterUpgrade starts no node** while a rollout record is on its
-  object. The upgrade's message and the next node's read: "waiting for the
-  node-settings rollout to put back what it changed (…): it does once that
-  node has its settings; if its restore failed (NodeSettingsRollout
-  RestoreFailed), fix the cause and it tries again".
+**The rollout has no retry and no "Put back now"**, neither as an annotation nor in the addon:
+
+- a fix that could not be applied holds its node (`RemediationFailed`), until an Accept, or an approval of another fix of
+  the same finding;
+- a put-back that failed holds the rollout (`RestoreFailed`). Fix the cause: the operator tries again by itself.
+
+An upgrade and the rollout also wait for each other's changes to be put back. The message of the one that waits names the
+change, and says what to do.
+
+## When it does not go on
+
+```bash
+kubectl get clusterconfig -o jsonpath='{.items[0].status.nodes}' | jq
+```
+
+- `settingsHash`: the settings that every node must have;
+- `rollout.phase`: `Idle` (every node has them), `Rolling`, `Paused` or `Blocked`, with `currentNode` and `message`;
+- `perNode`: for each node its `appliedHash`, its `phase` (`Done`, `Pending`, `Draining`, `Applying`, `Skipped`), a
+  `message` and its `blockers`;
+- `remediations`: what the fixes changed. The hop is `nodes-<settingsHash>`.
+
+The condition `NodeSettingsRollout` is True (`RolledOut`) once every node has the settings. Otherwise its reason says
+why not:
+
+| Reason | What it means, and what to do |
+|---|---|
+| `Rolling` | it goes on, or waits for a node to be Ready or for a budget. The message says which |
+| `Paused` | `spec.nodes.rollout.paused` is true |
+| `Invalid` | the settings do not fit a node: change them |
+| `UpgradeInProgress` | an upgrade runs, or has a change to put back. The rollout goes on after it |
+| `NodeRefused` | a node refuses the settings. The message has the node's reason |
+| `DrainBlocked` | something keeps the drain from ending, and there is no fix to approve, or the fix failed: see [Drains that never end](upgrades.md#drains-that-never-end) and [Pods that declare no controller](upgrades.md#pods-that-declare-no-controller) |
+| `WaitingForApproval` | a fix waits for your answer in `spec.nodes.rollout.approvals` |
+| `Remediating` | a fix is applied before the drain |
+| `DrainTimeout` | the drain took longer than its timeout. The node stays cordoned and the drain goes on: let the pods go, or set `spec.drain.continueOnTimeout` of the ClusterUpgrade `k4all` |
+| `Restoring` | what a fix changed is put back |
+| `RestoreFailed` | that failed: fix the cause |
+| `NodesSkipped` | the nodes that are left run a release older than v2.7.0: upgrade them |
+| `KubeletConfigMissing`, `KubeletConfigUnreadable` | the ConfigMap `kube-system/kubelet-config` is not there, or cannot be read |
+
+On the node:
+
+```bash
+kubectl get node <name> -o jsonpath='{.metadata.annotations}' | jq   # what it was asked for, and its message
+sudo cat /etc/k4all/node-settings.json                               # what k4all added on this node
+sudo rpm-ostree kargs                                                # the kernel arguments of the next boot
+```
+
+## `bootc rollback` after a change of the kernel arguments
+
+Kernel arguments belong to the deployment of the operating system, and so does `/etc/k4all/node-settings.json`. A new
+kernel argument makes a new deployment of the same release. So `bootc rollback` boots the **same release** with the
+previous kernel arguments, and the release before it cannot be reached by a rollback any more. The next hop keeps the
+kernel arguments.
+
+## How the operator and a node talk
+
+Through annotations on the Node, as for upgrades. Why that way:
+[ADR-0011](adr/0011-node-settings-roll-out-through-node-annotations.md).
+
+| Annotation (`k4all.magesgate.com/…`) | Written by | Meaning |
+|---|---|---|
+| `node-settings-target` | operator | hash of the settings that the node must apply, written once it is drained |
+| `node-settings-applied` | node | hash of the settings that it applied, once kubelet is Ready with them |
+| `node-settings-message` | node | why it waits (`waiting: …`) or refuses the settings (any other text) |
+| `node-settings-step` | operator | the node is in its step, from the cordon to the uncordon (JSON) |
+| `draining` (a label) | operator | from the cordon to the uncordon, as in an upgrade |
+
+The settings themselves are in the ConfigMap `kube-system/kubelet-config`, which is kubeadm's KubeletConfiguration for
+every node. The operator writes its fields there, and the rest in its annotation `k4all.magesgate.com/node-settings`:
+the hash, the hugepages and the IOMMU, and what each field had before. A field of k4all's that somebody changes there
+gets k4all's value back.
+
+On the node, `k4all-upgrade agent` looks every minute. When the target is not what it applied, it:
+
+1. waits while a hop runs on the node;
+2. runs `kubeadm upgrade node phase kubelet-config`, which writes `/var/lib/kubelet/config.yaml`;
+3. sets and removes its kernel arguments;
+4. when the CPU manager or the reserved CPUs change, stops kubelet and removes `/var/lib/kubelet/cpu_manager_state` and
+   `memory_manager_state`;
+5. restarts kubelet, or stops the pods and reboots;
+6. writes `node-settings-applied` when kubelet is Ready.
+
+It changes nothing that needs a drain on a node that is not cordoned. A Kubernetes hop writes the kubelet's
+configuration from the same ConfigMap: when that brings new CPU manager settings, the hop removes the two state files
+too, before its reboot.

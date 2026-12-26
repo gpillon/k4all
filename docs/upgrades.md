@@ -3523,8 +3523,8 @@ The operator evicts itself once per drain. It does so only when another node
 is Ready and schedulable, and never a pod put back on the node after the
 drain started. A single node is not drained, so nothing changes there.
 
-The node-settings rollout (see [Node settings](node-settings.md#node-settings-from-v270)) and a ClusterUpgrade never change two
-nodes at once. A ClusterUpgrade cordons no node while a node is in its
+The node-settings rollout (see [Node settings](node-settings.md)) and a
+ClusterUpgrade never change two nodes at once. A ClusterUpgrade cordons no node while a node is in its
 node-settings step, and a node-settings step does not start during a
 ClusterUpgrade.
 
@@ -3540,7 +3540,7 @@ answers (*Before you upgrade* on its Upgrades page, see
 This section is the same thing in the API, for kubectl.
 
 It works for a ClusterUpgrade, and with approvals of its own for the
-node-settings rollout (below). A hop that `k4all-upgrade` drives itself
+node-settings rollout ([node-settings.md](node-settings.md#what-holds-a-node)). A hop that `k4all-upgrade` drives itself
 reads the operator's verdict but applies no fix (see
 [Drains that never end](#drains-that-never-end)).
 
@@ -3707,7 +3707,7 @@ and the API server refuses it ("must be of type string"). The addon writes
 JSON and is not affected; the installer's kickstart says to quote it.
 
 The same modes apply to the node-settings rollout (see
-[Node settings](node-settings.md#node-settings-from-v270)).
+[Node settings](node-settings.md#what-holds-a-node)).
 
 ### Approvals
 
@@ -4101,12 +4101,6 @@ single-instance CloudNativePG on a single node needs nothing.
     sudo firewall-cmd --zone="$zone" --add-interface="$i"
   done
   ```
-- Clusters installed from v2.6.5 accept 250 pods per node (`maxPods` in
-  `kube-system/kubelet-config`; the kubelet's default is 110). Existing
-  clusters keep their `kubelet-config`. To raise the limit on one, add
-  `maxPods: 250` to the `kubelet-config` ConfigMap, then on every node run
-  `sudo kubeadm upgrade node phase kubelet-config` and
-  `sudo systemctl restart kubelet`.
 - From v2.6.6 (k4all-operator v0.5.5 and later) an apply of KubeVirt or CDI
   keeps the feature gates set on the cluster
   (`spec.configuration.developerConfiguration.featureGates` of the KubeVirt
