@@ -528,6 +528,8 @@ class FakeHost(ku.Host):
                            "image": args[2], "digest": manifest_digest(version)}
             return Proc()
         if args[:3] == ["upgrade", "--from-downloaded", "--apply"]:
+            if not self.staged:
+                return Proc(returncode=1, stderr="No staged deployment found")
             self.reboot_now()
             return Proc()
         if args[:1] == ["rollback"]:

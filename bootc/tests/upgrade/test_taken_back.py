@@ -6,6 +6,10 @@ a promotion back"). A node that saved a plan for the bad release drops it,
 or plans again, before the hop starts and once more when its image is
 downloaded. From the first change of the cluster on, the hop goes to its
 end. A node that cannot read the published graph goes on with its plan.
+
+The graph of a release that was taken back is the graph from before its
+promotion, and GitHub can serve that one for minutes after a promotion too:
+a release that is only not listed is looked for twice.
 """
 
 import datetime
@@ -31,9 +35,11 @@ WITH_BAD = BEFORE + [rel("v2.8.3", "patch", "v2.8.0")]
 WITH_BAD_KUBERNETES = BEFORE + [rel("v2.8.3", "patch", "v2.8.0", "1.36.9")]
 WITH_NEXT = BEFORE + [rel("v2.8.3", "patch", "v2.8.0", blocked=True),
                       rel("v2.8.4", "patch", "v2.8.0")]
+GIVEN_UP = BEFORE + [rel("v2.8.4", "patch", "v2.8.0")]
 CANDIDATE_GRAPH = "https://github.com/gpillon/k4all/releases/download/" \
                   "v2.9.0-rc.1/upgrade-graph.json"
-GONE = "the upgrade graph no longer lists v2.8.3 (a release that was taken back)"
+GONE = "v2.8.3 is not in the published graph (it was taken back, or GitHub " \
+       "still serves an older graph)"
 
 
 @pytest.fixture
@@ -103,6 +109,17 @@ def during_the_download(host, change):
     host._bootc = slow
 
 
+def during_the_wait(host, change):
+    """``change`` happens between the two looks at the graph."""
+    sleep = host.sleep
+
+    def longer(seconds):
+        sleep(seconds)
+        if seconds == ku.GRAPH_AGAIN_SECONDS:
+            change(host)
+    host.sleep = longer
+
+
 def breaks(host, step):
     """The command of ``step`` fails until the returned function is called."""
     real, broken = host._dispatch, [True]
@@ -117,6 +134,10 @@ def breaks(host, step):
 
 def is_drain(argv):
     return argv[0] == "kubectl" and "drain" in argv
+
+
+def is_unpause(argv):
+    return argv[-2:] == [ku.ANNOTATION_IN_PROGRESS + "-", "--overwrite"]
 
 
 def is_kubeadm_apply(argv):
@@ -183,6 +204,84 @@ def test_the_agent_takes_no_target_that_was_taken_back(node):
     assert host.annotations[ku.ANNOTATION_REASON] == ku.REASON_TARGET_REJECTED
 
 
+@pytest.mark.parametrize("graph", [WITH_NEXT, GIVEN_UP],
+                         ids=["blocked", "not listed"])
+@pytest.mark.parametrize("mode", ["auto", "manual"])
+def test_a_hold_that_never_ends_does_not_keep_the_node_from_the_next_release(
+        node, mode, graph):
+    """The preflight refuses v2.8.3 for a reason that does not go away, such
+    as an older Kubernetes minor. v2.8.4 takes its place and is Latest."""
+    host = node(mode)
+    real = ku.Upgrader.preflight
+
+    def preflight(self, st):
+        if st["hop"]["to"] == "v2.8.3":
+            raise ku.UpgradeError("this node cannot go to v2.8.3")
+        real(self, st)
+    ku.Upgrader.preflight = preflight
+    try:
+        run_cli(host, *(["auto"] if mode == "auto" else ["run", "--yes"]))
+        assert "cannot go to v2.8.3" in state(host)["hold"]["reason"]
+        publish_graph(host, graph)
+        host.clock = NEXT_SATURDAY
+        run_cli(host, "auto" if mode == "auto" else "resume")
+    finally:
+        ku.Upgrader.preflight = real
+    if mode == "auto":
+        assert host.booted["version"] == "v2.8.4"
+    elif graph is GIVEN_UP:
+        assert dropped(host)
+    else:
+        assert "v2.8.3 is blocked" in state(host)["hold"]["reason"], \
+            "the target of a person: a person decides"
+
+
+# --- a graph that is old for a moment ----------------------------------------
+@pytest.mark.parametrize("moment", ["before", "download"])
+def test_an_old_graph_for_a_moment_does_not_end_a_good_plan(node, moment):
+    host = node("auto", role="worker")
+    if moment == "before":
+        run_cli(host, "auto")
+        take_back(host)
+    else:
+        during_the_download(host, take_back)
+    during_the_wait(host, lambda h: publish_graph(h, WITH_BAD))
+    host.unschedulable = True
+    host.clock = NEXT_SATURDAY
+    run_cli(host, "auto")
+    assert host.booted["version"] == "v2.8.3"
+    assert downloaded(host) == ["v2.8.3"]
+    assert host.sleeps.count(ku.GRAPH_AGAIN_SECONDS) == 1
+
+
+def test_a_graph_that_cannot_be_read_the_second_time_changes_nothing(node):
+    host = node()
+    during_the_download(host, take_back)
+    during_the_wait(host, lambda h: h.urls.clear())
+    assert run_cli(host, "run", "--yes") == 3
+    assert dropped(host) and cluster_untouched(host)
+
+
+def test_a_blocked_release_is_certain_at_once(node):
+    host = node("auto")
+    during_the_download(host, lambda h: publish_graph(h, WITH_NEXT))
+    run_cli(host, "auto")
+    assert ku.GRAPH_AGAIN_SECONDS not in host.sleeps
+
+
+@pytest.mark.parametrize("answer", [
+    b"", b"<html>", b"[]", b'{"message": "Not Found"}', b'{"releases": null}',
+    b'{"releases": []}', b'{"releases": [{"version": "v2.8.2"}]}'])
+def test_an_answer_that_is_no_graph_changes_nothing(node, answer):
+    host = node()
+
+    def change(host):
+        host.urls = dict.fromkeys(host.urls, answer)
+    during_the_download(host, change)
+    assert run_cli(host, "run", "--yes") == 0
+    assert host.booted["version"] == "v2.8.3"
+
+
 # --- the image is downloaded -----------------------------------------------
 @pytest.mark.parametrize("mode", ["auto", "manual"])
 def test_taken_back_during_the_download(node, mode):
@@ -241,6 +340,83 @@ def test_an_image_that_cannot_be_removed_is_said(node):
     assert dropped(host)
     assert [m for m in host.logs if m.startswith("WARNING: the downloaded "
                                                  "image of v2.8.3")]
+
+
+def test_a_bootc_that_does_not_answer_does_not_stop_the_end(node):
+    """The image is gone by then: a HOLD would let the hop go on without
+    one when the release is listed again."""
+    host = node()
+    during_the_download(host, take_back)
+    real, cleaned = host._dispatch, []
+
+    def dispatch(argv, text):
+        if argv[:2] == ["rpm-ostree", "cleanup"]:
+            cleaned.append(argv)
+        elif cleaned and argv[:2] == ["bootc", "status"]:
+            return Proc(returncode=124, stderr="timed out")
+        return real(argv, text)
+    host._dispatch = dispatch
+    assert run_cli(host, "run", "--yes") == 3
+    assert dropped(host) and cluster_untouched(host)
+    assert [m for m in host.logs if m.startswith(
+        "WARNING: the downloaded image of v2.8.3 may still be there")]
+
+
+@pytest.mark.parametrize("phase, step", [("PRE_REBOOT", is_kubeadm_apply),
+                                         ("DRAIN", is_drain)])
+def test_a_hop_without_its_image_downloads_it_again(node, phase, step):
+    """No kubeadm and no reboot with nothing staged."""
+    host = node(nodes=2, graph=WITH_BAD_KUBERNETES)
+    repair = breaks(host, step)
+    run_cli(host, "run", "--yes")
+    assert state(host)["hold"]["phase"] == phase
+    repair()
+    host.staged = None              # a reboot by hand drops it
+    host.calls.clear()
+    run_cli(host, "clear-hold")
+    run_cli(host, "resume")
+    assert host.booted["version"] == "v2.8.3"
+    names = [c[:2] for c in host.calls]
+    assert names.count(["bootc", "switch"]) == 1
+    if phase == "PRE_REBOOT":
+        first = next(i for i, c in enumerate(host.calls) if is_kubeadm_apply(c))
+        assert names.index(["bootc", "switch"]) < first
+
+
+@pytest.mark.parametrize("listed_again", [False, True])
+def test_a_pause_that_cannot_be_removed_is_a_hold(node, listed_again):
+    """Left behind in silence, it stops the k4all-operator on the whole
+    cluster."""
+    host = node()
+    during_the_download(host, take_back)
+    repair = breaks(host, is_unpause)
+    assert run_cli(host, "run", "--yes") == 1
+    assert ku.ANNOTATION_IN_PROGRESS in state(host)["hold"]["reason"]
+    assert host.staged, "the hop can still go on"
+    repair()
+    if listed_again:
+        publish_graph(host, WITH_BAD)
+    run_cli(host, "clear-hold")
+    run_cli(host, "resume")
+    if listed_again:
+        assert host.booted["version"] == "v2.8.3"
+    else:
+        assert dropped(host) and cluster_untouched(host)
+
+
+def test_a_pause_that_goes_at_the_second_try(node):
+    host = node()
+    during_the_download(host, take_back)
+    repair, real = breaks(host, is_unpause), host._dispatch
+
+    def once(argv, text):
+        got = real(argv, text)
+        if is_unpause(argv):
+            repair()
+        return got
+    host._dispatch = once
+    assert run_cli(host, "run", "--yes") == 3
+    assert dropped(host) and cluster_untouched(host)
 
 
 # --- hops that go to their end ---------------------------------------------

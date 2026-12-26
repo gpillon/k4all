@@ -2829,23 +2829,33 @@ def next_release(state):
     return (state.get("hop") or {}).get("to") or state["pending"][0]["version"]
 
 
+# A release that was planned and is not in the published graph was taken
+# back, or an address of GitHub still serves the graph from before it was
+# Latest: promote-release.sh sees that for minutes. The two graphs are the
+# same, so only a later look tells. The wait is short next to a drain,
+# because the node can be cordoned already. A good plan that is dropped all
+# the same is made again at the timer's next pass.
+GRAPH_AGAIN_SECONDS = 120
+
+
 def unlisted(releases, version):
-    """Why no node goes to ``version`` any more when the published graph
-    does not list it: its release was taken back, so the graph is again the
-    one of the release before it (ADR-0022). None when it is listed, and
-    offline: the image's graph ends at the release the image was built from,
-    and says nothing about a later one. A person who wants a release that is
-    not Latest names its graph in graphUrl, and that one lists it."""
+    """Why no node goes to ``version`` when the published graph does not
+    list it: its release was taken back, so the graph is again the one of
+    the release before it (ADR-0022), or this graph is old. None when it is
+    listed, and offline: the image's graph ends at the release the image was
+    built from, and says nothing about a later one. A person who wants a
+    release that is not Latest names its graph in graphUrl, and that one
+    lists it."""
     if not getattr(releases, "published", False) \
             or any(r.key == parse_version(version) for r in releases):
         return None
-    return ("the upgrade graph no longer lists %s (a release that was taken "
-            "back)" % version)
+    return ("%s is not in the published graph (it was taken back, or GitHub "
+            "still serves an older graph)" % version)
 
 
 def withdrawn(releases, version):
-    """Why no node goes to ``version`` any more, whatever node it is:
-    unlisted, or blocked. None while the graph offers it."""
+    """Why no node goes to ``version``, whatever node it is: unlisted, or
+    blocked. None while the graph offers it."""
     if any(r.blocked for r in releases if r.key == parse_version(version)):
         return "%s is blocked" % version
     return unlisted(releases, version)
@@ -4174,14 +4184,16 @@ class Upgrader:
             return []
 
     def annotate(self, value):
-        """Set (value) or remove (None) the pause annotation on this Node."""
+        """Set (value) or remove (None) the pause annotation on this Node.
+        False when that failed."""
         kc = self._kubeconfig()
         if not kc:
-            return
+            return True
         arg = ("%s=%s" % (ANNOTATION_IN_PROGRESS, value)) if value \
             else ANNOTATION_IN_PROGRESS + "-"
-        kubectl(self.host, kc, ["annotate", "node", self._node_name(), arg,
-                                "--overwrite"], check=False)
+        return kubectl(self.host, kc, [
+            "annotate", "node", self._node_name(), arg, "--overwrite"],
+            check=False).returncode == 0
 
     # --- ClusterUpgrade protocol -----------------------------------------
     def read_node(self):
@@ -4741,9 +4753,14 @@ class Upgrader:
         So such a hold is over, and the hop waits, with the reason it waits
         for now: False, as nothing can go on yet. A hold whose check comes
         after the waits (afterWaits) was not reached, and stays; so does
-        every hold while bootc is busy, when nothing was checked."""
+        every hold while bootc is busy, when nothing was checked.
+
+        The plan comes first: its hop may be one that this node can never
+        start, and the graph may have another way by now (check_plan)."""
         if not held_before_start(state):
             return False
+        if self.check_plan(state):
+            return not state.get("hold")
         host, hold = self.host, state["hold"]
         try:
             self.preflight(state)
@@ -4787,8 +4804,9 @@ class Upgrader:
         if k8s_key(target) == k8s_key(current):
             host.log("Kubernetes stays at %s" % current)
             return
-        # From here on the hop changes the cluster, so it goes to its end,
-        # also when its release is taken back now (check_staged_hop).
+        # The hooks and kubeadm change the cluster, so from here on the hop
+        # goes to its end, also when its release is taken back now
+        # (check_staged_hop).
         hop["clusterChanged"] = True
         save_state(host, state)
         role = self._role()
@@ -6800,7 +6818,17 @@ class Upgrader:
                 # may be days old.
                 if (phase == "PRE_REBOOT" or began == phase == "DRAIN") \
                         and self.check_staged_hop(state):
-                    checked = True
+                    checked, began = True, None
+                    continue
+                if began == phase and phase in ("PRE_REBOOT", "DRAIN") \
+                        and not _deployment(bootc_status(host), "staged"):
+                    # The node was rebooted in between, or the tool died
+                    # while it gave the hop up. No kubeadm and no reboot
+                    # without the image they are for.
+                    host.log("the image of %s is not on the node any more"
+                             % state["hop"]["to"])
+                    state["phase"], began = "STAGE", None
+                    self._save(state)
                     continue
                 if phase == "COMMIT":
                     self.commit(state)
@@ -6872,14 +6900,32 @@ class Upgrader:
         minFrom raised). A plan of `run` keeps its target and goes to HOLD
         when that one is listed and no path leads there any more; it is
         dropped when its target was taken back. A plan of the timer is
-        dropped when nothing is left that it may run. The k4all-operator plans again at every
-        reconcile and the agent checks each hop: its plans are left alone.
-        True when the plan changed."""
+        dropped when nothing is left that it may run. The k4all-operator
+        plans again at every reconcile and the agent checks each hop: its
+        plans are left alone. True when the plan changed."""
         if operator_driven(state):
             return False
-        releases = self.graph_loader()
-        why = stale_hop(releases, state)
+        releases, why = self._judge_hop(
+            state, lambda graph: stale_hop(graph, state))
         return why is not None and self._plan_again(state, releases, why)
+
+    def _judge_hop(self, state, judge):
+        """(the upgrade graph, ``judge``'s verdict on it). A next release
+        that is only not listed is looked for a second time after a wait
+        (GRAPH_AGAIN_SECONDS). When the graph cannot be read then, the first
+        answer counts: a plan is soon made again, a hop is not undone."""
+        host, nxt = self.host, next_release(state)
+        releases = self.graph_loader()
+        why = judge(releases)
+        missing = unlisted(releases, nxt)
+        if missing:
+            host.log("%s: reading it again in %d seconds"
+                     % (missing, GRAPH_AGAIN_SECONDS))
+            host.sleep(GRAPH_AGAIN_SECONDS)
+            again = self.graph_loader()
+            if getattr(again, "published", False):
+                releases, why = again, judge(again)
+        return releases, why
 
     def check_staged_hop(self, state):
         """The image of the hop is downloaded, which can take an hour, or a
@@ -6888,8 +6934,8 @@ class Upgrader:
         blocked or taken back since, the hop is given up and the plan is made
         again. True when the plan changed.
 
-        A hop whose kubeadm has started goes to its end: the cluster is on
-        its way to the new Kubernetes. So does a hop of the k4all-operator,
+        A hop that got as far as the hooks and kubeadm goes to its end: the
+        cluster can be on its way to the new Kubernetes. So does a hop of the k4all-operator,
         which cordoned the node and waits for its end. And so does a hop on a
         node that cannot read the published graph: a node without a way to
         GitHub, with a mirror of the images, would never get an upgrade."""
@@ -6897,29 +6943,41 @@ class Upgrader:
         if operator_driven(state) or hop.get("clusterChanged"):
             return False
         try:
-            releases = self.graph_loader()
-        except UpgradeError:
+            releases, why = self._judge_hop(
+                state, lambda graph: withdrawn(graph, hop["to"]))
+        except UpgradeError:        # no graph at all
             return False
-        why = withdrawn(releases, hop["to"])
         return why is not None and self._plan_again(state, releases, why)
 
     def _give_up_staged_hop(self, state):
         """Undo what a hop did up to its drain: the pause of the
         k4all-operator, the cordon, and the downloaded image, or the next hop
-        would find another deployment staged."""
+        would find another deployment staged. An UpgradeError comes before
+        the image is touched: the hop is then on HOLD, and `clear-hold` and
+        `resume` come here again. From there on nothing stops the end."""
         host, hop = self.host, state["hop"]
         self.resume_operator_or_fail(hop)
-        self.annotate(None)
+        kc = self._kubeconfig()
+        if not self.annotate(None):
+            # Left behind, it pauses the k4all-operator for the whole cluster.
+            self._wait_cluster_ready(kc, nodes=False)
+            if not self.annotate(None):
+                raise UpgradeError("cannot remove the annotation %s from Node "
+                                   "%s, which pauses the k4all-operator"
+                                   % (ANNOTATION_IN_PROGRESS, self._node_name()))
         if hop.get("cordoned"):
-            kc = self._kubeconfig()
             kubectl(host, kc, ["uncordon", self._node_name()])
             self._label_draining(kc, False)
         host.run(["rpm-ostree", "cleanup", "--pending"], check=False, timeout=300)
-        if _deployment(bootc_status(host), "staged"):
-            host.log("WARNING: the downloaded image of %s is still there, and "
-                     "the next hop does not start before it is gone. It is "
-                     "only downloaded: any reboot of the node drops it"
-                     % hop["to"])
+        try:
+            left = "is still there" if _deployment(bootc_status(host), "staged") \
+                else None
+        except UpgradeError as exc:
+            left = "may still be there (%s)" % exc
+        if left:
+            host.log("WARNING: the downloaded image of %s %s. The next hop does "
+                     "not start before it is gone. It is only downloaded: any "
+                     "reboot of the node drops it" % (hop["to"], left))
 
     def _plan_again(self, state, releases, why):
         """Make the plan of ``state`` again on ``releases``, because of
@@ -6951,7 +7009,7 @@ class Upgrader:
             "result": "replanned" if path else "dropped", "reason": why,
             "plan": new, "at": host.now().isoformat(timespec="seconds")})
         state.update({"hop": None, "pending": [r.to_dict() for r in path],
-                      "phase": "IDLE" if path else "DONE"})
+                      "phase": "IDLE" if path else "DONE", "hold": None})
         state.pop("waiting", None)
         if path:
             state["target"] = new[-1]
