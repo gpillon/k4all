@@ -385,13 +385,13 @@ def orange_a_request_waits(page):
     a_minor(page, "waiting", run=WEB + "/actions/runs/901", since="2026-12-24")
 
 
-REJECTED = ("v2.9.0 was rejected (the request of 2026-12-24, https://github.com/gpillon/k4all/actions/"
-            "runs/901). It stays a prerelease")
+REJECTED = ("v2.9.0 was rejected on 2026-12-24 (https://github.com/gpillon/k4all/actions/runs/901), "
+            "and stays a prerelease")
 NO_REVIEWER = "v2.9.0 is green, and nobody can be asked to approve it: the environment"
 
 
 def orange_the_maintainer_said_no(page):
-    a_minor(page, "rejected", [REJECTED], run=WEB + "/actions/runs/901", since="2026-12-24")
+    a_minor(page, "rejected", run=WEB + "/actions/runs/901", since="2026-12-24")
 
 
 def orange_nobody_can_say_yes(page):
@@ -1423,23 +1423,45 @@ def test_without_a_request_it_leads_to_the_workflow_that_makes_one(page):
     assert "open since" not in overview(page)
 
 
-@pytest.mark.parametrize("change, kind, title, link", [
-    (orange_the_maintainer_said_no, "candidate-rejected", "v2.9.0 rejected",
-     "/actions/workflows/approval.yaml"),
-    (orange_nobody_can_say_yes, "candidate-no-review", "v2.9.0: approval not possible",
-     "/blob/main/docs/upgrades.md#approving-a-minor")])
-def test_the_issue_of_a_minor_without_a_yes_is_no_second_thing(page, change, kind, title, link):
+@pytest.mark.parametrize("change, reason, run, colour, kind, title, link", [
+    # a rejection is no fault of the run
+    (orange_the_maintainer_said_no, REJECTED, "success", "green", "candidate-rejected",
+     "v2.9.0 rejected", "/actions/workflows/approval.yaml"),
+    (orange_nobody_can_say_yes, NO_REVIEWER, "failure", "orange", "candidate-no-review",
+     "v2.9.0: approval not possible", "/blob/main/docs/upgrades.md#approving-a-minor")])
+def test_the_issue_of_a_minor_without_a_yes_is_no_second_thing(page, change, reason, run, colour, kind,
+                                                               title, link):
     change(page)
-    page.issues = [an_issue("promotion", *page.promotion["red"])]
-    page.runs["promotion"] = [a_run("2026-12-24", "failure")]
+    page.issues = [an_issue("promotion", reason)]
+    page.runs["promotion"] = [a_run("2026-12-24", run)]
     page.make()
     assert page.kinds() == [kind] and page.item(kind)["link"] == WEB + link
     assert ("v2.8.0 remains the current release" in overview(page)) is (kind == "candidate-rejected")
-    assert title in overview(page) and page.machine("promotion")["colour"] == "orange"
+    assert title in overview(page) and page.machine("promotion")["colour"] == colour
     # somebody was asked again since
     a_minor(page, "waiting", run=WEB + "/actions/runs/902", since="2026-12-25")
     page.make()
     assert page.kinds() == ["candidate-big"]
+
+
+def test_a_rejection_waits_for_a_person_and_a_red_check_is_a_fault(page):
+    orange_the_maintainer_said_no(page)
+    page.issues = [an_issue("promotion", REJECTED)]
+    page.runs["promotion"] = [a_run("2026-12-24", "success")]
+    page.make()
+    assert page.item("candidate-rejected")["colour"] == "orange" and page.kinds("red") == []
+    assert "Rejected 24 December" in overview(page)
+    # also when the lab's result is not there any more
+    page.promotion["lab"] = {"state": "waiting", "needsPerson": False, "run": None, "why": "x"}
+    page.make()
+    assert page.kinds() == ["candidate-rejected"]
+    # a check that turned red since
+    page.promotion.update(action="stay", red=["the check vm-test is not green: failed"], lab=None)
+    page.issues = [an_issue("promotion", *page.promotion["red"], REJECTED)]
+    page.runs["promotion"] = [a_run("2026-12-24", "failure")]
+    page.make()
+    assert page.kinds() == ["stopped"] and page.item("stopped")["colour"] == "red"
+    assert page.machine("promotion")["colour"] == "red"
 
 
 def test_the_states_of_the_lab_are_the_ones_of_the_promotion():

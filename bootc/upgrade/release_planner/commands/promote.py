@@ -32,11 +32,14 @@ writes one JSON object:
              not-yet     a check is red or missing, or it is not a day old
              due         the next run of approval.yaml asks
              waiting     run is the page where somebody can approve it, since a day
-             rejected    and nobody asks again for the same files. It is red
+             rejected    on the day since, and nobody asks again for the same files.
+                         That is a decision, and is not red. It is told in person
              not-set-up  nobody can be asked. It is red
            why is the reason in red, or null. request is what a click stands for
-           (release_planner/approval.py), null for not-yet
+           (release_planner/approval.py), null while a check is red or missing
   red      why it stays a prerelease
+  person   why it waits for a person although nothing is broken: a rejected minor. It
+           opens the issue of the promotion, as a red reason does
   lines    what else there is to say
 
 It is promoted when all of this holds: it is the only candidate, no tag of a
@@ -64,9 +67,9 @@ What else holds depends on --kind, what started the run:
             --candidate, what the schedule would do on Thursday
 
 Exit 0 to promote. Exit 1 when a release stays, or when a fact or a result is
-missing: a human is needed. Exit 3 when there is nothing to promote and nobody
-has to act now, as when a minor or a new candidate waits; 2 is a wrong command
-line.
+missing: a human is needed. Exit 3 when there is nothing to promote and nothing is
+broken, as when a minor or a new candidate waits, or a minor was rejected; 2 is a
+wrong command line.
 A caller must use the exit code: the verdict of `--verdict FILE` is green for 0
 and for 3.
 """
@@ -106,7 +109,7 @@ def run(args):
             json.dump(decision, fh, indent=2)
             fh.write("\n")
     if args.verdict:
-        verdict.write(args.verdict, "promotion", sections)
+        verdict.write(args.verdict, "promotion", sections, decision["person"])
     for reason in decision["red"]:
         error(reason)
     return EXIT[decision["action"]]

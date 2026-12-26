@@ -267,7 +267,8 @@ EN = {
             "title": "{version} rejected",
             "text": ("Published, and not approved as the current release.",
                      "{current} remains the current release."),
-            "next": "A new release, or a new approval request."},
+            "facts": (("Rejected", "{since}"),),
+            "next": "A new release, a new approval request, or withdrawal of {version}."},
         "candidate-no-review": {
             "title": "{version}: approval not possible",
             "text": "Published, not yet the current release. A minor release always has a manual "

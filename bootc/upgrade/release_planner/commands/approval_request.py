@@ -25,9 +25,9 @@ day, and this command asks it. Then nobody is asked when
 about no candidate and closes nothing.
 
 Exit 0 to ask, 3 when nobody has to be asked, 1 when a fact is missing: then nothing is
-asked and nothing closed. Exit 3 can come with a red verdict, for the issue: a
-rejection and an environment without protection are said there once, and not with a
-red run on each day.
+asked and nothing closed. Exit 3 can come with a red verdict, for the issue: an
+environment without protection is said there once, and not with a red run on each day.
+A rejection is in the verdict too, and is not red (`person` of `promote`).
 """
 
 import json
@@ -56,47 +56,48 @@ def add_arguments(parser):
 
 
 def _trial(facts):
-    """(the decision, the section of the verdict)"""
+    """(the decision, the section of the verdict, its reasons for a person)"""
     latest = promotion.the_latest(promotion.read_releases(facts)).tag
     why = approval.not_protected(facts)
     if why:
         raise FactError(why)
     request = approval.trial_of(latest, promotion.read_assets(facts, latest)[0])
     return {"ask": True, "candidate": None, "request": request, "close": []}, (
-        "Approval: a trial", [], ["%s is the Latest release: the request can promote nothing" % latest])
+        "Approval: a trial", [], ["%s is the Latest release: the request can promote nothing" % latest]), []
 
 
 def _candidate(facts, now, again):
     decision = promotion.decide(facts, "", promotion.SCHEDULE, now)
-    red, found = decision["red"], decision["approval"]
-    for reason in red:
+    found = decision["approval"]
+    for reason in decision["red"]:
         if reason.startswith(COULD_NOT):
             raise FactError(reason.removeprefix(COULD_NOT))
     word, stays = found and found["state"], found and found["run"]
-    if word == approval.REJECTED and again:
-        red.remove(found["why"])
+    if word == approval.REJECTED and again and found["request"]:
         word, stays = approval.DUE, None
+        decision["person"].clear()
     ask = word == approval.DUE
     return {"ask": ask, "candidate": found and decision["version"],
             "request": found["request"] if ask else None,
             "close": [one.id for one in approval.requests(facts)
                       if one.state == approval.WAITING and one.url != stays]}, \
-        promotion.section(decision)
+        promotion.section(decision), decision["person"]
 
 
 def run(args):
     facts = Facts(args.facts, args.now.date(), args.repo)
     try:
-        decision, section = _trial(facts) if args.trial else _candidate(facts, args.now, args.again)
+        decision, section, person = _trial(facts) if args.trial else _candidate(
+            facts, args.now, args.again)
         code = ASK if decision["ask"] else NOBODY
     except FactError as exc:
         decision = {"ask": False, "candidate": None, "request": None, "close": []}
-        section, code = ("Approval: nobody is asked", [COULD_NOT + str(exc)], []), UNREAD
+        section, person, code = ("Approval: nobody is asked", [COULD_NOT + str(exc)], []), [], UNREAD
     print(verdict.markdown([section]))
     with open(args.output, "w", encoding="utf-8") as fh:
         json.dump(decision, fh, indent=2)
         fh.write("\n")
-    verdict.write(args.verdict, "promotion", [section])
+    verdict.write(args.verdict, "promotion", [section], person)
     for reason in section[1]:
         if code == UNREAD:
             error(reason)

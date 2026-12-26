@@ -17,7 +17,7 @@ from planner import UPGRADE, run
 from test_lab_workflow import WORKFLOWS, triggers
 from test_release_planner_promote import (
     API, ENVIRONMENTS, FRIDAY, GRAPH, MAIN, NODE, NOTHING, PROMOTE, PROTECTED, RECORD, REQUESTS, STAY,
-    THURSDAY, GitHub, World, before, says_where_to_look, sha, tree, verbs, writes_of)
+    THURSDAY, Actions, GitHub, World, before, says_where_to_look, sha, tree, verbs, writes_of)
 
 from release_planner.status import reason_kind      # planner.py has put it on the path
 
@@ -54,6 +54,11 @@ def ask(world, *args, now=THURSDAY, code=ASK):
     return decision, said["red"], proc.stdout
 
 
+def for_a_person(world):
+    """The reasons for a person in the verdict of the last ask()."""
+    return json.loads((world.path / "verdict.json").read_text())["person"]
+
+
 def asked(world, id=OLD, status="waiting", reviews=(), request=None, **fields):
     """A run of approval.yaml that asked for what is there now, or for ``request``.
     Returns what it asked for."""
@@ -61,6 +66,7 @@ def asked(world, id=OLD, status="waiting", reviews=(), request=None, **fields):
     world.requests.append((dict(
         {"id": id, "path": ".github/workflows/approval.yaml", "event": "schedule",
          "head_branch": "main", "status": status, "created_at": "2026-12-30T15:47:09Z",
+         "updated_at": "2026-12-31T06:12:00Z",
          "html_url": RUNS % id, "own": False}, **fields), request, list(reviews)))
     return request
 
@@ -229,36 +235,91 @@ def test_a_run_of_something_else_is_no_request(world, fields):
 def test_a_rejected_request_is_not_made_again_for_the_same_files(world, status):
     request = asked(world, status=status, reviews=REJECTED)
     decision, red, _ = ask(world, code=NOBODY)
-    (reason,) = red
     assert decision["candidate"] == MINOR and decision["close"] == []
-    assert "%s was rejected" % MINOR in reason and "stays a prerelease" in reason
-    assert RUNS % OLD in reason and "gh workflow run approval.yaml" in reason
-    says_where_to_look(reason, "Approving a minor")
-    assert reason_kind(reason)[0] == "approval"      # the status page knows it
-    # Thursday says it in the same words, so the issue stays and nobody gets a second mail
-    code, thursday, _ = world.ask()
-    assert code == STAY and thursday["red"] == red
-    assert thursday["approval"]["state"] == "rejected"
     # another run of the same tests does not make other files of them
     another_result(world)
-    assert ask(world, code=NOBODY)[1] == red
+    assert ask(world, code=NOBODY)[1] == red == []
     assert request["version"] == MINOR
+
+
+def test_a_rejection_is_a_decision_and_no_fault(world):
+    # Thursday is green, says it, and the issue is for what a person can do next
+    asked(world, status="completed", reviews=REJECTED)
+    code, decision, report = world.ask()
+    assert code == NOTHING and decision["red"] == []
+    # the day of the answer, not of the question
+    assert "%s was rejected on 2026-12-31, and stays a prerelease" % MINOR in report.splitlines()[0]
+    assert decision["approval"] == {
+        "state": "rejected", "run": RUNS % OLD, "since": "2026-12-31", "why": None,
+        "request": decision["approval"]["request"]}
+    (reason,) = decision["person"]
+    assert "%s was rejected on 2026-12-31 (%s)" % (MINOR, RUNS % OLD) in reason
+    assert "stays a prerelease" in reason and report.count(reason) == 1
+    for possible in ("`blocked: true`", "`gh workflow run approval.yaml`", "cut the next release"):
+        assert possible in reason
+    says_where_to_look(reason, "Approving a minor")
+    assert reason_kind(reason)[0] == "approval"      # the status page knows it
+    # the daily run says it in the same words, so nobody gets a second mail
+    assert ask(world, code=NOBODY)[1] == [] and for_a_person(world) == [reason]
+
+
+@pytest.mark.parametrize("args", [[], ["--again"]])
+def test_a_check_that_turns_red_after_a_rejection_is_red(world, args):
+    asked(world, status="completed", reviews=REJECTED)
+    said = world.ask()[1]["person"]
+    world.passed(MINOR, "vm-test", result="failed")
+    code, decision, _ = world.ask()
+    assert code == STAY and "vm-test is not green" in decision["red"][0] and len(decision["red"]) == 1
+    # and it is still rejected: the issue has both, and --again asks nobody for a red one
+    assert decision["person"] == said and decision["approval"]["state"] == "rejected"
+    assert ask(world, *args, code=NOBODY)[1] == decision["red"] and for_a_person(world) == said
+
+
+@pytest.mark.parametrize("args", [[], ["--again"]])
+def test_a_result_that_is_gone_after_a_rejection_does_not_close_the_issue(world, args):
+    # GitHub keeps a result for 90 days, and it is older than the request
+    asked(world, status="completed", reviews=REJECTED)
+    said = world.ask()[1]["person"]
+    world.results[MINOR].pop("vm-test")
+    code, decision, _ = world.ask()
+    assert code == NOTHING and decision["person"] == said != []
+    assert ask(world, *args, code=NOBODY)[1] == [] and for_a_person(world) == said
+
+
+def test_a_fault_of_latest_is_red_also_after_a_rejection(world):
+    asked(world, status="completed", reviews=REJECTED)
+    world.promoted_before("v2.8.0")
+    world.assets["v2.8.0"][GRAPH] = sha("9")
+    code, decision, _ = world.ask()
+    assert code == STAY and "does not have the assets that were tested" in decision["red"][0]
+    assert "was rejected" in decision["person"][0]
 
 
 def test_unless_the_maintainer_starts_it(world):
     request = asked(world, status="completed", reviews=REJECTED)
     decision, red, _ = ask(world, "--again")
-    assert red == [] and decision["request"] == request
+    assert red == for_a_person(world) == [] and decision["request"] == request
     # and then the newest answer counts
     asked(world, OLD + 1, request=request)
-    assert ask(world, code=NOBODY)[1] == [] and world.ask()[0] == NOTHING
+    assert ask(world, code=NOBODY)[1] == for_a_person(world) == []
+    code, decision, _ = world.ask()
+    assert code == NOTHING and decision["person"] == [] and decision["approval"]["state"] == "waiting"
+
+
+def test_an_environment_without_protection_is_red_also_after_a_rejection(world):
+    asked(world, status="completed", reviews=REJECTED)
+    world.environment = None
+    for args in ([], ["--again"]):
+        assert "nobody can be asked" in ask(world, *args, code=NOBODY)[1][0]
 
 
 @pytest.mark.parametrize("change", [other_files, another_commit])
 def test_other_files_are_asked_for_after_a_rejection(world, change):
     asked(world, status="completed", reviews=REJECTED)
     change(world)
-    assert ask(world)[1] == []
+    assert ask(world)[1] == for_a_person(world) == []
+    code, decision, _ = world.ask()
+    assert code == NOTHING and decision["person"] == [] and decision["approval"]["state"] == "due"
 
 
 # --- the environment ------------------------------------------------------------------------
@@ -369,7 +430,8 @@ def test_the_review_of_another_run_does_not_count(world):
     assert code == STAY and "could not check" in decision["red"][0]
 
 
-@pytest.mark.parametrize("change, what", zip(DIFFERENT, ("files", "results", "commit", "Latest release")))
+@pytest.mark.parametrize("change, what", [
+    *zip(DIFFERENT, ("files", "results", "commit", "Latest release"))])
 def test_the_click_is_for_what_was_shown_and_for_nothing_else(world, change, what):
     answered(world)
     change(world)
@@ -573,7 +635,7 @@ def test_an_environment_that_is_not_there_is_a_fact_and_not_a_gap(world):
 
 @pytest.mark.parametrize("gone, file", [
     (ENVIRONMENTS, "approval/environment.json"), (REQUESTS, "approval/requests/runs.json"),
-    (API + "actions/runs/901", "approval/requests/runs.json"),
+    (API + "actions/runs/901/attempts/1", "approval/requests/runs.json"),
     (API + "actions/runs/901/approvals", "approval/requests/runs.json"),
     ("request.json 901", "approval/requests/runs.json"),
     (API + "commits/refs/tags/v2.9.0", "v2.9.0/commit.json")])
@@ -759,22 +821,58 @@ def test_what_the_maintainer_reads_is_in_the_summary_and_not_in_the_log(world):
     assert run.results["promote"] == "skipped" and run.did == []
 
 
-def test_a_rejection_is_in_the_issue_and_nobody_is_asked_again(world):
+def rejected(world):
+    """The run whose request was rejected, as it is afterwards, and the open issue."""
     run = Run(world, click="rejected")
     assert run.results == {"ask": "success", "close": "skipped", "approve": "failure",
                            "promote": "skipped", "report": "success"}, run.log
     assert run.did == ["issue create"]
     (body,) = run.bodies
-    assert "v2.9.0 was rejected" in body and "stays a prerelease" in body
-    assert "v2.9.0 was rejected" in run.summary
+    _, request, reviews = world.requests.pop()
+    asked(world, status="completed", request=request, reviews=reviews)
+    title = run.writes[0][run.writes[0].index("--title") + 1]
+    return run, [{"number": 7, "title": title, "body": body.replace(RUNS % OWN, RUNS % OLD)}]
+
+
+def test_a_rejection_is_in_the_issue_and_nobody_is_asked_again(world):
+    run, issues = rejected(world)
+    assert issues[0]["title"] == "Release automation: the promotion waits for a person"
+    assert "is green, and waits for a person" in issues[0]["body"]
+    assert "v2.9.0 was rejected on 2026-12-31" in issues[0]["body"]
+    assert "v2.9.0 was rejected on 2026-12-31" in run.summary
     # the next day: the same words, so no second mail
-    row, request, reviews = world.requests.pop()
-    asked(world, status="completed", request=request, reviews=reviews, html_url=RUNS % OWN)
-    issues = [{"number": 7, "title": run.writes[0][run.writes[0].index("--title") + 1], "body": body}]
     after = Run(world, issues=issues)
-    assert after.results["approve"] == "skipped" and after.did in ([], ["issue edit"])
+    assert after.results["ask"] == "success" and after.results["approve"] == "skipped"
+    assert after.did == ["issue edit"]
     # and when the maintainer starts it
     assert Run(world, event="workflow_dispatch", click="waiting").results["approve"] == "cancelled"
+
+
+def test_thursday_is_green_after_a_rejection_and_the_issue_stays_open(world):
+    issues = rejected(world)[1]
+    run = Actions(world, github=before(world, MINOR, issues=issues))
+    assert run.results == {"plan": "success", "promote": "skipped", "report": "success"}
+    assert run.did == ["issue edit"] and "--title" not in run.writes[0]
+    assert "v2.9.0 was rejected on 2026-12-31, and stays a prerelease" in run.summary
+    # a check that turned red since is a fault, and the title of the issue says so
+    world.passed(MINOR, "vm-test", result="failed")
+    run = Actions(world, github=before(world, MINOR, issues=issues))
+    assert run.results == {"plan": "failure", "promote": "skipped", "report": "success"}
+    assert run.did == ["issue edit", "issue comment"]
+    assert run.writes[0][run.writes[0].index("--title") + 1].endswith("the promotion is red")
+    body = run.github.api["bodies"][0]
+    assert "vm-test is not green" in body and "v2.9.0 was rejected" in body
+    # and blocked, one of the things that a person can do, it is closed
+    world.block(MINOR)
+    run = Actions(world, github=before(world, MINOR, issues=issues))
+    assert run.results["plan"] == "success" and run.did == ["issue comment", "issue close"]
+
+
+def test_after_a_rejection_other_files_are_a_new_request_and_can_be_approved(world):
+    rejected(world)
+    other_files(world)
+    run = Run(world)
+    assert run.results["promote"] == "success" and run.did == ["release upload", "release edit"]
 
 
 @pytest.mark.parametrize("facts", [
@@ -979,7 +1077,6 @@ def test_a_run_that_waits_holds_no_other_run_up():
 
 
 def test_thursday_promotes_a_patch_while_a_request_is_open(tmp_path):
-    from test_release_planner_promote import Actions
     world = World(tmp_path)
     world.cluster("v2.8.1")
     asked(world, request={"version": MINOR})

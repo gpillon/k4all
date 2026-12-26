@@ -259,11 +259,14 @@ class World:
         assert "Traceback" not in proc.stderr, proc.stderr
         decision = json.loads(output.read_text())
         said = json.loads(verdict.read_text())
-        assert (said["track"], said["red"]) == ("promotion", decision["red"])
+        assert (said["track"], said["red"], said["person"]) == (
+            "promotion", decision["red"], decision["person"])
         assert {PROMOTE: "promote", STAY: "stay", NOTHING: "nothing"}[proc.returncode] == \
             decision["action"]
-        # a red verdict opens the issue; only a promotion has assets
+        # a red verdict opens the issue, or one that waits for a person; only a
+        # promotion has assets
         assert bool(decision["red"]) == (proc.returncode == STAY)
+        assert not decision["person"] or proc.returncode != PROMOTE
         assert bool(decision["assets"]) == (proc.returncode == PROMOTE)
         assert bool(decision["results"]) == (proc.returncode == PROMOTE)
         # the state of the lab says the same as the reasons, in every test here
@@ -1328,7 +1331,9 @@ class GitHub:
         api[REQUESTS]["artifacts"].append({"name": "release-request", "expired": False, "workflow_run": {
             "id": row["id"], "head_branch": row["head_branch"]}})
         run = API + "actions/runs/%d" % row["id"]
-        api[run] = {key: value for key, value in dict(row, name="Approval").items() if key != "own"}
+        # The first attempt asked. What the run itself says is of the last one.
+        api[run + "/attempts/1"] = {
+            key: value for key, value in dict(row, name="Approval").items() if key != "own"}
         api[run + "/approvals"] = [
             {"state": review["state"], "comment": "$(id)", "user": {"login": "somebody"},
              "environments": [{"id": 1, "name": name} for name in review["environments"]]}

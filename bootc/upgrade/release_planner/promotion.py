@@ -495,13 +495,14 @@ def _decide(facts, name, kind, now, decision):
     # check that did not end yet.
     early = kind != DISPATCH and now < published + WAIT
     if entries[version].minor and not asked and kind != APPROVED:
-        decision["approval"], why = approval.state(approval.NOT_YET), (
-            "approval.yaml asks when every check is green and the release is a day old")
-        if not (red or missing or early):
-            decision["approval"], why = approval.look(facts, _request(
-                facts, decision, published, known, lab))
-            red += filter(None, [decision["approval"]["why"]])
-        waits.append("%s is a minor, and a minor waits for the maintainer: %s" % (version, why))
+        decision["approval"], why = approval.look(
+            facts, _request(facts, decision, published, known, lab), not (red or missing or early))
+        red += filter(None, [decision["approval"]["why"]])
+        if decision["approval"]["state"] == approval.REJECTED:
+            decision["person"].append(why)
+            waits.append(why)
+        else:
+            waits.append("%s is a minor, and a minor waits for the maintainer: %s" % (version, why))
     if early:
         waits.append("%s was published less than %d hours ago: it may be promoted from %s UTC on. "
                      "A dispatch with dry_run=false does not wait"
@@ -546,7 +547,8 @@ def decide(facts, name, kind, now):
     the time, with its time zone. A fact that is missing is a red reason, never
     "nothing to promote"."""
     decision = {"action": "stay", "version": None, "latest": None, "latestGraph": None,
-                "assets": {}, "results": [], "lab": None, "approval": None, "red": [], "lines": []}
+                "assets": {}, "results": [], "lab": None, "approval": None, "red": [], "person": [],
+                "lines": []}
     red, ready = decision["red"], False
     try:
         ready = _decide(facts, name, kind, now, decision)
@@ -597,8 +599,10 @@ def for_the_lab(facts):
 
 def section(decision):
     """The decision as a section of a verdict."""
-    version = decision["version"]
+    version, asked = decision["version"], decision["approval"] or {}
     title = {"promote": "promote %s" % version,
              "stay": "%s stays a prerelease" % version if version else "nothing is promoted",
-             "nothing": "nothing to promote"}[decision["action"]]
+             "nothing": "%s was rejected on %s, and stays a prerelease" % (version, asked["since"])
+                        if asked.get("state") == approval.REJECTED else "nothing to promote"
+             }[decision["action"]]
     return "%s: %s" % (TITLE, title), decision["red"], decision["lines"]

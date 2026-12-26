@@ -165,7 +165,8 @@ environment() {
 # requests DIR: the runs of approval.yaml on main that asked for a yes, as
 # DIR/runs.json, with what each asked for, DIR/ID-request.json, and its reviews,
 # DIR/ID-reviews.json. An artifact can have any name, in a fork too: the run says
-# which workflow it is.
+# which workflow it is. Only a first attempt asks, and its end does not move with a
+# re-run: the day of a rejection.
 requests() {
   local run
   gh api --paginate "repos/$REPOSITORY/actions/artifacts?name=release-request&per_page=100" \
@@ -173,11 +174,11 @@ requests() {
     > "$WORK/asked" || return 1
   : > "$WORK/runs"
   for run in $(sort -u "$WORK/asked"); do
-    gh api "repos/$REPOSITORY/actions/runs/$run" > "$WORK/run" || return 1
+    gh api "repos/$REPOSITORY/actions/runs/$run/attempts/1" > "$WORK/run" || return 1
     jq -e '.path == ".github/workflows/approval.yaml" and .head_branch == "main" and
       (.event | IN("schedule", "workflow_dispatch"))' "$WORK/run" > /dev/null || continue
-    jq -c --arg own "${GITHUB_RUN_ID:-}" '{id, path, event, head_branch, status, created_at, html_url,
-      own: ("\(.id)" == $own)}' "$WORK/run" >> "$WORK/runs" || return 1
+    jq -c --arg own "${GITHUB_RUN_ID:-}" '{id, path, event, head_branch, status, created_at,
+      updated_at, html_url, own: ("\(.id)" == $own)}' "$WORK/run" >> "$WORK/runs" || return 1
     gh api "repos/$REPOSITORY/actions/runs/$run/approvals" \
       --jq '[.[] | {state, environments: [.environments[].name]}]' > "$1/$run-reviews.json" || return 1
     rm -rf "$WORK/artifacts"

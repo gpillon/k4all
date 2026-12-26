@@ -504,7 +504,7 @@ not:
 - it was published at least 24 hours ago. Before that nobody has to act: the run
   is not red, also when a check did not end yet;
 - it is not a minor. A minor waits for the maintainer, and the run is not red
-  for that. It is when the minor was rejected, or when nobody can be asked:
+  for that, also when the minor was rejected. It is red when nobody can be asked:
   ["Approving a minor"](#approving-a-minor);
 - it was not promoted before: it has no asset `promotion.json` or
   `promotion-TIME.json`;
@@ -585,7 +585,7 @@ deployments**, tick `release-approval`, and one of the two:
 | Button | What happens |
 |---|---|
 | **Approve and deploy** | The run asks every question of the promotion again, with facts fetched now. When all is green and nothing changed, the minor becomes Latest, on any day. Anything else stops it, and the issue of the promotion says why |
-| **Reject** | The minor stays a prerelease. The issue of the promotion says so until the minor is blocked, promoted or approved after all. Nobody is asked again for the same files, for the 90 days that GitHub keeps the request |
+| **Reject** | The minor stays a prerelease, and nobody is asked again for the same files. The issue of the promotion stays open for what comes next: see "After a rejection" below |
 
 One click of one reviewer is enough. Do not approve from Friday 12:30 to Saturday 16:30
 UTC: somewhere clusters update by themselves then. Nothing checks that.
@@ -595,7 +595,27 @@ files, the results of its tests, and the Latest release that it follows. When on
 changed, the click does nothing, and the next run asks again. The text of the release can
 change without that.
 
-- **To ask now, or once more after a rejection:** `gh workflow run approval.yaml`.
+**After a rejection** nothing is broken, so the promotion of each Thursday is green and says
+"v2.9.0 was rejected on 2026-12-31, and stays a prerelease". Only GitHub shows the run with
+the request as failed: it ends every rejected review that way. The issue of the promotion is
+open until one of these is done, and the status page shows it as an open action:
+
+- **block it**, `blocked: true` in `releases.yaml` on `main`, when it must never become Latest;
+- **ask once more**, `gh workflow run approval.yaml`, when the reason is gone;
+- **cut the next release**, with that block in it.
+
+A check that turns red after the rejection is a fault as ever: the run is red, and the issue
+has both. When the files of the minor change, that is a new question, and the next daily run
+asks it.
+
+**A rejection counts for 90 days** from its request, as long as GitHub keeps that. Then the
+planner does not know of it any more: the issue is closed, and the minor would be asked for
+again. As a rule its test results are older and gone too, and then nobody is asked and it cannot
+become Latest. So do one of the three before that.
+
+More about the requests:
+
+- **To ask now:** `gh workflow run approval.yaml`.
 - **To see a request that can change nothing:** `gh workflow run approval.yaml -f trial=true`.
   It asks for the release that is Latest already. The next daily run closes it.
 - **A request that nobody answers** ends after 30 days, GitHub's limit. The next daily run

@@ -169,7 +169,7 @@ REASONS = (
     ("changed-files", r"the Latest release \S+ does not have the assets that were tested before "),
     ("waits-for-lab", r"(?P<version>v\S+) is waiting for a lab\b|the check lab( with Cilium)? is not green: "),
     ("for-a-person", r"(?P<version>v\S+) .*\bno automatic test runs .* promote it by hand: "),
-    ("approval", r"(?P<version>v[\d.]+)( was rejected \(|: it was rejected|: nobody approved it|"
+    ("approval", r"(?P<version>v[\d.]+)( was rejected on |: it was rejected|: nobody approved it|"
                  r" is green, and nobody can be asked| is not what was approved)"),
     ("required-check", r"the required check \S+ (is red|did not )"),
     ("release-hangs", r"the release (?P<version>v\S+) was tagged more than \d+ days ago"),
@@ -1138,8 +1138,10 @@ class State:
                        untested=untested, command=said.command, **data)
         elif item in ("candidate-big", "candidate-rejected", "candidate-no-review"):
             asked = self._optional(self._promotion)
-            asked = asked and asked.approval.get("state") == "waiting" and asked.approval or {}
-            self._item(item, name, self.links.safe(asked.get("run")) or (
+            asked = asked and asked.approval.get("state") in ("waiting", "rejected") \
+                and asked.approval or {}
+            # a rejected one leads to where a new one is made
+            self._item(item, name, item == "candidate-big" and self.links.safe(asked.get("run")) or (
                 STEPS_OF_APPROVAL if item == "candidate-no-review" else APPROVAL),
                 tests=tests, since=asked.get("since"), **data)
         else:
@@ -1181,6 +1183,8 @@ class State:
             return "lab", "lab", "stopped"
         if self.decision == "refuse":
             return "waiting", "held", "stopped"
+        if self.decision == "rejected":
+            return "waiting", None, "candidate-rejected"    # whatever its results do now
         if self.lab_said and self.lab_said.again:
             return "lab", None, "candidate-lab-again"   # that one ends by itself
         if lab not in ("passed", "not-needed"):
@@ -1194,8 +1198,8 @@ class State:
         if kind is None:
             return "waiting", None, "candidate-not-known"
         if kind == "minor":
-            return "waiting", None, {"rejected": "candidate-rejected", "not-set-up":
-                                     "candidate-no-review"}.get(self.decision, "candidate-big")
+            return "waiting", None, "candidate-no-review" if self.decision == "not-set-up" \
+                else "candidate-big"
         if self.decision == "promote":
             return "waiting", None, "candidate-runs"
         if self.decision == "nothing" and self._is_early(version):
@@ -1209,16 +1213,17 @@ class State:
     def _decided(self, version):
         """What the promotion does with ``version`` on its next day: promote;
         nothing, as it was published less than 24 hours before, or is a minor;
-        refuse; or lab: only the result of the lab is missing. rejected and
-        not-set-up: everything else is green (approval.py)."""
+        refuse; or lab: only the result of the lab is missing. rejected: and no
+        check is red. not-set-up: everything else is green (approval.py)."""
         found = self._promotion()
         action, about, red = found[:3]
         if about is None and red:
             return "refuse"     # more than one waits, and it takes none
         if about != version:
             raise FactError("no decision about %s" % version)
-        if found.approval.get("state") in ("rejected", "not-set-up"):
-            return found.approval["state"]
+        asked = found.approval.get("state")
+        if asked == "not-set-up" or asked == "rejected" and not red:
+            return asked
         if action != "stay":
             return action
         # the lab is all that it waits for, only when no other check is missing or red

@@ -18,15 +18,20 @@ workflows and jobs"):
   - a request waits up to 30 days, and the release goes on living. So the click is
     compared with the facts of its own moment
   - a re-run has the reviews of the runs before it, and they have no time. So a
-    re-run asks and promotes nothing (approval.yaml)
+    re-run asks and promotes nothing (approval.yaml), and a rejection has the day on
+    which the first attempt ended
+
+A rejection is a decision and no fault: nothing is red for it. The issue of the
+promotion stays open for what a person can do next (`person` in the verdict).
 
 Facts, written by promote-facts.sh:
 
   approval/environment.json   {name, can_admins_bypass, protection_rules: [{type,
                               reviewers}]}, or null when GitHub does not have it
   approval/requests/runs.json the runs that left a request, [{id, path, event,
-                              head_branch, status, created_at, html_url, own}]. own:
-                              it is the run that fetched the facts
+                              head_branch, status, created_at, updated_at,
+                              html_url, own}], each as its first attempt was. own: it
+                              is the run that fetched the facts
   approval/requests/ID-request.json   what that run asked for: request_of()
   approval/requests/ID-reviews.json   its reviews, [{state, environments: [name]}]
   TAG/commit.json             {"sha": the commit of the tag}
@@ -58,7 +63,8 @@ NOT_YET, DUE, WAITING, REJECTED, NOT_SET_UP = (
 ENDED = "ended"     # of a run: nobody can answer it any more
 APPROVED = "approved"
 
-# own: the run that reads the facts. answer: APPROVED, REJECTED or None.
+# day: of the request, or of its rejection. own: the run that reads the facts.
+# answer: APPROVED, REJECTED or None.
 Asked = collections.namedtuple("Asked", "id url day state own answer request")
 
 
@@ -119,7 +125,8 @@ def requests(facts):
             request = facts.json("approval/requests/%d-request.json" % number)
             said = _answer(facts.json("approval/requests/%d-reviews.json" % number))
             found.append(Asked(
-                number, row["html_url"], row["created_at"][:10],
+                number, row["html_url"],
+                row["updated_at" if said == REJECTED else "created_at"][:10],
                 REJECTED if said == REJECTED else
                 ENDED if row["status"] == "completed" else WAITING,
                 row["own"], said, request if isinstance(request, dict) else {}))
@@ -147,12 +154,19 @@ def _same(asked, request, fields=BOUND):
     return not asked.get("trial") and all(asked.get(field) == request[field] for field in fields)
 
 
-def look(facts, request):
-    """(the state() of the request for ``request``, what to say of it besides a red
-    reason). FactError."""
+def look(facts, request, ready):
+    """(the state() of the request for ``request``, what to say of it). ``ready``:
+    every check is green, and the release is a day old. A rejection counts without
+    that too: a result that is gone does not take it back. The field `why` is a red
+    reason. FactError."""
     version, asked = request["version"], requests(facts)
+    last = next((one for one in asked if _same(one.request, request, FILES)), None)
+    rejected = last and last.state == REJECTED
+    if not ready and not rejected:
+        return state(NOT_YET), (
+            "approval.yaml asks when every check is green and the release is a day old")
     waits = next((one for one in asked if one.state == WAITING and _same(one.request, request)), None)
-    problem = not_protected(facts)
+    problem = ready and not_protected(facts)
     if problem:
         why = ("%s is green, and nobody can be asked to approve it: %s. A job there would run "
                "without a yes. Set it up (%s)" % (version, problem, DOCS))
@@ -160,12 +174,12 @@ def look(facts, request):
     if waits:
         return state(WAITING, waits, None, request), (
             "the request of %s waits for an answer: %s" % (waits.day, waits.url))
-    last = next((one for one in asked if _same(one.request, request, FILES)), None)
-    if last and last.state == REJECTED:
-        why = ("%s was rejected (the request of %s, %s). It stays a prerelease, and nobody is asked "
-               "again for the same files. To be asked once more: %s (%s)"
-               % (version, last.day, last.url, ASK, DOCS))
-        return state(REJECTED, last, why, request), "the answer was no"
+    if rejected:
+        return state(REJECTED, last, None, request if ready else None), (
+            "%s was rejected on %s (%s), and stays a prerelease. Nobody is asked again for the same "
+            "files. What can be done: set `blocked: true` for it in releases.yaml on main, ask once "
+            "more with `%s`, or cut the next release, with that block in it (%s)"
+            % (version, last.day, last.url, ASK, DOCS))
     return state(DUE, None, None, request), (
         "every check is green. The next run of approval.yaml asks for the approval")
 
