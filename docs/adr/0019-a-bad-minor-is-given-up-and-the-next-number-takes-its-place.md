@@ -54,9 +54,10 @@ use it for a better message.
 
 ## The older stream opens again
 
-A minor closes the stream before it when it is Latest and not blocked, not when
-its tag exists. So a v2.8.4 can follow the tag v2.9.0 when v2.9.0 is given up, or
-is blocked after its promotion was taken back.
+A minor closes the stream before it as soon as it has its tag, because only one
+release at a time waits for its promotion. It does not close the stream when it is
+given up, or blocked after its promotion was taken back: then a v2.8.4 can follow
+the tag v2.9.0.
 
 v2.8.4 is then built in the way of an exit patch (ADR-0010): from the tag of the
 release before it, with the fix picked from main. Three rules hold for it:
@@ -73,8 +74,8 @@ release before it, with the fix picked from main. Three rules hold for it:
 
 Unlike an exit patch, it may carry any fix and may sync its manifest. It is always
 a node patch: the build refuses a cluster patch that is not cut from main, and
-that stays so. This lasts until the replacement is Latest: then the 2.8 stream is
-frozen again.
+that stays so. The older stream stays open until the next minor is tagged, and opens
+again when that one is given up too.
 
 ## What the replacement must hold
 
