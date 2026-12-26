@@ -831,6 +831,28 @@ def test_what_git_cannot_tell_is_said_before_the_promotion(world):
     assert code == PROMOTE and "moves cilium from 1.0.0 to 1.0.1: check by hand" in report
 
 
+@pytest.mark.parametrize("how", ["a record", "no prerelease"])
+def test_who_gave_a_release_up_that_was_latest_is_told(world, how):
+    from_a_branch(world)
+    if how == "a record":
+        world.promoted_before("v2.9.0")
+    else:
+        next(entry for entry in world.releases if entry["tagName"] == "v2.9.0")["isPrerelease"] = False
+    (reason,) = stays(world)["red"]
+    assert "v2.9.0 was given up with `wasLatest: false`, and it was Latest before" in reason
+    assert "on main, put its entry back into `releases`, with `blocked: true`. It moves to `givenUp` in " \
+        "the pull request of the next minor" in reason
+    world.graph["givenUp"][0].update(wasLatest=True, replacedBy="v2.10.0")
+    assert not any("wasLatest" in reason for reason in world.ask()[1]["red"])
+
+
+def test_the_latest_release_is_not_given_up(world):
+    world.node("v2.9.0", kind="minor", prerelease=False)
+    world.latest("v2.9.0")
+    world.give_up("v2.9.0")
+    stays(world, "v2.9.0 was given up, and it is the Latest release: clusters take it now")
+
+
 def test_a_given_up_patch_still_stops_an_older_candidate(world):
     world.cluster("v2.8.1")
     world.node("v2.8.2", checks=NODE)

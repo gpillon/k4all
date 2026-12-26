@@ -38,7 +38,8 @@ def add_arguments(parser):
 
 def look(args):
     """([(version, [Problem], what to compare by hand, what it brings)], {version: Entry},
-    the releases whose own build answers). FactError."""
+    the releases whose own build answers). version: None for what is wrong when no release
+    is prepared. FactError."""
     facts = Facts(args.facts, datetime.date.today(), args.repo)
     releases = promotion.read_releases(facts)
     latest = promotion.the_latest(releases)
@@ -51,9 +52,14 @@ def look(args):
     asked = [args.tag] if args.tag else [version for version in coming if version not in tags]
     before = promotion.was_latest(facts, releases, latest)
 
-    both = [candidates.only_one(asked)] if len(asked) > 1 else []
+    both = candidates.wrongly_given_up(latest.tag, listed, before)
+    if both and not asked:
+        asked = [None]
+    both += [candidates.only_one(asked)] if len(asked) > 1 else []
 
     def answer(version):
+        if version is None:
+            return version, both, [], []
         by_hand = candidates.compare_by_hand(version, listed, before)
         if version in published:
             return version, [], by_hand, []
@@ -85,7 +91,8 @@ def run(args):
         error(reason)
     for version, problems, by_hand, brings in found:
         if problems:
-            print("%s has to wait, or to take another release over:\n" % version)
+            print("%s\n" % ("%s has to wait, or to take another release over:" % version if version
+                            else "The list `givenUp` of releases.yaml is wrong:"))
             print("".join("- %s\n" % candidates.advice(version, problem, bool(args.tag))
                           for problem in problems))
             continue

@@ -297,6 +297,29 @@ def test_the_replacement_closes_the_older_stream(main):
     assert not good and "v2.10.0 is published already and is higher than v2.8.2" in said
 
 
+# --- what the list says and GitHub knows better ---------------------------------------------------------
+@pytest.mark.parametrize("prepares", [None, "v2.10.0"])
+def test_a_minor_that_was_latest_is_not_given_up_as_one_that_never_was(main, prepares):
+    main.records = ["v2.9.0"]
+    if prepares:
+        main.minor(prepares)
+    good, said = main.pull()
+    assert not good and "in this pull request put its entry back into `releases`, with `blocked: true`" in said
+    if prepares:
+        good, said = main.tag(prepares, published=False).build(prepares)
+        assert not good and "v2.9.0 was given up with `wasLatest: false`, and it was Latest before" in said
+
+
+def test_a_minor_that_was_never_latest_can_be_given_up_alone(main):
+    assert main.pull() == (True, "releases.yaml prepares no release\n")
+
+
+def test_the_latest_release_cannot_be_given_up(main):
+    main.latest = "v2.9.0"
+    good, said = main.pull()
+    assert not good and "it is the Latest release: clusters take it now" in said
+
+
 # --- when the facts are fetched -------------------------------------------------------------------------
 @pytest.mark.parametrize("prepares, fetched", [("v2.8.2", True), ("v2.10.0", False), (None, False)])
 def test_git_is_asked_only_for_a_release_that_needs_it(main, tmp_path, prepares, fetched):

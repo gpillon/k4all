@@ -307,6 +307,27 @@ def problems(version, latest, tags, listed, was_latest=(), published=()):
     return [problem for problem in found if problem]
 
 
+def wrongly_given_up(latest, listed, was_latest):
+    """[Problem]: the given-up releases of which GitHub knows better than the person who gave
+    them up. was_latest: as in problems(). Nodes can have a saved plan that names a release
+    that was Latest, and only the blocked entry stops that."""
+    found = []
+    if listed.get(latest) and listed[latest].given_up:
+        found.append(Problem("%s was given up, and it is the Latest release: clusters take it now"
+                             % latest, "leave it in `releases` until its promotion is taken back "
+                             "(docs/upgrades.md, \"To take a promotion back\")"))
+    for version in sorted(was_latest, key=versions.release_key):
+        gone = version in listed and listed[version].given_up
+        if gone and not gone.was_latest:
+            found.append(Problem(
+                "%s was given up with `wasLatest: false`, and it was Latest before: it has the record "
+                "of a promotion, or GitHub does not show it as a prerelease" % version,
+                "put its entry back into `releases`, with `blocked: true`" + (
+                    ". It moves to `%s` in the pull request of the next minor" % given_up.LIST
+                    if of_given_up_minor(version, listed) else "")))
+    return found
+
+
 def only_one(prepared):
     """The Problem of the versions ``prepared``, the oldest first: releases.yaml of a
     pull request lists each of them, and none has a tag. Which one it brings, only its

@@ -449,6 +449,9 @@ def _decide(facts, name, kind, now, decision):
     decision["latest"] = latest.tag
     tags = read_tags(facts, latest)
     entries, blocked, problems = read_entries(facts)
+    gone = [entry for entry in releases if entry.tag in entries and entries[entry.tag].given_up]
+    red += ["%s: on main, %s" % (problem.what, problem.edit) for problem in
+            candidates.wrongly_given_up(latest.tag, entries, was_latest(facts, gone, latest))]
     if name == latest.tag:
         lines.append("%s is already the Latest release" % name)
         return False
