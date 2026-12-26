@@ -2347,9 +2347,10 @@ def drain_readiness_skipped(node, verdict):
 READINESS_INDENT = " " * len("Readiness: ")
 
 
-def readiness_lines(verdict, booted=None):
+def readiness_lines(verdict, booted=None, cluster=None):
     """The Readiness: lines of `status` (``booted``: the release the node
-    runs) and `plan`."""
+    runs, ``cluster``: the cluster's, where the node can read it) and
+    `plan`."""
     state = verdict["state"]
     if verdict.get("upToDate"):
         if not verdict["release"]:
@@ -2357,13 +2358,18 @@ def readiness_lines(verdict, booted=None):
                     "(%s) was for no release, none was ahead" % verdict["at"]]
         if _same_release(verdict["release"], booted):
             which = "the release this node runs"
+        elif _same_release(verdict["release"], cluster):
+            which = "the release the cluster runs"
+        elif is_version(str(booted)) and is_version(str(cluster or "")) \
+                and parse_version(verdict["release"]) > parse_version(booted):
+            which = "older than the release the cluster runs (%s)" % cluster
         else:
             which = "older than the release this node runs (%s)" % booted
         return ["Readiness: up to date: the k4all-operator's last check (%s) "
                 "was for %s, %s" % (verdict["at"], verdict["release"], which)]
     if state == "missing":
         return ["Readiness: no check yet; the k4all-operator makes one before "
-                "it upgrades this node"]
+                "it upgrades this node, and `k4all-upgrade run` uses its own"]
     if state == "malformed":
         return ["Readiness: unreadable annotation (%s)" % verdict["error"]]
     if state == "unknown":
@@ -2377,10 +2383,13 @@ def readiness_lines(verdict, booted=None):
     return lines
 
 
-def about_a_drain_only(verdict, patch):
+def about_a_drain_only(verdict, patch, syncs):
     """Whether ``verdict`` has nothing to say about ``patch``, a cluster patch
-    with no hop before it (k4all#374). It drains nothing: only a check made
-    for that very patch is about it (of the cluster, on the sync node)."""
+    with no hop before it (k4all#374). It drains nothing. The operator checks
+    the cluster for it, and writes that on the node that ``syncs`` only. On the
+    others a check for this release is one of the hops that came before it."""
+    if not syncs:
+        return True
     if verdict["state"] in ("fresh", "stale"):
         return not _same_release(verdict["release"], patch)
     return verdict["state"] == "missing"
@@ -7401,16 +7410,22 @@ def cmd_status(host, cfg, args, upgrader):
         version = "unknown (%s)" % exc
     info = {"version": version, "mode": cfg["mode"], "autoAllow": cfg["autoAllow"],
             "window": cfg["window"], "state": state}
-    # Outside a plan, any verdict for a release after the one booted.
-    readiness = status_readiness(upgrader, plan_releases(state), version)
-    if readiness is not None:
-        info["readiness"] = readiness
     stopped = first_boot_error(host)
     if stopped:
         info["firstBootError"] = stopped
     cluster = status_cluster(upgrader, state)
     if cluster is not None:
         info["cluster"] = cluster
+    # Outside a plan, any verdict for a release after the one booted, and
+    # after the cluster patch that the cluster runs.
+    done = version
+    runs = (cluster or {}).get("release")
+    if is_version(str(runs or "")) and is_version(version) \
+            and parse_version(runs) > parse_version(version):
+        done = runs
+    readiness = status_readiness(upgrader, plan_releases(state), done)
+    if readiness is not None:
+        info["readiness"] = readiness
     if args.json:
         print(json.dumps(info, indent=2))
         return 0
@@ -7445,7 +7460,7 @@ def cmd_status(host, cfg, args, upgrader):
         print("Waiting:   cluster patch %s, seen %s%s"
               % (sync["release"], str(sync.get("at") or "")[:16].replace("T", " "),
                  how_it_goes_on(sync)))
-    for line in readiness_lines(readiness, version) if readiness else []:
+    for line in readiness_lines(readiness, version, runs) if readiness else []:
         print(line)
     not_running = hop_stopped_line(host, state, version)
     if not_running:
@@ -7653,7 +7668,8 @@ def cmd_plan(host, cfg, args, upgrader):
     readiness = status_readiness(upgrader, [r.version for r in path] + (
         [step["patch"].version] if step else []))
     if readiness and not path \
-            and about_a_drain_only(readiness, step["patch"].version):
+            and about_a_drain_only(readiness, step["patch"].version,
+                                   step["here"]):
         readiness = None
     for line in readiness_lines(readiness) if readiness else []:
         print(line)

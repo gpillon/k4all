@@ -1912,10 +1912,11 @@ Readiness: 1 blocks, 12 disrupts (k4all-operator, checked 2026-11-24T01:12:25Z, 
 
 Up to 3 findings follow, the ones that block first. A stale verdict has
 `(stale)` after its time. Without one the line is `Readiness: no check yet; the
-k4all-operator makes one before it upgrades this node` (before v2.8.3
-`Readiness: not reported by the k4all-operator`); an unreadable one is
-`Readiness: unreadable annotation`, with why. A cluster patch drains nothing, so
-from v2.8.3 `plan` shows for it only a check that was made for that patch. `status --json` has it under `readiness`: the
+k4all-operator makes one before it upgrades this node, and k4all-upgrade run uses
+its own` (before v2.8.3 `Readiness: not reported by the k4all-operator`); an
+unreadable one is `Readiness: unreadable annotation`, with why. A cluster patch
+drains nothing, so from v2.8.3 `plan` shows for it only a check that was made for
+that patch, and only on the node that syncs it. `status --json` has it under `readiness`: the
 verdict's fields and `state` (`fresh`, `stale`, `missing`, `malformed`, or
 `unknown` when the Node cannot be read).
 

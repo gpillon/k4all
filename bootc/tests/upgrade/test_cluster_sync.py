@@ -1902,6 +1902,30 @@ def test_plan_of_a_cluster_patch_shows_no_check_of_a_drain(cluster, argv):
     assert "unreadable" in plan_readiness(host, *argv)[1]
 
 
+def test_plan_on_a_node_that_does_not_sync_shows_no_check_for_a_cluster_patch(cluster):
+    # A target v2.8.1 from v2.7.8: the check of the hop's drain says v2.8.1 too.
+    host = cluster(role="control", mode="manual")
+    host.extra_nodes = [other("kube-bootstrap-0", node_type="bootstrap")]
+    checked_for(host, C)
+    text, shown = plan_readiness(host)
+    assert "node kube-bootstrap-0 syncs it" in text and not shown
+
+
+def test_status_after_a_cluster_patch_calls_its_check_up_to_date(cluster):
+    host = cluster(mode="manual", runs=C)
+    checked_for(host, C)
+    assert "drain" not in printed(host, "status")[1]
+    (line,) = [x for x in status_lines(host) if x.startswith("Readiness:")]
+    assert "up to date" in line and line.endswith("was for v2.8.1, the release the cluster runs")
+    host.release_manifest = manifest("v2.8.3")
+    host._refresh_status()
+    assert "was for v2.8.1, older than the release the cluster runs (v2.8.3)" in \
+        printed(host, "status")[1]
+    checked_for(host, "v2.9.0")
+    assert "for v2.9.0" in printed(host, "status")[1] \
+        and "the drain shuts" in printed(host, "status")[1], "a release ahead is no word of the past"
+
+
 def test_status_json_has_the_clusters_release(cluster):
     host = cluster()
     run_cli(host, "auto")
