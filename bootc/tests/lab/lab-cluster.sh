@@ -33,6 +33,11 @@
 # (lab-golden.sh), and installs else. LAB_WORKLOADS=ceph-vm: each node gets a
 # second, blank disk and more memory, for lab-workloads.sh (default none).
 #
+# LAB_CNI=cilium: the cluster runs Cilium in place of Calico (the default). An admin
+# chooses it when the first node is installed and nowhere else, in the installer or in a
+# kickstart. So the control plane is installed with the kickstart of its own ISO, where
+# only that word is another one (lab-cni-checks.py). The workers take the cluster's.
+#
 # The published ISOs have no way to give a worker its cluster. So the join is
 # the README's, over SSH: generate_join.sh here, join_cluster.sh there.
 #
@@ -63,6 +68,7 @@ NUDGE_SECONDS="${NUDGE_SECONDS:-60}"    # then one key is pressed, and it has th
 STALL_RETRIES=1                         # then its install starts again, this often
 KILL_SECONDS=5      # a VM that hangs may need this long to be gone after kill -9
 GRAPH_BIND="${GRAPH_BIND:-$LAB_HOST_IP}" GRAPH_PORT="${GRAPH_PORT:-8099}"
+CNI="${LAB_CNI:-calico}" KS_PORT="${KS_PORT:-8098}"     # a random one could be GRAPH_PORT
 KC="sudo KUBECONFIG=/etc/kubernetes/admin.conf kubectl"
 
 say() { echo "$(date -u +%T) $*"; }
@@ -101,14 +107,20 @@ start_node() { # NAME ROLE COMMAND...
 start_install() { # NAME
     local kind=worker qemu env=()
     [ "$1" != control ] || kind=bootstrap
+    [ "$kind $CNI" != "bootstrap cilium" ] || env=("KS_FILE=$CLUSTER_DIR/cilium.ks" "HTTP_PORT=$KS_PORT")
     # With a monitor, for nudge. Without one the install is the same.
-    ! qemu=$(command -v qemu-system-x86_64) || env=("LAB_QEMU=$qemu" "PATH=$HERE/qemu:$PATH")
+    ! qemu=$(command -v qemu-system-x86_64) || env+=("LAB_QEMU=$qemu" "PATH=$HERE/qemu:$PATH")
     if [ "$WORKLOADS" != none ]; then
         mkdir -p "$CLUSTER_DIR/$1"
         qemu-img create -q -f qcow2 "$CLUSTER_DIR/$1/data.qcow2" "${DATA_DISK_SIZE:-30G}"
     fi
     start_node "$1" "$kind" env "${env[@]}" "$TESTS/test-iso-install.sh" "$CLUSTER_DIR/iso/$kind.iso"
     say "$1: installing"
+}
+
+cilium_kickstart() { # CLUSTER_DIR/cilium.ks, from the bootstrap ISO
+    xorriso -osirrox on -indev "$CLUSTER_DIR/iso/bootstrap.iso" -extract /osbuild.ks "$CLUSTER_DIR/iso.ks" 2>/dev/null \
+        && "$HERE/lab-cni-checks.py" kickstart <"$CLUSTER_DIR/iso.ks" >"$CLUSTER_DIR/cilium.ks"
 }
 
 boots() { # NAME BOOT_ID BOOT_TIME of each node
@@ -141,8 +153,9 @@ wait_booted() {
 }
 
 from_golden() { # VERSION SIZE: exit 1 when it takes an install
-    local name why start=$SECONDS TRYING="golden disks:"
-    "$HERE/lab-golden.sh" use "$1/$2/$WORKLOADS" || return 1
+    local name why start=$SECONDS TRYING="golden disks:" set="$1/$2/$WORKLOADS"
+    [ "$CNI" = calico ] || set+="-$CNI"
+    "$HERE/lab-golden.sh" use "$set" || return 1
     for name in $(nodes); do start_node "$name" golden "$HERE/lab-node.sh"; done
     if wait_installed && wait_booted; then
         # Pods that the shutdown ended stay as Failed, and nothing settles then.
@@ -317,6 +330,8 @@ up() { # VERSION SIZE
     [ "$bad" = 0 ] || return 1
     echo "download $((SECONDS - start))" >>"$CLUSTER_DIR/times"
     say "the ISOs of $1 are here"
+    [ "$CNI" = calico ] || cilium_kickstart \
+        || { failure "the bootstrap ISO of $1 has no kickstart that could ask for Cilium"; return 1; }
 
     start=$SECONDS
     for name in $names; do
@@ -435,7 +450,7 @@ switch_off() { # NAME: exit 1 when it is not gone
 
 down() {
     local name
-    for name in $(nodes 2>/dev/null) graph; do switch_off "$name" || true; done
+    for name in $(nodes 2>/dev/null) graph watch; do switch_off "$name" || true; done
 }
 
 COMMAND="${1:-}"

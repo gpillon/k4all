@@ -8,9 +8,10 @@
 #
 # Golden disks: the disks of a whole cluster that was installed, joined, settled
 # and shut down cleanly. A hop or a sync starts from them in place of an install.
-# SET is RELEASE/SIZE/WORKLOADS, as v2.7.7/lab-3node/ceph-vm; lab-golden.py has
-# the rules. Each node keeps its name, its certificates and its address, which
-# the private bridge gives it again: a set is one cluster, never two at once.
+# SET is RELEASE/SIZE/WORKLOADS, as v2.7.7/lab-3node/ceph-vm, with -cilium after it
+# for a cluster with Cilium; lab-golden.py has the rules. Each node keeps its name, its
+# certificates and its address, which the private bridge gives it again: a set is one
+# cluster, never two at once.
 #
 # LAB_GOLDEN is their directory. In a lab on Kubernetes it is a disk of its own,
 # with the file system label k4all-golden (runner/kubevirt/build-golden.sh). No
@@ -89,7 +90,8 @@ settled() {
 build() { # SET KEY_FILE DIR: with a CLUSTER_DIR of its own
     local release size workloads name disk
     IFS=/ read -r release size workloads <<<"$1"
-    export LAB_WORKLOADS=$workloads INSTALLED_RELEASE=$release USE_GOLDEN=
+    export LAB_WORKLOADS=${workloads%-cilium} LAB_CNI=calico INSTALLED_RELEASE=$release USE_GOLDEN=
+    [ "$workloads" = "$LAB_WORKLOADS" ] || LAB_CNI=cilium
     # shellcheck source=scenario.sh
     . "$HERE/scenario.sh"
     mkdir -p "$CLUSTER_DIR/out"

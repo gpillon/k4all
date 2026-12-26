@@ -13,6 +13,7 @@ import sys
 import threading
 
 import pytest
+import yaml
 
 from conftest import REPO
 
@@ -609,7 +610,7 @@ def test_the_release_step_reads_the_body_from_a_file():
     steps = workflow()["jobs"]["release"]["steps"]
     by_name = {step.get("name"): step for step in steps}
     make = by_name["Release body"]
-    create = by_name["Create GitHub Release"]
+    create = by_name["Create the release as a draft"]
     assert steps.index(make) < steps.index(create)
     # made only when the release is created: a rerun keeps its body
     assert make.get("if") == "steps.published.outputs.published == 'false'"
@@ -1323,6 +1324,9 @@ def needs(job):
 # A caller of vm-test.yaml gates the first unless it is named here.
 RELEASE_JOBS = ("release", "release-cluster-patch")
 RELEASE_JOB_OF = {"vm-sync": "release-cluster-patch"}
+# The job behind both. What needs it tests a release that is published already,
+# and gates its promotion (test_published_checks.py).
+PUBLISHED = "published"
 
 
 def gate_problems(build, vm_test):
@@ -1330,7 +1334,8 @@ def gate_problems(build, vm_test):
     let a release job of ``build`` run."""
     import re
     problems = []
-    callers = [name for name, job in build["jobs"].items() if job.get("uses") == VM_TEST]
+    callers = [name for name, job in build["jobs"].items()
+               if job.get("uses") == VM_TEST and PUBLISHED not in needs(job)]
     for release_name in RELEASE_JOBS:
         release = build["jobs"][release_name]
         gates = [name for name in callers
@@ -1347,6 +1352,8 @@ def gate_problems(build, vm_test):
         if re.search(r"\b(always|failure|cancelled|success)\s*\(",
                      str(release.get("if", "")), re.I):
             problems.append("%s has a status function in its if" % release_name)
+    if not set(RELEASE_JOBS) <= set(needs(build["jobs"][PUBLISHED])):
+        problems.append("published does not wait for both release jobs")
     # A failure under continue-on-error counts as a success for needs.
     jobs = [("release needs", name, build["jobs"][name]) for name in callers]
     jobs += [("vm-test.yaml", name, job) for name, job in vm_test["jobs"].items()]
@@ -1388,6 +1395,15 @@ def _no_vm_sync(build, vm_test):
     del build["jobs"]["vm-sync"]
 
 
+def _test_before_the_publishing(build, vm_test):
+    # a VM test that only looks like one of the published files
+    build["jobs"]["published-vm-test"]["needs"].remove("published")
+
+
+def _published_too_early(build, vm_test):
+    build["jobs"]["published"]["needs"] = ["release"]
+
+
 def _job_continues(build, vm_test):
     vm_test["jobs"]["vm"]["continue-on-error"] = True
 
@@ -1400,6 +1416,8 @@ def _step_continues(build, vm_test):
     (_drop_need, "release does not need vm-test"),
     (_second_vm_test, "release does not need vm-test-lineage"),
     (_no_vm_test, "no job calls vm-test.yaml"),
+    (_test_before_the_publishing, "release does not need published-vm-test"),
+    (_published_too_early, "published does not wait for both release jobs"),
     (_release_if("always()"), "release has a status function in its if"),
     (_release_if("!cancelled()"), "release has a status function in its if"),
     (_release_if("(success() || failure())"), "release has a status function in its if"),
@@ -1444,6 +1462,17 @@ def test_the_vm_summary_lists_the_tests_that_passed():
 | [fresh](https://github.com/o/r/actions/runs/1/job/7) | passed |
 | [hop from v2.7.5](https://github.com/o/r/actions/runs/1/job/8) | passed |
 """
+
+
+def test_the_vm_summary_counts_no_job_that_is_no_test():
+    # the name as vm-test.yaml has it (k4all#398)
+    with open(os.path.join(REPO, ".github", "workflows", "vm-test.yaml"), encoding="utf-8") as fh:
+        asks = yaml.safe_load(fh)["jobs"]["refused"]["name"]
+    green = vm_summary(GRAPH_OK, vm_job("vm-test / fresh"), vm_job("vm-test / " + asks, "skipped"))
+    assert green == vm_summary(GRAPH_OK, vm_job("vm-test / fresh"))
+    red = vm_job("vm-sync / sync from v2.8.0", "failure")
+    for result in ("success", "failure"):       # it says nothing about the release
+        assert vm_summary(red, vm_job("vm-sync / " + asks, result)) == vm_summary(red)
 
 
 def test_the_vm_summary_counts_the_sync_of_a_cluster_patch():

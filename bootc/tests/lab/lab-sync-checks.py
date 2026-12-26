@@ -96,8 +96,10 @@ IMAGES = {
     "rook-ceph": ("docker.io/rook/ceph",),
 }
 # Whose pod it is, when neither the image above nor the namespace says it: the
-# guests' virt-launcher, and what kubeadm runs, which comes with the OS image.
+# guests' virt-launcher, what kubeadm runs, which comes with the OS image, and
+# Cilium's Envoy, whose tag is a version of its own.
 POD_IMAGES = {
+    "cilium": ("quay.io/cilium/cilium-envoy",),
     "kubevirt": ("quay.io/kubevirt/virt-",),
     "cdi": ("quay.io/kubevirt/cdi-",),
     "kubernetes": ("registry.k8s.io/etcd", "registry.k8s.io/coredns/", "registry.k8s.io/kube-"),

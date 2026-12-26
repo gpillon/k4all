@@ -275,10 +275,14 @@ kubectl apply -k kubevirt       # before the first time: the launcher that hands
 kubevirt/build-golden.sh v2.7.7/lab-3node/ceph-vm v2.7.2/lab-3node/ceph-vm
 ```
 
+A cluster with [Cilium](#a-cluster-with-cilium) has sets of its own, with `-cilium` at the end:
+`v2.7.7/lab-3node/ceph-vm-cilium`. A job never takes the set of the other network.
+
 - Useful are the newest release and the `minFrom` of the next one. For the syncs of
-  a cluster patch it is its image release: `v2.8.0/lab-3node/ceph-vm` for v2.8.1. Run it again
-  after each release: it copies the sets that are still good, installs the
-  others, and drops those you do not name.
+  a cluster patch it is its image release: `v2.8.0/lab-3node/ceph-vm` for v2.8.1.
+  [The lab makes these by itself](#the-refresh-after-a-promotion). By hand you make other
+  ones: it copies the sets that are still good, installs the others, and drops those you do
+  not name.
 - [Pause the lab](#keep-it-going) before: it starts a VM of the size of a job.
 - They become a VolumeSnapshot `k4all-lab-golden-TIME`. The newest one that is ready
   and not being deleted counts. Each job gets a thin copy of it as a second disk,
@@ -333,6 +337,43 @@ kubevirt/build-golden.sh v2.7.7/lab-3node/ceph-vm v2.7.2/lab-3node/ceph-vm
   and addresses, which are the same in every lab. Two copies never meet, because
   each is alone on the private bridge of its VM.
 
+#### The refresh after a promotion
+
+The next test starts from the release that is Latest, so a promotion makes other golden
+disks useful. The CronJob `k4all-lab-golden`
+([`golden-refresh.yaml`](../bootc/tests/lab/runner/kubevirt/golden-refresh.yaml)) looks once
+a day, at 09:41 UTC, two hours after the hour of the promotion. It reads the upgrade graph
+of the Latest release, and wants the sets of the newest release with an image and of its
+`minFrom`, each as `/lab-3node/ceph-vm` and as `/lab-3node/ceph-vm-cilium`. When one is
+missing it runs `build-golden.sh`, first for the sets with Calico, which every release needs,
+and then for those with Cilium.
+
+- It works only while the lab is idle: no VM in the namespace, no job, not
+  [paused](#keep-it-going). It waits up to 11 hours for that, for both builds together.
+- The four sets of v2.7.8 and v2.8.0 hold about 160 GiB of the thin disk, 40 GiB a set. The two
+  with Calico alone had 84. While a build works, the old snapshot is there too, so keep room for
+  twice as much.
+- To add the two with Cilium took 3 hours and 22 minutes, on 26 December 2026: 36 minutes to copy
+  the two with Calico, then 70 and 89 minutes to make one each. Of these about 27 are the packing of
+  the disks, and 42 to 60 the install with Ceph and KubeVirt.
+- A job that comes during a build goes first: the build is stopped, its VM and its disks go,
+  and it begins again when the lab is idle. The sets of a build that ended stay.
+- It is a thing of the lab: GitHub does not know of it and gives it no credential, and it
+  turns nothing red there. When it fails, the next test installs its cluster and takes
+  longer. `kubectl -n k4all-lab logs job/NAME` says why. It tries again the next day.
+- It knows which sets there are from an annotation that `build-golden.sh` writes on the
+  snapshot. Golden disks from before that have none: the first run makes new ones, and
+  copies what is still good.
+- It does not look at the age of a set: after 180 days a job refuses it, and says so. Then
+  run `build-golden.sh` by hand.
+- `kubectl apply -k kubevirt` installs it, and brings a new version of it. To switch it off:
+  `kubectl -n k4all-lab patch cronjob k4all-lab-golden -p '{"spec": {"suspend": true}}'`.
+  Do that before you build a template or golden disks by hand.
+
+A lab with a plain VM has no such refresh: its golden disks are in the template.
+
+#### Golden disks of a plain VM
+
 With a plain VM, make them inside the VM before you take the template from it,
 as root, from the checkout. They are then a part of the template, whose disk needs
 the room:
@@ -374,7 +415,8 @@ the snapshot has no set for it. A job that looks for none says nothing, and its
   updates, and GitHub refuses a runner 63 days after a newer version is out.
   The launcher's log warns from day 55.
 - **Pause the lab** before you rebuild the template or upgrade the node, and
-  wait for a running job: a VM cannot move to another node. With Argo CD:
+  wait for a running job, or for golden disks that are being made: a VM cannot
+  move to another node. `kubectl -n k4all-lab get vm` is empty then. With Argo CD:
 
   ```bash
   kubectl -n argocd patch application k4all-lab-runners --type json -p \
@@ -480,8 +522,8 @@ with the consoles and the log of the install, and `evidence/NAME` with the
 journal and what the checks read. `evidence/control/etcd.log` is etcd's own log, its
 last 20 MB, the newest file first, in a hop also from before the reboot. A node that
 does not answer has its consoles only, and the control plane an empty `etcd.log`. The
-scenario stops itself after 4 hours at most, because a job that GitHub stops uploads
-nothing. To see it red, start it with `fault` = `no-join`.
+scenario stops itself after 4 hours at most, or 5 with [Cilium](#a-cluster-with-cilium), because a
+job that GitHub stops uploads nothing. To see it red, start it with `fault` = `no-join`.
 
 ## The hop scenario
 
@@ -581,7 +623,10 @@ hardest to upgrade:
   outside the quorum is not taken for a lost quorum. The line names the looks in which a
   mon was electing or joining, or the mons did not agree on their quorum; they have no
   limit. Slow operations or a clock skew
-  that pass are a WARN: they tell of the lab, not of the release;
+  that pass are a WARN: they tell of the lab, not of the release.
+  Whether a daemon of Ceph crashed has a line of its own, `ceph-crash`, also when it is back
+  and all is well. Ceph says it (`RECENT_CRASH`), but up to ten minutes later. So the lab
+  also reads the names of the crash dumps on each node, which have the time;
 - KubeVirt in software emulation, with a small guest whose data disk is on Ceph.
   It prefers the bootstrap node, which the operator drains first. KubeVirt's own update
   starts only once that node has the new release, so a drain has to move the guest at
@@ -590,7 +635,10 @@ hardest to upgrade:
   KubeVirt and CDI get 20 minutes to finish an update of their own (`kubevirt`), which
   migrates every guest once more. Then the guest must have been
   migrated live, and its last migration must be a good one; `guest` lists them with
-  their causes, a drain or KubeVirt's update. One that failed before is a WARN. It must be the same
+  their causes, a drain or KubeVirt's update. One that failed before is a WARN,
+  unless a node [refused](#what-a-warn-means-for-a-release) it, and that at most as often
+  as there are nodes. KubeVirt keeps only the five newest migrations that ended: with five
+  in the list an older one may have failed, so that is a WARN too. It must be the same
   VirtualMachineInstance, with the same boot id, which the guest writes on its
   console every 10 seconds, and never silent for more than 45 seconds from its start
   to the end of the test. It writes new bytes to its disk each time, and must read
@@ -721,27 +769,31 @@ report has the WARNs. The guest comes after it
 all the same, and what Ceph does during the hop is for the hop scenario to judge.
 
 In a sync no node goes away. When the cluster patch changes Rook or Ceph, Rook restarts
-the mons, mgr, MDS and OSDs one by one; else nothing may touch Ceph. No lab has shown
-this yet, so only what is surely wrong is red:
+the mons, mgr, MDS and OSDs one by one; else nothing may touch Ceph. Only what is surely
+wrong is red. For a release that is not enough: see
+["What a WARN means for a release"](#what-a-warn-means-for-a-release).
 
 | Check | Red | WARN |
 |---|---|---|
-| `ceph` | not HEALTH_OK, or an OSD missing, 10 minutes after Rook is done | an old crash or slow operation in its history |
-| `guest` | another guest or another boot than before the sync, shut down, a round of its disk that failed, or silent at the end | silent for more than 45 s in between; a migration that failed or is not KubeVirt's own update |
+| `ceph` | not HEALTH_OK, or an OSD missing, 10 minutes after Rook is done | a crash or a slow operation in its history |
+| `ceph-crash` | never | a daemon of Ceph crashed after the guest was ready, Ceph counts more crashes than there are dumps from before that, or a node did not list its dumps or is not in the list |
+| `guest` | another guest or another boot than before the sync, shut down, a round of its disk that failed, or silent at the end | silent for more than 45 s in between; a migration that failed or is not KubeVirt's own update; five migrations that ended, so an older one may be gone |
 | `ceph-rollout` | never | a daemon without the Rook and Ceph versions of the cluster patch after 30 minutes. `component` is then red for its image |
 | `ceph-settled` | never | `ceph-rollout` or `ceph` did not get there. Else it says how long after the end of the sync, at most, every daemon had its version and Ceph was healthy: the sync may be over before Rook is done with the daemons. The time includes the wait for Rook's next look at Ceph |
 | `kubevirt` | never | KubeVirt or CDI has not finished its own update after 20 minutes |
-| `ceph-sync` | never | what `ceph-hop` would make red, but for `FS_DEGRADED`; a mon or an OSD away for more than 300 s at a time; any warning of Ceph when the cluster patch does not change Rook or Ceph |
+| `ceph-sync` | what `ceph-hop` makes red, but for `FS_DEGRADED` | Ceph was slow for a while; a mon or an OSD away for more than 300 s at a time; any warning of Ceph when the cluster patch does not change Rook or Ceph |
 
-The limits of `ceph-sync` are proposals: the first good runs must show what is normal,
-and then they can turn red.
+The first three good syncs, all of v2.8.1, were far inside the limits of a hop, so a sync that
+breaks one is red. The other two limits of `ceph-sync` are proposals: in those runs a mon was
+away for 96 s at a time and an OSD for 13 s, and there is no run yet of a cluster patch that
+leaves Ceph alone.
 
 What the checks do not see:
 
 - a component that the cluster does not have is a WARN, and `NOT TESTED` in the
   report of the run, also when it is green: "not installed, not
-  compared". A lab cluster has Calico, and Rook only with `workloads` = `ceph-vm`: a new
-  Cilium is not tested here;
+  compared". A lab cluster has Calico or, with `cni` = `cilium`, Cilium, never both, and Rook
+  only with `workloads` = `ceph-vm`. A hop writes the same lines, `component`;
 - the images of the pods are compared only for components whose image tag is
   their version (`IMAGES` in
   [`lab-sync-checks.py`](../bootc/tests/lab/lab-sync-checks.py)). The line of any
@@ -794,6 +846,119 @@ every answer of the tool, `evidence/NAME/*-before*` the facts from before the
 sync, `sync-graph.json` and `k4all-release.yaml` what the nodes were given, and
 `hop` the evidence and the `result.json` of the hop.
 
+## A cluster with Cilium
+
+k4all's network is Calico, or Cilium when the admin chooses it in the installer. `install`,
+`hop` and `sync` test the second one with the input `cni`:
+
+```bash
+gh workflow run lab.yaml -f scenario=sync -f size=lab-3node -f workloads=ceph-vm -f via=operator \
+  -f version=v2.8.1 -f cni=cilium
+```
+
+The lab chooses as an admin does: it installs the first node with the kickstart of the bootstrap
+ISO, in which `--cni=calico` and `"cni": {"type": "calico"}` say `cilium`. The other nodes learn
+it when they join. If the kickstart of a release does not have these two words exactly once, the
+run is red and installs nothing. Without the input a run is what it was before. The run's name has
+", with Cilium", and `cni` is in its `result.json`.
+
+Such a cluster runs Cilium's agent and Cilium's own Envoy on every node. The agent does the work
+of kube-proxy, which still runs beside it. An address of a Service or of the ingress is Cilium's
+work too, and MetalLB is not there. When an agent restarts, traffic that is not Envoy's goes on:
+the kernel has it. A new pod on that node waits.
+
+cilium-operator has two pods that never share a node. In v2.8.0 and before, one of them is Pending
+while the first node is alone, and the test of the install lets that one go by. From k4all-operator
+v0.8.1 on there is only one until a second node joins. After that, both must run.
+
+Before the hop or the sync, `cni-probes.yaml` puts one pod on each node, which asks once a second
+for as long as the test takes. These checks come from there, and from the cluster at the end
+([`lab-cni-checks.py`](../bootc/tests/lab/lab-cni-checks.py)):
+
+| Check | Red | It tells |
+|---|---|---|
+| `cni-first` | right after the install, before all else, and for 8 minutes: the same as `cni`. The run then ends at once, and does not wait for what needs a network | as `cni` |
+| `cni-before` | a probe has no answer on a node before the test, 10 minutes long, or a path that the HTTP rule forbids is not refused | |
+| `cni` | 15 minutes after the hop or the sync: an agent or an Envoy does not run on every node with its newest version, one of the two pods of cilium-operator does not run, an agent's own `cilium-dbg status` is not OK, the component `cilium` is not Installed or `calico` not Skipped, or there is a pod or a DaemonSet of Calico | the version of the agents, and whether kube-proxy runs |
+| `cni-service` | a Service does not answer on a node at the end | how long it stood still, on each node |
+| `cni-policy` | the same for a pod behind an HTTP rule of a CiliumNetworkPolicy: that is the traffic that goes through Envoy. And a path that the rule forbids was answered, once is enough | the same, and how long Envoy did not refuse that path |
+| `cni-ingress` | the same for the ingress, asked from outside at the address of each node where Traefik runs. That is the control plane | the same, for these nodes |
+| `cni-guest` | the same for the guest | the same; WARN without a guest |
+| `cni-new-pod` | a pod that was made on a node when its agent went away never got Ready, or was seen waiting for longer than the limit | how long it waited from then on, on each node; WARN when no agent went away, or when nobody saw one go |
+| `cni-agents` | never | whether each agent that was replaced was seen going away, and the pod that was made then until it was Ready; WARN when not, for each node |
+
+For the forbidden path only Envoy's own answer, 403, is good. No answer is no proof that the rule
+holds: it counts as a stop. Any other answer comes from the pod behind the rule, so the rule was
+open.
+
+Every probe must have looked from the beginning of the test to its end. A log that begins or ends
+more than 30 s off, or has a gap of that length, is red: nobody knows what was in that time. In a
+hop only a node that is away may leave a gap.
+
+The times have limits too (`LIMITS` and `HOP_LIMIT` in `lab-cni-checks.py`), and a longer one is
+red. In a hop a node that reboots takes its own traffic and its probe with it. So the limit there
+is 300 s for each of the four probes, and the time in which nobody looked on that node does not
+count. Without it, the first two hops had 28 to 58 s. That time may be 600 s at most. It is not the
+reboot alone: before the node's Cilium agent is back no pod starts there, and so no probe. In the
+first two hops it was 147 to 209 s. How long a new pod waited is only told there.
+
+The first three good syncs, v2.8.0 to v2.8.1 with Cilium 1.20.5 to 1.20.6, had these times on the
+control plane, the first worker and the second one. The third one started from golden disks. The
+limits were set after the second:
+
+| | [First run](https://github.com/gpillon/k4all/actions/runs/51877290798) | [Second run](https://github.com/gpillon/k4all/actions/runs/51884264761) | [Third run](https://github.com/gpillon/k4all/actions/runs/51958997066) | Limit |
+|---|---|---|---|---|
+| `cni-policy`, through Envoy | 37, 103, 55 s | 28, 136, 48 s | 34, 62, 104 s | 300 s |
+| `cni-new-pod` | 106, 107, 97 s | 114, 140, 88 s | 102, 113, 117 s | 300 s |
+| `cni-service` | 0, 0, 0 s | 2, 1, 1 s | 0, 0, 0 s | 30 s |
+| `cni-ingress`, control plane only | 0 s | 3 s | 0 s | 30 s |
+| `cni-guest` | 0, 0, 0 s | 0, 3, 3 s | 0, 1, 0 s | 30 s |
+
+Nearly all of the long times is the download of the new images. An Envoy is stopped before the
+image of the next one is there, and a node downloads one image after the other: the 103, the 136 and
+the 104 seconds are Envoy's image behind the agent's, and in the last two behind the operator's too.
+So these limits are about the line of the lab as much as about Cilium. A run that is red for them
+alone says in the journal of the node (`evidence/NAME`, `Pulling image`) which of the two it was.
+
+Traefik is replaced in the same way: the old pod goes first. A k4all release with an image brings
+Traefik's with it, a cluster patch does not. So when a sync changes Traefik's image, the ingress may
+stand still for up to 300 s, and for more than 30 s there is a WARN of its own, `cni-traefik`, with
+the number and both images. No run has shown this yet. In two hops from v2.7.8 to v2.8.0, where
+nothing had to be downloaded, the change of Traefik took 15 and 19 s, and the image alone took about
+8 s in the installs.
+
+What a cluster with Cilium does not have in these tests:
+
+- Calico and MetalLB. A component that the release changes and this cluster does not have is a
+  WARN of `component`, "NOT TESTED", as everywhere. The run with Calico has them;
+- a Service of type LoadBalancer: no lab cluster has a pool of addresses, with either network. So
+  neither Cilium's announcements (L2, BGP) nor its pools are tested;
+- Cilium's encryption, Hubble and ClusterMesh, which k4all does not switch on by itself;
+- the switch of a cluster from one network to the other
+  ([networking.md](networking.md#the-cni-on-a-node-k4all-cni-switch-from-v280)): every lab cluster
+  keeps the one that it was installed with.
+
+How long a run with Cilium takes, on three nodes. From golden disks the three nodes ran after
+2 minutes and 25 seconds. All the other runs here are from before there were golden disks with
+Cilium: each downloaded the ISOs (10 minutes) and installed its cluster (12 to 15 minutes), and with
+Ceph and a guest it waited 17 minutes more until both ran.
+
+| Run | Time |
+|---|---|
+| [Install](https://github.com/gpillon/k4all/actions/runs/51920644154) of v2.8.0, without Ceph and a guest | 28 minutes |
+| [Sync](https://github.com/gpillon/k4all/actions/runs/51958997066) from v2.8.0 to v2.8.1, with Ceph and a guest, from golden disks | 28 minutes, of which the sync 6 |
+| The same sync, without golden disks | [61](https://github.com/gpillon/k4all/actions/runs/51877290798) and [63](https://github.com/gpillon/k4all/actions/runs/51884264761) minutes, of which the sync 8 and 9 |
+| [The same sync](https://github.com/gpillon/k4all/actions/runs/51909320564), without golden disks, broken with `cilium-agent` | 106 minutes: the operator gives up after 48 |
+| [Hop](https://github.com/gpillon/k4all/actions/runs/51924805907) from v2.7.8 to v2.8.0, with Ceph and a guest | 82 minutes, of which the hop 32 |
+
+When an agent does not run, `evidence/cluster/cilium-agents.log` has its last 200 lines.
+
+To see it red, use `scenario` = `sync` and `fault` = `cilium-agent`: before the sync, the last
+worker gets a setting for its agent that Cilium refuses (a `CiliumNodeConfig`). The agent that runs
+goes on, and the next one cannot start. So a sync that moves Cilium leaves that node without an
+agent, and `cni` must be red. With a cluster patch that does not restart the agents nothing breaks,
+and the run says so: "the fault cilium-agent broke nothing".
+
 ## Without a version
 
 With `version` empty, a run takes the release that GitHub marks as Latest. That may be a
@@ -812,6 +977,175 @@ image release only. To test the cluster patch, start `sync` with its version.
 A `version` that is a cluster patch is not replaced: `smoke`, `install` and `hop` are red
 before a lab is used.
 
+## The lab test of a candidate
+
+A release that waits as a [candidate](upgrades.md#promoting-a-candidate) is promoted only
+after a lab has tested its published files. Nobody has to start that test, and nobody has to
+copy its result ([ADR-0012](adr/0012-patches-are-cluster-or-node-patches.md)).
+
+1. [`lab-candidate.yaml`](../.github/workflows/lab-candidate.yaml) looks when the build of a tag
+   has ended, and every three hours, on a hosted runner, with the code of main. For the one
+   candidate it starts `lab.yaml` on main:
+
+   | The candidate | The run |
+   |---|---|
+   | a cluster patch | `sync`, `lab-3node`, `ceph-vm`, `via` = `operator`, from its image release |
+   | a node patch or a minor | `hop`, `lab-3node`, `ceph-vm`, `start` = `both`: from the newest release before it, and from its `minFrom` when that is another one |
+
+   When that run is green, a release that
+   [changes something about Cilium](#a-release-that-moves-cilium-is-tested-twice) gets a second
+   one, the same with `cni` = `cilium`.
+
+2. A lab takes the job when one is on. The job waits up to 24 hours. After that GitHub drops
+   it, and the next look starts another one, for as long as the release waits.
+3. The job `report` of that run, on a hosted runner, compares what the lab says with what was
+   asked for, and leaves the artifact `check-result-lab`: the version, the sha256 of the
+   published files that the lab used, and the inputs of the run. The second run leaves its own.
+4. `promotion.yaml` reads it on Thursday. Until then the release "is waiting for a lab since"
+   the day of its publication. A lab that is off is no fault of the release. For a program, such
+   as the status page, the decision of `release-planner.py promote` says it in its field `lab`:
+   `waiting`, `running`, `red` or `green`, with the run, and in `tests` the same for each network.
+
+The rules and the table are in one place,
+[`lab_gate.py`](../bootc/upgrade/release_planner/lab_gate.py).
+
+**Which run counts.** A dispatch on main, with the inputs of the table and no other ones:
+
+- GitHub makes the name of the run from the scenario, the version, Cilium, a graph and a fault:
+  `Lab: sync of v2.8.1`, or `Lab: sync of v2.8.1, broken on purpose: hold`. Only the first one
+  can count, and `Lab: sync of v2.8.1, with Cilium` for the second test.
+- The name does not say the size, the workloads, `start` and `via`. The job `report` knows them
+  from GitHub, and writes them into the result.
+
+So a run on a branch, with a fault, with a graph of its own, on two nodes or without Ceph does
+not count, and is still good for everything else. You can start one that counts by hand, with the
+inputs of the table. A run counts only for the files that are published now, and the newest answer
+counts: that of the run that began last, also when an older one ends after it. While a newer run of
+the same test waits or runs, a green one does not count: somebody started it because of a doubt.
+The name does not say the size, so a run on two nodes holds the promotion too. Cancel it when
+nobody needs it.
+
+**What is no result.** A run that is green without a check that a release needs is red: a
+sync that compared no component, a sync without the check of the operator before it, a hop in
+which no drain moved the guest, an update of Ceph or KubeVirt that did not finish
+([the list](#what-a-warn-means-for-a-release)), or any check of `CHECKS` in `lab_gate.py` that is
+not there. What is only not installed in the lab (Multus, for example) does not stop a release: the
+promotion lists it as "NOT TESTED in the lab". A sync and a hop both write these lines
+(`component`). With two tests it lists what neither of them had. A test with Cilium also needs the
+checks of [such a cluster](#a-cluster-with-cilium), and is no test when the new Cilium was not
+compared.
+
+**When it starts again.**
+
+| The last run | Then |
+|---|---|
+| no lab took it in 24 hours | again, without a limit |
+| no clear answer: the lab was switched off, somebody cancelled the run, a check was missing, or the older release that the test starts from did not come up | once more, and then only by hand |
+| the test failed: the candidate had a part in what is red | never by itself. Read the run. Ship the fix as the next release or, when it was the lab's fault, start it by hand |
+
+Each of the two tests has its own row here: the one with Cilium starts again without the other.
+
+The line between the last two is the check `start`: the lab writes it when the cluster of the
+older release, with Ceph and the guest, is ready, right before the candidate comes in. While a
+lab run for the release waits or runs, whoever started it, no other one starts.
+
+**What a lab could do that lies.** The lab is somebody's machine, and its word is the test. It
+can say that a test passed that it never ran, and then this release goes out when its other
+checks are green: those run on GitHub's runners. It can say that a good release failed, or give
+no answer, and hold that release. It can write any artifact of its own run while its job runs, and
+perhaps for a while after that: GitHub does not say when the job's token for artifacts ends.
+Nothing here depends on it.
+
+It cannot speak for another version, another scenario, or a run with a fault: the name of the
+run is GitHub's. It cannot make a red run green: the job `report` ends the run and writes the
+result after it. It cannot give the result of another check: the promotion takes only `lab` and
+`lab-cilium` from a lab run, and these two from nowhere else. It cannot start another run, publish or push: its
+job has a token that only reads the repository.
+
+**The lab for some cluster patches only.** The rule can let a cluster patch go without the lab
+that changes nothing but cert-manager, MetalLB or Traefik since the Latest release. It is built
+and switched off: today every release needs the lab. To switch it on, change one word of this
+line in `lab_gate.py`, `ALWAYS` of `cluster` to `BY_COMPONENT` (its test and this line go with
+it):
+
+```python
+NEEDS_LAB = {"cluster": ALWAYS, "node": ALWAYS}
+```
+
+Which components they are is `lab: false` in
+[`bump-policy.yaml`](../bootc/upgrade/bump-policy.yaml). A component without the field needs the
+lab, and so does every other change of the manifest. A release with an image always needs it.
+
+### What a WARN means for a release
+
+A test can be green with a WARN in it. Until the lab started by itself, a person read those
+lines before a release went out. Now nobody does. So for each line that can be a WARN the
+question is: did a person have to read it? Where the answer is yes, the run is no lab test of the
+release (`MUST_PASS` in `lab_gate.py`): it is red, it says why, and one more run starts by itself.
+
+| WARN | Stops a release | Why |
+|---|---|---|
+| `ceph-rollout`: a daemon without the new Rook or Ceph after 30 minutes | yes | the update did not finish, and Ceph can be healthy all the same |
+| `kubevirt`, after a sync: KubeVirt or CDI has not finished its own update | yes | the same. After a hop it is red anyway |
+| `guest`: it stood still, or a migration failed, did not end, or had an unknown cause | yes | the guest is what the test is for. In a hop, a migration for a drain that a node refused is not one of these: see `pods` below |
+| `guest`: nodes refused more migrations than there are nodes, or five migrations ended | yes | the first is more than the known race explains. With the second KubeVirt has deleted the older ones, with the pods of those that failed: nobody can say that all went well. The hops so far had two to four |
+| `sync-readiness`: the operator never checked the cluster | yes | the check did not happen |
+| `selinux-label`: a label that the policy does not know | yes | something in the release needs a label that its policy lacks. The next run says the same: fix it in the next release. When the label does no harm, or the number of the boot says that it is of the older release, add a line for it to [`avc-allow.txt`](../bootc/tests/vm/avc-allow.txt) on main and start the test again by hand |
+| `component`: not on this cluster | no, but for Cilium on a cluster with Cilium | the promotion lists it as NOT TESTED |
+| `component`: it is on this cluster, and no pod runs its new image (`k4all-metadata`, in every good sync) | no | the same: listed as NOT TESTED |
+| `component`: which ones change could not be read (a hop) | no | the promotion lists it. `components` of each node still compares every version |
+| `cni-service`, `cni-policy`, `cni-ingress`, `cni-guest`: not measured | yes | they are what the test with Cilium is for |
+| `cni-agents`: an agent was replaced, and nobody saw it go, or nobody saw until when the new pod waited | in a sync | nobody measured how long a new pod waits on that node. It can be the fault of the lab, so the run is not red, and one more starts by itself. In a hop the control plane, from where the lab looks, reboots too, and `cni` says that the new agents run |
+| `cni-new-pod`: no agent of Cilium went away | in a sync that moves Cilium's version | every agent must be replaced then. Else a release that restarts no agent is a good one |
+| `cni-traefik`: the ingress stood still for more than 30 s and at most 300 s, while Traefik got a new image | no | it is the download of the image, and the ingress came back. The run's report has the number. For longer, or with the same image, `cni-ingress` is red |
+| `ceph-settled` | no | it says how long Ceph took. `ceph-rollout` and `ceph` have the verdict |
+| `ceph-crash`: a daemon of Ceph crashed after the guest was ready, or a node could not be asked | yes | the lab's cluster is hours old, so most likely the release has a part in it. In a hop it can also be the older release, whose daemons run until their node is drained, or a disk of the lab that was too slow: look at the time of the crash and at which daemon it was. If it does no harm and comes with every hop from that release, take `ceph-crash` out of `MUST_PASS` in `lab_gate.py`. One from before that is a PASS |
+| `ceph`: a crash or a slow operation in its history | no | the operator lets an upgrade go with the same ones. The crash has its own line, `ceph-crash`. The slow operation says that a disk of the lab was slow |
+| `ceph-hop`: Ceph was slow, CephFS was degraded for more than 60 s, or Rook replaced a mon | no | each has a limit after which it is red, or heals by itself, and `ceph` looks at the end |
+| `ceph-sync`: slow, or one of its two proposed limits | no | what a hop may not do either is red. The rest is told until more runs show what is normal |
+| `no-drain`: a pod that the cluster patch does not change was replaced or restarted | no | every good run has some. What a drain leaves (a cordon, an eviction, a restarted node) is red |
+| `components`: not installed and not changed; or nothing changes at all | no | the first is no news; with the second `component` compares nothing, and that is no lab test |
+| `images`: no check compared them | no | it is there in every run, and names them |
+| `components` of a node: a status that is not in the manifest any more | no | a leftover in a status |
+| `node`: it has no release annotation | no | `release` and `image` read the node itself |
+| `avc`: denials before the sync, or in a boot of the older release | no | they are not of this release |
+| `systemd`: a failed unit from the list of known ones | no | each one has its reason in the list |
+| `crio-bridge`: finished pods that ran on it | no | a pod that runs there is red |
+| `pods`: a node refused the pod of a live migration (`UnexpectedAdmissionError`), and the guest runs in another one | no | KubeVirt tried again, and leaves the refused pod there. A node refuses it while KubeVirt replaces its `virt-handler`, and the operator drains the next node too early for that (k4all-operator #205). The run's report has the pod's name, and `guest` names the migration, and is a WARN when there are more of them than nodes. That holds only for a pod that the node refused before it ran. Any other failed pod is red, and any other migration that failed is a WARN of `guest` |
+| `drain-blocked`, `approval-wait`: still so at the end | no | only in a hop that is red |
+| `memory`, the golden disks, a stalled install | no | they tell of the lab |
+
+### A release that moves Cilium is tested twice
+
+A cluster has one network, so one lab test says nothing about the other. A release needs two green
+ones, first with Calico and then with Cilium, when, since the Latest release,
+
+- the release manifest changes `cilium` or `cilium-cli`; or
+- it has another k4all-operator, and GitHub's comparison of the two operators says "cilium"
+  somewhere, in the name of a file or in its change. The operator sets Cilium's values, so a new
+  one can restart every agent with other settings, as in v2.6.4 and v2.7.1. Tests, `docs/` and
+  Markdown files do not count. A comparison that cannot be read, has 300 files (GitHub lists no
+  more) or does not show the change of a file does count; or
+- it has an image, and k4all's own files for it (`bootc/overlay`, `bootc/systemd` and
+  `bootc/Containerfile`) changed something about Cilium: its name, or `lxc+`, the interfaces of its
+  pods. The scripts there open the firewall for Cilium and restart its agents: v2.7.4 let `lxc+`
+  through, and v2.6.5 changed the list of ports. The image is compared with the one that a cluster
+  on the Latest release runs. The rules are those of the operator. The release manifest is left out,
+  because its entries are the first point.
+
+Nobody has to do anything for it. `lab-candidate.yaml` starts the second run at its first look
+after the first one is green, so three hours later at most: one lab does one job at a time. The
+promotion says why there are two, with the names of the files, five at most, waits for both, and
+names both in "What was tested" of the release. A release that has no change
+about Cilium needs the first test only. If somebody tests it with Cilium all the same and that test
+is red, it is not promoted.
+
+The rule is `OF_CILIUM`, `OPERATOR` and `IN_THE_IMAGE` in `lab_gate.py`, next to `NEEDS_LAB`. It asks
+often: of the last 15 releases until v2.8.1 it finds twelve. For three of them, v2.6.6, v2.7.5 and
+v2.7.6, Cilium was only in a comment or in a line beside the change, which costs one more run. It
+does not see a change for Cilium that never says its name, such as one in the operator's code for
+all charts, or in the packages of the image.
+
 ## The result of a run
 
 Each artifact has a `result.json`, which a job on a GitHub runner can read:
@@ -822,6 +1156,16 @@ memory, and the guest's migrations. A sync has its golden disks too. All fields:
 [`lab-result.py`](../bootc/tests/lab/lab-result.py), and those of a sync
 [`lab-sync.sh`](../bootc/tests/lab/lab-sync.sh).
 
+While a cluster is tested, the log of its job is all there is to see: open the job in the browser,
+because `gh run view --log` has nothing before the job's end. Each step says there when it begins,
+how long it may take and how it ended:
+
+```
+22:55:24 == cluster up: begins, at most 9000 s
+```
+
+A run that is cancelled uploads nothing.
+
 The **report** job of the workflow runs on a GitHub runner and tells apart:
 
 - **passed** and **failed**: a lab ran the test. A test with a `fault` never passes;
@@ -829,4 +1173,5 @@ The **report** job of the workflow runs on a GitHub runner and tells apart:
   queue. It says nothing about the release;
 - **error**: a lab took the job and left no clear answer, for example because
   it was switched off, or `result.json` is not of the scenario, version, start and
-  fault that were asked for.
+  fault that were asked for, or of another graph or manifest than the lab was given. The lab
+  test of a candidate is an error too when it is green without a check that a release needs.
