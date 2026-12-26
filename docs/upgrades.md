@@ -588,10 +588,12 @@ deployments**, tick `release-approval`, and one of the two:
 | **Reject** | The minor stays a prerelease. The issue of the promotion says so until the minor is blocked, promoted or approved after all. Nobody is asked again for the same files, for the 90 days that GitHub keeps the request |
 
 One click of one reviewer is enough. Do not approve from Friday 12:30 to Saturday 16:30
-UTC: somewhere clusters update by themselves then. Nothing checks that. The click is for what the page shows: the version, the
-commit of its tag, the sha256 of its files, the results of its tests, and the Latest release
-that it follows. When one of them changed, the click does nothing, and the next run asks
-again. The text of the release can change without that.
+UTC: somewhere clusters update by themselves then. Nothing checks that.
+
+The click is for what the page shows: the version, the commit of its tag, the sha256 of its
+files, the results of its tests, and the Latest release that it follows. When one of them
+changed, the click does nothing, and the next run asks again. The text of the release can
+change without that.
 
 - **To ask now, or once more after a rejection:** `gh workflow run approval.yaml`.
 - **To see a request that can change nothing:** `gh workflow run approval.yaml -f trial=true`.
@@ -605,6 +607,12 @@ again. The text of the release can change without that.
   above.
 
 A run that waits holds nothing up: no patch, no lab and no build waits for it.
+
+**The answer to a real request is always a person's own click.** GitHub knows only which
+login answered. An agent or a script that has the login of a reviewer could answer through
+the API, and the environment cannot tell it from the person. So no agent and no script
+answers a real request, whatever it may do elsewhere. A trial can be answered that way:
+it changes nothing.
 
 **The setup**, once for a repository. The run asks nobody while the environment
 `release-approval` is not there, has no required reviewer, or lets an administrator go on

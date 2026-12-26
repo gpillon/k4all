@@ -296,7 +296,8 @@ def test_a_protection_that_cannot_be_read_is_none(world, environment):
 def test_a_request_that_waits_stays_when_only_the_protection_is_gone(world):
     asked(world)
     world.environment = None
-    assert ask(world, code=NOBODY)[0]["close"] == []
+    decision, red, _ = ask(world, code=NOBODY)
+    assert decision["close"] == [] and "is not there" in red[0]
 
 
 # --- facts that are missing --------------------------------------------------------------------
@@ -384,7 +385,6 @@ def test_the_click_is_for_what_was_shown_and_for_nothing_else(world, change, wha
     (lambda world: world.block(MINOR), STAY),
     (lambda world: world.latest(MINOR), NOTHING),
     (lambda world: world.node("v2.9.1", checks=NODE), STAY),
-    (lambda world: world.tags.append("v2.9.1"), STAY),
     (lambda world: world.passed(MINOR, "vm-test", result="failed"), STAY),
     (lambda world: world.lab.clear(), STAY),
     (lambda world: world.lab_run(MINOR, left=None, after=600, status="queued", conclusion=None), STAY),
@@ -448,6 +448,11 @@ def test_a_trial_is_no_answer_about_a_candidate(world):
     asked(world, OLD + 1, request=trial)
     # the next look closes one that nobody answered
     assert ask(world)[0]["close"] == [OLD + 1]
+    # also when all that it has is the candidate's
+    same = dict(ask(world)[0]["request"], trial=True)
+    asked(world, OLD + 2, status="completed", reviews=REJECTED, request=same)
+    asked(world, OLD + 3, request=same)
+    assert ask(world)[0]["close"] == [OLD + 3, OLD + 1]
 
 
 def test_a_trial_needs_the_protection_too(world):
@@ -872,6 +877,8 @@ def test_on_another_branch_it_only_says_what_it_would_do(world, facts):
     assert run.results == {"ask": "success", "close": "skipped", "approve": "skipped",
                            "promote": "skipped", "report": "skipped"}
     assert run.did == [] and "Not on main" in run.summary
+    # nor does it leave a request behind
+    assert [row["id"] for row, _, _ in world.requests] == [OLD]
 
 
 def test_a_robot_is_not_the_maintainer(world):

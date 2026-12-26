@@ -118,11 +118,10 @@ def requests(facts):
             number = int(row["id"])
             request = facts.json("approval/requests/%d-request.json" % number)
             said = _answer(facts.json("approval/requests/%d-reviews.json" % number))
-            # In the run itself the click is over, whoever looks.
-            over = row["own"] or row["status"] == "completed"
             found.append(Asked(
                 number, row["html_url"], row["created_at"][:10],
-                REJECTED if said == REJECTED else ENDED if over else WAITING,
+                REJECTED if said == REJECTED else
+                ENDED if row["status"] == "completed" else WAITING,
                 row["own"], said, request if isinstance(request, dict) else {}))
     except (KeyError, TypeError, ValueError, AttributeError):
         raise FactError("the requests for approval are not runs of GitHub's API") from None
