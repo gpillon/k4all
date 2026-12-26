@@ -59,7 +59,7 @@ memory: the free memory of the machine that runs the nodes, from T until now.
 
 sample: one round of lab-sampler.sh. ANSWERS has what each node said to
 lab-look.sh, or is "-" while there is no guest. Adds a line to samples.jsonl:
-  {"at": T, "memory_mb": N or null, "ceph": {...} or null, "mons": {...}}
+  {"at": T, "memory_mb": N or null, "disk_free_gb": N, "ceph": {...} or null, "mons": {...}}
 ceph is null when no node had an answer; without a guest both are not there. mons
 has what each mon said of itself at this look: its node, its state, its election
 epoch and the quorum it is in. Any mon may have answered `ceph status` (asked_on:
@@ -78,6 +78,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import sys
 
 LATER, NEVER = 10, 1
@@ -505,7 +506,8 @@ def ceph_sample(status):
 
 
 def cmd_sample(args):
-    row = {"at": now().strftime("%Y-%m-%dT%H:%M:%SZ"), "memory_mb": None}
+    row = {"at": now().strftime("%Y-%m-%dT%H:%M:%SZ"), "memory_mb": None,
+           "disk_free_gb": shutil.disk_usage(args.dir).free // 10**9}   # the nodes' disks are on it too
     found = re.search(r"^MemAvailable: +(\d+) kB", load("/proc", "meminfo"), re.M)
     if found:
         row["memory_mb"] = int(found.group(1)) // 1024

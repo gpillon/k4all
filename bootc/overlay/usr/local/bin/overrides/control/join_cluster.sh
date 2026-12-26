@@ -1,21 +1,39 @@
 #!/bin/bash
 # Script to join a new node as a control plane to an existing Kubernetes cluster using an argument
 
-# Check if a join command was passed as an argument
-if [ "$#" -ne 1 ]; then
-    echo "Usage: $0 '<join_command>'"
+# The code that generate_join.sh prints opens the cluster: it has the join token,
+# and for a control plane the key of the cluster's certificates. sudo writes each
+# command line to the journal (#372). So this script reads the code from its
+# standard input, and gives it to no sudo below. As an argument it still works,
+# but then the sudo in front of this script has written it down.
+if [ "$#" -gt 1 ]; then
+    echo "Usage: $0                (reads the join code from standard input)"
+    echo "       $0 '<join_code>'  (sudo then writes the code to the journal)"
+    exit 1
+fi
+JOIN_CODE="${1:-}"
+if [ -z "$JOIN_CODE" ] || [ "$JOIN_CODE" = - ]; then
+    # "-": from this script itself, below
+    [ -n "$JOIN_CODE" ] || echo "Paste the join code that generate_join.sh printed, on one line, then press Enter:" >&2
+    read -r JOIN_CODE || [ -n "$JOIN_CODE" ] || { echo "ERROR: no join code" >&2; exit 1; }
+fi
+# base64 wraps long lines, and a terminal can add a carriage return.
+JOIN_CODE=$(tr -d '[:space:]' <<<"$JOIN_CODE")
+# Not the start of a code, and not another line that was in the clipboard.
+if ! base64 -d <<<"$JOIN_CODE" 2>/dev/null | tr '\0\n' '  ' \
+        | grep -aE 'kubeadm join .* --(discovery-|config)' >/dev/null; then
+    echo "ERROR: this is not a whole join code: nothing was done. Make one on a control plane with generate_join.sh, and copy all of it as one line." >&2
     exit 1
 fi
 
 # As root: the files of the join are root's. As core, whose sudo asks nothing,
 # kubeadm worked and the steps after it did not.
-[ "$(id -u)" = 0 ] || exec sudo bash "$0" "$@"
+[ "$(id -u)" = 0 ] || exec sudo bash "$0" - <<<"$JOIN_CODE"
 
 source /usr/local/bin/k4all-utils
 # Until this script ends: the unit's try and a join by hand never overlap.
 control_join_lock
-# Use the join command provided as the argument
-JOIN_COMMAND=$(echo "$1" | base64 -d)
+JOIN_COMMAND=$(base64 -d <<<"$JOIN_CODE")
 
 # The cluster's API endpoint must resolve on this node as the cluster's pods
 # resolve it, to an address where the API server answers (#175). If it does
@@ -47,11 +65,11 @@ if [ -z "$LAST_JOIN" ] && [ -f /etc/kubernetes/kubelet.conf ]; then
     exit 4
 fi
 
-# Run the join command
+# Run the join command, which sudo must not see on its command line
 echo started > "$CONTROL_JOIN_STATE"
 JOINED=false
 say_join_starts
-if sudo bash -c "$JOIN_COMMAND" && [ -f /etc/kubernetes/kubelet.conf ]; then
+if sudo bash -s <<<"$JOIN_COMMAND" && [ -f /etc/kubernetes/kubelet.conf ]; then
     JOINED=true
 fi
 

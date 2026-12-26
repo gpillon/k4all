@@ -32,8 +32,8 @@ from release_planner.commands import bump
 from release_planner.entries import EntryError
 from release_planner.facts import FactError
 from release_planner.holds import HOLDS, decision, load_holds
-from release_planner.policy import (POLICY, PinError, PolicyError, load_pinned, load_policy,
-                                    read_pin)
+from release_planner.policy import (POLICY, PinError, PolicyError, load_auto_merge, load_pinned,
+                                    load_policy, read_pin)
 
 FORMAT = 1
 COLOURS = ("green", "yellow", "orange", "red")      # the worst is last
@@ -91,7 +91,7 @@ KINDS = {
     "pull-waits": "yellow",         # the bot does not merge while a release is on its way
     "system-soon": "yellow",        # SYSTEM_SOON_DAYS to go, a high security problem, or an
                                     # update that is on main and in no release
-    "merged": "yellow",             # updates on main that no release has: a person makes it
+    "merged": "yellow",             # updates on main that no release has yet
     "security-unsure": "yellow",    # the list names no version: a person has to look
     "security-part": "yellow",      # a high security problem in a component of the clusters
     "needs-lab": "yellow",          # the bot takes it, and a lab must be on
@@ -1022,8 +1022,7 @@ class State:
 
     def _bot_merges(self):
         """Whether the bot merges by itself: the switch of k4all#256."""
-        with open(self.facts.repo_path(POLICY), encoding="utf-8") as fh:
-            return yaml.safe_load(fh)["autoMerge"] == "bot-owned"
+        return load_auto_merge(self.facts.repo_path(POLICY))
 
     def _pulls(self):
         pulls = self.facts.json("pulls.json")

@@ -127,17 +127,20 @@ CHECKS = {
                  "conditions", "components", "no-drain", "ceph-sync")},
     "hop": {"node": ON_NODES,
             "control": (),
-            "cluster": AT_THE_END + ("readiness-before", "hop", "cluster-upgrade", "ceph-hop")},
+            "cluster": AT_THE_END + ("readiness-before", "hop", "cluster-upgrade", "ceph-hop",
+                                     "old-image", "old-image-avc")},
 }
 NODES = {"lab-3node": ("control", "worker1", "worker2"), "lab-2node": ("control", "worker1")}
 # Here a WARN is not good enough, because no person reads it before the release goes
 # out: the operator never checked the cluster before the sync; Rook, KubeVirt or CDI did
 # not finish their own update in time; the guest stood still, or a migration of it failed;
-# a crash of Ceph; or a label that the policy does not know (selinux-label is there only
-# when it found one).
+# a crash of Ceph; a label that the policy does not know (selinux-label is there only when it
+# found one); or, in a hop, nobody knows whether the new components run on the nodes that
+# still have the old image, or SELinux denied them something there.
 # Every other WARN of the lab, and why it does not stop a release: docs/lab-runner.md,
 # "What a WARN means for a release".
-MUST_PASS = {"sync-readiness", "ceph-rollout", "kubevirt", "guest", "selinux-label", "ceph-crash"}
+MUST_PASS = {"sync-readiness", "ceph-rollout", "kubevirt", "guest", "selinux-label", "ceph-crash",
+             "old-image", "old-image-avc"}
 # What a cluster with Cilium has too (lab-cni-checks.py). A probe that nobody could ask is
 # a WARN. The last two may be one in a hop, where the one who looks reboots too. In a sync
 # cni-agents must PASS: each agent that was replaced was seen, or none was. And cni-new-pod

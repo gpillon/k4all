@@ -13,14 +13,19 @@ Without --tag it answers for a pull request: for each release that releases.yaml
 prepares, which is one with no tag that is newer than Latest and not blocked. The
 build of a tag answers for a release that has one.
 
+It also has to bring the k4all-operator that its tree pins, by name: `main` may pin a
+new one before the release that brings it to the clusters.
+
 The facts are of `promote-facts.sh DIR next`. Exit 1 when a release may not be
 built, and when a fact is missing.
 """
 
 import datetime
 
-from release_planner import REPO, candidates, error, promotion, versions, warning
+from release_planner import REPO, candidates, cluster_patches, error, promotion, versions
+from release_planner import warning
 from release_planner.facts import FactError, Facts
+from release_planner.policy import MANIFEST, PolicyError, load_components
 
 HELP = "tell whether a new release may be built while another one waits"
 
@@ -48,6 +53,12 @@ def look(args):
     asked = [args.tag] if args.tag else [version for version in coming if version not in tags]
     before = promotion.was_latest(facts, releases, latest)
 
+    try:
+        doc = cluster_patches.load(facts.repo_path(cluster_patches.RELEASES))
+        operator = load_components(facts.repo_path(MANIFEST))["k4all-operator"]["version"]
+    except (PolicyError, KeyError, TypeError) as exc:
+        raise FactError("the k4all-operator of the release manifest: %r" % exc) from None
+
     both = [candidates.only_one(asked)] if len(asked) > 1 else []
 
     def reasons(version):
@@ -56,7 +67,8 @@ def look(args):
         # What is wrong with the other ones that it asks about is in ``both``.
         alone = {tag: entry for tag, entry in listed.items()
                  if tag == version or tag not in asked}
-        return both + candidates.problems(version, latest.tag, tags, alone, before, published)
+        return both + candidates.problems(version, latest.tag, tags, alone, before, published) + \
+            candidates.missing_operator(version, latest.tag, doc, operator)
 
     return [(version, reasons(version), candidates.compare_by_hand(version, listed, before))
             for version in asked], listed, [

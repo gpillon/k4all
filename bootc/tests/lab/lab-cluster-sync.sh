@@ -116,11 +116,11 @@ serve() { # GRAPH
 settled() {
     save releasemanifest get releasemanifest k4all && save pods get pods -A \
         || { echo "the cluster does not answer"; return 10; }
-    "$HERE/../vm/node-checks.py" settled "$FACTS" || return 10
+    "$HERE/../vm/node-checks.py" settled "$FACTS" || return $(($? == 3 ? 1 : 10))    # 3: never
 }
 
 can_start() {
-    settled || return 10
+    settled || return
     save nodes get nodes && save clusterupgrade get clusterupgrade k4all \
         || { echo "the cluster does not answer"; return 10; }
     if [ "$(jq -r .spec.graphUrl "$FACTS/clusterupgrade.json")" != "$OPERATOR_URL" ]; then
@@ -448,7 +448,7 @@ graph_reads() { # ADDRESS: its requests that got the graph, without the operator
 
 check() {
     local name ip dir reads rc=0 args control
-    until_done "$SETTLE_TIMEOUT" settled || say "not settled within ${SETTLE_TIMEOUT}s: the checks say what is left"
+    until_done "$SETTLE_TIMEOUT" settled || [ $? != 124 ] || say "not settled within ${SETTLE_TIMEOUT}s: the checks say what is left"
     "$HERE/lab-cluster-upgrade.sh" readiness "$PATCH" "$OUT" || rc=1
     control=$("$HERE/lab-network.sh" node control | cut -d' ' -f3)
     for name in $(nodes); do

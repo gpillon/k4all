@@ -71,6 +71,10 @@
 #   imageRelease  the release of `releases` whose OS image the nodes keep
 #   blocked       true withdraws it: no cluster that has not synced it will
 #   takenOverBy, fixedBy   as in `releases`, above
+#   automatic     true: the release automation wrote this entry and its notes. The
+#                 version then shares a row in docs/upgrades.md. Only the release bot
+#                 sets it (docs/upgrades.md, "The cluster track cuts a cluster patch").
+#                 Not in the published graph.
 #   notes         what it changes
 # build-graph.py adds `manifest`, the URL of its k4all-release.yaml, and
 # `manifestSha256` to upgrade-graph.json. The copy in the image has neither,
